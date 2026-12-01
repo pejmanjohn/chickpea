@@ -49,7 +49,8 @@ for (const name of Object.keys(GUIDES) as Array<keyof typeof GUIDES>) {
     assert.match(step, /https:\/\/<deployment>\/connect\.md/);
     assert.match(step, /steps 1\s+to 5/);
     assert.match(step, /answers 404/);
-    assert.match(step, /`inspect_workspace`\s+without\s+making\s+changes/);
+    assert.match(step, /`get_account`,\s+which\s+changes\s+nothing/);
+    assert.match(step, /tested\s+\([^)]*`get_account`\s+returned\)/);
     assert.match(step, /three\s+parts\s+on\s+separate\s+lines/);
     assert.match(step, /configured\s+\(/);
     assert.match(step, /signed\s+in\s+\(/);
@@ -76,6 +77,11 @@ for (const name of Object.keys(GUIDES) as Array<keyof typeof GUIDES>) {
       }
     }
     assert.match(step, new RegExp(`server name \`${MCP_SERVER_NAME}\``));
+    // `claude mcp login` needs an interactive terminal, and a session that was running
+    // when the server was added does not list it under `/mcp`.
+    const claudeCode = rows.find((line) => line.startsWith('| Claude Code |'))!;
+    assert.ok(claudeCode.includes(`the person runs \`claude mcp login ${MCP_SERVER_NAME}\``), claudeCode);
+    assert.ok(!claudeCode.includes('`/mcp`'), claudeCode);
   });
 }
 
