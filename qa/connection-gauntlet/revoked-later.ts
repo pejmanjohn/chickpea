@@ -83,7 +83,7 @@ export async function revokedLater(scenario: McpScenario | ApiScenario, context:
     const monitor = new CredentialRejectionMonitor();
     const report = async (connectionAccountId: string) => {
       const outcome = await monitor.report({ ...actor, agentId: AGENT_ID, connectionAccountId }, async () => dependencies);
-      return outcome.kind === 'demoted' ? demotedNote(outcome) : undefined;
+      return outcome.kind === 'demoted' ? demotedNote(outcome, actor.actorMembershipId) : undefined;
     };
     const current = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === account.id)!;
     run.turns = await Promise.all(Array.from({ length: BURST }, () => turn(scenario, context, current, report)));

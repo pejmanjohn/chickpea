@@ -54,7 +54,7 @@ export interface RejectedCredential {
 
 /** Who was asked to replace the key, as the failing turn tells it. */
 export type KeyReplacer =
-  | { kind: 'person'; name?: string; isActor: boolean }
+  | { kind: 'person'; membershipId: string; name?: string }
   | { kind: 'owners' }
   | { kind: 'nobody' };
 
@@ -94,7 +94,8 @@ export const KEY_UNCONFIRMED_EVENT = 'chickpea.connection_health.unconfirmed';
 /**
  * One confirming check per account per window, per isolate. Reports inside
  * the window share that check's outcome, so a burst of failing calls makes
- * one check and every call in it reads the same result.
+ * one check and every call in it reads the same result. The window ends
+ * early once the connection changes.
  */
 export class CredentialRejectionMonitor {
   private readonly recent = new Map<string, { at: number; outcome: Promise<CredentialHealthOutcome> }>();
@@ -125,7 +126,14 @@ export class CredentialRejectionMonitor {
         }));
         return { kind: 'unconfirmed' };
       });
-    this.recent.set(key, { at: now, outcome });
+    const entry = { at: now, outcome };
+    this.recent.set(key, entry);
+    // An outcome that changed the connection, or lost to a write that did,
+    // describes a revision that is gone. The burst waiting on it still reads
+    // it; a 401 after a new key is saved gets its own check.
+    void outcome.then(({ kind }) => {
+      if ((kind === 'demoted' || kind === 'superseded') && this.recent.get(key) === entry) this.recent.delete(key);
+    });
     return outcome;
   }
 }
@@ -207,11 +215,7 @@ async function askToReplaceKey(
     dependencies.sendDm(rejection.workspaceId, slackUserId, message).catch(() => false);
   const person = await replacer(account, rejection.workspaceId, dependencies.identity).catch(() => undefined);
   if (person && await send(person.slackUserId)) {
-    return {
-      kind: 'person',
-      ...(person.name ? { name: person.name } : {}),
-      isActor: person.membershipId === rejection.actorMembershipId,
-    };
+    return { kind: 'person', membershipId: person.membershipId, ...(person.name ? { name: person.name } : {}) };
   }
   const owners = (await activeOwnerSlackUserIds(dependencies.identity, rejection.workspaceId).catch(() => []))
     .filter((slackUserId) => slackUserId !== person?.slackUserId);
@@ -299,9 +303,13 @@ export function keyRejectedMessage(input: {
 /**
  * What the failing turn reads after a demotion: what changed, who was asked,
  * and what to tell the person. Flue cuts an unavailable MCP server's reason
- * at 300 characters, so this stays under that.
+ * at 300 characters, so this stays under that. A burst shares one outcome
+ * across turns, so "you" is worked out for the turn that reads it.
  */
-export function demotedNote(outcome: Extract<CredentialHealthOutcome, { kind: 'demoted' }>): string {
+export function demotedNote(
+  outcome: Extract<CredentialHealthOutcome, { kind: 'demoted' }>,
+  actorMembershipId: string,
+): string {
   const paused = outcome.pausedSchedules === 0
     ? ''
     : outcome.pausedSchedules === 1
@@ -309,7 +317,7 @@ export function demotedNote(outcome: Extract<CredentialHealthOutcome, { kind: 'd
       : ` and paused ${outcome.pausedSchedules} schedules that use it`;
   const asked = outcome.asked;
   const who = asked.kind === 'person'
-    ? asked.isActor ? 'The person you are talking to' : asked.name ? clampDisplay(asked.name, 40) : 'The person who set it up'
+    ? asked.membershipId === actorMembershipId ? 'The person you are talking to' : asked.name ? clampDisplay(asked.name, 40) : 'The person who set it up'
     : asked.kind === 'owners' ? 'The workspace Owners' : undefined;
   const ask = who
     ? `${who} got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry.`
@@ -333,7 +341,7 @@ export async function noteForRejectedCredential(
   env: PlatformEnv | undefined,
 ): Promise<string | undefined> {
   const outcome = await reportRejectedCredential(rejection, env);
-  return outcome.kind === 'demoted' ? demotedNote(outcome) : undefined;
+  return outcome.kind === 'demoted' ? demotedNote(outcome, rejection.actorMembershipId) : undefined;
 }
 
 function runtimeDependencies(env: PlatformEnv | undefined): ConnectionHealthDependencies {

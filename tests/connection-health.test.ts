@@ -251,7 +251,7 @@ for (const name of Object.keys(POLICIES) as PolicyName[]) {
       const h = health(f);
       const outcome = await confirmRejectedCredential(REJECTION, h.dependencies);
       assert.deepEqual(outcome, {
-        kind: 'demoted', label: 'Tickets', pausedSchedules: 1, asked: { kind: 'person', name: 'Dana Creator', isActor: true },
+        kind: 'demoted', label: 'Tickets', pausedSchedules: 1, asked: { kind: 'person', membershipId: CREATOR, name: 'Dana Creator' },
       });
       assert.equal((await f.current()).lifecycle, 'needs_attention');
       const schedule = await f.schedule();
@@ -326,12 +326,49 @@ test('a burst of failing calls makes one check and one DM, and every call reads 
     assert.equal(h.checks.length, 1);
     assert.equal(h.dms.length, 1);
     assert.ok(outcomes.every((outcome) => outcome.kind === 'demoted'));
-    now += 4 * 60_000;
-    assert.equal((await monitor.report(REJECTION, async () => h.dependencies)).kind, 'demoted');
-    assert.equal(h.checks.length, 1);
-    now += 2 * 60_000;
+    now += 60_000;
     assert.equal((await monitor.report(REJECTION, async () => h.dependencies)).kind, 'ignored');
     assert.equal(h.checks.length, 1, 'a demoted connection is not checked again');
+    assert.equal(h.dms.length, 1);
+  } finally { f.close(); }
+});
+
+test('an unconfirmed or recorded 401 is not checked again inside the window', async () => {
+  for (const [mode, answer, kind] of [['act', 200, 'unconfirmed'], ['record', 401, 'recorded']] as const) {
+    const f = await fixture();
+    try {
+      const h = health(f, { mode, answer });
+      let now = 1_000_000;
+      const monitor = new CredentialRejectionMonitor(5 * 60_000, () => now);
+      assert.equal((await monitor.report(REJECTION, async () => h.dependencies)).kind, kind);
+      now += 4 * 60_000;
+      assert.equal((await monitor.report(REJECTION, async () => h.dependencies)).kind, kind);
+      assert.equal(h.checks.length, 1);
+      now += 2 * 60_000;
+      assert.equal((await monitor.report(REJECTION, async () => h.dependencies)).kind, kind);
+      assert.equal(h.checks.length, 2);
+    } finally { f.close(); }
+  }
+});
+
+test('a 401 after a demoted key is replaced gets its own check inside the window, never the earlier outcome', async () => {
+  const f = await fixture();
+  try {
+    let answer = 401;
+    const h = health(f, { answer: async () => answering(answer) });
+    const monitor = new CredentialRejectionMonitor(5 * 60_000, () => 1_000_000);
+    assert.equal((await monitor.report(REJECTION, async () => h.dependencies)).kind, 'demoted');
+    const service = new ConnectionAccountService({ config: f.config, settings: f.settings });
+    const replace = async () => service.setCredentialForAgent({
+      principal: principal(OWNER, 'owner'), agentId: AGENT, connectionAccountId: f.account.id,
+      expectedRevision: (await f.current()).revision, credential: 'tickets-key-new',
+    });
+    await replace();
+    answer = 200;
+    assert.equal((await monitor.report(REJECTION, async () => h.dependencies)).kind, 'unconfirmed');
+    assert.equal(h.checks.length, 2);
+    assert.equal((await f.current()).lifecycle, 'ready');
+    assert.equal(h.dms.length, 1);
   } finally { f.close(); }
 });
 
@@ -373,7 +410,7 @@ test('the DM goes to a personal connection\'s owner, a team connection\'s creato
     const members: Member[] = [{ id: CREATOR, role: 'member', slackUserId: 'U_CREATOR' }, MEMBERS[1]!];
     const h = health(personal, { members });
     const outcome = await confirmRejectedCredential({ ...REJECTION, actorMembershipId: OWNER }, h.dependencies);
-    assert.deepEqual(outcome.kind === 'demoted' && outcome.asked, { kind: 'person', isActor: false });
+    assert.deepEqual(outcome.kind === 'demoted' && outcome.asked, { kind: 'person', membershipId: CREATOR });
     assert.deepEqual(h.dms.map(({ slackUserId }) => slackUserId), ['U_CREATOR']);
   } finally { personal.close(); }
 
@@ -430,16 +467,18 @@ test('the DM names the service, the Agent, the status, what is paused, and links
 test('the failing turn is told who was asked to replace the key, within Flue\'s 300-character reason', () => {
   const long = 'A connection label that someone made far too long to read comfortably';
   const notes = [
-    demotedNote({ kind: 'demoted', label: 'Tickets', pausedSchedules: 2, asked: { kind: 'person', name: 'Dana Creator', isActor: false } }),
-    demotedNote({ kind: 'demoted', label: 'Tickets', pausedSchedules: 0, asked: { kind: 'person', isActor: true } }),
-    demotedNote({ kind: 'demoted', label: long, pausedSchedules: 12, asked: { kind: 'owners' } }),
-    demotedNote({ kind: 'demoted', label: long, pausedSchedules: 12, asked: { kind: 'nobody' } }),
+    demotedNote({ kind: 'demoted', label: 'Tickets', pausedSchedules: 2, asked: { kind: 'person', membershipId: CREATOR, name: 'Dana Creator' } }, OWNER),
+    demotedNote({ kind: 'demoted', label: 'Tickets', pausedSchedules: 0, asked: { kind: 'person', membershipId: CREATOR, name: 'Dana Creator' } }, CREATOR),
+    demotedNote({ kind: 'demoted', label: long, pausedSchedules: 12, asked: { kind: 'owners' } }, OWNER),
+    demotedNote({ kind: 'demoted', label: long, pausedSchedules: 12, asked: { kind: 'nobody' } }, OWNER),
   ];
   assert.equal(notes[0], 'Tickets rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 2 schedules that use it. ' +
     'Dana Creator got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don\'t retry.');
   assert.match(notes[1]!, /turned it off\. The person you are talking to got a Slack DM/);
-  assert.match(demotedNote({ kind: 'demoted', label: 'Tickets', pausedSchedules: 1, asked: { kind: 'owners' } }),
+  assert.match(demotedNote({ kind: 'demoted', label: 'Tickets', pausedSchedules: 1, asked: { kind: 'owners' } }, OWNER),
     /and paused 1 schedule that uses it\./);
+  assert.match(demotedNote({ kind: 'demoted', label: 'Tickets', pausedSchedules: 0, asked: { kind: 'person', membershipId: CREATOR } }, OWNER),
+    /The person who set it up got a Slack DM/);
   assert.match(notes[2]!, /The workspace Owners got a Slack DM/);
   assert.match(notes[3]!, /No one could be messaged/);
   for (const note of notes) assert.ok(note.length <= 300, `${note.length}: ${note}`);
