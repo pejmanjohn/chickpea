@@ -279,13 +279,13 @@ instead. Either way, the agent:
    with one permission: manage this Chickpea workspace. Slack sign-in needs
    the person who became the Owner; the agent keeps the page open and
    asks you to click Allow there, then waits for the client's result.
-3. Calls `inspect_workspace` without making changes and confirms it names
-   the installed workspace and the signed-in user.
+3. Calls `get_account`, which changes nothing, and confirms it names the
+   installed workspace and the signed-in user.
 
 The agent reports the three parts on separate lines, each with its own
 result: configured (which client and where the configuration was written),
 signed in (whether the browser sign-in and consent completed), and tested
-(the workspace and person that `inspect_workspace` returned). A saved
+(the workspace and person that `get_account` returned). A saved
 configuration is not a tested connection. If the client needs a restart to
 load the server, the agent leaves the configuration prepared, names the one
 remaining action, and stops there without restarting the active session or
@@ -295,7 +295,7 @@ installation stays available.
 
 | Client | Where | What to write or run |
 | --- | --- | --- |
-| Claude Code | terminal | `claude mcp add --transport http --scope user chickpea https://<deployment>/mcp`, then `/mcp` inside Claude Code to sign in |
+| Claude Code | terminal | `claude mcp add --transport http --scope user chickpea https://<deployment>/mcp`, then the person runs `claude mcp login chickpea` in their own terminal to sign in |
 | Codex | terminal | `codex mcp add chickpea --url https://<deployment>/mcp`; only if sign-in is still needed after it finishes, run `codex mcp login chickpea` |
 | Cursor | `.cursor/mcp.json` in the project, or `~/.cursor/mcp.json` for every project | `{"mcpServers":{"chickpea":{"url":"https://<deployment>/mcp"}}}` |
 | VS Code | terminal, or `.vscode/mcp.json` | `code --add-mcp '{"name":"chickpea","type":"http","url":"https://<deployment>/mcp"}'` |
@@ -315,8 +315,7 @@ this section, and says so, if the client still needs a restart, the
 connection is blocked, or you declined it; ask it again once the connection
 works. It does not create the teammate through Slack instead.
 
-The agent reads the resource `chickpea://guide/agent-authoring/v1` before it
-drafts. If you already named a first use case, it confirms that in one line
+If you already named a first use case, the agent confirms that in one line
 instead of asking; otherwise it asks, in these words:
 
 > What should your first teammate do for your team?
@@ -333,13 +332,15 @@ or describe the job you have in mind.
 4. @brief: turns a messy ask into a clear brief with goal, scope, and open questions.
 5. @planner: breaks a goal into a checklist you can start on today.
 
-Design takes a few turns. The agent calls `inspect_workspace` again before
-it drafts, for the handles already in use and the model providers
-available. It asks at most three more questions, only where the answer
-changes the role, procedure, or reach, and prefers inferring low-risk
-defaults and saying so. It drafts the teammate in the conversation: name,
-handle, one-line description, and complete instructions. A chosen starter
-keeps its catalog name and handle and uses these instructions unchanged:
+Design takes a few turns. The agent calls `list_agents` and `list_models`
+before it drafts, for the handles already in use and the models available.
+It asks at most three more questions, only where the answer changes the
+role, procedure, or reach, and prefers inferring low-risk defaults and
+saying so. It drafts the teammate in the conversation: name, handle,
+one-line description, and complete instructions that say who it serves, what
+it does, what it does when it does not know, and what it must never do. A
+chosen starter keeps its catalog name and handle and uses these instructions
+unchanged:
 
 - `@editor` (Editor): You are an editor. When someone pastes a draft, return a tighter version that keeps their voice, meaning, and format. Cut filler, fix grammar, and keep the length close to the original unless asked to shorten. Show the rewrite first; list only the changes that matter.
 - `@notes` (Notes): You turn raw meeting notes into a short record. Return three lists: Decisions, Action items with an owner and a date when one is stated, and Open questions. Keep wording from the notes; never invent owners, dates, or decisions that are not there.
@@ -351,19 +352,18 @@ You choose the starter or describe the job; nothing is created while that
 is still open. If you decline a teammate or stop answering, the agent
 creates nothing and reports the step as skipped.
 
-Once the draft is settled, the agent calls `apply_workspace_changes` in
-that same turn with exactly one `create_agent` operation and nothing else:
-no Channel reach, connections, repositories, or schedules unless you asked
-for them, no proposal in place of the creation, and no request that you say
-"create it" or confirm a second time. The result usually carries
-`links.admin`, the Agent's page in Admin, and `links.slack`, which opens the
-Chickpea app in Slack; the agent passes on whichever links it received and
-never constructs one. If creation reports a duplicate identity, the agent
-asks whether to use the existing Agent or pick a distinct name or handle,
-and does not retry unchanged. If the result warns that the Slack handle
-needs attention, the agent skips the mention below, reports the teammate as
-created with its handle pending, and gives you the warning and the Admin
-link.
+Once the draft is settled, the agent calls `create_agent` in that same
+turn, once, and nothing else: no Channel reach, connections, repositories,
+or schedules unless you asked for them, no `propose_agent` in place of the
+creation, and no request that you say "create it" or confirm a second time.
+The result usually carries `agent.links.admin`, the Agent's page in Admin,
+and `agent.links.slack`, which opens the Chickpea app in Slack; the agent
+passes on whichever links it received and never constructs one. If creation
+returns `similar_agent_exists`, the agent shows you its `matches` and asks
+whether to use one of them or pick a distinct name or handle, and does not
+retry unchanged. If the result warns that the Slack handle needs attention,
+the agent skips the mention below, reports the teammate as created with its
+handle pending, and gives you the warning and the Admin link.
 
 Then it proves it. In the Chickpea DM you used to confirm setup, or a Channel
 you name, it sends one message that mentions the new `@handle` with a small
@@ -379,11 +379,9 @@ editing this one blind. A created Agent is not a verified teammate.
 
 The agent reports two parts on separate lines, each with its own result:
 created (the `@handle` from the tool result) and verified (the reply it
-observed). It then gives you `links.admin`, `links.slack`, and one line on
-how to try it: mention `@handle` in Slack. Next time, ask it here to create,
-change, or connect a teammate; `/mcp__chickpea__new-agent` starts the next one if
-your client shows Chickpea's prompts as slash commands (with the server name
-the agent chose in place of `chickpea` if `chickpea` was taken).
+observed). It then gives you `agent.links.admin`, `agent.links.slack`, and
+one line on how to try it: mention `@handle` in Slack. Next time, ask it
+here to create, change, or connect a teammate.
 
 ## Give Agents a browser (optional)
 
