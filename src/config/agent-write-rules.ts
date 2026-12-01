@@ -35,6 +35,27 @@ const TOKEN_LIKE_RUN = /[A-Za-z0-9_+/=.-]{16,}/;
 function isHeaderValuePrefix(prefix: string): boolean {
   return prefix.length <= HEADER_VALUE_PREFIX_MAX_LENGTH && !TOKEN_LIKE_RUN.test(prefix);
 }
+
+/**
+ * Headers HTTP or the MCP transport sets on every request. A key never goes
+ * in one. Host is where a request goes: the Node lane sends the Host it is
+ * given (mcp-url.ts `nodePinnedFetch`), so a key in it would reach whichever
+ * site that address serves under the name its prefix spells.
+ */
+const TRANSPORT_OWNED_HEADERS: ReadonlySet<string> = new Set([
+  'host',
+  'content-length',
+  'transfer-encoding',
+  'content-type',
+  'accept',
+  'mcp-session-id',
+  'mcp-protocol-version',
+  'last-event-id',
+]);
+
+export function isTransportOwnedHeader(name: string): boolean {
+  return TRANSPORT_OWNED_HEADERS.has(name.toLowerCase());
+}
 /** Path-only: a query or fragment would widen credential injection to the whole path. */
 const PATH_PREFIX_PATTERN = /^\/[^\s?#]*$/;
 const API_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']);
@@ -128,6 +149,9 @@ export function apiConnectionsShapeProblem(connections: readonly ApiConnectionRu
     }
     if (!HEADER_NAME_PATTERN.test(connection.headerName)) {
       return `Connection ${connection.id} has a header name that is not allowed.`;
+    }
+    if (isTransportOwnedHeader(connection.headerName)) {
+      return `Connection ${connection.id} can't send its key in ${connection.headerName}: HTTP sets that header itself.`;
     }
     if (connection.allowedMethods.length === 0 ||
         !connection.allowedMethods.every((method) => API_METHODS.has(method))) {

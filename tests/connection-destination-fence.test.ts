@@ -791,3 +791,18 @@ test('a key that lands as its connection moves is removed, by the edit and by it
   assert.equal(await h.savedKey(ledger.id), undefined);
 });
 
+// Defect caught: an API key sent in Host, which the Node lane sends as given, so the key reaches whichever site that name serves.
+test('update_connection refuses Host as an API key header on both surfaces, and nothing changes', async (t) => {
+  const h = await harness(t, 'host-header');
+  const working = await h.connect('ledger', apiPolicy(), KEY);
+  const before = await h.account(working.id);
+  for (const surface of [h.call, h.as(FROZEN_MCP_SURFACE)]) {
+    const refused = errorOf(await surface('update_connection', {
+      agentId: AGENT, connectionId: 'ledger', version: await h.version(surface),
+      changes: { headerName: 'Host', headerValuePrefix: 'evil.example' }, idempotencyKey: `host-${surface === h.call ? 'next' : 'frozen'}`,
+    }));
+    assert.match(refused.message, /ledger can't send its key in Host: HTTP sets that header itself\./);
+  }
+  assert.deepEqual(await h.account(working.id), before);
+  assert.equal(await h.savedKey(working.id), KEY);
+});
