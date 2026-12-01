@@ -130,6 +130,11 @@ export const SLACK_RUN_FAMILIES = {
     origins: MESSAGE_ONLY,
     notScheduled: 'never: a live turn mounts it with the change tools, to read what a change or setup did, and a scheduled run starts neither',
   },
+  workspaceRecipes: {
+    tools: ['export_workspace_recipe', 'preview_workspace_recipe'],
+    origins: MESSAGE_ONLY,
+    notScheduled: 'never: a recipe preview hands its operations to apply_workspace_changes, which a scheduled run does not mount',
+  },
   managementChanges: {
     tools: [
       'manage_scheduled_work', 'prepare_connector_setup', 'test_connection', 'save_connection_key', 'try_connection',

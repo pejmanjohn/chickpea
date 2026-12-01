@@ -170,10 +170,11 @@ test('a scheduled run is told only its saved task can ask it to remember, never 
   });
 });
 
-const READS = ['inspect_workspace', 'inspect_memory', 'inspect_routines', 'export_workspace_recipe', 'preview_workspace_recipe'] as const;
+const READS = ['inspect_workspace', 'inspect_memory', 'inspect_routines'] as const;
 const CHANGES = [
   'prepare_connector_setup', 'inspect_connection', 'test_connection', 'save_connection_key', 'try_connection', 'revoke_setup_link', 'import_skill',
   'upload_skills', 'manage_agent_skill', 'propose_skill_import', 'propose_workspace_changes', 'undo_workspace_change', 'get_operation',
+  'export_workspace_recipe', 'preview_workspace_recipe',
 ] as const satisfies readonly WorkspaceManagementToolName[];
 
 test('the inspect tools answer a scheduled run as its runs-as member, and it can change nothing but its own memory', async () => {
@@ -195,11 +196,8 @@ test('the inspect tools answer a scheduled run as its runs-as member, and it can
     const memory = (agentId: string, body: string) => ({ itemId: 'memory', kind: 'update_agent_memory', agentId, expectedRevision: 0, body });
     const forbidden = { ok: false, error: { code: 'forbidden', message: 'A scheduled run cannot use this tool.' } };
 
-    const recipe = await call(scheduled, 'export_workspace_recipe', {});
-    assert.equal(recipe.ok, true, JSON.stringify(recipe));
     const args: Record<(typeof READS)[number], unknown> = {
       inspect_workspace: {}, inspect_memory: { agentId: agent.id }, inspect_routines: { workspaceId },
-      export_workspace_recipe: {}, preview_workspace_recipe: { recipe: recipe.ok ? recipe.result : undefined },
     };
     for (const name of READS) {
       const result = await call(scheduled, name, args[name]);

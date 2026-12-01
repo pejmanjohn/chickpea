@@ -247,12 +247,11 @@ test('a scheduled run mounts the Slack read and write families, the inspect tool
     for (const tool of ['read_slack_list', 'read_slack_list_item', 'read_slack_thread', 'read_slack_channel',
       'lookup_slack_user', 'read_slack_canvas', 'discover_slack_channels', 'create_slack_list_item', 'update_slack_list_item',
       'create_slack_task_list', 'share_slack_list', 'create_slack_canvas', 'update_slack_canvas', 'start_slack_group_dm',
-      'create_slack_channel', 'inspect_workspace', 'inspect_memory', 'inspect_routines', 'export_workspace_recipe',
-      'preview_workspace_recipe', 'update_agent_memory']) {
+      'create_slack_channel', 'inspect_workspace', 'inspect_memory', 'inspect_routines', 'update_agent_memory']) {
       assert.ok(tools.includes(tool), tool);
     }
     for (const tool of ['manage_scheduled_work', 'propose_workspace_changes', 'apply_workspace_changes', 'prepare_connector_setup',
-      'save_connection_key', 'get_operation', 'inspect_connection']) {
+      'save_connection_key', 'get_operation', 'inspect_connection', 'export_workspace_recipe', 'preview_workspace_recipe']) {
       assert.ok(!tools.includes(tool), tool);
     }
     const declared = /Native Slack Lists action tools mounted for this turn \(closed set\): (\[[^\n]+?\])\./.exec(system);

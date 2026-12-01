@@ -195,11 +195,16 @@ export interface PracticeSlackManagementSignal {
 /** Whom a management call acts for: a live Slack message's requester, a scheduled run's member, or a practice run's caller. */
 export type SlackManagementIdentity = SlackManagementSignal | ScheduledSlackManagementSignal | PracticeSlackManagementSignal;
 
-/** The management tools that only read. A scheduled run mounts them; get_operation reads too, but mounts only with the change tools. */
+/**
+ * The management tools that only read, which a scheduled run mounts.
+ * get_operation and the recipe tools read too, but they serve the change
+ * tools, which a scheduled run does not mount.
+ */
 export const MANAGEMENT_READ_TOOL_NAMES = [
-  'inspect_workspace', 'inspect_memory', 'inspect_routines', 'export_workspace_recipe', 'preview_workspace_recipe',
+  'inspect_workspace', 'inspect_memory', 'inspect_routines',
 ] as const satisfies readonly WorkspaceManagementToolName[];
-type ManagementReadToolName = (typeof MANAGEMENT_READ_TOOL_NAMES)[number];
+/** Every management tool that only reads, which createManagementReadTool builds; live turns mount the recipe tools too. */
+type ManagementReadToolName = (typeof MANAGEMENT_READ_TOOL_NAMES)[number] | 'export_workspace_recipe' | 'preview_workspace_recipe';
 
 /**
  * Whether a run that answers no Slack message may make this management call.
