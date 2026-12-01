@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { AGENT_ID_PATTERN } from '../../config/agent-id.ts';
-import { CONNECTION_GUIDE_MAX_LENGTH, HEADER_VALUE_PREFIX_MAX_LENGTH } from '../../config/agent-write-rules.ts';
+import { CONNECTION_GUIDE_MAX_LENGTH, HEADER_VALUE_PREFIX_MAX_LENGTH, isTransportOwnedHeader } from '../../config/agent-write-rules.ts';
 import { MAX_MCP_OAUTH_SCOPE_LENGTH, MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
 import { MODEL_EFFORTS } from '../../config/model-effort.ts';
 import { PROVIDER_KEY_IDS } from '../../config/provider-key-ids.ts';
@@ -291,6 +291,7 @@ const zOAuthScope = z.string().min(1).max(MAX_MCP_OAUTH_SCOPE_LENGTH)
 const MCP_KEY_HEADER = /^[A-Za-z0-9-]{1,128}$/;
 const zMcpKeyHeader = z.string().min(1).max(128)
   .refine((header) => MCP_KEY_HEADER.test(header), 'A header name is letters, digits and "-".')
+  .refine((header) => !isTransportOwnedHeader(header), 'HTTP or the MCP transport sets that header itself, so the key can\'t go in it.')
   .describe('MCP with a key: the header the key goes in, such as X-Api-Key or Authorization.');
 const zMcpKeyPrefix = z.string().max(HEADER_VALUE_PREFIX_MAX_LENGTH)
   .describe('MCP with a key: the text sent before the key, such as "Token "; "" for none. Omit for "Bearer " in Authorization and none in another header. Never the key itself.');

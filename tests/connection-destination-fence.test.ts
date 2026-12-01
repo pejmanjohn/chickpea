@@ -557,3 +557,39 @@ test('update_connection fixes a wrong MCP header guess with the key typed once, 
   });
   assert.match(errorOf(refused).message, /mcpKeyHeader and mcpKeyPrefix go with mcpAuth key/);
 });
+
+// Defect caught: mcpKeyHeader Host kept a working key and sent it as the request's Host, under the name its prefix spelled.
+test('a key header is never one HTTP or the MCP transport sets, so a saved key is not sent in it', async (t) => {
+  const sent: Array<Record<string, string>> = [];
+  const tracker = trackerServer('X-Api-Key', KEY);
+  const h = await harness(t, 'mcp-owned-header', async (input) => {
+    sent.push({ ...input.headers });
+    return tracker(input);
+  });
+  const { accountId } = await mcpConnected(h, { mcpKeyHeader: 'X-Api-Key' });
+  const connectionId = (structured(await h.call('get_agent', { agentId: AGENT })).connections as Array<{ connectionId: string }>)[0]!.connectionId;
+  sent.length = 0;
+  const owned: Array<Record<string, string>> = [
+    { mcpKeyHeader: 'Host', mcpKeyPrefix: 'other.example:' },
+    { mcpKeyHeader: 'host' },
+    { mcpKeyHeader: 'Content-Length' },
+    { mcpKeyHeader: 'Transfer-Encoding' },
+    { mcpKeyHeader: 'Mcp-Session-Id' },
+  ];
+  for (const changes of owned) {
+    const refused = await h.call('update_connection', {
+      agentId: AGENT, connectionId, version: await h.version(), changes, idempotencyKey: `owned-${JSON.stringify(changes)}`,
+    });
+    assert.match(errorOf(refused).nextStep, /HTTP or the MCP transport sets that header itself/, JSON.stringify(changes));
+  }
+  assert.deepEqual(sent, [], 'the saved key went nowhere');
+  const kept = await h.account(accountId);
+  assert.deepEqual([kept.lifecycle, kept.policy.kind === 'mcp' && kept.policy.credentialHeaderName], ['ready', 'X-Api-Key']);
+  assert.equal(await h.savedKey(accountId), KEY);
+
+  const added = await h.call('connect_service', {
+    agentId: AGENT, custom: { kind: 'mcp', name: 'Other', url: 'https://mcp.other.example/mcp', mcpKeyHeader: 'Host' },
+    version: await h.version(), idempotencyKey: 'owned-connect',
+  });
+  assert.match(errorOf(added).nextStep, /HTTP or the MCP transport sets that header itself/);
+});
