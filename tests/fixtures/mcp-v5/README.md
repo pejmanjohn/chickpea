@@ -23,9 +23,9 @@ of the ChatGPT plugin 1.0.0, as a deployment with
 client (`tests/helpers/mcp-surface.ts` names them): the `initialize` or
 `server/discover` result, every listing, each card's metadata and HTML
 digest, `get_guide` for each topic and for none, and the discovery guide.
-It was captured through the fetch handler at Core `66967f313`, which is what
-production served, and it matches the surface at `b7edfc320`, the commit
-OpenAI's tool scan ran against. Values of 1024 characters or more sit once
+It is byte for byte what Core `66967f313`, which production served when the
+surface froze, serves those clients through its fetch handler, and the same
+as at `b7edfc320`, the commit OpenAI's tool scan ran against. Values of 1024 characters or more sit once
 under `shared`, by digest. `tests/management-mcp-surface-freeze.test.ts`
 checks the frozen surface against it byte for byte, and
 `tests/management-mcp-surface-superset.test.ts` checks that next still

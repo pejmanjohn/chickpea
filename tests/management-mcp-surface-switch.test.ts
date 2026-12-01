@@ -31,8 +31,16 @@ import { PLAYBOOK_FROZEN, type Playbook } from '../src/management/playbook/index
 import { jsonRequest } from './helpers/mcp-card-host.ts';
 
 test('only unset or an explicit next serves next; any other value serves the frozen surface', (t) => {
+  // The process's own environment is a fallback (envValue), so this test sets it itself.
+  const before = process.env[MCP_SURFACE_VARIABLE];
+  t.after(() => {
+    if (before === undefined) delete process.env[MCP_SURFACE_VARIABLE];
+    else process.env[MCP_SURFACE_VARIABLE] = before;
+  });
+  delete process.env[MCP_SURFACE_VARIABLE];
   const surface = (value: unknown) => mcpSurface(value === undefined ? {} : { [MCP_SURFACE_VARIABLE]: value });
   assert.equal(surface(undefined), 'next');
+  assert.equal(mcpSurface(undefined), 'next');
   assert.equal(surface(''), 'next', 'a blank binding is unset, as envValue reads every variable');
   assert.equal(surface('next'), 'next');
   assert.equal(surface(' next '), 'next');
@@ -41,11 +49,6 @@ test('only unset or an explicit next serves next; any other value serves the fro
     assert.equal(surface(typo), FROZEN_MCP_SURFACE, `${typo} fails closed`);
   }
   // On Node, the deployment's own environment sets it when no binding does.
-  const before = process.env[MCP_SURFACE_VARIABLE];
-  t.after(() => {
-    if (before === undefined) delete process.env[MCP_SURFACE_VARIABLE];
-    else process.env[MCP_SURFACE_VARIABLE] = before;
-  });
   process.env[MCP_SURFACE_VARIABLE] = 'directory-1.0';
   assert.equal(mcpSurface(undefined), FROZEN_MCP_SURFACE);
   assert.equal(mcpSurface({ [MCP_SURFACE_VARIABLE]: 'next' }), 'next', 'a binding wins over the environment');
