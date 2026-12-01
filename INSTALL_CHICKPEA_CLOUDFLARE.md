@@ -598,11 +598,16 @@ Once the draft is settled, call `create_agent` in that same turn, once, and
 nothing else. Do not add Channel reach, connections, repositories, or
 schedules unless the user asked for them, do not call `propose_agent` in
 place of creating it, and do not ask the user to say "create it" or confirm
-a second time. The result usually carries `agent.links.admin`, the Agent's
-page in Admin, and `agent.links.slack`, which opens the Chickpea app in
-Slack; pass on whichever links the result returned and never construct one
-yourself. If it returns `similar_agent_exists`, show its `matches` and ask
-whether to use one of them or choose a distinct name or handle; do not retry
+a second time. The server's instructions and `get_guide` put a proposal
+before every new Agent so that the person agrees first; here the draft the
+user settled is that agreement, and this step is the whole procedure. The
+result usually carries `agent.links.admin`, the Agent's page in Admin, and
+`agent.links.slack`, which opens the Chickpea app in Slack; pass on
+whichever links the result returned and never construct one yourself. If it
+returns `similar_agent_exists`, nothing was created: show its `matches` and
+ask whether to use one of them or create a new teammate. Only for a new one,
+call `create_agent` again with `createEvenIfSimilar` set to `true`, a new
+`idempotencyKey`, and a handle none of the matches uses; do not retry
 unchanged. If it carries a warning that the Slack handle needs attention, do
 not send the mention below: report the teammate as created with its handle
 pending, and give the user the warning and the Admin link.

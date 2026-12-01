@@ -356,14 +356,20 @@ Once the draft is settled, the agent calls `create_agent` in that same
 turn, once, and nothing else: no Channel reach, connections, repositories,
 or schedules unless you asked for them, no `propose_agent` in place of the
 creation, and no request that you say "create it" or confirm a second time.
-The result usually carries `agent.links.admin`, the Agent's page in Admin,
-and `agent.links.slack`, which opens the Chickpea app in Slack; the agent
-passes on whichever links it received and never constructs one. If creation
-returns `similar_agent_exists`, the agent shows you its `matches` and asks
-whether to use one of them or pick a distinct name or handle, and does not
-retry unchanged. If the result warns that the Slack handle needs attention,
-the agent skips the mention below, reports the teammate as created with its
-handle pending, and gives you the warning and the Admin link.
+The server's instructions and `get_guide` put a proposal before every new
+Agent so that you agree first; here the draft you settled is that agreement,
+and this section is the whole procedure. The result usually carries
+`agent.links.admin`, the Agent's page in Admin, and `agent.links.slack`,
+which opens the Chickpea app in Slack; the agent passes on whichever links
+it received and never constructs one. If creation returns
+`similar_agent_exists`, nothing was created: the agent shows you its
+`matches` and asks whether to use one of them or create a new teammate. Only
+for a new one, it calls `create_agent` again with `createEvenIfSimilar` set
+to `true`, a new `idempotencyKey`, and a handle none of the matches uses; it
+does not retry unchanged. If the result warns that the Slack handle needs
+attention, the agent skips the mention below, reports the teammate as
+created with its handle pending, and gives you the warning and the Admin
+link.
 
 Then it proves it. In the Chickpea DM you used to confirm setup, or a Channel
 you name, it sends one message that mentions the new `@handle` with a small

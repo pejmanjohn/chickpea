@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { REMOVED_PROMPT_NAMES, REMOVED_RESOURCE_URIS, REMOVED_TOOL_NAMES } from '../src/management/mcp-v5/removed-v4.ts';
 import { changeResultOutput } from '../src/management/mcp-v5/schemas.ts';
 import { FROZEN_MCP_SURFACE } from '../src/management/mcp-v5/surface.ts';
-import { FIVE_ZERO_TOOLS, servedToolNames } from '../src/management/mcp-v5/tools.ts';
+import { FIVE_ZERO_TOOLS, servedTool, servedToolNames } from '../src/management/mcp-v5/tools.ts';
 
 // The install guides tell the installing coding agent which management MCP
 // tools to call once it is connected. v0.1.44 shipped them naming tools that
@@ -56,7 +56,13 @@ function fieldOf(schema: z.ZodType, path: readonly string[]): boolean {
 }
 
 test('create_agent returns the change result these checks read its fields from', () => {
-  assert.equal(FIVE_ZERO_TOOLS.create_agent.output, changeResultOutput);
+  for (const surface of ['next', FROZEN_MCP_SURFACE] as const) {
+    assert.equal(servedTool(FIVE_ZERO_TOOLS.create_agent, surface)?.output, changeResultOutput, surface);
+    // The guides name these two arguments for the retry after similar_agent_exists.
+    for (const argument of ['createEvenIfSimilar', 'idempotencyKey']) {
+      assert.ok(fieldOf(servedTool(FIVE_ZERO_TOOLS.create_agent, surface)!.input, [argument]), `${surface} ${argument}`);
+    }
+  }
   assert.ok(fieldOf(changeResultOutput, ['agent', 'links', 'admin']));
   assert.ok(!fieldOf(changeResultOutput, ['links', 'admin']), 'a 4.x receipt path does not resolve');
 });
