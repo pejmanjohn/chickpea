@@ -6776,6 +6776,7 @@
     var createdAccountId = "";
     var createdCheck = "";
     var createdKeyNotInUse = "";
+    var createdKeyNotSaved = false;
     var googleClientSaved = false;
     if (form.kind === "mcp" && !form.preset && !mcpOauth) {
       var customTest = { id: connectionId, url: body.mcp.url, transport: body.mcp.transport, authMode: body.mcp.authMode };
@@ -6827,6 +6828,7 @@
       createdAccountId = created && created.account && created.account.id || "";
       createdCheck = created && created.check && created.check.kind || "";
       createdKeyNotInUse = created && created.keyNotInUse && created.keyNotInUse.message || "";
+      createdKeyNotSaved = !!(created && created.keyNotInUse && created.keyNotInUse.reason === "not_saved");
       if ((googleOauth || mcpOauth) && !createdAccountId) throw new Error("Connection response was missing its account.");
       if (googleOauth) {
         return postJson("/admin/api/agents/" + encodeURIComponent(agentId) + "/connections/" + encodeURIComponent(createdAccountId) + "/oauth/api/client", "PUT", {
@@ -6848,7 +6850,8 @@
       var noticeCheck = form.preset && createdCheck === "path_not_found" ? "inconclusive" : createdCheck;
       if (createdKeyNotInUse) {
         // The save rule kept the key unused: the row says why, and Edit connection or Set up fixes it without a new connection.
-        state.agentConnections.actionError = label + ": " + createdKeyNotInUse + " Choose Edit connection in its menu to change how the key is sent" + (form.kind === "api" ? " or the address to check." : ".");
+        state.agentConnections.actionError = label + ": " + createdKeyNotInUse + (createdKeyNotSaved ? "" :
+          " Choose Edit connection in its menu to change how the key is sent" + (form.kind === "api" ? " or the address to check." : "."));
         render();
         return;
       }
@@ -9960,6 +9963,8 @@
   function connectionAccountEditable(account) {
     var policy = account && account.policy;
     if (!policy || (policy.kind !== "api" && policy.kind !== "mcp") || account.lifecycle === "revoked") return false;
+    // A reviewed connector changes only through its own review.
+    if (policy.kind === "mcp" && policy.toolAccessMode === "review") return false;
     return WORKSPACE_ADMIN_UI || account.ownerKind === "member";
   }
 
@@ -9975,7 +9980,8 @@
     state.connectionSettingsEditor = {
       accountId: account.id, revision: account.revision, label: account.label || "", guide: policy.guide || "",
       // Only a custom connection's key settings are the person's; a catalog connection's are the catalog's.
-      api: custom && policy.kind === "api" && policy.authMode === "credential" ? {
+      // One header carrying one key to every host and path is what this editor can change.
+      api: custom && policy.kind === "api" && policy.authMode === "credential" && !policy.keySending && !policy.hostPaths ? {
         hosts: (policy.allowedHosts || []).join("\n"), prefixes: (policy.pathPrefixes || []).join("\n"),
         headerName: policy.headerName || "Authorization", headerValuePrefix: policy.headerValuePrefix || "",
         methods: (policy.allowedMethods || []).slice()

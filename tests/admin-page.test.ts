@@ -23026,3 +23026,36 @@ test('a sign-in that needs the person\'s own OAuth app continues on Chickpea\'s 
   assert.deepEqual(harness.assignedUrls, [setupUrl]);
   assert.doesNotMatch(harness.app.innerHTML, /role="alert"/);
 });
+
+test('Edit connection offers no key settings for a per-host API, and no editing for a reviewed connector', async () => {
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn', initialSearch: '?tab=connections',
+    connectionAccounts: { attached: [
+      keyConnection('per_host', 'ready', { ...keyApiPolicy, hostPaths: [{ host: 'billing.example.test', pathPrefixes: ['/v1'] }] }),
+      keyConnection('bugsnag', 'ready', {
+        kind: 'mcp', url: 'https://bugsnag.mcp.smartbear.com/mcp', transport: 'streamable-http', authMode: 'oauth',
+        headerNames: [], discoveredTools: [], allowedTools: [], toolAccessMode: 'review', presetId: 'bugsnag',
+      }),
+    ] },
+  });
+  await flushAsync();
+  const { click } = harness.listeners;
+  assert.ok(click);
+  assert.doesNotMatch(harness.app.innerHTML, /data-action="connection-settings-open" data-connection-id="bugsnag"/);
+  click({ target: actionTarget({ 'data-action': 'connection-settings-open', 'data-connection-id': 'per_host' }) });
+  assert.match(harness.app.innerHTML, /data-action="connection-settings-guide"/);
+  assert.doesNotMatch(harness.app.innerHTML, /connection-settings-hosts|connection-settings-header/);
+});
+
+test('a custom REST API whose key wasn\'t saved says so without an edit to fix it', async () => {
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: { attached: [] },
+    connectionAccountKeyNotInUse: {
+      reason: 'not_saved', message: 'Chickpea saved the connection, but not its key. Enter it with Set up on its row.',
+    },
+  });
+  await saveCustomApi(harness);
+  assert.ok(harness.app.innerHTML.includes(
+    'role="alert">Reports API: Chickpea saved the connection, but not its key. Enter it with Set up on its row.</div>',
+  ), harness.app.innerHTML);
+});

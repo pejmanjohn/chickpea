@@ -9124,6 +9124,97 @@ test('Admin\'s replacement of a catalog MCP key refreshes the account name the n
   }
 });
 
+test('Admin answers with the connection it created when the key save after it fails', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const setSetting = fixture.settings.setSetting.bind(fixture.settings);
+    fixture.settings.setSetting = async (key, value) => {
+      if (key.startsWith('connection-account.')) throw new Error('settings write failed');
+      return setSetting(key, value);
+    };
+    const created = await withConnectionNetwork(() => Response.json({ invoices: [] }), async () => postConnection(fixture.app, {
+      providerId: 'billing', label: 'Billing', credential: 'sk-live',
+      api: {
+        id: 'billing', displayName: 'Billing', allowedHosts: ['billing.example.test'], pathPrefixes: ['/v1'],
+        headerName: 'Authorization', headerValuePrefix: 'Bearer ', allowedMethods: ['GET'], enabled: true, authMode: 'credential',
+      },
+    }));
+    const body = await created.json() as { account: ConnectionAccount; keyNotInUse: { reason: string; message: string } };
+    assert.equal(created.status, 201, JSON.stringify(body));
+    assert.deepEqual(body.keyNotInUse, {
+      reason: 'not_saved', message: 'Chickpea saved the connection, but not its key. Enter it with Set up on its row.',
+    });
+    const accounts = await fixture.store.listConnectionAccounts('T_TEST');
+    assert.deepEqual(accounts.map(({ id, lifecycle }) => [id, lifecycle]), [[body.account.id, 'pending']],
+      'one connection, waiting for its key, so the page never offers to create it again');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin says nothing checked a key for a custom API that allows no read', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const created = await withConnectionNetwork(() => {
+      throw new Error('a connection that allows no read is sent nothing');
+    }, async () => postConnection(fixture.app, {
+      providerId: 'hooks', label: 'Hooks', credential: 'sk-live',
+      api: {
+        id: 'hooks', displayName: 'Hooks', allowedHosts: ['hooks.example.test'], pathPrefixes: ['/v1'],
+        headerName: 'Authorization', headerValuePrefix: 'Bearer ', allowedMethods: ['POST'], enabled: true, authMode: 'credential',
+      },
+    }));
+    const body = await created.json() as { check: unknown };
+    assert.equal(created.status, 201);
+    assert.deepEqual(body.check, { kind: 'inconclusive' });
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin\'s edit keeps a guide it isn\'t sent, and takes only the settings its page offers', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const guided = await createKeyAccount(fixture, { ...keyedApiPolicy, guide: 'List invoices first.' } as ConnectionAccountPolicy,
+      { credential: 'sk-live' });
+    const renamed = await putSettings(fixture.app, guided.id, { expectedRevision: guided.revision, label: 'Invoices' });
+    assert.equal(renamed.status, 200, await renamed.clone().text());
+    const after = await storedAccount(fixture, guided.id);
+    assert.deepEqual([after.label, after.policy.kind === 'api' ? after.policy.guide : undefined], ['Invoices', 'List invoices first.']);
+
+    const scope = { allowedHosts: ['billing.example.test'], pathPrefixes: ['/v1'], headerName: 'X-Key', allowedMethods: ['GET'] };
+    const perHost = await createKeyAccount(fixture, {
+      ...keyedApiPolicy, hostPaths: [{ host: 'billing.example.test', pathPrefixes: ['/v1'] }],
+    } as ConnectionAccountPolicy);
+    const refused = await putSettings(fixture.app, perHost.id, { expectedRevision: perHost.revision, label: 'Billing', api: scope });
+    assert.equal(refused.status, 409, 'a key sent per host path isn\'t Admin\'s one-header shape');
+
+    const open = await createKeyAccount(fixture, {
+      kind: 'mcp', url: 'https://mcp.open.example/mcp', transport: 'streamable-http', authMode: 'none',
+      headerNames: [], discoveredTools: [], allowedTools: [],
+    });
+    const keyed = await putSettings(fixture.app, open.id, {
+      expectedRevision: open.revision, label: 'Open', mcp: { keyHeader: 'x-api-key', keyPrefix: '' },
+    });
+    assert.equal(keyed.status, 409, 'an open server has no key header to change');
+
+    const reviewed = await createKeyAccount(fixture, {
+      kind: 'mcp', url: 'https://bugsnag.mcp.smartbear.com/mcp', transport: 'streamable-http', authMode: 'oauth',
+      headerNames: [], discoveredTools: [], allowedTools: [], toolAccessMode: 'review', presetId: 'bugsnag',
+    } as ConnectionAccountPolicy);
+    const guide = await putSettings(fixture.app, reviewed.id, { expectedRevision: reviewed.revision, label: 'BugSnag', guide: 'Triage first.' });
+    assert.equal(guide.status, 409, 'a reviewed connector changes only through its review');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 test('a Member keys their personal account but not a Team account', async () => {
   const member: AuthPrincipal = {
     ...keyOwner, userId: 'user_key_member', membershipId: 'membership_key_member', role: 'member',

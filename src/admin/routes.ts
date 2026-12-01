@@ -9,7 +9,7 @@ import {
 import { ChannelDirectoryCache } from '../slack/channel-directory-cache.ts';
 import { apiOAuthLifecycleDependencies } from '../connections/api-oauth-lifecycle.ts';
 import { mcpOAuthLifecycleDependencies } from '../connections/mcp-oauth-lifecycle.ts';
-import { checkConnection, connectionCheckUrl, type ConnectionCheckOptions } from '../connections/connection-check.ts';
+import { checkConnection, checkSendsNothing, connectionCheckUrl, type ConnectionCheckOptions } from '../connections/connection-check.ts';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { Hono, type Context, type Next } from 'hono';
@@ -9586,6 +9586,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (typedKey) {
         const telemetry = productTelemetry(c);
         const keys = await import('./connection-key-replacement.ts');
+        // The connection exists now, so a key save that fails answers with it, never as if nothing were created.
         const saved = await keys.saveAwaitedKey({
           stores: {
             config: store(c),
@@ -9599,10 +9600,17 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           ...(policy.kind === 'api' && parsed.output.checkPath !== undefined ? { checkPath: parsed.output.checkPath } : {}),
           ...(options.connectionCheck ? { connectionCheck: options.connectionCheck } : {}),
           discoverMcp,
+        }).catch((error: unknown) => {
+          console.error('[chickpea] Admin create saved the connection but not its key:', error instanceof Error ? error.name : 'unknown');
+          return undefined;
         });
-        account = saved.account;
-        if (saved.kind === 'pending') {
-          keyNotInUse = { reason: saved.reason.code, message: `${keys.KEY_SAVED_NOT_IN_USE} ${saved.reason.summary}` };
+        if (!saved) {
+          keyNotInUse = { reason: 'not_saved', message: 'Chickpea saved the connection, but not its key. Enter it with Set up on its row.' };
+        } else {
+          account = saved.account;
+          if (saved.kind === 'pending') {
+            keyNotInUse = { reason: saved.reason.code, message: `${keys.KEY_SAVED_NOT_IN_USE} ${saved.reason.summary}` };
+          }
         }
       }
       const { secretRefId: _secretRefId, ...safeAccount } = account;
@@ -9610,7 +9618,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         account: safeAccount,
         binding,
         ...(check ? { check: { kind: check.kind, ...(check.status === undefined ? {} : { status: check.status }) } } : {}),
-        ...(typedKey && policy.kind === 'api' && !keyNotInUse ? { check: { kind: 'ok' } } : {}),
+        ...(typedKey && policy.kind === 'api' && !keyNotInUse
+          ? { check: { kind: checkSendsNothing(policy) ? 'inconclusive' : 'ok' } } : {}),
         ...(keyNotInUse ? { keyNotInUse } : {}),
       }, 201);
     } catch (error) {
@@ -9736,9 +9745,16 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const { principal, account, binding } = await managedConnectionAccount(c, agentId, c.req.param('connectionAccountId'));
       const { policy } = account;
       const custom = (policy.kind === 'api' || policy.kind === 'mcp') && !policy.presetId;
+      // A custom API's key settings are Admin's to edit only while one header carries one key to every host and path.
+      const oneHeader = policy.kind === 'api' && policy.authMode === 'credential' && !policy.keySending && !policy.hostPaths;
+      const keyedServer = policy.kind === 'mcp' && policy.authMode !== 'oauth' &&
+        (policy.authMode === 'bearer' || policy.credentialHeaderName !== undefined);
+      // A reviewed connector (Meta Ads, BugSnag) changes only through its own review, as the management service holds it.
       if (!binding || !isNativeAccount(account) || account.lifecycle === 'revoked' ||
-          (api && !(custom && policy.kind === 'api' && policy.authMode === 'credential')) ||
-          (mcp && !(custom && policy.kind === 'mcp' && policy.authMode !== 'oauth')) ||
+          (policy.kind === 'mcp' && isMcpToolReviewRequired(policy)) ||
+          (api && !(custom && oneHeader)) ||
+          (mcp && !(custom && keyedServer)) ||
+          // A catalog API takes a read path too, as update_connection's checkPath does; the path stays inside it.
           (checkPath !== undefined && !(policy.kind === 'api' && policy.authMode === 'credential'))) {
         return c.json({ error: 'connection_edit_unavailable', message: 'This connection can\'t change these settings.' }, 409);
       }
@@ -9754,7 +9770,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const lane = account.policy.kind === 'api' ? 'api' : 'mcp';
       const id = resolveAgentConnectionId(connections, lane, account.id);
       if (id === undefined) throw new AuthorizationError();
-      const named = { displayName: label, guide: guide ?? '' };
+      // An absent guide keeps the stored one; an empty one removes it.
+      const named = { displayName: label, ...(guide === undefined ? {} : { guide }) };
       // The write rules name a connection by its id, which is the account's own id when two share a provider.
       const refused = (problem: string) => invalidRequest(c, problem.replace(`Connection ${id} `, `${label} `));
       let desired: Parameters<typeof agentConnectionWrites>[1];
