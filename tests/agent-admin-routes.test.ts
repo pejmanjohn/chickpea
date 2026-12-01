@@ -8930,6 +8930,45 @@ test('Admin\'s edit of how a custom API sends its key checks the saved key first
   }
 });
 
+test('Admin\'s edit checks the saved key at the address the person names, and only inside the connection', async () => {
+  const fixture = harness();
+  const billing = (request: StubbedRequest) => new URL(request.url).pathname !== '/v1/invoices'
+    ? Response.json({ message: 'no route' }, { status: 404 })
+    : request.headers.get('authorization') === 'Bearer sk-live'
+      ? Response.json({ invoices: [] })
+      : Response.json({ message: 'invalid token' }, { status: 401 });
+  try {
+    await seedKeyAgent(fixture);
+    const working = await createKeyAccount(fixture, keyedApiPolicy, { credential: 'sk-live' });
+    const edit = (checkPath: string) => putSettings(fixture.app, working.id, {
+      expectedRevision: working.revision, label: 'Billing', checkPath,
+      api: {
+        allowedHosts: ['billing.example.test'], pathPrefixes: ['/v1'], headerName: 'Authorization',
+        headerValuePrefix: 'Bearer ', allowedMethods: ['GET'],
+      },
+    });
+    for (const [path, status] of [['/v2/invoices', 422], ['/v1/missing', 422]] as const) {
+      const refused = await withConnectionNetwork(billing, async (requests) => {
+        const response = await edit(path);
+        assert.deepEqual(requests.map(({ url }) => url), path.startsWith('/v1') ? [`https://billing.example.test${path}`] : [],
+          'the key goes nowhere outside the connection');
+        return response;
+      });
+      assert.equal(refused.status, status);
+      assert.deepEqual(await storedAccount(fixture, working.id), working, 'nothing changed');
+    }
+    const named = await withConnectionNetwork(billing, async () => edit('/v1/invoices'));
+    assert.equal(named.status, 200, await named.clone().text());
+    assert.equal((await named.json() as { keyCheck: string }).keyCheck, 'works');
+    const after = await storedAccount(fixture, working.id);
+    assert.deepEqual(after.policy.kind === 'api' ? [after.lifecycle, after.policy.checkRequest] : [],
+      ['ready', { method: 'GET', path: '/v1/invoices' }]);
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 test('Admin\'s edit of an MCP server\'s key header checks the saved key with the new header', async () => {
   const fixture = harness(undefined, {
     discoverMcp: async ({ headers }) => {
