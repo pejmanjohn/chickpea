@@ -52,6 +52,7 @@ import {
   serializeCurrentRequestEnvelope,
 } from '../src/memory/tool-policy.ts';
 import { slackPresentationIntentCapability } from '../src/slack/presentation-intent.ts';
+import { useDeploymentKeyring } from './helpers/deployment-keyring.ts';
 import { installStubMcpServer, type StubMcpServer } from './helpers/stub-mcp-server.ts';
 import {
   API_ACCOUNT,
@@ -436,7 +437,8 @@ test('a GET or HEAD that overrides its method never resolves a connection, on a 
   }
 });
 
-test("a test run's connection scopes allow only reads, so a POST is refused with readsOnly forced off", async () => {
+test("a test run's connection scopes allow only reads, so a POST is refused with readsOnly forced off", async (t) => {
+  useDeploymentKeyring(t);
   await withTestRunLane(async (lane) => {
     await saveConnectionAccountSecret(`secret_${API_ACCOUNT}`, 'sk-orders');
     const testRun = await testPlan(lane);

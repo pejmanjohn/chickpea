@@ -72,28 +72,29 @@ function connectionSecretContextId(settingKey: string): string {
 }
 
 export interface ConnectionSecretCustody {
-  /** The deployment keyring, loaded on first use: a path that touches no connection secret never needs it. */
+  /** The deployment keyring, loaded at each use: a path that touches no connection secret never needs it. */
   keyring(): CredentialKeyring;
   /** Under installation tenancy, the installation each secret is bound to, so a copied row does not open. */
   installationId(): string | undefined;
 }
 
-/** Custody for the stores `env` reaches. `keyring` replaces the deployment's, for tests. */
+/**
+ * Custody for the stores `env` reaches. The keyring is read at each use, as
+ * the deployment's other readers do, so a Node key rotation reaches a store
+ * the process keeps. `keyring` replaces the deployment's, for tests.
+ */
 export function connectionSecretCustody(
   env: PlatformEnv | undefined,
   keyring?: CredentialKeyring,
 ): ConnectionSecretCustody {
-  let loaded = keyring;
   return {
     keyring() {
-      if (!loaded) {
-        try {
-          loaded = loadCredentialKeyring(env);
-        } catch (cause) {
-          throw new ConnectionSecretKeyringUnavailableError(cause);
-        }
+      if (keyring) return keyring;
+      try {
+        return loadCredentialKeyring(env);
+      } catch (cause) {
+        throw new ConnectionSecretKeyringUnavailableError(cause);
       }
-      return loaded;
     },
     installationId: () => requireInstallationScope(env)?.installationId,
   };
@@ -148,7 +149,9 @@ export class ConnectionSecretSettingsStore implements CustodySettingsStore {
 
   async getSetting(key: string): Promise<string | undefined> {
     if (!isConnectionSecretSettingKey(key)) return this.inner.getSetting(key);
-    return (await this.readSecret(key)).value;
+    const encrypted = await this.readEncrypted(key);
+    if (encrypted) return encrypted.value;
+    return await this.inner.getSetting(key) ?? (await this.readEncrypted(key))?.value;
   }
 
   /** Plaintext keys come from one snapshot; each secret is read beside it. */
@@ -158,7 +161,13 @@ export class ConnectionSecretSettingsStore implements CustodySettingsStore {
       this.inner.getSettings(keys),
       Promise.all(keys.map((key) => isConnectionSecretSettingKey(key) ? this.readEncrypted(key) : undefined)),
     ]);
-    return values.map((value, index) => secrets[index] ? secrets[index].value : value);
+    return Promise.all(values.map(async (value, index) => {
+      const key = keys[index]!;
+      if (secrets[index]) return secrets[index].value;
+      if (value !== undefined || !isConnectionSecretSettingKey(key)) return value;
+      // Read again: a replace that committed between the two reads moved it from one form to the other.
+      return (await this.readEncrypted(key))?.value;
+    }));
   }
 
   async setSetting(key: string, value: string): Promise<void> {
@@ -275,8 +284,14 @@ export class ConnectionSecretSettingsStore implements CustodySettingsStore {
     };
   }
 
+  /**
+   * Both forms for a fence. The plaintext row is read first: a replace removes
+   * it and adds the revision in one transaction, so a read that misses the row
+   * then finds the revision. Any pair is safe here, since the patch fences both.
+   */
   private async readSecret(key: string): Promise<StoredSecret> {
-    const [encrypted, plaintext] = await Promise.all([this.readEncrypted(key), this.inner.getSetting(key)]);
+    const plaintext = await this.inner.getSetting(key);
+    const encrypted = await this.readEncrypted(key);
     return encrypted
       ? { value: encrypted.value, revision: encrypted.revision, plaintext: plaintext ?? null }
       : { value: plaintext, revision: null, plaintext: plaintext ?? null };
