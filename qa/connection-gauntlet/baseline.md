@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 7 | 8 | 6 | 18 | 0 | 2 |
-| slack | 24 | 2 | 8 | 5 | 0 | 2 |
-| mcp | 26 | 4 | 6 | 5 | 0 | 0 |
-| all | 57 | 14 | 20 | 28 | 0 | 4 |
+| admin | 7 | 8 | 6 | 18 | 0 | 5 |
+| slack | 27 | 2 | 8 | 5 | 0 | 2 |
+| mcp | 29 | 4 | 6 | 5 | 0 | 0 |
+| all | 63 | 14 | 20 | 28 | 0 | 7 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -92,6 +92,15 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | rest-login-page-200 | admin | fail | connected | ok | (Admin saves it and shows no message.) |
 | rest-login-page-200 | slack | fail | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/login-page/v1/me found ok.) |
 | rest-login-page-200 | mcp | fail | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| rest-key-revoked-later | admin | n/a | saved_unverified | path_not_found | (Admin saves it and shows no message.) |
+| rest-key-revoked-later | slack | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
+| rest-key-revoked-later | mcp | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
+| mcp-key-revoked-later | admin | n/a | n/a | - | Admin's door runs at engine level here and stores no connection to revoke. |
+| mcp-key-revoked-later | slack | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
+| mcp-key-revoked-later | mcp | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
+| mcp-header-key-revoked-later | admin | n/a | unsupported | - | Admin's custom MCP form has no header field; only OAuth, Bearer token or None (assets/admin-ui/admin.js). |
+| mcp-header-key-revoked-later | slack | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
+| mcp-header-key-revoked-later | mcp | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
 | inspect-mcp-open | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
 | inspect-mcp-open | slack | pass | inspected | mcp/streamable-http/none | (inspect_connection: mcp/streamable-http/none. 2 tools listed without a key.) |
 | inspect-mcp-open | mcp | pass | inspected | mcp/streamable-http/none | (inspect_connection: mcp/streamable-http/none. 2 tools listed without a key.) |

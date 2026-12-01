@@ -106,6 +106,14 @@ test('an upgrade keeps the host answer release and its hold an installation set'
   const { vars } = overlayInstallation(config, installation, { worker: 'custom', profile: 'core' });
   assert.deepEqual([vars.CHICKPEA_SLACK_ANSWER_RELEASE, vars.CHICKPEA_SLACK_ANSWER_RELEASE_CHARS], ['host', '600']);
 });
+// Defect caught: an upgrade that refuses, or drops, an installation's connection health actions.
+test('an upgrade keeps the connection health actions an installation set', () => {
+  const remote: any = fixture();
+  remote.bindings.push({ name: 'CHICKPEA_CONNECTION_HEALTH_ACTIONS', type: 'plain_text', text: 'act' });
+  const installation = validateInstallation(remote);
+  const config = { name: 'custom', vars: { CHICKPEA_APP_VERSION: '0.1.1', CHICKPEA_SOURCE_COMMIT: 'b'.repeat(40) }, d1_databases: [{ binding: 'AUTH_DB', database_name: 'auth', database_id: '' }], durable_objects: { bindings: [{ name: 'TAG_STATE', class_name: 'TagStateStore' }] }, ai: { binding: 'AI' }, assets: { binding: 'ASSETS' }, version_metadata: { binding: 'CF_VERSION_METADATA' } };
+  assert.equal(overlayInstallation(config, installation, { worker: 'custom', profile: 'core' }).vars.CHICKPEA_CONNECTION_HEALTH_ACTIONS, 'act');
+});
 // Defect caught: an upgrade that refuses, or drops, an installation's Anthropic tool result clearing or one of its settings.
 test('an upgrade keeps the Anthropic tool result clearing and its settings an installation set', () => {
   const remote: any = fixture();

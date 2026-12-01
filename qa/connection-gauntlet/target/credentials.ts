@@ -8,6 +8,8 @@ export const GAUNTLET = {
   key: 'gauntlet_fake_key_7d1c0b9a8e6f5d4c',
   /** A key the target treats as revoked. */
   revokedKey: 'gauntlet_fake_revoked_3a2b1c0d9e8f',
+  /** The key that replaces `key` on the revocable shapes once the target revokes it. */
+  rotatedKey: 'gauntlet_fake_rotated_4c3b2a1f0e9d',
   /** Basic `user:pass`. */
   username: 'gauntlet-fake-user',
   password: 'gauntlet_fake_password_5e4d3c2b',
@@ -23,7 +25,7 @@ export const GAUNTLET = {
   authorizationCode: 'gauntlet_fake_code_0c9b8a7f',
   /** The secret a secret-bearing MCP URL carries in its path. */
   urlSecret: 'gauntlet_fake_url_secret_2f1e0d9c',
-  /** Guards the target's drift switch so a stray request cannot flip it. */
+  /** Guards the target's drift and revoke switches so a stray request cannot flip them. */
   controlToken: 'gauntlet_fake_control_8a7b6c5d',
 } as const;
 

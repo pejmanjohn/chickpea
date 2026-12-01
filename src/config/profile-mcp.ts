@@ -25,7 +25,7 @@ import {
   reviewedMetaAdsTools,
   sanitizeMetaAdsAccountHelperResponse,
 } from './meta-ads-response.ts';
-import { McpConnectionChangedError } from './mcp-errors.ts';
+import { McpConnectionChangedError, McpCredentialRejectedError } from './mcp-errors.ts';
 import { createMcpToolsListFilter, type ToolsRewrite } from './mcp-tools-list.ts';
 import { assertMetaAdsWriteAccountOwnership, META_ADS_OWNERSHIP_ORIGIN } from './meta-ads-write-guard.ts';
 import { META_ADS_OAUTH_MANAGEMENT_SCOPE } from './mcp-oauth-clients.ts';
@@ -203,8 +203,20 @@ export function resolveRuntimePlanMcpConnections(
     readsOnly?: boolean;
     /** Tests only. */
     createGuardedFetch?: typeof createMcpGuardedFetch;
+    /**
+     * A saved key got a 401: what the turn should read instead of the
+     * server's answer, when Chickpea acted on it. Defaults to the connection
+     * health check for an account-backed turn.
+     */
+    onCredentialRejected?: (connectionAccountId: string, env: PlatformEnv | undefined) => Promise<string | undefined>;
   } = {},
 ): McpConnectionDefinition[] {
+  const onCredentialRejected = options.onCredentialRejected ?? (accountContext
+    ? async (connectionAccountId: string, env: PlatformEnv | undefined) =>
+      (await import('../connections/connection-health.ts')).noteForRejectedCredential(
+        { ...accountContext, agentId: profileId, connectionAccountId }, env,
+      )
+    : undefined);
   return declarations.flatMap((declaration) => {
     const allowedTools = runtimeAllowedToolsForDeclaration(declaration);
     if (allowedTools.length === 0) return [];
@@ -321,6 +333,10 @@ export function resolveRuntimePlanMcpConnections(
       if (response.status === 401 && declaration.authMode === 'oauth') {
         rejectedAccessToken = presentedBearerToken(headers);
       }
+      if (response.status === 401 && onCredentialRejected && sendsSavedKey(server)) {
+        const note = await onCredentialRejected(server.id, env).catch(() => undefined);
+        if (note) throw new McpCredentialRejectedError(note);
+      }
       const advertised = readAnswer ? await readAnswer(response) : response;
       if (!invocation || !isMetaAdsMcpConnection(server)) {
         return advertised;
@@ -379,6 +395,12 @@ export function resolveRuntimePlanMcpConnections(
           }),
     };
   });
+}
+
+/** A key of the connection's own that Chickpea sent: a bearer, or a required credential header. */
+function sendsSavedKey(server: McpConnectionConfig): boolean {
+  return server.authMode !== 'oauth' && (server.authMode === 'bearer' ||
+    (server.credentialHeaderName !== undefined && server.credentialOptional !== true));
 }
 
 function runtimeMcpDeclarationStillAllowed(

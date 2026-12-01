@@ -4,12 +4,13 @@ import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
 import type { AgentConnectionBinding, ConnectionAccount } from '../config/types.ts';
+import { resumeSchedulesForReadyAccount } from '../connections/store.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import type { ProductTelemetryEventInput } from '../telemetry/events.ts';
 
 /** The stores a connection credential is written through. */
 export interface ConnectionCredentialStores {
-  config: Pick<ConfigStore, 'putConnectionAccount'>;
+  config: ConfigStore;
   settings: SettingsStore;
   platformEnv?: PlatformEnv | undefined;
   productTelemetry?: ProductTelemetryCapture | undefined;
@@ -22,7 +23,10 @@ interface ConnectionEntry {
   binding: AgentConnectionBinding;
 }
 
-/** Mark an account ready, fenced on the revision it was read at. */
+/**
+ * Mark an account ready, fenced on the revision it was read at. An account
+ * that was not ready gets back the schedules its demotion paused.
+ */
 export async function markConnectionAccountReady(
   stores: Pick<ConnectionCredentialStores, 'config' | 'productTelemetry'>,
   { account, binding }: ConnectionEntry,
@@ -44,6 +48,7 @@ export async function markConnectionAccountReady(
       surface,
     });
   }
+  if (account.lifecycle !== 'ready') await resumeSchedulesForReadyAccount(stores.config, ready.id);
   return ready;
 }
 

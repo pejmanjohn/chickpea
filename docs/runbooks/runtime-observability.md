@@ -1058,6 +1058,38 @@ last renewed; a `rejected` line with a large `tokenAgeMs` after a quiet period
 points to an expired refresh token. An account that was reconnected or renewed
 concurrently is never demoted by a late report.
 
+### Static keys a service stops accepting
+
+A turn that gets a 401 from an API connection's key (`connection_request`) or
+an account-backed MCP server's key (a bearer, or a required credential header)
+runs one confirming check with the saved key: the connection's own check, at
+most once per account per five minutes in each isolate. Only a 401 from that
+check confirms. OAuth and optional keys never take this path. In record mode
+the failing request does not wait for the check; in act mode it waits at most
+10 seconds. A slower check still demotes and sends the DM, but that turn reads
+no note.
+
+`CHICKPEA_CONNECTION_HEALTH_ACTIONS` decides what a confirmed rejection does.
+Unset, or any value but `act`, logs it and changes nothing. `act` moves the
+account to Needs attention, pauses its dependent schedules, and sends one Slack
+DM, with a Replace key button to the Agent's Connections tab in Admin, to the
+personal connection's owner, the team connection's creator while an Owner or
+Admin, or else the workspace Owners. Saving a new key in Admin, on a setup page,
+or in Slack makes the account ready and resumes those schedules.
+
+| `event` | Emitted | Fields |
+| --- | --- | --- |
+| `chickpea.connection_health.key_rejected` | Once per confirming check that got 401 | `workspaceId`, `agentId`, `connectionAccountId`, `connection` (`api`, `mcp`), `checkedAt` (`tools_list`, `path`, or `prefix` when an API check could only GET the connection's bare first path prefix; logged only when the check got an HTTP answer), `code` (`key_rejected`, or `needs_sign_in` when an MCP server's 401 now asks for a sign-in), `status` (401), `mode` (`record`, `act`), `action` (`would_demote` in record mode; `demoted`, or `superseded` when another write changed the account first), `schedules` (paused, or that act would pause), in act mode `asked` (`person`, `owners`, `nobody`), and `schedulePause: failed` when the account was demoted but pausing its schedules failed |
+| `chickpea.connection_health.unconfirmed` | Once per confirming check that did not get 401; nothing changes | `workspaceId`, `agentId`, `connectionAccountId`, `connection`, `code` (the check's reason code, or `ok`), `status` and `checkedAt` when the check got an HTTP answer, `mode` |
+| `chickpea.connection_health.failed` | When the confirming check could not run; nothing changes | `connectionAccountId`, `error` (the error's name) |
+| `chickpea.connection.schedule_resume_deferred` | When a key or sign-in made an account ready but its paused schedules could not be resumed; the next ready transition resumes them | `connectionAccountId` |
+
+In record mode, compare `key_rejected` with `unconfirmed` lines to see how
+often a turn's 401 is a dead key rather than one endpoint refusing it. Some
+services answer 401 at their bare prefix whatever the key, so a `key_rejected`
+line with `checkedAt: prefix` is weaker evidence than one with `path`. Keep
+`act` off until API connections check a stored read path.
+
 The keep-alive sweep runs as its own scheduled duty, alongside Work
 maintenance rather than inside it, and renews any credential with a refresh token and an expiring
 access token once it has gone eight hours without renewal, including while the

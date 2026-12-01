@@ -381,6 +381,7 @@ export class ConnectionAccountService {
       throw error;
     }
     this.captureConnectionReady(account.lifecycle, ready, binding);
+    await resumeSchedulesForReadyAccount(this.dependencies.config, ready.id);
     return ready;
   }
 
@@ -2088,18 +2089,73 @@ export async function markConnectionAccountNeedsAttention(
   config: ConfigStore,
   account: ConnectionAccount,
 ): Promise<boolean> {
+  const demoted = await demoteConnectionAccount(config, account);
+  if (demoted?.pauseFailed) throw demoted.pauseFailed.error;
+  return demoted !== undefined;
+}
+
+/**
+ * Demote one exact account revision and pause work that depends on it.
+ * Returns how many active schedules it paused, or undefined when another
+ * write changed the account first and nothing was demoted. A pause that
+ * fails after the demotion landed is returned, not thrown.
+ */
+export async function demoteConnectionAccount(
+  config: ConfigStore,
+  account: ConnectionAccount,
+): Promise<{ pausedSchedules: number; pauseFailed?: { error: unknown } } | undefined> {
+  const index = await demotionScheduleIndex(config, account);
+  if (!await putConnectionAccountIfCurrent(
+    config, { ...account, lifecycle: 'needs_attention' }, account.revision,
+  )) return undefined;
+  try {
+    return { pausedSchedules: await pauseDependentSchedules(config, account.id, index) };
+  } catch (error) {
+    return { pausedSchedules: 0, pauseFailed: { error } };
+  }
+}
+
+/** How many active schedules demoting this account would pause, changing nothing. */
+export async function countSchedulesPausedByDemotion(
+  config: ConfigStore,
+  account: ConnectionAccount,
+): Promise<number> {
+  const index = await demotionScheduleIndex(config, account);
+  return [...index.pausableScheduleIdsByConnection.get(account.id) ?? []]
+    .filter((scheduleId) => index.schedules.get(scheduleId)?.state === 'active').length;
+}
+
+/**
+ * Resume the schedules a demotion of this account paused, once a new key or
+ * sign-in made it ready. The credential is saved either way, so a failure is
+ * logged and left for the next ready transition to finish.
+ */
+export async function resumeSchedulesForReadyAccount(
+  config: ConfigStore,
+  connectionAccountId: string,
+): Promise<void> {
+  try {
+    await resumeDependentSchedules(config, connectionAccountId);
+  } catch {
+    console.warn(JSON.stringify({
+      event: 'chickpea.connection.schedule_resume_deferred',
+      connectionAccountId,
+    }));
+  }
+}
+
+/** The schedule index as it stands while the account is still usable. */
+async function demotionScheduleIndex(
+  config: ConfigStore,
+  account: ConnectionAccount,
+): Promise<ConnectionScheduleIndex> {
   const workspaceAccounts = await config.listConnectionAccounts(account.workspaceId);
-  const index = await buildConnectionScheduleIndex(config, new Map([[
+  return buildConnectionScheduleIndex(config, new Map([[
     account.workspaceId,
     workspaceAccounts.map((candidate) => candidate.id === account.id
       ? { ...candidate, lifecycle: 'ready' as const }
       : candidate),
   ]]));
-  if (!await putConnectionAccountIfCurrent(
-    config, { ...account, lifecycle: 'needs_attention' }, account.revision,
-  )) return false;
-  await pauseDependentSchedules(config, account.id, index);
-  return true;
 }
 
 /** A provider cancellation may demote only the pending MCP attempt it consumed. */
