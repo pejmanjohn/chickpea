@@ -264,7 +264,10 @@ async function slackRequestSetup(
   return { setupOperationId: outcome.setupOperationId, ...(outcome.setupUrl ? { url: outcome.setupUrl } : {}) };
 }
 
-/** What Slack's Add key form shows after the key is checked (src/slack/ui/key-card.ts). */
+/**
+ * What Slack's Add key form shows after the key is checked (src/slack/ui/key-card.ts).
+ * A rejected or unconfirmed key also wakes the Agent with the check's reason, so its code is the reason's.
+ */
 function fromSlackForm(outcome: SlackFormKeyOutcome, url: string): Cell {
   const host = new URL(url).host;
   switch (outcome.kind) {
@@ -273,9 +276,9 @@ function fromSlackForm(outcome: SlackFormKeyOutcome, url: string): Cell {
         ? { outcome: 'connected', code: 'ok', sentence: '(Add key form: added.)' }
         : { outcome: 'saved_unverified', code: outcome.check, sentence: '(Add key form: added, with a warning.)' };
     case 'rejected':
-      return { outcome: 'refused', code: 'key_rejected', sentence: `${host} rejected the key for ${NAME}, so it wasn't saved.` };
+      return { outcome: 'refused', code: outcome.reason.code, sentence: `${host} rejected the key for ${NAME}, so it wasn't saved.` };
     case 'unconfirmed':
-      return { outcome: 'refused', code: outcome.check, sentence: `${host} didn't confirm the key for ${NAME}, so it wasn't saved.` };
+      return { outcome: 'refused', code: outcome.reason.code, sentence: `${host} didn't confirm the key for ${NAME}, so it wasn't saved.` };
     default:
       return { outcome: 'refused', code: outcome.kind, sentence: `That key wasn't saved. Try again, or ask ${NAME} for help.` };
   }

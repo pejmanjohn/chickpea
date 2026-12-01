@@ -5,9 +5,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
 | admin | 6 | 8 | 7 | 6 | 0 | 2 |
-| slack | 10 | 3 | 9 | 5 | 0 | 2 |
-| mcp | 11 | 5 | 7 | 6 | 0 | 0 |
-| all | 27 | 16 | 23 | 17 | 0 | 4 |
+| slack | 11 | 2 | 9 | 5 | 0 | 2 |
+| mcp | 12 | 4 | 7 | 6 | 0 | 0 |
+| all | 29 | 14 | 23 | 17 | 0 | 4 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -33,11 +33,11 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-oauth-legacy | slack | fail | refused | oauth_discovery_failed | Setup did not complete. Try again. |
 | mcp-oauth-legacy | mcp | fail | refused | oauth_discovery_failed | Setup did not complete. Try again. [get_setup_status: status="failed"] |
 | mcp-oauth-as-key | admin | partial | refused | key_rejected | The MCP server rejected the connection. Check the token or headers. |
-| mcp-oauth-as-key | slack | partial | refused | key_rejected | gauntlet.chickpea-qa.example rejected the key for Gauntlet, so it wasn't saved. |
-| mcp-oauth-as-key | mcp | partial | refused | key_rejected | gauntlet.chickpea-qa.example rejected this key. Check that you copied the whole key, then try again. [get_setup_status: status="failed"] |
+| mcp-oauth-as-key | slack | pass | refused | needs_sign_in | gauntlet.chickpea-qa.example rejected the key for Gauntlet, so it wasn't saved. |
+| mcp-oauth-as-key | mcp | pass | refused | needs_sign_in | gauntlet.chickpea-qa.example asked for a sign-in and didn't accept this key. If this service also takes keys, check that you copied the whole key. Otherwise, ask the Agent or coding agent that sent this link to set it up with a sign-in instead. [get_setup_status: status="failed"] |
 | mcp-insufficient-scope | admin | partial | refused | not_permitted | The MCP server rejected the connection. Check the token or headers. |
 | mcp-insufficient-scope | slack | partial | refused | not_saved | That key wasn't saved. Try again, or ask Gauntlet for help. |
-| mcp-insufficient-scope | mcp | partial | refused | setup_failed | Setup did not complete. Secret fields were cleared; follow the steps and try again. [get_setup_status: status="failed"] |
+| mcp-insufficient-scope | mcp | partial | refused | not_permitted | gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again. [get_setup_status: status="failed"] |
 | mcp-drift | admin | partial | connected | no_relist | No admin action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
 | mcp-drift | slack | partial | connected | no_relist | No slack action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
 | mcp-drift | mcp | partial | connected | no_relist | No mcp action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |

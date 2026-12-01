@@ -326,9 +326,19 @@ test('draft mode tries the key and hosts the requester typed, one GET each, and 
         check: {
           kind: 'key_rejected', url: 'https://api.statusboard.example/v2/incidents', status: 401,
           detail: '{"error":"Send your API key in the X-Api-Key header."}',
+          reason: {
+            code: 'key_rejected',
+            summary: 'api.statusboard.example rejected this key.',
+            evidence: {
+              status: 401,
+              host: 'api.statusboard.example',
+              excerpt: '{"error":"Send your API key in the X-Api-Key header."}',
+            },
+            nextStep: 'api.statusboard.example answered 401. Check the auth header and value prefix against the service\'s docs; if they match, ask the person whether the key is for the right account and environment, and for a working key if not.',
+          },
         },
         triesLeft: 7,
-      }, 'the service\'s own answer comes back so the model can read which header it wants');
+      }, 'the service\'s own answer comes back so the model can read which header it wants, with the reason and next step');
       const header = ok<TryConnectionResult>(await f.slack('try_connection', { draft: DRAFT, key: KEY, path: INCIDENTS }, TYPED));
       assert.deepEqual(header.check, { kind: 'ok', url: 'https://api.statusboard.example/v2/incidents', status: 200 });
       assert.deepEqual(requests.map(({ url, method, headers }) => [url, method, headers.get('x-api-key'), headers.get('authorization')]), [

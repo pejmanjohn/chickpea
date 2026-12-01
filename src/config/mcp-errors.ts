@@ -29,6 +29,53 @@ export class McpConnectionChangedError extends Error {}
 /** Chickpea could not narrow a tool listing to the Agent's tools. */
 export class McpToolsListRefusedError extends Error {}
 
+/** The headers of an MCP server's failing HTTP answer that say why. Never its body. */
+export interface McpHttpAnswer {
+  status: number;
+  wwwAuthenticate?: string;
+  retryAfter?: string;
+}
+
+/** How far discovery got before it failed, and the server's last failing HTTP answer. */
+export interface McpDiscoveryEvidence {
+  /** `connect` until initialize finished; `list` once tools/list began. */
+  stage: 'connect' | 'list';
+  answer?: McpHttpAnswer;
+}
+
+const MAX_ANSWER_HEADER_CHARS = 2_048;
+const discoveryEvidence = new WeakMap<object, McpDiscoveryEvidence>();
+
+/**
+ * The failing answer's status and its reason headers, bounded. A challenge
+ * that echoes a value Chickpea sent, such as the key, is dropped whole.
+ */
+export function mcpHttpAnswer(
+  response: Pick<Response, 'status' | 'headers'>,
+  sent: Readonly<Record<string, string>> = {},
+): McpHttpAnswer {
+  const header = (name: string) => response.headers.get(name)?.slice(0, MAX_ANSWER_HEADER_CHARS);
+  const challenge = header('www-authenticate');
+  const echoed = challenge !== undefined && Object.values(sent).some((value) =>
+    [value, ...value.split(/\s+/)].some((part) => part.length >= 8 && challenge.includes(part)));
+  const wwwAuthenticate = echoed ? undefined : challenge;
+  const retryAfter = header('retry-after');
+  return {
+    status: response.status,
+    ...(wwwAuthenticate ? { wwwAuthenticate } : {}),
+    ...(retryAfter ? { retryAfter } : {}),
+  };
+}
+
+/** Attach what discovery saw to the error it throws, leaving the error itself unchanged. */
+export function noteMcpDiscoveryEvidence(error: unknown, evidence: McpDiscoveryEvidence): void {
+  if (typeof error === 'object' && error !== null) discoveryEvidence.set(error, evidence);
+}
+
+export function mcpDiscoveryEvidence(error: unknown): McpDiscoveryEvidence | undefined {
+  return typeof error === 'object' && error !== null ? discoveryEvidence.get(error) : undefined;
+}
+
 export function classifyMcpError(err: unknown): McpErrorCode {
   const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
   if (message.includes('blocked url')) return 'blocked_url';
