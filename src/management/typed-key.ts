@@ -4,9 +4,9 @@
  */
 import type { ConnectionAccount, PendingConnectionKey } from '../config/types.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
+import { saveKeyWhereChecked } from './checked-key-write.ts';
 import {
   saveConnectionCredential,
-  saveKeyWhereChecked,
   type ConnectionCredentialStores,
   type ConnectionEntry,
   type ConnectionReadySurface,

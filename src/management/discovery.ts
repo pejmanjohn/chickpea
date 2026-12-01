@@ -333,28 +333,25 @@ export async function saveManagedConnectionKey(
   if (check.kind !== 'ok') throw new ConnectionKeyRefusedError(check, undefined, ready);
   // The path that showed the key works becomes the connection's check, which every later check without a path sends.
   const checkKept = policy.checkRequest?.method === 'GET' && policy.checkRequest.path === input.path;
-  try {
-    await saveConnectionCredential({
-      config: input.config,
-      settings: input.settings,
-      platformEnv: input.env,
-      productTelemetry: input.productTelemetry,
-    }, entry, credential, {
-      ...(checkKept ? {} : { changes: { policy: { ...policy, checkRequest: { method: 'GET', path: input.path } } } }),
-      surface: input.surface,
-      retired: async () => {
-        try {
-          const current = await memberApiConnection(input);
-          return !current || connectionSetupBinding(current) !== connectionSetupBinding(entry);
-        } catch {
-          return undefined;
-        }
-      },
-    });
-  } catch (error) {
-    if (error instanceof ConnectionAccountRevisionConflictError) throw new ManagementError('invalid_request', CONNECTION_CHANGED);
-    throw error;
-  }
+  await saveConnectionCredential({
+    config: input.config,
+    settings: input.settings,
+    platformEnv: input.env,
+    productTelemetry: input.productTelemetry,
+  }, entry, credential, {
+    ...(checkKept ? {} : { changes: { policy: { ...policy, checkRequest: { method: 'GET', path: input.path } } } }),
+    surface: input.surface,
+    retired: async () => {
+      try {
+        const current = await memberApiConnection(input);
+        return !current || connectionSetupBinding(current) !== connectionSetupBinding(entry);
+      } catch {
+        return undefined;
+      }
+    },
+  }).catch((error: unknown) => {
+    throw error instanceof ConnectionAccountRevisionConflictError ? new ManagementError('invalid_request', CONNECTION_CHANGED) : error;
+  });
   return check;
 }
 

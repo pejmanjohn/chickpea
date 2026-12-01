@@ -127,7 +127,7 @@ import {
   type McpConnectionConfig,
 } from '../config/types.ts';
 import type { IdentityStore } from '../identity/types.ts';
-import { markConnectionAccountReady, saveKeyWhereChecked } from './connection-credential.ts';
+import { markConnectionAccountReady } from './connection-credential.ts';
 import type { TypedKeyCheck, TypedKeySave } from './typed-key.ts';
 import type { UsageStore } from '../usage/types.ts';
 import { MANAGED_CONNECTOR_CATALOG, type ManagedConnectorCatalog } from '../connections/catalog/index.ts';
@@ -184,10 +184,8 @@ import {
 import { resolveSlackInstallationExecutionContext } from '../slack/installation-execution.ts';
 import { slackPresentationStatePort } from '../slack/presentation-state-port.ts';
 import {
-  connectionSetupBinding,
   connectionSetupBindingHolds,
   findSetupConnection,
-  isNativeAccount,
   mcpCredentialField,
   setupConnectionTarget,
   type AgentConnectionEntry,
@@ -2289,18 +2287,8 @@ export async function replaceCatalogConnection(input: {
         : prepared.allowedCapabilities,
     });
     if (prepared.credential) {
-      const binding = updatedBinding;
-      const destination = (each: ConnectionAccount) =>
-        isNativeAccount(each) ? connectionSetupBinding({ account: each, binding }) : undefined;
-      const written = destination(updatedAccount);
-      await saveKeyWhereChecked(input, account, prepared.credential, async () => {
-        try {
-          const current = (await input.config.listConnectionAccounts(account.workspaceId)).find(({ id }) => id === account.id);
-          return !current || destination(current) !== written;
-        } catch {
-          return undefined;
-        }
-      });
+      const { saveReplacedCatalogKey } = await import('./checked-key-write.ts');
+      await saveReplacedCatalogKey(input, updatedAccount, updatedBinding, prepared.credential);
     }
   } catch (error) {
     const rollbackErrors: unknown[] = [];
