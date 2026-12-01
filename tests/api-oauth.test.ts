@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { encryptedSettingsStore } from './helpers/connection-secrets.ts';
 import { test } from 'node:test';
 
 import {
@@ -12,11 +13,7 @@ import {
   saveApiOAuthClient,
   startApiOAuthAuthorization,
 } from '../src/config/api-oauth.ts';
-import {
-  SqliteSettingsStore,
-  type SettingsPatch,
-  type SettingsStore,
-} from '../src/config/settings-store.ts';
+import type { SettingsPatch, SettingsStore } from '../src/config/settings-store.ts';
 
 const REF = { agentId: 'agent_google', connectionId: 'google-workspace' };
 const BOUND_REF = {
@@ -97,7 +94,7 @@ function fakeGoogle(options: {
 }
 
 test('Google BYO OAuth keeps client credentials write-only and starts PKCE with offline consent', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   let nonce = 0;
   try {
     await saveApiOAuthClient(
@@ -142,7 +139,7 @@ test('Google BYO OAuth keeps client credentials write-only and starts PKCE with 
 });
 
 test('a transient post-write connection check preserves existing OAuth settings', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   let checks = 0;
   try {
     await saveApiOAuthClient(
@@ -178,7 +175,7 @@ test('a transient post-write connection check preserves existing OAuth settings'
 });
 
 test('Google callback consumes state, stores tokens, and returns only bounded account identity', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const google = fakeGoogle();
   try {
     await saveApiOAuthClient(
@@ -230,7 +227,7 @@ test('Google callback consumes state, stores tokens, and returns only bounded ac
 });
 
 test('Agent API OAuth callback preserves the bound credential namespace', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const google = fakeGoogle();
   try {
     await saveApiOAuthClient(
@@ -275,7 +272,7 @@ test('a bound Agent ref cannot be mistaken for a colliding connection-account se
 });
 
 test('Google callback rejects stale initiating authority before provider exchange', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const google = fakeGoogle();
   let authorityActive = true;
   const authority = {
@@ -331,7 +328,7 @@ test('Google callback rejects stale initiating authority before provider exchang
 });
 
 test('Google callback fails closed for pending state minted before authority binding', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const google = fakeGoogle();
   try {
     await saveApiOAuthClient(
@@ -358,7 +355,7 @@ test('Google callback fails closed for pending state minted before authority bin
 });
 
 test('Google callback rechecks authority after exchange before storing minted tokens', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const google = fakeGoogle();
   let authorityActive = true;
   const authority = {
@@ -403,7 +400,7 @@ test('Google callback rechecks authority after exchange before storing minted to
 async function assertClientReplacementFencesInFlightExchange(
   replacements: Array<{ clientId: string; clientSecret: string }>,
 ): Promise<void> {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   let releaseExchange!: () => void;
   let markExchangeStarted!: () => void;
   const exchangeStarted = new Promise<void>((resolve) => { markExchangeStarted = resolve; });
@@ -473,7 +470,7 @@ test('OAuth client replacement generations fence in-flight exchange ABA races', 
 });
 
 test('OAuth client replacement during identity lookup revokes old tokens and supersedes completion', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   let releaseIdentity!: () => void;
   let markIdentityStarted!: () => void;
   const identityStarted = new Promise<void>((resolve) => { markIdentityStarted = resolve; });
@@ -533,7 +530,7 @@ test('OAuth client replacement during identity lookup revokes old tokens and sup
 });
 
 test('failed Google exchange retains the initiating Agent callback context', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const google = fakeGoogle({ exchangeError: 'invalid_grant' });
   try {
     await saveApiOAuthClient(
@@ -569,7 +566,7 @@ test('failed Google exchange retains the initiating Agent callback context', asy
 });
 
 test('a superseded Agent-owned Google OAuth attempt cannot exchange or replace newer state', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const google = fakeGoogle();
   let currentRevision = 1;
   try {
@@ -621,7 +618,7 @@ test('a superseded Agent-owned Google OAuth attempt cannot exchange or replace n
 });
 
 test('an older Google OAuth start cannot replace a newer pending authorization', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const olderAttemptId = '11111111-1111-4111-8111-111111111111';
   const newerAttemptId = '22222222-2222-4222-8222-222222222222';
   try {
@@ -668,7 +665,7 @@ test('an older Google OAuth start cannot replace a newer pending authorization',
 });
 
 test('a slower Agent-owned Google OAuth callback cannot overwrite newer credentials', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const google = fakeGoogle();
   const olderAttemptId = '11111111-1111-4111-8111-111111111111';
   const newerAttemptId = '22222222-2222-4222-8222-222222222222';
@@ -730,7 +727,7 @@ test('a slower Agent-owned Google OAuth callback cannot overwrite newer credenti
 });
 
 test('expired Google tokens refresh once across concurrent callers and preserve the refresh token', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const google = fakeGoogle({ expiresIn: 1 });
   let now = 1_000_000;
   const dependencies = {
@@ -771,7 +768,7 @@ test('expired Google tokens refresh once across concurrent callers and preserve 
 });
 
 test('an expired refresh lease can be recovered without timing out first', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const google = fakeGoogle({ expiresIn: 1 });
   let now = 1_000_000;
   const dependencies = {
@@ -813,7 +810,7 @@ test('an expired refresh lease can be recovered without timing out first', async
 });
 
 test('an invalid Google refresh grant deletes unusable tokens and requires reauthorization', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const google = fakeGoogle({ expiresIn: 1, refreshError: 'invalid_grant' });
   let now = 1_000_000;
   const reauthorizationRequired: Array<{ ref: typeof REF; provider: 'google' }> = [];
@@ -858,7 +855,7 @@ test('an invalid Google refresh grant deletes unusable tokens and requires reaut
 });
 
 test('an invalid-grant refresh loser returns the token stored by the winning refresher', async () => {
-  const backing = new SqliteSettingsStore(':memory:');
+  const backing = encryptedSettingsStore();
   const tokenKey = apiOAuthSettingKeys(REF)[2];
   let replaceOnDelete = false;
   const settings: SettingsStore = {

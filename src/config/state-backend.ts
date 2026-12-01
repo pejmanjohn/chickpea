@@ -13,12 +13,7 @@ import {
   FreshTagStateStubs,
 } from './cf-state-proxies.ts';
 import { isCloudflareTarget } from './runtime-target.ts';
-import {
-  SqliteSettingsStore,
-  type EncryptedCredentialStore,
-  type ModelCredentialStore,
-  type SettingsStore,
-} from './settings-store.ts';
+import { SqliteSettingsStore, type SettingsStore } from './settings-store.ts';
 import { SqliteAgentSnapshotStore, type AgentSnapshotStore } from './snapshot-store.ts';
 import { buildRuntimeDrainStatus, tagStateStub } from './state-rpc.ts';
 import type { RuntimeDrainStatus } from './state-rpc.ts';
@@ -36,6 +31,11 @@ import type { WorkStore } from '../work/types.ts';
 import { SqliteIdentityStore } from '../identity/store.ts';
 import type { IdentityStore } from '../identity/types.ts';
 import { loadCredentialKeyring } from '../slack/credential-keyring.ts';
+import {
+  connectionSecretCustody,
+  withConnectionSecretCustody,
+  type ConnectionSecretSettingsStore,
+} from './connection-secret-store.ts';
 import type {
   SlackCredentialDependencies,
   SlackCredentialResolutionDependencies,
@@ -91,7 +91,7 @@ let cachedConfigStore: CachedStore<SqliteConfigStore> | undefined;
 let cachedIdentityStore: CachedStore<SqliteIdentityStore> | undefined;
 let cachedSnapshotStore: CachedStore<SqliteAgentSnapshotStore> | undefined;
 let cachedSlackStateStore: CachedStore<SqliteSlackStateStore> | undefined;
-let cachedSettingsStore: CachedStore<SqliteSettingsStore> | undefined;
+let cachedSettingsStore: CachedStore<ConnectionSecretSettingsStore> | undefined;
 let cachedMemoryStore: CachedStore<SqliteMemoryStateStore> | undefined;
 let cachedRoutineStore: CachedStore<SqliteRoutineStore> | undefined;
 let cachedUsageStore: CachedStore<SqliteUsageStore> | undefined;
@@ -208,13 +208,14 @@ export function getSlackStateStore(env?: PlatformEnv): SlackStateStore {
   return cachedSlackStateStore.store;
 }
 
-export function getSettingsStore(
-  env?: PlatformEnv,
-): SettingsStore & EncryptedCredentialStore & ModelCredentialStore {
+/** Connection secrets in it live in the encrypted realm under `env`'s keyring (connection-secret-store.ts). */
+export function getSettingsStore(env?: PlatformEnv): ConnectionSecretSettingsStore {
   if (isCloudflareTarget()) {
-    return new CfSettingsStore(freshTagStateStubs(env));
+    return withConnectionSecretCustody(new CfSettingsStore(freshTagStateStubs(env)), connectionSecretCustody(env));
   }
-  cachedSettingsStore = nodeCached(cachedSettingsStore, (path) => new SqliteSettingsStore(path));
+  // Node serves one standalone installation: one store, one keyring file beside it.
+  cachedSettingsStore = nodeCached(cachedSettingsStore, (path) =>
+    withConnectionSecretCustody(new SqliteSettingsStore(path), connectionSecretCustody(undefined)));
   return cachedSettingsStore.store;
 }
 
