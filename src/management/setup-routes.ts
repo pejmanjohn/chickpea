@@ -2609,6 +2609,10 @@ function principalMatchesSetup(
  * a Slack thread is for anyone there who can edit its Agent. One an app asked
  * for over MCP was handed to one person, so only that person can use it.
  */
+function connectorLinkIsFor(principal: AuthPrincipal, setup: ManagementSetupRecord): boolean {
+  return setup.origin.kind === 'slack' || principalMatchesSetup(principal, setup);
+}
+
 /** Whether two URLs name one address, as a request reads them: a query makes another, a trailing slash doesn't. */
 function sameAddress(url: string, other: string): boolean {
   try {
@@ -2618,10 +2622,6 @@ function sameAddress(url: string, other: string): boolean {
   } catch {
     return false;
   }
-}
-
-function connectorLinkIsFor(principal: AuthPrincipal, setup: ManagementSetupRecord): boolean {
-  return setup.origin.kind === 'slack' || principalMatchesSetup(principal, setup);
 }
 
 /** A finished MCP link's success page sends the person back to the app that asked for it. */
