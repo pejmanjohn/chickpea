@@ -45,7 +45,7 @@ const KEY = ['sk', 'reports', '0123456789abcdef'].join('-');
 async function harness(t: TestContext, suffix: string) {
   const f = await createManagementAdapterFixture(suffix, ({ config, settings }) => ({
     settings,
-    testConnection: (input) => testManagedConnection({ ...input, config, identity: f.identity, settings, connectionCheck: { cloudflare: true } }),
+    testConnection: (input) => testManagedConnection({ ...input, failedRenewal: 'report', config, identity: f.identity, settings, connectionCheck: { cloudflare: true } }),
   }));
   t.after(() => f.close());
   await f.config.createAgent({

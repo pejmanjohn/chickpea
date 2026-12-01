@@ -742,6 +742,52 @@ test('the connected-services instruction tells the Agent to name a connection an
   assert.doesNotMatch(instruction, /bugsnag|needs_attention|invalid_grant|OAuth/);
 });
 
+test('why Chickpea turned a connection off is frozen with it, and the requester\'s own ones only when present', () => {
+  const plain = compile();
+  assert.equal('personalReconnects' in compile({ personalReconnects: [] }), false);
+  const plan = compile({
+    teamReconnects: [{ providerId: 'bugsnag', label: 'BugSnag', reason: 'The sign-in to BugSnag expired and couldn\'t be renewed.' }],
+    personalReconnects: [
+      { providerId: 'zendesk', label: 'My Zendesk', reason: `My Zendesk stopped accepting its saved key.${'!'.repeat(500)}` },
+      { providerId: 'linear', label: 'My Linear' },
+    ],
+  });
+  assert.deepEqual(plan.teamReconnects, [
+    { providerId: 'bugsnag', label: 'BugSnag', reason: 'The sign-in to BugSnag expired and couldn\'t be renewed.' },
+  ]);
+  assert.deepEqual(plan.personalReconnects?.map(({ providerId, reason }) => [providerId, reason?.length]), [
+    ['linear', undefined],
+    ['zendesk', 400],
+  ]);
+  assert.deepEqual(parseRuntimePlanV2(structuredClone(plan)), plan);
+  assert.equal(deriveRuntimePlanInstanceId(plan), deriveRuntimePlanInstanceId(plain));
+
+  const tampered = structuredClone(plan);
+  tampered.teamReconnects![0]!.reason = 'Something else.';
+  assert.throws(() => parseRuntimePlanV2(tampered), /harnessRevision/);
+  const extra = structuredClone(plan) as unknown as { personalReconnects: Array<Record<string, unknown>> };
+  extra.personalReconnects[0]!.accountId = 'connection_zendesk';
+  assert.throws(() => parseRuntimePlanV2(extra), /personal reconnect has unknown field accountId/);
+  const empty = { ...structuredClone(plan), personalReconnects: [] };
+  assert.throws(() => parseRuntimePlanV2(empty), /personalReconnects must be absent when empty/);
+});
+
+test('the connected-services instruction says why a connection is off and how the requester turns their own back on', () => {
+  const note = 'My Zendesk stopped accepting its saved key. They enter a working key with Set up on this Agent\'s Connections tab in Chickpea Admin.';
+  const instruction = runtimePlanConnectedServicesInstruction(compile({
+    teamReconnects: [
+      { providerId: 'bugsnag', label: 'BugSnag', reason: 'The sign-in to BugSnag expired and couldn\'t be renewed.' },
+      { providerId: 'sentry', label: 'Sentry' },
+    ],
+    personalReconnects: [{ providerId: 'zendesk', label: 'My Zendesk', reason: note }],
+  }));
+  assert.match(instruction, /Chickpea Admin: \[\{"connection":"BugSnag","why":"The sign-in to BugSnag expired and couldn't be renewed\."\},"Sentry"\]/);
+  assert.match(instruction, /which connection is unavailable, why when the list says, and that an admin needs to reconnect it/);
+  assert.ok(instruction.includes(`The user's own connections that Chickpea turned off: ${JSON.stringify([{ connection: 'My Zendesk', note }])}.`));
+  assert.match(instruction, /Never ask for a key in chat/);
+  assert.doesNotMatch(instruction, /zendesk|bugsnag|needs_attention|key_rejected|401/);
+});
+
 test('semantic-memory runtime policy rotates new plans while v2 plans remain readable', () => {
   const semanticMemoryPlan = compile();
   const legacy = compile({ continuityPolicy: 'slack-runtime-v2' });

@@ -95,6 +95,7 @@ export interface McpConnectionConfig {
   /** Internal account OAuth generation used to fence in-flight tool calls. */
   oauthAttemptId?: string;
   lastCheckedAt?: number;
+  toolsListed?: McpToolsListed;
   identity?: McpConnectionIdentity;
   /**
    * Policy-only back-reference to the connector-preset catalog used to create
@@ -838,6 +839,29 @@ export interface PendingConnectionKey {
   checkedAt: number;
 }
 
+/** Why Chickpea turned a connection off; the sentences are in connections/health-view.ts. */
+export type ConnectionAttentionCode =
+  | 'key_rejected' | 'needs_sign_in' | 'sign_in_expired' | 'sign_in_app_changed' | 'sign_in_failed'
+  | 'switched_to_sign_in' | 'key_missing';
+
+/** Server-owned: why an account is `needs_attention`; the store drops it with any other lifecycle. */
+export interface ConnectionAttention {
+  code: ConnectionAttentionCode;
+  /** The HTTP status that confirmed it. */
+  status?: number;
+  at: number;
+}
+
+/**
+ * Server-owned, MCP only: Chickpea's last tool listing. `total` counts the
+ * usable tools in the pages fetched; `more`: a cursor remained.
+ */
+export interface McpToolsListed {
+  at: number;
+  total: number;
+  more?: true;
+}
+
 /** Non-secret API policy owned by one Agent-scoped connection account. */
 export interface ConnectionAccountApiPolicy {
   kind: 'api';
@@ -862,6 +886,7 @@ export interface ConnectionAccountApiPolicy {
    */
   checkRequest?: ApiConnectionCheckRequest;
   pendingKey?: PendingConnectionKey;
+  attention?: ConnectionAttention;
 }
 
 /** Non-secret MCP policy owned by one Agent-scoped connection account. */
@@ -887,6 +912,8 @@ export interface ConnectionAccountMcpPolicy {
   /** Plain-text notes on using this connection, which the Agent that owns it reads as a skill. */
   guide?: string;
   pendingKey?: PendingConnectionKey;
+  attention?: ConnectionAttention;
+  toolsListed?: McpToolsListed;
 }
 
 /**

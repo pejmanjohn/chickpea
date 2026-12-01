@@ -9861,15 +9861,23 @@
       connectionAccountLogoHtml(account) +
       '<span class="connection-account-copy"><span class="connection-account-name">' + esc(displayName) + '</span>' +
       '<span class="connection-account-identity">' + (identity ? esc(identity) + ' &middot; ' : '') + owner + (pagesSummary ? ' &middot; ' + esc(pagesSummary) : '') + '</span>' +
-      savedKeyNotInUseHtml(account) + '</span>' +
+      connectionAccountNoteHtml(account) + '</span>' +
       status + connectionAccountCapabilitiesHtml(account, entry.binding ? entry.binding.allowedCapabilities : null) + action + menu +
       (customMcpEditor ? '<div class="connection-row-editor">' + customMcpEditor + '</div>' : '') +
       (resourceEditor ? '<div class="connection-row-editor">' + resourceEditor + '</div>' : '') +
       (keyEditor ? '<div class="connection-row-editor">' + keyEditor + '</div>' : '') + '</div>';
   }
 
-  // A key saved for a connection with no working key, whose check didn't pass: say so and why. Set up takes another key.
-  function savedKeyNotInUseHtml(account) {
+  // Why Chickpea turned a connection off, or a key saved for a connection with no working key whose check
+  // didn't pass, whichever is newer (the server picks): say so and why. The row's action is the fix.
+  function connectionAccountNoteHtml(account) {
+    var attention = account.lifecycle === "needs_attention" && account.attentionNote;
+    if (attention) {
+      var since = new Date(attention.since);
+      return '<span class="connection-account-key-note">' + esc(attention.summary) +
+        ' <time datetime="' + esc(since.toISOString()) + '">' +
+        esc("Since " + since.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) + ".") + '</time></span>';
+    }
     var pendingKey = account.lifecycle !== "ready" && account.policy && account.policy.pendingKey;
     return pendingKey
       ? '<span class="connection-account-key-note">' + esc("Key saved, but not working yet: " + pendingKey.summary) + '</span>'

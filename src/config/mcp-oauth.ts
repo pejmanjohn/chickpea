@@ -184,6 +184,8 @@ export interface McpOAuthDependencies {
     expectedConnectionRevision?: number,
   ) => void | Promise<void>;
   refreshTelemetry?: OAuthRefreshTelemetry;
+  /** A check's resolve: an unusable credential throws, but is neither deleted nor reported. */
+  keepUnusableAuthorization?: true;
   onAuthorizationCancelled?: (
     ref: McpSecretRef,
     serverUrl: string,
@@ -892,6 +894,7 @@ export async function resolveMcpOAuthAccessToken(
           input.ref, serverUrl, dependencies, undefined, refreshed.oauthAttemptId,
         );
       } catch (error) {
+        if (dependencies.keepUnusableAuthorization) throw error;
         if (isConnectionMissing(error)) {
           if (refreshed.configurationGeneration === undefined) {
             await deleteMcpOAuthSettings(input.ref, dependencies.settings);
@@ -934,13 +937,15 @@ async function rejectStoredAuthorization(
   dependencies: McpOAuthDependencies,
 ): Promise<string> {
   const { ref, serverUrl, tokenKey, currentRaw, current } = input;
-  const deleted = await dependencies.settings.applySettingsPatch({
+  const keep = dependencies.keepUnusableAuthorization === true;
+  const deleted = !keep && await dependencies.settings.applySettingsPatch({
     expected: { key: tokenKey, value: currentRaw },
     delete: [tokenKey],
   });
   if (!deleted) {
     const winner = await dependencies.settings.getSetting(tokenKey);
-    if (winner) {
+    // Kept in place, the credential this resolve read is no winner.
+    if (winner && !(keep && winner === currentRaw)) {
       const winnerBundle = parseStoredTokenBundle(winner);
       assertTokenResource(winnerBundle, serverUrl);
       await requireCurrentConnection(
@@ -962,12 +967,14 @@ async function rejectStoredAuthorization(
     obtainedAt: current.obtainedAt,
     ...(input.startedAt !== undefined ? { startedAt: input.startedAt } : {}),
   }, dependencies);
-  await notifyReauthorizationRequired(
-    ref,
-    serverUrl,
-    dependencies,
-    'connectionRevision' in input ? input.connectionRevision : await connectionRevision(ref, dependencies),
-  );
+  if (!keep) {
+    await notifyReauthorizationRequired(
+      ref,
+      serverUrl,
+      dependencies,
+      'connectionRevision' in input ? input.connectionRevision : await connectionRevision(ref, dependencies),
+    );
+  }
   throw new McpOAuthError(
     'reauthorization_required',
     input.outcome === 'expired'
@@ -987,6 +994,7 @@ async function reportMissingAuthorization(
   serverUrl: string,
   dependencies: McpOAuthDependencies,
 ): Promise<void> {
+  if (dependencies.keepUnusableAuthorization) return;
   const revision = await connectionRevision(ref, dependencies);
   if (revision === undefined) return;
   reportRefresh(ref, 'missing', { reason: null, tokenDeleted: false }, dependencies);
@@ -1683,14 +1691,14 @@ async function requireStoredTokenConfiguration(
   bundle: StoredTokenBundle,
   raw: string,
   tokenKey: string,
-  dependencies: Pick<McpOAuthDependencies, 'settings'>,
+  dependencies: Pick<McpOAuthDependencies, 'settings' | 'keepUnusableAuthorization'>,
 ): Promise<void> {
   try {
     await requireConfiguredClientGeneration(
       bundle.serverUrl, bundle.configurationGeneration, dependencies,
     );
   } catch (error) {
-    await deleteSettingIfCurrent(tokenKey, raw, dependencies.settings);
+    if (!dependencies.keepUnusableAuthorization) await deleteSettingIfCurrent(tokenKey, raw, dependencies.settings);
     throw error;
   }
 }

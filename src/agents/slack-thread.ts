@@ -1081,7 +1081,7 @@ export function runtimePlanConnectedServicesInstruction(
   plan: Pick<
     RuntimePlanV2,
     'apiConnections' | 'mcpConnections' | 'managedConnections' | 'connectionChoices'
-  > & Partial<Pick<RuntimePlanV2, 'agentId' | 'repositories' | 'codingWorkspace' | 'teamReconnects'>>,
+  > & Partial<Pick<RuntimePlanV2, 'agentId' | 'repositories' | 'codingWorkspace' | 'teamReconnects' | 'personalReconnects'>>,
 ): string {
   const selected = [
     ...plan.apiConnections.map(({ id, displayName }) => ({
@@ -1127,6 +1127,7 @@ export function runtimePlanConnectedServicesInstruction(
     'selection is the permission ceiling for connected-service actions in this turn, not a guarantee of remote ' +
     'service health; use only the connected tools or REST declarations actually mounted.' +
     runtimePlanTeamReconnectsDeclaration(plan.teamReconnects) +
+    runtimePlanPersonalReconnectsDeclaration(plan.personalReconnects) +
     runtimePlanRepositoriesDeclaration(plan);
 }
 
@@ -1139,13 +1140,25 @@ function runtimePlanTeamReconnectsDeclaration(
   reconnects: RuntimePlanV2['teamReconnects'],
 ): string {
   if (!reconnects?.length) return '';
-  const labels = reconnects.map(({ label }) => label);
-  return ` Team connections that are unavailable until an admin reconnects them in Chickpea Admin: ${JSON.stringify(labels)}. ` +
+  const named = reconnects.map(({ label, reason }) => reason ? { connection: label, why: reason } : label);
+  const why = reconnects.some(({ reason }) => reason) ? ', why when the list says,' : '';
+  return ` Team connections that are unavailable until an admin reconnects them in Chickpea Admin: ${JSON.stringify(named)}. ` +
     'Their tools are not available in this turn. When a request would use one of them, tell the user plainly ' +
-    'which connection is unavailable and that an admin needs to reconnect it. Do not say you ' +
+    `which connection is unavailable${why} and that an admin needs to reconnect it. Do not say you ` +
     'chose not to use it, do not ask the user to authorize it themselves, and do not guess what it would have returned. ' +
     'This replaces any other reconnect guidance for these connections; a personal account for the same service, ' +
     'if one is offered, is still the user\'s to authorize.';
+}
+
+/** Only the requester can turn their own connection back on, so the turn says why and how. */
+function runtimePlanPersonalReconnectsDeclaration(
+  reconnects: RuntimePlanV2['personalReconnects'],
+): string {
+  if (!reconnects?.length) return '';
+  const named = reconnects.map(({ label, reason }) => ({ connection: label, note: reason }));
+  return ` The user's own connections that Chickpea turned off: ${JSON.stringify(named)}. ` +
+    'Their tools are not available in this turn. When a request would use one of them, tell the user plainly ' +
+    'that it is off and what the note says. Never ask for a key in chat, and do not guess what it would have returned.';
 }
 
 /** Name frozen repository grants so the model does not guess at their absence. */

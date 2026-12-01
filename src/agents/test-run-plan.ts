@@ -41,6 +41,7 @@ export function compileTestRunPlan(
     webSearch: parts.webSearch,
     effectiveConnections: parts.connections.flatMap((connection) => readsOnly(connection, marks)),
     ...(parts.teamReconnects ? { teamReconnects: parts.teamReconnects } : {}),
+    ...(parts.personalReconnects ? { personalReconnects: parts.personalReconnects } : {}),
   }, {
     schemaVersion: RUNTIME_PLAN_SCHEMA_VERSION,
     actorMembershipId: test.actorMembershipId,

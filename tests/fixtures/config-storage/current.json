@@ -1,5 +1,5 @@
 {
-  "scenario": "c3737adb07bb6f0c3b236588f1b869228b010f4be744409a9fe8506931e44954",
+  "scenario": "03cc174472230bb5a5be24d519e6f7fd8c0eb3c6ecbaee8c129fd5acaaf71bc9",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -44,7 +44,7 @@
       "config_agents.slack_presence_json": 5,
       "config_agents.website_logins_json": 1,
       "config_connection_accounts.identity_json": 1,
-      "config_connection_accounts.policy_json": 8,
+      "config_connection_accounts.policy_json": 9,
       "config_slack_public_context.file_refs_json": 1,
       "config_slack_public_context.files_json": 1,
       "config_slack_public_context.images_json": 1
@@ -454,7 +454,7 @@
             "label": "\"Calendar (personal)\"",
             "purpose": "null",
             "identity_json": "{\"accountName\":\"member@example.com\",\"workspaceName\":\"Example Workspace\"}",
-            "policy_json": "{\"allowedHosts\":[\"calendar.example.com\"],\"allowedMethods\":[\"GET\",\"POST\"],\"authMode\":\"oauth\",\"headerName\":\"Authorization\",\"kind\":\"api\",\"oauthAppType\":\"workspace-internal\",\"oauthAttemptId\":\"0a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d\",\"oauthProvider\":\"google\",\"oauthScopes\":[\"https://calendar.example.com/auth/calendar.events\"],\"pathPrefixes\":[\"/calendar/v3/\"]}",
+            "policy_json": "{\"allowedHosts\":[\"calendar.example.com\"],\"allowedMethods\":[\"GET\",\"POST\"],\"attention\":{\"at\":1792083600000,\"code\":\"sign_in_expired\"},\"authMode\":\"oauth\",\"headerName\":\"Authorization\",\"kind\":\"api\",\"oauthAppType\":\"workspace-internal\",\"oauthAttemptId\":\"0a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d\",\"oauthProvider\":\"google\",\"oauthScopes\":[\"https://calendar.example.com/auth/calendar.events\"],\"pathPrefixes\":[\"/calendar/v3/\"]}",
             "secret_ref_id": "\"secret_scenario_calendar\"",
             "lifecycle": "\"needs_attention\"",
             "created_at": "1792083600000",
@@ -556,7 +556,7 @@
             "label": "\"Tracker (team)\"",
             "purpose": "null",
             "identity_json": "null",
-            "policy_json": "{\"allowedTools\":[\"search_issues\",\"create_issue\"],\"authMode\":\"bearer\",\"credentialHeaderName\":\"Authorization\",\"credentialValuePrefix\":\"Bearer \",\"discoveredTools\":[{\"name\":\"search_issues\",\"readOnlyHint\":true},{\"name\":\"create_issue\",\"title\":\"Create issue\"}],\"guide\":\"Search by project key, for example SCN.\",\"headerNames\":[\"Authorization\"],\"kind\":\"mcp\",\"presetId\":\"preset_scenario_tracker\",\"toolAccessMode\":\"review\",\"toolPolicies\":{\"create_issue\":{\"argumentConstraints\":{\"project\":[\"SCN\"]},\"effect\":\"write\"}},\"transport\":\"streamable-http\",\"url\":\"https://tracker.example.com/\"}",
+            "policy_json": "{\"allowedTools\":[\"search_issues\",\"create_issue\"],\"authMode\":\"bearer\",\"credentialHeaderName\":\"Authorization\",\"credentialValuePrefix\":\"Bearer \",\"discoveredTools\":[{\"name\":\"search_issues\",\"readOnlyHint\":true},{\"name\":\"create_issue\",\"title\":\"Create issue\"}],\"guide\":\"Search by project key, for example SCN.\",\"headerNames\":[\"Authorization\"],\"kind\":\"mcp\",\"presetId\":\"preset_scenario_tracker\",\"toolAccessMode\":\"review\",\"toolPolicies\":{\"create_issue\":{\"argumentConstraints\":{\"project\":[\"SCN\"]},\"effect\":\"write\"}},\"toolsListed\":{\"at\":1792083600000,\"more\":true,\"total\":2},\"transport\":\"streamable-http\",\"url\":\"https://tracker.example.com/\"}",
             "secret_ref_id": "\"secret_scenario_tracker\"",
             "lifecycle": "\"ready\"",
             "created_at": "1792083600000",

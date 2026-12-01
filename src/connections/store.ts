@@ -37,6 +37,8 @@ import type {
   ConnectionAccountManagedPolicy,
   ConnectionAccountMcpPolicy,
   ConnectionAccountPolicy,
+  ConnectionAttention,
+  ConnectionAttentionCode,
   ManagedAccountResourceConstraints,
   ManagedBindingResourceConstraints,
   ManagedResourceSelection,
@@ -86,6 +88,7 @@ import {
   signInMixRefusal,
   signInSigner,
 } from './sign-in-mix.ts';
+import { connectionReason } from './health-view.ts';
 import { managedPrincipalRef } from './managed-principal.ts';
 
 export interface ConnectionAccountServiceDependencies {
@@ -159,10 +162,12 @@ export function toConnectionAccountView(
 ): ConnectionAccountView {
   const { secretRefId: _secretRefId, policy, ...safeAccount } = account;
   if (policy.kind !== 'managed') {
+    const reason = connectionReason(account);
     return {
       ...safeAccount,
       policy,
       credentialConfigured: account.lifecycle === 'ready',
+      ...(reason?.from === 'attention' ? { attentionNote: { summary: reason.summary, since: reason.since } } : {}),
     };
   }
   // Name each field sent, so a new policy field never reaches the browser by spread.
@@ -2092,38 +2097,69 @@ export async function markApiOAuthAccountExpired(
   config: ConfigStore,
   account: ConnectionAccount,
 ): Promise<void> {
-  await markConnectionAccountNeedsAttention(config, account);
+  await markConnectionAccountNeedsAttention(config, account, attentionNow('sign_in_expired'));
 }
 
 /** Demote one exact account revision and pause work that depends on it. */
 export async function markConnectionAccountNeedsAttention(
   config: ConfigStore,
   account: ConnectionAccount,
+  attention?: ConnectionAttention,
 ): Promise<boolean> {
-  const demoted = await demoteConnectionAccount(config, account);
+  const demoted = await demoteConnectionAccount(config, account, attention);
   if (demoted?.pauseFailed) throw demoted.pauseFailed.error;
   return demoted !== undefined;
 }
 
+
+export function attentionNow(code: ConnectionAttentionCode): ConnectionAttention {
+  return { code, at: Date.now() };
+}
+
 /**
- * Demote one exact account revision and pause work that depends on it.
- * Returns how many active schedules it paused, or undefined when another
- * write changed the account first and nothing was demoted. A pause that
- * fails after the demotion landed is returned, not thrown.
+ * Demote one exact account revision, with why (none removes an earlier one),
+ * and pause work that depends on it. Returns how many active schedules it
+ * paused, or undefined when another write changed the account first. A pause
+ * that fails after the demotion landed is returned, not thrown.
  */
 export async function demoteConnectionAccount(
   config: ConfigStore,
   account: ConnectionAccount,
+  attention?: ConnectionAttention,
 ): Promise<{ pausedSchedules: number; pauseFailed?: { error: unknown } } | undefined> {
   const index = await demotionScheduleIndex(config, account);
   if (!await putConnectionAccountIfCurrent(
-    config, { ...account, lifecycle: 'needs_attention' }, account.revision,
+    config, { ...account, lifecycle: 'needs_attention', policy: withAttention(account.policy, attention) }, account.revision,
   )) return undefined;
   try {
     return { pausedSchedules: await pauseDependentSchedules(config, account.id, index) };
   } catch (error) {
     return { pausedSchedules: 0, pauseFailed: { error } };
   }
+}
+
+/** A key connection now signs in with OAuth, not yet done: needs attention, no schedule paused. */
+export async function switchConnectionAccountToSignIn(
+  config: Pick<ConfigStore, 'putConnectionAccount'>,
+  account: ConnectionAccount,
+  policy: ConnectionAccountMcpPolicy,
+  expectedRevision: number,
+): Promise<ConnectionAccount> {
+  return config.putConnectionAccount({
+    ...account,
+    lifecycle: 'needs_attention',
+    policy: withAttention(policy, attentionNow('switched_to_sign_in')),
+  }, expectedRevision);
+}
+
+function withAttention(
+  policy: ConnectionAccountPolicy,
+  attention: ConnectionAttention | undefined,
+): ConnectionAccountPolicy {
+  if (policy.kind === 'managed') return policy;
+  const next = { ...policy };
+  delete next.attention;
+  return attention ? { ...next, attention } : next;
 }
 
 /** How many active schedules demoting this account would pause, changing nothing. */
@@ -2191,7 +2227,7 @@ export async function markCancelledMcpOAuthAccount(
       account.policy.kind !== 'mcp' || account.policy.authMode !== 'oauth' ||
       account.policy.oauthAttemptId !== input.oauthAttemptId ||
       !sameMcpServerUrl(account.policy.url, input.serverUrl)) return false;
-  return markConnectionAccountNeedsAttention(config, account);
+  return markConnectionAccountNeedsAttention(config, account, attentionNow('sign_in_failed'));
 }
 
 export async function markManagedAccountExpired(

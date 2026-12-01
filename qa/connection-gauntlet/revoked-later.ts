@@ -57,7 +57,7 @@ export async function revokedLater(scenario: McpScenario | ApiScenario, context:
   });
   // The confirming check runs as the runtime's does, with no path; the person's own read proves the new key.
   const check = (path?: string) => testManagedConnection({
-    agentId: AGENT_ID, connectionId: account.id, actor, config: f.config, identity: f.identity, settings: f.settings,
+    agentId: AGENT_ID, connectionId: account.id, actor, failedRenewal: 'retire', config: f.config, identity: f.identity, settings: f.settings,
     connectionCheck: { cloudflare: true }, createGuardedFetch: workersGuardedFetch, ...(path ? { path } : {}),
   });
   const state = async () => ({

@@ -2062,9 +2062,10 @@ export class ConfigStoreLogic {
   }
 
   private writeConnectionAccount(
-    input: ConnectionAccountInput,
+    submitted: ConnectionAccountInput,
     expectedRevision?: number,
   ): ConnectionAccount {
+    const input = withoutStaleAttention(submitted);
     const current = this.db.get(
       'SELECT * FROM config_connection_accounts WHERE id = ?',
       input.id,
@@ -4522,6 +4523,15 @@ function requireMatchingInitialBinding(input: AgentOwnedConnectionInput): void {
   ) {
     throw new Error('Connection account and initial binding identity must match');
   }
+}
+
+/** `attention` says why an account needs attention, so no other lifecycle's write keeps it. */
+function withoutStaleAttention(input: ConnectionAccountInput): ConnectionAccountInput {
+  const { policy } = input;
+  if (input.lifecycle === 'needs_attention' || policy.kind === 'managed' || policy.attention === undefined) return input;
+  const kept = { ...policy };
+  delete kept.attention;
+  return { ...input, policy: kept };
 }
 
 function validateConnectionAccountInput(input: ConnectionAccountInput): void {

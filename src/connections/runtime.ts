@@ -26,6 +26,7 @@ import type {
   TeamConnectionNeedingReconnect,
 } from './types.ts';
 import { ConnectionCredentialUnavailableError } from './errors.ts';
+import { attentionOf, attentionSummary, ownConnectionNote } from './health-view.ts';
 import {
   MANAGED_CONNECTOR_CATALOG,
   intersectManagedResourceConstraints,
@@ -55,6 +56,7 @@ export async function resolveConnectionAccountContext(input: {
   effective: EffectiveConnectionAccount[];
   authorizations: PersonalConnectionAuthorizationOption[];
   teamReconnects: TeamConnectionNeedingReconnect[];
+  personalReconnects: TeamConnectionNeedingReconnect[];
 }> {
   const [accounts, bindings] = await Promise.all([
     input.config.listConnectionAccounts(input.workspaceId),
@@ -68,6 +70,7 @@ export async function resolveConnectionAccountContext(input: {
       input.actorMembershipId,
     ),
     teamReconnects: projectTeamConnectionsNeedingReconnect(accounts, bindings),
+    personalReconnects: projectPersonalConnectionsNeedingAttention(accounts, bindings, input.actorMembershipId),
   };
 }
 
@@ -131,11 +134,31 @@ export function projectTeamConnectionsNeedingReconnect(
   const byId = new Map(accounts.map((account) => [account.id, account]));
   return bindings.flatMap((binding) => {
     const account = byId.get(binding.connectionAccountId);
-    return account && binding.enabled && account.providerId === binding.providerId &&
-        account.ownerKind === 'team' &&
-        (account.lifecycle === 'needs_attention' || account.lifecycle === 'pending')
-      ? [{ providerId: account.providerId, label: account.label }]
-      : [];
+    if (!account || !binding.enabled || account.providerId !== binding.providerId ||
+        account.ownerKind !== 'team' ||
+        (account.lifecycle !== 'needs_attention' && account.lifecycle !== 'pending')) return [];
+    const attention = attentionOf(account);
+    return [{
+      providerId: account.providerId,
+      label: account.label,
+      ...(attention ? { reason: attentionSummary(attention.code, account.label) } : {}),
+    }];
+  });
+}
+
+/** The requester's own connections bound to this Agent that Chickpea turned off; only their turns name them. */
+export function projectPersonalConnectionsNeedingAttention(
+  accounts: ConnectionAccount[],
+  bindings: AgentConnectionBinding[],
+  actorMembershipId: string,
+): TeamConnectionNeedingReconnect[] {
+  const byId = new Map(accounts.map((account) => [account.id, account]));
+  return bindings.flatMap((binding) => {
+    const account = byId.get(binding.connectionAccountId);
+    if (!account || !binding.enabled || account.providerId !== binding.providerId ||
+        account.ownerKind !== 'member' || account.ownerMembershipId !== actorMembershipId ||
+        account.lifecycle !== 'needs_attention' || account.policy.kind === 'managed') return [];
+    return [{ providerId: account.providerId, label: account.label, reason: ownConnectionNote(account) }];
   });
 }
 

@@ -95,7 +95,11 @@ test('a demoted team API account is named for admin reconnect instead of offered
     const context = await resolveConnectionAccountContext(f.context);
     assert.deepEqual(context.effective, []);
     assert.deepEqual(context.authorizations, []);
-    assert.deepEqual(context.teamReconnects, [{ providerId: 'google', label: 'Work' }]);
+    assert.deepEqual(context.teamReconnects, [
+      { providerId: 'google', label: 'Work', reason: 'The sign-in to Work expired and couldn\'t be renewed.' },
+    ]);
+    const [account] = await f.config.listConnectionAccounts('T_OAUTH');
+    assert.equal(account?.policy.kind === 'api' && account.policy.attention?.code, 'sign_in_expired');
   } finally { f.close(); }
 });
 

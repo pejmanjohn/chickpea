@@ -282,6 +282,7 @@ export function createLiveWorkspaceManagementService(
     }),
     testConnection: (input) => testManagedConnection({
       ...input,
+      failedRenewal: 'report',
       ...(env ? { env } : {}),
       config: config as ConfigStore,
       identity,

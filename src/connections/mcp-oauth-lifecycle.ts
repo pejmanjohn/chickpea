@@ -4,7 +4,7 @@ import type { McpSecretRef } from '../config/mcp-secrets.ts';
 import { sameMcpServerUrl } from '../config/mcp-url.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { ConfigStore } from '../config/store.ts';
-import { findConnectionAccountForOAuthRef, markConnectionAccountNeedsAttention } from './store.ts';
+import { attentionNow, findConnectionAccountForOAuthRef, markConnectionAccountNeedsAttention } from './store.ts';
 
 /**
  * Lifecycle for MCP OAuth credentials, shared by Admin and the native runtime.
@@ -33,7 +33,7 @@ export function mcpOAuthLifecycleDependencies(
       // Only a credential that is still absent: a reconnect or concurrent
       // refresh that stored a replacement token wins over this report.
       if (await settings.getSetting(mcpOAuthSettingKeys(ref)[2])) return;
-      await markConnectionAccountNeedsAttention(config, account);
+      await markConnectionAccountNeedsAttention(config, account, attentionNow('sign_in_expired'));
     },
   };
 }

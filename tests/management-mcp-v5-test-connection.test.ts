@@ -77,6 +77,7 @@ async function harness(t: TestContext, suffix: string) {
     settings,
     testConnection: (input) => testManagedConnection({
       ...input,
+      failedRenewal: 'report',
       config,
       identity: f.identity,
       settings,
