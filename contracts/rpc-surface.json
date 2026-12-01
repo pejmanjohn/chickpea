@@ -9842,13 +9842,15 @@
         },
         {
           "object": {
-            "is": "\"pending\""
+            "is": "\"pending\"",
+            "reason?": "string"
           }
         },
         {
           "object": {
             "is": "\"rejected\"",
-            "kept?": "true"
+            "kept?": "true",
+            "reason?": "string"
           }
         },
         {
@@ -9859,7 +9861,8 @@
         {
           "object": {
             "is": "\"unconfirmed\"",
-            "kept?": "true"
+            "kept?": "true",
+            "reason?": "string"
           }
         },
         {
@@ -21374,8 +21377,8 @@
                   ]
                 },
                 "connectionId": "string",
-                "key": "string",
-                "path": "string"
+                "key?": "string",
+                "path?": "string"
               }
             },
             {
@@ -21384,7 +21387,7 @@
                 "connectionId?": "string",
                 "draft?": "#ConnectionDraft",
                 "key?": "string",
-                "path": "string",
+                "path?": "string",
                 "turnTriesLeft?": "number"
               }
             },
