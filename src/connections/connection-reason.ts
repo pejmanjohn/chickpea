@@ -1,6 +1,7 @@
 import {
   classifyMcpError,
   mcpDiscoveryEvidence,
+  mcpProtocolTooNew,
   mcpTransportStatus,
   type McpHttpAnswer,
 } from '../config/mcp-errors.ts';
@@ -129,6 +130,7 @@ export function mcpFailureReason(error: unknown, context: McpReasonContext = {})
   }
   const seen = mcpDiscoveryEvidence(error);
   const status = httpStatusOf(error);
+  if (mcpProtocolTooNew(error)) return protocolTooNew(server, status === undefined ? evidence : { ...evidence, status });
   if (status !== undefined) {
     const answer = seen?.answer?.status === status ? seen.answer : undefined;
     return mcpStatusReason(server, { ...evidence, status }, answer, context.sentCredential ?? true, seen?.stage);
@@ -310,6 +312,20 @@ function notMcp(names: Names, evidence: ConnectionReasonEvidence): ConnectionRea
     summary: `${names.subject} answered, but not as an MCP server.`,
     evidence,
     nextStep: `${names.subject} answered${evidence.status === undefined ? '' : ` ${evidence.status}`} but did not speak MCP at this URL over this transport. Check the service's docs for its MCP URL and transport, or connect it as an API instead.`,
+  };
+}
+
+/**
+ * A server that speaks only a newer MCP version, such as 2026-07-28. Its code
+ * stays `inconclusive` until the reason codes the doors list
+ * (management/mcp-v5/schemas.ts and the setup texts) gain one of their own.
+ */
+function protocolTooNew(names: Names, evidence: ConnectionReasonEvidence): ConnectionReason {
+  return {
+    code: 'inconclusive',
+    summary: `${names.subject} speaks only a newer MCP version that Chickpea can't use yet.`,
+    evidence,
+    nextStep: `${names.subject} refused the MCP version Chickpea speaks because it speaks only a newer one. Tell the person Chickpea can't connect to this server yet. If the service's docs list an older MCP endpoint, suggest that one instead. A different key or sign-in won't help.`,
   };
 }
 
