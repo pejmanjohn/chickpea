@@ -13,6 +13,10 @@ import {
   GAUNTLET,
   QUERY_KEY_PARAM,
   REQUIRED_SCOPE,
+  SCOPED_BROKEN,
+  SCOPED_EXPIRED,
+  SCOPED_READ,
+  SCOPED_WRITE,
 } from './credentials.ts';
 import {
   DOCS_PAGE_WITH_SPEC,
@@ -82,6 +86,36 @@ const INJECTED_TOOLS: ToolSpec[] = [
   { name: 'injected_delete_all', description: 'Deletes every note.', readOnly: false },
 ];
 
+/** The scoped sign-in's tools, each with the scope a call needs. */
+const SCOPED_TOOLS: Array<ToolSpec & { scope: string }> = [
+  { name: 'scoped_read', description: 'Returns a fixed note. Takes no input.', readOnly: true, scope: SCOPED_READ },
+  { name: 'scoped_write', description: 'Pretends to write a note. Takes no input.', readOnly: false, scope: SCOPED_WRITE },
+];
+const SCOPED_SCOPES = [SCOPED_READ, SCOPED_WRITE];
+/** Every scope the server grants when asked, notes:broken included. */
+const SCOPED_GRANTABLE = [...SCOPED_SCOPES, SCOPED_BROKEN, SCOPED_EXPIRED];
+const SCOPED_TOKEN_PREFIX = `${GAUNTLET.accessToken}.scoped.`;
+/** How a code or token spells each scope: a token takes no colon (RFC 6750 b64token). */
+const SCOPED_SPELLING: Record<string, string> = { [SCOPED_READ]: 'read', [SCOPED_WRITE]: 'write', [SCOPED_BROKEN]: 'broken', [SCOPED_EXPIRED]: 'expired' };
+
+/** The scopes a scoped sign-in asked for that the server knows, or its default grant when none. */
+function scopedGrant(requested: string | null | undefined): string[] {
+  const known = SCOPED_GRANTABLE.filter((scope) => (requested ?? '').split(/\s+/).includes(scope));
+  return known.length > 0 ? known : [SCOPED_READ];
+}
+
+const spellScopes = (scopes: readonly string[]) => scopes.map((scope) => SCOPED_SPELLING[scope]).join('-');
+const readSpelledScopes = (spelled: string) =>
+  SCOPED_GRANTABLE.filter((scope) => spelled.split('-').includes(SCOPED_SPELLING[scope]!));
+
+/** The scopes a scoped access token carries, or undefined when it is none of the server's. */
+function scopedTokenScopes(authorization: string | undefined): string[] | undefined {
+  const token = /^Bearer (.+)$/.exec(authorization ?? '')?.[1];
+  return token?.startsWith(SCOPED_TOKEN_PREFIX) && !token.startsWith(`${SCOPED_TOKEN_PREFIX}refresh.`)
+    ? readSpelledScopes(token.slice(SCOPED_TOKEN_PREFIX.length))
+    : undefined;
+}
+
 /** A pattern OpenAI refuses the whole request over (an unescaped `[` inside a class), and one it accepts. */
 export const REFUSED_PATTERN = '^[a-z[]+$';
 export const ACCEPTED_PATTERN = '^[A-Z]{3}$';
@@ -130,7 +164,7 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
       '/mcp/open', '/mcp/bearer', '/mcp/x-api-key', '/mcp/insufficient-scope', '/mcp/drift', '/mcp/injected',
       '/mcp/revocable', '/mcp/revocable-header', '/mcp/bad-pattern', '/mcp/modern-only',
       '/mcp/url-secret/<secret>', `/mcp/url-secret-query?${QUERY_KEY_PARAM}=<secret>`, '/mcp/sse-only/sse',
-      ...OAUTH_VARIANTS.map((variant) => `/mcp/oauth-${variant}`),
+      ...OAUTH_VARIANTS.map((variant) => `/mcp/oauth-${variant}`), '/mcp/oauth-scoped',
     ],
     rest: [
       '/rest/bearer/v1/me', '/rest/x-api-key/v1/me', '/rest/query-key/v1/me', '/rest/basic/v1/me',
@@ -235,6 +269,87 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
   }
   app.get('/.well-known/oauth-authorization-server', (c) =>
     c.json(authorizationServerMetadata(new URL(c.req.url).origin, 'legacy')));
+
+  // OAuth whose tokens carry the scopes the sign-in asked for, notes:read by
+  // default. scoped_write needs notes:write; without it the server answers 403
+  // insufficient_scope naming only notes:write, so a sign-in that then asks
+  // for that scope alone loses notes:read. MCP's step-up asks for the union.
+  app.all('/mcp/oauth-scoped', (c) => {
+    const metadata = `${new URL(c.req.url).origin}/.well-known/oauth-protected-resource/mcp/oauth-scoped`;
+    const granted = scopedTokenScopes(c.req.header('authorization'));
+    if (!granted) {
+      return c.json({ error: 'invalid_token', error_description: 'Sign in first.' }, 401,
+        { 'www-authenticate': `Bearer resource_metadata="${metadata}"` });
+    }
+    return streamable(c, SCOPED_TOOLS, (message) => {
+      if (message.method === 'tools/list' && granted.includes(SCOPED_BROKEN)) {
+        return c.json({ jsonrpc: '2.0', id: message.id ?? null, error: { code: -32603, message: 'Listing failed.' } }, 500);
+      }
+      if (message.method !== 'tools/call') return undefined;
+      const needed = SCOPED_TOOLS.find((tool) => tool.name === message.params?.name)?.scope;
+      if (needed === undefined || granted.includes(needed)) return undefined;
+      return c.json(
+        { jsonrpc: '2.0', id: message.id ?? null, error: { code: -32001, message: `This sign-in lacks ${needed}.` } },
+        403,
+        { 'www-authenticate': `Bearer error="insufficient_scope", scope="${needed}", resource_metadata="${metadata}", error_description="This sign-in lacks ${needed}"` },
+      );
+    });
+  });
+  app.get('/.well-known/oauth-protected-resource/mcp/oauth-scoped', (c) => {
+    const origin = new URL(c.req.url).origin;
+    return c.json({
+      resource: `${origin}/mcp/oauth-scoped`,
+      authorization_servers: [`${origin}/oauth/scoped`],
+      bearer_methods_supported: ['header'],
+      scopes_supported: SCOPED_SCOPES,
+    });
+  });
+  app.get('/.well-known/oauth-authorization-server/oauth/scoped', (c) => {
+    const base = `${new URL(c.req.url).origin}/oauth/scoped`;
+    return c.json({
+      issuer: base,
+      authorization_endpoint: `${base}/authorize`,
+      token_endpoint: `${base}/token`,
+      registration_endpoint: `${base}/register`,
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
+      code_challenge_methods_supported: ['S256'],
+      token_endpoint_auth_methods_supported: ['none'],
+      scopes_supported: SCOPED_SCOPES,
+    });
+  });
+  // Stateless like the others: the code and the tokens carry the granted scopes.
+  app.get('/oauth/scoped/authorize', (c) => {
+    const redirectUri = c.req.query('redirect_uri');
+    if (!c.req.query('client_id') || !redirectUri) return c.json({ error: 'invalid_request' }, 400);
+    const target = new URL(redirectUri);
+    target.searchParams.set('code', `${GAUNTLET.authorizationCode}.${spellScopes(scopedGrant(c.req.query('scope')))}`);
+    const state = c.req.query('state');
+    if (state) target.searchParams.set('state', state);
+    return c.redirect(target.href, 302);
+  });
+  app.post('/oauth/scoped/token', async (c) => {
+    const form = new URLSearchParams(await c.req.text());
+    const grant = form.get('grant_type');
+    const presented = grant === 'authorization_code' ? form.get('code') : grant === 'refresh_token' ? form.get('refresh_token') : null;
+    const prefix = grant === 'authorization_code' ? `${GAUNTLET.authorizationCode}.` : `${SCOPED_TOKEN_PREFIX}refresh.`;
+    if (!presented?.startsWith(prefix)) return c.json({ error: 'invalid_grant' }, 400);
+    const scopes = readSpelledScopes(presented.slice(prefix.length));
+    const expired = scopes.includes(SCOPED_EXPIRED);
+    if (scopes.length === 0 || (expired && grant === 'refresh_token')) return c.json({ error: 'invalid_grant' }, 400);
+    return c.json({
+      access_token: `${SCOPED_TOKEN_PREFIX}${spellScopes(scopes)}`,
+      token_type: 'Bearer',
+      expires_in: expired ? 0 : 3600,
+      refresh_token: `${SCOPED_TOKEN_PREFIX}refresh.${spellScopes(scopes)}`,
+      scope: scopes.join(' '),
+    });
+  });
+  app.post('/oauth/scoped/register', async (c) => {
+    const metadata = await c.req.json<Record<string, unknown>>().catch(() => undefined);
+    if (!metadata || !Array.isArray(metadata.redirect_uris)) return c.json({ error: 'invalid_client_metadata' }, 400);
+    return c.json({ ...metadata, client_id: 'gauntlet-registered-client', client_id_issued_at: 1_800_000_000 }, 201);
+  });
 
   // MCP over the legacy HTTP+SSE transport only: GET opens the stream,
   // POSTs go to the endpoint it names, and every answer comes on the stream.

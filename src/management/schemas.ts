@@ -20,6 +20,7 @@ import {
 /** One path on a host: a single leading slash, no spaces. */
 const CONNECTION_CHECK_PATH_PATTERN = /^\/(?!\/)\S*$/;
 const setupCheckPathDescription = 'For a connection that takes a key: the read endpoint you plan to use, inside the connection, such as a list endpoint (for example `.../articles`), never the bare prefix. The setup page checks the key with one GET there.';
+const setupAddScopesDescription = 'Only for an MCP connection that signs in, after a tool call it made was refused for a missing permission: the scopes that refusal named, exactly. The link signs in again asking for them beside the ones the connection already has.';
 /** The longest key the setup page accepts. */
 const CONNECTION_KEY_MAX_LENGTH = 16_384;
 const repositoryFullNameDescription = 'One repository as "owner/repo", or "" when allRepos is true.';
@@ -204,6 +205,12 @@ const vSetupTarget = v.variant('kind', [
     kind: v.literal('mcp_connection'),
     ...vSetupAgentTargetBase,
     connectionId: vid,
+    addScopes: v.optional(v.pipe(
+      v.array(vt(64)),
+      v.minLength(1),
+      v.maxLength(5),
+      v.description(setupAddScopesDescription),
+    )),
   }),
   v.strictObject({
     kind: v.literal('repository_access'),

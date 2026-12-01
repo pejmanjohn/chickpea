@@ -4848,6 +4848,7 @@ export class WorkspaceManagementService {
         throw new ManagementError('invalid_request', 'This MCP connection does not require setup.');
       }
       const oauth = policy.authMode === 'oauth';
+      const addScopes = request.kind === 'mcp_connection' ? request.addScopes : undefined;
       return {
         action: oauth ? 'mcp_oauth' : 'mcp_credentials',
         target: {
@@ -4855,7 +4856,8 @@ export class WorkspaceManagementService {
           provider: policy.presetId ?? account.label,
           formFields: oauth ? [] : [mcpCredentialField(policy)],
         },
-        scopes: oauth ? scopeTokens(policy.oauthScope) : [...policy.allowedTools],
+        scopes: addScopes ? await this.stepUpScopes(account, policy, addScopes)
+          : oauth ? scopeTokens(policy.oauthScope) : [...policy.allowedTools],
       };
     }
     const repository = agent.repositories.find(({ id }) => id === request.repositoryId);
@@ -4875,6 +4877,75 @@ export class WorkspaceManagementService {
       },
       scopes: [`repository:${repository.fullName}`],
     };
+  }
+
+  /**
+   * A step-up's scopes: what the sign-in link asks for when a tool call was
+   * refused for `addScopes`. The policy's scopes and those the sign-in already
+   * holds come first, so signing in again never drops one. The connection's
+   * policy is not changed: the link carries the union, and its binding still
+   * fences the policy's own scope.
+   */
+  private async stepUpScopes(
+    account: ConnectionAccount,
+    policy: ConnectionAccountMcpPolicy,
+    addScopes: readonly string[],
+  ): Promise<string[]> {
+    if (policy.authMode !== 'oauth') {
+      throw new ManagementError(
+        'invalid_request',
+        `${account.label} takes a key, and only a sign-in can add permissions. Ask for a key that has them with request_setup, without addScopes.`,
+      );
+    }
+    const [
+      { showableScopes, isScopeToken },
+      { configuredMcpOAuthClientDescriptor },
+      { MAX_MCP_OAUTH_SCOPE_LENGTH },
+      { connectionAccountOAuthRef },
+    ] = await Promise.all([
+      import('../connections/connection-reason.ts'),
+      import('../config/mcp-oauth-clients.ts'),
+      import('../config/mcp-limits.ts'),
+      import('../config/api-oauth.ts'),
+    ]);
+    if (!showableScopes(addScopes)) {
+      throw new ManagementError(
+        'invalid_request',
+        'addScopes takes the one to five scope names the refusal named, exactly as the server wrote them.',
+      );
+    }
+    // Only a working sign-in is kept in use while the person signs in again; any other needs a plain reconnect.
+    if (account.lifecycle !== 'ready') {
+      throw new ManagementError(
+        'invalid_request',
+        `${account.label} isn't working right now, so it needs a full sign-in first: ask for one with request_setup, without addScopes.`,
+      );
+    }
+    if (configuredMcpOAuthClientDescriptor(policy.url) || policy.presetId !== undefined) {
+      throw new ManagementError(
+        'invalid_request',
+        `${account.label} is a catalog connection whose sign-in asks for a set list of permissions, so Chickpea can't add one to it.`,
+      );
+    }
+    // A step-up must ask for something the connection's own scope doesn't, which is what keeps its sign-in in use
+    // (setup-routes.ts keepsSignInUntilDone); otherwise it would be a plain reconnect without Slack's review.
+    const own = scopeTokens(policy.oauthScope);
+    if (addScopes.every((scope) => own.includes(scope))) {
+      throw new ManagementError(
+        'invalid_request',
+        `${account.label}'s sign-in already asks for ${addScopes.join(', ')}, so signing in again would add nothing. Tell the person the service didn't grant it, and that whoever manages the connection can sign it in again from Admin and allow it.`,
+      );
+    }
+    const held = this.stores.settings
+      ? await (await import('../config/mcp-oauth.ts')).readMcpOAuthSignInScopes(
+          connectionAccountOAuthRef(account.id), this.stores.settings,
+        )
+      : [];
+    const scopes = [...new Set([...scopeTokens(policy.oauthScope), ...held.filter(isScopeToken), ...addScopes])];
+    if (scopes.join(' ').length > MAX_MCP_OAUTH_SCOPE_LENGTH) {
+      throw new ManagementError('invalid_request', `${account.label}'s sign-in would ask for more scopes than Chickpea sends.`);
+    }
+    return scopes;
   }
 
   /** Whether a key-optional MCP connection holds a saved key, which reconnect_service may replace. */
@@ -6583,7 +6654,7 @@ export class WorkspaceManagementService {
         actor,
         operation,
         ...(setup.target.replacement
-          ? { credentialReplacement: checksKeyBeforeReplacing(setup.action) ? 'checked_key' as const : 'credential' as const }
+          ? { credentialReplacement: replacementKind(setup.action, operation.target) }
           : {}),
         ...(operation.target.kind === 'provider_credential'
           ? { adminRequired: true }
@@ -9848,6 +9919,19 @@ function linkSetupTarget({ form: _form, ...target }: ManagementSetupTarget): Man
  */
 function checksKeyBeforeReplacing(action: ManagementSetupRecord['action']): boolean {
   return action === 'api_credential' || action === 'mcp_credentials';
+}
+
+/**
+ * How a setup replaces a working credential: a key page checks the new key
+ * first; a step-up sign-in keeps the current sign-in until the new one lands
+ * (setup-routes.ts `keepsSignInUntilDone`); anything else replaces it outright.
+ */
+function replacementKind(
+  action: ManagementSetupRecord['action'],
+  target: Extract<ManagementOperation, { kind: 'request_setup' }>['target'],
+): 'checked_key' | 'scope_step_up' | 'credential' {
+  if (checksKeyBeforeReplacing(action)) return 'checked_key';
+  return action === 'mcp_oauth' && target.kind === 'mcp_connection' && target.addScopes ? 'scope_step_up' : 'credential';
 }
 
 /**

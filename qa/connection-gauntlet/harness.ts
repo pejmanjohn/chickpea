@@ -359,6 +359,78 @@ export async function signInWithOAuthApp(f: DoorFixture, link: string, app: OAut
   if (!html.includes('name="clientId"')) return refused(html);
   const issuer = /name="issuer" value="([^"]*)"/.exec(html)?.[1]?.replaceAll('&amp;', '&');
   const posted = await post({ clientId: app.clientId, clientSecret: app.clientSecret, ...(issuer ? { issuer } : {}) });
+  return throughProvider(pageApp, cookie, posted, refused);
+}
+
+/**
+ * A sign-in the person finishes: Continue on the setup page, then the
+ * provider signs them in and sends them back to Chickpea's callback.
+ */
+export async function signInThrough(f: DoorFixture, link: string): Promise<SetupPageResult> {
+  const url = new URL(link);
+  const setupId = decodeURIComponent(url.pathname.split('/')[2] ?? '');
+  const setup = await f.management.getSetup(setupId);
+  if (!setup) throw new Error(`gauntlet: no setup ${setupId}`);
+  const pageApp = f.setupPage(setup.createdAt);
+  const claimed = await pageApp.request(`${CHICKPEA_ORIGIN}/setup/${setupId}/exchange`, {
+    method: 'POST',
+    headers: { origin: CHICKPEA_ORIGIN, 'content-type': 'application/json' },
+    body: JSON.stringify({ capability: url.hash.slice('#setup='.length) }),
+  });
+  if (claimed.status !== 200) throw new Error(`gauntlet: setup claim ${claimed.status}: ${await claimed.text()}`);
+  const cookie = claimed.headers.get('set-cookie') ?? '';
+  const posted = await pageApp.request(`${CHICKPEA_ORIGIN}/setup/${setupId}/authorize`, {
+    method: 'POST',
+    headers: { origin: CHICKPEA_ORIGIN, cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: '',
+  });
+  return throughProvider(pageApp, cookie, posted, async (html) => {
+    const failureCode = (await f.management.getSetup(setupId))?.failureCode ?? undefined;
+    return { kind: 'refused', ...(failureCode ? { failureCode } : {}), sentence: pageSentence(html) };
+  });
+}
+
+/**
+ * A sign-in the person declines at the provider, which sends them back to
+ * Chickpea's callback with RFC 6749's access_denied instead of a code.
+ */
+export async function declineThrough(f: DoorFixture, link: string): Promise<SetupPageResult> {
+  const url = new URL(link);
+  const setupId = decodeURIComponent(url.pathname.split('/')[2] ?? '');
+  const setup = await f.management.getSetup(setupId);
+  if (!setup) throw new Error(`gauntlet: no setup ${setupId}`);
+  const pageApp = f.setupPage(setup.createdAt);
+  const claimed = await pageApp.request(`${CHICKPEA_ORIGIN}/setup/${setupId}/exchange`, {
+    method: 'POST',
+    headers: { origin: CHICKPEA_ORIGIN, 'content-type': 'application/json' },
+    body: JSON.stringify({ capability: url.hash.slice('#setup='.length) }),
+  });
+  if (claimed.status !== 200) throw new Error(`gauntlet: setup claim ${claimed.status}: ${await claimed.text()}`);
+  const cookie = claimed.headers.get('set-cookie') ?? '';
+  const posted = await pageApp.request(`${CHICKPEA_ORIGIN}/setup/${setupId}/authorize`, {
+    method: 'POST',
+    headers: { origin: CHICKPEA_ORIGIN, cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: '',
+  });
+  const authorization = /href="(https:[^"]+)"/.exec((await posted.text()).replaceAll('&amp;', '&'))?.[1];
+  if (posted.status !== 200 || !authorization) return { kind: 'refused', sentence: '(The page did not depart to the provider.)' };
+  const authorizationUrl = new URL(authorization);
+  const callback = new URL(authorizationUrl.searchParams.get('redirect_uri') ?? '');
+  callback.searchParams.set('error', 'access_denied');
+  callback.searchParams.set('state', authorizationUrl.searchParams.get('state') ?? '');
+  const returned = await pageApp.request(callback.href, { headers: { cookie } });
+  const landing = new URL(returned.headers.get('location') ?? '', CHICKPEA_ORIGIN);
+  const page = await (await pageApp.request(landing.href, { headers: { cookie } })).text();
+  return { kind: 'refused', authorizationUrl, sentence: pageSentence(page) };
+}
+
+/** From the page that departs to the provider: the provider signs the person in, and Chickpea's callback lands them. */
+async function throughProvider(
+  pageApp: ReturnType<DoorFixture['setupPage']>,
+  cookie: string,
+  posted: Response,
+  refused: (html: string) => Promise<SetupPageResult>,
+): Promise<SetupPageResult> {
   const departure = await posted.text();
   const authorization = /href="(https:[^"]+)"/.exec(departure.replaceAll('&amp;', '&'))?.[1];
   if (posted.status !== 200 || !authorization) return refused(departure);

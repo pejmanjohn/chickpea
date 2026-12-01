@@ -29,6 +29,9 @@ export class McpConnectionChangedError extends Error {}
 /** The server rejected the connection's saved key, a fresh check agreed, and Chickpea turned it off. */
 export class McpCredentialRejectedError extends Error {}
 
+/** The server refused a tool call because the key or sign-in lacks a scope (403 `insufficient_scope`). */
+export class McpInsufficientScopeError extends Error {}
+
 /** Chickpea could not narrow a tool listing to the Agent's tools. */
 export class McpToolsListRefusedError extends Error {}
 

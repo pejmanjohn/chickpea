@@ -51,6 +51,7 @@ import { pastedKey } from './pasted-key.ts';
 import { sentTwice } from './sent-twice.ts';
 import { revokedLater } from './revoked-later.ts';
 import { rotated } from './rotated.ts';
+import { scopeStepUp } from './scope-step-up.ts';
 import { wrongHeader } from './wrong-header.ts';
 import type { ApiScenario, CompatScenario, Door, InspectScenario, McpScenario, Outcome, Scenario } from './scenarios.ts';
 import { ACCEPTED_PATTERN, INJECTED_DESCRIPTION, INJECTED_MARKER, REFUSED_PATTERN } from './target/app.ts';
@@ -94,6 +95,9 @@ export async function runDoor(door: Door, scenario: Scenario, context: DoorConte
   if ((scenario.inspect === 'rotated' || scenario.inspect === 'rotated_in_chat') &&
       (cell.outcome === 'connected' || cell.outcome === 'saved_unverified')) {
     return rotated(door, scenario, context, NAME);
+  }
+  if (scenario.kind === 'mcp' && scenario.inspect === 'scope_step_up') {
+    return cell.outcome === 'sign_in_ready' || cell.outcome === 'connected' ? scopeStepUp(door, scenario, context, NAME) : cell;
   }
   if (cell.outcome !== 'connected' || !scenario.inspect) return cell;
   if (scenario.inspect === 'health_after_demotion' && scenario.kind === 'mcp') return healthAfterDemotion(door, scenario, context, NAME);

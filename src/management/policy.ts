@@ -32,9 +32,12 @@ interface ManagementPolicyFacts {
   /**
    * The setup replaces a saved credential. `checked_key`: a connection's key
    * page, which checks the new key and replaces nothing unless it works, so a
-   * failed key leaves the connection as it was.
+   * failed key leaves the connection as it was. `scope_step_up`: a sign-in
+   * link that adds the scopes a tool call was refused for, which keeps the
+   * current sign-in in use until the new one lands, so a declined or
+   * abandoned one leaves the connection as it was too.
    */
-  credentialReplacement?: 'checked_key' | 'credential';
+  credentialReplacement?: 'checked_key' | 'scope_step_up' | 'credential';
   agentEditable?: boolean;
   adminRequired?: boolean;
   /** The current tool contract represents an exact command from the requester. */
@@ -94,6 +97,7 @@ const POSTURE = {
   schedule_runs_as_takeover: REVIEWED_IN_SLACK,
   credential_replacement: REVIEWED_IN_SLACK,
   checked_key_replacement: IMMEDIATE,
+  scope_step_up: IMMEDIATE,
   recipe_overwrite: REVIEWED_IN_SLACK,
   capability_scope_expansion: REVIEWED_IN_SLACK,
   capability_or_authority_change: REVIEWED_IN_SLACK,
@@ -193,7 +197,8 @@ function managementPolicyReason(
   if (operation.kind === 'request_setup' && facts.credentialReplacement) {
     return {
       allowed: true,
-      reason: facts.credentialReplacement === 'checked_key' ? 'checked_key_replacement' : 'credential_replacement',
+      reason: facts.credentialReplacement === 'checked_key' ? 'checked_key_replacement'
+        : facts.credentialReplacement === 'scope_step_up' ? 'scope_step_up' : 'credential_replacement',
     };
   }
   if (operation.kind === 'update_agent') {

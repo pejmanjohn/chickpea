@@ -376,14 +376,54 @@ function errorText(error: unknown): string {
 }
 
 function withScope(evidence: ConnectionReasonEvidence, header: string | undefined): ConnectionReasonEvidence {
+  const scopes = insufficientScopeChallenge(header)?.scopes ?? [];
+  return scopes.length === 0 ? evidence : { ...evidence, scope: scopes.join(' ') };
+}
+
+/**
+ * Scopes Chickpea shows a person and may ask a service for: one to five
+ * RFC 6749 §3.3 scope tokens, at most 120 characters joined.
+ */
+export function showableScopes(scopes: readonly string[]): boolean {
+  return scopes.length > 0 && scopes.length <= MAX_SCOPES && scopes.every(isScopeToken) &&
+    scopes.join(' ').length <= MAX_SCOPE_CHARS;
+}
+
+/** One RFC 6749 §3.3 scope token, at most 64 characters. */
+export function isScopeToken(scope: string): boolean {
+  return SCOPE_TOKEN.test(scope);
+}
+
+/**
+ * What a 403's Bearer challenge says is missing, when it is RFC 6750's
+ * `insufficient_scope`: the scopes it names, or none when it names none
+ * Chickpea can show. Undefined for any other answer.
+ */
+export function insufficientScopeChallenge(header: string | undefined): { scopes: string[] } | undefined {
   const challenge = bearerChallenge(header);
-  if (challenge?.get('error')?.toLowerCase() !== 'insufficient_scope') return evidence;
+  if (challenge?.get('error')?.toLowerCase() !== 'insufficient_scope') return undefined;
   const scopes = (challenge.get('scope') ?? '').split(' ').filter(Boolean);
-  if (scopes.length === 0 || scopes.length > MAX_SCOPES || !scopes.every((scope) => SCOPE_TOKEN.test(scope))) {
-    return evidence;
-  }
-  const scope = scopes.join(' ');
-  return scope.length > MAX_SCOPE_CHARS ? evidence : { ...evidence, scope };
+  return { scopes: showableScopes(scopes) ? scopes : [] };
+}
+
+/**
+ * A check's reason for a connection that signs in with OAuth. A 403 there
+ * means the sign-in lacks a permission, and signing in again can add a scope
+ * the server named, so its words and next step are the sign-in's, not a key's.
+ */
+export function signInCheckReason(reason: ConnectionReason): ConnectionReason {
+  if (reason.code !== 'not_permitted') return reason;
+  const server = names(reason.evidence.host, 'server');
+  const { scope } = reason.evidence;
+  return {
+    ...reason,
+    summary: scope
+      ? `${server.subject} refused this request because the sign-in is missing a permission: ${scope}.`
+      : `${server.subject} refused this request. The sign-in may be missing a permission.`,
+    nextStep: scope
+      ? `${server.subject} answered 403 naming the missing scope ${scope}. Signing in again can add it: send the person a link that signs in again and also asks for ${scope}, beside the scopes the connection already has.`
+      : `${server.subject} answered 403 without naming a scope. Tell the person which permission the sign-in needs, from the service's docs; a link that signs in again can add it once you know its scope name.`,
+  };
 }
 
 /** A Bearer challenge that points to OAuth: protected-resource metadata, or a known OAuth realm. */

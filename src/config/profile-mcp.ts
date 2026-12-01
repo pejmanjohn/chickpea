@@ -25,7 +25,7 @@ import {
   reviewedMetaAdsTools,
   sanitizeMetaAdsAccountHelperResponse,
 } from './meta-ads-response.ts';
-import { McpConnectionChangedError, McpCredentialRejectedError } from './mcp-errors.ts';
+import { McpConnectionChangedError, McpCredentialRejectedError, McpInsufficientScopeError } from './mcp-errors.ts';
 import { createMcpToolsListFilter, type ToolsRewrite } from './mcp-tools-list.ts';
 import { assertMetaAdsWriteAccountOwnership, META_ADS_OWNERSHIP_ORIGIN } from './meta-ads-write-guard.ts';
 import { META_ADS_OAUTH_MANAGEMENT_SCOPE } from './mcp-oauth-clients.ts';
@@ -240,6 +240,9 @@ export function resolveRuntimePlanMcpConnections(
     // retries a 401 once and re-resolves auth first; that resolution renews
     // the credential so a grant revoked before expiry is classified now.
     let rejectedAccessToken: string | undefined;
+    // Flue keeps the first connection's fetch for the conversation, so these are its offers to add a scope.
+    const stepUpOffers = { scopes: new Map<string, number>(), times: [] as number[] };
+    let stepUpBearer: string | undefined;
     const takeRejectedAccessToken = (ref: McpSecretRef): string | undefined => {
       const token = rejectedAccessToken;
       rejectedAccessToken = undefined;
@@ -331,6 +334,26 @@ export function resolveRuntimePlanMcpConnections(
       await requireCurrentServer();
       const readAnswer = toolsList.request(rpc, server.displayName, metaAdsToolsRewrite(server));
       const response = await guardedFetch(new Request(request, { headers }));
+      if (response.status === 403 && invocation) {
+        // A missing scope: the turn reads what to do instead of the server's answer, and nothing is turned off.
+        // A new token, after a step-up or a renewal, may hold the scope, so its repeats start over; the cap doesn't.
+        const presented = presentedBearerToken(headers);
+        if (presented !== stepUpBearer) {
+          stepUpOffers.scopes.clear();
+          stepUpBearer = presented;
+        }
+        const credential = server.authMode === 'oauth' ? isMetaAdsMcpConnection(server) ? 'reviewed_sign_in' : 'sign_in'
+          : sendsSavedKey(server) ? 'key' : 'none';
+        const note = (await import('../connections/scope-step-up.ts')).insufficientScopeRefusal(
+          response.headers.get('www-authenticate') ?? undefined,
+          { connectionId: server.id, label: server.displayName, tool: invocation.name, credential },
+          stepUpOffers,
+        );
+        if (note) {
+          void response.body?.cancel().catch(() => undefined);
+          throw new McpInsufficientScopeError(note);
+        }
+      }
       if (response.status === 401 && declaration.authMode === 'oauth') {
         rejectedAccessToken = presentedBearerToken(headers);
       }

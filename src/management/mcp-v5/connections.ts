@@ -330,10 +330,16 @@ function mcpEntry(id: string, custom: Custom): SnapshotAgent['mcpServers'][numbe
 }
 
 /** The setup target a custom connection's key or sign-in takes. */
-function connectionTarget(agentId: string, kind: 'api' | 'mcp', connectionId: string, checkPath?: string): SetupTarget {
+function connectionTarget(
+  agentId: string,
+  kind: 'api' | 'mcp',
+  connectionId: string,
+  checkPath?: string,
+  addScopes?: string[],
+): SetupTarget {
   return kind === 'api'
     ? { kind: 'api_connection', agentId, connectionId, ...(checkPath ? { path: checkPath } : {}) }
-    : { kind: 'mcp_connection', agentId, connectionId };
+    : { kind: 'mcp_connection', agentId, connectionId, ...(addScopes ? { addScopes } : {}) };
 }
 
 /**
@@ -531,7 +537,7 @@ export async function reconnectService(
   const laneLink = async () => needsSetup(
     summary,
     {
-      ...await issueSetup(deps, context, connectionTarget(agent.id, lane!, row.connectionId, input.checkPath), row.name),
+      ...await issueSetup(deps, context, connectionTarget(agent.id, lane!, row.connectionId, input.checkPath, input.addScopes), row.name),
       ...(row.owner ? { owner: row.owner } : {}),
     },
     `Open the link to reconnect ${row.name}.`,
@@ -540,6 +546,12 @@ export async function reconnectService(
   const lanePreset = laneEntry?.presetId ? resolveConnectorCatalogPreset(laneEntry.presetId) : undefined;
   // A catalog connection whose sign-in was left unfinished or needs attention gets the page connect_service gives.
   const catalogPreset = lanePreset && !('managedToolkit' in lanePreset) && row.status !== 'ready' ? lanePreset : undefined;
+  // A step-up signs an MCP server in again; a catalog sign-in that needs attention goes through its connector page.
+  if (input.addScopes && (lane !== 'mcp' || catalogPreset)) {
+    fail('invalid_input', 'addScopes is only for a custom MCP server that signs in.', {
+      nextStep: 'Call reconnect_service without addScopes.',
+    });
+  }
   if (lane && !catalogPreset) return laneLink();
   // A catalog sign-in: the same link the service's connector setup makes for it.
   const account = agent.connections?.find(({ id, providerId }) => id === row.connectionId || providerId === row.connectionId);
