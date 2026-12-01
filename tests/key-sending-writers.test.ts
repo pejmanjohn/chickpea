@@ -48,6 +48,8 @@ const CLASSES: ReadonlyArray<{ why: string; matches: (site: Site) => boolean }> 
     matches: ({ args }) => keepsKeyFields(args) && (
       /policy: \{ \.\.\.(?:account|withoutIdentity|selected\.account)\.policy\b/.test(args) ||
       /policy: withAttention\((?:account\.)?policy\b/.test(args) ||
+      // management/mcp-listing.ts: spreads the policy and sets only discoveredTools and toolsListed.
+      /policy: \{ \.\.\.withListing\(policy, /.test(args) ||
       /policy: withoutPendingKey\(changes\.policy \?\? account\.policy\)/.test(args)),
   },
   {
