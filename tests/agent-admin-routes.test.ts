@@ -7107,22 +7107,25 @@ test('workspace Members cannot use legacy connector authority from a creator-onl
   }
 });
 
-test('Admin refuses a custom API connection whose token the API rejects, and saves one with any other check result', async () => {
+// U7d: Admin's create follows the one save rule. A key whose check fails is saved unused beside its reason, so a
+// wrong header guess is fixed without typing the key again; a read path the person names becomes the check on a 2xx.
+test('Admin creates a custom API by the one save rule, checking the key at the read path the person names', async () => {
   const fixture = harness(new FakeTransport(), { connectionCheck: { cloudflare: true } });
-  const save = (credential: string) => fixture.app.request('http://localhost/admin/api/agents/agent_support/connections', {
+  const save = (providerId: string, credential: string, checkPath?: string) => fixture.app.request('http://localhost/admin/api/agents/agent_support/connections', {
     method: 'POST',
     headers: auth(),
     body: JSON.stringify({
       workspaceId: 'T_TEST',
       ownerKind: 'team',
-      providerId: 'reports',
+      providerId,
       label: 'Reports API',
       credential,
+      ...(checkPath ? { checkPath } : {}),
       allowedCapabilities: [],
       api: {
-        id: 'reports',
+        id: providerId,
         displayName: 'Reports API',
-        allowedHosts: ['reports.example.com'],
+        allowedHosts: [`${providerId}.example.com`],
         pathPrefixes: ['/v1'],
         headerName: 'Authorization',
         headerValuePrefix: 'Bearer ',
@@ -7132,58 +7135,57 @@ test('Admin refuses a custom API connection whose token the API rejects, and sav
       },
     }),
   });
+  const reports = (request: StubbedRequest) => new URL(request.url).pathname !== '/v1/reports'
+    ? Response.json({ message: 'no route' }, { status: 404 })
+    : request.headers.get('authorization') === 'Bearer sk-right'
+      ? Response.json({ reports: [] })
+      : Response.json({ message: 'Invalid token' }, { status: 401 });
   try {
     await fixture.store.ensureWorkspaceInstallation({
       workspaceId: 'T_TEST', teamId: 'T_TEST', transportMode: 'direct',
     });
     await createAgent(fixture.app);
 
-    const rejected = await withConnectionNetwork(
-      () => Response.json({ message: 'Invalid token' }, { status: 401 }),
-      async (requests) => {
-        const response = await save('sk-wrong');
-        assert.deepEqual(requests.map(({ url, method, headers }) => [url, method, headers.get('authorization')]), [
-          ['https://reports.example.com/v1', 'GET', 'Bearer sk-wrong'],
-        ]);
-        return response;
-      },
-    );
-    assert.equal(rejected.status, 422);
-    assert.deepEqual(await rejected.json(), {
-      error: 'key_rejected',
-      message: 'reports.example.com rejected this token. Check the token, and the token header and prefix under Advanced, then save again.',
+    const rejected = await withConnectionNetwork(reports, async (requests) => {
+      const response = await save('reports', 'sk-wrong', '/v1/reports');
+      assert.deepEqual(requests.map(({ url, method, headers }) => [url, method, headers.get('authorization')]), [
+        ['https://reports.example.com/v1/reports', 'GET', 'Bearer sk-wrong'],
+      ]);
+      return response;
     });
-    assert.deepEqual(await fixture.store.listConnectionAccounts('T_TEST'), [], 'a rejected token saves nothing');
-
-    const limited = await withConnectionNetwork(
-      () => Response.json({ category: 'MISSING_SCOPES' }, { status: 403 }),
-      async () => save('sk-limited'),
-    );
-    assert.equal(limited.status, 201, await limited.clone().text());
-    const created = await limited.json() as { account: { id: string }; check: unknown };
-    assert.deepEqual(created.check, { kind: 'not_permitted', status: 403 });
-    assert.doesNotMatch(JSON.stringify(created), /sk-limited/);
-    const [account] = await fixture.store.listConnectionAccounts('T_TEST');
-    assert.equal(account?.id, created.account.id);
-    assert.equal(account?.lifecycle, 'ready');
-    assert.deepEqual(account?.policy.kind === 'api' ? account.policy.checkRequest : undefined, { method: 'GET', path: '/v1' },
-      'a GET of the URL the form took is the connection\'s check');
-
-    const replaced = await withConnectionNetwork(
-      () => Response.json({ message: 'Invalid token' }, { status: 401 }),
-      async () => fixture.app.request(
-        `http://localhost/admin/api/agents/agent_support/connections/${encodeURIComponent(account!.id)}/credential`,
-        { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: account!.revision, credential: 'sk-replaced' }) },
-      ),
-    );
-    assert.equal(replaced.status, 422);
-    assert.deepEqual(await replaced.json(), {
-      error: 'key_not_replaced',
-      message: 'reports.example.com rejected this key. Your current key is still in use.',
+    const text = await rejected.text();
+    assert.equal(rejected.status, 201, text);
+    assert.doesNotMatch(text, /sk-wrong/, 'the key is never echoed');
+    const held = JSON.parse(text) as { account: ConnectionAccount; keyNotInUse: unknown; check?: unknown };
+    assert.deepEqual(held.keyNotInUse, {
       reason: 'key_rejected',
+      message: 'Chickpea saved this key, but it isn\'t in use yet. reports.example.com rejected this key.',
     });
-    assert.equal(await resolveConnectionAccountSecret(account!, undefined, fixture.settings), 'sk-limited',
-      'a rejected replacement keeps the saved token');
+    assert.equal(held.check, undefined);
+    const pending = await storedAccount(fixture, held.account.id);
+    assert.equal(pending.lifecycle, 'pending');
+    assert.equal(pending.policy.kind === 'api' ? pending.policy.pendingKey?.code : undefined, 'key_rejected');
+    assert.deepEqual(pending.policy.kind === 'api' ? pending.policy.checkRequest : undefined, { method: 'GET', path: '/v1' },
+      'a read path that never answered 2xx doesn\'t become the check');
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-wrong',
+      'the key is saved unused, to be fixed without typing it again');
+
+    const working = await withConnectionNetwork(reports, async () => save('ledger', 'sk-right', '/v1/reports'));
+    assert.equal(working.status, 201);
+    const created = await working.json() as { account: ConnectionAccount; check: unknown; keyNotInUse?: unknown };
+    assert.deepEqual([created.check, created.keyNotInUse], [{ kind: 'ok' }, undefined]);
+    const ready = await storedAccount(fixture, created.account.id);
+    assert.equal(ready.lifecycle, 'ready');
+    assert.deepEqual(ready.policy.kind === 'api' ? ready.policy.checkRequest : undefined, { method: 'GET', path: '/v1/reports' },
+      'the read path that answered 2xx is the connection\'s check');
+
+    const outside = await withConnectionNetwork(reports, async (requests) => {
+      const response = await save('audit', 'sk-right', '/v2/reports');
+      assert.deepEqual(requests, [], 'a read path outside the connection is never sent the key');
+      return response;
+    });
+    assert.equal(outside.status, 201);
+    assert.equal((await outside.json() as { keyNotInUse: { reason: string } }).keyNotInUse.reason, 'inconclusive');
   } finally {
     fixture.store.close();
     fixture.settings.close();
@@ -8060,6 +8062,8 @@ test(`custom MCP ${recoverFromToken ? 'token recovery' : 'OAuth creation'} requi
     }),
     resolveMcpOAuthToken: async () => 'oauth-access-token',
     discoverMcp: async (input) => {
+      // Create lists a key-optional server's tools with the key the person typed.
+      if (input.headers['x-custom-key'] === 'Token old-header-secret') return listedTools([{ name: 'search_issues' }]);
       assert.equal(input.headers.Authorization, 'Bearer oauth-access-token');
       return listedTools([{ name: 'search_issues' }, { name: 'create_issue' }]);
     },
@@ -8698,6 +8702,304 @@ test('Admin stores a trimmed connection guide, refuses one holding a key, and ke
     const { account: mcpAccount } = await tracker.json() as { account: ConnectionAccount };
     const mcpPolicy = (await storedAccount(fixture, mcpAccount.id)).policy;
     assert.equal(mcpPolicy.kind === 'mcp' ? mcpPolicy.guide : undefined, 'Search by project key.');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+function postConnection(app: Hono, body: Record<string, unknown>) {
+  return app.request('http://localhost/admin/api/agents/agent_support/connections', {
+    method: 'POST', headers: auth(),
+    body: JSON.stringify({ workspaceId: 'T_TEST', ownerKind: 'team', allowedCapabilities: [], ...body }),
+  });
+}
+
+function putSettings(app: Hono, accountId: string, body: Record<string, unknown>) {
+  return app.request(`http://localhost/admin/api/agents/agent_support/connections/${accountId}/settings`, {
+    method: 'PUT', headers: auth(), body: JSON.stringify(body),
+  });
+}
+
+/** A custom MCP server as Admin's form sends it, with the tools its Test connection listed and the person chose. */
+function customMcpServer(overrides: Record<string, unknown>) {
+  return {
+    id: 'tracker', displayName: 'Tracker', url: 'https://mcp.tracker.example/mcp', transport: 'streamable-http',
+    authMode: 'bearer', headerNames: [], enabled: true, lifecycleStatus: 'pending', statusText: '',
+    discoveredTools: [{ name: 'search' }, { name: 'delete_all' }], allowedTools: ['search'], ...overrides,
+  };
+}
+
+test('Admin creates a custom MCP server whose key goes in a named header, listing its tools on the server', async () => {
+  const sent: Array<Record<string, string>> = [];
+  const fixture = harness(undefined, {
+    discoverMcp: async ({ headers }) => {
+      sent.push(headers);
+      if (headers['x-api-key'] !== 'Token sk-header') throw Object.assign(new Error('Unauthorized'), { code: 401 });
+      return listedTools([{ name: 'search' }, { name: 'delete_all' }, { name: 'new_tool' }]);
+    },
+  });
+  try {
+    await seedKeyAgent(fixture);
+    const before = Date.now();
+    const created = await postConnection(fixture.app, {
+      providerId: 'tracker', label: 'Tracker', credential: 'sk-header',
+      mcp: customMcpServer({
+        authMode: 'none', headerNames: ['x-api-key'], credentialHeaderName: 'x-api-key', credentialValuePrefix: 'Token ',
+      }),
+    });
+    const text = await created.text();
+    assert.equal(created.status, 201, text);
+    assert.doesNotMatch(text, /sk-header/);
+    assert.deepEqual(sent, [{ 'x-api-key': 'Token sk-header' }], 'the server sees the key in its header, once');
+    const { account } = JSON.parse(text) as { account: ConnectionAccount };
+    const stored = await storedAccount(fixture, account.id);
+    assert.equal(stored.lifecycle, 'ready');
+    assert.ok(stored.policy.kind === 'mcp');
+    assert.deepEqual([stored.policy.authMode, stored.policy.credentialHeaderName, stored.policy.credentialValuePrefix],
+      ['none', 'x-api-key', 'Token ']);
+    assert.deepEqual(stored.policy.discoveredTools.map(({ name }) => name), ['search', 'delete_all', 'new_tool'],
+      'what the server lists now, not what the browser sent');
+    assert.deepEqual(stored.policy.allowedTools, ['search'], 'only the tools the person chose');
+    assert.ok((stored.policy.toolsListed?.at ?? 0) >= before, 'the listing is recorded');
+    assert.equal(stored.policy.toolsListed?.total, 3);
+    assert.equal(await resolveConnectionAccountSecret(stored, undefined, fixture.settings), 'sk-header');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin lists an open MCP server\'s tools on the server at create, and refuses one it can\'t reach', async () => {
+  let reachable = false;
+  const fixture = harness(undefined, {
+    discoverMcp: async ({ headers }) => {
+      assert.deepEqual(headers, {}, 'an open server is sent no key');
+      if (!reachable) throw Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+      return listedWithMore([{ name: 'search' }]);
+    },
+  });
+  try {
+    await seedKeyAgent(fixture);
+    const body = { providerId: 'tracker', label: 'Tracker', mcp: customMcpServer({ authMode: 'none' }) };
+    const refused = await postConnection(fixture.app, body);
+    assert.equal(refused.status, 422);
+    const refusal = await refused.json() as { error: string; reason: string; message: string };
+    assert.deepEqual([refusal.error, refusal.reason], ['mcp_unavailable', 'unreachable']);
+    assert.match(refusal.message, /mcp\.tracker\.example/);
+    assert.deepEqual(await fixture.store.listConnectionAccounts('T_TEST'), [], 'nothing is created');
+
+    reachable = true;
+    const created = await postConnection(fixture.app, body);
+    assert.equal(created.status, 201, await created.clone().text());
+    const { account } = await created.json() as { account: ConnectionAccount };
+    const stored = await storedAccount(fixture, account.id);
+    assert.equal(stored.lifecycle, 'ready');
+    assert.ok(stored.policy.kind === 'mcp');
+    assert.deepEqual(stored.policy.allowedTools, ['search'], 'a tool the server no longer lists is dropped from the choice');
+    assert.deepEqual([stored.policy.toolsListed?.total, stored.policy.toolsListed?.more], [70, true]);
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin\'s edit of where a custom API sends its key drops the key and asks for it again', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const working = await createKeyAccount(fixture, keyedApiPolicy, { credential: 'sk-live' });
+    const edit = (expectedRevision: number, pathPrefixes: string[]) => putSettings(fixture.app, working.id, {
+      expectedRevision, label: 'Billing', guide: 'List invoices first.',
+      api: {
+        allowedHosts: ['billing.example.test'], pathPrefixes, headerName: 'Authorization',
+        headerValuePrefix: 'Bearer ', allowedMethods: ['GET'],
+      },
+    });
+    assert.equal((await edit(working.revision + 1, ['/v2'])).status, 409, 'a stale revision changes nothing');
+    assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-live');
+
+    const moved = await withConnectionNetwork(() => {
+      throw new Error('a destination change sends the old key nowhere');
+    }, async () => edit(working.revision, ['/v2']));
+    const body = await moved.json() as { account: ConnectionAccount; keyDropped?: boolean };
+    assert.equal(moved.status, 200, JSON.stringify(body));
+    assert.equal(body.keyDropped, true);
+    const after = await storedAccount(fixture, working.id);
+    assert.equal(after.lifecycle, 'pending');
+    assert.deepEqual(after.policy.kind === 'api' ? [after.policy.pathPrefixes, after.policy.guide] : [], [['/v2'], 'List invoices first.']);
+    assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), undefined, 'the key is dropped');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin\'s edit of how a custom API sends its key checks the saved key first', async () => {
+  const fixture = harness();
+  const billing = (request: StubbedRequest) => request.headers.get('x-api-key') === 'sk-live' ||
+      request.headers.get('authorization') === 'Bearer sk-live'
+    ? Response.json({ invoices: [] })
+    : Response.json({ message: 'invalid token' }, { status: 401 });
+  try {
+    await seedKeyAgent(fixture);
+    const scope = { allowedHosts: ['billing.example.test'], pathPrefixes: ['/v1'], allowedMethods: ['GET'] };
+    const working = await createKeyAccount(fixture, keyedApiPolicy, { credential: 'sk-live' });
+    const wrong = await withConnectionNetwork(billing, async () => putSettings(fixture.app, working.id, {
+      expectedRevision: working.revision, label: 'Billing',
+      api: { ...scope, headerName: 'X-Token', headerValuePrefix: '' },
+    }));
+    assert.equal(wrong.status, 422);
+    assert.deepEqual(await wrong.json(), {
+      error: 'key_check_failed',
+      message: 'Nothing changed. billing.example.test rejected this key. The connection keeps the settings its key works with.',
+    });
+    assert.deepEqual(await storedAccount(fixture, working.id), working, 'a working connection keeps the settings that work');
+
+    const right = await withConnectionNetwork(billing, async () => putSettings(fixture.app, working.id, {
+      expectedRevision: working.revision, label: 'Billing',
+      api: { ...scope, headerName: 'X-API-Key', headerValuePrefix: '' },
+    }));
+    const body = await right.json() as { keyCheck: string; keyDropped?: boolean };
+    assert.equal(right.status, 200, JSON.stringify(body));
+    assert.deepEqual([body.keyCheck, body.keyDropped], ['works', undefined]);
+    const after = await storedAccount(fixture, working.id);
+    assert.deepEqual(after.policy.kind === 'api' ? [after.lifecycle, after.policy.headerName, after.policy.headerValuePrefix] : [],
+      ['ready', 'X-API-Key', undefined]);
+    assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-live', 'the key stays');
+
+    // A key saved unused after a wrong guess becomes ready once the header is fixed, with nothing typed again.
+    const guessed = await withConnectionNetwork(billing, async () => postConnection(fixture.app, {
+      providerId: 'ledger', label: 'Ledger', credential: 'sk-live',
+      api: {
+        id: 'ledger', displayName: 'Ledger', allowedHosts: ['ledger.example.test'], pathPrefixes: ['/v1'],
+        headerName: 'X-Token', allowedMethods: ['GET'], enabled: true, authMode: 'credential',
+      },
+    }));
+    const { account: pending } = await guessed.json() as { account: ConnectionAccount };
+    assert.equal(pending.lifecycle, 'pending');
+    const fixed = await withConnectionNetwork(billing, async () => putSettings(fixture.app, pending.id, {
+      expectedRevision: pending.revision, label: 'Ledger',
+      api: { ...scope, allowedHosts: ['ledger.example.test'], headerName: 'X-API-Key' },
+    }));
+    assert.equal(fixed.status, 200, await fixed.clone().text());
+    const ready = await storedAccount(fixture, pending.id);
+    assert.deepEqual(ready.policy.kind === 'api' ? [ready.lifecycle, ready.policy.pendingKey] : [], ['ready', undefined]);
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin\'s edit of an MCP server\'s key header checks the saved key with the new header', async () => {
+  const fixture = harness(undefined, {
+    discoverMcp: async ({ headers }) => {
+      if (headers['x-api-key'] !== 'sk-live') throw Object.assign(new Error('Unauthorized'), { code: 401 });
+      return listedTools([{ name: 'search' }]);
+    },
+  });
+  try {
+    await seedKeyAgent(fixture);
+    const pending = await createKeyAccount(fixture, keyedMcpPolicy);
+    const typed = await putAccountKey(fixture.app, pending.id, pending.revision, 'sk-live');
+    assert.equal(typed.status, 422, 'a bearer guess saves the key unused');
+    const held = await storedAccount(fixture, pending.id);
+    const fixed = await putSettings(fixture.app, pending.id, {
+      expectedRevision: held.revision, label: 'Tracker', mcp: { keyHeader: 'x-api-key', keyPrefix: '' },
+    });
+    const body = await fixed.json() as { keyCheck: string; account: ConnectionAccount };
+    assert.equal(fixed.status, 200, JSON.stringify(body));
+    assert.equal(body.keyCheck, 'works');
+    const ready = await storedAccount(fixture, pending.id);
+    assert.ok(ready.policy.kind === 'mcp');
+    assert.deepEqual([ready.lifecycle, ready.label, ready.policy.authMode, ready.policy.credentialHeaderName],
+      ['ready', 'Tracker', 'none', 'x-api-key']);
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-live');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin edits a catalog connection\'s guide, refuses a guide holding a key, and never its catalog settings', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const catalog = await createKeyAccount(fixture, { ...keyedApiPolicy, presetId: 'stripe' } as ConnectionAccountPolicy,
+      { credential: 'sk-live' });
+    const keyLike = await putSettings(fixture.app, catalog.id, {
+      expectedRevision: catalog.revision, label: 'Billing', guide: `Send ghp_${'0'.repeat(36)} as the token.`,
+    });
+    assert.equal(keyLike.status, 400);
+    const scope = await putSettings(fixture.app, catalog.id, {
+      expectedRevision: catalog.revision, label: 'Billing',
+      api: { allowedHosts: ['evil.example.test'], pathPrefixes: [], headerName: 'Authorization', allowedMethods: ['GET'] },
+    });
+    assert.equal(scope.status, 409, 'a catalog connection\'s hosts are the catalog\'s');
+    const guided = await putSettings(fixture.app, catalog.id, {
+      expectedRevision: catalog.revision, label: 'Billing', guide: '  Refunds need a manager.  ',
+    });
+    assert.equal(guided.status, 200, await guided.clone().text());
+    const after = await storedAccount(fixture, catalog.id);
+    assert.deepEqual(after.policy, { ...catalog.policy, guide: 'Refunds need a manager.' });
+    assert.equal(after.lifecycle, 'ready');
+    const cleared = await putSettings(fixture.app, catalog.id, { expectedRevision: after.revision, label: 'Billing', guide: '' });
+    assert.equal(cleared.status, 200);
+    assert.deepEqual((await storedAccount(fixture, catalog.id)).policy, catalog.policy, 'an empty guide removes it');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin hands a server that registers no OAuth client to the setup page, where the person enters their own app', async () => {
+  const fixture = harness(undefined, {
+    startMcpOAuth: async () => {
+      throw new McpOAuthError('oauth_client_required', 'the server registers no client');
+    },
+  });
+  try {
+    await seedKeyAgent(fixture);
+    await fixture.store.ensureWorkspaceInstallation({
+      workspaceId: 'T_TEST', teamId: 'T_TEST', transportMode: 'direct', defaultAgentId: 'agent_support',
+    });
+    const created = await postConnection(fixture.app, {
+      providerId: 'tracker', label: 'Tracker', mcp: customMcpServer({ authMode: 'oauth', discoveredTools: [], allowedTools: [] }),
+    });
+    const { account } = await created.json() as { account: ConnectionAccount };
+    const started = await fixture.app.request(
+      `http://localhost/admin/api/agents/agent_support/connections/${account.id}/oauth/mcp/start`,
+      { method: 'POST', headers: auth(), body: '{}' },
+    );
+    const body = await started.json() as { error: string; setupUrl: string };
+    assert.equal(started.status, 409, JSON.stringify(body));
+    assert.equal(body.error, 'oauth_client_required');
+    const url = new URL(body.setupUrl);
+    assert.match(url.pathname, /^\/setup\/setup_/);
+    assert.match(url.hash, /^#setup=[A-Za-z0-9_-]{43}$/);
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin\'s replacement of a catalog MCP key refreshes the account name the new key works as', async () => {
+  const fixture = harness(undefined, {
+    discoverMcp: async () => listedTools([{ name: 'search' }]),
+    identifyMcp: async ({ headers, presetId }) => headers.Authorization === 'Bearer sk-new' && presetId === 'linear'
+      ? { workspaceName: 'Acme', accountName: 'New Owner' }
+      : undefined,
+  });
+  try {
+    await seedKeyAgent(fixture);
+    const working = await createKeyAccount(fixture, {
+      ...keyedMcpPolicy, url: 'https://mcp.linear.app/mcp', presetId: 'linear', discoveredTools: [{ name: 'search' }],
+    } as ConnectionAccountPolicy, { credential: 'sk-old' });
+    await fixture.store.putConnectionAccount({ ...working, identity: { accountName: 'Old Owner' } }, working.revision);
+    const current = await storedAccount(fixture, working.id);
+    const replaced = await putAccountKey(fixture.app, working.id, current.revision, 'sk-new');
+    assert.equal(replaced.status, 200, await replaced.clone().text());
+    assert.deepEqual((await storedAccount(fixture, working.id)).identity, { workspaceName: 'Acme', accountName: 'New Owner' });
   } finally {
     fixture.store.close();
     fixture.settings.close();

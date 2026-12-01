@@ -13,10 +13,20 @@
  * pays for it.
  */
 import { ConnectionAccountRevisionConflictError } from '../config/errors.ts';
+import { discoverMcpConnectionIdentity, type McpIdentityInput } from '../config/mcp-identity.ts';
+import { buildMcpRequestHeaders } from '../config/mcp-secrets.ts';
 import type { McpConnectInput, McpDiscoveryResult } from '../config/mcp-test.ts';
-import type { AgentConnectionBinding, ConnectionAccount } from '../config/types.ts';
+import { validateMcpUrl } from '../config/mcp-url.ts';
+import { resolveConnectionAccountMcpSecrets } from '../config/profile-mcp.ts';
+import type {
+  AgentConnectionBinding,
+  ConnectionAccount,
+  ConnectionAccountMcpPolicy,
+  McpConnectionIdentity,
+} from '../config/types.ts';
 import { checkSendsNothing, type ConnectionCheckOptions } from '../connections/connection-check.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
+import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import { connectionSetupBinding, type AgentConnectionEntry } from '../management/agent-connections.ts';
 import { saveConnectionCredential, type ConnectionCredentialStores } from '../management/connection-credential.ts';
 import { checkKey } from '../management/saved-key-check.ts';
@@ -66,6 +76,7 @@ interface KeyFormInput {
   /** Test seams; production checks on the running target. */
   connectionCheck?: ConnectionCheckOptions;
   discoverMcp?: (input: McpConnectInput) => Promise<McpDiscoveryResult>;
+  identifyMcp?: (input: McpIdentityInput) => Promise<McpConnectionIdentity | undefined>;
 }
 
 /**
@@ -95,8 +106,9 @@ export async function replaceConnectionKey(input: KeyFormInput): Promise<Connect
     return { replaced: false, reason: check.reason };
   }
   const entry = { account, binding } as AgentConnectionEntry;
+  const identity = check.policy.kind === 'mcp' ? await mcpAccountIdentity(input, check.policy) : undefined;
   const replaced = await saveConnectionCredential(stores, entry, credential, {
-    changes: { policy: check.policy },
+    changes: { policy: check.policy, ...(identity ? { identity } : {}) },
     surface: 'admin',
     retired: fence.retired,
   });
@@ -130,6 +142,21 @@ export async function saveAwaitedKey(input: KeyFormInput): Promise<Exclude<Typed
     : unchecked ? { ok: true } : { ok: false, reason: check.reason }, { surface: 'admin', retired: fence.retired, now: Date.now() });
   if (saved.kind === 'kept') throw new Error('A connection with no working key keeps none');
   return saved;
+}
+
+/** The account a catalog MCP server's new key works as, read as the setup page reads it; undefined when it can't tell. */
+async function mcpAccountIdentity(input: KeyFormInput, policy: ConnectionAccountMcpPolicy): Promise<McpConnectionIdentity | undefined> {
+  const { account, binding, credential } = input;
+  const validated = validateMcpUrl(policy.url);
+  if (!policy.presetId || !validated.ok) return undefined;
+  const [server] = projectEffectiveMcpConnections([{
+    account, binding, policy, scope: account.ownerKind === 'team' ? 'team' : 'personal',
+  }]);
+  if (!server) return undefined;
+  const headers = buildMcpRequestHeaders(policy.authMode, await resolveConnectionAccountMcpSecrets(server, async () => credential));
+  return (input.identifyMcp ?? discoverMcpConnectionIdentity)({
+    id: account.id, url: validated.url, transport: policy.transport, headers, presetId: policy.presetId,
+  }).catch(() => undefined);
 }
 
 function revisionFence({ stores, account, binding }: Pick<KeyFormInput, 'stores' | 'account' | 'binding'>) {
