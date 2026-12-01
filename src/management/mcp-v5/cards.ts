@@ -2,6 +2,7 @@ import { ResourceNotFoundError, ResourceTemplate, type McpServer } from '@modelc
 import { readPublicAsset } from '#chickpea-assets';
 
 import { CARD_NAMES, cardAssetPath, cardVersions, RETIRED_CARD_ASSET_PATH, type CardName } from '../../mcp-cards/published.ts';
+import { FROZEN_CARD_VERSIONS, type McpSurface } from './surface.ts';
 
 /**
  * The cards: MCP Apps (`ui://` HTML resources) that ChatGPT and other MCP
@@ -17,6 +18,17 @@ const cardUri = (card: CardName, version: number) => `ui://chickpea/${card}-v${v
 export const CARD_URIS = Object.fromEntries(
   CARD_NAMES.map((card) => [card, cardUri(card, cardVersions(card).at(-1)!)]),
 ) as Record<CardName, string>;
+
+/** The card version a surface lists and names: next's newest, or the frozen surface's own (surface.ts). */
+function listedVersion(card: CardName, surface: McpSurface): number | undefined {
+  return surface === 'next' ? cardVersions(card).at(-1) : FROZEN_CARD_VERSIONS[card];
+}
+
+/** The URI of the card a surface's tools name, or none when that surface has no version of it. */
+export function cardUriOn(card: CardName, surface: McpSurface): string | undefined {
+  const version = listedVersion(card, surface);
+  return version === undefined ? undefined : cardUri(card, version);
+}
 
 /** What each card is, for the resource list and for the model. */
 const CARD_TEXT: Record<CardName, { title: string; description: string; widgetDescription: string }> = {
@@ -74,12 +86,15 @@ export function cardResourceMeta(card: CardName, baseUrl: string | undefined) {
  * Each card's served versions stay readable, because a chat drawn with a
  * card asks for its URI again when it reopens. That card calls today's
  * tools, so a card tool's output only ever gains fields. Only the newest is
- * listed: an older one is read by the URI a chat kept, through a template no
- * list names. A retired version, below the oldest served one, reads as the
- * retired card, which asks the person to ask again.
+ * listed, or on the frozen surface its own version: any other is read by the
+ * URI a chat kept, through a template no list names. A retired version, below
+ * the oldest served one, reads as the retired card, which asks the person to
+ * ask again.
  */
-export function registerCards(server: McpServer, baseUrl: string | undefined): void {
+export function registerCards(server: McpServer, baseUrl: string | undefined, surface: McpSurface = 'next'): void {
   for (const card of CARD_NAMES) {
+    const listed = listedVersion(card, surface);
+    if (listed === undefined) continue;
     const meta = cardResourceMeta(card, baseUrl);
     const metadata = {
       title: CARD_TEXT[card].title,
@@ -96,8 +111,7 @@ export function registerCards(server: McpServer, baseUrl: string | undefined): v
       }],
     });
     const versions = cardVersions(card);
-    const newest = versions.at(-1)!;
-    server.registerResource(`${card}-v${newest}`, cardUri(card, newest), metadata, (uri) => read(uri, cardAssetPath(card, newest)));
+    server.registerResource(`${card}-v${listed}`, cardUri(card, listed), metadata, (uri) => read(uri, cardAssetPath(card, listed)));
     const older = new ResourceTemplate(`ui://chickpea/${card}-v{version}`, { list: undefined });
     server.registerResource(`${card}-older`, older, metadata, (uri, { version }) => {
       const asked = Number(version);

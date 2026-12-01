@@ -1,0 +1,107 @@
+import type { Transport } from '@modelcontextprotocol/server';
+
+import { envValue } from '../../config/env-value.ts';
+import type { PlatformEnv } from '../../config/state-backend.ts';
+import type { CardName } from '../../mcp-cards/published.ts';
+
+/**
+ * Which management MCP surface a client gets: the tools and what each
+ * lists, takes and returns, the server's instructions and version, the
+ * cards' URIs, and the guide `get_guide` and the discovery guide serve.
+ *
+ * - `next`: the surface as this commit builds it.
+ * - `directory-1.0`: the surface OpenAI reviews for the ChatGPT plugin
+ *   1.0.0, as `tests/fixtures/mcp-v5/directory-1.0.json` holds it byte for
+ *   byte. While that review is open, production serves it, so a Core pin
+ *   cannot change what the reviewer sees. A change ships to next only: the
+ *   tool's `frozen` field (tools.ts) keeps what the frozen surface serves,
+ *   and the names a next-only change adds go in NEXT_ONLY_NAMES. The
+ *   coordinator lifts the freeze once OpenAI publishes 1.0.0.
+ */
+export type McpSurface = 'next' | typeof FROZEN_MCP_SURFACE;
+
+export const FROZEN_MCP_SURFACE = 'directory-1.0';
+
+/**
+ * The deployment variable. Unset or `next` serves next. Every other value,
+ * including a misspelling, serves the frozen surface, so a typo on
+ * production can never change what a reviewer sees.
+ */
+export const MCP_SURFACE_VARIABLE = 'CHICKPEA_MCP_SURFACE';
+
+export function mcpSurface(env: PlatformEnv | undefined): McpSurface {
+  const value = envValue(env, MCP_SURFACE_VARIABLE);
+  return value === undefined || value === 'next' ? 'next' : FROZEN_MCP_SURFACE;
+}
+
+/**
+ * Clients that get next on a frozen deployment: Anthropic's, by exact OAuth
+ * client ID (auth/mcp-client-name.ts). Claude's connector directory syncs
+ * tools from the live server and has no review to hold, so it gets new
+ * tools at once. Every other client stays frozen, ChatGPT and Codex
+ * included, because OpenAI's scanner connects under a client ID nobody
+ * knows, and an unknown client is the one to keep frozen.
+ */
+export const NEXT_SURFACE_CLIENT_IDS: ReadonlySet<string> = new Set([
+  'https://claude.ai/oauth/mcp-oauth-client-metadata',
+  'https://claude.ai/oauth/claude-code-client-metadata',
+]);
+
+/** The surface one client gets from a deployment that serves `deployment`. */
+export function clientSurface(deployment: McpSurface, clientId: string): McpSurface {
+  return deployment === 'next' || NEXT_SURFACE_CLIENT_IDS.has(clientId) ? 'next' : deployment;
+}
+
+/**
+ * Each card's version the frozen surface lists and names in its tools'
+ * `_meta`. A card that changes publishes a new version (mcp-cards/published.ts),
+ * which only next names. A card missing here has no frozen version: no
+ * frozen tool names it, and the frozen surface does not list it.
+ */
+export const FROZEN_CARD_VERSIONS: Readonly<Partial<Record<CardName, number>>> = {
+  'agent-card': 16,
+  'connect-card': 14,
+  'health-card': 9,
+  'report-card': 3,
+};
+
+/**
+ * Every tool and input field name a next-only change adds. On the frozen
+ * surface, a result, a guide or an error that names one tells the reviewer's
+ * model to call something that surface lacks. A change that adds a
+ * next-only tool or field adds its name here, and the frozen surface logs
+ * each message that names one. Names are matched as whole words, so add
+ * only names that never appear in other text, such as `inspect_connection`.
+ */
+export const NEXT_ONLY_NAMES: readonly string[] = [];
+
+/** The first next-only name `text` mentions, if any. */
+export function nextOnlyNameIn(text: string, names: readonly string[] = NEXT_ONLY_NAMES): string | undefined {
+  return names.find((name) => new RegExp(`(?<![A-Za-z0-9_])${escaped(name)}(?![A-Za-z0-9_])`).test(text));
+}
+
+function escaped(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * On the frozen surface, logs each message this transport sends that names
+ * a next-only tool or field, by that name only. The message goes out as it
+ * is: a stray name in a sentence is a bug to fix, not a reason to fail the
+ * reviewer's call.
+ */
+export function watchNextOnlyNames(transport: Transport, names: readonly string[] = NEXT_ONLY_NAMES): void {
+  if (names.length === 0) return;
+  const send = transport.send.bind(transport);
+  transport.send = (message, options) => {
+    try {
+      const name = nextOnlyNameIn(JSON.stringify(message), names);
+      if (name !== undefined) {
+        console.warn('[chickpea:management] the frozen MCP surface named a next-only name', JSON.stringify({ name }));
+      }
+    } catch {
+      // Watching never changes what is sent.
+    }
+    return send(message, options);
+  };
+}

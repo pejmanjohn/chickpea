@@ -54,6 +54,14 @@
 - Change stored meaning, bump the contract: a config store change to what it
   writes or how it reads stored data raises that entry's version in
   `src/config/storage-contract.json`.
+- The management MCP surface is frozen while OpenAI reviews ChatGPT plugin
+  1.0.0: production sets `CHICKPEA_MCP_SURFACE=directory-1.0`, and
+  `tests/fixtures/mcp-v5/directory-1.0.json` holds that surface byte for byte.
+  Ship a change to it to next only, adding and never removing or retyping: a
+  `frozen` entry on the changed tool (`src/management/mcp-v5/tools.ts`), a
+  frozen copy beside any other text it changes, and each new tool or field
+  name in `NEXT_ONLY_NAMES` (`src/management/mcp-v5/surface.ts`). Never rewrite
+  the fixture; the coordinator lifts the freeze once OpenAI publishes 1.0.0.
 - Always roll forward; nothing rehearses or gates on a rollback. Migrations
   only add: a table, an index, or a nullable or constant-default column. Ship a
   drop, rename, type change, data rewrite, or new NOT NULL as expand, then
