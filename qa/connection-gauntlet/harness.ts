@@ -18,7 +18,12 @@ import { discoverMcpTools } from '../../src/config/mcp-test.ts';
 import { inspectConnectionUrl } from '../../src/connections/inspect.ts';
 import { startMcpOAuthAuthorization } from '../../src/config/mcp-oauth.ts';
 import { createMcpGuardedFetch, type McpGuardedFetchOptions } from '../../src/config/mcp-url.ts';
-import { discoverOpenMcpServer, saveManagedConnectionKey, tryManagedConnection } from '../../src/management/discovery.ts';
+import {
+  discoverOpenMcpServer,
+  saveManagedConnectionKey,
+  testManagedConnection,
+  tryManagedConnection,
+} from '../../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../../src/management/mcp.ts';
 import { createManagementSetupRoutes } from '../../src/management/setup-routes.ts';
 import { executeHostSlackManagementApproval } from '../../src/management/slack-approval.ts';
@@ -84,6 +89,9 @@ export async function createDoorFixture(suffix: string) {
     discoverMcpServer: (server) => discoverOpenMcpServer({ server, createGuardedFetch: workersGuardedFetch }),
     saveConnectionKey: (input) => saveManagedConnectionKey({ ...input, config, settings, connectionCheck: { cloudflare: true } }),
     tryConnection: (input) => tryManagedConnection({ ...input, config, settings, identity: f.identity, connectionCheck: { cloudflare: true } }),
+    testConnection: (input) => testManagedConnection({
+      ...input, config, settings, identity: f.identity, createGuardedFetch: workersGuardedFetch, connectionCheck: { cloudflare: true },
+    }),
     inspectConnection: (input) => inspectConnectionUrl(input.url, { ...input, createGuardedFetch: workersGuardedFetch }),
     // A fresh workspace per row, so its window always has looks left.
     takeConnectionInspection: async () => 29,

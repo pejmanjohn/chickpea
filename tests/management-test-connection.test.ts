@@ -449,6 +449,41 @@ test('test_connection checks an API connection with its saved key: one GET insid
   } finally { f.close(); }
 });
 
+test('test_connection without a path sends the stored check request; a connection stored before it existed GETs its prefix', async () => {
+  const f = await fixture();
+  try {
+    const stored = await f.createConnection({
+      by: f.admin, ownerKind: 'team', providerId: 'reports', credential: 'sk-reports-saved', allowedCapabilities: [],
+      policy: { ...REPORTS_POLICY, checkRequest: { method: 'GET', path: '/v1/reports?limit=1' } },
+    });
+    // A row as an earlier release stored it, with no check request.
+    const legacy = await f.createConnection({
+      by: f.admin, ownerKind: 'team', providerId: 'legacy-reports', credential: 'sk-legacy-saved', allowedCapabilities: [],
+      policy: { ...REPORTS_POLICY, allowedHosts: ['legacy.example.com'] },
+    });
+    assert.equal('checkRequest' in legacy.policy, false);
+    await withConnectionNetwork(
+      (request) => new URL(request.url).pathname === '/v1/reports'
+        ? Response.json({ items: [] })
+        : Response.json({ message: 'No route' }, { status: 404 }),
+      async (requests) => {
+        assert.deepEqual(outcome(await f.testAs(f.member, stored.id)), {
+          kind: 'ok', url: 'https://reports.example.com/v1/reports?limit=1', status: 200,
+        });
+        assert.equal(outcome(await f.testAs(f.member, legacy.id)).kind, 'path_not_found');
+        assert.equal(outcome(await f.testAs(f.member, stored.id, f.agent.id, '/v1')).kind, 'path_not_found', 'a path given wins');
+        assert.deepEqual(requests.map(({ method, url }) => [method, url]), [
+          ['GET', 'https://reports.example.com/v1/reports?limit=1'],
+          ['GET', 'https://legacy.example.com/v1'],
+          ['GET', 'https://reports.example.com/v1'],
+        ]);
+      },
+    );
+    const after = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === stored.id)!;
+    assert.equal(after.revision, stored.revision, 'a test writes nothing');
+  } finally { f.close(); }
+});
+
 test('test_connection refuses a path for an MCP connection, and a Google sign-in API connection', async () => {
   const f = await fixture();
   try {

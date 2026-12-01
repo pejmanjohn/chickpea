@@ -70,7 +70,8 @@ export function shapeFiveZeroResults(
         if (message.method === 'tools/call' && typeof name === 'string' && toolNames.has(name)) {
           fiveZeroCalls.set(message.id, name);
         }
-        if (message.method === 'tools/call' && typeof name === 'string' && removedTool(name)) {
+        // A name 5.0.0 removed that this surface serves again, as next serves test_connection, is its tool's.
+        if (message.method === 'tools/call' && typeof name === 'string' && removedTool(name) && !toolNames.has(name)) {
           const meta = params?._meta;
           removed.set(message.id, { tool: name, namesRevision: typeof meta === 'object' && meta !== null && PROTOCOL_VERSION_META_KEY in meta });
         }

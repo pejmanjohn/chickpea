@@ -173,9 +173,9 @@ for (const protocol of [LEGACY, MODERN]) {
           assert.equal(typeof annotations[hint], 'boolean', `${tool.name}: ${hint}`);
         }
       } else {
-        // check_agent's connection checks send one request each to hosts the workspace configured,
+        // check_agent's and test_connection's connection checks send one request each to hosts the workspace configured,
         // and inspect_connection contacts the URL it is given.
-        const openWorld = tool.name === 'check_agent' || tool.name === 'inspect_connection';
+        const openWorld = ['check_agent', 'test_connection', 'inspect_connection'].includes(tool.name);
         assert.deepEqual(annotations, openWorld ? { ...READ_5, openWorldHint: true } : READ_5, tool.name);
       }
       assert.deepEqual(tool.securitySchemes, SCHEMES, `${tool.name}: descriptor securitySchemes`);

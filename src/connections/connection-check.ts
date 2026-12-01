@@ -3,7 +3,7 @@ import { classifyMcpError, safeMcpFailureText, type McpErrorCode } from '../conf
 import { McpOAuthError } from '../config/mcp-oauth.ts';
 import { discoverMcpTools, type McpConnectInput, type McpDiscoveryResult } from '../config/mcp-test.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
-import type { ConnectionAccountApiPolicy, McpConnectionToolInfo } from '../config/types.ts';
+import type { ApiConnectionCheckRequest, ConnectionAccountApiPolicy, McpConnectionToolInfo } from '../config/types.ts';
 import { bytesToBase64 } from '../security/base64url.ts';
 import type { ConnectionReason, McpReasonContext } from './connection-reason.ts';
 import { connectionFetchFailureReason, redactConnectionText } from './response.ts';
@@ -16,13 +16,21 @@ export type ConnectionCheckFailure =
   | 'inconclusive';
 
 /**
- * What one GET with an API connection's key found. `url` and `detail` never
+ * What one read with an API connection's key found. `url` and `detail` never
  * carry the key. `reason` says why a failure failed and what to do next.
+ * `method` is set only when the check sent HEAD; otherwise it sent GET.
  */
 export type ApiConnectionCheck =
-  | { kind: 'ok'; url: string; status: number }
+  | { kind: 'ok'; url: string; status: number; method?: 'HEAD' }
   | {
-    [K in ConnectionCheckFailure]: { kind: K; url: string; status?: number; detail: string; reason?: ConnectionReason }
+    [K in ConnectionCheckFailure]: {
+      kind: K;
+      url: string;
+      status?: number;
+      detail: string;
+      reason?: ConnectionReason;
+      method?: 'HEAD';
+    }
   }[ConnectionCheckFailure];
 
 export type McpConnectionCheck =
@@ -45,7 +53,7 @@ export type ConnectionAuthShape = 'header' | 'basic_username';
 
 export type ApiConnectionScope = Pick<
   ConnectionAccountApiPolicy,
-  'allowedHosts' | 'pathPrefixes' | 'headerName' | 'headerValuePrefix' | 'allowedMethods'
+  'allowedHosts' | 'pathPrefixes' | 'headerName' | 'headerValuePrefix' | 'allowedMethods' | 'checkRequest'
 >;
 
 export interface ApiCheckTarget {
@@ -54,7 +62,10 @@ export interface ApiCheckTarget {
   credential: string;
   /** `basic_username` sends `credential` as an HTTP Basic username with an empty password. */
   authShape?: ConnectionAuthShape;
-  /** A path on the connection's first host. Defaults to its first path prefix. */
+  /**
+   * A path on the connection's first host to GET. Without it the check sends
+   * the connection's stored check request, or GETs its first path prefix.
+   */
   path?: string;
   /** Live fence run before the request leaves, as a turn's connection scope runs it. */
   authorize?: () => Promise<boolean>;
@@ -105,8 +116,9 @@ const MCP_FAILURES: Record<McpErrorCode, ConnectionCheckFailure> = {
 
 /**
  * Check that a credential works with its connection. An API connection gets
- * one GET inside its own hosts, path prefixes and methods; an MCP connection
- * lists its tools. Nothing is written and the credential is never returned.
+ * one read (apiCheckRequest) inside its own hosts, path prefixes and methods;
+ * an MCP connection lists its tools. Nothing is written and the credential is
+ * never returned.
  */
 export function checkConnection(target: ApiCheckTarget, options?: ConnectionCheckOptions): Promise<CheckedApiConnection>;
 export function checkConnection(target: McpCheckTarget, options?: ConnectionCheckOptions): Promise<CheckedMcpConnection>;
@@ -136,6 +148,41 @@ export function connectionCheckUrl(
   const host = connection.allowedHosts[0];
   if (host === undefined) return undefined;
   return path === undefined ? connectionUrlPrefixes(connection)[0] : 'https://' + host + path;
+}
+
+/** The request a check sends. Without a path it GETs the connection's first host and path prefix. */
+export interface ApiCheckRequest {
+  method: ApiConnectionCheckRequest['method'];
+  path?: string;
+}
+
+const CHECK_PATH = /^\/(?!\/)\S*$/;
+const MAX_CHECK_PATH_CHARS = 2_048;
+
+/**
+ * The request that checks `credential` against this connection: `path` as a
+ * GET; else the connection's stored check request while it still fits the
+ * connection; else a GET of its first host and path prefix, as every check
+ * did before a connection stored one. A stored request fits while it is a GET
+ * or HEAD the connection allows, on a path inside the connection that does
+ * not carry the key. With no key to hand, `credential` is empty.
+ */
+export function apiCheckRequest(connection: ApiConnectionScope, credential: string, path?: string): ApiCheckRequest {
+  if (path !== undefined) return { method: 'GET', path };
+  const stored = connection.checkRequest;
+  return stored !== undefined && storedCheckFits(connection, stored, credential)
+    ? { method: stored.method, path: stored.path }
+    : { method: 'GET' };
+}
+
+/** Stored JSON is data: anything but a GET or HEAD the connection allows, on a path inside it, is ignored. */
+function storedCheckFits(connection: ApiConnectionScope, stored: unknown, credential: string): boolean {
+  if (typeof stored !== 'object' || stored === null) return false;
+  const { method, path } = stored as Record<string, unknown>;
+  return (method === 'GET' || method === 'HEAD') &&
+    connection.allowedMethods.some((allowed) => allowed.toUpperCase() === method) &&
+    typeof path === 'string' && path.length <= MAX_CHECK_PATH_CHARS && CHECK_PATH.test(path) &&
+    pathInsideConnection(connection, path) && !(credential !== '' && keyInPath(path, credential));
 }
 
 /** Whether `path` on the connection's first host sits inside one of its URL prefixes. */
@@ -169,7 +216,10 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
   const credential = connectionHeaderCredential(target.credential, target.authShape);
   const headerValue = (connection.headerValuePrefix ?? '') + credential;
   const secrets = [...new Set([headerValue, credential, target.credential])];
-  const requested = connectionCheckUrl(connection, target.path);
+  const request = apiCheckRequest(connection, target.credential, target.path);
+  const { method } = request;
+  const sent = method === 'HEAD' ? { method } : {};
+  const requested = connectionCheckUrl(connection, request.path);
   if (requested === undefined) {
     const detail = 'This connection has no host, so nothing was sent.';
     return {
@@ -181,7 +231,7 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
   }
   const url = redactConnectionText(requested, secrets);
   const host = connection.allowedHosts[0];
-  if (!connection.allowedMethods.some((method) => method.toUpperCase() === 'GET')) {
+  if (!connection.allowedMethods.some((allowed) => allowed.toUpperCase() === method)) {
     return {
       kind: 'inconclusive',
       url,
@@ -198,8 +248,8 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
     pathPrefixes: [...connection.pathPrefixes],
     headerName: connection.headerName,
     headerValue,
-    // The check's own scope holds only GET, so neither it nor a redirect can write.
-    allowedMethods: ['GET'],
+    // The check's own scope holds only its one read method, so neither it nor a redirect can write.
+    allowedMethods: [method],
     ...(target.authorize ? { authorize: target.authorize } : {}),
   }], {
     cloudflare: options.cloudflare ?? isCloudflareTarget(),
@@ -207,15 +257,15 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
   });
   if (!fetch) {
     const detail = 'Chickpea could not prepare a request for this connection.';
-    return { kind: 'inconclusive', url, detail, reason: (await reasons()).apiNotCheckedReason(host, detail, 'Try the check once more.') };
+    return { kind: 'inconclusive', url, detail, reason: (await reasons()).apiNotCheckedReason(host, detail, 'Try the check once more.'), ...sent };
   }
   let result: Awaited<ReturnType<typeof fetch>>;
   try {
-    result = await fetch(requested, { method: 'GET', headers: { accept: 'application/json' }, followRedirects: true });
+    result = await fetch(requested, { method, headers: { accept: 'application/json' }, followRedirects: true });
   } catch (error) {
     const { apiNotCheckedReason, apiUnreachableReason } = await reasons();
     return connectionFetchFailureReason(error) === 'failed'
-      ? { kind: 'unreachable', url, detail: 'The request did not complete (network error or timeout).', reason: apiUnreachableReason(host) }
+      ? { kind: 'unreachable', url, detail: 'The request did not complete (network error or timeout).', reason: apiUnreachableReason(host), ...sent }
       : {
           kind: 'inconclusive',
           url,
@@ -225,10 +275,11 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
             'Chickpea stopped its check because it would have left this connection\'s addresses.',
             'The request would have gone outside the connection\'s hosts and path prefixes, usually through a redirect. Check with a path that does not redirect, or use the address the service\'s docs give as the connection\'s host and prefix.',
           ),
+          ...sent,
         };
   }
   const kind = statusKind(result.status);
-  if (kind === 'ok') return { kind, url, status: result.status };
+  if (kind === 'ok') return { kind, url, status: result.status, ...sent };
   const excerpt = responseExcerpt(result.body, result.headers['content-type'], secrets);
   // A challenge that echoes the key never reaches the reason, which reads its scope.
   const challenge = result.headers['www-authenticate'];
@@ -245,6 +296,7 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
       ...(host ? { host } : {}),
       ...(excerpt ? { excerpt } : {}),
     }),
+    ...sent,
   };
 }
 

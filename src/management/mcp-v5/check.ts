@@ -3,6 +3,7 @@ import type { z } from 'zod';
 
 import { browserCapabilityForTurn } from '../../browser/capability.ts';
 import { getGithubConnection, type GithubConnection } from '../../config/github-app.ts';
+import { MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
 import { isProviderKeyId, PROVIDER_DISPLAY_NAMES } from '../../config/provider-key-ids.ts';
 import type { ConnectionCheckOutcome } from '../../connections/connection-check.ts';
 import { ADMIN_PATH, adminOrigin, adminSettingsLinks, adminTeamLinks } from '../admin-links.ts';
@@ -15,7 +16,7 @@ import {
   type AgentAdmissionReading,
   type AgentRunReading,
 } from './agent-run.ts';
-import type { McpErrorFix } from './conventions.ts';
+import { fail, type McpErrorFix } from './conventions.ts';
 import {
   agentAvatar,
   connectionRows,
@@ -23,12 +24,15 @@ import {
   notInSlack,
   presenceProblem,
   repositoryProblems,
+  requireAgent,
   type FiveZeroDeps,
 } from './reads.ts';
 import type * as schemas from './schemas.ts';
 
 type Output = z.infer<typeof schemas.checkAgentOutput>;
 type Check = Output['checks'][number];
+type TestOutput = z.infer<typeof schemas.testConnectionOutput>;
+type ConnectionStatus = ReturnType<typeof connectionRows>[number]['status'];
 
 /**
  * Every part of one Agent, checked the way Admin would, with a fix the
@@ -144,6 +148,90 @@ async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading): P
     return withFix({ ...base, status, detail, plain: summary }, fix);
   }));
 }
+
+/**
+ * One of an Agent's connections tested once with its saved key or sign-in, by
+ * the same service call check_agent makes: an API connection sends its check
+ * request (connection-check.ts), an MCP server lists its tools. It takes no
+ * request from the caller and writes nothing; the only request that leaves
+ * Chickpea goes to the connection's own hosts. A member's personal connection
+ * is listed, and tested, for that member only.
+ */
+export async function testConnection(
+  deps: FiveZeroDeps,
+  input: z.infer<typeof schemas.testConnectionInput>,
+): Promise<TestOutput> {
+  const context = await deps.context();
+  const agent = requireAgent(await deps.service.inspectWorkspace(context), input.agentId);
+  const row = connectionRows(agent).find(({ connectionId }) => connectionId === input.connectionId);
+  if (!row) {
+    fail('not_found', `${agent.name} has no connection you can use with that connectionId.`, {
+      nextStep: 'Call get_agent for its connectionIds. A teammate\'s personal connection is theirs to test.',
+    });
+  }
+  const connection = { connectionId: row.connectionId, name: row.name, kind: row.kind };
+  const untested = row.status === 'ready' ? undefined : UNTESTED[row.status];
+  if (untested) {
+    return {
+      connection,
+      works: false,
+      summary: `${row.name} ${untested.why}, so Chickpea sent nothing.`,
+      ...(untested.nextStep ? { nextStep: untested.nextStep } : {}),
+    };
+  }
+  // A turned-off connection is in neither lane, so only a provider's own sign-in reaches here.
+  if (![...agent.apiConnections, ...agent.mcpServers].some(({ id }) => id === row.connectionId)) {
+    fail('invalid_input', `${row.name} signs in through its provider, so Chickpea has no key of its own to test it with.`, {
+      nextStep: 'check_agent reports whether it is connected; practice_agent tries it with a real question.',
+    });
+  }
+  const outcome = await deps.service.testConnection(context, { agentId: agent.id, connectionId: row.connectionId });
+  if ('tools' in outcome) {
+    // Discovery keeps at most MAX_MCP_TOOLS from a server, but a reviewed catalog's whole list, such as Meta Ads'.
+    const total = outcome.tools.length;
+    const listed = total > MAX_MCP_TOOLS ? `; the first ${MAX_MCP_TOOLS} are named`
+      : total === MAX_MCP_TOOLS ? ', the most Chickpea keeps from one server' : '';
+    return {
+      connection,
+      works: true,
+      tools: { total, names: outcome.tools.slice(0, MAX_MCP_TOOLS).map(({ name }) => name) },
+      summary: `${row.name} answered with its saved key or sign-in and listed ${total} tools${listed}.`,
+    };
+  }
+  const sent = 'url' in outcome && outcome.url
+    ? { checkRequest: { method: outcome.method ?? 'GET', url: outcome.url }, ...outcome.status === undefined ? {} : { status: outcome.status } }
+    : {};
+  if (outcome.kind === 'ok') {
+    return {
+      connection,
+      works: true,
+      ...sent,
+      summary: `${row.name} accepted the saved key: ${outcome.method ?? 'GET'} ${outcome.url} answered ${outcome.status}.`,
+    };
+  }
+  const { reason } = outcome;
+  return {
+    connection,
+    works: false,
+    ...sent,
+    ...(reason ? { reason } : {}),
+    summary: reason?.summary ?? outcome.detail,
+    ...(reason ? { nextStep: reason.nextStep } : {}),
+  };
+}
+
+/** A connection a test does not reach, by its row's status, and why. */
+const UNTESTED = {
+  off: { why: 'is turned off for this Agent', nextStep: undefined },
+  waiting_for_setup: {
+    why: 'has no saved key or sign-in yet',
+    nextStep: 'reconnect_service gives the person a link to finish its setup.',
+  },
+  needs_attention: {
+    why: 'needs to be reconnected',
+    nextStep: 'reconnect_service gives the person a link to sign it in again or replace its key.',
+  },
+} as const satisfies Record<Exclude<ConnectionStatus, 'ready'>, { why: string; nextStep: string | undefined }>;
 
 /** `resolved` is the model resolveAgentModel already read for this reading, if any. */
 export async function modelChecks(

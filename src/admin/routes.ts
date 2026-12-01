@@ -9,7 +9,7 @@ import {
 import { ChannelDirectoryCache } from '../slack/channel-directory-cache.ts';
 import { apiOAuthLifecycleDependencies } from '../connections/api-oauth-lifecycle.ts';
 import { mcpOAuthLifecycleDependencies } from '../connections/mcp-oauth-lifecycle.ts';
-import { checkConnection, type ConnectionCheckOptions } from '../connections/connection-check.ts';
+import { checkConnection, connectionCheckUrl, type ConnectionCheckOptions } from '../connections/connection-check.ts';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { Hono, type Context, type Next } from 'hono';
@@ -9413,6 +9413,14 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         policy.discoveredTools = [];
         policy.allowedTools = [];
         policy.toolPolicies = {};
+      }
+      // A custom API's form takes one URL, which becomes its host and path prefix; a GET of it is the connection's check.
+      const typedUrl = policy.kind === 'api' && policy.authMode === 'credential' && !policy.presetId &&
+          policy.allowedMethods.some((method) => method.toUpperCase() === 'GET')
+        ? connectionCheckUrl(policy)
+        : undefined;
+      if (policy.kind === 'api' && typedUrl !== undefined) {
+        policy.checkRequest = { method: 'GET', path: new URL(typedUrl).pathname };
       }
       const check = policy.kind === 'api' && policy.authMode === 'credential' && parsed.output.credential
         ? await checkConnection(

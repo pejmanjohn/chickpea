@@ -15,13 +15,17 @@ import {
   REMOVED_TOOLS,
   removedPromptMessage,
   removedToolResult,
+  type RemovedToolName,
 } from '../src/management/mcp-v5/removed-v4.ts';
-import { FIVE_ZERO_TOOL_NAMES } from '../src/management/mcp-v5/tools.ts';
+import { FROZEN_MCP_SURFACE, type McpSurface } from '../src/management/mcp-v5/surface.ts';
+import { FIVE_ZERO_TOOL_NAMES, servedToolNames } from '../src/management/mcp-v5/tools.ts';
 import { parseToolEnvelope as cliV020Envelope, printedCode } from './fixtures/cli-v0.2.0/tools.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 import { jsonRequest } from './helpers/mcp-card-host.ts';
 
 const MODERN = '2026-07-28';
+/** The 4.x names that are 5.0 tools again on next. */
+const SERVED_AGAIN: readonly string[] = REMOVED_TOOL_NAMES.filter((name) => (servedToolNames('next') as readonly string[]).includes(name));
 const LEGS = ['2025-06-18', '2025-11-25', MODERN] as const;
 const CLIENTS = [
   ['a client without cards', 'client_plain'],
@@ -32,7 +36,7 @@ const V4_NAMED = new RegExp(`\\b(?:${REMOVED_TOOL_NAMES.join('|')})\\b`, 'g');
 type Answer = { status: number; message: { result?: any; error?: { code: number; message: string } } };
 
 /** The signed-in owner through one client, each request as the Worker serves it, with its HTTP status. */
-async function server(t: TestContext, suffix: string) {
+async function server(t: TestContext, suffix: string, surface?: McpSurface) {
   const f = await createManagementAdapterFixture(suffix, ({ settings }) => ({ settings }));
   t.after(() => f.close());
   t.mock.method(console, 'info', () => {});
@@ -47,6 +51,7 @@ async function server(t: TestContext, suffix: string) {
     } satisfies McpAuthenticatedPrincipal,
     service: f.service,
     baseUrl: 'https://chickpea.example.test',
+    ...(surface ? { surface } : {}),
   });
   const send = async (clientId: string, protocol: string, method: string, params: Record<string, unknown> = {}): Promise<Answer> => {
     const modern = protocol === MODERN;
@@ -92,7 +97,8 @@ for (const [who, clientId] of CLIENTS) for (const protocol of LEGS) {
     assert.deepEqual(resources.filter(({ uri }) => !uri.startsWith('ui://chickpea/')).map(({ uri }) => uri), [DISCOVERY_GUIDE_URI],
       'the discovery guide and the card templates');
 
-    for (const name of REMOVED_TOOL_NAMES) {
+    // A name next serves again is that tool's; the frozen surface still answers it as removed (below).
+    for (const name of REMOVED_TOOL_NAMES.filter((removed) => !SERVED_AGAIN.includes(removed))) {
       const { status, message } = await send(clientId, protocol, 'tools/call', { name, arguments: {} });
       assert.equal(status, 200, name);
       assert.equal(message.error, undefined, `${name}: a result its client hands to the model`);
@@ -118,6 +124,23 @@ for (const [who, clientId] of CLIENTS) for (const protocol of LEGS) {
     }
   });
 }
+
+test('a 4.x name next serves again is its 5.0 tool on next and still the removal answer on the frozen surface', async (t) => {
+  assert.deepEqual(SERVED_AGAIN, ['test_connection']);
+  const next = await server(t, 'served-again-next');
+  const frozen = await server(t, 'served-again-frozen', FROZEN_MCP_SURFACE);
+  for (const protocol of LEGS) {
+    for (const name of SERVED_AGAIN) {
+      const called = await next.send('client_plain', protocol, 'tools/call', { name, arguments: {} });
+      assert.notEqual(called.message.result?.structuredContent?.error?.code, 'tool_removed', `${protocol} ${name}: next's own tool answers`);
+      const removed = await frozen.send('client_plain', protocol, 'tools/call', { name, arguments: {} });
+      assert.deepEqual(removed.message.result, {
+        ...removedToolResult(name as RemovedToolName),
+        ...protocol === MODERN ? { resultType: 'complete' } : {},
+      }, `${protocol} ${name}: the frozen surface keeps the removal answer`);
+    }
+  }
+});
 
 test('a removed tool\'s answer names its replacements, keeps 4.x\'s ok: false, and names no other 4.x tool', () => {
   assert.equal(WORKSPACE_MANAGEMENT_SERVER_INFO.version, '5.2.0');

@@ -392,6 +392,7 @@ const CONNECTIONS: readonly AgentOwnedConnectionInput[] = [
         authMode: 'credential',
         presetId: 'preset_scenario_weather',
         guide: 'Forecasts live under /v1/forecast?city=NAME.\nUse metric units.',
+        checkRequest: { method: 'GET', path: '/v1/locations' },
       },
       secretRefId: 'secret_scenario_weather',
       lifecycle: 'ready',

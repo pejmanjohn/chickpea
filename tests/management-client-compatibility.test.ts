@@ -17,7 +17,8 @@ import {
 import { AGENT_AUTHORING_GUIDE_URI, DISCOVERY_GUIDE_URI } from '../src/management/agent-authoring/index.ts';
 import { playbookSection } from '../src/management/playbook/index.ts';
 import { REMOVED_TOOL_NAMES } from '../src/management/mcp-v5/removed-v4.ts';
-import { FIVE_ZERO_TOOL_NAMES } from '../src/management/mcp-v5/tools.ts';
+import { FROZEN_MCP_SURFACE } from '../src/management/mcp-v5/surface.ts';
+import { FIVE_ZERO_TOOL_NAMES, servedToolNames } from '../src/management/mcp-v5/tools.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 import { REAL_MCP_CLIENT_REGISTRATIONS } from './helpers/mcp-client-registrations.ts';
 
@@ -61,6 +62,7 @@ const MCP_TOOL_ANNOTATIONS = {
   show_test_report: READ_5,
   explain_agent: READ_5,
   check_agent: { ...READ_5, openWorldHint: true },
+  test_connection: { ...READ_5, openWorldHint: true },
   // Contacts the URL it is given and the sign-in metadata it names; sends no credential and changes nothing.
   inspect_connection: { ...READ_5, openWorldHint: true },
   // 5.0 writes: OpenAI's rule, so an overwrite, removal or irreversible send is destructive,
@@ -252,6 +254,13 @@ test('the deployed MCP verifier pins this server version and tool inventory', as
     verifier.indexOf('];', verifier.indexOf('const MANAGEMENT_MCP_TOOL_NAMES = [')),
   );
   assert.deepEqual([...inventory.matchAll(/'([a-z_]+)'/g)].map(([, name]) => name), FIVE_ZERO_TOOL_NAMES);
+  const nextOnly = verifier.slice(
+    verifier.indexOf('const NEXT_ONLY_TOOL_NAMES = ['),
+    verifier.indexOf('];', verifier.indexOf('const NEXT_ONLY_TOOL_NAMES = [')),
+  );
+  assert.deepEqual([...nextOnly.matchAll(/'([a-z_]+)'/g)].map(([, name]) => name),
+    FIVE_ZERO_TOOL_NAMES.filter((name) => !servedToolNames(FROZEN_MCP_SURFACE).includes(name)),
+    'a deployment serving the frozen surface lists every tool but the next-only ones');
 });
 
 test('management and evaluation runbooks track the additive authoring contract', async () => {
