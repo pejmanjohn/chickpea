@@ -69,6 +69,11 @@ export interface ConnectionRequestToolOptions {
   readsOnly?: boolean;
   /** Operator log line; defaults to console.info. Never receives credentials or bodies. */
   log?: (event: ConnectionRequestLogEvent) => void;
+  /**
+   * A connection answered 401: its saved key may be dead. Resolves what this
+   * call's result should add for the model, when Chickpea acted on it.
+   */
+  onCredentialRejected?: (connectionId: string) => Promise<string | undefined>;
 }
 
 export interface ConnectionRequestLogEvent {
@@ -276,6 +281,9 @@ export function createConnectionRequestTool(options: ConnectionRequestToolOption
         responseBytes: result.body.byteLength,
         truncated,
       });
+      const connectionHealth = result.status === 401
+        ? await options.onCredentialRejected?.(connection.id).catch(() => undefined)
+        : undefined;
       return {
         output: {
           ok: result.status >= 200 && result.status < 300,
@@ -292,6 +300,7 @@ export function createConnectionRequestTool(options: ConnectionRequestToolOption
           ...(truncated
             ? { hint: 'Narrow the request (fields/opt_fields, limit, page size) or paginate; the connection skill describes this service\'s cursor.' }
             : {}),
+          ...(connectionHealth ? { connectionHealth } : {}),
         } as JsonValue,
       };
     },

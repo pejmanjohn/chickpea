@@ -51,8 +51,9 @@ async function runCell(scenario: Scenario, door: Door, index: number): Promise<R
   const was = scenario.today[door];
   try {
     const setDriftVersion = TARGET_IS_LIVE ? setLiveDriftVersion : (version: 1 | 2) => state.setDriftVersion(version);
+    const setKeyRevoked = TARGET_IS_LIVE ? setLiveKeyRevoked : (revoked: boolean) => state.setKeyRevoked(revoked);
     const cell = await withTargetNetwork(target, () => withTimeout(
-      runDoor(door, scenario, { f, setDriftVersion }),
+      runDoor(door, scenario, { f, setDriftVersion, setKeyRevoked }),
       CELL_TIMEOUT_MS,
     ));
     return { ...redacted(cell), scenario: scenario.id, door, verdict: verdictOf(expectationAt(scenario, door), cell), was };
@@ -72,6 +73,15 @@ async function setLiveDriftVersion(version: 1 | 2): Promise<void> {
     body: JSON.stringify({ version }),
   });
   if (!response.ok) throw new Error(`drift switch answered ${response.status}`);
+}
+
+async function setLiveKeyRevoked(revoked: boolean): Promise<void> {
+  const response = await fetch(`${TARGET_ORIGIN}/control/revoke`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-gauntlet-control': GAUNTLET.controlToken },
+    body: JSON.stringify({ revoked }),
+  });
+  if (!response.ok) throw new Error(`revoke switch answered ${response.status}`);
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
