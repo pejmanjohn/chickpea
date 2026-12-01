@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 23 | 5 | 4 | 25 | 0 | 6 |
-| slack | 45 | 3 | 7 | 5 | 0 | 3 |
-| mcp | 46 | 5 | 4 | 5 | 0 | 3 |
-| all | 114 | 13 | 15 | 35 | 0 | 12 |
+| admin | 23 | 5 | 4 | 26 | 0 | 6 |
+| slack | 46 | 3 | 7 | 5 | 0 | 3 |
+| mcp | 47 | 5 | 4 | 5 | 0 | 3 |
+| all | 116 | 13 | 15 | 36 | 0 | 12 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -38,6 +38,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-insufficient-scope | admin | partial | refused | unauthorized | The MCP server rejected the connection. Check the token or headers. |
 | mcp-insufficient-scope | slack | partial | saved_pending | not_permitted | gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Chickpea saved the key for Gauntlet, but it isn't in use until it works. |
 | mcp-insufficient-scope | mcp | partial | saved_pending | not_permitted | Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again. [get_setup_status: status="failed", reason={"code":"not_permitted","summary":"Gauntlet refused the key's request. The key may be missing a permission. Chickpea saved the key, but it isn't in use yet.","evidence":{"host":"gauntlet.chickpea-qa.example"},"nextStep":"Tell the person which permission or role the key needs, from the service's docs. The person can try again on the setup page they have open with a key that has it."}] |
+| mcp-oauth-scope-step-up | admin | unsupported | unsupported | - | Admin's Sign in asks for the connection's own scope; the link that adds one comes from the Agent that was refused. |
+| mcp-oauth-scope-step-up | slack | pass | connected | stepped_up | "Gauntlet" needs one more permission for scoped_write: notes:write. Wake: Chickpea note, not typed by Owner: Owner signed in to Gauntlet again, and it now allows notes:read, notes:write. |
+| mcp-oauth-scope-step-up | mcp | pass | connected | stepped_up | "Gauntlet" needs one more permission for scoped_write: notes:write. |
 | mcp-drift | admin | partial | connected | no_relist | No admin action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
 | mcp-drift | slack | partial | connected | no_relist | No slack action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
 | mcp-drift | mcp | partial | connected | no_relist | No mcp action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |

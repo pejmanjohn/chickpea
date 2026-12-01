@@ -467,12 +467,19 @@ export const inspectConnectionOutput = z.strictObject({
   }).optional().describe('A custom block for connect_service: edit its name, and narrow an API\'s paths, before you send it.'),
   problems: z.array(zConnectionReason),
 });
-export const reconnectServiceInput = z.strictObject({
+const reconnectServiceShape = {
   agentId: zAgentId,
   connectionId: zConnectionId,
   checkPath: zCheckPath.optional(),
   continues: zContinues,
+};
+/** Next: a sign-in asks for more scopes (MCP step-up). */
+export const reconnectServiceInput = z.strictObject({
+  ...reconnectServiceShape,
+  addScopes: z.array(z.string().min(1).max(64)).min(1).max(5).optional()
+    .describe('MCP that signs in only: scopes the server said a call or check lacked, exactly as it named them. The link signs in again asking for them beside the ones the connection already has, and its current sign-in stays in use until the person finishes.'),
 });
+export const reconnectServiceInputFrozen = z.strictObject(reconnectServiceShape);
 const zConnectionChanges = {
   ...zCustomFields,
   readTools: z.array(zText(120)).max(MAX_MCP_TOOLS).optional()

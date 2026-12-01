@@ -185,6 +185,14 @@ export interface McpOAuthDependencies {
     expectedConnectionRevision?: number,
   ) => void | Promise<void>;
   refreshTelemetry?: OAuthRefreshTelemetry;
+  /**
+   * Completion is about to publish this sign-in's token record, exactly as it
+   * will be stored, so a step-up that fails from here on can put the earlier
+   * one back. Said before the publish, so a write that lands and then throws
+   * is covered too; the put-back is a compare-and-set, so a record that never
+   * landed changes nothing.
+   */
+  onTokensPublishing?: (ref: McpSecretRef, record: string) => void;
   /** A check's resolve: an unusable credential throws, but is neither deleted nor reported. */
   keepUnusableAuthorization?: true;
   onAuthorizationCancelled?: (
@@ -614,7 +622,8 @@ export async function completeMcpOAuthAuthorization(
       metadata: pending.metadata,
       resource: pending.resource,
       clientInformation: pending.clientInformation,
-      tokens,
+      // RFC 6749 §5.1: a response without scope granted exactly what was asked, so the bundle says so.
+      tokens: tokens.scope === undefined && pending.scope ? { ...tokens, scope: pending.scope } : tokens,
       obtainedAt: oauthNow(dependencies),
       ...(pending.accountRevision !== undefined
         ? { accountRevision: pending.accountRevision }
@@ -624,6 +633,7 @@ export async function completeMcpOAuthAuthorization(
         ? { configurationGeneration: pending.configurationGeneration }
         : {}),
     };
+    dependencies.onTokensPublishing?.(ref, JSON.stringify(bundle));
     await publishFencedOAuthState(tokenKey, bundle, settings, {
       parseCurrent: parseStoredTokenBundle,
       superseded: attemptSuperseded,
@@ -1208,6 +1218,52 @@ export async function invalidateMcpOAuthAuthorization(
 ): Promise<void> {
   const [, pending, tokens, , refreshLease] = mcpOAuthSettingKeys(ref);
   await settings.applySettingsPatch({ delete: [pending, tokens, refreshLease] });
+}
+
+/**
+ * The scopes the connection's sign-in holds: those its token response
+ * granted, or, when the response named none, those it asked for (completion
+ * records them). A step-up asks for these beside the new ones, so signing in
+ * again never drops one (MCP authorization, step-up). A step-up that was
+ * declined or abandoned left this record as it was, so its scopes are never
+ * counted. An unreadable record adds none.
+ */
+export async function readMcpOAuthSignInScopes(
+  ref: McpSecretRef,
+  settings: SettingsStore,
+): Promise<string[]> {
+  validateRef(ref);
+  const raw = await settings.getSetting(mcpOAuthSettingKeys(ref)[2]);
+  let scope: string | undefined;
+  try {
+    scope = raw ? parseStoredTokenBundle(raw).tokens.scope : undefined;
+  } catch {
+    // Unreadable: the step-up still asks for the policy's scope and the new one.
+  }
+  return [...new Set(scope?.trim().split(/\s+/).filter(Boolean) ?? [])];
+}
+
+/** The stored sign-in as it is now, for a step-up to put back if it fails after replacing it. */
+export async function readMcpOAuthTokenRecord(ref: McpSecretRef, settings: SettingsStore): Promise<string | undefined> {
+  validateRef(ref);
+  return settings.getSetting(mcpOAuthSettingKeys(ref)[2]);
+}
+
+/**
+ * Puts a step-up's earlier sign-in back after the step-up replaced it and
+ * then failed, so a failed step-up leaves the connection as it was. Only
+ * while the step-up's own record is still the stored one: a renewal or
+ * another sign-in since then is kept. Whether it put it back.
+ */
+export async function restoreMcpOAuthTokenRecord(
+  ref: McpSecretRef,
+  settings: SettingsStore,
+  previous: string,
+  replacedBy: string,
+): Promise<boolean> {
+  validateRef(ref);
+  const key = mcpOAuthSettingKeys(ref)[2];
+  return settings.applySettingsPatch({ expected: { key, value: replacedBy }, set: [{ key, value: previous }] });
 }
 
 /** The person's own OAuth app as a setup page shows it: never its secret. */

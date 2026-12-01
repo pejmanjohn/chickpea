@@ -12624,11 +12624,13 @@
       "union": [
         {
           "object": {
+            "addScopes?": {
+              "array": "string"
+            },
             "agentClientRef?": "string",
             "agentId?": "string",
             "connectionId": "string",
-            "kind": "\"api_connection\"",
-            "path?": "string"
+            "kind": "\"mcp_connection\""
           }
         },
         {
@@ -12636,7 +12638,8 @@
             "agentClientRef?": "string",
             "agentId?": "string",
             "connectionId": "string",
-            "kind": "\"mcp_connection\""
+            "kind": "\"api_connection\"",
+            "path?": "string"
           }
         },
         {

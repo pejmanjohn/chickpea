@@ -71,7 +71,7 @@ export interface McpScenario extends Base {
   auth: McpAuth;
   /** What the row inspects beyond the connection itself. */
   inspect?: 'drift' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated' | 'rotated_in_chat' | 'wrong_header' |
-    'mounted_schema' | 'pasted' | 'sent_twice' | 'health_after_demotion';
+    'mounted_schema' | 'pasted' | 'sent_twice' | 'health_after_demotion' | 'scope_step_up';
 }
 
 export interface ApiScenario extends Base {
@@ -193,8 +193,17 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'mcp-insufficient-scope', title: 'MCP, key lacking a scope (403 insufficient_scope)', kind: 'mcp', path: '/mcp/insufficient-scope', transport: 'streamable-http',
     auth: { kind: 'bearer', key },
-    expected: { outcome: 'refused', code: 'insufficient_scope', why: 'The person learns the key works but lacks tools:read.' },
-    today: { admin: 'partial', slack: 'partial', mcp: 'partial' },
+    expected: { outcome: 'refused', code: 'not_permitted', why: 'The person learns the key works but lacks tools:read.' },
+    today: { admin: 'pass', slack: 'partial', mcp: 'partial' },
+  },
+  {
+    id: 'mcp-oauth-scope-step-up', title: 'MCP, a tool call its sign-in lacks a scope for (403 insufficient_scope)', kind: 'mcp', path: '/mcp/oauth-scoped', transport: 'streamable-http',
+    auth: { kind: 'sign_in' }, inspect: 'scope_step_up',
+    expected: {
+      outcome: 'connected', code: 'stepped_up', says: /notes:write/,
+      why: 'The Agent names the missing permission and sends a link; that sign-in asks for notes:read and notes:write, and the call then works.',
+    },
+    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-drift', title: 'MCP, tool list changes from v1 to v2', kind: 'mcp', path: '/mcp/drift', transport: 'streamable-http',
