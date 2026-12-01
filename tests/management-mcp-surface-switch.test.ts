@@ -23,6 +23,7 @@ import {
   FIVE_ZERO_TOOL_NAMES,
   FIVE_ZERO_TOOLS,
   registerFiveZeroTool,
+  servedTool,
   servedToolNames,
   type FiveZeroTool,
   type FiveZeroToolName,
@@ -195,10 +196,29 @@ test('a frozen output that still carries a next field is refused, never served',
   assert.ok(!JSON.stringify(failed).includes('next-only detail'));
 });
 
-test('the frozen surface lists every tool but those next added, and NEXT_ONLY_NAMES names each one next added', () => {
+// Defect caught: a tool next added that the frozen surface lists, or one whose name its logging never watches.
+test('the frozen surface lists every tool but the ones next added, and each of those is a watched name', () => {
   const added = FIVE_ZERO_TOOL_NAMES.filter((name) => FIVE_ZERO_TOOLS[name].frozen === 'absent');
+  assert.deepEqual(added, ['test_connection', 'inspect_connection']);
   assert.deepEqual(servedToolNames(FROZEN_MCP_SURFACE), FIVE_ZERO_TOOL_NAMES.filter((name) => !added.includes(name)));
-  assert.deepEqual(added.filter((name) => !NEXT_ONLY_NAMES.includes(name)), []);
+  for (const name of added) assert.ok(NEXT_ONLY_NAMES.includes(name), `${name} is in NEXT_ONLY_NAMES`);
+});
+
+// Defect caught: connect_service's next-only field reaching the frozen surface, or next refusing a 1.0.0 call.
+test('connect_service takes mcpTransport on next only', () => {
+  const custom = { kind: 'mcp', name: 'Docs', url: 'https://mcp.example.com/sse', auth: 'none' };
+  const call = (extra: Record<string, unknown>) => ({
+    agentId: 'agent_support', version: '0123456789abcdef', idempotencyKey: 'k', custom: { ...custom, ...extra },
+  });
+  const frozen = servedTool(FIVE_ZERO_TOOLS.connect_service, FROZEN_MCP_SURFACE)!;
+  const next = servedTool(FIVE_ZERO_TOOLS.connect_service, 'next')!;
+  assert.equal(frozen.input.safeParse(call({ mcpTransport: 'sse' })).success, false);
+  assert.equal(next.input.safeParse(call({ mcpTransport: 'sse' })).success, true);
+  assert.equal(next.input.safeParse({ ...call({}), custom: { kind: 'api', name: 'A', hosts: ['api.example.com'], mcpTransport: 'sse' } }).success, false,
+    'an API connection has no transport');
+  assert.equal(frozen.input.safeParse(call({})).success, true);
+  assert.ok(NEXT_ONLY_NAMES.includes('mcpTransport'));
+  assert.ok(!frozen.description.includes('inspect_connection'));
 });
 
 test('the frozen surface names each card by a version it still serves', () => {

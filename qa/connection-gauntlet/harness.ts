@@ -15,6 +15,7 @@ import { createMcpHandler } from '@modelcontextprotocol/server';
 import type { McpAuthenticatedPrincipal } from '../../src/auth/mcp-oauth-routes.ts';
 import type { AuthPrincipal } from '../../src/auth/types.ts';
 import { discoverMcpTools } from '../../src/config/mcp-test.ts';
+import { inspectConnectionUrl } from '../../src/connections/inspect.ts';
 import { startMcpOAuthAuthorization } from '../../src/config/mcp-oauth.ts';
 import { createMcpGuardedFetch, type McpGuardedFetchOptions } from '../../src/config/mcp-url.ts';
 import {
@@ -91,6 +92,9 @@ export async function createDoorFixture(suffix: string) {
     testConnection: (input) => testManagedConnection({
       ...input, config, settings, identity: f.identity, createGuardedFetch: workersGuardedFetch, connectionCheck: { cloudflare: true },
     }),
+    inspectConnection: (input) => inspectConnectionUrl(input.url, { ...input, createGuardedFetch: workersGuardedFetch }),
+    // A fresh workspace per row, so its window always has looks left.
+    takeConnectionInspection: async () => 29,
   }));
   const agent = await createFixtureAgent(f, AGENT_ID);
   await f.config.ensureWorkspaceInstallation({

@@ -5,6 +5,7 @@
  * and the verdict each door got the last time the baseline was taken.
  *
  * Outcomes:
+ *   inspected         inspect_connection looked at the URL (code: kind/transport/plan/registration)
  *   connected         saved and shown to work (the check passed, tools listed)
  *   saved_unverified  saved, but the check did not show it works (code: what it found)
  *   sign_in_ready     an OAuth sign-in starts (code: how Chickpea got a client)
@@ -18,7 +19,7 @@ import { APP_ID_HEADER, APP_SECRET_HEADER, GAUNTLET, QUERY_KEY_PARAM } from './t
 export const DOORS = ['admin', 'slack', 'mcp'] as const;
 export type Door = typeof DOORS[number];
 
-export type Outcome = 'connected' | 'saved_unverified' | 'sign_in_ready' | 'refused' | 'unsupported' | 'n/a';
+export type Outcome = 'inspected' | 'connected' | 'saved_unverified' | 'sign_in_ready' | 'refused' | 'unsupported' | 'n/a';
 export type Verdict = 'pass' | 'partial' | 'fail' | 'unsupported' | 'n/a';
 
 export interface Expectation {
@@ -94,12 +95,27 @@ export interface CompatScenario extends Base {
   setupFields: Record<string, string>;
 }
 
-export type Scenario = McpScenario | ApiScenario | CompatScenario;
+/**
+ * What inspect_connection finds at a URL, before anything is connected. Its
+ * code is the kind, then for an MCP server its transport, the auth plan and
+ * how Chickpea gets an OAuth client: `mcp/sse/none`, `mcp/streamable-http/sign_in/dcr`,
+ * `api/key`, `openapi`. A refused URL is `refused` with the reason.
+ */
+export interface InspectScenario extends Base {
+  kind: 'inspect';
+  /** The URL's path on the target. */
+  path: string;
+}
+
+export type Scenario = McpScenario | ApiScenario | CompatScenario | InspectScenario;
 
 const READ = ['GET', 'HEAD'] as const;
 const key = GAUNTLET.key;
 const connected = (why: string): Expectation => ({ outcome: 'connected', why });
 const MCP_DOOR_ONLY = { admin: { outcome: 'n/a', why: 'A management MCP compatibility row.' }, slack: { outcome: 'n/a', why: 'A management MCP compatibility row.' } } as const;
+const inspected = (code: string, why: string): Expectation => ({ outcome: 'inspected', code, why });
+/** Admin shows no inspection until U7d's Detected labels. */
+const INSPECT_TODAY = { admin: 'unsupported', slack: 'pass', mcp: 'pass' } as const;
 
 export const SCENARIOS: Scenario[] = [
   // MCP over Streamable HTTP.
@@ -196,7 +212,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'mcp-sse-only', title: 'MCP, legacy SSE only', kind: 'mcp', path: '/mcp/sse-only/sse', transport: 'sse',
     auth: { kind: 'none' },
     expected: connected('Chickpea uses the SSE transport and lists tools.'),
-    today: { admin: 'pass', slack: 'pass', mcp: 'unsupported' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
 
   // REST.
@@ -277,6 +293,68 @@ export const SCENARIOS: Scenario[] = [
     auth: { kind: 'bearer', key },
     expected: { outcome: 'refused', code: 'not_api_answer', why: 'A sign-in page is not an API answer; the person is told the check landed on a login page.' },
     today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
+  },
+
+  // inspect_connection: what is at a URL, before anyone is asked for a key.
+  {
+    id: 'inspect-mcp-open', title: 'Inspect: open MCP server', kind: 'inspect', path: '/mcp/open',
+    expected: inspected('mcp/streamable-http/none', 'An open Streamable HTTP server, its tools counted, no key needed.'),
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-mcp-bearer', title: 'Inspect: MCP server that takes a key', kind: 'inspect', path: '/mcp/bearer',
+    expected: inspected('unknown/key', 'A 401 with no OAuth metadata takes a key, and cannot show an MCP server from an API that refuses everything.'),
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-oauth-dcr', title: 'Inspect: MCP OAuth with dynamic registration', kind: 'inspect', path: '/mcp/oauth-dcr',
+    expected: inspected('mcp/streamable-http/sign_in/dcr', 'A sign-in, and Chickpea can register itself; nothing is registered while it looks.'),
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-oauth-cimd', title: 'Inspect: MCP OAuth advertising CIMD', kind: 'inspect', path: '/mcp/oauth-cimd',
+    expected: inspected('mcp/streamable-http/sign_in/cimd', 'A sign-in with Chickpea\'s client metadata document, preferred over registration.'),
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-oauth-needs-client', title: 'Inspect: MCP OAuth needing a pre-registered client', kind: 'inspect', path: '/mcp/oauth-preregistered',
+    expected: inspected('mcp/streamable-http/sign_in_needs_client/needs_client', 'A sign-in that needs an OAuth app registered by hand, with the redirect URI to register.'),
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-oauth-legacy', title: 'Inspect: MCP OAuth with RFC 8414 at the origin only', kind: 'inspect', path: '/mcp/oauth-legacy',
+    expected: inspected('mcp/streamable-http/sign_in/dcr', 'With no protected-resource metadata, the origin\'s authorization server metadata still means a sign-in (U2b).'),
+    today: { admin: 'unsupported', slack: 'partial', mcp: 'partial' },
+  },
+  {
+    id: 'inspect-sse-only', title: 'Inspect: MCP over legacy SSE only', kind: 'inspect', path: '/mcp/sse-only/sse',
+    expected: inspected('mcp/sse/none', 'Streamable HTTP refused, the SSE stream names its endpoint: an open SSE server.'),
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-rest-api', title: 'Inspect: a REST API endpoint', kind: 'inspect', path: '/rest/bearer/v1/me',
+    expected: inspected('api/key', 'Not MCP; a GET answers 401 with JSON, so an API that takes a key.'),
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-openapi', title: 'Inspect: an OpenAPI document', kind: 'inspect', path: '/docs/openapi.json',
+    expected: inspected('openapi', 'An OpenAPI document, with its title and servers count.'),
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-docs', title: 'Inspect: an API docs page', kind: 'inspect', path: '/docs/api',
+    expected: inspected('docs', 'A web page: the agent reads it for the API.'),
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-url-secret', title: 'Inspect: a URL with a secret in its path', kind: 'inspect', path: `/mcp/url-secret/${GAUNTLET.urlSecret}`,
+    expected: { outcome: 'refused', code: 'credential_in_url', why: 'Chickpea refuses a URL that carries a secret and contacts nothing.' },
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-url-secret-query', title: 'Inspect: a URL with a secret in its query', kind: 'inspect', path: `/mcp/url-secret-query?${QUERY_KEY_PARAM}=${GAUNTLET.urlSecret}`,
+    expected: { outcome: 'refused', code: 'credential_in_url', why: 'Chickpea refuses a URL with a key-like query parameter and contacts nothing.' },
+    today: INSPECT_TODAY,
   },
 
   // Management MCP 1.0.0 compatibility: sent exactly as the 1.0.0 plugin sends them.

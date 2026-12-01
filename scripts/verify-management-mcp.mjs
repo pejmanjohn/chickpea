@@ -10,6 +10,8 @@ const REMOVED_RESOURCE_URIS = [
   'chickpea://guide/agent-authoring/v1',
   'chickpea://workspace',
 ];
+/** Tools only the next surface lists; a frozen deployment leaves them out. */
+const NEXT_ONLY_TOOL_NAMES = ['test_connection', 'inspect_connection'];
 const MANAGEMENT_MCP_TOOL_NAMES = [
   'get_account',
   'get_workspace',
@@ -50,6 +52,7 @@ const MANAGEMENT_MCP_TOOL_NAMES = [
   'import_skill_from_github',
   'upload_skill_files',
   'set_agent_skill',
+  'inspect_connection',
   'connect_service',
   'reconnect_service',
   'update_connection',
@@ -73,12 +76,7 @@ const MANAGEMENT_MCP_TOOL_NAMES = [
   'get_confirmation',
   'undo_change',
 ];
-/**
- * The tools only the next surface lists (src/management/mcp-v5/surface.ts). A
- * deployment serving the frozen surface lists every other tool, in order.
- */
-const NEXT_ONLY_TOOL_NAMES = ['test_connection'];
-const FROZEN_TOOL_NAMES = MANAGEMENT_MCP_TOOL_NAMES.filter((name) => !NEXT_ONLY_TOOL_NAMES.includes(name));
+
 
 function fetchWithDeadline(input, init = {}) {
   return fetch(input, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
@@ -149,8 +147,10 @@ async function main(rawBaseUrl) {
   }
   const listed = await mcpCall(base, token, 'tools/list', {});
   const names = listed?.tools?.map?.((tool) => tool?.name).filter(Boolean) ?? [];
-  if (![MANAGEMENT_MCP_TOOL_NAMES, FROZEN_TOOL_NAMES].some((inventory) => inventory.join(',') === names.join(','))) {
-    throw new Error('MCP tool inventory did not match the deployment origin.');
+  // A deployment serving the frozen surface (src/management/mcp-v5/surface.ts) lists every tool but the next-only ones.
+  const frozenInventory = MANAGEMENT_MCP_TOOL_NAMES.filter((name) => !NEXT_ONLY_TOOL_NAMES.includes(name));
+  if (names.join(',') !== frozenInventory.join(',')) {
+    requireEqual(names.join(','), MANAGEMENT_MCP_TOOL_NAMES.join(','), 'MCP tool inventory');
   }
   const resources = (await mcpCall(base, token, 'resources/list', {}))?.resources ?? [];
   if (!resources.some((resource) => resource?.uri === DISCOVERY_GUIDE_URI)) {

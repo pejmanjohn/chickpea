@@ -24,6 +24,8 @@ import {
 import { fail } from './conventions.ts';
 import { agentVersion, catalogConnection, connectionRows, forManagedAgent, requireAgent, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
+import type { McpSurface } from './surface.ts';
+import type { ConnectionInspection } from '../../connections/inspect.ts';
 import { editableAgent } from './writes.ts';
 
 /**
@@ -107,8 +109,9 @@ async function issueSetup(
 export async function connectService(
   deps: FiveZeroDeps,
   input: In<typeof schemas.connectServiceInput>,
+  surface: McpSurface = 'next',
 ): Promise<ChangeResult> {
-  if (input.custom) return connectCustom(deps, input, input.custom);
+  if (input.custom) return connectCustom(deps, input, input.custom, surface);
   const context = await deps.context();
   const { snapshot, agent } = await readAgent(deps, context, input.agentId);
   const connector = resolveConnectorCatalogPreset(input.service!);
@@ -220,7 +223,7 @@ function mcpEntry(id: string, custom: Custom): SnapshotAgent['mcpServers'][numbe
     id,
     displayName: custom.name,
     url: custom.url!,
-    transport: 'streamable-http',
+    transport: custom.mcpTransport ?? 'streamable-http',
     // A key in Authorization is a bearer token; in another header, that header carries it.
     authMode: auth === 'sign_in' ? 'oauth' : auth === 'key' && !header ? 'bearer' : 'none',
     headerNames: header ? [header] : [],
@@ -245,6 +248,7 @@ async function connectCustom(
   deps: FiveZeroDeps,
   input: In<typeof schemas.connectServiceInput>,
   custom: Custom,
+  surface: McpSurface,
 ): Promise<ChangeResult> {
   refuseMcpPrefix(custom);
   const context = await deps.context();
@@ -253,6 +257,8 @@ async function connectCustom(
     tool: 'connect_service',
     args: input,
     operations: async () => {
+      // Here, so a retry of a call that already added the server replays it unchecked.
+      if (surface === 'next' && custom.kind === 'mcp') await refuseContradictedServer(deps, context, input, custom);
       const { agent } = await readAgent(deps, context, input.agentId, input.version);
       const rows = connectionRows(agent);
       const existing = rows.find(({ name }) => sameName(name, custom.name));
@@ -272,6 +278,47 @@ async function connectCustom(
   // A replay runs no operations; the connection it added is the one with this name.
   return withSetup(deps, context, saved, input.agentId,
     (row) => addedId ? row.connectionId === addedId : sameName(row.name, custom.name), input.checkPath);
+}
+
+/**
+ * Next only: checks the server before adding it, and refuses auth or a
+ * transport it contradicts with the custom block that would work, instead of
+ * a link that can't. Only a person who may edit the Agent gets the check, and
+ * it takes one of the workspace's inspect_connection looks. A server
+ * Chickpea can't inspect, or a workspace with no looks left, adds as asked.
+ */
+async function refuseContradictedServer(
+  deps: FiveZeroDeps,
+  context: ManagementActorContext,
+  input: In<typeof schemas.connectServiceInput>,
+  custom: Custom,
+): Promise<void> {
+  await editableAgent(deps, context, input.agentId, input.version);
+  let inspection: ConnectionInspection;
+  try {
+    inspection = await deps.service.inspectConnection(context, { url: custom.url! });
+  } catch {
+    return;
+  }
+  const { connectConflict } = await import('../../connections/inspect.ts');
+  const conflict = connectConflict(custom, inspection);
+  if (!conflict) return;
+  const { corrected } = conflict;
+  if (!corrected) {
+    fail('invalid_input', conflict.message, {
+      nextStep: 'Tell the person the service needs an OAuth app registered on its side, which Chickpea can\'t use yet. inspect_connection names the redirect URI and scopes such an app would list.',
+    });
+  }
+  const { mcpTransport: _declared, ...kept } = custom;
+  const fixed = { ...kept, auth: corrected.auth, ...(corrected.mcpTransport ? { mcpTransport: corrected.mcpTransport } : {}) };
+  fail('invalid_input', conflict.message, {
+    nextStep: 'Call connect_service again with fix.arguments, which keeps your custom block with auth and mcpTransport corrected, and a new idempotencyKey.',
+    fix: {
+      label: corrected.auth === 'sign_in' ? 'Connect with a sign-in' : corrected.auth === 'key' ? 'Connect with a key' : 'Connect it',
+      tool: 'connect_service',
+      arguments: { agentId: input.agentId, version: input.version, custom: fixed },
+    },
+  });
 }
 
 /** The change's result, or the setup link its connection now waits for. */
@@ -294,6 +341,13 @@ async function withSetup(
   };
   const finish = mcp?.authMode === 'oauth' ? 'sign it in' : 'add its key';
   return { ...saved, status: 'needs_setup', summary: `${saved.summary} Open the link to ${finish}.`, nextStep: setupNextStep([setup]), setup };
+}
+
+export async function inspectConnection(
+  deps: FiveZeroDeps,
+  input: In<typeof schemas.inspectConnectionInput>,
+): Promise<ConnectionInspection> {
+  return deps.service.inspectConnection(await deps.context(), input);
 }
 
 export async function reconnectService(

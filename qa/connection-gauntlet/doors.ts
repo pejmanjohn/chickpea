@@ -38,7 +38,7 @@ import {
   type McpToolResult,
   type SetupPageResult,
 } from './harness.ts';
-import type { ApiScenario, CompatScenario, Door, McpScenario, Outcome, Scenario } from './scenarios.ts';
+import type { ApiScenario, CompatScenario, Door, InspectScenario, McpScenario, Outcome, Scenario } from './scenarios.ts';
 import { INJECTED_DESCRIPTION, INJECTED_MARKER } from './target/app.ts';
 import { GAUNTLET } from './target/credentials.ts';
 
@@ -65,6 +65,7 @@ export async function runDoor(door: Door, scenario: Scenario, context: DoorConte
   if (scenario.kind === 'compat') {
     return door === 'mcp' ? compatAtMcpDoor(scenario, context) : notApplicable();
   }
+  if (scenario.kind === 'inspect') return inspectAt(door, scenario, context);
   const run = { admin: adminDoor, slack: slackDoor, mcp: mcpDoor }[door];
   const cell = await run(scenario, context);
   return scenario.kind === 'mcp' && cell.outcome === 'connected' && scenario.inspect
@@ -291,7 +292,7 @@ async function mcpDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext):
   if (scenario.kind === 'mcp') {
     const { auth } = scenario;
     const custom: Record<string, unknown> = { kind: 'mcp', name: NAME, url: TARGET_ORIGIN + scenario.path };
-    if (scenario.transport !== 'streamable-http') custom.transport = scenario.transport;
+    if (scenario.transport !== 'streamable-http') custom.mcpTransport = scenario.transport;
     if (auth.kind === 'none') custom.auth = 'none';
     if (auth.kind === 'sign_in' || auth.kind === 'sign_in_client') custom.auth = 'sign_in';
     if (auth.kind === 'header') custom.headerName = auth.header;
@@ -359,13 +360,55 @@ function mcpStructured(result: McpToolResult): Record<string, unknown> | undefin
 }
 
 function mcpRefusal(result: McpToolResult): Cell {
-  const error = result.structuredContent?.error as { code?: string; message?: string; nextStep?: string } | undefined;
+  const error = result.structuredContent?.error as
+    | { code?: string; message?: string; nextStep?: string; fix?: { arguments?: { custom?: { auth?: string } } } }
+    | undefined;
   const text = error?.message ?? result.content.map(({ text }) => text).join(' ');
   // Arguments the tool's input schema doesn't take (src/management/mcp-v5/transport.ts).
   if (error?.code === 'invalid_input' && text === 'Chickpea did not accept that request.') {
     return unsupported(`connect_service refused the arguments: ${firstSentences(error.nextStep ?? text)}`);
   }
+  // connect_service checked the server and corrected the declared auth to a sign-in.
+  if (error?.code === 'invalid_input' && error.fix?.arguments?.custom?.auth === 'sign_in') {
+    return { outcome: 'refused', code: 'needs_sign_in', sentence: text };
+  }
   return { outcome: 'refused', code: error?.code ?? 'error', sentence: text };
+}
+
+// ---------------------------------------------------------------------------
+// inspect_connection
+
+/** inspect_connection at the Slack and MCP doors; Admin shows no inspection until U7d. */
+async function inspectAt(door: Door, scenario: InspectScenario, { f }: DoorContext): Promise<Cell> {
+  const url = TARGET_ORIGIN + scenario.path;
+  if (door === 'admin') return unsupported('Admin has no inspection; its Detected labels are U7d.');
+  let found: Record<string, unknown> | undefined;
+  let refusal: string | undefined;
+  if (door === 'mcp') {
+    const result = await f.mcpTool('inspect_connection', { url });
+    found = mcpStructured(result);
+    if (!found) refusal = mcpRefusal(result).sentence;
+  } else {
+    const result = await f.slackTool('inspect_connection', { url }, `what is at ${url}?`);
+    if (result.ok) found = (result as { result: Record<string, unknown> }).result;
+    else refusal = (result as { error: { message: string } }).error.message;
+  }
+  if (!found) {
+    const credential = /carries a key or token/.test(refusal ?? '');
+    return { outcome: 'refused', code: credential ? 'credential_in_url' : 'refused', sentence: refusal ?? '' };
+  }
+  const { kind, mcp, auth, openapi } = found as {
+    kind: string;
+    mcp?: { transport: string; toolsTotal?: number };
+    auth: { plan: string; oauth?: { registration: string } };
+    openapi?: { title?: string; servers: number };
+  };
+  const code = kind === 'mcp'
+    ? ['mcp', mcp?.transport, auth.plan, auth.oauth?.registration].filter(Boolean).join('/')
+    : kind === 'api' || kind === 'unknown' ? `${kind}/${auth.plan}` : kind;
+  const detail = mcp?.toolsTotal !== undefined ? `${mcp.toolsTotal} tools listed without a key.`
+    : openapi ? `${openapi.title ?? 'Untitled'}, ${openapi.servers} servers.` : '';
+  return { outcome: 'inspected', code, sentence: `(inspect_connection: ${code}.${detail ? ` ${detail}` : ''})` };
 }
 
 // ---------------------------------------------------------------------------

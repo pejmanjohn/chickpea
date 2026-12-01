@@ -63,6 +63,8 @@ const MCP_TOOL_ANNOTATIONS = {
   explain_agent: READ_5,
   check_agent: { ...READ_5, openWorldHint: true },
   test_connection: { ...READ_5, openWorldHint: true },
+  // Contacts the URL it is given and the sign-in metadata it names; sends no credential and changes nothing.
+  inspect_connection: { ...READ_5, openWorldHint: true },
   // 5.0 writes: OpenAI's rule, so an overwrite, removal or irreversible send is destructive,
   // such as the welcome create_agent and add_agent_to_channel post in a public Channel.
   create_agent: DESTRUCTIVE_5,
