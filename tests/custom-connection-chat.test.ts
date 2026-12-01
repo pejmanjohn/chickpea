@@ -662,6 +662,17 @@ test('a key typed with its URLs is checked, saved and makes the connection ready
     assert.match(refusal(await withConnectionNetwork(hubspot(KEY), async () =>
       f.slack('save_connection_key', { ...SAVE, key: KEY }, 'put the old key back'))).message,
     /takes only a key the requester typed in their own current message/, 'the key must still be typed');
+
+    // A key typed beside another service's URL is that service's key, so it never goes to this connection.
+    const elsewhere = await withConnectionNetwork(hubspot(KEY), async (requests) => {
+      const response = await f.slack('save_connection_key', { ...SAVE, key: KEY },
+        `set up <https://api.example.com/v1> with the key ${KEY}`);
+      assert.equal(requests.length, 0, 'nothing is sent');
+      return response;
+    });
+    assert.match(refusal(elsewhere).message, /which the requester did not type in the same message as the key/);
+    assert.doesNotMatch(JSON.stringify(elsewhere), new RegExp(KEY));
+    assert.equal(await f.savedKey(), OTHER_KEY);
   } finally { f.close(); }
 });
 

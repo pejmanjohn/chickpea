@@ -2773,7 +2773,9 @@ export class WorkspaceManagementService {
    * also needs every URL it goes to typed beside it, or the requester's recent
    * approval of the connection (keyFromApprovedConnection). A ready
    * connection's URLs are where its working key already goes, so a key that
-   * replaces it needs only to be typed; it never leaves those URLs.
+   * replaces it needs only to be typed; it never leaves those URLs. As for an
+   * approved connection, a message that names another service's URL is about
+   * that service's key, so its key is not this connection's.
    */
   private async pastedKeyRefusal(
     actor: LiveManagementActor,
@@ -2784,7 +2786,10 @@ export class WorkspaceManagementService {
   ): Promise<PastedKeyRefusal | undefined> {
     const refusal = slackPastedKeyRefusal(actor, urls, key);
     if (!refusal) return undefined;
-    if (refusal.reason === 'urls_not_typed' && keyed.entry.account.lifecycle === 'ready') return undefined;
+    if (refusal.reason === 'urls_not_typed' && keyed.entry.account.lifecycle === 'ready') {
+      const current = requestAddressedHere(actor);
+      return current !== undefined && keyTypedForApprovedConnection(current, key, keyed.policy) ? undefined : refusal;
+    }
     return await this.keyFromApprovedConnection(actor, agentId, keyed, key) ? undefined : refusal;
   }
 
