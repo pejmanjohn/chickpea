@@ -119,10 +119,14 @@ test('later turns name a demoted team MCP connection for an admin until it is re
     assert.deepEqual(demoted.effective, []);
     // A team account is not the member's to authorize.
     assert.deepEqual(demoted.authorizations, []);
-    assert.deepEqual(demoted.teamReconnects, [{ providerId: 'bugsnag', label: 'BugSnag' }]);
+    // The renewal recorded why, so the note says it.
+    assert.deepEqual(demoted.teamReconnects, [
+      { providerId: 'bugsnag', label: 'BugSnag', reason: 'The sign-in to BugSnag expired and couldn\'t be renewed.' },
+    ]);
 
     const [account] = await f.config.listConnectionAccounts('T_MCP');
-    await f.config.putConnectionAccount({ ...account!, lifecycle: 'ready' }, account!.revision);
+    const ready = await f.config.putConnectionAccount({ ...account!, lifecycle: 'ready' }, account!.revision);
+    assert.equal(ready.policy.kind === 'mcp' && ready.policy.attention, undefined, 'a ready write drops the reason');
     const reconnected = await resolveConnectionAccountContext(f.context);
     assert.equal(reconnected.effective.length, 1);
     assert.deepEqual(reconnected.teamReconnects, []);
@@ -289,6 +293,49 @@ test('a legacy per-Agent connection is marked for reconnection instead of an acc
     const [server] = (await f.config.getAgent('agent_triage')).mcpServers;
     assert.equal(server?.lifecycleStatus, 'pending');
     assert.equal(server?.statusText, 'Reconnect required');
+    assert.equal(await f.lifecycle(), 'ready');
+  } finally { f.close(); }
+});
+
+test('a check that keeps an unusable sign-in reports the rejection and changes nothing', async () => {
+  const f = await fixture();
+  try {
+    const [clientKey] = mcpOAuthSettingKeys(f.ref);
+    const client = JSON.stringify({ clientInformation: { client_id: 'registered-client' } });
+    await f.settings.setSetting(clientKey, client);
+    for (const answer of ['invalid_grant', 'invalid_client']) {
+      await assert.rejects(resolveMcpOAuthAccessToken({ ref: f.ref, serverUrl: SERVER_URL }, {
+        ...f.dependencies,
+        keepUnusableAuthorization: true,
+        fetchFn: async () => Response.json({ error: answer }, { status: 400 }),
+      }), { code: 'reauthorization_required' }, answer);
+      assert.equal(await f.settings.getSetting(f.tokenKey), f.oldToken, `${answer}: the token stays`);
+      assert.equal(await f.settings.getSetting(clientKey), client, `${answer}: the client stays`);
+      const [account] = await f.config.listConnectionAccounts('T_MCP');
+      assert.equal(account?.revision, f.account.revision, answer);
+      assert.equal(account?.lifecycle, 'ready', answer);
+      assert.equal(await f.scheduleState('schedule_triage'), 'active', answer);
+    }
+    // The runtime's next use retires it as before.
+    await assert.rejects(f.resolve(rejectGrant), { code: 'reauthorization_required' });
+    assert.equal(await f.lifecycle(), 'needs_attention');
+  } finally { f.close(); }
+});
+
+test('a check racing a renewal that worked uses the renewed token instead of reporting a dead sign-in', async () => {
+  const f = await fixture();
+  try {
+    const winner = tokenBundle('access-winner', 1_000_000, 3_600);
+    const token = await resolveMcpOAuthAccessToken({ ref: f.ref, serverUrl: SERVER_URL }, {
+      ...f.dependencies,
+      keepUnusableAuthorization: true,
+      fetchFn: async () => {
+        await f.settings.setSetting(f.tokenKey, winner);
+        return Response.json({ error: 'invalid_grant' }, { status: 400 });
+      },
+    });
+    assert.equal(token, 'access-winner');
+    assert.equal(await f.settings.getSetting(f.tokenKey), winner);
     assert.equal(await f.lifecycle(), 'ready');
   } finally { f.close(); }
 });

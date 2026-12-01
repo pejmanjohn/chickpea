@@ -615,6 +615,7 @@ const MCP_FIELDS: ConnectionFields<McpConnectionConfig> = {
   credentialOptional: { show: 'named', label: 'Authentication', widens: true },
   guide: CONNECTION_GUIDE,
   discoveredTools: BOOKKEEPING,
+  toolsListed: BOOKKEEPING,
   presetId: CONNECTOR_PRESET,
   id: BOOKKEEPING,
   credentialRef: CREDENTIAL_REFERENCE,

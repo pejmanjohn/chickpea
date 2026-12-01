@@ -155,7 +155,8 @@ async function maxParts(actorMembershipId: string): Promise<AgentRunPlanParts> {
       allowedCapabilities: [],
       accounts: [{ id: 'connection_sentry_mine', label: 'My Sentry', lifecycle: 'pending' }],
     }],
-    teamReconnects: [{ providerId: 'linear', label: 'Linear' }],
+    teamReconnects: [{ providerId: 'linear', label: 'Linear', reason: 'The sign-in to Linear expired and couldn\'t be renewed.' }],
+    personalReconnects: [{ providerId: 'zendesk', label: 'My Zendesk', reason: 'My Zendesk stopped accepting its saved key.' }],
   };
 }
 
@@ -163,7 +164,7 @@ async function maxParts(actorMembershipId: string): Promise<AgentRunPlanParts> {
 export const EVERY_PLAN_KEY: Record<keyof RuntimePlanV2, true> = {
   schemaVersion: true, continuityPolicy: true, agentId: true, installation: true, actorMembershipId: true,
   connectionAccountIds: true, usesPersonalAccess: true, connectionSelections: true, connectionAuthorizations: true,
-  connectionChoices: true, teamReconnects: true, frontDesk: true, configurationRevision: true, ownerIncarnation: true,
+  connectionChoices: true, teamReconnects: true, personalReconnects: true, frontDesk: true, configurationRevision: true, ownerIncarnation: true,
   handoffContext: true, conversation: true, runtimeModel: true, runtimeModelRoute: true, model: true, effort: true,
   imageCapability: true, browserCapability: true, webSearch: true, codingWorkspace: true, websiteLogins: true,
   modelAttribution: true, modelCredential: true, instructions: true, memoryEpoch: true, skills: true,

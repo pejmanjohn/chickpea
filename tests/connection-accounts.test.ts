@@ -1658,3 +1658,53 @@ test('invalid Google scopes fail closed without breaking other account projectio
   });
   assert.deepEqual(resolved.map(({ policy }) => policy.id), ['valid']);
 });
+
+test('a member\'s new account never inherits why the template\'s own sign-in was turned off', async () => {
+  const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+  const settings = new SqliteSettingsStore(':memory:');
+  let nextId = 0;
+  const service = new ConnectionAccountService({ config, settings, randomId: () => `seed${++nextId}` });
+  try {
+    await config.createAgent(agent('agent_mail', 'membership_alice'));
+    await config.ensureWorkspaceInstallation({
+      workspaceId: 'T_CONNECTIONS', transportMode: 'direct', defaultAgentId: 'agent_mail',
+    });
+    const { account: template } = await service.createForAgent({
+      principal: principal('membership_alice'), agentId: 'agent_mail',
+      workspaceId: 'T_CONNECTIONS', ownerKind: 'member',
+      providerId: 'google', label: 'Alice Work', policy: gmailPolicy(), credential: 'seed-token',
+    });
+    const expired = await config.putConnectionAccount({
+      ...template,
+      lifecycle: 'needs_attention',
+      policy: {
+        ...template.policy,
+        attention: { code: 'sign_in_expired', at: 1_800_000_000_000 },
+        pendingKey: { code: 'key_rejected', summary: 'Google rejected the key.', checkedAt: 1_800_000_000_000 },
+      } as typeof template.policy,
+    }, template.revision);
+    assert.equal(expired.policy.kind === 'api' && expired.policy.attention?.code, 'sign_in_expired');
+
+    // With no OAuth app to copy, the new account stays as it was created.
+    const started = await startPersonalConnectionAuthorization({
+      workspaceId: 'T_CONNECTIONS', agentId: 'agent_mail',
+      actorMembershipId: 'membership_bob', slackUserId: 'U_BOB',
+      channelId: 'C_MAIL', threadTs: '123.000', taskId: 'turn_job_1',
+      providerId: 'google', accountLabel: 'Work',
+    }, {
+      config,
+      settings,
+      resolveMembership: async () => ({ membershipId: 'membership_bob' }),
+      publicOrigin: async () => 'https://chickpea.example.test',
+      randomId: () => 'bobwork',
+    });
+    assert.equal(started.kind, 'admin_setup_required');
+    const bobs = (await config.listConnectionAccounts('T_CONNECTIONS')).find(({ id }) => id === 'connection_bobwork');
+    assert.equal(bobs?.lifecycle, 'needs_attention');
+    assert.equal(bobs?.policy.kind === 'api' && bobs.policy.attention, undefined);
+    assert.equal(bobs?.policy.kind === 'api' && bobs.policy.pendingKey, undefined);
+  } finally {
+    config.close();
+    settings.close();
+  }
+});

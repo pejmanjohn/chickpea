@@ -46,6 +46,7 @@ import {
   type OAuthAppEntry,
   type SetupPageResult,
 } from './harness.ts';
+import { healthAfterDemotion } from './health-after-demotion.ts';
 import { pastedKey } from './pasted-key.ts';
 import { sentTwice } from './sent-twice.ts';
 import { revokedLater } from './revoked-later.ts';
@@ -95,6 +96,7 @@ export async function runDoor(door: Door, scenario: Scenario, context: DoorConte
     return rotated(door, scenario, context, NAME);
   }
   if (cell.outcome !== 'connected' || !scenario.inspect) return cell;
+  if (scenario.inspect === 'health_after_demotion' && scenario.kind === 'mcp') return healthAfterDemotion(door, scenario, context, NAME);
   if (scenario.inspect === 'revoked_later') {
     return door === 'admin'
       ? { outcome: 'n/a', code: '-', sentence: 'Admin\'s door runs at engine level here and stores no connection to revoke.' }

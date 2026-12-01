@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 12 | 8 | 5 | 28 | 0 | 9 |
-| slack | 44 | 3 | 7 | 5 | 0 | 3 |
-| mcp | 46 | 4 | 4 | 5 | 0 | 3 |
-| all | 102 | 15 | 16 | 38 | 0 | 15 |
+| admin | 13 | 8 | 5 | 28 | 0 | 9 |
+| slack | 45 | 3 | 7 | 5 | 0 | 3 |
+| mcp | 46 | 5 | 4 | 5 | 0 | 3 |
+| all | 104 | 16 | 16 | 38 | 0 | 15 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -107,6 +107,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-header-key-revoked-later | admin | n/a | unsupported | - | Admin's custom MCP form has no header field; only OAuth, Bearer token or None (assets/admin-ui/admin.js). |
 | mcp-header-key-revoked-later | slack | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
 | mcp-header-key-revoked-later | mcp | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
+| health-after-demotion | admin | pass | connected | demoted | Admin's row: "Needs attention. Gauntlet stopped accepting its saved key." |
+| health-after-demotion | slack | pass | connected | demoted | inspect_workspace: "Needs attention. Gauntlet stopped accepting its saved key." The next turn reads: "Gauntlet stopped accepting its saved key." |
+| health-after-demotion | mcp | partial | connected | demoted | check_agent: "It needs to be reconnected." |
 | rest-key-rotated | admin | pass | connected | rotated_in_place | Refused key: "gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Your current key is still in use." The old key still answers and the schedule stayed active. Working key: "gauntlet.chickpea-qa.example has nothing at the address Chickpea checked, so the check says nothing about the key. Your current key is still in use. Address to check /rest/revocable/v1/me: (Admin replaced it.)" The connection is ready, the schedule active, and the new key answers. |
 | rest-key-rotated | slack | pass | connected | rotated_in_place | Refused key: "Nothing was saved: the connection keeps its current key. https://gauntlet.chickpea-qa.example/rest/revocable/v1/me answered HTTP 403. gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read." The old key still answers and the schedule stayed active. Working key: "(save_connection_key replaced it.)" The connection is ready, the schedule active, and the new key answers. |
 | rest-key-rotated | mcp | pass | connected | rotated_in_place | Refused key: "gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again. Your current key is still in use." The old key still answers and the schedule stayed active. Working key: "Key saved. Chickpea checked it, and it works. You can close this window." The connection is ready, the schedule active, and the new key answers. |

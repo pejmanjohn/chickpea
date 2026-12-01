@@ -189,6 +189,8 @@ export interface RuntimePlanFrontDeskV1 {
 export interface RuntimePlanTeamReconnectV1 {
   providerId: string;
   label: string;
+  /** Why Chickpea turned it off; an earlier reader parks a plan that has it. */
+  reason?: string;
 }
 
 export interface RuntimePlanConnectionChoiceV2 {
@@ -246,6 +248,8 @@ export interface RuntimePlanV2 {
    * an earlier reader parks a plan that has it.
    */
   teamReconnects?: RuntimePlanTeamReconnectV1[];
+  /** The requester's own connections that are off, when any; an earlier reader parks a plan that has it. */
+  personalReconnects?: RuntimePlanTeamReconnectV1[];
   /**
    * Present only on the system Agent's root DM turn with a front desk; an
    * earlier reader parks a plan that has it.
@@ -428,6 +432,7 @@ export interface CompileRuntimePlanV2Input {
   connectionChoices?: readonly RuntimePlanConnectionChoiceV2[];
   connectionSelections?: readonly ConnectionAccountSelection[];
   teamReconnects?: readonly TeamConnectionNeedingReconnect[];
+  personalReconnects?: readonly TeamConnectionNeedingReconnect[];
   frontDesk?: RuntimePlanFrontDeskV1;
   /**
    * Thread that artifact tools deliver into. Defaults to
@@ -526,6 +531,7 @@ export function compileRuntimePlan(
     projectEffectiveManagedConnections(effectiveConnections),
   );
   const teamReconnects = compileTeamReconnects(input.teamReconnects);
+  const personalReconnects = compileTeamReconnects(input.personalReconnects);
   const websiteLogins = input.browserCapability
     ? [...(input.websiteLogins ?? [])]
       .map((login) => ({
@@ -556,6 +562,7 @@ export function compileRuntimePlan(
       choices: choice.choices.map((candidate) => ({ ...candidate })),
     })),
     ...(teamReconnects.length > 0 ? { teamReconnects } : {}),
+    ...(personalReconnects.length > 0 ? { personalReconnects } : {}),
     ...(input.frontDesk ? { frontDesk: compileFrontDesk(input.frontDesk) } : {}),
     configurationRevision: {
       agent: input.assignment.agent.revision,
@@ -995,6 +1002,7 @@ export function parseRuntimePlanV2(
     'connectionAuthorizations',
     'connectionChoices',
     'teamReconnects',
+    'personalReconnects',
     'frontDesk',
     'configurationRevision',
     'ownerIncarnation',
@@ -1031,6 +1039,7 @@ export function parseRuntimePlanV2(
     'connectionAuthorizations',
     'connectionChoices',
     'teamReconnects',
+    'personalReconnects',
     'frontDesk',
     'managedConnections',
     'ownerIncarnation',
@@ -1095,9 +1104,15 @@ export function parseRuntimePlanV2(
     : arrayOf(record.connectionChoices, 'connectionChoices', parseConnectionChoice, 64);
   const teamReconnects = record.teamReconnects === undefined
     ? undefined
-    : arrayOf(record.teamReconnects, 'teamReconnects', parseTeamReconnect, TEAM_RECONNECT_LIMIT);
+    : arrayOf(record.teamReconnects, 'teamReconnects', (entry) => parseReconnect(entry), TEAM_RECONNECT_LIMIT);
   if (teamReconnects?.length === 0) {
     throw new Error('Runtime plan teamReconnects must be absent when empty.');
+  }
+  const personalReconnects = record.personalReconnects === undefined
+    ? undefined
+    : arrayOf(record.personalReconnects, 'personalReconnects', (entry) => parseReconnect(entry, 'personal'), TEAM_RECONNECT_LIMIT);
+  if (personalReconnects?.length === 0) {
+    throw new Error('Runtime plan personalReconnects must be absent when empty.');
   }
   const frontDesk = record.frontDesk === undefined ? undefined : parseFrontDesk(record.frontDesk);
   const configurationRevision = record.configurationRevision === undefined
@@ -1258,6 +1273,7 @@ export function parseRuntimePlanV2(
     ...(record.connectionAuthorizations === undefined ? {} : { connectionAuthorizations }),
     ...(record.connectionChoices === undefined ? {} : { connectionChoices }),
     ...(teamReconnects ? { teamReconnects } : {}),
+    ...(personalReconnects ? { personalReconnects } : {}),
     ...(frontDesk ? { frontDesk } : {}),
     ...(configurationRevision ? { configurationRevision } : {}),
     ...(ownerIncarnation ? { ownerIncarnation } : {}),
@@ -1371,19 +1387,21 @@ function assertTestRunPlan(plan: RuntimePlanV2): void {
 const TEAM_RECONNECT_LIMIT = 64;
 const TEAM_RECONNECT_PROVIDER_ID_MAX = 128;
 const TEAM_RECONNECT_LABEL_MAX = 240;
+const RECONNECT_REASON_MAX = 400;
 
 /**
- * Freeze a bounded, sorted, de-duplicated list. Labels are clipped rather
- * than rejected: a notice must never fail the turn it explains.
+ * Freeze a bounded, sorted, de-duplicated list. Labels and reasons are
+ * clipped rather than rejected: a notice must never fail the turn it explains.
  */
 function compileTeamReconnects(
   connections: readonly TeamConnectionNeedingReconnect[] | undefined,
 ): RuntimePlanTeamReconnectV1[] {
   const byKey = new Map<string, RuntimePlanTeamReconnectV1>();
-  for (const { providerId, label } of connections ?? []) {
+  for (const { providerId, label, reason } of connections ?? []) {
     const entry = {
       providerId: providerId.slice(0, TEAM_RECONNECT_PROVIDER_ID_MAX),
       label: label.slice(0, TEAM_RECONNECT_LABEL_MAX),
+      ...(reason ? { reason: reason.slice(0, RECONNECT_REASON_MAX) } : {}),
     };
     if (entry.providerId && entry.label) byKey.set(`${entry.providerId}\n${entry.label}`, entry);
   }
@@ -1570,6 +1588,7 @@ function computeHarnessRevision(plan: HarnessRevisionInput): string {
         ? { connectionChoices: plan.connectionChoices }
         : {}),
       ...(plan.teamReconnects ? { teamReconnects: plan.teamReconnects } : {}),
+      ...(plan.personalReconnects ? { personalReconnects: plan.personalReconnects } : {}),
       ...(plan.frontDesk ? { frontDesk: plan.frontDesk } : {}),
       ...(plan.configurationRevision
         ? { configurationRevision: plan.configurationRevision }
@@ -1846,11 +1865,14 @@ function parseConnectionAuthorization(value: unknown): RuntimePlanConnectionAuth
   };
 }
 
-function parseTeamReconnect(value: unknown): RuntimePlanTeamReconnectV1 {
-  const record = exactRecord(value, 'team reconnect', ['providerId', 'label']);
+function parseReconnect(value: unknown, kind = 'team'): RuntimePlanTeamReconnectV1 {
+  const record = exactRecord(value, `${kind} reconnect`, ['providerId', 'label', 'reason'], ['reason']);
   return {
-    providerId: boundedString(record.providerId, 'team reconnect providerId', 1, TEAM_RECONNECT_PROVIDER_ID_MAX),
-    label: boundedString(record.label, 'team reconnect label', 1, TEAM_RECONNECT_LABEL_MAX),
+    providerId: boundedString(record.providerId, `${kind} reconnect providerId`, 1, TEAM_RECONNECT_PROVIDER_ID_MAX),
+    label: boundedString(record.label, `${kind} reconnect label`, 1, TEAM_RECONNECT_LABEL_MAX),
+    ...(record.reason === undefined
+      ? {}
+      : { reason: boundedString(record.reason, `${kind} reconnect reason`, 1, RECONNECT_REASON_MAX) }),
   };
 }
 

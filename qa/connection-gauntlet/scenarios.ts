@@ -71,7 +71,7 @@ export interface McpScenario extends Base {
   auth: McpAuth;
   /** What the row inspects beyond the connection itself. */
   inspect?: 'drift' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated' | 'rotated_in_chat' | 'wrong_header' |
-    'mounted_schema' | 'pasted' | 'sent_twice';
+    'mounted_schema' | 'pasted' | 'sent_twice' | 'health_after_demotion';
 }
 
 export interface ApiScenario extends Base {
@@ -356,6 +356,17 @@ export const SCENARIOS: Scenario[] = [
     auth: { kind: 'header', header: 'x-api-key', key }, inspect: 'revoked_later',
     expected: REVOKED_LATER, expectedAt: SAVED_AT_DOOR,
     today: { admin: 'n/a', slack: 'pass', mcp: 'pass' },
+  },
+
+  // What each door shows once Chickpea turned a connection off.
+  {
+    id: 'health-after-demotion', title: 'MCP, bearer key revoked: why it is off, at every door', kind: 'mcp', path: '/mcp/revocable', transport: 'streamable-http',
+    auth: { kind: 'bearer', key }, inspect: 'health_after_demotion',
+    expected: {
+      outcome: 'connected', code: 'demoted', says: /stopped accepting its saved key/,
+      why: 'Once the health check turns a revoked key off, the person and the agent see why wherever they look: Slack\'s status and the next turn, Admin\'s row, and the management MCP\'s check.',
+    },
+    today: { admin: 'pass', slack: 'pass', mcp: 'partial' },
   },
 
   // A working key replaced in place, from each door.
