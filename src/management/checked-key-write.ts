@@ -5,6 +5,8 @@
  */
 import { saveConnectionAccountSecret, tombstoneConnectionAccountSecret } from '../config/connector-secrets.ts';
 import { ConnectionAccountRevisionConflictError } from '../config/errors.ts';
+import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
+import { sendableByThisBuild } from '../connections/key-sending.ts';
 import type { AgentConnectionBinding, ConnectionAccount } from '../config/types.ts';
 import { connectionSetupBinding, isNativeAccount } from './agent-connections.ts';
 import type { ConnectionCredentialStores } from './connection-credential.ts';
@@ -24,13 +26,16 @@ export class ConnectionDestinationChangedError extends ConnectionAccountRevision
  * nothing is written. An edit that moves the destination as the key lands
  * removes it (ConnectionAccountService.updateForAgent), and so does the read
  * after the write here, so a late key never stays where it wasn't checked.
+ * This build writes only the legacy slot, so it writes no key for a shape it
+ * doesn't send.
  */
 export async function saveKeyWhereChecked(
   stores: Pick<ConnectionCredentialStores, 'settings' | 'platformEnv'>,
-  account: Pick<ConnectionAccount, 'id' | 'revision' | 'secretRefId'>,
+  account: Pick<ConnectionAccount, 'id' | 'revision' | 'secretRefId' | 'policy'>,
   credential: string,
   retired: () => Promise<boolean | undefined>,
 ): Promise<void> {
+  if (account.policy.kind !== 'managed' && !sendableByThisBuild(account.policy)) throw new ConnectionKeyShapeUnsupportedError();
   if (await retired() !== false) throw new ConnectionDestinationChangedError(account);
   await saveConnectionAccountSecret(account.secretRefId, credential, stores.platformEnv, stores.settings);
   if (await retired() === true) {

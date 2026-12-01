@@ -14,6 +14,9 @@ const CALL = /\b(putConnectionAccount|putConnectionAccountIfCurrent|switchConnec
 
 type Site = { file: string; callee: string; args: string };
 
+/** The fields keySending and hostPaths project to: a write that sets one beside a spread can make them untrue. */
+const LEGACY_KEY_FIELD = /\b(?:headerName|headerValuePrefix|authMode|credentialHeaderName|credentialValuePrefix|credentialOptional|allowedHosts|pathPrefixes|keySending|hostPaths)\s*:/;
+
 const CLASSES: ReadonlyArray<{ why: string; matches: (site: Site) => boolean }> = [
   {
     why: 'switches to a sign-in: the store drops the new fields and the caller tombstones every slot',
@@ -25,13 +28,15 @@ const CLASSES: ReadonlyArray<{ why: string; matches: (site: Site) => boolean }> 
   },
   {
     why: 'spreads the policy it read and changes no legacy key field',
-    matches: ({ args }) => /policy: \{ \.\.\.(?:account|withoutIdentity|selected\.account)\.policy\b/.test(args) ||
+    matches: ({ args }) => !LEGACY_KEY_FIELD.test(args) && (
+      /policy: \{ \.\.\.(?:account|withoutIdentity|selected\.account)\.policy\b/.test(args) ||
       /policy: withAttention\((?:account\.)?policy\b/.test(args) ||
-      /policy: withoutPendingKey\(changes\.policy \?\? account\.policy\)/.test(args),
+      /policy: withoutPendingKey\(changes\.policy \?\? account\.policy\)/.test(args)),
   },
   {
     why: 'a pending MCP sign-in re-request: spreads the policy it read (`const policy = withoutIdentity.policy`)',
-    matches: ({ file, args }) => file === 'src/admin/routes.ts' && /policy: \{ \.\.\.policy, allowedTools, toolPolicies\b/.test(args),
+    matches: ({ file, args }) => file === 'src/admin/routes.ts' && !LEGACY_KEY_FIELD.test(args) &&
+      /policy: \{ \.\.\.policy, allowedTools, toolPolicies\b/.test(args),
   },
   {
     why: 'an Agent write: its policy comes from agentConnectionWrites, which the *AfterWrite functions carried',

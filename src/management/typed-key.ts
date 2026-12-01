@@ -4,6 +4,8 @@
  */
 import type { ConnectionAccount, PendingConnectionKey } from '../config/types.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
+import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
+import { sendableByThisBuild } from '../connections/key-sending.ts';
 import { saveKeyWhereChecked } from './checked-key-write.ts';
 import {
   saveConnectionCredential,
@@ -43,7 +45,8 @@ export type TypedKeySave =
  *
  * A ready connection's check is the caller's to make at replacement strength
  * (checkReplacementKey). A key pasted in Slack chat is stricter: it is saved
- * only on a 2xx (discovery.ts).
+ * only on a 2xx (discovery.ts). A key for a shape this build doesn't send is
+ * never saved: its slots belong to the build that sends it.
  */
 export async function saveTypedKey(
   stores: ConnectionCredentialStores,
@@ -56,6 +59,8 @@ export async function saveTypedKey(
     now: number;
   },
 ): Promise<TypedKeySave> {
+  const sending = check.changes?.policy ?? entry.account.policy;
+  if (sending.kind !== 'managed' && !sendableByThisBuild(sending)) throw new ConnectionKeyShapeUnsupportedError();
   if (check.ok) {
     return {
       kind: 'ready',

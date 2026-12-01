@@ -24,6 +24,8 @@ import {
   type ConnectionCheckOptions,
 } from '../connections/connection-check.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
+import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
+import { sendableByThisBuild } from '../connections/key-sending.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import {
   agentConnections,
@@ -231,6 +233,9 @@ async function checkMcpKey(
 ): Promise<CheckedMcpConnection> {
   const validated = validateMcpUrl(policy.url);
   if (!validated.ok) return mcpCheckFailure(new McpBlockedUrlError(validated.reason));
+  if (!sendableByThisBuild(policy)) {
+    return mcpCheckFailure(new ConnectionKeyShapeUnsupportedError(), { host: new URL(validated.url).host });
+  }
   const [server] = projectEffectiveMcpConnections([{
     account, binding, policy, scope: account.ownerKind === 'team' ? 'team' : 'personal',
   }]);

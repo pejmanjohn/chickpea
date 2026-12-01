@@ -56,6 +56,7 @@ import {
   type WebsiteLoginGrant,
   type ConnectionAccount,
   type ConnectionAccountInput,
+  type ConnectionAccountPolicy,
   type EnsureWorkspaceInstallationInput,
   type PrepareChickpeaCutoverInput,
   type RollbackChickpeaCutoverInput,
@@ -2072,6 +2073,7 @@ export class ConfigStoreLogic {
       'SELECT * FROM config_connection_accounts WHERE id = ?',
       input.id,
     ) as unknown as ConnectionAccountRow | undefined;
+    refuseV2SlotsUnderEnvOverride(input, current && rowToConnectionAccount(current).policy);
     const now = Date.now();
     if (!current) {
       if (expectedRevision !== undefined && expectedRevision !== 0) {
@@ -4530,17 +4532,32 @@ function requireMatchingInitialBinding(input: AgentOwnedConnectionInput): void {
 /**
  * Every account write passes here, so a stored policy never holds
  * `keySending` or `hostPaths` beside legacy fields that no longer say what
- * they stand for (connections/key-sending.ts). A policy whose keys live in the
- * v2 slots is refused while the environment overrides the legacy slot: a
- * build before those slots would send the override under the legacy fields.
+ * they stand for (connections/key-sending.ts). Only Admin's switch to a
+ * sign-in is meant to drop them; any other drop leaves a key no build reads,
+ * so it is logged.
  */
 function withKeySendingItsLegacyFieldsSay(input: ConnectionAccountInput): ConnectionAccountInput {
   const policy = normalizeKeySending(input.policy);
-  if (policy.kind !== 'managed' && keySlotFamily(policy) === 'v2' &&
-      deploymentSecretOverride(connectionAccountSecretEnvVarName(input.secretRefId), undefined) !== undefined) {
+  if (policy === input.policy) return input;
+  if (policy.kind !== 'managed' && policy.authMode !== 'oauth') {
+    console.warn(JSON.stringify({ event: 'chickpea.key_sending.dropped', connectionAccountId: input.id, lifecycle: input.lifecycle }));
+  }
+  return { ...input, policy };
+}
+
+/**
+ * A policy may not move into the v2 slots while the environment overrides the
+ * account's legacy slot: a build before those slots would send the override
+ * under the legacy fields. A row already there may still be written, so it
+ * can be turned off or removed.
+ */
+function refuseV2SlotsUnderEnvOverride(input: ConnectionAccountInput, stored: ConnectionAccountPolicy | undefined): void {
+  const inV2 = (policy: ConnectionAccountPolicy | undefined) =>
+    policy !== undefined && policy.kind !== 'managed' && keySlotFamily(policy) === 'v2';
+  if (!inV2(input.policy) || inV2(stored)) return;
+  if (deploymentSecretOverride(connectionAccountSecretEnvVarName(input.secretRefId), undefined) !== undefined) {
     throw new Error(`Connection account ${input.id} has its key in the deployment environment, so it can only send one key the legacy way.`);
   }
-  return policy === input.policy ? input : { ...input, policy };
 }
 
 /** `attention` says why an account needs attention, so no other lifecycle's write keeps it. */

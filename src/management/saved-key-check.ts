@@ -33,6 +33,8 @@ import {
   type ConnectionCheckOptions,
 } from '../connections/connection-check.ts';
 import { apiNotCheckedReason, type ConnectionReason } from '../connections/connection-reason.ts';
+import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
+import { sendableByThisBuild } from '../connections/key-sending.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import { nativeCredentialRequired } from '../connections/store.ts';
 import {
@@ -122,6 +124,9 @@ export async function checkKey(
   }
   const validated = validateMcpUrl(policy.url);
   if (!validated.ok) return { kind: 'fails', reason: (await mcpCheckFailure(new McpBlockedUrlError(validated.reason))).reason };
+  if (!sendableByThisBuild(policy)) {
+    return { kind: 'fails', reason: (await mcpCheckFailure(new ConnectionKeyShapeUnsupportedError(), { host: new URL(validated.url).host })).reason };
+  }
   const [server] = projectEffectiveMcpConnections([{
     account, binding, policy, scope: account.ownerKind === 'team' ? 'team' : 'personal',
   }]);

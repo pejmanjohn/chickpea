@@ -121,7 +121,7 @@ import {
   resolveEffectiveConnectionAccounts,
   isActiveConnectionActor,
 } from '../connections/runtime.ts';
-import { ConnectionCredentialUnavailableError } from '../connections/errors.ts';
+import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
 import { apiScopesOf, sendableByThisBuild } from '../connections/key-sending.ts';
 import type { RejectedCredential } from '../connections/connection-health.ts';
 import {
@@ -747,7 +747,9 @@ export async function resolveApiConnectionsForTurn(
               connectionAccountId: connection.id,
             });
           } catch (error) {
-            // One connection's empty slot drops that connection, not the Agent's others.
+            // One connection's empty slot, or a key shape this build can't send that a write since the
+            // turn's read stored, drops that connection, not the Agent's others.
+            if (error instanceof ConnectionKeyShapeUnsupportedError) return undefined;
             if (!(error instanceof ConnectionCredentialUnavailableError)) throw error;
             console.warn(`[chickpea] API connection has no saved key (${connection.id})`);
             reportMissingKey({

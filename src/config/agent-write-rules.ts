@@ -228,8 +228,8 @@ function keySendingProblem(
     }
     const names = new Set<string>();
     for (const part of parts) {
-      const label = part.label.trim();
-      if (!label || label.length > KEY_LABEL_MAX_LENGTH || hasDisallowedControlCharacter(label) ||
+      const { label } = part;
+      if (!label.trim() || label.length > KEY_LABEL_MAX_LENGTH || hasDisallowedControlCharacter(label) ||
           hasCredentialLikeContent(label)) {
         return `Connection ${id} key labels name each key in at most ${KEY_LABEL_MAX_LENGTH} characters, and are never a key.`;
       }

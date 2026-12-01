@@ -265,11 +265,7 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
       kind: 'inconclusive',
       url: '',
       detail,
-      reason: (await reasons()).apiNotCheckedReason(
-        connectionCheckHost(connection),
-        'This version of Chickpea can\'t send this connection\'s key yet, so nothing was sent.',
-        'Check the connection again in a few minutes, once Chickpea has finished updating.',
-      ),
+      reason: (await reasons()).keyShapeUnsupportedReason(connectionCheckHost(connection)),
     };
   }
   const credential = connectionHeaderCredential(target.credential, target.authShape);
