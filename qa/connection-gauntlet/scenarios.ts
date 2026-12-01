@@ -101,7 +101,9 @@ export interface CompatScenario extends Base {
  * What inspect_connection finds at a URL, before anything is connected. Its
  * code is the kind, then for an MCP server its transport, the auth plan and
  * how Chickpea gets an OAuth client: `mcp/sse/none`, `mcp/streamable-http/sign_in/dcr`,
- * `api/key`, `openapi`. A refused URL is `refused` with the reason.
+ * `api/key`. An OpenAPI digest's is the kind, `openapi` when a docs page led
+ * to it, the auth plan and its first problem: `openapi/key`, `docs/openapi/key`,
+ * `openapi/unknown/inconclusive`. A refused URL is `refused` with the reason.
  */
 export interface InspectScenario extends Base {
   kind: 'inspect';
@@ -382,13 +384,48 @@ export const SCENARIOS: Scenario[] = [
     today: INSPECT_TODAY,
   },
   {
-    id: 'inspect-openapi', title: 'Inspect: an OpenAPI document', kind: 'inspect', path: '/docs/openapi.json',
-    expected: inspected('openapi', 'An OpenAPI document, with its title and servers count.'),
+    id: 'inspect-openapi', title: 'Inspect: an OpenAPI 3.1 document (JSON)', kind: 'inspect', path: '/docs/openapi.json',
+    expected: { ...inspected('openapi/key', 'A digest: servers, schemes, operations by tag and method, reads first, and a read-only connection with the identity read as its check, never the keyless health read.'), says: /check \/rest\/bearer\/v1\/me\b/ },
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-openapi-30', title: 'Inspect: an OpenAPI 3.0 document (JSON)', kind: 'inspect', path: '/docs/openapi-30.json',
+    expected: { ...inspected('openapi/key', 'A server variable filled with its default, a header key, and a list that needs a parameter passed over for the identity read.'), says: /with x-api-key, check \/rest\/x-api-key\/v1\/me\b/ },
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-openapi-31-yaml', title: 'Inspect: an OpenAPI 3.1 document (YAML)', kind: 'inspect', path: '/docs/openapi-31.yaml',
+    expected: { ...inspected('openapi/key', 'YAML with an alias, parsed within its bound, and a Bearer connection.'), says: /with Authorization, check \/rest\/bearer\/v1\/me\b/ },
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-swagger-20', title: 'Inspect: a Swagger 2.0 document', kind: 'inspect', path: '/docs/swagger.json',
+    expected: { ...inspected('openapi/key', 'host, basePath and schemes make the server; OAuth beside a header key is reported as not supported yet, and the key is used.'), says: /sign-in for an API isn't supported yet.*check \/rest\/x-api-key\/v1\/me\b/ },
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-openapi-query-key', title: 'Inspect: an OpenAPI document whose key goes in the query', kind: 'inspect', path: '/docs/openapi-query-key.json',
+    expected: { ...inspected('openapi/unknown', 'A query-string key is reported as not supported yet, and no connection that can\'t work is suggested.'), says: /query string isn't supported yet.*Suggests no connection/ },
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-openapi-private-servers', title: 'Inspect: an OpenAPI document whose servers are private addresses', kind: 'inspect', path: '/docs/openapi-private-servers.json',
+    expected: { ...inspected('openapi/key/blocked_url', 'Every server is refused by the SSRF check, none is contacted, and nothing is suggested.'), says: /Suggests no connection.*won't send a key to/ },
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-openapi-oversized', title: 'Inspect: an OpenAPI document larger than 5 MB', kind: 'inspect', path: '/docs/openapi-oversized.json',
+    expected: { ...inspected('openapi/unknown/inconclusive', 'Chickpea stops reading at 5 MB and says the spec is too large, with what to ask for instead.'), says: /larger than Chickpea reads in one look \(5 MB in all\)/ },
     today: INSPECT_TODAY,
   },
   {
     id: 'inspect-docs', title: 'Inspect: an API docs page', kind: 'inspect', path: '/docs/api',
-    expected: inspected('docs', 'A web page: the agent reads it for the API.'),
+    expected: inspected('docs', 'A web page that links no spec, with none at the usual paths: the agent reads it for the API.'),
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-docs-linked-spec', title: 'Inspect: a docs page that links its OpenAPI document', kind: 'inspect', path: '/docs/api-reference',
+    expected: { ...inspected('docs/openapi/key', 'The spec the page links is read and digested, within the same budget.'), says: /check \/rest\/bearer\/v1\/me\b/ },
     today: INSPECT_TODAY,
   },
   {
