@@ -8991,6 +8991,44 @@ test('Admin edits a catalog connection\'s guide, refuses a guide holding a key, 
   }
 });
 
+test('a Member edits their Personal connection beside a Team one for the same service, and never the Team one', async () => {
+  const member: AuthPrincipal = {
+    ...keyOwner, userId: 'user_key_member', membershipId: 'membership_key_member', role: 'member',
+    credentialId: 'session_key_member', correlationId: 'request_key_member',
+  };
+  const fixture = harness(new FakeTransport(), {}, {}, member);
+  try {
+    await seedKeyAgent(fixture, 'all_workspace_members');
+    const team = await createKeyAccount(fixture, keyedApiPolicy);
+    const personal = await createKeyAccount(fixture, keyedApiPolicy, { principal: member, ownerKind: 'member' });
+    const api = {
+      allowedHosts: ['billing.example.test'], pathPrefixes: ['/v1'], headerName: 'Authorization',
+      headerValuePrefix: 'Bearer ', allowedMethods: ['GET'],
+    };
+
+    const refused = await putSettings(fixture.app, team.id, { expectedRevision: team.revision, label: 'Renamed', api });
+    assert.equal(refused.status, 403);
+    assert.deepEqual(await storedAccount(fixture, team.id), team);
+
+    const guided = await putSettings(fixture.app, personal.id, {
+      expectedRevision: personal.revision, label: 'My billing', guide: 'List invoices first.', api,
+    });
+    assert.equal(guided.status, 200, await guided.clone().text());
+    const mine = await storedAccount(fixture, personal.id);
+    assert.deepEqual([mine.label, mine.policy.kind === 'api' ? mine.policy.guide : undefined], ['My billing', 'List invoices first.']);
+
+    const widened = await putSettings(fixture.app, personal.id, {
+      expectedRevision: mine.revision, label: 'My billing', api: { ...api, pathPrefixes: [] },
+    });
+    assert.equal(widened.status, 400, 'a move onto URLs the Team connection covers is still refused');
+    assert.match((await widened.json() as { message: string }).message, /overlapping URLs/);
+    assert.deepEqual(await storedAccount(fixture, personal.id), mine);
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 test('Admin hands a server that registers no OAuth client to the setup page, where the person enters their own app', async () => {
   const fixture = harness(undefined, {
     startMcpOAuth: async () => {

@@ -281,8 +281,10 @@ import {
   CONNECTION_GUIDE_MAX_LENGTH,
   CONNECTION_ID_PATTERN,
   GITHUB_API_CONNECTION_ERROR,
+  hasOverlappingConnections,
   isAllowedConnectorHost,
   mcpConnectionsWriteProblem,
+  OVERLAPPING_CONNECTIONS_ERROR,
   platformRepositoryGrants,
   REVIEWED_CONNECTOR_SETUP_MESSAGE,
   SKILL_NAME_MAX_LENGTH,
@@ -322,6 +324,7 @@ import {
   agentCredentialConfigurationBinding,
   boundApiCredentialRef,
   boundMcpCredentialRef,
+  sameApiCredentialDestination,
   validConnectionCredentialRef,
 } from '../config/connection-credential-binding.ts';
 import {
@@ -9763,10 +9766,17 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         };
         const written = connections.apiConnections.map((connection) =>
           managementApiConnection(connection.id === id ? edited(connection) : connection));
-        const problem = apiConnectionsShapeProblem(apiConnectionsAfterWrite(connections.apiConnections, written)) ??
+        const after = apiConnectionsAfterWrite(connections.apiConnections, written);
+        const previous = connections.apiConnections.find((connection) => connection.id === id)!;
+        const next = after.find((connection) => connection.id === id)!;
+        // Admin lets a Team and a Personal connection cover the same URLs on one Agent, so only an edit that
+        // moves this connection is held to the overlap rule, against each connection beside it.
+        const overlaps = !sameApiCredentialDestination(previous, next) &&
+          after.some((other) => other.id !== id && hasOverlappingConnections([next, other]));
+        const problem = apiConnectionsShapeProblem([next]) ?? (overlaps ? OVERLAPPING_CONNECTIONS_ERROR : undefined) ??
           headerValuePrefixProblem(written, connections.apiConnections);
         if (problem) return invalidRequest(c, problem);
-        desired = { apiConnections: apiConnectionsAfterWrite(connections.apiConnections, written) };
+        desired = { apiConnections: after };
       } else {
         const shape = mcp && mcpKeyShape(mcp.keyHeader, mcp.keyPrefix);
         const written = connections.mcpServers.map((server) => server.id !== id
