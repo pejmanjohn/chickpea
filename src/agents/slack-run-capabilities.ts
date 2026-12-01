@@ -115,9 +115,7 @@ export function slackRunAdmits(family: SlackRunFamilyName, origin: SlackRunOrigi
 
 /** The native Lists tools a run of `origin` mounts, for its capability declaration. */
 export function slackRunListToolNames(origin: SlackRunOrigin): ListToolName[] {
-  return SLACK_LIST_TOOL_NAMES.filter((name) =>
-    (['listReads', 'listWrites'] as const).some((family) =>
-      slackRunAdmits(family, origin) && (SLACK_RUN_FAMILIES[family].tools as readonly string[]).includes(name)));
+  return admittedTools(origin, ['listReads', 'listWrites'], SLACK_LIST_TOOL_NAMES);
 }
 
 function admittedTools<T extends string>(origin: SlackRunOrigin, families: readonly SlackRunFamilyName[], all: readonly T[]): T[] {
@@ -162,7 +160,7 @@ export function useSlackRunCapabilities(
   else if (admits('channelDiscovery')) {
     useTool(createDiscoverSlackChannelsTool(principalManagementSignal(principal), options.resolveEnv));
   }
-  const listTools = admittedTools(origin, ['listReads', 'listWrites'], SLACK_LIST_TOOL_NAMES);
+  const listTools = slackRunListToolNames(origin);
   if (listTools.length) useSlackListsTools(plan, principal, options.resolveEnv, listTools);
   if (admits('reading')) useSlackReadingTools(plan, principal, options.resolveEnv);
   if (admits('groupDm')) useSlackGroupDmTool(plan, options.resolveEnv);
