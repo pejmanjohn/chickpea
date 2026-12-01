@@ -453,6 +453,9 @@ async function postClaimedRoutineMessage(
       }
       if (textOnly && definiteContentRejection(error)) {
         // Nothing was posted, so the text alone goes once under the same claim.
+        console.warn('[chickpea] Slack refused a scheduled post for its content; posting its text alone', JSON.stringify({
+          code: slackPlatformErrorCode(error) ?? slackErrorCode(error),
+        }));
         content = textOnly;
         textOnly = undefined;
         payload = payloadFor(postedAs);
