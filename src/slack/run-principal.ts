@@ -33,8 +33,8 @@ interface SlackRunPlace {
   slackUserId: string;
   /** Keys the run's write ledgers, receipts and per-run state. */
   runKey: string;
-  /** The thread the run answers in, or none when it posts a new message. */
-  thread: string | 'none';
+  /** The thread the run answers in; undefined when it posts a new message. */
+  thread: string | undefined;
   /** Reads of the current conversation stop at this Slack ts. */
   watermark: string;
   admittedListIds?: readonly string[];
@@ -108,14 +108,15 @@ function schedulePrincipal(delivery: DeliveredMessage, plan: RuntimePlanV2): Sla
       attributes.ownerAgentId !== plan.agentId) return undefined;
   const conversationKind = attributes.destinationKind === 'direct_thread' ? 'im'
     : attributes.destinationKind === 'channel' ? 'channel' : undefined;
-  const thread = attributes.threadTs === '' ? 'none'
-    : attributes.threadTs !== undefined && SLACK_TS.test(attributes.threadTs) ? attributes.threadTs : undefined;
+  const savedThread = attributes.threadTs;
+  if (savedThread === undefined || (savedThread !== '' && !SLACK_TS.test(savedThread))) return undefined;
+  const thread = savedThread || undefined;
   const occurrenceId = bounded(attributes.occurrenceId, 200);
   const slackUserId = bounded(attributes.actorSlackUserId, 256);
   // An occurrence admitted before the host sent its start has no principal.
   const watermark = scheduleSignalMessageTsFromAttribute(attributes.startedAt);
   const dueTs = scheduleSignalMessageTsFromAttribute(attributes.scheduledFor);
-  if (!conversationKind || !thread || (conversationKind === 'im' && thread === 'none') ||
+  if (!conversationKind || (conversationKind === 'im' && !thread) ||
       !occurrenceId || !slackUserId || !watermark || !dueTs) {
     return undefined;
   }
@@ -150,7 +151,7 @@ export function principalManagementSignal(principal: SlackRunPrincipal): SlackMa
     agentId: principal.agentId,
     workspaceId: principal.workspaceId,
     channelId: principal.channelId,
-    threadTs: principal.thread === 'none' ? '' : principal.thread,
+    threadTs: principal.thread ?? '',
     conversationKind: principal.conversationKind,
     slackUserId: principal.slackUserId,
   } satisfies ScheduledSlackManagementSignal;

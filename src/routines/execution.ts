@@ -792,7 +792,11 @@ function createEnvelope(input: {
     instructions: [
       input.access.config.instructions,
       externalActionAuthorityInstructions(input.access.config.agent.instructions),
-      ...routineExecutionInstructions(input.routine.destination.kind, Boolean(input.routine.destination.threadTs)),
+      ...routineExecutionInstructions(
+        input.routine.destination.kind,
+        Boolean(input.routine.destination.threadTs),
+        Boolean(input.access.actorMembershipId),
+      ),
     ].join('\n'),
     memoryEpoch: input.prompt.memoryEpoch,
     // Artifacts follow the saved destination only. The prompt turn's

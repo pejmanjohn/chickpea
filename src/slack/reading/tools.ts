@@ -186,7 +186,7 @@ export function turnSlackReadAuthority(
     requesterSlackUserId: principal.slackUserId,
     current: {
       channelId: principal.channelId,
-      threadTs: principal.thread === 'none' ? undefined : principal.thread,
+      threadTs: principal.thread,
       messageTs: principal.watermark,
       ...(principal.origin === 'schedule' ? { scheduledTs: principal.dueTs } : {}),
     },

@@ -273,7 +273,7 @@ function schedulePrincipal(attributes: Record<string, string | undefined> = {}, 
 
 test('a scheduled principal is the runs-as member at the saved destination, with no thread and no person', () => {
   const top = schedulePrincipal();
-  assert.equal(top.thread, 'none', 'never the due-time stamp');
+  assert.equal(top.thread, undefined, 'never the due-time stamp');
   assert.equal(top.watermark, scheduleSignalMessageTs(STARTED_AT), 'reads stop at the start, not the due time');
   assert.equal(top.dueTs, scheduleSignalMessageTs(DUE_AT));
   assert.equal(top.runKey, 'occurrence:rrun_parity');

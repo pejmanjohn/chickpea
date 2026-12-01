@@ -73,6 +73,7 @@ interface NormalizedRoutineResult {
 export function routineExecutionInstructions(
   destinationKind: RoutineDefinition['destination']['kind'] = 'channel',
   channelThread = false,
+  slackTools = false,
 ): string[] {
   const direct = destinationKind === 'direct_thread';
   return [
@@ -86,7 +87,11 @@ export function routineExecutionInstructions(
     direct
       ? 'Chickpea itself delivers your returned message to the private originating Slack thread. When the task says to post, send, or reply here, return that thread-visible content in message; do not use tools, sandbox commands, network calls, credentials, tokens, or Chickpea internals to deliver it to Slack, and do not duplicate host delivery.'
       : `Chickpea itself delivers your returned message ${channelThread ? 'to the saved thread in the owning Slack channel' : 'as a new message in the owning Slack channel'}. When the task says to post, send, or reply here, return that channel-visible content in message; do not use tools, sandbox commands, network calls, credentials, tokens, or Chickpea internals to deliver it to Slack, and do not duplicate host delivery.`,
-    'Read Slack with the Slack tools when the saved task needs it. Use a Slack tool to change Slack only when the saved task explicitly requests an additional Slack side effect distinct from posting this routine result.',
+    // A routine with no Runs as member mounts no Slack tool; its line stays
+    // byte-identical so an occurrence reattaching across a deploy still matches.
+    slackTools
+      ? 'Read Slack with the Slack tools when the saved task needs it. Use a Slack tool to change Slack only when the saved task explicitly requests an additional Slack side effect distinct from posting this routine result.'
+      : 'Use a Slack tool only when the saved task explicitly requests an additional Slack side effect distinct from posting this routine result.',
     'When the saved task asks for a file, chart, image, or export, follow the saved task and Agent instructions using the available tools. Use `post_artifact` to attach files you create in the sandbox. An attached: true result prepares the file for this reply; Chickpea publishes it with your returned message under your Agent identity at the saved destination. Return the text result in message. Do not invent file links or claim a file is ready when staging failed.',
     direct
       ? 'Return outcome="no_op" when nothing should be posted. Otherwise return outcome="succeeded", a concise thread-visible message, and a stable non-secret changeKey when the routine posts only on change.'
@@ -169,7 +174,9 @@ export async function prepareRoutinePrompt(
     }),
   );
   const render = (memoryBlock?: string) => [
-    ...routineExecutionInstructions(routine.destination.kind, Boolean(routine.destination.threadTs)),
+    ...routineExecutionInstructions(
+      routine.destination.kind, Boolean(routine.destination.threadTs), Boolean(access.actorMembershipId),
+    ),
     '',
     assembleSlackPrompt(turn, context, memoryBlock ? { memoryBlock, memorySelected: true } : {}),
   ].join('\n');
