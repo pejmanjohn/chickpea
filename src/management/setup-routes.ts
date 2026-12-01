@@ -3155,7 +3155,7 @@ async function setupWorkspaceId(
   return organization?.id === setup.organizationId ? organization.slackTeamId ?? undefined : undefined;
 }
 
-/** Saves a typed key by the one save rule (connection-credential.ts). */
+/** Saves a typed key by the one save rule (typed-key.ts). */
 async function saveSetupKey(
   setup: ManagementSetupRecord,
   dependencies: SetupDependencies,
