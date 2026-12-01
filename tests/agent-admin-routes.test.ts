@@ -2588,6 +2588,46 @@ test('Agent-owned MCP credentials cannot target an undeclared header', async () 
   }
 });
 
+// Defect caught: Admin's MCP door storing a key prefix with a line break, which no header can send.
+test('Agent PATCH refuses an MCP key prefix with a line break or other control character', async () => {
+  const fixture = harness();
+  try {
+    const created = await fixture.store.createAgent({
+      id: 'agent_mcp_prefix_line_break',
+      name: 'MCP prefix line break',
+      instructions: 'Keep header values sendable.',
+      enabled: true,
+      model: 'local-stub/security',
+      skills: [],
+      mcpServers: [{
+        id: 'header-mcp', displayName: 'Header MCP', url: 'https://mcp.example.com/rpc',
+        transport: 'streamable-http', authMode: 'none', headerNames: ['X-Api-Key'],
+        credentialHeaderName: 'X-Api-Key', credentialValuePrefix: 'Token ',
+        credentialOptional: false, enabled: true, lifecycleStatus: 'ready', statusText: '',
+        discoveredTools: [{ name: 'search' }], allowedTools: ['search'],
+      }],
+      apiConnections: [],
+      repositories: [],
+    });
+    const { credentialRef: _credentialRef, ...connection } = created.mcpServers[0]!;
+    for (const credentialValuePrefix of ['Token\r\nX-Other: 1 ', 'Token\n', 'Token\u0000']) {
+      const response = await fixture.app.request(`http://localhost/admin/api/agents/${created.id}`, {
+        method: 'PATCH', headers: auth(),
+        body: JSON.stringify({
+          expectedRevision: created.revision,
+          credentialConfigurationBinding: agentCredentialConfigurationBinding(created.credentialIncarnation),
+          mcpServers: [{ ...connection, credentialValuePrefix }],
+        }),
+      });
+      assert.equal(response.status, 400, JSON.stringify(credentialValuePrefix));
+    }
+    assert.equal((await fixture.store.getAgent(created.id)).mcpServers[0]?.credentialValuePrefix, 'Token ');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 test('Agent PATCH preserves MCP credential policy across header casing changes', async () => {
   const fixture = harness();
   try {

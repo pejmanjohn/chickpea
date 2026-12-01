@@ -580,7 +580,7 @@ export async function completeMcpOAuthAuthorization(
         codeVerifier: pending.codeVerifier,
         redirectUri: pending.callbackUrl,
         resource: new URL(pending.resource),
-        ...colonSafeClientAuthentication(oauth, pending.clientInformation, pending.metadata),
+        ...colonSafeClientAuthentication(oauth, pending.clientInformation, pending.metadata, pending.clientKind),
         fetchFn: guardedOAuthFetch(dependencies),
       });
     } catch (error) {
@@ -813,12 +813,15 @@ export async function resolveMcpOAuthAccessToken(
       let tokens: OAuthTokens;
       try {
         const oauth = await mcpOAuthSdk.load();
+        const colonClientKind = current.clientInformation.client_id.includes(':')
+          ? await tokenClientKind(input.ref, current, dependencies.settings)
+          : undefined;
         tokens = await oauth.refreshAuthorization(current.authorizationServerUrl, {
           metadata: current.metadata,
           clientInformation: current.clientInformation,
           refreshToken,
           resource: new URL(current.resource),
-          ...colonSafeClientAuthentication(oauth, current.clientInformation, current.metadata),
+          ...colonSafeClientAuthentication(oauth, current.clientInformation, current.metadata, colonClientKind),
           fetchFn: guardedOAuthFetch(dependencies),
         });
       } catch (error) {
@@ -1025,18 +1028,21 @@ function reportRefresh(
 }
 
 /**
- * client_secret_basic as RFC 6749 §2.3.1 sends it, for a client ID with a
- * colon: the ID and the secret each form-encoded before they are joined, so
- * the server can tell where the ID ends. The SDK joins them as they are, which
- * a colon in the ID breaks. Every other client keeps the header the SDK sends.
+ * client_secret_basic as RFC 6749 §2.3.1 sends it, for the person's own app
+ * whose client ID has a colon: the ID and the secret each form-encoded before
+ * they are joined, so the server can tell where the ID ends. The SDK joins
+ * them as they are, which a colon in the ID breaks. Every other client keeps
+ * the header the SDK sends, including a registration a server issued with a
+ * colon, which may work today with a server that reads it raw.
  */
 function colonSafeClientAuthentication(
   oauth: McpOAuthSdk,
   clientInformation: OAuthClientInformationMixed,
   metadata: AuthorizationServerMetadata,
+  kind: McpOAuthClientKind | undefined,
 ): { addClientAuthentication?: AddClientAuthentication } {
   const { client_id: id, client_secret: secret } = clientInformation;
-  if (secret === undefined || !id.includes(':') ||
+  if (kind !== 'registered' || !secret || !id.includes(':') ||
       oauth.selectClientAuthMethod(clientInformation, metadata.token_endpoint_auth_methods_supported ?? []) !== 'client_secret_basic') {
     return {};
   }

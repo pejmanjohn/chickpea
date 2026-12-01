@@ -261,6 +261,7 @@ import {
   apiConnectionsShapeProblem,
   apiConnectionsWriteProblem,
   headerValuePrefixProblem,
+  headerValuePrefixSendable,
   CONNECTION_GUIDE_MAX_LENGTH,
   CONNECTION_ID_PATTERN,
   GITHUB_API_CONNECTION_ERROR,
@@ -1217,7 +1218,8 @@ const mcpServerSchema = v.pipe(
     credentialHeaderName: v.optional(
       v.pipe(v.string(), v.trim(), v.regex(/^[A-Za-z0-9-]{1,128}$/)),
     ),
-    credentialValuePrefix: v.optional(v.pipe(v.string(), v.maxLength(64))),
+    // A prefix with a line break could never be sent, so even a stored one is refused.
+    credentialValuePrefix: v.optional(v.pipe(v.string(), v.maxLength(64), v.check(headerValuePrefixSendable))),
     credentialOptional: v.optional(v.boolean()),
     enabled: v.boolean(),
     lifecycleStatus: v.picklist(['pending', 'ready', 'failed']),

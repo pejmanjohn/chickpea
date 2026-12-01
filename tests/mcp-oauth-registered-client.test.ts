@@ -351,7 +351,7 @@ test('a refresh refused as invalid_client asks again for an app whose client ID 
 });
 
 // Defect caught: client_secret_basic joining a client ID that holds a colon as it is, so the server reads a shorter ID.
-test('a client ID with a colon is sent as RFC 6749 encodes it; any other keeps the header it had', async () => {
+test('a person\'s app whose client ID has a colon is sent as RFC 6749 encodes it; any other client keeps the header it had', async () => {
   const colonId = 'tenant:app-0001';
   const secret = `${CLIENT_SECRET}+/=`;
   const colon = fakeServer({ authMethods: ['client_secret_basic'], acceptSecret: secret, clientId: colonId });
@@ -374,6 +374,26 @@ test('a client ID with a colon is sent as RFC 6749 encodes it; any other keeps t
   const post = fakeServer({ authMethods: ['client_secret_post'], acceptSecret: secret, clientId: colonId });
   await signIn(dependencies(post.fetchFn), { clientId: colonId, clientSecret: secret, expectedIssuer: ISSUER });
   assert.deepEqual([post.tokenRequests[0]!.authorization, post.tokenRequests[0]!.body.get('client_id')], [undefined, colonId]);
+
+  // A registration a server issued with a colon keeps the header the SDK sends: that server may read it raw today.
+  const issued = { client_id: 'dcr:client-1', client_secret: secret };
+  const authorizations: Array<string | undefined> = [];
+  const registering = fakeServer({ authMethods: ['client_secret_basic'], registration: true });
+  const dcr = dependencies(async (input, init) => {
+    const request = new Request(input, init);
+    const { pathname } = new URL(request.url);
+    if (pathname === '/register') return Response.json({ ...issued, redirect_uris: [CALLBACK_URL] }, { status: 201 });
+    if (pathname === '/token') {
+      authorizations.push(request.headers.get('authorization') ?? undefined);
+      return Response.json({ access_token: 'access-dcr', token_type: 'Bearer', expires_in: 3600, refresh_token: 'refresh-dcr' });
+    }
+    return registering.fetchFn(request);
+  });
+  await signIn(dcr, undefined);
+  await resolveMcpOAuthAccessToken({ ref: REF, serverUrl: SERVER_URL, rejectedAccessToken: 'access-dcr' }, {
+    ...dcr, now: () => 1_700_000_000_000 + 120_000,
+  });
+  assert.deepEqual(authorizations, [`Basic ${btoa(`dcr:client-1:${secret}`)}`, `Basic ${btoa(`dcr:client-1:${secret}`)}`]);
 });
 
 test('RFC 9207: a response naming another issuer is refused before any exchange', async () => {
