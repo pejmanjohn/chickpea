@@ -2629,29 +2629,26 @@ export class WorkspaceManagementService {
   /**
    * What is at a URL and how it wants to be connected, before anyone is asked
    * for a key. It sends no credential, saves nothing and registers no OAuth
-   * client. A URL that looks like it carries a secret is refused unsent. Each
-   * look takes one of the workspace's, except connect_service's own check of
-   * the server it is about to add (`budget: false`), which is a write's.
+   * client. A URL that looks like it carries a secret is refused unsent, and
+   * every other look takes one of the workspace's.
    */
   async inspectConnection(
     context: ApplyWorkspaceChangesInput['context'],
     input: { url: string },
-    options: { budget?: false } = {},
   ): Promise<ConnectionInspection> {
     const actor = await this.requireLiveActor(context);
     const { admitInspectionUrl } = await import('../connections/inspect.ts');
     const admitted = admitInspectionUrl(input.url);
     if (!admitted.ok) throw new ManagementError('invalid_request', admitted.refusal);
-    if (!this.stores.inspectConnection) throw new ManagementError('invalid_request', 'Inspecting a connection is unavailable.');
-    if (options.budget !== false) {
-      if (!this.stores.takeConnectionInspection) throw new ManagementError('invalid_request', 'Inspecting a connection is unavailable.');
-      const left = await this.stores.takeConnectionInspection(actor.organizationId);
-      if (left === undefined) {
-        throw new ManagementError(
-          'invalid_request',
-          `Nothing was sent: this workspace used all ${WORKSPACE_CONNECTION_INSPECTIONS.looks} inspect_connection looks for the last 10 minutes. Set the connection up from what you know and the service's docs, or try again in a few minutes.`,
-        );
-      }
+    if (!this.stores.inspectConnection || !this.stores.takeConnectionInspection) {
+      throw new ManagementError('invalid_request', 'Inspecting a connection is unavailable.');
+    }
+    const left = await this.stores.takeConnectionInspection(actor.organizationId);
+    if (left === undefined) {
+      throw new ManagementError(
+        'invalid_request',
+        `Nothing was sent: this workspace used all ${WORKSPACE_CONNECTION_INSPECTIONS.looks} inspect_connection looks for the last 10 minutes. Set the connection up from what you know and the service's docs, or try again in a few minutes.`,
+      );
     }
     const baseUrl = await this.optionalSetupBaseUrl();
     return this.stores.inspectConnection({

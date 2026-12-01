@@ -282,7 +282,9 @@ async function connectCustom(
 /**
  * Next only: checks the server before adding it, and refuses auth or a
  * transport it contradicts with the custom block that would work, instead of
- * a link that can't. A server Chickpea can't inspect is added as asked.
+ * a link that can't. Only a person who may edit the Agent gets the check, and
+ * it takes one of the workspace's inspect_connection looks. A server
+ * Chickpea can't inspect, or a workspace with no looks left, adds as asked.
  */
 async function refuseContradictedServer(
   deps: FiveZeroDeps,
@@ -290,9 +292,10 @@ async function refuseContradictedServer(
   input: In<typeof schemas.connectServiceInput>,
   custom: Custom,
 ): Promise<void> {
+  await editableAgent(deps, context, input.agentId, input.version);
   let inspection: ConnectionInspection;
   try {
-    inspection = await deps.service.inspectConnection(context, { url: custom.url! }, { budget: false });
+    inspection = await deps.service.inspectConnection(context, { url: custom.url! });
   } catch {
     return;
   }
