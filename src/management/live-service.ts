@@ -67,6 +67,7 @@ import type { SlackTransport } from '../slack/transport/types.ts';
 import {
   managementActorPrincipal,
   MEMBER_CONNECTION_TRIES,
+  WORKSPACE_CONNECTION_INSPECTIONS,
   WorkspaceManagementService,
   type WorkspaceManagementServiceInput,
 } from './service.ts';
@@ -126,6 +127,28 @@ export function createLiveWorkspaceManagementService(
       );
     }
     return createDirectSlackTransport(credentials.botToken, ownerUserGroupToken(credentials, settings));
+  };
+  /** One use from a rolling window kept in the identity store; undefined when the window is spent. */
+  const takeFromWindow = async (
+    bucket: string,
+    key: string,
+    window: { limit: number; windowMs: number; unavailable: string },
+  ): Promise<number | undefined> => {
+    const control = await identity.getAuthControl();
+    const secret = control ? (await resolveBetterAuthEnvironment({ control, platformEnv: env }))?.secret : undefined;
+    if (!secret) throw new ManagementError('invalid_request', window.unavailable);
+    const limiter = new AuthRateLimiter(identity, {
+      pepper: secret,
+      perKeyLimit: window.limit,
+      windowMs: window.windowMs,
+      globalLimit: 1_000,
+    });
+    try {
+      return await limiter.take(bucket, key);
+    } catch (error) {
+      if (error instanceof AuthRateLimitError) return undefined;
+      throw error;
+    }
   };
   const actorSlackUser = async (actor: { userId: string }, workspaceId: string) => {
     const user = await identity.getUser(actor.userId);
@@ -274,23 +297,19 @@ export function createLiveWorkspaceManagementService(
       identity,
       settings,
     }),
-    takeConnectionTry: async (membershipId) => {
-      const control = await identity.getAuthControl();
-      const secret = control ? (await resolveBetterAuthEnvironment({ control, platformEnv: env }))?.secret : undefined;
-      if (!secret) throw new ManagementError('invalid_request', 'Trying a connection is unavailable.');
-      const limiter = new AuthRateLimiter(identity, {
-        pepper: secret,
-        perKeyLimit: MEMBER_CONNECTION_TRIES.tries,
-        windowMs: MEMBER_CONNECTION_TRIES.windowMs,
-        globalLimit: 1_000,
-      });
-      try {
-        return await limiter.take('try_connection', membershipId);
-      } catch (error) {
-        if (error instanceof AuthRateLimitError) return undefined;
-        throw error;
-      }
-    },
+    takeConnectionTry: (membershipId) => takeFromWindow('try_connection', membershipId, {
+      limit: MEMBER_CONNECTION_TRIES.tries,
+      windowMs: MEMBER_CONNECTION_TRIES.windowMs,
+      unavailable: 'Trying a connection is unavailable.',
+    }),
+    inspectConnection: async (input) => (await import('../connections/inspect.ts')).inspectConnectionUrl(input.url, {
+      ...(input.redirectUri ? { redirectUri: input.redirectUri } : {}),
+    }),
+    takeConnectionInspection: (organizationId) => takeFromWindow('inspect_connection', organizationId, {
+      limit: WORKSPACE_CONNECTION_INSPECTIONS.looks,
+      windowMs: WORKSPACE_CONNECTION_INSPECTIONS.windowMs,
+      unavailable: 'Inspecting a connection is unavailable.',
+    }),
     typedSlackMessage: async (query) => getSlackStateStore(env).typedSlackMessage?.(query),
     ...(testRuns ? { testRuns } : {}),
     slackMember: async (slackUserId) => {

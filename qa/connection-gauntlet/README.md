@@ -51,7 +51,9 @@ No production code changed to make this work.
 | `n/a` | The row is not about this door. |
 | `error` | The runner itself broke. The run exits 1. |
 
-Outcomes: `connected`, `saved_unverified`, `sign_in_ready`, `refused`, `unsupported`. Codes are the check kind, the setup failure code, the OAuth client kind (`dcr`, `cimd`, `preregistered`), or an inspection result.
+Outcomes: `inspected`, `connected`, `saved_unverified`, `sign_in_ready`, `refused`, `unsupported`. Codes are the check kind, the setup failure code, the OAuth client kind (`dcr`, `cimd`, `preregistered`), or an inspection result.
+
+`inspect-*` rows call `inspect_connection` on one target URL at the Slack and MCP doors; Admin shows no inspection until U7d. Their code is what it found: the kind, then for an MCP server its transport, auth plan and OAuth registration (`mcp/sse/none`, `mcp/streamable-http/sign_in/dcr`), `api/<plan>`, `openapi` or `docs`. A URL it refuses for carrying a secret is `refused` with `credential_in_url`.
 
 ## Add a scenario
 
@@ -63,7 +65,7 @@ Outcomes: `connected`, `saved_unverified`, `sign_in_ready`, `refused`, `unsuppor
 
 ## When a unit improves a door
 
-1. Change the door's adapter in `doors.ts` if the unit adds an input. For example, when `connect_service` takes `transport`, the `mcp-sse-only` row stops being `unsupported` by itself, because the adapter already sends `transport` and the door's own schema refuses it today.
+1. Change the door's adapter in `doors.ts` if the unit adds an input. For example, U2a's next-only `mcpTransport` on `connect_service` moved the `mcp-sse-only` row at the MCP door from `unsupported` to `pass`: the adapter sends it, and the frozen surface's schema still refuses it.
 2. Run `npm run gauntlet -- --check`. It lists every verdict that moved.
 3. Update `today` for the rows that moved, run `npm run gauntlet -- --write`, and commit the new `baseline.md`. The PR's diff of `baseline.md` is the unit's evidence.
 

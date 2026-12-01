@@ -271,7 +271,7 @@ const zCheckPath = z.string().max(2_048).regex(/^\/(?!\/)\S*$/)
   .describe('API only: a read endpoint the setup page checks the key against, such as /v1/me; never the bare prefix.');
 /** The fields only one kind of custom connection has; the other kind refuses them. */
 const API_ONLY_FIELDS = ['hosts', 'pathPrefixes', 'methods'] as const;
-const MCP_ONLY_FIELDS = ['url', 'allowedTools', 'auth'] as const;
+const MCP_ONLY_FIELDS = ['url', 'allowedTools', 'auth', 'mcpTransport'] as const;
 const zCustomFields = {
   name: zText(240).optional().describe('What people call the connection.'),
   hosts: z.array(zText(253)).min(1).max(100).optional().describe('API: the hosts the key is sent to, such as api.example.com.'),
@@ -285,33 +285,103 @@ const zCustomFields = {
   allowedTools: z.array(zText(120)).max(MAX_MCP_TOOLS).optional().describe('MCP: the tools the Agent may use; [] for all.'),
   guide: z.string().max(CONNECTION_GUIDE_MAX_LENGTH).optional().describe('Notes the Agent reads: endpoints and quirks. Never a key.'),
 };
-export const zCustomConnection = z.strictObject({
+const zCustomShape = {
   kind: z.enum(['api', 'mcp']),
   ...zCustomFields,
   name: zText(240).describe('What people call the connection, such as Statusboard API.'),
   auth: z.enum(['key', 'sign_in', 'none']).optional()
     .describe('MCP: key (the default) for a key in a header, sign_in for an OAuth sign-in, none for an open server.'),
-}).refine((custom) => custom.kind === 'api' ? custom.hosts !== undefined : custom.url !== undefined,
-  'An api connection takes hosts; an mcp connection takes url.')
-  .superRefine((custom, context) => {
-    const wrong = (custom.kind === 'api' ? MCP_ONLY_FIELDS : API_ONLY_FIELDS).filter((field) => custom[field] !== undefined);
-    if (wrong.length) context.addIssue({ code: 'custom', message: `A custom ${custom.kind === 'api' ? 'API' : 'MCP'} connection has no ${wrong.join(' or ')}.` });
-  });
+};
+type CustomFieldsGiven = { kind: 'api' | 'mcp'; hosts?: unknown; url?: unknown };
+const customHasItsAddress = (custom: CustomFieldsGiven) => custom.kind === 'api' ? custom.hosts !== undefined : custom.url !== undefined;
+const CUSTOM_ADDRESS_MESSAGE = 'An api connection takes hosts; an mcp connection takes url.';
+function customKindFields(custom: CustomFieldsGiven, context: z.RefinementCtx): void {
+  const given = custom as Record<string, unknown>;
+  const wrong = (custom.kind === 'api' ? MCP_ONLY_FIELDS : API_ONLY_FIELDS).filter((field) => given[field] !== undefined);
+  if (wrong.length) context.addIssue({ code: 'custom', message: `A custom ${custom.kind === 'api' ? 'API' : 'MCP'} connection has no ${wrong.join(' or ')}.` });
+}
+export const zCustomConnection = z.strictObject({
+  ...zCustomShape,
+  mcpTransport: z.enum(['streamable-http', 'sse']).optional()
+    .describe('MCP: sse for a server that speaks only the older SSE transport, as inspect_connection reports; omit for Streamable HTTP.'),
+}).refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE).superRefine(customKindFields);
+/** As the frozen surface takes it: no mcpTransport. */
+const zCustomConnectionFrozen = z.strictObject(zCustomShape)
+  .refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE).superRefine(customKindFields);
 
 /** One flat object, not a union: MCP clients handle a bare anyOf poorly. */
-export const connectServiceInput = z.strictObject({
-  agentId: zAgentId,
-  service: zText(128).optional().describe('A service from list_services, by service or name.'),
-  owner: z.enum(['team', 'me']).optional()
-    .describe('Usually left out: the person picks Personal or Team on Chickpea\'s page. Send it only when they already said: team is one account for everyone who uses the Agent (Owners and Admins only); me is their own.'),
-  custom: zCustomConnection.optional().describe('Only for a service list_services lacks: a custom API or MCP connection.'),
-  checkPath: zCheckPath.optional(),
-  version: zAgentVersion.optional().describe('Required with custom: the version get_agent returned.'),
-  idempotencyKey: zIdempotencyKey,
-  continues: zContinues,
-}).refine((input) => (input.service === undefined) !== (input.custom === undefined), 'Send service or custom, not both.')
-  .refine((input) => input.custom === undefined || input.version !== undefined, 'Send the version get_agent returned with custom.')
-  .refine((input) => input.checkPath === undefined || input.custom?.kind === 'api', 'checkPath is only for a custom API connection.');
+function connectService<Custom extends z.ZodType<{ kind: 'api' | 'mcp' }>>(custom: Custom) {
+  return z.strictObject({
+    agentId: zAgentId,
+    service: zText(128).optional().describe('A service from list_services, by service or name.'),
+    owner: z.enum(['team', 'me']).optional()
+      .describe('Usually left out: the person picks Personal or Team on Chickpea\'s page. Send it only when they already said: team is one account for everyone who uses the Agent (Owners and Admins only); me is their own.'),
+    custom: custom.optional().describe('Only for a service list_services lacks: a custom API or MCP connection.'),
+    checkPath: zCheckPath.optional(),
+    version: zAgentVersion.optional().describe('Required with custom: the version get_agent returned.'),
+    idempotencyKey: zIdempotencyKey,
+    continues: zContinues,
+  }).refine((input) => (input.service === undefined) !== (input.custom === undefined), 'Send service or custom, not both.')
+    .refine((input) => input.custom === undefined || input.version !== undefined, 'Send the version get_agent returned with custom.')
+    .refine((input) => input.checkPath === undefined || input.custom?.kind === 'api', 'checkPath is only for a custom API connection.');
+}
+export const connectServiceInput = connectService(zCustomConnection);
+export const connectServiceInputFrozen = connectService(zCustomConnectionFrozen);
+
+export const inspectConnectionInput = z.strictObject({
+  url: z.url().max(2_000)
+    .describe('The address the person gave: an MCP server, an API, an OpenAPI document or a docs page. Never one that holds a key or token.'),
+});
+const zConnectionReason = z.strictObject({
+  code: z.string(),
+  summary: z.string().describe('The sentence a person reads.'),
+  evidence: z.strictObject({
+    status: z.number().optional(),
+    excerpt: z.string().optional(),
+    host: z.string().optional(),
+    retryAfterSeconds: z.number().optional(),
+    scope: z.string().optional(),
+  }),
+  nextStep: z.string(),
+});
+export const inspectConnectionOutput = z.strictObject({
+  kind: z.enum(['mcp', 'openapi', 'docs', 'api', 'unknown']),
+  url: z.string(),
+  mcp: z.strictObject({
+    transport: z.enum(['streamable-http', 'sse']),
+    protocolVersion: z.string().optional(),
+    serverName: z.string().optional(),
+    toolsTotal: z.number().optional().describe('Every tool it listed without a key; tools names the first 64.'),
+    tools: z.array(z.strictObject({
+      name: z.string(),
+      title: z.string().optional(),
+      readOnlyHint: z.boolean().optional(),
+      destructiveHint: z.boolean().optional(),
+    })),
+  }).optional(),
+  openapi: z.strictObject({ title: z.string().optional(), servers: z.number() }).optional(),
+  auth: z.strictObject({
+    plan: z.enum(['none', 'key', 'sign_in', 'sign_in_needs_client', 'unknown']),
+    evidence: z.array(z.string()),
+    oauth: z.strictObject({
+      issuer: z.string(),
+      registration: z.enum(['cimd', 'dcr', 'needs_client']),
+      scopesSupported: z.array(z.string()),
+      redirectUri: z.string().optional(),
+    }).optional(),
+  }),
+  suggested: z.strictObject({
+    custom: z.strictObject({
+      kind: z.enum(['api', 'mcp']),
+      name: z.string(),
+      url: z.string().optional(),
+      auth: z.enum(['key', 'sign_in', 'none']).optional(),
+      mcpTransport: z.literal('sse').optional(),
+      hosts: z.array(z.string()).optional(),
+    }),
+  }).optional().describe('A custom block for connect_service: edit its name, and narrow an API\'s paths, before you send it.'),
+  problems: z.array(zConnectionReason),
+});
 export const reconnectServiceInput = z.strictObject({
   agentId: zAgentId,
   connectionId: zConnectionId,

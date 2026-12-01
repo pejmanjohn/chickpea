@@ -125,6 +125,7 @@ import {
   type ConnectionAccountService,
 } from '../connections/store.ts';
 import { resolveConnectionAccountSecret } from '../config/connector-secrets.ts';
+import type { ConnectionInspection } from '../connections/inspect.ts';
 import {
   projectAgentWebsiteLogins,
   removableAgentWebsiteLogin,
@@ -355,6 +356,8 @@ import { ADMIN_PATH, adminSettingsLinks, adminTeamLinks } from './admin-links.ts
 const MANAGEMENT_CHANGE_SET_APPLY_LEASE_MS = 30_000;
 /** try_connection's limit outside Slack, per member. */
 export const MEMBER_CONNECTION_TRIES = { tries: 30, windowMs: 10 * 60_000 } as const;
+/** inspect_connection's limit on every door, per workspace: it fetches hosts anyone in it names. */
+export const WORKSPACE_CONNECTION_INSPECTIONS = { looks: 30, windowMs: 10 * 60_000 } as const;
 const SETUP_TTL_MS = 24 * 60 * 60_000;
 const NO_MODEL_CATALOG: ManagementWorkspaceSnapshot['modelCatalog'] = { chat: [], image: [] };
 const THREAD_TTL_DAYS = THREAD_TTL_MS / 86_400_000;
@@ -561,6 +564,13 @@ export interface WorkspaceManagementServiceInput {
    * how many are left in the window, or undefined when none are.
    */
   takeConnectionTry?: (membershipId: string) => Promise<number | undefined>;
+  /** Looks at a URL inspect_connection admitted, with no credential; persists nothing. */
+  inspectConnection?: (input: { url: string; redirectUri?: string }) => Promise<ConnectionInspection>;
+  /**
+   * Takes one of a workspace's inspect_connection looks and returns how many
+   * are left in the window, or undefined when none are.
+   */
+  takeConnectionInspection?: (organizationId: string) => Promise<number | undefined>;
   /** What a person typed in one Slack message, from the host's own turn record. */
   typedSlackMessage?: (query: SlackMessageQuery) => Promise<SlackTypedMessage | undefined>;
   /** Slack's record of one member, as ingress reads it; throws when Slack does not answer. */
@@ -2614,6 +2624,40 @@ export class WorkspaceManagementService {
       path: input.path,
     });
     return { check, triesLeft };
+  }
+
+  /**
+   * What is at a URL and how it wants to be connected, before anyone is asked
+   * for a key. It sends no credential, saves nothing and registers no OAuth
+   * client. A URL that looks like it carries a secret is refused unsent. Each
+   * look takes one of the workspace's, except connect_service's own check of
+   * the server it is about to add (`budget: false`), which is a write's.
+   */
+  async inspectConnection(
+    context: ApplyWorkspaceChangesInput['context'],
+    input: { url: string },
+    options: { budget?: false } = {},
+  ): Promise<ConnectionInspection> {
+    const actor = await this.requireLiveActor(context);
+    const { admitInspectionUrl } = await import('../connections/inspect.ts');
+    const admitted = admitInspectionUrl(input.url);
+    if (!admitted.ok) throw new ManagementError('invalid_request', admitted.refusal);
+    if (!this.stores.inspectConnection) throw new ManagementError('invalid_request', 'Inspecting a connection is unavailable.');
+    if (options.budget !== false) {
+      if (!this.stores.takeConnectionInspection) throw new ManagementError('invalid_request', 'Inspecting a connection is unavailable.');
+      const left = await this.stores.takeConnectionInspection(actor.organizationId);
+      if (left === undefined) {
+        throw new ManagementError(
+          'invalid_request',
+          `Nothing was sent: this workspace used all ${WORKSPACE_CONNECTION_INSPECTIONS.looks} inspect_connection looks for the last 10 minutes. Set the connection up from what you know and the service's docs, or try again in a few minutes.`,
+        );
+      }
+    }
+    const baseUrl = await this.optionalSetupBaseUrl();
+    return this.stores.inspectConnection({
+      url: admitted.url,
+      ...(baseUrl ? { redirectUri: new URL('/oauth/callback', baseUrl).href } : {}),
+    });
   }
 
   /** Slack's turn budget arrives from its tools; any other door takes from the member's window. */
