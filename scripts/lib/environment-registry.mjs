@@ -50,6 +50,9 @@ const MACHINE_IDENTITY_SCHEMA = 'chickpea-machine-identity/v1';
 const SECRET_FIELD = /(?:^|_)(?:secret|token|password|credential|cookie|private[_-]?key|browser[_-]?profile|email)(?:$|_)/iu;
 const SECRET_VALUE = /^(?:xox[abprs]-|xoxe[.-]|sk-[A-Za-z0-9]|gh[opusr]_|-----BEGIN (?:RSA |EC )?PRIVATE KEY-----)/u;
 const DEPLOY_PRIOR_STATE_FILE = 'deploy-prior-state.json';
+const DEPLOY_AUDIT_EVENTS = Object.freeze([
+  'target_deploy_intent', 'target_deploy_aborted', 'target_deploy_pending', 'target_deployed',
+]);
 const TARGET_KEYS = Object.freeze([
   'target', 'role', 'transport', 'workerName', 'authDatabaseBinding',
   'authDatabaseName', 'authDatabaseId', 'workspaceId', 'workspaceLabel',
@@ -729,11 +732,13 @@ export function abortEnvironmentDeploymentIntent(target, intent, options = {}) {
         || error.code !== 'DEPLOY_PRIOR_STATE_MISSING') throw error;
       // The prior-state publication is ordered before the registry CAS. Its
       // absence therefore proves this intent stopped at an earlier begin
-      // boundary and there is no central health state to roll back.
+      // boundary and there is no central health state to roll back. Only
+      // deploy events change a target's source, version or schema, so none
+      // since the intent's revision proves the target is as the intent found
+      // it, whether it redeploys that source or a new one.
       if (registration.servingVersion !== intent.priorServingVersion
         || registration.schemaGeneration !== intent.priorSchemaGeneration
-        || registration.sourceRevision !== intent.claimedRevision
-        || registration.sourceDirty !== intent.sourceDirty) {
+        || deployEventMaybeRecordedSince(registry, target, intent.registryRevision)) {
         throw fail('DEPLOY_ABORT_STATE_CHANGED');
       }
       return Object.freeze({
@@ -849,8 +854,8 @@ function readDeploymentPriorState(evidenceRoot, intent) {
     ])
     || input.schemaVersion !== 'chickpea-environment-deploy-prior-state/v1'
     || input.target !== intent?.target
-    || input.claimNonce !== intent?.claimNonce
-    || input.intentDigest !== intent?.intentDigest
+    || typeof input.claimNonce !== 'string' || !/^[0-9a-f-]{36}$/u.test(input.claimNonce)
+    || typeof input.intentDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(input.intentDigest)
     || !Number.isSafeInteger(input.registryRevision) || input.registryRevision < 1
     || typeof input.sourceRevision !== 'string' || !/^[0-9a-f]{7,64}$/u.test(input.sourceRevision)
     || typeof input.sourceDirty !== 'boolean'
@@ -865,7 +870,22 @@ function readDeploymentPriorState(evidenceRoot, intent) {
       .update(stableEnvironmentJson(unsigned)).digest('hex')}`) {
     throw fail('INVALID_DEPLOY_PRIOR_STATE');
   }
+  // A finished deploy leaves its prior state behind. One written for another
+  // intent proves only that this intent never published its own.
+  if (input.claimNonce !== intent?.claimNonce || input.intentDigest !== intent?.intentDigest) {
+    throw fail('DEPLOY_PRIOR_STATE_MISSING');
+  }
   return input;
+}
+
+// The audit keeps only the newest MAX_AUDIT_EVENTS. It proves that no deploy
+// event was recorded since `revision` only while it still reaches back that
+// far; past that, assume one was.
+function deployEventMaybeRecordedSince(registry, target, revision) {
+  return !registry.audit.some((event) => event.registryRevision <= revision)
+    || registry.audit.some((event) => event.target === target
+      && event.registryRevision > revision
+      && DEPLOY_AUDIT_EVENTS.includes(event.event));
 }
 
 function deploymentPriorStateMatchesRegistration(priorState, registration) {
