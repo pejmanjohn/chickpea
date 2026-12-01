@@ -1624,3 +1624,33 @@ test('additional properties widen to every refused patternProperties schema, and
     type: 'object', additionalProperties: true,
   });
 });
+
+test('a tool a rewrite shares between listings is copied where a pattern is dropped, never changed', async (t) => {
+  captureLogs(t);
+  const deepFrozen = <T>(value: T): T => {
+    if (typeof value === 'object' && value !== null) Object.values(value).forEach(deepFrozen);
+    return Object.freeze(value);
+  };
+  // As Meta's reviewed schemas are: one object, handed to every listing.
+  const reviewed = deepFrozen(patternTool('alpha', {
+    type: 'object',
+    properties: {
+      slug: { type: 'string', pattern: REFUSED },
+      nested: { type: 'object', properties: { region: { type: 'string', pattern: ACCEPTED } } },
+    },
+    patternProperties: { [REFUSED]: { type: 'string' } },
+    additionalProperties: false,
+  }));
+  const before = JSON.stringify(reviewed);
+  for (let listing = 0; listing < 2; listing += 1) {
+    const filter = createMcpToolsListFilter({ connectionId: 'srv', grant: ['alpha'], transport: 'streamable-http' });
+    const read = filter.request({ id: 1, method: 'tools/list' }, 'Example Tools', () => ({ tools: [reviewed] }))!;
+    const response = await read(Response.json({ jsonrpc: '2.0', id: 1, result: { tools: [patternTool('alpha', {})] } }));
+    assert.deepEqual(((await response.json()) as { result: { tools: Array<{ inputSchema: unknown }> } }).result.tools[0]!.inputSchema, {
+      type: 'object',
+      properties: { slug: { type: 'string' }, nested: { type: 'object', properties: { region: { type: 'string', pattern: ACCEPTED } } } },
+      additionalProperties: { type: 'string' },
+    });
+  }
+  assert.equal(JSON.stringify(reviewed), before);
+});
