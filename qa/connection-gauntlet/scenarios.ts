@@ -70,7 +70,8 @@ export interface McpScenario extends Base {
   transport: 'streamable-http' | 'sse';
   auth: McpAuth;
   /** What the row inspects beyond the connection itself. */
-  inspect?: 'drift' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated' | 'wrong_header' | 'mounted_schema';
+  inspect?: 'drift' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated' | 'rotated_in_chat' | 'wrong_header' |
+    'mounted_schema' | 'pasted';
 }
 
 export interface ApiScenario extends Base {
@@ -131,6 +132,11 @@ const WRONG_HEADER: Expectation = {
   outcome: 'connected', code: 'fixed_without_retyping', says: /works with these settings|same key/i,
   why: 'The agent guessed Authorization: Bearer for a key that goes in x-api-key. The key the person typed is kept, unused; the agent fixes the header, and the connection works with nothing typed again.',
 };
+/** A key pasted in Slack chat is a Slack door's input; the other doors take keys only on a setup page. */
+const CHAT_ONLY = {
+  admin: { outcome: 'n/a', why: 'A key pasted in Slack chat is a Slack row.' },
+  mcp: { outcome: 'n/a', why: 'A key pasted in Slack chat is a Slack row.' },
+} as const;
 const inspected = (code: string, why: string): Expectation => ({ outcome: 'inspected', code, why });
 /** Admin shows no inspection until U7d's Detected labels. */
 const INSPECT_TODAY = { admin: 'unsupported', slack: 'pass', mcp: 'pass' } as const;
@@ -241,7 +247,7 @@ export const SCENARIOS: Scenario[] = [
       outcome: 'refused', failIf: ['not_mcp'], says: /newer MCP version/,
       why: 'Nothing is saved, and the person is told the server speaks only a newer MCP version Chickpea can\'t use yet, not to check the URL.',
     },
-    today: { admin: 'pass', slack: 'partial', mcp: 'pass' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
 
   // MCP over the legacy HTTP+SSE transport.
@@ -363,7 +369,35 @@ export const SCENARIOS: Scenario[] = [
     id: 'mcp-key-rotated', title: 'MCP, bearer key replaced while it works', kind: 'mcp', path: '/mcp/revocable', transport: 'streamable-http',
     auth: { kind: 'bearer', key }, inspect: 'rotated',
     expected: ROTATED,
-    today: { admin: 'pass', slack: 'partial', mcp: 'pass' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'mcp-key-rotated-in-chat', title: 'MCP, bearer key replaced in Slack chat while it works', kind: 'mcp', path: '/mcp/revocable', transport: 'streamable-http',
+    auth: { kind: 'bearer', key }, inspect: 'rotated_in_chat',
+    expected: ROTATED, expectedAt: CHAT_ONLY,
+    today: { admin: 'n/a', slack: 'pass', mcp: 'n/a' },
+  },
+
+  // An MCP key pasted in Slack chat: tried by listing the server's tools, and saved once that works.
+  {
+    id: 'mcp-bearer-pasted', title: 'MCP, bearer key pasted in Slack chat', kind: 'mcp', path: '/mcp/bearer', transport: 'streamable-http',
+    auth: { kind: 'bearer', key }, inspect: 'pasted',
+    expected: {
+      outcome: 'connected', code: 'ok', says: /listed gauntlet_read, gauntlet_write/,
+      why: 'The Agent tries the pasted key by listing the server\'s tools, saves it once that works, and names the tools in the same turn.',
+    },
+    expectedAt: CHAT_ONLY,
+    today: { admin: 'n/a', slack: 'pass', mcp: 'n/a' },
+  },
+  {
+    id: 'mcp-bearer-pasted-wrong', title: 'MCP, wrong key pasted in Slack chat', kind: 'mcp', path: '/mcp/bearer', transport: 'streamable-http',
+    auth: { kind: 'bearer', key: GAUNTLET.revokedKey }, inspect: 'pasted',
+    expected: {
+      outcome: 'refused', code: 'key_rejected', says: /rejected this key/,
+      why: 'Nothing is saved, and the person learns the server rejected the key, not a generic failure.',
+    },
+    expectedAt: CHAT_ONLY,
+    today: { admin: 'n/a', slack: 'pass', mcp: 'n/a' },
   },
   {
     id: 'rest-wrong-header-fixed', title: 'REST, wrong header guess fixed without re-typing', kind: 'api',

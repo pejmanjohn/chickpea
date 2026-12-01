@@ -7,7 +7,8 @@
  * schedule still active.
  *
  * - slack: an API key pasted in chat (`save_connection_key`, the key typed
- *   alone), an MCP key through `request_setup`'s Replace key form.
+ *   alone), an MCP key through `request_setup`'s Replace key form, or, for a
+ *   `rotated_in_chat` row, pasted in chat too.
  * - mcp: `reconnect_service`, then its setup link.
  * - admin: engine level, as everywhere in this runner. The connection is
  *   stored as Admin's create route stores it (an API's check is a GET of the
@@ -99,7 +100,7 @@ function rotationAt(
 ): Rotate | Cell {
   switch (door) {
     case 'slack':
-      return scenario.kind === 'api' ? slackPasted(f, scenario) : slackForm(f);
+      return scenario.kind === 'api' || scenario.inspect === 'rotated_in_chat' ? slackPasted(f, scenario) : slackForm(f);
     case 'mcp':
       return mcpReconnect(f, name);
     case 'admin':
@@ -107,11 +108,12 @@ function rotationAt(
   }
 }
 
-/** The person pastes the new key alone in chat; the Agent saves it with the read path it already uses. */
-function slackPasted(f: DoorFixture, scenario: ApiScenario): Rotate {
+/** The person pastes the new key alone in chat; the Agent saves it with the read path an API already uses. */
+function slackPasted(f: DoorFixture, scenario: McpScenario | ApiScenario): Rotate {
   return async (key) => {
-    const result = await f.slackTool('save_connection_key', { connectionId: 'gauntlet', key, path: scenario.checkPath },
-      `I rotated the key, the new one is ${key}`);
+    const result = await f.slackTool('save_connection_key', {
+      connectionId: 'gauntlet', key, ...(scenario.kind === 'api' ? { path: scenario.checkPath } : {}),
+    }, `I rotated the key, the new one is ${key}`);
     return result.ok
       ? { replaced: true, sentence: '(save_connection_key replaced it.)' }
       : { replaced: false, sentence: refusalText(result) };
@@ -131,8 +133,10 @@ function slackForm(f: DoorFixture): Rotate {
     }
     const saved = await f.slackFormKey(outcome.setupOperationId, key);
     if (saved.kind === 'saved') return { replaced: true, sentence: '(Replace key form: replaced.)' };
+    // What the card says (src/slack/ui/key-card.ts): the check's reason, then whether the current key stays.
+    const found = 'reason' in saved ? `${saved.reason.summary} It wasn't saved.` : `not saved, ${saved.kind}.`;
     const kept = 'kept' in saved && saved.kept ? ' The current key is still in use.' : '';
-    return { replaced: false, sentence: `(Replace key form: not saved, ${saved.kind}.)${kept}` };
+    return { replaced: false, sentence: `(Replace key form: ${found})${kept}` };
   };
 }
 
