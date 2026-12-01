@@ -194,7 +194,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'mcp-insufficient-scope', title: 'MCP, key lacking a scope (403 insufficient_scope)', kind: 'mcp', path: '/mcp/insufficient-scope', transport: 'streamable-http',
     auth: { kind: 'bearer', key },
     expected: { outcome: 'refused', code: 'not_permitted', why: 'The person learns the key works but lacks tools:read.' },
-    today: { admin: 'pass', slack: 'partial', mcp: 'partial' },
+    today: { admin: 'partial', slack: 'partial', mcp: 'partial' },
   },
   {
     id: 'mcp-oauth-scope-step-up', title: 'MCP, a tool call its sign-in lacks a scope for (403 insufficient_scope)', kind: 'mcp', path: '/mcp/oauth-scoped', transport: 'streamable-http',
