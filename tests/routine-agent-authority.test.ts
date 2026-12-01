@@ -513,10 +513,10 @@ test('Agent schedules capture one Runs as authority and safely reassign future r
       config,
       identity,
     });
-    assert.equal(
-      (await resolveRoutineAgentAuthority(routine, undefined, { config, identity })).actorSlackUserId,
-      'U_BOB',
-    );
+    const takenOver = await resolveRoutineAgentAuthority(routine, undefined, { config, identity });
+    assert.equal(takenOver.actorSlackUserId, 'U_BOB');
+    // A save's revision names its member by Chickpea user: the one a run compares to find who saved its task.
+    assert.equal(takenOver.actorUserId, bob.resolution.user.id);
 
     await connections.revoke({
       principal: ownerPrincipal,

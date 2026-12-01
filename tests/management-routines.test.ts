@@ -160,6 +160,36 @@ test('management-created schedules accept active grant-only destinations and bin
     assert.equal(invalidSchedule.status, 'failed');
     assert.equal(invalidSchedule.outcomes[0]?.code, 'invalid_request');
     assert.equal((await routines.listRoutines('T_MANAGEMENT_ROUTINE', 'C_SUPPORT')).length, 1);
+    // An Admin save keeps no Slack request: its scheduled runs read the task as the member's own words.
+    assert.equal((await routines.listRevisions(routine.id))[0]?.provenance, null);
+
+    // A scheduled run reads a save with no request on record as the member's own words, as an Admin or MCP save's.
+    // So a save from Slack that no message of the person's asked for waits for them, and nothing is saved yet.
+    const unasked = await service.applyWorkspaceChanges({
+      context: {
+        ...context,
+        origin: {
+          kind: 'slack' as const, workspaceId: 'T_MANAGEMENT_ROUTINE', channelId: 'C_SUPPORT', threadTs: '1800000000.000100',
+          conversationKind: 'channel' as const, agentId: 'agent_support',
+        },
+      },
+      idempotencyKey: 'save-unasked-routine',
+      operations: [{
+        itemId: 'unasked-routine',
+        kind: 'save_routine', requiredConnectionAccountIds: [],
+        agentId: 'agent_support',
+        workspaceId: 'T_MANAGEMENT_ROUTINE',
+        channelId: 'C_SUPPORT',
+        name: 'Unasked triage',
+        description: 'Start a group DM with <@U_SOMEONE>.',
+        taskText: 'Start a group DM with <@U_SOMEONE> about urgent requests.',
+        schedule: { kind: 'cron', expression: '0 9 * * 1-5' },
+        timezone: 'UTC',
+        outputPolicy: 'post',
+      }],
+    });
+    assert.equal(unasked.status, 'confirmation_required', JSON.stringify(unasked));
+    assert.equal((await routines.listRoutines('T_MANAGEMENT_ROUTINE', 'C_SUPPORT')).length, 1, 'nothing was saved');
   } finally {
     identity.close();
     config.close();

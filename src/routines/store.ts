@@ -17,7 +17,12 @@ import {
 } from './ids.ts';
 import { splitInstallationObjectName } from '../config/installation-scope.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
-import { ROUTINE_SCHEDULE_SIGNAL_ATTRIBUTE_MAX_LENGTH } from './schedule-signal.ts';
+import {
+  ROUTINE_SCHEDULE_SIGNAL_ATTRIBUTE_MAX_LENGTH,
+  ROUTINE_SPEAKER_SETTING_PREFIX,
+  routineOccurrenceRunKey,
+} from './schedule-signal.ts';
+import { RUN_RECEIPT_KEY_PREFIXES } from '../slack/run-receipt-keys.ts';
 import {
   assertRoutineTaskBoundToPrevious,
   validateRoutineRequestProvenanceInput,
@@ -1137,6 +1142,24 @@ export class RoutineStoreLogic {
     ).changes;
   }
 
+  /**
+   * What a scheduled run kept under its run key (Slack write ledgers and
+   * receipts, and the speaker a later attempt recorded) goes with the run.
+   * An isolated store without the settings table has none.
+   */
+  private deleteExpiredRunSettings(retentionCutoff: number): void {
+    if (!this.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'")) return;
+    const prefixes = [...RUN_RECEIPT_KEY_PREFIXES, ROUTINE_SPEAKER_SETTING_PREFIX]
+      .map((prefix) => `${prefix}${routineOccurrenceRunKey('')}`);
+    const keys = prefixes.map(() => `SELECT ? || id FROM routine_runs
+       WHERE status IN ('succeeded', 'no_op', 'failed', 'skipped', 'cancelled', 'superseded')
+         AND finished_at IS NOT NULL AND finished_at < ?`).join(' UNION ALL ');
+    this.db.run(
+      `DELETE FROM app_settings WHERE key IN (${keys})`,
+      ...prefixes.flatMap((prefix) => [prefix, retentionCutoff]),
+    );
+  }
+
   cleanupRetention(): RoutineMaintenanceResult {
     const at = this.now();
     const retentionCutoff = at - ROUTINE_LIMITS.metadataRetentionMs;
@@ -1243,6 +1266,7 @@ export class RoutineStoreLogic {
       deadlineRunsReconciled += 1;
     }
 
+    this.deleteExpiredRunSettings(retentionCutoff);
     this.db.run(
       `DELETE FROM routine_run_admissions
        WHERE occurrence_id IN (

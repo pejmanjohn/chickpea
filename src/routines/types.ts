@@ -401,6 +401,12 @@ interface RoutineScheduleSignalV2 {
     speakerBotUserId?: string;
     /** The routine's timezone. */
     requesterTimezone?: string;
+    /**
+     * Serialized Slack user IDs the runs-as member named when they saved the
+     * task, which a group DM or new channel may include. Absent when no
+     * request of theirs names anyone.
+     */
+    namedPeople?: string;
   };
 }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import type { AgentInstanceHandle, AgentReply } from '@flue/runtime';
+import type { AgentInstanceHandle, AgentReply, DeliveredMessage } from '@flue/runtime';
 import type { WebClient } from '@slack/web-api';
 
 import type { ResolvedRoutineAuthority } from '../src/routines/agent-authority.ts';
@@ -11,6 +11,10 @@ import { join } from 'node:path';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { deliverRoutineRecoveryNotice, deliverRoutineResult } from '../src/routines/delivery.ts';
 import { ROUTINE_RESULT_DATA_NAME } from '../src/agents/routine-execution.ts';
+import { parseRoutineExecutionInitialData } from '../src/agents/routine-execution-data.ts';
+import { closeNodeStateStores } from '../src/config/state-backend.ts';
+import { resolveSlackRunPrincipal, runSpeaker } from '../src/slack/run-principal.ts';
+import { withEnv } from './helpers/env.ts';
 import { executeRoutineOccurrence } from '../src/routines/execution.ts';
 import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
 import { prepareRoutinePrompt } from '../src/routines/prompt.ts';
@@ -596,10 +600,11 @@ async function storedChannelSchedule(t: TestContext) {
     data: { [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'succeeded', message: text }] },
   });
   /** An Agent run that answers, or whose reader stops mid-run so the occurrence resumes and reattaches later. */
-  const handle = (answer: Answer, dispatches: { count: number }): AgentInstanceHandle => ({
+  const handle = (answer: Answer, dispatches: Dispatches): AgentInstanceHandle => ({
     id: 'routineagent_test',
-    async dispatch() {
+    async dispatch(request) {
       dispatches.count += 1;
+      dispatches.requests?.push(request as { message: DeliveredMessage; initialData: unknown });
       return { submissionId: 'submission_test', acceptedAt: new Date(NOW).toISOString(), uid: 'uid_test' };
     },
     async read() {
@@ -625,7 +630,7 @@ async function storedChannelSchedule(t: TestContext) {
     presence: AgentSlackPresence,
     slackFake: Slack,
     answer: Answer,
-    dispatches = { count: 0 },
+    dispatches: Dispatches = { count: 0 },
     /** The Agent's saved instructions, and the access hash an older Core stored at dispatch. */
     edit: { instructions?: string; dispatchedAccessHash?: string } = {},
   ) => executeRoutineOccurrence({ env: {}, store, occurrenceId: occurrence.id, attempt: occurrence.attempt }, {
@@ -654,6 +659,12 @@ async function storedChannelSchedule(t: TestContext) {
 
 /** What the Agent run does: answers (after something changes while it runs), or is interrupted. */
 type Answer = { text: string; whileRunning?: () => void } | 'interrupted';
+
+/** How many times the occurrence was dispatched to its Agent, and with what. */
+interface Dispatches {
+  count: number;
+  requests?: Array<{ message: DeliveredMessage; initialData: unknown }>;
+}
 
 async function assertStillOn(store: SqliteRoutineStore) {
   const routine = await store.getRoutine('routine_channel');
@@ -702,6 +713,30 @@ test("a Channel schedule keeps running when its Agent gets its own app, and post
   assert.equal(await execute(third, appPresence(), fake, { text: 'Third.' }), 'completed');
   await assertStillOn(store);
   assert.deepEqual(laterPosts(fake), [[AGENT_BOT, 'Second.'], [AGENT_BOT, 'Third.']]);
+});
+
+test("a run that reattaches once its Agent's own bot is in the Channel makes its Slack writes as that bot", async (t) => {
+  withHost(t);
+  const appChannels: string[] = [];
+  const fake = slack({ appChannels });
+  await withEnv({ TAG_DB_PATH: ':memory:', SLACK_STATE_DB_PATH: ':memory:' }, async () => {
+    closeNodeStateStores();
+    t.after(() => closeNodeStateStores());
+    const { start, execute } = await storedChannelSchedule(t);
+    const occurrence = await start();
+    const dispatches: Dispatches = { count: 0, requests: [] };
+    // The first attempt speaks as Chickpea's bot: the Agent's own bot is not in the Channel yet.
+    assert.equal(await execute(occurrence, appPresence(), fake, 'interrupted', dispatches), 'resumable');
+    const [dispatched] = dispatches.requests!;
+    const principal = resolveSlackRunPrincipal(dispatched!.message, parseRoutineExecutionInitialData(dispatched!.initialData).runtimePlan);
+    assert.equal(principal?.origin, 'schedule');
+    assert.deepEqual(await runSpeaker(undefined, principal!), { kind: 'chickpea_as_agent' });
+    // The Agent's bot joins; the reattached attempt speaks as it, and so does every Slack write the run makes after.
+    appChannels.push(CHANNEL);
+    assert.equal(await execute(occurrence, appPresence(), fake, 'interrupted', dispatches), 'resumable');
+    assert.equal(dispatches.count, 1, 'the run reattaches rather than starting over');
+    assert.deepEqual(await runSpeaker(undefined, principal!), { kind: 'own_bot', botUserId: AGENT_BOT });
+  });
 });
 
 test("a Channel schedule keeps running when its Agent's app is removed, and posts as Chickpea under the Agent's name", async (t) => {

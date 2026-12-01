@@ -13,7 +13,6 @@ import {
   type NamedPersonRefusal,
 } from '../requested-conversations/people.ts';
 import { slackWriteSurelyFailed, type RequestReceipt } from '../requested-conversations/receipts.ts';
-import type { RequesterTextSource } from '../requester-text-source.ts';
 import { SlackTransportError } from '../transport/types.ts';
 
 type JsonObject = Record<string, unknown>;
@@ -153,8 +152,8 @@ export class SlackChannelCreateRefusal extends Error {
 export interface SlackChannelCreateServiceOptions {
   workspaceId: string;
   requesterSlackUserId: string;
-  requesterText: string | undefined;
-  requesterTextSource: RequesterTextSource | undefined;
+  /** Whom the requester named (admitNamedPeople); undefined when no request of theirs names anyone. */
+  namedPeople: readonly string[] | undefined;
   webContentRead?: boolean;
   currentConversation: Pick<SlackReadAuthorityPorts, 'current' | 'conversation'>;
   chickpeaBot: {
@@ -186,8 +185,7 @@ export class SlackChannelCreateService {
     if (name === undefined) throw new SlackChannelCreateRefusal('invalid_name');
     const admission = admitNamedPeople({
       requesterSlackUserId: this.options.requesterSlackUserId,
-      requesterText: this.options.requesterText,
-      requesterTextSource: this.options.requesterTextSource,
+      named: this.options.namedPeople,
       people: request.people,
       maxOthers: MAX_NAMED_INVITEES,
     });

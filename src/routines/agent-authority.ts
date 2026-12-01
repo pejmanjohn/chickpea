@@ -44,6 +44,8 @@ export interface ResolvedRoutineAuthority {
   agentGrants: AgentChannelGrant[];
   assignment: ResolvedAssignment & { model: string; modelAttribution: NonNullable<ResolvedAssignment['modelAttribution']> };
   actorSlackUserId: string;
+  /** The runs-as member's Chickpea user, whom a save's revision names. */
+  actorUserId?: string;
   effectiveConnections: EffectiveConnectionAccount[];
 }
 
@@ -404,7 +406,7 @@ export async function resolveRoutineAgentAuthority(
     grant.channelId === reference.channelId && grant.status === 'active')) {
     throw new RoutineAuthorityError('destination_unavailable', 'The Agent no longer has access to the destination Channel.');
   }
-  const actorSlackUserId = await requireActiveMembership(
+  const { slackUserId: actorSlackUserId, userId: actorUserId } = await requireActiveMembership(
     identity,
     reference.runsAsMembershipId,
     reference.workspaceId,
@@ -425,7 +427,7 @@ export async function resolveRoutineAgentAuthority(
     agentId: agent.id,
     agent,
   }, config, settings, process.env, undefined, env);
-  return { reference, agent, agentGrants, assignment, actorSlackUserId,
+  return { reference, agent, agentGrants, assignment, actorSlackUserId, actorUserId,
     effectiveConnections: effectiveConnections.filter(({ account }) => reference.requiredConnectionAccountIds.includes(account.id)) };
 
 }
@@ -448,11 +450,11 @@ export async function isActiveRoutineActor(input: {
   env: PlatformEnv | undefined;
 }, dependencies: { identity?: IdentityStore } = {}): Promise<boolean> {
   try {
-    return await requireActiveMembership(
+    return (await requireActiveMembership(
       dependencies.identity ?? getIdentityStore(input.env),
       input.actorMembershipId,
       input.workspaceId,
-    ) === input.slackUserId;
+    )).slackUserId === input.slackUserId;
   } catch {
     return false;
   }
@@ -462,7 +464,7 @@ async function requireActiveMembership(
   identity: IdentityStore,
   membershipId: string,
   workspaceId: string,
-): Promise<string> {
+): Promise<{ userId: string; slackUserId: string }> {
   const [organization, membership, overlay] = await Promise.all([
     identity.getOrganization(),
     identity.getMembership(membershipId),
@@ -494,7 +496,7 @@ async function requireActiveMembership(
   ) {
     throw new RoutineAuthorityError('creator_ineligible', 'The schedule Runs as member is no longer active.');
   }
-  return user.slackUserId;
+  return { userId: user.id, slackUserId: user.slackUserId };
 }
 
 function authorityReceiptId(scheduleId: string, membershipId: string): string {

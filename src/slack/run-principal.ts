@@ -1,7 +1,7 @@
 import type { DeliveredMessage } from '@flue/runtime';
 
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
-import type { PlatformEnv } from '../config/state-backend.ts';
+import { getSettingsStore, type PlatformEnv } from '../config/state-backend.ts';
 import {
   parseSlackManagementSignal,
   type ScheduledSlackManagementSignal,
@@ -10,10 +10,14 @@ import {
 } from '../management/slack-tools.ts';
 import {
   ROUTINE_SCHEDULE_SIGNAL_TYPE,
+  parseRoutineSpeaker,
+  routineOccurrenceRunKey,
+  routineSpeakerSettingKey,
   scheduleSignalMessageTsFromAttribute,
 } from '../routines/schedule-signal.ts';
 import { storedRunSpeaker } from './agent-apps/index.ts';
 import { parseAdmittedSlackListIds } from './lists/admission.ts';
+import { parseNamedPeople, peopleNamedInRequest } from './requested-conversations/people.ts';
 import type { SlackSpeaker } from './speaker.ts';
 
 /**
@@ -39,6 +43,13 @@ interface SlackRunPlace {
   watermark: string;
   admittedListIds?: readonly string[];
   requesterTimezone?: string;
+  /**
+   * The people the member named, whom a group DM or new channel may include:
+   * the @-mentions of a live request they typed, or those a scheduled run's
+   * host found they named when they set it up. Undefined when no request of
+   * theirs names anyone.
+   */
+  namedPeople?: readonly string[];
 }
 
 export interface SlackMessagePrincipal extends SlackRunPlace {
@@ -94,8 +105,11 @@ export function messagePrincipal(signal: SlackManagementSignal): SlackMessagePri
     watermark: signal.messageTs,
     ...(signal.admittedListIds ? { admittedListIds: signal.admittedListIds } : {}),
     ...(signal.requesterTimezone ? { requesterTimezone: signal.requesterTimezone } : {}),
+    ...withNamedPeople(peopleNamedInRequest(signal.requesterText, signal.requesterTextSource)),
   };
 }
+
+const withNamedPeople = (people: readonly string[] | undefined) => people ? { namedPeople: people } : {};
 
 function schedulePrincipal(delivery: DeliveredMessage, plan: RuntimePlanV2): SlackSchedulePrincipal | undefined {
   if (delivery.kind !== 'signal' || delivery.type !== ROUTINE_SCHEDULE_SIGNAL_TYPE || !delivery.attributes) return undefined;
@@ -125,6 +139,9 @@ function schedulePrincipal(delivery: DeliveredMessage, plan: RuntimePlanV2): Sla
   const botUserId = bounded(attributes.speakerBotUserId, 256);
   if (attributes.speakerBotUserId !== undefined && !botUserId) return undefined;
   const timezone = bounded(attributes.requesterTimezone, 64);
+  // Absent when no request the runs-as member authored names anyone.
+  const named = attributes.namedPeople === undefined ? undefined : parseNamedPeople(attributes.namedPeople);
+  if (attributes.namedPeople !== undefined && !named) return undefined;
   return {
     origin: 'schedule',
     agentId: plan.agentId,
@@ -132,11 +149,12 @@ function schedulePrincipal(delivery: DeliveredMessage, plan: RuntimePlanV2): Sla
     channelId: plan.conversation.channelId,
     conversationKind,
     slackUserId,
-    runKey: `occurrence:${occurrenceId}`,
+    runKey: routineOccurrenceRunKey(occurrenceId),
     thread,
     watermark,
     ...(admittedListIds ? { admittedListIds } : {}),
     ...(timezone ? { requesterTimezone: timezone } : {}),
+    ...withNamedPeople(named),
     speaker: botUserId ? { kind: 'own_bot', botUserId } : { kind: 'chickpea_as_agent' },
     dueTs,
     startedWithoutPerson: true,
@@ -157,14 +175,30 @@ export function principalManagementSignal(principal: SlackRunPrincipal): SlackMa
   } satisfies ScheduledSlackManagementSignal;
 }
 
+/** What a run's speaker is read from: a live turn's key, or a scheduled occurrence's key and envelope speaker. */
+export type SlackRunSpeakerSource =
+  | Pick<SlackMessagePrincipal, 'origin' | 'runKey'>
+  | Pick<SlackSchedulePrincipal, 'origin' | 'runKey' | 'speaker'>;
+
+/** A live turn's speaker source, for a run that knows only its turn job. */
+export function turnSpeakerSource(turnJobId: string): SlackRunSpeakerSource {
+  return { origin: 'message', runKey: turnJobId };
+}
+
 /**
- * The bot a run speaks as: the speaker a live turn's admission stored, or the
- * one a scheduled occurrence's runtime access chose. A failed read of a live
- * turn's speaker throws: the caller must not guess the bot.
+ * The bot a run speaks as: the speaker a live turn's admission stored, or
+ * the one a scheduled occurrence's current runtime access chose. A later
+ * attempt whose access chose another bot records it under the run key, and
+ * that wins over the envelope's. A failed or malformed read throws: the
+ * caller must not guess the bot. `storedSpeaker` reads a live turn's where
+ * the state store is local.
  */
 export async function runSpeaker(
   env: PlatformEnv | undefined,
-  principal: SlackRunPrincipal,
+  run: SlackRunSpeakerSource,
+  storedSpeaker: (runKey: string) => Promise<SlackSpeaker | undefined> = (runKey) => storedRunSpeaker(env, runKey),
 ): Promise<SlackSpeaker | undefined> {
-  return principal.origin === 'schedule' ? principal.speaker : storedRunSpeaker(env, principal.runKey);
+  if (run.origin === 'message') return storedSpeaker(run.runKey);
+  const current = await getSettingsStore(env).getSetting(routineSpeakerSettingKey(run.runKey));
+  return current === undefined ? run.speaker : parseRoutineSpeaker(current);
 }

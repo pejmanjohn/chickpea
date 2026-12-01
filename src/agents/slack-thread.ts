@@ -309,7 +309,7 @@ import { SLACK_LIST_TOOL_NAMES } from '../slack/lists/tools.ts';
 import { SLACK_READ_TOOL_NAMES } from '../slack/reading/tools.ts';
 import { SLACK_GROUP_DM_TOOL_NAME } from '../slack/group-dm/tools.ts';
 import { SLACK_CREATE_CHANNEL_TOOL_NAME } from '../slack/channel-creation/tools.ts';
-import { messagePrincipal } from '../slack/run-principal.ts';
+import { messagePrincipal, turnSpeakerSource, type SlackSchedulePrincipal } from '../slack/run-principal.ts';
 import { slackRunListToolNames, useSlackRunCapabilities } from './slack-run-capabilities.ts';
 import {
   parseSlackManagementSignal,
@@ -911,8 +911,8 @@ export function ChickpeaSlack({ id }: AgentProps) {
 
 /** A turn's Slack files, read by the bot its run speaks as (runAttachmentClient). */
 function runFiles(plan: RuntimePlanV2, turnJobId: string | undefined, env?: PlatformEnv): GatewayAttachmentClient {
-  return { readAttachment: async (...read) =>
-    (await import('../slack/agent-apps/files.ts')).runAttachmentClient(env, plan, turnJobId).readAttachment(...read) };
+  return { readAttachment: async (...read) => (await import('../slack/agent-apps/files.ts'))
+    .runAttachmentClient(env, plan, turnJobId ? turnSpeakerSource(turnJobId) : undefined).readAttachment(...read) };
 }
 
 /** Persistent state naming the Slack turn this instance is answering. */
@@ -1337,6 +1337,8 @@ export function useRuntimePlanAgent(
     releaseCodingWorkspace?: boolean;
     /** This turn's frozen settings envelope; absent, tools read settings live. */
     turn?: TurnEnvelopeContext;
+    /** The scheduled occurrence this run is; its speaker stages the run's files. */
+    schedule?: SlackSchedulePrincipal;
     /** The caller's returned instruction already carries the unconditional instructions (slackSystemBase). */
     instructionsInSystemBase?: boolean;
     /**
@@ -1568,6 +1570,7 @@ export function useRuntimePlanAgent(
         ...(browserRequester ? { browserRequester } : {}),
         ...(browserApprovals ? { browserApprovals } : {}),
         ...(options.turn ? { turn: options.turn } : {}),
+        ...(options.schedule ? { schedule: options.schedule } : {}),
       },
     )) {
       (UNIVERSAL_ARTIFACT_TOOL_NAMES.has(tool.name) ? universalTools : tenantTools).push(
@@ -2083,7 +2086,8 @@ export function createRuntimePlanArtifactTools(
   // The bot the run speaks as, so a file it makes belongs to the bot whose reply shares it.
   const resolveRunClient = (): Promise<WebClient> => {
     runClient ??= (async () => (await import('../slack/agent-apps/files.ts'))
-      .runSlackClient(await resolveAgentPlatformEnv(), plan, options.turn?.turnJobId))();
+      .runSlackClient(await resolveAgentPlatformEnv(), plan,
+        options.schedule ?? (options.turn ? turnSpeakerSource(options.turn.turnJobId) : undefined)))();
     // A failed resolve is retried by the next caller.
     runClient.catch(() => {
       runClient = undefined;
@@ -2448,6 +2452,8 @@ export interface RuntimePlanArtifactToolOptions {
   resolveWorkspace?: WorkspaceResolver | undefined;
   /** This turn's frozen settings envelope; absent, tools read settings live. */
   turn?: TurnEnvelopeContext | undefined;
+  /** The scheduled occurrence this run is, whose speaker stages its files. */
+  schedule?: SlackSchedulePrincipal | undefined;
 }
 
 /**
