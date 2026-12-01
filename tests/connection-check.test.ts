@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import { McpOAuthError } from '../src/config/mcp-oauth.ts';
 import {
+  apiCheckRequest,
   checkConnection,
   type ApiCheckTarget,
   type ApiConnectionScope,
@@ -179,6 +180,66 @@ test('a check never writes: a write-only connection sends nothing, and a write-c
     assert.equal(requests.length, 0);
     await check({ connection: { ...KB, allowedMethods: ['DELETE', 'PUT', 'POST', 'GET'] } });
     assert.deepEqual(requests.map(({ method }) => method), ['GET']);
+  });
+});
+
+const ARTICLES = '/cms/knowledge-base/2027-03-beta/articles';
+
+test('without a path, a check sends the connection\'s stored check request, and a path of its own still wins', async () => {
+  const stored: ApiConnectionScope = { ...KB, checkRequest: { method: 'GET', path: `${ARTICLES}?limit=1` } };
+  await withConnectionNetwork(() => Response.json({ results: [] }), async (requests) => {
+    assert.deepEqual(await check({ connection: stored }), { kind: 'ok', url: `https://api.hubapi.com${ARTICLES}?limit=1`, status: 200 });
+    assert.deepEqual(await check({ connection: stored, path: ARTICLES }), { kind: 'ok', url: `https://api.hubapi.com${ARTICLES}`, status: 200 });
+    assert.deepEqual(requests.map(({ method, url }) => [method, url]), [
+      ['GET', `https://api.hubapi.com${ARTICLES}?limit=1`],
+      ['GET', `https://api.hubapi.com${ARTICLES}`],
+    ]);
+    assert.equal(requests[0]!.headers.get('authorization'), `Bearer ${KEY}`);
+  });
+});
+
+test('a stored HEAD check sends HEAD, and its outcome says so', async () => {
+  const head: ApiConnectionScope = { ...KB, checkRequest: { method: 'HEAD', path: ARTICLES } };
+  await withConnectionNetwork((request) => new Response(null, { status: request.method === 'HEAD' ? 204 : 405 }), async (requests) => {
+    assert.deepEqual(await check({ connection: head }), { kind: 'ok', url: `https://api.hubapi.com${ARTICLES}`, status: 204, method: 'HEAD' });
+    assert.deepEqual(requests.map(({ method }) => method), ['HEAD']);
+  });
+  await withConnectionNetwork(() => new Response(null, { status: 401 }), async () => {
+    const rejected = await check({ connection: head });
+    assert.equal(rejected.kind, 'key_rejected');
+    assert.equal(rejected.method, 'HEAD');
+  });
+});
+
+// Defect caught: a stored request sent as stored, outside the connection's hosts and paths, with a method
+// the connection no longer allows, with the key in its URL, or from a value that is not a GET or HEAD at all.
+test('a stored check request that no longer fits the connection is ignored, and the check GETs its first prefix', async () => {
+  const unfit: unknown[] = [
+    { method: 'GET', path: '/crm/v3/objects/contacts' },
+    { method: 'HEAD', path: ARTICLES },
+    { method: 'GET', path: `${ARTICLES}?token=${KEY}` },
+    { method: 'POST', path: ARTICLES },
+    { method: 'GET', path: `//evil.example${ARTICLES}` },
+    { method: 'GET', path: `${ARTICLES} x` },
+    { method: 'GET' },
+    'GET /cms',
+  ];
+  await withConnectionNetwork(() => Response.json({}), async (requests) => {
+    for (const checkRequest of unfit) {
+      const connection = { ...KB, allowedMethods: ['GET', 'POST'], checkRequest } as ApiConnectionScope;
+      assert.deepEqual(apiCheckRequest(connection, KEY), { method: 'GET' }, JSON.stringify(checkRequest));
+      assert.equal((await check({ connection })).url, 'https://api.hubapi.com/cms/knowledge-base/2027-03-beta');
+    }
+    assert.deepEqual(new Set(requests.map(({ method, url }) => `${method} ${url}`)),
+      new Set(['GET https://api.hubapi.com/cms/knowledge-base/2027-03-beta']));
+  });
+});
+
+test('a connection saved before it stored a check request is checked as before, at its first host and prefix', async () => {
+  assert.deepEqual(apiCheckRequest(KB, KEY), { method: 'GET' });
+  await withConnectionNetwork(() => Response.json({}, { status: 404 }), async (requests) => {
+    assert.equal((await check()).kind, 'path_not_found');
+    assert.deepEqual(requests.map(({ url }) => url), ['https://api.hubapi.com/cms/knowledge-base/2027-03-beta']);
   });
 });
 

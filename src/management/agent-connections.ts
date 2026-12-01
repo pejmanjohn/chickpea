@@ -355,7 +355,7 @@ function laneWrites<T extends McpConnectionConfig | ApiConnectionConfig>(
   lane: ConnectionLane,
   stored: readonly T[],
   next: readonly T[] | undefined,
-  accountPolicy: (connection: T, kept?: AgentConnectionEntry) => NativeConnectionPolicy,
+  accountPolicy: (connection: T, stored?: AgentConnectionEntry, resetCredential?: boolean) => NativeConnectionPolicy,
   sameCredentialPolicy: (left: T, right: T) => boolean,
 ): AgentConnectionWrite[] {
   if (!next) return [];
@@ -372,7 +372,7 @@ function laneWrites<T extends McpConnectionConfig | ApiConnectionConfig>(
       }];
     }
     const resetCredential = !sameCredentialPolicy(previous, connection);
-    const policy = accountPolicy(connection, resetCredential ? undefined : entry);
+    const policy = accountPolicy(connection, entry, resetCredential);
     if (!resetCredential && entry.account.label === connection.displayName &&
         canonicalJson(entry.account.policy) === canonicalJson(policy)) return [];
     return [{
@@ -521,9 +521,20 @@ function mcpAccountPolicy(connection: McpConnectionConfig): ConnectionAccountMcp
   };
 }
 
-/** API connections never expose their OAuth attempt, so an account that keeps its credential keeps it. */
-function apiAccountPolicy(connection: ApiConnectionConfig, kept?: AgentConnectionEntry): ConnectionAccountApiPolicy {
-  const attempt = kept?.account.policy.oauthAttemptId;
+/**
+ * The API account policy an Agent write stores. Two fields are the server's,
+ * so a write never carries them: the OAuth attempt, kept while the credential
+ * is, and the check request, kept until a key is saved against another path.
+ * A check ignores a stored request that no longer fits the connection.
+ */
+function apiAccountPolicy(
+  connection: ApiConnectionConfig,
+  stored?: AgentConnectionEntry,
+  resetCredential = false,
+): ConnectionAccountApiPolicy {
+  const storedPolicy = stored?.account.policy.kind === 'api' ? stored.account.policy : undefined;
+  const attempt = resetCredential ? undefined : storedPolicy?.oauthAttemptId;
+  const checkRequest = storedPolicy?.checkRequest;
   return {
     kind: 'api',
     allowedHosts: [...connection.allowedHosts],
@@ -538,6 +549,7 @@ function apiAccountPolicy(connection: ApiConnectionConfig, kept?: AgentConnectio
     ...(attempt ? { oauthAttemptId: attempt } : {}),
     ...(connection.presetId ? { presetId: connection.presetId } : {}),
     ...(connection.guide ? { guide: connection.guide } : {}),
+    ...(checkRequest ? { checkRequest: { ...checkRequest } } : {}),
   };
 }
 

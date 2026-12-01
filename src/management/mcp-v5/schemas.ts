@@ -6,6 +6,7 @@ import { MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
 import { MODEL_EFFORTS } from '../../config/model-effort.ts';
 import { PROVIDER_KEY_IDS } from '../../config/provider-key-ids.ts';
 import { MAX_UPLOAD_FILES } from '../../config/skill-upload.ts';
+import type { ConnectionReasonCode } from '../../connections/connection-reason.ts';
 import { DEFAULT_AGENT_AVATAR_NAMES } from '../../slack/agent-presence/default-avatar-pool.ts';
 import { MCP_ERROR_CODES } from './conventions.ts';
 
@@ -999,4 +1000,55 @@ export const checkAgentOutput = z.strictObject({
     loginId: z.string().optional(),
   })),
   nextStep: zCardNextStep,
+});
+
+// test_connection, next only.
+
+/** Every reason code a connection check gives (connections/connection-reason.ts). */
+const CONNECTION_REASON_CODES = Object.keys({
+  needs_sign_in: true,
+  key_rejected: true,
+  not_permitted: true,
+  path_not_found: true,
+  rate_limited: true,
+  server_error: true,
+  unreachable: true,
+  blocked_url: true,
+  not_mcp: true,
+  discovery_failed: true,
+  tool_name_collision: true,
+  inconclusive: true,
+} satisfies Record<ConnectionReasonCode, true>) as [ConnectionReasonCode, ...ConnectionReasonCode[]];
+
+/** One flat object with only the connection: the request a test sends is the connection's own, never the caller's. */
+export const testConnectionInput = z.strictObject({ agentId: zAgentId, connectionId: zConnectionId });
+
+export const testConnectionOutput = z.strictObject({
+  connection: z.strictObject({
+    connectionId: z.string(),
+    name: z.string(),
+    kind: z.enum(['custom_api', 'custom_mcp', 'service']),
+  }),
+  works: z.boolean().describe('true when the service accepted the saved key or sign-in.'),
+  checkRequest: z.strictObject({ method: z.enum(['GET', 'HEAD']), url: z.string() }).optional()
+    .describe('API: the one request this connection is checked with, the saved key in its header. A reason says when it was not sent.'),
+  status: z.number().int().optional().describe('API: the HTTP status it answered.'),
+  tools: z.strictObject({
+    total: z.number().int().nonnegative(),
+    names: z.array(z.string()).max(MAX_MCP_TOOLS),
+  }).optional().describe(`MCP: the tools the server listed that Chickpea keeps, at most ${MAX_MCP_TOOLS}, by name.`),
+  reason: z.strictObject({
+    code: z.enum(CONNECTION_REASON_CODES),
+    summary: z.string().describe('What went wrong, for the person.'),
+    nextStep: z.string().describe('What to do about it.'),
+    evidence: z.strictObject({
+      status: z.number().int().optional(),
+      excerpt: z.string().optional().describe('API: the start of the service\'s answer, with the key removed.'),
+      host: z.string().optional(),
+      retryAfterSeconds: z.number().int().optional(),
+      scope: z.string().optional().describe('The permission a refusal named as missing.'),
+    }),
+  }).optional().describe('Why it does not work, when it does not.'),
+  summary: z.string(),
+  nextStep: z.string().optional(),
 });

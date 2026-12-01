@@ -17,7 +17,12 @@ import type { AuthPrincipal } from '../../src/auth/types.ts';
 import { discoverMcpTools } from '../../src/config/mcp-test.ts';
 import { startMcpOAuthAuthorization } from '../../src/config/mcp-oauth.ts';
 import { createMcpGuardedFetch, type McpGuardedFetchOptions } from '../../src/config/mcp-url.ts';
-import { discoverOpenMcpServer, saveManagedConnectionKey, tryManagedConnection } from '../../src/management/discovery.ts';
+import {
+  discoverOpenMcpServer,
+  saveManagedConnectionKey,
+  testManagedConnection,
+  tryManagedConnection,
+} from '../../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../../src/management/mcp.ts';
 import { createManagementSetupRoutes } from '../../src/management/setup-routes.ts';
 import { executeHostSlackManagementApproval } from '../../src/management/slack-approval.ts';
@@ -83,6 +88,9 @@ export async function createDoorFixture(suffix: string) {
     discoverMcpServer: (server) => discoverOpenMcpServer({ server, createGuardedFetch: workersGuardedFetch }),
     saveConnectionKey: (input) => saveManagedConnectionKey({ ...input, config, settings, connectionCheck: { cloudflare: true } }),
     tryConnection: (input) => tryManagedConnection({ ...input, config, settings, identity: f.identity, connectionCheck: { cloudflare: true } }),
+    testConnection: (input) => testManagedConnection({
+      ...input, config, settings, identity: f.identity, createGuardedFetch: workersGuardedFetch, connectionCheck: { cloudflare: true },
+    }),
   }));
   const agent = await createFixtureAgent(f, AGENT_ID);
   await f.config.ensureWorkspaceInstallation({

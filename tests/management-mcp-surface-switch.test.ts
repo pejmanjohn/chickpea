@@ -195,10 +195,10 @@ test('a frozen output that still carries a next field is refused, never served',
   assert.ok(!JSON.stringify(failed).includes('next-only detail'));
 });
 
-test('today the frozen surface lists every tool, and no tool is marked next-only', () => {
-  assert.deepEqual(servedToolNames(FROZEN_MCP_SURFACE), FIVE_ZERO_TOOL_NAMES);
-  assert.deepEqual(FIVE_ZERO_TOOL_NAMES.filter((name) => FIVE_ZERO_TOOLS[name].frozen !== undefined), []);
-  assert.deepEqual(NEXT_ONLY_NAMES, []);
+test('the frozen surface lists every tool but those next added, and NEXT_ONLY_NAMES names each one next added', () => {
+  const added = FIVE_ZERO_TOOL_NAMES.filter((name) => FIVE_ZERO_TOOLS[name].frozen === 'absent');
+  assert.deepEqual(servedToolNames(FROZEN_MCP_SURFACE), FIVE_ZERO_TOOL_NAMES.filter((name) => !added.includes(name)));
+  assert.deepEqual(added.filter((name) => !NEXT_ONLY_NAMES.includes(name)), []);
 });
 
 test('the frozen surface names each card by a version it still serves', () => {

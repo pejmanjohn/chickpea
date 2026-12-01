@@ -25,6 +25,7 @@
   "show_test_report": "b035c1b706ced3603003e6d7b02f4c25f1b5d56172a9473da85f7dfa6a79fc7e",
   "explain_agent": "df2cc1a19af8604a4dea9c7c1228a3396187486c3381e7720b07b1c174cac6fa",
   "check_agent": "e66ceb316d7f6dbb54cb5b0eba0872dad896a4b2fbdcecf7c9c410d003b11f32",
+  "test_connection": "2bd88925c88d3fce8279bc8820b36a99b639e1457c7646ee5af6a5d0d852a9f0",
   "create_agent": "df7545080e7c9b88e91f36d57d419d80a9edfcdec7a7d599612690ecc7c6dd30",
   "update_agent": "52ecc534a266e5e1eeb2a86caab6dc0dedf95643697da7b99baa3f908a4453d8",
   "update_agent_memory": "1bf7707c8aa5e4c741e61e97f16b8894edc10ce2dc958a48d2829761718d905e",

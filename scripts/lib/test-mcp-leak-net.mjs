@@ -59,8 +59,15 @@ export const V4_TOOL_NAMES = Object.freeze([
   'revoke_mcp_client',
 ]);
 
+/**
+ * 4.x names a later contract serves again as 5.0 tools on the next surface
+ * (src/management/mcp-v5/surface.ts), so naming one tells a client nothing
+ * stale. The frozen surface's guard on next-only names still covers them.
+ */
+export const SERVED_AGAIN_TOOL_NAMES = Object.freeze(['test_connection']);
+
 const V4 = new Set(V4_TOOL_NAMES);
-const NAMED = new RegExp(`\\b(?:${V4_TOOL_NAMES.join('|')})\\b`, 'g');
+const NAMED = new RegExp(`\\b(?:${V4_TOOL_NAMES.filter((name) => !SERVED_AGAIN_TOOL_NAMES.includes(name)).join('|')})\\b`, 'g');
 const SERVER_NAME = 'chickpea-workspace';
 const RUN_HISTORY = new Set(['list_agent_runs', 'get_agent_run']);
 const QUOTED = new Set(['ask', 'reply']);

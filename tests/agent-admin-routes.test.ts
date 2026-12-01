@@ -7077,6 +7077,8 @@ test('Admin refuses a custom API connection whose token the API rejects, and sav
     const [account] = await fixture.store.listConnectionAccounts('T_TEST');
     assert.equal(account?.id, created.account.id);
     assert.equal(account?.lifecycle, 'ready');
+    assert.deepEqual(account?.policy.kind === 'api' ? account.policy.checkRequest : undefined, { method: 'GET', path: '/v1' },
+      'a GET of the URL the form took is the connection\'s check');
 
     const replaced = await withConnectionNetwork(
       () => Response.json({ message: 'Invalid token' }, { status: 401 }),
@@ -8283,13 +8285,15 @@ test('Admin stores a trimmed connection guide, refuses one holding a key, and ke
     const created = await create('api', `\n  ${guide}  \n`);
     assert.equal(created.status, 201, await created.clone().text());
     const { account } = await created.json() as { account: ConnectionAccount };
-    assert.deepEqual((await storedAccount(fixture, account.id)).policy, { ...keyedApiPolicy, guide });
+    // A custom API created in Admin is checked with a GET of the URL its form took.
+    const checkRequest = { method: 'GET', path: '/v1' };
+    assert.deepEqual((await storedAccount(fixture, account.id)).policy, { ...keyedApiPolicy, guide, checkRequest });
 
     const keyed = await putAccountKey(fixture.app, account.id, account.revision, 'sk-live');
     assert.equal(keyed.status, 200, await keyed.clone().text());
     const saved = await storedAccount(fixture, account.id);
     assert.equal(saved.lifecycle, 'ready');
-    assert.deepEqual(saved.policy, { ...keyedApiPolicy, guide }, 'saving the key keeps the guide');
+    assert.deepEqual(saved.policy, { ...keyedApiPolicy, guide, checkRequest }, 'saving the key keeps the guide and the check');
 
     const tracker = await create('mcp', 'Search by project key.');
     assert.equal(tracker.status, 201, await tracker.clone().text());

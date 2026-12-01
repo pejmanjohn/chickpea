@@ -340,6 +340,12 @@ async function connectAtMcpDoor(
   }
   const page = await useSetupLink(f, link, finish === 'sign_in' ? 'sign_in' : await finish(link));
   const cell = fromSetupPage(page);
+  if (cell.outcome === 'connected' || cell.outcome === 'saved_unverified') {
+    // What the coding agent learns afterwards, when it checks the Agent as the guide says.
+    const health = mcpStructured(await f.mcpTool('check_agent', { agentId: AGENT_ID }));
+    const row = (health?.checks as Array<Record<string, unknown>> | undefined)?.find(({ part }) => part === 'connection');
+    return row ? { ...cell, sentence: `${cell.sentence} [check_agent: ${String(row.status)}, "${String(row.plain)}"]` } : cell;
+  }
   if (cell.outcome !== 'refused') return cell;
   // What the coding agent can learn afterwards.
   const token = (added.setup as { setupToken?: string }).setupToken;

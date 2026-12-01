@@ -131,6 +131,7 @@ import { markConnectionAccountReady, saveConnectionCredential } from './connecti
 import type { UsageStore } from '../usage/types.ts';
 import { MANAGED_CONNECTOR_CATALOG, type ManagedConnectorCatalog } from '../connections/catalog/index.ts';
 import {
+  apiCheckRequest,
   checkConnection,
   connectionUrlPrefixes,
   keyInPath,
@@ -501,11 +502,10 @@ export function createManagementSetupRoutes(
         browserSessionDigest: digest(setupSession(c, setupId)!),
         at: now(),
       });
-      const result = await completeFormAction(setup, fields, dependencies, options, now());
+      const { reason, ...result } = await completeFormAction(setup, fields, dependencies, options, now());
       await finishSetup(c, setup, result, dependencies, options, now());
       clearSetupCookie(c, setupId);
-      const check = result.check && result.check !== 'ok' ? `?check=${result.check}` : '';
-      return c.redirect(`/setup/${encodeURIComponent(setupId)}${check}`, 303);
+      return c.redirect(`/setup/${encodeURIComponent(setupId)}${savedCheckQuery(reason)}`, 303);
     } catch (error) {
       if (error instanceof AuthorizationError) return genericDenied(c);
       const code = safeFailureCode(error);
@@ -2630,7 +2630,7 @@ export async function completeFormAction(
   dependencies: SetupDependencies,
   options: ManagementSetupRoutesOptions,
   at: number,
-): Promise<{ connector?: string; accountLabel?: string; check?: SavedKeyCheck }> {
+): Promise<{ connector?: string; accountLabel?: string; check?: SavedKeyCheck; reason?: ConnectionReason }> {
   await assertExactTarget(setup, dependencies);
   if (setup.action === 'provider_credential') {
     const providerId = setup.target.provider as ProviderKeyId;
@@ -2689,11 +2689,20 @@ export async function completeFormAction(
     }, options.connectionCheck);
     if (check.kind === 'key_rejected') throw new SetupKeyRejectedError(policy.allowedHosts[0]!, check.reason);
     // A bare prefix often answers 404 whatever the key, so a Slack form key checked there needs a 2xx.
-    if (check.kind !== 'ok' && path === undefined && setup.target.form === 'slack') {
+    if (check.kind !== 'ok' && apiCheckRequest(policy, credential, path).path === undefined &&
+        setup.target.form === 'slack') {
       throw new SetupKeyUnconfirmedError(policy.allowedHosts[0]!, check.kind, check.reason);
     }
-    await completeSetupCredential(setup, dependencies, entry, credential, {});
-    return { connector: setup.target.targetLabel, check: check.kind };
+    // The path this link checked becomes the connection's check, which every later check without a path sends.
+    const stored = path === undefined || (policy.checkRequest?.method === 'GET' && policy.checkRequest.path === path)
+      ? {}
+      : { policy: { ...policy, checkRequest: { method: 'GET' as const, path } } };
+    await completeSetupCredential(setup, dependencies, entry, credential, stored);
+    return {
+      connector: setup.target.targetLabel,
+      check: check.kind,
+      ...(check.kind === 'ok' ? {} : { reason: check.reason }),
+    };
   }
   if (setup.action === 'mcp_credentials') {
     const entry = await currentSetupConnection(setup, dependencies);
@@ -3396,7 +3405,7 @@ async function renderSetupSummary(
   setup: ManagementSetupRecord,
   input: { failure?: string | undefined; destination?: SetupDestination | undefined } = {},
 ): Promise<string> {
-  const failure = input.failure ?? (setup.status === 'failed' ? setupFailedText(setup) : undefined);
+  const failure = input.failure ?? (setup.status === 'failed' ? storedFailureText(setup) : undefined);
   const action = setup.action === 'api_oauth' || setup.action === 'mcp_oauth' ||
       setup.action === 'repository_access'
     ? 'authorize'
@@ -3431,10 +3440,7 @@ async function terminalPage(
   }
   if (setup.status === 'completed') {
     const agent = await wakeQueued(setup, management) ? setupWakeAgent(setup)?.agentName : undefined;
-    const check = c.req.query('check');
-    const saved = check !== undefined && Object.hasOwn(KEY_SAVED_TEXT, check)
-      ? KEY_SAVED_TEXT[check as KeySavedCheck]
-      : undefined;
+    const saved = savedCheckText(c.req.query('check'), c.req.query('wait'));
     const next = agent
       ? `${escapeHtml(agent)} is ${saved ? 'trying it' : 'testing it'} in Slack now.`
       : saved?.alone ?? 'Chickpea checked it, and it works.';
@@ -3513,12 +3519,17 @@ function setupFailedText(setup: ManagementSetupRecord): string {
 
 type KeySavedCheck = Exclude<ApiConnectionCheck['kind'], 'ok' | 'key_rejected'>;
 
+/** Why an API key was saved without its check showing it works: the reason codes an answer other than 2xx or 401 gets. */
+type KeySavedReason = Extract<ConnectionReasonCode,
+  'not_permitted' | 'path_not_found' | 'rate_limited' | 'server_error' | 'unreachable' | 'inconclusive'>;
+
 /**
  * What the completed page says when an API key was saved but Chickpea's one
- * check did not show it working: what the check found, then the next step
- * when no Agent is testing the key in Slack.
+ * check did not show it working: what the check found, by the reason's code,
+ * then the next step when no Agent is testing the key in Slack. A rate limit
+ * also says how long the service asked to wait.
  */
-const KEY_SAVED_TEXT: Record<KeySavedCheck, { finding: string; alone: string }> = {
+const KEY_SAVED_TEXT: Record<KeySavedReason, { finding: string; alone: string }> = {
   not_permitted: {
     finding: 'The API turned down Chickpea\'s check, which usually means the key works but is missing a permission.',
     alone: 'Some requests may be refused until you add it.',
@@ -3526,6 +3537,14 @@ const KEY_SAVED_TEXT: Record<KeySavedCheck, { finding: string; alone: string }> 
   path_not_found: {
     finding: 'Chickpea\'s check landed on an address this API doesn\'t serve, which says nothing about the key.',
     alone: 'Ask your Agent in Slack to read something to test it.',
+  },
+  rate_limited: {
+    finding: 'The API is limiting requests right now, so Chickpea couldn\'t finish its check.',
+    alone: 'Your Agent can use it after that.',
+  },
+  server_error: {
+    finding: 'The API had an error on its side, so Chickpea couldn\'t finish its check.',
+    alone: 'Your Agent will use it on its next request.',
   },
   unreachable: {
     finding: 'Chickpea couldn\'t reach the API to check it.',
@@ -3535,6 +3554,55 @@ const KEY_SAVED_TEXT: Record<KeySavedCheck, { finding: string; alone: string }> 
     finding: 'Chickpea couldn\'t confirm it with its check.',
     alone: 'Your Agent will use it on its next request.',
   },
+};
+
+/** The completed page's query for a key saved without a 2xx: the reason's code, and a rate limit's wait. */
+function savedCheckQuery(reason: ConnectionReason | undefined): string {
+  if (!reason || !Object.hasOwn(KEY_SAVED_TEXT, reason.code)) return '';
+  const wait = reason.code === 'rate_limited' ? reason.evidence.retryAfterSeconds : undefined;
+  return `?check=${reason.code}${wait === undefined ? '' : `&wait=${wait}`}`;
+}
+
+/**
+ * The completed page's words for its query. A page from before reasons, which
+ * named the check's kind, still reads: each kind it saved is a reason code.
+ */
+function savedCheckText(check: string | undefined, wait: string | undefined): { finding: string; alone: string } | undefined {
+  if (check === undefined || !Object.hasOwn(KEY_SAVED_TEXT, check)) return undefined;
+  const text = KEY_SAVED_TEXT[check as KeySavedReason];
+  if (check !== 'rate_limited') return text;
+  const seconds = wait !== undefined && /^\d{1,5}$/.test(wait) ? Number(wait) : undefined;
+  return { ...text, finding: `${text.finding} Wait ${retryWait(seconds)} before using it.` };
+}
+
+/**
+ * What a failed key setup says when its page loads again: the stored reason
+ * code's finding about the connection and the person's fix, or the generic
+ * line for a failure that has no reason.
+ */
+function storedFailureText(setup: ManagementSetupRecord): string {
+  const code = setup.failureCode;
+  if (code === undefined || !Object.hasOwn(STORED_FAILURE_FINDING, code)) return setupFailedText(setup);
+  const reason = code as ConnectionReasonCode;
+  const fix = reason === 'rate_limited' ? `Wait ${retryWait(undefined)}, then try again.` : SETUP_FIX[reason];
+  const finding = STORED_FAILURE_FINDING[reason](setup.target.targetLabel);
+  return fix ? `${finding} ${fix}` : finding;
+}
+
+/** A failed check's finding by its reason code, about the named connection, for a page that loads again. */
+const STORED_FAILURE_FINDING: Readonly<Record<ConnectionReasonCode, (name: string) => string>> = {
+  needs_sign_in: (name) => `${name} asked for a sign-in and didn't accept this key.`,
+  key_rejected: (name) => `${name} rejected this key.`,
+  not_permitted: (name) => `${name} refused this key's request. The key may be missing a permission.`,
+  path_not_found: (name) => `${name} had nothing at the address Chickpea checked.`,
+  rate_limited: (name) => `${name} was limiting requests, so Chickpea couldn't finish its check.`,
+  server_error: (name) => `${name} had an error on its side, so Chickpea couldn't finish its check.`,
+  unreachable: (name) => `Chickpea couldn't reach ${name}.`,
+  blocked_url: () => 'Chickpea connects only to public internet addresses, and only to the one the connection names.',
+  not_mcp: (name) => `${name} answered, but not as an MCP server.`,
+  discovery_failed: (name) => `Chickpea connected to ${name}, but couldn't read its list of tools.`,
+  tool_name_collision: (name) => `Two of ${name}'s tools have names that clash once Chickpea formats them.`,
+  inconclusive: () => 'Chickpea couldn\'t confirm the key with its check.',
 };
 
 const ASK_SENDER = 'the Agent or coding agent that sent this link';

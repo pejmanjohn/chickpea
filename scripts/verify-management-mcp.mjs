@@ -37,6 +37,7 @@ const MANAGEMENT_MCP_TOOL_NAMES = [
   'show_test_report',
   'explain_agent',
   'check_agent',
+  'test_connection',
   'create_agent',
   'update_agent',
   'update_agent_memory',
@@ -72,6 +73,12 @@ const MANAGEMENT_MCP_TOOL_NAMES = [
   'get_confirmation',
   'undo_change',
 ];
+/**
+ * The tools only the next surface lists (src/management/mcp-v5/surface.ts). A
+ * deployment serving the frozen surface lists every other tool, in order.
+ */
+const NEXT_ONLY_TOOL_NAMES = ['test_connection'];
+const FROZEN_TOOL_NAMES = MANAGEMENT_MCP_TOOL_NAMES.filter((name) => !NEXT_ONLY_TOOL_NAMES.includes(name));
 
 function fetchWithDeadline(input, init = {}) {
   return fetch(input, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
@@ -142,7 +149,9 @@ async function main(rawBaseUrl) {
   }
   const listed = await mcpCall(base, token, 'tools/list', {});
   const names = listed?.tools?.map?.((tool) => tool?.name).filter(Boolean) ?? [];
-  requireEqual(names.join(','), MANAGEMENT_MCP_TOOL_NAMES.join(','), 'MCP tool inventory');
+  if (![MANAGEMENT_MCP_TOOL_NAMES, FROZEN_TOOL_NAMES].some((inventory) => inventory.join(',') === names.join(','))) {
+    throw new Error('MCP tool inventory did not match the deployment origin.');
+  }
   const resources = (await mcpCall(base, token, 'resources/list', {}))?.resources ?? [];
   if (!resources.some((resource) => resource?.uri === DISCOVERY_GUIDE_URI)) {
     throw new Error('MCP resource inventory omitted the discovery guide.');

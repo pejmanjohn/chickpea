@@ -16,7 +16,13 @@ import { CARD_URIS } from '../src/management/mcp-v5/cards.ts';
 import { writeHints } from '../src/management/mcp-v5/conventions.ts';
 import type { FiveZeroDeps } from '../src/management/mcp-v5/reads.ts';
 import { changeResultOutput, getWorkspaceInput } from '../src/management/mcp-v5/schemas.ts';
-import { CARD_REFUSAL_TOOL_NAMES, registerFiveZeroTool, type FiveZeroTool, type FiveZeroToolName } from '../src/management/mcp-v5/tools.ts';
+import {
+  CARD_REFUSAL_TOOL_NAMES,
+  registerFiveZeroTool,
+  servedToolNames,
+  type FiveZeroTool,
+  type FiveZeroToolName,
+} from '../src/management/mcp-v5/tools.ts';
 import { createFixtureAgent, createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 import { jsonRequest } from './helpers/mcp-card-host.ts';
 
@@ -500,7 +506,8 @@ test('a set whose applier is gone and whose digest no longer matches is retired,
   assert.equal(read.call(f.management, confirmToken)?.status, 'stale');
 });
 
-const V4_TOOLS: readonly string[] = REMOVED_TOOL_NAMES;
+/** The 4.x tools, but a name next serves again as a 5.0 tool (management-mcp-removed-v4). */
+const V4_TOOLS: readonly string[] = REMOVED_TOOL_NAMES.filter((name) => !(servedToolNames('next') as readonly string[]).includes(name));
 const V4_OFF = {
   idempotencyKey: 'v4-off',
   operations: [{ itemId: 'off', kind: 'update_agent', agentId: 'agent_support', expectedRevision: 1, patch: { enabled: false } }],

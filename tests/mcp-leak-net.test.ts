@@ -3,8 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 
 import { REMOVED_TOOL_NAMES } from '../src/management/mcp-v5/removed-v4.ts';
+import { servedToolNames } from '../src/management/mcp-v5/tools.ts';
 // @ts-expect-error Executable helpers are JavaScript, shared with the runners.
-import { leaksIn, takeLeaks, V4_TOOL_NAMES } from '../scripts/lib/test-mcp-leak-net.mjs';
+import { leaksIn, SERVED_AGAIN_TOOL_NAMES, takeLeaks, V4_TOOL_NAMES } from '../scripts/lib/test-mcp-leak-net.mjs';
 import { cardServer } from './helpers/mcp-card-host.ts';
 import { createFixtureAgent } from './helpers/management-adapter-fixture.ts';
 
@@ -13,8 +14,9 @@ type Leak = { tool: string; path: string; names: string[]; text: string };
 const RUNNER = new URL('../scripts/run-tests.mjs', import.meta.url).pathname;
 const PLANTED = new URL('./fixtures/mcp-leak-net/planted.test.mjs', import.meta.url).pathname;
 
-test('the net knows the same 21 4.x tools 5.0.0 removed', () => {
+test('the net knows the same 21 4.x tools 5.0.0 removed, and which of them next serves again', () => {
   assert.deepEqual([...V4_TOOL_NAMES], [...REMOVED_TOOL_NAMES]);
+  assert.deepEqual([...SERVED_AGAIN_TOOL_NAMES], REMOVED_TOOL_NAMES.filter((name) => (servedToolNames('next') as readonly string[]).includes(name)));
 });
 
 test('run-tests fails the one test whose management result names a 4.x tool, and passes the clean ones', () => {
@@ -49,7 +51,8 @@ test('the net reads the real server: a 4.x name in an Agent\'s instructions reac
 
 test('every removed tool\'s answer from the real server names only that tool among the 21', async (t) => {
   const { call } = await cardServer(t, 'leak-net-removed');
-  for (const name of REMOVED_TOOL_NAMES) {
+  // A 4.x name next serves again answers as its 5.0 tool there (management-mcp-removed-v4).
+  for (const name of REMOVED_TOOL_NAMES.filter((removed) => !(servedToolNames('next') as readonly string[]).includes(removed))) {
     const answer = await call(name, {});
     assert.equal(answer.structuredContent?.error?.code, 'tool_removed', name);
   }
@@ -86,8 +89,10 @@ test('the net allows explain_agent\'s Slack tool names, run history\'s quoted wo
   const refused = { ...removed, structuredContent: { error: { code: 'not_found', message: 'Use inspect_workspace.' } } };
   assert.equal((leaksIn('get_agent', refused) as Leak[]).length, 2, 'any other error is read like a success');
 
-  assert.deepEqual((leaksIn('check_agent', { content: [{ type: 'text', text: 'Run test_connection first.' }] }) as Leak[])
-    .map(({ path, names }) => [path, names]), [['content.0.text', ['test_connection']]]);
+  assert.deepEqual((leaksIn('check_agent', { content: [{ type: 'text', text: 'Run try_connection first.' }] }) as Leak[])
+    .map(({ path, names }) => [path, names]), [['content.0.text', ['try_connection']]]);
+  assert.deepEqual(leaksIn('check_agent', { content: [{ type: 'text', text: 'Run test_connection first.' }] }), [],
+    'a 4.x name next serves again is a 5.0 tool');
   assert.deepEqual((leaksIn('get_agent', { code: -32603, message: 'Call get_operation.' }) as Leak[])
     .map(({ path }) => path), ['error.message'], 'a protocol error\'s message is read too');
   assert.deepEqual(leaksIn('get_agent', text({ summary: 'inspect_workspaces and reimport_skill are other words' })), [], 'whole words only');
