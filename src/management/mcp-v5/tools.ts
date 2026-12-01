@@ -213,7 +213,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   get_setup_status: tool({
     title: 'Get setup status',
-    description: 'Where one setup link stands, by the setupToken it came with: waiting, opened, signing in, done, failed, cancelled or expired, what it sets up, when it expires, the Agent\'s connection as it is now, and why a failed one failed. waitSeconds waits up to 25 seconds for a change, such as the person finishing. Only the person\'s own links. Reads only; changes nothing.',
+    description: 'Where one setup link stands, by its setupToken: waiting, opened, signing in, done, failed, cancelled or expired, what it sets up, when it expires, the Agent\'s connection as it is now, and why a failed one failed. A link for a new connection reads done once it is ready, by any link. waitSeconds waits up to 25 seconds for a change. Only the person\'s own links. Reads only; changes nothing.',
     input: schemas.getSetupStatusInput,
     output: schemas.getSetupStatusOutput,
     cardCalls: true,
@@ -222,7 +222,7 @@ export const FIVE_ZERO_TOOLS = {
       input: schemas.getSetupStatusInputFrozen,
       output: { schema: schemas.getSetupStatusOutputFrozen, from: ({ reason: _reason, ...frozen }) => frozen },
     },
-    run: (deps, args) => reads.getSetupStatus(deps, args),
+    run: (deps, args, call) => reads.getSetupStatus(deps, args, undefined, call.surface),
   }),
   export_agents: tool({
     title: 'Export Agents',
@@ -480,7 +480,7 @@ export const FIVE_ZERO_TOOLS = {
     output: schemas.connectServiceOutput,
     write: writeHints({ destructive: true, idempotent: false }),
     card: 'connect-card',
-    run: async (deps, { continues, ...args }) => ({ ...await connections.reconnectService(deps, args), ...continuing(continues) }),
+    run: async (deps, { continues, ...args }, call) => ({ ...await connections.reconnectService(deps, args, call.surface), ...continuing(continues) }),
   }),
   update_connection: tool({
     title: 'Update a connection',
@@ -519,7 +519,7 @@ export const FIVE_ZERO_TOOLS = {
     input: schemas.setAgentRepositoriesInput,
     output: schemas.setAgentRepositoriesOutput,
     write: writeHints({ destructive: true }),
-    run: (deps, args) => connections.setAgentRepositories(deps, args),
+    run: (deps, args, call) => connections.setAgentRepositories(deps, args, call.surface),
   }),
   save_schedule: tool({
     title: 'Save a schedule',

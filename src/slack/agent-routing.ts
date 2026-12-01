@@ -249,17 +249,22 @@ export async function resolveAgentRoute(
     // later Agent a person's message mentioned is in the thread by that message.
     if (!currentRoute) return denied('not_available', []);
     const addressedIds = turn.coAddressed?.agents.map(({ agentId }) => agentId) ?? [];
-    if (!(await askableAgentIds(addressedIds)).has(input.askAgentId)) return denied('not_available', []);
+    // Chickpea's own note that carries its thread on, such as the turn after
+    // the person approved its change (admitSetupWake), wakes the system Agent
+    // in that thread. No Agent's ask ever reaches it.
+    const chickpeaNote = turn.setupWake !== undefined && input.askAgentId === CHICKPEA_AGENT_ID &&
+      currentRoute.agentId === CHICKPEA_AGENT_ID;
+    if (!chickpeaNote && !(await askableAgentIds(addressedIds)).has(input.askAgentId)) return denied('not_available', []);
     const asked = agentsById.get(input.askAgentId);
     const access = await agentAccess({
       agent: asked,
       surface,
       actor,
       activeGrants,
-      workspaceManagementRoute: false,
+      workspaceManagementRoute: chickpeaNote,
       ...(input.authorizeUserAgent ? { authorizeUserAgent: input.authorizeUserAgent } : {}),
     });
-    if (!asked || asked.kind !== 'user' || access !== 'allowed') return denied('not_available', []);
+    if (!asked || (asked.kind !== 'user' && !chickpeaNote) || access !== 'allowed') return denied('not_available', []);
     const assignment = assignmentForAgent(
       turn,
       asked,

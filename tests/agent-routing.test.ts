@@ -1263,6 +1263,36 @@ test('a later Agent a direct message mentioned answers in the first Agent\'s thr
   }
 });
 
+// X4 live probe: Chickpea's turn after an approval was refused here, so the person got only the receipt.
+test('in Chickpea\'s own direct thread, Chickpea\'s note wakes it there; no Agent\'s ask ever reaches it', async () => {
+  const { store } = await fixture();
+  try {
+    const chickpea = await activateChickpea(store);
+    const opened = await resolveAgentRoute({
+      turn: dmTurn({ text: 'connect our docs server to Support' }), surface: 'direct', actor: DM_ACTOR, config: store,
+      authorizeUserAgent: allowUserAgent,
+    });
+    assert.equal(opened.kind === 'routed' ? opened.assignment.agentId : opened.kind, chickpea.id);
+    const route = (turnInThread: NormalizedSlackTurn, askAgentId = chickpea.id) => resolveAgentRoute({
+      turn: turnInThread, surface: 'direct', actor: DM_ACTOR, config: store, askAgentId,
+      authorizeUserAgent: allowUserAgent,
+    });
+    const note = dmTurn({
+      eventId: 'setup-wake:changeset_docs.approved', messageTs: '100.3', source: 'agent_mention', contextMode: 'thread',
+      text: 'Chickpea note, not typed by "Owner": "Owner" approved the change you proposed, and Chickpea applied it.',
+      setupWake: { setupOperationId: 'changeset_docs.approved', notice: 'Reply here and I’ll carry on.', startedBy: 'approval' },
+    });
+    const woken = await route(note);
+    assert.equal(woken.kind === 'routed' ? woken.assignment.agentId : woken.kind, chickpea.id);
+    assert.deepEqual(await route(dmAskTurn('100.4', '@chickpea connect it for me')),
+      { kind: 'denied', reason: 'not_available', alternatives: [] }, 'an Agent\'s ask never wakes Chickpea');
+    assert.deepEqual(await route(note, 'agent_finance'),
+      { kind: 'denied', reason: 'not_available', alternatives: [] }, 'a note in Chickpea\'s thread wakes no other Agent');
+  } finally {
+    store.close();
+  }
+});
+
 test('in a direct thread an Agent can ask only an Agent that answered there', async () => {
   const { store, legal } = await supportDmThread();
   try {

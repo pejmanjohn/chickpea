@@ -19,6 +19,7 @@ export type SetupFailureKind = 'api' | 'mcp' | 'service';
 type Text = { summary: (name: string) => string; nextStep: (kind: SetupFailureKind) => string };
 
 const AGAIN = 'The person can try again on the setup page they have open';
+const KEY_AGAIN = 'the person can paste the whole key again on the setup page they have open.';
 
 const CHECK_FAILURES: Readonly<Record<ConnectionReasonCode, Text>> = {
   needs_sign_in: {
@@ -27,10 +28,11 @@ const CHECK_FAILURES: Readonly<Record<ConnectionReasonCode, Text>> = {
   },
   key_rejected: {
     summary: (name) => `${name} rejected the key.`,
+    // The key may be cut short, or right and sent where the service doesn't read it, so the connection is checked first.
     nextStep: (kind) => kind === 'api'
-      ? `${AGAIN}, once they check they copied the whole key. If it fails again, check headerName and headerValuePrefix against the service's docs; update_connection fixes them.`
+      ? `The key may be wrong, or sent where the service doesn't read it. Check headerName and headerValuePrefix against the service's docs, and fix them with update_connection if they differ. Otherwise ${KEY_AGAIN}`
       : kind === 'mcp'
-        ? `${AGAIN}, once they check they copied the whole key. If it fails again, check in the service's docs whether the key goes in Authorization as "Bearer <key>" or in another header, and connect it again that way.`
+        ? `The key may be wrong, or sent where the server doesn't read it. Check in the service's docs whether the key goes in Authorization as "Bearer <key>" or in another header, and fix it with update_connection's mcpKeyHeader and mcpKeyPrefix if it differs. Otherwise ${KEY_AGAIN}`
         : `${AGAIN}, once they check they copied the whole key.`,
   },
   not_permitted: {

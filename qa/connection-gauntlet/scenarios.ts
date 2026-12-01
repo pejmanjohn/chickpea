@@ -71,7 +71,7 @@ export interface McpScenario extends Base {
   auth: McpAuth;
   /** What the row inspects beyond the connection itself. */
   inspect?: 'drift' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated' | 'rotated_in_chat' | 'wrong_header' |
-    'mounted_schema' | 'pasted' | 'health_after_demotion';
+    'mounted_schema' | 'pasted' | 'sent_twice' | 'health_after_demotion';
 }
 
 export interface ApiScenario extends Base {
@@ -422,6 +422,20 @@ export const SCENARIOS: Scenario[] = [
     auth: { kind: 'header', header: 'x-api-key', key }, inspect: 'wrong_header',
     expected: WRONG_HEADER,
     today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
+  },
+
+  {
+    id: 'mcp-bearer-sent-twice', title: 'MCP, connect_service sent twice with one key', kind: 'mcp', path: '/mcp/bearer', transport: 'streamable-http',
+    auth: { kind: 'bearer', key }, inspect: 'sent_twice',
+    expected: {
+      outcome: 'connected', code: 'one_live_link', says: /link in a message now/,
+      why: 'A coding agent sends the same connect_service call again, as Codex did in G1. The call keeps one live link, the person finishes on the one the agent sent, and the first link reads done, so a wait on it ends.',
+    },
+    expectedAt: {
+      admin: { outcome: 'n/a', why: 'A management MCP call sent twice.' },
+      slack: { outcome: 'n/a', why: 'A management MCP call sent twice.' },
+    },
+    today: { admin: 'n/a', slack: 'n/a', mcp: 'pass' },
   },
 
   // inspect_connection: what is at a URL, before anyone is asked for a key.

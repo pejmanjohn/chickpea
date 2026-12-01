@@ -2061,8 +2061,9 @@ test('a failed key setup page loaded again says why the key was refused, not tha
     );
     assert.equal(rejected.status, 422);
     const reloaded = await (await f.app.request(`http://localhost/setup/${f.setupId}`, { headers: { cookie: f.cookie } })).text();
-    assert.match(reloaded, /<p class="error">Chickpea saved this key, but it isn&#39;t in use yet\. Tasks rejected this key\. Check that you copied the whole key, then try again\.<\/p>/);
-    assert.doesNotMatch(reloaded, /Setup did not complete/);
+    // G1 finding 6b: a right key sent where the service doesn't read it was blamed on copying.
+    assert.match(reloaded, /<p class="error">Chickpea saved this key, but it isn&#39;t in use yet\. Tasks rejected this key\. The key may be incomplete, or Chickpea may be sending it where the service doesn&#39;t look for it\. Paste the whole key and try again\. If it still fails, ask the Agent or coding agent that sent this link to check how the service takes its key\.<\/p>/);
+    assert.doesNotMatch(reloaded, /Setup did not complete|Check that you copied/);
   } finally {
     f.close();
   }
