@@ -40,6 +40,8 @@ export const SCOPED_READ = 'notes:read';
 export const SCOPED_WRITE = 'notes:write';
 /** A scope the scoped server grants but then fails tools/list for: a sign-in whose check fails after its tokens arrive. */
 export const SCOPED_BROKEN = 'notes:broken';
+/** A scope the scoped server grants with a token that is already expired and can't be renewed. */
+export const SCOPED_EXPIRED = 'notes:expired';
 /** The two headers of the two-header shape. */
 export const APP_ID_HEADER = 'X-App-Id';
 export const APP_SECRET_HEADER = 'X-App-Secret';

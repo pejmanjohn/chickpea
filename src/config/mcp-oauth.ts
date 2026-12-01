@@ -186,10 +186,13 @@ export interface McpOAuthDependencies {
   ) => void | Promise<void>;
   refreshTelemetry?: OAuthRefreshTelemetry;
   /**
-   * Completion published this sign-in's token record, exactly as stored, so
-   * a step-up that fails after it can put the earlier one back.
+   * Completion is about to publish this sign-in's token record, exactly as it
+   * will be stored, so a step-up that fails from here on can put the earlier
+   * one back. Said before the publish, so a write that lands and then throws
+   * is covered too; the put-back is a compare-and-set, so a record that never
+   * landed changes nothing.
    */
-  onTokensPublished?: (ref: McpSecretRef, record: string) => void;
+  onTokensPublishing?: (ref: McpSecretRef, record: string) => void;
   /** A check's resolve: an unusable credential throws, but is neither deleted nor reported. */
   keepUnusableAuthorization?: true;
   onAuthorizationCancelled?: (
@@ -630,13 +633,13 @@ export async function completeMcpOAuthAuthorization(
         ? { configurationGeneration: pending.configurationGeneration }
         : {}),
     };
+    dependencies.onTokensPublishing?.(ref, JSON.stringify(bundle));
     await publishFencedOAuthState(tokenKey, bundle, settings, {
       parseCurrent: parseStoredTokenBundle,
       superseded: attemptSuperseded,
       unavailable: () =>
         new McpOAuthError('oauth_unavailable', 'Could not publish OAuth credentials'),
     });
-    dependencies.onTokensPublished?.(ref, JSON.stringify(bundle));
 
     try {
       await requireConfiguredClientGeneration(

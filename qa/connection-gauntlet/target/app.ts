@@ -14,6 +14,7 @@ import {
   QUERY_KEY_PARAM,
   REQUIRED_SCOPE,
   SCOPED_BROKEN,
+  SCOPED_EXPIRED,
   SCOPED_READ,
   SCOPED_WRITE,
 } from './credentials.ts';
@@ -92,10 +93,10 @@ const SCOPED_TOOLS: Array<ToolSpec & { scope: string }> = [
 ];
 const SCOPED_SCOPES = [SCOPED_READ, SCOPED_WRITE];
 /** Every scope the server grants when asked, notes:broken included. */
-const SCOPED_GRANTABLE = [...SCOPED_SCOPES, SCOPED_BROKEN];
+const SCOPED_GRANTABLE = [...SCOPED_SCOPES, SCOPED_BROKEN, SCOPED_EXPIRED];
 const SCOPED_TOKEN_PREFIX = `${GAUNTLET.accessToken}.scoped.`;
 /** How a code or token spells each scope: a token takes no colon (RFC 6750 b64token). */
-const SCOPED_SPELLING: Record<string, string> = { [SCOPED_READ]: 'read', [SCOPED_WRITE]: 'write', [SCOPED_BROKEN]: 'broken' };
+const SCOPED_SPELLING: Record<string, string> = { [SCOPED_READ]: 'read', [SCOPED_WRITE]: 'write', [SCOPED_BROKEN]: 'broken', [SCOPED_EXPIRED]: 'expired' };
 
 /** The scopes a scoped sign-in asked for that the server knows, or its default grant when none. */
 function scopedGrant(requested: string | null | undefined): string[] {
@@ -334,11 +335,12 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     const prefix = grant === 'authorization_code' ? `${GAUNTLET.authorizationCode}.` : `${SCOPED_TOKEN_PREFIX}refresh.`;
     if (!presented?.startsWith(prefix)) return c.json({ error: 'invalid_grant' }, 400);
     const scopes = readSpelledScopes(presented.slice(prefix.length));
-    if (scopes.length === 0) return c.json({ error: 'invalid_grant' }, 400);
+    const expired = scopes.includes(SCOPED_EXPIRED);
+    if (scopes.length === 0 || (expired && grant === 'refresh_token')) return c.json({ error: 'invalid_grant' }, 400);
     return c.json({
       access_token: `${SCOPED_TOKEN_PREFIX}${spellScopes(scopes)}`,
       token_type: 'Bearer',
-      expires_in: 3600,
+      expires_in: expired ? 0 : 3600,
       refresh_token: `${SCOPED_TOKEN_PREFIX}refresh.${spellScopes(scopes)}`,
       scope: scopes.join(' '),
     });

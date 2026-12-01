@@ -796,6 +796,10 @@ export function createManagementSetupRoutes(
           }), 422);
         }
         // A step-up leaves the connection and its attempt as they are, so its sign-in stays in use until this one lands.
+        // One whose connection stopped working since the link was made is no step-up any more: it needs a new link.
+        if (stepUpAdds(account.policy.oauthScope, activeSetup).length > 0 && account.lifecycle !== 'ready') {
+          throw new Error('target_changed');
+        }
         const { identity: _identity, ...withoutIdentity } = account;
         const pending = keepsSignInUntilDone(activeSetup, account) ? account : await dependencies.config.putConnectionAccount({
           ...withoutIdentity,
@@ -1371,7 +1375,7 @@ async function completeManagementMcpOAuthCallback(
       {
         ...mcpOAuthDependencies(dependencies, true),
         // This attempt's own record, so a failure from here on puts the earlier sign-in back.
-        ...(kept ? { onTokensPublished: (_ref: McpSecretRef, record: string) => { kept!.replacedBy = record; } } : {}),
+        ...(kept ? { onTokensPublishing: (_ref: McpSecretRef, record: string) => { kept!.replacedBy = record; } } : {}),
       },
     );
     completedMcpOAuthRef = completed.ref;
@@ -3115,7 +3119,12 @@ async function verifyMcpConnection(
   };
   const bearer = await (options.resolveMcpOAuthToken ?? resolveMcpOAuthAccessToken)(
     { ref, serverUrl: validated.url },
-    mcpOAuthDependencies(dependencies),
+    {
+      ...mcpOAuthDependencies(dependencies),
+      // A step-up's new token that can't be used fails the check without being deleted or demoting the
+      // connection, so the callback can put the earlier sign-in back.
+      ...(keepsSignInUntilDone(setup, account) ? { keepUnusableAuthorization: true as const } : {}),
+    },
   );
   const headers = buildMcpRequestHeaders('oauth', { bearer, headers: {} });
   const discoveryInput = {

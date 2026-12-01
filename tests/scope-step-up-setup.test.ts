@@ -206,3 +206,30 @@ test('a step-up that fails after a renewal replaced its tokens keeps the renewal
     assert.equal(await f.settings.getSetting(tokenKey), renewed, 'the renewal stays: nothing was put back over it, and nothing deleted');
   });
 });
+
+test('a step-up whose new token can\'t be used puts the earlier sign-in back, and the connection stays working', async () => {
+  await withConnection({ url: `${TARGET_ORIGIN}/mcp/oauth-scoped`, authMode: 'oauth' }, async (f, connectionId) => {
+    await signIn(f, connectionId);
+    const tokenKey = mcpOAuthSettingKeys(connectionAccountOAuthRef(connectionId))[2];
+    const before = await f.settings.getSetting(tokenKey);
+    // notes:expired comes with a token that has already expired, and its renewal is refused.
+    const stepUp = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:expired'] });
+    assert.equal((await signInThrough(f, stepUp.outcome!.setupUrl!)).kind, 'refused');
+    assert.equal(await f.settings.getSetting(tokenKey), before);
+    assert.equal((await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === connectionId)?.lifecycle, 'ready');
+  });
+});
+
+test('a step-up link opened after its connection stopped working is refused, and leaves the connection as it is', async () => {
+  await withConnection({ url: `${TARGET_ORIGIN}/mcp/oauth-scoped`, authMode: 'oauth' }, async (f, connectionId) => {
+    await signIn(f, connectionId);
+    const stepUp = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:write'] });
+    const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === connectionId)!;
+    const { identity: _identity, ...rest } = account;
+    await f.config.putConnectionAccount({ ...rest, lifecycle: 'needs_attention' }, account.revision);
+    const page = await signInThrough(f, stepUp.outcome!.setupUrl!);
+    assert.equal(page.kind, 'refused');
+    assert.equal(page.failureCode, 'target_changed');
+    assert.equal((await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === connectionId)?.lifecycle, 'needs_attention');
+  });
+});
