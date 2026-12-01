@@ -13,6 +13,7 @@ import { AGENT_AUTHORING_GUIDE_VERSION } from '../src/management/agent-authoring
 import {
   executeHostSlackManagementApproval,
   resolveSlackApprovalActor,
+  resolveTypedSlackManagementApproval,
 } from '../src/management/slack-approval.ts';
 import {
   invokeSlackWorkspaceManagementTool,
@@ -411,6 +412,58 @@ test('an approval in Chickpea\'s thread that changes another Agent\'s connection
     assert.equal(continuation.wake.notice, 'Reply here and I’ll carry on.');
     assert.match(continuation.wake.wake.note, /- "Docs" on "Desk": check it now with test_connection for that Agent\./);
     assert.ok(!continuation.wake.wake.note.includes(desk.id), 'the note names the Agent, never its ID');
+  } finally {
+    f.close();
+  }
+});
+
+// G1 finding 2: a typed "approve" of a sign-in server for another Agent got only "Applied the approved changes." and no sign-in link.
+test('Chickpea carries on to the sign-in after the person approves a sign-in server for another Agent, typed or clicked', async () => {
+  const { f, workspaceId, chickpea, desk, turn, signal, tool, hostApproves } = await setup('approval-system-sign-in');
+  try {
+    const signIn = (id: string, name: string): CustomAgentConfig['mcpServers'][number] => ({
+      id, displayName: name, url: `https://mcp.${id}.example/mcp`, transport: 'streamable-http',
+      authMode: 'oauth', headerNames: [], enabled: true, allowedTools: [],
+      lifecycleStatus: 'pending', statusText: 'Setup required', discoveredTools: [],
+    });
+    const approvals = {
+      // The host's own reading of the person's typed reply, as the Slack channel runs it before the turn.
+      typed: async (proposalId: string) => {
+        const reply = turn('approve');
+        const typed = await resolveTypedSlackManagementApproval({
+          turn: reply,
+          assignment: { workspaceId, channelId: CHANNEL, agentId: chickpea.id, runtimeContract: 'chickpea-v1', agent: chickpea },
+          actorMembershipId: f.owner.membership.id,
+          identity: f.identity,
+          management: f.management,
+          latestAgentTurnMessageTs: async () => undefined,
+          judge: async () => { throw new Error('"approve" needs no judge'); },
+        });
+        assert.deepEqual(typed, { kind: 'approve', proposalId });
+        return hostApproves(chickpea, reply, typed.proposalId);
+      },
+      clicked: async (proposalId: string) => hostApproves(chickpea, turn('Approved the proposed workspace changes with the Approve button.', {
+        uiResponse: { surfaceId: 'surface_approval', namespace: 'host', kind: 'approval', choice: 0 },
+      }), proposalId),
+    };
+    let servers: CustomAgentConfig['mcpServers'] = [];
+    for (const [how, approve] of Object.entries(approvals)) {
+      const server = signIn(how, how === 'typed' ? 'Gauntlet' : 'Tracker');
+      servers = [...servers, server];
+      const current = await f.config.getAgent(desk.id);
+      const result = await tool(signal(CHICKPEA_AGENT_ID, turn(`Connect ${server.displayName} to Desk. We sign in to it.`)), 'apply_workspace_changes', {
+        idempotencyKey: `system-${how}`,
+        operations: [{ itemId: how, kind: 'update_agent', agentId: desk.id, expectedRevision: current.revision, patch: { mcpServers: servers } }],
+      });
+      const approval = await approve(heldProposalId(result));
+      assert.equal(approval.kind, 'message', how);
+      const continuation = approval.kind === 'message' ? approval.continuation : undefined;
+      assert.ok(continuation, `${how}: Chickpea carries on instead of ending at the receipt: ${JSON.stringify(approval)}`);
+      assert.equal(continuation.wake.wake.agentId, chickpea.id, `${how}: in Chickpea's own thread`);
+      assert.equal(continuation.wake.startedBy, 'approval');
+      assert.equal(continuation.wake.wake.note.split('\n\n')[1],
+        `- "${server.displayName}" on "Desk": they sign in to it. Ask for the sign-in now with request_setup for that Agent and point them to its link.`, how);
+    }
   } finally {
     f.close();
   }
