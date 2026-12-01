@@ -336,9 +336,11 @@ async function refuseContradictedServer(
       nextStep: 'Tell the person the service needs an OAuth app registered on its side, which Chickpea can\'t use yet. inspect_connection names the redirect URI and scopes such an app would list.',
     });
   }
-  const { mcpTransport: _declared, oauthScope, ...kept } = custom;
+  const { mcpTransport: _declared, oauthScope, ...declared } = custom;
+  // A key's header and prefix go only with a key: a sign-in block that kept them would be refused.
+  const { mcpKeyHeader: _header, mcpKeyPrefix: _prefix, ...unkeyed } = declared;
   const fixed = {
-    ...kept,
+    ...(corrected.auth === 'key' ? declared : unkeyed),
     auth: corrected.auth,
     ...(corrected.mcpTransport ? { mcpTransport: corrected.mcpTransport } : {}),
     // A scope goes only with a sign-in.
