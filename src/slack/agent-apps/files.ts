@@ -5,10 +5,27 @@ import { getConfigStore, getSettingsStore, getSlackCredentialResolutionDependenc
 import { createSlackAttachmentClient, readDirectSlackAttachment } from '../attachment-client.ts';
 import type { GatewayAttachmentClient } from '../gateway/client.ts';
 import { resolveSlackInstallationExecutionContext } from '../installation-execution.ts';
+import { runSpeaker, type SlackRunSpeakerSource } from '../run-principal.ts';
 import type { SlackSpeaker } from '../speaker.ts';
-import { runOwnBot } from './place.ts';
+import { speakerOwnBot } from './place.ts';
 
 type RunPlan = Pick<RuntimePlanV2, 'agentId'> & { conversation: Pick<RuntimePlanV2['conversation'], 'workspaceId'> };
+
+/**
+ * The Agent app's own bot when the run speaks as it (runSpeaker), and
+ * undefined, meaning the installation's bot, for every other run, including
+ * one with no run to read a speaker from. An `own_bot` run whose app can no
+ * longer answer throws `agent_app_unavailable`, so nothing it does reaches
+ * Slack as Chickpea's bot instead.
+ */
+async function runOwnBot(
+  env: PlatformEnv | undefined,
+  plan: { workspaceId: string; agentId: string },
+  run: SlackRunSpeakerSource | undefined,
+  speakerOf?: (runKey: string) => Promise<SlackSpeaker | undefined>,
+) {
+  return speakerOwnBot(env, plan, run && await runSpeaker(env, run, speakerOf));
+}
 
 /**
  * Reads a run's Slack files as the bot the run speaks as (runOwnBot). A file
@@ -20,14 +37,14 @@ type RunPlan = Pick<RuntimePlanV2, 'agentId'> & { conversation: Pick<RuntimePlan
 export function runAttachmentClient(
   env: PlatformEnv | undefined,
   plan: RunPlan,
-  turnJobId: string | undefined,
-  options: { installation?: GatewayAttachmentClient; speakerOf?: (turnJobId: string) => Promise<SlackSpeaker | undefined> } = {},
+  run: SlackRunSpeakerSource | undefined,
+  options: { installation?: GatewayAttachmentClient; speakerOf?: (runKey: string) => Promise<SlackSpeaker | undefined> } = {},
 ): GatewayAttachmentClient {
   const { agentId, conversation: { workspaceId } } = plan;
   const { installation = createSlackAttachmentClient(env), speakerOf } = options;
   return {
     async readAttachment(fileId, maxBytes, signal, accept) {
-      const bot = await runOwnBot(env, { workspaceId, agentId, turnJobId }, speakerOf ? { speakerOf } : {});
+      const bot = await runOwnBot(env, { workspaceId, agentId }, run, speakerOf);
       if (!bot) return installation.readAttachment(fileId, maxBytes, signal, accept);
       return readDirectSlackAttachment({
         fileId, maxBytes, token: bot.botToken!, workspaceId, ...(signal ? { signal } : {}), ...(accept ? { accept } : {}),
@@ -43,12 +60,16 @@ export function runAttachmentClient(
  * first either way, so a revoked or gated installation refuses an Agent app's
  * run too.
  */
-export async function runSlackClient(env: PlatformEnv | undefined, plan: RunPlan, turnJobId: string | undefined): Promise<WebClient> {
+export async function runSlackClient(
+  env: PlatformEnv | undefined,
+  plan: RunPlan,
+  run: SlackRunSpeakerSource | undefined,
+): Promise<WebClient> {
   const installation = await resolveSlackInstallationExecutionContext(plan.conversation.workspaceId, env, {
     config: getConfigStore(env),
     settings: getSettingsStore(env),
     credentialDependencies: getSlackCredentialResolutionDependencies(env),
   });
-  const bot = await runOwnBot(env, { workspaceId: installation.workspaceId, agentId: plan.agentId, turnJobId });
+  const bot = await runOwnBot(env, { workspaceId: installation.workspaceId, agentId: plan.agentId }, run);
   return (bot ?? installation).client;
 }

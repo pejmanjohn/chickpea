@@ -1,10 +1,10 @@
-import { defineTool, useDelivery, useTool } from '@flue/runtime';
+import { defineTool, useTool } from '@flue/runtime';
 import * as v from 'valibot';
 
 import type { RuntimePlanV2 } from '../../agents/runtime-plan.ts';
 import type { PlatformEnv } from '../../config/state-backend.ts';
-import { parseSlackManagementSignal, signalAfterPageRead } from '../../management/slack-tools.ts';
 import { slackMarkdownBlockTextLimit } from '../message-format.ts';
+import type { SlackRunPrincipal } from '../run-principal.ts';
 import type { ChannelRequest } from './service.ts';
 
 export const SLACK_CREATE_CHANNEL_TOOL_NAME = 'create_slack_channel';
@@ -41,15 +41,18 @@ export function createSlackCreateChannelTool(
   });
 }
 
+/** Mounts create_slack_channel for a run with a host-verified principal and a member of record. */
 export function useSlackCreateChannelTool(
   plan: RuntimePlanV2,
+  principal: SlackRunPrincipal | undefined,
   resolveEnv: () => Promise<PlatformEnv | undefined>,
   pageRead: () => boolean,
 ): void {
-  const signal = parseSlackManagementSignal(useDelivery(), plan);
-  if (!signal || !plan.actorMembershipId) return;
+  if (!principal || !plan.actorMembershipId) return;
   useTool(createSlackCreateChannelTool(async (request) => {
     const { createSlackChannel } = await import('./runtime.ts');
-    return createSlackChannel(plan, signalAfterPageRead(signal, pageRead()), await resolveEnv(), request);
+    // Web content entered the conversation before this turn, or this run read some.
+    const webContentRead = (principal.origin === 'message' && principal.signal.publicDocRead === true) || pageRead();
+    return createSlackChannel(plan, principal, await resolveEnv(), request, webContentRead);
   }));
 }

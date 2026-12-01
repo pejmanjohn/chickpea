@@ -14,6 +14,7 @@ import {
   type RoutineDestination,
   type RoutineScheduleReservation,
   type RoutineRequestProvenanceInput,
+  type RoutineSaveSurface,
   type SaveRoutineInput,
   type RoutineStore,
   RoutineStateError,
@@ -28,6 +29,7 @@ interface RoutineRequestBase {
   channelId: string;
   destination?: RoutineDestination;
   provenance?: RoutineRequestProvenanceInput | null;
+  saveSurface?: RoutineSaveSurface;
   sourceVisibility?: SourceVisibility;
 }
 
@@ -131,6 +133,7 @@ export class RoutineService {
       ...(request.destination ? { destination: request.destination } : {}),
       draft,
       provenance: request.provenance ?? null,
+      ...(request.saveSurface ? { saveSurface: request.saveSurface } : {}),
       idempotencyKey,
       sourceVisibility: request.sourceVisibility ?? 'unknown',
     };

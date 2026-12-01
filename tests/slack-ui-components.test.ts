@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import type { FlueEventContext, FlueExecutionContext, FlueObservation, LlmMessage } from '@flue/runtime';
 
-import { CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
+import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME, CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { SqliteSlackStateStore } from '../src/slack/claim-store.ts';
 import { resultFromAgentReply } from '../src/slack/flue-dispatch.ts';
@@ -413,6 +413,35 @@ test('policy: a question ends the reply, one interactive component per reply, ne
       type: 'turn_request', purpose: 'agent', request: { input: { messages } },
     } as unknown as FlueObservation, { agentName: CHICKPEA_SLACK_AGENT_NAME } as unknown as FlueEventContext);
     await assert.rejects(tool('search_tickets', 's1', async () => 'x'), SlackQuestionPostedToolDeniedError);
+  });
+});
+
+test('policy: a scheduled run that is refused a tool is told to finish with its result', async () => {
+  const routine = { ...EXECUTION_CONTEXT, agentName: CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } satisfies FlueExecutionContext;
+  const run = <T>(body: () => Promise<T>) => presentationToolPolicyInterceptor(
+    { type: 'agent', operationId: 'submission_routine_policy', operationKind: 'prompt' }, routine, body,
+  );
+  const call = (toolName: string, id: string) =>
+    presentationToolPolicyInterceptor({ type: 'tool', toolName, toolCallId: id }, routine, async () => 'ran');
+  await run(async () => {
+    assert.equal(await call('ask_user', 'a1'), 'ran');
+    for (const [toolName, id] of [['search_tickets', 's1'], ['offer_actions', 'o1'], ['present_chart', 'c1']] as const) {
+      await assert.rejects(call(toolName, id), (error: Error) =>
+        error instanceof SlackQuestionPostedToolDeniedError && /Call submit_routine_result now/.test(error.message) &&
+        !/end your reply now/.test(error.message));
+    }
+    assert.equal(await call('submit_routine_result', 'r1'), 'ran', 'the result still goes through');
+  });
+  await run(async () => {
+    assert.equal(await call('offer_actions', 'o1'), 'ran');
+    await assert.rejects(call('ask_user', 'a1'), (error: Error) =>
+      error instanceof SlackInteractiveComponentLimitError && /Call submit_routine_result now/.test(error.message));
+    await assert.rejects(call('search_tickets', 's1'), (error: Error) =>
+      error instanceof SlackAnswerOnlyToolDeniedError && /Call submit_routine_result now/.test(error.message));
+  });
+  await withSubmission(async () => {
+    assert.equal(await tool('ask_user', 'a1', async () => 'asked'), 'asked');
+    await assert.rejects(tool('search_tickets', 's1', async () => 'x'), /end your reply now/);
   });
 });
 

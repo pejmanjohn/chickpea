@@ -3,7 +3,10 @@ import { test } from 'node:test';
 
 import { hashRoutineValue } from '../src/routines/ids.ts';
 import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
-import { SqliteRoutineStore } from '../src/routines/store.ts';
+import { RoutineStoreLogic, SqliteRoutineStore } from '../src/routines/store.ts';
+import { SettingsStoreLogic } from '../src/config/settings-store.ts';
+import { promisify } from '../src/state/async-facade.ts';
+import { openStateDb } from '../src/state/node-state-db.ts';
 import type { RoutineDefinition, RoutineDefinitionContent } from '../src/routines/types.ts';
 
 const START = Date.UTC(2026, 6, 27, 12);
@@ -193,6 +196,36 @@ test('resume clears the failure streak after an automatic pause', async () => {
     });
     assert.equal(resumed.state, 'active');
     assert.equal(resumed.consecutiveFailures, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test("maintenance deletes a deleted run's Slack write ledgers, receipts and recorded speaker, and nothing else", async () => {
+  let now = START;
+  const db = openStateDb(':memory:');
+  const settings = new SettingsStoreLogic(db, () => now);
+  const store = promisify(new RoutineStoreLogic(db, () => now), { close: () => db.close() }) as unknown as SqliteRoutineStore;
+  try {
+    const routine = await createRoutine(store, 'routine_kept_settings', now);
+    const finish = async (id: string) => {
+      const run = await startRun(store, routine, id, now);
+      await store.transitionRun({ occurrenceId: run.id, from: ['running'], to: 'succeeded', at: now + 3 });
+    };
+    const kept = (id: string) => ['slack_lists.writes.v1:', 'slack_group_dm.v1:', 'slack_channel_create.v1:', 'slack_run_speaker.v1:']
+      .map((prefix) => `${prefix}occurrence:${id}`);
+    await finish('rrun_old_settings');
+    now += ROUTINE_LIMITS.metadataRetentionMs / 2;
+    await finish('rrun_recent_settings');
+    for (const key of [...kept('rrun_old_settings'), ...kept('rrun_recent_settings'), 'slack_lists.writes.v1:turn_live']) {
+      settings.setSetting(key, '{"status":"pending"}');
+    }
+    now += ROUTINE_LIMITS.metadataRetentionMs / 2 + 10;
+    assert.equal((await store.cleanupRetention()).runsDeleted, 1);
+    for (const key of kept('rrun_old_settings')) assert.equal(settings.getSetting(key), undefined, key);
+    for (const key of [...kept('rrun_recent_settings'), 'slack_lists.writes.v1:turn_live']) {
+      assert.equal(settings.getSetting(key), '{"status":"pending"}', key);
+    }
   } finally {
     store.close();
   }

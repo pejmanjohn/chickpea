@@ -10,7 +10,6 @@ import { refusedPeople, type NamedPersonRefusal } from '../requested-conversatio
 import { slackWriteSurelyFailed } from '../requested-conversations/receipts.ts';
 import { SlackTransportError } from '../transport/types.ts';
 import { admitGroupDmPeople, MAX_GROUP_DM_PEOPLE, type GroupDmAdmissionRefusal } from './admission.ts';
-import type { RequesterTextSource } from '../requester-text-source.ts';
 import type { GroupDmReceipt, GroupDmReceipts } from './receipts.ts';
 
 type JsonObject = Record<string, unknown>;
@@ -63,8 +62,8 @@ export class SlackGroupDmRefusal extends Error {
 export interface SlackGroupDmServiceOptions {
   workspaceId: string;
   requesterSlackUserId: string;
-  requesterText: string | undefined;
-  requesterTextSource: RequesterTextSource | undefined;
+  /** Whom the requester named (admitNamedPeople); undefined when no request of theirs names anyone. */
+  namedPeople: readonly string[] | undefined;
   currentConversation: Pick<SlackReadAuthorityPorts, 'current' | 'conversation'>;
   chickpeaBot: Pick<WebClient, 'users' | 'conversations' | 'chat'>;
   persona: { username: string; icon_url?: string };
@@ -88,8 +87,7 @@ export class SlackGroupDmService {
   private async startGroupDm(requested: readonly string[], message: string): Promise<JsonObject> {
     const admission = admitGroupDmPeople({
       requesterSlackUserId: this.options.requesterSlackUserId,
-      requesterText: this.options.requesterText,
-      requesterTextSource: this.options.requesterTextSource,
+      named: this.options.namedPeople,
       people: requested,
     });
     if (!admission.ok) {

@@ -15,3 +15,20 @@ const SOURCES: ReadonlySet<unknown> = new Set<RequesterTextSource>(['click', 'se
 export function isRequesterTextSource(value: unknown): value is RequesterTextSource {
   return SOURCES.has(value);
 }
+
+/**
+ * The event a click or form answer becomes carries this prefix, which the
+ * host stamps on it. A routine saved from such a turn recorded the host's
+ * text as its request, so a stored request with it names nobody. A Slack
+ * event ID that happens to start with it is read the same way, which fails
+ * closed.
+ */
+const UI_RESPONSE_EVENT_ID_PREFIX = 'EvUI';
+
+export function uiResponseEventId(surfaceId: string, card?: number): string {
+  return `${UI_RESPONSE_EVENT_ID_PREFIX}${surfaceId}${card === undefined ? '' : `c${card}`}`;
+}
+
+export function isUiResponseEventId(eventId: string): boolean {
+  return eventId.startsWith(UI_RESPONSE_EVENT_ID_PREFIX);
+}

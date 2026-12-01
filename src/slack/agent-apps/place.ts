@@ -259,30 +259,12 @@ export async function storedRunSpeaker(env: PlatformEnv | undefined, turnJobId: 
 }
 
 /**
- * Who a run is in Slack. The bot of the speaker its admission stored: the
- * Agent app's own bot for `own_bot`, and undefined, meaning the
- * installation's bot, for every other run (Chickpea's bot speaking as the
- * Agent, no turn job, or a job no longer pending). Whatever a run does in its
- * conversation (reading it, reading or uploading its files, telling the
- * requester something) goes through this, so neither a delivery nor the model
- * picks the bot. An `own_bot` run whose app can no longer answer throws
- * `agent_app_unavailable`, and nothing it does reaches Slack as Chickpea's bot
- * instead. `speakerOf` reads the speaker where the state store is local.
- */
-export async function runOwnBot(
-  env: PlatformEnv | undefined,
-  run: { workspaceId: string; agentId: string; turnJobId: string | undefined },
-  options: { rejectRateLimitedCalls?: boolean; speakerOf?: (turnJobId: string) => Promise<SlackSpeaker | undefined> } = {},
-): Promise<SlackInstallationExecutionContext | undefined> {
-  const { workspaceId, agentId, turnJobId } = run;
-  const speakerOf = options.speakerOf ?? ((id: string) => storedRunSpeaker(env, id));
-  return speakerOwnBot(env, { workspaceId, agentId }, turnJobId ? await speakerOf(turnJobId) : undefined, options);
-}
-
-/**
- * The Agent app's own bot for a run that speaks as it (`own_bot`), and
- * undefined, meaning the installation's bot, for any other speaker. As with
- * runOwnBot, an `own_bot` speaker whose app can no longer answer throws
+ * Who a run is in Slack: the Agent app's own bot for a run that speaks as it
+ * (`own_bot`), and undefined, meaning the installation's bot, for any other
+ * speaker. Whatever a run does in its conversation (reading it, reading or
+ * uploading its files, telling the requester something) goes through this
+ * with the speaker runSpeaker reads, so neither a delivery nor the model
+ * picks the bot. An `own_bot` speaker whose app can no longer answer throws
  * `agent_app_unavailable` instead of falling back to Chickpea's bot.
  */
 export async function speakerOwnBot(

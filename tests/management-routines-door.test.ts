@@ -404,7 +404,7 @@ async function routineOfDeletedAgent(f: Fixture) {
     config: f.config, routines: f.routines, identity: f.identity, env: undefined, schedulingAvailable: true, now: () => NOW,
   };
   const save = {
-    kind: 'save' as const, actionKey: 'rsaction_departed_create', itemId: 'save',
+    kind: 'save' as const, saveSurface: 'slack' as const, actionKey: 'rsaction_departed_create', itemId: 'save',
     workspaceId: f.workspaceId, channelId: 'C_LOBBY', agentId: departed.id,
     actorUserId: f.owner.user.id, actorMembershipId: f.owner.membership.id,
     name: 'Lobby digest', description: '', taskText: 'Summarize the lobby.',
