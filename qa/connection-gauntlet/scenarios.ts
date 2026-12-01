@@ -69,7 +69,7 @@ export interface McpScenario extends Base {
   transport: 'streamable-http' | 'sse';
   auth: McpAuth;
   /** What the row inspects beyond the connection itself. */
-  inspect?: 'drift' | 'url_secret' | 'descriptions' | 'revoked_later';
+  inspect?: 'drift' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated';
 }
 
 export interface ApiScenario extends Base {
@@ -81,7 +81,7 @@ export interface ApiScenario extends Base {
   methods: Array<'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'>;
   auth: ApiAuth;
   /** What the row inspects beyond the connection itself. */
-  inspect?: 'revoked_later';
+  inspect?: 'revoked_later' | 'rotated';
 }
 
 /**
@@ -120,6 +120,10 @@ const REVOKED_LATER: Expectation = {
   why: 'The service revokes the saved key. In record mode a turn\'s 401, confirmed by one check, is only logged; in act mode the connection turns off, its schedule pauses, one DM asks for a new key, and the new key brings both back.',
 };
 const SAVED_AT_DOOR = { admin: { outcome: 'n/a', why: 'Admin\'s door runs at engine level here and stores no connection to revoke later.' } } as const;
+const ROTATED: Expectation = {
+  outcome: 'connected', code: 'rotated_in_place', says: /current key|keeps its current key/i,
+  why: 'The person replaces a working key. A new key the service refuses (403) changes nothing: the old key still answers, and a schedule that needs it stays active. A working one replaces it in place.',
+};
 const inspected = (code: string, why: string): Expectation => ({ outcome: 'inspected', code, why });
 /** Admin shows no inspection until U7d's Detected labels. */
 const INSPECT_TODAY = { admin: 'unsupported', slack: 'pass', mcp: 'pass' } as const;
@@ -320,6 +324,20 @@ export const SCENARIOS: Scenario[] = [
     auth: { kind: 'header', header: 'x-api-key', key }, inspect: 'revoked_later',
     expected: REVOKED_LATER, expectedAt: SAVED_AT_DOOR,
     today: { admin: 'n/a', slack: 'pass', mcp: 'pass' },
+  },
+
+  // A working key replaced in place, from each door.
+  {
+    id: 'rest-key-rotated', title: 'REST, bearer key replaced while it works', kind: 'api', prefix: '/rest/revocable/v1', checkPath: '/rest/revocable/v1/me', methods: [...READ],
+    auth: { kind: 'bearer', key }, inspect: 'rotated',
+    expected: ROTATED,
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'mcp-key-rotated', title: 'MCP, bearer key replaced while it works', kind: 'mcp', path: '/mcp/revocable', transport: 'streamable-http',
+    auth: { kind: 'bearer', key }, inspect: 'rotated',
+    expected: ROTATED,
+    today: { admin: 'pass', slack: 'partial', mcp: 'pass' },
   },
 
   // inspect_connection: what is at a URL, before anyone is asked for a key.

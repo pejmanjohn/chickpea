@@ -16,10 +16,11 @@ import {
 } from './setup-routes.ts';
 import type { ManagementSetupRecord } from './types.ts';
 
+/** `kept`: the connection had a working key, and keeps it. */
 export type SlackFormKeyOutcome =
   | { kind: 'saved'; check: SavedKeyCheck }
-  | { kind: 'rejected'; host: string; reason: ConnectionReason }
-  | { kind: 'unconfirmed'; host: string; check: Exclude<SavedKeyCheck, 'ok'>; reason: ConnectionReason }
+  | { kind: 'rejected'; host: string; reason: ConnectionReason; kept: boolean }
+  | { kind: 'unconfirmed'; host: string; check: Exclude<SavedKeyCheck, 'ok'>; reason: ConnectionReason; kept: boolean }
   | { kind: 'target_changed' }
   | { kind: 'expired' }
   | { kind: 'access_lost' }
@@ -57,9 +58,11 @@ export async function saveSlackFormKey(input: {
   try {
     result = await completeFormAction(setup, { [field]: input.key }, dependencies, input.options ?? {}, now());
   } catch (error) {
-    if (error instanceof SetupKeyRejectedError) return { kind: 'rejected', host: error.host, reason: error.reason };
+    if (error instanceof SetupKeyRejectedError) {
+      return { kind: 'rejected', host: error.host, reason: error.reason, kept: error.kept };
+    }
     if (error instanceof SetupKeyUnconfirmedError) {
-      return { kind: 'unconfirmed', host: error.host, check: error.check, reason: error.reason };
+      return { kind: 'unconfirmed', host: error.host, check: error.check, reason: error.reason, kept: error.kept };
     }
     return safeFailureCode(error) === 'target_changed' ? { kind: 'target_changed' } : { kind: 'not_saved' };
   }

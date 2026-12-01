@@ -2501,10 +2501,9 @@ export class WorkspaceManagementService {
   /**
    * Checks a key against one of an Agent's API connections and saves it, as
    * the setup page does. It is a tool, not an operation, so the key never
-   * enters an operation record. From Slack the requester must have typed
-   * the key and every URL it goes to in their own current message, or, once
-   * they approved this connection, typed the key in their current message or
-   * in the message that proposed it; a saved key is never replaced.
+   * enters an operation record. From Slack the requester must have typed the
+   * key in their own current message (pastedKeyRefusal). A connection that
+   * already has a working key keeps it unless the new one answers 2xx.
    */
   async saveConnectionKey(
     context: ApplyWorkspaceChangesInput['context'],
@@ -2532,16 +2531,8 @@ export class WorkspaceManagementService {
       throw new ManagementError('invalid_request', BASIC_USERNAME_COLON_REFUSAL.save);
     }
     if (actor.origin.kind === 'slack') {
-      if (account.lifecycle === 'ready') {
-        throw new ManagementError(
-          'invalid_request',
-          'Nothing was saved: this connection already has a saved key, and only Admin can replace it from Slack. Ask the person to replace the key on the Agent\'s page in Admin.',
-        );
-      }
-      const refusal = slackPastedKeyRefusal(actor, connectionUrlPrefixes(policy), key);
-      if (refusal && !(await this.keyFromApprovedConnection(actor, agent.id, keyed, key))) {
-        throw new ManagementError('invalid_request', SAVE_KEY_REFUSALS[refusal.reason](refusal.untyped));
-      }
+      const refusal = await this.pastedKeyRefusal(actor, agent.id, keyed, connectionUrlPrefixes(policy), key);
+      if (refusal) throw new ManagementError('invalid_request', SAVE_KEY_REFUSALS[refusal.reason](refusal.untyped));
     }
     if (!this.stores.saveConnectionKey) {
       throw new ManagementError('invalid_request', 'Saving a connection key is unavailable.');
@@ -2566,7 +2557,7 @@ export class WorkspaceManagementService {
       throw setup
         ? new ConnectionKeyRefusedError(error.check, setup.kind === 'link'
           ? { url: setup.url, pastedInChat: actor.origin.kind === 'slack' }
-          : { form: true })
+          : { form: true }, error.kept)
         : error;
     }
     return {
@@ -2726,10 +2717,8 @@ export class WorkspaceManagementService {
       return { scope, authShape, credential: { kind: 'saved', within } };
     }
     if (actor.origin.kind === 'slack') {
-      const refusal = slackPastedKeyRefusal(actor, connectionUrlPrefixes(scope), key);
-      if (refusal && !(await this.keyFromApprovedConnection(actor, agent.id, keyed, key))) {
-        throw new ManagementError('invalid_request', TRY_KEY_REFUSALS[refusal.reason](refusal.untyped));
-      }
+      const refusal = await this.pastedKeyRefusal(actor, agent.id, keyed, connectionUrlPrefixes(scope), key);
+      if (refusal) throw new ManagementError('invalid_request', TRY_KEY_REFUSALS[refusal.reason](refusal.untyped));
     }
     return { scope, authShape, credential: { kind: 'key', key, within } };
   }
@@ -2775,6 +2764,33 @@ export class WorkspaceManagementService {
       throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
     }
     return { connectionId, entry, policy };
+  }
+
+  /**
+   * Why Slack refuses a key pasted for one of the Agent's API connections, or
+   * undefined when it admits it. The key is always one the requester typed in
+   * their own current message. A connection still waiting for its first key
+   * also needs every URL it goes to typed beside it, or the requester's recent
+   * approval of the connection (keyFromApprovedConnection). A ready
+   * connection's URLs are where its working key already goes, so a key that
+   * replaces it needs only to be typed; it never leaves those URLs. As for an
+   * approved connection, a message that names another service's URL is about
+   * that service's key, so its key is not this connection's.
+   */
+  private async pastedKeyRefusal(
+    actor: LiveManagementActor,
+    agentId: string,
+    keyed: KeyedApiConnection,
+    urls: readonly string[],
+    key: string,
+  ): Promise<PastedKeyRefusal | undefined> {
+    const refusal = slackPastedKeyRefusal(actor, urls, key);
+    if (!refusal) return undefined;
+    if (refusal.reason === 'urls_not_typed' && keyed.entry.account.lifecycle === 'ready') {
+      const current = requestAddressedHere(actor);
+      return current !== undefined && keyTypedForApprovedConnection(current, key, keyed.policy) ? undefined : refusal;
+    }
+    return await this.keyFromApprovedConnection(actor, agentId, keyed, key) ? undefined : refusal;
   }
 
   /**
@@ -6437,7 +6453,9 @@ export class WorkspaceManagementService {
       return {
         actor,
         operation,
-        credentialReplacement: setup.target.replacement,
+        ...(setup.target.replacement
+          ? { credentialReplacement: checksKeyBeforeReplacing(setup.action) ? 'checked_key' as const : 'credential' as const }
+          : {}),
         ...(operation.target.kind === 'provider_credential'
           ? { adminRequired: true }
           : { agentEditable: true }),
@@ -9686,6 +9704,14 @@ function memoryMutation(memory: AgentMemory, inverse?: ManagementOperation): Imm
 /** A reissued setup is the link the person asked for, never the form again. */
 function linkSetupTarget({ form: _form, ...target }: ManagementSetupTarget): ManagementSetupTarget {
   return target;
+}
+
+/**
+ * A connection's key page and Add key form check a new key before it replaces
+ * a working one, and save nothing when it fails (completeFormAction).
+ */
+function checksKeyBeforeReplacing(action: ManagementSetupRecord['action']): boolean {
+  return action === 'api_credential' || action === 'mcp_credentials';
 }
 
 /**

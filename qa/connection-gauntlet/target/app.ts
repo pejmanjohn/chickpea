@@ -120,11 +120,15 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     })));
   });
   app.all('/mcp/injected', (c) => streamable(c, INJECTED_TOOLS));
-  // `key` works until /control/revoke revokes it; `rotatedKey` always works.
+  // `key` works until /control/revoke revokes it; `rotatedKey` always works; `limitedKey` lacks a scope.
   const revocable = async (c: Context, header: 'authorization' | 'x-api-key') => {
     const sent = header === 'authorization'
       ? /^Bearer (.+)$/.exec(c.req.header('authorization') ?? '')?.[1]
       : c.req.header('x-api-key');
+    if (sent === GAUNTLET.limitedKey) {
+      return c.json({ error: 'insufficient_scope', message: `This key lacks the ${REQUIRED_SCOPE} scope.` }, 403,
+        { 'www-authenticate': `Bearer error="insufficient_scope", scope="${REQUIRED_SCOPE}"` });
+    }
     return sent === GAUNTLET.rotatedKey || (sent === GAUNTLET.key && !await state.keyRevoked())
       ? undefined
       : unauthorized(c, 'This key was revoked or is not valid.');

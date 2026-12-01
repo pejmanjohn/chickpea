@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 7 | 8 | 6 | 18 | 0 | 5 |
-| slack | 27 | 2 | 8 | 5 | 0 | 2 |
-| mcp | 30 | 3 | 6 | 5 | 0 | 0 |
-| all | 64 | 13 | 20 | 28 | 0 | 7 |
+| admin | 9 | 8 | 6 | 18 | 0 | 5 |
+| slack | 28 | 3 | 8 | 5 | 0 | 2 |
+| mcp | 32 | 3 | 6 | 5 | 0 | 0 |
+| all | 69 | 14 | 20 | 28 | 0 | 7 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -101,6 +101,12 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-header-key-revoked-later | admin | n/a | unsupported | - | Admin's custom MCP form has no header field; only OAuth, Bearer token or None (assets/admin-ui/admin.js). |
 | mcp-header-key-revoked-later | slack | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
 | mcp-header-key-revoked-later | mcp | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
+| rest-key-rotated | admin | pass | connected | rotated_in_place | Refused key: "gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Your current key is still in use." The old key still answers and the schedule stayed active. Working key: "gauntlet.chickpea-qa.example has nothing at the address Chickpea checked, so the check says nothing about the key. Your current key is still in use. Address to check /rest/revocable/v1/me: (Admin replaced it.)" The connection is ready, the schedule active, and the new key answers. |
+| rest-key-rotated | slack | pass | connected | rotated_in_place | Refused key: "Nothing was saved: the connection keeps its current key. https://gauntlet.chickpea-qa.example/rest/revocable/v1/me answered HTTP 403. gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read." The old key still answers and the schedule stayed active. Working key: "(save_connection_key replaced it.)" The connection is ready, the schedule active, and the new key answers. |
+| rest-key-rotated | mcp | pass | connected | rotated_in_place | Refused key: "gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again. Your current key is still in use." The old key still answers and the schedule stayed active. Working key: "Key saved. Chickpea checked it, and it works. You can close this window." The connection is ready, the schedule active, and the new key answers. |
+| mcp-key-rotated | admin | pass | connected | rotated_in_place | Refused key: "gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Your current key is still in use." The old key still answers and the schedule stayed active. Working key: "(Admin replaced it.)" The connection is ready, the schedule active, and the new key answers. |
+| mcp-key-rotated | slack | partial | connected | rotated_in_place | Refused key: "(Replace key form: not saved, not_saved.)" The old key still answers and the schedule stayed active. Working key: "(Replace key form: replaced.)" The connection is ready, the schedule active, and the new key answers. |
+| mcp-key-rotated | mcp | pass | connected | rotated_in_place | Refused key: "gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again. Your current key is still in use." The old key still answers and the schedule stayed active. Working key: "Key saved. Chickpea checked it, and it works. You can close this window." The connection is ready, the schedule active, and the new key answers. |
 | inspect-mcp-open | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
 | inspect-mcp-open | slack | pass | inspected | mcp/streamable-http/none | (inspect_connection: mcp/streamable-http/none. 2 tools listed without a key.) |
 | inspect-mcp-open | mcp | pass | inspected | mcp/streamable-http/none | (inspect_connection: mcp/streamable-http/none. 2 tools listed without a key.) |

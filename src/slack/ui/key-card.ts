@@ -17,9 +17,13 @@ export type KeyRowState =
   | { is: 'checking'; since: number }
   | { is: 'added' }
   | { is: 'added_warning'; check: KeyWarning }
-  | { is: 'rejected' }
-  /** Checked at the connection's bare prefix with no 2xx: not saved, and the Agent asks again with a read path. */
-  | { is: 'unconfirmed' }
+  /** `kept`: the connection kept the working key it had. */
+  | { is: 'rejected'; kept?: true }
+  /**
+   * No 2xx where a key needs one, at the connection's bare prefix or in place
+   * of a working key: not saved, and the Agent asks again with a read path.
+   */
+  | { is: 'unconfirmed'; kept?: true }
   | { is: 'expired' }
   | { is: 'superseded' };
 
@@ -30,6 +34,8 @@ export interface KeyRow {
   label: string;
   destinations: string[];
   state: KeyRowState;
+  /** The connection had a working key when the card was posted, which a new key replaces only once its check passes. */
+  replaces?: true;
 }
 
 export interface KeyCardSpec {
@@ -43,7 +49,7 @@ export type KeyUnsaved = 'rejected' | 'unconfirmed' | 'changed' | 'expired' | 'e
 export type KeyRowEvent =
   | { kind: 'check'; at: number }
   | { kind: 'saved'; check: SavedKeyCheck }
-  | { kind: 'unsaved'; because: KeyUnsaved }
+  | { kind: 'unsaved'; because: KeyUnsaved; kept?: boolean }
   | { kind: 'expired'; at: number }
   | { kind: 'superseded'; at: number };
 
@@ -78,8 +84,11 @@ export function keyRowTransition(state: KeyRowState, event: KeyRowEvent): KeyRow
     case 'saved':
       if (state.is !== 'checking') return undefined;
       return event.check === 'ok' ? { is: 'added' } : { is: 'added_warning', check: event.check };
-    case 'unsaved':
-      return state.is === 'checking' ? UNSAVED[event.because] : undefined;
+    case 'unsaved': {
+      if (state.is !== 'checking') return undefined;
+      const next = UNSAVED[event.because];
+      return event.kept && (next.is === 'rejected' || next.is === 'unconfirmed') ? { ...next, kept: true } : next;
+    }
     case 'expired':
     case 'superseded':
       return keyRowFinal(state) || checkingFresh(state, event.at) ? undefined : { is: event.kind };
@@ -141,8 +150,16 @@ function agent(spec: KeyCardSpec): string {
 }
 
 function needs(row: KeyRow): string {
-  return row.kind === 'mcp_credentials' ? 'needs an access token' : 'needs an API key';
+  const what = row.kind === 'mcp_credentials' ? 'access token' : 'API key';
+  return row.replaces ? `needs a new ${what}` : `needs an ${what}`;
 }
+
+/** What a key that wasn't saved left: the working key it would have replaced. */
+function keptLine(state: KeyRowState): string {
+  return 'kept' in state && state.kept ? ` ${CURRENT_KEY_KEPT}` : '';
+}
+
+const CURRENT_KEY_KEPT = 'The current key is still in use.';
 
 /** The card's blocks mark up names and outcomes; its message text, which notifications and search read, does not. */
 interface LineStyle {
@@ -161,13 +178,13 @@ function statusLine(spec: KeyCardSpec, row: KeyRow, requester: string, style = I
     case 'checking':
       return `Checking the key with ${host}…`;
     case 'added':
-      return `${style.icon(':white_check_mark:')}${requester} added the ${style.label(row)} key.`;
+      return `${style.icon(':white_check_mark:')}${requester} ${row.replaces ? 'replaced' : 'added'} the ${style.label(row)} key.`;
     case 'added_warning':
-      return `${style.icon(':white_check_mark:')}${requester} added the ${style.label(row)} key. ${WARNING[row.state.check]}.`;
+      return `${style.icon(':white_check_mark:')}${requester} ${row.replaces ? 'replaced' : 'added'} the ${style.label(row)} key. ${WARNING[row.state.check]}.`;
     case 'rejected':
-      return `${style.icon(':x:')}${host} rejected that key, so it wasn't saved.`;
+      return `${style.icon(':x:')}${host} rejected that key, so it wasn't saved.${keptLine(row.state)}`;
     case 'unconfirmed':
-      return `${host} didn't confirm that key, so it wasn't saved.`;
+      return `${host} didn't confirm that key, so it wasn't saved.${keptLine(row.state)}`;
     case 'expired':
       return `This key request expired. Ask ${agent(spec)} for a new one.`;
     case 'superseded':
@@ -181,7 +198,7 @@ function statusLine(spec: KeyCardSpec, row: KeyRow, requester: string, style = I
  */
 function rowButton(record: UiSurfaceRecord, row: KeyRow, index: number): Block | undefined {
   if (keyRowFinal(row.state)) return undefined;
-  const text = row.state.is === 'waiting' ? 'Add key' : 'Try again';
+  const text = row.state.is !== 'waiting' ? 'Try again' : row.replaces ? 'Replace key' : 'Add key';
   return {
     type: 'button',
     action_id: uiActionId('host', 'key_add', index),
@@ -341,11 +358,12 @@ export function keyNotSavedNotice(card: UiSurfaceRecord & { spec: KeyCardSpec })
 }
 
 /** The setup's notice, which the thread shows if the Agent's wake fails before it replies. */
-export function keyUnsavedNotice(row: KeyRow, finding: 'rejected' | 'unconfirmed'): string {
+export function keyUnsavedNotice(row: KeyRow, finding: 'rejected' | 'unconfirmed', kept = false): string {
   const host = escapeMrkdwn(keyHost(row));
-  return finding === 'rejected'
+  const unsaved = finding === 'rejected'
     ? `${host} rejected the key for ${name(row)}, so it wasn't saved.`
     : `${host} didn't confirm the key for ${name(row)}, so it wasn't saved.`;
+  return kept ? `${unsaved} ${CURRENT_KEY_KEPT}` : unsaved;
 }
 
 export interface KeyFormMetadata {
@@ -388,12 +406,15 @@ export function keyModalView(input: {
       setupOperationId: row.setupOperationId,
       binding: target.binding,
     }),
-    title: plain(mcp ? 'Add access token' : 'Add API key', 24),
+    title: plain(`${row.replaces ? 'Replace' : 'Add'} ${mcp ? 'access token' : 'API key'}`, 24),
     submit: plain('Save key', 24),
     close: plain('Cancel', 24),
     blocks: [
       { type: 'section', text: mrkdwn(`${label(row)} for ${name}`) },
       { type: 'context', elements: [mrkdwn(`Sent only to ${sentTo.join(', ')}`)] },
+      ...(row.replaces
+        ? [{ type: 'context', elements: [mrkdwn('Chickpea checks the new key before it replaces the current one. If the check fails, nothing changes.')] }]
+        : []),
       {
         type: 'input',
         block_id: keyFieldBlockId(card.id),

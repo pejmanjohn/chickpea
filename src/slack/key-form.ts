@@ -422,7 +422,7 @@ export async function saveKeyFromForm(context: KeyFormContext, submission: Slack
   emitKeyForm('checked', outcome.kind === 'saved' ? `saved_${outcome.check}` : outcome.kind);
   const settled = await transitionRow(state, found.id, metadata.setupOperationId, outcome.kind === 'saved'
     ? { kind: 'saved', check: outcome.check }
-    : { kind: 'unsaved', because: SAVE_EVENT[outcome.kind] });
+    : { kind: 'unsaved', because: SAVE_EVENT[outcome.kind], kept: 'kept' in outcome && outcome.kept });
   const card = settled.card ?? checking.card;
   await redraw(context.slack, card);
   if (outcome.kind === 'saved') {
@@ -459,7 +459,7 @@ async function wakeOnUnsavedKey(
       ...(setup.origin.conversationKind ? { conversationKind: setup.origin.conversationKind } : {}),
       note: setupKeyUnsavedNote({ person: person?.displayName ?? 'The person', connector: row.label, host, finding }),
     },
-    notice: keyUnsavedNotice(row, finding.kind),
+    notice: keyUnsavedNotice(row, finding.kind, finding.kept),
   }).catch(() => {
     console.warn('[chickpea] Slack key form could not wake the Agent');
   });
@@ -519,6 +519,7 @@ async function postKeyCard(input: Omit<KeyCardDelivery, 'state' | 'management'> 
       label: setup.target.targetLabel,
       destinations: target.destinations,
       state: { is: 'waiting' },
+      ...(setup.target.replacement ? { replaces: true as const } : {}),
     }];
   });
   if (rows.length === 0) return;
@@ -559,13 +560,14 @@ async function postKeyCard(input: Omit<KeyCardDelivery, 'state' | 'management'> 
 
 /** The Agent's wake note: what Chickpea's check found, the reason's next step, and what this form allows. */
 function setupKeyUnsavedNote(input: { person: string; connector: string; host: string; finding: KeyFinding }): string {
-  const { person, connector, host, finding: { reason } } = input;
+  const { person, connector, host, finding: { reason, kept } } = input;
   const gave = `Chickpea note, not typed by ${person}: ${person} gave a key for ${connector} with Chickpea's Add key form in Slack`;
   const got = reason.evidence.status === undefined ? '' : ` and got HTTP ${reason.evidence.status}`;
   const nextStep = `Next step: ${reason.nextStep}`;
+  const unsaved = kept ? 'nothing was saved: the connection keeps its current key' : 'nothing was saved';
   if (input.finding.kind === 'rejected') {
     return [
-      `${gave}, and nothing was saved. Chickpea checked it with one request to ${host}${got}: ${reason.summary}`,
+      `${gave}, and ${unsaved}. Chickpea checked it with one request to ${host}${got}: ${reason.summary}`,
       nextStep,
       reason.code === 'key_rejected'
         ? `The form offers Try again. Reply here in one or two sentences: what usually causes this for ${connector}, and where they get a working key. Do not request another setup, and never ask them to paste a key here.`
@@ -574,9 +576,10 @@ function setupKeyUnsavedNote(input: { person: string; connector: string; host: s
             : 'The form offers Try again.'} Reply here in one or two sentences with why the key did not work and what happens next, and never ask them to paste a key here.`,
     ].join('\n\n');
   }
+  const where = kept ? host : `the connection's base path at ${host}`;
   return [
-    `${gave}. Chickpea checked it with one request to the connection's base path at ${host}${got}: ${reason.summary} It could not confirm the key, so nothing was saved, and the form is closed.`,
+    `${gave}. Chickpea checked it with one request to ${where}${got}: ${reason.summary} It could not confirm the key, so ${unsaved}, and the form is closed.`,
     nextStep,
-    `To try again, call request_setup for ${connector} again with path set to a read endpoint inside the connection that a working key can read, such as a list endpoint, never the bare prefix. Chickpea then posts a new Add key button: tell the person in one sentence to use it, and never ask them to paste a key here.`,
+    `To try again, call request_setup for ${connector} again with path set to a read endpoint inside the connection that a working key can read, such as a list endpoint, never the bare prefix. Chickpea then posts a new ${kept ? 'Replace key' : 'Add key'} button: tell the person in one sentence to use it, and never ask them to paste a key here.`,
   ].join('\n\n');
 }

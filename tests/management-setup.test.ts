@@ -24,7 +24,7 @@ import type {
   ConnectionAccountPolicy,
 } from '../src/config/types.ts';
 import { resolveEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
-import { ConnectionAccountService } from '../src/connections/store.ts';
+import { ConnectionAccountService, demoteConnectionAccount } from '../src/connections/store.ts';
 import type { IdentityResolution } from '../src/identity/types.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import {
@@ -141,6 +141,11 @@ async function seedConnection(
   });
   assert.equal(account.lifecycle, 'pending');
   return account;
+}
+
+/** Whether a request carries a key these tests issued, not the random key a replacement check sends to see it refused. */
+function issuedKey(request: StubbedRequest): boolean {
+  return /^Bearer sk-/.test(request.headers.get('authorization') ?? '');
 }
 
 async function currentAccount(config: SqliteConfigStore, account: ConnectionAccount): Promise<ConnectionAccount> {
@@ -2077,10 +2082,12 @@ test('the read endpoint a setup link checked becomes the connection\'s check, wh
     const again = reissued.outcomes[0]!.setupOperationId!;
     const cookie = await claimSetup(f.app, again);
     const replaced = await withConnectionNetwork(
-      (request) => new URL(request.url).pathname === '/v1/tasks' ? Response.json({ tasks: [] }) : new Response(null, { status: 404 }),
+      (request) => !issuedKey(request) ? new Response(null, { status: 401 })
+        : new URL(request.url).pathname === '/v1/tasks' ? Response.json({ tasks: [] }) : new Response(null, { status: 404 }),
       async (requests) => {
         const response = await postSetupForm(f.app, again, 'complete', cookie, { credential: 'sk-second' });
-        assert.deepEqual(requests.map(({ url }) => url), ['https://api.example.com/v1/tasks']);
+        // A replacement also checks that the address refuses a key that cannot work.
+        assert.deepEqual(requests.map(({ url }) => url), ['https://api.example.com/v1/tasks', 'https://api.example.com/v1/tasks']);
         return response;
       },
     );
@@ -2091,6 +2098,7 @@ test('the read endpoint a setup link checked becomes the connection\'s check, wh
 });
 
 // Defect caught: a mistyped checkPath that answers 404 saved as the connection's check, so every later check reads "path not found".
+// R1: on a connection whose key works, the 404 also leaves the key; once the key stopped working, the typed key saves.
 test('a link\'s read endpoint the API has nothing at is never stored, and never replaces the check a connection has', async () => {
   const f = await claimedTasksSetup('setup-key-missing-check', '/v1/tasks');
   const tasksOnly = (request: { url: string }) =>
@@ -2103,26 +2111,37 @@ test('a link\'s read endpoint the API has nothing at is never stored, and never 
     await withConnectionNetwork(tasksOnly, async () => postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-first' }));
     assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/tasks' });
 
-    (f.service as unknown as { randomId: () => string }).randomId = () => 'setup-key-missing-check-again';
-    const reissued = await f.service.applyWorkspaceChanges({
-      context: {
-        userId: f.owner.user.id,
-        membershipId: f.owner.membership.id,
-        organizationId: f.owner.membership.organizationId,
-        origin: { kind: 'mcp', clientId: 'codex' },
-      },
-      idempotencyKey: 'mistyped-tasks-path',
-      operations: [{
-        itemId: 'setup', kind: 'request_setup',
-        target: { kind: 'api_connection', agentId: f.agent.id, connectionId: 'tasks', path: '/v1/taks' },
-      }],
-    });
-    requireMutationResult(reissued);
-    const again = reissued.outcomes[0]!.setupOperationId!;
-    const saved = await withConnectionNetwork(tasksOnly, async () =>
-      postSetupForm(f.app, again, 'complete', await claimSetup(f.app, again), { credential: 'sk-second' }));
-    assert.equal(saved.headers.get('location'), `/setup/${again}?check=path_not_found`, 'the person typed the key, so it is saved');
-    assert.equal(await storedSecret(f.settings, f.tasks), 'sk-second');
+    const mistyped = async (suffix: string, credential: string) => {
+      (f.service as unknown as { randomId: () => string }).randomId = () => `setup-key-missing-check-${suffix}`;
+      const reissued = await f.service.applyWorkspaceChanges({
+        context: {
+          userId: f.owner.user.id,
+          membershipId: f.owner.membership.id,
+          organizationId: f.owner.membership.organizationId,
+          origin: { kind: 'mcp', clientId: 'codex' },
+        },
+        idempotencyKey: `mistyped-tasks-path-${suffix}`,
+        operations: [{
+          itemId: 'setup', kind: 'request_setup',
+          target: { kind: 'api_connection', agentId: f.agent.id, connectionId: 'tasks', path: '/v1/taks' },
+        }],
+      });
+      requireMutationResult(reissued);
+      const again = reissued.outcomes[0]!.setupOperationId!;
+      const response = await withConnectionNetwork(tasksOnly, async () =>
+        postSetupForm(f.app, again, 'complete', await claimSetup(f.app, again), { credential }));
+      return { again, response };
+    };
+    const kept = await mistyped('again', 'sk-second');
+    assert.equal(kept.response.status, 422, 'a working key is replaced only by one whose check answers 2xx');
+    assert.equal(await storedSecret(f.settings, f.tasks), 'sk-first');
+    assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/tasks' }, 'the check that works stays');
+
+    await demoteConnectionAccount(f.config, await currentAccount(f.config, f.tasks));
+    const saved = await mistyped('third', 'sk-third');
+    assert.equal(saved.response.headers.get('location'), `/setup/${saved.again}?check=path_not_found`,
+      'once the saved key stopped working, the person typed the key, so it is saved');
+    assert.equal(await storedSecret(f.settings, f.tasks), 'sk-third');
     assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/tasks' }, 'the check that works stays');
   } finally {
     f.close();
@@ -2132,7 +2151,8 @@ test('a link\'s read endpoint the API has nothing at is never stored, and never 
 // Defect caught: a mistyped checkPath an API answers 403, 405 or 5xx for replacing the read path the connection checks.
 test('a link\'s read endpoint that does not answer 2xx is stored only while the connection checks no read path', async () => {
   const f = await claimedTasksSetup('setup-key-unproven-check', '/v1/me');
-  const answers = (statuses: Record<string, number>) => (request: { url: string }) => {
+  const answers = (statuses: Record<string, number>) => (request: StubbedRequest) => {
+    if (!issuedKey(request)) return new Response(null, { status: 401 });
     const status = statuses[new URL(request.url).pathname] ?? 404;
     return status === 200 ? Response.json({ tasks: [] }) : new Response(null, { status });
   };
@@ -2140,8 +2160,8 @@ test('a link\'s read endpoint that does not answer 2xx is stored only while the 
     const { policy } = await currentAccount(f.config, f.tasks);
     return policy.kind === 'api' ? policy.checkRequest : undefined;
   };
-  const relink = async (path: string) => {
-    (f.service as unknown as { randomId: () => string }).randomId = () => `setup-key-unproven-check${path.replaceAll('/', '-')}`;
+  const relink = async (path: string, attempt = '') => {
+    (f.service as unknown as { randomId: () => string }).randomId = () => `setup-key-unproven-check${path.replaceAll('/', '-')}${attempt}`;
     const reissued = await f.service.applyWorkspaceChanges({
       context: {
         userId: f.owner.user.id,
@@ -2149,7 +2169,7 @@ test('a link\'s read endpoint that does not answer 2xx is stored only while the 
         organizationId: f.owner.membership.organizationId,
         origin: { kind: 'mcp', clientId: 'codex' },
       },
-      idempotencyKey: `relink${path}`,
+      idempotencyKey: `relink${path}${attempt}`,
       operations: [{
         itemId: 'setup', kind: 'request_setup',
         target: { kind: 'api_connection', agentId: f.agent.id, connectionId: 'tasks', path },
@@ -2171,7 +2191,15 @@ test('a link\'s read endpoint that does not answer 2xx is stored only while the 
     assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/tasks' }, 'a path that answers 2xx replaces the check');
 
     for (const [path, status] of [['/v1/tasks/new', 405], ['/v1/taks', 403], ['/v1/busy', 503]] as const) {
-      const link = await relink(path);
+      const before = await storedSecret(f.settings, f.tasks);
+      const working = await relink(path);
+      const kept = await withConnectionNetwork(answers({ '/v1/tasks': 200, [path]: status }), async () =>
+        postSetupForm(f.app, working.again, 'complete', working.cookie, { credential: `sk-kept-${status}` }));
+      assert.equal(kept.status, 422, `${path}: a working key is replaced only by one whose check answers 2xx`);
+      assert.equal(await storedSecret(f.settings, f.tasks), before);
+
+      await demoteConnectionAccount(f.config, await currentAccount(f.config, f.tasks));
+      const link = await relink(path, '-demoted');
       const saved = await withConnectionNetwork(answers({ '/v1/tasks': 200, [path]: status }), async () =>
         postSetupForm(f.app, link.again, 'complete', link.cookie, { credential: `sk-${status}` }));
       assert.equal(saved.status, 303, path);

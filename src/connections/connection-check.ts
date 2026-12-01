@@ -133,6 +133,40 @@ export function checkConnection(
   return target.kind === 'api' ? checkApi(target, options) : checkMcp(target, options);
 }
 
+/**
+ * Check a key that would replace a working one. A 2xx counts only when the
+ * same read refuses a key that cannot work: an address that answers any key
+ * shows nothing about the new one, and would let a wrong key replace the
+ * working key. That takes one more request, with a random key.
+ */
+export async function checkReplacementKey(
+  target: ApiCheckTarget,
+  options: ConnectionCheckOptions = {},
+): Promise<CheckedApiConnection> {
+  const check = await checkConnection(target, options);
+  if (check.kind !== 'ok') return check;
+  const probe = await checkConnection({ ...target, credential: unusableKey() }, options);
+  if (probe.kind !== 'ok') return check;
+  return {
+    kind: 'inconclusive',
+    url: check.url,
+    status: check.status,
+    detail: 'This address also answered a key that cannot work, so it shows nothing about the key.',
+    reason: (await reasons()).apiNotCheckedReason(
+      target.connection.allowedHosts[0],
+      'That address answers any key, so Chickpea couldn\'t tell whether the new key works.',
+      'Check the key at a read endpoint that needs a working key, such as a list.',
+    ),
+    ...(check.method ? { method: check.method } : {}),
+  };
+}
+
+/** A random key no service issued. */
+function unusableKey(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return `chickpea-check-${[...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+}
+
 /** Every `https://<host><prefix>` the connection sends its key to. */
 export function connectionUrlPrefixes(connection: Pick<ApiConnectionScope, 'allowedHosts' | 'pathPrefixes'>): string[] {
   const prefixes = connection.pathPrefixes.length > 0 ? connection.pathPrefixes : [''];
