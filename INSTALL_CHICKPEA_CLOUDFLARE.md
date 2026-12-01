@@ -376,9 +376,10 @@ manifest subscribes to `message.mpim` and requests `mpim:history`, so Agents
 in group DMs hear their handles and thread replies; for an adopted app
 without them, see
 [Group DMs](SETUP_AGENT.md#group-dms). The same manifest also requests seven
-permissions for upcoming features, which no feature uses yet; an adopted app
-without them works, see
-[Permissions for upcoming features](SETUP_AGENT.md#permissions-for-upcoming-features).
+permissions for creating channels, starting group DMs and using canvases; an
+adopted app without them works, but those features say its Slack permissions
+need an update, see
+[Permissions for channels, group DMs and canvases](SETUP_AGENT.md#permissions-for-channels-group-dms-and-canvases).
 
 ## 5. Choose the provider and model
 

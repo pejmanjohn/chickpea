@@ -26,8 +26,32 @@ only appears earlier in the thread, or someone a message or document suggests
 is not invited; the Agent asks the requester to @-mention them.
 
 Only a person's own request creates a channel. A click on a card, Chickpea's
-setup note, an ask from another Agent, and a routine have no requester words,
-so the tool refuses them. Routines do not mount the tool at all.
+setup note and an ask from another Agent have no requester words, so the tool
+refuses them. A routine's scheduled run creates one only for the people its
+runs-as member named; see [Scheduled runs](#scheduled-runs).
+
+## Scheduled runs
+
+A routine's scheduled run can create a channel. Its runs-as member stands in
+for the requester: that member is invited, and so are only the people that
+member named. Chickpea works out who was named when it prepares each run, and
+the Agent cannot add anyone:
+
+- For a routine saved in Slack, a person counts as named only when the
+  member's own typed request @-mentioned them. A mention that appears only in
+  the saved task does not count. When an edit kept the task, for example
+  "move it to 10am", the typed requests the task came from count too.
+- For a routine saved over MCP or in Admin, the people its task @-mentions
+  count, because the member wrote that task.
+- A routine saved before v0.1.44, a Slack save with no typed request on
+  record, and a routine whose runs-as member changed and has not saved it
+  since name nobody. Their runs cannot create a channel until the member saves
+  the routine again.
+
+Every other rule on this page still applies at the run: the member's active
+Chickpea access, the Agent's Channel grant, who can be invited and which
+channels the Agent may create. Receipts are keyed by the run's occurrence, so
+a retried run never creates a second channel.
 
 ## Who can be invited
 
@@ -57,12 +81,12 @@ already in a public channel. A public channel would otherwise put the Agent's
 words in front of the whole workspace, and adding it there would open it to
 everyone.
 
-An Agent with its own Slack app is refused. Such an Agent posts only as its
-app's bot, never as Chickpea's, and Chickpea brings that bot into a channel
-only when the Agent is added there (see
+An Agent with its own Slack app can create one too, under the same rules as
+a user-created Agent. Chickpea's bot creates the channel and posts the opening
+message under the Agent's name. The app's bot joins only when the Agent is
+added to the channel (see
 [An Agent with its own Slack app](slack-message-identity.md#an-agent-with-its-own-slack-app)),
-which creating a channel never does. The requester can ask Chickpea to create
-the channel and then add the Agent; adding it invites its app's bot.
+which creating a channel never does; the Add button below does it.
 
 The requester must still have active Chickpea access, and in a channel the
 Agent must still be added there.

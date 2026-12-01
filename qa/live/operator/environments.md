@@ -254,8 +254,8 @@
    mismatch refuses with `INSTALL_CONTINUATION_REQUIRED`, and the recovery is to
    prove a fresh install on a disposable target and re-record the baseline.
    An existing installation may omit whole feature scope groups (`lists:read` with
-   `lists:write`, `mpim:history`, and the seven scopes requested for upcoming
-   features as one group) and optional events (`agent_session_stopped`,
+   `lists:write`, `mpim:history`, and the seven scopes added in v0.1.44 as one
+   group) and optional events (`agent_session_stopped`,
    `message.mpim`) when its entire manifest otherwise matches; the local
    contract lists every combination, 32 today, and admits at most 256. That
    deployment preserves the baseline and still verifies the exact recorded live
