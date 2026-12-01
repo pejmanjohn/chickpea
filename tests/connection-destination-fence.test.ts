@@ -19,7 +19,7 @@ import { projectEffectiveConnectionAccounts } from '../src/connections/runtime.t
 import { ConnectionAccountService } from '../src/connections/store.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { FROZEN_MCP_SURFACE, type McpSurface } from '../src/management/mcp-v5/surface.ts';
-import { checkSavedKey } from '../src/management/saved-key-check.ts';
+import { checkedKeyShapes, checkSavedKey } from '../src/management/saved-key-check.ts';
 import { createManagementSetupRoutes } from '../src/management/setup-routes.ts';
 import { withConnectionNetwork, type StubbedRequest } from './helpers/connection-network.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
@@ -461,4 +461,29 @@ test('checkPath alone checks a catalog API connection\'s saved key, and nothing 
   assert.equal(ready.lifecycle, 'ready');
   assert.deepEqual(ready.policy.kind === 'api' ? [ready.policy.headerName, ready.policy.checkRequest] : [],
     ['X-Api-Key', { method: 'GET', path: '/v1/reports' }]);
+});
+
+// Defect caught: a saved key checked under new settings before the gate that refuses the member the edit.
+test('a saved key is never sent for a connection the actor may not change', async () => {
+  const account = {
+    id: 'connection_team', workspaceId: 'T1', revision: 3, ownerKind: 'team', createdByMembershipId: 'membership_owner',
+    providerId: 'reports', label: 'Reports', policy: { ...apiPolicy(), headerName: 'X-Api-Key' }, secretRefId: SECRET_REF,
+    lifecycle: 'ready', createdAt: 1, updatedAt: 1,
+  } as const satisfies import('../src/config/types.ts').ConnectionAccount;
+  const binding = { agentId: AGENT, connectionAccountId: account.id, providerId: 'reports', allowedCapabilities: [], enabled: true, createdAt: 1, updatedAt: 1 };
+  const sent: string[] = [];
+  const write = {
+    kind: 'update' as const, entry: { account, binding }, label: 'Reports',
+    policy: { ...account.policy, headerName: 'Authorization' }, resetCredential: false, keyShapeChanged: true,
+  };
+  const result = await checkedKeyShapes({
+    writes: [write],
+    connections: { mcpServers: [], apiConnections: [], mcp: new Map(), api: new Map([['reports', { account, binding }]]) },
+    checkPath: { connectionId: 'reports', path: '/v1/reports' },
+    check: async () => { sent.push('check'); return { kind: 'no_key' }; },
+    mayManage: () => false,
+    revisionOf: async () => account.revision,
+  });
+  assert.deepEqual(sent, [], 'no check ran');
+  assert.deepEqual(result, { writes: [write], notes: [] }, 'the write goes on to the gate that refuses it');
 });

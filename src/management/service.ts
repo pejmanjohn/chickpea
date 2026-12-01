@@ -5217,6 +5217,12 @@ export class WorkspaceManagementService {
       ...(mcpServers ? { mcpServers } : {}),
       ...(apiConnections ? { apiConnections } : {}),
     }, fence));
+    const principal = managementActorPrincipal(actor);
+    const mayManage = (account: ConnectionAccount) => canManageOwnedResource(principal, account);
+    // Refuse before any check or write what Admin would refuse the member.
+    if (planned.some((write) => write.kind !== 'create' && !mayManage(write.entry.account))) {
+      throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
+    }
     const checkSavedKey = this.stores.checkSavedConnectionKey;
     const { writes, notes } = checkSavedKey &&
         (operation.savedKeyCheckPath || planned.some((write) => write.kind === 'update' && write.keyShapeChanged))
@@ -5225,6 +5231,7 @@ export class WorkspaceManagementService {
           connections: edit.connections,
           checkPath: operation.savedKeyCheckPath,
           check: checkSavedKey,
+          mayManage,
           revisionOf: async (account) => (await this.stores.config.listConnectionAccounts(account.workspaceId))
             .find(({ id }) => id === account.id)?.revision,
         })
@@ -5234,9 +5241,8 @@ export class WorkspaceManagementService {
     if (writes.length > 0 && (!accounts || !workspaceId)) {
       throw new ManagementError('invalid_request', 'Connection changes are unavailable in this workspace.');
     }
-    const principal = managementActorPrincipal(actor);
-    // Refuse before the first write what Admin would refuse the member.
-    if (writes.some((write) => write.kind !== 'create' && !canManageOwnedResource(principal, write.entry.account))) {
+    // A check path alone adds a write for its connection, which the member must manage too.
+    if (writes.some((write) => write.kind !== 'create' && !mayManage(write.entry.account))) {
       throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
     }
     const agent = await this.updateAgent(

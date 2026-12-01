@@ -165,6 +165,8 @@ export async function checkedKeyShapes(input: {
   /** For an API connection the edit names, a read endpoint to check its saved key at. */
   checkPath: { connectionId: string; path: string } | undefined;
   check: (input: SavedKeyCheckInput) => Promise<SavedKeyCheckResult>;
+  /** Whether the actor may change this account; a saved key it may not is never sent for it. */
+  mayManage: (account: ConnectionAccount) => boolean;
   /** The account's revision as it is now, so every request is fenced on the one this check read. */
   revisionOf: (account: ConnectionAccount) => Promise<number | undefined>;
 }): Promise<{ writes: Array<AgentConnectionWrite & { promote?: true }>; notes: string[] }> {
@@ -184,7 +186,7 @@ export async function checkedKeyShapes(input: {
     : [];
   const notes: string[] = [];
   const writes = await Promise.all([...input.writes, ...recheck].map(async (write): Promise<AgentConnectionWrite & { promote?: true }> => {
-    if (write.kind !== 'update' || write.resetCredential) return write;
+    if (write.kind !== 'update' || write.resetCredential || !input.mayManage(write.entry.account)) return write;
     const { account, binding } = write.entry;
     const path = pathFor && pathFor.account.id === account.id ? checkPath.path : undefined;
     const hasKey = account.lifecycle !== 'revoked' && (account.lifecycle !== 'pending' || account.policy.pendingKey !== undefined);
