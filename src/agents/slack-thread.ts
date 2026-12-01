@@ -2344,10 +2344,22 @@ async function resolveRuntimePlanUploadFetch(plan: RuntimePlanV2): Promise<Conne
 
 /** connection_request for a runtime plan, resolving the plan's connections per call. */
 export function createRuntimePlanConnectionRequestTool(plan: RuntimePlanV2) {
+  const actorMembershipId = plan.actorMembershipId;
   return createConnectionRequestTool({
     agentId: plan.agentId,
     resolveAccess: () => resolveRuntimePlanConnectionAccess(plan, { timeoutMs: CONNECTION_REQUEST_TIMEOUT_MS }),
     ...(plan.conversation.surface === 'test' ? { readsOnly: true } : {}),
+    ...(actorMembershipId
+      ? {
+          onCredentialRejected: async (connectionAccountId: string) =>
+            (await import('../connections/connection-health.ts')).noteForRejectedCredential({
+              workspaceId: plan.conversation.workspaceId,
+              agentId: plan.agentId,
+              actorMembershipId,
+              connectionAccountId,
+            }, await resolveAgentPlatformEnv()),
+        }
+      : {}),
   });
 }
 
