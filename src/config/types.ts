@@ -812,6 +812,17 @@ export interface RecentSlackAgentReply {
 export type ConnectionAccountOwnerKind = 'team' | 'member';
 export type ConnectionAccountLifecycle = 'pending' | 'ready' | 'needs_attention' | 'revoked';
 
+/**
+ * The one request that shows an API connection's key works: a read on the
+ * connection's first host. A check sends it only while it still fits the
+ * connection (connections/connection-check.ts).
+ */
+export interface ApiConnectionCheckRequest {
+  method: 'GET' | 'HEAD';
+  /** A path on the connection's first host, starting with `/`. */
+  path: string;
+}
+
 /** Non-secret API policy owned by one Agent-scoped connection account. */
 export interface ConnectionAccountApiPolicy {
   kind: 'api';
@@ -829,6 +840,12 @@ export interface ConnectionAccountApiPolicy {
   presetId?: string;
   /** Plain-text notes on using this connection, which the Agent that owns it reads as a skill. */
   guide?: string;
+  /**
+   * Server-owned: the path a saved key was last checked against, which every
+   * later check without its own path sends. Absent on connections saved before
+   * it existed, which are checked at their first host and path prefix.
+   */
+  checkRequest?: ApiConnectionCheckRequest;
 }
 
 /** Non-secret MCP policy owned by one Agent-scoped connection account. */

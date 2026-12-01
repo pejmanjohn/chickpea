@@ -11,7 +11,7 @@ const REMOVED_RESOURCE_URIS = [
   'chickpea://workspace',
 ];
 /** Tools only the next surface lists; a frozen deployment leaves them out. */
-const NEXT_ONLY_TOOL_NAMES = ['inspect_connection'];
+const NEXT_ONLY_TOOL_NAMES = ['test_connection', 'inspect_connection'];
 const MANAGEMENT_MCP_TOOL_NAMES = [
   'get_account',
   'get_workspace',
@@ -39,6 +39,7 @@ const MANAGEMENT_MCP_TOOL_NAMES = [
   'show_test_report',
   'explain_agent',
   'check_agent',
+  'test_connection',
   'create_agent',
   'update_agent',
   'update_agent_memory',
@@ -75,6 +76,7 @@ const MANAGEMENT_MCP_TOOL_NAMES = [
   'get_confirmation',
   'undo_change',
 ];
+
 
 function fetchWithDeadline(input, init = {}) {
   return fetch(input, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });

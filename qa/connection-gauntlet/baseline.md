@@ -6,8 +6,8 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 |---|---|---|---|---|---|---|
 | admin | 6 | 8 | 7 | 18 | 0 | 5 |
 | slack | 25 | 3 | 9 | 5 | 0 | 2 |
-| mcp | 27 | 5 | 7 | 5 | 0 | 0 |
-| all | 58 | 16 | 23 | 28 | 0 | 7 |
+| mcp | 28 | 4 | 7 | 5 | 0 | 0 |
+| all | 59 | 15 | 23 | 28 | 0 | 7 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -16,10 +16,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-open | mcp | pass | connected | ok | Added Gauntlet. |
 | mcp-bearer | admin | pass | connected | tools:2 | (Admin lists the tools to pick, then saves.) |
 | mcp-bearer | slack | pass | connected | ok | (Add key form: added.) |
-| mcp-bearer | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| mcp-bearer | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "Answered and listed 2 tools."] |
 | mcp-x-api-key | admin | unsupported | unsupported | - | Admin's custom MCP form has no header field; only OAuth, Bearer token or None (assets/admin-ui/admin.js). |
 | mcp-x-api-key | slack | pass | connected | ok | (Add key form: added.) |
-| mcp-x-api-key | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| mcp-x-api-key | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "Answered and listed 2 tools."] |
 | mcp-oauth-dcr | admin | pass | sign_in_ready | dcr | (Admin sends the person to https://gauntlet.chickpea-qa.example/oauth/dcr/authorize.) |
 | mcp-oauth-dcr | slack | pass | sign_in_ready | dcr | Continue to Gauntlet. Opening the secure sign-in page to finish connecting Gauntlet. |
 | mcp-oauth-dcr | mcp | pass | sign_in_ready | dcr | Continue to Gauntlet. Opening the secure sign-in page to finish connecting Gauntlet. |
@@ -55,10 +55,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-sse-only | mcp | pass | connected | ok | Added Gauntlet. |
 | rest-bearer | admin | partial | saved_unverified | path_not_found | (Admin saves it and shows no message.) |
 | rest-bearer | slack | pass | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/bearer/v1/me found ok.) |
-| rest-bearer | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| rest-bearer | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
 | rest-x-api-key | admin | partial | saved_unverified | path_not_found | (Admin saves it and shows no message.) |
 | rest-x-api-key | slack | pass | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/x-api-key/v1/me found ok.) |
-| rest-x-api-key | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| rest-x-api-key | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
 | rest-query-key | admin | unsupported | unsupported | - | Admin sends a key only in a header (assets/admin-ui/admin.js; src/config/egress.ts transforms headers only). |
 | rest-query-key | slack | unsupported | unsupported | - | A key in a query string is refused: path prefixes take no query, and egress sends keys in headers only. |
 | rest-query-key | mcp | unsupported | unsupported | - | connect_service sends a key only in a header (src/management/mcp-v5/schemas.ts). |
@@ -79,19 +79,19 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | rest-oauth-authcode | mcp | unsupported | unsupported | - | connect_service has no OAuth for a custom API. |
 | rest-graphql-post-only | admin | partial | saved_unverified | inconclusive | (Admin saves it and shows no message.) |
 | rest-graphql-post-only | slack | fail | refused | key_unconfirmed | Nothing was saved, because Chickpea could not confirm the key. This connection does not allow GET requests, so nothing was sent. Tell the person Chickpea could not confirm the key works, suggest they rotate the key at the service because they pasted it in chat, and point them to the Add key button Chickpea posts under your reply, where they add the key in a private Slack form. Never repeat the key, and never ask them to paste a key in chat. |
-| rest-graphql-post-only | mcp | partial | saved_unverified | inconclusive | Key saved. Chickpea couldn't confirm it with its check. Your Agent will use it on its next request. You can close this window. |
+| rest-graphql-post-only | mcp | partial | saved_unverified | inconclusive | Key saved. Chickpea couldn't confirm it with its check. Your Agent will use it on its next request. You can close this window. [check_agent: unknown, "The check could not tell whether it works."] |
 | rest-429 | admin | partial | saved_unverified | inconclusive | (Admin saves it and shows no message.) |
 | rest-429 | slack | fail | refused | key_unconfirmed | Nothing was saved, because Chickpea could not confirm the key. https://gauntlet.chickpea-qa.example/rest/rate-limited/v1/me answered HTTP 429. Tell the person Chickpea could not confirm the key works, suggest they rotate the key at the service because they pasted it in chat, and point them to the Add key button Chickpea posts under your reply, where they add the key in a private Slack form. Never repeat the key, and never ask them to paste a key in chat. |
-| rest-429 | mcp | partial | saved_unverified | inconclusive | Key saved. Chickpea couldn't confirm it with its check. Your Agent will use it on its next request. You can close this window. |
+| rest-429 | mcp | pass | saved_unverified | rate_limited | Key saved. The API is limiting requests right now, so Chickpea couldn't finish its check. Wait about 30 seconds before using it. Your Agent can use it after that. You can close this window. [check_agent: unknown, "The check could not tell whether it works."] |
 | rest-5xx | admin | partial | saved_unverified | unreachable | (Admin saves it and shows no message.) |
 | rest-5xx | slack | fail | refused | key_unconfirmed | Nothing was saved, because Chickpea could not confirm the key. https://gauntlet.chickpea-qa.example/rest/server-error/v1/me answered HTTP 500. Tell the person Chickpea could not confirm the key works, suggest they rotate the key at the service because they pasted it in chat, and point them to the Add key button Chickpea posts under your reply, where they add the key in a private Slack form. Never repeat the key, and never ask them to paste a key in chat. |
-| rest-5xx | mcp | pass | saved_unverified | unreachable | Key saved. Chickpea couldn't reach the API to check it. Your Agent will use it on its next request. You can close this window. |
+| rest-5xx | mcp | pass | saved_unverified | server_error | Key saved. The API had an error on its side, so Chickpea couldn't finish its check. Your Agent will use it on its next request. You can close this window. [check_agent: failing, "Chickpea could not reach the service."] |
 | rest-200-error-body | admin | fail | connected | ok | (Admin saves it and shows no message.) |
 | rest-200-error-body | slack | fail | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/error-200/v1/me found ok.) |
-| rest-200-error-body | mcp | fail | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| rest-200-error-body | mcp | fail | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
 | rest-login-page-200 | admin | fail | connected | ok | (Admin saves it and shows no message.) |
 | rest-login-page-200 | slack | fail | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/login-page/v1/me found ok.) |
-| rest-login-page-200 | mcp | fail | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| rest-login-page-200 | mcp | fail | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
 | rest-key-revoked-later | admin | n/a | saved_unverified | path_not_found | (Admin saves it and shows no message.) |
 | rest-key-revoked-later | slack | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
 | rest-key-revoked-later | mcp | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
@@ -139,7 +139,7 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | inspect-url-secret-query | mcp | pass | refused | credential_in_url | That address looks like it carries a key or token, so Chickpea didn't contact it. Ask the person for the address without the secret part; a key goes through Chickpea's setup page, never in a URL. |
 | compat-1.0-api | admin | n/a | n/a | - |   |
 | compat-1.0-api | slack | n/a | n/a | - |   |
-| compat-1.0-api | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| compat-1.0-api | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
 | compat-1.0-mcp | admin | n/a | n/a | - |   |
 | compat-1.0-mcp | slack | n/a | n/a | - |   |
-| compat-1.0-mcp | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| compat-1.0-mcp | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "Answered and listed 2 tools."] |

@@ -5386,6 +5386,17 @@
         "workspaceId": "string"
       }
     },
+    "ApiConnectionCheckRequest": {
+      "object": {
+        "method": {
+          "union": [
+            "\"GET\"",
+            "\"HEAD\""
+          ]
+        },
+        "path": "string"
+      }
+    },
     "ApiConnectionConfig": {
       "object": {
         "allowedHosts": {
@@ -6531,6 +6542,7 @@
             "\"oauth\""
           ]
         },
+        "checkRequest?": "#ApiConnectionCheckRequest",
         "guide?": "string",
         "headerName": "string",
         "headerValuePrefix?": "string",

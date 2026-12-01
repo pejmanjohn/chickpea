@@ -280,13 +280,13 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'rest-429', title: 'REST, 429 with retry-after', kind: 'api', prefix: '/rest/rate-limited/v1', checkPath: '/rest/rate-limited/v1/me', methods: [...READ],
     auth: { kind: 'bearer', key },
-    expected: { outcome: 'saved_unverified', code: 'rate_limited', says: /rate|retry|too many/i, why: 'Saved, and the person is told the service is rate-limiting and when to retry.' },
-    today: { admin: 'partial', slack: 'fail', mcp: 'partial' },
+    expected: { outcome: 'saved_unverified', code: 'rate_limited', says: /rate|retry|too many|limiting requests/i, why: 'Saved, and the person is told the service is rate-limiting and when to retry.' },
+    today: { admin: 'partial', slack: 'fail', mcp: 'pass' },
   },
   {
     id: 'rest-5xx', title: 'REST, 500 from the service', kind: 'api', prefix: '/rest/server-error/v1', checkPath: '/rest/server-error/v1/me', methods: [...READ],
     auth: { kind: 'bearer', key },
-    expected: { outcome: 'saved_unverified', code: 'unreachable', says: /error|couldn.t reach|could not reach/i, why: 'Saved, and the person is told the service had an error, so the key is unconfirmed.' },
+    expected: { outcome: 'saved_unverified', code: 'server_error', says: /error|couldn.t reach|could not reach/i, why: 'Saved, and the person is told the service had an error, so the key is unconfirmed.' },
     today: { admin: 'partial', slack: 'fail', mcp: 'pass' },
   },
   {

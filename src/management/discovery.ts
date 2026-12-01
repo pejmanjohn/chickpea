@@ -16,9 +16,11 @@ import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
 import {
+  apiCheckRequest,
   checkConnection,
   connectionCheckUrl,
   connectionHeaderCredential,
+  keyInPath,
   connectionUrlPrefixes,
   mcpCheckFailure,
   pathInsideConnection,
@@ -143,7 +145,7 @@ export async function testManagedConnection(
     } catch {
       return {
         kind: 'inconclusive',
-        url: connectionCheckUrl(policy, input.path) ?? '',
+        url: connectionCheckUrl(policy, apiCheckRequest(policy, '', input.path).path) ?? '',
         detail: 'The saved key could not be read for this check.',
       };
     }
@@ -268,10 +270,11 @@ function refusalWithSetupLink(
 /**
  * Checks a key against one of an Agent's API connections with one GET and,
  * only when the answer shows the key works (2xx), saves it the way the setup
- * page does, so the account becomes ready. Unlike the setup page, it saves
- * nothing on any other answer: a 403 can mean an invalid key, and many APIs
- * give a 404 at a bare prefix whatever the key. The
- * check and the save are fenced on the account revision the caller checked.
+ * page does, so the account becomes ready, and stores that GET as the
+ * connection's check. Unlike the setup page, it saves nothing on any other
+ * answer: a 403 can mean an invalid key, and many APIs give a 404 at a bare
+ * prefix whatever the key. The check and the save are fenced on the account
+ * revision the caller checked.
  */
 export async function saveManagedConnectionKey(
   input: SaveManagedConnectionKeyInput,
@@ -283,6 +286,13 @@ export async function saveManagedConnectionKey(
     throw new ManagementError('invalid_request', CONNECTION_CHANGED);
   }
   assertPathInsideConnection(policy, input.path);
+  // The path is stored as the connection's check, in the clear, so it never holds the key.
+  if (keyInPath(input.path, input.key)) {
+    throw new ManagementError(
+      'invalid_request',
+      'Nothing was sent or saved: path contains the key. A key goes only in the auth header; pass a path without it.',
+    );
+  }
   const credential = connectionHeaderCredential(input.key, input.authShape);
   if (input.surface === 'slack' && await keySavedOnAnotherConnection({ ...input, key: credential }, entry.account.id)) {
     throw new ManagementError(
@@ -301,12 +311,15 @@ export async function saveManagedConnectionKey(
     authorize: unchanged,
   }, input.connectionCheck);
   if (check.kind !== 'ok') throw new ConnectionKeyRefusedError(check);
+  // The path that showed the key works becomes the connection's check, which every later check without a path sends.
+  const checkKept = policy.checkRequest?.method === 'GET' && policy.checkRequest.path === input.path;
   await saveConnectionCredential({
     config: input.config,
     settings: input.settings,
     platformEnv: input.env,
     productTelemetry: input.productTelemetry,
   }, entry, credential, {
+    ...(checkKept ? {} : { changes: { policy: { ...policy, checkRequest: { method: 'GET', path: input.path } } } }),
     surface: input.surface,
     retired: async () => {
       try {

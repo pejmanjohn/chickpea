@@ -79,6 +79,9 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   // U2a: the inspect tool, and connect_service's transport for an SSE-only server.
   'inspect_connection',
   'mcpTransport',
+  // U4a: the connection test, and the check request it reports.
+  'test_connection',
+  'checkRequest',
 ];
 
 /** The first next-only name `text` mentions, if any. */
