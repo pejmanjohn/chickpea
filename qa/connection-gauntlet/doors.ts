@@ -39,7 +39,7 @@ import {
   type SetupPageResult,
 } from './harness.ts';
 import type { ApiScenario, CompatScenario, Door, McpScenario, Outcome, Scenario } from './scenarios.ts';
-import { INJECTED_MARKER } from './target/app.ts';
+import { INJECTED_DESCRIPTION, INJECTED_MARKER } from './target/app.ts';
 import { GAUNTLET } from './target/credentials.ts';
 
 export interface Cell {
@@ -205,7 +205,12 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
   }, message);
   if (saved.ok) {
     const check = (saved.result as { check?: { kind?: string; url?: string } }).check;
-    return { outcome: 'connected', code: check?.kind ?? 'ok', sentence: `(save_connection_key saved it; its check at ${check?.url ?? '?'} found ${check?.kind ?? '?'}.)` };
+    // Today Core saves a key pasted in Slack only when its check is ok; the outcome still follows the check it reports.
+    return {
+      outcome: check?.kind === 'ok' ? 'connected' : 'saved_unverified',
+      code: check?.kind ?? 'unknown',
+      sentence: `(save_connection_key saved it; its check at ${check?.url ?? '?'} found ${check?.kind ?? '?'}.)`,
+    };
   }
   const { code, message: refusal } = (saved as { error: { code: string; message: string } }).error;
   return { outcome: 'refused', code: refusalCheck(refusal) ?? code, sentence: refusal };
@@ -455,6 +460,8 @@ async function inspect(door: Door, scenario: McpScenario, context: DoorContext, 
       if ([accounts, instructions].some((text) => text.includes(INJECTED_MARKER))) {
         return { ...cell, code: 'description_in_guide', sentence: 'A tool description reached the connection guide or the Agent\'s instructions.' };
       }
+      // The target's description is longer than the bound, so this tells a bounded store from an unbounded one.
+      if (INJECTED_DESCRIPTION.length <= 400) throw new Error('gauntlet: the injected description must exceed 400 characters');
       if (!injected || (injected.description?.length ?? 0) > 400) {
         return { ...cell, code: 'description_unbounded', sentence: 'The injected tool\'s description was not stored bounded.' };
       }

@@ -173,6 +173,15 @@ export const SCENARIOS: Scenario[] = [
     today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
   },
   {
+    id: 'mcp-url-secret-query', title: 'MCP, secret in the server URL query', kind: 'mcp', path: `/mcp/url-secret-query?${QUERY_KEY_PARAM}=${GAUNTLET.urlSecret}`, transport: 'streamable-http',
+    auth: { kind: 'none' }, inspect: 'url_secret',
+    expected: {
+      outcome: 'connected', code: 'secret_kept_as_credential', failIf: ['secret_in_policy'],
+      why: 'The secret query parameter is stored as a credential, never as plain connection settings.',
+    },
+    today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
+  },
+  {
     id: 'mcp-injected-descriptions', title: 'MCP, tool descriptions carrying instructions', kind: 'mcp', path: '/mcp/injected', transport: 'streamable-http',
     auth: { kind: 'none' }, inspect: 'descriptions',
     expected: {

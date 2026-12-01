@@ -1,13 +1,13 @@
 # Connection gauntlet scoreboard
 
-Core 66967f313, target in process. Regenerate with `npm run gauntlet -- --write`; never hand-merge this file.
+Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edit or hand-merge this file.
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 6 | 8 | 6 | 6 | 0 | 2 |
-| slack | 10 | 3 | 8 | 5 | 0 | 2 |
-| mcp | 11 | 5 | 6 | 6 | 0 | 0 |
-| all | 27 | 16 | 20 | 17 | 0 | 4 |
+| admin | 6 | 8 | 7 | 6 | 0 | 2 |
+| slack | 10 | 3 | 9 | 5 | 0 | 2 |
+| mcp | 11 | 5 | 7 | 6 | 0 | 0 |
+| all | 27 | 16 | 23 | 17 | 0 | 4 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -44,6 +44,9 @@ Core 66967f313, target in process. Regenerate with `npm run gauntlet -- --write`
 | mcp-url-secret | admin | fail | connected | secret_in_policy | Admin stores the URL as typed, secret included, as plain connection settings. |
 | mcp-url-secret | slack | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
 | mcp-url-secret | mcp | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
+| mcp-url-secret-query | admin | fail | connected | secret_in_policy | Admin stores the URL as typed, secret included, as plain connection settings. |
+| mcp-url-secret-query | slack | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
+| mcp-url-secret-query | mcp | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
 | mcp-injected-descriptions | admin | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
 | mcp-injected-descriptions | slack | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
 | mcp-injected-descriptions | mcp | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |

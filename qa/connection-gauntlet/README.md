@@ -6,14 +6,14 @@ A rerunnable measuring stick for custom connections. It has three parts:
 - **A scenario manifest** (`scenarios.ts`): each thing a person or agent asks Chickpea to connect, the inputs they give, the world-class result, and the verdict each door got at the committed baseline.
 - **A runner** (`run.ts`): drives Core's own code in process through three doors and prints a scoreboard. No LLM. A full run takes about a second.
 
-`baseline.md` is the scoreboard at the commit named in its header. Later units diff against it.
+`baseline.md` is the scoreboard for the tree it is committed with. It names no commit, so the same tree always writes the same file. Later units diff against it.
 
 ## Run it
 
 ```sh
 npm run gauntlet                          # print the scoreboard
 npm run gauntlet -- --only mcp-open,rest-429
-npm run gauntlet -- --check               # also exit 1 when a verdict differs from the manifest's `today`
+npm run gauntlet -- --check               # also exit 1 when a verdict differs from the manifest's `today`, or a full run differs from baseline.md
 npm run gauntlet -- --write               # also rewrite baseline.md (full in-process run only)
 npm run gauntlet -- --json
 GAUNTLET_TARGET=https://<deployed target> npm run gauntlet   # against a deployed target, over the real network
@@ -83,6 +83,6 @@ Keep the deployed URL, the account, and the removal command outside this reposit
 
 ## Known limits
 
-- The Admin door is engine level, so a change to Admin's routes or form doesn't show here unless `doors.ts` changes with it.
+- The Admin door is engine level, so a change to Admin's routes or form doesn't show here unless `doors.ts` changes with it. Its `mcp-url-secret*` cells are stated, not measured: the runner saves nothing through Admin, and Admin's create route stores the URL it is given (`src/admin/routes.ts`, `POST /admin/api/agents/:id/connections`).
 - No door re-lists a connected MCP server's tools today. `mcp-drift` reports `no_relist` and shows what a re-key would grant.
 - `mcp-oauth-*` rows stop at the authorization redirect. The target can finish a sign-in (authorize redirects with a code, and the token endpoint answers), but the runner doesn't follow it yet.

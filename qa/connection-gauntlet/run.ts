@@ -4,12 +4,13 @@
  *
  *   npm run gauntlet                      print the scoreboard
  *   npm run gauntlet -- --only mcp-open   only these scenario ids (comma separated)
- *   npm run gauntlet -- --check           also fail when a verdict differs from the manifest's `today`
+ *   npm run gauntlet -- --check           also fail when a verdict differs from the manifest's `today`,
+ *                                         or a full run differs from baseline.md
  *   npm run gauntlet -- --write           also rewrite baseline.md
  *   npm run gauntlet -- --json            print JSON instead of the table
  */
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,6 +21,7 @@ import { createGauntletTarget, memoryTargetState } from './target/app.ts';
 import { GAUNTLET } from './target/credentials.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const BASELINE = path.join(HERE, 'baseline.md');
 const CELL_TIMEOUT_MS = 30_000;
 
 interface Row extends Cell {
@@ -89,12 +91,13 @@ function redacted(cell: Cell): Cell {
   return { ...cell, sentence: redact(cell.sentence) };
 }
 
-function table(rows: Row[], commit: string): string {
+/** The scoreboard. It names no commit, so the same tree always writes the same baseline.md. */
+function table(rows: Row[]): string {
   const escape = (text: string) => text.replaceAll('|', '\\|').replace(/\s+/g, ' ').trim();
   const lines = [
     `# Connection gauntlet scoreboard`,
     '',
-    `Core ${commit}, target ${TARGET_IS_LIVE ? 'deployed' : 'in process'}. Regenerate with \`npm run gauntlet -- --write\`; never hand-merge this file.`,
+    `Target ${TARGET_IS_LIVE ? 'deployed' : 'in process'}. Regenerate with \`npm run gauntlet -- --write\`; never hand-edit or hand-merge this file.`,
     '',
     summary(rows),
     '',
@@ -143,15 +146,15 @@ async function main(argv: string[]): Promise<number> {
   if (flag('--json')) {
     console.log(JSON.stringify({ commit, rows }, null, 2));
   } else {
-    process.stdout.write(table(rows, commit));
-    console.log(`\n${rows.length} cells in ${((Date.now() - started) / 1000).toFixed(1)} s.`);
+    process.stdout.write(table(rows));
+    console.log(`\n${rows.length} cells in ${((Date.now() - started) / 1000).toFixed(1)} s, Core ${commit}.`);
   }
   if (flag('--write')) {
     if (only || TARGET_IS_LIVE) {
       console.error('--write needs the full in-process run; drop --only and GAUNTLET_TARGET.');
       return 2;
     }
-    writeFileSync(path.join(HERE, 'baseline.md'), table(rows, commit));
+    writeFileSync(BASELINE, table(rows));
     console.log('Wrote baseline.md.');
   }
   const errors = rows.filter((row) => row.verdict === 'error');
@@ -160,6 +163,10 @@ async function main(argv: string[]): Promise<number> {
   if (flag('--check') && changed.length > 0) {
     console.error(`\n${changed.length} verdicts differ from the manifest's \`today\`:`);
     for (const row of changed) console.error(`  ${row.scenario} at ${row.door}: ${row.was} -> ${row.verdict}`);
+    return 1;
+  }
+  if (flag('--check') && !only && !TARGET_IS_LIVE && readFileSync(BASELINE, 'utf8') !== table(rows)) {
+    console.error('\nbaseline.md differs from this run. Regenerate it with `npm run gauntlet -- --write`.');
     return 1;
   }
   return errors.length > 0 ? 1 : 0;
