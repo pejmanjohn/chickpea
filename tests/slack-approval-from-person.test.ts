@@ -391,6 +391,51 @@ test('an approved Channel add Slack refuses tells the person why in words, never
   }
 });
 
+test('an approval in Chickpea\'s thread that changes another Agent\'s connections wakes Chickpea to carry on for that Agent', async () => {
+  const { f, chickpea, desk, turn, signal, tool, hostApproves } = await setup('approval-system-continues');
+  try {
+    const docs: CustomAgentConfig['mcpServers'][number] = {
+      id: 'docs', displayName: 'Docs', url: 'https://mcp.docs.example/mcp', transport: 'streamable-http',
+      authMode: 'none', headerNames: [], enabled: true, allowedTools: [],
+      lifecycleStatus: 'pending', statusText: 'Setup required', discoveredTools: [],
+    };
+    const result = await tool(signal(CHICKPEA_AGENT_ID, turn('Connect the Docs MCP server to Desk.')), 'apply_workspace_changes', {
+      idempotencyKey: 'system-docs',
+      operations: [{ itemId: 'docs', kind: 'update_agent', agentId: desk.id, expectedRevision: desk.revision, patch: { mcpServers: [docs] } }],
+    });
+    const approval = await hostApproves(chickpea, turn('approve'), heldProposalId(result));
+    assert.equal(approval.kind, 'message');
+    const continuation = approval.kind === 'message' ? approval.continuation : undefined;
+    assert.ok(continuation, `Chickpea carries on: ${JSON.stringify(approval)}`);
+    assert.equal(continuation.wake.wake.agentId, chickpea.id, 'the turn is Chickpea\'s, in its own thread');
+    assert.equal(continuation.wake.notice, 'Reply here and I’ll carry on.');
+    assert.match(continuation.wake.wake.note, /- "Docs" on "Desk": check it now with test_connection for that Agent\./);
+    assert.ok(!continuation.wake.wake.note.includes(desk.id), 'the note names the Agent, never its ID');
+  } finally {
+    f.close();
+  }
+});
+
+test('an approved MCP server Chickpea couldn\'t add says why, in the check\'s own words', async () => {
+  const { f, chickpea, desk, turn, signal, tool, hostApproves } = await setup('approval-mcp-reason', () => ({
+    discoverMcpServer: async () => ({ ok: false, code: 'mcp_connection_failed', message: 'mcp.docs.example has no MCP server at this address.' }),
+  }));
+  try {
+    const result = await tool(signal(CHICKPEA_AGENT_ID, turn('Connect the Docs MCP server to Desk.')), 'apply_workspace_changes', {
+      idempotencyKey: 'system-docs-fails',
+      operations: [{
+        itemId: 'docs', kind: 'update_agent', agentId: desk.id, expectedRevision: desk.revision,
+        patch: { mcpServers: [{ id: 'docs', displayName: 'Docs', url: 'https://mcp.docs.example/mcp', transport: 'streamable-http', authMode: 'none', headerNames: [], enabled: true, allowedTools: [] }] },
+      }],
+    });
+    const approval = await hostApproves(chickpea, turn('approve'), heldProposalId(result));
+    assert.equal(approval.kind === 'message' ? approval.text : '',
+      'I couldn’t apply the approved changes. Nothing was changed.\n\nDocs was not saved: Chickpea could not connect to it. mcp.docs.example has no MCP server at this address.');
+  } finally {
+    f.close();
+  }
+});
+
 test('on an ask turn, undo, skill changes and skill imports wait for the person too', async () => {
   const { f, desk, turn, signal, tool } = await setup('approval-ask-skills');
   try {

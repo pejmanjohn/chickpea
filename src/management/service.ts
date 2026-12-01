@@ -3999,6 +3999,8 @@ export class WorkspaceManagementService {
                   operationKind: operation.kind,
                   disposition: 'failed',
                   ...mutationFailure(error),
+                  // As an immediate apply does: a write rule's refusal is written for the person.
+                  ...(error instanceof AgentWriteRuleError ? { warning: error.message } : {}),
                 });
           }
         }
