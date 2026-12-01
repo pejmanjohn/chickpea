@@ -970,13 +970,13 @@ test('through the gateway, a post refused for its blocks posts once more as its 
   assert.deepEqual(refused.outcome, { channelId: 'C_TEST', messageTs: '1785000000.000200' });
   assert.deepEqual(refused.events, ['claim', 'record:delivered:1785000000.000200:'], 'one claim and one receipt for both posts');
   assert.equal(refused.requests.length, 2);
-  const textAlone = renderRoutineDelivery('Spend is on pace.', {
+  const textAlone = renderRoutineDelivery('Spend is on pace.\n\nSpend by hour\n6am 40, 7am 71', {
     agentName: 'Default', modelLabel: 'anthropic/claude-sonnet-4', agentId: 'agent_default', publicUrl: 'https://chickpea.example',
   });
   assert.deepEqual(
     { text: refused.requests[1]!.text, blocks: refused.requests[1]!.blocks },
     { text: textAlone.text, blocks: textAlone.blocks },
-    'the second post is the result as a scheduled post rendered it before it carried components',
+    'the second post is the result as text, with what the refused chart said',
   );
   assert.deepEqual(surfaces, [], 'the refused chart records no surface');
 

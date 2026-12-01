@@ -588,7 +588,8 @@ test('a post Slack refuses for its blocks posts once more as its text alone, and
   assert.equal(slack.posts.length, 1);
   const [post] = slack.posts as [SlackPost];
   assert.deepEqual(blockTypes(post), ['markdown', 'context'], 'the post as a scheduled post was before it carried components');
-  assert.equal(post.text, MESSAGE);
+  assert.ok(post.text?.startsWith(MESSAGE), 'the message leads');
+  assert.match(post.text ?? '', /Spend by hour\n6am 40, 7am 71, 8am 92/, 'what the refused chart said still reaches the Channel');
   assert.equal(run.deliveryMessageTs, post.ts, 'the receipt is the post that stands');
   assert.deepEqual(await f.turnSurfaces('occurrence:rrun_chart_refused'), []);
   assert.equal(await f.stores.config.getAgentThreadRoute(TEAM, CHANNEL, post.ts), undefined);

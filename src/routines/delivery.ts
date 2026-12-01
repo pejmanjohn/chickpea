@@ -203,7 +203,12 @@ export async function deliverRoutineResult(
     // As a reply's record does: the note on a file Slack did not take, and the files it shares.
     recordedPost: { text: canonicalSlackReplyText(message, 'markdown'), ...recordedArtifactFiles(completedFiles) },
     unfurlArtifacts: completedFiles.length > 0,
-    ...(completedFiles.length === 0 && post?.extras ? { textOnly: renderRoutineDelivery(message, footer) } : {}),
+    // What the refused components said rides in the text, as it does beside files.
+    ...(completedFiles.length === 0 && post?.extras
+      ? { textOnly: renderRoutineDelivery(
+          post.extras.fallbackText ? `${message}\n\n${post.extras.fallbackText}` : message, footer,
+        ) }
+      : {}),
     ...(post?.surfaces.length && surfaceState
       ? {
           afterDelivered: async (posted: RoutinePosted) => {
