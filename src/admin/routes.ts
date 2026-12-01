@@ -9755,6 +9755,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const id = resolveAgentConnectionId(connections, lane, account.id);
       if (id === undefined) throw new AuthorizationError();
       const named = { displayName: label, guide: guide ?? '' };
+      // The write rules name a connection by its id, which is the account's own id when two share a provider.
+      const refused = (problem: string) => invalidRequest(c, problem.replace(`Connection ${id} `, `${label} `));
       let desired: Parameters<typeof agentConnectionWrites>[1];
       if (lane === 'api') {
         const edited = (connection: ApiConnectionConfig): ApiConnectionConfig => {
@@ -9775,7 +9777,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           after.some((other) => other.id !== id && hasOverlappingConnections([next, other]));
         const problem = apiConnectionsShapeProblem([next]) ?? (overlaps ? OVERLAPPING_CONNECTIONS_ERROR : undefined) ??
           headerValuePrefixProblem(written, connections.apiConnections);
-        if (problem) return invalidRequest(c, problem);
+        if (problem) return refused(problem);
         desired = { apiConnections: after };
       } else {
         const shape = mcp && mcpKeyShape(mcp.keyHeader, mcp.keyPrefix);
@@ -9788,7 +9790,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         const servers = mcpConnectionsAfterWrite(connections.mcpServers, written);
         const problem = mcpConnectionsWriteProblem(servers) ??
           headerValuePrefixProblem(mcpKeyPrefixes(servers), mcpKeyPrefixes(connections.mcpServers));
-        if (problem) return invalidRequest(c, problem);
+        if (problem) return refused(problem);
         desired = { mcpServers: servers };
       }
       const planned = agentConnectionWrites(connections, desired, 'destination')

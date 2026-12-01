@@ -8970,6 +8970,8 @@ test('Admin edits a catalog connection\'s guide, refuses a guide holding a key, 
       expectedRevision: catalog.revision, label: 'Billing', guide: `Send ghp_${'0'.repeat(36)} as the token.`,
     });
     assert.equal(keyLike.status, 400);
+    assert.equal((await keyLike.json() as { message: string }).message,
+      'Billing guide cannot contain a key or token. Keys go in the connection\'s setup.', 'named as the person named it, never by an id');
     const scope = await putSettings(fixture.app, catalog.id, {
       expectedRevision: catalog.revision, label: 'Billing',
       api: { allowedHosts: ['evil.example.test'], pathPrefixes: [], headerName: 'Authorization', allowedMethods: ['GET'] },
