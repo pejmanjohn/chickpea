@@ -17,6 +17,7 @@ import {
 } from './ids.ts';
 import { splitInstallationObjectName } from '../config/installation-scope.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
+import { ROUTINE_SCHEDULE_SIGNAL_ATTRIBUTE_MAX_LENGTH } from './schedule-signal.ts';
 import {
   assertRoutineTaskBoundToPrevious,
   validateRoutineRequestProvenanceInput,
@@ -4053,7 +4054,7 @@ function validRoutineAgentEnvelope(
     ['schedule', 'once', 'run_now'].includes(attributes.triggerSource) &&
     /^\d{1,16}$/.test(attributes.scheduledFor) &&
     Object.values(attributes).every((value) =>
-      typeof value === 'string' && value.length <= 256);
+      typeof value === 'string' && value.length <= ROUTINE_SCHEDULE_SIGNAL_ATTRIBUTE_MAX_LENGTH);
 }
 
 function validateAgentReceiptInput(input: RecordRoutineAgentReceiptInput): void {

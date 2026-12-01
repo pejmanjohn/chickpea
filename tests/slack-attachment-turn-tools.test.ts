@@ -34,6 +34,7 @@ import { createSlackPresentTableTool } from '../src/slack/table-presentation.ts'
 import { slackDeliveryThreadImages } from '../src/agents/slack-thread.ts';
 import { conversationThreadImageInventory, serializeThreadImageRecords } from '../src/slack/thread-images.ts';
 import { SLACK_LISTS_INSTRUCTION, SLACK_LIST_TOOL_NAMES, useSlackListsTools } from '../src/slack/lists/tools.ts';
+import { resolveSlackRunPrincipal } from '../src/slack/run-principal.ts';
 import { withEnv } from './helpers/env.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
@@ -146,7 +147,7 @@ function UploadTurnProbe({ id }: AgentProps) {
   renders.push(record);
 
   const management = useWorkspaceManagementSlackTools(PLAN, id, async () => undefined, () => false);
-  useSlackListsTools(PLAN, async () => undefined);
+  useSlackListsTools(PLAN, resolveSlackRunPrincipal(delivery, PLAN), async () => undefined);
   useTool(createSlackPresentTableTool(() => {}));
   const presentationIntent = slackPresentationIntentCapability(parseCurrentRequestEnvelope(delivery.body));
   if (presentationIntent) useTool(presentationIntent.tool);
@@ -286,7 +287,7 @@ let listsTurn: { plan: RuntimePlanV2; env: PlatformEnv | undefined } | undefined
 /** The Lists tools alone, resolved the way ChickpeaSlack resolves them. */
 function ListsTurnProbe() {
   useModel(MODEL);
-  useSlackListsTools(listsTurn!.plan, async () => listsTurn!.env);
+  useSlackListsTools(listsTurn!.plan, resolveSlackRunPrincipal(useDelivery(), listsTurn!.plan), async () => listsTurn!.env);
   return 'Answer the request.';
 }
 

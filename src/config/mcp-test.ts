@@ -8,7 +8,13 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 
-import { McpBlockedUrlError } from './mcp-errors.ts';
+import {
+  McpBlockedUrlError,
+  mcpHttpAnswer,
+  noteMcpDiscoveryEvidence,
+  type McpDiscoveryEvidence,
+  type McpHttpAnswer,
+} from './mcp-errors.ts';
 import { MAX_MCP_TOOLS } from './mcp-limits.ts';
 import { mcpClientSdk } from './mcp-sdk.ts';
 import {
@@ -125,11 +131,19 @@ async function discoverProtocolTools(
   if (!validated.ok) throw new McpBlockedUrlError(validated.reason);
   const sdk = await mcpClientSdk.load();
   const controller = new AbortController();
-  const fetch = createGuardedFetch({
+  const guardedFetch = createGuardedFetch({
     allowedOrigin: new URL(validated.url).origin,
     signal: controller.signal,
     ...(input.authorizeRequest ? { authorizeRequest: input.authorizeRequest } : {}),
   });
+  // The SDK's errors keep the status but drop the headers that say why.
+  let stage: McpDiscoveryEvidence['stage'] = 'connect';
+  let failedAnswer: McpHttpAnswer | undefined;
+  const fetch: typeof globalThis.fetch = async (request, init) => {
+    const response = await guardedFetch(request, init);
+    if (!response.ok) failedAnswer = mcpHttpAnswer(response, input.headers);
+    return response;
+  };
   const options = { requestInit: { headers: input.headers }, fetch };
   const transport = input.transport === 'sse'
     ? new sdk.SSEClientTransport(new URL(validated.url), options)
@@ -146,6 +160,7 @@ async function discoverProtocolTools(
       input.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
       (error) => controller.abort(error),
     );
+    stage = 'list';
     const tools: McpConnectionToolInfo[] = [];
     const cursors = new Set<string>();
     const metaAds = isMetaAdsMcpConnection({ url: validated.url });
@@ -208,6 +223,9 @@ async function discoverProtocolTools(
     }
     await listTools();
     return { tools };
+  } catch (error) {
+    noteMcpDiscoveryEvidence(error, { stage, ...(failedAnswer ? { answer: failedAnswer } : {}) });
+    throw error;
   } finally {
     controller.abort();
     await client.close().catch(() => undefined);

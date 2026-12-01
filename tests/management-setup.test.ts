@@ -52,6 +52,7 @@ import {
   AgentRevisionConflictError,
   ConnectionAccountRevisionConflictError,
 } from '../src/config/errors.ts';
+import { discoverMcpTools } from '../src/config/mcp-test.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import { getRoutineStore } from '../src/config/state-backend.ts';
@@ -2567,6 +2568,139 @@ test('an MCP header setup the server rejects names the host and saves nothing', 
     config.close();
     management.close();
     settings.close();
+  }
+});
+
+/** A key setup for a bearer MCP server, claimed, whose discovery runs against `server`. */
+async function trackerKeySetup(suffix: string, server: typeof fetch) {
+  const identity = new SqliteIdentityStore(':memory:', { now: () => START });
+  const owner = await createSlackOwner(identity, { now: START, suffix });
+  const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+  const management = new SqliteManagementStore(':memory:');
+  const settings = new SqliteSettingsStore(':memory:');
+  const agent = await config.createAgent({
+    id: 'agent_tracker', name: 'Tracker', creatorMembershipId: owner.membership.id,
+    editPolicy: 'creator_and_admins', instructions: 'Search the tracker.', enabled: true,
+    skills: [], mcpServers: [], apiConnections: [], repositories: [],
+  });
+  const tracker = await seedConnection({ config, settings }, owner, agent.id, {
+    providerId: 'tracker',
+    label: 'Tracker',
+    policy: {
+      kind: 'mcp', url: 'https://mcp.tracker.example/mcp?team=ops', transport: 'streamable-http', authMode: 'bearer',
+      headerNames: [], discoveredTools: [], allowedTools: [],
+    },
+  });
+  const service = new WorkspaceManagementService({
+    identity, config, management, setupBaseUrl: 'http://localhost', now: () => START,
+    randomId: () => suffix.replaceAll('-', '_'), randomCapability: () => CAPABILITY,
+  });
+  const setupId = await requestConnectionSetup(service, owner, {
+    kind: 'mcp_connection', agentId: agent.id, connectionId: 'tracker',
+  });
+  const app = createManagementSetupRoutes({
+    management, config, settings, identity,
+    now: () => START,
+    authenticatePrincipal: async () => browserPrincipal(owner),
+    deliverReceipt: async () => ({ deliveryRef: 'mcp:receipt' }),
+    discoverMcp: (input) => discoverMcpTools(input, undefined, () => server),
+    identifyMcp: async () => undefined,
+  });
+  const cookie = await claimSetup(app, setupId);
+  return {
+    app, setupId, cookie, management, settings, tracker,
+    close() {
+      identity.close();
+      config.close();
+      management.close();
+      settings.close();
+    },
+  };
+}
+
+/** An MCP server that answers every JSON-RPC request with `response`. */
+function mcpServerAnswering(response: () => Response): typeof fetch {
+  return async (input, init) => {
+    const request = new Request(input, init);
+    if (request.method !== 'POST') return new Response(null, { status: 405 });
+    const rpc = await request.json() as { id?: number };
+    return rpc.id === undefined ? new Response(null, { status: 202 }) : response();
+  };
+}
+
+/** The setup page's error line, as text. */
+function setupErrorLine(html: string): string {
+  const line = /<p class="error">([^<]*)<\/p>/.exec(html)?.[1];
+  assert.ok(line !== undefined, html);
+  return line.replaceAll('&#39;', '\'').replaceAll('&quot;', '"').replaceAll('&amp;', '&');
+}
+
+test('the MCP key page shows the one origin the key is sent to', async () => {
+  const f = await trackerKeySetup('mcp-key-destination', mcpServerAnswering(() => new Response(null, { status: 500 })));
+  try {
+    const page = await f.app.request(`http://localhost/setup/${f.setupId}`, { headers: { cookie: f.cookie } });
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /<dt>Key sent only to<\/dt><dd>https:\/\/mcp\.tracker\.example<\/dd>/);
+    assert.doesNotMatch(html, /team=ops/, 'the server URL\'s query never shows');
+    assert.match(html, /<label>Bearer token<input type="password" name="bearerToken"/);
+  } finally {
+    f.close();
+  }
+});
+
+test('an MCP server that wants a sign-in says so on the key page, stores why, and saves nothing', async () => {
+  const f = await trackerKeySetup('mcp-key-needs-sign-in', mcpServerAnswering(() => Response.json(
+    { error: 'invalid_token', error_description: 'Missing or invalid access token' },
+    {
+      status: 401,
+      headers: { 'www-authenticate': 'Bearer realm="OAuth", resource_metadata="https://mcp.tracker.example/.well-known/oauth-protected-resource/mcp"' },
+    },
+  )));
+  try {
+    const refused = await postSetupForm(f.app, f.setupId, 'complete', f.cookie, { bearerToken: 'pat-tracker-123456' });
+    assert.equal(refused.status, 422);
+    const html = await refused.text();
+    assert.equal(setupErrorLine(html),
+      'mcp.tracker.example asked for a sign-in and didn\'t accept this key. ' +
+      'If this service also takes keys, check that you copied the whole key. ' +
+      'Otherwise, ask the Agent or coding agent that sent this link to set it up with a sign-in instead.');
+    assert.doesNotMatch(setupErrorLine(html), /401|needs_sign_in|invalid_token|resource_metadata/);
+    assert.match(html, /<dt>Key sent only to<\/dt><dd>https:\/\/mcp\.tracker\.example<\/dd>/, 'the failure page still says where the key goes');
+    assert.doesNotMatch(html, /pat-tracker-123456/);
+    assert.equal((await f.management.getSetup(f.setupId))?.failureCode, 'needs_sign_in');
+    assert.equal(await storedSecret(f.settings, f.tracker), undefined);
+  } finally {
+    f.close();
+  }
+});
+
+test('an MCP key check that fails for any other reason shows its own sentence and stores its code', async () => {
+  const cases: Array<[() => Response, string, string]> = [
+    [() => Response.json({ error: 'Too Many Requests' }, { status: 429, headers: { 'retry-after': '30' } }), 'rate_limited',
+      'mcp.tracker.example is limiting requests right now, so Chickpea couldn\'t finish its check. Wait about 30 seconds, then try again.'],
+    [() => Response.json({ error: 'insufficient_scope' }, {
+      status: 403, headers: { 'www-authenticate': 'Bearer error="insufficient_scope", scope="tools:read"' },
+    }), 'not_permitted',
+    'mcp.tracker.example refused this key\'s request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again.'],
+    [() => new Response('Not Found', { status: 404 }), 'path_not_found',
+      'mcp.tracker.example has no MCP server at this address. Ask the Agent or coding agent that sent this link to check the address.'],
+    [() => new Response('<html>Tracker</html>', { headers: { 'content-type': 'text/html' } }), 'not_mcp',
+      'mcp.tracker.example answered, but not as an MCP server. Ask the Agent or coding agent that sent this link to check that this is the service\'s MCP address.'],
+    [() => Response.json({ error: 'Bad Gateway' }, { status: 502 }), 'server_error',
+      'mcp.tracker.example had an error on its side, so Chickpea couldn\'t finish its check. Try again in a few minutes.'],
+  ];
+  for (const [response, code, sentence] of cases) {
+    const f = await trackerKeySetup(`mcp-key-${code.replaceAll('_', '-')}`, mcpServerAnswering(response));
+    try {
+      const refused = await postSetupForm(f.app, f.setupId, 'complete', f.cookie, { bearerToken: 'tracker-token-123' });
+      assert.equal(refused.status, 422, code);
+      assert.equal(setupErrorLine(await refused.text()), sentence);
+      assert.equal((await f.management.getSetup(f.setupId))?.failureCode, code);
+      assert.equal(await storedSecret(f.settings, f.tracker), undefined);
+    } finally {
+      f.close();
+    }
   }
 });
 

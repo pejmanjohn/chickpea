@@ -17,6 +17,7 @@ import type { UiSurfaceRecord } from '../src/slack/ui/surface.ts';
 import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
 import { DoSqlStateDb } from '../src/state/do-state-db.ts';
 import { promiseBackedStatePort } from '../src/config/local-state-port.ts';
+import { discoverMcpTools } from '../src/config/mcp-test.ts';
 import { withConnectionNetwork } from './helpers/connection-network.ts';
 import { withDirectSlackInstall, type DirectSlackInstall } from './helpers/direct-slack-install.ts';
 import { FakeObjectStorage } from './helpers/installation-objects.ts';
@@ -41,9 +42,15 @@ function principalOf(owner: IdentityResolution): AuthPrincipal {
   };
 }
 
+const MCP_TASKS = {
+  kind: 'mcp', url: 'https://mcp.tasks.example/mcp', transport: 'streamable-http', authMode: 'bearer',
+  headerNames: [], discoveredTools: [], allowedTools: [],
+} as const;
+
+/** An Agent with one Tasks connection waiting for its key: an API on `host`, or `MCP_TASKS`. */
 async function keyedAgent(
   stores: Pick<Stores, 'identity' | 'config' | 'settings' | 'management'>,
-  host: string,
+  host: string | typeof MCP_TASKS,
 ) {
   const owner = (await stores.identity.resolveSlackIdentity('T1', 'U1'))!;
   const agent = await stores.config.createAgent({
@@ -65,10 +72,10 @@ async function keyedAgent(
     ownerKind: 'team',
     providerId: 'tasks',
     label: 'Tasks',
-    policy: {
+    policy: typeof host === 'string' ? {
       kind: 'api', allowedHosts: [host], pathPrefixes: ['/v1'], headerName: 'Authorization',
       headerValuePrefix: 'Bearer ', allowedMethods: ['GET'], authMode: 'credential',
-    },
+    } : { ...host, headerNames: [...host.headerNames], discoveredTools: [], allowedTools: [] },
     pendingSetup: true,
     allowedCapabilities: [],
   });
@@ -96,7 +103,9 @@ async function keyedAgent(
       operations: [{
         itemId: 'setup',
         kind: 'request_setup',
-        target: { kind: 'api_connection', agentId: agent.id, connectionId: 'tasks', ...(path ? { path } : {}) },
+        target: typeof host === 'string'
+          ? { kind: 'api_connection', agentId: agent.id, connectionId: 'tasks', ...(path ? { path } : {}) }
+          : { kind: 'mcp_connection', agentId: agent.id, connectionId: 'tasks' },
       }],
     }) as ManagementApplyResult;
     const [outcome] = result.outcomes;
@@ -311,7 +320,9 @@ test('a key the service rejects saves nothing, offers Try again and wakes the Ag
     assert.equal(woken.length, 1);
     assert.deepEqual([woken[0]!.channelId, woken[0]!.threadTs, woken[0]!.wake.agentId, woken[0]!.wake.slackUserId],
       ['D1', MESSAGE_TS, fixture.agent.id, 'U1']);
-    assert.match(woken[0]!.wake.note, /gave a key for Tasks with Chickpea's Add key form in Slack, and api\.tasks\.example rejected it/);
+    assert.match(woken[0]!.wake.note, /gave a key for Tasks with Chickpea's Add key form in Slack, and nothing was saved\. Chickpea checked it with one request to api\.tasks\.example and got HTTP 401: api\.tasks\.example rejected this key\./);
+    assert.match(woken[0]!.wake.note, /Next step: api\.tasks\.example answered 401\. Check the auth header and value prefix/);
+    assert.match(woken[0]!.wake.note, /The form offers Try again\..*Do not request another setup/s);
     assert.equal(woken[0]!.setupOperationId, `${setupOperationId}.rejected`, 'the saved key\'s own wake stays distinct');
     assert.ok(!JSON.stringify({ woken, updates, notices }).includes(KEY), 'the wake, the card and the notices never hold the key');
     const outbox = { outboxId: 'receipt_other', operationId: setupOperationId!, destination: { kind: 'thread' as const, workspaceId: 'T1', channelId: 'D1', threadTs: MESSAGE_TS }, receipt: { setupOperationId: setupOperationId!, connector: 'Tasks', target: 'Ops', scopes: [], initiator: 'U2', completedAt: Date.now() }, status: 'pending' as const, attempts: 0, nextAttemptAt: Date.now(), createdAt: Date.now(), updatedAt: Date.now() };
@@ -393,8 +404,9 @@ test('a setup that names no read path saves a form key only on a 2xx, and asks t
     assert.equal(updates.at(-1)!.text, 'api.tasks.example didn\'t confirm that key, so it wasn\'t saved.');
 
     assert.deepEqual(woken.map(({ setupOperationId: id }) => id), [`${setupOperationId}.unconfirmed`]);
-    assert.match(woken[0]!.wake.note, /api\.tasks\.example, which answered 404/);
-    assert.match(woken[0]!.wake.note, /Call request_setup for Tasks again with path set to a read endpoint/);
+    assert.match(woken[0]!.wake.note, /the connection's base path at api\.tasks\.example and got HTTP 404: api\.tasks\.example has nothing at the address Chickpea checked/);
+    assert.match(woken[0]!.wake.note, /Next step: api\.tasks\.example answered 404 at https:\/\/api\.tasks\.example\/v1\./);
+    assert.match(woken[0]!.wake.note, /call request_setup for Tasks again with path set to a read endpoint/);
     assert.equal(woken[0]!.notice, 'api.tasks.example didn\'t confirm the key for Tasks, so it wasn\'t saved.');
     assert.ok(!JSON.stringify({ woken, updates }).includes(KEY), 'the wake and the card never hold the key');
 
@@ -403,6 +415,36 @@ test('a setup that names no read path saves a form key only on a 2xx, and asks t
       assert.deepEqual(requests, [], 'a form still open on the settled row checks nothing');
     });
     assert.equal(woken.length, 1, 'one wake');
+  });
+});
+
+test('an MCP server that wants a sign-in tells the woken Agent so, and not to ask for another key', async () => {
+  await withDirectSlackInstall({}, async ({ stores }) => {
+    const fixture = await keyedAgent(stores, MCP_TASKS);
+    const { setupOperationId } = await fixture.requestSetup('D1', 'im');
+    const card = await postCard(stores, fixture);
+    const { context, woken } = formContext(stores);
+    const sent: string[] = [];
+    // The server answers like a hosted OAuth MCP server: a Bearer challenge naming its resource metadata.
+    const server: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      sent.push(`${request.method} ${request.url} ${request.headers.get('authorization')}`);
+      return Response.json({ error: 'invalid_token' }, {
+        status: 401,
+        headers: { 'www-authenticate': 'Bearer resource_metadata="https://mcp.tasks.example/.well-known/oauth-protected-resource/mcp"' },
+      });
+    };
+    context.checkOptions = { discoverMcp: (input) => discoverMcpTools(input, undefined, () => server) };
+
+    await saveKeyFromForm(context, await formSubmission(stores, card, setupOperationId!));
+    assert.deepEqual(sent, [`POST https://mcp.tasks.example/mcp Bearer ${KEY}`], 'only the server sees the key');
+    assert.deepEqual(woken.map(({ setupOperationId: id }) => id), [`${setupOperationId}.rejected`]);
+    const { note } = woken[0]!.wake;
+    assert.match(note, /one request to mcp\.tasks\.example and got HTTP 401: mcp\.tasks\.example asked for a sign-in and didn't accept this key\./);
+    assert.match(note, /Next step: mcp\.tasks\.example answered 401 with an OAuth sign-in challenge, so a key won't connect it\. Change this MCP connection to sign in with OAuth/);
+    assert.match(note, /The form offers Try again, but another key helps only if the service's docs say this server also takes keys or tokens\./);
+    assert.doesNotMatch(note, /Do not request another setup|where they get a working key/);
+    assert.ok(!JSON.stringify(woken).includes(KEY), 'the wake never holds the key');
   });
 });
 
