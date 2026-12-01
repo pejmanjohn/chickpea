@@ -30,11 +30,16 @@ import {
   getConfiguredMcpOAuthClient,
   isConfiguredMcpOAuthClientOrigin,
   isConfiguredMcpOAuthClientGeneration,
+  MAX_OAUTH_CLIENT_ID_LENGTH,
+  MAX_OAUTH_CLIENT_SECRET_LENGTH,
   META_ADS_MCP_SERVER_URL,
   META_ADS_OAUTH_MANAGEMENT_SCOPE,
   resolveConfiguredMcpOAuthScope,
+  validOAuthClientCredential,
   type ConfiguredMcpOAuthClient,
 } from './mcp-oauth-clients.ts';
+
+export { MAX_OAUTH_CLIENT_ID_LENGTH, MAX_OAUTH_CLIENT_SECRET_LENGTH, validOAuthClientCredential };
 import { createMcpGuardedFetch, sameMcpServerUrl, validateMcpUrl } from './mcp-url.ts';
 import {
   isOAuthAttemptId,
@@ -75,11 +80,38 @@ type McpOAuthErrorCode =
   | 'connection_missing'
   | 'invalid_state'
   | 'oauth_attempt_superseded'
+  | 'oauth_client_rejected'
+  | 'oauth_client_required'
   | 'oauth_configuration_required'
   | 'oauth_discovery_failed'
+  | 'oauth_issuer_mismatch'
   | 'oauth_storage_invalid'
   | 'oauth_unavailable'
   | 'reauthorization_required';
+
+/**
+ * How Chickpea got a sign-in's OAuth client, in the MCP specification's
+ * order: an app the person registered with the service, the installation's
+ * configured client (Meta Ads), Chickpea's client ID metadata document, or a
+ * dynamic registration. A client record from before U5 has no kind and is
+ * read by its shape.
+ */
+export type McpOAuthClientKind = 'registered' | 'configured' | 'cimd' | 'dcr';
+
+/** How a token endpoint authenticates an app the person registered (RFC 8414's names). */
+export type McpOAuthTokenAuthMethod = 'none' | 'client_secret_basic' | 'client_secret_post';
+
+/**
+ * Why a sign-in needs the person's own OAuth app before it can start:
+ * - `no_registration`: the authorization server takes neither Chickpea's
+ *   client ID metadata document nor a dynamic registration.
+ * - `confirm_issuer`: the page showed no authorization server, so it shows
+ *   this one before a secret goes to it.
+ * - `issuer_changed`: the app was registered at, or the page showed, another
+ *   authorization server than the one the server names now.
+ * - `secret_required`: the authorization server takes no public client.
+ */
+export type McpOAuthClientRequirement = 'no_registration' | 'confirm_issuer' | 'issuer_changed' | 'secret_required';
 
 interface McpOAuthCallbackContext {
   ref: McpSecretRef;
@@ -90,10 +122,18 @@ interface McpOAuthCallbackContext {
 
 interface McpOAuthErrorOptions extends ErrorOptions {
   callbackContext?: McpOAuthCallbackContext;
+  clientRequirement?: McpOAuthClientRequirementDetail;
+}
+
+/** For `oauth_client_required`: the authorization server the sign-in found, and why it needs the person's app. */
+export interface McpOAuthClientRequirementDetail {
+  issuer: string;
+  reason: McpOAuthClientRequirement;
 }
 
 export class McpOAuthError extends Error {
   readonly callbackContext?: McpOAuthCallbackContext;
+  readonly clientRequirement?: McpOAuthClientRequirementDetail;
 
   constructor(
     readonly code: McpOAuthErrorCode,
@@ -103,6 +143,7 @@ export class McpOAuthError extends Error {
     super(message, options);
     this.name = 'McpOAuthError';
     if (options?.callbackContext) this.callbackContext = options.callbackContext;
+    if (options?.clientRequirement) this.clientRequirement = options.clientRequirement;
   }
 }
 
@@ -156,11 +197,30 @@ export interface StartMcpOAuthInput {
   /** Management setup resumed after the provider returns to the fixed callback. */
   setupOperationId?: string;
   authorizationAuthority?: OAuthAuthorizationAuthority;
+  /**
+   * The OAuth app the person registered with the service, as Chickpea's setup
+   * page took it. Its secret goes only to `expectedIssuer`, the authorization
+   * server the page showed. A secret left out keeps the one saved for the same
+   * app at that issuer; with none saved, the app is a public client.
+   */
+  registeredClient?: RegisteredMcpOAuthClientInput;
+}
+
+export interface RegisteredMcpOAuthClientInput {
+  clientId: string;
+  clientSecret?: string;
+  expectedIssuer?: string;
 }
 
 export interface CompleteMcpOAuthInput {
   code: string;
   state: string;
+  /**
+   * RFC 9207's `iss` on the authorization response, or null when the
+   * response carried none. A caller that doesn't read the response's
+   * parameters leaves it out, and no issuer is checked.
+   */
+  iss?: string | null;
 }
 
 export interface ResolveMcpOAuthAccessInput {
@@ -182,9 +242,17 @@ export interface ResolveMcpOAuthAccessInput {
  */
 export const UNAUTHORIZED_REFRESH_MIN_AGE_MS = 60_000;
 
+/**
+ * A sign-in's OAuth client, in the encrypted realm under the connection's
+ * OAuth reference (connection-secret-keys.ts). A registered app is bound to
+ * the issuer the person saw: connect_service may save its client ID before
+ * any sign-in, with the issuer inspection found or none, and only a sign-in
+ * names its callback. Every other kind has both.
+ */
 interface StoredClient {
-  authorizationServerUrl: string;
-  callbackUrl: string;
+  kind?: McpOAuthClientKind;
+  authorizationServerUrl?: string;
+  callbackUrl?: string;
   clientInformation: OAuthClientInformationMixed;
   scope?: string;
   configurationGeneration?: string;
@@ -206,6 +274,7 @@ interface PendingAuthorization {
   setupOperationId?: string;
   configurationGeneration?: string;
   authorizationAuthority?: OAuthAuthorizationAuthority;
+  clientKind?: McpOAuthClientKind;
 }
 
 interface StoredTokenBundle {
@@ -332,6 +401,10 @@ export async function startMcpOAuthAuthorization(
   // dynamic registration. Resolve installation state before the first
   // provider request so missing setup is an actionable local failure.
   const configuredClient = await configuredClientForStart(serverUrl, dependencies);
+  const registeredClient = input.registeredClient && validRegisteredClientInput(input.registeredClient);
+  if (configuredClient && registeredClient) {
+    throw new McpOAuthError('oauth_unavailable', 'This MCP server signs in with the installation\'s configured client');
+  }
   // Existing accounts may predate a reviewed configured provider's required
   // scopes. Default only an absent scope; an explicit caller scope remains an
   // exact authorization boundary and is never broadened here.
@@ -367,7 +440,7 @@ export async function startMcpOAuthAuthorization(
   }
 
   const resource = new URL(resourceIndicator);
-  const clientInformation = await resolveClientInformation(
+  const { clientInformation, kind: clientKind } = await resolveClientInformation(
     input.ref,
     authorizationServerUrl,
     callbackUrl,
@@ -375,6 +448,7 @@ export async function startMcpOAuthAuthorization(
     scope,
     dependencies,
     configuredClient,
+    registeredClient,
   );
   const state = encodeState(input.ref, oauthRandomId(dependencies));
   const { authorizationUrl, codeVerifier } = await oauth.startAuthorization(
@@ -420,6 +494,7 @@ export async function startMcpOAuthAuthorization(
     ...(input.authorizationAuthority
       ? { authorizationAuthority: input.authorizationAuthority }
       : {}),
+    clientKind,
   };
   const storedPending = { ...pending, codeVerifier };
   await publishFencedOAuthState(
@@ -471,6 +546,7 @@ export async function completeMcpOAuthAuthorization(
   );
   try {
     const settings = dependencies.settings;
+    requireResponseIssuer(pending.metadata, input.iss);
     await requireConfiguredClientGeneration(
       pending.serverUrl, pending.configurationGeneration, dependencies,
     );
@@ -491,6 +567,15 @@ export async function completeMcpOAuthAuthorization(
         fetchFn: guardedOAuthFetch(dependencies),
       });
     } catch (error) {
+      if (pending.clientKind === 'registered' && oauthErrorCode(error) === 'invalid_client') {
+        // The secret saved with it is wrong or retired: the page asks for it again.
+        await forgetRejectedClient(ref, pending.clientInformation, settings);
+        throw new McpOAuthError(
+          'oauth_client_rejected',
+          'The service rejected the OAuth app\'s client ID or secret',
+          { cause: error },
+        );
+      }
       throw new McpOAuthError(
         'oauth_unavailable',
         'OAuth authorization-code exchange failed',
@@ -580,9 +665,15 @@ export async function completeMcpOAuthAuthorization(
   }
 }
 
+/**
+ * A provider's error answer ends the attempt. `iss` is as for completion: an
+ * error from another authorization server than the attempt's says nothing
+ * about this sign-in (RFC 9207 §2.4), so it cancels nothing.
+ */
 export async function cancelMcpOAuthAuthorization(
   state: string,
   dependencies: McpOAuthDependencies,
+  iss?: string | null,
 ): Promise<{
   ref: McpSecretRef;
   accountRevision?: number;
@@ -591,6 +682,7 @@ export async function cancelMcpOAuthAuthorization(
   authorizationAuthority?: OAuthAuthorizationAuthority;
 }> {
   const { ref, pending } = await consumePendingAuthorization(state, dependencies);
+  requireResponseIssuer(pending.metadata, iss);
   await requireConfiguredClientGeneration(
     pending.serverUrl, pending.configurationGeneration, dependencies,
   );
@@ -844,9 +936,10 @@ async function rejectStoredAuthorization(
     }
   }
   if (deleted && input.reason === 'invalid_client') {
-    // The authorization server no longer recognizes this dynamic registration.
-    // Reconnecting would reuse it and fail again, so register afresh next time.
-    await forgetDynamicClientRegistration(ref, current.clientInformation, dependencies.settings);
+    // The authorization server no longer recognizes this client. Reconnecting
+    // would reuse it and fail again: register afresh next time, or for the
+    // person's own app, ask for its secret again.
+    await forgetRejectedClient(ref, current.clientInformation, dependencies.settings);
   }
   reportRefresh(ref, input.outcome, {
     reason: input.reason,
@@ -937,7 +1030,13 @@ function isClientMetadataDocumentId(clientId: string): boolean {
   }
 }
 
-async function forgetDynamicClientRegistration(
+/**
+ * Forget a client the authorization server rejected: a dynamic registration
+ * is deleted, so the next sign-in registers again; the person's own app keeps
+ * its client ID and issuer, for the page to show, but not its secret. The
+ * installation's configured client is the operator's to change.
+ */
+async function forgetRejectedClient(
   ref: McpSecretRef,
   rejected: OAuthClientInformationMixed,
   settings: SettingsStore,
@@ -951,10 +1050,18 @@ async function forgetDynamicClientRegistration(
   } catch {
     return;
   }
-  // Only the registration that was rejected; a newer one belongs to a reconnect.
+  // Only the client that was rejected; a newer one belongs to a reconnect.
   if (stored.configurationGeneration !== undefined ||
       stored.clientInformation.client_id !== rejected.client_id) return;
-  await deleteSettingIfCurrent(clientKey, raw, settings);
+  if (storedClientKind(stored) !== 'registered') {
+    await deleteSettingIfCurrent(clientKey, raw, settings);
+    return;
+  }
+  const { client_secret: _secret, client_secret_expires_at: _expiry, ...withoutSecret } = stored.clientInformation;
+  await settings.applySettingsPatch({
+    expected: { key: clientKey, value: raw },
+    set: [{ key: clientKey, value: JSON.stringify({ ...stored, clientInformation: withoutSecret } satisfies StoredClient) }],
+  });
 }
 
 function authorizationMissing(): McpOAuthError {
@@ -993,6 +1100,73 @@ export async function invalidateMcpOAuthAuthorization(
 ): Promise<void> {
   const [, pending, tokens, , refreshLease] = mcpOAuthSettingKeys(ref);
   await settings.applySettingsPatch({ delete: [pending, tokens, refreshLease] });
+}
+
+/** The person's own OAuth app as a setup page shows it: never its secret. */
+export interface RegisteredMcpOAuthClientView {
+  clientId?: string;
+  /** The authorization server it is bound to, once known. */
+  issuer?: string;
+  /** Whether a secret is saved for it, which a sign-in at that issuer reuses when the page leaves the field blank. */
+  secretSaved: boolean;
+}
+
+/** The connection's own OAuth app, when it signs in with one. */
+export async function readRegisteredMcpOAuthClient(
+  ref: McpSecretRef,
+  settings: SettingsStore,
+): Promise<RegisteredMcpOAuthClientView | undefined> {
+  validateRef(ref);
+  const [clientKey] = mcpOAuthSettingKeys(ref);
+  const raw = await settings.getSetting(clientKey);
+  if (!raw) return undefined;
+  const stored = parseStoredClient(raw);
+  if (storedClientKind(stored) !== 'registered') return undefined;
+  const clientId = stored.clientInformation.client_id;
+  return {
+    ...(clientId ? { clientId } : {}),
+    ...(stored.authorizationServerUrl ? { issuer: stored.authorizationServerUrl } : {}),
+    secretSaved: stored.clientInformation.client_secret !== undefined,
+  };
+}
+
+/**
+ * Before its first sign-in, record that a connection signs in with an app the
+ * person registered with the service, so its setup page asks for the app and
+ * the sign-in uses it instead of registering Chickpea's own client. With a
+ * client ID, the page shows it; without one, the page asks for it (an empty
+ * client ID in the record). `issuer` is the authorization server inspection
+ * found, which the page shows; an unusable one is left out, and the first
+ * sign-in shows the one it finds before any secret is sent. A connection that
+ * already has its app keeps it, unless this names another client ID, so a
+ * retried call keeps a secret saved meanwhile.
+ */
+export async function saveRegisteredMcpOAuthClientId(
+  ref: McpSecretRef,
+  input: { clientId?: string; issuer?: string },
+  settings: SettingsStore,
+): Promise<void> {
+  validateRef(ref);
+  if (input.clientId !== undefined && !validOAuthClientCredential(input.clientId, MAX_OAUTH_CLIENT_ID_LENGTH)) {
+    throw new McpOAuthError('oauth_unavailable', 'The OAuth app\'s client ID is invalid');
+  }
+  const issuer = input.issuer !== undefined && validateMcpUrl(input.issuer).ok ? input.issuer : undefined;
+  const keys = mcpOAuthSettingKeys(ref);
+  const [clientKey] = keys;
+  const raw = await settings.getSetting(clientKey);
+  const current = raw ? parseStoredClient(raw) : undefined;
+  if (current && storedClientKind(current) === 'registered' &&
+      (input.clientId === undefined || current.clientInformation.client_id === input.clientId)) return;
+  await stageMcpSecretCleanup(ref.agentId, keys, settings);
+  const record: StoredClient = {
+    kind: 'registered',
+    ...(issuer ? { authorizationServerUrl: issuer } : {}),
+    clientInformation: { client_id: input.clientId ?? '' },
+  };
+  await settings.applySettingsPatch({
+    expected: { key: clientKey, value: raw ?? null },
+    set: [{ key: clientKey, value: JSON.stringify(record) }],
+  });
 }
 
 /**
@@ -1040,13 +1214,15 @@ async function resolveClientInformation(
   scope: string | undefined,
   dependencies: McpOAuthDependencies,
   configuredClient: ConfiguredMcpOAuthClient | undefined,
-): Promise<OAuthClientInformationMixed> {
+  registeredClient: RegisteredMcpOAuthClientInput | undefined,
+): Promise<{ clientInformation: OAuthClientInformationMixed; kind: McpOAuthClientKind }> {
   const [clientKey, , , registrationLeaseKey] = mcpOAuthSettingKeys(ref);
   if (configuredClient) {
     const clientInformation: OAuthClientInformationMixed = {
       client_id: configuredClient.clientId,
     };
     const record: StoredClient = {
+      kind: 'configured',
       authorizationServerUrl,
       callbackUrl,
       clientInformation,
@@ -1056,7 +1232,29 @@ async function resolveClientInformation(
     await publishConfiguredClientRecord(
       clientKey, record, configuredClient, dependencies,
     );
-    return clientInformation;
+    return { clientInformation, kind: 'configured' };
+  }
+  // The person's own app wins over any client Chickpea could get itself. An
+  // unreadable record is no app of theirs: the paths below replace it, as before.
+  const savedRaw = await dependencies.settings.getSetting(clientKey);
+  let saved: StoredClient | undefined;
+  try {
+    saved = savedRaw ? parseStoredClient(savedRaw) : undefined;
+  } catch {
+    saved = undefined;
+  }
+  const savedApp = saved && storedClientKind(saved) === 'registered' ? saved : undefined;
+  if (registeredClient || savedApp) {
+    const clientInformation = registeredClientInformation(authorizationServerUrl, metadata, registeredClient, savedApp);
+    const record: StoredClient = {
+      kind: 'registered',
+      authorizationServerUrl,
+      callbackUrl,
+      clientInformation,
+      ...(scope ? { scope } : {}),
+    };
+    await dependencies.settings.setSetting(clientKey, JSON.stringify(record));
+    return { clientInformation, kind: 'registered' };
   }
   const clientMetadataUrl = new URL(
     '/.well-known/oauth-client-metadata.json',
@@ -1071,16 +1269,20 @@ async function resolveClientInformation(
   ) {
     const clientInformation = { client_id: clientMetadataUrl };
     const record: StoredClient = {
+      kind: 'cimd',
       authorizationServerUrl,
       callbackUrl,
       clientInformation,
       ...(scope ? { scope } : {}),
     };
     await dependencies.settings.setSetting(clientKey, JSON.stringify(record));
-    return clientInformation;
+    return { clientInformation, kind: 'cimd' };
+  }
+  if (!metadata.registration_endpoint) {
+    throw clientRequired(authorizationServerUrl, 'no_registration');
   }
 
-  return withLease(registrationLeaseKey, dependencies, async () => {
+  const clientInformation = await withLease(registrationLeaseKey, dependencies, async () => {
     const raw = await dependencies.settings.getSetting(clientKey);
     if (raw) {
       const stored = parseStoredClient(raw);
@@ -1091,14 +1293,15 @@ async function resolveClientInformation(
         // A stored CIMD client is no registration; earlier releases also
         // stored one for setup callbacks.
         stored.clientInformation.client_id !== clientMetadataUrl &&
+        storedClientKind(stored) === 'dcr' &&
         !clientInformationExpired(stored.clientInformation, oauthNow(dependencies))
       ) {
         return stored.clientInformation;
       }
     }
-    let clientInformation: OAuthClientInformationMixed;
+    let registered: OAuthClientInformationMixed;
     try {
-      clientInformation = await (await mcpOAuthSdk.load()).registerClient(authorizationServerUrl, {
+      registered = await (await mcpOAuthSdk.load()).registerClient(authorizationServerUrl, {
         metadata,
         clientMetadata: createMcpOAuthClientMetadata(callbackUrl),
         ...(scope ? { scope } : {}),
@@ -1112,14 +1315,124 @@ async function resolveClientInformation(
       );
     }
     const record: StoredClient = {
+      kind: 'dcr',
       authorizationServerUrl,
       callbackUrl,
-      clientInformation,
+      clientInformation: registered,
       ...(scope ? { scope } : {}),
     };
     await dependencies.settings.setSetting(clientKey, JSON.stringify(record));
-    return clientInformation;
+    return registered;
   });
+  return { clientInformation, kind: 'dcr' };
+}
+
+/**
+ * The person's app as the token endpoint will see it. From the setup page:
+ * the client ID and secret it took, for the authorization server it showed.
+ * With no page (Admin's Sign in), the saved app, for the issuer it is bound
+ * to. Either way a secret goes only to the issuer the person saw, and a saved
+ * secret only with its own client ID at its own issuer.
+ */
+function registeredClientInformation(
+  authorizationServerUrl: string,
+  metadata: AuthorizationServerMetadata,
+  input: RegisteredMcpOAuthClientInput | undefined,
+  saved: StoredClient | undefined,
+): OAuthClientInformationMixed {
+  const seen = input ? input.expectedIssuer : saved?.authorizationServerUrl;
+  if (!seen || !sameIssuer(seen, authorizationServerUrl)) {
+    throw clientRequired(authorizationServerUrl, seen ? 'issuer_changed' : 'confirm_issuer');
+  }
+  const clientId = input?.clientId ?? saved?.clientInformation.client_id;
+  if (!clientId) throw clientRequired(authorizationServerUrl, 'confirm_issuer');
+  const savedSecret = saved?.clientInformation.client_id === clientId &&
+      saved.authorizationServerUrl !== undefined && sameIssuer(saved.authorizationServerUrl, authorizationServerUrl)
+    ? saved.clientInformation.client_secret
+    : undefined;
+  const secret = input?.clientSecret ?? savedSecret;
+  const method = tokenAuthMethod(metadata, secret);
+  if (!method) {
+    throw secret === undefined
+      ? clientRequired(authorizationServerUrl, 'secret_required')
+      : new McpOAuthError('oauth_unavailable', 'The authorization server takes no client secret Chickpea can send');
+  }
+  return {
+    client_id: clientId,
+    ...(method !== 'none' && secret !== undefined ? { client_secret: secret } : {}),
+    token_endpoint_auth_method: method,
+  };
+}
+
+/**
+ * How the app authenticates at the token endpoint: by its secret in HTTP
+ * Basic, RFC 8414's default when the server lists no methods, or in the form
+ * body when that is all it lists; with no secret, as a public client. A
+ * server that lists only `none` gets no secret. Undefined when the server
+ * takes neither the secret it has nor a public client.
+ */
+function tokenAuthMethod(
+  metadata: AuthorizationServerMetadata,
+  secret: string | undefined,
+): McpOAuthTokenAuthMethod | undefined {
+  const supported = metadata.token_endpoint_auth_methods_supported;
+  if (secret === undefined) return !supported || supported.includes('none') ? 'none' : undefined;
+  if (!supported || supported.includes('client_secret_basic')) return 'client_secret_basic';
+  if (supported.includes('client_secret_post')) return 'client_secret_post';
+  return supported.includes('none') ? 'none' : undefined;
+}
+
+function validRegisteredClientInput(input: RegisteredMcpOAuthClientInput): RegisteredMcpOAuthClientInput {
+  if (!validOAuthClientCredential(input.clientId, MAX_OAUTH_CLIENT_ID_LENGTH) ||
+      (input.clientSecret !== undefined &&
+        !validOAuthClientCredential(input.clientSecret, MAX_OAUTH_CLIENT_SECRET_LENGTH)) ||
+      (input.expectedIssuer !== undefined && !URL.canParse(input.expectedIssuer))) {
+    throw new McpOAuthError('oauth_unavailable', 'The OAuth app\'s client ID or secret is invalid');
+  }
+  return input;
+}
+
+function sameIssuer(left: string, right: string): boolean {
+  try {
+    return new URL(left).href === new URL(right).href;
+  } catch {
+    return false;
+  }
+}
+
+function clientRequired(issuer: string, reason: McpOAuthClientRequirement): McpOAuthError {
+  return new McpOAuthError(
+    'oauth_client_required',
+    reason === 'no_registration'
+      ? 'The authorization server registers no client itself; the sign-in needs an OAuth app registered with the service'
+      : 'The sign-in needs the OAuth app registered with the service, for the authorization server it names',
+    { clientRequirement: { issuer, reason } },
+  );
+}
+
+/** A client record's kind; one from before U5 is read by its shape. */
+function storedClientKind(stored: StoredClient): McpOAuthClientKind {
+  if (stored.kind) return stored.kind;
+  if (stored.configurationGeneration !== undefined) return 'configured';
+  return isClientMetadataDocumentId(stored.clientInformation.client_id) ? 'cimd' : 'dcr';
+}
+
+/**
+ * RFC 9207: an authorization response that names its issuer must name the
+ * attempt's, compared as strings; one from a server that says it always
+ * names it must. A mismatch is never shown: the response may not be from
+ * the server the attempt went to.
+ */
+function requireResponseIssuer(metadata: AuthorizationServerMetadata, iss: string | null | undefined): void {
+  if (iss === undefined) return;
+  if (iss === null
+    ? (metadata as { authorization_response_iss_parameter_supported?: unknown })
+      .authorization_response_iss_parameter_supported !== true
+    : iss === metadata.issuer) return;
+  throw new McpOAuthError(
+    'oauth_issuer_mismatch',
+    'The authorization response did not come from the authorization server the sign-in started at',
+  );
 }
 
 async function consumePendingAuthorization(
@@ -1701,6 +2014,7 @@ function parsePendingAuthorization(
     (value.setupOperationId !== undefined && !isSetupOperationId(value.setupOperationId)) ||
     (value.configurationGeneration !== undefined &&
       !isConfiguredMcpOAuthClientGeneration(value.configurationGeneration)) ||
+    (value.clientKind !== undefined && !isClientKind(value.clientKind)) ||
     !isRecord(value.metadata) ||
     !isRecord(value.clientInformation)
   ) {
@@ -1731,14 +2045,24 @@ function parsePendingAuthorization(
       ? { configurationGeneration: value.configurationGeneration }
       : {}),
     ...(authorizationAuthority ? { authorizationAuthority } : {}),
+    ...(isClientKind(value.clientKind) ? { clientKind: value.clientKind } : {}),
   };
+}
+
+const CLIENT_KINDS: readonly McpOAuthClientKind[] = ['registered', 'configured', 'cimd', 'dcr'];
+
+function isClientKind(value: unknown): value is McpOAuthClientKind {
+  return CLIENT_KINDS.includes(value as McpOAuthClientKind);
 }
 
 function parseStoredClient(raw: string): StoredClient {
   const value = parseStoredRecord(raw);
+  // Only the person's app may lack its issuer and callback: it waits for its first sign-in.
+  const unbound = value.kind === 'registered';
   if (
-    typeof value.authorizationServerUrl !== 'string' ||
-    typeof value.callbackUrl !== 'string' ||
+    (value.kind !== undefined && !isClientKind(value.kind)) ||
+    (typeof value.authorizationServerUrl !== 'string' && !(unbound && value.authorizationServerUrl === undefined)) ||
+    (typeof value.callbackUrl !== 'string' && !(unbound && value.callbackUrl === undefined)) ||
     (value.scope !== undefined && typeof value.scope !== 'string') ||
     (value.configurationGeneration !== undefined &&
       !isConfiguredMcpOAuthClientGeneration(value.configurationGeneration)) ||
@@ -1748,8 +2072,9 @@ function parseStoredClient(raw: string): StoredClient {
     throw invalidStorage();
   }
   return {
-    authorizationServerUrl: value.authorizationServerUrl,
-    callbackUrl: value.callbackUrl,
+    ...(isClientKind(value.kind) ? { kind: value.kind } : {}),
+    ...(typeof value.authorizationServerUrl === 'string' ? { authorizationServerUrl: value.authorizationServerUrl } : {}),
+    ...(typeof value.callbackUrl === 'string' ? { callbackUrl: value.callbackUrl } : {}),
     clientInformation: parseClientInformation(value.clientInformation),
     ...(typeof value.scope === 'string' ? { scope: value.scope } : {}),
     ...(typeof value.configurationGeneration === 'string'

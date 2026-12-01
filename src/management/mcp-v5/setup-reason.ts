@@ -82,9 +82,10 @@ const SIGN_IN_FAILED: Text = {
   summary: (name) => `The sign-in to ${name} didn't finish.`,
   nextStep: () => SIGN_IN_AGAIN,
 };
+const REGISTER_AN_APP = 'Tell the person where the service registers OAuth apps, from its docs, with the redirect URI and scopes inspect_connection names; the setup page then takes the app\'s client ID, and its client secret if it has one.';
 const SIGN_IN_UNAVAILABLE: Text = {
   summary: (name) => `Chickpea couldn't start a sign-in with ${name}.`,
-  nextStep: () => 'Call inspect_connection with its URL: sign_in_needs_client means the service needs an OAuth app registered on its side, which Chickpea can\'t use yet. Otherwise the person can try again on the setup page they have open.',
+  nextStep: () => `Call inspect_connection with its URL: sign_in_needs_client means the service needs an OAuth app registered on its side. ${REGISTER_AN_APP} Otherwise the person can try again on the setup page they have open.`,
 };
 
 /** Setup failures that are not a connection check's, by their stored code. */
@@ -106,6 +107,18 @@ const SETUP_FAILURES: Readonly<Record<string, Text>> = {
   authorization_expired: {
     summary: (name) => `The sign-in to ${name} took too long and expired.`,
     nextStep: () => SIGN_IN_AGAIN,
+  },
+  oauth_client_required: {
+    summary: (name) => `${name}'s sign-in needs an OAuth app registered with the service.`,
+    nextStep: () => `${REGISTER_AN_APP} ${AGAIN} once they have it.`,
+  },
+  oauth_client_rejected: {
+    summary: () => 'The service rejected the OAuth app\'s client ID or secret.',
+    nextStep: () => `${AGAIN}: it asks only for the app's client ID and secret. They copy both from where they registered the app on the service's side; if the service showed the secret only once, they make a new one there.`,
+  },
+  oauth_issuer_mismatch: {
+    summary: (name) => `The sign-in answer didn't come from the service the sign-in to ${name} started at, so Chickpea didn't use it.`,
+    nextStep: () => `${SIGN_IN_AGAIN} If it happens again, tell them the server's sign-in settings send people to another service.`,
   },
   reauthorization_required: SIGN_IN_FAILED,
   invalid_state: SIGN_IN_FAILED,
@@ -132,7 +145,7 @@ const CATALOG_DISCOVERY: Readonly<Record<string, ConnectionReasonCode>> = {
  */
 const CORRECTS_THE_CONNECTION: ReadonlySet<string> = new Set([
   'needs_sign_in', 'path_not_found', 'blocked_url', 'not_mcp', 'unreachable', 'inconclusive',
-  'oauth_discovery_failed', 'oauth_unavailable', 'oauth_configuration_required',
+  'oauth_discovery_failed', 'oauth_unavailable', 'oauth_configuration_required', 'oauth_client_required',
 ]);
 const CATALOG_NEXT_STEP = `A catalog service's address and sign-in are set by Chickpea, so the connection has nothing to correct. ${AGAIN}. If it fails again, tell them it can't be connected right now.`;
 

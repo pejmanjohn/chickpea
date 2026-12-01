@@ -57,11 +57,17 @@ import {
   invalidateMcpOAuthAuthorization,
   McpOAuthError,
   mcpOAuthReturnRefFromState,
+  MAX_OAUTH_CLIENT_ID_LENGTH,
+  MAX_OAUTH_CLIENT_SECRET_LENGTH,
   readMcpOAuthAttemptSetupId,
   readMcpOAuthSetupContinuation,
+  readRegisteredMcpOAuthClient,
   resolveMcpOAuthAccessToken,
   startMcpOAuthAuthorization,
+  validOAuthClientCredential,
+  type McpOAuthClientRequirement,
   type McpOAuthDependencies,
+  type RegisteredMcpOAuthClientInput,
 } from '../config/mcp-oauth.ts';
 import {
   configuredMcpOAuthCallbackUrl,
@@ -422,6 +428,7 @@ export function createManagementSetupRoutes(
       destination: await setupDestination(setup, dependencies),
       kept: await workingKeyKept(setup, dependencies),
       pending: await savedKeyNotInUse(setup, dependencies),
+      oauthApp: await setupOAuthApp(c, setup, dependencies),
     }));
   });
 
@@ -773,6 +780,15 @@ export function createManagementSetupRoutes(
             <p><a href="/admin/agents/${encodeURIComponent(agent.id)}">Return to ${escapeHtml(agent.name)} in Admin</a> and add Meta Ads from the connection catalog.</p>`,
           }), 422);
         }
+        const app = oauthAppFields(fields);
+        if (app === 'invalid') {
+          return c.html(await renderSetupSummary(activeSetup, {
+            oauthApp: await setupOAuthApp(c, activeSetup, dependencies, {
+              ...(fields.issuer ? { issuer: fields.issuer } : {}),
+            }),
+            failure: 'Enter the app\'s client ID exactly as the service shows it, and its client secret only if it has one.',
+          }), 422);
+        }
         const oauthAttemptId = randomUUID();
         const { identity: _identity, ...withoutIdentity } = account;
         const pending = await dependencies.config.putConnectionAccount({
@@ -780,23 +796,39 @@ export function createManagementSetupRoutes(
           lifecycle: 'pending',
           policy: { ...account.policy, oauthAttemptId },
         }, account.revision);
-        const started = await (options.startMcpOAuth ?? startMcpOAuthAuthorization)({
-          ref: connectionAccountOAuthRef(pending.id),
-          serverUrl: account.policy.url,
-          callbackUrl: `${requestOrigin(c)}/oauth/callback`,
-          ...(account.policy.oauthScope ? { scope: account.policy.oauthScope } : {}),
-          returnAgentId: agent.id,
-          accountRevision: pending.revision,
-          oauthAttemptId,
-          setupOperationId: setupId,
-          authorizationAuthority: {
-            organizationId: principal.organizationId,
-            workspaceId: pending.workspaceId,
-            membershipId: principal.membershipId,
-            agentId: agent.id,
-            ownerKind: pending.ownerKind,
-          },
-        }, mcpOAuthDependencies(dependencies, true));
+        let started: Awaited<ReturnType<typeof startMcpOAuthAuthorization>>;
+        try {
+          started = await (options.startMcpOAuth ?? startMcpOAuthAuthorization)({
+            ref: connectionAccountOAuthRef(pending.id),
+            serverUrl: account.policy.url,
+            callbackUrl: oauthCallbackUrl(c),
+            ...(account.policy.oauthScope ? { scope: account.policy.oauthScope } : {}),
+            returnAgentId: agent.id,
+            accountRevision: pending.revision,
+            oauthAttemptId,
+            setupOperationId: setupId,
+            authorizationAuthority: {
+              organizationId: principal.organizationId,
+              workspaceId: pending.workspaceId,
+              membershipId: principal.membershipId,
+              agentId: agent.id,
+              ownerKind: pending.ownerKind,
+            },
+            ...(app ? { registeredClient: app } : {}),
+          }, mcpOAuthDependencies(dependencies, true));
+        } catch (error) {
+          // Not a failure: the page asks for the person's app, at the server the sign-in found.
+          if (error instanceof McpOAuthError && error.code === 'oauth_client_required' && error.clientRequirement) {
+            return c.html(await renderSetupSummary(activeSetup, {
+              oauthApp: await setupOAuthApp(c, activeSetup, dependencies, {
+                issuer: error.clientRequirement.issuer,
+                requirement: error.clientRequirement.reason,
+                ...(app ? { clientId: app.clientId } : {}),
+              }),
+            }));
+          }
+          throw error;
+        }
         return providerDeparture(c, activeSetup, started.authorizationUrl);
       }
       if (activeSetup.action === 'repository_access') {
@@ -1296,6 +1328,7 @@ async function completeManagementMcpOAuthCallback(
   const providerError = c.req.query('error') ?? '';
   if (!setup || !principal || !['mcp_oauth', 'catalog_connection'].includes(setup.action) ||
       !state || state.length > 2_048 || code.length > 16_384 || providerError.length > 512 ||
+      (c.req.query('iss')?.length ?? 0) > 2_048 ||
       Boolean(code) === Boolean(providerError)) return genericDenied(c);
   if (setup.action === 'mcp_oauth') {
     try {
@@ -1311,13 +1344,15 @@ async function completeManagementMcpOAuthCallback(
     }
     await requireSetupOAuthCallbackAuthority(setup, principal, state, dependencies);
     await assertExactTarget(setup, dependencies);
+    // RFC 9207: the issuer the provider says answered, checked against the attempt's.
+    const iss = c.req.query('iss') ?? null;
     if (providerError) {
-      await cancelMcpOAuthAuthorization(state, mcpOAuthDependencies(dependencies, true));
+      await cancelMcpOAuthAuthorization(state, mcpOAuthDependencies(dependencies, true), iss);
       await markSetupFailure(setup, c, dependencies.management, 'authorization_cancelled', at);
       return c.redirect(`/setup/${encodeURIComponent(setupId)}?status=cancelled`, 303);
     }
     const completed = await (options.completeMcpOAuth ?? completeMcpOAuthAuthorization)(
-      { code, state },
+      { code, state, iss },
       mcpOAuthDependencies(dependencies, true),
     );
     completedMcpOAuthRef = completed.ref;
@@ -3463,11 +3498,18 @@ async function markSetupFailure(
 
 async function renderSetupSummary(
   setup: ManagementSetupRecord,
-  input: { failure?: string | undefined; destination?: SetupDestination | undefined; kept?: boolean; pending?: boolean } = {},
+  input: {
+    failure?: string | undefined;
+    destination?: SetupDestination | undefined;
+    kept?: boolean;
+    pending?: boolean;
+    oauthApp?: OAuthAppPage | undefined;
+  } = {},
 ): Promise<string> {
   const failure = input.failure ?? (setup.status === 'failed'
     ? storedFailureText(setup, input.kept === true, input.pending === true)
     : undefined);
+  if (input.oauthApp) return renderOAuthAppPage(setup, input.oauthApp, failure);
   const action = setup.action === 'api_oauth' || setup.action === 'mcp_oauth' ||
       setup.action === 'repository_access'
     ? 'authorize'
@@ -3496,6 +3538,120 @@ async function renderSetupSummary(
     <form method="post" action="/setup/${encodeURIComponent(setup.setupOperationId)}/${action}" autocomplete="off">
       ${fields}<button type="submit">Continue</button>
     </form>`,
+  });
+}
+
+/** What the setup page shows for a sign-in with an OAuth app the person registered with the service. */
+interface OAuthAppPage {
+  serverUrl: string;
+  /** The callback this page's sign-in sends, which the app must list. */
+  redirectUri: string;
+  clientId?: string;
+  /** The authorization server the app's secret goes to; the sign-in refuses any other. */
+  issuer?: string;
+  secretSaved: boolean;
+  /** Why a sign-in just asked for the app. */
+  requirement?: McpOAuthClientRequirement;
+}
+
+/** The one callback a setup page's sign-ins return to, on the origin the page was opened at. */
+function oauthCallbackUrl(c: Context): string {
+  return `${requestOrigin(c)}/oauth/callback`;
+}
+
+/**
+ * The person's own OAuth app for an MCP sign-in setup, as its page shows it:
+ * the app saved with the connection, or, after a sign-in found it needs one,
+ * the authorization server it found. Undefined when the sign-in uses a
+ * client Chickpea gets itself. Never its secret.
+ */
+async function setupOAuthApp(
+  c: Context,
+  setup: ManagementSetupRecord,
+  dependencies: SetupDependencies,
+  found: { issuer?: string; clientId?: string; requirement?: McpOAuthClientRequirement } = {},
+): Promise<OAuthAppPage | undefined> {
+  if (setup.action !== 'mcp_oauth') return undefined;
+  const account = (await setupConnectionEntry(setup, dependencies).catch(() => undefined))?.account;
+  if (account?.policy.kind !== 'mcp' || account.policy.authMode !== 'oauth') return undefined;
+  const saved = await readRegisteredMcpOAuthClient(connectionAccountOAuthRef(account.id), dependencies.settings)
+    .catch(() => undefined);
+  if (!saved && !found.requirement && !found.issuer) return undefined;
+  const issuer = found.issuer ?? saved?.issuer;
+  const clientId = found.clientId ?? saved?.clientId;
+  // A saved secret goes only with its own issuer, and never to a server that refused it.
+  const secretSaved = saved?.secretSaved === true && found.requirement !== 'secret_required' &&
+    (found.issuer === undefined || (saved.issuer !== undefined && sameOrigin(saved.issuer, found.issuer)));
+  return {
+    serverUrl: account.policy.url,
+    redirectUri: oauthCallbackUrl(c),
+    ...(clientId ? { clientId } : {}),
+    ...(issuer ? { issuer } : {}),
+    secretSaved,
+    ...(found.requirement ? { requirement: found.requirement } : {}),
+  };
+}
+
+function sameOrigin(left: string, right: string): boolean {
+  return URL.canParse(left) && URL.canParse(right) && new URL(left).href === new URL(right).href;
+}
+
+/**
+ * The app the person entered on the page: its client ID, the secret if they
+ * typed one, and the authorization server the page showed them. Undefined
+ * when the page took no app; `invalid` when what they typed can't be sent.
+ */
+function oauthAppFields(fields: Record<string, string>): RegisteredMcpOAuthClientInput | 'invalid' | undefined {
+  if (fields.clientId === undefined) return undefined;
+  const clientId = fields.clientId.trim();
+  const clientSecret = fields.clientSecret?.trim() || undefined;
+  const issuer = fields.issuer?.trim() || undefined;
+  if (!validOAuthClientCredential(clientId, MAX_OAUTH_CLIENT_ID_LENGTH) ||
+      (clientSecret !== undefined && !validOAuthClientCredential(clientSecret, MAX_OAUTH_CLIENT_SECRET_LENGTH)) ||
+      (issuer !== undefined && !URL.canParse(issuer))) return 'invalid';
+  return { clientId, ...(clientSecret ? { clientSecret } : {}), ...(issuer ? { expectedIssuer: issuer } : {}) };
+}
+
+/** Why the page asks for the app now, for the authorization server at `host`. */
+function oauthAppRequirementText(requirement: McpOAuthClientRequirement, label: string, host: string): string {
+  switch (requirement) {
+    case 'no_registration': return `${host} doesn't let Chickpea register itself, so ${label} needs an OAuth app you register there.`;
+    case 'confirm_issuer': return `${label} signs in at ${host}. Check that is where you registered the app, then continue.`;
+    case 'issuer_changed': return `${label} now signs in at ${host}. Enter the app you registered there.`;
+    case 'secret_required': return `${host} needs the app's client secret.`;
+  }
+}
+
+function renderOAuthAppPage(setup: ManagementSetupRecord, app: OAuthAppPage, failure: string | undefined): string {
+  const label = setup.target.targetLabel;
+  const host = app.issuer && URL.canParse(app.issuer) ? new URL(app.issuer).host : undefined;
+  const notice = app.requirement && host ? oauthAppRequirementText(app.requirement, label, host) : undefined;
+  const heading = `Connect ${label}`;
+  const secretHint = app.secretSaved
+    ? 'A secret is saved for this app. Leave this blank to keep it.'
+    : 'Leave this blank if the app has no secret.';
+  return renderSetupPanelPage({
+    title: heading,
+    surface: 'setup-oauth-app',
+    content: `<p class="eyebrow">Chickpea delegated setup</p>
+    <h1>${escapeHtml(heading)}</h1>
+    <p>${escapeHtml(label)} signs in with an OAuth app you register with the service. Give the app the redirect URI below, then enter its client ID, and its client secret if it has one.</p>
+    <dl><div><dt>MCP server</dt><dd>${escapeHtml(app.serverUrl)}</dd></div>
+    ${host ? `<div><dt>Signs in at</dt><dd>${escapeHtml(host)}</dd></div>` : ''}
+    <div><dt>Target</dt><dd>${escapeHtml(setup.target.agentName ?? label)}</dd></div>
+    <div><dt>Requested access</dt><dd>${escapeHtml(setup.scopes.join(', ') || 'Provider default')}</dd></div></dl>
+    ${notice ? `<p class="warning">${escapeHtml(notice)}</p>` : ''}
+    ${failure ? `<p class="error">${escapeHtml(failure)}</p>` : ''}
+    <form method="post" action="/setup/${encodeURIComponent(setup.setupOperationId)}/authorize" autocomplete="off">
+      <label>Redirect URI<input id="oauth-redirect-uri" type="text" value="${escapeHtml(app.redirectUri)}" readonly spellcheck="false"></label>
+      <button type="button" id="oauth-redirect-copy">Copy redirect URI</button>
+      ${app.issuer ? `<input type="hidden" name="issuer" value="${escapeHtml(app.issuer)}">` : ''}
+      <label>Client ID<input type="text" name="clientId" value="${escapeHtml(app.clientId ?? '')}" required autocomplete="off" spellcheck="false"></label>
+      <label>Client secret<input type="password" name="clientSecret" autocomplete="off" spellcheck="false" aria-describedby="oauth-secret-hint"></label>
+      <p id="oauth-secret-hint">${escapeHtml(secretHint)}</p>
+      <button type="submit">Continue</button>
+    </form>
+    <script nonce="setup">(function(){var input=document.getElementById("oauth-redirect-uri"),button=document.getElementById("oauth-redirect-copy");if(!input||!button)return;button.addEventListener("click",function(){var done=function(){button.textContent="Copied"};if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(input.value).then(done,function(){input.select()})}else{input.select()}})})();</script>`,
   });
 }
 
@@ -3578,6 +3734,7 @@ async function formFailure(
   return c.html(await renderSetupSummary(setup, {
     failure,
     destination: await setupDestination(setup, dependencies),
+    oauthApp: await setupOAuthApp(c, setup, dependencies),
   }), 422);
 }
 
@@ -3596,6 +3753,7 @@ type KeySavedCheck = Exclude<ApiConnectionCheck['kind'], 'ok' | 'key_rejected'>;
  */
 function storedFailureText(setup: ManagementSetupRecord, kept: boolean, pending: boolean): string {
   const code = setup.failureCode;
+  if (code !== undefined && Object.hasOwn(SIGN_IN_FAILURE_TEXT, code)) return SIGN_IN_FAILURE_TEXT[code]!;
   if (code === undefined || !Object.hasOwn(STORED_FAILURE_FINDING, code)) return setupFailedText(setup);
   const reason = code as ConnectionReasonCode;
   const fix = reason === 'rate_limited' ? `Wait ${retryWait(undefined)}, then try again.` : SETUP_FIX[reason];
@@ -3603,6 +3761,12 @@ function storedFailureText(setup: ManagementSetupRecord, kept: boolean, pending:
   return [pending ? KEY_SAVED_NOT_IN_USE : undefined, finding, fix, kept ? CURRENT_KEY_KEPT : undefined]
     .filter(Boolean).join(' ');
 }
+
+/** What a sign-in page says when it loads again after its sign-in failed this way. Never the provider's own text. */
+const SIGN_IN_FAILURE_TEXT: Readonly<Record<string, string>> = {
+  oauth_client_rejected: 'The service rejected the OAuth app\'s client ID or secret. Check both where you registered the app, then try again.',
+  oauth_issuer_mismatch: 'The sign-in answer didn\'t come from the service the sign-in started at, so Chickpea didn\'t use it. Try again.',
+};
 
 /** Whether a key page's connection holds a key this page saved that isn't working yet, read now. */
 async function savedKeyNotInUse(setup: ManagementSetupRecord, dependencies: SetupDependencies): Promise<boolean> {

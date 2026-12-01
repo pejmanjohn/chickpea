@@ -4,6 +4,16 @@ import type { SettingsStore } from './settings-store.ts';
 const CONFIG_WRITE_ATTEMPTS = 16;
 const GENERATION_PATTERN = /^[A-Za-z0-9_-]{8,192}$/;
 
+/** RFC 6749's VSCHAR, trimmed: an OAuth client ID or secret is printable ASCII. */
+export const OAUTH_CLIENT_CREDENTIAL_PATTERN = /^[\x21-\x7E](?:[\x20-\x7E]*[\x21-\x7E])?$/;
+export const MAX_OAUTH_CLIENT_ID_LENGTH = 512;
+export const MAX_OAUTH_CLIENT_SECRET_LENGTH = 2_048;
+
+/** Whether a client ID or secret is one a token endpoint can be sent. */
+export function validOAuthClientCredential(value: string, max: number): boolean {
+  return value.length <= max && OAUTH_CLIENT_CREDENTIAL_PATTERN.test(value);
+}
+
 export const META_ADS_MCP_SERVER_URL = 'https://mcp.facebook.com/ads';
 export const META_ADS_OAUTH_ISSUER = 'https://www.facebook.com/ads';
 export const META_ADS_OAUTH_DEFAULT_SCOPE = 'ads_mcp_management ads_read';

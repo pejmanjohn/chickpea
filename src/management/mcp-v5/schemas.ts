@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { AGENT_ID_PATTERN } from '../../config/agent-id.ts';
 import { CONNECTION_GUIDE_MAX_LENGTH, HEADER_VALUE_PREFIX_MAX_LENGTH, isTransportOwnedHeader } from '../../config/agent-write-rules.ts';
 import { MAX_MCP_OAUTH_SCOPE_LENGTH, MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
+import { MAX_OAUTH_CLIENT_ID_LENGTH, OAUTH_CLIENT_CREDENTIAL_PATTERN } from '../../config/mcp-oauth-clients.ts';
 import { MODEL_EFFORTS } from '../../config/model-effort.ts';
 import { PROVIDER_KEY_IDS } from '../../config/provider-key-ids.ts';
 import { MAX_UPLOAD_FILES } from '../../config/skill-upload.ts';
@@ -282,7 +283,7 @@ const zCheckPath = z.string().max(2_048).regex(/^\/(?!\/)\S*$/)
   .describe('API only: a read endpoint the setup page checks the key against, such as /v1/me; never the bare prefix.');
 /** The fields only one kind of custom connection has; the other kind refuses them. */
 const API_ONLY_FIELDS = ['hosts', 'pathPrefixes', 'methods'] as const;
-const MCP_ONLY_FIELDS = ['url', 'allowedTools', 'auth', 'mcpTransport', 'oauthScope', 'mcpKeyHeader', 'mcpKeyPrefix'] as const;
+const MCP_ONLY_FIELDS = ['url', 'allowedTools', 'auth', 'mcpTransport', 'oauthScope', 'mcpKeyHeader', 'mcpKeyPrefix', 'oauthClientId'] as const;
 /** RFC 6749 §3.3: scope tokens separated by single spaces. Checked in code, so the listed schema carries no pattern. */
 const OAUTH_SCOPE = /^[\x21\x23-\x5B\x5D-\x7E]+(?: [\x21\x23-\x5B\x5D-\x7E]+)*$/;
 const zOAuthScope = z.string().min(1).max(MAX_MCP_OAUTH_SCOPE_LENGTH)
@@ -296,6 +297,10 @@ const zMcpKeyHeader = z.string().min(1).max(128)
   .describe('MCP with a key: the header the key goes in, such as X-Api-Key or Authorization.');
 const zMcpKeyPrefix = z.string().max(HEADER_VALUE_PREFIX_MAX_LENGTH)
   .describe('MCP with a key: the text sent before the key, such as "Token "; "" for none. Omit for "Bearer " in Authorization and none in another header. Never the key itself.');
+/** Checked in code, so the listed schema carries no pattern. */
+const zOAuthClientId = z.string().min(1).max(MAX_OAUTH_CLIENT_ID_LENGTH)
+  .refine((clientId) => OAUTH_CLIENT_CREDENTIAL_PATTERN.test(clientId), 'A client ID is printable text, as the service shows it.')
+  .describe('MCP with sign_in only: the client ID of an OAuth app the person registered with the service, as inspect_connection\'s requires oauth_client asks, or to sign in with their own app. Never the app\'s client secret: the person types that on the setup page.');
 const zCustomFields = {
   name: zText(240).optional().describe('What people call the connection.'),
   hosts: z.array(zText(253)).min(1).max(100).optional().describe('API: the hosts the key is sent to, such as api.example.com.'),
@@ -331,8 +336,10 @@ export const zCustomConnection = z.strictObject({
   oauthScope: zOAuthScope.optional(),
   mcpKeyHeader: zMcpKeyHeader.optional(),
   mcpKeyPrefix: zMcpKeyPrefix.optional(),
+  oauthClientId: zOAuthClientId.optional(),
 }).refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE).superRefine(customKindFields)
   .refine((custom) => custom.oauthScope === undefined || custom.auth === 'sign_in', 'oauthScope goes with auth sign_in.')
+  .refine((custom) => custom.oauthClientId === undefined || custom.auth === 'sign_in', 'oauthClientId goes with auth sign_in.')
   .refine((custom) => (custom.mcpKeyHeader === undefined && custom.mcpKeyPrefix === undefined) ||
     ((custom.auth ?? 'key') === 'key' && custom.headerName === undefined && custom.headerValuePrefix === undefined),
   'mcpKeyHeader and mcpKeyPrefix go with auth key, in place of headerName and headerValuePrefix.');
@@ -451,6 +458,12 @@ export const inspectConnectionOutput = z.strictObject({
       headerValuePrefix: z.string().optional(),
     }),
     checkPath: z.string().optional().describe('For an API from an OpenAPI document: a read to check the key against, for connect_service\'s checkPath.'),
+    requires: z.array(z.literal('oauth_client')).optional()
+      .describe('oauth_client: the sign-in works only with an OAuth app the person registers with the service first.'),
+    oauthApp: z.strictObject({
+      redirectUri: z.string().optional().describe('The redirect URI the app must list, exactly.'),
+      scopes: z.array(z.string()).describe('The scopes the server lists, for the app to allow.'),
+    }).optional().describe('With requires oauth_client: what the person\'s OAuth app lists.'),
   }).optional().describe('A custom block for connect_service: edit its name, and narrow an API\'s paths, before you send it.'),
   problems: z.array(zConnectionReason),
 });
