@@ -125,6 +125,17 @@ const CATALOG_DISCOVERY: Readonly<Record<string, ConnectionReasonCode>> = {
   mcp_connection_failed: 'inconclusive',
 };
 
+/**
+ * Failures whose next step corrects the connection's address or auth, or
+ * inspects its URL. A catalog service's are Chickpea's, and get_agent shows
+ * no URL for one, so it gets CATALOG_NEXT_STEP instead.
+ */
+const CORRECTS_THE_CONNECTION: ReadonlySet<string> = new Set([
+  'needs_sign_in', 'path_not_found', 'blocked_url', 'not_mcp', 'unreachable', 'inconclusive',
+  'oauth_discovery_failed', 'oauth_unavailable', 'oauth_configuration_required',
+]);
+const CATALOG_NEXT_STEP = `A catalog service's address and sign-in are set by Chickpea, so the connection has nothing to correct. ${AGAIN}. If it fails again, tell them it can't be connected right now.`;
+
 const SETUP_FAILED: Text = {
   summary: (name) => `The setup of ${name} didn't finish.`,
   nextStep: () => 'Ask the person what the setup page said. cancel_setup_link with sendNewLink gives them a fresh link.',
@@ -142,6 +153,6 @@ export function setupFailureReason(
     code: known,
     summary: text.summary(context.name),
     evidence: context.host ? { host: context.host } : {},
-    nextStep: text.nextStep(context.kind),
+    nextStep: context.kind === 'service' && CORRECTS_THE_CONNECTION.has(known) ? CATALOG_NEXT_STEP : text.nextStep(context.kind),
   };
 }

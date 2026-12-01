@@ -446,6 +446,12 @@ test('a reason built from a stored code alone names no status, and maps every co
     }
   }
   assert.equal(setupFailureReason('mcp_unauthorized', { name: 'Linear', kind: 'service' }).code, 'key_rejected');
+  // Defect caught: a catalog service's failure telling the coding agent to change or inspect a connection whose settings are Chickpea's.
+  for (const code of [...CONNECTION_REASON_CODES, 'mcp_blocked_url', 'mcp_connection_failed', 'oauth_discovery_failed', 'oauth_unavailable', 'oauth_configuration_required']) {
+    assert.doesNotMatch(setupFailureReason(code, { name: 'Linear', kind: 'service' }).nextStep,
+      /update_connection|inspect_connection|connect it again|Remove the connection|address and auth against/, code);
+  }
+  assert.match(setupFailureReason('oauth_unavailable', { name: 'Docs', kind: 'mcp' }).nextStep, /inspect_connection/);
   assert.equal(setupFailureReason('oauth_discovery_failed', { name: 'Docs', kind: 'mcp' }).code, 'oauth_discovery_failed');
   const unknown = setupFailureReason('forbidden', { name: 'Docs', kind: 'mcp', host: 'docs.example' });
   assert.deepEqual([unknown.code, unknown.evidence], ['setup_failed', { host: 'docs.example' }]);
