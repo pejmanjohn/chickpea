@@ -199,13 +199,7 @@ import {
   failAgentWelcomeDelivery,
   type SetupWakeRequest,
 } from './receipts.ts';
-import {
-  pendingKeyWakeNote,
-  setupWakeAgent,
-  setupWakeNote,
-  type SavedKeyCheck,
-  type SetupWakeCompletion,
-} from './setup-wake.ts';
+import { setupWakeAgent, setupWakeNote, type SavedKeyCheck, type SetupWakeCompletion } from './setup-wake.ts';
 import type { ManagementStore } from './store.ts';
 import {
   ManagementError,
@@ -3718,6 +3712,7 @@ async function wakeOnPendingKey(
   const person = await dependencies.identity.getUser(setup.actorUserId);
   if (!person || person.slackTeamId !== setup.origin.workspaceId) return;
   const connector = setup.target.targetLabel;
+  const { pendingKeyWakeNote } = await import('./pending-key-note.ts');
   await options.wakeAgent({
     setupOperationId: `${setup.setupOperationId}.pending`,
     workspaceId: setup.origin.workspaceId,

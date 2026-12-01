@@ -14,7 +14,7 @@ import { connectionSetupBinding, setupConnectionTarget } from '../management/age
 import type { SetupWakeRequest } from '../management/receipts.ts';
 import type { ManagementStore } from '../management/store.ts';
 import type { SlackFormKeyOutcome } from '../management/slack-key-save.ts';
-import { pendingKeyWakeNote, setupWakeAgent, type SavedKeyCheck } from '../management/setup-wake.ts';
+import { setupWakeAgent, type SavedKeyCheck } from '../management/setup-wake.ts';
 import type { ManagementSetupRecord } from '../management/types.ts';
 import type { SlackStateStore } from './claim-store.ts';
 import { conversationThreadTs, slackConversationKind } from './thread-key.ts';
@@ -437,6 +437,7 @@ export async function saveKeyFromForm(context: KeyFormContext, submission: Slack
 }
 
 type KeyFinding = Extract<SlackFormKeyOutcome, { kind: 'rejected' | 'unconfirmed' | 'pending' }>;
+type UnsavedFinding = Extract<SlackFormKeyOutcome, { kind: 'rejected' | 'unconfirmed' }>;
 
 /** One wake per setup and finding: a later rejection updates the card, and the thread admits its wake once. */
 async function wakeOnUnsavedKey(
@@ -459,7 +460,11 @@ async function wakeOnUnsavedKey(
       agentId: agent.agentId,
       slackUserId,
       ...(setup.origin.conversationKind ? { conversationKind: setup.origin.conversationKind } : {}),
-      note: setupKeyUnsavedNote({ person: person?.displayName ?? 'The person', connector: row.label, host, finding }),
+      note: finding.kind === 'pending'
+        ? (await import('../management/pending-key-note.ts')).pendingKeyWakeNote({
+          person: person?.displayName ?? 'The person', connector: row.label, host, reason: finding.reason, door: 'form',
+        })
+        : setupKeyUnsavedNote({ person: person?.displayName ?? 'The person', connector: row.label, host, finding }),
     },
     notice: keyUnsavedNotice(row, finding.kind, 'kept' in finding && finding.kept),
   }).catch(() => {
@@ -561,14 +566,11 @@ async function postKeyCard(input: Omit<KeyCardDelivery, 'state' | 'management'> 
 }
 
 /** The Agent's wake note: what Chickpea's check found, the reason's next step, and what this form allows. */
-function setupKeyUnsavedNote(input: { person: string; connector: string; host: string; finding: KeyFinding }): string {
-  const { person, connector, host, finding } = input;
-  const { reason } = finding;
-  const kept = 'kept' in finding && finding.kept;
+function setupKeyUnsavedNote(input: { person: string; connector: string; host: string; finding: UnsavedFinding }): string {
+  const { person, connector, host, finding: { reason, kept } } = input;
   const gave = `Chickpea note, not typed by ${person}: ${person} gave a key for ${connector} with Chickpea's Add key form in Slack`;
   const got = reason.evidence.status === undefined ? '' : ` and got HTTP ${reason.evidence.status}`;
   const nextStep = `Next step: ${reason.nextStep}`;
-  if (finding.kind === 'pending') return pendingKeyWakeNote({ person, connector, host, reason, door: 'form' });
   const unsaved = kept ? 'nothing was saved: the connection keeps its current key' : 'nothing was saved';
   if (input.finding.kind === 'rejected') {
     return [

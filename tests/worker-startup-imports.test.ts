@@ -83,6 +83,9 @@ const LAZY_MODULES: Record<string, string> = {
   'src/slack/turn-plan-reads.ts': "a thread runner's first turn (slack/thread-runner.ts)",
   'src/config/turn-read-batch.ts': "a thread runner's first turn, or a state store's first read batch (cloudflare.ts)",
   'src/routines/principal-attributes.ts': "a scheduled occurrence's first dispatch as its runs-as member (routines/execution.ts)",
+  'src/management/typed-key.ts': 'the save rule for a typed key (management/setup-routes.ts, admin/connection-key-replacement.ts)',
+  'src/management/saved-key-check.ts': 'a saved key checked under new settings (management/service.ts, management/live-service.ts)',
+  'src/management/pending-key-note.ts': 'the wake for a key saved unused (management/setup-routes.ts, slack/key-form.ts)',
 };
 
 /**
