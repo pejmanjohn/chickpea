@@ -7,6 +7,7 @@ import {
   type ApiCheckTarget,
   type ApiConnectionScope,
 } from '../src/connections/connection-check.ts';
+import type { ConnectionReason } from '../src/connections/connection-reason.ts';
 import { withConnectionNetwork } from './helpers/connection-network.ts';
 
 const KEY = 'pat-na1-0123456789abcdef0123';
@@ -18,6 +19,11 @@ const KB: ApiConnectionScope = {
   headerValuePrefix: 'Bearer ',
   allowedMethods: ['GET', 'HEAD', 'POST', 'PATCH'],
 };
+
+/** An outcome split from its reason, so each part is asserted on its own. */
+function withoutReason<T extends object>(outcome: T): Omit<T, 'reason'> & { reason?: ConnectionReason } {
+  return outcome as Omit<T, 'reason'> & { reason?: ConnectionReason };
+}
 
 function check(overrides: Partial<ApiCheckTarget> = {}, timeoutMs?: number) {
   return checkConnection(
@@ -83,12 +89,15 @@ test('an answer with no readable body gets a fixed detail that never calls the k
     await withConnectionNetwork(() => new Response('<html>no</html>', {
       status, headers: { 'content-type': 'text/html' },
     }), async () => {
-      assert.deepEqual(await check(), {
+      const { reason, ...outcome } = withoutReason(await check());
+      assert.deepEqual(outcome, {
         kind,
         url: 'https://api.hubapi.com/cms/knowledge-base/2027-03-beta',
         status,
         detail,
       });
+      assert.equal(reason?.code, kind);
+      assert.equal(reason?.evidence.excerpt, undefined, 'an unreadable body leaves no excerpt');
     });
   }
 });
@@ -125,12 +134,14 @@ test('a timeout and a network failure are unreachable', async () => {
   await withConnectionNetwork(() => {
     throw new Error(`socket closed while sending Bearer ${KEY}`);
   }, async () => {
-    const outcome = await check();
+    const { reason, ...outcome } = withoutReason(await check());
     assert.deepEqual(outcome, {
       kind: 'unreachable',
       url: 'https://api.hubapi.com/cms/knowledge-base/2027-03-beta',
       detail: 'The request did not complete (network error or timeout).',
     });
+    assert.equal(reason?.code, 'unreachable');
+    assert.ok(!JSON.stringify(reason).includes(KEY), 'the network error\'s text never reaches the reason');
   });
 });
 
@@ -181,21 +192,32 @@ test('an MCP check lists tools, and a failure maps to an outcome without the ser
   const failing = (error: unknown) => checkConnection({ kind: 'mcp', server }, {
     discoverMcp: async () => { throw error; },
   });
-  assert.deepEqual(await failing(Object.assign(new Error(`HTTP 401 for Bearer ${KEY}`), { code: 401 })), {
-    kind: 'key_rejected',
-    status: 401,
-    detail: 'The MCP server rejected the connection. Check the token or headers.',
-  });
-  assert.deepEqual(await failing(Object.assign(new Error('Forbidden'), { code: 403 })), {
-    kind: 'not_permitted',
-    status: 403,
-    detail: 'The MCP server rejected the connection. Check the token or headers.',
-  });
+  const outcomes: Array<[unknown, Record<string, unknown>, string]> = [
+    [Object.assign(new Error(`HTTP 401 for Bearer ${KEY}`), { code: 401 }), {
+      kind: 'key_rejected',
+      status: 401,
+      detail: 'The MCP server rejected the connection. Check the token or headers.',
+    }, 'key_rejected'],
+    [Object.assign(new Error('Forbidden'), { code: 403 }), {
+      kind: 'not_permitted',
+      status: 403,
+      detail: 'The MCP server rejected the connection. Check the token or headers.',
+    }, 'not_permitted'],
+    [new McpOAuthError('reauthorization_required', 'sign in again'), {
+      kind: 'key_rejected',
+      detail: 'This connection needs OAuth authorization.',
+    }, 'needs_sign_in'],
+  ];
+  for (const [error, expected, code] of outcomes) {
+    const { reason, ...outcome } = withoutReason(await failing(error));
+    assert.deepEqual(outcome, expected);
+    assert.equal(reason?.code, code);
+    assert.equal(reason?.evidence.host, 'wiki.example.com');
+    assert.ok(!JSON.stringify(reason).includes(KEY), 'the reason never holds the server\'s text');
+  }
   assert.equal((await failing(new Error('Request timed out'))).kind, 'unreachable');
-  assert.equal((await failing(Object.assign(new Error('Bad gateway'), { code: 502 }))).kind, 'unreachable');
+  const badGateway = await failing(Object.assign(new Error('Bad gateway'), { code: 502 }));
+  assert.equal(badGateway.kind, 'unreachable', 'the outcome kind is unchanged for its callers');
+  assert.equal(withoutReason(badGateway).reason?.code, 'server_error');
   assert.equal((await failing(new Error('something odd'))).kind, 'inconclusive');
-  assert.deepEqual(await failing(new McpOAuthError('reauthorization_required', 'sign in again')), {
-    kind: 'key_rejected',
-    detail: 'This connection needs OAuth authorization.',
-  });
 });

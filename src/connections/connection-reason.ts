@@ -1,0 +1,412 @@
+import {
+  classifyMcpError,
+  mcpDiscoveryEvidence,
+  type McpHttpAnswer,
+} from '../config/mcp-errors.ts';
+import { McpOAuthError } from '../config/mcp-oauth.ts';
+
+/**
+ * Why a connection check failed, shared by the API check and MCP discovery.
+ * The outcome kinds in connection-check.ts stay as they were for their
+ * callers; this record sits beside them and says what to do next.
+ */
+export type ConnectionReasonCode =
+  | 'needs_sign_in'
+  | 'key_rejected'
+  | 'not_permitted'
+  | 'path_not_found'
+  | 'rate_limited'
+  | 'server_error'
+  | 'unreachable'
+  | 'blocked_url'
+  | 'not_mcp'
+  | 'discovery_failed'
+  | 'tool_name_collision'
+  | 'inconclusive';
+
+export interface ConnectionReasonEvidence {
+  status?: number;
+  /** The service's own answer, redacted. API checks only: an MCP server's text is never kept. */
+  excerpt?: string;
+  host?: string;
+  retryAfterSeconds?: number;
+  /** The scopes a 403 challenge names, when each is a plain scope token. */
+  scope?: string;
+}
+
+export interface ConnectionReason {
+  code: ConnectionReasonCode;
+  /** The sentence a person reads. Plain words: no codes or HTTP statuses. */
+  summary: string;
+  evidence: ConnectionReasonEvidence;
+  /** What the Agent does next. */
+  nextStep: string;
+}
+
+const MAX_SCOPE_CHARS = 120;
+const MAX_SCOPES = 5;
+const SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]{1,64}$/;
+const MAX_RETRY_AFTER_SECONDS = 24 * 60 * 60;
+/** Realms OAuth servers put in their Bearer challenge, lower-cased. */
+const KNOWN_OAUTH_REALMS = new Set(['oauth']);
+
+interface ApiAnswer {
+  status: number;
+  host?: string;
+  url?: string;
+  excerpt?: string;
+  /** Lower-cased header names. */
+  headers?: Readonly<Record<string, string>>;
+  now?: number;
+}
+
+/** Why a non-2xx answer to an API check failed. */
+export function apiAnswerReason(answer: ApiAnswer): ConnectionReason {
+  const { status, host, url } = answer;
+  const service = names(host, 'service');
+  const evidence: ConnectionReasonEvidence = {
+    status,
+    ...(host ? { host } : {}),
+    ...(answer.excerpt ? { excerpt: answer.excerpt } : {}),
+  };
+  const at = url ? ` at ${url}` : '';
+  if (status === 401) {
+    return keyRejected(service, evidence, 'key');
+  }
+  if (status === 403) {
+    return notPermitted(service, withScope(evidence, answer.headers?.['www-authenticate']));
+  }
+  if (status === 404) {
+    return {
+      code: 'path_not_found',
+      summary: `${service.subject} has nothing at the address Chickpea checked, so the check says nothing about the key.`,
+      evidence,
+      nextStep: `${service.subject} answered 404${at}. Check with a read endpoint inside the connection, such as a list endpoint, never the bare prefix; the key itself may be fine.`,
+    };
+  }
+  if (status === 429) return rateLimited(service, evidence, answer.headers?.['retry-after'], answer.now);
+  if (status >= 500) return serverError(service, evidence);
+  return {
+    code: 'inconclusive',
+    summary: `${service.subject}'s answer didn't show whether the key works.`,
+    evidence,
+    nextStep: `${service.subject} answered ${status}${at}. Read its answer, then check with a read endpoint the key can read, such as a list endpoint.`,
+  };
+}
+
+/** An API check whose request did not complete: a network error or a timeout. */
+export function apiUnreachableReason(host: string | undefined): ConnectionReason {
+  return unreachable(names(host, 'service'), host ? { host } : {});
+}
+
+/** An API check that did not run or was stopped by Chickpea. `summary` is Chickpea's own sentence. */
+export function apiNotCheckedReason(host: string | undefined, summary: string, nextStep: string): ConnectionReason {
+  return { code: 'inconclusive', summary, evidence: host ? { host } : {}, nextStep };
+}
+
+export interface McpReasonContext {
+  /** The server's host, from the connection's own URL. */
+  host?: string;
+  /** Whether the check sent a key or token. */
+  sentCredential?: boolean;
+}
+
+/**
+ * Why MCP discovery, or resolving its credential first, failed. It reads the
+ * error's status and the headers discovery noted, never the server's text.
+ */
+export function mcpFailureReason(error: unknown, context: McpReasonContext = {}): ConnectionReason {
+  const server = names(context.host, 'server');
+  const evidence: ConnectionReasonEvidence = context.host ? { host: context.host } : {};
+  if (error instanceof McpOAuthError && error.code === 'reauthorization_required') {
+    return {
+      code: 'needs_sign_in',
+      summary: `The sign-in to ${server.object} has expired or was revoked.`,
+      evidence,
+      nextStep: 'Send the person a link to sign in to this connection again.',
+    };
+  }
+  const seen = mcpDiscoveryEvidence(error);
+  const status = httpStatusOf(error);
+  if (status !== undefined) {
+    const answer = seen?.answer?.status === status ? seen.answer : undefined;
+    return mcpStatusReason(server, { ...evidence, status }, answer, context.sentCredential ?? true, seen?.stage);
+  }
+  switch (classifyMcpError(error)) {
+    case 'blocked_url':
+      return blockedUrl(server, evidence, /redirect/i.test(error instanceof Error ? error.message : ''));
+    case 'unauthorized':
+      return keyRejected(server, evidence, context.sentCredential === false ? 'none' : 'key');
+    case 'timeout':
+    case 'network':
+      return unreachable(server, evidence);
+    case 'tool_name_collision':
+      return {
+        code: 'tool_name_collision',
+        summary: `Two of ${server.possessive} tools have names that clash once Chickpea formats them.`,
+        evidence,
+        nextStep: 'Tell the person two of the server\'s tools collide after name sanitization; only the server can fix it.',
+      };
+    case 'discovery_failed':
+      return discoveryFailed(server, evidence);
+    case 'mcp_connection_failed':
+      break;
+  }
+  if (seen?.stage === 'list') return discoveryFailed(server, evidence);
+  if (answeredButNotMcp(error)) return notMcp(server, evidence);
+  if (/\b(?:dns|getaddrinfo|enotfound|eai_again|econnrefused|econnreset|certificate|tls|ssl)\b/i.test(errorText(error))) {
+    return unreachable(server, evidence);
+  }
+  return {
+    code: 'inconclusive',
+    summary: `Chickpea couldn't connect to ${server.object}.`,
+    evidence,
+    nextStep: 'The connection failed for a reason Chickpea could not classify. Check the server URL, transport and auth against the service\'s docs.',
+  };
+}
+
+function mcpStatusReason(
+  server: Names,
+  evidence: ConnectionReasonEvidence,
+  answer: McpHttpAnswer | undefined,
+  sentCredential: boolean,
+  stage: 'connect' | 'list' | undefined,
+): ConnectionReason {
+  const status = evidence.status!;
+  if (status === 401) {
+    if (oauthChallenge(answer?.wwwAuthenticate)) return needsSignIn(server, evidence, sentCredential);
+    return keyRejected(server, evidence, sentCredential ? 'key' : 'none');
+  }
+  if (status === 403) return notPermitted(server, withScope(evidence, answer?.wwwAuthenticate));
+  if (status === 404) {
+    return {
+      code: 'path_not_found',
+      summary: `${server.subject} has no MCP server at this address.`,
+      evidence,
+      nextStep: `${server.subject} answered 404. Find the server's MCP URL in the service's docs and correct the connection; the key was not checked.`,
+    };
+  }
+  if (status === 429) return rateLimited(server, evidence, answer?.retryAfter);
+  if (status >= 500) return serverError(server, evidence);
+  if (status === 405 || status === 406 || status === 415) return notMcp(server, evidence);
+  if (stage === 'list') return discoveryFailed(server, evidence);
+  return {
+    code: 'inconclusive',
+    summary: `Chickpea couldn't connect to ${server.object}.`,
+    evidence,
+    nextStep: `${server.subject} answered ${status} while connecting. Check the server URL, transport and auth against the service's docs.`,
+  };
+}
+
+interface Names {
+  /** Starts a sentence. */
+  subject: string;
+  object: string;
+  possessive: string;
+}
+
+function names(host: string | undefined, noun: 'service' | 'server'): Names {
+  if (host) return { subject: host, object: host, possessive: `${host}'s` };
+  return { subject: `The ${noun}`, object: `the ${noun}`, possessive: `the ${noun}'s` };
+}
+
+function needsSignIn(server: Names, evidence: ConnectionReasonEvidence, sentCredential: boolean): ConnectionReason {
+  return {
+    code: 'needs_sign_in',
+    summary: sentCredential
+      ? `${server.subject} asked for a sign-in and didn't accept this key.`
+      : `${server.subject} asks for a sign-in.`,
+    evidence,
+    nextStep: `${server.subject} answered 401 with an OAuth sign-in challenge, so a key won't connect it. Change this MCP connection to sign in with OAuth and send the person the new setup link. Ask for a new key only if the service's docs say it also accepts keys or personal tokens.`,
+  };
+}
+
+function keyRejected(names: Names, evidence: ConnectionReasonEvidence, sent: 'key' | 'none'): ConnectionReason {
+  const status = evidence.status === undefined ? '' : ` answered ${evidence.status}`;
+  if (sent === 'none') {
+    return {
+      code: 'key_rejected',
+      summary: `${names.subject} needs a key.`,
+      evidence,
+      nextStep: `${names.subject}${status || ' refused the connection'} without a sign-in challenge, so it needs a key or token. Set the connection up with a key, then send the person the setup link.`,
+    };
+  }
+  return {
+    code: 'key_rejected',
+    summary: `${names.subject} rejected this key.`,
+    evidence,
+    nextStep: `${names.subject}${status || ' refused the key'}. Check the auth header and value prefix against the service's docs; if they match, ask the person whether the key is for the right account and environment, and for a working key if not.`,
+  };
+}
+
+function notPermitted(names: Names, evidence: ConnectionReasonEvidence): ConnectionReason {
+  const { scope } = evidence;
+  return {
+    code: 'not_permitted',
+    summary: scope
+      ? `${names.subject} refused this key's request because the key is missing a permission: ${scope}.`
+      : `${names.subject} refused this key's request. The key may be missing a permission.`,
+    evidence,
+    nextStep: scope
+      ? `${names.subject} answered 403 naming the missing scope ${scope}. Tell the person to add it to the key or create a key that has it.`
+      : `${names.subject} answered 403. Tell the person which permission or role the key needs, from the service's answer or its docs. Some services answer 403 to an invalid key too.`,
+  };
+}
+
+function rateLimited(
+  names: Names,
+  evidence: ConnectionReasonEvidence,
+  retryAfter: string | undefined,
+  now = Date.now(),
+): ConnectionReason {
+  const seconds = retryAfterSeconds(retryAfter, now);
+  const wait = retryWait(seconds);
+  return {
+    code: 'rate_limited',
+    summary: `${names.subject} is limiting requests right now, so Chickpea couldn't finish its check.`,
+    evidence: { ...evidence, ...(seconds === undefined ? {} : { retryAfterSeconds: seconds }) },
+    nextStep: `${names.subject} answered 429. Wait ${wait}, then try again. Change nothing: a rate limit says nothing about the key.`,
+  };
+}
+
+function serverError(names: Names, evidence: ConnectionReasonEvidence): ConnectionReason {
+  return {
+    code: 'server_error',
+    summary: `${names.subject} had an error on its side, so Chickpea couldn't finish its check.`,
+    evidence,
+    nextStep: `${names.subject} answered ${evidence.status}. Try once more in a few minutes and change nothing: a server error says nothing about the key or the connection.`,
+  };
+}
+
+function unreachable(names: Names, evidence: ConnectionReasonEvidence): ConnectionReason {
+  return {
+    code: 'unreachable',
+    summary: `Chickpea couldn't reach ${names.object}.`,
+    evidence,
+    nextStep: `No answer from ${names.object}: a network error or a timeout. Check the host against the service's docs and whether the service is public, since Chickpea reaches only the public internet. Try once more if it may have been brief.`,
+  };
+}
+
+function blockedUrl(names: Names, evidence: ConnectionReasonEvidence, redirected: boolean): ConnectionReason {
+  return redirected
+    ? {
+        code: 'blocked_url',
+        summary: `${names.subject} sent Chickpea to a different address, which Chickpea doesn't follow.`,
+        evidence,
+        nextStep: `${names.subject} redirected to another origin, which Chickpea refuses. Use the address it redirects to, from the service's docs, as the server URL.`,
+      }
+    : {
+        code: 'blocked_url',
+        summary: 'This is a private or internal address. Chickpea connects only to services on the public internet.',
+        evidence,
+        nextStep: 'Stop: Chickpea cannot reach private or internal addresses. Explain the limit, and use the service\'s public HTTPS address if it has one.',
+      };
+}
+
+function notMcp(names: Names, evidence: ConnectionReasonEvidence): ConnectionReason {
+  return {
+    code: 'not_mcp',
+    summary: `${names.subject} answered, but not as an MCP server.`,
+    evidence,
+    nextStep: `${names.subject} answered${evidence.status === undefined ? '' : ` ${evidence.status}`} but did not speak MCP at this URL over this transport. Check the service's docs for its MCP URL and transport, or connect it as an API instead.`,
+  };
+}
+
+function discoveryFailed(names: Names, evidence: ConnectionReasonEvidence): ConnectionReason {
+  return {
+    code: 'discovery_failed',
+    summary: `Chickpea connected to ${names.object}, but couldn't read its list of tools.`,
+    evidence,
+    nextStep: 'The server connected, but its tool list failed or held a tool Chickpea could not read. Try once more; if it fails again, tell the person the server\'s tool list is broken and only its maintainer can fix it.',
+  };
+}
+
+/**
+ * The HTTP status an MCP transport error carries: the Streamable HTTP and SSE
+ * errors' `code`, or the SSE transport's failed POST, which names it only in
+ * its message.
+ */
+function httpStatusOf(error: unknown): number | undefined {
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  if (typeof code === 'number' && code >= 100 && code <= 599) return code;
+  const posted = /Error POSTing to endpoint \(HTTP (\d{3})\):/.exec(error instanceof Error ? error.message : '')?.[1];
+  return posted === undefined ? undefined : Number(posted);
+}
+
+/** A 2xx that was HTML or JSON outside JSON-RPC, while connecting. */
+function answeredButNotMcp(error: unknown): boolean {
+  const { name, code, message } = (error ?? {}) as { name?: unknown; code?: unknown; message?: unknown };
+  if (code === -1 && typeof message === 'string' && message.includes('Unexpected content type')) return true;
+  return name === 'ZodError' || name === 'SyntaxError';
+}
+
+function errorText(error: unknown): string {
+  const parts: string[] = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && current instanceof Error; depth += 1) {
+    parts.push(current.message);
+    current = current.cause;
+  }
+  return parts.join(' ');
+}
+
+function withScope(evidence: ConnectionReasonEvidence, header: string | undefined): ConnectionReasonEvidence {
+  const challenge = bearerChallenge(header);
+  if (challenge?.get('error')?.toLowerCase() !== 'insufficient_scope') return evidence;
+  const scopes = (challenge.get('scope') ?? '').split(' ').filter(Boolean);
+  if (scopes.length === 0 || scopes.length > MAX_SCOPES || !scopes.every((scope) => SCOPE_TOKEN.test(scope))) {
+    return evidence;
+  }
+  const scope = scopes.join(' ');
+  return scope.length > MAX_SCOPE_CHARS ? evidence : { ...evidence, scope };
+}
+
+/** A Bearer challenge that points to OAuth: protected-resource metadata, or a known OAuth realm. */
+export function oauthChallenge(header: string | undefined): boolean {
+  const challenge = bearerChallenge(header);
+  if (!challenge) return false;
+  const realm = challenge.get('realm');
+  return challenge.has('resource_metadata') || (realm !== undefined && KNOWN_OAUTH_REALMS.has(realm.toLowerCase()));
+}
+
+/** A scheme, or one `name=value` parameter of the challenge before it. */
+const CHALLENGE_ITEM = /[\s,]*([!#$%&'*+.^_`|~0-9A-Za-z-]+)(?:[ \t]*=[ \t]*(?:"((?:[^"\\]|\\.)*)"|([^\s,]*)))?/y;
+
+/** The Bearer challenge's parameters from a WWW-Authenticate header (RFC 9110 §11.6.1), names lower-cased. */
+export function bearerChallenge(header: string | undefined): Map<string, string> | undefined {
+  if (!header) return undefined;
+  let current: Map<string, string> | undefined;
+  let bearer: Map<string, string> | undefined;
+  CHALLENGE_ITEM.lastIndex = 0;
+  for (let match = CHALLENGE_ITEM.exec(header); match; match = CHALLENGE_ITEM.exec(header)) {
+    const [, name, quoted, bare] = match;
+    if (quoted === undefined && bare === undefined) {
+      current = new Map();
+      if (name!.toLowerCase() === 'bearer') bearer ??= current;
+    } else {
+      current?.set(name!.toLowerCase(), quoted?.replace(/\\(.)/g, '$1') ?? bare!);
+    }
+  }
+  return bearer;
+}
+
+/** Retry-After as delay-seconds or an HTTP date, bounded to a day. */
+export function retryAfterSeconds(value: string | undefined, now: number): number | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  // Date.parse reads "5.5" and "-5" as dates, so only a value with a month or zone name is one.
+  const seconds = /^\d{1,10}$/.test(trimmed)
+    ? Number(trimmed)
+    : /[A-Za-z]/.test(trimmed) ? Math.ceil((Date.parse(trimmed) - now) / 1_000) : Number.NaN;
+  if (!Number.isFinite(seconds)) return undefined;
+  return Math.min(Math.max(seconds, 0), MAX_RETRY_AFTER_SECONDS);
+}
+
+/** How long a rate limit asks to wait, in words: a minute when it doesn't say. */
+export function retryWait(seconds: number | undefined): string {
+  if (seconds === undefined) return 'a minute';
+  if (seconds < 90) return seconds <= 1 ? 'a second' : `about ${seconds} seconds`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 90) return `about ${minutes} minutes`;
+  return `about ${Math.round(minutes / 60)} hours`;
+}
