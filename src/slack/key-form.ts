@@ -10,12 +10,11 @@ import type {
   ResolvedAssignment,
 } from '../config/types.ts';
 import { connectionUrlPrefixes, type ConnectionCheckOptions } from '../connections/connection-check.ts';
-import type { ConnectionReasonCode } from '../connections/connection-reason.ts';
 import { connectionSetupBinding, setupConnectionTarget } from '../management/agent-connections.ts';
 import type { SetupWakeRequest } from '../management/receipts.ts';
 import type { ManagementStore } from '../management/store.ts';
 import type { SlackFormKeyOutcome } from '../management/slack-key-save.ts';
-import { setupWakeAgent, type SavedKeyCheck } from '../management/setup-wake.ts';
+import { pendingKeyWakeNote, setupWakeAgent, type SavedKeyCheck } from '../management/setup-wake.ts';
 import type { ManagementSetupRecord } from '../management/types.ts';
 import type { SlackStateStore } from './claim-store.ts';
 import { conversationThreadTs, slackConversationKind } from './thread-key.ts';
@@ -569,13 +568,7 @@ function setupKeyUnsavedNote(input: { person: string; connector: string; host: s
   const gave = `Chickpea note, not typed by ${person}: ${person} gave a key for ${connector} with Chickpea's Add key form in Slack`;
   const got = reason.evidence.status === undefined ? '' : ` and got HTTP ${reason.evidence.status}`;
   const nextStep = `Next step: ${reason.nextStep}`;
-  if (finding.kind === 'pending') {
-    return [
-      `${gave}. Chickpea checked it with one request to ${host}${got}: ${reason.summary} Chickpea saved the key, but it is not in use until a check of it works.`,
-      nextStep,
-      `${pendingKeyFix(reason.code, connector)} Reply here in one or two sentences with what you found and what happens next, and never ask them to paste a key here.`,
-    ].join('\n\n');
-  }
+  if (finding.kind === 'pending') return pendingKeyWakeNote({ person, connector, host, reason, door: 'form' });
   const unsaved = kept ? 'nothing was saved: the connection keeps its current key' : 'nothing was saved';
   if (input.finding.kind === 'rejected') {
     return [
@@ -596,19 +589,3 @@ function setupKeyUnsavedNote(input: { person: string; connector: string; host: s
   ].join('\n\n');
 }
 
-
-/** What makes a saved key that failed its check work, by why it failed. */
-function pendingKeyFix(code: ConnectionReasonCode, connector: string): string {
-  switch (code) {
-    case 'key_rejected':
-    case 'not_permitted':
-      return 'If the connection\'s header, value prefix or transport may be wrong, check them against the service\'s docs and change them with apply_workspace_changes: Chickpea checks the saved key again with the new settings, and the connection is in use once it works, with no new key. If the key itself is wrong, the form offers Try again.';
-    case 'needs_sign_in':
-      return 'The form offers Try again, but another key helps only if the service\'s docs say this server also takes keys or tokens.';
-    case 'path_not_found':
-    case 'inconclusive':
-      return `To check it where a key can read, call request_setup for ${connector} again with path set to a read endpoint inside the connection, such as a list endpoint, never the bare prefix. Chickpea then posts a new Add key button: tell the person in one sentence to use it.`;
-    default:
-      return 'The form offers Try again once the service answers.';
-  }
-}

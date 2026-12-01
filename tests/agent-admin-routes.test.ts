@@ -8284,6 +8284,38 @@ test('Admin\'s Set up checks a key at the address the person names when the stor
   }
 });
 
+// Defect caught: a typed key and its "not working yet" note outliving the change that made the connection a sign-in.
+test('Admin\'s change to a sign-in deletes the key the connection held and its pending reason', async () => {
+  const fixture = harness(undefined, { discoverMcp: async () => { throw Object.assign(new Error('Unauthorized'), { code: 401 }); } });
+  try {
+    await seedKeyAgent(fixture);
+    const pending = await createKeyAccount(fixture, keyedMcpPolicy);
+    const typed = await putAccountKey(fixture.app, pending.id, pending.revision, 'sk-typed-token');
+    assert.equal(typed.status, 422, await typed.clone().text());
+    const held = await storedAccount(fixture, pending.id);
+    assert.equal(held.policy.kind === 'mcp' ? held.policy.pendingKey?.code : undefined, 'key_rejected');
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-typed-token');
+    const signIn = (expectedRevision: number) => fixture.app.request(
+      `http://localhost/admin/api/agents/agent_support/connections/${pending.id}/mcp/authentication`,
+      { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision, authMode: 'oauth' }) },
+    );
+
+    assert.equal((await signIn(held.revision + 1)).status, 409);
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-typed-token',
+      'a stale request deletes nothing');
+
+    assert.equal((await signIn(held.revision)).status, 200);
+    const after = await storedAccount(fixture, pending.id);
+    assert.deepEqual(after.policy.kind === 'mcp' ? [after.lifecycle, after.policy.authMode, after.policy.pendingKey] : [],
+      ['needs_attention', 'oauth', undefined]);
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), undefined,
+      'a sign-in never inherits a key');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 /** A schedule that needs the account, active while the account is ready. */
 async function scheduleNeeding(fixture: ReturnType<typeof harness>, accountId: string): Promise<() => Promise<string | undefined>> {
   await fixture.store.putAgentScheduleReference({

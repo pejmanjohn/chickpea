@@ -283,10 +283,12 @@ const ACCOUNT_STATUS = {
   { lifecycleStatus: McpConnectionConfig['lifecycleStatus']; statusText: string }
 >;
 
-/** An account's status, and for a saved key that doesn't work yet, why. */
+/** An account's status, and for a saved key that doesn't work yet, why. A ready account has a working credential. */
 function accountStatus(lifecycle: Exclude<ConnectionAccount['lifecycle'], 'revoked'>, policy: NativeConnectionPolicy) {
   const status = ACCOUNT_STATUS[lifecycle];
-  return policy.pendingKey ? { ...status, statusText: pendingKeyStatusText(policy.pendingKey) } : status;
+  return policy.pendingKey && lifecycle !== 'ready'
+    ? { ...status, statusText: pendingKeyStatusText(policy.pendingKey) }
+    : status;
 }
 
 /** The one sentence a connection with a saved key that doesn't work yet shows: that, and why. */

@@ -563,13 +563,7 @@ const CONNECTIONS: readonly AgentOwnedConnectionInput[] = [
         authMode: 'credential',
         checkRequest: { method: 'GET', path: '/api/incidents' },
         // A key typed for it whose check answered 401: saved, unused until its header is fixed.
-        pendingKey: {
-          code: 'key_rejected',
-          summary: 'Status rejected the key.',
-          nextStep: 'Check the auth header and value prefix against the service\'s docs.',
-          status: 401,
-          checkedAt: 1792083600000,
-        },
+        pendingKey: { code: 'key_rejected', summary: 'Status rejected the key.', checkedAt: 1792083600000 },
       },
       secretRefId: 'secret_scenario_status',
       lifecycle: 'pending',

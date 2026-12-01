@@ -14,15 +14,7 @@ import {
 
 /** The record a saved key keeps of the check that didn't let it work: the reason, without the service's answer. */
 export function pendingConnectionKey(reason: ConnectionReason, checkedAt: number): PendingConnectionKey {
-  const { status, retryAfterSeconds } = reason.evidence;
-  return {
-    code: reason.code,
-    summary: reason.summary,
-    nextStep: reason.nextStep,
-    ...(status === undefined ? {} : { status }),
-    ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
-    checkedAt,
-  };
+  return { code: reason.code, summary: reason.summary, checkedAt };
 }
 
 /** A typed key's check, as the save rule reads it: 2xx, or the reason it wasn't. */

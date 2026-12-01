@@ -28,7 +28,7 @@ const CHECK_FAILURES: Readonly<Record<ConnectionReasonCode, Text>> = {
   key_rejected: {
     summary: (name) => `${name} rejected the key.`,
     nextStep: (kind) => kind === 'api'
-      ? `${AGAIN}, once they check they copied the whole key. If it fails again, check headerName and headerValuePrefix against the service's docs; update_connection fixes them and returns a new link.`
+      ? `${AGAIN}, once they check they copied the whole key. If it fails again, check headerName and headerValuePrefix against the service's docs; update_connection fixes them.`
       : kind === 'mcp'
         ? `${AGAIN}, once they check they copied the whole key. If it fails again, check in the service's docs whether the key goes in Authorization as "Bearer <key>" or in another header, and connect it again that way.`
         : `${AGAIN}, once they check they copied the whole key.`,

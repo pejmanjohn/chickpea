@@ -83,6 +83,14 @@ export interface ConnectionCheckOptions {
   discoverMcp?: (input: McpConnectInput) => Promise<McpDiscoveryResult>;
 }
 
+/**
+ * A connection that allows no read, so its check sends nothing and can't tell
+ * a working key from a wrong one. A key typed for one is used as typed.
+ */
+export function checkSendsNothing(connection: { allowedMethods: readonly string[] }): boolean {
+  return !connection.allowedMethods.some((method) => ['GET', 'HEAD'].includes(method.toUpperCase()));
+}
+
 /** Why a check failed is worked out only when one fails, so Worker startup never loads it. */
 const reasons = () => import('./connection-reason.ts');
 
