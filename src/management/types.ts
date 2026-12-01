@@ -36,7 +36,7 @@ import type {
 } from './agent-connections.ts';
 import type { GroupDmEligibility } from '../slack/agent-access.ts';
 import type { SlackCommandAddress } from '../slack/command-address.ts';
-import type { ApiConnectionCheck, ConnectionAuthShape } from '../connections/connection-check.ts';
+import type { ApiConnectionCheck, CheckedMcpConnection, ConnectionAuthShape } from '../connections/connection-check.ts';
 import type { RequesterTextSource } from '../slack/requester-text-source.ts';
 
 export type { ConnectionAuthShape };
@@ -416,10 +416,14 @@ export interface ManagementPresentation {
 export interface SaveConnectionKeyInput {
   agentId: string;
   connectionId: string;
-  /** Lives only in the connection's secret slot: never returned, logged, recorded or echoed. */
-  key: string;
-  /** A read endpoint inside the connection the check GETs on its first host. */
-  path: string;
+  /**
+   * Lives only in the connection's secret slot: never returned, logged,
+   * recorded or echoed. Without it, the key the connection saved but doesn't
+   * use yet is checked again.
+   */
+  key?: string | undefined;
+  /** API only: a read endpoint inside the connection the check GETs on its first host. An MCP server lists its tools. */
+  path?: string | undefined;
   /** basic_username saves the key as HTTP Basic credentials, the key as the username. */
   authShape?: ConnectionAuthShape | undefined;
 }
@@ -446,21 +450,30 @@ export interface TryConnectionInput {
   connectionId?: string | undefined;
   /** Never returned, logged, recorded or saved. */
   key?: string | undefined;
-  /** The path the one GET goes to on the first host. */
-  path: string;
+  /** API only: the path the one GET goes to on the first host. An MCP server lists its tools. */
+  path?: string | undefined;
   /** Slack: the tries this turn has left after this one, from the Slack tools' own turn state. Never model input. */
   turnTriesLeft?: number | undefined;
 }
 
 /** What try_connection returns: the check, never the key. */
 export interface TryConnectionResult {
-  check: ApiConnectionCheck;
+  check: ApiConnectionCheck | McpKeyCheck;
   /** Tries left this turn (Slack) or in the current 10-minute window (MCP). */
   triesLeft: number;
 }
 
-/** What one GET with a saved key found. Only ok saves a key from chat. */
-export type SavedConnectionKeyCheck = Extract<ApiConnectionCheck, { kind: 'ok' }>;
+/**
+ * What listing an MCP server's tools with a key found: up to 64 of the tools'
+ * names and how many there are (after a save, the tools the Agent can use),
+ * or why it failed.
+ */
+export type McpKeyCheck =
+  | { kind: 'ok'; tools: string[]; toolsTotal: number }
+  | Exclude<CheckedMcpConnection, { kind: 'ok' }>;
+
+/** What the check of a saved key found: one GET for an API, the tools listed for an MCP server. Only ok saves a key from chat. */
+export type SavedConnectionKeyCheck = Extract<ApiConnectionCheck, { kind: 'ok' }> | Extract<McpKeyCheck, { kind: 'ok' }>;
 
 /** What save_connection_key returns: never the key. */
 export interface SaveConnectionKeyResult {
@@ -468,9 +481,10 @@ export interface SaveConnectionKeyResult {
   connection: {
     id: string;
     name: string;
-    /** Every https://host+prefix the key is sent to. */
+    /** Every https://host+prefix the key is sent to, or an MCP server's URL. */
     sendsKeyTo: string[];
-    allowedMethods: string[];
+    /** API only. */
+    allowedMethods?: string[];
   };
   check: SavedConnectionKeyCheck;
   instruction: string;

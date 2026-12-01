@@ -88,8 +88,12 @@ export async function createDoorFixture(suffix: string) {
   const f = await createManagementAdapterFixture(`gauntlet-${suffix}`, ({ config, settings }) => ({
     setupBaseUrl: CHICKPEA_ORIGIN,
     discoverMcpServer: (server) => discoverOpenMcpServer({ server, createGuardedFetch: workersGuardedFetch }),
-    saveConnectionKey: (input) => saveManagedConnectionKey({ ...input, config, settings, connectionCheck: { cloudflare: true } }),
-    tryConnection: (input) => tryManagedConnection({ ...input, config, settings, identity: f.identity, connectionCheck: { cloudflare: true } }),
+    saveConnectionKey: (input) => saveManagedConnectionKey({
+      ...input, config, settings, connectionCheck: { cloudflare: true, discoverMcp: discoverOnWorkers },
+    }),
+    tryConnection: (input) => tryManagedConnection({
+      ...input, config, settings, identity: f.identity, connectionCheck: { cloudflare: true, discoverMcp: discoverOnWorkers },
+    }),
     testConnection: (input) => testManagedConnection({
       ...input, config, settings, identity: f.identity, createGuardedFetch: workersGuardedFetch, connectionCheck: { cloudflare: true },
     }),

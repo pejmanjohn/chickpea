@@ -475,7 +475,7 @@ test('saved-key mode tries a saved connection inside its own scope, and only the
       }
       const count = requests.length;
       assert.match(refusal(await f.slack('try_connection', { connectionId: 'acct_someone_else', path: INCIDENTS }, 'try it')).message,
-        /The API connection was not found/, 'a raw account id the member\'s lookup does not hold is not found');
+        /The connection was not found/, 'a raw account id the member\'s lookup does not hold is not found');
       assert.equal(requests.length, count);
     });
     assert.deepEqual(f.settingCalls.filter((call) => !call.startsWith('getSetting')), [], 'a saved-key try reads the key and writes nothing');

@@ -332,11 +332,20 @@ test('the MCP door adds a custom connection at once without typed URLs', async (
   } finally { f.close(); }
 });
 
-test('save_connection_key refuses a key without a path before anything runs', () => {
+test('save_connection_key refuses an API key without a path before anything is sent', async () => {
   const { path: _path, ...withoutPath } = SAVE;
-  const slack = v.safeParse(saveConnectionKeyValibotSchema, withoutPath);
-  assert.deepEqual(slack.success ? [] : slack.issues.map((issue) => issue.path?.map(({ key }) => key)), [['path']]);
+  // The schema takes no path for an MCP server, so the service asks an API for one.
+  assert.ok(v.safeParse(saveConnectionKeyValibotSchema, withoutPath).success);
   assert.ok(v.safeParse(saveConnectionKeyValibotSchema, SAVE).success);
+  const f = await fixture();
+  try {
+    await addKeyedConnection(f);
+    const { result, requests } = await withConnectionNetwork(hubspot(KEY), async (sent) =>
+      ({ result: await f.slack('save_connection_key', withoutPath, PASTED), requests: sent }));
+    assert.match(refusal(result).message, /^Nothing was sent: an API connection needs path, a read endpoint/);
+    assert.deepEqual(requests, []);
+    assert.equal(await f.savedKey(), undefined);
+  } finally { f.close(); }
 });
 
 test('save_connection_key refuses a key the requester did not type in this message, and sends nothing', async () => {
@@ -373,7 +382,7 @@ test('save_connection_key refuses a key from another person\'s message, a click,
   } finally { f.close(); }
 });
 
-test('save_connection_key refuses a Google sign-in and an MCP server', async () => {
+test('save_connection_key refuses a Google sign-in, and a path for an MCP server', async () => {
   const f = await fixture();
   try {
     const accounts = new ConnectionAccountService({ config: f.config, settings: f.settings });
@@ -401,7 +410,7 @@ test('save_connection_key refuses a Google sign-in and an MCP server', async () 
     assert.match(refusal(await f.slack('save_connection_key', { ...SAVE, connectionId: 'google' }, text)).message,
       /signs in with Google/);
     assert.match(refusal(await f.slack('save_connection_key', { ...SAVE, connectionId: 'example_mcp' }, text)).message,
-      /API connections only/);
+      /path applies only to API connections/);
   } finally { f.close(); }
 });
 

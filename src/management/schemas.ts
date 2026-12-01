@@ -455,13 +455,18 @@ export const inspectConnectionValibotSchema = v.strictObject({
 export const saveConnectionKeyValibotSchema = v.strictObject({
   agentId: v.optional(vAgentId),
   connectionId: vid,
-  key: v.pipe(
+  key: v.optional(v.pipe(
     v.string(),
     v.minLength(1),
     v.maxLength(CONNECTION_KEY_MAX_LENGTH),
-    v.description('The key exactly as the requester typed it in their own current message.'),
-  ),
-  path: v.pipe(v.string(), v.maxLength(2048), v.regex(CONNECTION_CHECK_PATH_PATTERN)),
+    v.description('The key exactly as the requester typed it in their own current message. Omit it to check again a key the connection saved but doesn\'t use yet.'),
+  )),
+  path: v.optional(v.pipe(
+    v.string(),
+    v.maxLength(2048),
+    v.regex(CONNECTION_CHECK_PATH_PATTERN),
+    v.description('API connections only: a read endpoint inside the connection. Omit it for an MCP server.'),
+  )),
   authShape: v.optional(v.picklist(['header', 'basic_username'])),
 });
 export const tryConnectionValibotSchema = v.strictObject({
@@ -480,7 +485,12 @@ export const tryConnectionValibotSchema = v.strictObject({
     v.maxLength(CONNECTION_KEY_MAX_LENGTH),
     v.description('The key exactly as the requester typed it. Omit it to try a connection\'s saved key.'),
   )),
-  path: v.pipe(v.string(), v.maxLength(2048), v.regex(CONNECTION_CHECK_PATH_PATTERN)),
+  path: v.optional(v.pipe(
+    v.string(),
+    v.maxLength(2048),
+    v.regex(CONNECTION_CHECK_PATH_PATTERN),
+    v.description('API only: the endpoint on the first host. Omit it for an MCP server.'),
+  )),
 });
 export const inspectMemoryValibotSchema = v.strictObject({ agentId: vAgentId });
 export const inspectRoutinesValibotSchema = v.strictObject({

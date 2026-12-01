@@ -18,7 +18,7 @@ function pendingKeyFix(code: ConnectionReason['code'], connector: string, door: 
       return `${retry.charAt(0).toUpperCase()}${retry.slice(1)}, but another key helps only if the service's docs say this server also takes keys or tokens.`;
     case 'path_not_found':
     case 'inconclusive':
-      return `To check it where a key can read, call request_setup for ${connector} again with path set to a read endpoint inside the connection, such as a list endpoint, never the bare prefix, and tell the person in one sentence to use what Chickpea gives them.`;
+      return `To check it where a key can read, call save_connection_key for ${connector} without key and with path set to a read endpoint inside the connection, such as a list endpoint, never the bare prefix: Chickpea checks the saved key there, and the connection is in use once it works, with nothing typed again. If that still fails, call request_setup for ${connector} again with that path, and tell the person in one sentence to use what Chickpea gives them.`;
     default:
       return `${retry.charAt(0).toUpperCase()}${retry.slice(1)} once the service answers.`;
   }
