@@ -72,7 +72,8 @@ export interface FiveZeroTool {
  * - `title` and `description`: the frozen copy of the text.
  * - `input`: the strict schema without the fields next added, so the
  *   frozen surface refuses them. `run` gets what it parses, so a field next
- *   adds is optional.
+ *   adds is optional, with no `.default()`: on the frozen surface `run` sees
+ *   it absent.
  * - `output`: the result as it froze. `from` turns a result next's own
  *   schema accepted into one `schema` accepts, by dropping what next added.
  *   `text` and `cardOnly` read that frozen result.
@@ -734,9 +735,12 @@ export function registerFiveZeroTool(
   cardHost: () => boolean,
   surface: McpSurface = 'next',
 ): void {
-  const definition = servedTool(served, surface);
-  if (definition === undefined) return;
-  const card = definition.card && cardUriOn(definition.card, surface);
+  const surfaced = servedTool(served, surface);
+  if (surfaced === undefined) return;
+  const card = surfaced.card && cardUriOn(surfaced.card, surface);
+  // A card this surface has no version of draws nothing here, so the tool is one no card draws.
+  const { card: _undrawn, ...undrawn } = surfaced;
+  const definition: FiveZeroTool = surfaced.card !== undefined && card === undefined ? undrawn : surfaced;
   const drawn = heldByCard(definition);
   server.registerTool(name, {
     title: definition.title,

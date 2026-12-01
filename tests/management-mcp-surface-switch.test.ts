@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { createMcpHandler, McpServer, type Transport } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 
-import { cardVersions, CARD_NAMES } from '../src/mcp-cards/published.ts';
+import { cardVersions, CARD_NAMES, type CardName } from '../src/mcp-cards/published.ts';
 import { cardUriOn, CARD_URIS } from '../src/management/mcp-v5/cards.ts';
 import { getGuide, surfacePlaybook } from '../src/management/mcp-v5/guide.ts';
 import type { FiveZeroDeps } from '../src/management/mcp-v5/reads.ts';
@@ -202,12 +202,40 @@ test('today the frozen surface lists every tool, and no tool is marked next-only
 });
 
 test('the frozen surface names each card by a version it still serves', () => {
-  for (const card of CARD_NAMES) {
-    const version = FROZEN_CARD_VERSIONS[card];
-    assert.ok(version !== undefined && cardVersions(card).includes(version), `${card} v${version} is served`);
+  for (const [card, version] of Object.entries(FROZEN_CARD_VERSIONS) as Array<[CardName, number]>) {
+    assert.ok(cardVersions(card).includes(version), `${card} v${version} is served`);
     assert.equal(cardUriOn(card, FROZEN_MCP_SURFACE), `ui://chickpea/${card}-v${version}`);
-    assert.equal(cardUriOn(card, 'next'), CARD_URIS[card], 'next names the newest');
   }
+  for (const card of CARD_NAMES) assert.equal(cardUriOn(card, 'next'), CARD_URIS[card], 'next names the newest');
+});
+
+// Defect caught: a tool whose card the frozen surface has no version of, listed with no card but answered as
+// if a card drew it, which tells a frozen card host's model that a card shows what nobody sees.
+test('a tool whose card the frozen surface lacks is listed and answered there as one no card draws', async () => {
+  const drawnByNewCard: FiveZeroTool = {
+    title: 'Stub', description: 'Reads a stub.', input: stubInput, output: stubOutput,
+    card: 'new-card' as CardName,
+    run: async (_deps, args) => ({ name: String(args.name) }),
+  };
+  const handler = createMcpHandler(() => {
+    const server = new McpServer({ name: 'stub', version: '0' });
+    registerFiveZeroTool(server, {} as FiveZeroDeps, 'stub_read' as FiveZeroToolName, drawnByNewCard, () => true, FROZEN_MCP_SURFACE);
+    return server;
+  }, { legacy: 'stateless' });
+  const send = async (method: string, params: Record<string, unknown>) => {
+    const response = await handler.fetch(jsonRequest(
+      { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
+      { jsonrpc: '2.0', id: 1, method, params },
+    ));
+    const text = await response.text();
+    return (JSON.parse(text.trimStart().startsWith('{') ? text : text.split('\n').find((line) => line.startsWith('data: '))!.slice(6)) as { result: any }).result;
+  };
+  const [listed] = (await send('tools/list', {})).tools;
+  assert.equal(listed._meta.ui, undefined);
+  assert.equal(listed._meta['openai/outputTemplate'], undefined);
+  const read = await send('tools/call', { name: 'stub_read', arguments: { name: 'a' } });
+  assert.deepEqual(read.structuredContent, { name: 'a' });
+  assert.equal(read._meta, undefined, 'no card is named as drawing it');
 });
 
 test('the frozen surface reads its own copy of the playbook', () => {

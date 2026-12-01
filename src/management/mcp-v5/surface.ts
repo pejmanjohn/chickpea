@@ -72,6 +72,8 @@ export const FROZEN_CARD_VERSIONS: Readonly<Partial<Record<CardName, number>>> =
  * next-only tool or field adds its name here, and the frozen surface logs
  * each message that names one. Names are matched as whole words, so add
  * only names that never appear in other text, such as `inspect_connection`.
+ * A frozen client that sends a next-only name itself is logged too, because
+ * the refusal names what it refused.
  */
 export const NEXT_ONLY_NAMES: readonly string[] = [];
 
