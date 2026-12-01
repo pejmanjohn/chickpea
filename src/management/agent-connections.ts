@@ -84,7 +84,13 @@ const API_OBSERVED_FIELDS = [
   'identity',
 ] as const satisfies readonly (keyof ApiConnectionConfig)[];
 
-export type ManagementMcpConnection = Pick<McpConnectionConfig, typeof MCP_CLIENT_FIELDS[number]>;
+/**
+ * An MCP connection as a management write gives it. Only the management MCP
+ * door's next surface also sends `credentialValuePrefix`, the text before an
+ * MCP server's key in its header; no snapshot shows it.
+ */
+export type ManagementMcpConnection = Pick<McpConnectionConfig, typeof MCP_CLIENT_FIELDS[number]> &
+  Partial<Pick<McpConnectionConfig, 'credentialValuePrefix'>>;
 export type ManagementApiConnection = Pick<ApiConnectionConfig, typeof API_CLIENT_FIELDS[number]>;
 
 /** Read-only server state of one Agent connection, reported beside the writable policy. */
@@ -150,6 +156,7 @@ export function mcpConnectionsAfterWrite(
       ...(previous && headerPolicyStillApplies(previous, policy)
         ? pickDefined(previous, MCP_HEADER_POLICY_FIELDS)
         : {}),
+      ...(input.credentialValuePrefix !== undefined ? { credentialValuePrefix: input.credentialValuePrefix } : {}),
       ...(previous?.toolAccessMode ? { toolAccessMode: previous.toolAccessMode } : {}),
     };
     if (previous) {

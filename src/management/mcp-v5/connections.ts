@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import type { z } from 'zod';
 
+import { headerValuePrefixProblem } from '../../config/agent-write-rules.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
 import { keptToolPolicies } from '../../config/mcp-tool-policy.ts';
 import { CONNECTION_CATALOG_PRESETS, resolveConnectorCatalogPreset } from '../../config/presets.ts';
@@ -216,17 +217,41 @@ function refuseMcpPrefix(custom: Custom): void {
   });
 }
 
+/**
+ * How an MCP server's key is sent, from next's mcpKeyHeader and mcpKeyPrefix:
+ * "Bearer " in Authorization is a bearer token; any other header or prefix
+ * is that header with that prefix. A prefix left out is the header's usual
+ * one, "Bearer " in Authorization and none elsewhere.
+ */
+function mcpKeyShape(header: string, prefix: string | undefined): Pick<SnapshotAgent['mcpServers'][number], 'authMode' | 'headerNames' | 'credentialValuePrefix'> {
+  return header.toLowerCase() === 'authorization' && (prefix === undefined || prefix === 'Bearer ')
+    ? { authMode: 'bearer', headerNames: [] }
+    : { authMode: 'none', headerNames: [header], credentialValuePrefix: prefix ?? '' };
+}
+
+/** A key prefix stored as plain config: a short scheme such as "Token ", never a key. */
+function refuseKeyPrefix(name: string, prefix: string | undefined): void {
+  if (prefix === undefined || !headerValuePrefixProblem([{ id: name, headerValuePrefix: prefix }])) return;
+  fail('invalid_input', `${name}'s mcpKeyPrefix must be the short text before the key, such as "Token ", never the key.`, {
+    nextStep: 'Send only the scheme the service\'s docs put before the key. The person enters the key on the setup page.',
+  });
+}
+
 function mcpEntry(id: string, custom: Custom): SnapshotAgent['mcpServers'][number] {
   const auth = custom.auth ?? 'key';
   const header = mcpKeyHeader(custom);
+  const shape = auth === 'key' && (custom.mcpKeyHeader !== undefined || custom.mcpKeyPrefix !== undefined)
+    ? mcpKeyShape(custom.mcpKeyHeader ?? 'Authorization', custom.mcpKeyPrefix)
+    : undefined;
   return {
     id,
     displayName: custom.name,
     url: custom.url!,
     transport: custom.mcpTransport ?? 'streamable-http',
     // A key in Authorization is a bearer token; in another header, that header carries it.
-    authMode: auth === 'sign_in' ? 'oauth' : auth === 'key' && !header ? 'bearer' : 'none',
-    headerNames: header ? [header] : [],
+    authMode: shape?.authMode ?? (auth === 'sign_in' ? 'oauth' : auth === 'key' && !header ? 'bearer' : 'none'),
+    headerNames: shape?.headerNames ?? (header ? [header] : []),
+    ...(shape?.credentialValuePrefix !== undefined ? { credentialValuePrefix: shape.credentialValuePrefix } : {}),
     enabled: true,
     allowedTools: custom.allowedTools ?? [],
     ...(auth === 'sign_in' && custom.oauthScope ? { oauthScope: custom.oauthScope } : {}),
@@ -252,6 +277,7 @@ async function connectCustom(
   surface: McpSurface,
 ): Promise<ChangeResult> {
   refuseMcpPrefix(custom);
+  refuseKeyPrefix(custom.name, custom.mcpKeyPrefix);
   const context = await deps.context();
   let addedId: string | undefined;
   const added = await applyChange(deps, context, {
@@ -439,6 +465,35 @@ const API_CHANGES = { name: 'displayName', hosts: 'allowedHosts', pathPrefixes: 
 const MCP_CHANGES = { name: 'displayName', url: 'url', allowedTools: 'allowedTools', oauthScope: 'oauthScope', guide: 'guide' } as const;
 /** An MCP connection's marks, which markedTools applies after the fields above. */
 const MCP_MARKS: readonly string[] = ['readTools', 'writeTools'] satisfies Array<keyof CustomChanges>;
+/** How an MCP connection reaches its server and sends its key, which mcpShapeChanged applies. */
+const MCP_SHAPE: readonly string[] = ['mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth'] satisfies Array<keyof CustomChanges>;
+
+/**
+ * The MCP connection with next's transport, auth, key header and prefix
+ * changes. A key's header or prefix alone keeps it a key; mcpAuth sign_in or
+ * none takes the key away, and the service then deletes a saved one.
+ */
+function mcpShapeChanged(
+  entry: SnapshotAgent['mcpServers'][number],
+  changes: CustomChanges,
+): SnapshotAgent['mcpServers'][number] {
+  const { mcpKeyHeader, mcpKeyPrefix, mcpTransport, mcpAuth } = changes;
+  const next = mcpTransport ? { ...entry, transport: mcpTransport } : entry;
+  const keyed = mcpKeyHeader !== undefined || mcpKeyPrefix !== undefined;
+  const auth = mcpAuth ?? (keyed ? 'key' : undefined);
+  if (auth === undefined) return next;
+  if (keyed && auth !== 'key') {
+    fail('invalid_input', 'mcpKeyHeader and mcpKeyPrefix go with mcpAuth key.', {
+      nextStep: 'Leave them out to switch to a sign-in or no key, or send mcpAuth key.',
+    });
+  }
+  const { credentialValuePrefix: _prefix, oauthScope: _scope, ...unkeyed } = next;
+  if (auth === 'sign_in') return { ...next, authMode: 'oauth', headerNames: [] };
+  if (auth === 'none') return { ...unkeyed, authMode: 'none', headerNames: [] };
+  const header = entry.authMode === 'bearer' ? 'Authorization' : entry.authMode === 'none' ? entry.headerNames[0] : undefined;
+  if (!keyed && header !== undefined) return next;
+  return { ...unkeyed, ...mcpKeyShape(mcpKeyHeader ?? header ?? 'Authorization', mcpKeyPrefix) };
+}
 
 /** The changed entry, or a refusal naming a field the connection's kind does not have. */
 function changedEntry<T extends object>(
@@ -570,7 +625,7 @@ export async function updateConnection(
           nextStep: 'Send a custom_api or custom_mcp connectionId from get_agent, or a service\'s that lists tools. Another catalog service\'s settings are Chickpea\'s; reconnect_service signs it in again.',
         });
       }
-      if (mcp && input.changes.oauthScope !== undefined && mcp.authMode !== 'oauth') {
+      if (mcp && input.changes.oauthScope !== undefined && mcp.authMode !== 'oauth' && input.changes.mcpAuth !== 'sign_in') {
         fail('invalid_input', `${mcp.displayName} doesn't sign in with OAuth, so it has no OAuth scope to change.`, {
           nextStep: 'Leave out oauthScope. To have it sign in instead, remove it and connect it again with auth sign_in and the scope.',
         });
@@ -578,12 +633,14 @@ export async function updateConnection(
       const fence = surface === 'next'
         ? (api && input.checkPath ? { savedKeyCheckPath: { connectionId: api.id, path: input.checkPath } } : {})
         : { credentialFence: 'policy' as const };
+      if (mcp) refuseKeyPrefix(mcp.displayName, input.changes.mcpKeyPrefix);
       const patch = api
         ? { apiConnections: agent.apiConnections.map((entry) => entry === api ? changedEntry(entry, input.changes, API_CHANGES, 'API') : entry) }
         : {
             mcpServers: agent.mcpServers.map((entry) => entry === mcp
-              ? markedTools(entry, scopeCleared(changedEntry(entry, input.changes, MCP_CHANGES, 'MCP', MCP_MARKS)), input.changes,
-                agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === entry.id)?.discoveredTools)
+              ? markedTools(entry, mcpShapeChanged(
+                scopeCleared(changedEntry(entry, input.changes, MCP_CHANGES, 'MCP', [...MCP_MARKS, ...MCP_SHAPE])), input.changes,
+              ), input.changes, agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === entry.id)?.discoveredTools)
               : entry),
           };
       return [{ itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch, ...fence }];
