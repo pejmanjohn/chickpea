@@ -190,6 +190,16 @@ test('connect_service on next corrects the transport of an SSE-only server and s
   assert.equal(account?.policy.kind === 'mcp' ? account.policy.transport : undefined, 'sse');
 });
 
+test('a retried connect_service replays the add it made: no second check and no stale version', async (t) => {
+  const { call, version, looks } = await harness(t, 'replay');
+  const args = connect({ url: `${ORIGIN}/mcp/oauth-dcr`, auth: 'sign_in' }, await version());
+  const first = await call('connect_service', args);
+  assert.equal(first.structuredContent?.status, 'needs_setup', JSON.stringify(first));
+  const again = await call('connect_service', args);
+  assert.equal(again.structuredContent?.status, 'needs_setup', JSON.stringify(again));
+  assert.equal(looks(), 1, 'the replay takes no look');
+});
+
 test('the frozen surface keeps connect_service as it was: no check, and the link it always made', async (t) => {
   const { as, version, sent } = await harness(t, 'frozen');
   const frozen = as('owner', FROZEN_MCP_SURFACE);

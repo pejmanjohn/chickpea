@@ -65,7 +65,9 @@ export interface ConnectionInspection {
   /** The URL as Chickpea contacted it. */
   url: string;
   mcp?: {
+    /** What answered; after a 401 to initialize it is only what Chickpea tried first. */
     transport: InspectedTransport;
+    /** Present only when the server answered initialize. */
     protocolVersion?: string;
     serverName?: string;
     /** How many tools it listed without a key, counted to the end. */
@@ -113,6 +115,7 @@ const TIMEOUTS = {
 const MAX_COUNTED_TOOLS = 1_000;
 const MAX_TOOL_PAGES = 20;
 const MAX_BODY_BYTES = 1_048_576;
+const MAX_METADATA_BYTES = 262_144;
 const MAX_SSE_BYTES = 16_384;
 const MAX_NAME = 120;
 const MAX_TITLE = 160;
@@ -129,7 +132,7 @@ export const INSPECT_URL_REFUSAL =
 /**
  * The SSRF guard first, then the credential rule the connection guide
  * follows, widened for a URL: a key-like query parameter, or a long opaque
- * path segment.
+ * path segment or query value.
  */
 export function admitInspectionUrl(raw: string): InspectionAdmission {
   const validated = validateMcpUrl(raw.trim());
@@ -140,8 +143,10 @@ export function admitInspectionUrl(raw: string): InspectionAdmission {
 export function credentialLikeUrl(raw: string): boolean {
   if (hasCredentialLikeContent(raw)) return true;
   const url = new URL(raw);
-  for (const name of url.searchParams.keys()) {
-    if (KEY_LIKE_PARAMETER.test(name)) return true;
+  for (const [name, value] of url.searchParams) {
+    // authToken reads as auth_Token, so a camelCase name meets the same rule.
+    if (KEY_LIKE_PARAMETER.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2'))) return true;
+    if (opaqueSegment(value)) return true;
   }
   return url.pathname.split('/').some((segment) => opaqueSegment(segment));
 }
@@ -361,7 +366,7 @@ class Probe {
   private async metadata<T>(read: (fetchFn: typeof fetch) => Promise<T | undefined>): Promise<T | undefined> {
     const controller = new AbortController();
     try {
-      return await deadline(read(this.fetch(controller.signal, false)), this.timeouts.metadataMs, controller);
+      return await deadline(read(cappedBodies(this.fetch(controller.signal, false))), this.timeouts.metadataMs, controller);
     } catch {
       return undefined;
     } finally {
@@ -440,7 +445,12 @@ class Probe {
           headers: answer.retryAfter ? { 'retry-after': answer.retryAfter } : {},
         })], [notMcp]);
       }
-      const body = await boundedText(response);
+      let body: string;
+      try {
+        body = await boundedText(response, MAX_BODY_BYTES);
+      } catch {
+        return this.unknown([apiUnreachableReason(this.host)], [notMcp]);
+      }
       const document = await parseDocument(body, type);
       if (isRecord(document) && (typeof document.openapi === 'string' || typeof document.swagger === 'string')) {
         const info = isRecord(document.info) ? document.info : {};
@@ -519,14 +529,14 @@ async function namesEndpoint(body: ReadableStream<Uint8Array>): Promise<boolean>
   }
 }
 
-async function boundedText(response: Response): Promise<string> {
+async function boundedText(response: Response, maxBytes: number): Promise<string> {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let text = '';
   let bytes = 0;
   try {
-    while (bytes < MAX_BODY_BYTES) {
+    while (bytes < maxBytes) {
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
@@ -536,6 +546,20 @@ async function boundedText(response: Response): Promise<string> {
   } finally {
     await reader.cancel().catch(() => undefined);
   }
+}
+
+/**
+ * A fetch whose answers hold at most `MAX_METADATA_BYTES` of body, so a
+ * metadata document cannot be made to fill memory; a longer one is cut and
+ * fails to parse.
+ */
+function cappedBodies(fetchFn: typeof fetch): typeof fetch {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await fetchFn(input, init);
+    if (!response.body) return response;
+    const { status, statusText, headers } = response;
+    return new Response(await boundedText(response, MAX_METADATA_BYTES), { status, statusText, headers });
+  }) as typeof fetch;
 }
 
 /** JSON, or YAML when it says so or starts like an OpenAPI document. */
@@ -586,7 +610,8 @@ export interface DeclaredMcpServer {
 /**
  * A custom MCP server's declared auth or transport that can't work against
  * what inspection found: a key or none for a server that asks for a sign-in,
- * none for one that asks for a key, or the wrong transport. `corrected` holds
+ * none for one that asks for a key, or a transport other than the one that
+ * answered. `corrected` holds
  * the fields that would work; it is absent when no setup Chickpea offers
  * today would, as for a server that needs an OAuth app registered by hand.
  * A sign-in declared where a key was found stands: it may be an older OAuth
@@ -607,8 +632,12 @@ export function connectConflict(declared: DeclaredMcpServer, inspection: Connect
     return { message: `${host} needs an OAuth app registered with it before anyone can sign in, and Chickpea can't use one yet. ${declared.name} wasn't added.` };
   }
   const wantedAuth = plan === 'sign_in' && auth !== 'sign_in' ? 'sign_in' : plan === 'key' && auth === 'none' ? 'key' : undefined;
-  const transport = declared.mcpTransport ?? 'streamable-http';
-  const wantedTransport = inspection.mcp.transport !== transport ? inspection.mcp.transport : undefined;
+  const declaredTransport = declared.mcpTransport ?? 'streamable-http';
+  // A 401 to initialize says nothing of the transport: a key-protected SSE
+  // server refuses the POST the same way, so the declared one stands.
+  const answered = inspection.mcp.transport === 'sse' || inspection.mcp.protocolVersion !== undefined;
+  const transport = answered ? inspection.mcp.transport : declaredTransport;
+  const wantedTransport = transport !== declaredTransport ? transport : undefined;
   if (!wantedAuth && !wantedTransport) return undefined;
   const reasons = [
     wantedAuth === 'sign_in' && `asks for a sign-in, so ${auth === 'key' ? 'a key' : 'connecting with no key'} won't work`,
@@ -620,7 +649,7 @@ export function connectConflict(declared: DeclaredMcpServer, inspection: Connect
     message: `${host} ${reasons.join(' and ')}. ${declared.name} wasn't added.`,
     corrected: {
       auth: wantedAuth ?? auth,
-      ...(inspection.mcp.transport === 'sse' ? { mcpTransport: 'sse' } : {}),
+      ...(transport === 'sse' ? { mcpTransport: 'sse' } : {}),
     },
   };
 }

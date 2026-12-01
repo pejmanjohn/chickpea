@@ -252,12 +252,13 @@ async function connectCustom(
 ): Promise<ChangeResult> {
   refuseMcpPrefix(custom);
   const context = await deps.context();
-  if (surface === 'next' && custom.kind === 'mcp') await refuseContradictedServer(deps, context, input, custom);
   let addedId: string | undefined;
   const added = await applyChange(deps, context, {
     tool: 'connect_service',
     args: input,
     operations: async () => {
+      // Here, so a retry of a call that already added the server replays it unchecked.
+      if (surface === 'next' && custom.kind === 'mcp') await refuseContradictedServer(deps, context, input, custom);
       const { agent } = await readAgent(deps, context, input.agentId, input.version);
       const rows = connectionRows(agent);
       const existing = rows.find(({ name }) => sameName(name, custom.name));

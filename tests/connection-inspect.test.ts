@@ -174,6 +174,11 @@ test('a URL with a secret in its path or query is refused before anything is sen
     `${ORIGIN}/mcp/url-secret-query?${QUERY_KEY_PARAM}=${GAUNTLET.urlSecret}`,
     `${ORIGIN}/mcp?token=abc`,
     `${ORIGIN}/mcp?apiKey=abc`,
+    `${ORIGIN}/mcp?authToken=abc`,
+    `${ORIGIN}/mcp?sessionSecret=abc`,
+    // A secret under a name that says nothing: the value is as opaque as a path segment.
+    `${ORIGIN}/mcp?t=${'a1b2c3d4'.repeat(4)}`,
+    `${ORIGIN}/mcp?jwt=${['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxIn0', 'c2lnbmF0dXJlMTIzNDU2'].join('.')}`,
     `${ORIGIN}/api/mcp/s/${'A1b2C3d4'.repeat(4)}/mcp`,
     `${ORIGIN}/mcp/550e8400-e29b-41d4-a716-446655440000`,
     // Built at runtime: a token-shaped literal trips the forge's secret scanning.
@@ -188,6 +193,8 @@ test('a URL with a secret in its path or query is refused before anything is sen
     `${ORIGIN}/docs/openapi-3.1.json`,
     `${ORIGIN}/v2/2025-11-25-release-notes`,
     `${ORIGIN}/mcp?workspace=acme`,
+    `${ORIGIN}/mcp?keyword=cats&monkey=1&tokenizer=bpe`,
+    `${ORIGIN}/search?q=quarterly+revenue+report+2026`,
   ]) {
     assert.equal(admitInspectionUrl(url).ok, true, url);
   }
@@ -227,6 +234,67 @@ test('declared auth or transport the server contradicts is corrected; a matching
   assert.match(needsClient?.message ?? '', /needs an OAuth app registered with it/);
   const down = (await inspect('/mcp', 'https://down.inspect.example')).result;
   assert.equal(connectConflict({ name: 'Docs', auth: 'key' }, down), undefined);
+});
+
+/** One scripted server through Core's MCP guard, for answers the gauntlet target never gives. */
+function scripted(url: string, answer: (request: Request) => Response, timeouts: Record<string, number> = {}) {
+  return inspectConnectionUrl(url, {
+    timeouts,
+    createGuardedFetch: (options) => createMcpGuardedFetch({
+      ...options,
+      cloudflare: true,
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        SENT.push(request.clone());
+        return answer(request);
+      }) as typeof fetch,
+    }),
+  });
+}
+
+test('a 401 to initialize does not say which transport the server speaks, so a declared SSE stands', async () => {
+  // A key-protected SSE-only server refuses the POST before it routes it.
+  const result = await scripted('https://sse-key.inspect.example/sse', () => new Response('', { status: 401, headers: { 'www-authenticate': 'Bearer' } }));
+  assert.equal(result.kind, 'mcp');
+  assert.equal(result.auth.plan, 'key');
+  assert.equal(connectConflict({ name: 'Docs', auth: 'key', mcpTransport: 'sse' }, result), undefined);
+  assert.deepEqual(connectConflict({ name: 'Docs', auth: 'none', mcpTransport: 'sse' }, result)?.corrected, { auth: 'key', mcpTransport: 'sse' },
+    'the auth is corrected and the declared transport kept');
+});
+
+test('a body that stalls is a problem in the result, never a throw', async () => {
+  const result = await scripted('https://stall.inspect.example/api', (request) => {
+    if (request.method === 'POST' || request.headers.get('accept') === 'text/event-stream') return new Response('no', { status: 404 });
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"items":'));
+        request.signal.addEventListener('abort', () => controller.error(request.signal.reason));
+      },
+    }), { headers: { 'content-type': 'application/json' } });
+  }, { getMs: 100 });
+  assert.equal(result.kind, 'unknown');
+  assert.deepEqual(result.problems.map(({ code }) => code), ['unreachable']);
+});
+
+test('sign-in metadata is read only up to a bound', async () => {
+  let served = 0;
+  const megabyte = new TextEncoder().encode(`"${'a'.repeat(1_048_576)}",`);
+  const result = await scripted('https://big.inspect.example/mcp', (request) => {
+    if (request.method === 'POST') return new Response('', { status: 401, headers: { 'www-authenticate': 'Bearer' } });
+    if (!new URL(request.url).pathname.startsWith('/.well-known/oauth-protected-resource')) return new Response('no', { status: 404 });
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"resource":"https://big.inspect.example/mcp","padding":['));
+      },
+      pull(controller) {
+        if (served >= 200) return controller.close();
+        served += 1;
+        controller.enqueue(megabyte);
+      },
+    }), { headers: { 'content-type': 'application/json' } });
+  });
+  assert.equal(result.auth.plan, 'key', 'metadata too large to read is no metadata');
+  assert.ok(served <= 4, `${served} MB served before Chickpea stopped reading`);
 });
 
 // Runs last: every request the tests above sent.
