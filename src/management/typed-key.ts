@@ -59,8 +59,9 @@ export async function saveTypedKey(
     now: number;
   },
 ): Promise<TypedKeySave> {
-  const sending = check.changes?.policy ?? entry.account.policy;
-  if (sending.kind !== 'managed' && !sendableByThisBuild(sending)) throw new ConnectionKeyShapeUnsupportedError();
+  for (const policy of [entry.account.policy, check.changes?.policy]) {
+    if (policy && policy.kind !== 'managed' && !sendableByThisBuild(policy)) throw new ConnectionKeyShapeUnsupportedError();
+  }
   if (check.ok) {
     return {
       kind: 'ready',

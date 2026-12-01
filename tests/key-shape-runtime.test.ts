@@ -37,6 +37,8 @@ import {
   apiConnectionsAfterWrite,
   type ManagementApiConnection,
 } from '../src/management/agent-connections.ts';
+import { saveKeyWhereChecked } from '../src/management/checked-key-write.ts';
+import { tryMcpKey } from '../src/management/key-in-chat.ts';
 import { checkKey } from '../src/management/saved-key-check.ts';
 import { saveTypedKey } from '../src/management/typed-key.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
@@ -261,22 +263,38 @@ test('a key typed for a shape this build does not send is never saved, checked o
     const maps = await f.add('maps', queryKeyed('maps.example.com'), 'pending');
     const [binding] = await f.config.listAgentConnectionBindings(AGENT);
     const stores = { config: f.config, settings: f.settings };
-    const options = { surface: 'setup_page' as const, retired: async () => false, now: 1_800_000_000_000 };
+    const options = { surface: 'admin' as const, retired: async () => false, now: 1_800_000_000_000 };
     const reason = mcpFailureReason(new ConnectionKeyShapeUnsupportedError(), { host: 'maps.example.com' });
     // A check that didn't answer 2xx would hold a pending key; Admin treats a connection with no read as checked.
-    for (const check of [{ ok: false as const, reason }, { ok: true as const }]) {
+    // A check's changes never make a stored v2 policy savable, even if they name a legacy one.
+    const { keySending: _v2, ...legacy } = queryKeyed('maps.example.com');
+    for (const check of [{ ok: false as const, reason }, { ok: true as const }, { ok: true as const, changes: { policy: legacy } }]) {
       await assert.rejects(saveTypedKey(stores, { account: maps, binding: binding! }, 'synthetic-typed-key', check, options),
         ConnectionKeyShapeUnsupportedError);
     }
     assert.deepEqual(await slotValues(f.settings, maps.secretRefId), [undefined, undefined, undefined, undefined, undefined]);
     assert.deepEqual(await f.current(maps.id), maps, 'the account is as it was');
 
+    // A ready connection is marked ready before its slot is written, so the refusal comes first.
+    const weather = await f.add('weather', queryKeyed('weather.example.com'));
+    const weatherBinding = (await f.config.listAgentConnectionBindings(AGENT)).find(({ connectionAccountId }) => connectionAccountId === weather.id)!;
+    const { keySending: _weatherV2, ...weatherLegacy } = queryKeyed('weather.example.com');
+    await assert.rejects(saveTypedKey(stores, { account: weather, binding: weatherBinding }, 'synthetic-typed-key',
+      { ok: true, changes: { policy: weatherLegacy } }, options), ConnectionKeyShapeUnsupportedError);
+    assert.deepEqual(await f.current(weather.id), weather, 'the ready account is as it was');
+
+    // The slot write itself refuses, for every caller: Replace key, the catalog replacement, the typed save.
+    await assert.rejects(saveKeyWhereChecked(stores, maps, 'synthetic-typed-key', async () => false), ConnectionKeyShapeUnsupportedError);
     const service = new ConnectionAccountService({ config: f.config, settings: f.settings });
-    await assert.rejects(service.createForAgent({
-      principal: owner(), agentId: AGENT, workspaceId: WORKSPACE, ownerKind: 'team', providerId: 'weather',
-      label: 'Weather', policy: queryKeyed('weather.example.com'), credential: 'synthetic-created-key',
+    await assert.rejects(service.setCredentialForAgent({
+      principal: owner(), agentId: AGENT, connectionAccountId: maps.id, expectedRevision: maps.revision, credential: 'synthetic-typed-key',
     }), ConnectionKeyShapeUnsupportedError);
-    assert.equal((await f.config.listConnectionAccounts(WORKSPACE)).some(({ providerId }) => providerId === 'weather'), false);
+    assert.deepEqual(await slotValues(f.settings, maps.secretRefId), [undefined, undefined, undefined, undefined, undefined]);
+    await assert.rejects(service.createForAgent({
+      principal: owner(), agentId: AGENT, workspaceId: WORKSPACE, ownerKind: 'team', providerId: 'forecast',
+      label: 'Forecast', policy: queryKeyed('forecast.example.com'), credential: 'synthetic-created-key',
+    }), ConnectionKeyShapeUnsupportedError);
+    assert.equal((await f.config.listConnectionAccounts(WORKSPACE)).some(({ providerId }) => providerId === 'forecast'), false);
   } finally { f.close(); }
 });
 
@@ -288,10 +306,20 @@ test('an MCP key check of a shape this build does not send answers why, with not
     const checked = await checkKey({
       account: automations, binding: binding!, policy: SERVER_URL, replacement: false,
       unchanged: async () => true, credential: 'https://automations.example.com/s/synthetic/mcp',
-    }, { settings: f.settings, discoverMcp: async () => { throw new Error('nothing is sent'); } });
+    }, { discoverMcp: async () => { throw new Error('nothing is sent'); } });
     assert.equal(checked.kind, 'fails');
     assert.match(checked.kind === 'fails' ? checked.reason.summary : '', /can't send this connection's key yet, so nothing was sent/);
     assert.equal(checked.kind === 'fails' && checked.reason.evidence.host, 'automations.example.com');
+
+    // A key pasted in Slack chat for the same server.
+    const tried = await tryMcpKey({
+      kind: 'mcp', agentId: AGENT, actor: { workspaceId: WORKSPACE, actorMembershipId: CREATOR },
+      credential: { kind: 'key', key: 'synthetic-pasted-key', within: { connectionId: automations.id, revision: automations.revision } },
+      config: f.config, settings: f.settings, identity: activeIdentity(),
+      connectionCheck: { discoverMcp: async () => { throw new Error('nothing is sent'); } },
+    });
+    assert.equal(tried.kind, 'inconclusive');
+    assert.match('reason' in tried ? tried.reason?.summary ?? '' : '', /can't send this connection's key yet, so nothing was sent/);
   } finally { f.close(); }
 });
 

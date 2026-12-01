@@ -14,8 +14,25 @@ const CALL = /\b(putConnectionAccount|putConnectionAccountIfCurrent|switchConnec
 
 type Site = { file: string; callee: string; args: string };
 
-/** The fields keySending and hostPaths project to: a write that sets one beside a spread can make them untrue. */
-const LEGACY_KEY_FIELD = /\b(?:headerName|headerValuePrefix|authMode|credentialHeaderName|credentialValuePrefix|credentialOptional|allowedHosts|pathPrefixes|keySending|hostPaths)\s*:/;
+/** The fields keySending and hostPaths project to, set by name or shorthand. */
+const LEGACY_KEY_FIELD = /\b(?:headerName|headerValuePrefix|authMode|credentialHeaderName|credentialValuePrefix|credentialOptional|allowedHosts|pathPrefixes|keySending|hostPaths)\s*[:,}]/;
+
+/** The written policy literal, `policy: { ... }`, or '' when the policy is not an object literal. */
+function policyLiteral(args: string): string {
+  const start = args.indexOf('policy: {');
+  if (start < 0) return '';
+  let depth = 0;
+  for (let index = start + 'policy: '.length; index < args.length; index += 1) {
+    if (args[index] === '{') depth += 1;
+    else if (args[index] === '}' && (depth -= 1) === 0) return args.slice(start, index + 1);
+  }
+  return args.slice(start);
+}
+
+/** Sets no legacy key field, and spreads no variable but the stored policy into the written one. */
+function keepsKeyFields(args: string): boolean {
+  return !LEGACY_KEY_FIELD.test(args) && !/, \.\.\.[A-Za-z_]/.test(policyLiteral(args));
+}
 
 const CLASSES: ReadonlyArray<{ why: string; matches: (site: Site) => boolean }> = [
   {
@@ -28,14 +45,14 @@ const CLASSES: ReadonlyArray<{ why: string; matches: (site: Site) => boolean }> 
   },
   {
     why: 'spreads the policy it read and changes no legacy key field',
-    matches: ({ args }) => !LEGACY_KEY_FIELD.test(args) && (
+    matches: ({ args }) => keepsKeyFields(args) && (
       /policy: \{ \.\.\.(?:account|withoutIdentity|selected\.account)\.policy\b/.test(args) ||
       /policy: withAttention\((?:account\.)?policy\b/.test(args) ||
       /policy: withoutPendingKey\(changes\.policy \?\? account\.policy\)/.test(args)),
   },
   {
     why: 'a pending MCP sign-in re-request: spreads the policy it read (`const policy = withoutIdentity.policy`)',
-    matches: ({ file, args }) => file === 'src/admin/routes.ts' && !LEGACY_KEY_FIELD.test(args) &&
+    matches: ({ file, args }) => file === 'src/admin/routes.ts' && keepsKeyFields(args) &&
       /policy: \{ \.\.\.policy, allowedTools, toolPolicies\b/.test(args),
   },
   {
