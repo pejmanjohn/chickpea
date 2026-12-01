@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { FlueObservation } from '@flue/runtime';
 import { MCP_CLIENT_REGISTRATION_DENIALS } from '../auth/mcp-oauth.ts';
+import type { SetupFailureCode } from './setup-routes.ts';
 import type { ManagementOperation } from './types.ts';
 import {
   AGENT_AUTHORING_GUIDE_VERSION,
@@ -158,7 +159,42 @@ const EXACT_METRIC_TOKENS: Readonly<Record<string, ReadonlySet<string>>> = {
   resource: new Set([DISCOVERY_GUIDE_URI, ...REMOVED_RESOURCE_URIS]),
 };
 
+/**
+ * Every code a failed setup stores, which its setup.lifecycle metric counts as
+ * its reason (management/setup-routes.ts `SetupFailureCode`). A code added
+ * there and not here fails to compile.
+ */
+export const SETUP_FAILURE_REASONS: readonly string[] = Object.keys({
+  // A connection check's reason (connections/connection-reason.ts).
+  needs_sign_in: true, key_rejected: true, not_permitted: true, path_not_found: true, rate_limited: true,
+  server_error: true, unreachable: true, blocked_url: true, not_mcp: true, discovery_failed: true,
+  tool_name_collision: true, mcp_protocol_too_new: true, inconclusive: true,
+  // An MCP sign-in's failure (config/mcp-oauth.ts).
+  authorization_expired: true, connection_missing: true, invalid_state: true, oauth_attempt_superseded: true,
+  oauth_client_rejected: true, oauth_client_required: true, oauth_configuration_required: true,
+  oauth_discovery_failed: true, oauth_issuer_mismatch: true, oauth_storage_invalid: true, oauth_unavailable: true,
+  reauthorization_required: true,
+  // A management refusal (management/types.ts ManagementError).
+  forbidden: true, invalid_request: true, incomplete_search: true, idempotency_conflict: true,
+  operation_not_found: true, proposal_not_found: true, proposal_binding_mismatch: true, proposal_stale: true,
+  proposal_expired: true, base_agent_capabilities_require_setup: true, model_provider_unavailable: true,
+  effort_not_supported: true, effort_requires_model: true, undo_unavailable: true, operation_in_progress: true,
+  revision_conflict: true, still_referenced: true, setup_not_found: true, setup_unavailable: true,
+  setup_expired: true, setup_session_mismatch: true, routines_unavailable_on_target: true,
+  schedule_authority_missing: true, slack_unavailable: true, slack_refused: true, mcp_client_not_found: true,
+  key_unconfirmed: true, removal_incomplete: true,
+  // A catalog setup's MCP discovery failure, by classifyMcpError's class.
+  mcp_blocked_url: true, mcp_unauthorized: true, mcp_timeout: true, mcp_network: true,
+  mcp_tool_name_collision: true, mcp_discovery_failed: true, mcp_connection_failed: true,
+  // The setup's own.
+  setup_failed: true, target_changed: true, managed_provider_unavailable: true, validation_failed: true,
+  managed_sign_in_mix_refused: true, managed_authorization_disabled: true, managed_authorization_expired: true,
+  managed_authorization_failed: true, managed_authorization_inactive: true, managed_authorization_revoked: true,
+  catalog_setup_required: true, authorization_cancelled: true, tool_access_review_required: true,
+} satisfies Record<SetupFailureCode, true>);
+
 const REASON_TOKENS = new Set([
+  ...SETUP_FAILURE_REASONS,
   'capability_scope_expansion', 'instruction_link_expansion', 'credential_replacement', 'dependency_not_applied',
   'chickpea_handoff', 'confirmation_needs_own_call',
   'forbidden', 'idempotency_conflict', 'insufficient_scope', 'invalid_request',
@@ -170,15 +206,6 @@ const REASON_TOKENS = new Set([
   'base_agent_capabilities_require_setup',
   'setup_failed', 'setup_not_found', 'setup_session_mismatch', 'setup_unavailable',
   'target_changed', 'undo_unavailable', 'validation_failed', 'mcp_client_not_found',
-  // A connection check's reason (connections/connection-reason.ts) not already above, as a setup stores it.
-  'needs_sign_in', 'not_permitted', 'path_not_found', 'server_error', 'unreachable', 'blocked_url', 'not_mcp',
-  'discovery_failed', 'tool_name_collision', 'inconclusive',
-  // An MCP sign-in's failure (config/mcp-oauth.ts), as a setup stores it.
-  'authorization_expired', 'connection_missing', 'oauth_attempt_superseded', 'oauth_configuration_required',
-  'oauth_discovery_failed', 'oauth_storage_invalid', 'oauth_unavailable', 'reauthorization_required',
-  // A catalog setup's MCP discovery failure, by classifyMcpError's class.
-  'mcp_blocked_url', 'mcp_unauthorized', 'mcp_timeout', 'mcp_network', 'mcp_tool_name_collision',
-  'mcp_discovery_failed', 'mcp_connection_failed',
   'routines_unavailable_on_target', 'schedule_authority_missing',
   'archive_agent_reach', 'restore_agent_reach',
   'schedule_agent_reassignment',

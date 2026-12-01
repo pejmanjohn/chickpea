@@ -52,7 +52,7 @@ test('discovery of a 2026-07-28-only server says it speaks a newer MCP version, 
   assert.equal(safeMcpFailureText(error), SENTENCE);
   const reason = mcpFailureReason(error, { host: HOST, sentCredential: false });
   assert.deepEqual(reason, {
-    code: 'inconclusive',
+    code: 'mcp_protocol_too_new',
     summary: `${HOST} speaks only a newer MCP version that Chickpea can't use yet.`,
     evidence: { host: HOST, status: 400 },
     nextStep: `${HOST} refused the MCP version Chickpea speaks because it speaks only a newer one. Tell the person Chickpea can't connect to this server yet. If the service's docs list an older MCP endpoint, suggest that one instead. A different key or sign-in won't help.`,
@@ -81,7 +81,7 @@ test('inspect_connection finds an MCP server that speaks only a newer version, n
   assert.doesNotMatch(result.auth.evidence.join(' '), /not an MCP server/);
   assert.match(result.auth.evidence.join(' '), /speaks only a newer MCP version/);
   assert.deepEqual(result.problems.map(({ code, summary }) => ({ code, summary })), [{
-    code: 'inconclusive', summary: `${HOST} speaks only a newer MCP version that Chickpea can't use yet.`,
+    code: 'mcp_protocol_too_new', summary: `${HOST} speaks only a newer MCP version that Chickpea can't use yet.`,
   }]);
   assert.match(result.problems[0]!.nextStep, /older MCP endpoint/);
   assert.equal(result.suggested, undefined, 'nothing Chickpea offers today connects it');

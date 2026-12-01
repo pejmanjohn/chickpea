@@ -214,7 +214,7 @@ export async function testConnection(
       connection,
       works: true,
       tools: { total, names: outcome.tools.slice(0, MAX_MCP_TOOLS).map(({ name }) => name) },
-      summary: `${row.name} answered with its saved key or sign-in and listed ${total} tools${listed}.`,
+      summary: `${row.name} ${mcpAnswered(agent.mcpServers.find(({ id }) => id === row.connectionId))} and listed ${total} ${total === 1 ? 'tool' : 'tools'}${listed}.`,
     };
   }
   const sent = 'url' in outcome && outcome.url
@@ -237,6 +237,14 @@ export async function testConnection(
     summary: reason?.summary ?? outcome.detail,
     ...(reason ? { nextStep: reason.nextStep } : {}),
   };
+}
+
+/** How an MCP server answered a test: with its sign-in, its saved key, or no key at all when it is open. */
+function mcpAnswered(server: { authMode: 'none' | 'bearer' | 'oauth'; headerNames: readonly string[]; credentialOptional?: boolean } | undefined): string {
+  if (server?.authMode === 'oauth') return 'answered with its sign-in';
+  if (server?.authMode === 'bearer' || (server?.headerNames.length && !server.credentialOptional)) return 'answered with its saved key';
+  if (server?.authMode === 'none' && server.headerNames.length === 0) return 'answered without a key';
+  return 'answered';
 }
 
 /** A connection a test does not reach, by its row's status, and why. */

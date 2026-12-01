@@ -496,6 +496,13 @@ test('a URL with a secret in its path or query is refused before anything is sen
     `${ORIGIN}/mcp?jwt=${['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxIn0', 'c2lnbmF0dXJlMTIzNDU2'].join('.')}`,
     `${ORIGIN}/api/mcp/s/${'A1b2C3d4'.repeat(4)}/mcp`,
     `${ORIGIN}/mcp/550e8400-e29b-41d4-a716-446655440000`,
+    // A short token in the path: a number or hex string of 16 or more, as random bytes print.
+    `${ORIGIN}/mcp/${'1234567890'.repeat(2).slice(0, 16)}`,
+    `${ORIGIN}/mcp/${'1234567890'.repeat(3).slice(0, 24)}`,
+    `${ORIGIN}/servers/${'4f3c2b1a'.repeat(2)}/sse`,
+    `${ORIGIN}/mcp?id=${'1234567890'.repeat(2).slice(0, 16)}`,
+    // A vendor URL whose access is a UUID segment, before the transport's own path.
+    `${ORIGIN}/mcp/api/v1/u/3f2b1c4e-8d9a-4b6f-a1e2-7c5d9e0f1a2b/sse`,
     // Built at runtime: a token-shaped literal trips the forge's secret scanning.
     `${ORIGIN}/hooks/${['xoxb', '1'.repeat(12), 'a'.repeat(20)].join('-')}`,
   ]) {
@@ -510,6 +517,18 @@ test('a URL with a secret in its path or query is refused before anything is sen
     `${ORIGIN}/mcp?workspace=acme`,
     `${ORIGIN}/mcp?keyword=cats&monkey=1&tokenizer=bpe`,
     `${ORIGIN}/search?q=quarterly+revenue+report+2026`,
+    // Version and date segments.
+    `${ORIGIN}/v1/mcp`,
+    `${ORIGIN}/2025-06-18/mcp`,
+    `${ORIGIN}/api/v20250618/mcp`,
+    `${ORIGIN}/exports/20251201T120000Z`,
+    // IDs people read: numbers to 15 digits, and IDs that mix in letters past f.
+    `${ORIGIN}/projects/123456789012345/mcp`,
+    `${ORIGIN}/teams/T0AJZ12JALU/mcp`,
+    `${ORIGIN}/v0/appAbC123dEf456Gh/Tasks`,
+    `${ORIGIN}/sobjects/Account/001xx000003DGbYAAW`,
+    `${ORIGIN}/github/modelcontextprotocol-servers/mcp`,
+    `${ORIGIN}/mcp?project_ref=abcdefghijklmnopqrst`,
   ]) {
     assert.equal(admitInspectionUrl(url).ok, true, url);
   }

@@ -157,9 +157,11 @@ export function mcpTransportStatus(err: unknown): number | undefined {
 export function classifyMcpError(err: unknown): McpErrorCode {
   const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
   if (message.includes('blocked url')) return 'blocked_url';
-  const code = (err as { code?: unknown } | null | undefined)?.code;
-  if (typeof code === 'number' && (code === 401 || code === 403)) return 'unauthorized';
-  if (message.includes('unauthorized') || message.includes('401')) return 'unauthorized';
+  const status = mcpTransportStatus(err);
+  if (status === 401 || status === 403) return 'unauthorized';
+  // A JSON-RPC error's message opens with its code, "MCP error 401:", which is no HTTP status either.
+  const said = err instanceof Error && err.name === 'McpError' ? message.replace(/^mcp error -?\d+:/, '') : message;
+  if (said.includes('unauthorized') || said.includes('401')) return 'unauthorized';
   if (message.includes('timed') || message.includes('timeout')) return 'timeout';
   if (message.includes('failed to fetch') || message.includes('fetch failed') || message.includes('network')) {
     return 'network';

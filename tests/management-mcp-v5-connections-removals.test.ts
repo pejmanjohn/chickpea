@@ -479,6 +479,10 @@ test('custom connect_service refuses the other kind\'s fields, a prefix it would
   const keyed = errorOf(await connect({ ...api, headerValuePrefix: 'Token 3f9a8b7c6d5e4f3a2b1c0d ' }), 'invalid_input');
   assert.match(keyed.message, /value prefix is the text before the key/);
   errorOf(await connect({ ...api, headerValuePrefix: `${'x '.repeat(16)}y` }), 'invalid_input');
+  for (const headerValuePrefix of ['Token\r\n', 'Token\n', 'Token\r', 'Token\u0000']) {
+    assert.match(errorOf(await connect({ ...api, headerValuePrefix }), 'invalid_input').message,
+      /value prefix is the text before the key/, JSON.stringify(headerValuePrefix));
+  }
   assert.deepEqual(await lanes(f, 'agent_research').then(({ apiConnections, mcpServers }) => [apiConnections, mcpServers]), [[], []], 'nothing was added');
 
   // What the connection can send is kept: "Bearer " in Authorization, and an open server.
