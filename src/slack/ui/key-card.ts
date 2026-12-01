@@ -12,20 +12,25 @@ import { clampDisplay, escapeMrkdwn, mrkdwn, plain } from './text.ts';
 export type KeySetupKind = 'api_credential' | 'mcp_credentials';
 export type KeyWarning = Exclude<SavedKeyCheck, 'ok'>;
 
+/**
+ * A failed check's row may carry `reason`, the sentence Chickpea's check
+ * found (what failed, never the key); a row without one shows the line it
+ * showed before reasons were kept.
+ */
 export type KeyRowState =
   | { is: 'waiting' }
   | { is: 'checking'; since: number }
   | { is: 'added' }
   | { is: 'added_warning'; check: KeyWarning }
-  /** `kept`: the connection kept the working key it had. */
-  | { is: 'rejected'; kept?: true }
+  /** Not saved, and the form stays open. `kept`: the connection kept the working key it had. */
+  | { is: 'rejected'; kept?: true; reason?: string }
   /** Saved for a connection with no working key, but its check did not answer 2xx, so it waits unused. */
-  | { is: 'pending' }
+  | { is: 'pending'; reason?: string }
   /**
    * No 2xx where a key needs one, at the connection's bare prefix or in place
    * of a working key: not saved, and the Agent asks again with a read path.
    */
-  | { is: 'unconfirmed'; kept?: true }
+  | { is: 'unconfirmed'; kept?: true; reason?: string }
   | { is: 'expired' }
   | { is: 'superseded' };
 
@@ -51,7 +56,7 @@ export type KeyUnsaved = 'rejected' | 'unconfirmed' | 'pending' | 'changed' | 'e
 export type KeyRowEvent =
   | { kind: 'check'; at: number }
   | { kind: 'saved'; check: SavedKeyCheck }
-  | { kind: 'unsaved'; because: KeyUnsaved; kept?: boolean }
+  | { kind: 'unsaved'; because: KeyUnsaved; kept?: boolean; reason?: string }
   | { kind: 'expired'; at: number }
   | { kind: 'superseded'; at: number };
 
@@ -65,6 +70,8 @@ const UNSAVED: Record<KeyUnsaved, KeyRowState> = {
 };
 
 export const KEY_CHECK_STALE_MS = 2 * 60_000;
+/** A reason's sentence is a line or two; this bounds what a card row stores. */
+const MAX_REASON_CHARS = 300;
 export const MAX_KEY_LENGTH = 3_000;
 export const MAX_KEY_ROWS = 10;
 
@@ -90,7 +97,9 @@ export function keyRowTransition(state: KeyRowState, event: KeyRowEvent): KeyRow
     case 'unsaved': {
       if (state.is !== 'checking') return undefined;
       const next = UNSAVED[event.because];
-      return event.kept && (next.is === 'rejected' || next.is === 'unconfirmed') ? { ...next, kept: true } : next;
+      if (next.is !== 'rejected' && next.is !== 'unconfirmed' && next.is !== 'pending') return next;
+      const reason = event.reason ? { reason: clampDisplay(event.reason, MAX_REASON_CHARS) } : {};
+      return next.is !== 'pending' && event.kept ? { ...next, kept: true, ...reason } : { ...next, ...reason };
     }
     case 'expired':
     case 'superseded':
@@ -162,6 +171,11 @@ function keptLine(state: KeyRowState): string {
   return 'kept' in state && state.kept ? ` ${CURRENT_KEY_KEPT}` : '';
 }
 
+/** What Chickpea's check found, as the row's line starts. */
+function reasonLine(state: KeyRowState): string | undefined {
+  return 'reason' in state && state.reason ? escapeMrkdwn(state.reason) : undefined;
+}
+
 const CURRENT_KEY_KEPT = 'The current key is still in use.';
 
 /** The card's blocks mark up names and outcomes; its message text, which notifications and search read, does not. */
@@ -184,12 +198,19 @@ function statusLine(spec: KeyCardSpec, row: KeyRow, requester: string, style = I
       return `${style.icon(':white_check_mark:')}${requester} ${row.replaces ? 'replaced' : 'added'} the ${style.label(row)} key.`;
     case 'added_warning':
       return `${style.icon(':white_check_mark:')}${requester} ${row.replaces ? 'replaced' : 'added'} the ${style.label(row)} key. ${WARNING[row.state.check]}.`;
-    case 'rejected':
-      return `${style.icon(':x:')}${host} rejected that key, so it wasn't saved.${keptLine(row.state)}`;
-    case 'pending':
-      return `${style.icon(':warning:')}${host} didn't accept that key. Chickpea saved it, but it isn't in use until it works.`;
-    case 'unconfirmed':
-      return `${host} didn't confirm that key, so it wasn't saved.${keptLine(row.state)}`;
+    case 'rejected': {
+      const reason = reasonLine(row.state);
+      return `${style.icon(':x:')}${reason ? `${reason} It wasn't saved.` : `${host} rejected that key, so it wasn't saved.`}${keptLine(row.state)}`;
+    }
+    case 'pending': {
+      const reason = reasonLine(row.state);
+      return `${style.icon(':warning:')}${reason ? `${reason} Chickpea saved the key, but it isn't in use until it works.`
+        : `${host} didn't accept that key. Chickpea saved it, but it isn't in use until it works.`}`;
+    }
+    case 'unconfirmed': {
+      const reason = reasonLine(row.state);
+      return `${reason ? `${reason} It wasn't saved.` : `${host} didn't confirm that key, so it wasn't saved.`}${keptLine(row.state)}`;
+    }
     case 'expired':
       return `This key request expired. Ask ${agent(spec)} for a new one.`;
     case 'superseded':
@@ -362,15 +383,27 @@ export function keyNotSavedNotice(card: UiSurfaceRecord & { spec: KeyCardSpec })
   return `That key wasn't saved. Try again, or ask ${agent(card.spec)} for help.`;
 }
 
-/** The setup's notice, which the thread shows if the Agent's wake fails before it replies. */
-export function keyUnsavedNotice(row: KeyRow, finding: 'rejected' | 'unconfirmed' | 'pending', kept = false): string {
+/**
+ * The setup's notice, which the thread shows if the Agent's wake fails before
+ * it replies: what Chickpea's check found, and whether the current key stays.
+ */
+export function keyUnsavedNotice(
+  row: KeyRow,
+  finding: 'rejected' | 'unconfirmed' | 'pending',
+  kept = false,
+  reason?: string,
+): string {
   const host = escapeMrkdwn(keyHost(row));
+  const found = reason ? `${escapeMrkdwn(clampDisplay(reason, MAX_REASON_CHARS))} ` : '';
   if (finding === 'pending') {
-    return `${host} didn't accept the key for ${name(row)}. Chickpea saved it, but it isn't in use until it works.`;
+    return found
+      ? `${found}Chickpea saved the key for ${name(row)}, but it isn't in use until it works.`
+      : `${host} didn't accept the key for ${name(row)}. Chickpea saved it, but it isn't in use until it works.`;
   }
-  const unsaved = finding === 'rejected'
-    ? `${host} rejected the key for ${name(row)}, so it wasn't saved.`
-    : `${host} didn't confirm the key for ${name(row)}, so it wasn't saved.`;
+  const unsaved = found ? `${found}The key for ${name(row)} wasn't saved.`
+    : finding === 'rejected'
+      ? `${host} rejected the key for ${name(row)}, so it wasn't saved.`
+      : `${host} didn't confirm the key for ${name(row)}, so it wasn't saved.`;
   return kept ? `${unsaved} ${CURRENT_KEY_KEPT}` : unsaved;
 }
 

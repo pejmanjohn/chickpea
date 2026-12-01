@@ -160,6 +160,33 @@ test('a rejected row offers Try again and a finished card collapses to its lines
   ]);
 });
 
+test('a failed row says what Chickpea\'s check found and whether the current key stays', () => {
+  const checking: KeyRowState = { is: 'checking', since: NOW };
+  const forbidden = keyRowTransition(checking, {
+    kind: 'unsaved', because: 'rejected', kept: true,
+    reason: 'mcp.linear.app refused this key\'s request because the key is missing a permission: read:<issues>.',
+  });
+  assert.deepEqual(forbidden, {
+    is: 'rejected', kept: true,
+    reason: 'mcp.linear.app refused this key\'s request because the key is missing a permission: read:<issues>.',
+  });
+  const replacing = card([row({ kind: 'mcp_credentials', replaces: true, state: forbidden! })]);
+  const rendered = renderKeyCard(replacing, replacing.spec);
+  assert.equal(rendered.text, 'Linear needs a new access token. mcp.linear.app refused this key\'s request because the key is missing a permission: read:&lt;issues&gt;. It wasn\'t saved. The current key is still in use.');
+  assert.match(JSON.stringify(rendered.blocks), /"Try again"/, 'a key with the permission may work');
+
+  const signIn = keyRowTransition(checking, {
+    kind: 'unsaved', because: 'pending', reason: 'mcp.linear.app asked for a sign-in and didn\'t accept this key.',
+  });
+  assert.deepEqual(signIn, { is: 'pending', reason: 'mcp.linear.app asked for a sign-in and didn\'t accept this key.' });
+  const waiting = card([row({ kind: 'mcp_credentials', state: signIn! })]);
+  assert.match(JSON.stringify(renderKeyCard(waiting, waiting.spec).blocks),
+    /:warning: mcp\.linear\.app asked for a sign-in and didn't accept this key\. Chickpea saved the key, but it isn't in use until it works\./);
+
+  const long = keyRowTransition(checking, { kind: 'unsaved', because: 'rejected', reason: 'x'.repeat(1_000) });
+  assert.ok(long?.is === 'rejected' && (long.reason?.length ?? 0) <= 300, 'a row stores a bounded sentence');
+});
+
 test('several rows each carry their own button and status', () => {
   const record = card([
     row(),
