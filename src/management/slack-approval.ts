@@ -21,12 +21,10 @@ import {
 import { conversationThreadTs, slackConversationKind } from '../slack/thread-key.ts';
 import type { SlackLatestAgentTurnQuery } from '../slack/turn-jobs.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
-import { API_CLIENT_FIELDS, MCP_CLIENT_FIELDS } from './agent-connections.ts';
-import { approvedNewKeyedApiConnections } from './connection-approval.ts';
 import type { ManagementStore } from './store.ts';
 import { agentWelcomeInGroupDm, type SetupWakeRequest } from './receipts.ts';
 import { slackManagementOrigin, WorkspaceManagementService } from './service.ts';
-import { approvalWakeNote, type ApprovalConnectionNext, type ApprovalConnectionStep } from './setup-wake.ts';
+import { approvalWakeNote } from './setup-wake.ts';
 import {
   resolveSlackManagementActor,
   type SlackManagementSignal,
@@ -588,21 +586,14 @@ async function approvalContinuation(input: {
   const proposal = await input.management.getChangeSetProposal?.(input.proposalId);
   if (!proposal) return undefined;
   const agentId = assignment.agent.id;
-  const changed = approvedConnectionChanges(proposal, agentId);
-  if (changed.length === 0) return undefined;
-  // Each candidate is checked alone: the others count as asked, so only its own key is read.
-  const candidates = approvedNewKeyedApiConnections(proposal)
-    .filter((connection) => connection.agentId === agentId)
-    .map(({ connectionId }) => connectionId);
-  const pasted = new Set<string>();
-  for (const connectionId of candidates) {
-    if (await input.pastedKey(candidates.filter((other) => other !== connectionId))) pasted.add(connectionId);
-  }
-  const steps = changed.map(({ connectionId, connector, mcp, next }): ApprovalConnectionStep => ({
-    connector,
-    mcp,
-    next: pasted.has(connectionId) ? { kind: 'pasted_key' } : withAsked(next, input.deferredSetup, connectionId),
-  }));
+  // Loaded only when an approval applies, so Worker startup does not carry it.
+  const { steps, pasted } = await (await import('./slack-key-setup.ts')).approvalConnectionSteps({
+    proposal,
+    agentId,
+    deferredSetup: input.deferredSetup,
+    pastedKey: input.pastedKey,
+  });
+  if (steps.length === 0) return undefined;
   const person = (await input.identity.resolveSlackIdentity(turn.workspaceId, turn.userId).catch(() => undefined))
     ?.user.displayName;
   return {
@@ -624,82 +615,6 @@ async function approvalContinuation(input: {
       ...(turn.contextMode === 'dm_history' ? { contextMode: 'dm_history' as const } : {}),
     },
   };
-}
-
-/** How the approval's receipt already asked for a connection's key or sign-in. */
-function withAsked(
-  next: ApprovalConnectionNext,
-  deferredSetup: readonly ManagementDeferredSetup[],
-  connectionId: string,
-): ApprovalConnectionNext {
-  if (next.kind !== 'key' && next.kind !== 'sign_in') return next;
-  const asked = deferredSetup.find((setup) => setup.kind !== 'not_issued' && setup.connectionId === connectionId);
-  if (!asked) return next;
-  return next.kind === 'key'
-    ? { kind: 'key', asked: asked.kind === 'form' ? 'form' : 'link' }
-    : { kind: 'sign_in', asked: 'link' };
-}
-
-const DESCRIPTIVE_FIELDS: ReadonlySet<string> = new Set(['id', 'displayName', 'guide', 'presetId']);
-
-/** The fields that decide where a connection reaches and how it signs in; a name or guide is neither. */
-const REACH_FIELDS = {
-  apiConnections: API_CLIENT_FIELDS.filter((field) => !DESCRIPTIVE_FIELDS.has(field)),
-  mcpServers: MCP_CLIENT_FIELDS.filter((field) => !DESCRIPTIVE_FIELDS.has(field)),
-};
-
-/**
- * The connections an applied change set wrote to this Agent that are new to
- * it or now reach elsewhere or sign in differently, with what each needs
- * before it works: a new keyed connection its key, a new signed-in one its
- * sign-in, and the rest a test.
- */
-function approvedConnectionChanges(
-  proposal: ManagementChangeSetProposalRecord,
-  agentId: string,
-): Array<{ connectionId: string; connector: string; mcp: boolean; next: ApprovalConnectionNext }> {
-  if (proposal.status !== 'completed') return [];
-  return proposal.operations.flatMap((operation) => {
-    if (operation.kind !== 'update_agent' || operation.agentId !== agentId) return [];
-    const outcome = proposal.result?.outcomes.find(({ itemId }) => itemId === operation.itemId);
-    const change = proposal.preview.changes.find(({ itemId }) => itemId === operation.itemId);
-    if (outcome?.disposition !== 'applied') return [];
-    return (['apiConnections', 'mcpServers'] as const).flatMap((lane) => {
-      const before = recordValue(change?.before)?.[lane];
-      if (!Array.isArray(before)) return [];
-      return (operation.patch[lane] ?? []).flatMap((connection) => {
-        const prior = before.map(recordValue).find((entry) => entry?.id === connection.id);
-        const mcp = lane === 'mcpServers';
-        // A field the change left out keeps its value, and an API connection without authMode takes a key.
-        const reach = (entry: Record<string, unknown>, field: string) =>
-          comparable(field === 'authMode' && !mcp ? entry[field] ?? 'credential' : entry[field]);
-        if (prior && !REACH_FIELDS[lane].some((field) =>
-          field in connection && reach(connection as Record<string, unknown>, field) !== reach(prior, field))) {
-          return [];
-        }
-        const next: ApprovalConnectionNext = prior
-          ? { kind: 'test' }
-          : connection.authMode === 'oauth'
-            ? { kind: 'sign_in' }
-            : mcp && connection.authMode === 'none'
-              ? { kind: 'test' }
-              : { kind: 'key' };
-        return [{ connectionId: connection.id, connector: connection.displayName, mcp, next }];
-      });
-    });
-  });
-}
-
-/** A value as a change compares it: unset and empty alike, and lists in any order. */
-function comparable(value: unknown): string {
-  if (value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0)) {
-    return 'null';
-  }
-  if (Array.isArray(value)) return JSON.stringify(value.map(comparable).sort());
-  if (typeof value === 'object') {
-    return JSON.stringify(Object.keys(value).sort().map((key) => [key, comparable((value as Record<string, unknown>)[key])]));
-  }
-  return JSON.stringify(value);
 }
 
 /**
