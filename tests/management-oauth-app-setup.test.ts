@@ -28,6 +28,8 @@ import { FIVE_ZERO_TOOLS, servedTool } from '../src/management/mcp-v5/tools.ts';
 const SERVER_URL = `${TARGET_ORIGIN}/mcp/oauth-preregistered`;
 const ISSUER = `${TARGET_ORIGIN}/oauth/preregistered`;
 const REDIRECT_URI = `${CHICKPEA_ORIGIN}/oauth/callback`;
+/** The issuer as the page names it: host and path, which picks the tenant on a shared host. */
+const SIGNS_IN_AT = `${TARGET_HOST}/oauth/preregistered`;
 
 async function world(t: TestContext, suffix: string) {
   const target = createGauntletTarget();
@@ -105,7 +107,8 @@ test('with the app\'s client ID, the page shows it, where it signs in and the re
     const html = await browser.page();
     assert.equal(field(html, 'clientId'), GAUNTLET.clientId);
     assert.equal(field(html, 'issuer'), ISSUER, 'the secret goes only to the server the page shows');
-    assert.match(html, new RegExp(`<dt>Signs in at</dt><dd>${TARGET_HOST}</dd>`));
+    assert.match(html, new RegExp(`<dt>Signs in at</dt><dd>${SIGNS_IN_AT}</dd>`));
+    assert.doesNotMatch(html, /Client secret goes to/, 'the token endpoint is on the issuer\'s host');
     assert.match(html, new RegExp(`<dt>MCP server</dt><dd>${SERVER_URL}</dd>`));
     assert.equal(field(html, 'oauth-redirect-uri') ?? /id="oauth-redirect-uri" type="text" value="([^"]+)"/.exec(html)?.[1], REDIRECT_URI);
     assert.match(html, /<input type="password" name="clientSecret"/);
@@ -157,7 +160,7 @@ test('Continue on a server that registers no client asks for the app on the same
     const asked = await browser.post({});
     assert.equal(asked.status, 200);
     const html = await asked.text();
-    assert.match(html, new RegExp(`${TARGET_HOST} doesn&#39;t let Chickpea register itself`));
+    assert.match(html, new RegExp(`${SIGNS_IN_AT} doesn&#39;t let Chickpea register itself`));
     assert.equal(field(html, 'issuer'), ISSUER);
     assert.equal((await browser.status())?.failureCode ?? undefined, undefined, 'the setup did not fail');
     const departure = await browser.post({ clientId: GAUNTLET.clientId, clientSecret: GAUNTLET.clientSecret, issuer: ISSUER });
@@ -216,7 +219,7 @@ test('a page that showed another server sends no secret: it asks again for the s
     const response = await browser.post({ clientId: GAUNTLET.clientId, clientSecret: GAUNTLET.clientSecret, issuer: 'https://old-login.example' });
     assert.equal(response.status, 200);
     const html = await response.text();
-    assert.match(html, new RegExp(`Gauntlet now signs in at ${TARGET_HOST}\\.`));
+    assert.match(html, new RegExp(`Gauntlet now signs in at ${SIGNS_IN_AT}\\.`));
     assert.equal(field(html, 'issuer'), ISSUER);
     assert.doesNotMatch(html, /href="https:/, 'no sign-in started');
   });
@@ -229,7 +232,9 @@ test('what the page can\'t send is refused on the page, before anything is saved
     const browser = await open(f, added.setup.url);
     const response = await browser.post({ clientId: 'two\nlines', clientSecret: GAUNTLET.clientSecret, issuer: ISSUER });
     assert.equal(response.status, 422);
-    assert.match(await response.text(), /Enter the app&#39;s client ID exactly as the service shows it/);
+    const refused = await response.text();
+    assert.match(refused, /Enter the app&#39;s client ID exactly as the service shows it/);
+    assert.equal(field(refused, 'issuer'), ISSUER, 'the page still shows where it signs in');
     assert.equal((await account(f)).lifecycle, 'pending');
   });
 });
@@ -304,4 +309,19 @@ test('connect_service takes oauthClientId on next only, and only with a sign-in'
   for (const name of ['oauthClientId', 'oauth_client', 'oauthApp']) assert.ok(NEXT_ONLY_NAMES.includes(name), name);
   assert.ok(!frozen.description.includes('oauthClientId'));
   assert.ok(!JSON.stringify(frozen.input.toJSONSchema?.() ?? {}).includes('oauthClientId'));
+});
+
+test('a server that takes no public client asks for the secret, with the client ID kept', async (t) => {
+  const { f, run } = await world(t, 'secret-required');
+  await run(async () => {
+    const added = await connect(f, { oauthClientId: GAUNTLET.clientId });
+    const browser = await open(f, added.setup.url);
+    const response = await browser.post({ clientId: GAUNTLET.clientId, issuer: ISSUER });
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.match(html, new RegExp(`${SIGNS_IN_AT} needs the app&#39;s client secret\\.`));
+    assert.equal(field(html, 'clientId'), GAUNTLET.clientId);
+    assert.doesNotMatch(html, /href="https:/, 'no sign-in started');
+    assert.equal((await browser.status())?.failureCode ?? undefined, undefined);
+  });
 });

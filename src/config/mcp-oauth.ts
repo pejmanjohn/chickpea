@@ -109,9 +109,16 @@ export type McpOAuthTokenAuthMethod = 'none' | 'client_secret_basic' | 'client_s
  *   this one before a secret goes to it.
  * - `issuer_changed`: the app was registered at, or the page showed, another
  *   authorization server than the one the server names now.
+ * - `confirm_token_endpoint`: the app's secret goes to a token endpoint on
+ *   another host than the issuer's, which the page didn't show.
  * - `secret_required`: the authorization server takes no public client.
  */
-export type McpOAuthClientRequirement = 'no_registration' | 'confirm_issuer' | 'issuer_changed' | 'secret_required';
+export type McpOAuthClientRequirement =
+  | 'no_registration'
+  | 'confirm_issuer'
+  | 'issuer_changed'
+  | 'confirm_token_endpoint'
+  | 'secret_required';
 
 interface McpOAuthCallbackContext {
   ref: McpSecretRef;
@@ -129,6 +136,8 @@ interface McpOAuthErrorOptions extends ErrorOptions {
 export interface McpOAuthClientRequirementDetail {
   issuer: string;
   reason: McpOAuthClientRequirement;
+  /** Where the app's secret goes, when that is another host than the issuer's. */
+  tokenEndpointHost?: string;
 }
 
 export class McpOAuthError extends Error {
@@ -210,6 +219,8 @@ export interface RegisteredMcpOAuthClientInput {
   clientId: string;
   clientSecret?: string;
   expectedIssuer?: string;
+  /** The token endpoint's host the page showed, when it differs from the issuer's. */
+  expectedTokenEndpointHost?: string;
 }
 
 export interface CompleteMcpOAuthInput {
@@ -253,6 +264,8 @@ interface StoredClient {
   kind?: McpOAuthClientKind;
   authorizationServerUrl?: string;
   callbackUrl?: string;
+  /** A registered app's token endpoint host the person saw, when it differs from the issuer's. */
+  tokenEndpointHost?: string;
   clientInformation: OAuthClientInformationMixed;
   scope?: string;
   configurationGeneration?: string;
@@ -540,6 +553,7 @@ export async function completeMcpOAuthAuthorization(
   returnAgentId?: string;
   authorizationAuthority?: OAuthAuthorizationAuthority;
 }> {
+  await refuseForeignIssuer(input.state, input.iss, dependencies);
   const { ref, pending } = await consumePendingAuthorization(
     input.state,
     dependencies,
@@ -668,7 +682,7 @@ export async function completeMcpOAuthAuthorization(
 /**
  * A provider's error answer ends the attempt. `iss` is as for completion: an
  * error from another authorization server than the attempt's says nothing
- * about this sign-in (RFC 9207 §2.4), so it cancels nothing.
+ * about this sign-in (RFC 9207 §2.4), so it is refused and the attempt stays.
  */
 export async function cancelMcpOAuthAuthorization(
   state: string,
@@ -681,6 +695,7 @@ export async function cancelMcpOAuthAuthorization(
   returnAgentId?: string;
   authorizationAuthority?: OAuthAuthorizationAuthority;
 }> {
+  await refuseForeignIssuer(state, iss, dependencies);
   const { ref, pending } = await consumePendingAuthorization(state, dependencies);
   requireResponseIssuer(pending.metadata, iss);
   await requireConfiguredClientGeneration(
@@ -1107,6 +1122,8 @@ export interface RegisteredMcpOAuthClientView {
   clientId?: string;
   /** The authorization server it is bound to, once known. */
   issuer?: string;
+  /** Where its secret goes, when that is another host than the issuer's and the person saw it. */
+  tokenEndpointHost?: string;
   /** Whether a secret is saved for it, which a sign-in at that issuer reuses when the page leaves the field blank. */
   secretSaved: boolean;
 }
@@ -1126,6 +1143,7 @@ export async function readRegisteredMcpOAuthClient(
   return {
     ...(clientId ? { clientId } : {}),
     ...(stored.authorizationServerUrl ? { issuer: stored.authorizationServerUrl } : {}),
+    ...(stored.tokenEndpointHost ? { tokenEndpointHost: stored.tokenEndpointHost } : {}),
     secretSaved: stored.clientInformation.client_secret !== undefined,
   };
 }
@@ -1155,8 +1173,10 @@ export async function saveRegisteredMcpOAuthClientId(
   const [clientKey] = keys;
   const raw = await settings.getSetting(clientKey);
   const current = raw ? parseStoredClient(raw) : undefined;
+  // A callback means a sign-in already used the app: from then on the page owns it.
   if (current && storedClientKind(current) === 'registered' &&
-      (input.clientId === undefined || current.clientInformation.client_id === input.clientId)) return;
+      (input.clientId === undefined || current.clientInformation.client_id === input.clientId ||
+        current.callbackUrl !== undefined)) return;
   await stageMcpSecretCleanup(ref.agentId, keys, settings);
   const record: StoredClient = {
     kind: 'registered',
@@ -1245,12 +1265,15 @@ async function resolveClientInformation(
   }
   const savedApp = saved && storedClientKind(saved) === 'registered' ? saved : undefined;
   if (registeredClient || savedApp) {
-    const clientInformation = registeredClientInformation(authorizationServerUrl, metadata, registeredClient, savedApp);
+    const { clientInformation, tokenEndpointHost } = registeredClientInformation(
+      authorizationServerUrl, metadata, registeredClient, savedApp,
+    );
     const record: StoredClient = {
       kind: 'registered',
       authorizationServerUrl,
       callbackUrl,
       clientInformation,
+      ...(tokenEndpointHost ? { tokenEndpointHost } : {}),
       ...(scope ? { scope } : {}),
     };
     await dependencies.settings.setSetting(clientKey, JSON.stringify(record));
@@ -1278,10 +1301,6 @@ async function resolveClientInformation(
     await dependencies.settings.setSetting(clientKey, JSON.stringify(record));
     return { clientInformation, kind: 'cimd' };
   }
-  if (!metadata.registration_endpoint) {
-    throw clientRequired(authorizationServerUrl, 'no_registration');
-  }
-
   const clientInformation = await withLease(registrationLeaseKey, dependencies, async () => {
     const raw = await dependencies.settings.getSetting(clientKey);
     if (raw) {
@@ -1298,6 +1317,10 @@ async function resolveClientInformation(
       ) {
         return stored.clientInformation;
       }
+    }
+    // After the reuse: a registration saved while the server still offered one keeps working.
+    if (!metadata.registration_endpoint) {
+      throw clientRequired(authorizationServerUrl, 'no_registration', foreignTokenHost(authorizationServerUrl, metadata));
     }
     let registered: OAuthClientInformationMixed;
     try {
@@ -1339,13 +1362,13 @@ function registeredClientInformation(
   metadata: AuthorizationServerMetadata,
   input: RegisteredMcpOAuthClientInput | undefined,
   saved: StoredClient | undefined,
-): OAuthClientInformationMixed {
+): { clientInformation: OAuthClientInformationMixed; tokenEndpointHost?: string } {
+  const tokenHost = foreignTokenHost(authorizationServerUrl, metadata);
+  const required = (reason: McpOAuthClientRequirement) => clientRequired(authorizationServerUrl, reason, tokenHost);
   const seen = input ? input.expectedIssuer : saved?.authorizationServerUrl;
-  if (!seen || !sameIssuer(seen, authorizationServerUrl)) {
-    throw clientRequired(authorizationServerUrl, seen ? 'issuer_changed' : 'confirm_issuer');
-  }
+  if (!seen || !sameIssuer(seen, authorizationServerUrl)) throw required(seen ? 'issuer_changed' : 'confirm_issuer');
   const clientId = input?.clientId ?? saved?.clientInformation.client_id;
-  if (!clientId) throw clientRequired(authorizationServerUrl, 'confirm_issuer');
+  if (!clientId) throw required('confirm_issuer');
   const savedSecret = saved?.clientInformation.client_id === clientId &&
       saved.authorizationServerUrl !== undefined && sameIssuer(saved.authorizationServerUrl, authorizationServerUrl)
     ? saved.clientInformation.client_secret
@@ -1354,14 +1377,28 @@ function registeredClientInformation(
   const method = tokenAuthMethod(metadata, secret);
   if (!method) {
     throw secret === undefined
-      ? clientRequired(authorizationServerUrl, 'secret_required')
+      ? required('secret_required')
       : new McpOAuthError('oauth_unavailable', 'The authorization server takes no client secret Chickpea can send');
   }
+  // The secret goes to the token endpoint. On another host than the issuer's, the person must have seen it.
+  const sendsSecret = method !== 'none' && secret !== undefined;
+  if (sendsSecret && tokenHost && (input ? input.expectedTokenEndpointHost : saved?.tokenEndpointHost) !== tokenHost) {
+    throw required('confirm_token_endpoint');
+  }
   return {
-    client_id: clientId,
-    ...(method !== 'none' && secret !== undefined ? { client_secret: secret } : {}),
-    token_endpoint_auth_method: method,
+    clientInformation: {
+      client_id: clientId,
+      ...(sendsSecret ? { client_secret: secret } : {}),
+      token_endpoint_auth_method: method,
+    },
+    ...(sendsSecret && tokenHost ? { tokenEndpointHost: tokenHost } : {}),
   };
+}
+
+/** The token endpoint's host, when it is not the issuer's: there the page must show it before a secret goes. */
+function foreignTokenHost(issuer: string, metadata: AuthorizationServerMetadata): string | undefined {
+  const tokenHost = URL.canParse(metadata.token_endpoint) ? new URL(metadata.token_endpoint).host : undefined;
+  return tokenHost && URL.canParse(issuer) && new URL(issuer).host !== tokenHost ? tokenHost : undefined;
 }
 
 /**
@@ -1369,7 +1406,10 @@ function registeredClientInformation(
  * Basic, RFC 8414's default when the server lists no methods, or in the form
  * body when that is all it lists; with no secret, as a public client. A
  * server that lists only `none` gets no secret. Undefined when the server
- * takes neither the secret it has nor a public client.
+ * takes neither the secret it has nor a public client. The SDK picks the same
+ * method again from the server's list at each exchange and refresh (the
+ * stored method doesn't survive its client schema), so what this decides is
+ * whether a secret is sent at all, and the refusals.
  */
 function tokenAuthMethod(
   metadata: AuthorizationServerMetadata,
@@ -1400,13 +1440,13 @@ function sameIssuer(left: string, right: string): boolean {
   }
 }
 
-function clientRequired(issuer: string, reason: McpOAuthClientRequirement): McpOAuthError {
+function clientRequired(issuer: string, reason: McpOAuthClientRequirement, tokenEndpointHost?: string): McpOAuthError {
   return new McpOAuthError(
     'oauth_client_required',
     reason === 'no_registration'
       ? 'The authorization server registers no client itself; the sign-in needs an OAuth app registered with the service'
       : 'The sign-in needs the OAuth app registered with the service, for the authorization server it names',
-    { clientRequirement: { issuer, reason } },
+    { clientRequirement: { issuer, reason, ...(tokenEndpointHost ? { tokenEndpointHost } : {}) } },
   );
 }
 
@@ -1423,6 +1463,23 @@ function storedClientKind(stored: StoredClient): McpOAuthClientKind {
  * names it must. A mismatch is never shown: the response may not be from
  * the server the attempt went to.
  */
+/**
+ * Before an answer consumes the attempt: one from another issuer is refused
+ * and the attempt stays, so the right server's answer can still finish it.
+ * The check after consuming stays for an attempt replaced in between.
+ */
+async function refuseForeignIssuer(
+  state: string,
+  iss: string | null | undefined,
+  dependencies: Pick<McpOAuthDependencies, 'settings'>,
+): Promise<void> {
+  if (iss === undefined) return;
+  const [, pendingKey] = mcpOAuthSettingKeys(decodeStateRef(state));
+  const raw = await dependencies.settings.getSetting(pendingKey);
+  const pending = raw ? parsePendingAuthorization(raw) : undefined;
+  if (pending?.state === state) requireResponseIssuer(pending.metadata, iss);
+}
+
 function requireResponseIssuer(metadata: AuthorizationServerMetadata, iss: string | null | undefined): void {
   if (iss === undefined) return;
   if (iss === null
@@ -2063,6 +2120,7 @@ function parseStoredClient(raw: string): StoredClient {
     (value.kind !== undefined && !isClientKind(value.kind)) ||
     (typeof value.authorizationServerUrl !== 'string' && !(unbound && value.authorizationServerUrl === undefined)) ||
     (typeof value.callbackUrl !== 'string' && !(unbound && value.callbackUrl === undefined)) ||
+    (value.tokenEndpointHost !== undefined && typeof value.tokenEndpointHost !== 'string') ||
     (value.scope !== undefined && typeof value.scope !== 'string') ||
     (value.configurationGeneration !== undefined &&
       !isConfiguredMcpOAuthClientGeneration(value.configurationGeneration)) ||
@@ -2075,6 +2133,7 @@ function parseStoredClient(raw: string): StoredClient {
     ...(isClientKind(value.kind) ? { kind: value.kind } : {}),
     ...(typeof value.authorizationServerUrl === 'string' ? { authorizationServerUrl: value.authorizationServerUrl } : {}),
     ...(typeof value.callbackUrl === 'string' ? { callbackUrl: value.callbackUrl } : {}),
+    ...(typeof value.tokenEndpointHost === 'string' ? { tokenEndpointHost: value.tokenEndpointHost } : {}),
     clientInformation: parseClientInformation(value.clientInformation),
     ...(typeof value.scope === 'string' ? { scope: value.scope } : {}),
     ...(typeof value.configurationGeneration === 'string'

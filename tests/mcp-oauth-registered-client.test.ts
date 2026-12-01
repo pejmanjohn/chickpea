@@ -36,6 +36,8 @@ interface FakeServerOptions {
   issParameter?: boolean;
   /** The secret the token endpoint takes; undefined takes a public client. */
   acceptSecret?: string;
+  /** Where the metadata says the token endpoint is, when not on the issuer's host. */
+  tokenOrigin?: string;
 }
 
 interface TokenRequest {
@@ -49,6 +51,8 @@ function fakeServer(options: FakeServerOptions = {}) {
   const issuer = options.issuer ?? ISSUER;
   const tokenRequests: TokenRequest[] = [];
   let currentIssuer = issuer;
+  let registration = options.registration === true;
+  let registrations = 0;
   const fetchFn: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -59,14 +63,18 @@ function fakeServer(options: FakeServerOptions = {}) {
       return Response.json({
         issuer: currentIssuer,
         authorization_endpoint: `${currentIssuer}/authorize`,
-        token_endpoint: `${currentIssuer}/token`,
+        token_endpoint: options.tokenOrigin ? `${options.tokenOrigin}/token` : `${currentIssuer}/token`,
         response_types_supported: ['code'],
         code_challenge_methods_supported: ['S256'],
         ...(options.authMethods ? { token_endpoint_auth_methods_supported: options.authMethods } : {}),
-        ...(options.registration ? { registration_endpoint: `${currentIssuer}/register` } : {}),
+        ...(registration ? { registration_endpoint: `${currentIssuer}/register` } : {}),
         ...(options.cimd ? { client_id_metadata_document_supported: true } : {}),
         ...(options.issParameter ? { authorization_response_iss_parameter_supported: true } : {}),
       });
+    }
+    if (url.pathname === '/register' && registration) {
+      registrations += 1;
+      return Response.json({ client_id: `dcr-client-${registrations}`, redirect_uris: [CALLBACK_URL] }, { status: 201 });
     }
     if (url.pathname === '/token') {
       const body = new URLSearchParams(await request.text());
@@ -76,6 +84,9 @@ function fakeServer(options: FakeServerOptions = {}) {
         ? atob(authorization.slice(6)).split(':') : [];
       const clientId = body.get('client_id') ?? basicId;
       const secret = body.get('client_secret') ?? basicSecret;
+      if (clientId?.startsWith('dcr-client-')) {
+        return Response.json({ access_token: `access-${tokenRequests.length}`, token_type: 'Bearer', expires_in: 3600 });
+      }
       if (clientId !== CLIENT_ID || secret !== options.acceptSecret) {
         return Response.json({ error: 'invalid_client' }, { status: 401 });
       }
@@ -94,6 +105,10 @@ function fakeServer(options: FakeServerOptions = {}) {
     moveTo(next: string) {
       currentIssuer = next;
     },
+    stopRegistering() {
+      registration = false;
+    },
+    registrations: () => registrations,
   };
 }
 
@@ -321,8 +336,9 @@ test('RFC 9207: a response naming another issuer is refused before any exchange'
     'oauth_issuer_mismatch');
   assert.ok(!error.message.includes(OTHER_ISSUER), 'the other server\'s answer is not repeated');
   assert.equal(server.tokenRequests.length, 0);
-  // The attempt is spent: its state cannot be replayed with the right issuer.
-  await rejects(completeMcpOAuthAuthorization({ code: 'the-code', state: started.state, iss: ISSUER }, deps), 'invalid_state');
+  // The attempt stays: the right server's answer still finishes it.
+  await completeMcpOAuthAuthorization({ code: 'the-code', state: started.state, iss: ISSUER }, deps);
+  assert.equal(server.tokenRequests.length, 1);
 });
 
 test('RFC 9207: a matching iss signs in, compared exactly; none is accepted unless the server says it always sends one', async () => {
@@ -357,6 +373,8 @@ test('RFC 9207: an error answer from another issuer cancels nothing', async () =
   }, deps);
   await rejects(cancelMcpOAuthAuthorization(started.state, deps, OTHER_ISSUER), 'oauth_issuer_mismatch');
   assert.equal(cancelled, 0);
+  await completeMcpOAuthAuthorization({ code: 'the-code', state: started.state, iss: ISSUER }, deps);
+  assert.equal(server.tokenRequests.length, 1, 'the attempt survived the foreign answer');
 });
 
 test('a client ID or secret that is not printable ASCII is refused before any request', async () => {
@@ -371,4 +389,72 @@ test('a client ID or secret that is not printable ASCII is refused before any re
       'oauth_unavailable');
   }
   assert.equal(server.tokenRequests.length, 0);
+});
+
+test('a secret goes to a token endpoint on another host only once the page has shown that host', async () => {
+  const tokenOrigin = 'https://tokens.elsewhere.test';
+  const server = fakeServer({ authMethods: ['client_secret_basic'], acceptSecret: CLIENT_SECRET, tokenOrigin });
+  const fetchFn: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    // The token endpoint lives on another host; the fake answers it there.
+    return server.fetchFn(new URL(request.url).origin === tokenOrigin ? new Request(`${ISSUER}/token`, request) : request);
+  };
+  const deps = dependencies(fetchFn);
+  const unseen = await rejects(startMcpOAuthAuthorization({
+    ref: REF, serverUrl: SERVER_URL, callbackUrl: CALLBACK_URL,
+    registeredClient: { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, expectedIssuer: ISSUER },
+  }, deps), 'oauth_client_required', 'confirm_token_endpoint');
+  assert.equal(unseen.clientRequirement?.tokenEndpointHost, 'tokens.elsewhere.test');
+  assert.equal(server.tokenRequests.length, 0);
+  await rejects(startMcpOAuthAuthorization({
+    ref: REF, serverUrl: SERVER_URL, callbackUrl: CALLBACK_URL,
+    registeredClient: { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, expectedIssuer: ISSUER, expectedTokenEndpointHost: 'tokens.other.test' },
+  }, deps), 'oauth_client_required', 'confirm_token_endpoint');
+  await signIn(deps, { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, expectedIssuer: ISSUER, expectedTokenEndpointHost: 'tokens.elsewhere.test' });
+  assert.equal(server.tokenRequests.length, 1);
+  assert.deepEqual(await readRegisteredMcpOAuthClient(REF, deps.settings),
+    { clientId: CLIENT_ID, issuer: ISSUER, tokenEndpointHost: 'tokens.elsewhere.test', secretSaved: true });
+  // The saved app goes on to the host the person saw, with no page in between.
+  await signIn(deps, undefined);
+  assert.equal(server.tokenRequests.length, 2);
+  // A public client sends no secret, so it needs no confirmation.
+  const publicServer = fakeServer({ authMethods: ['none'], tokenOrigin });
+  const publicFetch: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    return publicServer.fetchFn(new URL(request.url).origin === tokenOrigin ? new Request(`${ISSUER}/token`, request) : request);
+  };
+  await signIn(dependencies(publicFetch), { clientId: CLIENT_ID, expectedIssuer: ISSUER });
+});
+
+test('a registration saved while the server offered one is reused after it stops offering registration', async () => {
+  const server = fakeServer({ authMethods: ['none'], registration: true });
+  const deps = dependencies(server.fetchFn);
+  const first = await startMcpOAuthAuthorization({ ref: REF, serverUrl: SERVER_URL, callbackUrl: CALLBACK_URL }, deps);
+  assert.equal(first.authorizationUrl.searchParams.get('client_id'), 'dcr-client-1');
+  server.stopRegistering();
+  const again = await startMcpOAuthAuthorization({ ref: REF, serverUrl: SERVER_URL, callbackUrl: CALLBACK_URL }, deps);
+  assert.equal(again.authorizationUrl.searchParams.get('client_id'), 'dcr-client-1');
+  assert.equal(server.registrations(), 1);
+});
+
+test('a client record from before client kinds reads by its shape: a registration is reused, and no app shows', async () => {
+  const server = fakeServer({ authMethods: ['none'], registration: true });
+  const deps = dependencies(server.fetchFn);
+  const [clientKey] = mcpOAuthSettingKeys(REF);
+  await deps.settings.setSetting(clientKey, JSON.stringify({
+    authorizationServerUrl: ISSUER, callbackUrl: CALLBACK_URL, clientInformation: { client_id: 'registered-before' },
+  }));
+  assert.equal(await readRegisteredMcpOAuthClient(REF, deps.settings), undefined);
+  const started = await startMcpOAuthAuthorization({ ref: REF, serverUrl: SERVER_URL, callbackUrl: CALLBACK_URL }, deps);
+  assert.equal(started.authorizationUrl.searchParams.get('client_id'), 'registered-before');
+  assert.equal(server.registrations(), 0);
+});
+
+test('a retried connect_service never replaces an app a sign-in already used', async () => {
+  const server = fakeServer({ authMethods: ['client_secret_basic'], acceptSecret: CLIENT_SECRET });
+  const deps = dependencies(server.fetchFn);
+  await saveRegisteredMcpOAuthClientId(REF, { clientId: 'typo', issuer: ISSUER }, deps.settings);
+  await signIn(deps, { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, expectedIssuer: ISSUER });
+  await saveRegisteredMcpOAuthClientId(REF, { clientId: 'typo', issuer: ISSUER }, deps.settings);
+  assert.deepEqual(await readRegisteredMcpOAuthClient(REF, deps.settings), { clientId: CLIENT_ID, issuer: ISSUER, secretSaved: true });
 });

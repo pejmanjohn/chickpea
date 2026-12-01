@@ -785,6 +785,8 @@ export function createManagementSetupRoutes(
           return c.html(await renderSetupSummary(activeSetup, {
             oauthApp: await setupOAuthApp(c, activeSetup, dependencies, {
               ...(fields.issuer ? { issuer: fields.issuer } : {}),
+              ...(fields.tokenHost ? { tokenEndpointHost: fields.tokenHost } : {}),
+              ...(fields.clientId?.trim() ? { clientId: fields.clientId.trim() } : {}),
             }),
             failure: 'Enter the app\'s client ID exactly as the service shows it, and its client secret only if it has one.',
           }), 422);
@@ -823,6 +825,9 @@ export function createManagementSetupRoutes(
               oauthApp: await setupOAuthApp(c, activeSetup, dependencies, {
                 issuer: error.clientRequirement.issuer,
                 requirement: error.clientRequirement.reason,
+                ...(error.clientRequirement.tokenEndpointHost
+                  ? { tokenEndpointHost: error.clientRequirement.tokenEndpointHost }
+                  : {}),
                 ...(app ? { clientId: app.clientId } : {}),
               }),
             }));
@@ -1344,15 +1349,16 @@ async function completeManagementMcpOAuthCallback(
     }
     await requireSetupOAuthCallbackAuthority(setup, principal, state, dependencies);
     await assertExactTarget(setup, dependencies);
-    // RFC 9207: the issuer the provider says answered, checked against the attempt's.
-    const iss = c.req.query('iss') ?? null;
+    // RFC 9207: the issuer the provider says answered, checked against the attempt's. Custom
+    // servers only for now: no catalog provider's answer has been checked against it yet.
+    const iss = setup.action === 'mcp_oauth' ? c.req.query('iss') ?? null : undefined;
     if (providerError) {
       await cancelMcpOAuthAuthorization(state, mcpOAuthDependencies(dependencies, true), iss);
       await markSetupFailure(setup, c, dependencies.management, 'authorization_cancelled', at);
       return c.redirect(`/setup/${encodeURIComponent(setupId)}?status=cancelled`, 303);
     }
     const completed = await (options.completeMcpOAuth ?? completeMcpOAuthAuthorization)(
-      { code, state, iss },
+      { code, state, ...(iss !== undefined ? { iss } : {}) },
       mcpOAuthDependencies(dependencies, true),
     );
     completedMcpOAuthRef = completed.ref;
@@ -3547,8 +3553,10 @@ interface OAuthAppPage {
   /** The callback this page's sign-in sends, which the app must list. */
   redirectUri: string;
   clientId?: string;
-  /** The authorization server the app's secret goes to; the sign-in refuses any other. */
+  /** The authorization server the app is registered at; the sign-in refuses any other. */
   issuer?: string;
+  /** Where the app's secret goes, when that is another host than the issuer's. */
+  tokenEndpointHost?: string;
   secretSaved: boolean;
   /** Why a sign-in just asked for the app. */
   requirement?: McpOAuthClientRequirement;
@@ -3569,7 +3577,7 @@ async function setupOAuthApp(
   c: Context,
   setup: ManagementSetupRecord,
   dependencies: SetupDependencies,
-  found: { issuer?: string; clientId?: string; requirement?: McpOAuthClientRequirement } = {},
+  found: { issuer?: string; tokenEndpointHost?: string; clientId?: string; requirement?: McpOAuthClientRequirement } = {},
 ): Promise<OAuthAppPage | undefined> {
   if (setup.action !== 'mcp_oauth') return undefined;
   const account = (await setupConnectionEntry(setup, dependencies).catch(() => undefined))?.account;
@@ -3578,21 +3586,23 @@ async function setupOAuthApp(
     .catch(() => undefined);
   if (!saved && !found.requirement && !found.issuer) return undefined;
   const issuer = found.issuer ?? saved?.issuer;
+  const tokenEndpointHost = found.tokenEndpointHost ?? (found.issuer === undefined ? saved?.tokenEndpointHost : undefined);
   const clientId = found.clientId ?? saved?.clientId;
   // A saved secret goes only with its own issuer, and never to a server that refused it.
   const secretSaved = saved?.secretSaved === true && found.requirement !== 'secret_required' &&
-    (found.issuer === undefined || (saved.issuer !== undefined && sameOrigin(saved.issuer, found.issuer)));
+    (found.issuer === undefined || (saved.issuer !== undefined && sameUrl(saved.issuer, found.issuer)));
   return {
     serverUrl: account.policy.url,
     redirectUri: oauthCallbackUrl(c),
     ...(clientId ? { clientId } : {}),
     ...(issuer ? { issuer } : {}),
+    ...(tokenEndpointHost ? { tokenEndpointHost } : {}),
     secretSaved,
     ...(found.requirement ? { requirement: found.requirement } : {}),
   };
 }
 
-function sameOrigin(left: string, right: string): boolean {
+function sameUrl(left: string, right: string): boolean {
   return URL.canParse(left) && URL.canParse(right) && new URL(left).href === new URL(right).href;
 }
 
@@ -3606,26 +3616,48 @@ function oauthAppFields(fields: Record<string, string>): RegisteredMcpOAuthClien
   const clientId = fields.clientId.trim();
   const clientSecret = fields.clientSecret?.trim() || undefined;
   const issuer = fields.issuer?.trim() || undefined;
+  const tokenHost = fields.tokenHost?.trim() || undefined;
   if (!validOAuthClientCredential(clientId, MAX_OAUTH_CLIENT_ID_LENGTH) ||
       (clientSecret !== undefined && !validOAuthClientCredential(clientSecret, MAX_OAUTH_CLIENT_SECRET_LENGTH)) ||
-      (issuer !== undefined && !URL.canParse(issuer))) return 'invalid';
-  return { clientId, ...(clientSecret ? { clientSecret } : {}), ...(issuer ? { expectedIssuer: issuer } : {}) };
+      (issuer !== undefined && !URL.canParse(issuer)) ||
+      (tokenHost !== undefined && tokenHost.length > 253)) return 'invalid';
+  return {
+    clientId,
+    ...(clientSecret ? { clientSecret } : {}),
+    ...(issuer ? { expectedIssuer: issuer } : {}),
+    ...(tokenHost ? { expectedTokenEndpointHost: tokenHost } : {}),
+  };
 }
 
 /** Why the page asks for the app now, for the authorization server at `host`. */
-function oauthAppRequirementText(requirement: McpOAuthClientRequirement, label: string, host: string): string {
+function oauthAppRequirementText(
+  requirement: McpOAuthClientRequirement,
+  label: string,
+  host: string,
+  tokenHost: string | undefined,
+): string {
   switch (requirement) {
     case 'no_registration': return `${host} doesn't let Chickpea register itself, so ${label} needs an OAuth app you register there.`;
-    case 'confirm_issuer': return `${label} signs in at ${host}. Check that is where you registered the app, then continue.`;
+    case 'confirm_issuer': return `${label} signs in at ${host}. Check that is where you registered the app, enter its client secret again if it has one, then continue.`;
     case 'issuer_changed': return `${label} now signs in at ${host}. Enter the app you registered there.`;
+    case 'confirm_token_endpoint': return `${label}'s sign-in sends the app's client secret to ${tokenHost ?? host}. Check that it belongs to the service, enter the client secret again, then continue.`;
     case 'secret_required': return `${host} needs the app's client secret.`;
   }
 }
 
+/** An issuer as the page names it: its host, and its path when it has one, which picks the tenant on a shared host. */
+function issuerDisplay(issuer: string): string | undefined {
+  if (!URL.canParse(issuer)) return undefined;
+  const url = new URL(issuer);
+  return url.host + (url.pathname === '/' ? '' : url.pathname.replace(/\/+$/, ''));
+}
+
 function renderOAuthAppPage(setup: ManagementSetupRecord, app: OAuthAppPage, failure: string | undefined): string {
   const label = setup.target.targetLabel;
-  const host = app.issuer && URL.canParse(app.issuer) ? new URL(app.issuer).host : undefined;
-  const notice = app.requirement && host ? oauthAppRequirementText(app.requirement, label, host) : undefined;
+  const host = app.issuer ? issuerDisplay(app.issuer) : undefined;
+  const notice = app.requirement && host
+    ? oauthAppRequirementText(app.requirement, label, host, app.tokenEndpointHost)
+    : undefined;
   const heading = `Connect ${label}`;
   const secretHint = app.secretSaved
     ? 'A secret is saved for this app. Leave this blank to keep it.'
@@ -3638,6 +3670,7 @@ function renderOAuthAppPage(setup: ManagementSetupRecord, app: OAuthAppPage, fai
     <p>${escapeHtml(label)} signs in with an OAuth app you register with the service. Give the app the redirect URI below, then enter its client ID, and its client secret if it has one.</p>
     <dl><div><dt>MCP server</dt><dd>${escapeHtml(app.serverUrl)}</dd></div>
     ${host ? `<div><dt>Signs in at</dt><dd>${escapeHtml(host)}</dd></div>` : ''}
+    ${app.tokenEndpointHost ? `<div><dt>Client secret goes to</dt><dd>${escapeHtml(app.tokenEndpointHost)}</dd></div>` : ''}
     <div><dt>Target</dt><dd>${escapeHtml(setup.target.agentName ?? label)}</dd></div>
     <div><dt>Requested access</dt><dd>${escapeHtml(setup.scopes.join(', ') || 'Provider default')}</dd></div></dl>
     ${notice ? `<p class="warning">${escapeHtml(notice)}</p>` : ''}
@@ -3646,6 +3679,7 @@ function renderOAuthAppPage(setup: ManagementSetupRecord, app: OAuthAppPage, fai
       <label>Redirect URI<input id="oauth-redirect-uri" type="text" value="${escapeHtml(app.redirectUri)}" readonly spellcheck="false"></label>
       <button type="button" id="oauth-redirect-copy">Copy redirect URI</button>
       ${app.issuer ? `<input type="hidden" name="issuer" value="${escapeHtml(app.issuer)}">` : ''}
+      ${app.tokenEndpointHost ? `<input type="hidden" name="tokenHost" value="${escapeHtml(app.tokenEndpointHost)}">` : ''}
       <label>Client ID<input type="text" name="clientId" value="${escapeHtml(app.clientId ?? '')}" required autocomplete="off" spellcheck="false"></label>
       <label>Client secret<input type="password" name="clientSecret" autocomplete="off" spellcheck="false" aria-describedby="oauth-secret-hint"></label>
       <p id="oauth-secret-hint">${escapeHtml(secretHint)}</p>
