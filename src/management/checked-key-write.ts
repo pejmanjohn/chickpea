@@ -1,0 +1,59 @@
+/**
+ * Writes a typed key into its account's slot only where it was checked. Its
+ * callers load this module only when a key is saved, so Worker startup never
+ * pays for it.
+ */
+import { saveConnectionAccountSecret, tombstoneConnectionAccountSecret } from '../config/connector-secrets.ts';
+import { ConnectionAccountRevisionConflictError } from '../config/errors.ts';
+import type { AgentConnectionBinding, ConnectionAccount } from '../config/types.ts';
+import { connectionSetupBinding, isNativeAccount } from './agent-connections.ts';
+import type { ConnectionCredentialStores } from './connection-credential.ts';
+
+/** A key not saved because its connection now sends keys somewhere other than where it was checked. */
+export class ConnectionDestinationChangedError extends ConnectionAccountRevisionConflictError {
+  constructor(account: Pick<ConnectionAccount, 'id' | 'revision'>) {
+    super(account.id, account.revision, account.revision);
+    this.message = `Connection account ${account.id} changed where its key goes, so the key was not saved`;
+    this.name = 'ConnectionDestinationChangedError';
+  }
+}
+
+/**
+ * Writes a key into the account's slot only while `retired` answers false:
+ * the account still sends its key where this one was checked. Otherwise
+ * nothing is written. An edit that moves the destination as the key lands
+ * removes it (ConnectionAccountService.updateForAgent), and so does the read
+ * after the write here, so a late key never stays where it wasn't checked.
+ */
+export async function saveKeyWhereChecked(
+  stores: Pick<ConnectionCredentialStores, 'settings' | 'platformEnv'>,
+  account: Pick<ConnectionAccount, 'id' | 'revision' | 'secretRefId'>,
+  credential: string,
+  retired: () => Promise<boolean | undefined>,
+): Promise<void> {
+  if (await retired() !== false) throw new ConnectionDestinationChangedError(account);
+  await saveConnectionAccountSecret(account.secretRefId, credential, stores.platformEnv, stores.settings);
+  if (await retired() === true) {
+    await tombstoneConnectionAccountSecret(account.secretRefId, stores.platformEnv, stores.settings);
+    throw new ConnectionDestinationChangedError(account);
+  }
+}
+
+/** A catalog replacement's key, written only while its account still sends keys where `written` does. */
+export async function saveReplacedCatalogKey(
+  stores: Pick<ConnectionCredentialStores, 'config' | 'settings' | 'platformEnv'>,
+  written: ConnectionAccount,
+  binding: AgentConnectionBinding,
+  credential: string,
+): Promise<void> {
+  const destination = (account: ConnectionAccount) =>
+    isNativeAccount(account) ? connectionSetupBinding({ account, binding }) : undefined;
+  await saveKeyWhereChecked(stores, written, credential, async () => {
+    try {
+      const current = (await stores.config.listConnectionAccounts(written.workspaceId)).find(({ id }) => id === written.id);
+      return !current || destination(current) !== destination(written);
+    } catch {
+      return undefined;
+    }
+  });
+}

@@ -28,7 +28,7 @@ import type {
 import { projectEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
 import { ConnectionAccountService } from '../src/connections/store.ts';
 import { connectionSetupBinding, type AgentConnectionEntry } from '../src/management/agent-connections.ts';
-import { ConnectionDestinationChangedError, saveKeyWhereChecked } from '../src/management/connection-credential.ts';
+import { ConnectionDestinationChangedError, saveKeyWhereChecked } from '../src/management/checked-key-write.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { FROZEN_MCP_SURFACE, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import { checkedKeyShapes, checkSavedKey } from '../src/management/saved-key-check.ts';
