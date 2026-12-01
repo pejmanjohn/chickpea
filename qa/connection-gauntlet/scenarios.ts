@@ -123,7 +123,6 @@ const REVOKED_LATER: Expectation = {
   outcome: 'connected', code: 'demoted_then_recovered', says: /stopped accepting its key/,
   why: 'The service revokes the saved key. In record mode a turn\'s 401, confirmed by one check, is only logged; in act mode the connection turns off, its schedule pauses, one DM asks for a new key, and the new key brings both back.',
 };
-const SAVED_AT_DOOR = { admin: { outcome: 'n/a', why: 'Admin\'s door runs at engine level here and stores no connection to revoke later.' } } as const;
 const ROTATED: Expectation = {
   outcome: 'connected', code: 'rotated_in_place', says: /current key|keeps its current key/i,
   why: 'The person replaces a working key. A new key the service refuses (403) changes nothing: the old key still answers, and a schedule that needs it stays active. A working one replaces it in place.',
@@ -159,7 +158,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'mcp-x-api-key', title: 'MCP, key in x-api-key', kind: 'mcp', path: '/mcp/x-api-key', transport: 'streamable-http',
     auth: { kind: 'header', header: 'x-api-key', key },
     expected: connected('The key goes in x-api-key, is checked by listing tools, then saved.'),
-    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-oauth-dcr', title: 'MCP, OAuth with dynamic registration', kind: 'mcp', path: '/mcp/oauth-dcr', transport: 'streamable-http',
@@ -177,7 +176,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'mcp-oauth-preregistered', title: 'MCP, OAuth needing a pre-registered client', kind: 'mcp', path: '/mcp/oauth-preregistered', transport: 'streamable-http',
     auth: { kind: 'sign_in_client', clientId: GAUNTLET.clientId, clientSecret: GAUNTLET.clientSecret },
     expected: { outcome: 'connected', code: 'preregistered', why: 'The person enters their own app\'s client ID and secret on Chickpea\'s page, signs in, and the server\'s tools are listed.' },
-    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-oauth-legacy', title: 'MCP, OAuth on an older server (RFC 8414 at the origin only)', kind: 'mcp', path: '/mcp/oauth-legacy', transport: 'streamable-http',
@@ -195,7 +194,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'mcp-insufficient-scope', title: 'MCP, key lacking a scope (403 insufficient_scope)', kind: 'mcp', path: '/mcp/insufficient-scope', transport: 'streamable-http',
     auth: { kind: 'bearer', key },
     expected: { outcome: 'refused', code: 'not_permitted', why: 'The person learns the key works but lacks tools:read.' },
-    today: { admin: 'pass', slack: 'partial', mcp: 'partial' },
+    today: { admin: 'partial', slack: 'partial', mcp: 'partial' },
   },
   {
     id: 'mcp-oauth-scope-step-up', title: 'MCP, a tool call its sign-in lacks a scope for (403 insufficient_scope)', kind: 'mcp', path: '/mcp/oauth-scoped', transport: 'streamable-http',
@@ -272,13 +271,13 @@ export const SCENARIOS: Scenario[] = [
     id: 'rest-bearer', title: 'REST, bearer key', kind: 'api', prefix: '/rest/bearer/v1', checkPath: '/rest/bearer/v1/me', methods: [...READ],
     auth: { kind: 'bearer', key },
     expected: connected('A read with the key succeeds, then it is saved.'),
-    today: { admin: 'partial', slack: 'pass', mcp: 'pass' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'rest-x-api-key', title: 'REST, key in x-api-key', kind: 'api', prefix: '/rest/x-api-key/v1', checkPath: '/rest/x-api-key/v1/me', methods: [...READ],
     auth: { kind: 'header', header: 'x-api-key', key },
     expected: connected('A read with the key in x-api-key succeeds, then it is saved.'),
-    today: { admin: 'partial', slack: 'pass', mcp: 'pass' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'rest-query-key', title: 'REST, key in a query parameter', kind: 'api', prefix: '/rest/query-key/v1', checkPath: '/rest/query-key/v1/me', methods: [...READ],
@@ -296,7 +295,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'rest-basic-key-username', title: 'REST, Basic with the key as the username', kind: 'api', prefix: '/rest/basic-key/v1', checkPath: '/rest/basic-key/v1/me', methods: [...READ],
     auth: { kind: 'basic_key', key },
     expected: connected('The person enters the key; Chickpea sends it as the Basic username and a read succeeds.'),
-    today: { admin: 'fail', slack: 'pass', mcp: 'partial' },
+    today: { admin: 'partial', slack: 'pass', mcp: 'partial' },
   },
   {
     id: 'rest-two-headers', title: 'REST, an ID header plus a secret header', kind: 'api', prefix: '/rest/two-headers/v1', checkPath: '/rest/two-headers/v1/me', methods: [...READ],
@@ -326,13 +325,13 @@ export const SCENARIOS: Scenario[] = [
     id: 'rest-429', title: 'REST, 429 with retry-after', kind: 'api', prefix: '/rest/rate-limited/v1', checkPath: '/rest/rate-limited/v1/me', methods: [...READ],
     auth: { kind: 'bearer', key },
     expected: { outcome: 'saved_pending', code: 'rate_limited', says: /rate|retry|too many|limiting requests/i, why: 'Saved but not in use, and the person is told the service is rate-limiting and when to retry.' },
-    today: { admin: 'partial', slack: 'fail', mcp: 'pass' },
+    today: { admin: 'pass', slack: 'fail', mcp: 'pass' },
   },
   {
     id: 'rest-5xx', title: 'REST, 500 from the service', kind: 'api', prefix: '/rest/server-error/v1', checkPath: '/rest/server-error/v1/me', methods: [...READ],
     auth: { kind: 'bearer', key },
     expected: { outcome: 'saved_pending', code: 'server_error', says: /error|couldn.t reach|could not reach/i, why: 'Saved but not in use, and the person is told the service had an error, so the key is unconfirmed.' },
-    today: { admin: 'partial', slack: 'fail', mcp: 'pass' },
+    today: { admin: 'pass', slack: 'fail', mcp: 'pass' },
   },
   {
     id: 'rest-200-error-body', title: 'REST, 200 whose body is an error (revoked key)', kind: 'api', prefix: '/rest/error-200/v1', checkPath: '/rest/error-200/v1/me', methods: [...READ],
@@ -351,20 +350,20 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'rest-key-revoked-later', title: 'REST, bearer key revoked after it was saved', kind: 'api', prefix: '/rest/revocable/v1', checkPath: '/rest/revocable/v1/me', methods: [...READ],
     auth: { kind: 'bearer', key }, inspect: 'revoked_later',
-    expected: REVOKED_LATER, expectedAt: SAVED_AT_DOOR,
-    today: { admin: 'n/a', slack: 'pass', mcp: 'pass' },
+    expected: REVOKED_LATER,
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-key-revoked-later', title: 'MCP, bearer key revoked after it was saved', kind: 'mcp', path: '/mcp/revocable', transport: 'streamable-http',
     auth: { kind: 'bearer', key }, inspect: 'revoked_later',
-    expected: REVOKED_LATER, expectedAt: SAVED_AT_DOOR,
-    today: { admin: 'n/a', slack: 'pass', mcp: 'pass' },
+    expected: REVOKED_LATER,
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-header-key-revoked-later', title: 'MCP, x-api-key revoked after it was saved', kind: 'mcp', path: '/mcp/revocable-header', transport: 'streamable-http',
     auth: { kind: 'header', header: 'x-api-key', key }, inspect: 'revoked_later',
-    expected: REVOKED_LATER, expectedAt: SAVED_AT_DOOR,
-    today: { admin: 'n/a', slack: 'pass', mcp: 'pass' },
+    expected: REVOKED_LATER,
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
 
   // What each door shows once Chickpea turned a connection off.
@@ -430,7 +429,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'mcp-wrong-header-fixed', title: 'MCP, wrong header guess fixed without re-typing', kind: 'mcp', path: '/mcp/x-api-key', transport: 'streamable-http',
     auth: { kind: 'header', header: 'x-api-key', key }, inspect: 'wrong_header',
     expected: WRONG_HEADER,
-    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
 
   {

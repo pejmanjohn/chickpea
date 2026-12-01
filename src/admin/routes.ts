@@ -9,7 +9,7 @@ import {
 import { ChannelDirectoryCache } from '../slack/channel-directory-cache.ts';
 import { apiOAuthLifecycleDependencies } from '../connections/api-oauth-lifecycle.ts';
 import { mcpOAuthLifecycleDependencies } from '../connections/mcp-oauth-lifecycle.ts';
-import { checkConnection, connectionCheckUrl, type ConnectionCheckOptions } from '../connections/connection-check.ts';
+import { checkConnection, checkSendsNothing, connectionCheckUrl, type ConnectionCheckOptions } from '../connections/connection-check.ts';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { Hono, type Context, type Next } from 'hono';
@@ -64,10 +64,21 @@ import {
 } from '../management/connect.ts';
 import {
   API_CONNECTION_AWAITING_CREDENTIAL,
+  agentConnections,
+  agentConnectionWrites,
+  apiConnectionsAfterWrite,
   apiConnectionStateKept,
+  isNativeAccount,
+  managementApiConnection,
+  managementMcpConnection,
+  mcpConnectionsAfterWrite,
+  resolveAgentConnectionId,
+  type ManagementMcpConnection,
 } from '../management/agent-connections.ts';
+import type { SavedKeyCheckResult } from '../management/saved-key-check.ts';
+import { AgentWriteRuleError } from '../management/types.ts';
 import { mcpClientsPayload } from '../management/mcp-client-config.ts';
-import { withListing } from '../management/mcp-listing.ts';
+import { checkMcpListing, withListing } from '../management/mcp-listing.ts';
 import { channelLabelKey, createUsageAdminApi } from './usage-api.ts';
 import { createRunReviewAdminApi } from './run-review-api.ts';
 import { platformBilling } from '../config/platform-billing.ts';
@@ -128,6 +139,7 @@ import {
   markCancelledMcpOAuthAccount,
   markConnectionAccountNeedsAttention,
   markManagedProviderAccountsUnavailable,
+  nativeCredentialRequired,
   reconcileManagedProviderAccounts,
   switchConnectionAccountToSignIn,
   toAgentConnectionBindingView,
@@ -269,8 +281,10 @@ import {
   CONNECTION_GUIDE_MAX_LENGTH,
   CONNECTION_ID_PATTERN,
   GITHUB_API_CONNECTION_ERROR,
+  hasOverlappingConnections,
   isAllowedConnectorHost,
   mcpConnectionsWriteProblem,
+  OVERLAPPING_CONNECTIONS_ERROR,
   platformRepositoryGrants,
   REVIEWED_CONNECTOR_SETUP_MESSAGE,
   SKILL_NAME_MAX_LENGTH,
@@ -310,6 +324,7 @@ import {
   agentCredentialConfigurationBinding,
   boundApiCredentialRef,
   boundMcpCredentialRef,
+  sameApiCredentialDestination,
   validConnectionCredentialRef,
 } from '../config/connection-credential-binding.ts';
 import {
@@ -601,6 +616,7 @@ import type {
   AgentChannelGrant,
   AgentConnectionBinding,
   AgentReferenceSummary,
+  ApiConnectionConfig,
   ConnectionAccount,
   ConnectionAccountPolicy,
   CustomAgentConfig,
@@ -1331,6 +1347,41 @@ const storedApiConnectionsSchema = v.pipe(
   ),
 );
 
+/** A read endpoint on a custom API's first host, as a path. */
+const checkPathSchema = v.pipe(v.string(), v.trim(), v.maxLength(2_048), v.regex(/^\/(?!\/)\S*$/));
+
+/**
+ * Admin's edit of one connection: its name and guide, and for a custom connection how and where it sends its key.
+ * `mcp` is an MCP server's key header and the text before the key, as the MCP door's mcpKeyHeader and mcpKeyPrefix.
+ */
+const connectionSettingsSchema = v.object({
+  expectedRevision: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  label: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(160)),
+  guide: connectionGuideSchema,
+  checkPath: v.optional(checkPathSchema),
+  api: v.optional(v.object({
+    allowedHosts: v.pipe(v.array(connectorHost), v.minLength(1), v.maxLength(20)),
+    pathPrefixes: v.pipe(v.array(v.pipe(v.string(), v.trim(), v.regex(/^\/[^\s?#]*$/), v.maxLength(512))), v.maxLength(20)),
+    headerName: v.pipe(v.string(), v.trim(), v.regex(/^[A-Za-z0-9-]{1,128}$/)),
+    headerValuePrefix: v.optional(v.pipe(v.string(), v.maxLength(64), v.check(headerValuePrefixSendable))),
+    allowedMethods: v.pipe(v.array(v.picklist(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'])), v.minLength(1)),
+  })),
+  mcp: v.optional(v.object({
+    keyHeader: v.pipe(v.string(), v.trim(), v.regex(/^[A-Za-z0-9-]{1,128}$/)),
+    keyPrefix: v.pipe(v.string(), v.maxLength(64), v.check(headerValuePrefixSendable)),
+  })),
+});
+
+/**
+ * How an MCP server's key is sent, as the MCP door's mcpKeyShape: "Bearer " in Authorization is a bearer token;
+ * any other header or prefix is that header with that prefix.
+ */
+function mcpKeyShape(header: string, prefix: string): Pick<ManagementMcpConnection, 'authMode' | 'headerNames' | 'credentialValuePrefix'> {
+  return header.toLowerCase() === 'authorization' && prefix === 'Bearer '
+    ? { authMode: 'bearer', headerNames: [] }
+    : { authMode: 'none', headerNames: [header], credentialValuePrefix: prefix };
+}
+
 const connectionAccountCreateSchema = v.pipe(
   v.object({
     workspaceId: v.pipe(v.string(), v.trim(), v.regex(/^[A-Z0-9_]{2,32}$/)),
@@ -1339,6 +1390,8 @@ const connectionAccountCreateSchema = v.pipe(
     label: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(160)),
     purpose: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(500))),
     credential: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(32_768))),
+    // A custom API's read endpoint to check its key at, which becomes its check once the key answers 2xx.
+    checkPath: v.optional(checkPathSchema),
     api: v.optional(apiConnectionSchema),
     mcp: v.optional(mcpServerSchema),
     allowedCapabilities: v.optional(v.pipe(
@@ -2966,6 +3019,31 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     const organization = await identity(c).getOrganization();
     if (organization?.slackTeamId !== account.workspaceId) throw new AuthorizationError();
     return { principal, account, ...(binding ? { binding } : {}) };
+  };
+  /** A setup link for one of the Agent's MCP connections, as request_setup makes one; undefined when none was made. */
+  const connectionSetupUrl = async (
+    c: Context,
+    principal: AuthPrincipal,
+    agentId: string,
+    connectionAccountId: string,
+  ): Promise<string | undefined> => {
+    const applied = await managementService(c).applyWorkspaceChanges({
+      context: {
+        userId: principal.userId,
+        membershipId: principal.membershipId,
+        organizationId: principal.organizationId,
+        origin: { kind: 'admin', sessionId: principal.correlationId },
+      },
+      // Each sign-in start gets its own link; a stored request can't show its link again.
+      idempotencyKey: `admin:setup:${connectionAccountId}:${randomUUID()}`,
+      operations: [{
+        itemId: 'setup',
+        kind: 'request_setup',
+        target: { kind: 'mcp_connection', agentId, connectionId: connectionAccountId },
+      }],
+    });
+    const outcome = 'outcomes' in applied ? applied.outcomes[0] : undefined;
+    return outcome?.disposition === 'setup_required' ? outcome.setupUrl : undefined;
   };
   const oauthAuthorizationAuthority = async (
     c: Context,
@@ -6402,7 +6480,16 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           ),
         },
         oauthDependencies(c),
-      );
+      ).catch(async (error: unknown) => {
+        // The server registers no client for Chickpea: the setup page takes the person's own OAuth app, then signs in.
+        if (!(error instanceof McpOAuthError && error.code === 'oauth_client_required')) throw error;
+        return { setupUrl: await connectionSetupUrl(c, principal, agentId, account.id) };
+      });
+      if ('setupUrl' in result) {
+        return result.setupUrl
+          ? c.json({ error: 'oauth_client_required', setupUrl: result.setupUrl }, 409)
+          : c.json({ error: 'oauth_unavailable' }, 502);
+      }
       return c.json({ authorizationUrl: result.authorizationUrl.href });
     } catch (error) {
       if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
@@ -9433,9 +9520,32 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (policy.kind === 'api' && typedUrl !== undefined) {
         policy.checkRequest = { method: 'GET', path: new URL(typedUrl).pathname };
       }
-      const check = policy.kind === 'api' && policy.authMode === 'credential' && parsed.output.credential
+      const { credential } = parsed.output;
+      // A typed key follows the one save rule (connection-key-replacement.ts): ready on a 2xx, otherwise saved
+      // unused beside its reason. A catalog API keeps its own rule until the catalog gives it a read to check.
+      const typedKey = credential !== undefined && (policy.kind === 'api'
+        ? policy.authMode === 'credential' && !policy.presetId
+        : policy.authMode !== 'oauth' && !isMcpToolReviewRequired(policy) && nativeCredentialRequired(policy));
+      // A server that needs no key lists its tools here, so what the connection stores is what the server offers now.
+      if (policy.kind === 'mcp' && policy.authMode !== 'oauth' && !isMcpToolReviewRequired(policy) &&
+          !nativeCredentialRequired(policy)) {
+        const header = policy.credentialHeaderName;
+        const listed = await checkMcpListing({
+          id: parsed.output.mcp!.id,
+          url: policy.url,
+          transport: policy.transport,
+          headers: credential !== undefined && header ? { [header]: (policy.credentialValuePrefix ?? '') + credential } : {},
+        }, { ...options.connectionCheck, discoverMcp });
+        if (listed.kind !== 'ok') {
+          return c.json({ error: 'mcp_unavailable', message: listed.reason.summary, reason: listed.reason.code }, 422);
+        }
+        Object.assign(policy, withListing(policy, listed.listing, Date.now()), {
+          allowedTools: allowedToolsAfterMcpDiscovery(policy, listed.listing.tools),
+        });
+      }
+      const check = policy.kind === 'api' && policy.authMode === 'credential' && credential && !typedKey
         ? await checkConnection(
-            { kind: 'api', connection: policy, credential: parsed.output.credential },
+            { kind: 'api', connection: policy, credential },
             options.connectionCheck,
           )
         : undefined;
@@ -9467,17 +9577,55 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           },
         } : {}),
         policy,
-        ...(parsed.output.credential ? { credential: parsed.output.credential } : {}),
+        ...(typedKey ? { pendingSetup: true } : credential ? { credential } : {}),
         allowedCapabilities: policy.kind === 'mcp' && isMcpToolReviewRequired(policy) ? [] : parsed.output.allowedCapabilities ?? [],
       });
-      const { account, binding } = created;
+      const { binding } = created;
+      let { account } = created;
+      let keyNotInUse: { reason: string; message: string } | undefined;
+      if (typedKey) {
+        const telemetry = productTelemetry(c);
+        const keys = await import('./connection-key-replacement.ts');
+        // The connection exists now, so a key save that fails answers with it, never as if nothing were created.
+        const saved = await keys.saveAwaitedKey({
+          stores: {
+            config: store(c),
+            settings: settings(c),
+            platformEnv: c.env as PlatformEnv | undefined,
+            ...(telemetry ? { productTelemetry: telemetry } : {}),
+          },
+          account,
+          binding,
+          credential: credential!,
+          ...(policy.kind === 'api' && parsed.output.checkPath !== undefined ? { checkPath: parsed.output.checkPath } : {}),
+          ...(options.connectionCheck ? { connectionCheck: options.connectionCheck } : {}),
+          discoverMcp,
+        }).catch((error: unknown) => {
+          console.error('[chickpea] Admin create saved the connection but not its key:', error instanceof Error ? error.name : 'unknown');
+          return undefined;
+        });
+        if (!saved) {
+          keyNotInUse = { reason: 'not_saved', message: 'Chickpea saved the connection, but not its key. Enter it with Set up on its row.' };
+        } else {
+          account = saved.account;
+          if (saved.kind === 'pending') {
+            keyNotInUse = { reason: saved.reason.code, message: `${keys.KEY_SAVED_NOT_IN_USE} ${saved.reason.summary}` };
+          }
+        }
+      }
       const { secretRefId: _secretRefId, ...safeAccount } = account;
       return c.json({
         account: safeAccount,
         binding,
         ...(check ? { check: { kind: check.kind, ...(check.status === undefined ? {} : { status: check.status }) } } : {}),
+        ...(typedKey && policy.kind === 'api' && !keyNotInUse
+          ? { check: { kind: checkSendsNothing(policy) ? 'inconclusive' : 'ok' } } : {}),
+        ...(keyNotInUse ? { keyNotInUse } : {}),
       }, 201);
     } catch (error) {
+      if (error instanceof ConnectionAccountRevisionConflictError) {
+        return c.json({ error: 'revision_conflict', message: 'This connection changed. Reload it before saving the credential.' }, 409);
+      }
       if (error instanceof ConfiguredMcpOAuthClientError && error.code === 'invalid_scope') return invalidRequest(c, error.message);
       if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
       if (error instanceof UnknownAgentError) return c.json({ error: 'not_found' }, 404);
@@ -9519,7 +9667,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       expectedRevision: v.pipe(v.number(), v.integer(), v.minValue(1)),
       credential: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(32_768)),
       // The read endpoint to check an API key at, when the stored check can't tell.
-      checkPath: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(2_048), v.regex(/^\/(?!\/)\S*$/))),
+      checkPath: v.optional(checkPathSchema),
     }), await readJson(c.req));
     if (!parsed.success) return invalidRequest(c);
     try {
@@ -9548,6 +9696,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         ...(parsed.output.checkPath === undefined ? {} : { checkPath: parsed.output.checkPath }),
         ...(options.connectionCheck ? { connectionCheck: options.connectionCheck } : {}),
         discoverMcp,
+        identifyMcp,
       };
       // Set up: ready on a 2xx, otherwise saved unused beside its reason, which the connection's row shows too.
       if (!replaces) {
@@ -9580,6 +9729,147 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         const { keyShapeUnsupportedReason } = await import('../connections/connection-reason.ts');
         const reason = keyShapeUnsupportedReason(undefined);
         return c.json({ error: 'key_not_saved', message: reason.summary, reason: reason.code }, 422);
+      }
+      return internalError(c, error);
+    }
+  });
+
+  // Edit a connection in place by the Agent edit's own rules: a change to where its key goes drops the key, and a
+  // change to how the key is sent checks the saved key again first (management/saved-key-check.ts).
+  app.put('/admin/api/agents/:agentId/connections/:connectionAccountId/settings', async (c) => {
+    const parsed = v.safeParse(connectionSettingsSchema, await readJson(c.req));
+    if (!parsed.success) return invalidRequest(c);
+    const { expectedRevision, label, guide, checkPath, api, mcp } = parsed.output;
+    try {
+      const agentId = c.req.param('agentId');
+      const { principal, account, binding } = await managedConnectionAccount(c, agentId, c.req.param('connectionAccountId'));
+      const { policy } = account;
+      const custom = (policy.kind === 'api' || policy.kind === 'mcp') && !policy.presetId;
+      // A custom API's key settings are Admin's to edit only while one header carries one key to every host and path.
+      const oneHeader = policy.kind === 'api' && policy.authMode === 'credential' && !policy.keySending && !policy.hostPaths;
+      const keyedServer = policy.kind === 'mcp' && policy.authMode !== 'oauth' &&
+        (policy.authMode === 'bearer' || policy.credentialHeaderName !== undefined);
+      // A reviewed connector (Meta Ads, BugSnag) changes only through its own review, as the management service holds it.
+      if (!binding || !isNativeAccount(account) || account.lifecycle === 'revoked' ||
+          (policy.kind === 'mcp' && isMcpToolReviewRequired(policy)) ||
+          (api && !(custom && oneHeader)) ||
+          (mcp && !(custom && keyedServer)) ||
+          // A catalog API takes a read path too, as update_connection's checkPath does; the path stays inside it.
+          (checkPath !== undefined && !(policy.kind === 'api' && policy.authMode === 'credential'))) {
+        return c.json({ error: 'connection_edit_unavailable', message: 'This connection can\'t change these settings.' }, 409);
+      }
+      if (account.revision !== expectedRevision) {
+        throw new ConnectionAccountRevisionConflictError(account.id, expectedRevision, account.revision);
+      }
+      const configStore = store(c);
+      const connections = agentConnections(
+        await configStore.listConnectionAccounts(account.workspaceId),
+        await configStore.listAgentConnectionBindings(agentId),
+        principal.membershipId,
+      );
+      const lane = account.policy.kind === 'api' ? 'api' : 'mcp';
+      const id = resolveAgentConnectionId(connections, lane, account.id);
+      if (id === undefined) throw new AuthorizationError();
+      // An absent guide keeps the stored one; an empty one removes it.
+      const named = { displayName: label, ...(guide === undefined ? {} : { guide }) };
+      // The write rules name a connection by its id, which is the account's own id when two share a provider.
+      const refused = (problem: string) => invalidRequest(c, problem.replace(`Connection ${id} `, `${label} `));
+      let desired: Parameters<typeof agentConnectionWrites>[1];
+      if (lane === 'api') {
+        const edited = (connection: ApiConnectionConfig): ApiConnectionConfig => {
+          if (!api) return { ...connection, ...named };
+          const { headerValuePrefix: _stored, ...rest } = connection;
+          const { headerValuePrefix, ...scope } = api;
+          // An empty prefix is no prefix, as Admin's create form stores it.
+          return { ...rest, ...named, ...scope, ...(headerValuePrefix ? { headerValuePrefix } : {}) };
+        };
+        const written = connections.apiConnections.map((connection) =>
+          managementApiConnection(connection.id === id ? edited(connection) : connection));
+        const after = apiConnectionsAfterWrite(connections.apiConnections, written);
+        const previous = connections.apiConnections.find((connection) => connection.id === id)!;
+        const next = after.find((connection) => connection.id === id)!;
+        // Admin lets a Team and a Personal connection cover the same URLs on one Agent, so only an edit that
+        // moves this connection is held to the overlap rule, against each connection beside it.
+        const overlaps = !sameApiCredentialDestination(previous, next) &&
+          after.some((other) => other.id !== id && hasOverlappingConnections([next, other]));
+        const problem = apiConnectionsShapeProblem([next]) ?? (overlaps ? OVERLAPPING_CONNECTIONS_ERROR : undefined) ??
+          headerValuePrefixProblem(written, connections.apiConnections);
+        if (problem) return refused(problem);
+        desired = { apiConnections: after };
+      } else {
+        const shape = mcp && mcpKeyShape(mcp.keyHeader, mcp.keyPrefix);
+        const written = connections.mcpServers.map((server) => server.id !== id
+          ? managementMcpConnection(server)
+          : {
+              ...managementMcpConnection({ ...server, ...named, ...shape }),
+              ...(shape?.credentialValuePrefix === undefined ? {} : { credentialValuePrefix: shape.credentialValuePrefix }),
+            });
+        const servers = mcpConnectionsAfterWrite(connections.mcpServers, written);
+        const problem = mcpConnectionsWriteProblem(servers) ??
+          headerValuePrefixProblem(mcpKeyPrefixes(servers), mcpKeyPrefixes(connections.mcpServers));
+        if (problem) return refused(problem);
+        desired = { mcpServers: servers };
+      }
+      const planned = agentConnectionWrites(connections, desired, 'destination')
+        .filter((write) => write.kind === 'update' && write.entry.account.id === account.id);
+      const env = c.env as PlatformEnv | undefined;
+      // The first check of each key is the one under the new settings; its reason is the one to show.
+      const checked = new Map<string, SavedKeyCheckResult>();
+      const savedKeys = await import('../management/saved-key-check.ts');
+      const { writes } = await savedKeys.checkedKeyShapes({
+        writes: planned,
+        connections,
+        checkPath: checkPath === undefined ? undefined : { connectionId: id, path: checkPath },
+        check: async (input) => {
+          const result = await savedKeys.checkSavedKey(input, {
+            ...(env ? { env } : {}),
+            settings: settings(c),
+            ...(options.connectionCheck ? { connectionCheck: options.connectionCheck } : {}),
+            discoverMcp,
+          });
+          if (!checked.has(input.account.id)) checked.set(input.account.id, result);
+          return result;
+        },
+        mayManage: (candidate) => canManageOwnedResource(principal, candidate),
+        revisionOf: async (candidate) => (await configStore.listConnectionAccounts(candidate.workspaceId))
+          .find(({ id: candidateId }) => candidateId === candidate.id)?.revision,
+      }).catch((error: unknown) => {
+        if (!(error instanceof AgentWriteRuleError)) throw error;
+        return { writes: undefined };
+      });
+      if (!writes) {
+        const result = checked.get(account.id);
+        return c.json({
+          error: 'key_check_failed',
+          message: ['Nothing changed.', result?.kind === 'fails' ? result.reason.summary : undefined,
+            'The connection keeps the settings its key works with.'].filter(Boolean).join(' '),
+        }, 422);
+      }
+      const [write] = writes;
+      if (!write || write.kind !== 'update') return c.json({ account: toConnectionAccountView(account, binding) });
+      const updated = await connectionAccounts(c).updateForAgent({
+        principal,
+        agentId,
+        connectionAccountId: account.id,
+        expectedRevision: account.revision,
+        label: write.label,
+        policy: write.policy,
+        ...(write.identity ? { identity: write.identity } : {}),
+        resetCredential: write.resetCredential,
+        ...('promote' in write && write.promote ? { promote: true } : {}),
+      });
+      const result = checked.get(account.id);
+      return c.json({
+        account: toConnectionAccountView(updated, binding),
+        ...(write.resetCredential && nativeCredentialRequired(write.policy) ? { keyDropped: true } : {}),
+        ...(result && result.kind !== 'no_key' ? { keyCheck: result.kind === 'works' ? 'works' : 'fails' } : {}),
+        ...(result?.kind === 'fails' ? { message: result.reason.summary } : {}),
+      });
+    } catch (error) {
+      if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
+      if (error instanceof UnknownAgentError) return c.json({ error: 'not_found' }, 404);
+      if (error instanceof ConnectionAccountRevisionConflictError) {
+        return c.json({ error: 'revision_conflict', message: 'This connection changed. Reload it before saving.' }, 409);
       }
       return internalError(c, error);
     }

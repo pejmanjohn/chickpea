@@ -653,7 +653,7 @@ function runAdminPageHarness(
     redactScheduledName?: boolean;
     scheduledControlError?: { status: number; error: string; message?: string };
     oauthStartResult?: { authorizationUrl: string };
-    oauthStartError?: { status: number; error: string; message?: string };
+    oauthStartError?: { status: number; error: string; message?: string; setupUrl?: string };
     apiOAuthStartResult?: { authorizationUrl: string };
     apiOAuthStartError?: { status: number; error: string; message?: string };
     connectionAccounts?: {
@@ -675,6 +675,8 @@ function runAdminPageHarness(
       body: Record<string, unknown>,
     ) => Promise<FakeResponse>;
     managedCapabilityPutFetch?: (body: Record<string, unknown>) => Promise<FakeResponse>;
+    connectionSettingsPutFetch?: (connectionId: string, body: Record<string, unknown>) => Promise<FakeResponse>;
+    connectionAccountKeyNotInUse?: { reason: string; message: string };
     connectionKeyPutFetch?: (
       connectionId: string,
       body: Record<string, unknown>,
@@ -808,6 +810,7 @@ function runAdminPageHarness(
   }>;
   managedCapabilityPuts: Array<{ agentId: string; connectionId: string; body: Record<string, unknown> }>;
   connectionKeyPuts: Array<{ connectionId: string; body: Record<string, unknown> }>;
+  connectionSettingsPuts: Array<{ connectionId: string; body: Record<string, unknown> }>;
   managedAuthorizationPosts: Array<{ agentId: string; body: Record<string, unknown> }>;
   composioSetupPosts: Array<Record<string, unknown>>;
   composioRetryCalls(): number;
@@ -1096,6 +1099,7 @@ function runAdminPageHarness(
   }> = [];
   const managedCapabilityPuts: Array<{ agentId: string; connectionId: string; body: Record<string, unknown> }> = [];
   const connectionKeyPuts: Array<{ connectionId: string; body: Record<string, unknown> }> = [];
+  const connectionSettingsPuts: Array<{ connectionId: string; body: Record<string, unknown> }> = [];
   const managedAuthorizationPosts: Array<{ agentId: string; body: Record<string, unknown> }> = [];
   const composioSetupPosts: Array<Record<string, unknown>> = [];
   let composioRetryCalls = 0;
@@ -2059,6 +2063,14 @@ function runAdminPageHarness(
       }
       return Promise.resolve(jsonResponse({ error: 'not_found' }, 404));
     }
+    const connectionSettingsMatch = path.match(/^\/admin\/api\/agents\/[^/]+\/connections\/([^/]+)\/settings$/);
+    if (connectionSettingsMatch && method === 'PUT') {
+      const connectionId = decodeURIComponent(connectionSettingsMatch[1] as string);
+      const body = JSON.parse(options?.body ?? '{}') as Record<string, unknown>;
+      connectionSettingsPuts.push({ connectionId, body });
+      if (harnessOptions.connectionSettingsPutFetch) return harnessOptions.connectionSettingsPutFetch(connectionId, body);
+      return Promise.resolve(jsonResponse({ error: 'not_found' }, 404));
+    }
     const agentConnectionsMatch = path.match(
       /^\/admin\/api\/agents\/([^/]+)\/connections(?:\?workspaceId=([^&]+))?$/,
     );
@@ -2078,7 +2090,8 @@ function runAdminPageHarness(
       const agentId = decodeURIComponent(agentConnectionsMatch[1] as string);
       const body = JSON.parse(options?.body ?? '{}') as Record<string, unknown>;
       connectionAccountPosts.push({ agentId, body });
-      const keyCheck = body.api && body.credential
+      const keyNotInUse = (body.api || body.mcp) && body.credential ? harnessOptions.connectionAccountKeyNotInUse : undefined;
+      const keyCheck = body.api && body.credential && !keyNotInUse
         ? harnessOptions.connectionAccountCheck ?? { kind: 'ok', status: 200 }
         : undefined;
       if (keyCheck && 'refused' in keyCheck) {
@@ -2096,8 +2109,8 @@ function runAdminPageHarness(
           label: body.label,
           purpose: body.purpose,
           policy: body.api ?? body.mcp,
-          lifecycle: body.credential ? 'ready' : 'needs_attention',
-          credentialConfigured: Boolean(body.credential),
+          lifecycle: body.credential && !keyNotInUse ? 'ready' : keyNotInUse ? 'pending' : 'needs_attention',
+          credentialConfigured: Boolean(body.credential) && !keyNotInUse,
         },
         binding: {
           agentId,
@@ -2107,6 +2120,7 @@ function runAdminPageHarness(
           enabled: true,
         },
         ...(keyCheck ? { check: keyCheck } : {}),
+        ...(keyNotInUse ? { keyNotInUse } : {}),
       }, 201));
     }
     const agentSchedulesMatch = path.match(/^\/admin\/api\/agents\/([^/]+)\/schedules$/);
@@ -3400,6 +3414,7 @@ function runAdminPageHarness(
     connectionToolsPuts,
     managedCapabilityPuts,
     connectionKeyPuts,
+    connectionSettingsPuts,
     managedAuthorizationPosts,
     composioSetupPosts,
     composioRetryCalls: () => composioRetryCalls,
@@ -10812,7 +10827,7 @@ async function saveCustomApi(harness: ReturnType<typeof runAdminPageHarness>): P
   await flushAsync();
 }
 
-test('the custom REST API form says the token is checked, and a rejected token keeps the form open with the reason', async () => {
+test('the custom REST API form says the token is checked, and a refusal keeps the form open with the reason', async () => {
   const harness = runAdminPageHarness({
     agents: [connectionsAgent()],
     connectionAccounts: { attached: [] },
@@ -10824,7 +10839,7 @@ test('the custom REST API form says the token is checked, and a rejected token k
   });
   await saveCustomApi(harness);
   const html = harness.app.innerHTML;
-  assert.match(html, /Saving checks the token with one read request to that URL\./);
+  assert.match(html, /Saving checks the token with one read request\./);
   assert.match(html, /role="alert">reports\.example\.test rejected this token\./);
   assert.match(html, /data-action="connection-account-create"/, 'the form stays open to fix the token');
 });
@@ -22753,4 +22768,294 @@ test('Meta Ads Agent form sends admins to setup and holds sign-in until the Meta
   const ready = await openMetaAdsForm({ configured: true, canConfigure: false });
   assert.match(ready.app.innerHTML, /After sign-in, choose the ad accounts and tools this Agent may use\./);
   assert.match(ready.app.innerHTML, /data-action="connection-account-create">Continue to sign in/);
+});
+
+/** Open the new connection form on agent_conn's Connections tab. */
+async function openNewConnection(harness: ReturnType<typeof runAdminPageHarness>) {
+  await flushAsync();
+  const { click, change, input } = harness.listeners;
+  assert.ok(click && change && input);
+  click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': 'agent_conn' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'connection-account-new' }) });
+  return { click, change, input };
+}
+
+test('a custom MCP server\'s key in a named header is tested and saved in that header with its prefix', async () => {
+  const harness = runAdminPageHarness({ agents: [connectionsAgent()], connectionAccounts: { attached: [] },
+    mcpTestResult: { ok: true, tools: [{ name: 'read_reports' }] } });
+  const { click, change, input } = await openNewConnection(harness);
+  change({ target: inputTarget({ 'data-action': 'connection-account-kind' }, 'mcp') });
+  change({ target: inputTarget({ 'data-action': 'connection-account-auth' }, 'header') });
+  assert.match(harness.app.innerHTML, /<option value="header" selected>Key in a header<\/option>/);
+  assert.match(harness.app.innerHTML, /placeholder="x-api-key" data-action="custom-mcp-header"/);
+  input({ target: inputTarget({ 'data-action': 'connection-account-label' }, 'Reports') });
+  input({ target: inputTarget({ 'data-action': 'connection-account-url' }, 'https://reports.example.test/mcp') });
+  input({ target: inputTarget({ 'data-action': 'connection-account-credential' }, 'test-secret') });
+  chooseConnectionOwner(harness);
+  click({ target: actionTarget({ 'data-action': 'connection-account-create' }) });
+  assert.match(harness.app.innerHTML, /role="alert">Enter the header the server reads the key from, such as x-api-key\.</);
+  input({ target: inputTarget({ 'data-action': 'custom-mcp-header' }, 'x-api-key') });
+  input({ target: inputTarget({ 'data-action': 'custom-mcp-prefix' }, 'Token ') });
+  click({ target: actionTarget({ 'data-action': 'connection-account-create' }) });
+  await flushAsync();
+  const tested = harness.mcpTestPosts[0];
+  assert.deepEqual([tested?.authMode, tested?.headers, tested?.headerNames, tested?.bearerToken],
+    ['none', { 'x-api-key': 'Token test-secret' }, ['x-api-key'], undefined]);
+  click({ target: actionTarget({ 'data-action': 'connection-account-create' }) });
+  await flushAsync();
+  const body = harness.connectionAccountPosts[0]?.body;
+  const mcp = body?.mcp as Record<string, unknown>;
+  assert.deepEqual([mcp.authMode, mcp.headerNames, mcp.credentialHeaderName, mcp.credentialValuePrefix],
+    ['none', ['x-api-key'], 'x-api-key', 'Token ']);
+  assert.equal(body?.credential, 'test-secret');
+});
+
+test('a custom MCP server whose key the save rule keeps unused names no address to check', async () => {
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: { attached: [] },
+    mcpTestResult: { ok: true, tools: [{ name: 'read_reports' }] },
+    connectionAccountKeyNotInUse: {
+      reason: 'key_rejected',
+      message: 'Chickpea saved this key, but it isn\'t in use yet. reports.example.test rejected this key.',
+    },
+  });
+  const { click, input, change } = await openNewConnection(harness);
+  change({ target: inputTarget({ 'data-action': 'connection-account-kind' }, 'mcp') });
+  change({ target: inputTarget({ 'data-action': 'connection-account-auth' }, 'bearer') });
+  input({ target: inputTarget({ 'data-action': 'connection-account-label' }, 'Reports') });
+  input({ target: inputTarget({ 'data-action': 'connection-account-url' }, 'https://reports.example.test/mcp') });
+  input({ target: inputTarget({ 'data-action': 'connection-account-credential' }, 'test-secret') });
+  chooseConnectionOwner(harness);
+  click({ target: actionTarget({ 'data-action': 'connection-account-create' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'connection-account-create' }) });
+  await flushAsync();
+  assert.ok(harness.app.innerHTML.includes(
+    'rejected this key. Choose Edit connection in its menu to change how the key is sent.</div>',
+  ), harness.app.innerHTML);
+});
+
+test('a custom REST API sends the address to check the person names, as a path on its host', async () => {
+  const harness = runAdminPageHarness({ agents: [connectionsAgent()], connectionAccounts: { attached: [] } });
+  const { click, input } = await openNewConnection(harness);
+  assert.match(harness.app.innerHTML, /data-action="custom-api-check-path"/);
+  input({ target: inputTarget({ 'data-action': 'connection-account-label' }, 'Reports API') });
+  input({ target: inputTarget({ 'data-action': 'connection-account-url' }, 'https://reports.example.test/v1') });
+  input({ target: inputTarget({ 'data-action': 'connection-account-credential' }, 'test-api-token') });
+  input({ target: inputTarget({ 'data-action': 'custom-api-check-path' }, 'https://elsewhere.example.test/v1/me') });
+  chooseConnectionOwner(harness);
+  click({ target: actionTarget({ 'data-action': 'connection-account-create' }) });
+  await flushAsync();
+  assert.equal(harness.connectionAccountPosts.length, 0, 'an address on another host is never sent');
+  assert.match(harness.app.innerHTML, /role="alert">Enter a path on reports\.example\.test, such as \/v1\/me, or a full address on that host\.</);
+  input({ target: inputTarget({ 'data-action': 'custom-api-check-path' }, 'https://reports.example.test/v1/reports?limit=1') });
+  click({ target: actionTarget({ 'data-action': 'connection-account-create' }) });
+  await flushAsync();
+  assert.equal(harness.connectionAccountPosts[0]?.body.checkPath, '/v1/reports?limit=1');
+});
+
+test('a custom REST API whose key the save rule keeps unused says why and how to fix it', async () => {
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: { attached: [] },
+    connectionAccountKeyNotInUse: {
+      reason: 'key_rejected',
+      message: 'Chickpea saved this key, but it isn\'t in use yet. reports.example.test rejected this key.',
+    },
+  });
+  await saveCustomApi(harness);
+  assert.ok(harness.app.innerHTML.includes(
+    'role="alert">Reports API: Chickpea saved this key, but it isn&#39;t in use yet. reports.example.test rejected this key. ' +
+    'Choose Edit connection in its menu to change how the key is sent or the address to check.</div>',
+  ), harness.app.innerHTML);
+  assert.doesNotMatch(harness.app.innerHTML, /its token works/);
+});
+
+test('Edit connection changes a custom API in place, and asks for the key again once it goes somewhere new', async () => {
+  let attached = [keyConnection('billing', 'ready', { ...keyApiPolicy, guide: 'List invoices first.' })];
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn', initialSearch: '?tab=connections',
+    connectionAccountsFetch: () => Promise.resolve(jsonResponse({ attached })),
+    connectionSettingsPutFetch(_connectionId, body) {
+      const api = body.api as Record<string, unknown>;
+      attached = [keyConnection('billing', 'pending', { ...keyApiPolicy, pathPrefixes: api.pathPrefixes, guide: body.guide })];
+      const account = { ...(attached[0] as { account: Record<string, unknown> }).account, revision: 5 };
+      return Promise.resolve(jsonResponse({ account, keyDropped: true }));
+    },
+  });
+  await flushAsync();
+  const { click, input, change } = harness.listeners;
+  assert.ok(click && input && change);
+  assert.match(harness.app.innerHTML, /data-action="connection-settings-open" data-connection-id="billing">Edit connection</);
+  click({ target: actionTarget({ 'data-action': 'connection-settings-open', 'data-connection-id': 'billing' }) });
+  const editor = harness.app.innerHTML;
+  assert.match(editor, /<h3>Edit connection<\/h3>/);
+  assert.match(editor, /data-action="connection-settings-hosts"[^>]*>billing\.example\.test<\/textarea>/);
+  assert.match(editor, /data-action="connection-settings-guide"[^>]*>List invoices first\.<\/textarea>/);
+  assert.match(editor, /data-method="GET" checked/);
+  assert.doesNotMatch(editor, /data-method="POST" checked/);
+  input({ target: inputTarget({ 'data-action': 'connection-settings-prefixes' }, '/v2\n/v2/reports') });
+  change({ target: checkboxTarget({ 'data-action': 'connection-settings-method', 'data-method': 'POST' }, true) });
+  input({ target: inputTarget({ 'data-action': 'connection-settings-guide' }, 'Reports live under /v2.') });
+  input({ target: inputTarget({ 'data-action': 'connection-settings-check-path' }, '/v2/reports') });
+  click({ target: actionTarget({ 'data-action': 'connection-settings-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionSettingsPuts, [{ connectionId: 'billing', body: {
+    expectedRevision: 4, label: 'billing', guide: 'Reports live under /v2.', checkPath: '/v2/reports',
+    api: {
+      allowedHosts: ['billing.example.test'], pathPrefixes: ['/v2', '/v2/reports'], headerName: 'Authorization',
+      headerValuePrefix: 'Bearer ', allowedMethods: ['GET', 'POST'],
+    },
+  } }]);
+  const html = harness.app.innerHTML;
+  assert.match(html, /billing is saved\. It sends its key somewhere new, so enter the key again\./);
+  assert.match(html, /data-action="connection-account-key-input"/, 'the key editor opens to take the key again');
+  assert.match(html, /value="\/v2\/reports"[^>]*data-action="connection-account-check-path-input"/,
+    'the new key is checked at the address the person named');
+  assert.doesNotMatch(html, /<h3>Edit connection<\/h3>/);
+});
+
+test('Edit connection shows a refusal inline and keeps the editor open', async () => {
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn', initialSearch: '?tab=connections',
+    connectionAccounts: { attached: [keyConnection('billing', 'ready', keyApiPolicy)] },
+    connectionSettingsPutFetch: () => Promise.resolve(jsonResponse({
+      error: 'key_check_failed',
+      message: 'Nothing changed. billing.example.test rejected this key. The connection keeps the settings its key works with.',
+    }, 422)),
+  });
+  await flushAsync();
+  const { click, input } = harness.listeners;
+  assert.ok(click && input);
+  click({ target: actionTarget({ 'data-action': 'connection-settings-open', 'data-connection-id': 'billing' }) });
+  input({ target: inputTarget({ 'data-action': 'connection-settings-header' }, 'X-API-Key') });
+  input({ target: inputTarget({ 'data-action': 'connection-settings-prefix' }, '') });
+  click({ target: actionTarget({ 'data-action': 'connection-settings-save' }) });
+  await flushAsync();
+  assert.match(harness.app.innerHTML, /role="alert">Nothing changed\. billing\.example\.test rejected this key\./);
+  assert.match(harness.app.innerHTML, /data-action="connection-settings-save"/);
+});
+
+test('Edit connection on a catalog connection or a sign-in offers only its name and guide', async () => {
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn', initialSearch: '?tab=connections',
+    connectionAccounts: { attached: [
+      keyConnection('stripe', 'ready', { ...keyApiPolicy, presetId: 'stripe' }),
+      keyConnection('tracker', 'ready', {
+        kind: 'mcp', url: 'https://mcp.tracker.example/mcp', transport: 'streamable-http', authMode: 'oauth',
+        headerNames: [], discoveredTools: [], allowedTools: [],
+      }),
+    ] },
+  });
+  await flushAsync();
+  const { click } = harness.listeners;
+  assert.ok(click);
+  for (const id of ['stripe', 'tracker']) {
+    click({ target: actionTarget({ 'data-action': 'connection-settings-open', 'data-connection-id': id }) });
+    const html = harness.app.innerHTML;
+    assert.match(html, /data-action="connection-settings-label"/);
+    assert.match(html, /data-action="connection-settings-guide"/);
+    assert.doesNotMatch(html, /connection-settings-hosts|connection-settings-header|connection-settings-mcp-header/);
+  }
+});
+
+test('Edit connection on a custom MCP server with a key edits the header the key goes in', async () => {
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn', initialSearch: '?tab=connections',
+    connectionAccounts: { attached: [keyConnection('tracker', 'pending', {
+      kind: 'mcp', url: 'https://mcp.tracker.example/mcp', transport: 'streamable-http', authMode: 'bearer',
+      headerNames: [], discoveredTools: [], allowedTools: [],
+    })] },
+    connectionSettingsPutFetch: (_id, body) => Promise.resolve(jsonResponse({
+      account: { ...(keyConnection('tracker', 'ready', {}) as { account: Record<string, unknown> }).account, label: body.label },
+      keyCheck: 'works',
+    })),
+  });
+  await flushAsync();
+  const { click, input } = harness.listeners;
+  assert.ok(click && input);
+  click({ target: actionTarget({ 'data-action': 'connection-settings-open', 'data-connection-id': 'tracker' }) });
+  assert.match(harness.app.innerHTML, /value="Authorization" placeholder="x-api-key" data-action="connection-settings-mcp-header"/);
+  input({ target: inputTarget({ 'data-action': 'connection-settings-mcp-header' }, 'x-api-key') });
+  input({ target: inputTarget({ 'data-action': 'connection-settings-mcp-prefix' }, '') });
+  click({ target: actionTarget({ 'data-action': 'connection-settings-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionSettingsPuts[0]?.body.mcp, { keyHeader: 'x-api-key', keyPrefix: '' });
+  assert.match(harness.app.innerHTML, /tracker is saved, and its key works with these settings\./);
+});
+
+for (const [stored, asks] of [['/v1/invoices', false], ['/v1', true]] as const) {
+  test(`a refusal at ${asks ? 'the bare address' : 'a read the connection names'} ${asks ? 'asks' : 'doesn\'t ask'} for an address to check`, async () => {
+    const harness = runAdminPageHarness({
+      agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn', initialSearch: '?tab=connections',
+      connectionAccounts: { attached: [keyConnection('billing', 'ready', { ...keyApiPolicy, checkRequest: { method: 'GET', path: stored } })] },
+      connectionKeyPutFetch: () => Promise.resolve(jsonResponse({
+        error: 'key_not_replaced', reason: 'not_permitted',
+        message: 'billing.example.test refused this key\'s request because the key is missing a permission. Your current key is still in use.',
+      }, 422)),
+    });
+    await flushAsync();
+    const { click, input } = harness.listeners;
+    assert.ok(click && input);
+    click({ target: actionTarget({ 'data-action': 'connection-account-key-replace', 'data-connection-id': 'billing' }) });
+    input({ target: inputTarget({ 'data-action': 'connection-account-key-input' }, 'sk-new') });
+    click({ target: actionTarget({ 'data-action': 'connection-account-key-save' }) });
+    await flushAsync();
+    assert.match(harness.app.innerHTML, /missing a permission/);
+    assert.equal(/data-action="connection-account-check-path-input"/.test(harness.app.innerHTML), asks);
+  });
+}
+
+test('a sign-in that needs the person\'s own OAuth app continues on Chickpea\'s setup page', async () => {
+  const setupUrl = 'http://localhost/setup/setup_app#setup=' + 'a'.repeat(43);
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn', initialSearch: '?tab=connections',
+    connectionAccounts: { attached: [keyConnection('tracker', 'pending', {
+      kind: 'mcp', url: 'https://mcp.tracker.example/mcp', transport: 'streamable-http', authMode: 'oauth',
+      headerNames: [], discoveredTools: [], allowedTools: [],
+    })] },
+    oauthStartError: { status: 409, error: 'oauth_client_required', setupUrl },
+  });
+  await flushAsync();
+  const { click } = harness.listeners;
+  assert.ok(click);
+  click({ target: actionTarget({ 'data-action': 'connection-account-mcp-oauth-start', 'data-connection-id': 'tracker' }) });
+  await flushAsync();
+  assert.deepEqual(harness.assignedUrls, [setupUrl]);
+  assert.doesNotMatch(harness.app.innerHTML, /role="alert"/);
+});
+
+test('Edit connection offers no key settings for a per-host API, and no editing for a reviewed connector', async () => {
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn', initialSearch: '?tab=connections',
+    connectionAccounts: { attached: [
+      keyConnection('per_host', 'ready', { ...keyApiPolicy, hostPaths: [{ host: 'billing.example.test', pathPrefixes: ['/v1'] }] }),
+      keyConnection('bugsnag', 'ready', {
+        kind: 'mcp', url: 'https://bugsnag.mcp.smartbear.com/mcp', transport: 'streamable-http', authMode: 'oauth',
+        headerNames: [], discoveredTools: [], allowedTools: [], toolAccessMode: 'review', presetId: 'bugsnag',
+      }),
+    ] },
+  });
+  await flushAsync();
+  const { click } = harness.listeners;
+  assert.ok(click);
+  assert.doesNotMatch(harness.app.innerHTML, /data-action="connection-settings-open" data-connection-id="bugsnag"/);
+  click({ target: actionTarget({ 'data-action': 'connection-settings-open', 'data-connection-id': 'per_host' }) });
+  assert.match(harness.app.innerHTML, /data-action="connection-settings-guide"/);
+  assert.doesNotMatch(harness.app.innerHTML, /connection-settings-hosts|connection-settings-header/);
+});
+
+test('a custom REST API whose key wasn\'t saved says so without an edit to fix it', async () => {
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: { attached: [] },
+    connectionAccountKeyNotInUse: {
+      reason: 'not_saved', message: 'Chickpea saved the connection, but not its key. Enter it with Set up on its row.',
+    },
+  });
+  await saveCustomApi(harness);
+  assert.ok(harness.app.innerHTML.includes(
+    'role="alert">Reports API: Chickpea saved the connection, but not its key. Enter it with Set up on its row.</div>',
+  ), harness.app.innerHTML);
 });

@@ -10,17 +10,16 @@ import {
   type ConnectionHealthDependencies,
 } from '../../src/connections/connection-health.ts';
 import { resolveConnectionAccountContext } from '../../src/connections/runtime.ts';
-import { ConnectionAccountService, toConnectionAccountView } from '../../src/connections/store.ts';
+import { toConnectionAccountView } from '../../src/connections/store.ts';
 import { testManagedConnection } from '../../src/management/discovery.ts';
 import type { Cell, DoorContext } from './doors.ts';
-import { AGENT_ID, CHICKPEA_ORIGIN, TARGET_ORIGIN, workersGuardedFetch } from './harness.ts';
+import { AGENT_ID, CHICKPEA_ORIGIN, workersGuardedFetch } from './harness.ts';
 import type { Door, McpScenario } from './scenarios.ts';
 
-export async function healthAfterDemotion(door: Door, scenario: McpScenario, context: DoorContext, name: string): Promise<Cell> {
+export async function healthAfterDemotion(door: Door, _scenario: McpScenario, context: DoorContext, name: string): Promise<Cell> {
   const { f } = context;
   const actor = { workspaceId: f.workspaceId, actorMembershipId: f.owner.membership.id };
-  const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ label }) => label === name) ??
-    (door === 'admin' ? await saveAsAdmin(scenario, context, name) : undefined);
+  const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ label }) => label === name);
   if (!account) return { outcome: 'refused', code: 'no_account', sentence: 'The door said connected but stored no connection.' };
 
   await context.setKeyRevoked(true);
@@ -67,21 +66,4 @@ async function shownAt(door: Door, { f }: DoorContext, accountId: string): Promi
   const row = (checked.structuredContent?.checks as Array<{ part: string; detail: string }> | undefined)
     ?.find(({ part }) => part === 'connection');
   return `check_agent: "${row?.detail ?? '(no row)'}"`;
-}
-
-/** Admin's create route: the key saved with the connection, as its form sends it. */
-async function saveAsAdmin(scenario: McpScenario, { f }: DoorContext, name: string) {
-  if (scenario.auth.kind !== 'bearer') return undefined;
-  const { account } = await new ConnectionAccountService({ config: f.config, settings: f.settings }).createForAgent({
-    principal: f.ownerPrincipal, agentId: AGENT_ID, workspaceId: f.workspaceId, ownerKind: 'team',
-    providerId: 'gauntlet', label: name,
-    policy: {
-      kind: 'mcp', url: TARGET_ORIGIN + scenario.path, transport: scenario.transport, authMode: 'bearer',
-      headerNames: ['Authorization'], credentialHeaderName: 'Authorization', credentialValuePrefix: 'Bearer ',
-      discoveredTools: [], allowedTools: [],
-    },
-    credential: scenario.auth.key,
-    allowedCapabilities: [],
-  });
-  return account;
 }

@@ -12,6 +12,9 @@
  */
 import { createMcpHandler } from '@modelcontextprotocol/server';
 
+import { Hono } from 'hono';
+
+import { createAdminRoutes } from '../../src/admin/routes.ts';
 import type { McpAuthenticatedPrincipal } from '../../src/auth/mcp-oauth-routes.ts';
 import type { AuthPrincipal } from '../../src/auth/types.ts';
 import { discoverMcpTools } from '../../src/config/mcp-test.ts';
@@ -33,6 +36,7 @@ import { invokeSlackWorkspaceManagementTool, type SlackManagementSignal } from '
 import type { WorkspaceManagementToolArguments, WorkspaceManagementToolName, WorkspaceManagementToolResult } from '../../src/management/tool-adapter.ts';
 import type { ManagementActorContext } from '../../src/management/types.ts';
 import type { NormalizedSlackTurn } from '../../src/slack/types.ts';
+import type { AgentSnapshotStore } from '../../src/config/snapshot-store.ts';
 import { createFixtureAgent, createManagementAdapterFixture } from '../../tests/helpers/management-adapter-fixture.ts';
 import type { GauntletTarget } from './target/app.ts';
 
@@ -249,7 +253,44 @@ export async function createDoorFixture(suffix: string) {
     });
   };
 
-  return { ...f, agent, workspaceId, mcpTool, slackTool, slackApprove, slackFormKey, slackContext, setupPage, ownerPrincipal };
+  /** Admin's own routes, with the owner signed in, as the Admin page calls them. */
+  const adminRoutes = new Hono();
+  adminRoutes.route('/', createAdminRoutes({
+    store: f.config,
+    settings: f.settings,
+    management: f.management,
+    snapshots: { listLiveRootsByAgent: async () => [] } as unknown as AgentSnapshotStore,
+    identity: new Proxy(f.identity, {
+      get(target, property, receiver) {
+        // Admin takes a mutation only from its own origin.
+        if (property === 'getOrganization') {
+          return async () => {
+            const organization = await target.getOrganization();
+            return organization && { ...organization, canonicalAdminOrigin: CHICKPEA_ORIGIN };
+          };
+        }
+        const value = Reflect.get(target, property, receiver) as unknown;
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }),
+    authService: { authenticateRequest: async () => ownerPrincipal },
+    connectionCheck: { cloudflare: true },
+    discoverMcp: discoverOnWorkers,
+    identifyMcp: async () => undefined,
+    startMcpOAuth: startOAuthOnWorkers,
+    completeMcpOAuth: completeOAuthOnWorkers,
+    resolveMcpOAuthToken: resolveOAuthOnWorkers,
+  }));
+  const admin = async (method: 'POST' | 'PUT', path: string, body: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
+    const response = await adminRoutes.request(`${CHICKPEA_ORIGIN}${path}`, {
+      method,
+      headers: { 'content-type': 'application/json', origin: CHICKPEA_ORIGIN, 'sec-fetch-site': 'same-origin' },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+
+  return { ...f, agent, workspaceId, mcpTool, slackTool, slackApprove, slackFormKey, slackContext, setupPage, ownerPrincipal, admin };
 }
 
 export interface McpToolResult {

@@ -25,7 +25,7 @@ GAUNTLET_TARGET=https://<deployed target> npm run gauntlet   # against a deploye
 |---|---|
 | `mcp` (management MCP) | For real. `connect_service` through the MCP server a plugin calls, then the setup link it returns: the runner claims the link and submits the form as the person would, or presses Continue for a sign-in. After a failure it reads `get_setup_status`, which is what the coding agent can learn. |
 | `slack` | For real. `apply_workspace_changes`, `save_connection_key` and `request_setup` through the Slack tool adapter, with the person's message as the tools see it. A held change is approved through the Slack host's approval handler. An MCP key goes through the Add key form's save (`saveSlackFormKey`), or, in the `*-pasted` and `*-in-chat` rows, through `try_connection` and `save_connection_key` as a key pasted in chat; a sign-in goes through the setup link. |
-| `admin` | Engine level. Admin's routes need a browser session, so the runner calls what Admin's create route calls (the connection check, MCP discovery, the OAuth start) and applies its create form's rule: anything but a 401 saves, and a 401 keeps what the person typed. What Admin's form can't express is `unsupported`. |
+| `admin` | Admin's own routes (`src/admin/routes.ts`), with the owner signed in, called with the bodies Admin's page sends (`assets/admin-ui/admin.js`): a custom MCP server's Test connection then create, a custom API's create with the read path the person names (the one save rule), Edit connection, Replace key, and a sign-in's start. A sign-in that needs the person's own OAuth app continues on the setup page Admin hands off to. What Admin's form can't express is `unsupported`. |
 
 Every row runs in a fresh in-memory workspace.
 
@@ -53,7 +53,7 @@ No production code changed to make this work.
 
 Outcomes: `inspected`, `connected`, `saved_unverified` (in use without proof), `saved_pending` (saved, not in use until a check answers 2xx), `sign_in_ready`, `refused`, `unsupported`. Codes are the check kind, the setup failure code, the OAuth client kind (`dcr`, `cimd`, `preregistered`), or an inspection result.
 
-`inspect-*` rows call `inspect_connection` on one target URL at the Slack and MCP doors; Admin shows no inspection until U7d. Their code is what it found: the kind, then for an MCP server its transport, auth plan and OAuth registration (`mcp/sse/none`, `mcp/streamable-http/sign_in/dcr`), `api/<plan>`, `unknown/<plan>` (a bare 401 says only that it takes a key), or `docs`. An OpenAPI digest's code is the kind, `openapi` after `docs` when a docs page led to the spec, the auth plan, and its first problem: `openapi/key`, `docs/openapi/key`, `openapi/unknown/inconclusive` (too large to read). A URL it refuses for carrying a secret is `refused` with `credential_in_url`.
+`inspect-*` rows call `inspect_connection` on one target URL at the Slack and MCP doors; Admin's custom connection form doesn't inspect a URL. Their code is what it found: the kind, then for an MCP server its transport, auth plan and OAuth registration (`mcp/sse/none`, `mcp/streamable-http/sign_in/dcr`), `api/<plan>`, `unknown/<plan>` (a bare 401 says only that it takes a key), or `docs`. An OpenAPI digest's code is the kind, `openapi` after `docs` when a docs page led to the spec, the auth plan, and its first problem: `openapi/key`, `docs/openapi/key`, `openapi/unknown/inconclusive` (too large to read). A URL it refuses for carrying a secret is `refused` with `credential_in_url`.
 
 ## Add a scenario
 
@@ -85,6 +85,6 @@ Keep the deployed URL, the account, and the removal command outside this reposit
 
 ## Known limits
 
-- The Admin door is engine level, so a change to Admin's routes or form doesn't show here unless `doors.ts` changes with it. Its `mcp-url-secret*` cells are stated, not measured: the runner saves nothing through Admin, and Admin's create route stores the URL it is given (`src/admin/routes.ts`, `POST /admin/api/agents/:id/connections`).
+- The Admin door drives Admin's routes, not its page: a change to `assets/admin-ui/admin.js` shows here only when `doors.ts` changes the body it sends with it. A plain `mcp-oauth-*` sign-in at the Admin door stops at the authorization redirect, at engine level.
 - No door re-lists a connected MCP server's tools today. `mcp-drift` reports `no_relist` and shows what a re-key would grant.
 - `mcp-oauth-*` rows stop at the authorization redirect, except `mcp-oauth-preregistered`: there the person enters their app's client ID and secret where the page asks, and the runner follows the sign-in through the target's authorize and token endpoints, back to Chickpea's callback, to a connection with its tools listed (`signInWithOAuthApp` in `harness.ts`).

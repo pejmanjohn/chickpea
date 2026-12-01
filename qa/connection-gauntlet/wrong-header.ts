@@ -9,13 +9,12 @@
  *   unused), then update_connection with the right header.
  * - slack: the connection added with the guess, Slack's Add key form (the
  *   key is saved unused), then apply_workspace_changes with the right header.
- * - admin: engine level, as everywhere in this runner. Admin's create form
- *   refuses a key its check rejects and keeps what the person typed, so the
- *   person fixes the header under Advanced and saves the same key. Its custom
- *   MCP form has no header field.
+ * - admin: Admin's own routes. An API's create saves the key unused, then
+ *   Edit connection fixes the header. An MCP server's Test connection fails
+ *   with the guess, and the form keeps the key while the person picks "Key in
+ *   a header", tests again and saves.
  */
 import { resolveConnectionAccountSecret } from '../../src/config/connector-secrets.ts';
-import { checkConnection } from '../../src/connections/connection-check.ts';
 import type { ManagementApiConnection, ManagementMcpConnection } from '../../src/management/agent-connections.ts';
 import type { ManagementApplyResult } from '../../src/management/types.ts';
 import type { Cell, DoorContext } from './doors.ts';
@@ -36,10 +35,7 @@ export async function wrongHeader(door: Door, scenario: McpScenario | ApiScenari
   const shapes = { key: auth.key, header: auth.header };
   switch (door) {
     case 'admin':
-      return scenario.kind === 'api' ? adminForm(scenario, shapes) : {
-        outcome: 'unsupported', code: '-',
-        sentence: 'Admin\'s custom MCP form has no header field; only OAuth, Bearer token or None (assets/admin-ui/admin.js).',
-      };
+      return scenario.kind === 'api' ? adminEdit(f, scenario, shapes, name) : adminMcpForm(f, scenario, shapes, name);
     case 'slack':
       return slackFix(f, scenario, shapes, name);
     case 'mcp':
@@ -156,28 +152,51 @@ async function slackEdit(f: DoorFixture, patch: Record<string, unknown>, message
     : undefined;
 }
 
-/**
- * Admin's create form, as its route checks a typed key (src/admin/routes.ts):
- * a key its check rejects is refused, and the form keeps what the person typed.
- */
-async function adminForm(scenario: ApiScenario, { key, header }: Shapes): Promise<Cell> {
-  const check = (headerName: string, headerValuePrefix: string) => checkConnection({
-    kind: 'api',
-    connection: {
-      allowedHosts: [TARGET_HOST], pathPrefixes: [scenario.prefix], headerName, headerValuePrefix, allowedMethods: ['GET', 'HEAD'],
-      checkRequest: { method: 'GET', path: scenario.checkPath },
+/** Admin's custom API create with the guess, then Edit connection with the right header. */
+async function adminEdit(f: DoorFixture, scenario: ApiScenario, { key, header }: Shapes, name: string): Promise<Cell> {
+  const scope = { allowedHosts: [TARGET_HOST], pathPrefixes: [scenario.prefix], allowedMethods: ['GET', 'HEAD'] };
+  const created = await f.admin('POST', `/admin/api/agents/${AGENT_ID}/connections`, {
+    workspaceId: f.workspaceId, ownerKind: 'team', providerId: CONNECTION_ID, label: name, allowedCapabilities: [],
+    credential: key, checkPath: scenario.checkPath,
+    api: {
+      id: CONNECTION_ID, displayName: name, ...scope, headerName: 'Authorization', headerValuePrefix: 'Bearer ',
+      enabled: true, authMode: 'credential',
     },
-    credential: key,
-  }, { cloudflare: true });
-  const guessed = await check('Authorization', 'Bearer ');
-  if (guessed.kind !== 'key_rejected') {
-    return { outcome: 'refused', code: guessed.kind, sentence: 'Admin\'s check did not refuse the guessed header.' };
-  }
-  const fixed = await check(header, '');
-  return fixed.kind === 'ok'
-    ? {
-        outcome: 'connected', code: 'fixed_without_retyping',
-        sentence: `Guess: "${TARGET_HOST} rejected this token. Check the token, and the token header and prefix under Advanced, then save again." Fix: the form keeps the same key; with ${header} under Advanced, Admin saves it.`,
-      }
-    : { outcome: 'refused', code: fixed.kind, sentence: 'The right header did not work either.' };
+  });
+  const pending = created.body.keyNotInUse as { message: string } | undefined;
+  const account = created.body.account as { id: string; revision: number } | undefined;
+  if (!pending || !account) return { outcome: 'refused', code: String(created.status), sentence: 'Admin\'s create didn\'t keep the guessed key unused.' };
+  const edited = await f.admin('PUT', `/admin/api/agents/${AGENT_ID}/connections/${account.id}/settings`, {
+    expectedRevision: account.revision, label: name, api: { ...scope, headerName: header, headerValuePrefix: '' },
+  });
+  // The notice Admin's page shows after Edit connection (assets/admin-ui/admin.js saveConnectionSettings).
+  const said = edited.status !== 200 ? String(edited.body.message ?? edited.status)
+    : edited.body.keyCheck === 'works' ? `${name} is saved, and its key works with these settings.`
+    : `${name} is saved, but Chickpea couldn't confirm its key with these settings. ${String(edited.body.message ?? '')}`.trim();
+  return verdict(await fixedWith(f, name, key), pending.message, said);
+}
+
+/** Admin's custom MCP form: Test connection with a bearer guess, then with the key in its header; the form keeps the key. */
+async function adminMcpForm(f: DoorFixture, scenario: McpScenario, { key, header }: Shapes, name: string): Promise<Cell> {
+  const url = TARGET_ORIGIN + scenario.path;
+  const test = (headers: Record<string, string>) => f.admin('POST', `/admin/api/agents/${AGENT_ID}/mcp/test`, {
+    id: CONNECTION_ID, url, transport: scenario.transport, ...headers.authorization
+      ? { authMode: 'bearer', bearerToken: key }
+      : { authMode: 'none', headerNames: [header], headers },
+  });
+  const guessed = await test({ authorization: `Bearer ${key}` });
+  if (guessed.body.ok === true) return { outcome: 'refused', code: 'guess_worked', sentence: 'The server took the guessed header.' };
+  const fixed = await test({ [header]: key });
+  if (fixed.body.ok !== true) return { outcome: 'refused', code: String(fixed.body.code), sentence: String(fixed.body.message) };
+  const tools = (fixed.body.tools as Array<{ name: string }>).map(({ name: tool }) => ({ name: tool }));
+  const created = await f.admin('POST', `/admin/api/agents/${AGENT_ID}/connections`, {
+    workspaceId: f.workspaceId, ownerKind: 'team', providerId: CONNECTION_ID, label: name, allowedCapabilities: [], credential: key,
+    mcp: {
+      id: CONNECTION_ID, displayName: name, url, transport: scenario.transport, authMode: 'none', headerNames: [header],
+      credentialHeaderName: header, enabled: true, lifecycleStatus: 'pending', statusText: '',
+      discoveredTools: tools, allowedTools: tools.map(({ name: tool }) => tool),
+    },
+  });
+  return verdict(await fixedWith(f, name, key), String(guessed.body.message),
+    created.status === 201 ? `(The form keeps the same key; with Key in a header, ${header}, Admin tests and saves it.)` : String(created.body.message));
 }
