@@ -5,6 +5,9 @@
  * and a click on them is admitted exactly as a click under a live reply is.
  */
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
 import type { AgentInstanceHandle, DispatchReceipt } from '@flue/runtime';
@@ -14,18 +17,23 @@ import { ROUTINE_RESULT_DATA_NAME } from '../src/agents/routine-execution.ts';
 import { processGatewaySlackEnvelope, processGatewayUiAction } from '../src/channels/slack.ts';
 import type { EffectiveSlackConfig } from '../src/config/effective-config.ts';
 import { closeNodeStateStores, resolveStores, type AppStores } from '../src/config/state-backend.ts';
+import { SqliteConfigStore } from '../src/config/store.ts';
 import type { CustomAgentConfig } from '../src/config/types.ts';
+import { CHANNEL_ROUTINE_UNKNOWN_OUTCOME_NOTICE } from '../src/routines/delivery.ts';
 import { executeRoutineOccurrence } from '../src/routines/execution.ts';
+import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
 import { prepareRoutinePrompt } from '../src/routines/prompt.ts';
 import type { RoutineRuntimeAccess } from '../src/routines/runtime.ts';
-import { SqliteRoutineStore } from '../src/routines/store.ts';
+import { agentRoutineDeletion, SqliteRoutineStore } from '../src/routines/store.ts';
 import type { RoutineDefinition, RoutineRun } from '../src/routines/types.ts';
 import type { GatewayDeploymentClient } from '../src/slack/gateway/client.ts';
 import type { GatewayUiActionDelivery } from '../src/slack/gateway/protocol.ts';
 import { SLACK_TABLE_PRESENTATION_DATA_NAME } from '../src/slack/table-presentation.ts';
 import type { TurnJob } from '../src/slack/turn-job-types.ts';
 import { SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../src/slack/ui/display-tools.ts';
+import type { SlackUiStateValue } from '../src/slack/ui/interaction-payload.ts';
 import { INTERACTIVE_SURFACE_SLOT, SLACK_SCHEDULED_SURFACE_DATA_NAME } from '../src/slack/ui/interactive-tools.ts';
+import { formFieldActionId, formFieldBlockId } from '../src/slack/ui/render-form.ts';
 import {
   displaySurfaceId,
   uiActionId,
@@ -42,6 +50,9 @@ const RUNS_AS = 'U1';
 const OTHER = 'U2';
 const DUE_AT = Date.UTC(2026, 11, 1, 8, 0);
 const SAVED_THREAD = '1796000000.000100';
+/** The runs-as member's DM with the Agent, and the thread a DM schedule posts in. */
+const DM = 'D1';
+const DM_THREAD = '1796000000.000200';
 const MESSAGE = 'Spend reached 92% of the daily budget by 8 a.m.';
 
 const AGENT: CustomAgentConfig = {
@@ -82,15 +93,22 @@ interface SlackPost {
 
 /**
  * The routine's Slack, answering like Slack: a reply needs a thread that
- * exists, an Agent app's token takes no persona, and a channel the bot is
- * not in refuses the post.
+ * exists, an Agent app's token takes no persona, a channel the bot is not in
+ * refuses the post, and blocks it will not draw refuse it with the code
+ * `refuseBlocks` names.
  */
-function routineSlack(options: { refusePosts?: string; notInChannel?: string } = {}) {
+function routineSlack(options: {
+  refusePosts?: string;
+  notInChannel?: string;
+  refuseBlocks?: (blocks: Array<Record<string, unknown>>) => string | undefined;
+} = {}) {
   const posts: SlackPost[] = [];
   /** Posts Slack refused because the bot is not in the Channel, by token. */
   const refused: string[] = [];
+  /** Posts Slack refused for their blocks, as the block types each carried. */
+  const refusedBlocks: string[][] = [];
   let next = 1;
-  const known = new Set([SAVED_THREAD]);
+  const known = new Set([SAVED_THREAD, DM_THREAD]);
   const answer = (body: Record<string, unknown>) => Response.json(body);
   const fetch = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const method = String(url).split('/').at(-1)!;
@@ -105,12 +123,18 @@ function routineSlack(options: { refusePosts?: string; notInChannel?: string } =
       if (token === 'xoxb-app' && (params.has('username') || params.has('icon_url'))) return answer({ ok: false, error: 'missing_scope' });
       const thread = params.get('thread_ts') ?? undefined;
       if (thread && !known.has(thread)) return answer({ ok: false, error: 'thread_not_found' });
+      const blocks = JSON.parse(params.get('blocks') ?? '[]') as Array<Record<string, unknown>>;
+      const blockRefusal = options.refuseBlocks?.(blocks);
+      if (blockRefusal) {
+        refusedBlocks.push(blocks.map((block) => String(block.type)));
+        return answer({ ok: false, error: blockRefusal });
+      }
       const ts = `1796000100.${String(next += 1).padStart(6, '0')}`;
       known.add(ts);
       posts.push({
         token, channel: params.get('channel')!, ts, ...(thread ? { thread_ts: thread } : {}),
         ...(params.has('text') ? { text: params.get('text')! } : {}),
-        blocks: JSON.parse(params.get('blocks') ?? '[]'),
+        blocks,
         ...(params.has('username') ? { username: params.get('username')! } : {}),
         ...(params.has('icon_url') ? { icon_url: params.get('icon_url')! } : {}),
       });
@@ -121,7 +145,7 @@ function routineSlack(options: { refusePosts?: string; notInChannel?: string } =
   const client = (token = 'xoxb-test') => new WebClient(token, {
     slackApiUrl: 'https://slack.invalid/api/', retryConfig: { retries: 0 }, fetch: fetch as never,
   });
-  return { posts, refused, client };
+  return { posts, refused, refusedBlocks, client };
 }
 
 interface Fixture {
@@ -163,7 +187,9 @@ async function withFixture(body: (f: Fixture) => Promise<void>): Promise<void> {
         if (operation === 'users.info') {
           return { user: { id: input.user, team_id: TEAM, name: input.user, deleted: false, is_bot: false, is_app_user: false } };
         }
-        if (operation === 'conversations.info') return { channel };
+        if (operation === 'conversations.info') {
+          return { channel: input.channel === DM ? { id: DM, is_im: true, user: RUNS_AS, is_archived: false } : channel };
+        }
         if (operation === 'conversations.members') return { members: [RUNS_AS, OTHER, 'UBOT'] };
         if (operation === 'users.conversations') return { channels: [channel] };
         if (operation === 'conversations.replies' || operation === 'conversations.history') return { ok: true, messages: [] };
@@ -244,12 +270,22 @@ async function runOccurrence(f: Fixture, input: {
   access?: Partial<RoutineRuntimeAccess>;
   /** Access on a fresh resolve, as when the Agent's own bot is no longer in the Channel. */
   respoken?: Partial<RoutineRuntimeAccess>;
+  /** A schedule in the runs-as member's DM with the Agent, posting in its thread there. */
+  direct?: boolean;
 }): Promise<RoutineRun> {
-  const store = new SqliteRoutineStore(':memory:', () => DUE_AT);
+  // A DM schedule runs once its Agent's schedule reference binds it, which lives beside it in one database.
+  const dir = input.direct ? mkdtempSync(join(tmpdir(), 'chickpea-routine-post-components-')) : undefined;
+  const path = dir ? join(dir, 'state.db') : ':memory:';
+  const store = new SqliteRoutineStore(path, () => DUE_AT);
+  const references = dir ? new SqliteConfigStore(path, agentRoutineDeletion, { agents: [] }) : undefined;
   try {
-    await store.save({
-      actorId: RUNS_AS, actorClass: 'member', workspaceId: TEAM, channelId: CHANNEL,
-      ...(input.threadTs ? { destination: { kind: 'channel', channelId: CHANNEL, threadTs: input.threadTs } } : {}),
+    const destination = input.direct
+      ? { kind: 'direct_thread' as const, conversationId: DM, threadTs: DM_THREAD, ownerMembershipId: f.ownerMembershipId }
+      : input.threadTs ? { kind: 'channel' as const, channelId: CHANNEL, threadTs: input.threadTs } : undefined;
+    const saved = await store.save({
+      actorId: RUNS_AS, actorClass: 'member', workspaceId: TEAM, channelId: input.direct ? DM : CHANNEL,
+      ...(destination ? { destination } : {}),
+      ...(input.direct ? { sourceVisibility: 'private' as const } : {}),
       draft: {
         action: 'create', routineId: `routine_${input.id}`, nextRunAt: DUE_AT, projectedDailyStarts: 1,
         reservations: [{ windowStart: DUE_AT, count: 1 }],
@@ -257,11 +293,24 @@ async function runOccurrence(f: Fixture, input: {
           name: 'Budget pace', description: '', taskText: 'Every morning, report budget pace and ask before raising it.',
           triggerKind: 'schedule', scheduleInput: '0 8 * * *',
           scheduleJson: JSON.stringify({ version: 1, kind: 'cron', expression: '0 8 * * *' }),
-          timezone: 'UTC', outputPolicy: 'post', authorityMode: 'live_channel_v1',
+          timezone: 'UTC', outputPolicy: 'post', authorityMode: input.direct ? 'live_direct_member_v1' : 'live_channel_v1',
         },
       },
       idempotencyKey: `create:${input.id}`,
     });
+    if (references && destination?.kind === 'direct_thread') {
+      await references.createAgent({ ...AGENT, creatorMembershipId: f.ownerMembershipId });
+      const digest = routineDestinationBindingDigest(saved.id, TEAM, destination);
+      const reference = await references.putAgentScheduleReference({
+        boundRoutineVersion: saved.authorityBindingVersion ?? saved.version, scheduleId: saved.id,
+        agentId: AGENT.id, workspaceId: TEAM, channelId: DM, destinationKind: 'direct_thread',
+        destinationBindingDigest: digest, createdByMembershipId: f.ownerMembershipId, runsAsMembershipId: f.ownerMembershipId,
+        authorityReceiptId: 'receipt_runs_as', requiredConnectionAccountIds: [], state: 'active',
+      });
+      await store.activateDirectRoutine({
+        routineId: saved.id, expectedVersion: saved.version, expectedReferenceRevision: reference.revision, destinationBindingDigest: digest,
+      });
+    }
     const run = await store.createOccurrence({
       runId: input.id, idempotencyKey: `run:${input.id}`, routineId: `routine_${input.id}`, routineVersion: 1,
       scheduledFor: DUE_AT, triggerSource: 'schedule', queuedAt: DUE_AT, deadlineAt: DUE_AT + 60_000,
@@ -313,7 +362,9 @@ async function runOccurrence(f: Fixture, input: {
     );
     return (await store.getRun(run.id))!;
   } finally {
+    references?.close();
     store.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -519,4 +570,144 @@ test('a recorded surface that no longer passes the tools\' rules is left out, an
   assert.equal(run.status, 'succeeded');
   assert.equal(slack.posts.length, 1);
   assert.deepEqual(await f.turnSurfaces('occurrence:rrun_invalid'), []);
+}));
+
+const CHART_ONLY = { [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [[{ kind: 'chart', spec: CHART }]] };
+/** Slack refusing a chart it will not draw, after the local check passed it. */
+const refuseCharts = (blocks: Array<Record<string, unknown>>) =>
+  blocks.some((block) => block.type === 'data_visualization') ? 'invalid_blocks' : undefined;
+const blockTypes = (post: SlackPost) => post.blocks.map((block) => block.type);
+
+test('a post Slack refuses for its blocks posts once more as its text alone, and records no surface for what it refused', async () => withFixture(async (f) => {
+  const slack = routineSlack({ refuseBlocks: refuseCharts });
+  const run = await runOccurrence(f, { id: 'rrun_chart_refused', slack, data: { ...result('succeeded'), ...CHART_ONLY } });
+  assert.equal(run.status, 'succeeded', 'the result still reaches the Channel');
+  assert.equal(run.deliveryStatus, 'delivered');
+  assert.equal(slack.refusedBlocks.length, 1);
+  assert.ok(slack.refusedBlocks[0]!.includes('data_visualization'), 'Slack refused the post that carried the chart');
+  assert.equal(slack.posts.length, 1);
+  const [post] = slack.posts as [SlackPost];
+  assert.deepEqual(blockTypes(post), ['markdown', 'context'], 'the post as a scheduled post was before it carried components');
+  assert.equal(post.text, MESSAGE);
+  assert.equal(run.deliveryMessageTs, post.ts, 'the receipt is the post that stands');
+  assert.deepEqual(await f.turnSurfaces('occurrence:rrun_chart_refused'), []);
+  assert.equal(await f.stores.config.getAgentThreadRoute(TEAM, CHANNEL, post.ts), undefined);
+
+  // A question under it was never refused: it still posts, under the text.
+  const asking = routineSlack({ refuseBlocks: refuseCharts });
+  await runOccurrence(f, {
+    id: 'rrun_chart_question', slack: asking,
+    data: { ...result('succeeded'), ...CHART_ONLY, [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [QUESTION] },
+  });
+  assert.equal(asking.posts.length, 2);
+  const [text, card] = asking.posts as [SlackPost, SlackPost];
+  assert.deepEqual(blockTypes(text), ['markdown', 'context']);
+  assert.equal(card.thread_ts, text.ts);
+  assert.equal(questionBlocks(card).length, 1);
+  const surfaces = await f.turnSurfaces('occurrence:rrun_chart_question');
+  assert.deepEqual(surfaces.map(({ spec }) => spec.kind), ['question'], 'the chart Slack refused has no surface');
+  assert.equal(surfaces[0]?.messageTs, card.ts);
+  await f.click(surfaces[0]!);
+  assert.equal(f.jobs.length, 1, 'the question is answered as any is');
+  assert.equal(f.jobs[0]!.turn.threadTs, text.ts);
+}));
+
+test('a post refused again as text alone fails as an unconfirmed delivery, as before; a post with nothing to leave out is not posted again', async () => withFixture(async (f) => {
+  // Slack refuses every post of the result, and takes the notice that follows.
+  const refuseResult = (blocks: Array<Record<string, unknown>>) => JSON.stringify(blocks).includes('Spend reached') ? 'invalid_blocks' : undefined;
+  const twice = routineSlack({ refuseBlocks: refuseResult });
+  const run = await runOccurrence(f, { id: 'rrun_refused_twice', slack: twice, data: { ...result('succeeded'), ...CHART_ONLY } });
+  assert.equal(run.status, 'failed');
+  assert.equal(run.failureClass, 'delivery_unknown');
+  assert.equal(run.deliveryStatus, 'unknown');
+  assert.deepEqual(twice.refusedBlocks.map((types) => types.includes('data_visualization')), [true, false],
+    'the post, then its text alone, and never a third');
+  assert.deepEqual(twice.posts.map(({ text }) => text), [CHANNEL_ROUTINE_UNKNOWN_OUTCOME_NOTICE],
+    'the schedule pauses and the Channel is told, as for any unconfirmed delivery');
+  assert.deepEqual(await f.turnSurfaces('occurrence:rrun_refused_twice'), []);
+
+  const plain = routineSlack({ refuseBlocks: refuseResult });
+  const once = await runOccurrence(f, {
+    id: 'rrun_refused_plain', slack: plain, data: { ...result('succeeded'), [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [QUESTION] },
+  });
+  assert.equal(once.failureClass, 'delivery_unknown');
+  assert.equal(plain.refusedBlocks.length, 1, 'its question rides under it, not in it, so the post is already its text');
+}));
+
+const fieldState = (surfaceId: string, index: number, value: SlackUiStateValue) =>
+  ({ [formFieldBlockId(surfaceId, index)]: { [formFieldActionId(index)]: value } });
+const FORM = {
+  kind: 'form',
+  form: {
+    title: 'Budget change', answerFrom: 'requester',
+    fields: [
+      { key: 'budget', label: 'New daily budget', type: 'choice', options: ['$110', '$120'], required: true },
+      { key: 'note', label: 'Note', type: 'text' },
+    ],
+  },
+};
+
+test('a scheduled form answers only the runs-as member: another member\'s Submit is refused, theirs is a live turn with its values', async () => withFixture(async (f) => {
+  const slack = routineSlack();
+  await runOccurrence(f, { id: 'rrun_form', slack, data: { ...result('succeeded'), [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [FORM] } });
+  assert.equal(slack.posts.length, 2);
+  const [post, card] = slack.posts as [SlackPost, SlackPost];
+  assert.equal(card.thread_ts, post.ts);
+  assert.ok(blockTypes(card).includes('input'), 'the form is in the message');
+  const surface = (await f.surface(uiSurfaceId('occurrence:rrun_form', INTERACTIVE_SURFACE_SLOT)))!;
+  assert.equal(surface.spec.kind, 'form');
+  assert.equal(surface.requesterUserId, RUNS_AS);
+  assert.equal(surface.messageTs, card.ts);
+
+  const submit = {
+    actionId: uiActionId('ui', 'form_submit', 0), blockId: uiBlockId('ui', surface.id, 20), value: uiValue(surface.id, 0),
+    state: {
+      ...fieldState(surface.id, 0, { type: 'static_select', selected: [uiValue(surface.id, 1)] }),
+      ...fieldState(surface.id, 1, { type: 'plain_text_input', value: 'Sale week' }),
+    },
+  };
+  await f.click(surface, { ...submit, userId: OTHER });
+  assert.equal(f.jobs.length, 0);
+  assert.match(f.ephemerals().at(-1)!, /Only <@U1> can answer this/);
+  assert.equal((await f.surface(surface.id))?.status, 'open');
+
+  await f.click(surface, submit);
+  assert.equal(f.jobs.length, 1);
+  const { assignment, turn } = f.jobs[0]!;
+  assert.equal(assignment.agentId, AGENT.id);
+  assert.equal(turn.userId, RUNS_AS);
+  assert.equal(turn.threadTs, post.ts);
+  assert.equal(turn.uiResponse?.kind, 'form');
+  assert.deepEqual(JSON.parse(turn.uiResponse!.values![0]!), { budget: '$120', note: 'Sale week' });
+  assert.match(turn.text, /^Submitted the form "Budget change" \(form [a-f0-9]{8}\):\n- New daily budget: \$120\n- Note: Sale week$/);
+  assert.equal((await f.surface(surface.id))?.status, 'resolved');
+}));
+
+test('a DM schedule posts its question in its DM thread, and a click there is a live turn for the Agent', async () => withFixture(async (f) => {
+  // Saving a DM schedule gives its thread to the Agent.
+  await f.stores.config.putAgentThreadRoute({
+    workspaceId: TEAM, channelId: DM, threadTs: DM_THREAD, agentId: AGENT.id, agentGeneration: AGENT.revision, ownerIncarnation: 1,
+  }, 0);
+  const slack = routineSlack();
+  const run = await runOccurrence(f, { id: 'rrun_dm', slack, direct: true, data: { ...result('succeeded'), [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [QUESTION] } });
+  assert.equal(run.status, 'succeeded');
+  assert.equal(slack.posts.length, 2);
+  const [post, card] = slack.posts as [SlackPost, SlackPost];
+  assert.deepEqual([post.channel, post.thread_ts], [DM, DM_THREAD]);
+  assert.deepEqual([card.channel, card.thread_ts], [DM, DM_THREAD], 'the question sits in the same DM thread');
+  const surface = (await f.surface(uiSurfaceId('occurrence:rrun_dm', INTERACTIVE_SURFACE_SLOT)))!;
+  assert.equal(surface.conversationKind, 'im');
+  assert.equal(surface.channelId, DM);
+  assert.equal(surface.threadTs, DM_THREAD);
+  assert.equal(surface.requesterUserId, RUNS_AS);
+
+  await f.click(surface, { channelId: DM });
+  assert.equal(f.jobs.length, 1, 'the click is admitted');
+  const { assignment, turn } = f.jobs[0]!;
+  assert.equal(assignment.agentId, AGENT.id);
+  assert.equal(turn.userId, RUNS_AS);
+  assert.equal(turn.channelId, DM);
+  assert.equal(turn.threadTs, DM_THREAD);
+  assert.deepEqual(turn.uiResponse, { surfaceId: surface.id, namespace: 'ui', kind: 'question', choice: 0, values: ['0'] });
+  assert.equal((await f.surface(surface.id))?.status, 'resolved');
 }));

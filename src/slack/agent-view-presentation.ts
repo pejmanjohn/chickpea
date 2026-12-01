@@ -3435,7 +3435,7 @@ const DEFINITE_CONTENT_REJECTION_ERRORS = new Set([
 ]);
 
 /** Slack refused the content itself; the same request can never succeed. */
-function definiteContentRejection(error: unknown): boolean {
+export function definiteContentRejection(error: unknown): boolean {
   return slackEffectOutcome(error) === 'failed' &&
     DEFINITE_CONTENT_REJECTION_ERRORS.has(safeSlackErrorCode(error));
 }

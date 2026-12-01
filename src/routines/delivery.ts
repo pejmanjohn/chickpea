@@ -48,6 +48,8 @@ import {
   type RenderedSlackReplyExtras,
 } from '../slack/reply-continuations.ts';
 import { surfaceMessenger, type UiSurfaceMessenger } from '../slack/ui/host-surfaces.ts';
+import { isDisplaySurface } from '../slack/ui/surface.ts';
+import { definiteContentRejection } from '../slack/agent-view-presentation.ts';
 import type { RoutinePostComponents } from './post-components.ts';
 
 const ROUTINE_SLACK_TIMEOUT_MS = 10_000;
@@ -147,7 +149,8 @@ export async function drainRoutinePauseNotices(
 
 /**
  * One at-most-once Slack delivery of a routine result. Ambiguous transport
- * failures are never retried. Privately completed files for this destination
+ * failures are never retried; a post whose components Slack refuses for good
+ * posts once more as its text alone. Privately completed files for this destination
  * appear through labeled permalinks in the same customized result message.
  */
 export async function deliverRoutineResult(
@@ -200,19 +203,25 @@ export async function deliverRoutineResult(
     // As a reply's record does: the note on a file Slack did not take, and the files it shares.
     recordedPost: { text: canonicalSlackReplyText(message, 'markdown'), ...recordedArtifactFiles(completedFiles) },
     unfurlArtifacts: completedFiles.length > 0,
+    ...(completedFiles.length === 0 && post?.extras ? { textOnly: renderRoutineDelivery(message, footer) } : {}),
     ...(post?.surfaces.length && surfaceState
       ? {
-          afterDelivered: async (posted: RoutinePosted) => (await import('./post-components.ts')).recordRoutinePostSurfaces({
-            state: surfaceState(),
-            ...(input.threadRecord ? { routes: input.threadRecord } : {}),
-            run: input.run,
-            routine: input.routine,
-            agent: posted.access.config.agent,
-            surfaces: post.surfaces,
-            messageTs: posted.messageTs,
-            messenger: (threadTs) => routineSurfaceMessenger(posted, input.routine.channelId, threadTs),
-            answerText: message,
-          }),
+          afterDelivered: async (posted: RoutinePosted) => {
+            // A post Slack refused carried the display components; what posts under it still stands.
+            const surfaces = posted.textOnly ? post.surfaces.filter(({ spec }) => !isDisplaySurface(spec)) : post.surfaces;
+            if (!surfaces.length) return;
+            await (await import('./post-components.ts')).recordRoutinePostSurfaces({
+              state: surfaceState(),
+              ...(input.threadRecord ? { routes: input.threadRecord } : {}),
+              run: input.run,
+              routine: input.routine,
+              agent: posted.access.config.agent,
+              surfaces,
+              messageTs: posted.messageTs,
+              messenger: (threadTs) => routineSurfaceMessenger(posted, input.routine.channelId, threadTs),
+              answerText: message,
+            });
+          },
         }
       : {}),
   }, rendered, client);
@@ -331,6 +340,11 @@ export interface ClaimedRoutineMessageInput {
   workLifecycle?: ShadowWorkLifecycle;
   /** Fresh access, for one more post when the Agent's own bot is no longer there. */
   respeak?: () => Promise<RoutineRuntimeAccess>;
+  /**
+   * The post without its components, sent once in its place when Slack
+   * refuses its content for good, as a live reply recovers.
+   */
+  textOnly?: RenderedSlackMessage;
   /** Once Slack confirmed the post and its receipt is kept. It must not throw: the post stands. */
   afterDelivered?: (posted: RoutinePosted) => Promise<void>;
   now?: () => number;
@@ -342,6 +356,8 @@ export interface RoutinePosted {
   messageTs: string;
   client: WebClient;
   access: RoutineRuntimeAccess;
+  /** Slack refused the post's content, so its text alone was posted in its place. */
+  textOnly: boolean;
 }
 
 /** The client a routine posts with: its access's own, or one for its bot token. */
@@ -386,10 +402,12 @@ async function postClaimedRoutineMessage(
   claimedAt: number,
 ): Promise<RoutineDeliveryReceipt> {
   const now = input.now ?? Date.now;
+  let content = message;
+  let textOnly = input.textOnly;
   const payloadFor = (access: RoutineRuntimeAccess) => ({
     channel: input.routine.channelId,
     ...(input.routine.destination.threadTs ? { thread_ts: input.routine.destination.threadTs } : {}),
-    ...(typeof message === 'string' ? { text: message } : message),
+    ...(typeof content === 'string' ? { text: content } : content),
     ...routinePersona(access),
     unfurl_links: input.unfurlArtifacts === true,
     unfurl_media: input.unfurlArtifacts === true,
@@ -433,6 +451,13 @@ async function postClaimedRoutineMessage(
           continue;
         }
       }
+      if (textOnly && definiteContentRejection(error)) {
+        // Nothing was posted, so the text alone goes once under the same claim.
+        content = textOnly;
+        textOnly = undefined;
+        payload = payloadFor(postedAs);
+        continue;
+      }
       const retryAfterMs = slackRateLimitRetryAfterMs(error);
       if (retryAfterMs !== undefined &&
           rateLimitRetries < ROUTINE_LIMITS.deliveryRateLimitMaxRetries &&
@@ -474,7 +499,7 @@ async function postClaimedRoutineMessage(
       channelId, messageTs, text: input.approvedOutput, ...input.recordedPost,
     });
   }
-  await input.afterDelivered?.({ messageTs, client: poster, access: postedAs });
+  await input.afterDelivered?.({ messageTs, client: poster, access: postedAs, textOnly: content !== message });
   return receipt;
 }
 
