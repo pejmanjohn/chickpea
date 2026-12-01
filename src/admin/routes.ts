@@ -9503,12 +9503,45 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     const parsed = v.safeParse(v.object({
       expectedRevision: v.pipe(v.number(), v.integer(), v.minValue(1)),
       credential: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(32_768)),
+      // Replace key only: the read endpoint to check a new API key at, when the stored check can't tell.
+      checkPath: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(2_048), v.regex(/^\/(?!\/)\S*$/))),
     }), await readJson(c.req));
     if (!parsed.success) return invalidRequest(c);
     try {
       const agentId = c.req.param('agentId');
       const connectionAccountId = c.req.param('connectionAccountId');
-      const { principal, account } = await managedConnectionAccount(c, agentId, connectionAccountId);
+      const { principal, account, binding } = await managedConnectionAccount(c, agentId, connectionAccountId);
+      // Replace key: a connection that already works keeps its key unless the new one passes its check.
+      const replacement = account.lifecycle === 'ready' ? await import('./connection-key-replacement.ts') : undefined;
+      if (binding && replacement?.replacesConnectionKey(account)) {
+        const { checkPath } = parsed.output;
+        if (account.revision !== parsed.output.expectedRevision) {
+          throw new ConnectionAccountRevisionConflictError(account.id, parsed.output.expectedRevision, account.revision);
+        }
+        const telemetry = productTelemetry(c);
+        const replaced = await replacement.replaceConnectionKey({
+          stores: {
+            config: store(c),
+            settings: settings(c),
+            platformEnv: c.env as PlatformEnv | undefined,
+            ...(telemetry ? { productTelemetry: telemetry } : {}),
+          },
+          account,
+          binding,
+          credential: parsed.output.credential,
+          ...(checkPath === undefined ? {} : { checkPath }),
+          ...(options.connectionCheck ? { connectionCheck: options.connectionCheck } : {}),
+          discoverMcp,
+        });
+        if (!replaced.replaced) {
+          return c.json({
+            error: 'key_not_replaced',
+            message: `${replaced.reason.summary} ${replacement.CURRENT_KEY_KEPT}`,
+            reason: replaced.reason.code,
+          }, 422);
+        }
+        return c.json({ account: toConnectionAccountView(replaced.account) });
+      }
       if (account.policy.kind === 'api' && (account.policy.authMode ?? 'credential') === 'credential') {
         const check = await checkConnection(
           { kind: 'api', connection: account.policy, credential: parsed.output.credential },

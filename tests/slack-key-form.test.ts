@@ -12,7 +12,7 @@ import { WorkspaceManagementService } from '../src/management/service.ts';
 import type { ManagementApplyResult } from '../src/management/types.ts';
 import { deliverHostKeyCard, keyFormReceiptNow, saveKeyFromForm, type KeyFormContext } from '../src/slack/key-form.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
-import { isKeyCard, KEY_FIELD_ACTION_ID, keyFieldBlockId } from '../src/slack/ui/key-card.ts';
+import { isKeyCard, KEY_FIELD_ACTION_ID, keyFieldBlockId, keyModalView, renderKeyCard } from '../src/slack/ui/key-card.ts';
 import type { UiSurfaceRecord } from '../src/slack/ui/surface.ts';
 import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
 import { DoSqlStateDb } from '../src/state/do-state-db.ts';
@@ -534,6 +534,116 @@ test('names the model chose reach Slack escaped in the form\'s private notice an
     });
     assert.equal(notices.at(-1), 'That key wasn\'t saved. Try again, or ask Ops &lt;!channel&gt; for help.');
   });
+});
+
+const WORKING_KEY = ['sk', 'keyform', '0a1b2c3d4e5f6a7b'].join('-');
+
+/** A Tasks API connection that already works with WORKING_KEY, and a schedule that needs it. */
+async function workingConnection(stores: Stores) {
+  const fixture = await keyedAgent(stores, 'api.tasks.example', { method: 'GET', path: '/v1/tasks' });
+  const pending = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
+  const ready = await new ConnectionAccountService({ config: stores.config, settings: stores.settings }).setCredentialForAgent({
+    principal: principalOf(fixture.owner), agentId: fixture.agent.id, connectionAccountId: pending.id,
+    expectedRevision: pending.revision, credential: WORKING_KEY,
+  });
+  await stores.config.putAgentScheduleReference({
+    scheduleId: 'schedule_tasks', agentId: fixture.agent.id, workspaceId: 'T1', channelId: 'C_TASKS',
+    destinationKind: 'channel', destinationBindingDigest: null,
+    createdByMembershipId: fixture.owner.membership.id, runsAsMembershipId: fixture.owner.membership.id,
+    authorityReceiptId: 'authority_tasks', requiredConnectionAccountIds: [ready.id], state: 'active',
+  });
+  const now = async () => {
+    const account = (await stores.config.listConnectionAccounts('T1')).find(({ id }) => id === ready.id)!;
+    return {
+      key: await stores.settings.getSetting(connectionAccountSecretSettingKey(account.secretRefId)),
+      lifecycle: account.lifecycle,
+      revision: account.revision,
+      schedule: (await stores.config.getAgentScheduleReference('schedule_tasks'))?.state,
+    };
+  };
+  return { fixture, ready, now };
+}
+
+/** Tasks as it answers once the person made a new key: the working key reads, the new one gets `status`. */
+function tasksAnswering(status: number) {
+  return (request: { headers: Headers }) => request.headers.get('authorization') === `Bearer ${WORKING_KEY}`
+    ? Response.json({ tasks: [] })
+    : Response.json({ message: 'nope' }, { status });
+}
+
+test('request_setup on a working connection asks for a Replace key; a key that fails keeps the old one, a working one replaces it', async () => {
+  await withDirectSlackInstall({}, async ({ stores }) => {
+    const { fixture, now } = await workingConnection(stores);
+    const before = await now();
+    const { setupOperationId, instruction } = await fixture.requestSetup('D1', 'im');
+    assert.match(instruction ?? '', /^Chickpea posts a Replace key button under your reply/);
+    assert.match(instruction ?? '', /keeps its current key until the new one passes Chickpea's check/);
+    assert.equal((await stores.management.getSetup(setupOperationId!))?.target.replacement, true);
+
+    const card = await postCard(stores, fixture);
+    assert.ok(isKeyCard(card));
+    assert.equal(card.spec.rows[0]!.replaces, true);
+    const shown = JSON.stringify(renderKeyCard(card, card.spec));
+    assert.match(shown, /\*Tasks\* needs a new API key/);
+    assert.match(shown, /"text":"Replace key"/);
+    const modal = JSON.stringify(keyModalView({
+      card, row: card.spec.rows[0]!,
+      target: { binding: 'v1:x', valuePrefix: 'Bearer ', ownerKind: 'team', destinations: ['https://api.tasks.example/v1'] },
+    }));
+    assert.match(modal, /"title":\{"type":"plain_text","text":"Replace API key"/);
+    assert.match(modal, /Chickpea checks the new key before it replaces the current one\. If the check fails, nothing changes\./);
+
+    const { context, updates, woken } = formContext(stores);
+    const submitted = await formSubmission(stores, card, setupOperationId!);
+    await withConnectionNetwork(tasksAnswering(401), async (requests) => {
+      await saveKeyFromForm(context, submitted);
+      assert.deepEqual(requests.map(({ url }) => url), ['https://api.tasks.example/v1/tasks'], 'the stored check');
+    });
+    assert.deepEqual(await now(), before, 'a rejected key changes nothing: the old key, the connection and its schedule');
+    const rejected = await surface(stores, card.id);
+    assert.ok(isKeyCard(rejected));
+    assert.deepEqual(rejected.spec.rows[0]!.state, { is: 'rejected', kept: true });
+    assert.match(updates.at(-1)!.blocks, /rejected that key, so it wasn't saved\. The current key is still in use\..*"Try again"/);
+    assert.match(woken[0]!.wake.note, /and nothing was saved: the connection keeps its current key\. Chickpea checked it/);
+    assert.equal(woken[0]!.notice, 'api.tasks.example rejected the key for Tasks, so it wasn\'t saved. The current key is still in use.');
+
+    await withConnectionNetwork((request) => request.headers.get('authorization') === `Bearer ${KEY}`
+      ? Response.json({ tasks: [] }) : Response.json({ message: 'nope' }, { status: 401 }), async () => {
+      await saveKeyFromForm(context, submitted);
+    });
+    const after = await now();
+    assert.deepEqual([after.key, after.lifecycle, after.schedule], [KEY, 'ready', 'active'], 'Try again with a working key replaces it');
+    const replaced = await surface(stores, card.id);
+    assert.ok(isKeyCard(replaced));
+    assert.deepEqual(replaced.spec.rows[0]!.state, { is: 'added' });
+    assert.match(updates.at(-1)!.blocks, /:white_check_mark: <@U1> replaced the \*Tasks\* key\./);
+    assert.ok(!JSON.stringify({ woken, updates }).includes(KEY) && !JSON.stringify({ woken, updates }).includes(WORKING_KEY));
+  });
+});
+
+test('a replacement form key the check cannot confirm keeps the old key and its schedule, and closes the form', async () => {
+  for (const status of [403, 404, 429, 500]) {
+    await withDirectSlackInstall({}, async ({ stores }) => {
+      const { fixture, now } = await workingConnection(stores);
+      const before = await now();
+      const { setupOperationId } = await fixture.requestSetup('D1', 'im');
+      const card = await postCard(stores, fixture);
+      const { context, updates, woken } = formContext(stores);
+      await withConnectionNetwork(tasksAnswering(status), async () => {
+        await saveKeyFromForm(context, await formSubmission(stores, card, setupOperationId!));
+      });
+      assert.deepEqual(await now(), before, `a ${status} replaces nothing, where a key for a new connection would save`);
+      const settled = await surface(stores, card.id);
+      assert.ok(isKeyCard(settled));
+      assert.deepEqual(settled.spec.rows[0]!.state, { is: 'unconfirmed', kept: true }, String(status));
+      assert.match(updates.at(-1)!.text, /didn't confirm that key, so it wasn't saved\. The current key is still in use\./);
+      const { note } = woken[0]!.wake;
+      assert.match(note, new RegExp(`one request to api\\.tasks\\.example and got HTTP ${status}: `));
+      assert.match(note, /so nothing was saved: the connection keeps its current key, and the form is closed\./);
+      assert.doesNotMatch(note, /base path/, 'the check ran at the stored read path');
+      assert.match(note, /Chickpea then posts a new Replace key button/);
+    });
+  }
 });
 
 test('a form key still saves after an unrelated Agent edit', async () => {

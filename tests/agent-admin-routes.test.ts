@@ -71,7 +71,7 @@ import type {
 } from '../src/slack/transport/types.ts';
 import { SlackTransportError } from '../src/slack/transport/types.ts';
 import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
-import { withConnectionNetwork } from './helpers/connection-network.ts';
+import { withConnectionNetwork, type StubbedRequest } from './helpers/connection-network.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 import { defaultAgentAvatarPng } from '../src/slack/agent-presence/default-avatar-pool.ts';
 import { generateCredentialKeyring } from '../src/slack/credential-keyring.ts';
@@ -7089,8 +7089,9 @@ test('Admin refuses a custom API connection whose token the API rejects, and sav
     );
     assert.equal(replaced.status, 422);
     assert.deepEqual(await replaced.json(), {
-      error: 'key_rejected',
-      message: 'reports.example.com rejected this token. Check the token, then save again.',
+      error: 'key_not_replaced',
+      message: 'reports.example.com rejected this key. Your current key is still in use.',
+      reason: 'key_rejected',
     });
     assert.equal(await resolveConnectionAccountSecret(account!, undefined, fixture.settings), 'sk-limited',
       'a rejected replacement keeps the saved token');
@@ -8184,7 +8185,7 @@ async function storedAccount(fixture: ReturnType<typeof harness>, accountId: str
 
 for (const policy of [keyedApiPolicy, keyedMcpPolicy]) {
   test(`Admin saves the key a pending ${policy.kind === 'api' ? 'API credential' : 'MCP bearer'} account waits for`, async () => {
-    const fixture = harness();
+    const fixture = harness(undefined, { discoverMcp: async () => ({ tools: [{ name: 'search' }] }) });
     try {
       await seedKeyAgent(fixture);
       const pending = await createKeyAccount(fixture, policy);
@@ -8207,10 +8208,11 @@ for (const policy of [keyedApiPolicy, keyedMcpPolicy]) {
       assert.equal((await storedAccount(fixture, pending.id)).lifecycle, 'ready');
       assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-live');
 
-      const again = await putAccountKey(fixture.app, pending.id, account.revision as number, 'sk-replaced');
-      assert.equal(again.status, 409, 'a ready account is refused');
-      assert.equal((await again.json() as { error: string }).error, 'credential_entry_unavailable');
-      assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-live');
+      const again = await withConnectionNetwork((request) => request.headers.get('authorization') === 'Bearer sk-replaced'
+        ? Response.json({}) : Response.json({}, { status: 401 }), async () =>
+        putAccountKey(fixture.app, pending.id, account.revision as number, 'sk-replaced'));
+      assert.equal(again.status, 200, 'a ready account takes a key that passes its check');
+      assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-replaced');
     } finally {
       fixture.store.close();
       fixture.settings.close();
@@ -8218,7 +8220,210 @@ for (const policy of [keyedApiPolicy, keyedMcpPolicy]) {
   });
 }
 
-test('Admin refuses a key for OAuth, keyless, ready and disconnected accounts', async () => {
+/** A schedule that needs the account, active while the account is ready. */
+async function scheduleNeeding(fixture: ReturnType<typeof harness>, accountId: string): Promise<() => Promise<string | undefined>> {
+  await fixture.store.putAgentScheduleReference({
+    scheduleId: 'schedule_billing', agentId: 'agent_support', workspaceId: 'T_TEST', channelId: 'C_BILLING',
+    destinationKind: 'channel', destinationBindingDigest: null,
+    createdByMembershipId: keyOwner.membershipId, runsAsMembershipId: keyOwner.membershipId,
+    authorityReceiptId: 'authority_billing', requiredConnectionAccountIds: [accountId], state: 'active',
+  });
+  return async () => (await fixture.store.getAgentScheduleReference('schedule_billing'))?.state;
+}
+
+test('Admin replaces a working API key only once the new key answers 2xx, and a failing key changes nothing', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const working = await createKeyAccount(fixture, { ...keyedApiPolicy, checkRequest: { method: 'GET', path: '/v1/invoices' } },
+      { credential: 'sk-old' });
+    assert.equal(working.lifecycle, 'ready');
+    const schedule = await scheduleNeeding(fixture, working.id);
+    // The service reads with the old key and the new one, and refuses every other key's request.
+    const billing = (request: StubbedRequest) => ['Bearer sk-old', 'Bearer sk-new'].includes(request.headers.get('authorization') ?? '')
+      ? Response.json({ invoices: [] })
+      : Response.json({ message: 'missing scope' }, { status: 403 });
+
+    for (const [credential, reason, message] of [
+      ['sk-limited', 'not_permitted', /^billing\.example\.test refused this key's request\. .*Your current key is still in use\.$/],
+    ] as const) {
+      const refused = await withConnectionNetwork(billing, async (requests) => {
+        const response = await putAccountKey(fixture.app, working.id, working.revision, credential);
+        assert.deepEqual(requests.map(({ url, headers }) => [url, headers.get('authorization')]),
+          [['https://billing.example.test/v1/invoices', `Bearer ${credential}`]], 'one check, at the stored read path');
+        return response;
+      });
+      assert.equal(refused.status, 422);
+      const body = await refused.json() as { error: string; message: string; reason: string };
+      assert.deepEqual([body.error, body.reason], ['key_not_replaced', reason]);
+      assert.match(body.message, message);
+      assert.equal(JSON.stringify(body).includes(credential), false, 'the key is never echoed');
+      assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-old');
+      assert.deepEqual(await storedAccount(fixture, working.id), working, 'the account is unchanged');
+      assert.equal(await schedule(), 'active', 'its schedule never paused');
+    }
+
+    const stale = await withConnectionNetwork(billing, async (requests) => {
+      const response = await putAccountKey(fixture.app, working.id, working.revision + 1, 'sk-new');
+      assert.deepEqual(requests, [], 'a stale revision sends nothing');
+      return response;
+    });
+    assert.equal(stale.status, 409);
+    assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-old');
+
+    const replaced = await withConnectionNetwork(billing, async () => putAccountKey(fixture.app, working.id, working.revision, 'sk-new'));
+    const text = await replaced.text();
+    assert.equal(replaced.status, 200, text);
+    assert.equal(text.includes('sk-new'), false);
+    const after = await storedAccount(fixture, working.id);
+    assert.deepEqual([after.lifecycle, after.revision], ['ready', working.revision + 1]);
+    assert.deepEqual(after.policy, working.policy, 'the connection is the same one');
+    assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-new');
+    assert.equal(await schedule(), 'active');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+// Defects caught: a named address outside the connection, or one holding the key, got the key sent to it;
+// a named address that answered 2xx was not stored, so the next check went back to the bare base URL.
+test('Admin checks a new API key at the address the person names, only inside the connection, and keeps it as the check', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    // As Admin's create route stores it: the check is a GET of the base URL, where this API has nothing.
+    const working = await createKeyAccount(fixture, { ...keyedApiPolicy, checkRequest: { method: 'GET', path: '/v1' } },
+      { credential: 'sk-old' });
+    const schedule = await scheduleNeeding(fixture, working.id);
+    const billing = (request: StubbedRequest) => {
+      if (new URL(request.url).pathname !== '/v1/invoices') return Response.json({}, { status: 404 });
+      return request.headers.get('authorization') === 'Bearer sk-new'
+        ? Response.json({ invoices: [] })
+        : Response.json({ message: 'missing scope' }, { status: 403 });
+    };
+    const put = (credential: string, checkPath?: string) => withConnectionNetwork(billing, async (requests) => {
+      const response = await fixture.app.request(`http://localhost/admin/api/agents/agent_support/connections/${working.id}/credential`, {
+        method: 'PUT', headers: auth(),
+        body: JSON.stringify({ expectedRevision: working.revision, credential, ...(checkPath === undefined ? {} : { checkPath }) }),
+      });
+      return { response, sent: requests.map(({ url }) => url) };
+    });
+    const unchanged = async (label: string) => {
+      assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-old', `${label}: the old key stays`);
+      assert.deepEqual(await storedAccount(fixture, working.id), working, `${label}: the account is unchanged`);
+      assert.equal(await schedule(), 'active', `${label}: its schedule never paused`);
+    };
+
+    const bare = await put('sk-new');
+    assert.equal(bare.response.status, 422);
+    assert.equal((await bare.response.json() as { reason: string }).reason, 'path_not_found', 'the editor asks for an address on this reason');
+    assert.deepEqual(bare.sent, ['https://billing.example.test/v1']);
+    await unchanged('nothing at the stored check');
+
+    for (const [label, checkPath, status] of [
+      ['outside the connection', '/v2/invoices', 422],
+      ['holding the key', '/v1/invoices?key=sk-new', 422],
+      ['another host', 'https://elsewhere.example.test/v1/invoices', 400],
+      ['another host, scheme-relative', '//elsewhere.example.test/v1/invoices', 400],
+    ] as const) {
+      const refused = await put('sk-new', checkPath);
+      assert.equal(refused.response.status, status, label);
+      assert.deepEqual(refused.sent, [], `${label}: the key is sent nowhere`);
+      const body = await refused.response.text();
+      assert.equal(body.includes('sk-new'), false, `${label}: the key is never echoed`);
+      if (status === 422) assert.match(body, /Chickpea didn't send .*Your current key is still in use\./, label);
+      await unchanged(label);
+    }
+
+    const limited = await put('sk-limited', '/v1/invoices');
+    assert.equal(limited.response.status, 422);
+    assert.equal((await limited.response.json() as { reason: string }).reason, 'not_permitted');
+    assert.deepEqual(limited.sent, ['https://billing.example.test/v1/invoices']);
+    await unchanged('a key the named address refuses');
+
+    const replaced = await put('sk-new', '/v1/invoices');
+    assert.equal(replaced.response.status, 200, await replaced.response.clone().text());
+    assert.deepEqual(replaced.sent, ['https://billing.example.test/v1/invoices', 'https://billing.example.test/v1/invoices'],
+      'at the named address: the new key, then a key that cannot work, which it refuses');
+    const after = await storedAccount(fixture, working.id);
+    assert.equal(after.lifecycle, 'ready');
+    assert.deepEqual(after.policy, { ...working.policy, checkRequest: { method: 'GET', path: '/v1/invoices' } },
+      'the address that showed the key works is the connection\'s check from now on');
+    assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-new');
+    assert.equal(await schedule(), 'active');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+// Defect caught (security review): the secret was written before the fenced account write, so a replacement that
+// lost a race answered "This connection changed" with the new key already in the slot and the old one gone.
+test('Admin\'s replacement that loses a race to another write leaves the old key in place', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const working = await createKeyAccount(fixture, { ...keyedApiPolicy, checkRequest: { method: 'GET', path: '/v1/invoices' } },
+      { credential: 'sk-old' });
+    const raced = await withConnectionNetwork(async () => {
+      // Another write lands while the new key's check is out: a rename, which changes nothing the key reaches.
+      const current = await storedAccount(fixture, working.id);
+      await fixture.store.putConnectionAccount({ ...current, label: 'Billing (renamed)' }, current.revision);
+      return Response.json({ invoices: [] });
+    }, async () => putAccountKey(fixture.app, working.id, working.revision, 'sk-new'));
+    assert.equal(raced.status, 409, await raced.clone().text());
+    assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-old',
+      'the answer says nothing changed, and nothing did');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin replaces a working MCP key only once the server lists its tools with it, and keeps the old key otherwise', async () => {
+  const sent: string[] = [];
+  const fixture = harness(undefined, {
+    discoverMcp: async ({ headers }) => {
+      const authorization = headers.authorization ?? headers.Authorization;
+      sent.push(String(authorization));
+      if (authorization !== 'Bearer sk-new') throw Object.assign(new Error('Unauthorized'), { code: 401 });
+      return { tools: [{ name: 'search' }, { name: 'create_issue', readOnlyHint: false }] };
+    },
+  });
+  try {
+    await seedKeyAgent(fixture);
+    const working = await createKeyAccount(fixture, {
+      ...keyedMcpPolicy, discoveredTools: [{ name: 'search' }], allowedTools: ['search'],
+    }, { credential: 'sk-old' });
+    const schedule = await scheduleNeeding(fixture, working.id);
+
+    const refused = await putAccountKey(fixture.app, working.id, working.revision, 'sk-wrong');
+    assert.equal(refused.status, 422);
+    const body = await refused.json() as { error: string; message: string; reason: string };
+    assert.deepEqual([body.error, body.reason], ['key_not_replaced', 'key_rejected']);
+    assert.match(body.message, /Your current key is still in use\.$/);
+    assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-old');
+    assert.deepEqual(await storedAccount(fixture, working.id), working);
+    assert.equal(await schedule(), 'active');
+
+    const replaced = await putAccountKey(fixture.app, working.id, working.revision, 'sk-new');
+    assert.equal(replaced.status, 200, await replaced.clone().text());
+    assert.deepEqual(sent, ['Bearer sk-wrong', 'Bearer sk-new'], 'only the server sees each key');
+    const after = await storedAccount(fixture, working.id);
+    assert.equal(after.lifecycle, 'ready');
+    assert.ok(after.policy.kind === 'mcp');
+    assert.deepEqual(after.policy.discoveredTools.map(({ name }) => name), ['search', 'create_issue'], 'the new key\'s tools are listed');
+    assert.deepEqual(after.policy.allowedTools, ['search'], 'a new tool waits to be chosen');
+    assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-new');
+    assert.equal(await schedule(), 'active');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin refuses a key for OAuth, keyless and disconnected accounts', async () => {
   const fixture = harness();
   try {
     await seedKeyAgent(fixture);
@@ -8226,7 +8431,10 @@ test('Admin refuses a key for OAuth, keyless, ready and disconnected accounts', 
       ['API OAuth', await createKeyAccount(fixture, { ...keyedApiPolicy, authMode: 'oauth', oauthProvider: 'google' })],
       ['MCP OAuth', await createKeyAccount(fixture, { ...keyedMcpPolicy, authMode: 'oauth' })],
       ['MCP without a credential', await createKeyAccount(fixture, { ...keyedMcpPolicy, authMode: 'none' })],
-      ['ready API', await createKeyAccount(fixture, keyedApiPolicy, { credential: 'sk-existing' })],
+      // Its server lists tools with any key or none, so no check could refuse a wrong replacement.
+      ['ready MCP with an optional key', await createKeyAccount(fixture, {
+        ...keyedMcpPolicy, authMode: 'none', credentialHeaderName: 'x-api-key', credentialOptional: true,
+      }, { credential: 'sk-optional' })],
     ];
     const disconnected = await createKeyAccount(fixture, keyedMcpPolicy);
     const revoked = await fixture.app.request(`http://localhost/admin/api/agents/agent_support/connections/${disconnected.id}`, {

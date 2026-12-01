@@ -5,10 +5,11 @@ import * as v from 'valibot';
 
 import { connectionAccountSecretSettingKey } from '../src/config/connector-secrets.ts';
 import type { SettingsStore } from '../src/config/settings-store.ts';
-import { ConnectionAccountService } from '../src/connections/store.ts';
+import { ConnectionAccountService, demoteConnectionAccount } from '../src/connections/store.ts';
+import { markConnectionAccountReady } from '../src/management/connection-credential.ts';
 import type { IdentityResolution } from '../src/identity/types.ts';
 import type { ManagementApiConnection } from '../src/management/agent-connections.ts';
-import { saveManagedConnectionKey } from '../src/management/discovery.ts';
+import { saveManagedConnectionKey, testManagedConnection } from '../src/management/discovery.ts';
 import { createManagementSetupRoutes } from '../src/management/setup-routes.ts';
 import {
   invokeSlackWorkspaceManagementTool,
@@ -604,7 +605,7 @@ test('a path that holds the key is refused before anything is sent, so the store
   } finally { f.close(); }
 });
 
-test('a key typed with its URLs is checked, saved and makes the connection ready; Slack never replaces it', async () => {
+test('a key typed with its URLs is checked, saved and makes the connection ready; a new key typed alone replaces it', async () => {
   const f = await fixture();
   try {
     await addKeyedConnection(f);
@@ -647,14 +648,232 @@ test('a key typed with its URLs is checked, saved and makes the connection ready
       [`setSetting ${JSON.stringify([connectionAccountSecretSettingKey((await f.account()).secretRefId), KEY])}`],
       'the key is written once, to its secret slot');
 
+    // The working key's URLs were approved with it, so a replacement needs only the key typed.
     const replaced = await withConnectionNetwork(hubspot(OTHER_KEY), async (requests) => {
-      const response = await f.slack('save_connection_key', { ...SAVE, key: OTHER_KEY },
-        `rotated: ${OTHER_KEY} for ${KB_URL}`);
-      assert.equal(requests.length, 0);
+      const response = await f.slack('save_connection_key', { ...SAVE, key: OTHER_KEY }, `rotated it, the new one is ${OTHER_KEY}`);
+      assert.deepEqual(requests.map(({ method, url }) => [method, url]),
+        [['GET', `${KB_URL}/knowledge-bases`], ['GET', `${KB_URL}/knowledge-bases`]],
+        'two GETs inside the connection: the new key, then a key that cannot work, which the API refuses');
+      assert.equal(requests[0]!.headers.get('authorization'), `Bearer ${OTHER_KEY}`);
+      assert.match(requests[1]!.headers.get('authorization') ?? '', /^Bearer chickpea-check-[0-9a-f]{32}$/);
       return response;
     });
-    assert.match(refusal(replaced).message, /already has a saved key, and only Admin can replace it from Slack/);
+    assert.equal(saved(replaced).check.kind, 'ok');
+    assert.equal(await f.savedKey(), OTHER_KEY);
+    assert.equal((await f.account()).lifecycle, 'ready');
+    assert.equal(f.telemetry.length, 1, 'a replaced key is not a new connection');
+    assert.doesNotMatch(JSON.stringify(replaced), new RegExp(OTHER_KEY));
+    assert.match(refusal(await withConnectionNetwork(hubspot(KEY), async () =>
+      f.slack('save_connection_key', { ...SAVE, key: KEY }, 'put the old key back'))).message,
+    /takes only a key the requester typed in their own current message/, 'the key must still be typed');
+
+    // A key typed beside another service's URL is that service's key, so it never goes to this connection.
+    const elsewhere = await withConnectionNetwork(hubspot(KEY), async (requests) => {
+      const response = await f.slack('save_connection_key', { ...SAVE, key: KEY },
+        `set up <https://api.example.com/v1> with the key ${KEY}`);
+      assert.equal(requests.length, 0, 'nothing is sent');
+      return response;
+    });
+    assert.match(refusal(elsewhere).message, /which the requester did not type in the same message as the key/);
+    assert.doesNotMatch(JSON.stringify(elsewhere), new RegExp(KEY));
+    assert.equal(await f.savedKey(), OTHER_KEY);
+  } finally { f.close(); }
+});
+
+const SCHEDULE_ID = 'schedule_kb_digest';
+
+/** A schedule that needs the connection, active while the connection is ready. */
+async function scheduleUsing(f: Fixture, accountId: string): Promise<() => Promise<string | undefined>> {
+  await f.config.putAgentScheduleReference({
+    scheduleId: SCHEDULE_ID, agentId: f.agent.id, workspaceId: f.workspaceId, channelId: 'C_KB',
+    destinationKind: 'channel', destinationBindingDigest: null,
+    createdByMembershipId: f.admin.membership.id, runsAsMembershipId: f.admin.membership.id,
+    authorityReceiptId: 'authority_kb_digest', requiredConnectionAccountIds: [accountId], state: 'active',
+  });
+  return async () => (await f.config.getAgentScheduleReference(SCHEDULE_ID))?.state;
+}
+
+/** HubSpot after the person made a second key that lacks the Knowledge Base scope: the first key still reads. */
+function hubspotWithLimitedKey(request: StubbedRequest): Response {
+  return request.headers.get('authorization') === `Bearer ${OTHER_KEY}`
+    ? Response.json({ category: 'MISSING_SCOPES' }, { status: 403 })
+    : hubspot(KEY)(request);
+}
+
+/** The saved key's check, as a turn sends it. */
+async function checkSavedKey(f: Fixture) {
+  const connectionId = (await f.account()).id;
+  return withConnectionNetwork(hubspotWithLimitedKey, () => testManagedConnection({
+    agentId: f.agent.id,
+    connectionId,
+    actor: { workspaceId: f.workspaceId, actorMembershipId: f.admin.membership.id },
+    config: f.config, identity: f.identity, settings: f.settings,
+    path: `${KB_PATH}/articles`,
+    connectionCheck: { cloudflare: true },
+  }));
+}
+
+test('a replacement key that fails its check keeps the working key and its schedules, and says why', async () => {
+  const f = await fixture();
+  try {
+    await addKeyedConnection(f);
+    await withConnectionNetwork(hubspot(KEY), async () => saved(await f.slack('save_connection_key', SAVE, PASTED)));
+    const before = await f.account();
+    const schedule = await scheduleUsing(f, before.id);
+
+    const response = await withConnectionNetwork(hubspotWithLimitedKey, async () =>
+      f.slack('save_connection_key', { ...SAVE, key: OTHER_KEY }, `here is the new key ${OTHER_KEY}`));
+    const error = refusal(response);
+    assert.equal(error.code, 'key_unconfirmed');
+    assert.match(error.message,
+      /^Nothing was saved: the connection keeps its current key\. https:\/\/api\.hubapi\.com\/\S+ answered HTTP 403\. /);
+    assert.match(error.message, /refused/i, 'the reason sentence follows');
+    assert.match(error.message, /the connection still uses its current key/);
+    assert.match(error.message, /Replace key button/, 'the person gets a private form to try another key');
+    assert.doesNotMatch(JSON.stringify(response), new RegExp(OTHER_KEY));
+
+    assert.equal(await f.savedKey(), KEY, 'the old key is still saved');
+    const after = await f.account();
+    assert.deepEqual([after.lifecycle, after.revision], ['ready', before.revision], 'the connection is untouched');
+    assert.equal(await schedule(), 'active', 'its schedule never paused');
+    assert.equal((await checkSavedKey(f)).kind, 'ok', 'the old key still answers');
+  } finally { f.close(); }
+});
+
+/** Open a setup link as `by` and submit `credential`, with the service answering `respond`. */
+async function submitSetupLink(
+  f: Fixture,
+  link: URL,
+  credential: string,
+  respond: (request: StubbedRequest) => Response,
+  by: IdentityResolution = f.admin,
+): Promise<{ status: number; page: string; reload: () => Promise<string> }> {
+  const setupId = decodeURIComponent(link.pathname.split('/')[2]!);
+  const app = createManagementSetupRoutes({
+    management: f.management,
+    config: f.config,
+    settings: f.settings,
+    identity: f.identity,
+    now: () => Date.now(),
+    authenticatePrincipal: async () => ({
+      userId: by.user.id,
+      membershipId: by.membership.id,
+      organizationId: by.membership.organizationId,
+      role: by.membership.role,
+      authenticatorKind: 'better_auth',
+      credentialId: `session_${by.membership.id}`,
+      correlationId: 'custom-connection-chat',
+      machine: false,
+    }),
+    deliverReceipt: async () => ({ deliveryRef: 'slack:receipt' }),
+    connectionCheck: { cloudflare: true },
+  });
+  const claimed = await app.request(`http://localhost/setup/${setupId}/exchange`, {
+    method: 'POST',
+    headers: { origin: 'http://localhost', 'content-type': 'application/json' },
+    body: JSON.stringify({ capability: link.hash.slice('#setup='.length) }),
+  });
+  assert.equal(claimed.status, 200, await claimed.clone().text());
+  const cookie = claimed.headers.get('set-cookie')!;
+  const shown = await (await app.request(`http://localhost/setup/${setupId}`, { headers: { cookie } })).text();
+  const completed = await withConnectionNetwork(respond, async () =>
+    app.request(`http://localhost/setup/${setupId}/complete`, {
+      method: 'POST',
+      headers: { origin: 'http://localhost', cookie, 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ credential }).toString(),
+    }));
+  return {
+    status: completed.status,
+    page: `${shown}\n${await completed.text()}`,
+    reload: async () => (await app.request(`http://localhost/setup/${setupId}`, { headers: { cookie } })).text(),
+  };
+}
+
+test('request_setup on a working connection gives a Replace key link that checks the new key before it replaces the old one', async () => {
+  const f = await fixture('creator_and_admins', 'mpim');
+  try {
+    await addKeyedConnection(f);
+    await withConnectionNetwork(hubspot(KEY), async () => saved(await f.slack('save_connection_key', SAVE, PASTED)));
+    const before = await f.account();
+    const schedule = await scheduleUsing(f, before.id);
+    const ask = async () => {
+      const outcome = applied(await f.slack('apply_workspace_changes', {
+        idempotencyKey: `replace-${Math.random()}`,
+        operations: [{
+          itemId: 'key', kind: 'request_setup',
+          target: { kind: 'api_connection', agentId: f.agent.id, connectionId: KB_CONNECTION.id, path: `${KB_PATH}/articles` },
+        }],
+      }, 'I rotated the HubSpot key, can you take the new one'));
+      assert.equal(outcome.disposition, 'setup_required', JSON.stringify(outcome));
+      return new URL(String((outcome as { setupUrl?: string }).setupUrl));
+    };
+
+    const first = await ask();
+    assert.equal((await f.management.getSetup(decodeURIComponent(first.pathname.split('/')[2]!)))?.target.replacement, true);
+    const refused = await submitSetupLink(f, first, OTHER_KEY, hubspotWithLimitedKey);
+    assert.equal(refused.status, 422);
+    assert.match(refused.page, /<h1>Replace the HubSpot Knowledge Base key<\/h1>/);
+    assert.match(refused.page, /Chickpea checks the new key before it replaces the current one\. If the check fails, nothing changes\./);
+    assert.match(refused.page, /Your current key is still in use\./);
+    assert.equal(await f.savedKey(), KEY, 'a 403, which a new connection would save unconfirmed, replaces nothing');
+    const kept = await f.account();
+    assert.deepEqual([kept.lifecycle, kept.revision], ['ready', before.revision]);
+    assert.equal(await schedule(), 'active');
+    assert.equal((await checkSavedKey(f)).kind, 'ok', 'the old key still answers');
+    assert.match(await refused.reload(), /Your current key is still in use\./, 'the page says so when it loads again');
+    // Once the key stopped working, a reload no longer says a working key is in use.
+    await demoteConnectionAccount(f.config, await f.account());
+    assert.doesNotMatch(await refused.reload(), /Your current key is still in use/);
+    await markConnectionAccountReady({ config: f.config }, {
+      account: await f.account(),
+      binding: (await f.config.listAgentConnectionBindings(f.agent.id)).find(({ connectionAccountId }) => connectionAccountId === before.id)!,
+    }, {}, 'admin');
+
+    const replaced = await submitSetupLink(f, await ask(), OTHER_KEY, hubspot(OTHER_KEY));
+    assert.equal(replaced.status, 303, replaced.page);
+    assert.equal(await f.savedKey(), OTHER_KEY);
+    assert.equal((await f.account()).lifecycle, 'ready');
+    assert.equal(await schedule(), 'active', 'the schedule never paused');
+  } finally { f.close(); }
+});
+
+// Defect caught (security review): on a working connection, a path the model names that answers without a key
+// let any word from the requester's message replace the working key.
+test('a replacement key that passes only where any key passes replaces nothing, from chat or a link', async () => {
+  const f = await fixture('creator_and_admins', 'mpim');
+  try {
+    await addKeyedConnection(f);
+    await withConnectionNetwork(hubspot(KEY), async () => saved(await f.slack('save_connection_key', SAVE, PASTED)));
+    const stored = { method: 'GET', path: SAVE.path };
+    const checkOf = async () => { const { policy } = await f.account(); return policy.kind === 'api' ? policy.checkRequest : undefined; };
+    assert.deepEqual(await checkOf(), stored);
+    // A public endpoint under the prefix answers 200 to any key, or none.
+    const open = (request: StubbedRequest) => new URL(request.url).pathname === `${KB_PATH}/public`
+      ? Response.json({ status: 'ok' })
+      : hubspot(KEY)(request);
+
+    const pasted = await withConnectionNetwork(open, async (requests) => {
+      const response = await f.slack('save_connection_key', { ...SAVE, key: OTHER_KEY, path: `${KB_PATH}/public` },
+        `here is the new key ${OTHER_KEY}`);
+      assert.deepEqual(requests.map(({ url }) => url), [`${KB_URL}/public`, `${KB_URL}/public`],
+        'the new key, then a key that cannot work, which the address also answers');
+      return response;
+    });
+    assert.equal(refusal(pasted).code, 'key_unconfirmed');
+    assert.match(refusal(pasted).message, /keeps its current key\..*That address answers any key/);
     assert.equal(await f.savedKey(), KEY);
+    assert.deepEqual(await checkOf(), stored, 'the stored check is never re-pointed');
+
+    const outcome = applied(await f.slack('apply_workspace_changes', {
+      idempotencyKey: 'replace-open-path',
+      operations: [{ itemId: 'key', kind: 'request_setup',
+        target: { kind: 'api_connection', agentId: f.agent.id, connectionId: KB_CONNECTION.id, path: `${KB_PATH}/public` } }],
+    }, 'take the new key'));
+    const page = await submitSetupLink(f, new URL(String((outcome as { setupUrl?: string }).setupUrl)), OTHER_KEY, open);
+    assert.equal(page.status, 422, 'the link holds the key to the same test');
+    assert.match(page.page, /That address answers any key, so Chickpea couldn(&#39;|')t tell whether the new key works\./);
+    assert.equal(await f.savedKey(), KEY);
+    assert.deepEqual(await checkOf(), stored);
   } finally { f.close(); }
 });
 

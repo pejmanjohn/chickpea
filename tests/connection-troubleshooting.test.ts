@@ -608,10 +608,25 @@ test('the approval admits only its own connection, the person who approved it, f
     await refused(async (f) => { await approvedConnection(f, KEY_LATER); },
       (f) => f.slack(name, { connectionId: CONNECTION.id, key: KEY, path: INCIDENTS }, `here is the key ${KEY} <@U99999999>`),
       `${name}: the current message is addressed to someone else`);
-    await refused(async (f) => {
-      await approvedConnection(f, KEY_LATER);
-      await withConnectionNetwork(statusboard, async () => ok(await pasted(f, 'save_connection_key')));
-    }, (f) => pasted(f, name), `${name}: the connection already has its key`);
+    // Once the connection has its key, the approval admits nothing more; a key the requester types in their
+    // current message is a replacement, which goes only inside the connection and replaces nothing until it checks.
+    const working = await fixture();
+    try {
+      await approvedConnection(working, KEY_LATER);
+      await withConnectionNetwork(statusboard, async () => ok(await pasted(working, 'save_connection_key')));
+      await withConnectionNetwork(statusboard, async (requests) => {
+        ok(await pasted(working, name));
+        assert.ok(requests.length >= 1 && requests.every(({ url }) => new URL(url).host === 'api.statusboard.example'),
+          `${name}: a key typed for a working connection is checked inside the connection`);
+      });
+      // Defect caught: a key pasted for another service, named by its URL, was sent to the working connection's host.
+      await withConnectionNetwork(statusboard, async (requests) => {
+        const elsewhere = await working.slack(name, { connectionId: CONNECTION.id, key: KEY, path: INCIDENTS },
+          `my Statuspage key is ${KEY}, at https://api.statuspage.example/v1`);
+        assert.equal(elsewhere.ok, false, `${name}: a key typed beside another service's URL is refused`);
+        assert.deepEqual(requests, [], `${name}: and is sent nowhere`);
+      });
+    } finally { working.close(); }
     await refused(async (f) => { await approvedConnection(f, KEY_LATER); },
       (f) => f.slack(name, { connectionId: CONNECTION.id, key: KEY, path: INCIDENTS }, `my Statuspage key is ${KEY}, at https://api.statuspage.example/v1`),
       `${name}: the current message is about another service's URL`);
