@@ -214,7 +214,7 @@ test('an MCP server set up with a key that answers 401 with an OAuth challenge r
     assert.equal(outcome.kind, 'key_rejected', 'the outcome kind is unchanged for its callers');
     assert.equal(outcome.status, 401);
     assert.equal(outcome.reason.code, 'needs_sign_in', challenge);
-    assert.equal(outcome.reason.summary, 'mcp.trackly.example asks for a sign-in instead of a key, and it didn\'t accept this one.');
+    assert.equal(outcome.reason.summary, 'mcp.trackly.example asked for a sign-in and didn\'t accept this key.');
     assert.match(outcome.reason.nextStep, /sign in with OAuth/);
     assert.deepEqual(outcome.reason.evidence, { host: 'mcp.trackly.example', status: 401 });
     assertPlainSummary(outcome.reason);

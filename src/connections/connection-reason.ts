@@ -214,7 +214,7 @@ function needsSignIn(server: Names, evidence: ConnectionReasonEvidence, sentCred
   return {
     code: 'needs_sign_in',
     summary: sentCredential
-      ? `${server.subject} asks for a sign-in instead of a key, and it didn't accept this one.`
+      ? `${server.subject} asked for a sign-in and didn't accept this key.`
       : `${server.subject} asks for a sign-in.`,
     evidence,
     nextStep: `${server.subject} answered 401 with an OAuth sign-in challenge, so a key won't connect it. Change this MCP connection to sign in with OAuth and send the person the new setup link. Ask for a new key only if the service's docs say it also accepts keys or personal tokens.`,

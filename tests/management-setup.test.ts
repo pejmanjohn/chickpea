@@ -2662,8 +2662,9 @@ test('an MCP server that wants a sign-in says so on the key page, stores why, an
     assert.equal(refused.status, 422);
     const html = await refused.text();
     assert.equal(setupErrorLine(html),
-      'mcp.tracker.example asks for a sign-in instead of a key, and it didn\'t accept this one. ' +
-      'Ask the Agent or coding agent that sent this link to set it up with a sign-in instead.');
+      'mcp.tracker.example asked for a sign-in and didn\'t accept this key. ' +
+      'If this service also takes keys, check that you copied the whole key. ' +
+      'Otherwise, ask the Agent or coding agent that sent this link to set it up with a sign-in instead.');
     assert.doesNotMatch(setupErrorLine(html), /401|needs_sign_in|invalid_token|resource_metadata/);
     assert.match(html, /<dt>Key sent only to<\/dt><dd>https:\/\/mcp\.tracker\.example<\/dd>/, 'the failure page still says where the key goes');
     assert.doesNotMatch(html, /pat-tracker-123456/);
