@@ -1273,18 +1273,21 @@ test('in Chickpea\'s own direct thread, Chickpea\'s note wakes it there; no Agen
       authorizeUserAgent: allowUserAgent,
     });
     assert.equal(opened.kind === 'routed' ? opened.assignment.agentId : opened.kind, chickpea.id);
-    const route = (turnInThread: NormalizedSlackTurn) => resolveAgentRoute({
-      turn: turnInThread, surface: 'direct', actor: DM_ACTOR, config: store, askAgentId: chickpea.id,
+    const route = (turnInThread: NormalizedSlackTurn, askAgentId = chickpea.id) => resolveAgentRoute({
+      turn: turnInThread, surface: 'direct', actor: DM_ACTOR, config: store, askAgentId,
       authorizeUserAgent: allowUserAgent,
     });
-    const woken = await route(dmTurn({
+    const note = dmTurn({
       eventId: 'setup-wake:changeset_docs.approved', messageTs: '100.3', source: 'agent_mention', contextMode: 'thread',
       text: 'Chickpea note, not typed by "Owner": "Owner" approved the change you proposed, and Chickpea applied it.',
       setupWake: { setupOperationId: 'changeset_docs.approved', notice: 'Reply here and I’ll carry on.', startedBy: 'approval' },
-    }));
+    });
+    const woken = await route(note);
     assert.equal(woken.kind === 'routed' ? woken.assignment.agentId : woken.kind, chickpea.id);
     assert.deepEqual(await route(dmAskTurn('100.4', '@chickpea connect it for me')),
       { kind: 'denied', reason: 'not_available', alternatives: [] }, 'an Agent\'s ask never wakes Chickpea');
+    assert.deepEqual(await route(note, 'agent_finance'),
+      { kind: 'denied', reason: 'not_available', alternatives: [] }, 'a note in Chickpea\'s thread wakes no other Agent');
   } finally {
     store.close();
   }
