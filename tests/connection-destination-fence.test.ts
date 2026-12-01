@@ -871,6 +871,40 @@ test('a key saved unused is not saved when its connection moves between the chec
   assert.equal(await h.savedKey(waiting.id), undefined);
 });
 
+// Defect caught: a key refused at the slot left its account saying "key saved, but not working yet" with no key saved.
+test('a key that could not be saved leaves no reason behind saying it was', async (t) => {
+  const h = await harness(t, 'unsaved-pending');
+  const waiting = await h.connect('ledger', { ...apiPolicy(), checkRequest: { method: 'GET', path: '/v1/reports' } });
+  // The account can't be read once the reason is written, so nothing shows the key still goes where it was checked.
+  let unreadable = false;
+  const config = new Proxy(h.f.config, {
+    get(target, property) {
+      if (property === 'putConnectionAccount') {
+        return async (...args: Parameters<ConfigStore['putConnectionAccount']>) => {
+          const written = await target.putConnectionAccount(...args);
+          unreadable = true;
+          return written;
+        };
+      }
+      if (property === 'listConnectionAccounts') {
+        return async (...args: Parameters<ConfigStore['listConnectionAccounts']>) => {
+          if (unreadable) throw new Error('read failed');
+          return target.listConnectionAccounts(...args);
+        };
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  await withConnectionNetwork(reportsApi(), async () => assert.rejects(saveAwaitedKey({
+    stores: { config, settings: h.f.settings }, ...await entryOf(h, waiting), credential: KEY, connectionCheck: { cloudflare: true },
+  }), ConnectionDestinationChangedError));
+  const after = await h.account(waiting.id);
+  assert.equal(await h.savedKey(waiting.id), undefined, 'the key was not saved');
+  assert.deepEqual([after.lifecycle, after.policy.kind === 'api' && after.policy.pendingKey, after.policy], ['pending', undefined, waiting.policy],
+    'and the account does not say one was');
+});
+
 test('a saved key checked under a header fix is not put in use when its connection moves before the fix lands', async (t) => {
   const h = await harness(t, 'late-recheck');
   const { connectionId, accountId } = await wrongHeaderGuess(h);

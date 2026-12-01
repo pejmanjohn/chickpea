@@ -116,6 +116,10 @@ export function mcpConnectionsWriteProblem(connections: readonly McpConnectionRu
     if (!connection.headerNames.every((name) => HEADER_NAME_PATTERN.test(name))) {
       return `Connection ${connection.id} has a header name that is not allowed.`;
     }
+    const owned = connection.headerNames.find(isTransportOwnedHeader);
+    if (owned !== undefined) {
+      return `Connection ${connection.id} can't send its key in ${owned}: HTTP or the MCP transport sets that header itself.`;
+    }
     const credentialHeader = connection.credentialHeaderName?.toLowerCase();
     if (credentialHeader !== undefined &&
         !connection.headerNames.some((name) => name.toLowerCase() === credentialHeader)) {
