@@ -1,6 +1,7 @@
 import { isRecord } from '../security/content-validation.ts';
 import { decodeBase64Url, encodeBase64Url } from '../security/base64url.ts';
 import { applicationIdentity } from '../release/identity.ts';
+import type { AddClientAuthentication } from '@modelcontextprotocol/sdk/client/auth.js';
 import type {
   AuthorizationServerMetadata,
   OAuthClientInformationMixed,
@@ -571,13 +572,15 @@ export async function completeMcpOAuthAuthorization(
 
     let tokens: OAuthTokens;
     try {
-      tokens = await (await mcpOAuthSdk.load()).exchangeAuthorization(pending.authorizationServerUrl, {
+      const oauth = await mcpOAuthSdk.load();
+      tokens = await oauth.exchangeAuthorization(pending.authorizationServerUrl, {
         metadata: pending.metadata,
         clientInformation: pending.clientInformation,
         authorizationCode: input.code,
         codeVerifier: pending.codeVerifier,
         redirectUri: pending.callbackUrl,
         resource: new URL(pending.resource),
+        ...colonSafeClientAuthentication(oauth, pending.clientInformation, pending.metadata),
         fetchFn: guardedOAuthFetch(dependencies),
       });
     } catch (error) {
@@ -809,17 +812,19 @@ export async function resolveMcpOAuthAccessToken(
       const startedAt = oauthNow(dependencies);
       let tokens: OAuthTokens;
       try {
-        tokens = await (await mcpOAuthSdk.load()).refreshAuthorization(current.authorizationServerUrl, {
+        const oauth = await mcpOAuthSdk.load();
+        tokens = await oauth.refreshAuthorization(current.authorizationServerUrl, {
           metadata: current.metadata,
           clientInformation: current.clientInformation,
           refreshToken,
           resource: new URL(current.resource),
+          ...colonSafeClientAuthentication(oauth, current.clientInformation, current.metadata),
           fetchFn: guardedOAuthFetch(dependencies),
         });
       } catch (error) {
         await requireStoredTokenConfiguration(current, currentRaw, tokenKey, dependencies);
         const code = oauthErrorCode(error);
-        if (isTerminalRefreshRejection(code, current.clientInformation)) {
+        if (await isTerminalRefreshRejection(code, () => tokenClientKind(input.ref, current, dependencies.settings))) {
           return rejectStoredAuthorization({
             ref: input.ref,
             serverUrl,
@@ -1019,22 +1024,77 @@ function reportRefresh(
   });
 }
 
+/**
+ * client_secret_basic as RFC 6749 §2.3.1 sends it, for a client ID with a
+ * colon: the ID and the secret each form-encoded before they are joined, so
+ * the server can tell where the ID ends. The SDK joins them as they are, which
+ * a colon in the ID breaks. Every other client keeps the header the SDK sends.
+ */
+function colonSafeClientAuthentication(
+  oauth: McpOAuthSdk,
+  clientInformation: OAuthClientInformationMixed,
+  metadata: AuthorizationServerMetadata,
+): { addClientAuthentication?: AddClientAuthentication } {
+  const { client_id: id, client_secret: secret } = clientInformation;
+  if (secret === undefined || !id.includes(':') ||
+      oauth.selectClientAuthMethod(clientInformation, metadata.token_endpoint_auth_methods_supported ?? []) !== 'client_secret_basic') {
+    return {};
+  }
+  return {
+    addClientAuthentication: (headers) => {
+      headers.set('Authorization', `Basic ${btoa(`${formEncoded(id)}:${formEncoded(secret)}`)}`);
+    },
+  };
+}
+
+/** application/x-www-form-urlencoded, as RFC 6749 Appendix B encodes a client's ID and secret. */
+function formEncoded(value: string): string {
+  return new URLSearchParams([['', value]]).toString().slice(1);
+}
+
 function oauthErrorCode(error: unknown): string | null {
   return isRecord(error) && typeof error.errorCode === 'string' ? error.errorCode : null;
 }
 
 /**
- * Provider answers that no retry can fix. `invalid_client` is terminal only
- * for dynamically registered clients, whose registration the server can drop;
- * for a published client metadata document it more likely means the server
- * could not fetch our document, which recovers without user action.
+ * Provider answers that no retry can fix. `invalid_client` is terminal for
+ * every client but Chickpea's published client metadata document, for which
+ * it more likely means the server could not fetch the document, which
+ * recovers without user action. The kind is read only for `invalid_client`.
  */
-function isTerminalRefreshRejection(
+async function isTerminalRefreshRejection(
   code: string | null,
-  clientInformation: OAuthClientInformationMixed,
-): boolean {
+  clientKind: () => Promise<McpOAuthClientKind>,
+): Promise<boolean> {
   if (code === 'invalid_grant' || code === 'unauthorized_client') return true;
-  return code === 'invalid_client' && !isClientMetadataDocumentId(clientInformation.client_id);
+  return code === 'invalid_client' && await clientKind() !== 'cimd';
+}
+
+/**
+ * The kind of client a token was issued to: the kind its client record names,
+ * so a person's app whose client ID is an https URL is never read as a
+ * metadata document. A record that is gone, or holds another client by now,
+ * leaves the token's own client, read by its shape.
+ */
+async function tokenClientKind(
+  ref: McpSecretRef,
+  bundle: StoredTokenBundle,
+  settings: SettingsStore,
+): Promise<McpOAuthClientKind> {
+  const [clientKey] = mcpOAuthSettingKeys(ref);
+  let stored: StoredClient | undefined;
+  try {
+    const raw = await settings.getSetting(clientKey);
+    stored = raw ? parseStoredClient(raw) : undefined;
+  } catch {
+    stored = undefined;
+  }
+  return storedClientKind(stored?.clientInformation.client_id === bundle.clientInformation.client_id
+    ? stored
+    : {
+        clientInformation: bundle.clientInformation,
+        ...(bundle.configurationGeneration !== undefined ? { configurationGeneration: bundle.configurationGeneration } : {}),
+      });
 }
 
 function isClientMetadataDocumentId(clientId: string): boolean {
