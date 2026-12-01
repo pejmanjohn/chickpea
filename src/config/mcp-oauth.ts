@@ -19,7 +19,7 @@ import {
 import { UnknownAgentError } from './errors.ts';
 import { AGENT_ID_PATTERN } from './agent-id.ts';
 import { validConnectionCredentialRef } from './connection-credential-binding.ts';
-import { mcpOAuthSdk } from './mcp-sdk.ts';
+import { mcpOAuthSdk, type McpOAuthSdk } from './mcp-sdk.ts';
 import {
   stageMcpSecretCleanup,
   type McpSecretRef,
@@ -347,39 +347,8 @@ export async function startMcpOAuthAuthorization(
 
   const fetchFn = guardedOAuthFetch(dependencies);
   const oauth = await mcpOAuthSdk.load();
-  let resourceMetadata: OAuthProtectedResourceMetadata;
-  let metadata: AuthorizationServerMetadata | undefined;
-  let authorizationServerUrl: string;
-  try {
-    resourceMetadata = await oauth.discoverOAuthProtectedResourceMetadata(
-      serverUrl,
-      undefined,
-      fetchFn,
-    );
-    authorizationServerUrl = resourceMetadata.authorization_servers?.[0] ?? '';
-    if (!authorizationServerUrl) {
-      throw new Error('Protected Resource Metadata has no authorization server');
-    }
-    if (configuredClient &&
-        new URL(authorizationServerUrl).href !== configuredClient.authorizationServerUrl) {
-      throw new Error('Protected Resource Metadata returned an untrusted authorization server');
-    }
-    metadata = await oauth.discoverAuthorizationServerMetadata(authorizationServerUrl, {
-      fetchFn,
-    });
-  } catch (error) {
-    throw new McpOAuthError(
-      'oauth_discovery_failed',
-      'MCP OAuth metadata discovery failed',
-      { cause: error },
-    );
-  }
-  if (!metadata) {
-    throw new McpOAuthError(
-      'oauth_discovery_failed',
-      'Authorization Server Metadata is required',
-    );
-  }
+  const { authorizationServerUrl, metadata, resource: resourceIndicator } =
+    await discoverMcpAuthorization(serverUrl, configuredClient, oauth, fetchFn);
   validateAuthorizationServerMetadata(authorizationServerUrl, metadata);
   if (configuredClient &&
       !metadata.token_endpoint_auth_methods_supported?.includes('none')) {
@@ -397,25 +366,7 @@ export async function startMcpOAuthAuthorization(
     );
   }
 
-  const requestedResource = oauth.resourceUrlFromServerUrl(serverUrl);
-  if (configuredClient && new URL(resourceMetadata.resource).href !== serverUrl) {
-    throw new McpOAuthError(
-      'oauth_discovery_failed',
-      'Protected resource metadata does not match the reviewed MCP server',
-    );
-  }
-  if (
-    !oauth.checkResourceAllowed({
-      requestedResource,
-      configuredResource: resourceMetadata.resource,
-    })
-  ) {
-    throw new McpOAuthError(
-      'oauth_discovery_failed',
-      'Protected resource metadata does not match the MCP server',
-    );
-  }
-  const resource = new URL(resourceMetadata.resource);
+  const resource = new URL(resourceIndicator);
   const clientInformation = await resolveClientInformation(
     input.ref,
     authorizationServerUrl,
@@ -456,7 +407,7 @@ export async function startMcpOAuthAuthorization(
     callbackUrl,
     authorizationServerUrl,
     metadata,
-    resource: resourceMetadata.resource,
+    resource: resourceIndicator,
     clientInformation,
     ...(scope ? { scope } : {}),
     ...(input.returnAgentId ? { returnAgentId: input.returnAgentId } : {}),
@@ -1458,6 +1409,152 @@ function assertGrantedOAuthScope(
       'oauth_unavailable',
       'Meta did not grant reporting and editing access',
     );
+  }
+}
+
+/**
+ * The authorization server, its metadata and the resource indicator for an
+ * MCP server. Protected-resource metadata (RFC 9728) names them. A server
+ * whose protected-resource metadata can't be read falls back to its own
+ * origin's metadata, as the MCP SDK's clients do, except a configured-client
+ * server, whose reviewed provider publishes it.
+ */
+async function discoverMcpAuthorization(
+  serverUrl: string,
+  configuredClient: ConfiguredMcpOAuthClient | undefined,
+  oauth: McpOAuthSdk,
+  fetchFn: typeof fetch,
+): Promise<{ authorizationServerUrl: string; metadata: AuthorizationServerMetadata; resource: string }> {
+  const discoveryFailed = (cause: unknown) =>
+    new McpOAuthError('oauth_discovery_failed', 'MCP OAuth metadata discovery failed', { cause });
+  let resourceMetadata: OAuthProtectedResourceMetadata;
+  try {
+    resourceMetadata = await oauth.discoverOAuthProtectedResourceMetadata(serverUrl, undefined, fetchFn);
+  } catch (error) {
+    if (configuredClient) throw discoveryFailed(error);
+    const atOrigin = await discoverOriginAuthorizationServer(serverUrl, fetchFn);
+    // The resource indicator is still sent: the server's own URL.
+    if (atOrigin) return { ...atOrigin, resource: serverUrl };
+    throw new McpOAuthError(
+      'oauth_discovery_failed',
+      'The MCP server publishes no protected-resource metadata, and its origin no authorization server metadata of its own',
+      { cause: error },
+    );
+  }
+  let authorizationServerUrl: string;
+  let metadata: AuthorizationServerMetadata | undefined;
+  try {
+    authorizationServerUrl = resourceMetadata.authorization_servers?.[0] ?? '';
+    if (!authorizationServerUrl) {
+      throw new Error('Protected Resource Metadata has no authorization server');
+    }
+    if (configuredClient &&
+        new URL(authorizationServerUrl).href !== configuredClient.authorizationServerUrl) {
+      throw new Error('Protected Resource Metadata returned an untrusted authorization server');
+    }
+    metadata = await oauth.discoverAuthorizationServerMetadata(authorizationServerUrl, {
+      fetchFn,
+    });
+  } catch (error) {
+    throw discoveryFailed(error);
+  }
+  if (!metadata) {
+    throw new McpOAuthError(
+      'oauth_discovery_failed',
+      'Authorization Server Metadata is required',
+    );
+  }
+  if (configuredClient && new URL(resourceMetadata.resource).href !== serverUrl) {
+    throw new McpOAuthError(
+      'oauth_discovery_failed',
+      'Protected resource metadata does not match the reviewed MCP server',
+    );
+  }
+  if (
+    !oauth.checkResourceAllowed({
+      requestedResource: oauth.resourceUrlFromServerUrl(serverUrl),
+      configuredResource: resourceMetadata.resource,
+    })
+  ) {
+    throw new McpOAuthError(
+      'oauth_discovery_failed',
+      'Protected resource metadata does not match the MCP server',
+    );
+  }
+  return { authorizationServerUrl, metadata, resource: resourceMetadata.resource };
+}
+
+/**
+ * The authorization server of an MCP server that publishes no
+ * protected-resource metadata, found where MCP revisions before 2025-06-18
+ * told clients to look: the MCP server's own origin. In order: RFC 8414 with
+ * the server's path inserted (RFC 8414 §3.1), RFC 8414 at the origin, then
+ * OpenID Connect discovery at the origin. The first document whose issuer is
+ * the one its location implies wins; any other is skipped.
+ *
+ * Same-origin is the safety condition. Metadata speaks for an issuer only
+ * when it comes from that issuer's own well-known location (RFC 8414 §3.3),
+ * and protected-resource metadata is how a resource names an issuer
+ * elsewhere. Without it, the MCP server can speak only for an issuer on its
+ * own origin. A server that owns its origin gains nothing RFC 9728 doesn't
+ * already give it: it could publish protected-resource metadata naming its
+ * own origin and serve the same document there. A cross-origin issuer would
+ * instead be another provider's metadata forged by the server, with
+ * endpoints that provider never published, and everything that trusts the
+ * issuer would trust it.
+ *
+ * Accepted limit: a server that is only a path on an origin it doesn't own
+ * can't publish that origin's well-known documents, yet the origin-root
+ * steps here pair it with the origin's authorization server, and it then
+ * receives the token a person gets there. Older MCP revisions and the MCP
+ * SDK's clients share this; the resource indicator names the server's URL
+ * so an authorization server can restrict the token's audience.
+ *
+ * Deliberately not tried: the 2025-03-26 revision's default endpoints
+ * (`/authorize`, `/token` and `/register` at the origin) for a server with
+ * no metadata at all. Without a document, a server that wants a sign-in
+ * looks like any API that wants a key, and guessing would send people to
+ * pages that aren't sign-ins.
+ */
+export async function discoverOriginAuthorizationServer(
+  serverUrl: string,
+  fetchFn: typeof fetch,
+): Promise<{ authorizationServerUrl: string; metadata: AuthorizationServerMetadata } | undefined> {
+  const { origin, pathname } = new URL(serverUrl);
+  const path = pathname.replace(/\/+$/, '');
+  const locations = [
+    ...(path
+      ? [{ issuer: origin + path, url: `${origin}/.well-known/oauth-authorization-server${path}`, oidc: false }]
+      : []),
+    { issuer: origin, url: `${origin}/.well-known/oauth-authorization-server`, oidc: false },
+    { issuer: origin, url: `${origin}/.well-known/openid-configuration`, oidc: true },
+  ];
+  for (const location of locations) {
+    const metadata = await originMetadataAt(location, fetchFn);
+    if (metadata) return { authorizationServerUrl: location.issuer, metadata };
+  }
+  return undefined;
+}
+
+/** The document at one location, when it is metadata for the issuer that location implies. */
+async function originMetadataAt(
+  { issuer, url, oidc }: { issuer: string; url: string; oidc: boolean },
+  fetchFn: typeof fetch,
+): Promise<AuthorizationServerMetadata | undefined> {
+  try {
+    const response = await fetchFn(url, { headers: { Accept: 'application/json' } });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return undefined;
+    }
+    const body: unknown = await response.json();
+    const metadata = oidc
+      ? OpenIdProviderDiscoveryMetadataSchema.parse(body)
+      : OAuthMetadataSchema.parse(body);
+    return new URL(metadata.issuer).href === new URL(issuer).href ? metadata : undefined;
+  } catch {
+    // Unreachable, unreadable or not metadata: nothing is published here.
+    return undefined;
   }
 }
 
