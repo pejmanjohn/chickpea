@@ -252,6 +252,12 @@ test('a slot family or key count change is a new destination; a placement change
   assert.equal(sameApiCredentialDestination(api(), api({ keySending: QUERY_KEY })), false, 'legacy key to a query key');
   const hosted = api(FILES_HOSTS);
   assert.equal(sameApiCredentialDestination(hosted, { ...hosted, hostPaths: HOST_PATHS }), false, 'the same product, narrowed per host');
+  const swapped = [
+    { host: 'files.example.com', pathPrefixes: ['/api/2.0/'] },
+    { host: 'upload.files.example.com', pathPrefixes: ['/2.0/'] },
+  ];
+  assert.equal(sameApiCredentialDestination({ ...hosted, hostPaths: HOST_PATHS }, { ...hosted, hostPaths: swapped }), false,
+    'the same hosts and prefixes, paired differently');
   const twoHeaders = api({ headerName: 'DD-API-KEY', keySending: TWO_HEADERS });
   const headerAndQuery = api({
     headerName: 'DD-API-KEY',
