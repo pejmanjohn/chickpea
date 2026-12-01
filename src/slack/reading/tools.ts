@@ -189,6 +189,7 @@ export function turnSlackReadAuthority(
       threadTs: principal.thread,
       messageTs: principal.watermark,
       ...(principal.origin === 'schedule' ? { scheduledTs: principal.dueTs } : {}),
+      ...(principal.origin === 'practice' ? { practice: true } : {}),
     },
     client,
     ...(agentAppBot ? { agentAppBot: true } : {}),

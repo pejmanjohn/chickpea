@@ -12,6 +12,7 @@ import type { PracticeKeptResult, PracticeStep } from '../management/test-run-ty
 import { redactCredentialLikeContent } from '../security/content-validation.ts';
 import { READ_WEB_PAGE_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from '../web/names.ts';
 import { skillDisplayName, type RuntimePlanV2 } from './runtime-plan.ts';
+import { slackRunToolNames } from './slack-run-capabilities.ts';
 
 /** The reply a run keeps, in characters. */
 export const PRACTICE_REPLY_CHARS = 6_000;
@@ -221,11 +222,12 @@ function toolName(plan: RuntimePlanV2, call: PracticeToolCall): { service?: stri
 
 /**
  * The services a run read, by the names an Admin gave them: a managed
- * connector's, a custom MCP or API connection's, or the web. Skills, the
- * shell and calls to nothing named leave none.
+ * connector's, a custom MCP or API connection's, Slack, or the web. Skills,
+ * the shell and calls to nothing named leave none.
  */
 function readService(plan: RuntimePlanV2, { toolName, input }: PracticeToolCall): string | undefined {
   if (toolName === WEB_SEARCH_TOOL_NAME || toolName === READ_WEB_PAGE_TOOL_NAME) return 'the web';
+  if (slackRunToolNames('practice').includes(toolName)) return 'Slack';
   if (toolName.startsWith('mcp__')) {
     return plan.mcpConnections.find(({ id }) => toolName.startsWith(`mcp__${mcpToolNamePart(id)}__`))?.displayName;
   }
