@@ -379,8 +379,9 @@ async function executeWorkspaceManagementTool<TName extends WorkspaceManagementT
         return service.proposeWorkspaceChanges({ context, ...value });
       }
       case 'apply_workspace_changes': {
-        const value = args as WorkspaceManagementToolArguments['apply_workspace_changes'];
-        return service.applyWorkspaceChanges({ context, ...value, ...(approvalBasis ? { approvalBasis } : {}) });
+        // Named, never spread: the arguments cross the state RPC unparsed, and the service's other inputs are the host's.
+        const { idempotencyKey, operations } = args as WorkspaceManagementToolArguments['apply_workspace_changes'];
+        return service.applyWorkspaceChanges({ context, idempotencyKey, operations, ...(approvalBasis ? { approvalBasis } : {}) });
       }
       case 'undo_workspace_change': {
         const value = args as WorkspaceManagementToolArguments['undo_workspace_change'];

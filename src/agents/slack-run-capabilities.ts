@@ -98,7 +98,7 @@ export const SLACK_RUN_FAMILIES = {
     origins: EVERY_ORIGIN,
     guidance: [SLACK_CANVASES_INSTRUCTION],
   },
-  // Mounted on its own for a schedule: the rest of the management tools stay live-only.
+  // The one management tool a practice run mounts.
   channelDiscovery: { tools: ['discover_slack_channels'], origins: EVERY_ORIGIN },
   // A scheduled run's people are the ones its host found the runs-as member named.
   groupDm: {
