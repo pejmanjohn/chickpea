@@ -452,6 +452,27 @@ test('cards, a chart, details and a table render in a scheduled post, and its ca
   assert.ok(JSON.stringify(details.posts[0]!.blocks).includes('How pace is computed'));
 }));
 
+const LINK_CARDS = { cards: [{ title: 'Spring sale', body: '118% of pace', actions: [{ label: 'Open it', url: 'https://ads.example.com/spring' }] }] };
+const LINK_STEPS = { kind: 'actions', actions: { actions: [{ label: 'Open the report', url: 'https://ads.example.com/report' }] } };
+
+for (const [name, data] of [
+  ['text alone', {}],
+  ['a table', { [SLACK_TABLE_PRESENTATION_DATA_NAME]: [TABLE] }],
+  ['a chart and details', { [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [[{ kind: 'chart', spec: CHART }, { kind: 'details', spec: DETAILS }]] }],
+  ['cards whose buttons only open links', { [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [[{ kind: 'cards', spec: LINK_CARDS }]] }],
+  ['next steps that only open links', { [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [LINK_STEPS] }],
+] as Array<[string, Record<string, unknown[]>]>) {
+  test(`a top-level scheduled post with ${name} has no button to press, so a reply in its thread reaches no Agent`, async () => withFixture(async (f) => {
+    const slack = routineSlack();
+    const run = await runOccurrence(f, { id: 'rrun_plain', slack, data: { ...result('succeeded'), ...data } });
+    assert.equal(run.status, 'succeeded');
+    const post = slack.posts[0]!;
+    await f.reply(post.ts, OTHER, 'Why did spend jump at 8?');
+    assert.equal(f.jobs.length, 0, 'nobody addressed the Agent');
+    assert.equal(await f.stores.config.getAgentThreadRoute(TEAM, CHANNEL, post.ts), undefined);
+  }));
+}
+
 test('a scheduled post in its saved thread puts its question in that thread', async () => withFixture(async (f) => {
   const slack = routineSlack();
   await runOccurrence(f, { id: 'rrun_saved', slack, threadTs: SAVED_THREAD, data: { ...result('succeeded'), [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [QUESTION] } });

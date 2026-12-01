@@ -4,6 +4,7 @@ import type { SlackStateStore } from '../slack/claim-store.ts';
 import { renderSlackReplyTable, type RenderedSlackReplyExtras } from '../slack/reply-continuations.ts';
 import { scheduleRunKey } from '../slack/run-principal.ts';
 import { parseSlackTablePresentations, SLACK_TABLE_PRESENTATION_DATA_NAME } from '../slack/table-presentation.ts';
+import { cardHasRequests } from '../slack/ui/card-set.ts';
 import { parseDisplayComponents, SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../slack/ui/display-tools.ts';
 import { deliverInteractiveSurfaces, renderDisplayComponents, type UiSurfaceMessenger } from '../slack/ui/host-surfaces.ts';
 import {
@@ -114,14 +115,31 @@ export function prepareRoutinePostComponents(input: {
   };
 }
 
+/** Whether a press on the surface comes back as a turn: a question, a form, or a button that opens no link. */
+function takesPresses(spec: UiSurfaceSpec): boolean {
+  switch (spec.kind) {
+    case 'question':
+    case 'form':
+      return true;
+    case 'actions':
+      return spec.actions.actions.some((action) => !action.url);
+    case 'cards':
+      return spec.cards.cards.some(cardHasRequests);
+    default:
+      return false;
+  }
+}
+
 /**
  * Once the scheduled post exists, record its surfaces in its thread: the
  * post's own for a top-level post, else the saved thread. The occurrence
  * owns them, and a requester-only question waits for the runs-as member.
  * Display components are bound to the post they ride in. A top-level
- * Channel post's thread is routed to the Agent, so a click there, or a
- * reply typed in it, reaches the Agent as any message in its thread does.
- * The interactive surface then posts under the post, as a reply's does.
+ * Channel post with a control a press comes back from (takesPresses) has
+ * its thread routed to the Agent, so a click there, or a reply typed in it,
+ * reaches the Agent as any message in its thread does; any other post
+ * leaves its thread alone, as a post with no components does. The
+ * interactive surface then posts under the post, as a reply's does.
  * Never throws: the post already stands.
  */
 export async function recordRoutinePostSurfaces(input: {
@@ -137,7 +155,7 @@ export async function recordRoutinePostSurfaces(input: {
   answerText: string;
 }): Promise<void> {
   const { state } = input;
-  if (!state.executeUiSurface || input.surfaces.length === 0) return;
+  if (!state.executeUiSurface) return;
   const { workspaceId, channelId, destination } = input.routine;
   const threadTs = destination.threadTs ?? input.messageTs;
   try {
@@ -147,7 +165,7 @@ export async function recordRoutinePostSurfaces(input: {
         await state.executeUiSurface({ kind: 'bind_surface_message', id: surface.id, messageTs: input.messageTs });
       }
     }
-    if (destination.kind === 'channel' && !destination.threadTs) {
+    if (destination.kind === 'channel' && !destination.threadTs && input.surfaces.some(({ spec }) => takesPresses(spec))) {
       await input.routes?.putAgentThreadRoute({
         workspaceId,
         channelId,

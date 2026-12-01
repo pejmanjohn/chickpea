@@ -78,7 +78,7 @@ export interface RoutineDeliveryReceipt {
 
 /**
  * The thread record a run's posts go in as the Agent's own messages
- * (recordRoutinePost). A top-level post with surfaces also routes its thread
+ * (recordRoutinePost). A top-level post with buttons also routes its thread
  * to the Agent (recordRoutinePostSurfaces).
  */
 export type RoutineThreadRecord = Pick<ConfigStore, 'getWorkspaceInstallation' | 'putSlackPublicContext' | 'putAgentThreadRoute'>;
