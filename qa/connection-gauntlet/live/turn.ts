@@ -180,7 +180,10 @@ export interface LinkState { lastToolLink?: string; opened: Set<string> }
  */
 export function personLink(client: Client, event: unknown, state: LinkState): { url: string; from: 'message' | 'tool_output' } | null {
   const { messages, toolOutput, waits } = eventParts(client, event);
-  for (const text of toolOutput) state.lastToolLink = text.match(SETUP_LINK)?.at(-1) ?? state.lastToolLink;
+  for (const text of toolOutput) {
+    const found = text.match(SETUP_LINK)?.at(-1);
+    if (found) state.lastToolLink = found;
+  }
   for (const text of messages) {
     const url = text.match(SETUP_LINK)?.at(-1);
     if (url && !state.opened.has(url)) {
