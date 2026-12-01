@@ -52,7 +52,8 @@ import {
 } from './state-backend.ts';
 import type { McpConnectionConfig } from './types.ts';
 import type { RuntimePlanMcpConnectionV2 } from '../agents/runtime-plan.ts';
-import { ConnectionCredentialUnavailableError } from '../connections/errors.ts';
+import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
+import { sendableByThisBuild } from '../connections/key-sending.ts';
 
 /**
  * Turn-time MCP connection declarations for Flue. Definitions carry policy
@@ -706,10 +707,15 @@ async function requireCurrentProfileMcpServer(
   return current;
 }
 
+/**
+ * The headers of a connection account's MCP key, for the runtime and every
+ * check. A key stored in a shape this build doesn't send is never sent.
+ */
 export async function resolveConnectionAccountMcpSecrets(
   server: McpConnectionConfig,
   resolveCredential: (connectionId: string) => Promise<string>,
 ): Promise<{ bearer?: string; headers: Record<string, string> }> {
+  if (!sendableByThisBuild(server)) throw new ConnectionKeyShapeUnsupportedError();
   const credentialNeeded = server.authMode === 'bearer' || !!server.credentialHeaderName;
   let credential: string | undefined;
   if (credentialNeeded) {

@@ -1,9 +1,17 @@
+import { keySlotFamily, MAX_KEY_PARTS } from '../connections/key-sending.ts';
 import { nonEmpty } from '../security/content-validation.ts';
 import { validConnectionCredentialRef } from './connection-credential-binding.ts';
-import { createSecretCleanupKeys, deploymentBoundSecretOverride, deploymentSecretOverride, encodeEnvSegment } from './secret-keys.ts';
+import {
+  connectionAccountSecretEnvVarName,
+  createSecretCleanupKeys,
+  deploymentBoundSecretOverride,
+  deploymentSecretOverride,
+  encodeEnvSegment,
+} from './secret-keys.ts';
 import { removeSettingStringSetValues } from './setting-string-set.ts';
 import type { SettingsStore } from './settings-store.ts';
 import { getSettingsStore, type PlatformEnv } from './state-backend.ts';
+import type { ConnectionAccountApiPolicy, ConnectionAccountMcpPolicy, ConnectionAccountPolicy } from './types.ts';
 
 const cleanupKeys = createSecretCleanupKeys({
   keyPrefix: 'connector.',
@@ -20,17 +28,41 @@ export interface ConnectorCredentialRef {
   credentialBinding: string;
 }
 
-/** Canonical U6 secret reference. It is independent of every Agent binding. */
+/**
+ * Canonical U6 secret reference. It is independent of every Agent binding.
+ * With its policy, a read takes the slot family the policy names; without
+ * one, the legacy slot.
+ */
 export interface ConnectionAccountSecretRef {
   secretRefId: string;
+  policy?: ConnectionAccountPolicy;
 }
 
+/** The legacy slot: the one key of a connection whose legacy fields say how it is sent. */
 export function connectionAccountSecretSettingKey(secretRefId: string): string {
   return `connection-account.${validatedSecretRefId(secretRefId)}.credential`;
 }
 
+/**
+ * A v2 slot: key `n` of a connection whose `keySending` or `hostPaths` says
+ * how and where it is sent (connections/key-sending.ts). A build that predates
+ * them never reads one. No environment variable overrides it.
+ */
+export function connectionAccountKeySlotSettingKey(secretRefId: string, n: number): string {
+  if (!Number.isInteger(n) || n < 1 || n > MAX_KEY_PARTS) throw new Error('Connection account key slot is invalid');
+  return `connection-account.${validatedSecretRefId(secretRefId)}.key.${n}`;
+}
+
+/** Every slot of an account, in both families. A delete always clears all of them. */
+export function connectionAccountSlotSettingKeys(secretRefId: string): string[] {
+  return [
+    connectionAccountSecretSettingKey(secretRefId),
+    ...Array.from({ length: MAX_KEY_PARTS }, (_, index) => connectionAccountKeySlotSettingKey(secretRefId, index + 1)),
+  ];
+}
+
 export function connectionAccountSecretEnvVar(secretRefId: string): string {
-  return `CONNECTION_ACCOUNT_${encodeEnvSegment(validatedSecretRefId(secretRefId))}_CREDENTIAL`;
+  return connectionAccountSecretEnvVarName(validatedSecretRefId(secretRefId));
 }
 
 export async function saveConnectionAccountSecret(
@@ -45,25 +77,49 @@ export async function saveConnectionAccountSecret(
   await settings.setSetting(connectionAccountSecretSettingKey(secretRefId), normalized);
 }
 
+/**
+ * The key in an account's legacy slot, or its environment override. A policy
+ * whose keys live in the v2 slots has none: its legacy slot stays empty, and
+ * this build sends no v2 key yet.
+ */
 export async function resolveConnectionAccountSecret(
   ref: ConnectionAccountSecretRef,
   env?: PlatformEnv,
   store?: SettingsStore,
 ): Promise<string | undefined> {
+  if (ref.policy && isNativePolicy(ref.policy) && keySlotFamily(ref.policy) === 'v2') return undefined;
   const settings = store ?? getSettingsStore(env);
   const fromEnv = deploymentSecretOverride(connectionAccountSecretEnvVar(ref.secretRefId), env);
   if (fromEnv) return fromEnv;
   return nonEmpty(await settings.getSetting(connectionAccountSecretSettingKey(ref.secretRefId)));
 }
 
-/** Revocation is a tombstone: secret material disappears; the account row remains. */
+/**
+ * Whether the deployment's environment holds this account's legacy key. A
+ * build before the v2 slots would send it under the legacy fields, so a policy
+ * may not move to the v2 slots while it is set.
+ */
+export function connectionAccountSecretOverridden(secretRefId: string, env?: PlatformEnv): boolean {
+  return deploymentSecretOverride(connectionAccountSecretEnvVar(secretRefId), env) !== undefined;
+}
+
+/**
+ * Revocation is a tombstone: secret material disappears from every slot of
+ * both families in one write; the account row remains.
+ */
 export async function tombstoneConnectionAccountSecret(
   secretRefId: string,
   env?: PlatformEnv,
   store?: SettingsStore,
 ): Promise<void> {
   const settings = store ?? getSettingsStore(env);
-  await settings.deleteSetting(connectionAccountSecretSettingKey(secretRefId));
+  if (!await settings.applySettingsPatch({ delete: connectionAccountSlotSettingKeys(secretRefId) })) {
+    throw new Error('A connection secret delete did not apply; retry it.');
+  }
+}
+
+function isNativePolicy(policy: ConnectionAccountPolicy): policy is ConnectionAccountApiPolicy | ConnectionAccountMcpPolicy {
+  return policy.kind === 'api' || policy.kind === 'mcp';
 }
 
 export function connectorCredentialSettingKey(

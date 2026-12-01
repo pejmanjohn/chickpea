@@ -6,6 +6,7 @@ import {
   type McpHttpAnswer,
 } from '../config/mcp-errors.ts';
 import { McpOAuthError } from '../config/mcp-oauth.ts';
+import { ConnectionKeyShapeUnsupportedError } from './errors.ts';
 
 /**
  * Why a connection check failed, shared by the API check and MCP discovery.
@@ -107,6 +108,15 @@ export function apiNotCheckedReason(host: string | undefined, summary: string, n
   return { code: 'inconclusive', summary, evidence: host ? { host } : {}, nextStep };
 }
 
+/** A key stored in a shape this build doesn't send (connections/key-sending.ts): nothing was sent. */
+export function keyShapeUnsupportedReason(host: string | undefined): ConnectionReason {
+  return apiNotCheckedReason(
+    host,
+    'This version of Chickpea can\'t send this connection\'s key yet, so nothing was sent.',
+    'Check the connection again in a few minutes, once Chickpea has finished updating.',
+  );
+}
+
 export interface McpReasonContext {
   /** The server's host, from the connection's own URL. */
   host?: string;
@@ -119,6 +129,7 @@ export interface McpReasonContext {
  * error's status and the headers discovery noted, never the server's text.
  */
 export function mcpFailureReason(error: unknown, context: McpReasonContext = {}): ConnectionReason {
+  if (error instanceof ConnectionKeyShapeUnsupportedError) return keyShapeUnsupportedReason(context.host);
   const server = names(context.host, 'server');
   const evidence: ConnectionReasonEvidence = context.host ? { host: context.host } : {};
   if (error instanceof McpOAuthError && error.code === 'reauthorization_required') {

@@ -46,6 +46,7 @@ import {
 } from '../src/config/mcp-secrets.ts';
 import {
   connectorCredentialSettingKey,
+  connectionAccountSecretSettingKey,
   resolveConnectionAccountSecret,
   resolveConnectorCredential,
 } from '../src/config/connector-secrets.ts';
@@ -8325,6 +8326,33 @@ for (const policy of [keyedApiPolicy, keyedMcpPolicy]) {
     }
   });
 }
+
+// U6b-1: a key stored in a shape this build doesn't send is never saved, and Admin says why rather than failing.
+test('Admin saves no key for a connection whose key shape this build does not send, and says why', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const { headerValuePrefix: _prefix, ...unprefixed } = keyedApiPolicy as Extract<ConnectionAccountPolicy, { kind: 'api' }>;
+    const pending = await createKeyAccount(fixture, { ...unprefixed, keySending: { kind: 'parts', parts: [{ label: 'API key', query: 'key' }] } });
+    let sent = false;
+    const answer = await withConnectionNetwork(() => { sent = true; return Response.json({}); },
+      async () => putAccountKey(fixture.app, pending.id, pending.revision, 'sk-query'));
+    const text = await answer.text();
+    assert.equal(answer.status, 422, text);
+    assert.equal(text.includes('sk-query'), false, 'the key is never echoed');
+    assert.deepEqual(JSON.parse(text), {
+      error: 'key_not_saved',
+      message: 'This version of Chickpea can\'t send this connection\'s key yet, so nothing was sent.',
+      reason: 'inconclusive',
+    });
+    assert.equal(sent, false);
+    assert.deepEqual(await storedAccount(fixture, pending.id), pending, 'the account is as it was');
+    assert.equal(await fixture.settings.getSetting(connectionAccountSecretSettingKey(pending.secretRefId)), undefined);
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
 
 // U4c: one save rule on every door. A key whose check fails is saved unused beside its reason, which the row shows.
 test('Admin keeps a key whose check fails unused beside its reason, and a working key makes the connection ready', async () => {

@@ -21,6 +21,7 @@ import { CONNECTION_ID_PATTERN } from '../config/agent-write-rules.ts';
 import { keptToolPolicies, withoutMarks } from '../config/mcp-tool-policy.ts';
 import { canonicalMcpServerUrl } from '../config/mcp-url.ts';
 import { connectionReason } from '../connections/health-view.ts';
+import { carriedKeyFields, copyHostPaths, copyKeySending } from '../connections/key-sending.ts';
 import { canonicalJson } from './contracts.ts';
 import { AgentWriteRuleError, type ManagementSetupRecord } from './types.ts';
 
@@ -89,11 +90,15 @@ const API_OBSERVED_FIELDS = [
 /**
  * An MCP connection as a management write gives it. Only the management MCP
  * door's next surface also sends `credentialValuePrefix`, the text before an
- * MCP server's key in its header; no snapshot shows it.
+ * MCP server's key in its header; no snapshot shows it. No door sends
+ * `keySending` yet: a write that leaves it out keeps the stored one while the
+ * legacy fields still say what it stands for (connections/key-sending.ts).
  */
 export type ManagementMcpConnection = Pick<McpConnectionConfig, typeof MCP_CLIENT_FIELDS[number]> &
-  Partial<Pick<McpConnectionConfig, 'credentialValuePrefix'>>;
-export type ManagementApiConnection = Pick<ApiConnectionConfig, typeof API_CLIENT_FIELDS[number]>;
+  Partial<Pick<McpConnectionConfig, 'credentialValuePrefix' | 'keySending'>>;
+/** An API connection as a management write gives it; `keySending` and `hostPaths` as for MCP. */
+export type ManagementApiConnection = Pick<ApiConnectionConfig, typeof API_CLIENT_FIELDS[number]> &
+  Partial<Pick<ApiConnectionConfig, 'keySending' | 'hostPaths'>>;
 
 /** Read-only server state of one Agent connection, reported beside the writable policy. */
 export interface ManagementConnectionStatus {
@@ -161,6 +166,7 @@ export function mcpConnectionsAfterWrite(
       ...(input.credentialValuePrefix !== undefined ? { credentialValuePrefix: input.credentialValuePrefix } : {}),
       ...(previous?.toolAccessMode ? { toolAccessMode: previous.toolAccessMode } : {}),
     };
+    Object.assign(kept, carriedKeyFields(kept, input, previous));
     if (previous) {
       const carried: McpConnectionConfig = { ...pickDefined(previous, MCP_OBSERVED_FIELDS), ...kept };
       if (sameMcpCredentialPolicy(previous, carried)) return carried;
@@ -196,8 +202,9 @@ export function apiConnectionsAfterWrite(
 ): ApiConnectionConfig[] {
   const storedById = new Map(stored.map((connection) => [connection.id, connection]));
   return written.map((input) => {
-    const policy = managementApiConnection(input);
-    const previous = storedById.get(policy.id);
+    const picked = managementApiConnection(input);
+    const previous = storedById.get(picked.id);
+    const policy = { ...picked, ...carriedKeyFields(picked, input, previous) };
     const kept = apiConnectionStateKept(previous, policy) ??
       (previous && fence === 'destination' && sameApiCredentialDestination(previous, policy)
         ? pickDefined(previous, API_OBSERVED_FIELDS)
@@ -532,6 +539,7 @@ function mcpConnectionFromAccount(id: string, { account, binding }: AgentConnect
     authMode: policy.authMode,
     headerNames: [...policy.headerNames],
     ...pickDefined(policy, MCP_HEADER_POLICY_FIELDS),
+    ...(policy.keySending ? { keySending: copyKeySending(policy.keySending) } : {}),
     enabled: binding.enabled,
     ...accountStatus(account, lifecycle),
     discoveredTools: [...policy.discoveredTools],
@@ -557,6 +565,8 @@ function apiConnectionFromAccount(id: string, { account, binding }: AgentConnect
     pathPrefixes: [...policy.pathPrefixes],
     headerName: policy.headerName,
     ...(policy.headerValuePrefix ? { headerValuePrefix: policy.headerValuePrefix } : {}),
+    ...(policy.keySending ? { keySending: copyKeySending(policy.keySending) } : {}),
+    ...(policy.hostPaths ? { hostPaths: copyHostPaths(policy.hostPaths) } : {}),
     allowedMethods: [...policy.allowedMethods],
     enabled: binding.enabled,
     authMode: policy.authMode,
@@ -588,6 +598,7 @@ function mcpAccountPolicy(
     authMode: connection.authMode,
     headerNames: [...connection.headerNames],
     ...pickDefined(connection, MCP_HEADER_POLICY_FIELDS),
+    ...(connection.keySending ? { keySending: copyKeySending(connection.keySending) } : {}),
     discoveredTools: [...connection.discoveredTools],
     ...(connection.toolsListed ? { toolsListed: { ...connection.toolsListed } } : {}),
     ...(connection.toolAccessMode ? { toolAccessMode: connection.toolAccessMode } : {}),
@@ -625,6 +636,8 @@ function apiAccountPolicy(
     pathPrefixes: [...connection.pathPrefixes],
     headerName: connection.headerName,
     ...(connection.headerValuePrefix ? { headerValuePrefix: connection.headerValuePrefix } : {}),
+    ...(connection.keySending ? { keySending: copyKeySending(connection.keySending) } : {}),
+    ...(connection.hostPaths ? { hostPaths: copyHostPaths(connection.hostPaths) } : {}),
     allowedMethods: [...connection.allowedMethods],
     authMode: connection.authMode ?? 'credential',
     ...(connection.oauthProvider ? { oauthProvider: connection.oauthProvider } : {}),

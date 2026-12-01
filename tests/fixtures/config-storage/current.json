@@ -1,5 +1,5 @@
 {
-  "scenario": "03cc174472230bb5a5be24d519e6f7fd8c0eb3c6ecbaee8c129fd5acaaf71bc9",
+  "scenario": "9a206ca27d4ba8ec4ef9359f361c8253c313375a7e9ce325da2d79692570670c",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -44,7 +44,7 @@
       "config_agents.slack_presence_json": 5,
       "config_agents.website_logins_json": 1,
       "config_connection_accounts.identity_json": 1,
-      "config_connection_accounts.policy_json": 9,
+      "config_connection_accounts.policy_json": 10,
       "config_slack_public_context.file_refs_json": 1,
       "config_slack_public_context.files_json": 1,
       "config_slack_public_context.images_json": 1
@@ -443,6 +443,23 @@
         },
         "sql": "CREATE TABLE config_connection_accounts ( id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, revision INTEGER NOT NULL, owner_kind TEXT NOT NULL, owner_membership_id TEXT, created_by_membership_id TEXT NOT NULL, provider_id TEXT NOT NULL, label TEXT NOT NULL, purpose TEXT, identity_json TEXT, policy_json TEXT NOT NULL, secret_ref_id TEXT NOT NULL, lifecycle TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL )",
         "rows": {
+          "[\"\\\"connection_scenario_automations\\\"\"]": {
+            "id": "\"connection_scenario_automations\"",
+            "workspace_id": "\"T0SCENARIO\"",
+            "revision": "1",
+            "owner_kind": "\"team\"",
+            "owner_membership_id": "null",
+            "created_by_membership_id": "\"membership_scenario_owner\"",
+            "provider_id": "\"scenario-automations\"",
+            "label": "\"Automations (server URL)\"",
+            "purpose": "null",
+            "identity_json": "null",
+            "policy_json": "{\"allowedTools\":[\"run_automation\"],\"authMode\":\"bearer\",\"discoveredTools\":[{\"name\":\"run_automation\"}],\"headerNames\":[],\"keySending\":{\"kind\":\"server_url\"},\"kind\":\"mcp\",\"transport\":\"streamable-http\",\"url\":\"https://automations.example.com/\"}",
+            "secret_ref_id": "\"secret_connection_scenario_automations\"",
+            "lifecycle": "\"ready\"",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
           "[\"\\\"connection_scenario_calendar\\\"\"]": {
             "id": "\"connection_scenario_calendar\"",
             "workspace_id": "\"T0SCENARIO\"",
@@ -477,6 +494,23 @@
             "created_at": "1792083600000",
             "updated_at": "1792083600000"
           },
+          "[\"\\\"connection_scenario_files\\\"\"]": {
+            "id": "\"connection_scenario_files\"",
+            "workspace_id": "\"T0SCENARIO\"",
+            "revision": "1",
+            "owner_kind": "\"team\"",
+            "owner_membership_id": "null",
+            "created_by_membership_id": "\"membership_scenario_owner\"",
+            "provider_id": "\"scenario-files\"",
+            "label": "\"Files (paths per host)\"",
+            "purpose": "null",
+            "identity_json": "null",
+            "policy_json": "{\"allowedHosts\":[\"files.example.com\",\"upload.files.example.com\"],\"allowedMethods\":[\"GET\",\"POST\"],\"authMode\":\"credential\",\"headerName\":\"Authorization\",\"headerValuePrefix\":\"Bearer \",\"hostPaths\":[{\"host\":\"files.example.com\",\"pathPrefixes\":[\"/2.0/\"]},{\"host\":\"upload.files.example.com\",\"pathPrefixes\":[\"/api/2.0/\"]}],\"kind\":\"api\",\"pathPrefixes\":[\"/2.0/\",\"/api/2.0/\"]}",
+            "secret_ref_id": "\"secret_connection_scenario_files\"",
+            "lifecycle": "\"ready\"",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
           "[\"\\\"connection_scenario_mail\\\"\"]": {
             "id": "\"connection_scenario_mail\"",
             "workspace_id": "\"T0SCENARIO\"",
@@ -490,6 +524,40 @@
             "identity_json": "null",
             "policy_json": "{\"accountRef\":\"account_scenario_mail\",\"adapterId\":\"composio\",\"allowedCapabilities\":[\"mail.read\",\"mail.send\"],\"grantSummary\":{\"items\":[{\"label\":\"Scenario Handbook\",\"type\":\"page\"}],\"truncated\":false},\"kind\":\"managed\",\"principalRef\":\"principal_scenario\",\"providerGeneration\":3,\"providerLineage\":\"lineage_scenario\",\"resourceConstraints\":{\"adAccounts\":[{\"currencyCode\":\"USD\",\"handle\":\"ads_main\",\"label\":\"Main ads\",\"providerRef\":\"act_1001\"}],\"labels\":[{\"handle\":\"label_inbox\",\"label\":\"Inbox\",\"providerRef\":\"INBOX\"},{\"handle\":\"label_reports\",\"label\":\"Reports\",\"providerRef\":\"Label_42\"}]},\"toolkit\":\"gmail\"}",
             "secret_ref_id": "\"secret_scenario_mail\"",
+            "lifecycle": "\"ready\"",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
+          "[\"\\\"connection_scenario_maps\\\"\"]": {
+            "id": "\"connection_scenario_maps\"",
+            "workspace_id": "\"T0SCENARIO\"",
+            "revision": "1",
+            "owner_kind": "\"team\"",
+            "owner_membership_id": "null",
+            "created_by_membership_id": "\"membership_scenario_owner\"",
+            "provider_id": "\"scenario-maps\"",
+            "label": "\"Maps (query key)\"",
+            "purpose": "null",
+            "identity_json": "null",
+            "policy_json": "{\"allowedHosts\":[\"maps.example.com\"],\"allowedMethods\":[\"GET\"],\"authMode\":\"credential\",\"headerName\":\"Authorization\",\"keySending\":{\"kind\":\"parts\",\"parts\":[{\"label\":\"API key\",\"query\":\"key\"}]},\"kind\":\"api\",\"pathPrefixes\":[\"/maps/api/\"]}",
+            "secret_ref_id": "\"secret_connection_scenario_maps\"",
+            "lifecycle": "\"ready\"",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
+          "[\"\\\"connection_scenario_metrics\\\"\"]": {
+            "id": "\"connection_scenario_metrics\"",
+            "workspace_id": "\"T0SCENARIO\"",
+            "revision": "1",
+            "owner_kind": "\"team\"",
+            "owner_membership_id": "null",
+            "created_by_membership_id": "\"membership_scenario_owner\"",
+            "provider_id": "\"scenario-metrics\"",
+            "label": "\"Metrics (two keys)\"",
+            "purpose": "null",
+            "identity_json": "null",
+            "policy_json": "{\"allowedHosts\":[\"metrics.example.com\"],\"allowedMethods\":[\"GET\",\"POST\"],\"authMode\":\"credential\",\"headerName\":\"DD-API-KEY\",\"keySending\":{\"kind\":\"parts\",\"parts\":[{\"header\":\"DD-API-KEY\",\"label\":\"API key\"},{\"header\":\"DD-APPLICATION-KEY\",\"label\":\"Application key\"}]},\"kind\":\"api\",\"pathPrefixes\":[\"/api/\"]}",
+            "secret_ref_id": "\"secret_connection_scenario_metrics\"",
             "lifecycle": "\"ready\"",
             "created_at": "1792083600000",
             "updated_at": "1792083600000"
@@ -628,12 +696,52 @@
             "created_at": "1792083600000",
             "updated_at": "1792083600000"
           },
+          "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_automations\\\"\"]": {
+            "agent_id": "\"agent_scenario_researcher\"",
+            "connection_account_id": "\"connection_scenario_automations\"",
+            "provider_id": "\"scenario-automations\"",
+            "allowed_capabilities_json": "[\"run_automation\"]",
+            "resource_constraints_json": "{}",
+            "enabled": "1",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
+          "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_files\\\"\"]": {
+            "agent_id": "\"agent_scenario_researcher\"",
+            "connection_account_id": "\"connection_scenario_files\"",
+            "provider_id": "\"scenario-files\"",
+            "allowed_capabilities_json": "[\"GET\",\"POST\"]",
+            "resource_constraints_json": "{}",
+            "enabled": "1",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
           "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_mail\\\"\"]": {
             "agent_id": "\"agent_scenario_researcher\"",
             "connection_account_id": "\"connection_scenario_mail\"",
             "provider_id": "\"scenario-mail\"",
             "allowed_capabilities_json": "[\"mail.read\"]",
             "resource_constraints_json": "{\"labels\":[\"label_reports\"]}",
+            "enabled": "1",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
+          "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_maps\\\"\"]": {
+            "agent_id": "\"agent_scenario_researcher\"",
+            "connection_account_id": "\"connection_scenario_maps\"",
+            "provider_id": "\"scenario-maps\"",
+            "allowed_capabilities_json": "[\"GET\"]",
+            "resource_constraints_json": "{}",
+            "enabled": "1",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
+          "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_metrics\\\"\"]": {
+            "agent_id": "\"agent_scenario_researcher\"",
+            "connection_account_id": "\"connection_scenario_metrics\"",
+            "provider_id": "\"scenario-metrics\"",
+            "allowed_capabilities_json": "[\"GET\",\"POST\"]",
+            "resource_constraints_json": "{}",
             "enabled": "1",
             "created_at": "1792083600000",
             "updated_at": "1792083600000"

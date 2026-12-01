@@ -8,6 +8,8 @@ import type {
   AgentOwnedConnectionInput,
   AgentScheduleReferenceInput,
   ChannelConfig,
+  ConnectionAccountApiPolicy,
+  ConnectionAccountMcpPolicy,
   NonChatModelRole,
   SlackPublicContextEntryInput,
 } from '../../src/config/types.ts';
@@ -63,6 +65,10 @@ const ACCOUNT_DOCS = 'connection_scenario_docs';
 const ACCOUNT_MAIL = 'connection_scenario_mail';
 const ACCOUNT_STATUS = 'connection_scenario_status';
 const ACCOUNT_NOTES = 'connection_scenario_notes';
+const ACCOUNT_MAPS = 'connection_scenario_maps';
+const ACCOUNT_METRICS = 'connection_scenario_metrics';
+const ACCOUNT_FILES = 'connection_scenario_files';
+const ACCOUNT_AUTOMATIONS = 'connection_scenario_automations';
 const ACCOUNT_NOTES_SHARED = 'connection_scenario_notes_shared';
 
 const MODEL_ROLES: readonly NonChatModelRole[] = ['image', 'coding'];
@@ -580,7 +586,83 @@ const CONNECTIONS: readonly AgentOwnedConnectionInput[] = [
       enabled: true,
     },
   },
+  // One account per key shape only keySending or hostPaths describes; each keeps its keys in the v2 slots.
+  keyShapeConnection(ACCOUNT_MAPS, 'scenario-maps', 'Maps (query key)', {
+    kind: 'api',
+    allowedHosts: ['maps.example.com'],
+    pathPrefixes: ['/maps/api/'],
+    headerName: 'Authorization',
+    keySending: { kind: 'parts', parts: [{ label: 'API key', query: 'key' }] },
+    allowedMethods: ['GET'],
+    authMode: 'credential',
+  }),
+  keyShapeConnection(ACCOUNT_METRICS, 'scenario-metrics', 'Metrics (two keys)', {
+    kind: 'api',
+    allowedHosts: ['metrics.example.com'],
+    pathPrefixes: ['/api/'],
+    headerName: 'DD-API-KEY',
+    keySending: {
+      kind: 'parts',
+      parts: [
+        { label: 'API key', header: 'DD-API-KEY' },
+        { label: 'Application key', header: 'DD-APPLICATION-KEY' },
+      ],
+    },
+    allowedMethods: ['GET', 'POST'],
+    authMode: 'credential',
+  }),
+  keyShapeConnection(ACCOUNT_FILES, 'scenario-files', 'Files (paths per host)', {
+    kind: 'api',
+    allowedHosts: ['files.example.com', 'upload.files.example.com'],
+    pathPrefixes: ['/2.0/', '/api/2.0/'],
+    headerName: 'Authorization',
+    headerValuePrefix: 'Bearer ',
+    hostPaths: [
+      { host: 'files.example.com', pathPrefixes: ['/2.0/'] },
+      { host: 'upload.files.example.com', pathPrefixes: ['/api/2.0/'] },
+    ],
+    allowedMethods: ['GET', 'POST'],
+    authMode: 'credential',
+  }),
+  keyShapeConnection(ACCOUNT_AUTOMATIONS, 'scenario-automations', 'Automations (server URL)', {
+    kind: 'mcp',
+    url: 'https://automations.example.com/',
+    transport: 'streamable-http',
+    authMode: 'bearer',
+    headerNames: [],
+    keySending: { kind: 'server_url' },
+    discoveredTools: [{ name: 'run_automation' }],
+    allowedTools: ['run_automation'],
+  }),
 ];
+
+function keyShapeConnection(
+  id: string,
+  providerId: string,
+  label: string,
+  policy: ConnectionAccountApiPolicy | ConnectionAccountMcpPolicy,
+): AgentOwnedConnectionInput {
+  return {
+    account: {
+      id,
+      workspaceId: WORKSPACE,
+      ownerKind: 'team',
+      createdByMembershipId: OWNER,
+      providerId,
+      label,
+      policy,
+      secretRefId: `secret_${id}`,
+      lifecycle: 'ready',
+    },
+    binding: {
+      agentId: RESEARCHER,
+      connectionAccountId: id,
+      providerId,
+      allowedCapabilities: policy.kind === 'api' ? policy.allowedMethods : policy.allowedTools,
+      enabled: true,
+    },
+  };
+}
 
 const NOTES_DATABASE = '5c3e1a2b-7d4f-4e6a-9b8c-0d1e2f3a4b5c';
 const NOTES_HANDBOOK = '6d4f2b3c-8e5a-4f7b-8c9d-1e2f3a4b5c6d';

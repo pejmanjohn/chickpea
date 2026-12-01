@@ -655,11 +655,15 @@ test('check_agent sends an optional-key connection a failed removal left needing
   const docs = (await f.config.listConnectionAccounts(teamId)).find(({ label }) => label === 'Docs')!;
 
   // Exa's key stays: the removal stopped while retiring it. Docs, which takes no key, stopped at the same step.
+  // A key is retired in one patch that deletes every slot of the account.
   const deleteSetting = f.settings.deleteSetting.bind(f.settings);
+  const applySettingsPatch = f.settings.applySettingsPatch.bind(f.settings);
   f.settings.deleteSetting = async () => { throw new Error('settings unavailable'); };
+  f.settings.applySettingsPatch = async () => { throw new Error('settings unavailable'); };
   await failedRemoval('exa');
   await failedRemoval('docs');
   f.settings.deleteSetting = deleteSetting;
+  f.settings.applySettingsPatch = applySettingsPatch;
   // Search's key is gone: the removal stopped after retiring it, as a newer write to the account won.
   const putConnectionAccount = f.config.putConnectionAccount.bind(f.config);
   f.config.putConnectionAccount = async (account, revision) => {

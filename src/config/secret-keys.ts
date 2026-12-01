@@ -21,6 +21,14 @@ export function deploymentSecretOverride(
   return deploymentServesManyInstallations(env) ? undefined : nonEmpty(process.env[name]);
 }
 
+/**
+ * The environment variable whose value a deployment of one installation sends
+ * in place of a connection account's legacy slot (config/connector-secrets.ts).
+ */
+export function connectionAccountSecretEnvVarName(secretRefId: string): string {
+  return `CONNECTION_ACCOUNT_${encodeEnvSegment(secretRefId)}_CREDENTIAL`;
+}
+
 /** Standalone environment credentials must opt into one exact credential incarnation. */
 export function deploymentBoundSecretOverride(
   name: string,

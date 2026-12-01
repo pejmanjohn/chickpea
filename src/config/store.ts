@@ -56,6 +56,7 @@ import {
   type WebsiteLoginGrant,
   type ConnectionAccount,
   type ConnectionAccountInput,
+  type ConnectionAccountPolicy,
   type EnsureWorkspaceInstallationInput,
   type PrepareChickpeaCutoverInput,
   type RollbackChickpeaCutoverInput,
@@ -87,6 +88,8 @@ import {
   withSignInGroupPolicy,
 } from './sign-in-group.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../connections/catalog/index.ts';
+import { keySlotFamily, normalizeKeySending } from '../connections/key-sending.ts';
+import { connectionAccountSecretEnvVarName, deploymentSecretOverride } from './secret-keys.ts';
 import { NOTION_ID_PATTERN } from '../connections/notion-pages.ts';
 import { promisify } from '../state/async-facade.ts';
 import { openStateDb } from '../state/node-state-db.ts';
@@ -2065,11 +2068,12 @@ export class ConfigStoreLogic {
     submitted: ConnectionAccountInput,
     expectedRevision?: number,
   ): ConnectionAccount {
-    const input = withoutStaleAttention(submitted);
+    const input = withKeySendingItsLegacyFieldsSay(withoutStaleAttention(submitted));
     const current = this.db.get(
       'SELECT * FROM config_connection_accounts WHERE id = ?',
       input.id,
     ) as unknown as ConnectionAccountRow | undefined;
+    refuseV2SlotsUnderEnvOverride(input, current && rowToConnectionAccount(current).policy);
     const now = Date.now();
     if (!current) {
       if (expectedRevision !== undefined && expectedRevision !== 0) {
@@ -4522,6 +4526,37 @@ function requireMatchingInitialBinding(input: AgentOwnedConnectionInput): void {
     input.binding.providerId !== input.account.providerId
   ) {
     throw new Error('Connection account and initial binding identity must match');
+  }
+}
+
+/**
+ * Every account write passes here, so a stored policy never holds
+ * `keySending` or `hostPaths` beside legacy fields that no longer say what
+ * they stand for (connections/key-sending.ts). Only Admin's switch to a
+ * sign-in is meant to drop them; any other drop leaves a key no build reads,
+ * so it is logged.
+ */
+function withKeySendingItsLegacyFieldsSay(input: ConnectionAccountInput): ConnectionAccountInput {
+  const policy = normalizeKeySending(input.policy);
+  if (policy === input.policy) return input;
+  if (policy.kind !== 'managed' && policy.authMode !== 'oauth') {
+    console.warn(JSON.stringify({ event: 'chickpea.key_sending.dropped', connectionAccountId: input.id, lifecycle: input.lifecycle }));
+  }
+  return { ...input, policy };
+}
+
+/**
+ * A policy may not move into the v2 slots while the environment overrides the
+ * account's legacy slot: a build before those slots would send the override
+ * under the legacy fields. A row already there may still be written, so it
+ * can be turned off or removed.
+ */
+function refuseV2SlotsUnderEnvOverride(input: ConnectionAccountInput, stored: ConnectionAccountPolicy | undefined): void {
+  const inV2 = (policy: ConnectionAccountPolicy | undefined) =>
+    policy !== undefined && policy.kind !== 'managed' && keySlotFamily(policy) === 'v2';
+  if (!inV2(input.policy) || inV2(stored)) return;
+  if (deploymentSecretOverride(connectionAccountSecretEnvVarName(input.secretRefId), undefined) !== undefined) {
+    throw new Error(`Connection account ${input.id} has its key in the deployment environment, so it can only send one key the legacy way.`);
   }
 }
 

@@ -12,7 +12,7 @@ const OAUTH_RECORD = String.raw`oauth\.(?:client|pending|tokens)`;
  * cleanup markers and policy rows hold none and stay plaintext.
  */
 const CONNECTION_SECRET_KEYS: readonly RegExp[] = [
-  /^connection-account\.[a-z0-9][a-z0-9_-]{0,127}\.credential$/,
+  /^connection-account\.[a-z0-9][a-z0-9_-]{0,127}\.(?:credential|key\.[1-4])$/,
   new RegExp(String.raw`^connector\.[^.]+\.credential\.${CREDENTIAL_REF}\.credential$`),
   new RegExp(String.raw`^mcp\.[^.]+\.credential\.${CREDENTIAL_REF}\.(?:bearer|header\..+)$`),
   new RegExp(String.raw`^(?:mcp|connector)\.[^.]+\.(?:credential\.${CREDENTIAL_REF}|[^.]+)\.${OAUTH_RECORD}$`),

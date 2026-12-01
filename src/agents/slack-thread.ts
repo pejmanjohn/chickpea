@@ -121,6 +121,9 @@ import {
   resolveEffectiveConnectionAccounts,
   isActiveConnectionActor,
 } from '../connections/runtime.ts';
+import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
+import { apiScopesOf, sendableByThisBuild } from '../connections/key-sending.ts';
+import type { RejectedCredential } from '../connections/connection-health.ts';
 import {
   useManagedConnectionTools,
 } from '../connections/managed-tools.ts';
@@ -388,6 +391,8 @@ export async function resolveSandboxScopedRepositoryAccess(input: {
   return (input.resolve ?? resolveRepositoryAccess)(input.repositories, input.env);
 }
 
+type ActorIdentity = Parameters<typeof isActiveConnectionActor>[0]['identity'];
+
 export interface ApiConnectionResolutionDependencies {
   resolveCredential?: typeof resolveConnectorCredential;
   resolveOAuthToken?: (input: {
@@ -399,7 +404,11 @@ export interface ApiConnectionResolutionDependencies {
     settings?: SettingsStore;
     workspaceId: string;
     actorMembershipId: string;
+    /** Defaults to the deployment's identity store. */
+    identity?: ActorIdentity;
   };
+  /** A ready account whose slot held no key: H1 records it, or turns the connection off. */
+  reportMissingKey?: (missing: RejectedCredential) => void;
 }
 
 /**
@@ -660,15 +669,21 @@ export async function resolveApiConnectionsForTurn(
     });
   });
   const accountContext = dependencies.accountContext;
-  const identity = accountContext ? getIdentityStore(env) : undefined;
+  const reportMissingKey = dependencies.reportMissingKey ?? ((missing: RejectedCredential) => {
+    void import('../connections/connection-health.ts')
+      .then(({ reportMissingCredential }) => reportMissingCredential(missing, env))
+      .catch(() => undefined);
+  });
+  const identity = accountContext ? accountContext.identity ?? getIdentityStore(env) : undefined;
   if (accountContext && !(await isActiveConnectionActor({
-    identity: getIdentityStore(env),
+    identity: identity!,
     workspaceId: accountContext.workspaceId,
     actorMembershipId: accountContext.actorMembershipId,
   }))) return [];
   const resolved = await Promise.all(
     connections
-      .filter((connection) => connection.enabled)
+      // A key stored in a shape this build doesn't send never mounts.
+      .filter((connection) => connection.enabled && sendableByThisBuild(connection))
       .map(async (connection): Promise<ResolvedApiConnectionForTurn | undefined> => {
         let credential: string | undefined;
         let authorize: (() => Promise<boolean>) | undefined;
@@ -719,20 +734,34 @@ export async function resolveApiConnectionsForTurn(
             );
             return undefined;
           }
-        } else {
-          credential = accountContext
-            ? await resolveConnectionSecretForInvocation({
-                config: accountContext.config,
-                ...(accountContext.settings ? { settings: accountContext.settings } : {}),
-                ...(env ? { env } : {}),
-                workspaceId: accountContext.workspaceId,
-                agentId,
-                actorMembershipId: accountContext.actorMembershipId,
-                connectionAccountId: connection.id,
-              })
-            : connection.credentialRef
-              ? await resolveCredential(boundApiCredentialRef(agentId, connection), env)
-              : undefined;
+        } else if (accountContext) {
+          try {
+            credential = await resolveConnectionSecretForInvocation({
+              config: accountContext.config,
+              identity: identity!,
+              ...(accountContext.settings ? { settings: accountContext.settings } : {}),
+              ...(env ? { env } : {}),
+              workspaceId: accountContext.workspaceId,
+              agentId,
+              actorMembershipId: accountContext.actorMembershipId,
+              connectionAccountId: connection.id,
+            });
+          } catch (error) {
+            // One connection's empty slot, or a key shape this build can't send that a write since the
+            // turn's read stored, drops that connection, not the Agent's others.
+            if (error instanceof ConnectionKeyShapeUnsupportedError) return undefined;
+            if (!(error instanceof ConnectionCredentialUnavailableError)) throw error;
+            console.warn(`[chickpea] API connection has no saved key (${connection.id})`);
+            reportMissingKey({
+              workspaceId: accountContext.workspaceId,
+              agentId,
+              actorMembershipId: accountContext.actorMembershipId,
+              connectionAccountId: connection.id,
+            });
+            return undefined;
+          }
+        } else if (connection.credentialRef) {
+          credential = await resolveCredential(boundApiCredentialRef(agentId, connection), env);
         }
         if (!credential) return undefined;
 
@@ -741,7 +770,7 @@ export async function resolveApiConnectionsForTurn(
             if (!(await isActiveConnectionActor({ identity: identity!, workspaceId: accountContext.workspaceId, actorMembershipId: accountContext.actorMembershipId }))) return false;
             const current = projectEffectiveApiConnections(await resolveEffectiveConnectionAccounts({ ...accountContext, agentId }));
             const live = current.find(({ id }) => id === connection.id);
-            return !!live && live.enabled &&
+            return !!live && live.enabled && sendableByThisBuild(live) &&
               (live.authMode !== 'oauth' || live.lifecycleStatus === 'ready') &&
               runtimeApiDeclarationStillAllowed(live, connection) &&
               runtimeApiDeclarationStillAllowed(connection, live);
@@ -752,7 +781,7 @@ export async function resolveApiConnectionsForTurn(
               const live = (await getConfigStore(env).getAgent(agentId)).apiConnections.find(
                 ({ id }) => id === connection.id,
               );
-              return !!live && live.enabled &&
+              return !!live && live.enabled && sendableByThisBuild(live) &&
                 (live.authMode !== 'oauth' || live.lifecycleStatus === 'ready') &&
                 runtimeApiDeclarationStillAllowed(live, connection) &&
                 runtimeApiDeclarationStillAllowed(connection, live);
@@ -766,14 +795,14 @@ export async function resolveApiConnectionsForTurn(
           ? googleWorkspaceServicePolicies(connection.oauthScopes ?? [])
           : [connection];
         return {
-          connectors: policies.map((policy) => ({
-            allowedHosts: policy.allowedHosts,
-            pathPrefixes: policy.pathPrefixes,
+          connectors: policies.flatMap((policy) => apiScopesOf(policy).map((scope) => ({
+            allowedHosts: scope.hosts,
+            pathPrefixes: scope.pathPrefixes,
             headerName: policy.headerName,
             headerValue: (policy.headerValuePrefix ?? '') + credential,
             allowedMethods: policy.allowedMethods,
             authorize,
-          })),
+          }))),
           displayName: connection.displayName,
           policy: connection,
         };

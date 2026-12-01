@@ -145,6 +145,7 @@ import {
   toAgentConnectionBindingView,
   toConnectionAccountView,
 } from '../connections/store.ts';
+import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
 import {
   createDefaultManagedConnectionProviderRegistry,
   createManagedConnectionProviderRegistry,
@@ -9712,6 +9713,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const message = 'This connection changed. Reload it before saving the credential.';
       if (error instanceof ConnectionAccountRevisionConflictError) return c.json({ error: 'revision_conflict', message }, 409);
       if (error instanceof ConnectionCredentialEntryUnavailableError) return c.json({ error: 'credential_entry_unavailable', message }, 409);
+      if (error instanceof ConnectionKeyShapeUnsupportedError) {
+        const { keyShapeUnsupportedReason } = await import('../connections/connection-reason.ts');
+        const reason = keyShapeUnsupportedReason(undefined);
+        return c.json({ error: 'key_not_saved', message: reason.summary, reason: reason.code }, 422);
+      }
       return internalError(c, error);
     }
   });
