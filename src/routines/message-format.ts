@@ -93,7 +93,7 @@ export function renderRoutineDetail(
     '',
     provenance?.requestText
       ? `**Source request:** ${escapeSlackControlCharacters(nameUserGroups(provenance.requestText, userGroupHandles))}`
-      : '**Source request:** Not retained for this legacy revision.',
+      : '**Source request:** None kept for this revision.',
     '**Authority:** Current Channel access, connections, Agent, repositories, and credentials are resolved again for every run.',
     '',
     recent.length > 0 ? '**Recent occurrences**' : '**Recent occurrences:** None',

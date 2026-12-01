@@ -25,7 +25,7 @@ import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
 import { closeNodeStateStores, getConfigStore } from '../src/config/state-backend.ts';
 import type { CustomAgentConfig } from '../src/config/types.ts';
 import { startedWithoutPerson, slackManagementOrigin } from '../src/management/service.ts';
-import { invokeSlackWorkspaceManagementTool } from '../src/management/slack-tools.ts';
+import { invokeSlackWorkspaceManagementTool, slackManagementRoutingInstruction } from '../src/management/slack-tools.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { scheduleSignalMessageTs } from '../src/routines/schedule-signal.ts';
 import { routineResultComponents } from '../src/routines/post-components.ts';
@@ -66,6 +66,7 @@ import {
   slackRequest,
 } from './helpers/scheduled-occurrence.ts';
 import { SqliteRoutineStore } from '../src/routines/store.ts';
+import { uiResponseEventId } from '../src/slack/requester-text-source.ts';
 
 const MODEL = 'faux/schedule-parity';
 const WORKSPACE = 'TPARITY';
@@ -241,21 +242,23 @@ test('a live tool the run table does not classify fails the parity check', () =>
   assert.ok(!SLACK_FAMILY_TOOLS.has('brand_new_live_tool'));
 });
 
-test('a scheduled run mounts the Slack read and write families, declares every Lists tool, and gets their guidance', async () => {
+test('a scheduled run mounts the Slack read and write families, the inspect tools and memory saves, declares every Lists tool, and gets their guidance', async () => {
   await withAgentStores(async () => {
     const { tools, system } = await routine(plan(), scheduleSignal());
     for (const tool of ['read_slack_list', 'read_slack_list_item', 'read_slack_thread', 'read_slack_channel',
       'lookup_slack_user', 'read_slack_canvas', 'discover_slack_channels', 'create_slack_list_item', 'update_slack_list_item',
       'create_slack_task_list', 'share_slack_list', 'create_slack_canvas', 'update_slack_canvas', 'start_slack_group_dm',
-      'create_slack_channel']) {
+      'create_slack_channel', 'inspect_workspace', 'inspect_memory', 'inspect_routines', 'update_agent_memory']) {
       assert.ok(tools.includes(tool), tool);
     }
-    for (const tool of ['manage_scheduled_work', 'update_agent_memory', 'inspect_workspace']) {
+    for (const tool of ['manage_scheduled_work', 'propose_workspace_changes', 'apply_workspace_changes', 'prepare_connector_setup',
+      'save_connection_key', 'get_operation', 'inspect_connection', 'export_workspace_recipe', 'preview_workspace_recipe']) {
       assert.ok(!tools.includes(tool), tool);
     }
     const declared = /Native Slack Lists action tools mounted for this turn \(closed set\): (\[[^\n]+?\])\./.exec(system);
     assert.deepEqual(JSON.parse(declared?.[1] ?? 'null'), [...SLACK_LIST_TOOL_NAMES]);
-    assert.match(system, /Workspace-management tools are not mounted for this turn\./);
+    assert.match(system, /Workspace-management tools are also mounted/);
+    assert.ok(system.includes(slackManagementRoutingInstruction(AGENT.id)), 'the inspect tools need its Agent ID');
     for (const guidance of [SLACK_LISTS_INSTRUCTION, SLACK_READING_INSTRUCTION, SLACK_CANVASES_INSTRUCTION,
       SLACK_GROUP_DM_INSTRUCTION, SLACK_CREATE_CHANNEL_INSTRUCTION, SCHEDULED_NAMED_PEOPLE_INSTRUCTION]) {
       assert.ok(system.includes(guidance), guidance);
@@ -376,13 +379,13 @@ test('a scheduled principal is the runs-as member at the saved destination, with
   assert.equal(startedWithoutPerson({ origin: slackManagementOrigin(identity) }), true);
 });
 
-test('a scheduled run cannot reach a management tool beyond channel discovery', async () => {
+test('a scheduled run cannot reach a management tool beyond its reads and memory saves', async () => {
   let served = 0;
   const result = await invokeSlackWorkspaceManagementTool({
     signal: principalManagementSignal(schedulePrincipal()),
     identity: { resolveSlackIdentity: async () => { served += 1; return undefined; } },
     service: {} as never,
-    name: 'inspect_workspace',
+    name: 'propose_workspace_changes',
     args: {} as never,
   });
   assert.deepEqual(result, { ok: false, error: { code: 'forbidden', message: 'A scheduled run cannot use this tool.' } });
@@ -549,6 +552,14 @@ test('a List link only in the request the person typed is admitted; a write to a
     .run({ data: { listUrl: UNNAMED_LIST, title: 'Review the export' }, toolCallId: 'call_unnamed' }));
   assert.equal(refused.code, 'list_reference_required', JSON.stringify(refused));
   assert.equal(fake.calls.length, 0, 'nothing was asked of Slack');
+});
+
+test("a List link only in a click's stored request, whose text the host wrote, is not admitted", async () => {
+  const { message, principal } = await scheduledOccurrence({
+    taskText: REVIEWS_TASK, provenance: slackRequest(`Pressed "Track the due reviews in ${LIST_IN_REQUEST}"`, uiResponseEventId('surface_reviews')),
+  });
+  assert.equal(message.attributes.admittedListIds, undefined);
+  assert.equal(principal.admittedListIds, undefined);
 });
 
 test('a scheduled run writes a row to an admitted List, in a ledger of its occurrence', async (t) => {

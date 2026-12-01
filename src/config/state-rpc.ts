@@ -238,7 +238,7 @@ export interface RuntimeDrainStatus {
  * the state owner once, then runs against its local stores instead of issuing
  * one Durable Object RPC for every service read and write. */
 export interface SlackWorkspaceManagementRpcRequest {
-  /** A scheduled run's identity reaches only SCHEDULED_MANAGEMENT_TOOL_NAMES. */
+  /** A scheduled or practice run's identity reaches only the calls the host admits without a Slack message. */
   signal: SlackManagementIdentity;
   name: WorkspaceManagementToolName;
   args: WorkspaceManagementToolArguments[WorkspaceManagementToolName];

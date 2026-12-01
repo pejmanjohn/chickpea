@@ -5,11 +5,13 @@ import * as v from 'valibot';
 
 import { parseRuntimePlanV2, type RuntimePlanV2 } from './runtime-plan.ts';
 import { PART_SEPARATOR, slackAgentKind, slackSystemBaseParts, type SlackSystemPart } from './shared-prefix-layout.ts';
-import { useRuntimePlanAgent } from './slack-thread.ts';
+import { resolveAgentPlatformEnv, useRuntimePlanAgent } from './slack-thread.ts';
+import { slackRunListToolNames, useSlackRunCapabilities } from './slack-run-capabilities.ts';
 import { creationPlanAgentExtension } from './cloudflare-extension.ts';
 import { CHICKPEA_SUBMISSION_DURABILITY } from './submission-durability.ts';
 import { MAX_MEMORY_BLOCK_BYTES } from './turn-input.ts';
 import type { AgentKind } from '../config/types.ts';
+import { practicePrincipal } from '../slack/run-principal.ts';
 import { ADVISORY_MEMORY_FINAL_CHECK } from '../slack/web-client-context.ts';
 import { requestTokens } from '../web/page.ts';
 import { useWebTurn } from '../web/turn.ts';
@@ -24,6 +26,15 @@ const TestTurnDataSchema = v.strictObject({
   }),
   /** Set by the state store alone: the message quotes earlier turns of the practice conversation. */
   quotesEarlierTurns: v.optional(v.literal(true)),
+  /**
+   * The caller as admission found them in Slack (practiceSlackFacts), so the
+   * run reads Slack as them. A run admitted before practice read Slack has none.
+   */
+  slack: v.optional(v.strictObject({
+    userId: v.pipe(v.string(), v.minLength(1), v.maxLength(256)),
+    admittedListIds: v.optional(v.pipe(v.array(v.pipe(v.string(), v.regex(/^F[A-Z0-9]{1,64}$/))), v.minLength(1), v.maxLength(16))),
+    speakerBotUserId: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(256))),
+  })),
 });
 
 export type TestTurnInitialData = Omit<v.InferOutput<typeof TestTurnDataSchema>, 'runtimePlan'> & {
@@ -39,14 +50,27 @@ export function parseTestTurnInitialData(value: unknown): TestTurnInitialData {
 
 /** One read-only practice run of an Agent on a question, as the caller, posting nowhere. */
 export function ChickpeaTestTurn({ id }: AgentProps) {
-  const { runtimePlan: plan, memoryBlock, requester, quotesEarlierTurns } = parseTestTurnInitialData(useInitialData());
+  const { runtimePlan: plan, memoryBlock, requester, quotesEarlierTurns, slack } = parseTestTurnInitialData(useInitialData());
+  const principal = slack && practicePrincipal(plan, slack, requester, `practice:${id}`);
+  const webTurn = useWebTurn(id);
   useInstruction(plan.instructions);
   useRuntimePlanAgent(plan, id, {
     responseMetadataModel: plan.model,
     artifactToolsDisabled: true,
     instructionsInSystemBase: true,
     // A model wrote the ask, so none of its URLs counts as typed by a person.
-    web: { turn: useWebTurn(id), request: { typed: [], tokens: requestTokens(useDelivery().body) } },
+    web: { turn: webTurn, request: { typed: [], tokens: requestTokens(useDelivery().body) } },
+    // Slack's read families, read as the caller; its system base leaves out their guidance.
+    ...(principal
+      ? {
+          slackCapabilities: { slackListToolNames: slackRunListToolNames(principal.origin), workspaceManagementMounted: false },
+          mountBeforeTenantTools: () => {
+            useSlackRunCapabilities(plan, principal, {
+              resolveEnv: resolveAgentPlatformEnv, pageRead: webTurn.pageRead, familyGuidance: true,
+            });
+          },
+        }
+      : {}),
   });
   if (memoryBlock) useInstruction(`${memoryBlock}\n\n${ADVISORY_MEMORY_FINAL_CHECK}`);
   useInstruction(testTurnFraming(requester, quotesEarlierTurns === true));
@@ -66,8 +90,8 @@ export function testTurnFraming({ name, timezone, askedAt }: TestTurnInitialData
   return `This is a practice run, not a Slack conversation. ${name} sent this question from an app they connected to ` +
     `Chickpea, to see how you answer. Your answer goes back to them there and is not posted anywhere. It is ` +
     `${localTime(timezone, askedAt)} in their timezone, ${timezone}.\n\nAnswer as you would in a direct message from them, ` +
-    'and read what you need the way you normally would. Only tools that read are available here. Nothing can send, ' +
-    'post, create, change, delete or remember anything, and Slack reading, files, images, the browser and coding ' +
+    'and read what you need the way you normally would, Slack included. Only tools that read are available here. ' +
+    'Nothing can send, post, create, change, delete or remember anything, and files, images, the browser and coding ' +
     'workspaces are off. If the question needs one of those, do the reading part, then say in one sentence what you ' +
     'would do and that you can do it once they ask you in Slack. Don\'t mention this practice run otherwise. ' +
     (followUp

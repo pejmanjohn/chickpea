@@ -24,6 +24,7 @@ import { parseRoutineExecutionInitialData } from '../src/agents/routine-executio
 import { compileAgentRunPlan, type AgentRunPlanParts } from '../src/agents/run-plan-resolution.ts';
 import { deriveRuntimePlanInstanceId, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { PART_SEPARATOR, slackSystemBase, slackSystemBaseParts } from '../src/agents/shared-prefix-layout.ts';
+import { PRACTICE_FAMILIES, SLACK_RUN_FAMILIES } from '../src/agents/slack-run-capabilities.ts';
 import {
   ChickpeaSlack,
   resolveRuntimePlanConnectionAccess,
@@ -51,7 +52,10 @@ import {
   parseCurrentRequestEnvelope,
   serializeCurrentRequestEnvelope,
 } from '../src/memory/tool-policy.ts';
+import { SLACK_CANVASES_INSTRUCTION } from '../src/slack/canvases/tools.ts';
+import { SLACK_LISTS_INSTRUCTION, SLACK_LISTS_NO_REFERENCE_CONTEXT } from '../src/slack/lists/tools.ts';
 import { slackPresentationIntentCapability } from '../src/slack/presentation-intent.ts';
+import { SLACK_READING_INSTRUCTION } from '../src/slack/reading/tools.ts';
 import { useDeploymentKeyring } from './helpers/deployment-keyring.ts';
 import { installStubMcpServer, type StubMcpServer } from './helpers/stub-mcp-server.ts';
 import {
@@ -62,6 +66,7 @@ import {
   MCP_TOOLS,
   MCP_URL,
   MODEL,
+  SLACK_USER,
   WORKSPACE,
   withTestRunLane,
   type TestRunLane,
@@ -71,10 +76,16 @@ import { createSlackTurnInput, parseSlackTurnInput } from '../src/agents/turn-in
 
 const MCP_TOOL = (name: string) => `mcp__connection_test_mcp__${name}`;
 
+/** The Slack tools a test run reads with, as its caller. */
+const SLACK_READ_TOOLS = [
+  'read_slack_list', 'read_slack_list_item', 'read_slack_thread', 'read_slack_channel', 'lookup_slack_user', 'read_slack_canvas',
+  'discover_slack_channels',
+];
+
 /** Exactly what a test run of the lane's Agent mounts, with every capability its parts offer. */
 const TEST_TURN_TOOLS = [
   'read', 'write', 'edit', 'bash', 'grep', 'glob', 'task', 'activate_skill',
-  'read_web_page', 'web_search', 'gmail_search_messages', 'connection_request', MCP_TOOL(MCP_TOOLS.read),
+  'read_web_page', 'web_search', 'gmail_search_messages', 'connection_request', MCP_TOOL(MCP_TOOLS.read), ...SLACK_READ_TOOLS,
 ].sort();
 
 /** Every tool the Slack agent mounts, as a test run keeps it or leaves it out, and why. */
@@ -82,20 +93,21 @@ const IN_TEST_RUN = new Set([...TEST_TURN_TOOLS, 'read_skill_resource']);
 const OUT_OF_TEST_RUN = new Map(Object.entries({
   'uploads or posts a file, or makes an image': ['post_artifact', 'complete_file_delivery', 'generate_image', 'recover_image', 'attach_file_to_connection'],
   'changes Chickpea, its memory or its schedules': [
-    'manage_scheduled_work', 'prepare_connector_setup', 'inspect_workspace', 'discover_slack_channels', 'test_connection', 'inspect_connection',
+    'manage_scheduled_work', 'prepare_connector_setup', 'inspect_workspace', 'test_connection', 'inspect_connection',
     'save_connection_key', 'try_connection', 'inspect_memory', 'update_agent_memory', 'inspect_routines',
     'request_chickpea_handoff', 'export_workspace_recipe', 'preview_workspace_recipe', 'revoke_setup_link', 'import_skill',
     'manage_agent_skill', 'propose_skill_import', 'authorize_personal_connection',
   ],
-  'reads and writes Slack Lists': ['read_slack_list', 'read_slack_list_item', 'create_slack_list_item', 'update_slack_list_item', 'create_slack_task_list', 'share_slack_list'],
-  'reads Slack, which waits for U6b': ['read_slack_thread', 'read_slack_channel', 'lookup_slack_user'],
-  'sends, creates or posts in Slack': ['start_slack_group_dm', 'read_slack_canvas', 'create_slack_canvas', 'update_slack_canvas', 'create_slack_channel', 'reply_in_thread', 'stream_answer'],
+  'writes Slack Lists': ['create_slack_list_item', 'update_slack_list_item', 'create_slack_task_list', 'share_slack_list'],
+  'sends, creates or posts in Slack': ['start_slack_group_dm', 'create_slack_canvas', 'update_slack_canvas', 'create_slack_channel', 'reply_in_thread', 'stream_answer'],
   'presents or asks in Slack': ['present_table', 'present_cards', 'present_chart', 'present_details', 'ask_user', 'offer_actions', 'request_form', 'update_card'],
   'drives a browser': ['browser_open', 'browser_snapshot', 'browser_act', 'browser_look', 'browser_screenshot', 'browser_recording', 'browser_sign_in', 'browser_handoff'],
   'writes through a connector, or is not declared a read': ['gmail_send_message', MCP_TOOL(MCP_TOOLS.write), MCP_TOOL(MCP_TOOLS.undeclared)],
 }).flatMap(([why, names]) => names.map((name) => [name, why] as const)));
 
 const REQUESTER = { name: 'Ada Lovelace', timezone: 'Europe/London', askedAt: Date.UTC(2026, 10, 9, 14, 5) };
+/** The caller as Slack knows them, as practice admission names them. */
+const SLACK = { userId: SLACK_USER };
 const ASK = 'Where is order 42?';
 const ENVELOPE = serializeCurrentRequestEnvelope(ASK, false, 'U0TESTRUN', '1793440000.000100', {
   schemaVersion: 2, progressiveStreamingOffered: false,
@@ -161,9 +173,9 @@ async function testPlan(lane: TestRunLane): Promise<RuntimePlanV2> {
   });
 }
 
-function runTestTurn(plan: RuntimePlanV2, message: string, replies?: Reply[], memoryBlock?: string) {
+function runTestTurn(plan: RuntimePlanV2, message: string, replies?: Reply[], memoryBlock?: string, slack: object | null = SLACK) {
   return run(ChickpeaTestTurn, ChickpeaTestTurn.agentName!, {
-    message, initialData: { runtimePlan: plan, requester: REQUESTER, ...(memoryBlock ? { memoryBlock } : {}) },
+    message, initialData: { runtimePlan: plan, requester: REQUESTER, ...(memoryBlock ? { memoryBlock } : {}), ...(slack ? { slack } : {}) },
   }, replies);
 }
 
@@ -192,10 +204,37 @@ async function runSlackTurn(lane: TestRunLane): Promise<Context> {
   return context!;
 }
 
-test('a test run mounts exactly its allowlist: reads, the web, skills and an in-memory shell', async () => {
+test('a test run mounts exactly its allowlist: reads, Slack reads, the web, skills and an in-memory shell', async () => {
   await withTestRunLane(async (lane) => {
     const [context] = await runTestTurn(await testPlan(lane), ASK);
     assert.deepEqual(namesOf(context!).sort(), TEST_TURN_TOOLS);
+  });
+});
+
+test('a test run mounts exactly the Slack read families, never a write, a component or a memory save', async () => {
+  assert.deepEqual(PRACTICE_FAMILIES, ['listReads', 'reading', 'canvasRead', 'channelDiscovery']);
+  assert.deepEqual(PRACTICE_FAMILIES.flatMap((family) => SLACK_RUN_FAMILIES[family].tools).sort(), [...SLACK_READ_TOOLS].sort());
+  const slackFamilyTools = new Set(Object.values(SLACK_RUN_FAMILIES).flatMap(({ tools }) => tools as readonly string[]));
+  await withTestRunLane(async (lane) => {
+    const plan = await testPlan(lane);
+    const [context] = await runTestTurn(plan, ASK);
+    assert.deepEqual(namesOf(context!).filter((name) => slackFamilyTools.has(name)).sort(), [...SLACK_READ_TOOLS].sort());
+    const system = systemOf(context!);
+    const declared = /Native Slack Lists action tools mounted for this turn \(closed set\): (\[[^\n]+?\])\./.exec(system);
+    assert.deepEqual(JSON.parse(declared?.[1] ?? 'null'), ['read_slack_list', 'read_slack_list_item']);
+    assert.match(system, /Workspace-management tools are not mounted for this turn\./);
+    for (const guidance of [SLACK_LISTS_INSTRUCTION, SLACK_READING_INSTRUCTION, SLACK_CANVASES_INSTRUCTION]) {
+      assert.ok(system.includes(guidance), 'each family\'s guidance, which its system base leaves out');
+      assert.ok(system.indexOf(guidance) < system.indexOf('This is a practice run'), 'before the framing');
+    }
+    assert.ok(system.includes(SLACK_LISTS_NO_REFERENCE_CONTEXT), 'a question naming no List: ask for its link');
+    const [admitted] = await runTestTurn(plan, ASK, undefined, undefined, { ...SLACK, admittedListIds: ['FREVIEWS'] });
+    assert.ok(!systemOf(admitted!).includes(SLACK_LISTS_NO_REFERENCE_CONTEXT));
+
+    // A run admitted before practice read Slack names no caller in Slack, and reads none.
+    const [old] = await runTestTurn(plan, ASK, undefined, undefined, null);
+    assert.deepEqual(namesOf(old!).filter((name) => slackFamilyTools.has(name)), []);
+    assert.doesNotMatch(systemOf(old!), /Native Slack Lists action tools mounted/);
   });
 });
 
@@ -301,8 +340,8 @@ test('the framing names the caller and their local time, and that only reads are
   assert.equal(testTurnFraming(REQUESTER), 'This is a practice run, not a Slack conversation. Ada Lovelace sent this question ' +
     'from an app they connected to Chickpea, to see how you answer. Your answer goes back to them there and is not posted anywhere. ' +
     'It is Monday, 9 November 2026, 14:05 in their timezone, Europe/London.\n\nAnswer as you would in a direct message ' +
-    'from them, and read what you need the way you normally would. Only tools that read are available here. Nothing can ' +
-    'send, post, create, change, delete or remember anything, and Slack reading, files, images, the browser and coding ' +
+    'from them, and read what you need the way you normally would, Slack included. Only tools that read are available here. ' +
+    'Nothing can send, post, create, change, delete or remember anything, and files, images, the browser and coding ' +
     'workspaces are off. If the question needs one of those, do the reading part, then say in one sentence what you would ' +
     'do and that you can do it once they ask you in Slack. Don\'t mention this practice run otherwise. There are no earlier messages.');
   assert.match(testTurnFraming({ ...REQUESTER, timezone: 'America/Los_Angeles' }), /It is Monday, 9 November 2026, 06:05 in their timezone, America\/Los_Angeles\./);
@@ -324,6 +363,11 @@ test('a test run refuses creation data that is not a test run', async () => {
     assert.equal(accepts({ ...valid, extra: true }), false, 'an unknown field');
     assert.equal(accepts({ ...valid, quotesEarlierTurns: true }), true, 'a follow-up');
     assert.equal(accepts({ ...valid, quotesEarlierTurns: false }), false, 'set only to say so');
+    const facts = { userId: SLACK_USER, admittedListIds: ['FREVIEWS'], speakerBotUserId: 'UAPPBOT' };
+    assert.equal(accepts({ ...valid, slack: facts }), true, 'the caller in Slack, as admission named them');
+    assert.equal(accepts({ ...valid, slack: { ...facts, channelId: 'C0OTHER' } }), false, 'nothing else about Slack');
+    assert.equal(accepts({ ...valid, slack: { ...facts, admittedListIds: ['not a List'] } }), false, 'a List ID');
+    assert.equal(accepts({ ...valid, slack: { ...facts, userId: '' } }), false, 'a Slack user');
     assert.deepEqual(ChickpeaTestTurn.durability, { maxAttempts: 10, timeoutMs: 155 * 60_000 }, 'a direct message\'s durability');
   });
 });

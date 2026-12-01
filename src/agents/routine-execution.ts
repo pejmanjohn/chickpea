@@ -18,6 +18,7 @@ import { CHICKPEA_SUBMISSION_DURABILITY } from './coding-worker-task.ts';
 import { resolveAgentPlatformEnv, useRuntimePlanAgent } from './slack-thread.ts';
 import {
   scheduledSlackActivityDescriptors,
+  slackRunAdmits,
   slackRunListToolNames,
   useSlackRunCapabilities,
   useSlackRunComponents,
@@ -63,7 +64,10 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
     ...(principal
       ? {
           schedule: principal,
-          slackCapabilities: { slackListToolNames: slackRunListToolNames(principal.origin), workspaceManagementMounted: false },
+          slackCapabilities: {
+            slackListToolNames: slackRunListToolNames(principal.origin),
+            workspaceManagementMounted: slackRunAdmits('managementReads', principal.origin),
+          },
           additionalActivityToolDescriptors: scheduledSlackActivityDescriptors(),
           mountBeforeTenantTools: () => {
             useSlackRunCapabilities(data.runtimePlan, principal, {
