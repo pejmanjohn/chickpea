@@ -3,7 +3,7 @@ import { isMcpToolReviewRequired } from '../config/mcp-access.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
-import type { AgentConnectionBinding, ConnectionAccount } from '../config/types.ts';
+import type { AgentConnectionBinding, ConnectionAccount, ConnectionAccountPolicy } from '../config/types.ts';
 import { resumeSchedulesForReadyAccount } from '../connections/store.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import type { ProductTelemetryEventInput } from '../telemetry/events.ts';
@@ -16,9 +16,9 @@ export interface ConnectionCredentialStores {
   productTelemetry?: ProductTelemetryCapture | undefined;
 }
 
-type ConnectionReadySurface = Extract<ProductTelemetryEventInput, { event: 'connection_ready' }>['surface'];
+export type ConnectionReadySurface = Extract<ProductTelemetryEventInput, { event: 'connection_ready' }>['surface'];
 
-interface ConnectionEntry {
+export interface ConnectionEntry {
   account: ConnectionAccount;
   binding: AgentConnectionBinding;
 }
@@ -34,7 +34,7 @@ export async function markConnectionAccountReady(
   surface: ConnectionReadySurface,
 ): Promise<ConnectionAccount> {
   const ready = await stores.config.putConnectionAccount(
-    { ...account, ...changes, lifecycle: 'ready' },
+    { ...account, ...changes, policy: withoutPendingKey(changes.policy ?? account.policy), lifecycle: 'ready' },
     account.revision,
   );
   if (account.lifecycle !== 'ready' &&
@@ -86,4 +86,11 @@ export async function saveConnectionCredential(
     }
     throw error;
   }
+}
+
+/** A policy without a saved key's pending reason, which only a connection that isn't ready has. */
+export function withoutPendingKey<T extends ConnectionAccountPolicy>(policy: T): T {
+  if (!('pendingKey' in policy)) return policy;
+  const { pendingKey: _pendingKey, ...rest } = policy;
+  return rest as T;
 }

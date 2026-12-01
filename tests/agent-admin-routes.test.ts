@@ -8198,7 +8198,9 @@ for (const policy of [keyedApiPolicy, keyedMcpPolicy]) {
         'a stale revision writes no secret');
       assert.equal((await storedAccount(fixture, pending.id)).lifecycle, 'pending');
 
-      const keyed = await putAccountKey(fixture.app, pending.id, pending.revision, '  sk-live  ');
+      // An API key is checked at the connection's first prefix; an MCP key lists the server's tools.
+      const keyed = await withConnectionNetwork(() => Response.json({ invoices: [] }), async () =>
+        putAccountKey(fixture.app, pending.id, pending.revision, '  sk-live  '));
       const text = await keyed.text();
       assert.equal(keyed.status, 200, text);
       assert.equal(text.includes('sk-live'), false, 'the key is never echoed');
@@ -8219,6 +8221,68 @@ for (const policy of [keyedApiPolicy, keyedMcpPolicy]) {
     }
   });
 }
+
+// U4c: one save rule on every door. A key whose check fails is saved unused beside its reason, which the row shows.
+test('Admin keeps a key whose check fails unused beside its reason, and a working key makes the connection ready', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const pending = await createKeyAccount(fixture, { ...keyedApiPolicy, checkRequest: { method: 'GET', path: '/v1/invoices' } });
+    const billing = (request: StubbedRequest) => request.headers.get('authorization') === 'Bearer sk-right'
+      ? Response.json({ invoices: [] })
+      : Response.json({ message: 'invalid token' }, { status: 401 });
+
+    const wrong = await withConnectionNetwork(billing, async () => putAccountKey(fixture.app, pending.id, pending.revision, 'sk-wrong'));
+    const text = await wrong.text();
+    assert.equal(wrong.status, 422, text);
+    assert.equal(text.includes('sk-wrong'), false, 'the key is never echoed');
+    const { error, message, reason, account } = JSON.parse(text) as {
+      error: string; message: string; reason: string; account: ConnectionAccount & { credentialConfigured: boolean };
+    };
+    assert.deepEqual([error, reason, message],
+      ['key_not_in_use', 'key_rejected', 'Chickpea saved this key, but it isn\'t in use yet. billing.example.test rejected this key.']);
+    assert.deepEqual([account.lifecycle, account.credentialConfigured], ['pending', false]);
+    assert.deepEqual(account.policy.kind === 'api' ? [account.policy.pendingKey?.code, account.policy.pendingKey?.summary] : [],
+      ['key_rejected', 'billing.example.test rejected this key.'], 'the row says the key is saved but not working, and why');
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-wrong');
+
+    const right = await withConnectionNetwork(billing, async () => putAccountKey(fixture.app, pending.id, account.revision, 'sk-right'));
+    assert.equal(right.status, 200, await right.clone().text());
+    const ready = await storedAccount(fixture, pending.id);
+    assert.equal(ready.lifecycle, 'ready');
+    assert.equal(ready.policy.kind === 'api' ? ready.policy.pendingKey : 'not api', undefined);
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-right');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin\'s Set up checks a key at the address the person names when the stored check lands nowhere', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const pending = await createKeyAccount(fixture, { ...keyedApiPolicy, checkRequest: { method: 'GET', path: '/v1' } });
+    const billing = (request: StubbedRequest) => new URL(request.url).pathname !== '/v1/invoices'
+      ? Response.json({ message: 'no route' }, { status: 404 })
+      : request.headers.get('authorization') === 'Bearer sk-right' ? Response.json({ invoices: [] }) : Response.json({}, { status: 401 });
+    const unchecked = await withConnectionNetwork(billing, async () => putAccountKey(fixture.app, pending.id, pending.revision, 'sk-right'));
+    assert.equal(unchecked.status, 422);
+    const body = await unchecked.json() as { reason: string; account: ConnectionAccount };
+    assert.equal(body.reason, 'path_not_found', 'the editor then asks for an address to check');
+    const named = await withConnectionNetwork(billing, async () => fixture.app.request(
+      `http://localhost/admin/api/agents/agent_support/connections/${pending.id}/credential`,
+      { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: body.account.revision, credential: 'sk-right', checkPath: '/v1/invoices' }) },
+    ));
+    assert.equal(named.status, 200, await named.clone().text());
+    const ready = await storedAccount(fixture, pending.id);
+    assert.equal(ready.lifecycle, 'ready');
+    assert.deepEqual(ready.policy.kind === 'api' ? ready.policy.checkRequest : undefined, { method: 'GET', path: '/v1/invoices' });
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
 
 /** A schedule that needs the account, active while the account is ready. */
 async function scheduleNeeding(fixture: ReturnType<typeof harness>, accountId: string): Promise<() => Promise<string | undefined>> {
@@ -8497,7 +8561,8 @@ test('Admin stores a trimmed connection guide, refuses one holding a key, and ke
     const checkRequest = { method: 'GET', path: '/v1' };
     assert.deepEqual((await storedAccount(fixture, account.id)).policy, { ...keyedApiPolicy, guide, checkRequest });
 
-    const keyed = await putAccountKey(fixture.app, account.id, account.revision, 'sk-live');
+    const keyed = await withConnectionNetwork(() => Response.json({ invoices: [] }), async () =>
+      putAccountKey(fixture.app, account.id, account.revision, 'sk-live'));
     assert.equal(keyed.status, 200, await keyed.clone().text());
     const saved = await storedAccount(fixture, account.id);
     assert.equal(saved.lifecycle, 'ready');

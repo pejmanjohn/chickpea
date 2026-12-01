@@ -823,6 +823,25 @@ export interface ApiConnectionCheckRequest {
   path: string;
 }
 
+/**
+ * Server-owned: why the key in an account's secret slot is not in use yet. A
+ * person typed it on the setup page, the Slack Add key form or Admin, and its
+ * check did not answer 2xx, so the account stays not ready and no Agent sends
+ * it. The fields are a connection reason (connections/connection-reason.ts)
+ * without the service's own answer. A check that answers 2xx, or an edit
+ * that moves where the key goes, removes it.
+ */
+export interface PendingConnectionKey {
+  code: string;
+  /** The sentence a person reads. */
+  summary: string;
+  /** What the Agent does next. */
+  nextStep: string;
+  status?: number;
+  retryAfterSeconds?: number;
+  checkedAt: number;
+}
+
 /** Non-secret API policy owned by one Agent-scoped connection account. */
 export interface ConnectionAccountApiPolicy {
   kind: 'api';
@@ -846,6 +865,7 @@ export interface ConnectionAccountApiPolicy {
    * it existed, which are checked at their first host and path prefix.
    */
   checkRequest?: ApiConnectionCheckRequest;
+  pendingKey?: PendingConnectionKey;
 }
 
 /** Non-secret MCP policy owned by one Agent-scoped connection account. */
@@ -870,6 +890,7 @@ export interface ConnectionAccountMcpPolicy {
   presetId?: string;
   /** Plain-text notes on using this connection, which the Agent that owns it reads as a skill. */
   guide?: string;
+  pendingKey?: PendingConnectionKey;
 }
 
 /**

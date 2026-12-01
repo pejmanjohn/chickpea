@@ -10,6 +10,7 @@ import type {
   ResolvedAssignment,
 } from '../config/types.ts';
 import { connectionUrlPrefixes, type ConnectionCheckOptions } from '../connections/connection-check.ts';
+import type { ConnectionReasonCode } from '../connections/connection-reason.ts';
 import { connectionSetupBinding, setupConnectionTarget } from '../management/agent-connections.ts';
 import type { SetupWakeRequest } from '../management/receipts.ts';
 import type { ManagementStore } from '../management/store.ts';
@@ -116,7 +117,8 @@ export function keyTargetOf(
   const entry = agent && setupConnectionTarget(setup, agent, accounts, bindings);
   if (!entry) return undefined;
   const { policy, ownerKind } = entry.account;
-  const binding = connectionSetupBinding(entry);
+  // The link's own binding, which may be one from before destination bindings: setupConnectionTarget found it holds.
+  const binding = setup.target.credentialBinding ?? connectionSetupBinding(entry);
   if (policy.kind === 'api') {
     return { binding, valuePrefix: policy.headerValuePrefix ?? '', ownerKind, destinations: connectionUrlPrefixes(policy) };
   }
@@ -373,6 +375,7 @@ export async function explainKeyCardClick(context: KeyFormContext, action: Slack
 const SAVE_EVENT: Record<Exclude<SlackFormKeyOutcome['kind'], 'saved'>, KeyUnsaved> = {
   rejected: 'rejected',
   unconfirmed: 'unconfirmed',
+  pending: 'pending',
   target_changed: 'changed',
   expired: 'expired',
   access_lost: 'error',
@@ -427,14 +430,14 @@ export async function saveKeyFromForm(context: KeyFormContext, submission: Slack
   await redraw(context.slack, card);
   if (outcome.kind === 'saved') {
     context.deliverSetupReceipt?.();
-  } else if (outcome.kind === 'rejected' || outcome.kind === 'unconfirmed') {
+  } else if (outcome.kind === 'rejected' || outcome.kind === 'unconfirmed' || outcome.kind === 'pending') {
     await wakeOnUnsavedKey(context, live.setup, reading.row, submission.userId, outcome);
   } else if (outcome.kind === 'access_lost' || outcome.kind === 'not_saved') {
     await notify(context.slack, card, submission.userId, keyNotSavedNotice(card));
   }
 }
 
-type KeyFinding = Extract<SlackFormKeyOutcome, { kind: 'rejected' | 'unconfirmed' }>;
+type KeyFinding = Extract<SlackFormKeyOutcome, { kind: 'rejected' | 'unconfirmed' | 'pending' }>;
 
 /** One wake per setup and finding: a later rejection updates the card, and the thread admits its wake once. */
 async function wakeOnUnsavedKey(
@@ -459,7 +462,7 @@ async function wakeOnUnsavedKey(
       ...(setup.origin.conversationKind ? { conversationKind: setup.origin.conversationKind } : {}),
       note: setupKeyUnsavedNote({ person: person?.displayName ?? 'The person', connector: row.label, host, finding }),
     },
-    notice: keyUnsavedNotice(row, finding.kind, finding.kept),
+    notice: keyUnsavedNotice(row, finding.kind, 'kept' in finding && finding.kept),
   }).catch(() => {
     console.warn('[chickpea] Slack key form could not wake the Agent');
   });
@@ -560,10 +563,19 @@ async function postKeyCard(input: Omit<KeyCardDelivery, 'state' | 'management'> 
 
 /** The Agent's wake note: what Chickpea's check found, the reason's next step, and what this form allows. */
 function setupKeyUnsavedNote(input: { person: string; connector: string; host: string; finding: KeyFinding }): string {
-  const { person, connector, host, finding: { reason, kept } } = input;
+  const { person, connector, host, finding } = input;
+  const { reason } = finding;
+  const kept = 'kept' in finding && finding.kept;
   const gave = `Chickpea note, not typed by ${person}: ${person} gave a key for ${connector} with Chickpea's Add key form in Slack`;
   const got = reason.evidence.status === undefined ? '' : ` and got HTTP ${reason.evidence.status}`;
   const nextStep = `Next step: ${reason.nextStep}`;
+  if (finding.kind === 'pending') {
+    return [
+      `${gave}. Chickpea checked it with one request to ${host}${got}: ${reason.summary} Chickpea saved the key, but it is not in use until a check of it works.`,
+      nextStep,
+      `${pendingKeyFix(reason.code, connector)} Reply here in one or two sentences with what you found and what happens next, and never ask them to paste a key here.`,
+    ].join('\n\n');
+  }
   const unsaved = kept ? 'nothing was saved: the connection keeps its current key' : 'nothing was saved';
   if (input.finding.kind === 'rejected') {
     return [
@@ -582,4 +594,21 @@ function setupKeyUnsavedNote(input: { person: string; connector: string; host: s
     nextStep,
     `To try again, call request_setup for ${connector} again with path set to a read endpoint inside the connection that a working key can read, such as a list endpoint, never the bare prefix. Chickpea then posts a new ${kept ? 'Replace key' : 'Add key'} button: tell the person in one sentence to use it, and never ask them to paste a key here.`,
   ].join('\n\n');
+}
+
+
+/** What makes a saved key that failed its check work, by why it failed. */
+function pendingKeyFix(code: ConnectionReasonCode, connector: string): string {
+  switch (code) {
+    case 'key_rejected':
+    case 'not_permitted':
+      return 'If the connection\'s header, value prefix or transport may be wrong, check them against the service\'s docs and change them with apply_workspace_changes: Chickpea checks the saved key again with the new settings, and the connection is in use once it works, with no new key. If the key itself is wrong, the form offers Try again.';
+    case 'needs_sign_in':
+      return 'The form offers Try again, but another key helps only if the service\'s docs say this server also takes keys or tokens.';
+    case 'path_not_found':
+    case 'inconclusive':
+      return `To check it where a key can read, call request_setup for ${connector} again with path set to a read endpoint inside the connection, such as a list endpoint, never the bare prefix. Chickpea then posts a new Add key button: tell the person in one sentence to use it.`;
+    default:
+      return 'The form offers Try again once the service answers.';
+  }
 }

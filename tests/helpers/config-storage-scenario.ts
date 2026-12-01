@@ -61,6 +61,7 @@ const ACCOUNT_CALENDAR = 'connection_scenario_calendar';
 const ACCOUNT_TRACKER = 'connection_scenario_tracker';
 const ACCOUNT_DOCS = 'connection_scenario_docs';
 const ACCOUNT_MAIL = 'connection_scenario_mail';
+const ACCOUNT_STATUS = 'connection_scenario_status';
 const ACCOUNT_NOTES = 'connection_scenario_notes';
 const ACCOUNT_NOTES_SHARED = 'connection_scenario_notes_shared';
 
@@ -542,6 +543,42 @@ const CONNECTIONS: readonly AgentOwnedConnectionInput[] = [
       providerId: 'scenario-mail',
       allowedCapabilities: ['mail.read'],
       resourceConstraints: { labels: ['label_reports'] },
+      enabled: true,
+    },
+  },
+  {
+    account: {
+      id: ACCOUNT_STATUS,
+      workspaceId: WORKSPACE,
+      ownerKind: 'team',
+      createdByMembershipId: OWNER,
+      providerId: 'scenario-status',
+      label: 'Status (team)',
+      policy: {
+        kind: 'api',
+        allowedHosts: ['status.example.com'],
+        pathPrefixes: ['/api/'],
+        headerName: 'X-Api-Key',
+        allowedMethods: ['GET'],
+        authMode: 'credential',
+        checkRequest: { method: 'GET', path: '/api/incidents' },
+        // A key typed for it whose check answered 401: saved, unused until its header is fixed.
+        pendingKey: {
+          code: 'key_rejected',
+          summary: 'Status rejected the key.',
+          nextStep: 'Check the auth header and value prefix against the service\'s docs.',
+          status: 401,
+          checkedAt: 1792083600000,
+        },
+      },
+      secretRefId: 'secret_scenario_status',
+      lifecycle: 'pending',
+    },
+    binding: {
+      agentId: RESEARCHER,
+      connectionAccountId: ACCOUNT_STATUS,
+      providerId: 'scenario-status',
+      allowedCapabilities: [],
       enabled: true,
     },
   },

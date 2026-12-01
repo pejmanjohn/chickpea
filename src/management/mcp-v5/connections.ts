@@ -278,7 +278,7 @@ async function connectCustom(
   const saved = await changeResult(deps, context, added, { agentId: input.agentId, summary: `Added ${custom.name}.` });
   // A replay runs no operations; the connection it added is the one with this name.
   return withSetup(deps, context, saved, input.agentId,
-    (row) => addedId ? row.connectionId === addedId : sameName(row.name, custom.name), input.checkPath);
+    (row) => addedId ? row.connectionId === addedId : sameName(row.name, custom.name), input.checkPath, surface);
 }
 
 /**
@@ -328,7 +328,12 @@ async function refuseContradictedServer(
   });
 }
 
-/** The change's result, or the setup link its connection now waits for. */
+/**
+ * The change's result, or the setup link its connection now waits for. On
+ * next, a connection whose typed key is saved but not working yet gets a link
+ * too, for when the key itself is wrong; the frozen surface's update_connection
+ * deletes that key on a header change, so there the link is the only fix.
+ */
 async function withSetup(
   deps: FiveZeroDeps,
   context: ManagementActorContext,
@@ -336,6 +341,7 @@ async function withSetup(
   agentId: string,
   isConnection: (row: ConnectionRow) => boolean,
   checkPath: string | undefined,
+  surface: McpSurface,
 ): Promise<ChangeResult> {
   if (saved.status !== 'done') return saved;
   const { agent } = await readAgent(deps, context, agentId);
@@ -346,6 +352,16 @@ async function withSetup(
     ...await issueSetup(deps, context, connectionTarget(agentId, mcp ? 'mcp' : 'api', row.connectionId, checkPath), row.name),
     ...(row.owner ? { owner: row.owner } : {}),
   };
+  const account = agent.connections?.find(({ id, providerId }) => id === row.connectionId || providerId === row.connectionId);
+  if (surface === 'next' && account?.savedKeyNotInUse) {
+    return {
+      ...saved,
+      status: 'needs_setup',
+      summary: `${saved.summary} Its saved key isn't in use yet; the link takes a different key if the key itself is wrong.`,
+      nextStep: `If the key's header, prefix or check path may still be wrong, fix it with update_connection first: Chickpea checks the saved key again, so the person types nothing. ${setupNextStep([setup])}`,
+      setup,
+    };
+  }
   const finish = mcp?.authMode === 'oauth' ? 'sign it in' : 'add its key';
   return { ...saved, status: 'needs_setup', summary: `${saved.summary} Open the link to ${finish}.`, nextStep: setupNextStep([setup]), setup };
 }
@@ -510,13 +526,18 @@ function catalogMarks(agent: SnapshotAgent, entry: SnapshotAgent['mcpServers'][n
 
 /**
  * Changes a custom connection's settings, or a catalog MCP service's marks.
- * A change to where or how the key is sent (hosts, paths, methods, header,
- * prefix, or an MCP server's URL) makes the service delete the saved key, so
- * the result carries a link to enter it again.
+ * A change to where the key goes (hosts, paths, or an MCP server's URL or
+ * sign-in) makes the service delete the saved key, so the result carries a
+ * link to enter it again. On next, a change to how it is sent (header,
+ * prefix, methods) keeps the key and checks it again, and checkPath alone
+ * checks a saved key at that read endpoint; a key that works is in use at
+ * once. The frozen surface's description says a header, prefix or method
+ * change deletes the key too, so there it does.
  */
 export async function updateConnection(
   deps: FiveZeroDeps,
   input: In<typeof schemas.updateConnectionInput>,
+  surface: McpSurface = 'next',
 ): Promise<ChangeResult> {
   const context = await deps.context();
   const saved = await applyChange(deps, context, {
@@ -537,6 +558,13 @@ export async function updateConnection(
           ...(origin ? { fix: { label: 'Open the Agent in Admin', url: `${origin}${ADMIN_PATH}/agents/${encodeURIComponent(agent.id)}` } } : {}),
         });
       }
+      // A catalog API's settings are Chickpea's, but a check path alone only checks its saved key.
+      if (surface === 'next' && api?.presetId && input.checkPath && Object.keys(input.changes).length === 0) {
+        return [{
+          itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision,
+          patch: { apiConnections: agent.apiConnections }, savedKeyCheckPath: { connectionId: api.id, path: input.checkPath },
+        }];
+      }
       if ((!api && !mcp) || api?.presetId) {
         fail('invalid_input', `${agent.name} has no custom connection or catalog MCP service with that connectionId.`, {
           nextStep: 'Send a custom_api or custom_mcp connectionId from get_agent, or a service\'s that lists tools. Another catalog service\'s settings are Chickpea\'s; reconnect_service signs it in again.',
@@ -547,6 +575,9 @@ export async function updateConnection(
           nextStep: 'Leave out oauthScope. To have it sign in instead, remove it and connect it again with auth sign_in and the scope.',
         });
       }
+      const fence = surface === 'next'
+        ? (api && input.checkPath ? { savedKeyCheckPath: { connectionId: api.id, path: input.checkPath } } : {})
+        : { credentialFence: 'policy' as const };
       const patch = api
         ? { apiConnections: agent.apiConnections.map((entry) => entry === api ? changedEntry(entry, input.changes, API_CHANGES, 'API') : entry) }
         : {
@@ -555,13 +586,13 @@ export async function updateConnection(
                 agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === entry.id)?.discoveredTools)
               : entry),
           };
-      return [{ itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch }];
+      return [{ itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch, ...fence }];
     },
   });
   const result = await changeResult(deps, context, saved, { agentId: input.agentId, summary: 'Saved the connection.' });
   // A catalog service's sign-in is reconnect_service's, never a custom key link.
   return withSetup(deps, context, result, input.agentId,
-    ({ connectionId, kind }) => connectionId === input.connectionId && kind !== 'service', input.checkPath);
+    ({ connectionId, kind }) => connectionId === input.connectionId && kind !== 'service', input.checkPath, surface);
 }
 
 export async function removeConnection(

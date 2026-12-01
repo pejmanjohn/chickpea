@@ -25,7 +25,7 @@ GAUNTLET_TARGET=https://<deployed target> npm run gauntlet   # against a deploye
 |---|---|
 | `mcp` (management MCP) | For real. `connect_service` through the MCP server a plugin calls, then the setup link it returns: the runner claims the link and submits the form as the person would, or presses Continue for a sign-in. After a failure it reads `get_setup_status`, which is what the coding agent can learn. |
 | `slack` | For real. `apply_workspace_changes`, `save_connection_key` and `request_setup` through the Slack tool adapter, with the person's message as the tools see it. A held change is approved through the Slack host's approval handler. An MCP key goes through the Add key form's save (`saveSlackFormKey`), and a sign-in through the setup link. |
-| `admin` | Engine level. Admin's routes need a browser session, so the runner calls what Admin's create route calls (the connection check, MCP discovery, the OAuth start) and applies Admin's save rule: anything but a 401 saves. What Admin's form can't express is `unsupported`. |
+| `admin` | Engine level. Admin's routes need a browser session, so the runner calls what Admin's create route calls (the connection check, MCP discovery, the OAuth start) and applies its create form's rule: anything but a 401 saves, and a 401 keeps what the person typed. What Admin's form can't express is `unsupported`. |
 
 Every row runs in a fresh in-memory workspace.
 
@@ -51,7 +51,7 @@ No production code changed to make this work.
 | `n/a` | The row is not about this door. |
 | `error` | The runner itself broke. The run exits 1. |
 
-Outcomes: `inspected`, `connected`, `saved_unverified`, `sign_in_ready`, `refused`, `unsupported`. Codes are the check kind, the setup failure code, the OAuth client kind (`dcr`, `cimd`, `preregistered`), or an inspection result.
+Outcomes: `inspected`, `connected`, `saved_unverified` (in use without proof), `saved_pending` (saved, not in use until a check answers 2xx), `sign_in_ready`, `refused`, `unsupported`. Codes are the check kind, the setup failure code, the OAuth client kind (`dcr`, `cimd`, `preregistered`), or an inspection result.
 
 `inspect-*` rows call `inspect_connection` on one target URL at the Slack and MCP doors; Admin shows no inspection until U7d. Their code is what it found: the kind, then for an MCP server its transport, auth plan and OAuth registration (`mcp/sse/none`, `mcp/streamable-http/sign_in/dcr`), `api/<plan>`, `unknown/<plan>` (a bare 401 says only that it takes a key), `openapi` or `docs`. A URL it refuses for carrying a secret is `refused` with `credential_in_url`.
 

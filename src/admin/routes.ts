@@ -9503,61 +9503,58 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     const parsed = v.safeParse(v.object({
       expectedRevision: v.pipe(v.number(), v.integer(), v.minValue(1)),
       credential: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(32_768)),
-      // Replace key only: the read endpoint to check a new API key at, when the stored check can't tell.
+      // The read endpoint to check an API key at, when the stored check can't tell.
       checkPath: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(2_048), v.regex(/^\/(?!\/)\S*$/))),
     }), await readJson(c.req));
     if (!parsed.success) return invalidRequest(c);
     try {
       const agentId = c.req.param('agentId');
       const connectionAccountId = c.req.param('connectionAccountId');
-      const { principal, account, binding } = await managedConnectionAccount(c, agentId, connectionAccountId);
+      const { account, binding } = await managedConnectionAccount(c, agentId, connectionAccountId);
+      const keys = await import('./connection-key-replacement.ts');
+      const replaces = keys.replacesConnectionKey(account);
+      if (!binding || (!replaces && !keys.awaitsTypedKey(account))) {
+        throw new ConnectionCredentialEntryUnavailableError(`Connection account ${account.id} is not waiting for a credential`);
+      }
+      if (account.revision !== parsed.output.expectedRevision) {
+        throw new ConnectionAccountRevisionConflictError(account.id, parsed.output.expectedRevision, account.revision);
+      }
+      const telemetry = productTelemetry(c);
+      const form = {
+        stores: {
+          config: store(c),
+          settings: settings(c),
+          platformEnv: c.env as PlatformEnv | undefined,
+          ...(telemetry ? { productTelemetry: telemetry } : {}),
+        },
+        account,
+        binding,
+        credential: parsed.output.credential,
+        ...(parsed.output.checkPath === undefined ? {} : { checkPath: parsed.output.checkPath }),
+        ...(options.connectionCheck ? { connectionCheck: options.connectionCheck } : {}),
+        discoverMcp,
+      };
+      // Set up: ready on a 2xx, otherwise saved unused beside its reason, which the connection's row shows too.
+      if (!replaces) {
+        const saved = await keys.saveAwaitedKey(form);
+        if (saved.kind === 'ready') return c.json({ account: toConnectionAccountView(saved.account) });
+        return c.json({
+          error: 'key_not_in_use',
+          message: `${keys.KEY_SAVED_NOT_IN_USE} ${saved.reason.summary}`,
+          reason: saved.reason.code,
+          account: toConnectionAccountView(saved.account),
+        }, 422);
+      }
       // Replace key: a connection that already works keeps its key unless the new one passes its check.
-      const replacement = account.lifecycle === 'ready' ? await import('./connection-key-replacement.ts') : undefined;
-      if (binding && replacement?.replacesConnectionKey(account)) {
-        const { checkPath } = parsed.output;
-        if (account.revision !== parsed.output.expectedRevision) {
-          throw new ConnectionAccountRevisionConflictError(account.id, parsed.output.expectedRevision, account.revision);
-        }
-        const telemetry = productTelemetry(c);
-        const replaced = await replacement.replaceConnectionKey({
-          stores: {
-            config: store(c),
-            settings: settings(c),
-            platformEnv: c.env as PlatformEnv | undefined,
-            ...(telemetry ? { productTelemetry: telemetry } : {}),
-          },
-          account,
-          binding,
-          credential: parsed.output.credential,
-          ...(checkPath === undefined ? {} : { checkPath }),
-          ...(options.connectionCheck ? { connectionCheck: options.connectionCheck } : {}),
-          discoverMcp,
-        });
-        if (!replaced.replaced) {
-          return c.json({
-            error: 'key_not_replaced',
-            message: `${replaced.reason.summary} ${replacement.CURRENT_KEY_KEPT}`,
-            reason: replaced.reason.code,
-          }, 422);
-        }
-        return c.json({ account: toConnectionAccountView(replaced.account) });
+      const replaced = await keys.replaceConnectionKey(form);
+      if (!replaced.replaced) {
+        return c.json({
+          error: 'key_not_replaced',
+          message: `${replaced.reason.summary} ${keys.CURRENT_KEY_KEPT}`,
+          reason: replaced.reason.code,
+        }, 422);
       }
-      if (account.policy.kind === 'api' && (account.policy.authMode ?? 'credential') === 'credential') {
-        const check = await checkConnection(
-          { kind: 'api', connection: account.policy, credential: parsed.output.credential },
-          options.connectionCheck,
-        );
-        if (check.kind === 'key_rejected') {
-          return c.json({
-            error: 'key_rejected',
-            message: `${new URL(check.url).host} rejected this token. Check the token, then save again.`,
-          }, 422);
-        }
-      }
-      const updated = await connectionAccounts(c).setCredentialForAgent({
-        principal, agentId, connectionAccountId, ...parsed.output,
-      });
-      return c.json({ account: toConnectionAccountView(updated) });
+      return c.json({ account: toConnectionAccountView(replaced.account) });
     } catch (error) {
       if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
       if (error instanceof UnknownAgentError) return c.json({ error: 'not_found' }, 404);

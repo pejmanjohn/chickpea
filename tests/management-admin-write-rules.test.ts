@@ -27,6 +27,7 @@ import {
   type ManagementWorkspaceSnapshot,
 } from '../src/management/types.ts';
 import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
+import { withConnectionNetwork } from './helpers/connection-network.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 import { CONFIRMATION_LIFETIME_MS } from '../src/management/mcp-v5/changes.ts';
 
@@ -143,6 +144,7 @@ function adminApp(f: Fixture): Hono {
     snapshots: { listLiveRootsByAgent: async () => [] } as unknown as AgentSnapshotStore,
     knownProviders: new Set(['local-stub']),
     ...testAdminAuthority(TOKEN, undefined, f.identity, principal),
+    connectionCheck: { cloudflare: true },
   }));
   return app;
 }
@@ -352,11 +354,13 @@ test('an API connection added over MCP leaves the Agent saveable in Admin and ta
 
     const [entry] = await adminAttached(app, agent.id);
     assert.deepEqual([entry?.account.label, entry?.account.lifecycle], ['Smoke example', 'pending']);
-    const keyed = await app.request(`http://localhost/admin/api/agents/${agent.id}/connections/${entry!.account.id}/credential`, {
-      method: 'PUT',
-      headers,
-      body: JSON.stringify({ expectedRevision: entry!.account.revision, credential: 'sk-smoke' }),
-    });
+    // Admin checks a typed key before it is in use; the service answers it.
+    const keyed = await withConnectionNetwork(() => Response.json({ ok: true }), async () =>
+      app.request(`http://localhost/admin/api/agents/${agent.id}/connections/${entry!.account.id}/credential`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ expectedRevision: entry!.account.revision, credential: 'sk-smoke' }),
+      }));
     assert.equal(keyed.status, 200, await keyed.clone().text());
     assert.deepEqual((await adminAttached(app, agent.id)).map(({ account }) => account.lifecycle), ['ready']);
     const account = await accountFor(f, agent.id, entry!.account.providerId);

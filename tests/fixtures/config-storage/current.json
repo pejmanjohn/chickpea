@@ -1,5 +1,5 @@
 {
-  "scenario": "a64ce001012fcb1762b6770269dcb3fb97fa94a17d469062d0d895dc9c403b0d",
+  "scenario": "20304438ea3b2c52fe263cde877431e12e93145bb0da0954adb21d32cdd87f6f",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -44,7 +44,7 @@
       "config_agents.slack_presence_json": 5,
       "config_agents.website_logins_json": 1,
       "config_connection_accounts.identity_json": 1,
-      "config_connection_accounts.policy_json": 7,
+      "config_connection_accounts.policy_json": 8,
       "config_slack_public_context.file_refs_json": 1,
       "config_slack_public_context.files_json": 1,
       "config_slack_public_context.images_json": 1
@@ -528,6 +528,23 @@
             "created_at": "1792083600000",
             "updated_at": "1792083600000"
           },
+          "[\"\\\"connection_scenario_status\\\"\"]": {
+            "id": "\"connection_scenario_status\"",
+            "workspace_id": "\"T0SCENARIO\"",
+            "revision": "1",
+            "owner_kind": "\"team\"",
+            "owner_membership_id": "null",
+            "created_by_membership_id": "\"membership_scenario_owner\"",
+            "provider_id": "\"scenario-status\"",
+            "label": "\"Status (team)\"",
+            "purpose": "null",
+            "identity_json": "null",
+            "policy_json": "{\"allowedHosts\":[\"status.example.com\"],\"allowedMethods\":[\"GET\"],\"authMode\":\"credential\",\"checkRequest\":{\"method\":\"GET\",\"path\":\"/api/incidents\"},\"headerName\":\"X-Api-Key\",\"kind\":\"api\",\"pathPrefixes\":[\"/api/\"],\"pendingKey\":{\"checkedAt\":1792083600000,\"code\":\"key_rejected\",\"nextStep\":\"Check the auth header and value prefix against the service's docs.\",\"status\":401,\"summary\":\"Status rejected the key.\"}}",
+            "secret_ref_id": "\"secret_scenario_status\"",
+            "lifecycle": "\"pending\"",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
           "[\"\\\"connection_scenario_tracker\\\"\"]": {
             "id": "\"connection_scenario_tracker\"",
             "workspace_id": "\"T0SCENARIO\"",
@@ -626,6 +643,16 @@
             "connection_account_id": "\"connection_scenario_notes\"",
             "provider_id": "\"notion\"",
             "allowed_capabilities_json": "[\"notion.content.search\",\"notion.pages.create\"]",
+            "resource_constraints_json": "{}",
+            "enabled": "1",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
+          "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_status\\\"\"]": {
+            "agent_id": "\"agent_scenario_researcher\"",
+            "connection_account_id": "\"connection_scenario_status\"",
+            "provider_id": "\"scenario-status\"",
+            "allowed_capabilities_json": "[]",
             "resource_constraints_json": "{}",
             "enabled": "1",
             "created_at": "1792083600000",

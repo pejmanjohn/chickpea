@@ -412,23 +412,31 @@ const zConnectionChanges = {
   writeTools: z.array(zText(120)).max(MAX_MCP_TOOLS).optional()
     .describe('MCP: allowed tools to mark as writes. A tool named in neither keeps its mark.'),
 };
-function updateConnection<Changes extends z.ZodRawShape>(changes: Changes) {
-  return z.strictObject({
-    agentId: zAgentId,
-    connectionId: zConnectionId.describe('A custom_api or custom_mcp connectionId from get_agent, or a service\'s with tools, for readTools and writeTools only.'),
-    version: zAgentVersion,
-    changes: z.strictObject(changes).refine((given) => Object.keys(given).length > 0, 'Name at least one field to change.'),
-    checkPath: zCheckPath.optional(),
-    idempotencyKey: zIdempotencyKey,
-  });
-}
-export const updateConnectionInput = updateConnection({
-  ...zConnectionChanges,
-  oauthScope: zOAuthScope.nullable().optional()
-    .describe('MCP that signs in only: the OAuth scopes its sign-in asks for, separated by spaces; null for the server\'s default. A change signs it out; the result links to sign in again.'),
+const NAME_A_CHANGE = 'Name at least one field to change.';
+const updateConnectionIds = {
+  agentId: zAgentId,
+  connectionId: zConnectionId.describe('A custom_api or custom_mcp connectionId from get_agent, or a service\'s with tools, for readTools and writeTools only.'),
+  version: zAgentVersion,
+};
+/** Next: checkPath alone checks a saved key, so changes may be empty beside it. */
+export const updateConnectionInput = z.strictObject({
+  ...updateConnectionIds,
+  changes: z.strictObject({
+    ...zConnectionChanges,
+    oauthScope: zOAuthScope.nullable().optional()
+      .describe('MCP that signs in only: the OAuth scopes its sign-in asks for, separated by spaces; null for the server\'s default. A change signs it out; the result links to sign in again.'),
+  }),
+  checkPath: zCheckPath.optional()
+    .describe('API only: a read endpoint to check the key against, such as /v1/me; never the bare prefix. A saved key is checked there now, and a key that works is in use at once.'),
+  idempotencyKey: zIdempotencyKey,
+}).refine((input) => Object.keys(input.changes).length > 0 || input.checkPath !== undefined, NAME_A_CHANGE);
+/** As the frozen surface takes it: no oauthScope, and at least one change. */
+export const updateConnectionInputFrozen = z.strictObject({
+  ...updateConnectionIds,
+  changes: z.strictObject(zConnectionChanges).refine((given) => Object.keys(given).length > 0, NAME_A_CHANGE),
+  checkPath: zCheckPath.optional(),
+  idempotencyKey: zIdempotencyKey,
 });
-/** As the frozen surface takes it: no oauthScope. */
-export const updateConnectionInputFrozen = updateConnection(zConnectionChanges);
 export const removeConnectionInput = z.strictObject({ agentId: zAgentId, connectionId: zConnectionId, idempotencyKey: zIdempotencyKey });
 export const setAgentRepositoriesInput = z.strictObject({
   agentId: zAgentId,
