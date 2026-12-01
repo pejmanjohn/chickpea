@@ -10,7 +10,7 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const OWNER = 'src/connections/store.ts';
 
 const WRITES_NEEDS_ATTENTION =
-  /\blifecycle\s*:\s*(?:[^,;\n|]*\?[^,;\n]*)?['"`]needs_attention['"`]|['"`]needs_attention['"`]\s+as\s+const\b/;
+  /\blifecycle\s*:\s*(?:[^,;\n]*\?[^,;\n]*)?['"`]needs_attention['"`]|['"`]needs_attention['"`]\s+as\s+const\b/;
 
 const ALLOWED = new Map<string, string>([
   ['src/connections/slack-authorization.ts',
@@ -52,6 +52,7 @@ test('the scan finds needs_attention written as a literal or as const', () => {
     "const updated = { ...account, lifecycle: 'needs_attention' as const };",
     ": 'needs_attention' as const,",
     "lifecycle: failed ? 'needs_attention' : 'ready',",
+    "lifecycle: !token || expired ? 'needs_attention' : 'ready',",
   ]) assert.match(line, WRITES_NEEDS_ATTENTION, line);
   for (const line of [
     "if (account.lifecycle === 'needs_attention') return;",
