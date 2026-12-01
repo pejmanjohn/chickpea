@@ -122,13 +122,14 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     : unauthorized(c, `Send your key as the ${QUERY_KEY_PARAM} query parameter.`));
 
   // MCP OAuth. Each variant has its own issuer path; legacy has no
-  // protected-resource metadata and publishes RFC 8414 at the origin.
+  // protected-resource metadata, publishes RFC 8414 at the origin, and
+  // challenges as the MCP SDK's bearer middleware did before 2025-06-18.
   for (const variant of OAUTH_VARIANTS) {
     app.all(`/mcp/oauth-${variant}`, (c) => {
       if (c.req.header('authorization') === `Bearer ${GAUNTLET.accessToken}`) return streamable(c, READ_WRITE_TOOLS);
       const origin = new URL(c.req.url).origin;
       const challenge = variant === 'legacy'
-        ? 'Bearer realm="gauntlet"'
+        ? 'Bearer error="invalid_token", error_description="Missing Authorization header"'
         : `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp/oauth-${variant}"`;
       return c.json({ error: 'invalid_token', error_description: 'Sign in first.' }, 401, { 'www-authenticate': challenge });
     });

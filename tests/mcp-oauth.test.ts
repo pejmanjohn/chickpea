@@ -1952,6 +1952,217 @@ test('OAuth discovery rejects metadata that explicitly lacks PKCE S256', async (
   }
 });
 
+const LEGACY_ORIGIN = 'https://legacy.example.test';
+const LEGACY_PRM_ROOT = `${LEGACY_ORIGIN}/.well-known/oauth-protected-resource`;
+const LEGACY_RFC8414_ROOT = `${LEGACY_ORIGIN}/.well-known/oauth-authorization-server`;
+const LEGACY_OIDC_ROOT = `${LEGACY_ORIGIN}/.well-known/openid-configuration`;
+
+function legacyMetadata(issuer: string, base = LEGACY_ORIGIN): Record<string, unknown> {
+  return {
+    issuer,
+    authorization_endpoint: `${base}/authorize`,
+    token_endpoint: `${base}/token`,
+    registration_endpoint: `${base}/register`,
+    response_types_supported: ['code'],
+    code_challenge_methods_supported: ['S256'],
+    token_endpoint_auth_methods_supported: ['none'],
+  };
+}
+
+/**
+ * An MCP server that publishes no protected-resource metadata: GETs answer
+ * only the documents given, and its origin registers clients and swaps the
+ * code for a token bound to `serverUrl`.
+ */
+function legacyOAuthServer(serverUrl: string, documents: Record<string, Record<string, unknown>>) {
+  const calls: string[] = [];
+  const fetchFn: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    calls.push(`${request.method} ${request.url}`);
+    if (request.method === 'GET') {
+      const document = documents[request.url];
+      return document ? Response.json(document) : new Response('Not found', { status: 404 });
+    }
+    if (request.url === `${LEGACY_ORIGIN}/register`) {
+      return Response.json({ ...(await request.json() as object), client_id: 'legacy-client' });
+    }
+    if (request.url === `${LEGACY_ORIGIN}/token`) {
+      const body = new URLSearchParams(await request.text());
+      assert.equal(body.get('code'), 'provider-code');
+      assert.ok(body.get('code_verifier'));
+      assert.equal(body.get('resource'), serverUrl, 'the token request still names the MCP server');
+      return Response.json({ access_token: 'access-legacy', token_type: 'Bearer', expires_in: 3600 });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+  return { fetchFn, calls, gets: () => calls.filter((call) => call.startsWith('GET ')).map((call) => call.slice(4)) };
+}
+
+async function pendingAuthorizationServer(settings: SettingsStore): Promise<string> {
+  const raw = await settings.getSetting(mcpOAuthSettingKeys(REF)[1]);
+  return (JSON.parse(raw!) as { authorizationServerUrl: string }).authorizationServerUrl;
+}
+
+test('no protected-resource metadata: RFC 8414 at the origin signs in there, with PKCE and the resource indicator', async () => {
+  const settings = encryptedSettingsStore();
+  const serverUrl = `${LEGACY_ORIGIN}/mcp`;
+  const legacy = legacyOAuthServer(serverUrl, { [LEGACY_RFC8414_ROOT]: legacyMetadata(LEGACY_ORIGIN) });
+  const dependencies = { settings, fetchFn: legacy.fetchFn, randomId: () => 'nonce', validateConnection: () => true };
+  try {
+    const { authorizationUrl, state } = await startMcpOAuthAuthorization(
+      { ref: REF, serverUrl, callbackUrl: CALLBACK_URL },
+      dependencies,
+    );
+    assert.equal(`${authorizationUrl.origin}${authorizationUrl.pathname}`, `${LEGACY_ORIGIN}/authorize`);
+    assert.equal(authorizationUrl.searchParams.get('client_id'), 'legacy-client');
+    assert.equal(authorizationUrl.searchParams.get('code_challenge_method'), 'S256');
+    assert.equal(authorizationUrl.searchParams.get('resource'), serverUrl);
+    assert.equal(await pendingAuthorizationServer(settings), LEGACY_ORIGIN);
+    assert.deepEqual(legacy.gets(), [
+      `${LEGACY_PRM_ROOT}/mcp`,
+      LEGACY_PRM_ROOT,
+      `${LEGACY_RFC8414_ROOT}/mcp`,
+      LEGACY_RFC8414_ROOT,
+    ], 'protected-resource metadata first, then RFC 8414 path-inserted, then at the origin');
+
+    await completeMcpOAuthAuthorization({ code: 'provider-code', state }, dependencies);
+    assert.equal(await resolveMcpOAuthAccessToken({ ref: REF, serverUrl }, dependencies), 'access-legacy');
+  } finally {
+    settings.close();
+  }
+});
+
+test('no protected-resource metadata: an MCP URL with a path finds RFC 8414 path-inserted, for the issuer that path names', async () => {
+  const settings = encryptedSettingsStore();
+  const serverUrl = `${LEGACY_ORIGIN}/tenant/mcp`;
+  const legacy = legacyOAuthServer(serverUrl, {
+    [`${LEGACY_RFC8414_ROOT}/tenant/mcp`]: legacyMetadata(serverUrl),
+    [LEGACY_RFC8414_ROOT]: legacyMetadata(LEGACY_ORIGIN),
+  });
+  try {
+    await startMcpOAuthAuthorization(
+      { ref: REF, serverUrl, callbackUrl: CALLBACK_URL },
+      { settings, fetchFn: legacy.fetchFn, randomId: () => 'nonce', validateConnection: () => true },
+    );
+    assert.equal(await pendingAuthorizationServer(settings), serverUrl);
+    assert.ok(!legacy.gets().includes(LEGACY_RFC8414_ROOT), 'the first document for its own issuer wins');
+  } finally {
+    settings.close();
+  }
+});
+
+test('no protected-resource metadata: OpenID Connect discovery at the origin is the last place looked', async () => {
+  const settings = encryptedSettingsStore();
+  const serverUrl = `${LEGACY_ORIGIN}/mcp`;
+  const legacy = legacyOAuthServer(serverUrl, {
+    [LEGACY_OIDC_ROOT]: {
+      ...legacyMetadata(`${LEGACY_ORIGIN}/`),
+      jwks_uri: `${LEGACY_ORIGIN}/jwks`,
+      subject_types_supported: ['public'],
+      id_token_signing_alg_values_supported: ['RS256'],
+    },
+  });
+  try {
+    const { authorizationUrl } = await startMcpOAuthAuthorization(
+      { ref: REF, serverUrl, callbackUrl: CALLBACK_URL },
+      { settings, fetchFn: legacy.fetchFn, randomId: () => 'nonce', validateConnection: () => true },
+    );
+    assert.equal(`${authorizationUrl.origin}${authorizationUrl.pathname}`, `${LEGACY_ORIGIN}/authorize`);
+    assert.equal(await pendingAuthorizationServer(settings), LEGACY_ORIGIN);
+    assert.equal(legacy.gets().at(-1), LEGACY_OIDC_ROOT);
+  } finally {
+    settings.close();
+  }
+});
+
+// Without protected-resource metadata, only the MCP server's own origin can
+// speak for its authorization server: a document it serves that names another
+// issuer would be that issuer's metadata, forged.
+test('no protected-resource metadata: origin metadata naming a cross-origin issuer is refused before anything is registered', async () => {
+  const settings = encryptedSettingsStore();
+  const serverUrl = `${LEGACY_ORIGIN}/mcp`;
+  const elsewhere = 'https://accounts.other.test';
+  const legacy = legacyOAuthServer(serverUrl, {
+    [`${LEGACY_RFC8414_ROOT}/mcp`]: legacyMetadata(elsewhere, elsewhere),
+    [LEGACY_RFC8414_ROOT]: legacyMetadata(elsewhere, elsewhere),
+    [LEGACY_OIDC_ROOT]: {
+      ...legacyMetadata(elsewhere, elsewhere),
+      jwks_uri: `${elsewhere}/jwks`,
+      subject_types_supported: ['public'],
+      id_token_signing_alg_values_supported: ['RS256'],
+    },
+  });
+  try {
+    await assert.rejects(
+      startMcpOAuthAuthorization(
+        { ref: REF, serverUrl, callbackUrl: CALLBACK_URL },
+        { settings, fetchFn: legacy.fetchFn, randomId: () => 'nonce', validateConnection: () => true },
+      ),
+      (error: unknown) => error instanceof McpOAuthError && error.code === 'oauth_discovery_failed',
+    );
+    assert.ok(legacy.calls.every((call) => call.startsWith(`GET ${LEGACY_ORIGIN}/`)),
+      'nothing went to the other origin, and nothing was registered');
+    assert.deepEqual(await settings.getSettings(mcpOAuthSettingKeys(REF)), [undefined, undefined, undefined, undefined, undefined]);
+  } finally {
+    settings.close();
+  }
+});
+
+test('no OAuth metadata anywhere is still oauth_discovery_failed, and says what was missing', async () => {
+  const settings = encryptedSettingsStore();
+  const serverUrl = `${LEGACY_ORIGIN}/mcp`;
+  const legacy = legacyOAuthServer(serverUrl, {});
+  try {
+    await assert.rejects(
+      startMcpOAuthAuthorization(
+        { ref: REF, serverUrl, callbackUrl: CALLBACK_URL },
+        { settings, fetchFn: legacy.fetchFn, randomId: () => 'nonce', validateConnection: () => true },
+      ),
+      (error: unknown) => error instanceof McpOAuthError &&
+        error.code === 'oauth_discovery_failed' &&
+        error.message === 'The MCP server publishes no protected-resource metadata, and its origin no authorization server metadata of its own',
+    );
+    assert.deepEqual(legacy.gets(), [
+      `${LEGACY_PRM_ROOT}/mcp`,
+      LEGACY_PRM_ROOT,
+      `${LEGACY_RFC8414_ROOT}/mcp`,
+      LEGACY_RFC8414_ROOT,
+      LEGACY_OIDC_ROOT,
+    ]);
+    assert.ok(!legacy.gets().some((url) => /\/(authorize|token|register)$/.test(url)),
+      'no default endpoints are guessed without metadata');
+  } finally {
+    settings.close();
+  }
+});
+
+test('a configured-client server never falls back to its origin when its protected-resource metadata is missing', async () => {
+  const settings = encryptedSettingsStore();
+  const calls: string[] = [];
+  const fetchFn: typeof fetch = async (input, init) => {
+    calls.push(new Request(input, init).url);
+    return new Response('Not found', { status: 404 });
+  };
+  try {
+    await saveConfiguredMcpOAuthClient(
+      META_ADS_MCP_SERVER_URL,
+      { clientId: '1234567890' },
+      settings,
+      { randomId: () => '11111111-1111-4111-8111-111111111111' },
+    );
+    await assert.rejects(
+      startMcpOAuthAuthorization(
+        { ref: REF, serverUrl: META_ADS_MCP_SERVER_URL, callbackUrl: CALLBACK_URL },
+        { settings, fetchFn, validateConnection: () => true },
+      ),
+      (error: unknown) => error instanceof McpOAuthError && error.code === 'oauth_discovery_failed',
+    );
+    assert.ok(calls.length > 0 && calls.every((url) => url.includes('/.well-known/oauth-protected-resource')), calls.join('\n'));
+  } finally {
+    settings.close();
+  }
+});
+
 test('expired tokens refresh once across concurrent callers and preserve rotation', async () => {
   const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({ initialExpiresIn: 1 });

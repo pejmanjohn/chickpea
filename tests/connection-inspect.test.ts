@@ -148,11 +148,47 @@ test('an OAuth server with neither needs a client registered by hand, and gets n
   assert.equal(result.suggested, undefined);
 });
 
-test('no protected-resource metadata: RFC 8414 at the origin is evidence only, and the plan is a key', async () => {
-  const { result } = await inspect('/mcp/oauth-legacy');
+test('no protected-resource metadata: an OAuth challenge and RFC 8414 at the origin are a sign-in there', async () => {
+  const { result, seen } = await inspect('/mcp/oauth-legacy');
+  assert.equal(result.kind, 'mcp');
+  assert.equal(result.auth.plan, 'sign_in');
+  assert.deepEqual(result.auth.oauth, { issuer: ORIGIN, registration: 'dcr', scopesSupported: [], redirectUri: REDIRECT_URI });
+  assert.deepEqual(result.suggested?.custom, { kind: 'mcp', name: HOST, url: `${ORIGIN}/mcp/oauth-legacy`, auth: 'sign_in' });
+  assert.match(result.auth.evidence.join(' '), /no protected-resource metadata, but its challenge names OAuth/);
+  assert.ok(!seen.some((request) => request.url.endsWith('/register')), 'no client registration');
+});
+
+// Defect caught: once the origin's metadata meant a sign-in on its own, a
+// key-protected server on the same host was refused a key it takes.
+test('origin metadata with a challenge that doesn\'t name OAuth stays a key: it may be another service\'s on the host', async () => {
+  const { result } = await inspect('/mcp/bearer');
   assert.equal(result.auth.plan, 'key');
   assert.equal(result.auth.oauth, undefined);
-  assert.match(result.auth.evidence.join(' '), /origin publishes OAuth authorization server metadata \(RFC 8414\)/);
+  assert.match(result.auth.evidence.join(' '), /may be another service's on the same host/);
+  assert.equal(connectConflict({ name: 'Docs', auth: 'key' }, result), undefined, 'the key stands');
+});
+
+test('origin metadata counts only for an issuer on the server\'s own origin', async () => {
+  const legacy = (issuer: string) => scripted('https://legacy.inspect.example/mcp', (request) => {
+    if (request.method === 'POST') {
+      return new Response('', { status: 401, headers: { 'www-authenticate': 'Bearer realm="OAuth", error="invalid_token"' } });
+    }
+    if (request.url !== 'https://legacy.inspect.example/.well-known/oauth-authorization-server') return new Response('no', { status: 404 });
+    return Response.json({
+      issuer,
+      authorization_endpoint: `${issuer}/authorize`,
+      token_endpoint: `${issuer}/token`,
+      response_types_supported: ['code'],
+      client_id_metadata_document_supported: true,
+    });
+  });
+  const own = await legacy('https://legacy.inspect.example');
+  assert.equal(own.auth.plan, 'sign_in');
+  assert.equal(own.auth.oauth?.registration, 'cimd');
+  const foreign = await legacy('https://accounts.other.example');
+  assert.equal(foreign.auth.plan, 'key');
+  assert.equal(foreign.auth.oauth, undefined);
+  assert.match(foreign.auth.evidence.join(' '), /publishes no OAuth metadata/);
 });
 
 test('an SSE-only server: a 405 to the POST, then a GET read only until the stream names its endpoint', async () => {
