@@ -6664,7 +6664,9 @@ export class WorkspaceManagementService {
       channelId,
       agentId: operation.agentId,
       saveSurface: actor.origin.kind,
+      // Only the person's typed request is kept: text with a requestTextSource is the host's.
       ...(actor.origin.kind === 'slack' && actor.origin.requestText &&
+          actor.origin.requestTextSource === undefined &&
           actor.origin.eventId && actor.origin.messageTs
         ? { sourceRequest: {
             requestText: actor.origin.requestText,

@@ -47,15 +47,16 @@ export async function routinePrincipalAttributes(
   // A revision that cannot be read names nobody and admits nothing it typed.
   const runRevision = save && revisions.find((revision) => revision.version === run.routineVersion);
   const provenance = runRevision?.provenance;
-  const keptFrom = save?.saveSurface === 'slack' && provenance && typedRequest(provenance)
-    ? requestsTaskKeptFrom(revisions, provenance, save.version, access)
+  const typed = provenance && typedRequest(provenance) ? provenance : undefined;
+  const keptFrom = save?.saveSurface === 'slack' && typed
+    ? requestsTaskKeptFrom(revisions, typed, save.version, access)
     : [];
   const taskText = run.revision?.taskText ?? '';
   const savedThread = routine.destination.threadTs;
   const admitted = collectAdmittedSlackListIds({
     workspaceId: routine.workspaceId,
     // The model may drop a link when it writes the saved task, so the requests the person typed count too.
-    currentText: [taskText, provenance?.requestText, ...keptFrom].filter(Boolean).join('\n'),
+    currentText: [taskText, typed?.requestText, ...keptFrom].filter(Boolean).join('\n'),
     // A run that posts a new message has no thread whose history could name a List.
     activeRootTs: savedThread ?? '',
     contextMessages: save && savedThread ? prompt.context?.messages ?? [] : [],
@@ -65,7 +66,7 @@ export async function routinePrincipalAttributes(
   });
   const admittedListIds = scheduleListIdsAttribute(admitted);
   const namedPeople = save && runRevision
-    ? scheduleNamedPeople(taskText, save.saveSurface, runRevision.provenance, keptFrom)
+    ? scheduleNamedPeople(taskText, save.saveSurface, typed, keptFrom)
     : undefined;
   return {
     startedAt: String(startedAt),
@@ -99,10 +100,10 @@ function savedByRunsAs(revision: RoutineRevision, access: RoutineRuntimeAccess):
     (revision.actorId === access.actorUserId || revision.actorId === access.actorSlackUserId);
 }
 
+type TypedRequest = RoutineRequestProvenance & { requestText: string };
+
 /** A request a person typed and that is still kept. A click's request text is the host's. */
-function typedRequest(
-  provenance: RoutineRequestProvenance,
-): provenance is RoutineRequestProvenance & { requestText: string } {
+function typedRequest(provenance: RoutineRequestProvenance): provenance is TypedRequest {
   return provenance.requestText !== null && !isUiResponseEventId(provenance.eventId);
 }
 
@@ -115,7 +116,7 @@ function typedRequest(
  */
 function requestsTaskKeptFrom(
   revisions: readonly RoutineRevision[],
-  from: RoutineRequestProvenance,
+  from: TypedRequest,
   fromVersion: number,
   access: RoutineRuntimeAccess,
 ): string[] {
@@ -157,13 +158,13 @@ function saveOfRequestAt(revisions: readonly RoutineRevision[], version: number)
 function scheduleNamedPeople(
   taskText: string,
   surface: RoutineSaveSurface | undefined,
-  provenance: RoutineRequestProvenance | null,
+  typed: TypedRequest | undefined,
   keptFrom: readonly string[],
 ): string[] | undefined {
   if (surface === 'mcp' || surface === 'admin') return slackUserMentions(taskText);
-  if (surface !== 'slack' || !provenance || !typedRequest(provenance)) return undefined;
-  const typed = new Set([provenance.requestText, ...keptFrom].flatMap((text) => slackUserMentions(text)));
-  return slackUserMentions(taskText).filter((id) => typed.has(id));
+  if (surface !== 'slack' || !typed) return undefined;
+  const typedPeople = new Set([typed.requestText, ...keptFrom].flatMap((text) => slackUserMentions(text)));
+  return slackUserMentions(taskText).filter((id) => typedPeople.has(id));
 }
 
 /** As many admitted List IDs as one schedule signal attribute holds. */
