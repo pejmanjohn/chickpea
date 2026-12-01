@@ -17,6 +17,7 @@ import { resolveSlackPublicUrl } from '../credentials.ts';
 import { resolveSlackInstallationExecutionContext } from '../installation-execution.ts';
 import { slackConversationFacts } from '../reading/authority.ts';
 import { readingBot } from '../reading/tools.ts';
+import { messagePrincipal } from '../run-principal.ts';
 import { routeRepliesToAgent } from '../requested-conversations/replies.ts';
 import { requesterAgentRefusal } from '../requested-conversations/standing.ts';
 import { createDirectSlackTransportFromWebClient } from '../transport/direct.ts';
@@ -57,7 +58,7 @@ async function slackGroupDmService(
   const avatarUrl = agentAvatarUrlForPresentation(agent, publicUrl, agentAvatarInstallation(env));
   const current = { channelId: signal.channelId, threadTs: signal.threadTs, messageTs: signal.messageTs };
   // The run's own bot reads the conversation it was asked in: Chickpea's bot cannot see an Agent app's own DM.
-  const asked = await readingBot(workspace, env, plan.agentId, signal.turnJobId);
+  const asked = await readingBot(workspace, env, messagePrincipal(signal));
   return new SlackGroupDmService({
     workspaceId: signal.workspaceId,
     requesterSlackUserId: signal.slackUserId,

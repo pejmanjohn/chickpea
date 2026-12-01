@@ -1,4 +1,4 @@
-import { defineTool, useDelivery, useTool } from '@flue/runtime';
+import { defineTool, useTool } from '@flue/runtime';
 import * as v from 'valibot';
 import type { RuntimePlanV2 } from '../../agents/runtime-plan.ts';
 import { deploymentTenancy } from '../../config/installation-scope.ts';
@@ -9,13 +9,13 @@ import {
   getSlackCredentialResolutionDependencies,
   type PlatformEnv,
 } from '../../config/state-backend.ts';
-import { parseSlackManagementSignal, type SlackManagementSignal } from '../../management/slack-tools.ts';
-import { agentSlackAppsHost, installationBotIsIn, storedRunSpeaker } from '../agent-apps/index.ts';
+import { agentSlackAppsHost, installationBotIsIn } from '../agent-apps/index.ts';
 import { resolveSlackInstallationExecutionContext } from '../installation-execution.ts';
 import { assertSlackListsAccess } from '../lists/tools.ts';
 import { ListWriteLedger } from '../lists/writes.ts';
 import { turnSlackReadAuthority } from '../reading/tools.ts';
 import { byteLength, MAX_SLACK_READ_RESULT_BYTES } from '../reading/service.ts';
+import { principalManagementSignal, runSpeaker, type SlackRunPrincipal } from '../run-principal.ts';
 import type { SlackCanvasService } from './service.ts';
 import { type JsonObject, SlackCanvasError } from './types.ts';
 
@@ -91,36 +91,41 @@ export function createSlackCanvasTools(resolve: (signal: AbortSignal | undefined
   ];
 }
 
-export function useSlackCanvasTools(plan: RuntimePlanV2, resolveEnv: () => Promise<PlatformEnv | undefined>): void {
-  const signal = parseSlackManagementSignal(useDelivery(), plan);
-  if (!signal || !plan.actorMembershipId) return;
-  for (const tool of createSlackCanvasTools(async (abort) => slackCanvasService(plan, signal, await resolveEnv(), abort))) {
-    useTool(tool);
+/** Mounts the canvas tools in `toolNames` for a run with a host-verified principal and a member of record. */
+export function useSlackCanvasTools(
+  plan: RuntimePlanV2,
+  principal: SlackRunPrincipal | undefined,
+  resolveEnv: () => Promise<PlatformEnv | undefined>,
+  toolNames: readonly (typeof SLACK_CANVAS_TOOL_NAMES)[number][] = SLACK_CANVAS_TOOL_NAMES,
+): void {
+  if (!principal || !plan.actorMembershipId) return;
+  for (const tool of createSlackCanvasTools(async (abort) => slackCanvasService(plan, principal, await resolveEnv(), abort))) {
+    if ((toolNames as readonly string[]).includes(tool.name)) useTool(tool);
   }
 }
 
-/** The canvas service of one turn, through Chickpea's bot. */
+/** The canvas service of one run, through Chickpea's bot. */
 export async function slackCanvasService(
   plan: RuntimePlanV2,
-  signal: SlackManagementSignal,
+  principal: SlackRunPrincipal,
   env: PlatformEnv | undefined,
   abort?: AbortSignal,
 ): Promise<SlackCanvasService> {
   const config = getConfigStore(env);
   const identity = getIdentityStore(env);
-  const agent = await assertSlackListsAccess(plan, signal, config, identity);
+  const agent = await assertSlackListsAccess(plan, principalManagementSignal(principal), config, identity);
   // Canvases go through Chickpea's bot. It is never in an Agent app's own DM,
   // and may not be in a Channel or group DM where the app's bot speaks.
-  const dm = signal.conversationKind === 'im';
+  const dm = principal.conversationKind === 'im';
   const ownBotRun = (dm || (agentSlackAppsHost() && agent.slackPresence?.kind === 'agent_app')) &&
-    (await storedRunSpeaker(env, signal.turnJobId))?.kind === 'own_bot';
-  const notHere = () => new SlackCanvasError('not_in_this_conversation', signal.conversationKind === 'channel'
+    (await runSpeaker(env, principal))?.kind === 'own_bot';
+  const notHere = () => new SlackCanvasError('not_in_this_conversation', principal.conversationKind === 'channel'
     ? CANVASES_NOT_IN_THIS_CHANNEL
     : CANVASES_NOT_IN_THIS_CONVERSATION);
   if (ownBotRun && dm) throw notHere();
   const settings = getSettingsStore(env);
   const [installation, { SlackCanvasService, createSlackCanvasesCall }] = await Promise.all([
-    resolveSlackInstallationExecutionContext(signal.workspaceId, env, {
+    resolveSlackInstallationExecutionContext(principal.workspaceId, env, {
       config,
       settings,
       credentialDependencies: getSlackCredentialResolutionDependencies(env),
@@ -128,13 +133,13 @@ export async function slackCanvasService(
     }),
     import('./service.ts'),
   ]);
-  if (ownBotRun && !await installationBotIsIn(installation.client, signal.channelId)) throw notHere();
+  if (ownBotRun && !await installationBotIsIn(installation.client, principal.channelId)) throw notHere();
   return new SlackCanvasService({
-    workspaceId: signal.workspaceId,
+    workspaceId: principal.workspaceId,
     botUserId: installation.botUserId,
     call: createSlackCanvasesCall(installation.client),
-    authority: turnSlackReadAuthority(plan, signal, config, identity, installation.client),
-    ledger: new ListWriteLedger(settings, signal.workspaceId, signal.turnJobId, 'canvas'),
+    authority: turnSlackReadAuthority(plan, principal, config, identity, installation.client),
+    ledger: new ListWriteLedger(settings, principal.workspaceId, principal.runKey, 'canvas'),
     ...(abort ? { signal: abort } : {}),
     hosted: deploymentTenancy(env) === 'installation',
   });

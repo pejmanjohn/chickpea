@@ -98,7 +98,8 @@ import {
   RoutineModelResultSchema,
   type PreparedRoutinePrompt,
 } from './prompt.ts';
-import { ROUTINE_SCHEDULE_SIGNAL_TYPE } from './schedule-signal.ts';
+import { ROUTINE_SCHEDULE_SIGNAL_ATTRIBUTE_MAX_LENGTH, ROUTINE_SCHEDULE_SIGNAL_TYPE } from './schedule-signal.ts';
+import { collectAdmittedSlackListIds, serializeAdmittedSlackListIds } from '../slack/lists/admission.ts';
 import {
   parseSlackArtifactReceipts,
   SLACK_ARTIFACT_RECEIPTS_DATA_NAME,
@@ -562,6 +563,7 @@ async function prepareExecution(
   );
   const attemptId = input.admission.attemptId;
   if (!attemptId) throw new Error('Routine attempt identity is unavailable.');
+  const startedAt = input.run.startedAt ?? now();
   let envelope = input.run.flueAgentEnvelope;
   let sandboxUnavailableFallback = false;
   if (!envelope) {
@@ -601,6 +603,9 @@ async function prepareExecution(
       prompt,
       attemptId,
       parts,
+      ...(access.actorMembershipId
+        ? { principal: await routinePrincipalAttributes(input.store, input.run, input.routine, access, prompt, startedAt) }
+        : {}),
     });
     sandboxUnavailableFallback = parts.sandboxUnavailableFallback;
   }
@@ -611,7 +616,7 @@ async function prepareExecution(
   const started = await input.store.prepareAgentDispatch({
     occurrenceId: input.run.id,
     attempt: input.attempt,
-    startedAt: input.run.startedAt ?? now(),
+    startedAt,
     envelope,
     resolvedAccessHash: access.accessHash,
     resolvedAgentId: access.config.agentId,
@@ -719,6 +724,58 @@ function routineAssignment(
   };
 }
 
+/**
+ * Host facts a scheduled run's Slack principal needs that the model cannot
+ * write: when the occurrence started, the Lists it may read, the bot it
+ * speaks as, and its timezone. They travel as schedule signal attributes,
+ * which an older Agent build ignores; an envelope without them runs with no
+ * Slack tools.
+ */
+type RoutinePrincipalAttributes = Pick<
+  RoutineAgentDispatchEnvelopeV2['message']['attributes'],
+  'startedAt' | 'admittedListIds' | 'speakerBotUserId' | 'requesterTimezone'
+>;
+
+async function routinePrincipalAttributes(
+  store: RoutineStore,
+  run: RoutineRun,
+  routine: RoutineDefinition,
+  access: RoutineRuntimeAccess,
+  prompt: PreparedRoutinePrompt,
+  startedAt: number,
+): Promise<RoutinePrincipalAttributes> {
+  // The model may drop a link when it writes the saved task, so the request the person typed counts too.
+  const requestText = (await store.listRevisions(routine.id))
+    .find((revision) => revision.version === run.routineVersion)?.provenance?.requestText;
+  const savedThread = routine.destination.threadTs;
+  const admitted = collectAdmittedSlackListIds({
+    workspaceId: routine.workspaceId,
+    currentText: [run.revision?.taskText, requestText].filter(Boolean).join('\n'),
+    // A run that posts a new message has no thread whose history could name a List.
+    activeRootTs: savedThread ?? '',
+    contextMessages: savedThread ? prompt.context?.messages ?? [] : [],
+    instructions: access.config.instructions,
+    memoryPromptBlock: prompt.memoryPromptBlock,
+    agentId: access.config.agentId,
+  });
+  const admittedListIds = scheduleListIdsAttribute(admitted);
+  return {
+    startedAt: String(startedAt),
+    ...(admittedListIds ? { admittedListIds } : {}),
+    ...(access.speaker?.kind === 'own_bot' ? { speakerBotUserId: access.speaker.botUserId } : {}),
+    requesterTimezone: routine.timezone,
+  };
+}
+
+/** As many admitted List IDs as one schedule signal attribute holds. */
+function scheduleListIdsAttribute(ids: readonly string[]): string | undefined {
+  for (let count = ids.length; count > 0; count -= 1) {
+    const serialized = serializeAdmittedSlackListIds(ids.slice(0, count));
+    if (serialized && serialized.length <= ROUTINE_SCHEDULE_SIGNAL_ATTRIBUTE_MAX_LENGTH) return serialized;
+  }
+  return undefined;
+}
+
 function createEnvelope(input: {
   installation?: InstallationOwnership;
   routine: RoutineDefinition;
@@ -727,6 +784,7 @@ function createEnvelope(input: {
   prompt: PreparedRoutinePrompt;
   attemptId: string;
   parts: AgentRunPlanParts;
+  principal?: RoutinePrincipalAttributes;
 }): RoutineAgentDispatchEnvelopeV2 {
   const runtimePlan = compileAgentRunPlan(input.parts, {
     ...(input.installation ? { installation: input.installation } : {}),
@@ -774,6 +832,7 @@ function createEnvelope(input: {
         // Mirrors the actor the prompt stamped into its envelope so admission
         // can cross-check identity, not only the due time.
         actorSlackUserId: input.access.actorSlackUserId ?? input.routine.creatorUserId,
+        ...input.principal,
       },
     },
     initialData,

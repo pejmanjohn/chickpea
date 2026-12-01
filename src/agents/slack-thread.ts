@@ -304,11 +304,13 @@ import {
 import { resolveAgentModelRoleFromStore } from '../config/model-policy.ts';
 import { resolveImageProvider } from '../images/provider.ts';
 import { createSlackFileTransport, type SlackFileTransport } from '../slack/file-transport.ts';
-import { SLACK_CANVAS_TOOL_NAMES, useSlackCanvasTools } from '../slack/canvases/tools.ts';
-import { SLACK_LIST_TOOL_NAMES, useSlackListsTools } from '../slack/lists/tools.ts';
-import { SLACK_READ_TOOL_NAMES, useSlackReadingTools } from '../slack/reading/tools.ts';
-import { SLACK_GROUP_DM_TOOL_NAME, useSlackGroupDmTool } from '../slack/group-dm/tools.ts';
-import { SLACK_CREATE_CHANNEL_TOOL_NAME, useSlackCreateChannelTool } from '../slack/channel-creation/tools.ts';
+import { SLACK_CANVAS_TOOL_NAMES } from '../slack/canvases/tools.ts';
+import { SLACK_LIST_TOOL_NAMES } from '../slack/lists/tools.ts';
+import { SLACK_READ_TOOL_NAMES } from '../slack/reading/tools.ts';
+import { SLACK_GROUP_DM_TOOL_NAME } from '../slack/group-dm/tools.ts';
+import { SLACK_CREATE_CHANNEL_TOOL_NAME } from '../slack/channel-creation/tools.ts';
+import { messagePrincipal } from '../slack/run-principal.ts';
+import { slackRunListToolNames, useSlackRunCapabilities } from './slack-run-capabilities.ts';
 import {
   parseSlackManagementSignal,
   useWorkspaceManagementSlackTools,
@@ -991,6 +993,7 @@ export function useChickpeaSlackRuntimeCapabilities(
   noteKeySetupTool?: () => void,
 ): void {
   const signal = parseSlackManagementSignal(useDelivery(), plan);
+  const principal = signal && messagePrincipal(signal);
   const webTurn = useWebTurn(signal?.turnJobId);
   let management: DeferredSlackManagementTools | undefined;
   useRuntimePlanAgent(plan, id, {
@@ -999,9 +1002,7 @@ export function useChickpeaSlackRuntimeCapabilities(
     ...(threadImages?.length ? { threadImages } : {}),
     includeAgentAuthoringSkill: true,
     slackCapabilities: {
-      slackListToolNames: managementEnabled && plan.actorMembershipId
-        ? SLACK_LIST_TOOL_NAMES
-        : [],
+      slackListToolNames: principal && plan.actorMembershipId ? slackRunListToolNames(principal.origin) : [],
       workspaceManagementMounted: managementEnabled,
     },
     additionalActivityToolDescriptors: slackActivityToolDescriptors({
@@ -1017,15 +1018,14 @@ export function useChickpeaSlackRuntimeCapabilities(
     },
     mountBeforeTenantTools: (followUps) => {
       useAgentAuthoringSkill();
-      management = useWorkspaceManagementSlackTools(
-        plan, id, resolveAgentPlatformEnv, webTurn.pageRead, writeAgentCreationTerminal, writeMemoryUpdate,
-        noteKeySetupTool,
-      );
-      useSlackListsTools(plan, resolveAgentPlatformEnv);
-      useSlackReadingTools(plan, resolveAgentPlatformEnv);
-      useSlackGroupDmTool(plan, resolveAgentPlatformEnv);
-      useSlackCanvasTools(plan, resolveAgentPlatformEnv);
-      useSlackCreateChannelTool(plan, resolveAgentPlatformEnv, webTurn.pageRead);
+      management = useSlackRunCapabilities(plan, principal, {
+        resolveEnv: resolveAgentPlatformEnv,
+        pageRead: webTurn.pageRead,
+        mountManagement: () => useWorkspaceManagementSlackTools(
+          plan, id, resolveAgentPlatformEnv, webTurn.pageRead, writeAgentCreationTerminal, writeMemoryUpdate,
+          noteKeySetupTool,
+        ),
+      });
       useSlackMidRunReplyTool(followUps);
       useTool(createSlackPresentTableTool(writeTablePresentation));
       useSlackInteractiveComponents(plan, writeInteractiveQuestion, writeDisplayComponent);

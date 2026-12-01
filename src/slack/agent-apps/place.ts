@@ -276,7 +276,23 @@ export async function runOwnBot(
 ): Promise<SlackInstallationExecutionContext | undefined> {
   const { workspaceId, agentId, turnJobId } = run;
   const speakerOf = options.speakerOf ?? ((id: string) => storedRunSpeaker(env, id));
-  const bot = await liveOwnBot(env, workspaceId, agentId, turnJobId ? await speakerOf(turnJobId) : undefined);
+  return speakerOwnBot(env, { workspaceId, agentId }, turnJobId ? await speakerOf(turnJobId) : undefined, options);
+}
+
+/**
+ * The Agent app's own bot for a run that speaks as it (`own_bot`), and
+ * undefined, meaning the installation's bot, for any other speaker. As with
+ * runOwnBot, an `own_bot` speaker whose app can no longer answer throws
+ * `agent_app_unavailable` instead of falling back to Chickpea's bot.
+ */
+export async function speakerOwnBot(
+  env: PlatformEnv | undefined,
+  run: { workspaceId: string; agentId: string },
+  speaker: SlackSpeaker | undefined,
+  options: { rejectRateLimitedCalls?: boolean } = {},
+): Promise<SlackInstallationExecutionContext | undefined> {
+  const { workspaceId, agentId } = run;
+  const bot = await liveOwnBot(env, workspaceId, agentId, speaker);
   return bot && {
     workspaceId, transportMode: 'direct', sharedAppReads: false,
     botToken: bot.botToken, botUserId: bot.botUserId, displayName: bot.displayName,

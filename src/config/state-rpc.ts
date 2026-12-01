@@ -77,7 +77,7 @@ import type { WorkRpcRequest, WorkRpcResponse } from '../work/types.ts';
 import type { IdentityRpcRequest, IdentityRpcResponse } from '../identity/types.ts';
 import type { ManagementRpcRequest, ManagementRpcResponse } from '../management/types.ts';
 import type { UiSurfaceRpcRequest, UiSurfaceRpcResponse } from '../slack/ui/surface-store.ts';
-import type { SlackManagementSignal } from '../management/slack-tools.ts';
+import type { SlackManagementIdentity } from '../management/slack-tools.ts';
 import type {
   HostSlackManagementApprovalResult,
   SlackManagementApprovalRpcRequest,
@@ -237,7 +237,8 @@ export interface RuntimeDrainStatus {
  * the state owner once, then runs against its local stores instead of issuing
  * one Durable Object RPC for every service read and write. */
 export interface SlackWorkspaceManagementRpcRequest {
-  signal: SlackManagementSignal;
+  /** A scheduled run's identity reaches only SCHEDULED_MANAGEMENT_TOOL_NAMES. */
+  signal: SlackManagementIdentity;
   name: WorkspaceManagementToolName;
   args: WorkspaceManagementToolArguments[WorkspaceManagementToolName];
 }

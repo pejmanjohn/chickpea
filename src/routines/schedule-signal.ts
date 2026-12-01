@@ -23,6 +23,9 @@ export const ROUTINE_SCHEDULE_SIGNAL_IDENTITY_ATTRIBUTES = [
   'ownerAgentId',
 ] as const;
 
+/** The longest value a schedule signal attribute may carry; the store refuses an envelope with a longer one. */
+export const ROUTINE_SCHEDULE_SIGNAL_ATTRIBUTE_MAX_LENGTH = 256;
+
 /** The synthetic Slack message timestamp for an occurrence due at `scheduledFor` (ms). */
 export function scheduleSignalMessageTs(scheduledFor: number): string {
   return `${Math.floor(scheduledFor / 1_000)}.${String(scheduledFor % 1_000).padStart(3, '0')}000`;

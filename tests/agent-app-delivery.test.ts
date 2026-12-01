@@ -9,6 +9,7 @@ import { Hono, type ExecutionContext } from 'hono';
 
 import { createAdminRoutes } from '../src/admin/routes.ts';
 import type { RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
+import type { DeliveredMessage } from '@flue/runtime';
 import { slackTenantInstructions } from '../src/agents/shared-prefix-layout.ts';
 import {
   admitSetupWake,
@@ -94,6 +95,7 @@ import type { RoutineDefinition, RoutineRun, RoutineScheduleActionResult } from 
 import { recordDeliveredSlackAgentMessage } from '../src/slack/public-context.ts';
 import { SLACK_READ_MESSAGES, SlackReadError } from '../src/slack/reading/errors.ts';
 import { slackReadingService } from '../src/slack/reading/tools.ts';
+import { messagePrincipal, resolveSlackRunPrincipal } from '../src/slack/run-principal.ts';
 import { generatedAgentAvatarPng } from '../src/slack/agent-presence/avatar-assets.ts';
 import { AgentPresenceReconciler } from '../src/slack/agent-presence/reconciler.ts';
 import { AGENT_APP_BOT_SCOPES } from '../src/slack/scopes.ts';
@@ -1376,10 +1378,10 @@ async function readC2(h: Harness, agentId: string, run: { ownBot?: boolean; admi
   // Resolving the installation checks Chickpea's bot with auth.test first, whichever bot then reads.
   const tokens = () => [...new Set(h.calls.slice(before).filter((call) => call.method !== 'auth.test').map((call) => call.token))];
   try {
-    const service = await slackReadingService({ agentId, actorMembershipId: h.ownerMembershipId }, {
+    const service = await slackReadingService({ agentId, actorMembershipId: h.ownerMembershipId }, messagePrincipal({
       agentId, workspaceId: TEAM, channelId: 'C1', threadTs: '1900001700.000100', conversationKind: 'channel',
       slackUserId: 'U1', eventId: 'EvRead', messageTs: '1900001700.000100', turnJobId,
-    }, withHostedSlackApp(h.base, MAIN_APP));
+    }), withHostedSlackApp(h.base, MAIN_APP));
     const result = await service.readChannel({ target: { channelId: 'C2' } }) as { messages: Array<{ author: { kind: string; name?: string } }> };
     return {
       authors: result.messages.map(({ author }) => [author.kind, author.kind === 'person' ? null : author.name ?? null]),
@@ -1423,6 +1425,59 @@ test("a read Slack rate-limits on the app Agent's own bot is refused at once, as
   assert.equal(refused?.code, 'rate_limited');
   assert.ok(Date.now() - started < 1_000, 'the read does not wait for Retry-After');
 }, { history: C2_POSTS, rateLimited: appHistoryLimited }));
+
+/** A scheduled occurrence's principal, as the host sends it: no turn job to read a speaker from. */
+function scheduledPrincipal(h: Harness, agentId: string, channelId: string, speakerBotUserId?: string) {
+  const dm = channelId.startsWith('D');
+  const plan = {
+    agentId, actorMembershipId: h.ownerMembershipId,
+    conversation: { workspaceId: TEAM, channelId, threadTs: '1900001690.000000' },
+  } as RuntimePlanV2;
+  const principal = resolveSlackRunPrincipal({
+    kind: 'signal', type: 'schedule', body: 'Read refunds.',
+    attributes: {
+      routineId: 'routine_refunds', occurrenceId: 'rrun_refunds', workspaceId: TEAM, conversationId: channelId,
+      destinationKind: dm ? 'direct_thread' : 'channel', ownerAgentId: agentId, ownerMembershipId: h.ownerMembershipId,
+      threadTs: dm ? '1900001680.000100' : '', triggerSource: 'schedule', scheduledFor: '1900001690000',
+      actorSlackUserId: 'U1', startedAt: '1900001695000', ...(speakerBotUserId ? { speakerBotUserId } : {}),
+    },
+  } as DeliveredMessage, plan);
+  assert.equal(principal?.origin, 'schedule');
+  return { plan, principal: principal! };
+}
+
+test("an app Agent's scheduled run reads Slack as its own bot, and one Chickpea's bot speaks for reads as Chickpea's", async (t) => withHarness(t, async (h) => {
+  await h.stores.config.putChannel({ workspaceId: TEAM, channelId: 'C2', label: 'refunds', lifecycle: 'active' }, 0).catch(() => undefined);
+  await h.stores.config.putAgentChannelGrant({
+    workspaceId: TEAM, channelId: 'C2', agentId: 'agent_support', status: 'active',
+    createdByMembershipId: h.ownerMembershipId, channelLabel: 'refunds', channelIsPrivate: false,
+  }, 0);
+  const env = withHostedSlackApp(h.base, MAIN_APP);
+  const read = async (speakerBotUserId?: string) => {
+    const { plan, principal } = scheduledPrincipal(h, 'agent_support', 'C1', speakerBotUserId);
+    const before = h.calls.length;
+    const service = await slackReadingService(plan, principal, env);
+    const outcome = await service.readChannel({ target: { channelId: 'C2' } }).then(() => undefined, (error: unknown) => error);
+    return { outcome, tokens: [...new Set(h.calls.slice(before).filter((call) => call.method !== 'auth.test').map((call) => call.token))] };
+  };
+  const own = await read(AGENT_BOT_USER);
+  assert.equal(own.outcome, undefined);
+  assert.deepEqual(own.tokens, [AGENT_BOT], "every read is the Agent's own bot's, never Chickpea's");
+  const chickpea = await read();
+  assert.deepEqual(chickpea.tokens, [MAIN_BOT]);
+  assert.equal((chickpea.outcome as SlackReadError | undefined)?.code, 'needs_bot_invite', "Chickpea's bot is not in #C2");
+}, { notMemberOf: { [MAIN_BOT]: ['C2'] }, history: C2_POSTS }));
+
+test("an app Agent's scheduled run in its own DM is told canvases are not available there, before Slack is asked", async (t) => withHarness(t, async (h) => {
+  const env = withHostedSlackApp(h.base, MAIN_APP);
+  const { plan, principal } = scheduledPrincipal(h, 'agent_support', 'D1', AGENT_BOT_USER);
+  const before = h.calls.length;
+  const [readCanvas] = createSlackCanvasTools(() => slackCanvasService(plan, principal, env));
+  const refused = JSON.parse(await (readCanvas as unknown as { run(input: { data: object }): Promise<string> }).run({ data: {} }));
+  assert.deepEqual(refused, { status: 'not_read', code: 'not_in_this_conversation', message: CANVASES_NOT_IN_THIS_CONVERSATION });
+  assert.deepEqual(h.calls.slice(before).filter((call) => call.method !== 'auth.test' && call.method !== 'users.info'), [],
+    'nothing is asked of Slack');
+}));
 
 // Chickpea's shared app reads once a minute per workspace, so each case below reads in a workspace of its own.
 test("a user-group Agent reads as Chickpea's bot, as before, and reads an app Agent's posts as an Agent's", async (t) => withHarness(t, async (h) => {
@@ -2053,11 +2108,11 @@ async function readingTokens(h: Harness, job: PendingTurnJob): Promise<Array<str
       createdByMembershipId: h.ownerMembershipId, channelLabel: 'refunds', channelIsPrivate: false,
     }, 0);
   }
-  const service = await slackReadingService({ agentId: 'agent_support', actorMembershipId: h.ownerMembershipId }, {
+  const service = await slackReadingService({ agentId: 'agent_support', actorMembershipId: h.ownerMembershipId }, messagePrincipal({
     agentId: 'agent_support', workspaceId: TEAM, channelId: job.turn.channelId, threadTs: job.turn.threadTs,
     conversationKind: job.turn.channelType === 'im' ? 'im' : 'channel', slackUserId: 'U1', eventId: job.turn.eventId,
     messageTs: job.turn.messageTs, turnJobId: job.id,
-  }, withHostedSlackApp(h.base, MAIN_APP));
+  }), withHostedSlackApp(h.base, MAIN_APP));
   const before = h.calls.length;
   await service.readChannel({ target: { channelId: 'C2' } }).catch(() => undefined);
   return [...new Set(h.calls.slice(before).filter((call) => call.method !== 'auth.test').map((call) => call.token))];
@@ -2667,10 +2722,10 @@ test("a failed read of the run's turn row fails its reading tool and its card re
   t.after(() => { state.turnJobView = turnJobView; });
   const env = withHostedSlackApp(h.base, MAIN_APP);
   const before = h.calls.length;
-  const service = await slackReadingService({ agentId: 'agent_support', actorMembershipId: h.ownerMembershipId }, {
+  const service = await slackReadingService({ agentId: 'agent_support', actorMembershipId: h.ownerMembershipId }, messagePrincipal({
     agentId: 'agent_support', workspaceId: TEAM, channelId: CHICKPEA_DM, threadTs: job.turn.threadTs, conversationKind: 'im',
     slackUserId: 'U1', eventId: job.turn.eventId, messageTs: job.turn.messageTs, turnJobId: job.id,
-  }, env).catch((error: unknown) => error);
+  }), env).catch((error: unknown) => error);
   assert.ok(service instanceof SlackReadError && service.code === 'unavailable', 'the reading tool says it cannot read now');
   const spec = validatePresentCards({ caption: 'Refunds', cards: [{ title: 'Order 1', actions: [{ label: 'Refund' }] }] });
   const now = Date.now();
@@ -3185,17 +3240,17 @@ test("canvases say plainly they are not available in an app Agent's own DM, and 
   const own = await pendingTurn(h.stores, (job) => job.turn.channelId === 'D1');
   assert.ok(own);
   const before = h.calls.length;
-  const [read] = createSlackCanvasTools(() => slackCanvasService(plan, signalOf(own), env));
+  const [read] = createSlackCanvasTools(() => slackCanvasService(plan, messagePrincipal(signalOf(own)), env));
   const refused = JSON.parse(await (read as unknown as { run(input: { data: object }): Promise<string> }).run({ data: {} }));
   assert.deepEqual(refused, { status: 'not_read', code: 'not_in_this_conversation', message: CANVASES_NOT_IN_THIS_CONVERSATION });
   assert.deepEqual(h.calls.slice(before).filter((call) => call.method !== 'auth.test' && call.method !== 'users.info'), [],
     'nothing is asked of Slack');
   for (const channelId of [CHICKPEA_DM, 'C1']) {
     const job = await admitSupportTurn(h, channelId, `19000048${channelId === 'C1' ? '1' : '0'}0.000100`, `19000048${channelId === 'C1' ? '1' : '0'}0.000200`);
-    await slackCanvasService(plan, signalOf(job), env);
+    await slackCanvasService(plan, messagePrincipal(signalOf(job)), env);
   }
   const finance = await admitChannelTurnOf(h, 'agent_finance', '1900004820.000100', '1900004820.000200');
-  await slackCanvasService({ ...plan, agentId: 'agent_finance' }, signalOf(finance), env);
+  await slackCanvasService({ ...plan, agentId: 'agent_finance' }, messagePrincipal(signalOf(finance)), env);
 }));
 
 /** Support's turn on a mention its own bot heard in `channelId`, a Channel or group DM Support has a grant for. */
@@ -3222,7 +3277,7 @@ test("canvases say plainly they are not available in a private Channel or a grou
     const before = h.calls.length;
     // A Channel says to add Chickpea to it; a group DM keeps the sentence its DM has.
     const message = channelId.startsWith('G') ? CANVASES_NOT_IN_THIS_CONVERSATION : CANVASES_NOT_IN_THIS_CHANNEL;
-    const [read, create] = createSlackCanvasTools(() => slackCanvasService(plan, signal, env)) as unknown as Tool[];
+    const [read, create] = createSlackCanvasTools(() => slackCanvasService(plan, messagePrincipal(signal), env)) as unknown as Tool[];
     assert.deepEqual(JSON.parse(await read!.run({ data: {} })),
       { status: 'not_read', code: 'not_in_this_conversation', message }, channelId);
     assert.deepEqual(JSON.parse(await create!.run({ data: { title: 'Refunds', markdown: '# Plan' }, toolCallId: `call_${channelId}` })),
@@ -3233,7 +3288,7 @@ test("canvases say plainly they are not available in a private Channel or a grou
   }
   // A Channel both bots are in: Chickpea's bot makes the canvas, as before.
   const shared = await appHeardTurn(h, 'C1', '1900004830.000300');
-  const [, create] = createSlackCanvasTools(() => slackCanvasService(plan, signalOf(shared), env)) as unknown as Tool[];
+  const [, create] = createSlackCanvasTools(() => slackCanvasService(plan, messagePrincipal(signalOf(shared)), env)) as unknown as Tool[];
   const created = JSON.parse(await create!.run({ data: { title: 'Refunds', markdown: '# Plan' }, toolCallId: 'call_C1' }));
   assert.notEqual(created.code, 'not_in_this_conversation', JSON.stringify(created));
   const canvasCalls = h.calls.filter((call) => call.method.includes('canvases'));
