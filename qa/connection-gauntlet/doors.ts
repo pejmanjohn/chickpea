@@ -472,7 +472,7 @@ function mcpRefusal(result: McpToolResult): Cell {
 // ---------------------------------------------------------------------------
 // inspect_connection
 
-/** inspect_connection at the Slack and MCP doors; Admin shows no inspection until U7d. */
+/** inspect_connection at the Slack and MCP doors; Admin's form doesn't inspect a URL. */
 async function inspectAt(door: Door, scenario: InspectScenario, { f }: DoorContext): Promise<Cell> {
   const url = TARGET_ORIGIN + scenario.path;
   if (door === 'admin') return unsupported('Admin\'s custom connection form doesn\'t inspect a URL before it connects.');
