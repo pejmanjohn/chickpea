@@ -78,6 +78,7 @@ const LAZY_MODULES: Record<string, string> = {
   'src/browser/approval.ts': "browser_open's or browser_act's first call (browser/tools.ts)",
   'src/slack/turn-plan-reads.ts': "a thread runner's first turn (slack/thread-runner.ts)",
   'src/config/turn-read-batch.ts': "a thread runner's first turn, or a state store's first read batch (cloudflare.ts)",
+  'src/routines/principal-attributes.ts': "a scheduled occurrence's first dispatch as its runs-as member (routines/execution.ts)",
 };
 
 /**
