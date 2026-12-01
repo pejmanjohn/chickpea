@@ -13447,9 +13447,6 @@
       "object": {
         "checkedAt": "number",
         "code": "string",
-        "nextStep": "string",
-        "retryAfterSeconds?": "number",
-        "status?": "number",
         "summary": "string"
       }
     },
