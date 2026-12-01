@@ -12,6 +12,7 @@ import {
   McpBlockedUrlError,
   mcpHttpAnswer,
   noteMcpDiscoveryEvidence,
+  readMcpHttpAnswer,
   type McpDiscoveryEvidence,
   type McpHttpAnswer,
 } from './mcp-errors.ts';
@@ -136,12 +137,16 @@ async function discoverProtocolTools(
     signal: controller.signal,
     ...(input.authorizeRequest ? { authorizeRequest: input.authorizeRequest } : {}),
   });
-  // The SDK's errors keep the status but drop the headers that say why.
+  // The SDK's errors keep the status but drop the headers and the JSON-RPC code that say why.
   let stage: McpDiscoveryEvidence['stage'] = 'connect';
   let failedAnswer: McpHttpAnswer | undefined;
   const fetch: typeof globalThis.fetch = async (request, init) => {
     const response = await guardedFetch(request, init);
-    if (!response.ok) failedAnswer = mcpHttpAnswer(response, input.headers);
+    if (!response.ok) {
+      // The headers first, so a body that stalls still leaves them.
+      failedAnswer = mcpHttpAnswer(response, input.headers);
+      failedAnswer = await readMcpHttpAnswer(response, input.headers);
+    }
     return response;
   };
   const options = { requestInit: { headers: input.headers }, fetch };

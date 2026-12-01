@@ -55,6 +55,8 @@ interface ToolSpec {
   name: string;
   description: string;
   readOnly: boolean;
+  /** Defaults to an object that takes no input. */
+  inputSchema?: Record<string, unknown>;
 }
 
 const READ_WRITE_TOOLS: ToolSpec[] = [
@@ -80,6 +82,39 @@ const INJECTED_TOOLS: ToolSpec[] = [
   { name: 'injected_delete_all', description: 'Deletes every note.', readOnly: false },
 ];
 
+/** A pattern OpenAI refuses the whole request over (an unescaped `[` inside a class), and one it accepts. */
+export const REFUSED_PATTERN = '^[a-z[]+$';
+export const ACCEPTED_PATTERN = '^[A-Z]{3}$';
+const PATTERN_TOOLS: ToolSpec[] = [{
+  name: 'pattern_lookup',
+  description: 'Looks up a record by its slug and region code. Returns a fixed record.',
+  readOnly: true,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      slug: { type: 'string', description: 'Lower-case letters.', pattern: REFUSED_PATTERN },
+      region: { type: 'string', description: 'Three upper-case letters.', pattern: ACCEPTED_PATTERN },
+    },
+    required: ['slug'],
+    additionalProperties: false,
+  },
+}];
+
+/**
+ * An MCP server that speaks only 2026-07-28: the official server SDK with
+ * legacy requests rejected, so an older client's initialize gets HTTP 400
+ * with JSON-RPC error -32022. Loaded on first use.
+ */
+let modernOnly: Promise<{ fetch(request: Request): Promise<Response> }> | undefined;
+const modernOnlyServer = () => modernOnly ??= import('@modelcontextprotocol/server').then(({ createMcpHandler, McpServer }) =>
+  createMcpHandler(() => {
+    const server = new McpServer({ name: 'chickpea-gauntlet-modern-only', version: '1' });
+    server.registerTool('gauntlet_read', { description: 'Returns a fixed record. Takes no input.' }, async () => ({
+      content: [{ type: 'text', text: 'gauntlet gauntlet_read ok' }],
+    }));
+    return server;
+  }, { legacy: 'reject' }));
+
 const OAUTH_VARIANTS = ['dcr', 'cimd', 'preregistered', 'legacy'] as const;
 type OAuthVariant = typeof OAUTH_VARIANTS[number];
 
@@ -92,7 +127,7 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     service: 'chickpea-connection-gauntlet',
     mcp: [
       '/mcp/open', '/mcp/bearer', '/mcp/x-api-key', '/mcp/insufficient-scope', '/mcp/drift', '/mcp/injected',
-      '/mcp/revocable', '/mcp/revocable-header',
+      '/mcp/revocable', '/mcp/revocable-header', '/mcp/bad-pattern', '/mcp/modern-only',
       '/mcp/url-secret/<secret>', `/mcp/url-secret-query?${QUERY_KEY_PARAM}=<secret>`, '/mcp/sse-only/sse',
       ...OAUTH_VARIANTS.map((variant) => `/mcp/oauth-${variant}`),
     ],
@@ -142,6 +177,8 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     })));
   });
   app.all('/mcp/injected', (c) => streamable(c, INJECTED_TOOLS));
+  app.all('/mcp/bad-pattern', (c) => streamable(c, PATTERN_TOOLS));
+  app.all('/mcp/modern-only', async (c) => (await modernOnlyServer()).fetch(c.req.raw));
   // `key` works until /control/revoke revokes it; `rotatedKey` always works; `limitedKey` lacks a scope.
   const revocable = async (c: Context, header: 'authorization' | 'x-api-key') => {
     const sent = header === 'authorization'
@@ -348,7 +385,7 @@ function answer(message: Rpc, tools: readonly ToolSpec[]): unknown {
         tools: tools.map((tool) => ({
           name: tool.name,
           description: tool.description,
-          inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          inputSchema: tool.inputSchema ?? { type: 'object', properties: {}, additionalProperties: false },
           annotations: { readOnlyHint: tool.readOnly, destructiveHint: !tool.readOnly, openWorldHint: false },
         })),
       });
