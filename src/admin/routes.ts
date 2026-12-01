@@ -297,6 +297,7 @@ import {
   saveConnectorCredential,
   stageConnectorSecretCleanup,
   stageConnectorSettingCleanup,
+  tombstoneConnectionAccountSecret,
   unstageConnectorSecretCleanup,
   unstageConnectorSettingCleanup,
 } from '../config/connector-secrets.ts';
@@ -9485,7 +9486,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (account.policy.kind !== 'mcp' || account.policy.presetId || account.policy.authMode === 'oauth' || account.lifecycle === 'revoked') {
         return c.json({ error: 'authentication_change_unavailable' }, 409);
       }
-      // A sign-in takes no key, so a typed key's pending reason goes with the key's header policy.
       const {
         credentialHeaderName: _header, credentialValuePrefix: _prefix, credentialOptional: _optional, pendingKey: _pendingKey,
         ...oauthPolicy
@@ -9494,6 +9494,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         ...account, lifecycle: 'needs_attention',
         policy: { ...oauthPolicy, authMode: 'oauth', headerNames: [], discoveredTools: [], allowedTools: [] },
       }, parsed.output.expectedRevision);
+      // A sign-in never inherits a key, in use or not. The write is fenced first, so a stale request deletes nothing.
+      await tombstoneConnectionAccountSecret(account.secretRefId, c.env as PlatformEnv | undefined, settings(c));
       return c.json({ account: toConnectionAccountView(updated) });
     } catch (error) {
       if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);

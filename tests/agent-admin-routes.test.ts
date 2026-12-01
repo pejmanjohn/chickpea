@@ -8284,21 +8284,32 @@ test('Admin\'s Set up checks a key at the address the person names when the stor
   }
 });
 
-// Defect caught: a connection switched to a sign-in that still says a typed key is saved but not working.
-test('switching a custom MCP connection to a sign-in drops a typed key\'s pending reason', async () => {
-  const fixture = harness();
+// Defect caught: a typed key and its "not working yet" note outliving the change that made the connection a sign-in.
+test('Admin\'s change to a sign-in deletes the key the connection held and its pending reason', async () => {
+  const fixture = harness(undefined, { discoverMcp: async () => { throw Object.assign(new Error('Unauthorized'), { code: 401 }); } });
   try {
     await seedKeyAgent(fixture);
-    const created = await createKeyAccount(fixture, keyedMcpPolicy);
-    const pendingKey = { code: 'key_rejected', summary: 'Tracker rejected this key.', nextStep: 'Fix the header.', checkedAt: 1 };
-    const pending = await fixture.store.putConnectionAccount({ ...created, policy: { ...keyedMcpPolicy, pendingKey } }, created.revision);
-    const converted = await fixture.app.request(
+    const pending = await createKeyAccount(fixture, keyedMcpPolicy);
+    const typed = await putAccountKey(fixture.app, pending.id, pending.revision, 'sk-typed-token');
+    assert.equal(typed.status, 422, await typed.clone().text());
+    const held = await storedAccount(fixture, pending.id);
+    assert.equal(held.policy.kind === 'mcp' ? held.policy.pendingKey?.code : undefined, 'key_rejected');
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-typed-token');
+    const signIn = (expectedRevision: number) => fixture.app.request(
       `http://localhost/admin/api/agents/agent_support/connections/${pending.id}/mcp/authentication`,
-      { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: pending.revision, authMode: 'oauth' }) },
+      { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision, authMode: 'oauth' }) },
     );
-    assert.equal(converted.status, 200, await converted.clone().text());
-    const { policy } = await storedAccount(fixture, pending.id);
-    assert.deepEqual(policy.kind === 'mcp' ? [policy.authMode, policy.pendingKey] : [], ['oauth', undefined]);
+
+    assert.equal((await signIn(held.revision + 1)).status, 409);
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-typed-token',
+      'a stale request deletes nothing');
+
+    assert.equal((await signIn(held.revision)).status, 200);
+    const after = await storedAccount(fixture, pending.id);
+    assert.deepEqual(after.policy.kind === 'mcp' ? [after.lifecycle, after.policy.authMode, after.policy.pendingKey] : [],
+      ['needs_attention', 'oauth', undefined]);
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), undefined,
+      'a sign-in never inherits a key');
   } finally {
     fixture.store.close();
     fixture.settings.close();
