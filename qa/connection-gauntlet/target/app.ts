@@ -115,7 +115,8 @@ const modernOnlyServer = () => modernOnly ??= import('@modelcontextprotocol/serv
     return server;
   }, { legacy: 'reject' }));
 
-const OAUTH_VARIANTS = ['dcr', 'cimd', 'preregistered', 'legacy'] as const;
+/** `revocable` is a dynamic-registration server whose sign-in /control/revoke stops renewing. */
+const OAUTH_VARIANTS = ['dcr', 'cimd', 'preregistered', 'legacy', 'revocable'] as const;
 type OAuthVariant = typeof OAUTH_VARIANTS[number];
 
 export function createGauntletTarget(state: TargetState = memoryTargetState()): GauntletTarget {
@@ -225,7 +226,12 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
       app.get(`/.well-known/oauth-authorization-server/oauth/${variant}`, (c) =>
         c.json(authorizationServerMetadata(new URL(c.req.url).origin, variant)));
     }
-    oauthEndpoints(app, `/oauth/${variant}`, { publicClient: variant !== 'preregistered', registration: variant === 'dcr' || variant === 'legacy' });
+    oauthEndpoints(app, `/oauth/${variant}`, {
+      publicClient: variant !== 'preregistered',
+      registration: variant === 'dcr' || variant === 'legacy' || variant === 'revocable',
+      // Its tokens expire at once, so every use renews them.
+      ...(variant === 'revocable' ? { renewal: { expiresIn: 1, revoked: () => state.keyRevoked() } } : {}),
+    });
   }
   app.get('/.well-known/oauth-authorization-server', (c) =>
     c.json(authorizationServerMetadata(new URL(c.req.url).origin, 'legacy')));
@@ -453,7 +459,7 @@ function authorizationServerMetadata(origin: string, variant: OAuthVariant): Rec
     token_endpoint_auth_methods_supported: variant === 'preregistered'
       ? ['client_secret_post', 'client_secret_basic']
       : ['none'],
-    ...(variant === 'dcr' || variant === 'legacy' ? { registration_endpoint: `${base}/register` } : {}),
+    ...(variant === 'dcr' || variant === 'legacy' || variant === 'revocable' ? { registration_endpoint: `${base}/register` } : {}),
     ...(variant === 'cimd' ? { client_id_metadata_document_supported: true } : {}),
   };
 }
@@ -463,7 +469,12 @@ function authorizationServerMetadata(origin: string, variant: OAuthVariant): Rec
  * or document client is accepted, the code and token are fixed, and PKCE is
  * not verified. A pre-registered client must be the gauntlet's own.
  */
-function oauthEndpoints(app: Hono, base: string, options: { publicClient: boolean; registration: boolean }): void {
+function oauthEndpoints(app: Hono, base: string, options: {
+  publicClient: boolean;
+  registration: boolean;
+  /** Token lifetime, and whether a renewal is refused for now. */
+  renewal?: { expiresIn: number; revoked(): Promise<boolean> };
+}): void {
   app.get(`${base}/authorize`, (c) => {
     const clientId = c.req.query('client_id');
     const redirectUri = c.req.query('redirect_uri');
@@ -490,11 +501,13 @@ function oauthEndpoints(app: Hono, base: string, options: { publicClient: boolea
     const allowed = grant === 'client_credentials' ? !options.publicClient
       : grant === 'authorization_code' ? form.get('code') === GAUNTLET.authorizationCode
       : grant === 'refresh_token';
-    if (!allowed) return c.json({ error: 'invalid_grant' }, 400);
+    if (!allowed || (grant === 'refresh_token' && await options.renewal?.revoked())) {
+      return c.json({ error: 'invalid_grant' }, 400);
+    }
     return c.json({
       access_token: GAUNTLET.accessToken,
       token_type: 'Bearer',
-      expires_in: 3600,
+      expires_in: options.renewal?.expiresIn ?? 3600,
       ...(grant === 'client_credentials' ? {} : { refresh_token: `${GAUNTLET.accessToken}_refresh` }),
     });
   });

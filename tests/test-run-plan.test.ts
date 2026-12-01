@@ -110,7 +110,7 @@ test('a test run compiles the same Agent as V5 on its own coordinate, narrowed t
 
     // What no message decides is the Slack turn's, exactly.
     for (const key of ['agentId', 'model', 'runtimeModel', 'runtimeModelRoute', 'effort', 'modelAttribution',
-      'modelCredential', 'skills', 'webSearch', 'teamReconnects', 'apiConnections', 'continuityPolicy'] as const) {
+      'modelCredential', 'skills', 'webSearch', 'teamReconnects', 'personalReconnects', 'apiConnections', 'continuityPolicy'] as const) {
       assert.deepEqual(plan[key], slack[key], key);
     }
     assert.deepEqual(plan.configurationRevision, { agent: 1, channel: 4 });

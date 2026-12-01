@@ -715,6 +715,7 @@ async function checkSavedKey(f: Fixture) {
   return withConnectionNetwork(hubspotWithLimitedKey, () => testManagedConnection({
     agentId: f.agent.id,
     connectionId,
+    failedRenewal: 'report',
     actor: { workspaceId: f.workspaceId, actorMembershipId: f.admin.membership.id },
     config: f.config, identity: f.identity, settings: f.settings,
     path: `${KB_PATH}/articles`,

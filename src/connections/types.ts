@@ -19,6 +19,8 @@ export type ConnectionAccountView = Omit<ConnectionAccount, 'secretRefId' | 'pol
   policy: Exclude<ConnectionAccountPolicy, ConnectionAccountManagedPolicy> |
     ManagedConnectionAccountViewPolicy;
   credentialConfigured: boolean;
+  /** Why Chickpea turned it off, in the sentence Admin shows, and since when. */
+  attentionNote?: { summary: string; since: number };
 };
 
 /** A managed policy as one Agent may use it: its binding's ceiling, and the pages it may reach. */
@@ -58,10 +60,11 @@ export interface PersonalConnectionAuthorizationOption {
   }>;
 }
 
-/** A team account this Agent cannot use until an admin reconnects it. */
+/** A team account this Agent cannot use until an admin reconnects it, or the requester's own that is off. */
 export interface TeamConnectionNeedingReconnect {
   providerId: string;
   label: string;
+  reason?: string;
 }
 
 export type ConnectionSelection =

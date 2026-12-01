@@ -98,9 +98,10 @@ export interface AgentRunPlanParts {
   webSearch: boolean;
   /** All the run may use; a Slack turn narrows them to its request. */
   connections: readonly EffectiveConnectionAccount[];
-  /** For an actor only: personal connections to authorize, team ones to reconnect. */
+  /** For an actor only: personal connections to authorize, team ones to reconnect, their own turned off. */
   connectionAuthorizations?: readonly PersonalConnectionAuthorizationOption[];
   teamReconnects?: readonly TeamConnectionNeedingReconnect[];
+  personalReconnects?: readonly TeamConnectionNeedingReconnect[];
 }
 
 /** What a conversation adds; `request` is what a request selected from the connections. */
@@ -168,7 +169,11 @@ export async function resolveAgentRunPlan(input: AgentRunPlanRequest): Promise<A
     webSearch: webSearchConfigured(env),
     connections: connections && 'admitted' in connections ? connections.admitted : connectionContext?.effective ?? [],
     ...(connectionContext
-      ? { connectionAuthorizations: connectionContext.authorizations, teamReconnects: connectionContext.teamReconnects }
+      ? {
+          connectionAuthorizations: connectionContext.authorizations,
+          teamReconnects: connectionContext.teamReconnects,
+          personalReconnects: connectionContext.personalReconnects,
+        }
       : {}),
   };
 }
@@ -205,6 +210,7 @@ export function compileAgentRunPlan(parts: AgentRunPlanParts, conversation: Agen
       : { effectiveConnections: parts.connections }),
     ...(parts.connectionAuthorizations ? { connectionAuthorizations: parts.connectionAuthorizations } : {}),
     ...(parts.teamReconnects ? { teamReconnects: parts.teamReconnects } : {}),
+    ...(parts.personalReconnects ? { personalReconnects: parts.personalReconnects } : {}),
   });
 }
 

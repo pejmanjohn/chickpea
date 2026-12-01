@@ -123,10 +123,12 @@ import {
   ManagedConnectionRemoteRevokeError,
   ManagedResourceSelectionError,
   type PageSummary,
+  attentionNow,
   markCancelledMcpOAuthAccount,
   markConnectionAccountNeedsAttention,
   markManagedProviderAccountsUnavailable,
   reconcileManagedProviderAccounts,
+  switchConnectionAccountToSignIn,
   toAgentConnectionBindingView,
   toConnectionAccountView,
 } from '../connections/store.ts';
@@ -4995,7 +4997,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (previous && previous.generation !== next.generation) {
         for (const account of affected) {
           await invalidateConfiguredMcpOAuthAuthorization(connectionAccountOAuthRef(account.id), settings(c), previous.generation);
-          await markConnectionAccountNeedsAttention(config, account);
+          await markConnectionAccountNeedsAttention(config, account, attentionNow('sign_in_app_changed'));
         }
         for (const agent of await config.listAgents()) {
           for (const server of agent.mcpServers) {
@@ -9494,11 +9496,10 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       }
       const {
         credentialHeaderName: _header, credentialValuePrefix: _prefix, credentialOptional: _optional, pendingKey: _pendingKey,
-        ...oauthPolicy
+        toolsListed: _toolsListed, ...oauthPolicy
       } = account.policy;
-      const updated = await store(c).putConnectionAccount({
-        ...account, lifecycle: 'needs_attention',
-        policy: { ...oauthPolicy, authMode: 'oauth', headerNames: [], discoveredTools: [], allowedTools: [] },
+      const updated = await switchConnectionAccountToSignIn(store(c), account, {
+        ...oauthPolicy, authMode: 'oauth', headerNames: [], discoveredTools: [], allowedTools: [],
       }, parsed.output.expectedRevision);
       // A sign-in never inherits a key, in use or not. The write is fenced first, so a stale request deletes nothing.
       await tombstoneConnectionAccountSecret(account.secretRefId, c.env as PlatformEnv | undefined, settings(c));
@@ -12531,7 +12532,7 @@ async function replaceVerifiedMcpConnection(
           : discoveredTools.map((tool) => tool.name).filter((name) => account.policy.kind === 'mcp' && account.policy.allowedTools.includes(name)))
       : account.policy.allowedTools;
     if (result.lifecycleStatus === 'failed') {
-      if (!await markConnectionAccountNeedsAttention(configStore, account)) {
+      if (!await markConnectionAccountNeedsAttention(configStore, account, attentionNow('sign_in_failed'))) {
         throw new McpOAuthError('oauth_attempt_superseded', 'OAuth attempt was superseded');
       }
       return;

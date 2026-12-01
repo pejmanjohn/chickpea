@@ -67,6 +67,7 @@ async function fixture() {
   const f = await createManagementAdapterFixture('test-connection', {
     testConnection: (input) => testManagedConnection({
       ...input,
+      failedRenewal: 'report',
       config: f.config,
       identity: f.identity,
       settings,

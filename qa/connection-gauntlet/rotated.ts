@@ -53,7 +53,7 @@ export async function rotated(door: Door, scenario: McpScenario | ApiScenario, c
   const state = async () => {
     const current = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === account.id);
     const check = await testManagedConnection({
-      agentId: AGENT_ID, connectionId: account.id, actor, config: f.config, identity: f.identity, settings: f.settings,
+      agentId: AGENT_ID, connectionId: account.id, actor, failedRenewal: 'report', config: f.config, identity: f.identity, settings: f.settings,
       connectionCheck: { cloudflare: true }, createGuardedFetch: workersGuardedFetch,
       ...(scenario.kind === 'api' ? { path: scenario.checkPath } : {}),
     }).catch(() => undefined);

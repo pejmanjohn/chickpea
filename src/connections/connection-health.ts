@@ -174,7 +174,11 @@ export async function confirmRejectedCredential(
     dependencies.log({ event: KEY_REJECTED_EVENT, ...fields, action: 'would_demote', schedules });
     return { kind: 'recorded' };
   }
-  const demoted = await demoteConnectionAccount(config, account);
+  const demoted = await demoteConnectionAccount(config, account, {
+    code: checked.reason?.code === 'needs_sign_in' ? 'needs_sign_in' : 'key_rejected',
+    status: 401,
+    at: dependencies.now(),
+  });
   if (!demoted) {
     dependencies.log({ event: KEY_REJECTED_EVENT, ...fields, action: 'superseded' });
     return { kind: 'superseded' };
@@ -410,6 +414,7 @@ function runtimeDependencies(env: PlatformEnv | undefined): ConnectionHealthDepe
       agentId: rejection.agentId,
       connectionId: rejection.connectionAccountId,
       actor: { workspaceId: rejection.workspaceId, actorMembershipId: rejection.actorMembershipId },
+      failedRenewal: 'retire',
       config,
       identity,
       settings,

@@ -256,7 +256,10 @@ for (const name of Object.keys(POLICIES) as PolicyName[]) {
       assert.deepEqual(outcome, {
         kind: 'demoted', label: 'Tickets', pausedSchedules: 1, asked: { kind: 'person', membershipId: CREATOR, name: 'Dana Creator' },
       });
-      assert.equal((await f.current()).lifecycle, 'needs_attention');
+      const demoted = await f.current();
+      assert.equal(demoted.lifecycle, 'needs_attention');
+      assert.deepEqual(demoted.policy.kind !== 'managed' && demoted.policy.attention,
+        { code: 'key_rejected', status: 401, at: Date.UTC(2026, 10, 30, 14, 2) }, 'the demotion records why, at the DM\'s time');
       const schedule = await f.schedule();
       assert.equal(schedule?.state, 'needs_attention');
       assert.deepEqual(schedule?.connectionPauseAccountIds, [f.account.id]);
@@ -275,6 +278,8 @@ test('an MCP 401 that now asks for a sign-in also counts as the key being reject
     const h = health(f, { code: 'needs_sign_in' });
     assert.equal((await confirmRejectedCredential(REJECTION, h.dependencies)).kind, 'demoted');
     assert.equal(h.events[0]?.code, 'needs_sign_in');
+    const demoted = await f.current();
+    assert.equal(demoted.policy.kind === 'mcp' && demoted.policy.attention?.code, 'needs_sign_in');
   } finally { f.close(); }
 });
 

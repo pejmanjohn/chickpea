@@ -103,7 +103,7 @@ export async function createDoorFixture(suffix: string) {
       ...input, config, settings, identity: f.identity, connectionCheck: { cloudflare: true, discoverMcp: discoverOnWorkers },
     }),
     testConnection: (input) => testManagedConnection({
-      ...input, config, settings, identity: f.identity, createGuardedFetch: workersGuardedFetch, connectionCheck: { cloudflare: true },
+      ...input, failedRenewal: 'report', config, settings, identity: f.identity, createGuardedFetch: workersGuardedFetch, connectionCheck: { cloudflare: true },
     }),
     inspectConnection: (input) => inspectConnectionUrl(input.url, { ...input, createGuardedFetch: workersGuardedFetch }),
     checkSavedConnectionKey: (input) => checkSavedKey(input, { settings, connectionCheck: { cloudflare: true }, discoverMcp: discoverOnWorkers }),

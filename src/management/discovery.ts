@@ -52,6 +52,12 @@ interface TestManagedConnectionInput {
   actor: ConnectionTestActor;
   /** For an API connection: the path to GET on its first host, inside its scope. */
   path?: string;
+  /**
+   * An OAuth sign-in that can't be renewed: `retire` deletes it and turns the
+   * account off, as the runtime does; `report` (check_agent, test_connection)
+   * only fails the check.
+   */
+  failedRenewal: 'retire' | 'report';
   env?: PlatformEnv;
   config: ConfigStore;
   identity: Pick<
@@ -170,7 +176,9 @@ export async function testManagedConnection(
         {
           settings: input.settings,
           refreshTelemetry: { trigger: 'admin' },
-          ...mcpOAuthLifecycleDependencies(input.config, input.settings, actor.workspaceId),
+          ...(input.failedRenewal === 'retire'
+            ? mcpOAuthLifecycleDependencies(input.config, input.settings, actor.workspaceId)
+            : { keepUnusableAuthorization: true as const }),
           validateConnection: async (_ref, serverUrl, _revision, attemptId) => {
             const current = (await effective())?.policy;
             return current?.kind === 'mcp' && current.authMode === 'oauth' && sameMcpServerUrl(current.url, serverUrl) &&

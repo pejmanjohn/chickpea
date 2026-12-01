@@ -115,7 +115,10 @@ export async function startPersonalConnectionAuthorization(input: {
   if (!account) {
     const suffix = (dependencies.randomId ?? (() => crypto.randomUUID().replace(/-/g, '')))();
     const connectionAccountId = `connection_${suffix}`;
-    const { oauthAttemptId: _templateAttemptId, ...policy } = option.policy;
+    // What Chickpea observed of the template is its owner's, never the new account's.
+    const {
+      oauthAttemptId: _templateAttemptId, attention: _templateAttention, pendingKey: _templatePendingKey, ...policy
+    } = option.policy;
     ({ account } = await dependencies.config.createAgentOwnedConnection({
       account: {
         id: connectionAccountId,

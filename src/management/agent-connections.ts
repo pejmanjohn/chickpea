@@ -20,6 +20,7 @@ import type {
 import { CONNECTION_ID_PATTERN } from '../config/agent-write-rules.ts';
 import { keptToolPolicies, withoutMarks } from '../config/mcp-tool-policy.ts';
 import { canonicalMcpServerUrl } from '../config/mcp-url.ts';
+import { connectionReason } from '../connections/health-view.ts';
 import { canonicalJson } from './contracts.ts';
 import { AgentWriteRuleError, type ManagementSetupRecord } from './types.ts';
 
@@ -72,6 +73,7 @@ const MCP_OBSERVED_FIELDS = [
   'lifecycleStatus',
   'statusText',
   'discoveredTools',
+  'toolsListed',
   'oauthAttemptId',
   'lastCheckedAt',
   'identity',
@@ -283,17 +285,17 @@ const ACCOUNT_STATUS = {
   { lifecycleStatus: McpConnectionConfig['lifecycleStatus']; statusText: string }
 >;
 
-/** An account's status, and for a saved key that doesn't work yet, why. A ready account has a working credential. */
-function accountStatus(lifecycle: Exclude<ConnectionAccount['lifecycle'], 'revoked'>, policy: NativeConnectionPolicy) {
+/** An account's status, and why it isn't working. A ready account has a working credential. */
+function accountStatus(account: NativeConnectionAccount, lifecycle: Exclude<ConnectionAccount['lifecycle'], 'revoked'>) {
   const status = ACCOUNT_STATUS[lifecycle];
-  return policy.pendingKey && lifecycle !== 'ready'
-    ? { ...status, statusText: pendingKeyStatusText(policy.pendingKey) }
-    : status;
-}
-
-/** The one sentence a connection with a saved key that doesn't work yet shows: that, and why. */
-function pendingKeyStatusText(pendingKey: NonNullable<NativeConnectionPolicy['pendingKey']>): string {
-  return `Key saved, but not working yet. ${pendingKey.summary}`;
+  const reason = connectionReason(account);
+  if (!reason) return status;
+  return {
+    ...status,
+    statusText: reason.from === 'attention'
+      ? `${status.statusText}. ${reason.summary}`
+      : `Key saved, but not working yet. ${reason.summary}`,
+  };
 }
 
 export function agentConnections(
@@ -531,8 +533,9 @@ function mcpConnectionFromAccount(id: string, { account, binding }: AgentConnect
     headerNames: [...policy.headerNames],
     ...pickDefined(policy, MCP_HEADER_POLICY_FIELDS),
     enabled: binding.enabled,
-    ...accountStatus(lifecycle, policy),
+    ...accountStatus(account, lifecycle),
     discoveredTools: [...policy.discoveredTools],
+    ...(policy.toolsListed ? { toolsListed: { ...policy.toolsListed } } : {}),
     ...(policy.toolAccessMode ? { toolAccessMode: policy.toolAccessMode } : {}),
     ...(policy.toolPolicies ? { toolPolicies: keptToolPolicies(policy, policy.allowedTools) } : {}),
     allowedTools: [...policy.allowedTools],
@@ -560,7 +563,7 @@ function apiConnectionFromAccount(id: string, { account, binding }: AgentConnect
     ...(policy.oauthProvider ? { oauthProvider: policy.oauthProvider } : {}),
     ...(policy.oauthScopes ? { oauthScopes: [...policy.oauthScopes] } : {}),
     ...(policy.oauthAppType ? { oauthAppType: policy.oauthAppType } : {}),
-    ...accountStatus(lifecycle, policy),
+    ...accountStatus(account, lifecycle),
     ...(account.identity ? { identity: account.identity } : {}),
     ...(policy.presetId ? { presetId: policy.presetId } : {}),
     ...(policy.guide ? { guide: policy.guide } : {}),
@@ -569,7 +572,7 @@ function apiConnectionFromAccount(id: string, { account, binding }: AgentConnect
 
 /**
  * The MCP account policy an Agent write stores. A saved key that doesn't work
- * yet stays beside its reason while the write keeps it.
+ * yet, and why the connection was turned off, stay while the write keeps it.
  */
 function mcpAccountPolicy(
   connection: McpConnectionConfig,
@@ -577,6 +580,7 @@ function mcpAccountPolicy(
   resetCredential = false,
 ): ConnectionAccountMcpPolicy {
   const pendingKey = resetCredential ? undefined : stored?.account.policy.pendingKey;
+  const attention = resetCredential ? undefined : stored?.account.policy.attention;
   return {
     kind: 'mcp',
     url: canonicalMcpServerUrl(connection.url),
@@ -585,6 +589,7 @@ function mcpAccountPolicy(
     headerNames: [...connection.headerNames],
     ...pickDefined(connection, MCP_HEADER_POLICY_FIELDS),
     discoveredTools: [...connection.discoveredTools],
+    ...(connection.toolsListed ? { toolsListed: { ...connection.toolsListed } } : {}),
     ...(connection.toolAccessMode ? { toolAccessMode: connection.toolAccessMode } : {}),
     ...(connection.toolPolicies ? { toolPolicies: connection.toolPolicies } : {}),
     allowedTools: [...connection.allowedTools],
@@ -593,15 +598,16 @@ function mcpAccountPolicy(
     ...(connection.presetId ? { presetId: connection.presetId } : {}),
     ...(connection.guide ? { guide: connection.guide } : {}),
     ...(pendingKey ? { pendingKey: { ...pendingKey } } : {}),
+    ...(attention ? { attention: { ...attention } } : {}),
   };
 }
 
 /**
- * The API account policy an Agent write stores. Three fields are the
- * server's, so a write never carries them: the OAuth attempt and a saved key's
- * pending reason, kept while the key is, and the check request, kept until a
- * key is saved against another path. A check ignores a stored request that no
- * longer fits the connection.
+ * The API account policy an Agent write stores. Four fields are the
+ * server's, so a write never carries them: the OAuth attempt, a saved key's
+ * pending reason and `attention`, kept while the key is, and the check request,
+ * kept until a key is saved against another path. A check ignores a stored
+ * request that no longer fits the connection.
  */
 function apiAccountPolicy(
   connection: ApiConnectionConfig,
@@ -611,6 +617,7 @@ function apiAccountPolicy(
   const storedPolicy = stored?.account.policy.kind === 'api' ? stored.account.policy : undefined;
   const attempt = resetCredential ? undefined : storedPolicy?.oauthAttemptId;
   const pendingKey = resetCredential ? undefined : storedPolicy?.pendingKey;
+  const attention = resetCredential ? undefined : storedPolicy?.attention;
   const checkRequest = storedPolicy?.checkRequest;
   return {
     kind: 'api',
@@ -628,6 +635,7 @@ function apiAccountPolicy(
     ...(connection.guide ? { guide: connection.guide } : {}),
     ...(checkRequest ? { checkRequest: { ...checkRequest } } : {}),
     ...(pendingKey ? { pendingKey: { ...pendingKey } } : {}),
+    ...(attention ? { attention: { ...attention } } : {}),
   };
 }
 

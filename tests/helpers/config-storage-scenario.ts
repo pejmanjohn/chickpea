@@ -427,6 +427,8 @@ const CONNECTIONS: readonly AgentOwnedConnectionInput[] = [
         oauthScopes: ['https://calendar.example.com/auth/calendar.events'],
         oauthAppType: 'workspace-internal',
         oauthAttemptId: '0a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d',
+        // Turned off because its sign-in could no longer be renewed.
+        attention: { code: 'sign_in_expired', at: 1792083600000 },
       },
       secretRefId: 'secret_scenario_calendar',
       lifecycle: 'needs_attention',
@@ -460,6 +462,8 @@ const CONNECTIONS: readonly AgentOwnedConnectionInput[] = [
           { name: 'search_issues', readOnlyHint: true },
           { name: 'create_issue', title: 'Create issue' },
         ],
+        // Its last listing was cut at the page Chickpea keeps, so the server has at least this many.
+        toolsListed: { at: 1792083600000, total: 2, more: true },
         toolAccessMode: 'review',
         toolPolicies: { create_issue: { effect: 'write', argumentConstraints: { project: ['SCN'] } } },
         allowedTools: ['search_issues', 'create_issue'],
