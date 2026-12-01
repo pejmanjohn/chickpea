@@ -38,6 +38,8 @@ interface FakeServerOptions {
   acceptSecret?: string;
   /** Where the metadata says the token endpoint is, when not on the issuer's host. */
   tokenOrigin?: string;
+  /** The app's client ID the token endpoint takes. */
+  clientId?: string;
 }
 
 interface TokenRequest {
@@ -80,14 +82,17 @@ function fakeServer(options: FakeServerOptions = {}) {
       const body = new URLSearchParams(await request.text());
       const authorization = request.headers.get('authorization') ?? undefined;
       tokenRequests.push({ body, authorization, url: url.href });
-      const [basicId, basicSecret] = authorization?.startsWith('Basic ')
-        ? atob(authorization.slice(6)).split(':') : [];
+      // RFC 6749 §2.3.1: the ID ends at the first colon, and each part is form-decoded.
+      const basic = authorization?.startsWith('Basic ') ? atob(authorization.slice(6)) : undefined;
+      const formDecoded = (part: string) => decodeURIComponent(part.replaceAll('+', ' '));
+      const [basicId, basicSecret] = basic === undefined ? []
+        : [formDecoded(basic.slice(0, basic.indexOf(':'))), formDecoded(basic.slice(basic.indexOf(':') + 1))];
       const clientId = body.get('client_id') ?? basicId;
       const secret = body.get('client_secret') ?? basicSecret;
       if (clientId?.startsWith('dcr-client-')) {
         return Response.json({ access_token: `access-${tokenRequests.length}`, token_type: 'Bearer', expires_in: 3600 });
       }
-      if (clientId !== CLIENT_ID || secret !== options.acceptSecret) {
+      if (clientId !== (options.clientId ?? CLIENT_ID) || secret !== options.acceptSecret) {
         return Response.json({ error: 'invalid_client' }, { status: 401 });
       }
       return Response.json({
@@ -323,6 +328,116 @@ test('a refresh the server refuses as invalid_client keeps the app\'s client ID 
     ...deps, now: () => 1_700_000_000_000 + 120_000,
   }), 'reauthorization_required');
   assert.deepEqual(await readRegisteredMcpOAuthClient(REF, deps.settings), { clientId: CLIENT_ID, issuer: ISSUER, secretSaved: false });
+});
+
+// Defect caught: a person's app whose client ID is an https URL read as Chickpea's client metadata document on
+// refresh, so invalid_client looked transient: the dead secret stayed and the sign-in was never asked for again.
+test('a refresh refused as invalid_client asks again for an app whose client ID is an https URL', async () => {
+  const clientId = 'https://apps.example.test/clients/reports';
+  let accept = true;
+  const server = fakeServer({ authMethods: ['client_secret_basic'], acceptSecret: CLIENT_SECRET, clientId });
+  const fetchFn: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (!accept && new URL(request.url).pathname === '/token') return Response.json({ error: 'invalid_client' }, { status: 401 });
+    return server.fetchFn(request);
+  };
+  const deps = dependencies(fetchFn);
+  await signIn(deps, { clientId, clientSecret: CLIENT_SECRET, expectedIssuer: ISSUER });
+  accept = false;
+  await rejects(resolveMcpOAuthAccessToken({ ref: REF, serverUrl: SERVER_URL, rejectedAccessToken: 'access-1' }, {
+    ...deps, now: () => 1_700_000_000_000 + 120_000,
+  }), 'reauthorization_required');
+  assert.deepEqual(await readRegisteredMcpOAuthClient(REF, deps.settings), { clientId, issuer: ISSUER, secretSaved: false });
+});
+
+// Defect caught: a refresh that can't read the client record guessing its kind by shape, so a person's colon-ID
+// app sent its ID raw, drew invalid_client, and lost its sign-in over a read that may work a moment later.
+test('a refresh that can\'t read the app\'s client record now fails as unavailable and keeps the sign-in; one that never opens ends it', async () => {
+  const colonId = 'tenant:app-0001';
+  const server = fakeServer({ authMethods: ['client_secret_basic'], acceptSecret: CLIENT_SECRET, clientId: colonId });
+  const deps = dependencies(server.fetchFn);
+  await signIn(deps, { clientId: colonId, clientSecret: CLIENT_SECRET, expectedIssuer: ISSUER });
+  const [clientKey, , tokenKey] = mcpOAuthSettingKeys(REF);
+  const unreadable = new Proxy(deps.settings, {
+    get(target, property) {
+      if (property === 'getSetting') {
+        return async (key: string) => {
+          if (key === clientKey) throw new Error('settings unavailable');
+          return target.getSetting(key);
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  await rejects(resolveMcpOAuthAccessToken({ ref: REF, serverUrl: SERVER_URL, rejectedAccessToken: 'access-1' }, {
+    ...deps, settings: unreadable, now: () => 1_700_000_000_000 + 120_000,
+  }), 'oauth_unavailable');
+  assert.equal(server.tokenRequests.length, 1, 'nothing was sent with a guessed client kind');
+  assert.ok(await deps.settings.getSetting(tokenKey), 'the sign-in stays for a later refresh');
+
+  // An envelope that will never open is a record that is gone: the token's own client decides, and the sign-in ends.
+  const neverOpens = new Proxy(deps.settings, {
+    get(target, property) {
+      if (property === 'getSetting') {
+        return async (key: string) => {
+          if (key === clientKey) throw Object.assign(new Error('A stored connection secret could not be read.'), { name: 'ConnectionSecretUnreadableError' });
+          return target.getSetting(key);
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  await rejects(resolveMcpOAuthAccessToken({ ref: REF, serverUrl: SERVER_URL, rejectedAccessToken: 'access-1' }, {
+    ...deps, settings: neverOpens, now: () => 1_700_000_000_000 + 120_000,
+  }), 'reauthorization_required');
+});
+
+// Defect caught: client_secret_basic joining a client ID that holds a colon as it is, so the server reads a shorter ID.
+test('a person\'s app whose client ID has a colon is sent as RFC 6749 encodes it; any other client keeps the header it had', async () => {
+  const colonId = 'tenant:app-0001';
+  const secret = `${CLIENT_SECRET}+/=`;
+  const colon = fakeServer({ authMethods: ['client_secret_basic'], acceptSecret: secret, clientId: colonId });
+  const deps = dependencies(colon.fetchFn);
+  await signIn(deps, { clientId: colonId, clientSecret: secret, expectedIssuer: ISSUER });
+  await resolveMcpOAuthAccessToken({ ref: REF, serverUrl: SERVER_URL, rejectedAccessToken: 'access-1' }, {
+    ...deps, now: () => 1_700_000_000_000 + 120_000,
+  });
+  const encoded = `Basic ${btoa(`tenant%3Aapp-0001:${CLIENT_SECRET}%2B%2F%3D`)}`;
+  assert.deepEqual(colon.tokenRequests.map(({ body, authorization }) => [body.get('grant_type'), authorization]), [
+    ['authorization_code', encoded],
+    ['refresh_token', encoded],
+  ]);
+
+  const plain = fakeServer({ authMethods: ['client_secret_basic'], acceptSecret: CLIENT_SECRET });
+  await signIn(dependencies(plain.fetchFn), { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, expectedIssuer: ISSUER });
+  assert.equal(plain.tokenRequests[0]!.authorization, `Basic ${btoa(`${CLIENT_ID}:${CLIENT_SECRET}`)}`, 'the SDK\'s own header');
+
+  // A server that takes the secret in the body gets it there, as before.
+  const post = fakeServer({ authMethods: ['client_secret_post'], acceptSecret: secret, clientId: colonId });
+  await signIn(dependencies(post.fetchFn), { clientId: colonId, clientSecret: secret, expectedIssuer: ISSUER });
+  assert.deepEqual([post.tokenRequests[0]!.authorization, post.tokenRequests[0]!.body.get('client_id')], [undefined, colonId]);
+
+  // A registration a server issued with a colon keeps the header the SDK sends: that server may read it raw today.
+  const issued = { client_id: 'dcr:client-1', client_secret: secret };
+  const authorizations: Array<string | undefined> = [];
+  const registering = fakeServer({ authMethods: ['client_secret_basic'], registration: true });
+  const dcr = dependencies(async (input, init) => {
+    const request = new Request(input, init);
+    const { pathname } = new URL(request.url);
+    if (pathname === '/register') return Response.json({ ...issued, redirect_uris: [CALLBACK_URL] }, { status: 201 });
+    if (pathname === '/token') {
+      authorizations.push(request.headers.get('authorization') ?? undefined);
+      return Response.json({ access_token: 'access-dcr', token_type: 'Bearer', expires_in: 3600, refresh_token: 'refresh-dcr' });
+    }
+    return registering.fetchFn(request);
+  });
+  await signIn(dcr, undefined);
+  await resolveMcpOAuthAccessToken({ ref: REF, serverUrl: SERVER_URL, rejectedAccessToken: 'access-dcr' }, {
+    ...dcr, now: () => 1_700_000_000_000 + 120_000,
+  });
+  assert.deepEqual(authorizations, [`Basic ${btoa(`dcr:client-1:${secret}`)}`, `Basic ${btoa(`dcr:client-1:${secret}`)}`]);
 });
 
 test('RFC 9207: a response naming another issuer is refused before any exchange', async () => {

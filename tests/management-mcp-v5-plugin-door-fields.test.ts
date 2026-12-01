@@ -5,7 +5,8 @@ import { createMcpHandler } from '@modelcontextprotocol/server';
 
 import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts';
 import type { AuthPrincipal } from '../src/auth/types.ts';
-import { mcpTransportStatus } from '../src/config/mcp-errors.ts';
+import { classifyMcpError, mcpTransportStatus } from '../src/config/mcp-errors.ts';
+import { McpOAuthError } from '../src/config/mcp-oauth.ts';
 import { mcpToolDeclaredRead } from '../src/config/mcp-tool-policy.ts';
 import type { ConnectionAccount, ConnectionAccountPolicy } from '../src/config/types.ts';
 import { mcpFailureReason } from '../src/connections/connection-reason.ts';
@@ -16,9 +17,9 @@ import { getSetupStatus, type FiveZeroDeps } from '../src/management/mcp-v5/read
 import { CONNECTION_REASON_CODES } from '../src/management/mcp-v5/schemas.ts';
 import { setupFailureReason } from '../src/management/mcp-v5/setup-reason.ts';
 import { FROZEN_MCP_SURFACE, NEXT_ONLY_NAMES, type McpSurface } from '../src/management/mcp-v5/surface.ts';
-import { createManagementSetupRoutes } from '../src/management/setup-routes.ts';
-import { emitManagementMetric } from '../src/management/telemetry.ts';
-import type { ManagementSetupPublicStatus } from '../src/management/types.ts';
+import { createManagementSetupRoutes, safeFailureCode, SetupCheckFailedError } from '../src/management/setup-routes.ts';
+import { emitManagementMetric, SETUP_FAILURE_REASONS } from '../src/management/telemetry.ts';
+import { ManagementError, type ManagementSetupPublicStatus } from '../src/management/types.ts';
 import { withConnectionNetwork } from './helpers/connection-network.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 
@@ -419,6 +420,14 @@ test('a JSON-RPC error code is never an HTTP status, while a transport\'s is', (
     assert.notEqual(reason.code, code === 404 ? 'path_not_found' : 'rate_limited', String(code));
     assert.equal(reason.evidence.status, undefined, String(code));
   }
+  // Nor is a 401 or 403 one a rejected key, while a server's own words saying so still are.
+  for (const code of [401, 403]) {
+    assert.equal(classifyMcpError(new McpError(code)), 'mcp_connection_failed', String(code));
+    assert.notEqual(mcpFailureReason(new McpError(code), { host: 'mcp.example' }).code, 'key_rejected', String(code));
+  }
+  const said = Object.assign(new Error('MCP error -32001: Unauthorized'), { name: 'McpError', code: -32_001 });
+  assert.equal(classifyMcpError(said), 'unauthorized');
+  assert.equal(classifyMcpError(Object.assign(new Error('Streamable HTTP error: Forbidden'), { code: 403 })), 'unauthorized');
 });
 
 // Defect caught: a server's read-only hint ignored, or allowed to outrank a person's mark or a server's own write hint.
@@ -436,13 +445,25 @@ test('a tool no one marked is a read when its server says it only reads; a perso
   assert.equal(mcpToolDeclaredRead(connection({ search: { effect: 'read' } }, false), 'search'), false, 'a write hint blocks a read mark');
 });
 
-// Defect caught: the setup metric counting a reason it does not know as `other`.
-test('the setup metric knows every reason a connection check gives, and the setup failures a sign-in stores', () => {
+// Defect caught: the setup metric counting a code a setup stores as `other`, as it did U5's three sign-in codes.
+// SETUP_FAILURE_REASONS satisfies Record<SetupFailureCode, true>, so a code added to the setup and not to it fails to compile.
+test('the setup metric counts every code a setup stores as itself', () => {
   const seen: Array<Record<string, unknown>> = [];
   const sink = { info: (record: Record<string, unknown>) => seen.push(record) };
-  const codes = [...CONNECTION_REASON_CODES, 'oauth_discovery_failed', 'oauth_unavailable', 'authorization_expired', 'reauthorization_required'];
-  for (const code of codes) emitManagementMetric('setup.lifecycle', { action: 'api_credential', outcome: 'failed', reason: code }, sink);
-  assert.deepEqual(seen.map(({ reason }) => reason), codes);
+  for (const code of SETUP_FAILURE_REASONS) emitManagementMetric('setup.lifecycle', { action: 'api_credential', outcome: 'failed', reason: code }, sink);
+  assert.deepEqual(seen.map(({ reason }) => reason), SETUP_FAILURE_REASONS);
+  const tooNew = Object.assign(new Error('MCP error -32022: Unsupported protocol version'), { name: 'McpError', code: -32_022 });
+  for (const [error, code] of [
+    [new SetupCheckFailedError(mcpFailureReason(tooNew, { host: 'mcp.example' })), 'mcp_protocol_too_new'],
+    [new McpOAuthError('oauth_client_required', 'needs an app'), 'oauth_client_required'],
+    [new McpOAuthError('oauth_client_rejected', 'rejected'), 'oauth_client_rejected'],
+    [new McpOAuthError('oauth_issuer_mismatch', 'another issuer'), 'oauth_issuer_mismatch'],
+    [new ManagementError('model_provider_unavailable', 'no provider'), 'model_provider_unavailable'],
+  ] as const) {
+    assert.equal(safeFailureCode(error), code);
+    assert.ok(SETUP_FAILURE_REASONS.includes(code), code);
+  }
+  for (const code of CONNECTION_REASON_CODES) assert.ok(SETUP_FAILURE_REASONS.includes(code), code);
 });
 
 // Defect caught: a stored code with no record, or a record that names a status or wait the code never stored.

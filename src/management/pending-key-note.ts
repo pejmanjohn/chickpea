@@ -19,6 +19,8 @@ function pendingKeyFix(code: ConnectionReason['code'], connector: string, door: 
     case 'path_not_found':
     case 'inconclusive':
       return `To check it where a key can read, call save_connection_key for ${connector} without key and with path set to a read endpoint inside the connection, such as a list endpoint, never the bare prefix: Chickpea checks the saved key there, and the connection is in use once it works, with nothing typed again. If that still fails, call request_setup for ${connector} again with that path, and tell the person in one sentence to use what Chickpea gives them.`;
+    case 'mcp_protocol_too_new':
+      return 'Another key won\'t help: the server speaks only a newer MCP version than Chickpea does.';
     default:
       return `${retry.charAt(0).toUpperCase()}${retry.slice(1)} once the service answers.`;
   }

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
-import { MCP_SERVER_NAME } from '../src/management/connect.ts';
 import { FIRST_TEAMMATE_STARTERS } from '../src/management/first-teammate.ts';
 
 // The install guides on `main` are live product copy (chickpea.co/install.md
@@ -57,7 +56,7 @@ for (const name of Object.keys(GUIDES) as Array<keyof typeof GUIDES>) {
     FIRST_TEAMMATE_STARTERS.forEach((starter, index) => {
       assert.equal(rows[index], `${index + 1}. @${starter.handle}: ${starter.pitch}`);
     });
-    assert.match(step, /keeps its catalog name and handle\s+and uses these instructions unchanged/);
+    assert.match(step, /keeps\s+its\s+catalog\s+name\s+and\s+handle\s+and\s+uses\s+these\s+instructions\s+unchanged/);
     const instructionRows = step.split('\n').filter((line) => /^- `@/.test(line));
     assert.equal(instructionRows.length, FIRST_TEAMMATE_STARTERS.length, 'one instruction line per starter');
     FIRST_TEAMMATE_STARTERS.forEach((starter, index) => {
@@ -65,26 +64,30 @@ for (const name of Object.keys(GUIDES) as Array<keyof typeof GUIDES>) {
     });
     assert.match(step, /nothing is created while\s+that\s+is still open/);
     assert.match(step, /(?:If they|If you) decline a teammate or stop answering/);
-    assert.match(step, /`inspect_workspace` again before/);
+    assert.match(step, /`list_agents`\s+and\s+`list_models`\s+before/);
+    assert.match(step, /instructions\s+that\s+say\s+who\s+it\s+serves,\s+what\s+it\s+does,\s+what\s+it\s+does\s+when\s+it\s+does\s+not\s+know,\s+and\s+what\s+it\s+must\s+never\s+do/);
   });
 
   test(`${GUIDES[name]}: creation goes over MCP and verification is a real Slack reply`, async () => {
     const step = section(await guide(name), TEAMMATE_HEADING);
-    assert.match(step, /chickpea:\/\/guide\/agent-authoring\/v1/);
-    assert.match(step, /`apply_workspace_changes` in\s+that same\s+turn with exactly one\s+`create_agent` operation and nothing else/);
-    assert.match(step, /(?:Do not add|no)\s+Channel reach,\s+connections,\s+repositories,\s+or schedules unless (?:the user|you) asked/);
-    assert.match(step, /in\s+that same\s+turn/);
-    assert.match(step, /say\s+"create it" or confirm a second time/);
-    assert.match(step, /duplicate[- ]identity/i);
-    assert.match(step, /do(?:es)? not retry unchanged/);
-    assert.match(step, /whichever links (?:the result\s+returned|it received)/);
-    assert.match(step, /never constructs? one/);
-    assert.match(step, /Slack handle\s+needs attention/);
-    assert.match(step, /created with its handle pending/);
+    assert.match(step, /`create_agent`\s+in\s+that\s+same\s+turn,\s+once,\s+and\s+nothing\s+else/);
+    assert.match(step, /(?:Do not add|no)\s+Channel reach,\s+connections,\s+repositories,\s+or\s+schedules unless (?:the user|you) asked/);
+    assert.match(step, /`propose_agent`\s+in\s+place\s+of/);
+    assert.match(step, /say\s+"create it" or confirm\s+a second time/);
+    assert.match(step, /`similar_agent_exists`/);
+    assert.match(step, /its\s+`matches`/);
+    // A match on the name or the handle returns it again, so a new name alone loops (service.ts duplicateAgentIdentityResult).
+    assert.match(step, /`createEvenIfSimilar`\s+set\s+to\s+`true`,\s+a\s+new\s+`idempotencyKey`,\s+and\s+a\s+handle\s+none\s+of\s+the\s+matches\s+uses/);
+    assert.match(step, /the\s+draft\s+(?:the\s+user|you)\s+settled\s+is\s+that\s+agreement/);
+    assert.match(step, /do(?:es)? not\s+retry\s+unchanged/);
+    assert.match(step, /whichever\s+links\s+(?:the\s+result\s+returned|it\s+received)/);
+    assert.match(step, /never\s+constructs?\s+one/);
+    assert.match(step, /Slack\s+handle\s+needs\s+attention/);
+    assert.match(step, /created\s+with\s+its\s+handle\s+pending/);
     assert.match(step, /(?:request it for\s+this exact message|asks for approval first)/);
     assert.match(step, /A created Agent is not a\s+verified teammate/);
-    assert.match(step, /`links\.admin`/);
-    assert.match(step, /`links\.slack`/);
+    assert.match(step, /`agent\.links\.admin`/);
+    assert.match(step, /`agent\.links\.slack`/);
     assert.match(step, /mentions the new `@handle`/);
     assert.match(step, /substantive reply from the new Agent/);
     assert.match(step, /[Tt]he tool\s+result is not a\s+reply/);
@@ -92,7 +95,6 @@ for (const name of Object.keys(GUIDES) as Array<keyof typeof GUIDES>) {
     assert.match(step, /two parts on separate lines/);
     assert.match(step, /created \(/);
     assert.match(step, /verified \(/);
-    assert.match(step, new RegExp(`\`/mcp__${MCP_SERVER_NAME}__new-agent\``));
     assert.doesNotMatch(step, /through Slack instead\. [A-Z]/, 'the Slack fallback is refused, not offered');
     assert.match(step, /[Dd]o(?:es)? not create the teammate through Slack instead/);
   });
@@ -113,7 +115,6 @@ test('INSTALL_CHICKPEA_CLOUDFLARE.md: step 6 carries the use case to step 9 and 
   assert.match(handOver, /"Create our first teammate" if step 9 was\s+skipped/);
   const stepNine = section(text, TEAMMATE_HEADING);
   assert.match(stepNine, /only after\s+step 8 reported the connection as tested/);
-  assert.match(handOver, new RegExp(`\`/mcp__${MCP_SERVER_NAME}__new-agent\``));
   assert.match(handOver, /Help\s+me update this Chickpea installation/);
   assert.match(text, /creating their first\s+teammate from this conversation in step 9/);
 });

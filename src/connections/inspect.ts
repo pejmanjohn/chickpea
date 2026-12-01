@@ -198,7 +198,13 @@ export function credentialLikeUrl(raw: string): boolean {
   return url.pathname.split('/').some((segment) => opaqueSegment(segment));
 }
 
-/** Long enough and random enough to be a token: a mixed letter-and-digit run, or one long run. */
+/**
+ * Long enough and random enough to be a token: one long run; a number or hex
+ * string of 16 or more, as random bytes print, which no word, date or version
+ * reaches; or a mixed letter-and-digit run in a long segment. An ID people
+ * read mixes in letters past f, so a 17-character one such as appAbC123dEf456Gh
+ * passes, while a UUID, which vendors' MCP URLs carry as their access, doesn't.
+ */
 function opaqueSegment(raw: string): boolean {
   let segment: string;
   try {
@@ -207,7 +213,7 @@ function opaqueSegment(raw: string): boolean {
     segment = raw;
   }
   const runs = segment.split(/[^A-Za-z0-9]+/);
-  if (runs.some((run) => run.length >= 32)) return true;
+  if (runs.some((run) => run.length >= 32 || (run.length >= 16 && /\d/.test(run) && /^[0-9A-Fa-f]+$/.test(run)))) return true;
   return segment.length >= 20 && runs.some((run) => run.length >= 8 && /\d/.test(run) && /[A-Za-z]/.test(run));
 }
 

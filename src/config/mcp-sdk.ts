@@ -46,6 +46,7 @@ export type McpOAuthSdk =
     | 'exchangeAuthorization'
     | 'refreshAuthorization'
     | 'registerClient'
+    | 'selectClientAuthMethod'
     | 'startAuthorization'>
   & Pick<OAuthUtilsModule, 'checkResourceAllowed' | 'resourceUrlFromServerUrl'>;
 
@@ -63,6 +64,7 @@ export const mcpOAuthSdk = onDemand<McpOAuthSdk>('MCP OAuth SDK', async () => {
     refreshAuthorization: client.refreshAuthorization,
     registerClient: client.registerClient,
     resourceUrlFromServerUrl: utils.resourceUrlFromServerUrl,
+    selectClientAuthMethod: client.selectClientAuthMethod,
     startAuthorization: client.startAuthorization,
   };
 });

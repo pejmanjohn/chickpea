@@ -1231,6 +1231,7 @@ export const CONNECTION_REASON_CODES = Object.keys({
   not_mcp: true,
   discovery_failed: true,
   tool_name_collision: true,
+  mcp_protocol_too_new: true,
   inconclusive: true,
 } satisfies Record<ConnectionReasonCode, true>) as [ConnectionReasonCode, ...ConnectionReasonCode[]];
 
@@ -1243,7 +1244,7 @@ export const testConnectionOutput = z.strictObject({
     name: z.string(),
     kind: z.enum(['custom_api', 'custom_mcp', 'service']),
   }),
-  works: z.boolean().describe('true when the service accepted the saved key or sign-in.'),
+  works: z.boolean().describe('true when the service accepted the saved key or sign-in, or an open server listed its tools.'),
   checkRequest: z.strictObject({ method: z.enum(['GET', 'HEAD']), url: z.string() }).optional()
     .describe('API: the one request this connection is checked with, the saved key in its header. A reason says when it was not sent.'),
   status: z.number().int().optional().describe('API: the HTTP status it answered.'),

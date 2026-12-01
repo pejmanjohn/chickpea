@@ -517,13 +517,13 @@ at the end of this step instead. Either way:
    with one permission: manage this Chickpea workspace. Ask the user to take
    over for Slack sign-in with the account that became the Owner, keep the
    page open, and click Allow there. Wait for the client's result.
-3. Call `inspect_workspace` without making changes. Confirm it names the
+3. Call `get_account`, which changes nothing. Confirm it names the
    installed workspace and the signed-in user.
 
 Report the three parts on separate lines, each with its own result:
 configured (which client and where the configuration was written), signed in
 (whether the browser sign-in and consent completed), and tested (the
-workspace and person that `inspect_workspace` returned). A saved
+workspace and person that `get_account` returned). A saved
 configuration is not a tested connection.
 
 If the client needs a restart to load the server, leave the configuration
@@ -535,7 +535,7 @@ declines the connection, record that in the hand-over and continue.
 
 | Client | Where | What to write or run |
 | --- | --- | --- |
-| Claude Code | terminal | `claude mcp add --transport http --scope user chickpea https://<deployment>/mcp`, then `/mcp` inside Claude Code to sign in |
+| Claude Code | terminal | `claude mcp add --transport http --scope user chickpea https://<deployment>/mcp`, then the person runs `claude mcp login chickpea` in their own terminal to sign in |
 | Codex | terminal | `codex mcp add chickpea --url https://<deployment>/mcp`; only if sign-in is still needed after it finishes, run `codex mcp login chickpea` |
 | Cursor | `.cursor/mcp.json` in the project, or `~/.cursor/mcp.json` for every project | `{"mcpServers":{"chickpea":{"url":"https://<deployment>/mcp"}}}` |
 | VS Code | terminal, or `.vscode/mcp.json` | `code --add-mcp '{"name":"chickpea","type":"http","url":"https://<deployment>/mcp"}'` |
@@ -556,8 +556,7 @@ restart, the connection is blocked, or the user declined it, skip this step,
 say so in the hand-over, and tell the user to ask you here once the
 connection works. Do not create the teammate through Slack instead.
 
-Read the resource `chickpea://guide/agent-authoring/v1` before you draft. If
-the user already named a specific first use case earlier in the
+If the user already named a specific first use case earlier in the
 installation, treat it as their answer to the question below and confirm it
 in one line instead of asking again. Otherwise ask, in these words:
 
@@ -575,13 +574,14 @@ reply with a number or describe the job they have in mind.
 4. @brief: turns a messy ask into a clear brief with goal, scope, and open questions.
 5. @planner: breaks a goal into a checklist you can start on today.
 
-Design in a few turns. Call `inspect_workspace` again before you draft; it
-names the handles already in use and the model providers available. Ask at
+Design in a few turns. Call `list_agents` and `list_models` before you
+draft; they name the handles already in use and the models available. Ask at
 most three more questions, only where the answer changes the role,
 procedure, or reach; prefer inferring low-risk defaults and saying so. Draft
 the teammate in the conversation: name, handle, one-line description, and
-complete instructions. A chosen starter keeps its catalog name and handle
-and uses these instructions unchanged:
+complete instructions that say who it serves, what it does, what it does
+when it does not know, and what it must never do. A chosen starter keeps its
+catalog name and handle and uses these instructions unchanged:
 
 - `@editor` (Editor): You are an editor. When someone pastes a draft, return a tighter version that keeps their voice, meaning, and format. Cut filler, fix grammar, and keep the length close to the original unless asked to shorten. Show the rewrite first; list only the changes that matter.
 - `@notes` (Notes): You turn raw meeting notes into a short record. Return three lists: Decisions, Action items with an owner and a date when one is stated, and Open questions. Keep wording from the notes; never invent owners, dates, or decisions that are not there.
@@ -594,19 +594,23 @@ that is still open. If they decline a teammate or stop answering, create
 nothing, say the step is still open, and report it as skipped in the
 hand-over.
 
-Once the draft is settled, call `apply_workspace_changes` in that same
-turn with exactly one `create_agent` operation and nothing else. Do not add
-Channel reach, connections, repositories, or schedules unless the user asked
-for them, do not propose the creation instead of applying it, and do not
-ask the user to say "create it" or confirm a second time. The result
-usually carries `links.admin`, the Agent's page in Admin, and `links.slack`,
-which opens the Chickpea app in Slack; pass on whichever links the result
-returned and never construct one yourself. If it returns a
-duplicate-identity clarification, ask whether to use the existing Agent or
-choose a distinct name or handle; do not retry unchanged. If it carries a
-warning that the Slack handle needs attention, do not send the mention
-below: report the teammate as created with its handle pending, and give the
-user the warning and the Admin link.
+Once the draft is settled, call `create_agent` in that same turn, once, and
+nothing else. Do not add Channel reach, connections, repositories, or
+schedules unless the user asked for them, do not call `propose_agent` in
+place of creating it, and do not ask the user to say "create it" or confirm
+a second time. The server's instructions and `get_guide` put a proposal
+before every new Agent so that the person agrees first; here the draft the
+user settled is that agreement, and this step is the whole procedure. The
+result usually carries `agent.links.admin`, the Agent's page in Admin, and
+`agent.links.slack`, which opens the Chickpea app in Slack; pass on
+whichever links the result returned and never construct one yourself. If it
+returns `similar_agent_exists`, nothing was created: show its `matches` and
+ask whether to use one of them or create a new teammate. Only for a new one,
+call `create_agent` again with `createEvenIfSimilar` set to `true`, a new
+`idempotencyKey`, and a handle none of the matches uses; do not retry
+unchanged. If it carries a warning that the Slack handle needs attention, do
+not send the mention below: report the teammate as created with its handle
+pending, and give the user the warning and the Admin link.
 
 Then prove it. In the Chickpea DM from step 6, or a Channel the user names,
 send one message that mentions the new `@handle` with a small request it was
@@ -623,12 +627,10 @@ verified teammate.
 
 Report two parts on separate lines, each with its own result: created (the
 `@handle` from the tool result) and verified (the reply you observed, with
-its permalink in the receipt). Then give the user `links.admin`,
-`links.slack`, and one line on how to try it: mention `@handle` in Slack.
-Close by saying that next time they can ask you here to create, change, or
-connect a teammate, and that `/mcp__chickpea__new-agent` starts the next one if
-their client shows Chickpea's prompts as slash commands (with the server
-name from step 8 in place of `chickpea` if you used another).
+its permalink in the receipt). Then give the user `agent.links.admin`,
+`agent.links.slack`, and one line on how to try it: mention `@handle` in
+Slack. Close by saying that next time they can ask you here to create,
+change, or connect a teammate.
 
 ## 10. Give Agents a browser (optional)
 
@@ -674,8 +676,7 @@ Leave a short final response containing:
 - The optional browser from step 10: connected, or skipped.
 - The private receipt path and a simple next prompt to use here: "Create
   another teammate for us", or "Create our first teammate" if step 9 was
-  skipped (`/mcp__chickpea__new-agent` where slash commands are shown), or "Help
-  me update this Chickpea installation."
+  skipped, or "Help me update this Chickpea installation."
 
 If any required step is blocked, name it plainly. For example, "Deployed to
 Cloudflare; Slack admin approval is still pending." Do not call the install

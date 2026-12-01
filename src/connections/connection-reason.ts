@@ -24,6 +24,7 @@ export type ConnectionReasonCode =
   | 'not_mcp'
   | 'discovery_failed'
   | 'tool_name_collision'
+  | 'mcp_protocol_too_new'
   | 'inconclusive';
 
 export interface ConnectionReasonEvidence {
@@ -315,14 +316,10 @@ function notMcp(names: Names, evidence: ConnectionReasonEvidence): ConnectionRea
   };
 }
 
-/**
- * A server that speaks only a newer MCP version, such as 2026-07-28. Its code
- * stays `inconclusive` until the reason codes the doors list
- * (management/mcp-v5/schemas.ts and the setup texts) gain one of their own.
- */
+/** A server that speaks only a newer MCP version, such as 2026-07-28. */
 function protocolTooNew(names: Names, evidence: ConnectionReasonEvidence): ConnectionReason {
   return {
-    code: 'inconclusive',
+    code: 'mcp_protocol_too_new',
     summary: `${names.subject} speaks only a newer MCP version that Chickpea can't use yet.`,
     evidence,
     nextStep: `${names.subject} refused the MCP version Chickpea speaks because it speaks only a newer one. Tell the person Chickpea can't connect to this server yet. If the service's docs list an older MCP endpoint, suggest that one instead. A different key or sign-in won't help.`,

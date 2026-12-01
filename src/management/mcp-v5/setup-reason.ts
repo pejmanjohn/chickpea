@@ -23,7 +23,7 @@ const AGAIN = 'The person can try again on the setup page they have open';
 const CHECK_FAILURES: Readonly<Record<ConnectionReasonCode, Text>> = {
   needs_sign_in: {
     summary: (name) => `${name} asked for a sign-in and didn't accept the key.`,
-    nextStep: () => 'The server answered with an OAuth sign-in challenge, so a key won\'t connect it. Remove the connection and connect it again with auth sign_in, then send the person that link. Ask for another key only if the service\'s docs say it takes keys too.',
+    nextStep: () => 'The server answered with an OAuth sign-in challenge, so a key won\'t connect it. Call update_connection with mcpAuth sign_in, which switches the connection in place, and send the person the sign-in link its result gives. Ask for another key only if the service\'s docs say it takes keys too.',
   },
   key_rejected: {
     summary: (name) => `${name} rejected the key.`,
@@ -71,6 +71,10 @@ const CHECK_FAILURES: Readonly<Record<ConnectionReasonCode, Text>> = {
     summary: (name) => `Two of ${name}'s tools have names that clash once Chickpea formats them.`,
     nextStep: () => 'Tell the person only the server\'s maintainer can fix it, by renaming one of them.',
   },
+  mcp_protocol_too_new: {
+    summary: (name) => `${name} speaks only a newer MCP version that Chickpea can't use yet.`,
+    nextStep: () => 'Tell the person Chickpea can\'t connect to this server yet. If the service\'s docs list an older MCP endpoint, correct the URL to it with update_connection. A different key or sign-in won\'t help.',
+  },
   inconclusive: {
     summary: () => 'Chickpea couldn\'t confirm the key with its check.',
     nextStep: () => `${AGAIN}. If it fails again, check the connection's address and auth against the service's docs.`,
@@ -100,7 +104,7 @@ const SETUP_FAILURES: Readonly<Record<string, Text>> = {
   },
   oauth_discovery_failed: {
     summary: (name) => `Chickpea couldn't find how ${name} signs people in.`,
-    nextStep: () => 'The server publishes no OAuth details Chickpea can use. Call inspect_connection with its URL: if it takes a key, remove the connection and connect it again with auth key; otherwise tell the person Chickpea can\'t sign in to it yet.',
+    nextStep: () => 'The server publishes no OAuth details Chickpea can use. Call inspect_connection with its URL: if it takes a key, call update_connection with mcpAuth key and send the person the link its result gives; otherwise tell the person Chickpea can\'t sign in to it yet.',
   },
   oauth_unavailable: SIGN_IN_UNAVAILABLE,
   oauth_configuration_required: SIGN_IN_UNAVAILABLE,
@@ -144,7 +148,7 @@ const CATALOG_DISCOVERY: Readonly<Record<string, ConnectionReasonCode>> = {
  * no URL for one, so it gets CATALOG_NEXT_STEP instead.
  */
 const CORRECTS_THE_CONNECTION: ReadonlySet<string> = new Set([
-  'needs_sign_in', 'path_not_found', 'blocked_url', 'not_mcp', 'unreachable', 'inconclusive',
+  'needs_sign_in', 'path_not_found', 'blocked_url', 'not_mcp', 'unreachable', 'mcp_protocol_too_new', 'inconclusive',
   'oauth_discovery_failed', 'oauth_unavailable', 'oauth_configuration_required', 'oauth_client_required',
 ]);
 const CATALOG_NEXT_STEP = `A catalog service's address and sign-in are set by Chickpea, so the connection has nothing to correct. ${AGAIN}. If it fails again, tell them it can't be connected right now.`;

@@ -263,6 +263,7 @@ import {
   apiConnectionsShapeProblem,
   apiConnectionsWriteProblem,
   headerValuePrefixProblem,
+  headerValuePrefixSendable,
   CONNECTION_GUIDE_MAX_LENGTH,
   CONNECTION_ID_PATTERN,
   GITHUB_API_CONNECTION_ERROR,
@@ -1219,7 +1220,8 @@ const mcpServerSchema = v.pipe(
     credentialHeaderName: v.optional(
       v.pipe(v.string(), v.trim(), v.regex(/^[A-Za-z0-9-]{1,128}$/)),
     ),
-    credentialValuePrefix: v.optional(v.pipe(v.string(), v.maxLength(64))),
+    // No scheme holds a control character, and fetch refuses CR, LF and NUL, so even a stored one is refused.
+    credentialValuePrefix: v.optional(v.pipe(v.string(), v.maxLength(64), v.check(headerValuePrefixSendable))),
     credentialOptional: v.optional(v.boolean()),
     enabled: v.boolean(),
     lifecycleStatus: v.picklist(['pending', 'ready', 'failed']),
@@ -8456,6 +8458,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       return invalidRequest(c, githubApiConnectionValidationMessage(parsed.issues));
     }
     if (parsed.output.mcpServers.some((server) => isMcpToolReviewRequired(server))) return invalidRequest(c, REVIEWED_CONNECTOR_SETUP_MESSAGE);
+    const mcpPrefixProblem = headerValuePrefixProblem(mcpKeyPrefixes(parsed.output.mcpServers));
+    if (mcpPrefixProblem) return invalidRequest(c, mcpPrefixProblem);
     const requestedHandle = parsed.output.handle ?? parsed.output.name;
     if (reservedAgentIdentityField({
       id: parsed.output.id,
@@ -9341,6 +9345,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   app.post('/admin/api/agents/:id/connections', async (c) => {
     const parsed = v.safeParse(connectionAccountCreateSchema, await readJson(c.req));
     if (!parsed.success) return invalidRequest(c);
+    const mcpPrefixProblem = parsed.output.mcp && headerValuePrefixProblem(mcpKeyPrefixes([parsed.output.mcp]));
+    if (mcpPrefixProblem) return invalidRequest(c, mcpPrefixProblem);
     try {
       const principal = principalByContext.get(c);
       if (!principal) throw new AuthorizationError('principal_required');
@@ -10240,8 +10246,10 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           current.revision,
         );
       }
-      const prefixProblem = parsed.output.apiConnections &&
-        headerValuePrefixProblem(parsed.output.apiConnections, current.apiConnections);
+      const prefixProblem = (parsed.output.apiConnections &&
+        headerValuePrefixProblem(parsed.output.apiConnections, current.apiConnections)) ||
+        (parsed.output.mcpServers &&
+          headerValuePrefixProblem(mcpKeyPrefixes(parsed.output.mcpServers), mcpKeyPrefixes(current.mcpServers)));
       if (prefixProblem) return invalidRequest(c, prefixProblem);
       const changesConnectionPolicy = parsed.output.mcpServers !== undefined ||
         parsed.output.apiConnections !== undefined ||
@@ -13298,6 +13306,13 @@ function toSkills(
 // assignable to the exact-optional (`key?: T`) fields on McpConnectionConfig
 // under `exactOptionalPropertyTypes`. Rebuild each server with conditional
 // spreads so an absent optional stays absent (never `undefined`).
+/** MCP connections' key prefixes, as headerValuePrefixProblem reads a value prefix. */
+function mcpKeyPrefixes(
+  servers: ReadonlyArray<{ id: string; credentialValuePrefix?: string | undefined }>,
+): Array<{ id: string; headerValuePrefix?: string | undefined }> {
+  return servers.map(({ id, credentialValuePrefix }) => ({ id, headerValuePrefix: credentialValuePrefix }));
+}
+
 function toMcpServers(
   servers: v.InferOutput<typeof mcpServersSchema>,
 ): CustomAgentConfig['mcpServers'] {
