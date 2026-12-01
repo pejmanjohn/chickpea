@@ -159,6 +159,9 @@ export async function checkKey(
  * The key goes only where it already went: its destination is unchanged.
  * `notes` tells the caller, in a sentence each, whether each key works now.
  */
+/** How an agent checks a key at a real read endpoint instead of the stored check. */
+const CHECK_ELSEWHERE = 'On update_connection, checkPath names a read endpoint to check it at.';
+
 export async function checkedKeyShapes(input: {
   writes: readonly AgentConnectionWrite[];
   connections: AgentConnections;
@@ -172,8 +175,8 @@ export async function checkedKeyShapes(input: {
 }): Promise<{ writes: Array<AgentConnectionWrite & { promote?: true }>; notes: string[] }> {
   const { connections, checkPath, check } = input;
   const pathFor = checkPath && connections.api.get(resolveAgentConnectionId(connections, 'api', checkPath.connectionId) ?? '');
-  // A check path alone, for a saved key that isn't in use yet, checks it with nothing else changing.
-  const recheck: AgentConnectionWrite[] = pathFor && pathFor.account.lifecycle !== 'ready' && pathFor.account.policy.pendingKey &&
+  // A check path alone checks the saved key there with nothing else changing.
+  const recheck: AgentConnectionWrite[] = pathFor && (pathFor.account.lifecycle === 'ready' || pathFor.account.policy.pendingKey) &&
       !input.writes.some((write) => write.kind === 'update' && write.entry.account.id === pathFor.account.id)
     ? [{
         kind: 'update',
@@ -212,8 +215,22 @@ export async function checkedKeyShapes(input: {
       return { ...write, policy: withoutPendingKey(result.policy), ...(replacement ? {} : { promote: true as const }) };
     }
     if (replacement) {
+      // A ready connection keeps the settings its key works with. When its check can't show the key works with
+      // those either, the check says nothing about this change, which applies with the key as it was.
+      const current = write.keyShapeChanged && await check({
+        account,
+        binding,
+        policy: account.policy as NativeConnectionPolicy,
+        replacement,
+        ...(path === undefined ? {} : { path }),
+        unchanged: async () => await input.revisionOf(account).catch(() => undefined) === account.revision,
+      });
+      if (current && current.kind === 'fails') {
+        notes.push(`Chickpea couldn't confirm ${write.label}'s saved key with these settings or the ones before: ${result.reason.summary} The change is saved, and the key is in use as before. ${CHECK_ELSEWHERE}`);
+        return write;
+      }
       throw new AgentWriteRuleError(
-        `Nothing changed: ${write.label}'s saved key doesn't work with these settings, so it keeps the ones that work. ${result.reason.summary} ${result.reason.nextStep}`,
+        `Nothing changed: ${write.label}'s saved key doesn't work with ${write.keyShapeChanged ? 'these settings, so it keeps the ones that work' : 'that address'}. ${result.reason.summary} ${result.reason.nextStep}`,
       );
     }
     notes.push(`${write.label}'s saved key still doesn't work with these settings, so it is not in use yet. ${result.reason.summary} ${result.reason.nextStep}`);

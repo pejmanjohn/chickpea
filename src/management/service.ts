@@ -6890,7 +6890,7 @@ export class WorkspaceManagementService {
           const model = operation.patch.model === undefined ? before.model : operation.patch.model ?? undefined;
           await this.assertModelEffortChoice(before.kind === 'system' ? undefined : model, operation.patch.modelEffort);
         }
-        const patch = projectManagementAgentPatch(before, connectionPatch);
+        const patch = projectManagementAgentPatch(before, connectionPatch, operation.credentialFence ?? 'destination');
         return {
           itemId: operation.itemId,
           operation,
@@ -8563,7 +8563,7 @@ function materializeManagedAgent(
 function projectManagementAgentPatch(
   agent: CustomAgentConfig,
   patch: ManagementAgentPatch,
-  fence: CredentialFence = 'destination',
+  fence: CredentialFence,
 ): ConfigAgentPatch {
   const { requestedHandle, mcpServers, apiConnections, ...rest } = patch;
   const configPatch: ConfigAgentPatch = {
@@ -8601,7 +8601,7 @@ function inverseMcpServers(
   before: CustomAgentConfig,
   written: NonNullable<ManagementAgentPatch['mcpServers']>,
 ): CustomAgentConfig['mcpServers'] {
-  const after = new Map(mcpConnectionsAfterWrite(before.mcpServers, written).map((connection) => [connection.id, connection]));
+  const after = new Map(mcpConnectionsAfterWrite(before.mcpServers, written, 'destination').map((connection) => [connection.id, connection]));
   return before.mcpServers.map((connection) =>
     connection.toolPolicies || !after.get(connection.id)?.toolPolicies ? connection : { ...connection, toolPolicies: {} });
 }
@@ -9320,7 +9320,7 @@ function normalizeAgentIdentityName(name: string): string {
 
 function agentPatchMatches(agent: CustomAgentConfig, patch: ManagementAgentPatch): boolean {
   const before = { ...agent, revision: agent.revision - 1 };
-  const expected = applyAgentPatch(before, projectManagementAgentPatch(before, patch));
+  const expected = applyAgentPatch(before, projectManagementAgentPatch(before, patch, 'destination'));
   return canonicalJson(agent) === canonicalJson(expected);
 }
 

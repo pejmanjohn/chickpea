@@ -15,7 +15,7 @@
 import { ConnectionAccountRevisionConflictError } from '../config/errors.ts';
 import type { McpConnectInput, McpDiscoveryResult } from '../config/mcp-test.ts';
 import type { AgentConnectionBinding, ConnectionAccount } from '../config/types.ts';
-import type { ConnectionCheckOptions } from '../connections/connection-check.ts';
+import { checkSendsNothing, type ConnectionCheckOptions } from '../connections/connection-check.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
 import { connectionSetupBinding, type AgentConnectionEntry } from '../management/agent-connections.ts';
 import { saveConnectionCredential, type ConnectionCredentialStores } from '../management/connection-credential.ts';
@@ -123,9 +123,11 @@ export async function saveAwaitedKey(input: KeyFormInput): Promise<Exclude<Typed
     unchanged: fence.unchanged,
   }, input);
   if (check.kind !== 'works') await fence.requireUnchanged();
+  // A connection that allows no read can't be checked, so a key typed for it is used as typed.
+  const unchecked = check.kind !== 'works' && account.policy.kind === 'api' && checkSendsNothing(account.policy);
   const saved = await saveTypedKey(stores, { account, binding }, credential, check.kind === 'works'
     ? { ok: true, changes: { policy: check.policy } }
-    : { ok: false, reason: check.reason }, { surface: 'admin', retired: fence.retired, now: Date.now() });
+    : unchecked ? { ok: true } : { ok: false, reason: check.reason }, { surface: 'admin', retired: fence.retired, now: Date.now() });
   if (saved.kind === 'kept') throw new Error('A connection with no working key keeps none');
   return saved;
 }

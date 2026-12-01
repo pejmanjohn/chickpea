@@ -1,5 +1,5 @@
 {
-  "scenario": "20304438ea3b2c52fe263cde877431e12e93145bb0da0954adb21d32cdd87f6f",
+  "scenario": "c3737adb07bb6f0c3b236588f1b869228b010f4be744409a9fe8506931e44954",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -539,7 +539,7 @@
             "label": "\"Status (team)\"",
             "purpose": "null",
             "identity_json": "null",
-            "policy_json": "{\"allowedHosts\":[\"status.example.com\"],\"allowedMethods\":[\"GET\"],\"authMode\":\"credential\",\"checkRequest\":{\"method\":\"GET\",\"path\":\"/api/incidents\"},\"headerName\":\"X-Api-Key\",\"kind\":\"api\",\"pathPrefixes\":[\"/api/\"],\"pendingKey\":{\"checkedAt\":1792083600000,\"code\":\"key_rejected\",\"nextStep\":\"Check the auth header and value prefix against the service's docs.\",\"status\":401,\"summary\":\"Status rejected the key.\"}}",
+            "policy_json": "{\"allowedHosts\":[\"status.example.com\"],\"allowedMethods\":[\"GET\"],\"authMode\":\"credential\",\"checkRequest\":{\"method\":\"GET\",\"path\":\"/api/incidents\"},\"headerName\":\"X-Api-Key\",\"kind\":\"api\",\"pathPrefixes\":[\"/api/\"],\"pendingKey\":{\"checkedAt\":1792083600000,\"code\":\"key_rejected\",\"summary\":\"Status rejected the key.\"}}",
             "secret_ref_id": "\"secret_scenario_status\"",
             "lifecycle": "\"pending\"",
             "created_at": "1792083600000",

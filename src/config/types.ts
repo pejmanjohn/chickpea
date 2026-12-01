@@ -827,18 +827,14 @@ export interface ApiConnectionCheckRequest {
  * Server-owned: why the key in an account's secret slot is not in use yet. A
  * person typed it on the setup page, the Slack Add key form or Admin, and its
  * check did not answer 2xx, so the account stays not ready and no Agent sends
- * it. The fields are a connection reason (connections/connection-reason.ts)
- * without the service's own answer. A check that answers 2xx, or an edit
- * that moves where the key goes, removes it.
+ * it. A check that answers 2xx, or an edit that moves where the key goes,
+ * removes it.
  */
 export interface PendingConnectionKey {
+  /** The check's connection reason code (connections/connection-reason.ts). */
   code: string;
-  /** The sentence a person reads. */
+  /** The reason's sentence a person reads, which Admin and the connection's status show. */
   summary: string;
-  /** What the Agent does next. */
-  nextStep: string;
-  status?: number;
-  retryAfterSeconds?: number;
   checkedAt: number;
 }
 

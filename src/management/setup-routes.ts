@@ -135,6 +135,7 @@ import {
   apiCheckRequest,
   checkConnection,
   checkReplacementKey,
+  checkSendsNothing,
   connectionUrlPrefixes,
   keyInPath,
   pathInsideConnection,
@@ -198,7 +199,13 @@ import {
   failAgentWelcomeDelivery,
   type SetupWakeRequest,
 } from './receipts.ts';
-import { setupWakeAgent, setupWakeNote, type SavedKeyCheck, type SetupWakeCompletion } from './setup-wake.ts';
+import {
+  pendingKeyWakeNote,
+  setupWakeAgent,
+  setupWakeNote,
+  type SavedKeyCheck,
+  type SetupWakeCompletion,
+} from './setup-wake.ts';
 import type { ManagementStore } from './store.ts';
 import {
   ManagementError,
@@ -511,11 +518,12 @@ export function createManagementSetupRoutes(
       const result = await completeFormAction(setup, fields, dependencies, options, now());
       await finishSetup(c, setup, result, dependencies, options, now());
       clearSetupCookie(c, setupId);
-      return c.redirect(`/setup/${encodeURIComponent(setupId)}`, 303);
+      return c.redirect(`/setup/${encodeURIComponent(setupId)}${result.check && result.check !== 'ok' ? '?check=unchecked' : ''}`, 303);
     } catch (error) {
       if (error instanceof AuthorizationError) return genericDenied(c);
       const code = safeFailureCode(error);
       await markSetupFailure(setup, c, dependencies.management, code, now());
+      if (error instanceof SetupKeyPendingError) await wakeOnPendingKey(setup, error, dependencies, options).catch(() => undefined);
       if (code === 'target_changed') return staleLinkPage(c, setup, 422);
       return formFailure(
         c, setup, dependencies, error instanceof SetupCheckFailedError ? error.message : undefined,
@@ -2721,6 +2729,11 @@ export async function completeFormAction(
     // The path this link checked becomes the connection's check, which every later check without a path sends,
     // unless the service had nothing there. A path that did not answer 2xx never replaces a read path the
     // connection already checks: a mistyped path can answer 400, 403 or 405 as well as 404.
+    // A connection that allows no read can't be checked, so a key typed for it is used as typed.
+    if (check.kind !== 'ok' && checkSendsNothing(policy)) {
+      await saveSetupKey(setup, dependencies, entry, credential, { ok: true, changes: {} });
+      return { connector: setup.target.targetLabel, check: 'inconclusive' };
+    }
     const keepsCheck = check.kind !== 'ok' && !barePrefix(apiCheckRequest(policy, credential).path);
     const stored = path === undefined || check.kind === 'path_not_found' || keepsCheck ||
         (policy.checkRequest?.method === 'GET' && policy.checkRequest.path === path)
@@ -3503,12 +3516,16 @@ async function terminalPage(
   }
   if (setup.status === 'completed') {
     const agent = await wakeQueued(setup, management) ? setupWakeAgent(setup)?.agentName : undefined;
-    const next = agent ? `${escapeHtml(agent)} is testing it in Slack now.` : 'Chickpea checked it, and it works.';
+    // checkSendsNothing: a key for a connection that allows no read is saved unchecked.
+    const unchecked = c.req.query('check') === 'unchecked';
+    const next = agent
+      ? `${escapeHtml(agent)} is ${unchecked ? 'trying' : 'testing'} it in Slack now.`
+      : unchecked ? 'Your Agent will use it on its next request.' : 'Chickpea checked it, and it works.';
     return c.html(renderSetupPanelPage({
       title: 'Setup complete',
       surface: 'setup-complete',
       content: setup.action === 'api_credential' || setup.action === 'mcp_credentials'
-        ? `<h1>Key saved</h1><p>${next} You can close this window.</p>`
+        ? `<h1>Key saved</h1><p>${unchecked ? 'This connection allows no reads, so Chickpea couldn&#39;t check the key. ' : ''}${next} You can close this window.</p>`
         : `<h1>Connected</h1><p>${agent ? `${escapeHtml(agent)} is continuing in Slack.` : 'This setup is complete.'} You can close this window.</p>`,
     }));
   }
@@ -3683,6 +3700,37 @@ export class SetupKeyUnconfirmedError extends SetupCheckFailedError {
   constructor(readonly host: string, readonly check: KeySavedCheck, reason: ConnectionReason, kept = false) {
     super(reason, kept);
   }
+}
+
+/**
+ * A setup link from Slack whose key was saved but isn't in use: the Agent that
+ * asked is woken with the finding, as the Slack Add key form does, since no
+ * finished setup wakes it. One wake per setup, which the thread admits once.
+ */
+async function wakeOnPendingKey(
+  setup: ManagementSetupRecord,
+  error: SetupKeyPendingError,
+  dependencies: SetupDependencies,
+  options: ManagementSetupRoutesOptions,
+): Promise<void> {
+  const agent = setupWakeAgent(setup);
+  if (!options.wakeAgent || !agent || setup.origin.kind !== 'slack') return;
+  const person = await dependencies.identity.getUser(setup.actorUserId);
+  if (!person || person.slackTeamId !== setup.origin.workspaceId) return;
+  const connector = setup.target.targetLabel;
+  await options.wakeAgent({
+    setupOperationId: `${setup.setupOperationId}.pending`,
+    workspaceId: setup.origin.workspaceId,
+    channelId: setup.origin.channelId,
+    threadTs: setup.origin.threadTs,
+    wake: {
+      agentId: agent.agentId,
+      slackUserId: person.slackUserId,
+      ...(setup.origin.conversationKind ? { conversationKind: setup.origin.conversationKind } : {}),
+      note: pendingKeyWakeNote({ person: person.displayName ?? 'The person', connector, host: error.host, reason: error.reason, door: 'link' }),
+    },
+    notice: `${error.host} didn't accept the key for ${connector}. Chickpea saved it, but it isn't in use until it works.`,
+  }, dependencies.platformEnv);
 }
 
 /** A key saved for a connection with no working key, whose check did not answer 2xx: it waits unused beside its reason. */

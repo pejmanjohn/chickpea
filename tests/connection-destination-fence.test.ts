@@ -313,7 +313,9 @@ function apiPolicy(): Extract<ConnectionAccountPolicy, { kind: 'api' }> {
 
 test('a header change on a working connection applies only if its saved key still works that way', async (t) => {
   const h = await harness(t, 'ready-header');
-  const working = await h.connect('ledger', { ...apiPolicy(), headerName: 'X-Api-Key', checkRequest: { method: 'GET', path: '/v1/reports' } }, KEY);
+  const working = await h.connect('ledger', {
+    ...apiPolicy(), headerName: 'X-Api-Key', headerValuePrefix: '', checkRequest: { method: 'GET', path: '/v1/reports' },
+  }, KEY);
   const before = await h.account(working.id);
   // The API reads X-Api-Key only; any key in Authorization is refused, as is a request with no key.
   const refused = await withConnectionNetwork(reportsApi(), async () => errorOf(await h.call('update_connection', {
@@ -398,7 +400,7 @@ test('an MCP key stays through a header, prefix or transport change that works, 
   const trackerPolicy = tracker.policy as Extract<ConnectionAccountPolicy, { kind: 'mcp' }>;
   await h.f.config.putConnectionAccount({
     ...tracker,
-    policy: { ...trackerPolicy, pendingKey: { code: 'key_rejected', summary: 'Tracker rejected the key.', nextStep: 'Fix the header.', checkedAt: 1 } },
+    policy: { ...trackerPolicy, pendingKey: { code: 'key_rejected', summary: 'Tracker rejected the key.', checkedAt: 1 } },
   }, tracker.revision);
   await h.f.settings.setSetting(connectionAccountSecretSettingKey(tracker.secretRefId), KEY);
   const context = {
@@ -468,7 +470,7 @@ test('a header change that makes an optional key required leaves a connection wi
 test('a ready connection never reads as a saved key that is not working', async (t) => {
   const h = await harness(t, 'ready-status');
   const ledger = await h.connect('ledger', apiPolicy(), KEY);
-  const stale = { code: 'key_rejected', summary: 'Ledger rejected this key.', nextStep: 'Fix the header.', checkedAt: 1 };
+  const stale = { code: 'key_rejected', summary: 'Ledger rejected this key.', checkedAt: 1 };
   await h.f.config.putConnectionAccount({ ...ledger, policy: { ...apiPolicy(), pendingKey: stale } }, ledger.revision);
   const context = {
     userId: h.f.owner.user.id, membershipId: h.f.owner.membership.id, organizationId: h.f.owner.membership.organizationId,
@@ -487,7 +489,7 @@ test('checkPath alone checks a catalog API connection\'s saved key, and nothing 
   });
   const policy = tasks.policy as Extract<ConnectionAccountPolicy, { kind: 'api' }>;
   await h.f.config.putConnectionAccount({
-    ...tasks, policy: { ...policy, pendingKey: { code: 'path_not_found', summary: 'Asana had nothing there.', nextStep: 'Check a read path.', checkedAt: 1 } },
+    ...tasks, policy: { ...policy, pendingKey: { code: 'path_not_found', summary: 'Asana had nothing there.', checkedAt: 1 } },
   }, tasks.revision);
   await h.f.settings.setSetting(connectionAccountSecretSettingKey(tasks.secretRefId), KEY);
   const refused = await h.call('update_connection', {
@@ -527,4 +529,55 @@ test('a saved key is never sent for a connection the actor may not change', asyn
   });
   assert.deepEqual(sent, [], 'no check ran');
   assert.deepEqual(result, { writes: [write], notes: [] }, 'the write goes on to the gate that refuses it');
+});
+
+// Review round 1: a ready connection whose check can't show its key works either way, such as a bare prefix
+// that answers 404 to any key, was refused a header fix with no way out from Slack.
+test('a header fix on a working connection whose check proves nothing either way applies, and the key stays in use', async (t) => {
+  const h = await harness(t, 'ready-unproven');
+  const working = await h.connect('ledger', apiPolicy(), KEY);
+  const before = await h.account(working.id);
+  const changed = await withConnectionNetwork(reportsApi(), async (requests) => {
+    const result = structured(await h.call('update_connection', {
+      agentId: AGENT, connectionId: 'ledger', version: await h.version(), changes: { headerName: 'X-Api-Key', headerValuePrefix: '' },
+      idempotencyKey: 'unproven',
+    }));
+    assert.equal(requests.length, 2, 'the new settings, then the ones before, at the stored check');
+    return result;
+  });
+  assert.equal(changed.status, 'done', JSON.stringify(changed));
+  assert.match(changed.warnings[0], /^Chickpea couldn't confirm ledger's saved key with these settings or the ones before: .* The change is saved, and the key is in use as before\. On update_connection, checkPath names a read endpoint/);
+  const after = await h.account(working.id);
+  assert.deepEqual([after.lifecycle, after.policy.kind === 'api' && after.policy.headerName], ['ready', 'X-Api-Key']);
+  assert.equal(await h.savedKey(working.id), KEY);
+  assert.notEqual(after.revision, before.revision);
+});
+
+test('checkPath alone on a working connection checks its key there and keeps the path only on a 2xx', async (t) => {
+  const h = await harness(t, 'ready-check-path');
+  const working = await h.connect('ledger', { ...apiPolicy(), headerName: 'X-Api-Key', headerValuePrefix: '' }, KEY);
+  const missing = await withConnectionNetwork(reportsApi(), async () => errorOf(await h.call('update_connection', {
+    agentId: AGENT, connectionId: 'ledger', version: await h.version(), changes: {}, checkPath: '/v1/missing', idempotencyKey: 'missing',
+  })));
+  assert.match(missing.message, /^Nothing changed: ledger's saved key doesn't work with that address\./);
+  const kept = await h.account(working.id);
+  assert.equal(kept.policy.kind === 'api' ? kept.policy.checkRequest : 'not api', undefined);
+  const found = await withConnectionNetwork(reportsApi(), async () => structured(await h.call('update_connection', {
+    agentId: AGENT, connectionId: 'ledger', version: await h.version(), changes: {}, checkPath: '/v1/reports', idempotencyKey: 'found',
+  })));
+  assert.deepEqual([found.status, found.warnings], ['done', ['Chickpea checked ledger\'s saved key with these settings, and it works.']]);
+  const checked = await h.account(working.id);
+  assert.deepEqual(checked.policy.kind === 'api' ? checked.policy.checkRequest : undefined, { method: 'GET', path: '/v1/reports' });
+});
+
+test('a connection whose saved key is not in use says so, and why, where Slack reads its status', async (t) => {
+  const h = await harness(t, 'pending-status');
+  await wrongHeaderGuess(h);
+  const snapshot = await h.f.service.inspectWorkspace({
+    userId: h.f.owner.user.id, membershipId: h.f.owner.membership.id, organizationId: h.f.owner.membership.organizationId,
+    origin: { kind: 'mcp', clientId: 'codex' },
+  });
+  const status = snapshot.agents.find(({ id }) => id === AGENT)!.connectionStatus[0]!;
+  assert.deepEqual([status.lifecycleStatus, status.statusText],
+    ['pending', 'Key saved, but not working yet. reports.example.com rejected this key.']);
 });

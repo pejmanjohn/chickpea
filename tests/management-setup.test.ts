@@ -2036,8 +2036,7 @@ test('a key checked while the API limits requests is saved unused and says how l
     assert.match(setupErrorLine(await limited.text()), new RegExp(`^${SAVED_NOT_IN_USE} .*Wait about 2 minutes, then try again\\.$`));
     assert.equal(await storedSecret(f.settings, f.tasks), 'sk-busy');
     assert.equal((await currentAccount(f.config, f.tasks)).lifecycle, 'pending');
-    const { policy } = await currentAccount(f.config, f.tasks);
-    assert.deepEqual(policy.kind === 'api' ? [policy.pendingKey?.code, policy.pendingKey?.retryAfterSeconds] : [], ['rate_limited', 120]);
+    assert.equal(await pendingKeyCode(f.config, f.tasks), 'rate_limited');
     assert.equal((await f.management.getSetup(f.setupId))?.failureCode, 'rate_limited');
 
     const errored = await withConnectionNetwork(
@@ -2337,6 +2336,48 @@ test('a setup whose wake cannot run posts its plain notice, and the page closes 
     })).text();
     assert.match(done, /Chickpea checked it, and it works\. You can close this window\./);
     assert.doesNotMatch(done, /in Slack now/);
+  } finally {
+    f.close();
+  }
+});
+
+// Review round 1: a setup link from Slack that saves a key unused woke no one, so the Agent never learned why.
+test('a key a Slack setup link saves unused wakes the Agent that asked with the finding', async () => {
+  const f = await slackTasksSetup('setup-wake-pending', 'queued');
+  try {
+    const page = await withConnectionNetwork(() => Response.json({ message: 'Invalid token' }, { status: 401 }), async () =>
+      postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-wake-wrong' }));
+    assert.equal(page.status, 422);
+    assert.deepEqual(f.woken.map(({ setupOperationId }) => setupOperationId), [`${f.setupId}.pending`]);
+    const [request] = f.woken;
+    assert.deepEqual([request?.channelId, request?.threadTs, request?.wake.agentId], ['G1', '100.000100', f.agent.id]);
+    assert.match(request!.wake.note, /gave a key for Tasks on its setup page\. Chickpea checked it with one request to api\.example\.com and got HTTP 401: .* Chickpea saved the key, but it is not in use until a check of it works\./);
+    assert.match(request!.wake.note, /If the key itself is wrong, the setup page they have open takes another key\./);
+    assert.equal(request!.notice, 'api.example.com didn\'t accept the key for Tasks. Chickpea saved it, but it isn\'t in use until it works.');
+    assert.ok(!JSON.stringify(f.woken).includes('sk-wake-wrong'), 'the wake never holds the key');
+    assert.deepEqual(f.posted, [], 'no receipt: the setup did not finish');
+  } finally {
+    f.close();
+  }
+});
+
+// Review round 1: a connection that allows no read can't be checked, so its key waited unused for good.
+test('a key for a connection that allows no read is used as typed, and the page says it could not be checked', async () => {
+  const f = await claimedTasksSetup('setup-post-only');
+  try {
+    const current = await currentAccount(f.config, f.tasks);
+    await f.config.putConnectionAccount({ ...current, policy: { ...TASKS_POLICY, allowedMethods: ['POST'] } }, current.revision);
+    const saved = await withConnectionNetwork(() => Response.json({}), async (requests) => {
+      const response = await postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-post-only' });
+      assert.deepEqual(requests, [], 'nothing could be sent');
+      return response;
+    });
+    assert.equal(saved.status, 303, await saved.clone().text());
+    assert.equal(saved.headers.get('location'), `/setup/${f.setupId}?check=unchecked`);
+    assert.equal(await storedSecret(f.settings, f.tasks), 'sk-post-only');
+    assert.equal((await currentAccount(f.config, f.tasks)).lifecycle, 'ready');
+    const done = await (await f.app.request(`http://localhost${saved.headers.get('location')}`)).text();
+    assert.match(done, /<h1>Key saved<\/h1><p>This connection allows no reads, so Chickpea couldn&#39;t check the key\. Your Agent will use it on its next request\. You can close this window\.<\/p>/);
   } finally {
     f.close();
   }
