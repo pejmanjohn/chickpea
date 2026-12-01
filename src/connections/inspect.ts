@@ -15,6 +15,7 @@
  *    page or a JSON API.
  */
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { AuthorizationServerMetadata } from '@modelcontextprotocol/sdk/shared/auth.js';
 
 import {
   classifyMcpError,
@@ -23,6 +24,7 @@ import {
   type McpHttpAnswer,
 } from '../config/mcp-errors.ts';
 import { MAX_MCP_TOOLS } from '../config/mcp-limits.ts';
+import { discoverOriginAuthorizationServer } from '../config/mcp-oauth.ts';
 import { mcpClientSdk, mcpOAuthSdk } from '../config/mcp-sdk.ts';
 import { createMcpGuardedFetch, validateMcpUrl, type McpGuardedFetchOptions } from '../config/mcp-url.ts';
 import { hasCredentialLikeContent } from '../security/content-validation.ts';
@@ -31,6 +33,7 @@ import {
   apiUnreachableReason,
   bearerChallenge,
   mcpFailureReason,
+  oauthChallenge,
   type ConnectionReason,
 } from './connection-reason.ts';
 
@@ -318,8 +321,11 @@ class Probe {
 
   /**
    * A 401 or an OAuth challenge: protected-resource metadata, then the
-   * authorization server's. Without protected-resource metadata, whether the
-   * origin publishes authorization server metadata is evidence only.
+   * authorization server's. Without protected-resource metadata, the
+   * origin's own authorization server metadata, as a sign-in reads it. That
+   * is the whole origin's, so it means a sign-in only when the challenge
+   * names OAuth too: a key-protected server or API beside an OAuth app on
+   * the same host refuses the same way.
    */
   private async auth(answer: McpHttpAnswer, request: 'initialize' | 'tools/list' | 'the SSE stream'): Promise<Inspection['auth']> {
     const challenge = bearerChallenge(answer.wwwAuthenticate);
@@ -339,12 +345,17 @@ class Probe {
       fetchFn,
     ));
     if (!resource) {
-      const origin = new URL(this.url).origin;
-      const atOrigin = await this.metadata((fetchFn) => sdk.discoverAuthorizationServerMetadata(origin, { fetchFn }));
-      evidence.push(atOrigin
-        ? 'It publishes no protected-resource metadata, but its origin publishes OAuth authorization server metadata (RFC 8414), as older MCP servers did. Chickpea can\'t sign in to a server like that yet.'
-        : 'It publishes no OAuth metadata, so it takes a key.');
-      return { plan: 'key', evidence };
+      const atOrigin = await this.metadata((fetchFn) => discoverOriginAuthorizationServer(this.url, fetchFn));
+      if (!atOrigin) {
+        evidence.push('It publishes no OAuth metadata, so it takes a key.');
+        return { plan: 'key', evidence };
+      }
+      if (!namesOAuth(answer.wwwAuthenticate)) {
+        evidence.push('It publishes no protected-resource metadata and its challenge doesn\'t name OAuth. Its origin publishes OAuth authorization server metadata, which may be another service\'s on the same host; a sign-in works only if this server takes that service\'s tokens.');
+        return { plan: 'key', evidence };
+      }
+      evidence.push('It publishes no protected-resource metadata, but its challenge names OAuth and its origin publishes its own authorization server metadata, as older MCP servers did, so Chickpea signs in there.');
+      return this.signIn(evidence, atOrigin.metadata, atOrigin.metadata.scopes_supported);
     }
     const authorizationServer = resource.authorization_servers?.[0];
     const metadata = authorizationServer && validateMcpUrl(authorizationServer).ok
@@ -354,6 +365,11 @@ class Probe {
       evidence.push('Its protected-resource metadata names no authorization server Chickpea could read.');
       return { plan: 'unknown', evidence };
     }
+    return this.signIn(evidence, metadata, resource.scopes_supported ?? metadata.scopes_supported);
+  }
+
+  /** A sign-in at this authorization server, by the registration it offers. */
+  private signIn(evidence: string[], metadata: AuthorizationServerMetadata, scopesSupported: unknown): Inspection['auth'] {
     const registration: OAuthRegistration = metadata.client_id_metadata_document_supported === true ? 'cimd'
       : metadata.registration_endpoint ? 'dcr' : 'needs_client';
     evidence.push({
@@ -367,7 +383,7 @@ class Probe {
       oauth: {
         issuer: bounded(metadata.issuer, MAX_ISSUER) ?? '',
         registration,
-        scopesSupported: scopes(resource.scopes_supported ?? metadata.scopes_supported),
+        scopesSupported: scopes(scopesSupported),
         ...(this.redirectUri ? { redirectUri: this.redirectUri } : {}),
       },
     };
@@ -639,9 +655,10 @@ export interface DeclaredMcpServer {
  * answered. `corrected` holds
  * the fields that would work; it is absent when no setup Chickpea offers
  * today would, as for a server that needs an OAuth app registered by hand.
- * A sign-in declared where a key was found stands: it may be an older OAuth
- * server that publishes no protected-resource metadata. A bare refusal leaves
- * the kind unknown, yet the server declared here still needs a key.
+ * A sign-in declared where a key was found stands: the sign-in reads the
+ * server's OAuth metadata again, and fails on its own when there is none
+ * Chickpea can use. A bare refusal leaves the kind unknown, yet the server
+ * declared here still needs a key.
  */
 export interface ConnectConflict {
   /** For the person: what the server wants. */
@@ -678,6 +695,16 @@ export function connectConflict(declared: DeclaredMcpServer, inspection: Connect
       ...(transport === 'sse' ? { mcpTransport: 'sse' } : {}),
     },
   };
+}
+
+/**
+ * A challenge in OAuth's words: a known OAuth realm, or RFC 6750's
+ * `invalid_token` to a request that sent no credential, as the MCP SDKs'
+ * bearer middleware answered before protected-resource metadata existed.
+ */
+function namesOAuth(wwwAuthenticate: string | undefined): boolean {
+  return oauthChallenge(wwwAuthenticate) ||
+    bearerChallenge(wwwAuthenticate)?.get('error')?.toLowerCase() === 'invalid_token';
 }
 
 function scopes(value: unknown): string[] {
