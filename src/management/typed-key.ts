@@ -71,6 +71,12 @@ export async function saveTypedKey(
   const policy = { ...check.changes?.policy ?? account.policy, pendingKey: pendingConnectionKey(check.reason, options.now) };
   // The account first: a writer that lost the race to it never reaches the slot, and one that won leaves its key there.
   const pending = await stores.config.putConnectionAccount({ ...account, policy }, account.revision);
-  await saveKeyWhereChecked(stores, account, credential, options.retired);
+  try {
+    await saveKeyWhereChecked(stores, account, credential, options.retired);
+  } catch (error) {
+    // The key was not saved, so the account stops saying it was. An edit since then owns the account, and its write stays.
+    await stores.config.putConnectionAccount(account, pending.revision).catch(() => undefined);
+    throw error;
+  }
   return { kind: 'pending', account: pending, reason: check.reason };
 }
