@@ -1,0 +1,36 @@
+/**
+ * Synthetic credentials the gauntlet target accepts. Every value is fake,
+ * public, and grants nothing anywhere but this target. They live in the
+ * repository on purpose: the target and the runner must agree on them.
+ */
+export const GAUNTLET = {
+  /** The one API key the keyed shapes accept. */
+  key: 'gauntlet_fake_key_7d1c0b9a8e6f5d4c',
+  /** A key the target treats as revoked. */
+  revokedKey: 'gauntlet_fake_revoked_3a2b1c0d9e8f',
+  /** Basic `user:pass`. */
+  username: 'gauntlet-fake-user',
+  password: 'gauntlet_fake_password_5e4d3c2b',
+  /** Two-header auth: an ID plus a secret. */
+  appId: 'gauntlet-fake-app-0042',
+  appSecret: 'gauntlet_fake_app_secret_9f8e7d6c',
+  /** A pre-registered OAuth client, for the shapes that need one. */
+  clientId: 'gauntlet-fake-client',
+  clientSecret: 'gauntlet_fake_client_secret_1a2b3c4d',
+  /** The access token every OAuth shape issues and accepts. */
+  accessToken: 'gauntlet_fake_access_token_6b5a4f3e',
+  /** The code every authorize endpoint returns. */
+  authorizationCode: 'gauntlet_fake_code_0c9b8a7f',
+  /** The secret a secret-bearing MCP URL carries in its path. */
+  urlSecret: 'gauntlet_fake_url_secret_2f1e0d9c',
+  /** Guards the target's drift switch so a stray request cannot flip it. */
+  controlToken: 'gauntlet_fake_control_8a7b6c5d',
+} as const;
+
+/** The query parameter the query-key shape reads. */
+export const QUERY_KEY_PARAM = 'api_key';
+/** The scope the insufficient-scope server says it needs. */
+export const REQUIRED_SCOPE = 'tools:read';
+/** The two headers of the two-header shape. */
+export const APP_ID_HEADER = 'X-App-Id';
+export const APP_SECRET_HEADER = 'X-App-Secret';

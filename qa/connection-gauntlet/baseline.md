@@ -1,0 +1,100 @@
+# Connection gauntlet scoreboard
+
+Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edit or hand-merge this file.
+
+| Door | pass | partial | fail | unsupported | error | n/a |
+|---|---|---|---|---|---|---|
+| admin | 6 | 8 | 7 | 6 | 0 | 2 |
+| slack | 10 | 3 | 9 | 5 | 0 | 2 |
+| mcp | 11 | 5 | 7 | 6 | 0 | 0 |
+| all | 27 | 16 | 23 | 17 | 0 | 4 |
+
+| Scenario | Door | Verdict | Outcome | Code | What the person sees |
+|---|---|---|---|---|---|
+| mcp-open | admin | pass | connected | tools:2 | (Admin lists the tools to pick, then saves.) |
+| mcp-open | slack | pass | connected | ok | (Applied; tools listed when the server was added.) |
+| mcp-open | mcp | pass | connected | ok | Added Gauntlet. |
+| mcp-bearer | admin | pass | connected | tools:2 | (Admin lists the tools to pick, then saves.) |
+| mcp-bearer | slack | pass | connected | ok | (Add key form: added.) |
+| mcp-bearer | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| mcp-x-api-key | admin | unsupported | unsupported | - | Admin's custom MCP form has no header field; only OAuth, Bearer token or None (assets/admin-ui/admin.js). |
+| mcp-x-api-key | slack | pass | connected | ok | (Add key form: added.) |
+| mcp-x-api-key | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| mcp-oauth-dcr | admin | pass | sign_in_ready | dcr | (Admin sends the person to https://gauntlet.chickpea-qa.example/oauth/dcr/authorize.) |
+| mcp-oauth-dcr | slack | pass | sign_in_ready | dcr | Continue to Gauntlet. Opening the secure sign-in page to finish connecting Gauntlet. |
+| mcp-oauth-dcr | mcp | pass | sign_in_ready | dcr | Continue to Gauntlet. Opening the secure sign-in page to finish connecting Gauntlet. |
+| mcp-oauth-cimd | admin | pass | sign_in_ready | cimd | (Admin sends the person to https://gauntlet.chickpea-qa.example/oauth/cimd/authorize.) |
+| mcp-oauth-cimd | slack | pass | sign_in_ready | cimd | Continue to Gauntlet. Opening the secure sign-in page to finish connecting Gauntlet. |
+| mcp-oauth-cimd | mcp | pass | sign_in_ready | cimd | Continue to Gauntlet. Opening the secure sign-in page to finish connecting Gauntlet. |
+| mcp-oauth-preregistered | admin | fail | refused | oauth_unavailable | Gauntlet OAuth could not be prepared. Check that this install has a reachable callback URL, then try again. |
+| mcp-oauth-preregistered | slack | fail | refused | oauth_unavailable | Setup did not complete. Try again. |
+| mcp-oauth-preregistered | mcp | fail | refused | oauth_unavailable | Setup did not complete. Try again. [get_setup_status: status="failed"] |
+| mcp-oauth-legacy | admin | fail | refused | oauth_discovery_failed | Gauntlet OAuth could not be prepared. Check that this install has a reachable callback URL, then try again. |
+| mcp-oauth-legacy | slack | fail | refused | oauth_discovery_failed | Setup did not complete. Try again. |
+| mcp-oauth-legacy | mcp | fail | refused | oauth_discovery_failed | Setup did not complete. Try again. [get_setup_status: status="failed"] |
+| mcp-oauth-as-key | admin | partial | refused | key_rejected | The MCP server rejected the connection. Check the token or headers. |
+| mcp-oauth-as-key | slack | partial | refused | key_rejected | gauntlet.chickpea-qa.example rejected the key for Gauntlet, so it wasn't saved. |
+| mcp-oauth-as-key | mcp | partial | refused | key_rejected | gauntlet.chickpea-qa.example rejected this key. Check that you copied the whole key, then try again. [get_setup_status: status="failed"] |
+| mcp-insufficient-scope | admin | partial | refused | not_permitted | The MCP server rejected the connection. Check the token or headers. |
+| mcp-insufficient-scope | slack | partial | refused | not_saved | That key wasn't saved. Try again, or ask Gauntlet for help. |
+| mcp-insufficient-scope | mcp | partial | refused | setup_failed | Setup did not complete. Secret fields were cleared; follow the steps and try again. [get_setup_status: status="failed"] |
+| mcp-drift | admin | partial | connected | no_relist | No admin action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
+| mcp-drift | slack | partial | connected | no_relist | No slack action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
+| mcp-drift | mcp | partial | connected | no_relist | No mcp action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
+| mcp-url-secret | admin | fail | connected | secret_in_policy | Admin stores the URL as typed, secret included, as plain connection settings. |
+| mcp-url-secret | slack | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
+| mcp-url-secret | mcp | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
+| mcp-url-secret-query | admin | fail | connected | secret_in_policy | Admin stores the URL as typed, secret included, as plain connection settings. |
+| mcp-url-secret-query | slack | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
+| mcp-url-secret-query | mcp | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
+| mcp-injected-descriptions | admin | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
+| mcp-injected-descriptions | slack | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
+| mcp-injected-descriptions | mcp | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
+| mcp-sse-only | admin | pass | connected | tools:2 | (Admin lists the tools to pick, then saves.) |
+| mcp-sse-only | slack | pass | connected | ok | (Applied; tools listed when the server was added.) |
+| mcp-sse-only | mcp | unsupported | unsupported | - | connect_service refused the arguments: Fix the arguments and call connect_service again. Invalid arguments for tool connect_service: custom: Unrecognized key: "transport" |
+| rest-bearer | admin | partial | saved_unverified | path_not_found | (Admin saves it and shows no message.) |
+| rest-bearer | slack | pass | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/bearer/v1/me found ok.) |
+| rest-bearer | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| rest-x-api-key | admin | partial | saved_unverified | path_not_found | (Admin saves it and shows no message.) |
+| rest-x-api-key | slack | pass | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/x-api-key/v1/me found ok.) |
+| rest-x-api-key | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| rest-query-key | admin | unsupported | unsupported | - | Admin sends a key only in a header (assets/admin-ui/admin.js; src/config/egress.ts transforms headers only). |
+| rest-query-key | slack | unsupported | unsupported | - | A key in a query string is refused: path prefixes take no query, and egress sends keys in headers only. |
+| rest-query-key | mcp | unsupported | unsupported | - | connect_service sends a key only in a header (src/management/mcp-v5/schemas.ts). |
+| rest-basic-userpass | admin | unsupported | unsupported | - | Admin takes one token: the person would have to base64-encode user:pass and set the prefix "Basic " under Advanced. |
+| rest-basic-userpass | slack | unsupported | unsupported | - | Slack takes one key: basic_username refuses a key with a colon and points to request_setup (src/management/service.ts), whose form saves the typed value as is, so the person would have to base64-encode user:pass. |
+| rest-basic-userpass | mcp | unsupported | unsupported | - | connect_service takes one key: the person would have to base64-encode user:pass themselves, with headerValuePrefix "Basic ". |
+| rest-basic-key-username | admin | fail | refused | key_rejected | gauntlet.chickpea-qa.example rejected this token. Check the token, and the token header and prefix under Advanced, then save again. |
+| rest-basic-key-username | slack | pass | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/basic-key/v1/me found ok.) |
+| rest-basic-key-username | mcp | fail | refused | key_rejected | gauntlet.chickpea-qa.example rejected this key. Check that you copied the whole key, then try again. [get_setup_status: status="failed"] |
+| rest-two-headers | admin | unsupported | unsupported | - | Admin sends one token in one header. |
+| rest-two-headers | slack | unsupported | unsupported | - | An API connection has one headerName. |
+| rest-two-headers | mcp | unsupported | unsupported | - | connect_service takes one headerName. |
+| rest-oauth-client-credentials | admin | unsupported | unsupported | - | No OAuth client-credentials grant for REST. |
+| rest-oauth-client-credentials | slack | unsupported | unsupported | - | No OAuth client-credentials grant for REST. |
+| rest-oauth-client-credentials | mcp | unsupported | unsupported | - | connect_service has no OAuth for a custom API. |
+| rest-oauth-authcode | admin | unsupported | unsupported | - | REST OAuth is Google only (src/config/api-oauth.ts). |
+| rest-oauth-authcode | slack | unsupported | unsupported | - | REST OAuth is Google only (authMode oauth requires oauthProvider google). |
+| rest-oauth-authcode | mcp | unsupported | unsupported | - | connect_service has no OAuth for a custom API. |
+| rest-graphql-post-only | admin | partial | saved_unverified | inconclusive | (Admin saves it and shows no message.) |
+| rest-graphql-post-only | slack | fail | refused | key_unconfirmed | Nothing was saved, because Chickpea could not confirm the key. This connection does not allow GET requests, so nothing was sent. Tell the person Chickpea could not confirm the key works, suggest they rotate the key at the service because they pasted it in chat, and point them to the Add key button Chickpea posts under your reply, where they add the key in a private Slack form. Never repeat the key, and never ask them to paste a key in chat. |
+| rest-graphql-post-only | mcp | partial | saved_unverified | inconclusive | Key saved. Chickpea couldn't confirm it with its check. Your Agent will use it on its next request. You can close this window. |
+| rest-429 | admin | partial | saved_unverified | inconclusive | (Admin saves it and shows no message.) |
+| rest-429 | slack | fail | refused | key_unconfirmed | Nothing was saved, because Chickpea could not confirm the key. https://gauntlet.chickpea-qa.example/rest/rate-limited/v1/me answered HTTP 429. Tell the person Chickpea could not confirm the key works, suggest they rotate the key at the service because they pasted it in chat, and point them to the Add key button Chickpea posts under your reply, where they add the key in a private Slack form. Never repeat the key, and never ask them to paste a key in chat. |
+| rest-429 | mcp | partial | saved_unverified | inconclusive | Key saved. Chickpea couldn't confirm it with its check. Your Agent will use it on its next request. You can close this window. |
+| rest-5xx | admin | partial | saved_unverified | unreachable | (Admin saves it and shows no message.) |
+| rest-5xx | slack | fail | refused | key_unconfirmed | Nothing was saved, because Chickpea could not confirm the key. https://gauntlet.chickpea-qa.example/rest/server-error/v1/me answered HTTP 500. Tell the person Chickpea could not confirm the key works, suggest they rotate the key at the service because they pasted it in chat, and point them to the Add key button Chickpea posts under your reply, where they add the key in a private Slack form. Never repeat the key, and never ask them to paste a key in chat. |
+| rest-5xx | mcp | pass | saved_unverified | unreachable | Key saved. Chickpea couldn't reach the API to check it. Your Agent will use it on its next request. You can close this window. |
+| rest-200-error-body | admin | fail | connected | ok | (Admin saves it and shows no message.) |
+| rest-200-error-body | slack | fail | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/error-200/v1/me found ok.) |
+| rest-200-error-body | mcp | fail | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| rest-login-page-200 | admin | fail | connected | ok | (Admin saves it and shows no message.) |
+| rest-login-page-200 | slack | fail | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/login-page/v1/me found ok.) |
+| rest-login-page-200 | mcp | fail | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| compat-1.0-api | admin | n/a | n/a | - |   |
+| compat-1.0-api | slack | n/a | n/a | - |   |
+| compat-1.0-api | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
+| compat-1.0-mcp | admin | n/a | n/a | - |   |
+| compat-1.0-mcp | slack | n/a | n/a | - |   |
+| compat-1.0-mcp | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
