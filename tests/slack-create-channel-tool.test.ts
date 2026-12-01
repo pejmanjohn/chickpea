@@ -265,6 +265,12 @@ test('a schedule whose request no member typed, or kept, or that another member 
       taskText: LAUNCH_TASK, provenance: LAUNCH_ASKED,
       runsAs: { actorMembershipId: 'membership_new', actorSlackUserId: 'UNEWMEMBER', actorUserId: 'user_new' },
     }],
+    ['a Slack save with no request on record, as a retried save has', {
+      taskText: LAUNCH_TASK, provenance: null, saveSurface: 'slack',
+    }],
+    ['a save from before saves recorded where they were made', {
+      taskText: LAUNCH_TASK, provenance: null, saveSurface: null,
+    }],
   ];
   for (const [name, saved] of cases) {
     const { create, calls } = await scheduledChannels(t, saved);
@@ -274,10 +280,12 @@ test('a schedule whose request no member typed, or kept, or that another member 
 });
 
 test('a schedule saved over MCP or in Admin invites the people its task names, and only them', async (t) => {
-  const { create, calls, principal } = await scheduledChannels(t, { taskText: LAUNCH_TASK, provenance: null });
-  assert.equal((await create(['U0LEE'])).code, 'not_named');
-  assert.equal((await create(['U0SAM', 'U0PRIYA'])).status, 'created');
-  assert.deepEqual(calls.invite, [`${principal.slackUserId},U0SAM,U0PRIYA`]);
+  for (const saveSurface of ['mcp', 'admin'] as const) {
+    const { create, calls, principal } = await scheduledChannels(t, { taskText: LAUNCH_TASK, provenance: null, saveSurface });
+    assert.equal((await create(['U0LEE'])).code, 'not_named', saveSurface);
+    assert.equal((await create(['U0SAM', 'U0PRIYA'])).status, 'created', saveSurface);
+    assert.deepEqual(calls.invite, [`${principal.slackUserId},U0SAM,U0PRIYA`], saveSurface);
+  }
 });
 
 test('guests, bots, deactivated accounts and people from other organizations are refused, and nothing is created', async (t) => {

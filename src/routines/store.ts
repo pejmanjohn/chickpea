@@ -69,6 +69,7 @@ import {
   type RoutineMaintenanceResult,
   type RoutineRevision,
   type RoutineRequestProvenance,
+  type RoutineSaveSurface,
   type RoutineRequestProvenanceInput,
   type RoutineRecoveryDelivery,
   type RoutineRpcRequest,
@@ -214,6 +215,7 @@ interface RevisionRow {
   actor_class: RoutineRevision['actorClass'];
   confirmation_id: string | null;
   created_at: number;
+  save_surface?: RoutineSaveSurface | null;
   provenance_source_kind?: RoutineRequestProvenance['sourceKind'] | null;
   provenance_request_text?: string | null;
   provenance_request_hash?: string | null;
@@ -755,6 +757,9 @@ export class RoutineStoreLogic {
     ) {
       throw routineError('routine_save_invalid', 'Routine source visibility is invalid.');
     }
+    if (input.saveSurface !== undefined && !['slack', 'mcp', 'admin'].includes(input.saveSurface)) {
+      throw routineError('routine_save_invalid', 'Routine save surface is invalid.');
+    }
     const draft = validateDraft(input.draft);
     if (draft.action === 'delete') {
       throw routineError('routine_confirmation_required', 'Routine deletion requires confirmation.');
@@ -941,6 +946,7 @@ export class RoutineStoreLogic {
       | 'destination'
       | 'idempotencyKey'
       | 'provenance'
+      | 'saveSurface'
       | 'sourceVisibility'
     >,
     confirmationId: string | null,
@@ -1008,6 +1014,7 @@ export class RoutineStoreLogic {
         input.actorClass,
         confirmationId,
         at,
+        input.saveSurface,
       );
       this.insertRequestProvenance(
         draft.routineId,
@@ -1110,6 +1117,7 @@ export class RoutineStoreLogic {
       input.actorClass,
       confirmationId,
       at,
+      input.saveSurface,
     );
     this.insertRequestProvenance(
       current.id,
@@ -2709,6 +2717,7 @@ export class RoutineStoreLogic {
     ] as const) {
       addColumnIfMissing(this.db, 'routine_runs', name, definition);
     }
+    addColumnIfMissing(this.db, 'routine_revisions', 'save_surface', 'TEXT');
     for (const [name, definition] of [
       ['authority_binding_version', 'INTEGER'],
       ['source_visibility', "TEXT NOT NULL DEFAULT 'unknown'"],
@@ -3160,6 +3169,7 @@ export class RoutineStoreLogic {
       by.actorClass,
       by.confirmationId,
       by.at,
+      undefined,
       beforeHash,
     );
     const routine = required(this.getRoutine(current.id), 'Routine tombstone was not readable.');
@@ -3406,13 +3416,15 @@ export class RoutineStoreLogic {
     actorClass: RoutineRevision['actorClass'],
     confirmationId: string | null,
     createdAt: number,
+    /** A save's, from its input; a control and a deletion record none. */
+    saveSurface?: RoutineSaveSurface,
     preservedHash?: string,
   ): void {
     this.db.run(
       `INSERT INTO routine_revisions (
         routine_id, version, definition_json, definition_hash, actor_id,
-        actor_class, confirmation_id, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        actor_class, confirmation_id, created_at, save_surface
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       routineId,
       version,
       definition ? JSON.stringify(definition) : null,
@@ -3421,6 +3433,7 @@ export class RoutineStoreLogic {
       actorClass,
       confirmationId,
       createdAt,
+      saveSurface ?? null,
     );
   }
 
@@ -4338,6 +4351,7 @@ function rowToRevision(row: RevisionRow): RoutineRevision {
     actorClass: row.actor_class,
     confirmationId: row.confirmation_id,
     provenance,
+    ...(row.save_surface ? { saveSurface: row.save_surface } : {}),
     createdAt: row.created_at,
   };
 }

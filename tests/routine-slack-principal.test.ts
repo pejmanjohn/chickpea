@@ -53,7 +53,16 @@ import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { withEnv } from './helpers/env.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 import { StrictListsFake, TASK_COLUMNS } from './helpers/slack-lists.ts';
-import { SCHEDULED_STARTED_AT, scheduledOccurrence, slackRequest } from './helpers/scheduled-occurrence.ts';
+import {
+  runScheduledOccurrence,
+  saveScheduledRoutine,
+  SCHEDULED_DUE_AT,
+  SCHEDULED_STARTED_AT,
+  scheduledOccurrence,
+  slackEdit,
+  slackRequest,
+} from './helpers/scheduled-occurrence.ts';
+import { SqliteRoutineStore } from '../src/routines/store.ts';
 
 const MODEL = 'faux/schedule-parity';
 const WORKSPACE = 'TPARITY';
@@ -524,6 +533,23 @@ test('after a take-over, the previous member\'s typed request admits no List and
   const savedByNewMember = await scheduledOccurrence({ taskText: task, provenance: request, runsAs: newMember, savedBy: 'user_new' });
   assert.deepEqual(savedByNewMember.principal.admittedListIds, ['FREVIEWS']);
   assert.deepEqual(savedByNewMember.principal.namedPeople, ['U0SAM']);
+});
+
+test('an edit that keeps the task keeps the List its earlier request linked, until another member takes it over', async (t) => {
+  const newMember = { actorMembershipId: 'membership_new', actorSlackUserId: 'UNEWMEMBER', actorUserId: 'user_new' };
+  const moved = async (editedBy?: string, runsAs?: typeof newMember) => {
+    const store = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
+    t.after(() => store.close());
+    await saveScheduledRoutine(store, { taskText: REVIEWS_TASK, provenance: REVIEWS_REQUEST });
+    await saveScheduledRoutine(store, {
+      taskText: REVIEWS_TASK, provenance: slackEdit('make it 10am instead', 'Ev_moved', 1),
+      ...(editedBy ? { savedBy: editedBy } : {}),
+      edit: { expectedVersion: 1, scheduleInput: '0 10 * * *', idempotencyKey: 'edit:moved' },
+    });
+    return (await runScheduledOccurrence(store, runsAs ? { runsAs } : {})).principal;
+  };
+  assert.deepEqual((await moved()).admittedListIds, ['FREVIEWS']);
+  assert.equal((await moved('user_new', newMember)).admittedListIds, undefined);
 });
 
 test("after a take-over, the saved thread's history admits no List the previous member's messages there named", async () => {

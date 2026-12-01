@@ -145,6 +145,7 @@ import type {
   RoutineRequestProvenance,
   RoutineRevision,
   RoutineRun,
+  RoutineSaveSurface,
   RoutineStore,
 } from './types.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
@@ -758,27 +759,31 @@ async function routinePrincipalAttributes(
   const revisions = await store.listRevisions(routine.id);
   // After a take-over, what the previous member typed and named counts for
   // nothing until the new runs-as member saves the task themselves.
-  const ownSave = savedByRunsAs(revisions, run, routine, access);
+  const save = runsAsMemberSave(revisions, run, routine, access);
   // Controls carry a save's provenance forward, so the run's revision has its save's.
   // A revision that cannot be read names nobody and admits nothing it typed.
-  const provenance = ownSave
-    ? revisions.find((revision) => revision.version === run.routineVersion)?.provenance
-    : undefined;
+  const runRevision = save && revisions.find((revision) => revision.version === run.routineVersion);
+  const provenance = runRevision?.provenance;
+  const keptFrom = save?.saveSurface === 'slack' && provenance && typedRequest(provenance)
+    ? requestsTaskKeptFrom(revisions, provenance, save.version, access)
+    : [];
   const taskText = run.revision?.taskText ?? '';
   const savedThread = routine.destination.threadTs;
   const admitted = collectAdmittedSlackListIds({
     workspaceId: routine.workspaceId,
-    // The model may drop a link when it writes the saved task, so the request the person typed counts too.
-    currentText: [taskText, provenance?.requestText].filter(Boolean).join('\n'),
+    // The model may drop a link when it writes the saved task, so the requests the person typed count too.
+    currentText: [taskText, provenance?.requestText, ...keptFrom].filter(Boolean).join('\n'),
     // A run that posts a new message has no thread whose history could name a List.
     activeRootTs: savedThread ?? '',
-    contextMessages: ownSave && savedThread ? prompt.context?.messages ?? [] : [],
+    contextMessages: save && savedThread ? prompt.context?.messages ?? [] : [],
     instructions: access.config.instructions,
     memoryPromptBlock: prompt.memoryPromptBlock,
     agentId: access.config.agentId,
   });
   const admittedListIds = scheduleListIdsAttribute(admitted);
-  const namedPeople = provenance === undefined ? undefined : scheduleNamedPeople(taskText, provenance);
+  const namedPeople = save && runRevision
+    ? scheduleNamedPeople(taskText, save.saveSurface, runRevision.provenance, keptFrom)
+    : undefined;
   return {
     startedAt: String(startedAt),
     ...(admittedListIds ? { admittedListIds } : {}),
@@ -789,40 +794,90 @@ async function routinePrincipalAttributes(
 }
 
 /**
- * Whether the run executes the routine's last save, and the runs-as member
+ * The routine's last save, when the run executes it and the runs-as member
  * made it. A take-over moves the runs-as member and keeps the task the
- * previous member saved. Saves name their member by Chickpea user, and
- * older Slack saves by Slack user.
+ * previous member saved.
  */
-function savedByRunsAs(
+function runsAsMemberSave(
   revisions: readonly RoutineRevision[],
   run: RoutineRun,
   routine: RoutineDefinition,
   access: RoutineRuntimeAccess,
-): boolean {
+): RoutineRevision | undefined {
   const bound = routine.authorityBindingVersion;
-  if (bound === undefined || bound > run.routineVersion) return false;
-  const saver = revisions.find((revision) => revision.version === bound)?.actorId;
-  return saver != null && (saver === access.actorUserId || saver === access.actorSlackUserId);
+  if (bound === undefined || bound > run.routineVersion) return undefined;
+  const save = revisions.find((revision) => revision.version === bound);
+  return save && savedByRunsAs(save, access) ? save : undefined;
+}
+
+/** Saves name their member by Chickpea user, and older Slack saves by Slack user. */
+function savedByRunsAs(revision: RoutineRevision, access: RoutineRuntimeAccess): boolean {
+  return revision.actorId != null &&
+    (revision.actorId === access.actorUserId || revision.actorId === access.actorSlackUserId);
+}
+
+/** A request a person typed and that is still kept. A click's request text is the host's. */
+function typedRequest(
+  provenance: RoutineRequestProvenance,
+): provenance is RoutineRequestProvenance & { requestText: string } {
+  return provenance.requestText !== null && !isUiResponseEventId(provenance.eventId);
+}
+
+/**
+ * The typed requests whose task an edit kept. Such an edit records only its
+ * own words ("move it to 10am"), so each earlier request the task came from
+ * counts too, back while the runs-as member typed it in Slack. A save by
+ * another member (a take-over) or from elsewhere, or a request nobody typed,
+ * ends the walk.
+ */
+function requestsTaskKeptFrom(
+  revisions: readonly RoutineRevision[],
+  from: RoutineRequestProvenance,
+  fromVersion: number,
+  access: RoutineRuntimeAccess,
+): string[] {
+  const texts: string[] = [];
+  let request = from;
+  let below = fromVersion;
+  while (request.authoritySource === 'previous_revision' && request.sourceRoutineVersion !== null) {
+    const kept = saveOfRequestAt(revisions, request.sourceRoutineVersion);
+    if (!kept || kept.version >= below || kept.saveSurface !== 'slack' || !savedByRunsAs(kept, access) ||
+        !kept.provenance || !typedRequest(kept.provenance)) break;
+    texts.push(kept.provenance.requestText);
+    request = kept.provenance;
+    below = kept.version;
+  }
+  return texts;
+}
+
+/**
+ * The save that recorded the request the revision at `version` carries. A
+ * control copies its save's request, so that save is the first to hold it.
+ */
+function saveOfRequestAt(revisions: readonly RoutineRevision[], version: number): RoutineRevision | undefined {
+  const eventId = revisions.find((revision) => revision.version === version)?.provenance?.eventId;
+  return eventId === undefined ? undefined : revisions.find((revision) => revision.provenance?.eventId === eventId);
 }
 
 /**
  * The people the runs-as member named for this schedule, whom a group DM or
- * new channel may include. A Slack save's task is the model's reading of
- * their request, so an @-mention in it counts only if they typed it too; a
- * click's request text is the host's and names nobody, and so does a request
- * no longer kept. An MCP or Admin save keeps no Slack request: its task is
- * the member's own text.
+ * new channel may include. An MCP or Admin save's task is the member's own
+ * text. A Slack save's task is the model's reading of their request, so an
+ * @-mention in it counts only if they typed it too, in that request or in
+ * one whose task it kept (`keptFrom`). A Slack save with no typed request on
+ * record names nobody (a retry no longer carries it; a click's text is the
+ * host's), and so does a save from before saves recorded where they were made.
  */
 function scheduleNamedPeople(
   taskText: string,
+  surface: RoutineSaveSurface | undefined,
   provenance: RoutineRequestProvenance | null,
+  keptFrom: readonly string[],
 ): string[] | undefined {
-  const inTask = slackUserMentions(taskText);
-  if (provenance === null) return inTask;
-  if (provenance.requestText === null || isUiResponseEventId(provenance.eventId)) return undefined;
-  const typed = new Set(slackUserMentions(provenance.requestText));
-  return inTask.filter((id) => typed.has(id));
+  if (surface === 'mcp' || surface === 'admin') return slackUserMentions(taskText);
+  if (surface !== 'slack' || !provenance || !typedRequest(provenance)) return undefined;
+  const typed = new Set([provenance.requestText, ...keptFrom].flatMap((text) => slackUserMentions(text)));
+  return slackUserMentions(taskText).filter((id) => typed.has(id));
 }
 
 /**

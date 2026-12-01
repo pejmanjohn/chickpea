@@ -5,7 +5,7 @@ import { SettingsStoreLogic, SqliteSettingsStore } from '../src/config/settings-
 import { SqliteConfigStore } from '../src/config/store.ts';
 import type { CustomAgentConfig } from '../src/config/types.ts';
 import type { ScheduledSlackManagementSignal, SlackManagementSignal } from '../src/management/slack-tools.ts';
-import { agentRoutineDeletion } from '../src/routines/store.ts';
+import { agentRoutineDeletion, SqliteRoutineStore } from '../src/routines/store.ts';
 import type { PrivateAgentPlacementFacts } from '../src/slack/agent-access.ts';
 import { configureAgentSlackApps } from '../src/slack/agent-apps/host.ts';
 import { resolveAgentRoute } from '../src/slack/agent-routing.ts';
@@ -24,7 +24,16 @@ import { assertGroupDmStanding } from '../src/slack/group-dm/runtime.ts';
 import { TURN_JOB_TTL_MS, TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
-import { scheduledOccurrence, slackRequest } from './helpers/scheduled-occurrence.ts';
+import {
+  pauseAndResume,
+  runScheduledOccurrence,
+  saveScheduledRoutine,
+  SCHEDULED_DUE_AT,
+  scheduledOccurrence,
+  slackEdit,
+  slackRequest,
+} from './helpers/scheduled-occurrence.ts';
+import type { SlackSchedulePrincipal } from '../src/slack/run-principal.ts';
 
 const WORKSPACE = 'T0WORK';
 const REQUESTER = 'U0REQ';
@@ -147,7 +156,10 @@ const RENEWALS_ASKED = slackRequest('every monday loop in <@U0SAM> and <@U0PRIYA
  * requester is the runs-as member, and Slack knows everyone the tests name.
  */
 async function scheduledGroupDms(t: { after(fn: () => void): void }, saved: Parameters<typeof scheduledOccurrence>[0]) {
-  const { principal } = await scheduledOccurrence(saved);
+  return groupDmsOf(t, (await scheduledOccurrence(saved)).principal);
+}
+
+function groupDmsOf(t: { after(fn: () => void): void }, principal: SlackSchedulePrincipal) {
   const slack = fakeSlack({ directory: { U0SAM: person('U0SAM'), U0PRIYA: person('U0PRIYA'), U0LEE: person('U0LEE') } });
   const { service, calls } = groupDms(t, slack, { requesterSlackUserId: principal.slackUserId, namedPeople: principal.namedPeople });
   return { start: (people: string[]) => service().start(people, 'Here are the open renewals.'), calls, principal };
@@ -187,8 +199,17 @@ test('a schedule whose request no member typed, or kept, or that another member 
       runsAs: { actorMembershipId: 'membership_new', actorSlackUserId: 'UNEWMEMBER', actorUserId: 'user_new' },
     }],
     ["a run whose own revision cannot be read, though its member's save can", {
-      taskText: RENEWALS_TASK, provenance: null, controlled: true,
+      taskText: RENEWALS_TASK, provenance: null, saveSurface: 'mcp', controlled: true,
       revisions: (revisions) => revisions.filter((revision) => revision.version === 1),
+    }],
+    ['a Slack save with no request on record, as a retried save has', {
+      taskText: RENEWALS_TASK, provenance: null, saveSurface: 'slack',
+    }],
+    ['a save from before saves recorded where they were made, with no request on record', {
+      taskText: RENEWALS_TASK, provenance: null, saveSurface: null,
+    }],
+    ['a save from before saves recorded where they were made, with the request on record', {
+      taskText: RENEWALS_TASK, provenance: RENEWALS_ASKED, saveSurface: null,
     }],
   ];
   for (const [name, saved] of cases) {
@@ -199,10 +220,49 @@ test('a schedule whose request no member typed, or kept, or that another member 
 });
 
 test('a schedule saved over MCP or in Admin includes the people its task names, and only them', async (t) => {
-  const { start, calls, principal } = await scheduledGroupDms(t, { taskText: RENEWALS_TASK, provenance: null });
-  assert.equal((await start(['U0LEE'])).code, 'not_named');
+  for (const saveSurface of ['mcp', 'admin'] as const) {
+    const { start, calls, principal } = await scheduledGroupDms(t, { taskText: RENEWALS_TASK, provenance: null, saveSurface });
+    assert.equal((await start(['U0LEE'])).code, 'not_named', saveSurface);
+    assert.equal((await start(['U0SAM', 'U0PRIYA'])).status, 'posted', saveSurface);
+    assert.deepEqual(calls.open, [`${principal.slackUserId},U0SAM,U0PRIYA`], saveSurface);
+  }
+});
+
+const NEW_MEMBER = { actorMembershipId: 'membership_new', actorSlackUserId: 'UNEWMEMBER', actorUserId: 'user_new' };
+
+/**
+ * The group DMs of a schedule saved from Slack with RENEWALS_ASKED, paused
+ * and resumed by `controlledBy`, then moved to 10am by `editedBy` in a
+ * message that kept the task and named nobody.
+ */
+async function movedTo10am(t: { after(fn: () => void): void }, input: { controlledBy?: string | undefined; editedBy?: string; runsAs?: typeof NEW_MEMBER } = {}) {
+  const store = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
+  t.after(() => store.close());
+  await saveScheduledRoutine(store, { taskText: RENEWALS_TASK, provenance: RENEWALS_ASKED });
+  await pauseAndResume(store, input.controlledBy);
+  const resumed = (await store.getRoutine('routine_scheduled'))!;
+  await saveScheduledRoutine(store, {
+    taskText: RENEWALS_TASK, provenance: slackEdit('move it to 10am', 'Ev_moved', resumed.version),
+    ...(input.editedBy ? { savedBy: input.editedBy } : {}),
+    edit: { expectedVersion: resumed.version, scheduleInput: '0 10 * * 1', idempotencyKey: 'edit:moved' },
+  });
+  return groupDmsOf(t, (await runScheduledOccurrence(store, input.runsAs ? { runsAs: input.runsAs } : {})).principal);
+}
+
+test('an edit that keeps the task keeps the people its earlier request named, through a pause and resume', async (t) => {
+  const { start, calls, principal } = await movedTo10am(t);
+  assert.deepEqual(principal.namedPeople, ['U0SAM', 'U0PRIYA']);
   assert.equal((await start(['U0SAM', 'U0PRIYA'])).status, 'posted');
   assert.deepEqual(calls.open, [`${principal.slackUserId},U0SAM,U0PRIYA`]);
+});
+
+test("after a take-over, the new member's edit that keeps the task does not keep the people the previous member named", async (t) => {
+  for (const controlledBy of [undefined, 'user_new']) {
+    const { start, calls, principal } = await movedTo10am(t, { controlledBy, editedBy: 'user_new', runsAs: NEW_MEMBER });
+    assert.deepEqual(principal.namedPeople, [], String(controlledBy));
+    assert.equal((await start(['U0SAM'])).code, 'not_named', String(controlledBy));
+    assert.deepEqual(calls.open, [], String(controlledBy));
+  }
 });
 
 test('a group DM holds one to seven people besides the requester', () => {

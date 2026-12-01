@@ -56,7 +56,7 @@ test(`partial schedule edit preserves canonical timing: ${edit}`, async () => {
       createRunId: () => 'run_schedule_command',
     };
     const save = {
-      kind: 'save' as const,
+      kind: 'save' as const, saveSurface: 'slack' as const,
       requiredConnectionAccountIds: [],
       actionKey: 'rsaction_shared_save',
       itemId: 'save',

@@ -148,7 +148,7 @@ test('the Durable Object stores delete an Agent\'s live routines with the Agent'
   await config.ensureWorkspaceInstallation({ workspaceId: WORKSPACE, transportMode: 'direct', defaultAgentId: keeper.id });
   await config.putAgentChannelGrant({ workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id,
     status: 'active', createdByMembershipId: owner.membership.id });
-  const { routine } = await executeSlackScheduleCommand({ kind: 'save', actionKey: 'rsaction_do_delete', itemId: 'save',
+  const { routine } = await executeSlackScheduleCommand({ kind: 'save', saveSurface: 'slack', actionKey: 'rsaction_do_delete', itemId: 'save',
     workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id,
     actorUserId: owner.user.id, actorMembershipId: owner.membership.id,
     name: 'Digest', description: '', taskText: 'Summarize the Channel.',
@@ -839,7 +839,7 @@ for (const legacy of [false, true]) {
       await config.putAgentConnectionBinding({ agentId: agent.id, connectionAccountId: account.id,
         providerId: account.providerId, enabled: true, allowedCapabilities: [] });
       const dependencies = { config, routines, identity, env: undefined, schedulingAvailable: true };
-      const save = { kind: 'save' as const, actionKey: 'rsaction_fence_create', itemId: 'save',
+      const save = { kind: 'save' as const, saveSurface: 'slack' as const, actionKey: 'rsaction_fence_create', itemId: 'save',
         workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id,
         actorUserId: owner.user.id, actorMembershipId: owner.membership.id,
         name: 'Fence', description: '', taskText: 'Run saved work.',

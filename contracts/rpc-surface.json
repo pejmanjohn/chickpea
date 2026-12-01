@@ -15646,6 +15646,13 @@
           ]
         },
         "routineId": "string",
+        "saveSurface?": {
+          "union": [
+            "\"admin\"",
+            "\"mcp\"",
+            "\"slack\""
+          ]
+        },
         "version": "number"
       }
     },
@@ -17727,6 +17734,13 @@
           "union": [
             "#RoutineRequestProvenanceInput",
             "null"
+          ]
+        },
+        "saveSurface?": {
+          "union": [
+            "\"admin\"",
+            "\"mcp\"",
+            "\"slack\""
           ]
         },
         "sourceVisibility?": {
