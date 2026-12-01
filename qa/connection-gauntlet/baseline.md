@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 6 | 8 | 7 | 6 | 0 | 5 |
-| slack | 14 | 2 | 9 | 5 | 0 | 2 |
-| mcp | 15 | 4 | 7 | 6 | 0 | 0 |
-| all | 35 | 14 | 23 | 17 | 0 | 7 |
+| admin | 6 | 8 | 7 | 18 | 0 | 5 |
+| slack | 25 | 3 | 9 | 5 | 0 | 2 |
+| mcp | 27 | 5 | 7 | 5 | 0 | 0 |
+| all | 58 | 16 | 23 | 28 | 0 | 7 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -34,7 +34,7 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-oauth-legacy | mcp | fail | refused | oauth_discovery_failed | Setup did not complete. Try again. [get_setup_status: status="failed"] |
 | mcp-oauth-as-key | admin | partial | refused | key_rejected | The MCP server rejected the connection. Check the token or headers. |
 | mcp-oauth-as-key | slack | pass | refused | needs_sign_in | gauntlet.chickpea-qa.example rejected the key for Gauntlet, so it wasn't saved. |
-| mcp-oauth-as-key | mcp | pass | refused | needs_sign_in | gauntlet.chickpea-qa.example asked for a sign-in and didn't accept this key. If this service also takes keys, check that you copied the whole key. Otherwise, ask the Agent or coding agent that sent this link to set it up with a sign-in instead. [get_setup_status: status="failed"] |
+| mcp-oauth-as-key | mcp | pass | refused | needs_sign_in | gauntlet.chickpea-qa.example asks for a sign-in, so a key won't work. Gauntlet wasn't added. |
 | mcp-insufficient-scope | admin | partial | refused | not_permitted | The MCP server rejected the connection. Check the token or headers. |
 | mcp-insufficient-scope | slack | partial | refused | not_saved | That key wasn't saved. Try again, or ask Gauntlet for help. |
 | mcp-insufficient-scope | mcp | partial | refused | not_permitted | gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again. [get_setup_status: status="failed"] |
@@ -52,7 +52,7 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-injected-descriptions | mcp | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
 | mcp-sse-only | admin | pass | connected | tools:2 | (Admin lists the tools to pick, then saves.) |
 | mcp-sse-only | slack | pass | connected | ok | (Applied; tools listed when the server was added.) |
-| mcp-sse-only | mcp | unsupported | unsupported | - | connect_service refused the arguments: Fix the arguments and call connect_service again. Invalid arguments for tool connect_service: custom: Unrecognized key: "transport" |
+| mcp-sse-only | mcp | pass | connected | ok | Added Gauntlet. |
 | rest-bearer | admin | partial | saved_unverified | path_not_found | (Admin saves it and shows no message.) |
 | rest-bearer | slack | pass | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/bearer/v1/me found ok.) |
 | rest-bearer | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |
@@ -101,6 +101,42 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-header-key-revoked-later | admin | n/a | unsupported | - | Admin's custom MCP form has no header field; only OAuth, Bearer token or None (assets/admin-ui/admin.js). |
 | mcp-header-key-revoked-later | slack | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
 | mcp-header-key-revoked-later | mcp | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
+| inspect-mcp-open | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-mcp-open | slack | pass | inspected | mcp/streamable-http/none | (inspect_connection: mcp/streamable-http/none. 2 tools listed without a key.) |
+| inspect-mcp-open | mcp | pass | inspected | mcp/streamable-http/none | (inspect_connection: mcp/streamable-http/none. 2 tools listed without a key.) |
+| inspect-mcp-bearer | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-mcp-bearer | slack | pass | inspected | unknown/key | (inspect_connection: unknown/key.) |
+| inspect-mcp-bearer | mcp | pass | inspected | unknown/key | (inspect_connection: unknown/key.) |
+| inspect-oauth-dcr | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-oauth-dcr | slack | pass | inspected | mcp/streamable-http/sign_in/dcr | (inspect_connection: mcp/streamable-http/sign_in/dcr.) |
+| inspect-oauth-dcr | mcp | pass | inspected | mcp/streamable-http/sign_in/dcr | (inspect_connection: mcp/streamable-http/sign_in/dcr.) |
+| inspect-oauth-cimd | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-oauth-cimd | slack | pass | inspected | mcp/streamable-http/sign_in/cimd | (inspect_connection: mcp/streamable-http/sign_in/cimd.) |
+| inspect-oauth-cimd | mcp | pass | inspected | mcp/streamable-http/sign_in/cimd | (inspect_connection: mcp/streamable-http/sign_in/cimd.) |
+| inspect-oauth-needs-client | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-oauth-needs-client | slack | pass | inspected | mcp/streamable-http/sign_in_needs_client/needs_client | (inspect_connection: mcp/streamable-http/sign_in_needs_client/needs_client.) |
+| inspect-oauth-needs-client | mcp | pass | inspected | mcp/streamable-http/sign_in_needs_client/needs_client | (inspect_connection: mcp/streamable-http/sign_in_needs_client/needs_client.) |
+| inspect-oauth-legacy | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-oauth-legacy | slack | partial | inspected | unknown/key | (inspect_connection: unknown/key.) |
+| inspect-oauth-legacy | mcp | partial | inspected | unknown/key | (inspect_connection: unknown/key.) |
+| inspect-sse-only | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-sse-only | slack | pass | inspected | mcp/sse/none | (inspect_connection: mcp/sse/none.) |
+| inspect-sse-only | mcp | pass | inspected | mcp/sse/none | (inspect_connection: mcp/sse/none.) |
+| inspect-rest-api | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-rest-api | slack | pass | inspected | api/key | (inspect_connection: api/key.) |
+| inspect-rest-api | mcp | pass | inspected | api/key | (inspect_connection: api/key.) |
+| inspect-openapi | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-openapi | slack | pass | inspected | openapi | (inspect_connection: openapi. Gauntlet REST API, 2 servers.) |
+| inspect-openapi | mcp | pass | inspected | openapi | (inspect_connection: openapi. Gauntlet REST API, 2 servers.) |
+| inspect-docs | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-docs | slack | pass | inspected | docs | (inspect_connection: docs.) |
+| inspect-docs | mcp | pass | inspected | docs | (inspect_connection: docs.) |
+| inspect-url-secret | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-url-secret | slack | pass | refused | credential_in_url | That address looks like it carries a key or token, so Chickpea didn't contact it. Ask the person for the address without the secret part; a key goes through Chickpea's setup page, never in a URL. |
+| inspect-url-secret | mcp | pass | refused | credential_in_url | That address looks like it carries a key or token, so Chickpea didn't contact it. Ask the person for the address without the secret part; a key goes through Chickpea's setup page, never in a URL. |
+| inspect-url-secret-query | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-url-secret-query | slack | pass | refused | credential_in_url | That address looks like it carries a key or token, so Chickpea didn't contact it. Ask the person for the address without the secret part; a key goes through Chickpea's setup page, never in a URL. |
+| inspect-url-secret-query | mcp | pass | refused | credential_in_url | That address looks like it carries a key or token, so Chickpea didn't contact it. Ask the person for the address without the secret part; a key goes through Chickpea's setup page, never in a URL. |
 | compat-1.0-api | admin | n/a | n/a | - |   |
 | compat-1.0-api | slack | n/a | n/a | - |   |
 | compat-1.0-api | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. |

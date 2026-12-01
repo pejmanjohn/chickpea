@@ -444,6 +444,14 @@ export const testConnectionValibotSchema = v.strictObject({
   connectionId: vid,
   path: v.optional(v.pipe(v.string(), v.maxLength(2048), v.regex(CONNECTION_CHECK_PATH_PATTERN))),
 });
+export const inspectConnectionValibotSchema = v.strictObject({
+  url: v.pipe(
+    v.string(),
+    v.minLength(1),
+    v.maxLength(2_000),
+    v.description('The address the requester gave: an MCP server, an API, an OpenAPI document or a docs page.'),
+  ),
+});
 export const saveConnectionKeyValibotSchema = v.strictObject({
   agentId: v.optional(vAgentId),
   connectionId: vid,

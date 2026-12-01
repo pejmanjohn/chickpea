@@ -92,7 +92,14 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
       '/rest/graphql', '/rest/rate-limited/v1/me', '/rest/server-error/v1/me', '/rest/error-200/v1/me',
       '/rest/login-page/v1/me', '/rest/revocable/v1/me',
     ],
+    docs: ['/docs/openapi.json', '/docs/openapi.yaml', '/docs/api'],
   }));
+
+  // What a person pastes when the service has no MCP server: its API's
+  // OpenAPI document, as JSON and YAML, and its docs page.
+  app.get('/docs/openapi.json', (c) => c.json(openApiDocument(new URL(c.req.url).origin)));
+  app.get('/docs/openapi.yaml', (c) => c.body(openApiYaml(new URL(c.req.url).origin), 200, { 'content-type': 'application/yaml' }));
+  app.get('/docs/api', (c) => c.html('<!doctype html><html><head><title>Gauntlet API docs</title></head><body><h1>Gauntlet API</h1><p>Send your key as a Bearer token to <code>/rest/bearer/v1/me</code>.</p></body></html>'));
 
   // MCP over Streamable HTTP, stateless, JSON answers.
   app.all('/mcp/open', (c) => streamable(c, READ_WRITE_TOOLS));
@@ -340,6 +347,37 @@ function basicMatches(c: Context, username: string, password: string | undefined
   if (separator < 0) return false;
   const [user, pass] = [decoded.slice(0, separator), decoded.slice(separator + 1)];
   return user === username && (password === undefined || pass === password);
+}
+
+function openApiDocument(origin: string): Record<string, unknown> {
+  return {
+    openapi: '3.1.0',
+    info: { title: 'Gauntlet REST API', version: '1' },
+    servers: [{ url: `${origin}/rest/bearer/v1` }, { url: `${origin}/rest/x-api-key/v1` }],
+    components: {
+      securitySchemes: {
+        bearer: { type: 'http', scheme: 'bearer' },
+        apiKey: { type: 'apiKey', in: 'header', name: 'x-api-key' },
+      },
+    },
+    paths: { '/me': { get: { summary: 'The signed-in user', responses: { 200: { description: 'The user' } } } } },
+  };
+}
+
+function openApiYaml(origin: string): string {
+  return [
+    'openapi: 3.0.3',
+    'info:',
+    '  title: Gauntlet REST API',
+    '  version: "1"',
+    'servers:',
+    `  - url: ${origin}/rest/bearer/v1`,
+    'paths:',
+    '  /me:',
+    '    get:',
+    '      summary: The signed-in user',
+    '',
+  ].join('\n');
 }
 
 function authorizationServerMetadata(origin: string, variant: OAuthVariant): Record<string, unknown> {

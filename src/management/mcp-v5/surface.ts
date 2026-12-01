@@ -75,7 +75,11 @@ export const FROZEN_CARD_VERSIONS: Readonly<Partial<Record<CardName, number>>> =
  * A frozen client that sends a next-only name itself is logged too, because
  * the refusal names what it refused.
  */
-export const NEXT_ONLY_NAMES: readonly string[] = [];
+export const NEXT_ONLY_NAMES: readonly string[] = [
+  // U2a: the inspect tool, and connect_service's transport for an SSE-only server.
+  'inspect_connection',
+  'mcpTransport',
+];
 
 /** The first next-only name `text` mentions, if any. */
 export function nextOnlyNameIn(text: string, names: readonly string[] = NEXT_ONLY_NAMES): string | undefined {

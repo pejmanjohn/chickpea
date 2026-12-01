@@ -81,7 +81,7 @@ export const SLACK_RUN_FAMILIES = {
   },
   memoryWrites: { tools: ['update_agent_memory'], origins: MESSAGE_ONLY, notScheduled: 'PR 3: unattended memory saves' },
   managementReads: {
-    tools: ['inspect_workspace', 'inspect_memory', 'inspect_routines', 'export_workspace_recipe', 'preview_workspace_recipe', 'get_operation'],
+    tools: ['inspect_workspace', 'inspect_connection', 'inspect_memory', 'inspect_routines', 'export_workspace_recipe', 'preview_workspace_recipe', 'get_operation'],
     origins: MESSAGE_ONLY,
     notScheduled: 'PR 3: management reads',
   },
