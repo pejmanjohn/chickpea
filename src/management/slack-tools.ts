@@ -1090,7 +1090,7 @@ export async function invokeSlackWorkspaceManagementTool<
 }
 
 const PERSON_APPROVES = 'Introduce presentation.slack in a sentence or two and send it verbatim; do not restate the changes it lists. Only the person can apply it, by pressing Approve or saying in their own words that they approve it; you cannot apply it yourself.';
-const PERSON_APPROVAL_INSTRUCTION = `Nothing was applied. Another Agent's ask or Chickpea's setup note started this turn, not a message from the person, so the person approves these changes. ${PERSON_APPROVES}`;
+const PERSON_APPROVAL_INSTRUCTION = `Nothing was applied. Another Agent's ask or a note from Chickpea started this turn, not a message from the person, so the person approves these changes. ${PERSON_APPROVES}`;
 const CHANGE_SET_APPROVAL_INSTRUCTION = `The changes in presentation.slack need the person's approval and were not applied. ${PERSON_APPROVES}`;
 
 /**
