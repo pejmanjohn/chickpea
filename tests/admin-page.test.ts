@@ -22899,10 +22899,11 @@ test('Edit connection changes a custom API in place, and asks for the key again 
   input({ target: inputTarget({ 'data-action': 'connection-settings-prefixes' }, '/v2\n/v2/reports') });
   change({ target: checkboxTarget({ 'data-action': 'connection-settings-method', 'data-method': 'POST' }, true) });
   input({ target: inputTarget({ 'data-action': 'connection-settings-guide' }, 'Reports live under /v2.') });
+  input({ target: inputTarget({ 'data-action': 'connection-settings-check-path' }, '/v2/reports') });
   click({ target: actionTarget({ 'data-action': 'connection-settings-save' }) });
   await flushAsync();
   assert.deepEqual(harness.connectionSettingsPuts, [{ connectionId: 'billing', body: {
-    expectedRevision: 4, label: 'billing', guide: 'Reports live under /v2.',
+    expectedRevision: 4, label: 'billing', guide: 'Reports live under /v2.', checkPath: '/v2/reports',
     api: {
       allowedHosts: ['billing.example.test'], pathPrefixes: ['/v2', '/v2/reports'], headerName: 'Authorization',
       headerValuePrefix: 'Bearer ', allowedMethods: ['GET', 'POST'],
@@ -22911,6 +22912,8 @@ test('Edit connection changes a custom API in place, and asks for the key again 
   const html = harness.app.innerHTML;
   assert.match(html, /billing is saved\. It sends its key somewhere new, so enter the key again\./);
   assert.match(html, /data-action="connection-account-key-input"/, 'the key editor opens to take the key again');
+  assert.match(html, /value="\/v2\/reports"[^>]*data-action="connection-account-check-path-input"/,
+    'the new key is checked at the address the person named');
   assert.doesNotMatch(html, /<h3>Edit connection<\/h3>/);
 });
 

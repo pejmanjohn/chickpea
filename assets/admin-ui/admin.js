@@ -10055,10 +10055,10 @@
       var account = saved && saved.account;
       var name = account && account.label || body.label;
       if (saved && saved.keyDropped && account) {
-        // Where the key goes changed, so the key it had is gone: ask for it here, as Set up does.
+        // Where the key goes changed, so the key it had is gone: ask for it here, as Set up does, at the address the person named.
         state.connectionKeyEditor = {
           accountId: account.id, revision: account.revision, credential: "", busy: false, error: "",
-          replacing: false, askPath: false, checkPath: ""
+          replacing: false, askPath: !!body.checkPath, checkPath: body.checkPath || ""
         };
         setAgentConnectionNotice(name + " is saved. It sends its key somewhere new, so enter the key again.", account.id);
       } else if (saved && saved.keyCheck === "works") {
