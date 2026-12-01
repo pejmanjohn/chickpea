@@ -96,11 +96,13 @@ async function withStubbedNetwork<T>(
 function requestTool(
   entries: Entry[] | (() => Promise<ConnectionAccess>),
   logs: ConnectionRequestLogEvent[] = [],
+  onCredentialRejected?: (connectionId: string) => Promise<string | undefined>,
 ) {
   const tool = createConnectionRequestTool({
     agentId: 'agent_support',
     resolveAccess: typeof entries === 'function' ? entries : async () => access(entries),
     log: (event) => logs.push(event),
+    ...(onCredentialRejected ? { onCredentialRejected } : {}),
   });
   return async (data: Record<string, unknown>): Promise<any> => {
     const parsed = v.parse(tool.input as v.GenericSchema, data);
@@ -379,4 +381,33 @@ test('the Google Workspace skill teaches connection_request, not curl', () => {
   assert.equal(google?.name, 'google-workspace');
   assert.doesNotMatch(google!.instructions, /\bcurl\b/);
   assert.match(google!.instructions, /`connection_request`/);
+});
+
+test('a 401 reports the connection once and carries the health note only when Chickpea acted on it', async () => {
+  const note = 'Asana rejected its saved key twice (HTTP 401), so Chickpea turned it off.';
+  for (const [status, answer, expected] of [
+    [401, note, note],
+    [401, undefined, undefined],
+    [401, 'throws', undefined],
+    [200, note, undefined],
+    [403, note, undefined],
+    [429, note, undefined],
+    [500, note, undefined],
+  ] as const) {
+    const reported: string[] = [];
+    const run = requestTool([ASANA_ENTRY], [], async (connectionId) => {
+      reported.push(connectionId);
+      if (answer === 'throws') throw new Error('health check broke');
+      return answer;
+    });
+    await withStubbedNetwork(
+      () => Response.json({ error: 'answer' }, { status }),
+      async () => {
+        const output = await run({ url: 'https://app.asana.com/api/1.0/users/me' });
+        assert.equal(output.status, status);
+        assert.equal(output.connectionHealth, expected, `${status} ${answer}`);
+        assert.deepEqual(reported, status === 401 ? ['conn_asana'] : [], `${status} ${answer}`);
+      },
+    );
+  }
 });

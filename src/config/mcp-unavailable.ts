@@ -1,7 +1,12 @@
 import type { FlueObservation, McpConnectionDefinition } from '@flue/runtime';
 import { ConnectionCredentialUnavailableError } from '../connections/errors.ts';
 import { opaqueId } from '../work/admission.ts';
-import { McpBlockedUrlError, McpConnectionChangedError, McpToolsListRefusedError } from './mcp-errors.ts';
+import {
+  McpBlockedUrlError,
+  McpConnectionChangedError,
+  McpCredentialRejectedError,
+  McpToolsListRefusedError,
+} from './mcp-errors.ts';
 
 export type McpUnavailableReason =
   | 'auth' | 'network' | 'timeout' | 'blocked_url' | 'policy_changed' | 'tools_list_refused' | 'http_error'
@@ -81,6 +86,7 @@ export function withMcpFailureCause(
 
 function thrownCause(error: unknown): Cause | undefined {
   if (error instanceof McpConnectionChangedError) return { reason: 'policy_changed' };
+  if (error instanceof McpCredentialRejectedError) return { reason: 'auth', status: 401 };
   if (error instanceof McpToolsListRefusedError) return { reason: 'tools_list_refused' };
   if (error instanceof ConnectionCredentialUnavailableError) return { reason: 'auth' };
   if (error instanceof McpBlockedUrlError) return { reason: 'blocked_url' };

@@ -1,8 +1,8 @@
 /**
  * The gauntlet target as a Worker. Every request goes to one Durable Object,
  * which runs the same Hono app as the in-process runner, so a legacy SSE
- * stream and the POSTs for it share memory, and the drift version survives
- * between requests. Deploy steps are in ../README.md.
+ * stream and the POSTs for it share memory, and the drift version and the
+ * revoked key survive between requests. Deploy steps are in ../README.md.
  */
 import { createGauntletTarget, type GauntletTarget, type TargetState } from './app.ts';
 
@@ -27,6 +27,8 @@ export class GauntletHost {
     const stored: TargetState = {
       driftVersion: async () => (await state.storage.get<1 | 2>('drift-version')) ?? 1,
       setDriftVersion: (version) => state.storage.put('drift-version', version),
+      keyRevoked: async () => (await state.storage.get<boolean>('key-revoked')) ?? false,
+      setKeyRevoked: (revoked) => state.storage.put('key-revoked', revoked),
     };
     this.target = createGauntletTarget(stored);
   }

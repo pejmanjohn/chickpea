@@ -20,6 +20,7 @@ import {
 } from '../src/config/meta-ads-policy.ts';
 import { sanitizeMetaAdsAccountHelperResponse } from '../src/config/meta-ads-response.ts';
 import { mcpOAuthSettingKeys } from '../src/config/mcp-oauth.ts';
+import { McpCredentialRejectedError } from '../src/config/mcp-errors.ts';
 import { createMcpGuardedFetch } from '../src/config/mcp-url.ts';
 import {
   mcpBearerEnvVar,
@@ -1161,4 +1162,103 @@ test('a required account MCP credential never falls back to anonymous access', a
   const result = await accountMcpRequest(t, { authMode: 'bearer', headerNames: [] });
   assert.ok('error' in result);
   assert.ok(result.error instanceof ConnectionCredentialUnavailableError);
+});
+
+/**
+ * Connect, as Flue does, to an account-backed runtime MCP server that answers
+ * every request 401, with `note` as what the health check returns.
+ */
+async function rejectedAccountMcp(
+  t: TestContext,
+  policy: Record<string, unknown> & { authMode: string; headerNames: string[] },
+  note: string | undefined,
+  status = 401,
+): Promise<{ error: unknown; reported: string[] }> {
+  const directory = mkdtempSync(join(tmpdir(), 'chickpea-account-mcp-401-key-'));
+  try {
+    return await withEnv({
+      SLACK_STATE_DB_PATH: join(directory, 'state.db'),
+      CHICKPEA_AUTH_DB_PATH: join(directory, 'auth.db'),
+    }, async () => {
+      const { getIdentityStore } = await import('../src/config/state-backend.ts');
+      const config = getConfigStore();
+      const identity = getIdentityStore();
+      const account = {
+        id: 'connection_test', workspaceId: 'T_TEST', providerId: 'test', label: 'Test MCP',
+        ownerKind: 'team', lifecycle: 'ready', secretRefId: 'connection_test',
+        policy: {
+          kind: 'mcp', url: 'https://mcp.example.com/mcp', transport: 'streamable-http',
+          discoveredTools: [{ name: 'search' }], allowedTools: ['search'], ...policy,
+        },
+      };
+      const binding = { agentId: 'agent_test', connectionAccountId: account.id, providerId: 'test', enabled: true, allowedCapabilities: [] };
+      t.mock.method(identity, 'getOrganization', async () => ({ id: 'org', slackTeamId: 'T_TEST' }));
+      t.mock.method(identity, 'getMembership', async () => ({ id: 'member', userId: 'user', organizationId: 'org', status: 'active' }));
+      t.mock.method(identity, 'getMembershipAccessOverlay', async () => null);
+      t.mock.method(identity, 'getUser', async () => ({ id: 'user', slackTeamId: 'T_TEST', slackUserId: 'U_TEST' }));
+      t.mock.method(identity, 'resolveSlackIdentity', async () => ({ user: { id: 'user' }, membership: { id: 'member' }, binding: { membershipId: 'member' } }));
+      t.mock.method(config, 'listConnectionAccounts', async () => [account]);
+      t.mock.method(config, 'listAgentConnectionBindings', async () => [binding]);
+      await saveConnectionAccountSecret(account.secretRefId, 'revoked-key-value');
+      const reported: string[] = [];
+      const [definition] = resolveRuntimePlanMcpConnections('agent_test', [{
+        id: account.id, url: 'https://mcp.example.com/mcp', transport: 'streamable-http',
+        authMode: policy.authMode as 'none' | 'bearer' | 'oauth',
+        headerNames: policy.headerNames.map((name) => name.toLowerCase()),
+        allowedTools: ['search'], optional: true,
+      }], undefined, { workspaceId: 'T_TEST', actorMembershipId: 'member' }, {
+        createGuardedFetch: () => (async () => Response.json(
+          { error: 'invalid_key', message: 'Send a valid key.' },
+          { status, headers: { 'www-authenticate': 'Bearer realm="test"' } },
+        )) as typeof fetch,
+        onCredentialRejected: async (connectionAccountId) => {
+          reported.push(connectionAccountId);
+          return note;
+        },
+      });
+      const error = await createMcpConnection(definition!).then(() => undefined, (failure: unknown) => failure);
+      return { error, reported };
+    });
+  } finally {
+    t.mock.restoreAll();
+    closeNodeStateStores();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+const HEALTH_NOTE = 'Test MCP rejected its saved key twice (HTTP 401), so Chickpea turned it off.';
+
+for (const [name, policy] of [
+  ['bearer', { authMode: 'bearer', headerNames: [] }],
+  ['header', { authMode: 'none', headerNames: ['x-api-key'], credentialHeaderName: 'x-api-key' }],
+] as const) {
+  test(`an MCP ${name} key the server rejects is reported, and Flue reads the health note when Chickpea acted`, async (t) => {
+    const acted = await rejectedAccountMcp(t, { ...policy, headerNames: [...policy.headerNames] }, HEALTH_NOTE);
+    assert.ok(acted.error instanceof McpCredentialRejectedError);
+    assert.equal((acted.error as Error).message, HEALTH_NOTE);
+    assert.deepEqual(acted.reported, ['connection_test']);
+
+    const recorded = await rejectedAccountMcp(t, { ...policy, headerNames: [...policy.headerNames] }, undefined);
+    assert.ok(recorded.error instanceof Error);
+    assert.ok(!(recorded.error instanceof McpCredentialRejectedError));
+    assert.notEqual((recorded.error as Error).message, HEALTH_NOTE);
+    assert.ok(recorded.reported.length >= 1);
+    assert.ok(recorded.reported.every((id) => id === 'connection_test'));
+  });
+}
+
+test('an MCP 401 for an optional header key is never reported as a rejected saved key', async (t) => {
+  const optional = await rejectedAccountMcp(t, {
+    authMode: 'none', headerNames: ['x-api-key'], credentialHeaderName: 'x-api-key', credentialOptional: true,
+  }, HEALTH_NOTE);
+  assert.deepEqual(optional.reported, []);
+  assert.ok(!(optional.error instanceof McpCredentialRejectedError));
+});
+
+test('an MCP 403 or 5xx for a saved key is never reported as a rejected key', async (t) => {
+  for (const status of [403, 500, 503]) {
+    const answered = await rejectedAccountMcp(t, { authMode: 'bearer', headerNames: [] }, HEALTH_NOTE, status);
+    assert.deepEqual(answered.reported, [], String(status));
+    assert.ok(!(answered.error instanceof McpCredentialRejectedError), String(status));
+  }
 });
