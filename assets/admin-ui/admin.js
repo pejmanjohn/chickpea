@@ -10016,13 +10016,13 @@
       field("connection-settings-prefix", "Token prefix", input("connection-settings-prefix", api.headerValuePrefix), "Use an empty prefix for headers such as X-API-Key.") +
       field("connection-settings-check-path", 'Address to check <span class="hint">(optional)</span>', input("connection-settings-check-path", editor.checkPath, ' placeholder="/v1/me"'), "A read endpoint the key can read, such as a list. Chickpea checks the saved key there, and checks the connection there from now on.") : "";
     var mcpFields = editor.mcp ? mcpKeyHeaderFieldsHtml("connection-settings-mcp", editor.mcp.header, editor.mcp.prefix) : "";
-    return '<div class="skill-form"><h3>Edit connection</h3><fieldset style="border:0;padding:0;margin:0;min-width:0;"' + off + '>' +
+    return '<fieldset style="border:0;padding:0;margin:0;min-width:0;"' + off + '><div class="skill-form"><h3>Edit connection</h3>' +
       field("connection-settings-label", "Name", '<input id="connection-settings-label" class="input" value="' + esc(editor.label) + '" data-action="connection-settings-label"' + off + '>') +
       apiFields + mcpFields +
       (api || editor.mcp ? '<p class="hint">Chickpea checks the saved key with new key settings before it saves them.</p>' : '') +
       field("connection-settings-guide", "Guide", '<textarea id="connection-settings-guide" class="textarea" rows="4" data-action="connection-settings-guide"' + off + '>' + esc(editor.guide) + '</textarea>', "Notes the Agent reads before it uses this connection, such as which endpoints to call. Never put a key here.") +
-      '</fieldset>' + (editor.error ? '<div class="err" role="alert">' + esc(editor.error) + '</div>' : '') +
-      '<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="connection-settings-cancel"' + off + '>Cancel</button><button type="button" class="btn btn-primary btn-sm" data-action="connection-settings-save"' + off + '>' + (editor.busy ? 'Saving&hellip;' : 'Save') + '</button></div></div>';
+      (editor.error ? '<div class="err" role="alert">' + esc(editor.error) + '</div>' : '') +
+      '<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="connection-settings-cancel"' + off + '>Cancel</button><button type="button" class="btn btn-primary btn-sm" data-action="connection-settings-save"' + off + '>' + (editor.busy ? 'Saving&hellip;' : 'Save') + '</button></div></div></fieldset>';
   }
 
   function saveConnectionSettings() {
