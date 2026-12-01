@@ -109,6 +109,10 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'operationsTotal',
   'methodCounts',
   'tagCounts',
+  // U4c: an MCP server's key header and prefix, and its auth on update_connection.
+  'mcpKeyHeader',
+  'mcpKeyPrefix',
+  'mcpAuth',
 ];
 
 /** The first next-only name `text` mentions, if any. */

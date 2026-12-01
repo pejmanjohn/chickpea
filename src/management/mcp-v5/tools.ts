@@ -484,7 +484,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   update_connection: tool({
     title: 'Update a connection',
-    description: 'Change a custom API or MCP connection\'s name, hosts, paths, methods, key header or prefix, server URL, OAuth scope, tools, read marks or guide; a catalog service\'s read marks only. Send get_agent\'s version; it saves at once. New hosts, paths, URL or OAuth scope delete the saved key or sign-in; the result links to enter it again. A new header or prefix keeps the key, checked first. Tell the person.',
+    description: 'Change a custom connection\'s name, hosts, paths, methods, key header or prefix, server URL, transport, auth, OAuth scope, tools, read marks or guide; a catalog service\'s read marks only. Send get_agent\'s version; it saves at once. New hosts, paths, URL, auth or scope delete the saved key or sign-in; the result links to enter it again. A new header, prefix or transport keeps the key, checked first. Tell the person.',
     input: schemas.updateConnectionInput,
     output: schemas.changeResultOutput,
     // A new MCP server URL is asked for its tools.

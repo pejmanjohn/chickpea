@@ -147,9 +147,9 @@ const SETUP_FAILED: Text = {
  * typed again. A rate limit or a server error says nothing about either.
  */
 const KEY_SAVED_NEXT: Partial<Record<ConnectionReasonCode, (kind: 'api' | 'mcp') => string | undefined>> = {
-  key_rejected: (kind) => kind === 'api'
-    ? `If headerName or headerValuePrefix may be wrong, check them against the service's docs and fix them with update_connection: Chickpea checks the saved key again, and the connection is ready once it works, with nothing typed again. If the key itself is wrong, the person can try another key on the setup page they have open.`
-    : undefined,
+  key_rejected: (kind) => `${kind === 'api'
+    ? 'If headerName or headerValuePrefix may be wrong, check them against the service\'s docs and fix them with update_connection'
+    : 'If the key\'s header, prefix or transport may be wrong, check them against the service\'s docs and fix them with update_connection\'s mcpKeyHeader, mcpKeyPrefix or mcpTransport'}: Chickpea checks the saved key again, and the connection is ready once it works, with nothing typed again. If the key itself is wrong, the person can try another key on the setup page they have open.`,
   not_permitted: (kind) => kind === 'api'
     ? `Tell the person which permission or role the key needs, from the service's docs. ${AGAIN} with a key that has it. If the address Chickpea checked may be wrong, update_connection with checkPath checks the saved key at a read endpoint instead.`
     : undefined,

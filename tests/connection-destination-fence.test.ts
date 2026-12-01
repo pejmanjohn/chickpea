@@ -30,7 +30,7 @@ import { ConnectionAccountService } from '../src/connections/store.ts';
 import { connectionSetupBinding, type AgentConnectionEntry } from '../src/management/agent-connections.ts';
 import { ConnectionDestinationChangedError, saveKeyWhereChecked } from '../src/management/checked-key-write.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
-import { FROZEN_MCP_SURFACE, type McpSurface } from '../src/management/mcp-v5/surface.ts';
+import { FROZEN_MCP_SURFACE, nextOnlyNameIn, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import { checkedKeyShapes, checkSavedKey } from '../src/management/saved-key-check.ts';
 import { createManagementSetupRoutes } from '../src/management/setup-routes.ts';
 import { withConnectionNetwork, type StubbedRequest } from './helpers/connection-network.ts';
@@ -194,7 +194,7 @@ async function harness(t: TestContext, suffix: string, discoverMcp?: (input: Mcp
       authenticatePrincipal: async () => ({ ...principal, authenticatorKind: 'better_auth' }),
       deliverReceipt: async () => ({ deliveryRef: 'mcp:receipt' }),
       connectionCheck: { cloudflare: true },
-      ...(stores.discoverMcp ? { discoverMcp: stores.discoverMcp, identifyMcp: async () => undefined } : {}),
+      ...(stores.discoverMcp ?? discoverMcp ? { discoverMcp: stores.discoverMcp ?? discoverMcp!, identifyMcp: async () => undefined } : {}),
     });
     const claimed = await app.request(`http://localhost/setup/${setup.setupToken}/exchange`, {
       method: 'POST',
@@ -202,7 +202,8 @@ async function harness(t: TestContext, suffix: string, discoverMcp?: (input: Mcp
       body: JSON.stringify({ capability: new URL(setup.url).hash.slice('#setup='.length) }),
     });
     assert.equal(claimed.status, 200, await claimed.clone().text());
-    return (credential: string, field = 'credential') => app.request(`http://localhost/setup/${setup.setupToken}/complete`, {
+    const field = (await f.management.getSetup(setup.setupToken))?.target.formFields?.[0] ?? 'credential';
+    return (credential: string) => app.request(`http://localhost/setup/${setup.setupToken}/complete`, {
       method: 'POST',
       headers: { origin: 'http://localhost', cookie: claimed.headers.get('set-cookie')!, 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ [field]: credential }).toString(),
@@ -547,6 +548,106 @@ test('a saved key is never sent for a connection the actor may not change', asyn
   assert.deepEqual(result, { writes: [write], notes: [] }, 'the write goes on to the gate that refuses it');
 });
 
+/** A custom MCP server added over the MCP door with `custom`'s key fields, the person's key typed on its setup page. */
+async function mcpConnected(h: Awaited<ReturnType<typeof harness>>, custom: Record<string, unknown>) {
+  const added = structured(await h.call('connect_service', {
+    agentId: AGENT, custom: { kind: 'mcp', name: 'Tracker', url: 'https://mcp.tracker.example/mcp', ...custom },
+    version: await h.version(), idempotencyKey: 'tracker',
+  }));
+  const page = await (await h.openSetup(added.setup))(KEY);
+  const accountId = (await h.f.config.listConnectionAccounts(h.workspaceId)).find(({ label }) => label === 'Tracker')!.id;
+  return { page, accountId };
+}
+
+test('next\'s mcpKeyHeader and mcpKeyPrefix send an MCP key the way the server wants it', async (t) => {
+  const h = await harness(t, 'mcp-key-fields', trackerServer('Authorization', `Token ${KEY}`));
+  const { page, accountId } = await mcpConnected(h, { mcpKeyHeader: 'Authorization', mcpKeyPrefix: 'Token ' });
+  assert.equal(page.status, 303, await page.clone().text());
+  const ready = await h.account(accountId);
+  assert.equal(ready.lifecycle, 'ready');
+  assert.deepEqual(ready.policy.kind === 'mcp'
+    ? [ready.policy.authMode, ready.policy.headerNames, ready.policy.credentialHeaderName, ready.policy.credentialValuePrefix] : [],
+  ['none', ['Authorization'], 'Authorization', 'Token ']);
+  const row = (structured(await h.call('get_agent', { agentId: AGENT })).connections as Array<Record<string, any>>)[0]!;
+  assert.deepEqual([row.custom.headerName, row.custom.headerValuePrefix], ['Authorization', 'Token ']);
+
+  const frozen = await h.as(FROZEN_MCP_SURFACE)('connect_service', {
+    agentId: AGENT, custom: { kind: 'mcp', name: 'Other', url: 'https://mcp.other.example/mcp', mcpKeyHeader: 'X-Api-Key' },
+    version: await h.version(), idempotencyKey: 'frozen',
+  });
+  assert.equal(frozen.isError, true, 'the frozen surface takes no mcpKeyHeader');
+  const keyLike = await h.call('connect_service', {
+    agentId: AGENT, custom: { kind: 'mcp', name: 'Third', url: 'https://mcp.third.example/mcp', mcpKeyPrefix: ['sk', 'abcdefghij', 'klmnop'].join('_') },
+    version: await h.version(), idempotencyKey: 'key-like',
+  });
+  assert.match(errorOf(keyLike).message, /mcpKeyPrefix must be the short text before the key/);
+
+  // The 1.0.0 fields still refuse the prefix; only next can point at the fields that send it.
+  const old = { kind: 'mcp', name: 'Fourth', url: 'https://mcp.fourth.example/mcp', headerValuePrefix: 'Token ' };
+  const onNext = errorOf(await h.call('connect_service', { agentId: AGENT, custom: old, version: await h.version(), idempotencyKey: 'old-next' }));
+  assert.match(onNext.nextStep, /^Send mcpKeyHeader and mcpKeyPrefix in place of headerName and headerValuePrefix/);
+  const onFrozen = errorOf(await h.as(FROZEN_MCP_SURFACE)('connect_service', {
+    agentId: AGENT, custom: old, version: await h.version(), idempotencyKey: 'old-frozen',
+  }));
+  assert.equal(nextOnlyNameIn(JSON.stringify(onFrozen)), undefined, 'the frozen surface names no field it lacks');
+  assert.match(onFrozen.nextStep, /tell the person Chickpea cannot send that prefix/);
+});
+
+test('update_connection fixes a wrong MCP header guess with the key typed once, and a transport change keeps it', async (t) => {
+  const h = await harness(t, 'mcp-wrong-header', trackerServer('X-Api-Key', KEY));
+  const { page, accountId } = await mcpConnected(h, {});
+  assert.equal(page.status, 422, 'the guess sent the key as a bearer token');
+  assert.equal((await h.account(accountId)).lifecycle, 'pending');
+  const connectionId = (structured(await h.call('get_agent', { agentId: AGENT })).connections as Array<{ connectionId: string }>)[0]!.connectionId;
+
+  const fixed = structured(await h.call('update_connection', {
+    agentId: AGENT, connectionId, version: await h.version(), changes: { mcpKeyHeader: 'X-Api-Key' }, idempotencyKey: 'header',
+  }));
+  assert.deepEqual([fixed.status, fixed.warnings], ['done', ['Tracker\'s saved key works with these settings, so it is ready now.']]);
+  assert.equal((await h.account(accountId)).lifecycle, 'ready');
+  assert.equal(await h.savedKey(accountId), KEY, 'the key typed once');
+
+  const moved = structured(await h.call('update_connection', {
+    agentId: AGENT, connectionId, version: await h.version(), changes: { mcpTransport: 'sse' }, idempotencyKey: 'transport',
+  }));
+  assert.equal(moved.status, 'done');
+  const sse = await h.account(accountId);
+  assert.deepEqual([sse.lifecycle, sse.policy.kind === 'mcp' && sse.policy.transport], ['ready', 'sse']);
+  assert.equal(await h.savedKey(accountId), KEY);
+
+  const signIn = structured(await h.call('update_connection', {
+    agentId: AGENT, connectionId, version: await h.version(), changes: { mcpAuth: 'sign_in' }, idempotencyKey: 'sign-in',
+  }));
+  assert.equal(signIn.status, 'needs_setup');
+  assert.equal(await h.savedKey(accountId), undefined, 'a sign-in never inherits a key');
+  const refused = await h.call('update_connection', {
+    agentId: AGENT, connectionId, version: await h.version(), changes: { mcpAuth: 'none', mcpKeyHeader: 'X-Api-Key' }, idempotencyKey: 'mixed',
+  });
+  assert.match(errorOf(refused).message, /mcpKeyHeader and mcpKeyPrefix go with mcpAuth key/);
+  // Defect caught: a scope sent beside a switch to a key was dropped without a word.
+  const scoped = await h.call('update_connection', {
+    agentId: AGENT, connectionId, version: await h.version(), changes: { mcpAuth: 'key', oauthScope: 'read' }, idempotencyKey: 'scoped-key',
+  });
+  assert.equal(errorOf(scoped).message, 'oauthScope goes with mcpAuth sign_in.');
+  const policy = (await h.account(accountId)).policy;
+  assert.equal(policy.kind === 'mcp' && policy.authMode, 'oauth', 'nothing changed');
+});
+
+// update_connection's mcpTransport says so: a sign-in is never checked again under a new transport, so it is signed out.
+test('a transport change signs a sign-in out and links to sign in again', async (t) => {
+  const h = await harness(t, 'mcp-sign-in-transport');
+  const signer = await h.connect('signer', {
+    kind: 'mcp', url: 'https://mcp.signer.example/mcp', transport: 'streamable-http', authMode: 'oauth',
+    headerNames: [], discoveredTools: [{ name: 'search' }], allowedTools: ['search'], oauthScope: 'read',
+  }, 'signed-in');
+  assert.equal((await h.account(signer.id)).lifecycle, 'ready');
+  const moved = structured(await h.call('update_connection', {
+    agentId: AGENT, connectionId: 'signer', version: await h.version(), changes: { mcpTransport: 'sse' }, idempotencyKey: 'sse',
+  }));
+  assert.deepEqual([moved.status, moved.summary], ['needs_setup', 'Saved the connection. Open the link to sign it in.']);
+  assert.equal((await h.account(signer.id)).lifecycle, 'pending');
+});
+
 // Review round 1: a ready connection whose check can't show its key works either way, such as a bare prefix
 // that answers 404 to any key, was refused a header fix with no way out from Slack.
 test('a header fix on a working connection whose check proves nothing either way applies, and the key stays in use', async (t) => {
@@ -596,6 +697,42 @@ test('a connection whose saved key is not in use says so, and why, where Slack r
   const status = snapshot.agents.find(({ id }) => id === AGENT)!.connectionStatus[0]!;
   assert.deepEqual([status.lifecycleStatus, status.statusText],
     ['pending', 'Key saved, but not working yet. reports.example.com rejected this key.']);
+});
+
+// Defect caught: mcpKeyHeader Host kept a working key and sent it as the request's Host, under the name its prefix spelled.
+test('a key header is never one HTTP or the MCP transport sets, so a saved key is not sent in it', async (t) => {
+  const sent: Array<Record<string, string>> = [];
+  const tracker = trackerServer('X-Api-Key', KEY);
+  const h = await harness(t, 'mcp-owned-header', async (input) => {
+    sent.push({ ...input.headers });
+    return tracker(input);
+  });
+  const { accountId } = await mcpConnected(h, { mcpKeyHeader: 'X-Api-Key' });
+  const connectionId = (structured(await h.call('get_agent', { agentId: AGENT })).connections as Array<{ connectionId: string }>)[0]!.connectionId;
+  sent.length = 0;
+  const owned: Array<Record<string, string>> = [
+    { mcpKeyHeader: 'Host', mcpKeyPrefix: 'other.example:' },
+    { mcpKeyHeader: 'host' },
+    { mcpKeyHeader: 'Content-Length' },
+    { mcpKeyHeader: 'Transfer-Encoding' },
+    { mcpKeyHeader: 'Mcp-Session-Id' },
+  ];
+  for (const changes of owned) {
+    const refused = await h.call('update_connection', {
+      agentId: AGENT, connectionId, version: await h.version(), changes, idempotencyKey: `owned-${JSON.stringify(changes)}`,
+    });
+    assert.match(errorOf(refused).nextStep, /HTTP or the MCP transport sets that header itself/, JSON.stringify(changes));
+  }
+  assert.deepEqual(sent, [], 'the saved key went nowhere');
+  const kept = await h.account(accountId);
+  assert.deepEqual([kept.lifecycle, kept.policy.kind === 'mcp' && kept.policy.credentialHeaderName], ['ready', 'X-Api-Key']);
+  assert.equal(await h.savedKey(accountId), KEY);
+
+  const added = await h.call('connect_service', {
+    agentId: AGENT, custom: { kind: 'mcp', name: 'Other', url: 'https://mcp.other.example/mcp', mcpKeyHeader: 'Host' },
+    version: await h.version(), idempotencyKey: 'owned-connect',
+  });
+  assert.match(errorOf(added).nextStep, /HTTP or the MCP transport sets that header itself/);
 });
 
 /**
@@ -707,7 +844,7 @@ test('a setup-page key for a server whose key is optional is not saved when the 
     discoverMcp: trackerServer('x-api-key', KEY),
   });
   config.afterNextAccountWrite(() => moveConnection(h, notes.id, elsewhere));
-  const page = await submit(KEY, 'header:X-Api-Key');
+  const page = await submit(KEY);
   assert.equal(page.status, 422, 'the link went stale: its connection changed');
   assert.deepEqual(written, [], 'the key never reached the slot');
   const moved = await h.account(notes.id);

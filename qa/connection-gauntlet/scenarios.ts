@@ -376,7 +376,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'mcp-wrong-header-fixed', title: 'MCP, wrong header guess fixed without re-typing', kind: 'mcp', path: '/mcp/x-api-key', transport: 'streamable-http',
     auth: { kind: 'header', header: 'x-api-key', key }, inspect: 'wrong_header',
     expected: WRONG_HEADER,
-    today: { admin: 'unsupported', slack: 'pass', mcp: 'partial' },
+    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
   },
 
   // inspect_connection: what is at a URL, before anyone is asked for a key.

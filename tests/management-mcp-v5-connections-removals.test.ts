@@ -472,6 +472,7 @@ test('custom connect_service refuses the other kind\'s fields, a prefix it would
   }
   const tokenPrefix = errorOf(await connect({ ...mcp, headerValuePrefix: 'Token ' }), 'invalid_input');
   assert.match(tokenPrefix.message, /cannot send "Token" before it\.$/);
+  assert.match(tokenPrefix.nextStep, /mcpKeyPrefix takes any short text before the key/, 'next names the fields that send it');
   errorOf(await connect({ ...mcp, headerName: 'X-Api-Key', headerValuePrefix: 'Bearer ' }), 'invalid_input');
   errorOf(await connect({ ...mcp, auth: 'none', headerValuePrefix: 'Bearer ' }), 'invalid_input');
   errorOf(await connect(mcp, { checkPath: '/v1/me' }), 'invalid_input');

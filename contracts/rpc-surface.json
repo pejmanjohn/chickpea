@@ -10937,6 +10937,7 @@
             "\"oauth\""
           ]
         },
+        "credentialValuePrefix?": "string",
         "displayName": "string",
         "enabled": "boolean",
         "guide?": "string",

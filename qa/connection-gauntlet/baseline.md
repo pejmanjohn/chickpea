@@ -6,8 +6,8 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 |---|---|---|---|---|---|---|
 | admin | 12 | 8 | 6 | 27 | 0 | 5 |
 | slack | 38 | 5 | 8 | 5 | 0 | 2 |
-| mcp | 43 | 5 | 5 | 5 | 0 | 0 |
-| all | 93 | 18 | 19 | 37 | 0 | 7 |
+| mcp | 44 | 4 | 5 | 5 | 0 | 0 |
+| all | 94 | 17 | 19 | 37 | 0 | 7 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -118,7 +118,7 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | rest-wrong-header-fixed | mcp | pass | connected | fixed_without_retyping | Guess: "Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example rejected this key. Check that you copied the whole key, then try again." Fix: "Saved the connection. Gauntlet's saved key works with these settings, so it is ready now." |
 | mcp-wrong-header-fixed | admin | unsupported | unsupported | - | Admin's custom MCP form has no header field; only OAuth, Bearer token or None (assets/admin-ui/admin.js). |
 | mcp-wrong-header-fixed | slack | pass | connected | fixed_without_retyping | Guess: "(Add key form: pending, key_rejected.)" Fix: "(apply_workspace_changes: the saved key works with these settings.)" |
-| mcp-wrong-header-fixed | mcp | partial | saved_pending | still_pending | Guess: "Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example rejected this key. Check that you copied the whole key, then try again." Fix: "Chickpea did not accept that request." |
+| mcp-wrong-header-fixed | mcp | pass | connected | fixed_without_retyping | Guess: "Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example rejected this key. Check that you copied the whole key, then try again." Fix: "Saved the connection. Gauntlet's saved key works with these settings, so it is ready now." |
 | inspect-mcp-open | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
 | inspect-mcp-open | slack | pass | inspected | mcp/streamable-http/none | (inspect_connection: mcp/streamable-http/none. 2 tools listed without a key.) |
 | inspect-mcp-open | mcp | pass | inspected | mcp/streamable-http/none | (inspect_connection: mcp/streamable-http/none. 2 tools listed without a key.) |
