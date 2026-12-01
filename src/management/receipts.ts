@@ -511,6 +511,8 @@ export interface SetupWakeRequest {
   threadTs: string;
   wake: ManagementSetupWake;
   notice: string;
+  /** Set when the person's approval of the Agent's change, not a finished setup, starts the wake (SlackSetupWake). */
+  startedBy?: 'approval';
 }
 
 function setupWakeRequest(record: ManagementReceiptOutboxRecord): SetupWakeRequest | undefined {

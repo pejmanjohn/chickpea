@@ -310,6 +310,13 @@ export interface SlackSetupWake {
   setupOperationId: string;
   /** The notice the setup would have posted, shown if the wake fails before it replies. */
   notice: string;
+  /**
+   * 'approval' when the person's approval of the Agent's change started the
+   * wake rather than a finished setup. The turn then runs with the
+   * approver's own authority, as their click would
+   * (personRequestTextSource), never with the approval itself.
+   */
+  startedBy?: 'approval';
 }
 
 export interface SlackTurnEdit {

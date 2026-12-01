@@ -479,6 +479,24 @@ test('an Agent\'s ask, a click and a reaction are never judged', async () => {
   }
 });
 
+test('Chickpea\'s note that starts the turn after an approval never approves the next change set, whatever it says', async () => {
+  const { f, turn, proposeArchive, model, typed, pendingStatus } = await setup('typed-after-approval');
+  try {
+    const proposalId = await proposeArchive();
+    const { judge, calls } = model('{"approval":"approve"}');
+    for (const text of ['Approve.', 'Chickpea note, not typed by Owner: Owner approved the change you proposed, and Chickpea applied it.']) {
+      const note = turn(text, undefined, {
+        setupWake: { setupOperationId: 'changeset_earlier.approved', notice: 'Reply here and I’ll carry on.', startedBy: 'approval' },
+      });
+      assert.equal(await typed(note, judge), undefined, text);
+    }
+    assert.equal(calls.length, 0, 'the judge never reads it');
+    assert.equal(await pendingStatus(proposalId), 'pending', 'the next change set still waits for the person');
+  } finally {
+    f.close();
+  }
+});
+
 test('with no change set waiting, a typed "yes" is never judged', async () => {
   const { f, turn, model, typed } = await setup('typed-nothing-waiting');
   try {

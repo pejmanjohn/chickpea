@@ -160,6 +160,12 @@ export interface TurnExecutionPorts {
    */
   managementApproval?: RunTurnOptions['managementApproval'];
   invokeManagementApproval?: RunTurnOptions['invokeManagementApproval'];
+  /**
+   * Queues the turn that carries on after an approval changed the Agent's
+   * connections, into this thread's queue like an ask; absent, the
+   * approval's receipt stands alone.
+   */
+  admitSetupWake?: RunTurnOptions['admitSetupWake'];
   /** Where observed activity for this turn lands; the module default otherwise. */
   statusRegistry?: SlackStatusRegistry;
   telemetry: ProductTelemetryCapture;
@@ -542,6 +548,7 @@ export async function executeTurnJob(
       ...(ports.invokeManagementApproval
         ? { invokeManagementApproval: ports.invokeManagementApproval }
         : {}),
+      ...(ports.admitSetupWake ? { admitSetupWake: ports.admitSetupWake } : {}),
       ...(ports.statusRegistry ? { statusRegistry: ports.statusRegistry } : {}),
       ...(runtimePlanDecision ? { runtimePlanDecision } : {}),
       ...(options.agentWake ? { admissionAgentWake: options.agentWake } : {}),

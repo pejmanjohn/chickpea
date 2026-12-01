@@ -21,9 +21,12 @@ import {
 import { conversationThreadTs, slackConversationKind } from '../slack/thread-key.ts';
 import type { SlackLatestAgentTurnQuery } from '../slack/turn-jobs.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
+import { API_CLIENT_FIELDS, MCP_CLIENT_FIELDS } from './agent-connections.ts';
+import { approvedNewKeyedApiConnections } from './connection-approval.ts';
 import type { ManagementStore } from './store.ts';
-import { agentWelcomeInGroupDm } from './receipts.ts';
+import { agentWelcomeInGroupDm, type SetupWakeRequest } from './receipts.ts';
 import { slackManagementOrigin, WorkspaceManagementService } from './service.ts';
+import { approvalWakeNote, type ApprovalConnectionNext, type ApprovalConnectionStep } from './setup-wake.ts';
 import {
   resolveSlackManagementActor,
   type SlackManagementSignal,
@@ -57,8 +60,24 @@ export interface SlackManagementApprovalDependencies {
 }
 
 export type HostSlackManagementApprovalResult =
-  | { kind: 'message'; text: string }
+  | { kind: 'message'; text: string; continuation?: SlackApprovalContinuation }
   | { kind: 'agent_welcome_queued'; outboxId: string };
+
+/**
+ * The Agent's next turn after an approval that added or changed its own
+ * connections: Chickpea wakes it in this thread, as the person who
+ * approved, to test them or take the next setup step. The approval's
+ * executor queues `wake` (admitSetupWake) and posts `text` instead of the
+ * result's own text only once the wake is queued; a wake that is refused
+ * leaves the receipt as it was.
+ */
+export interface SlackApprovalContinuation {
+  wake: SetupWakeRequest;
+  /** The receipt without what the woken turn takes over: testing a pasted key, and its setup link. */
+  text: string;
+  /** Every Add key row the approval issued asks for a key the person already pasted, which the woken turn saves. */
+  withholdKeyCard: boolean;
+}
 
 /**
  * One Slack approval, applied by the state owner. A thread runner holds no
@@ -288,12 +307,23 @@ export async function executeHostSlackManagementApproval(input: {
     }).catch(() => {
       console.warn('[chickpea:management] deferred Agent thread handoff failed');
     });
+    const pastedKey = (asked: readonly string[]) =>
+      input.dependencies.service.approvedProposalHoldsKey(actor, input.proposalId, asked);
     return formatHostSlackManagementReceipt({
       result,
       turn: input.turn,
       proposalId: input.proposalId,
       actorMembershipId: actor.membershipId,
-      pastedKey: (asked) => input.dependencies.service.approvedProposalHoldsKey(actor, input.proposalId, asked),
+      pastedKey,
+      continuation: (deferredSetup) => approvalContinuation({
+        turn: input.turn,
+        assignment: input.assignment,
+        proposalId: input.proposalId,
+        deferredSetup,
+        pastedKey,
+        identity: input.dependencies.identity,
+        management: input.dependencies.management,
+      }),
       config: input.dependencies.config,
       management: input.dependencies.management,
       ...(input.presentationRunId ? { presentationRunId: input.presentationRunId } : {}),
@@ -391,6 +421,8 @@ async function formatHostSlackManagementReceipt(input: {
   actorMembershipId: string;
   /** Whether the message that proposed the change set holds a key, for a connection not in `asked`, that the person's next message can have tested. */
   pastedKey: (asked: readonly string[]) => Promise<boolean>;
+  /** The Agent's next turn, when the approved change set added or changed its connections. */
+  continuation?: (deferredSetup: readonly ManagementDeferredSetup[]) => Promise<ApprovalContinuationPlan | undefined>;
   config: Pick<ConfigStore, 'getAgent'>;
   management: Pick<ManagementStore, 'putOutbox'> & {
     getChangeSetProposal?: ManagementStore['getChangeSetProposal'];
@@ -409,18 +441,21 @@ async function formatHostSlackManagementReceipt(input: {
     code === 'removal_incomplete' && instruction ? [escapeSlackControlCharacters(instruction)] : []);
   const codes = attention.flatMap(({ code }) => code && code !== 'removal_incomplete' ? [code] : []);
   const deferredSetup = result.deferredSetup ?? [];
-  const message = (text: string, details: readonly string[] = []): HostSlackManagementApprovalResult => {
+  /** The receipt's text; a link for a connection in `pasted` is left to the woken turn, which saves its pasted key. */
+  const receiptText = (text: string, details: readonly string[], pasted: ReadonlySet<string> = new Set()): string => {
     const lines = [
       ...details,
       ...deferredSetup.flatMap((setup) => setup.kind === 'not_issued'
         ? [`Issue: ${escapeSlackControlCharacters(setup.code)}`]
         : []),
-      ...deferredSetup.flatMap((setup) => setup.kind === 'issued'
+      ...deferredSetup.flatMap((setup) => setup.kind === 'issued' && !pasted.has(setup.connectionId ?? '')
         ? [renderSlackMarkdownActionLink(slackActionLink(setup.setupUrl, `Connect ${setup.label}`))]
         : []),
     ];
-    return { kind: 'message', text: lines.length > 0 ? `${text}\n\n${lines.join('\n')}` : text };
+    return lines.length > 0 ? `${text}\n\n${lines.join('\n')}` : text;
   };
+  const message = (text: string, details: readonly string[] = []): HostSlackManagementApprovalResult =>
+    ({ kind: 'message', text: receiptText(text, details) });
   if (applied.length === 0) {
     if (incomplete.length > 0) {
       return message(incomplete.join('\n'), issueSentences(codes));
@@ -503,12 +538,166 @@ async function formatHostSlackManagementReceipt(input: {
     : `Applied some approved changes, but ${attention.length} ${
       attention.length === 1 ? 'item needs' : 'items need'
     } attention.`;
-  return message(receipt, [
-    ...incomplete,
-    ...issueSentences(codes),
-    ...warnings.map(escapeSlackControlCharacters),
-    ...(await input.pastedKey(askedConnections(deferredSetup)).catch(() => false) ? [TEST_PASTED_KEY] : []),
+  const details = [...incomplete, ...issueSentences(codes), ...warnings.map(escapeSlackControlCharacters)];
+  const [pastedKey, continued] = await Promise.all([
+    input.pastedKey(askedConnections(deferredSetup)).catch(() => false),
+    input.continuation?.(deferredSetup).catch(() => {
+      console.warn('[chickpea:management] approval continuation unavailable; the receipt stands alone');
+      return undefined;
+    }),
   ]);
+  const text = receiptText(receipt, pastedKey ? [...details, TEST_PASTED_KEY] : details);
+  if (!continued) return { kind: 'message', text };
+  const formSetups = deferredSetup.filter((setup) => setup.kind === 'form');
+  return {
+    kind: 'message',
+    text,
+    continuation: {
+      wake: continued.wake,
+      text: receiptText(receipt, details, continued.pasted),
+      withholdKeyCard: formSetups.length > 0 &&
+        formSetups.every(({ connectionId }) => connectionId !== undefined && continued.pasted.has(connectionId)),
+    },
+  };
+}
+
+/** The Agent's next turn after an approval, and the connections whose pasted key it saves. */
+interface ApprovalContinuationPlan {
+  wake: SetupWakeRequest;
+  pasted: ReadonlySet<string>;
+}
+
+/**
+ * The turn that carries on after the person approved a change set that
+ * added or changed connections of the Agent in this thread: one per
+ * approval, in this thread, as the person, from Chickpea's note
+ * (approvalWakeNote). Undefined when the approval needs nothing more than
+ * its receipt: it changed no connection of this Agent, or only removed,
+ * renamed or re-described them.
+ */
+async function approvalContinuation(input: {
+  turn: NormalizedSlackTurn;
+  assignment: ResolvedAssignment;
+  proposalId: string;
+  deferredSetup: readonly ManagementDeferredSetup[];
+  pastedKey: (asked: readonly string[]) => Promise<boolean>;
+  identity: Pick<IdentityStore, 'resolveSlackIdentity'>;
+  management: SlackManagementApprovalDependencies['management'];
+}): Promise<ApprovalContinuationPlan | undefined> {
+  const { turn, assignment } = input;
+  const proposal = await input.management.getChangeSetProposal?.(input.proposalId);
+  if (!proposal) return undefined;
+  const agentId = assignment.agent.id;
+  const changed = approvedConnectionChanges(proposal, agentId);
+  if (changed.length === 0) return undefined;
+  // Each candidate is checked alone: the others count as asked, so only its own key is read.
+  const candidates = approvedNewKeyedApiConnections(proposal)
+    .filter((connection) => connection.agentId === agentId)
+    .map(({ connectionId }) => connectionId);
+  const pasted = new Set<string>();
+  for (const connectionId of candidates) {
+    if (await input.pastedKey(candidates.filter((other) => other !== connectionId))) pasted.add(connectionId);
+  }
+  const steps = changed.map(({ connectionId, connector, mcp, next }): ApprovalConnectionStep => ({
+    connector,
+    mcp,
+    next: pasted.has(connectionId) ? { kind: 'pasted_key' } : withAsked(next, input.deferredSetup, connectionId),
+  }));
+  const person = (await input.identity.resolveSlackIdentity(turn.workspaceId, turn.userId).catch(() => undefined))
+    ?.user.displayName;
+  return {
+    pasted,
+    wake: {
+      setupOperationId: `${input.proposalId}.approved`,
+      workspaceId: turn.workspaceId,
+      channelId: turn.channelId,
+      threadTs: conversationThreadTs(turn, assignment.runtimeContract),
+      wake: {
+        agentId,
+        slackUserId: turn.userId,
+        conversationKind: slackConversationKind(turn),
+        note: approvalWakeNote({ person: person ?? 'The person', steps }),
+      },
+      notice: pasted.size > 0 ? TEST_PASTED_KEY : CARRY_ON,
+      startedBy: 'approval',
+    },
+  };
+}
+
+/** How the approval's receipt already asked for a connection's key or sign-in. */
+function withAsked(
+  next: ApprovalConnectionNext,
+  deferredSetup: readonly ManagementDeferredSetup[],
+  connectionId: string,
+): ApprovalConnectionNext {
+  if (next.kind !== 'key' && next.kind !== 'sign_in') return next;
+  const asked = deferredSetup.find((setup) => setup.kind !== 'not_issued' && setup.connectionId === connectionId);
+  if (!asked) return next;
+  return next.kind === 'key'
+    ? { kind: 'key', asked: asked.kind === 'form' ? 'form' : 'link' }
+    : { kind: 'sign_in', asked: 'link' };
+}
+
+const DESCRIPTIVE_FIELDS: ReadonlySet<string> = new Set(['id', 'displayName', 'guide', 'presetId']);
+
+/** The fields that decide where a connection reaches and how it signs in; a name or guide is neither. */
+const REACH_FIELDS = {
+  apiConnections: API_CLIENT_FIELDS.filter((field) => !DESCRIPTIVE_FIELDS.has(field)),
+  mcpServers: MCP_CLIENT_FIELDS.filter((field) => !DESCRIPTIVE_FIELDS.has(field)),
+};
+
+/**
+ * The connections an applied change set wrote to this Agent that are new to
+ * it or now reach elsewhere or sign in differently, with what each needs
+ * before it works: a new keyed connection its key, a new signed-in one its
+ * sign-in, and the rest a test.
+ */
+function approvedConnectionChanges(
+  proposal: ManagementChangeSetProposalRecord,
+  agentId: string,
+): Array<{ connectionId: string; connector: string; mcp: boolean; next: ApprovalConnectionNext }> {
+  if (proposal.status !== 'completed') return [];
+  return proposal.operations.flatMap((operation) => {
+    if (operation.kind !== 'update_agent' || operation.agentId !== agentId) return [];
+    const outcome = proposal.result?.outcomes.find(({ itemId }) => itemId === operation.itemId);
+    const change = proposal.preview.changes.find(({ itemId }) => itemId === operation.itemId);
+    if (outcome?.disposition !== 'applied') return [];
+    return (['apiConnections', 'mcpServers'] as const).flatMap((lane) => {
+      const before = recordValue(change?.before)?.[lane];
+      if (!Array.isArray(before)) return [];
+      return (operation.patch[lane] ?? []).flatMap((connection) => {
+        const prior = before.map(recordValue).find((entry) => entry?.id === connection.id);
+        const mcp = lane === 'mcpServers';
+        // A field the change left out keeps its value, and an API connection without authMode takes a key.
+        const reach = (entry: Record<string, unknown>, field: string) =>
+          comparable(field === 'authMode' && !mcp ? entry[field] ?? 'credential' : entry[field]);
+        if (prior && !REACH_FIELDS[lane].some((field) =>
+          field in connection && reach(connection as Record<string, unknown>, field) !== reach(prior, field))) {
+          return [];
+        }
+        const next: ApprovalConnectionNext = prior
+          ? { kind: 'test' }
+          : connection.authMode === 'oauth'
+            ? { kind: 'sign_in' }
+            : mcp && connection.authMode === 'none'
+              ? { kind: 'test' }
+              : { kind: 'key' };
+        return [{ connectionId: connection.id, connector: connection.displayName, mcp, next }];
+      });
+    });
+  });
+}
+
+/** A value as a change compares it: unset and empty alike, and lists in any order. */
+function comparable(value: unknown): string {
+  if (value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0)) {
+    return 'null';
+  }
+  if (Array.isArray(value)) return JSON.stringify(value.map(comparable).sort());
+  if (typeof value === 'object') {
+    return JSON.stringify(Object.keys(value).sort().map((key) => [key, comparable((value as Record<string, unknown>)[key])]));
+  }
+  return JSON.stringify(value);
 }
 
 /**
@@ -522,10 +711,14 @@ function issueSentences(codes: readonly string[]): string[] {
 }
 
 /**
- * No model turn follows an Approve click, so the key the person pasted with
- * the request waits for their next message, which may use it for 30 minutes.
+ * When no turn carries on after the approval (its wake was refused, or the
+ * turn failed before it replied), the key the person pasted with the request
+ * waits for their next message, which may use it for 30 minutes.
  */
 const TEST_PASTED_KEY = 'Reply here and I’ll test the key you pasted.';
+
+/** Shown, before the failure, when the turn that carries on after an approval fails before it replies. */
+const CARRY_ON = 'Reply here and I’ll carry on.';
 
 /** The connections whose key the receipt itself asks for, with an Add key card or a setup link. */
 function askedConnections(deferredSetup: readonly ManagementDeferredSetup[]): string[] {

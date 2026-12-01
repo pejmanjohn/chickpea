@@ -7515,6 +7515,7 @@
                 "requesterText?": "string",
                 "requesterTextSource?": {
                   "union": [
+                    "\"approval\"",
                     "\"click\"",
                     "\"setup\""
                   ]
@@ -8312,14 +8313,15 @@
       "union": [
         {
           "object": {
-            "kind": "\"agent_welcome_queued\"",
-            "outboxId": "string"
+            "continuation?": "#SlackApprovalContinuation",
+            "kind": "\"message\"",
+            "text": "string"
           }
         },
         {
           "object": {
-            "kind": "\"message\"",
-            "text": "string"
+            "kind": "\"agent_welcome_queued\"",
+            "outboxId": "string"
           }
         }
       ]
@@ -17905,6 +17907,17 @@
         }
       }
     },
+    "SetupWakeRequest": {
+      "object": {
+        "channelId": "string",
+        "notice": "string",
+        "setupOperationId": "string",
+        "startedBy?": "\"approval\"",
+        "threadTs": "string",
+        "wake": "#ManagementSetupWake",
+        "workspaceId": "string"
+      }
+    },
     "ShadowRunAdmission": {
       "object": {
         "binding": "#BindingRecord",
@@ -18150,6 +18163,13 @@
           }
         }
       ]
+    },
+    "SlackApprovalContinuation": {
+      "object": {
+        "text": "string",
+        "wake": "#SetupWakeRequest",
+        "withholdKeyCard": "boolean"
+      }
     },
     "SlackAttachmentIntake": {
       "object": {
@@ -18728,6 +18748,7 @@
         "requesterText?": "string",
         "requesterTextSource?": {
           "union": [
+            "\"approval\"",
             "\"click\"",
             "\"setup\""
           ]
@@ -20895,7 +20916,8 @@
     "SlackSetupWake": {
       "object": {
         "notice": "string",
-        "setupOperationId": "string"
+        "setupOperationId": "string",
+        "startedBy?": "\"approval\""
       }
     },
     "SlackTableBlock": {

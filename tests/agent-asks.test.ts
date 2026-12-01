@@ -1245,6 +1245,53 @@ test('a finished setup wakes the Agent that asked for it once, in its thread, as
   });
 });
 
+test('an approval\'s wake is queued once in its thread as the person who approved, with their authority and not the approval', async () => {
+  await withGatewayLane(async ({ stores, gateway, jobs, enqueueTurn }) => {
+    const state = stores.slackState as unknown as { enqueueTurn(job: TurnJob): Promise<boolean> };
+    const queue = async (job: TurnJob) => {
+      await state.enqueueTurn(job);
+      return enqueueTurn(job);
+    };
+    await processGatewaySlackEnvelope({
+      workspaceId: 'T1', eventId: 'Ev5100', eventTime: 5100,
+      event: {
+        type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1', ts: '5100.000100',
+        text: '<!subteam^SSUPPORT|@support> Connect our Tasks API.',
+      },
+    }, undefined, gateway, { stores, enqueueTurn: queue });
+    assert.equal(jobs.length, 1);
+    const request = {
+      setupOperationId: 'changeset_tasks.approved', workspaceId: 'T1', channelId: 'C1', threadTs: '5100.000100',
+      wake: {
+        agentId: 'agent_support',
+        slackUserId: 'U1',
+        conversationKind: 'channel' as const,
+        note: 'Chickpea note, not typed by Owner: Owner approved the change you proposed, and Chickpea applied it. Approve.',
+      },
+      notice: 'Reply here and I’ll carry on.',
+      startedBy: 'approval' as const,
+    };
+    const admit = () => admitSetupWake(request, undefined, { stores, gatewayClient: gateway, enqueueTurn: queue });
+    assert.equal(await admit(), 'queued');
+    assert.equal(await admit(), 'queued', 'a retried approval wake finds its turn');
+    assert.equal(jobs.length, 2, 'and queues one turn');
+    const woken = jobs[1]!;
+    assert.equal(woken.id, setupWakeTurnJobId('C1', 'changeset_tasks.approved'));
+    assert.equal(woken.turn.userId, 'U1', 'the turn runs as the person who approved');
+    assert.deepEqual(woken.turn.setupWake, {
+      setupOperationId: 'changeset_tasks.approved', notice: request.notice, startedBy: 'approval',
+    });
+    assert.equal(personRequestTextSource(woken.turn), 'approval',
+      'the person\'s own act started it, so it has their authority; the note is still never their typed words');
+    assert.equal(woken.turn.managementApprovalProposalId, undefined, 'its note approves nothing, even in the approval words');
+    assert.equal(foldableTurn(woken.turn), false);
+    const [trigger] = ensureTriggerMessage([], woken.turn);
+    assert.equal(trigger?.authorName, 'Chickpea');
+    const prompt = assembleSlackPrompt(woken.turn, { mode: 'thread', messages: [trigger!], truncated: false, degradations: [] });
+    assert.match(prompt, /Current request, a note from Chickpea that <@U1> approved a change you proposed \(not their words/);
+  });
+});
+
 test('a wake\'s note reads as Chickpea\'s, not the person\'s', () => {
   const wakeTurn = turn({
     messageTs: '100.900000',
