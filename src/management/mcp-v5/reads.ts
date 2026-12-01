@@ -824,7 +824,7 @@ const SETUP_STATUS_POLL_MS = 2_000;
 const SETTLED_SETUP: ReadonlySet<SetupStatus['status']> = new Set(['done', 'cancelled', 'expired']);
 
 /** A link that did not finish, which reads done on next once the connection it was made for is ready. */
-const FINISHED_ELSEWHERE: ReadonlySet<SetupStatus['status']> = new Set(['waiting', 'opened', 'signing_in', 'cancelled', 'expired']);
+const FINISHED_ELSEWHERE: ReadonlySet<SetupStatus['status']> = new Set(['waiting', 'opened', 'signing_in', 'failed', 'cancelled', 'expired']);
 
 /**
  * Where a setup link stands. With waitSeconds it reads the link again every
@@ -871,8 +871,9 @@ function setupStatusState({ status, reason, connection }: SetupStatus): string {
  * another link, such as the one a retried connect_service handed out, or a
  * moment before the page marks this one done. A link made for a connection
  * that was already ready, to replace its key or sign-in, learns nothing from
- * that connection being ready, so it keeps its own status, as a failed link
- * keeps its reason.
+ * that connection being ready, so it keeps its own status. So does a sign-in
+ * that made its connection ready but stopped for a tool review in Admin:
+ * its reason says what is left.
  */
 async function readSetupStatus(
   deps: FiveZeroDeps,
@@ -893,7 +894,7 @@ async function readSetupStatus(
   const { connection, avatarUrl, hasFirstAsk, host, keySaved } = await setupConnection(deps, context, { ...target, ...picked ? { ownerKind: picked } : {} });
   const linkStatus = SETUP_STATUS[result.status];
   const status = surface === 'next' && !target.replacement && connection?.status === 'ready' &&
-    FINISHED_ELSEWHERE.has(linkStatus) ? 'done' : linkStatus;
+    FINISHED_ELSEWHERE.has(linkStatus) && result.failureCode !== 'tool_access_review_required' ? 'done' : linkStatus;
   const kind = connection ? FAILURE_KINDS[connection.kind]
     : target.kind === 'api_connection' ? 'api' : target.kind === 'mcp_connection' ? 'mcp' : 'service';
   const reason = status === 'failed' && result.failureCode

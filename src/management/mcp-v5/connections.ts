@@ -140,7 +140,8 @@ const MAX_CALL_LINKS = 8;
  * so while nobody has opened it, the retry cancels it and hands out a new
  * one, under a key derived from the old one for the next retry to find: the
  * call keeps one live link. A link the person already opened stays theirs,
- * and the retry's new link goes beside it. Whichever they finish, both read
+ * and the retry's new link goes beside it, except one opened in the moment
+ * between the read and the cancel. Whichever they finish, both read
  * done (readSetupStatus). The link comes back with whether it cancelled one,
  * for the result to say.
  */
@@ -159,7 +160,8 @@ async function callSetup(
     const earlier = await deps.service.getOperation(context, setupToken);
     if (isSetupStatus(earlier) && earlier.status === 'pending') {
       cancelled = await deps.service.revokeSetupLink(context, setupToken).then(() => true, (error: unknown) => {
-        // The person opened it, or it ran out, since it was read: it is no longer one to cancel.
+        // It began a sign-in, finished or ran out since it was read. A link opened in that same moment is
+        // cancelled all the same, since the store revokes an opened link too.
         if (error instanceof ManagementError && (error.code === 'setup_unavailable' || error.code === 'setup_expired')) return cancelled;
         throw error;
       });

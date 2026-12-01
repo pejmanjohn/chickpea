@@ -163,13 +163,13 @@ test('a link the person opened stays theirs; whichever link finishes, every link
   const sent = await version();
   const first = await connect(sent);
   const page = await openSetup(first.setup);
-  await f.management.authorizeSetup({ setupOperationId: first.setup.setupToken, browserSessionDigest: page.session, at: page.at });
-  assert.equal(await status(first.setup), 'signing_in');
-
+  assert.equal(await status(first.setup), 'opened');
   const again = await connect(sent);
   assert.notEqual(again.setup.setupToken, first.setup.setupToken);
-  assert.equal(await status(first.setup), 'signing_in', 'a retry never cancels a link the person is using');
+  assert.equal(await status(first.setup), 'opened', 'a retry never cancels a link the person has open');
   assert.doesNotMatch(again.summary, /replaces/, 'and says it replaced nothing');
+  await f.management.authorizeSetup({ setupOperationId: first.setup.setupToken, browserSessionDigest: page.session, at: page.at });
+  assert.equal(await status(first.setup), 'signing_in');
 
   const other = await openSetup(again.setup);
   await withConnectionNetwork(reportsApi(), async () => {
@@ -178,6 +178,25 @@ test('a link the person opened stays theirs; whichever link finishes, every link
   assert.equal((await f.management.getSetup(first.setup.setupToken))!.status, 'authorizing', 'the first link itself never finished');
   assert.equal(await status(first.setup), 'done', 'it reads done: its connection is ready');
   assert.equal(await status(first.setup, as(FROZEN_MCP_SURFACE)), 'signing_in', 'the frozen surface reads the link as it stands');
+});
+
+// Review of X4: a link whose key was refused read failed after another link finished, so the agent "fixed" a working connection.
+test('a link that failed reads done once a retry\'s link finishes the connection', async (t) => {
+  const { version, connect, openSetup, status } = await harness(t, 'retry-failed');
+  const sent = await version();
+  const first = await connect(sent);
+  const wrong = await openSetup(first.setup);
+  await withConnectionNetwork(reportsApi(), async () => {
+    assert.equal((await wrong.submit('sk-reports-wrong-0123456789')).status, 422);
+  });
+  assert.equal(await status(first.setup), 'failed');
+  const again = await connect(sent);
+  assert.doesNotMatch(again.summary, /replaces/, 'a failed link was opened, so it is not cancelled');
+  const page = await openSetup(again.setup);
+  await withConnectionNetwork(reportsApi(), async () => {
+    assert.equal((await page.submit(KEY)).headers.get('location'), `/setup/${again.setup.setupToken}`);
+  });
+  assert.equal(await status(first.setup), 'done', 'its connection is ready, so a wait on it ends');
 });
 
 test('on the frozen surface a call sent again makes a second live link, as its description says', async (t) => {
