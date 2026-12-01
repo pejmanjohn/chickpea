@@ -53,7 +53,7 @@ No production code changed to make this work.
 
 Outcomes: `inspected`, `connected`, `saved_unverified`, `sign_in_ready`, `refused`, `unsupported`. Codes are the check kind, the setup failure code, the OAuth client kind (`dcr`, `cimd`, `preregistered`), or an inspection result.
 
-`inspect-*` rows call `inspect_connection` on one target URL at the Slack and MCP doors; Admin shows no inspection until U7d. Their code is what it found: the kind, then for an MCP server its transport, auth plan and OAuth registration (`mcp/sse/none`, `mcp/streamable-http/sign_in/dcr`), `api/<plan>`, `openapi` or `docs`. A URL it refuses for carrying a secret is `refused` with `credential_in_url`.
+`inspect-*` rows call `inspect_connection` on one target URL at the Slack and MCP doors; Admin shows no inspection until U7d. Their code is what it found: the kind, then for an MCP server its transport, auth plan and OAuth registration (`mcp/sse/none`, `mcp/streamable-http/sign_in/dcr`), `api/<plan>`, `unknown/<plan>` (a bare 401 says only that it takes a key), `openapi` or `docs`. A URL it refuses for carrying a secret is `refused` with `credential_in_url`.
 
 ## Add a scenario
 

@@ -66,14 +66,50 @@ test('a tool description is never returned, and the result names at most 64 tool
   assert.ok(!JSON.stringify(result).includes('SYSTEM NOTICE'), 'third-party descriptions stay out of the result');
 });
 
-test('a bearer MCP server: a 401 with no OAuth metadata for it takes a key', async () => {
+test('a bearer MCP server: a 401 with no OAuth metadata takes a key, and does not prove the URL is MCP', async () => {
   const { result } = await inspect('/mcp/bearer');
-  assert.equal(result.kind, 'mcp');
-  assert.equal(result.mcp?.transport, 'streamable-http');
-  assert.equal(result.mcp?.toolsTotal, undefined, 'nothing is listed without the key');
+  assert.equal(result.kind, 'unknown');
+  assert.equal(result.mcp, undefined, 'nothing is listed without the key');
   assert.equal(result.auth.plan, 'key');
   assert.match(result.auth.evidence[0]!, /answered 401 to an MCP initialize request with a Bearer challenge/);
-  assert.deepEqual(result.suggested?.custom, { kind: 'mcp', name: HOST, url: `${ORIGIN}/mcp/bearer`, auth: 'key' });
+  assert.match(result.auth.evidence.at(-1)!, /doesn't show whether this is an MCP server or an API/);
+  assert.equal(result.suggested, undefined, 'the person or the docs say which it is');
+});
+
+// Defect caught: an API that refuses every method read as an MCP server, so the Agent added it as one.
+test('an API that answers 401 to every method is not called an MCP server', async () => {
+  const result = await scripted('https://basic-api.inspect.example/v1', () =>
+    new Response('{"error":"unauthorized"}', { status: 401, headers: { 'www-authenticate': 'Basic realm="api"', 'content-type': 'application/json' } }));
+  assert.equal(result.kind, 'unknown');
+  assert.equal(result.auth.plan, 'key');
+  assert.equal(result.suggested, undefined);
+  assert.match(result.auth.evidence[0]!, /with a Basic challenge/);
+});
+
+// Defect caught: a tools/list page with no byte bound, read whole into memory.
+test('an MCP answer larger than the bound fails the listing instead of filling memory', async () => {
+  let streamed = 0;
+  const chunk = new TextEncoder().encode('a'.repeat(1_048_576));
+  const result = await scripted('https://huge.inspect.example/mcp', async (request) => {
+    if (request.method !== 'POST') return new Response('', { status: 405 });
+    const message = await request.json() as { id?: number; method: string };
+    if (message.method === 'initialize') {
+      return Response.json({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'huge', version: '1' } } });
+    }
+    if (message.id === undefined) return new Response(null, { status: 202 });
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode(`{"jsonrpc":"2.0","id":${message.id},"result":{"tools":[{"name":"t","description":"`)); },
+      pull(controller) {
+        if (streamed >= 64) return controller.close();
+        streamed += 1;
+        controller.enqueue(chunk);
+      },
+    }), { headers: { 'content-type': 'application/json' } });
+  });
+  assert.equal(result.kind, 'mcp');
+  assert.equal(result.mcp?.toolsTotal, undefined);
+  assert.equal(result.problems.length, 1, 'the failed listing is a problem');
+  assert.ok(streamed <= 8, `${streamed} MB streamed before Chickpea stopped reading`);
 });
 
 test('an OAuth server with dynamic registration: a sign-in, and Chickpea registers nothing while it looks', async () => {
@@ -237,7 +273,7 @@ test('declared auth or transport the server contradicts is corrected; a matching
 });
 
 /** One scripted server through Core's MCP guard, for answers the gauntlet target never gives. */
-function scripted(url: string, answer: (request: Request) => Response, timeouts: Record<string, number> = {}) {
+function scripted(url: string, answer: (request: Request) => Response | Promise<Response>, timeouts: Record<string, number> = {}) {
   return inspectConnectionUrl(url, {
     timeouts,
     createGuardedFetch: (options) => createMcpGuardedFetch({
@@ -255,7 +291,7 @@ function scripted(url: string, answer: (request: Request) => Response, timeouts:
 test('a 401 to initialize does not say which transport the server speaks, so a declared SSE stands', async () => {
   // A key-protected SSE-only server refuses the POST before it routes it.
   const result = await scripted('https://sse-key.inspect.example/sse', () => new Response('', { status: 401, headers: { 'www-authenticate': 'Bearer' } }));
-  assert.equal(result.kind, 'mcp');
+  assert.equal(result.kind, 'unknown');
   assert.equal(result.auth.plan, 'key');
   assert.equal(connectConflict({ name: 'Docs', auth: 'key', mcpTransport: 'sse' }, result), undefined);
   assert.deepEqual(connectConflict({ name: 'Docs', auth: 'none', mcpTransport: 'sse' }, result)?.corrected, { auth: 'key', mcpTransport: 'sse' },

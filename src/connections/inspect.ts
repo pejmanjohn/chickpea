@@ -117,6 +117,12 @@ const MAX_TOOL_PAGES = 20;
 const MAX_BODY_BYTES = 1_048_576;
 const MAX_METADATA_BYTES = 262_144;
 const MAX_SSE_BYTES = 16_384;
+/** One MCP answer, a tools/list page included. */
+const MAX_MCP_ANSWER_BYTES = 4_194_304;
+/** Statuses whose answer can carry no body. */
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+const BARE_REFUSAL =
+  'That refusal doesn\'t show whether this is an MCP server or an API that refuses every request without a key; what the person said and the service\'s docs decide.';
 const MAX_NAME = 120;
 const MAX_TITLE = 160;
 const MAX_ISSUER = 300;
@@ -199,8 +205,13 @@ class Probe {
     switch (streamable.kind) {
       case 'open':
         return streamable.inspection;
-      case 'challenge':
-        return this.mcp('streamable-http', await this.auth(streamable.answer, 'initialize'));
+      case 'challenge': {
+        const auth = await this.auth(streamable.answer, 'initialize');
+        if (auth.plan !== 'key') return this.mcp('streamable-http', auth);
+        // Only OAuth metadata marks a refusal as an MCP server's: an API that
+        // refuses every request without a key answers initialize the same way.
+        return { kind: 'unknown', url: this.url, auth: { ...auth, evidence: [...auth.evidence, BARE_REFUSAL] }, problems: [] };
+      }
       case 'stop':
         return this.unknown([streamable.problem]);
       case 'not_mcp':
@@ -235,7 +246,7 @@ class Probe {
       const response = await guarded(request, init);
       const method = init?.method ?? (request instanceof Request ? request.method : 'GET');
       if (!response.ok && method === 'POST') seen.failed ??= mcpHttpAnswer(response);
-      return response;
+      return byteLimited(response, MAX_MCP_ANSWER_BYTES);
     };
     const transport = new sdk.StreamableHTTPClientTransport(new URL(this.url), { fetch });
     const client = new sdk.Client({ name: 'chickpea', version: '1' }, {
@@ -562,6 +573,20 @@ function cappedBodies(fetchFn: typeof fetch): typeof fetch {
   }) as typeof fetch;
 }
 
+/** The answer as a stream that fails once it passes `maxBytes`, so a server cannot fill memory. */
+function byteLimited(response: Response, maxBytes: number): Response {
+  if (!response.body || NULL_BODY_STATUSES.has(response.status)) return response;
+  let bytes = 0;
+  const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      bytes += chunk.byteLength;
+      if (bytes > maxBytes) controller.error(new Error('MCP answer exceeded the inspection bound'));
+      else controller.enqueue(chunk);
+    },
+  }));
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
 /** JSON, or YAML when it says so or starts like an OpenAPI document. */
 async function parseDocument(body: string, type: string): Promise<unknown> {
   try {
@@ -615,7 +640,8 @@ export interface DeclaredMcpServer {
  * the fields that would work; it is absent when no setup Chickpea offers
  * today would, as for a server that needs an OAuth app registered by hand.
  * A sign-in declared where a key was found stands: it may be an older OAuth
- * server that publishes no protected-resource metadata.
+ * server that publishes no protected-resource metadata. A bare refusal leaves
+ * the kind unknown, yet the server declared here still needs a key.
  */
 export interface ConnectConflict {
   /** For the person: what the server wants. */
@@ -624,10 +650,10 @@ export interface ConnectConflict {
 }
 
 export function connectConflict(declared: DeclaredMcpServer, inspection: ConnectionInspection): ConnectConflict | undefined {
-  if (inspection.kind !== 'mcp' || !inspection.mcp) return undefined;
+  const { plan } = inspection.auth;
+  if (inspection.kind !== 'mcp' && !(inspection.kind === 'unknown' && plan === 'key')) return undefined;
   const host = new URL(inspection.url).host;
   const auth = declared.auth ?? 'key';
-  const { plan } = inspection.auth;
   if (plan === 'sign_in_needs_client' && auth !== 'sign_in') {
     return { message: `${host} needs an OAuth app registered with it before anyone can sign in, and Chickpea can't use one yet. ${declared.name} wasn't added.` };
   }
@@ -635,8 +661,8 @@ export function connectConflict(declared: DeclaredMcpServer, inspection: Connect
   const declaredTransport = declared.mcpTransport ?? 'streamable-http';
   // A 401 to initialize says nothing of the transport: a key-protected SSE
   // server refuses the POST the same way, so the declared one stands.
-  const answered = inspection.mcp.transport === 'sse' || inspection.mcp.protocolVersion !== undefined;
-  const transport = answered ? inspection.mcp.transport : declaredTransport;
+  const answered = inspection.mcp?.transport === 'sse' || inspection.mcp?.protocolVersion !== undefined;
+  const transport = answered && inspection.mcp ? inspection.mcp.transport : declaredTransport;
   const wantedTransport = transport !== declaredTransport ? transport : undefined;
   if (!wantedAuth && !wantedTransport) return undefined;
   const reasons = [

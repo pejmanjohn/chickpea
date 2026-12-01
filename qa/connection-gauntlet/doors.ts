@@ -399,7 +399,7 @@ async function inspectAt(door: Door, scenario: InspectScenario, { f }: DoorConte
   };
   const code = kind === 'mcp'
     ? ['mcp', mcp?.transport, auth.plan, auth.oauth?.registration].filter(Boolean).join('/')
-    : kind === 'api' ? `api/${auth.plan}` : kind;
+    : kind === 'api' || kind === 'unknown' ? `${kind}/${auth.plan}` : kind;
   const detail = mcp?.toolsTotal !== undefined ? `${mcp.toolsTotal} tools listed without a key.`
     : openapi ? `${openapi.title ?? 'Untitled'}, ${openapi.servers} servers.` : '';
   return { outcome: 'inspected', code, sentence: `(inspect_connection: ${code}.${detail ? ` ${detail}` : ''})` };

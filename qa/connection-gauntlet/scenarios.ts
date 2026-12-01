@@ -303,7 +303,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: 'inspect-mcp-bearer', title: 'Inspect: MCP server that takes a key', kind: 'inspect', path: '/mcp/bearer',
-    expected: inspected('mcp/streamable-http/key', 'A 401 with no OAuth metadata for the server: it takes a key.'),
+    expected: inspected('unknown/key', 'A 401 with no OAuth metadata takes a key, and cannot show an MCP server from an API that refuses everything.'),
     today: INSPECT_TODAY,
   },
   {

@@ -96,8 +96,8 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | inspect-mcp-open | slack | pass | inspected | mcp/streamable-http/none | (inspect_connection: mcp/streamable-http/none. 2 tools listed without a key.) |
 | inspect-mcp-open | mcp | pass | inspected | mcp/streamable-http/none | (inspect_connection: mcp/streamable-http/none. 2 tools listed without a key.) |
 | inspect-mcp-bearer | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
-| inspect-mcp-bearer | slack | pass | inspected | mcp/streamable-http/key | (inspect_connection: mcp/streamable-http/key.) |
-| inspect-mcp-bearer | mcp | pass | inspected | mcp/streamable-http/key | (inspect_connection: mcp/streamable-http/key.) |
+| inspect-mcp-bearer | slack | pass | inspected | unknown/key | (inspect_connection: unknown/key.) |
+| inspect-mcp-bearer | mcp | pass | inspected | unknown/key | (inspect_connection: unknown/key.) |
 | inspect-oauth-dcr | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
 | inspect-oauth-dcr | slack | pass | inspected | mcp/streamable-http/sign_in/dcr | (inspect_connection: mcp/streamable-http/sign_in/dcr.) |
 | inspect-oauth-dcr | mcp | pass | inspected | mcp/streamable-http/sign_in/dcr | (inspect_connection: mcp/streamable-http/sign_in/dcr.) |
@@ -108,8 +108,8 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | inspect-oauth-needs-client | slack | pass | inspected | mcp/streamable-http/sign_in_needs_client/needs_client | (inspect_connection: mcp/streamable-http/sign_in_needs_client/needs_client.) |
 | inspect-oauth-needs-client | mcp | pass | inspected | mcp/streamable-http/sign_in_needs_client/needs_client | (inspect_connection: mcp/streamable-http/sign_in_needs_client/needs_client.) |
 | inspect-oauth-legacy | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
-| inspect-oauth-legacy | slack | partial | inspected | mcp/streamable-http/key | (inspect_connection: mcp/streamable-http/key.) |
-| inspect-oauth-legacy | mcp | partial | inspected | mcp/streamable-http/key | (inspect_connection: mcp/streamable-http/key.) |
+| inspect-oauth-legacy | slack | partial | inspected | unknown/key | (inspect_connection: unknown/key.) |
+| inspect-oauth-legacy | mcp | partial | inspected | unknown/key | (inspect_connection: unknown/key.) |
 | inspect-sse-only | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
 | inspect-sse-only | slack | pass | inspected | mcp/sse/none | (inspect_connection: mcp/sse/none.) |
 | inspect-sse-only | mcp | pass | inspected | mcp/sse/none | (inspect_connection: mcp/sse/none.) |
