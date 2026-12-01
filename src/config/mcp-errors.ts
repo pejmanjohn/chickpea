@@ -32,12 +32,23 @@ export class McpCredentialRejectedError extends Error {}
 /** Chickpea could not narrow a tool listing to the Agent's tools. */
 export class McpToolsListRefusedError extends Error {}
 
-/** The headers of an MCP server's failing HTTP answer that say why. Never its body. */
+/**
+ * What an MCP server's failing HTTP answer says about why: its reason
+ * headers, and for a 400 the JSON-RPC error code in its body. Never its text.
+ */
 export interface McpHttpAnswer {
   status: number;
   wwwAuthenticate?: string;
   retryAfter?: string;
+  rpcErrorCode?: number;
 }
+
+/**
+ * The JSON-RPC error a server that speaks only MCP 2026-07-28 or later sends
+ * to an older client's `initialize`, in a 400 answer.
+ */
+const UNSUPPORTED_PROTOCOL_VERSION = -32022;
+const MAX_ERROR_BODY_BYTES = 4_096;
 
 /** How far discovery got before it failed, and the server's last failing HTTP answer. */
 export interface McpDiscoveryEvidence {
@@ -70,6 +81,43 @@ export function mcpHttpAnswer(
   };
 }
 
+/**
+ * `mcpHttpAnswer`, plus the JSON-RPC error code of a 400 JSON answer. That is
+ * read from a copy, so the MCP client still reads the answer, and only the
+ * first few kilobytes; nothing else of the body is kept.
+ */
+export async function readMcpHttpAnswer(
+  response: Response,
+  sent: Readonly<Record<string, string>> = {},
+): Promise<McpHttpAnswer> {
+  const answer = mcpHttpAnswer(response, sent);
+  if (response.status !== 400 || !response.body ||
+      !/^application\/json\b/i.test(response.headers.get('content-type') ?? '')) return answer;
+  const reader = response.clone().body!.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  try {
+    while (bytes < MAX_ERROR_BODY_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch {
+    return answer;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  let code: unknown;
+  try {
+    code = (JSON.parse(text) as { error?: { code?: unknown } } | null)?.error?.code;
+  } catch {
+    return answer;
+  }
+  return Number.isInteger(code) ? { ...answer, rpcErrorCode: code as number } : answer;
+}
+
 /** Attach what discovery saw to the error it throws, leaving the error itself unchanged. */
 export function noteMcpDiscoveryEvidence(error: unknown, evidence: McpDiscoveryEvidence): void {
   if (typeof error === 'object' && error !== null) discoveryEvidence.set(error, evidence);
@@ -78,6 +126,20 @@ export function noteMcpDiscoveryEvidence(error: unknown, evidence: McpDiscoveryE
 export function mcpDiscoveryEvidence(error: unknown): McpDiscoveryEvidence | undefined {
   return typeof error === 'object' && error !== null ? discoveryEvidence.get(error) : undefined;
 }
+
+/**
+ * The server refused the MCP version Chickpea speaks because it speaks only
+ * a newer one: JSON-RPC error -32022, in the 400 answer discovery noted, or
+ * as the JSON-RPC error the client threw.
+ */
+export function mcpProtocolTooNew(err: unknown): boolean {
+  if (err instanceof Error && err.name === 'McpError') {
+    return (err as { code?: unknown }).code === UNSUPPORTED_PROTOCOL_VERSION;
+  }
+  return mcpDiscoveryEvidence(err)?.answer?.rpcErrorCode === UNSUPPORTED_PROTOCOL_VERSION;
+}
+
+const MCP_PROTOCOL_TOO_NEW_TEXT ='This server speaks only a newer MCP version that Chickpea can\'t use yet.';
 
 /**
  * The HTTP status an MCP transport error carries in its `code`: the
@@ -117,6 +179,7 @@ export function classifyMcpError(err: unknown): McpErrorCode {
 }
 
 export function safeMcpFailureText(err: unknown): string {
+  if (mcpProtocolTooNew(err)) return MCP_PROTOCOL_TOO_NEW_TEXT;
   switch (classifyMcpError(err)) {
     case 'blocked_url':
       return 'This URL targets a private or internal address and was blocked.';
@@ -158,6 +221,9 @@ export function mcpDebugText(
   _context: McpDebugRedactionContext = {},
 ): string {
   const classification = classifyMcpError(err);
+  if (mcpProtocolTooNew(err)) {
+    return `${classification}: unsupported protocol version (MCP error ${UNSUPPORTED_PROTOCOL_VERSION})`;
+  }
   const message = err instanceof Error ? err.message : String(err);
   const numericCode = (err as { code?: unknown } | null | undefined)?.code;
   const remoteMcpCode =

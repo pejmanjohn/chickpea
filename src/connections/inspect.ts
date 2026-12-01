@@ -23,7 +23,9 @@ import type { AuthorizationServerMetadata } from '@modelcontextprotocol/sdk/shar
 import {
   classifyMcpError,
   mcpHttpAnswer,
+  mcpProtocolTooNew,
   noteMcpDiscoveryEvidence,
+  readMcpHttpAnswer,
   type McpHttpAnswer,
 } from '../config/mcp-errors.ts';
 import { MAX_MCP_TOOLS } from '../config/mcp-limits.ts';
@@ -150,6 +152,8 @@ const MAX_MCP_ANSWER_BYTES = 4_194_304;
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 const BARE_REFUSAL =
   'That refusal doesn\'t show whether this is an MCP server or an API that refuses every request without a key; what the person said and the service\'s docs decide.';
+const PROTOCOL_TOO_NEW =
+  'The server refused an MCP initialize request with MCP\'s unsupported-version error, so it is an MCP server that speaks only a newer MCP version than Chickpea does.';
 const MAX_NAME = 120;
 const MAX_TITLE = 160;
 const MAX_ISSUER = 300;
@@ -218,7 +222,9 @@ type StreamableOutcome =
   | { kind: 'open'; inspection: Inspection }
   | { kind: 'challenge'; answer: McpHttpAnswer }
   | { kind: 'not_mcp'; status?: number }
-  | { kind: 'stop'; problem: ConnectionReason };
+  | { kind: 'stop'; problem: ConnectionReason }
+  /** An MCP server that refused the MCP version Chickpea speaks. */
+  | { kind: 'too_new'; problem: ConnectionReason };
 
 class Probe {
   /** What GETs may still read, shared by a docs page and the specs it leads to. */
@@ -246,6 +252,11 @@ class Probe {
       }
       case 'stop':
         return this.unknown([streamable.problem]);
+      case 'too_new':
+        return {
+          ...this.mcp('streamable-http', { plan: 'unknown', evidence: [PROTOCOL_TOO_NEW] }),
+          problems: [streamable.problem],
+        };
       case 'not_mcp':
         break;
     }
@@ -277,7 +288,7 @@ class Probe {
     const fetch: typeof globalThis.fetch = async (request, init) => {
       const response = await guarded(request, init);
       const method = init?.method ?? (request instanceof Request ? request.method : 'GET');
-      if (!response.ok && method === 'POST') seen.failed ??= mcpHttpAnswer(response);
+      if (!response.ok && method === 'POST' && !seen.failed) seen.failed = await readMcpHttpAnswer(response);
       return byteLimited(response, MAX_MCP_ANSWER_BYTES);
     };
     const transport = new sdk.StreamableHTTPClientTransport(new URL(this.url), { fetch });
@@ -331,6 +342,10 @@ class Probe {
   }
 
   private connectFailed(error: unknown, answer: McpHttpAnswer | undefined): StreamableOutcome {
+    if (answer) noteMcpDiscoveryEvidence(error, { stage: 'connect', answer });
+    if (mcpProtocolTooNew(error)) {
+      return { kind: 'too_new', problem: mcpFailureReason(error, { host: this.host, sentCredential: false }) };
+    }
     if (answer?.status === 401) return { kind: 'challenge', answer };
     if (answer?.status === 403 && bearerChallenge(answer.wwwAuthenticate)?.has('resource_metadata')) return { kind: 'challenge', answer };
     if (answer && (answer.status === 429 || answer.status >= 500)) {
