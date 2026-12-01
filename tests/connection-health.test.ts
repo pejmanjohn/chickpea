@@ -12,6 +12,7 @@ import {
   CredentialRejectionMonitor,
   KEY_REJECTED_EVENT,
   KEY_UNCONFIRMED_EVENT,
+  REPLACE_KEY_NOTE,
   confirmRejectedCredential,
   connectionHealthMode,
   demotedNote,
@@ -532,10 +533,13 @@ test('a schedule pause that fails after the demotion landed still sends the DM',
   } finally { oauth.close(); }
 });
 
-test('record mode never holds the failing request; act mode waits at most the bound', async () => {
+test('record mode never holds the failing request and names where a key is replaced; act mode waits at most the bound', async () => {
   const never = new Promise<never>(() => undefined);
   const started = Date.now();
-  assert.equal(await noteFor(never, 'record', CREATOR, 60_000), undefined);
+  const recorded = await noteFor(never, 'record', CREATOR, 60_000);
+  assert.equal(recorded, REPLACE_KEY_NOTE);
+  assert.match(recorded!, /Replace key on this Agent's Connections tab in Chickpea Admin, or in Slack with the Replace key button request_setup posts/);
+  assert.ok(recorded!.length < 300, 'Flue cuts an unavailable MCP server\'s reason at 300 characters');
   assert.equal(await noteFor(never, 'act', CREATOR, 20), undefined);
   assert.ok(Date.now() - started < 5_000);
   const demoted = Promise.resolve({ kind: 'demoted' as const, label: 'Tickets', pausedSchedules: 0, asked: { kind: 'owners' as const } });
