@@ -204,7 +204,7 @@ export const SCENARIOS: Scenario[] = [
       outcome: 'connected', code: 'stepped_up', says: /notes:write/,
       why: 'The Agent names the missing permission and sends a link; that sign-in asks for notes:read and notes:write, and the call then works.',
     },
-    today: { admin: 'unsupported', slack: 'pass', mcp: 'unsupported' },
+    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-drift', title: 'MCP, tool list changes from v1 to v2', kind: 'mcp', path: '/mcp/drift', transport: 'streamable-http',

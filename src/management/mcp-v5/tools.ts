@@ -480,6 +480,7 @@ export const FIVE_ZERO_TOOLS = {
     output: schemas.connectServiceOutput,
     write: writeHints({ destructive: true, idempotent: false }),
     card: 'connect-card',
+    frozen: { input: schemas.reconnectServiceInputFrozen },
     run: async (deps, { continues, ...args }, call) => ({ ...await connections.reconnectService(deps, args, call.surface), ...continuing(continues) }),
   }),
   update_connection: tool({

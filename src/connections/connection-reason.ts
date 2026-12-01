@@ -421,7 +421,7 @@ export function signInCheckReason(reason: ConnectionReason): ConnectionReason {
       ? `${server.subject} refused this request because the sign-in is missing a permission: ${scope}.`
       : `${server.subject} refused this request. The sign-in may be missing a permission.`,
     nextStep: scope
-      ? `${server.subject} answered 403 naming the missing scope ${scope}. Signing in again can add it: send the person a new sign-in link with addScopes ${JSON.stringify(scope.split(' '))}, which asks for it beside the scopes the connection already has.`
+      ? `${server.subject} answered 403 naming the missing scope ${scope}. Signing in again can add it: send the person a new sign-in link with addScopes ${JSON.stringify(scope.split(' '))} (reconnect_service, or request_setup in Slack), which asks for it beside the scopes the connection already has.`
       : `${server.subject} answered 403 without naming a scope. Tell the person which permission the sign-in needs, from the service's docs; a new sign-in link can add it once you know its scope name.`,
   };
 }

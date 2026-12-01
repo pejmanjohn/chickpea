@@ -21,15 +21,16 @@ export async function scopeStepUp(door: Door, scenario: McpScenario, { f }: Door
   if (door === 'admin') {
     return { outcome: 'unsupported', code: '-', sentence: 'Admin\'s Sign in asks for the connection\'s own scope; the link that adds one comes from the Agent that was refused.' };
   }
-  if (door === 'mcp') {
-    return { outcome: 'unsupported', code: '-', sentence: 'reconnect_service takes no addScopes yet (U7c, after #889 frees mcp-v5/tools.ts).' };
-  }
   const url = TARGET_ORIGIN + scenario.path;
   const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ label }) => label === name);
   if (!account) return { outcome: 'refused', code: 'no_account', sentence: 'The door stored no connection.' };
+  // Slack's Agent asks with request_setup; a coding agent with reconnect_service, from what the Agent told the person.
+  const link = door === 'slack'
+    ? (addScopes?: string[]) => slackLink(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId: account.id, ...(addScopes ? { addScopes } : {}) })
+    : (addScopes?: string[]) => pluginLink(f, name, addScopes);
 
   // The person finishes the sign-in the door started, with the server's default grant.
-  const first = await setupLink(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId: account.id });
+  const first = await link();
   if ('outcome' in first) return first;
   const signedIn = await signInThrough(f, first.url);
   if (signedIn.kind !== 'connected') return { outcome: 'refused', code: 'first_sign_in', sentence: signedIn.sentence };
@@ -44,8 +45,8 @@ export async function scopeStepUp(door: Door, scenario: McpScenario, { f }: Door
   if (!addScopes) return { outcome: 'refused', code: 'no_add_scopes', sentence: note };
 
   // The Agent asks for the link the note names. Declined at the provider, it leaves the sign-in in use.
-  const target = { kind: 'mcp_connection', agentId: AGENT_ID, connectionId: account.id, addScopes: JSON.parse(addScopes) as string[] };
-  const declined = await setupLink(f, target);
+  const added = JSON.parse(addScopes) as string[];
+  const declined = await link(added);
   if ('outcome' in declined) return declined;
   await declineThrough(f, declined.url);
   const ended = await f.management.getSetup(declined.setupOperationId);
@@ -58,7 +59,7 @@ export async function scopeStepUp(door: Door, scenario: McpScenario, { f }: Door
   }
 
   // Accepted, it replaces the sign-in with one that has both scopes.
-  const stepUp = await setupLink(f, target);
+  const stepUp = await link(added);
   if ('outcome' in stepUp) return stepUp;
   const again = await signInThrough(f, stepUp.url);
   const asked = again.authorizationUrl?.searchParams.get('scope') ?? '';
@@ -77,8 +78,25 @@ export async function scopeStepUp(door: Door, scenario: McpScenario, { f }: Door
   return { outcome: 'connected', code: 'stepped_up', sentence: `${note.split('. ')[0]}.${woke}` };
 }
 
+/** reconnect_service from a coding agent, for the link the person opens. */
+async function pluginLink(
+  f: DoorFixture,
+  name: string,
+  addScopes?: string[],
+): Promise<{ setupOperationId: string; url: string } | Cell> {
+  const agent = (await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent as { connections?: Array<{ name: string; connectionId: string }> };
+  const connectionId = agent.connections?.find((row) => row.name === name)?.connectionId;
+  if (!connectionId) return { outcome: 'refused', code: 'no_connection_row', sentence: '(get_agent lists no such connection.)' };
+  const result = await f.mcpTool('reconnect_service', { agentId: AGENT_ID, connectionId, ...(addScopes ? { addScopes } : {}) });
+  const setup = (result.structuredContent as { setup?: { url?: string; setupToken?: string } } | undefined)?.setup;
+  if (result.isError || !setup?.url || !setup.setupToken) {
+    return { outcome: 'refused', code: 'no_setup', sentence: JSON.stringify(result.structuredContent ?? result.content).slice(0, 300) };
+  }
+  return { setupOperationId: setup.setupToken, url: setup.url };
+}
+
 /** request_setup from Slack, for the link the person opens. */
-async function setupLink(
+async function slackLink(
   f: DoorFixture,
   target: Record<string, unknown>,
 ): Promise<{ setupOperationId: string; url: string } | Cell> {

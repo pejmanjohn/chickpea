@@ -247,3 +247,12 @@ test('any other 403 to a tool call keeps its usual path', async (t) => {
   assert.ok(!(errors[0] instanceof McpInsufficientScopeError));
   assert.deepEqual(reported, []);
 });
+
+test('reconnect_service takes addScopes on next only; the frozen surface keeps its 1.0.0 input', async () => {
+  const { FIVE_ZERO_TOOLS, servedTool } = await import('../src/management/mcp-v5/tools.ts');
+  const args = { agentId: 'agent_test', connectionId: 'trackly', addScopes: ['issues:write'] };
+  assert.equal(servedTool(FIVE_ZERO_TOOLS.reconnect_service, 'next')!.input.safeParse(args).success, true);
+  assert.equal(servedTool(FIVE_ZERO_TOOLS.reconnect_service, 'frozen')!.input.safeParse(args).success, false);
+  const { addScopes: _added, ...plain } = args;
+  assert.equal(servedTool(FIVE_ZERO_TOOLS.reconnect_service, 'frozen')!.input.safeParse(plain).success, true);
+});
