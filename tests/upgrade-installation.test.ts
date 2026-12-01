@@ -5,6 +5,9 @@ import { createDeploymentInspector } from '../scripts/lib/inspect-deployment.mjs
 // @ts-expect-error Release tooling JavaScript helper.
 import { validateTarget, validateInstallation, assertCompatibleRelease, assertSameInstallation, inventoryDigest, normalizeStoredInstallation, overlayInstallation } from '../scripts/lib/upgrade-installation.mjs';
 import { TOOL_RESULT_CLEARING_SETTING_VARIABLES, TOOL_RESULT_CLEARING_VARIABLE } from '../src/config/tool-result-clearing.ts';
+import { PROVIDER_BASE_URL_ENV_VARS } from '../src/config/provider-keys.ts';
+import { TAG_STATE_LOCATION_HINT_VARIABLE } from '../src/config/state-rpc.ts';
+import { FROZEN_MCP_SURFACE, MCP_SURFACE_VARIABLE } from '../src/management/mcp-v5/surface.ts';
 
 function fixture() {
   return {
@@ -122,6 +125,20 @@ test('an upgrade keeps the Anthropic tool result clearing and its settings an in
     [TOOL_RESULT_CLEARING_SETTING_VARIABLES.triggerTokens]: '40000',
     [TOOL_RESULT_CLEARING_SETTING_VARIABLES.keepToolUses]: '4',
     [TOOL_RESULT_CLEARING_SETTING_VARIABLES.clearAtLeastTokens]: '10000',
+  };
+  for (const [name, text] of Object.entries(set)) remote.bindings.push({ name, type: 'plain_text', text });
+  const installation = validateInstallation(remote);
+  const config = { name: 'custom', vars: { CHICKPEA_APP_VERSION: '0.1.1', CHICKPEA_SOURCE_COMMIT: 'b'.repeat(40) }, d1_databases: [{ binding: 'AUTH_DB', database_name: 'auth', database_id: '' }], durable_objects: { bindings: [{ name: 'TAG_STATE', class_name: 'TagStateStore' }] }, ai: { binding: 'AI' }, assets: { binding: 'ASSETS' }, version_metadata: { binding: 'CF_VERSION_METADATA' } };
+  const { vars } = overlayInstallation(config, installation, { worker: 'custom', profile: 'core' });
+  for (const [name, text] of Object.entries(set)) assert.equal(vars[name], text, name);
+});
+// Defect caught: an upgrade that refuses, or drops, an installation's frozen MCP surface, state store location hint, or a provider's base URL.
+test('an upgrade keeps the MCP surface, the state location hint and every provider base URL an installation set', () => {
+  const remote: any = fixture();
+  const set: Record<string, string> = {
+    [MCP_SURFACE_VARIABLE]: FROZEN_MCP_SURFACE,
+    [TAG_STATE_LOCATION_HINT_VARIABLE]: 'weur',
+    ...Object.fromEntries(Object.values(PROVIDER_BASE_URL_ENV_VARS).map((name) => [name, 'https://models.example.test/v1'])),
   };
   for (const [name, text] of Object.entries(set)) remote.bindings.push({ name, type: 'plain_text', text });
   const installation = validateInstallation(remote);
