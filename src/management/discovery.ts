@@ -20,6 +20,7 @@ import {
   checkConnection,
   connectionCheckUrl,
   connectionHeaderCredential,
+  keyInPath,
   connectionUrlPrefixes,
   mcpCheckFailure,
   pathInsideConnection,
@@ -285,6 +286,13 @@ export async function saveManagedConnectionKey(
     throw new ManagementError('invalid_request', CONNECTION_CHANGED);
   }
   assertPathInsideConnection(policy, input.path);
+  // The path is stored as the connection's check, in the clear, so it never holds the key.
+  if (keyInPath(input.path, input.key)) {
+    throw new ManagementError(
+      'invalid_request',
+      'Nothing was sent or saved: path contains the key. A key goes only in the auth header; pass a path without it.',
+    );
+  }
   const credential = connectionHeaderCredential(input.key, input.authShape);
   if (input.surface === 'slack' && await keySavedOnAnotherConnection({ ...input, key: credential }, entry.account.id)) {
     throw new ManagementError(

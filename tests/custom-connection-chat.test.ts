@@ -580,6 +580,30 @@ test('a 5xx, an unreadable answer or a failed request saves nothing either, over
   } finally { f.close(); }
 });
 
+test('a path that holds the key is refused before anything is sent, so the stored check never holds a key', async () => {
+  const f = await fixture();
+  try {
+    await addKeyedConnection(f);
+    for (const path of [
+      `${KB_PATH}/articles?hapikey=${KEY}`,
+      `${KB_PATH}/articles?hapikey=${encodeURIComponent(KEY).replaceAll('-', '%2D')}`,
+      `${KB_PATH}/${Buffer.from(`${KEY}:`).toString('base64')}`,
+    ]) {
+      const error = refusal(await withConnectionNetwork(hubspot(KEY), async (requests) => {
+        const response = await f.slack('save_connection_key', { ...SAVE, path }, PASTED);
+        assert.deepEqual(requests, [], 'nothing was sent');
+        return response;
+      }));
+      assert.match(error.message, /^Nothing was sent or saved: path contains the key/);
+      assert.equal(error.message.includes(KEY), false);
+    }
+    assert.equal(await f.savedKey(), undefined);
+    const { policy, lifecycle } = await f.account();
+    assert.equal(lifecycle, 'pending');
+    assert.equal(policy.kind === 'api' ? policy.checkRequest : undefined, undefined);
+  } finally { f.close(); }
+});
+
 test('a key typed with its URLs is checked, saved and makes the connection ready; Slack never replaces it', async () => {
   const f = await fixture();
   try {
