@@ -106,7 +106,8 @@ export interface ApprovalConnectionStep {
   next: ApprovalConnectionNext;
 }
 
-function approvalStepLine({ connector, mcp, next }: ApprovalConnectionStep): string {
+function approvalStepLine({ connector: name, mcp, next }: ApprovalConnectionStep): string {
+  const connector = JSON.stringify(name);
   switch (next.kind) {
     case 'test':
       return `${connector}: test it now with one real read ${mcp ? 'with its tools' : 'through the connection'}. If it has no key or sign-in yet, ask for it with request_setup.`;
@@ -127,13 +128,15 @@ function approvalStepLine({ connector, mcp, next }: ApprovalConnectionStep): str
  * Chickpea's note that starts the turn after the person approved the
  * Agent's change to its connections: what applied, and for each connection
  * what to do now. Like setupWakeNote, it never holds a key, a token or an
- * ID, and its turn marks it as Chickpea's text.
+ * ID, and its turn marks it as Chickpea's text. Names are quoted, so a name
+ * reads as a name, never as more of the note.
  */
 export function approvalWakeNote(input: {
   person: string;
   steps: readonly ApprovalConnectionStep[];
 }): string {
-  const { person, steps } = input;
+  const { steps } = input;
+  const person = JSON.stringify(input.person);
   return [
     `Chickpea note, not typed by ${person}: ${person} approved the change you proposed, and Chickpea applied it.`,
     steps.map((step) => `- ${approvalStepLine(step)}`).join('\n'),

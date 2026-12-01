@@ -2745,7 +2745,10 @@ export class WorkspaceManagementService {
    * first key, and only while the connection sends it inside the hosts and
    * paths that change approved, so an edit made since cannot move the key
    * elsewhere. Both texts are the host's own record of what the person typed;
-   * nothing is read from Slack, and nothing about the key is stored.
+   * nothing is read from Slack, and nothing about the key is stored. The turn
+   * Chickpea starts after the approval (requestTextSource 'approval') may use
+   * the proposing message's key as their next message would; its own note is
+   * never read as typed words.
    */
   private async keyFromApprovedConnection(
     actor: LiveManagementActor,
@@ -2754,7 +2757,8 @@ export class WorkspaceManagementService {
     key: string,
   ): Promise<boolean> {
     const { origin } = actor;
-    if (origin.kind !== 'slack' || startedWithoutPerson(actor)) return false;
+    if (origin.kind !== 'slack') return false;
+    if (startedWithoutPerson(actor) && origin.requestTextSource !== 'approval') return false;
     if (entry.account.lifecycle !== 'pending') return false;
     const proposal = await this.stores.management.findConnectionApproval({
       organizationId: actor.organizationId,
@@ -9721,13 +9725,15 @@ function waitingOutcome(
  * A Slack turn no message of the person's started: another Agent's ask, which
  * carries no requester text (every person's turn carries their message, even
  * an empty one, and a file alone is read as the host's request to inspect
- * it), or Chickpea's note that a setup finished. Its writes wait for the
- * person. The Slack seams decide with this same check, on the origin
- * `slackManagementOrigin` gives the service.
+ * it), or Chickpea's note that a setup finished or that the person approved
+ * the Agent's change. Its writes wait for the person. The Slack seams decide
+ * with this same check, on the origin `slackManagementOrigin` gives the
+ * service.
  */
 export function startedWithoutPerson(actor: Pick<ManagementActorContext, 'origin'>): boolean {
   return actor.origin.kind === 'slack' &&
-    (actor.origin.requestText === undefined || actor.origin.requestTextSource === 'setup');
+    (actor.origin.requestText === undefined || actor.origin.requestTextSource === 'setup' ||
+      actor.origin.requestTextSource === 'approval');
 }
 
 export function slackManagementOrigin(

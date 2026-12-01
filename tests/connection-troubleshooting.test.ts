@@ -788,8 +788,8 @@ test('an approval that adds a connection whose key the person pasted wakes the A
       notice: 'Reply here and I’ll test the key you pasted.',
       startedBy: 'approval',
     });
-    assert.match(wake.wake.note, /^Chickpea note, not typed by Admin: Admin approved the change you proposed, and Chickpea applied it\./);
-    assert.match(wake.wake.note, /- Statusboard: they pasted its key in the message that asked for it\. Set it up now as your guide says for a pasted key/);
+    assert.match(wake.wake.note, /^Chickpea note, not typed by "Admin": "Admin" approved the change you proposed, and Chickpea applied it\./);
+    assert.match(wake.wake.note, /- "Statusboard": they pasted its key in the message that asked for it\. Set it up now as your guide says for a pasted key/);
     for (const secretOrId of [KEY, proposalId, f.agent.id, CONNECTION.id, f.admin.binding.slackUserId]) {
       assert.ok(!wake.wake.note.includes(secretOrId), `the note holds no ${secretOrId}`);
     }
@@ -832,7 +832,7 @@ test('an approval that adds a connection whose key the person pasted wakes the A
   } finally { group.close(); }
 });
 
-test('the turn after an approval has the person\'s own authority, and never their approval', async () => {
+test('the turn after an approval may use the pasted key, but every change it makes waits for the person, and it never approves', async () => {
   const f = await fixture();
   try {
     const continuation = continuationOf(await f.approve(await heldConnection(f)));
@@ -859,7 +859,9 @@ test('the turn after an approval has the person\'s own authority, and never thei
       'the waiting change added nothing');
     const own = ok<ManagementApplyResult>(await carryOn(f, continuation, 'apply_workspace_changes',
       await f.update({ instructions: 'Track incidents closely.' })));
-    assert.equal(own.outcomes[0]?.disposition, 'applied', 'a change the person\'s click could make applies as theirs would');
+    assert.equal(own.outcomes[0]?.disposition, 'confirmation_required',
+      'no message of the person\'s started the turn, so even a change their own message could make waits for them');
+    assert.equal((await f.config.getAgent(f.agent.id)).instructions, 'Track incidents.');
   } finally { f.close(); }
 });
 
@@ -871,7 +873,7 @@ test('an approval that adds a connection with no key yet wakes the Agent to expl
     assert.equal(continuation.withholdKeyCard, false, 'the Add key card is the key step');
     assert.equal(continuation.wake.notice, 'Reply here and I’ll carry on.');
     assert.match(continuation.wake.wake.note,
-      /- Statusboard: Chickpea asked them for its key with an Add key button in this thread\. Do not ask again;/);
+      /- "Statusboard": Chickpea asked them for its key with an Add key button in this thread\. Do not ask again;/);
   } finally { f.close(); }
 
   const group = await fixture({ groupDm: true });
@@ -879,7 +881,7 @@ test('an approval that adds a connection with no key yet wakes the Agent to expl
     const receipt = await group.approve(await heldConnection(group, KEY_LATER));
     const continuation = continuationOf(receipt);
     assert.equal(continuation.text, receipt.kind === 'message' ? receipt.text : '', 'the setup link stays in the receipt');
-    assert.match(continuation.wake.wake.note, /- Statusboard: Chickpea asked them for its key with a setup link in this thread\./);
+    assert.match(continuation.wake.wake.note, /- "Statusboard": Chickpea asked them for its key with a setup link in this thread\./);
   } finally { group.close(); }
 });
 
@@ -897,7 +899,7 @@ test('an approval that adds a sign-in connection wakes the Agent to post the sig
     assert.deepEqual(f.setups(), [], 'the approval asks for no sign-in itself');
     const continuation = continuationOf(receipt);
     assert.match(continuation.wake.wake.note,
-      /- Tracker: they sign in to it\. Ask for the sign-in now with request_setup and point them to its link\./);
+      /- "Tracker": they sign in to it\. Ask for the sign-in now with request_setup and point them to its link\./);
     const signIn = ok<ManagementApplyResult>(await carryOn(f, continuation, 'apply_workspace_changes', {
       idempotencyKey: 'tracker-sign-in',
       operations: [{ itemId: 'sign-in', kind: 'request_setup', target: { kind: 'mcp_connection', agentId: f.agent.id, connectionId: 'tracker' } }],
@@ -921,7 +923,7 @@ test('an approval that widens a connection wakes the Agent to test it; one that 
     const held = ok<ManagementApplyResult>(await widened.slack('apply_workspace_changes',
       await widened.update({ apiConnections: [{ ...CONNECTION, pathPrefixes: [PREFIX, '/v3'] }] }), 'also read the v3 API'));
     const continuation = continuationOf(await widened.approve(held.outcomes[0]!.proposalId!));
-    assert.match(continuation.wake.wake.note, /- Statusboard: test it now with one real read through the connection\./);
+    assert.match(continuation.wake.wake.note, /- "Statusboard": test it now with one real read through the connection\./);
     assert.equal(continuation.withholdKeyCard, false);
   } finally { widened.close(); }
 

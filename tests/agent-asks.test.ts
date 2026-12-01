@@ -1245,7 +1245,7 @@ test('a finished setup wakes the Agent that asked for it once, in its thread, as
   });
 });
 
-test('an approval\'s wake is queued once in its thread as the person who approved, with their authority and not the approval', async () => {
+test('an approval\'s wake is queued once in its thread as the person who approved, never with the approval', async () => {
   await withGatewayLane(async ({ stores, gateway, jobs, enqueueTurn }) => {
     const state = stores.slackState as unknown as { enqueueTurn(job: TurnJob): Promise<boolean> };
     const queue = async (job: TurnJob) => {
@@ -1282,7 +1282,7 @@ test('an approval\'s wake is queued once in its thread as the person who approve
       setupOperationId: 'changeset_tasks.approved', notice: request.notice, startedBy: 'approval',
     });
     assert.equal(personRequestTextSource(woken.turn), 'approval',
-      'the person\'s own act started it, so it has their authority; the note is still never their typed words');
+      'its writes wait for the person, as a setup\'s wake does, and its note is never their typed words');
     assert.equal(woken.turn.managementApprovalProposalId, undefined, 'its note approves nothing, even in the approval words');
     assert.equal(foldableTurn(woken.turn), false);
     const [trigger] = ensureTriggerMessage([], woken.turn);
