@@ -2552,7 +2552,7 @@ export class WorkspaceManagementService {
       throw new ManagementError('invalid_request', BASIC_USERNAME_COLON_REFUSAL.save);
     }
     if (key !== undefined && actor.origin.kind === 'slack') {
-      const refusal = await this.pastedKeyRefusal(actor, agent.id, keyed, key);
+      const refusal = await this.pastedKeyRefusal(actor, agent.id, keyed, keyDestinations(policy), key);
       if (refusal) throw new ManagementError('invalid_request', SAVE_KEY_REFUSALS[refusal.reason](refusal.untyped));
     }
     if (!this.stores.saveConnectionKey) {
@@ -2724,26 +2724,24 @@ export class WorkspaceManagementService {
   ): Promise<TrialAdmission> {
     const keyed = await this.keyedConnection(actor, agent, input.connectionId);
     const { entry: { account }, policy } = keyed;
-    if (policy.kind === 'mcp' && input.draft) {
-      throw new ManagementError(
-        'invalid_request',
-        'Nothing was sent: a draft applies only to API connections. An MCP connection is tried with its own URL and header; to try another header, change the connection first, then try it again.',
-      );
-    }
-    requirePathFor(policy, input.path);
     const within = { connectionId: account.id, revision: account.revision };
-    if (!key && account.lifecycle === 'pending') {
-      throw new ManagementError(
-        'invalid_request',
-        'Nothing was sent: this connection has no saved key in use yet. Try the key the person gave you with key, or ask for the key with request_setup.',
-      );
-    }
-    if (key && actor.origin.kind === 'slack') {
-      const refusal = await this.pastedKeyRefusal(actor, agent.id, keyed, key);
-      if (refusal) throw new ManagementError('invalid_request', TRY_KEY_REFUSALS[refusal.reason](refusal.untyped));
-    }
     if (policy.kind === 'mcp') {
-      return { kind: 'mcp', credential: key ? { kind: 'key', key, within } : { kind: 'saved', within } };
+      if (input.draft) {
+        throw new ManagementError(
+          'invalid_request',
+          'Nothing was sent: a draft applies only to API connections. An MCP connection is tried with its own URL and header; to try another header, change the connection first, then try it again.',
+        );
+      }
+      requirePathFor(policy, input.path);
+      if (!key) {
+        if (account.lifecycle === 'pending') throw new ManagementError('invalid_request', NO_SAVED_KEY_TO_TRY);
+        return { kind: 'mcp', credential: { kind: 'saved', within } };
+      }
+      if (actor.origin.kind === 'slack') {
+        const refusal = await this.pastedKeyRefusal(actor, agent.id, keyed, keyDestinations(policy), key);
+        if (refusal) throw new ManagementError('invalid_request', TRY_KEY_REFUSALS[refusal.reason](refusal.untyped));
+      }
+      return { kind: 'mcp', credential: { kind: 'key', key, within } };
     }
     const scope = input.draft ? draftScope(input.draft) : {
       allowedHosts: [...policy.allowedHosts],
@@ -2753,7 +2751,15 @@ export class WorkspaceManagementService {
     };
     assertScopeInsideConnection(scope, policy);
     const authShape = input.draft?.authShape ?? 'header';
-    return { scope, authShape, credential: key ? { kind: 'key', key, within } : { kind: 'saved', within } };
+    if (!key) {
+      if (account.lifecycle === 'pending') throw new ManagementError('invalid_request', NO_SAVED_KEY_TO_TRY);
+      return { scope, authShape, credential: { kind: 'saved', within } };
+    }
+    if (actor.origin.kind === 'slack') {
+      const refusal = await this.pastedKeyRefusal(actor, agent.id, keyed, connectionUrlPrefixes(scope), key);
+      if (refusal) throw new ManagementError('invalid_request', TRY_KEY_REFUSALS[refusal.reason](refusal.untyped));
+    }
+    return { scope, authShape, credential: { kind: 'key', key, within } };
   }
 
   private async requireUserAgentForConnectionKey(
@@ -2830,9 +2836,10 @@ export class WorkspaceManagementService {
     actor: LiveManagementActor,
     agentId: string,
     keyed: KeyedConnection,
+    urls: readonly string[],
     key: string,
   ): Promise<PastedKeyRefusal | undefined> {
-    const refusal = slackPastedKeyRefusal(actor, keyDestinations(keyed.policy), key);
+    const refusal = slackPastedKeyRefusal(actor, urls, key);
     if (!refusal) return undefined;
     if (refusal.reason === 'urls_not_typed' && keyed.entry.account.lifecycle === 'ready') {
       const current = requestAddressedHere(actor);
@@ -10391,6 +10398,8 @@ const BASIC_USERNAME_COLON_REFUSAL = {
 type TrialAdmission =
   | Pick<ApiConnectionTrialRequest, 'scope' | 'authShape' | 'credential'> & { kind?: never }
   | Pick<McpConnectionTrialRequest, 'kind' | 'credential'>;
+
+const NO_SAVED_KEY_TO_TRY = 'Nothing was sent: this connection has no saved key yet. Try the key the person gave you with key, or ask for the key with request_setup.';
 
 /** One of an Agent's connections that takes a key, by its Agent connection id. */
 interface KeyedConnection {
