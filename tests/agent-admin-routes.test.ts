@@ -8595,7 +8595,8 @@ test('a Member keys their personal account but not a Team account', async () => 
     assert.equal(await resolveConnectionAccountSecret(team, undefined, fixture.settings), undefined);
     assert.equal((await storedAccount(fixture, team.id)).lifecycle, 'pending');
 
-    const keyed = await putAccountKey(fixture.app, personal.id, personal.revision, 'sk-member');
+    const keyed = await withConnectionNetwork(() => Response.json({ invoices: [] }), async () =>
+      putAccountKey(fixture.app, personal.id, personal.revision, 'sk-member'));
     assert.equal(keyed.status, 200, await keyed.clone().text());
     assert.equal(await resolveConnectionAccountSecret(personal, undefined, fixture.settings), 'sk-member');
   } finally {
