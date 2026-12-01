@@ -580,6 +580,6 @@ function setupKeyUnsavedNote(input: { person: string; connector: string; host: s
   return [
     `${gave}. Chickpea checked it with one request to ${where}${got}: ${reason.summary} It could not confirm the key, so ${unsaved}, and the form is closed.`,
     nextStep,
-    `To try again, call request_setup for ${connector} again with path set to a read endpoint inside the connection that a working key can read, such as a list endpoint, never the bare prefix. Chickpea then posts a new Add key button: tell the person in one sentence to use it, and never ask them to paste a key here.`,
+    `To try again, call request_setup for ${connector} again with path set to a read endpoint inside the connection that a working key can read, such as a list endpoint, never the bare prefix. Chickpea then posts a new ${kept ? 'Replace key' : 'Add key'} button: tell the person in one sentence to use it, and never ask them to paste a key here.`,
   ].join('\n\n');
 }

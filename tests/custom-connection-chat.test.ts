@@ -5,7 +5,8 @@ import * as v from 'valibot';
 
 import { connectionAccountSecretSettingKey } from '../src/config/connector-secrets.ts';
 import type { SettingsStore } from '../src/config/settings-store.ts';
-import { ConnectionAccountService } from '../src/connections/store.ts';
+import { ConnectionAccountService, demoteConnectionAccount } from '../src/connections/store.ts';
+import { markConnectionAccountReady } from '../src/management/connection-credential.ts';
 import type { IdentityResolution } from '../src/identity/types.ts';
 import type { ManagementApiConnection } from '../src/management/agent-connections.ts';
 import { saveManagedConnectionKey, testManagedConnection } from '../src/management/discovery.ts';
@@ -746,7 +747,7 @@ async function submitSetupLink(
   credential: string,
   respond: (request: StubbedRequest) => Response,
   by: IdentityResolution = f.admin,
-): Promise<{ status: number; page: string }> {
+): Promise<{ status: number; page: string; reload: () => Promise<string> }> {
   const setupId = decodeURIComponent(link.pathname.split('/')[2]!);
   const app = createManagementSetupRoutes({
     management: f.management,
@@ -781,7 +782,11 @@ async function submitSetupLink(
       headers: { origin: 'http://localhost', cookie, 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ credential }).toString(),
     }));
-  return { status: completed.status, page: `${shown}\n${await completed.text()}` };
+  return {
+    status: completed.status,
+    page: `${shown}\n${await completed.text()}`,
+    reload: async () => (await app.request(`http://localhost/setup/${setupId}`, { headers: { cookie } })).text(),
+  };
 }
 
 test('request_setup on a working connection gives a Replace key link that checks the new key before it replaces the old one', async () => {
@@ -815,6 +820,14 @@ test('request_setup on a working connection gives a Replace key link that checks
     assert.deepEqual([kept.lifecycle, kept.revision], ['ready', before.revision]);
     assert.equal(await schedule(), 'active');
     assert.equal((await checkSavedKey(f)).kind, 'ok', 'the old key still answers');
+    assert.match(await refused.reload(), /Your current key is still in use\./, 'the page says so when it loads again');
+    // Once the key stopped working, a reload no longer says a working key is in use.
+    await demoteConnectionAccount(f.config, await f.account());
+    assert.doesNotMatch(await refused.reload(), /Your current key is still in use/);
+    await markConnectionAccountReady({ config: f.config }, {
+      account: await f.account(),
+      binding: (await f.config.listAgentConnectionBindings(f.agent.id)).find(({ connectionAccountId }) => connectionAccountId === before.id)!,
+    }, {}, 'admin');
 
     const replaced = await submitSetupLink(f, await ask(), OTHER_KEY, hubspot(OTHER_KEY));
     assert.equal(replaced.status, 303, replaced.page);

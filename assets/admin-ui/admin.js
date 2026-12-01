@@ -9886,7 +9886,7 @@
     if (!WORKSPACE_ADMIN_UI && account.ownerKind !== "member") return false;
     if (policy.kind === "api") return policy.authMode === "credential";
     return policy.kind === "mcp" && policy.authMode !== "oauth" &&
-      (policy.authMode === "bearer" || !!policy.credentialHeaderName);
+      (policy.authMode === "bearer" || (!!policy.credentialHeaderName && policy.credentialOptional !== true));
   }
 
   function connectionAccountKeyEditorHtml(account) {
@@ -9912,6 +9912,24 @@
       '<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="connection-account-key-cancel"' + (editor.busy ? ' disabled' : '') + '>Cancel</button><button type="button" class="btn btn-primary btn-sm" data-action="connection-account-key-save"' + (editor.busy ? ' disabled' : '') + '>' + saveLabel + '</button></div></div>';
   }
 
+  function connectionAccountFirstHost(accountId) {
+    var entry = attachedConnectionEntry(accountId);
+    var policy = entry && entry.account.policy;
+    return policy && policy.kind === "api" && (policy.allowedHosts || [])[0] || "";
+  }
+
+  // The address to check as the server takes it: a path, or a full address on the connection's first host
+  // turned into its path. Null for anything else; empty when the field is empty.
+  function connectionCheckPathInput(accountId, value) {
+    var typed = (value || "").trim();
+    if (!typed) return "";
+    if (typed.charAt(0) === "/" && typed.charAt(1) !== "/") return typed;
+    var url;
+    try { url = new URL(typed); } catch (_) { return null; }
+    if (url.protocol !== "https:" || url.host !== connectionAccountFirstHost(accountId)) return null;
+    return url.pathname + url.search;
+  }
+
   function saveConnectionAccountKey() {
     var editor = state.connectionKeyEditor;
     var agentId = state.agentConnections.agentId;
@@ -9921,7 +9939,13 @@
     editor.error = "";
     invalidateAgentConnections(agentId, workspaceId);
     render();
-    var checkPath = editor.replacing && editor.askPath ? (editor.checkPath || "").trim() : "";
+    var checkPath = editor.replacing && editor.askPath ? connectionCheckPathInput(editor.accountId, editor.checkPath) : "";
+    if (checkPath === null) {
+      var host = connectionAccountFirstHost(editor.accountId);
+      editor.error = "Enter a path on " + host + ", such as /v1/me, or a full address on that host.";
+      render();
+      return;
+    }
     postJson('/admin/api/agents/' + encodeURIComponent(agentId) + '/connections/' + encodeURIComponent(editor.accountId) + '/credential', 'PUT', Object.assign({
       expectedRevision: editor.revision, credential: editor.credential
     }, checkPath ? { checkPath: checkPath } : {})).then(function () {
@@ -9934,8 +9958,9 @@
       editor.busy = false;
       editor.error = error.serverMessage || "Could not save the key. Try again in a moment.";
       var entry = attachedConnectionEntry(editor.accountId);
-      // The check landed where the API has nothing, or on an address that answers any key.
-      if (editor.replacing && error.payload && (error.payload.reason === "path_not_found" || error.payload.reason === "inconclusive") &&
+      // Any refusal but a rejected key may say more about the address Chickpea checked than about the key.
+      if (editor.replacing && error.payload && error.payload.reason &&
+          error.payload.reason !== "key_rejected" && error.payload.reason !== "needs_sign_in" &&
           entry && entry.account.policy && entry.account.policy.kind === "api") {
         editor.askPath = true;
       }

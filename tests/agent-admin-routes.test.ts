@@ -8431,6 +8431,10 @@ test('Admin refuses a key for OAuth, keyless and disconnected accounts', async (
       ['API OAuth', await createKeyAccount(fixture, { ...keyedApiPolicy, authMode: 'oauth', oauthProvider: 'google' })],
       ['MCP OAuth', await createKeyAccount(fixture, { ...keyedMcpPolicy, authMode: 'oauth' })],
       ['MCP without a credential', await createKeyAccount(fixture, { ...keyedMcpPolicy, authMode: 'none' })],
+      // Its server lists tools with any key or none, so no check could refuse a wrong replacement.
+      ['ready MCP with an optional key', await createKeyAccount(fixture, {
+        ...keyedMcpPolicy, authMode: 'none', credentialHeaderName: 'x-api-key', credentialOptional: true,
+      }, { credential: 'sk-optional' })],
     ];
     const disconnected = await createKeyAccount(fixture, keyedMcpPolicy);
     const revoked = await fixture.app.request(`http://localhost/admin/api/agents/agent_support/connections/${disconnected.id}`, {

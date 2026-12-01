@@ -641,6 +641,7 @@ test('a replacement form key the check cannot confirm keeps the old key and its 
       assert.match(note, new RegExp(`one request to api\\.tasks\\.example and got HTTP ${status}: `));
       assert.match(note, /so nothing was saved: the connection keeps its current key, and the form is closed\./);
       assert.doesNotMatch(note, /base path/, 'the check ran at the stored read path');
+      assert.match(note, /Chickpea then posts a new Replace key button/);
     });
   }
 });

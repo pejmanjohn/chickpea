@@ -36,13 +36,17 @@ export type ConnectionKeyReplacement =
 /** The sentence a failed replacement ends with: nothing changed. */
 export const CURRENT_KEY_KEPT = 'Your current key is still in use.';
 
-/** A ready connection whose key a person types: an API key, or an MCP server's bearer or header key. */
+/**
+ * A ready connection whose key a person types: an API key, or an MCP server's
+ * bearer or required header key. A server whose key is optional answers its
+ * tool list with any key or none, so no check could refuse a wrong one.
+ */
 export function replacesConnectionKey(account: ConnectionAccount): boolean {
   const { policy } = account;
   if (account.lifecycle !== 'ready') return false;
   if (policy.kind === 'api') return policy.authMode === 'credential';
   return policy.kind === 'mcp' && policy.authMode !== 'oauth' &&
-    (policy.authMode === 'bearer' || policy.credentialHeaderName !== undefined);
+    (policy.authMode === 'bearer' || (policy.credentialHeaderName !== undefined && policy.credentialOptional !== true));
 }
 
 /**

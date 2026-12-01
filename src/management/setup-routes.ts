@@ -416,7 +416,10 @@ export function createManagementSetupRoutes(
     if (KEY_FORM_ACTIONS.has(setup.action) && await setupTargetChanged(setup, dependencies)) {
       return staleLinkPage(c, setup, 410);
     }
-    return c.html(await renderSetupSummary(setup, { destination: await setupDestination(setup, dependencies) }));
+    return c.html(await renderSetupSummary(setup, {
+      destination: await setupDestination(setup, dependencies),
+      kept: await workingKeyKept(setup, dependencies),
+    }));
   });
 
   app.post('/setup/:setupOperationId/exchange', async (c) => {
@@ -3429,9 +3432,9 @@ async function markSetupFailure(
 
 async function renderSetupSummary(
   setup: ManagementSetupRecord,
-  input: { failure?: string | undefined; destination?: SetupDestination | undefined } = {},
+  input: { failure?: string | undefined; destination?: SetupDestination | undefined; kept?: boolean } = {},
 ): Promise<string> {
-  const failure = input.failure ?? (setup.status === 'failed' ? storedFailureText(setup) : undefined);
+  const failure = input.failure ?? (setup.status === 'failed' ? storedFailureText(setup, input.kept === true) : undefined);
   const action = setup.action === 'api_oauth' || setup.action === 'mcp_oauth' ||
       setup.action === 'repository_access'
     ? 'authorize'
@@ -3613,13 +3616,20 @@ function savedCheckText(check: string | undefined, wait: string | undefined): { 
  * code's finding about the connection and the person's fix, or the generic
  * line for a failure that has no reason.
  */
-function storedFailureText(setup: ManagementSetupRecord): string {
+function storedFailureText(setup: ManagementSetupRecord, kept: boolean): string {
   const code = setup.failureCode;
   if (code === undefined || !Object.hasOwn(STORED_FAILURE_FINDING, code)) return setupFailedText(setup);
   const reason = code as ConnectionReasonCode;
   const fix = reason === 'rate_limited' ? `Wait ${retryWait(undefined)}, then try again.` : SETUP_FIX[reason];
   const finding = STORED_FAILURE_FINDING[reason](setup.target.targetLabel);
-  return [finding, fix, replacesKey(setup) ? CURRENT_KEY_KEPT : undefined].filter(Boolean).join(' ');
+  return [finding, fix, kept ? CURRENT_KEY_KEPT : undefined].filter(Boolean).join(' ');
+}
+
+/** Whether a key page's connection still has the working key a failed key left in place, read now, not from the link. */
+async function workingKeyKept(setup: ManagementSetupRecord, dependencies: SetupDependencies): Promise<boolean> {
+  if (!replacesKey(setup)) return false;
+  const account = (await setupConnectionEntry(setup, dependencies).catch(() => undefined))?.account;
+  return account?.lifecycle === 'ready' && !(account.policy.kind === 'mcp' && account.policy.credentialOptional === true);
 }
 
 /** A key page for a connection that had a working key: it checks the new key before it replaces that one. */
