@@ -1,4 +1,8 @@
-import { resolveBetterAuthEnvironment, withBetterAuthAccessRevoker } from '../auth/better-auth-environment.ts';
+import {
+  resolveBetterAuthEnvironment,
+  stableAuthSecret,
+  withBetterAuthAccessRevoker,
+} from '../auth/better-auth-environment.ts';
 import { AuthRateLimitError, AuthRateLimiter } from '../auth/rate-limit.ts';
 import {
   getAgentSnapshotStore,
@@ -128,14 +132,18 @@ export function createLiveWorkspaceManagementService(
     }
     return createDirectSlackTransport(credentials.botToken, ownerUserGroupToken(credentials, settings));
   };
-  /** One use from a rolling window kept in the identity store; undefined when the window is spent. */
+  /**
+   * One use from a rolling window kept in the identity store; undefined when
+   * the window is spent. Its keys are hashed with the auth secret itself, not
+   * a resolved Better Auth environment: on hosted, a Slack turn's tools run in
+   * the installation's state object, where no Better Auth database is open.
+   */
   const takeFromWindow = async (
     bucket: string,
     key: string,
     window: { limit: number; windowMs: number; unavailable: string },
   ): Promise<number | undefined> => {
-    const control = await identity.getAuthControl();
-    const secret = control ? (await resolveBetterAuthEnvironment({ control, platformEnv: env }))?.secret : undefined;
+    const secret = stableAuthSecret(env);
     if (!secret) throw new ManagementError('invalid_request', window.unavailable);
     const limiter = new AuthRateLimiter(identity, {
       pepper: secret,
