@@ -12,7 +12,7 @@ import {
   ROUTINE_SCHEDULE_SIGNAL_TYPE,
   scheduleSignalMessageTsFromAttribute,
 } from '../routines/schedule-signal.ts';
-import { storedRunSpeaker } from './agent-apps/place.ts';
+import { storedRunSpeaker } from './agent-apps/index.ts';
 import { parseAdmittedSlackListIds } from './lists/admission.ts';
 import type { SlackSpeaker } from './speaker.ts';
 
