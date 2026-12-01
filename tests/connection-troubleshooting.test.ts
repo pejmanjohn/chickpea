@@ -619,6 +619,13 @@ test('the approval admits only its own connection, the person who approved it, f
         assert.deepEqual(requests.map(({ url }) => new URL(url).host), ['api.statusboard.example'],
           `${name}: a key typed for a working connection is checked once, inside the connection`);
       });
+      // Defect caught: a key pasted for another service, named by its URL, was sent to the working connection's host.
+      await withConnectionNetwork(statusboard, async (requests) => {
+        const elsewhere = await working.slack(name, { connectionId: CONNECTION.id, key: KEY, path: INCIDENTS },
+          `my Statuspage key is ${KEY}, at https://api.statuspage.example/v1`);
+        assert.equal(elsewhere.ok, false, `${name}: a key typed beside another service's URL is refused`);
+        assert.deepEqual(requests, [], `${name}: and is sent nowhere`);
+      });
     } finally { working.close(); }
     await refused(async (f) => { await approvedConnection(f, KEY_LATER); },
       (f) => f.slack(name, { connectionId: CONNECTION.id, key: KEY, path: INCIDENTS }, `my Statuspage key is ${KEY}, at https://api.statuspage.example/v1`),

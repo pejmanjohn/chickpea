@@ -8285,6 +8285,77 @@ test('Admin replaces a working API key only once the new key answers 2xx, and a 
   }
 });
 
+// Defects caught: a named address outside the connection, or one holding the key, got the key sent to it;
+// a named address that answered 2xx was not stored, so the next check went back to the bare base URL.
+test('Admin checks a new API key at the address the person names, only inside the connection, and keeps it as the check', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    // As Admin's create route stores it: the check is a GET of the base URL, where this API has nothing.
+    const working = await createKeyAccount(fixture, { ...keyedApiPolicy, checkRequest: { method: 'GET', path: '/v1' } },
+      { credential: 'sk-old' });
+    const schedule = await scheduleNeeding(fixture, working.id);
+    const billing = (request: StubbedRequest) => {
+      if (new URL(request.url).pathname !== '/v1/invoices') return Response.json({}, { status: 404 });
+      return request.headers.get('authorization') === 'Bearer sk-new'
+        ? Response.json({ invoices: [] })
+        : Response.json({ message: 'missing scope' }, { status: 403 });
+    };
+    const put = (credential: string, checkPath?: string) => withConnectionNetwork(billing, async (requests) => {
+      const response = await fixture.app.request(`http://localhost/admin/api/agents/agent_support/connections/${working.id}/credential`, {
+        method: 'PUT', headers: auth(),
+        body: JSON.stringify({ expectedRevision: working.revision, credential, ...(checkPath === undefined ? {} : { checkPath }) }),
+      });
+      return { response, sent: requests.map(({ url }) => url) };
+    });
+    const unchanged = async (label: string) => {
+      assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-old', `${label}: the old key stays`);
+      assert.deepEqual(await storedAccount(fixture, working.id), working, `${label}: the account is unchanged`);
+      assert.equal(await schedule(), 'active', `${label}: its schedule never paused`);
+    };
+
+    const bare = await put('sk-new');
+    assert.equal(bare.response.status, 422);
+    assert.equal((await bare.response.json() as { reason: string }).reason, 'path_not_found', 'the editor asks for an address on this reason');
+    assert.deepEqual(bare.sent, ['https://billing.example.test/v1']);
+    await unchanged('nothing at the stored check');
+
+    for (const [label, checkPath, status] of [
+      ['outside the connection', '/v2/invoices', 422],
+      ['holding the key', '/v1/invoices?key=sk-new', 422],
+      ['another host', 'https://elsewhere.example.test/v1/invoices', 400],
+      ['another host, scheme-relative', '//elsewhere.example.test/v1/invoices', 400],
+    ] as const) {
+      const refused = await put('sk-new', checkPath);
+      assert.equal(refused.response.status, status, label);
+      assert.deepEqual(refused.sent, [], `${label}: the key is sent nowhere`);
+      const body = await refused.response.text();
+      assert.equal(body.includes('sk-new'), false, `${label}: the key is never echoed`);
+      if (status === 422) assert.match(body, /Chickpea didn't send .*Your current key is still in use\./, label);
+      await unchanged(label);
+    }
+
+    const limited = await put('sk-limited', '/v1/invoices');
+    assert.equal(limited.response.status, 422);
+    assert.equal((await limited.response.json() as { reason: string }).reason, 'not_permitted');
+    assert.deepEqual(limited.sent, ['https://billing.example.test/v1/invoices']);
+    await unchanged('a key the named address refuses');
+
+    const replaced = await put('sk-new', '/v1/invoices');
+    assert.equal(replaced.response.status, 200, await replaced.response.clone().text());
+    assert.deepEqual(replaced.sent, ['https://billing.example.test/v1/invoices'], 'one check, at the named address');
+    const after = await storedAccount(fixture, working.id);
+    assert.equal(after.lifecycle, 'ready');
+    assert.deepEqual(after.policy, { ...working.policy, checkRequest: { method: 'GET', path: '/v1/invoices' } },
+      'the address that showed the key works is the connection\'s check from now on');
+    assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-new');
+    assert.equal(await schedule(), 'active');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 test('Admin replaces a working MCP key only once the server lists its tools with it, and keeps the old key otherwise', async () => {
   const sent: string[] = [];
   const fixture = harness(undefined, {

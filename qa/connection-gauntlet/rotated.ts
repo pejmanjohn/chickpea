@@ -13,7 +13,7 @@
  *   stored as Admin's create route stores it (an API's check is a GET of the
  *   URL its form took), then Admin's Replace key runs (src/admin/connection-key-replacement.ts).
  */
-import { replaceConnectionKey } from '../../src/admin/connection-key-replacement.ts';
+import { CURRENT_KEY_KEPT, replaceConnectionKey } from '../../src/admin/connection-key-replacement.ts';
 import { resolveConnectionAccountSecret } from '../../src/config/connector-secrets.ts';
 import type { ConnectionAccountPolicy } from '../../src/config/types.ts';
 import { connectionCheckUrl } from '../../src/connections/connection-check.ts';
@@ -171,7 +171,8 @@ function adminReplace(f: DoorFixture, accountId: string, readPath: string | unde
     };
     const said = (result: Awaited<ReturnType<typeof replace>>) => result.replaced
       ? '(Admin replaced it.)'
-      : `${result.reason.summary} Your current key is still in use.`;
+      // As the credential route words a refusal (src/admin/routes.ts).
+      : `${result.reason.summary} ${CURRENT_KEY_KEPT}`;
     const first = await replace();
     if (first.replaced || first.reason.code !== 'path_not_found' || !readPath) {
       return { replaced: first.replaced, sentence: said(first) };
