@@ -222,20 +222,29 @@ export type RefusedConnectionKeyCheck = Exclude<ApiConnectionCheck, { kind: 'ok'
 export type RefusedKeySetup = { url: string; pastedInChat: boolean } | { form: true };
 
 export class ConnectionKeyRefusedError extends ManagementError {
+  /**
+   * @param kept the connection already had a working key, which it keeps: a
+   *   replacement key is saved only once its check answers 2xx.
+   */
   constructor(
     readonly check: RefusedConnectionKeyCheck,
     setup?: RefusedKeySetup,
+    readonly kept = false,
   ) {
     super(
       check.kind === 'key_rejected' ? 'key_rejected' : 'key_unconfirmed',
-      !setup ? refusalWithoutSetupLink(check)
-        : 'form' in setup ? refusalWithKeyForm(check)
-          : refusalWithSetupLink(check, setup),
+      !setup ? refusalWithoutSetupLink(check, kept)
+        : 'form' in setup ? refusalWithKeyForm(check, kept)
+          : refusalWithSetupLink(check, setup, kept),
     );
   }
 }
 
-function checkFinding(check: RefusedConnectionKeyCheck): string {
+function checkFinding(check: RefusedConnectionKeyCheck, kept: boolean): string {
+  if (kept) {
+    const answer = check.status === undefined ? '' : ` ${check.url} answered HTTP ${check.status}.`;
+    return `Nothing was saved: the connection keeps its current key.${answer} ${check.reason?.summary ?? check.detail}`;
+  }
   if (check.kind === 'key_rejected') {
     return `${new URL(check.url).host} rejected this key (HTTP 401), so nothing was saved.`;
   }
@@ -247,24 +256,27 @@ function checkFinding(check: RefusedConnectionKeyCheck): string {
   return `Nothing was saved, because Chickpea could not confirm the key. ${answer}${reading}`;
 }
 
-function refusalWithoutSetupLink(check: RefusedConnectionKeyCheck): string {
+function refusalWithoutSetupLink(check: RefusedConnectionKeyCheck, kept: boolean): string {
   return check.kind === 'key_rejected'
-    ? `${checkFinding(check)} Tell the person the key did not work and ask for a working key with request_setup for this connection. Never ask them to paste a key in chat.`
-    : `${checkFinding(check)} To check it, call save_connection_key again with path set to a read endpoint of this API that the key can read, such as a list endpoint, or ask for the key with request_setup. Never repeat the key.`;
+    ? `${checkFinding(check, kept)} Tell the person the key did not work and ask for a working key with request_setup for this connection. Never ask them to paste a key in chat.`
+    : `${checkFinding(check, kept)} To check it, call save_connection_key again with path set to a read endpoint of this API that the key can read, such as a list endpoint, or ask for the key with request_setup. Never repeat the key.`;
 }
 
-function refusalWithKeyForm(check: RefusedConnectionKeyCheck): string {
+function refusalWithKeyForm(check: RefusedConnectionKeyCheck, kept: boolean): string {
   const outcome = check.kind === 'key_rejected' ? 'the key did not work' : 'Chickpea could not confirm the key works';
-  return `${checkFinding(check)} Tell the person ${outcome}, suggest they rotate the key at the service because they pasted it in chat, and point them to the Add key button Chickpea posts under your reply, where they add the key in a private Slack form. Never repeat the key, and never ask them to paste a key in chat.`;
+  const still = kept ? ' and that the connection still uses its current key' : '';
+  return `${checkFinding(check, kept)} Tell the person ${outcome}${still}, suggest they rotate the key at the service because they pasted it in chat, and point them to the ${kept ? 'Replace key' : 'Add key'} button Chickpea posts under your reply, where they add the key in a private Slack form. Never repeat the key, and never ask them to paste a key in chat.`;
 }
 
 function refusalWithSetupLink(
   check: RefusedConnectionKeyCheck,
   { url, pastedInChat }: { url: string; pastedInChat: boolean },
+  kept: boolean,
 ): string {
   const outcome = check.kind === 'key_rejected' ? 'the key did not work' : 'Chickpea could not confirm the key works';
+  const still = kept ? ' and that the connection still uses its current key' : '';
   const rotate = pastedInChat ? ', suggest they rotate the key at the service because they pasted it in chat,' : '';
-  return `${checkFinding(check)} Tell the person ${outcome}${rotate} and give them the setup link below, where they can enter the key on a Chickpea page. Never repeat the key, and never ask them to paste a key in chat. Setup link: ${url}`;
+  return `${checkFinding(check, kept)} Tell the person ${outcome}${still}${rotate} and give them the setup link below, where they can enter the key on a Chickpea page. Never repeat the key, and never ask them to paste a key in chat. Setup link: ${url}`;
 }
 
 /**
@@ -310,7 +322,8 @@ export async function saveManagedConnectionKey(
     path: input.path,
     authorize: unchanged,
   }, input.connectionCheck);
-  if (check.kind !== 'ok') throw new ConnectionKeyRefusedError(check);
+  // A ready connection keeps its working key: nothing is written unless the new one answers 2xx.
+  if (check.kind !== 'ok') throw new ConnectionKeyRefusedError(check, undefined, entry.account.lifecycle === 'ready');
   // The path that showed the key works becomes the connection's check, which every later check without a path sends.
   const checkKept = policy.checkRequest?.method === 'GET' && policy.checkRequest.path === input.path;
   await saveConnectionCredential({

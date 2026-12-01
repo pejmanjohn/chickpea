@@ -213,6 +213,24 @@ test('new keyed connections the requester typed apply at once only for a user Ag
   assert.equal(posture(decide({ apiConnections: [connection] }, { requesterTypedNewKeyedConnections: false })), 'confirmation');
 });
 
+test('a key page that checks a new key before replacing a working one is immediate in Slack; other replacements stay reviewed', () => {
+  const setup: ManagementOperation = {
+    itemId: 'key',
+    kind: 'request_setup',
+    target: { kind: 'api_connection', agentId: 'agent_policy', connectionId: 'docs_api' },
+  };
+  const mcp: LiveManagementActor = { ...actor, origin: { kind: 'mcp', clientId: 'policy' } };
+  for (const origin of [actor, mcp]) {
+    const checked = classifyManagementOperation({ actor: origin, operation: setup, credentialReplacement: 'checked_key' });
+    assert.deepEqual(checked, { allowed: true, posture: 'immediate', reason: 'checked_key_replacement' }, origin.origin.kind);
+  }
+  assert.deepEqual(classifyManagementOperation({ actor, operation: setup, credentialReplacement: 'credential' }),
+    { allowed: true, posture: 'confirmation', reason: 'credential_replacement' },
+    'a model provider key or a sign-in replaced without a check still waits for the person in Slack');
+  assert.deepEqual(classifyManagementOperation({ actor, operation: setup }),
+    { allowed: true, posture: 'immediate', reason: 'safe_reversible_change' });
+});
+
 test('an instruction link the requester did not type is reviewed in Slack, as a connection host is', () => {
   const agent: CustomAgentConfig = {
     id: 'agent_policy', kind: 'user', name: 'Policy', instructions: 'Answer.', enabled: true, revision: 1,

@@ -27,7 +27,10 @@ export function formSetupInstruction(record: ManagementSetupRecord): string {
   const wake = setupWakeAgent(record)
     ? ' When they save it, Chickpea starts your next turn in this thread with a note saying so: test the connection with a real read and carry on with their request.'
     : '';
-  return `Chickpea posts an Add key button under your reply, where the person adds the key in a private Slack form. Point them to that button; do not post a setup link, and never ask them to paste the key here.${wake} If they ask for a setup link instead, call revoke_setup_link with this setupOperationId and reissue true.`;
+  const replaces = record.target.replacement
+    ? ' The connection keeps its current key until the new one passes Chickpea\'s check, so it keeps working meanwhile.'
+    : '';
+  return `Chickpea posts ${record.target.replacement ? 'a Replace key' : 'an Add key'} button under your reply, where the person adds the key in a private Slack form. Point them to that button; do not post a setup link, and never ask them to paste the key here.${replaces}${wake} If they ask for a setup link instead, call revoke_setup_link with this setupOperationId and reissue true.`;
 }
 
 /**

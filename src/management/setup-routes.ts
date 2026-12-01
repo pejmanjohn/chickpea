@@ -2698,7 +2698,10 @@ export async function completeFormAction(
       authorize: async () => (await currentSetupConnection(setup, dependencies)
         .catch(() => undefined))?.account.revision === entry.account.revision,
     }, options.connectionCheck);
-    if (check.kind === 'key_rejected') throw new SetupKeyRejectedError(policy.allowedHosts[0]!, check.reason);
+    // A connection with a working key keeps it unless the new key's check answers 2xx.
+    const kept = entry.account.lifecycle === 'ready';
+    if (check.kind === 'key_rejected') throw new SetupKeyRejectedError(policy.allowedHosts[0]!, check.reason, kept);
+    if (check.kind !== 'ok' && kept) throw new SetupKeyUnconfirmedError(policy.allowedHosts[0]!, check.kind, check.reason, kept);
     // A bare prefix often answers 404 whatever the key, so a Slack form key checked there needs a 2xx.
     // A stored check at the prefix itself, as Admin stores for the URL its form took, is the bare prefix too.
     const barePrefix = (checked: string | undefined) =>
@@ -2759,8 +2762,10 @@ export async function completeFormAction(
       ...(options.discoverMcp ? { discoverMcp: options.discoverMcp } : {}),
     });
     await authorizeRequest();
-    if (check.kind === 'key_rejected') throw new SetupKeyRejectedError(new URL(validated.url).host, check.reason);
-    if (check.kind !== 'ok') throw new SetupCheckFailedError(check.reason);
+    // Nothing is saved unless the server lists its tools, so a working key stays until a new one does.
+    const kept = account.lifecycle === 'ready' && policy.credentialOptional !== true;
+    if (check.kind === 'key_rejected') throw new SetupKeyRejectedError(new URL(validated.url).host, check.reason, kept);
+    if (check.kind !== 'ok') throw new SetupCheckFailedError(check.reason, kept);
     const identity = await (options.identifyMcp ?? discoverMcpConnectionIdentity)({
       ...discoveryInput,
       ...(policy.presetId ? { presetId: policy.presetId } : {}),
@@ -3430,16 +3435,23 @@ async function renderSetupSummary(
   const fields = setup.action === 'repository_access'
     ? '<label>GitHub organization (optional)<input name="organization" autocomplete="organization"></label>'
     : (setup.target.formFields ?? []).map((field) => setupField(field)).join('');
+  const heading = replacesKey(setup)
+    ? `Replace the ${setup.target.targetLabel} key`
+    : `Connect ${setup.target.targetLabel}`;
+  const replacing = !setup.target.replacement ? ''
+    : replacesKey(setup)
+      ? '<p class="warning">Chickpea checks the new key before it replaces the current one. If the check fails, nothing changes.</p>'
+      : '<p class="warning">This will replace the currently connected credential.</p>';
   return renderSetupPanelPage({
-    title: `Connect ${setup.target.targetLabel}`,
+    title: heading,
     surface: 'setup-summary',
     content: `<p class="eyebrow">Chickpea delegated setup</p>
-    <h1>Connect ${escapeHtml(setup.target.targetLabel)}</h1>
+    <h1>${escapeHtml(heading)}</h1>
     <dl><div><dt>Provider</dt><dd>${escapeHtml(setup.target.provider)}</dd></div>
     <div><dt>Target</dt><dd>${escapeHtml(setup.target.agentName ?? setup.target.targetLabel)}</dd></div>
     <div><dt>Requested access</dt><dd>${escapeHtml(setup.scopes.join(', ') || 'Provider default')}</dd></div>
     ${input.destination ? destinationRows(input.destination) : ''}</dl>
-    ${setup.target.replacement ? '<p class="warning">This will replace the currently connected credential.</p>' : ''}
+    ${replacing}
     ${failure ? `<p class="error">${escapeHtml(failure)}</p>` : ''}
     <form method="post" action="/setup/${encodeURIComponent(setup.setupOperationId)}/${action}" autocomplete="off">
       ${fields}<button type="submit">Continue</button>
@@ -3603,7 +3615,12 @@ function storedFailureText(setup: ManagementSetupRecord): string {
   const reason = code as ConnectionReasonCode;
   const fix = reason === 'rate_limited' ? `Wait ${retryWait(undefined)}, then try again.` : SETUP_FIX[reason];
   const finding = STORED_FAILURE_FINDING[reason](setup.target.targetLabel);
-  return fix ? `${finding} ${fix}` : finding;
+  return [finding, fix, replacesKey(setup) ? CURRENT_KEY_KEPT : undefined].filter(Boolean).join(' ');
+}
+
+/** A key page for a connection that had a working key: it checks the new key before it replaces that one. */
+function replacesKey(setup: ManagementSetupRecord): boolean {
+  return setup.target.replacement && (setup.action === 'api_credential' || setup.action === 'mcp_credentials');
 }
 
 /** A failed check's finding by its reason code, about the named connection, for a page that loads again. */
@@ -3639,35 +3656,43 @@ const SETUP_FIX: Readonly<Record<Exclude<ConnectionReasonCode, 'rate_limited'>, 
   inconclusive: `Try again, or ask ${ASK_SENDER} to check the address.`,
 };
 
+/** What a failed replacement leaves: the connection keeps the key it had. */
+const CURRENT_KEY_KEPT = 'Your current key is still in use.';
+
 /** The setup page's line for a failed check: what Chickpea found, then the person's fix. */
-function setupFailureText(reason: ConnectionReason): string {
+function setupFailureText(reason: ConnectionReason, kept: boolean): string {
   const fix = reason.code === 'rate_limited'
     ? `Wait ${retryWait(reason.evidence.retryAfterSeconds)}, then try again.`
     : SETUP_FIX[reason.code];
-  return fix ? `${reason.summary} ${fix}` : reason.summary;
+  return [reason.summary, fix, kept ? CURRENT_KEY_KEPT : undefined].filter(Boolean).join(' ');
 }
 
 /**
  * A connection check that failed during setup. The page shows the reason's
  * summary and the person's fix, and the setup stores the reason's code.
+ * `kept`: the connection had a working key, and keeps it.
  */
 export class SetupCheckFailedError extends Error {
-  constructor(readonly reason: ConnectionReason) {
-    super(setupFailureText(reason));
+  constructor(readonly reason: ConnectionReason, readonly kept = false) {
+    super(setupFailureText(reason, kept));
   }
 }
 
 /** The service answered 401: the key was wrong, or the server wants a sign-in instead. */
 export class SetupKeyRejectedError extends SetupCheckFailedError {
-  constructor(readonly host: string, reason: ConnectionReason = apiAnswerReason({ status: 401, host })) {
-    super(reason);
+  constructor(readonly host: string, reason: ConnectionReason = apiAnswerReason({ status: 401, host }), kept = false) {
+    super(reason, kept);
   }
 }
 
-/** A Slack form key whose check at the bare prefix did not answer 2xx, so nothing was saved. */
+/**
+ * A key whose check did not answer 2xx where it needs one, so nothing was
+ * saved: a Slack form key checked at the bare prefix, or any key that would
+ * replace a working one (`kept`).
+ */
 export class SetupKeyUnconfirmedError extends SetupCheckFailedError {
-  constructor(readonly host: string, readonly check: KeySavedCheck, reason: ConnectionReason) {
-    super(reason);
+  constructor(readonly host: string, readonly check: KeySavedCheck, reason: ConnectionReason, kept = false) {
+    super(reason, kept);
   }
 }
 

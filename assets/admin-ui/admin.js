@@ -9848,11 +9848,15 @@
     if (account.policy && account.policy.kind === "managed" && account.lifecycle === "ready") {
       menuItems.push('<button type="button" data-action="' + (entry.sharedWithOtherAgents ? "connection-account-shared-change" : "connection-account-managed-reconnect") + '" data-connection-id="' + esc(account.id) + '">' + esc(managedReconnectLabel(managedConnectorDescriptorByToolkit(account.policy.toolkit))) + '</button>');
     }
+    var replacesKey = connectionAccountReplacesKey(account);
+    if (replacesKey) {
+      menuItems.push('<button type="button" data-action="connection-account-key-replace" data-connection-id="' + esc(account.id) + '">Replace key</button>');
+    }
     menuItems.push('<button type="button" class="danger" data-action="connection-account-disconnect" data-connection-id="' + esc(account.id) + '">Disconnect account&hellip;</button>');
     var menu = '<details class="connection-row-menu"><summary aria-label="More actions for ' + esc(displayName) + '">&#8943;</summary>' +
       '<div class="connection-row-menu-panel">' + menuItems.join("") + '</div></details>';
     var resourceEditor = managedResourceEditorHtml(account) || managedToolEditorHtml(entry) || notionPagePickerHtml(entry) || sharedSignInConfirmHtml(entry);
-    var keyEditor = awaitsKey ? connectionAccountKeyEditorHtml(account) : "";
+    var keyEditor = awaitsKey || replacesKey ? connectionAccountKeyEditorHtml(account) : "";
     return '<div class="connection-account-row connection-account-row-attached">' +
       connectionAccountLogoHtml(account) +
       '<span class="connection-account-copy"><span class="connection-account-name">' + esc(displayName) + '</span>' +
@@ -9874,17 +9878,38 @@
       (policy.authMode === "bearer" || !!policy.credentialHeaderName);
   }
 
+  // Mirrors the server's Replace key: a ready account that takes a typed key. The new key replaces
+  // the saved one only once Chickpea's check passes; a Member replaces only their own personal key.
+  function connectionAccountReplacesKey(account) {
+    var policy = account && account.policy;
+    if (!policy || account.lifecycle !== "ready") return false;
+    if (!WORKSPACE_ADMIN_UI && account.ownerKind !== "member") return false;
+    if (policy.kind === "api") return policy.authMode === "credential";
+    return policy.kind === "mcp" && policy.authMode !== "oauth" &&
+      (policy.authMode === "bearer" || !!policy.credentialHeaderName);
+  }
+
   function connectionAccountKeyEditorHtml(account) {
     var editor = state.connectionKeyEditor;
     if (!editor || editor.accountId !== account.id) return "";
     var preset = account.policy.presetId ? presetById(account.policy.presetId) : null;
     var lane = preset && (account.policy.kind === "api" ? preset.api : preset.auth);
     var placeholder = lane && lane.placeholder || "Paste a token";
-    return '<div class="skill-form"><div class="field"><label class="field-label" for="connection-account-key">Credential</label>' +
+    var replacing = !!editor.replacing;
+    var saveLabel = editor.busy ? (replacing ? 'Checking&hellip;' : 'Saving&hellip;') : (replacing ? 'Replace key' : 'Save connection');
+    var prefix = account.policy.kind === "api" && (account.policy.pathPrefixes || [])[0] || "";
+    // Shown once the check landed where the API has nothing, so the person can name a read the key can make.
+    var pathField = replacing && editor.askPath
+      ? '<div class="field"><label class="field-label" for="connection-account-check-path">Address to check</label>' +
+        '<input id="connection-account-check-path" class="input mono" type="text" autocomplete="off" value="' + esc(editor.checkPath) + '" placeholder="' + esc(prefix.replace(/\/+$/, "") + "/") + '" data-action="connection-account-check-path-input"' + (editor.busy ? ' disabled' : '') + '>' +
+        '<p class="hint">A read endpoint this key can read, such as a list. Chickpea checks the new key there, and checks the connection there from now on.</p></div>'
+      : '';
+    return '<div class="skill-form"><div class="field"><label class="field-label" for="connection-account-key">' + (replacing ? 'New key' : 'Credential') + '</label>' +
       '<input id="connection-account-key" class="input mono" type="password" autocomplete="off" value="' + esc(editor.credential) + '" placeholder="' + esc(placeholder) + '" data-action="connection-account-key-input"' + (editor.busy ? ' disabled' : '') + '>' +
-      '<p class="conn-security">Stored once outside the Agent record and never returned to this browser.</p></div>' +
+      (replacing ? '<p class="hint">Chickpea checks the new key before it replaces the current one. If the check fails, nothing changes.</p>' : '') +
+      '<p class="conn-security">Stored once outside the Agent record and never returned to this browser.</p></div>' + pathField +
       (editor.error ? '<div class="err" role="alert">' + esc(editor.error) + '</div>' : '') +
-      '<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="connection-account-key-cancel"' + (editor.busy ? ' disabled' : '') + '>Cancel</button><button type="button" class="btn btn-primary btn-sm" data-action="connection-account-key-save"' + (editor.busy ? ' disabled' : '') + '>' + (editor.busy ? 'Saving&hellip;' : 'Save connection') + '</button></div></div>';
+      '<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="connection-account-key-cancel"' + (editor.busy ? ' disabled' : '') + '>Cancel</button><button type="button" class="btn btn-primary btn-sm" data-action="connection-account-key-save"' + (editor.busy ? ' disabled' : '') + '>' + saveLabel + '</button></div></div>';
   }
 
   function saveConnectionAccountKey() {
@@ -9896,9 +9921,10 @@
     editor.error = "";
     invalidateAgentConnections(agentId, workspaceId);
     render();
-    postJson('/admin/api/agents/' + encodeURIComponent(agentId) + '/connections/' + encodeURIComponent(editor.accountId) + '/credential', 'PUT', {
+    var checkPath = editor.replacing && editor.askPath ? (editor.checkPath || "").trim() : "";
+    postJson('/admin/api/agents/' + encodeURIComponent(agentId) + '/connections/' + encodeURIComponent(editor.accountId) + '/credential', 'PUT', Object.assign({
       expectedRevision: editor.revision, credential: editor.credential
-    }).then(function () {
+    }, checkPath ? { checkPath: checkPath } : {})).then(function () {
       if (state.connectionKeyEditor !== editor) return;
       state.connectionKeyEditor = null;
       invalidateAgentConnections(agentId, workspaceId);
@@ -9907,6 +9933,11 @@
       if (state.connectionKeyEditor !== editor) return;
       editor.busy = false;
       editor.error = error.serverMessage || "Could not save the key. Try again in a moment.";
+      var entry = attachedConnectionEntry(editor.accountId);
+      if (editor.replacing && error.payload && error.payload.reason === "path_not_found" &&
+          entry && entry.account.policy && entry.account.policy.kind === "api") {
+        editor.askPath = true;
+      }
       render();
     });
   }
@@ -17874,11 +17905,14 @@
     if (action === "custom-mcp-tools-open") openCustomMcpTools(target.getAttribute("data-connection-id"));
     if (action === "custom-mcp-tools-save") saveCustomMcpTools();
     if (action === "custom-mcp-tools-cancel") { state.customMcpToolEditor = null; render(); }
-    if (action === "connection-account-key-open") {
+    if (action === "connection-account-key-open" || action === "connection-account-key-replace") {
       var keyEntry = (state.agentConnections.attached || []).find(function (entry) { return entry.account.id === target.getAttribute("data-connection-id"); });
       if (keyEntry) {
         state.connectionAccountForm = null;
-        state.connectionKeyEditor = { accountId: keyEntry.account.id, revision: keyEntry.account.revision, credential: "", busy: false, error: "" };
+        state.connectionKeyEditor = {
+          accountId: keyEntry.account.id, revision: keyEntry.account.revision, credential: "", busy: false, error: "",
+          replacing: action === "connection-account-key-replace", askPath: false, checkPath: ""
+        };
         render();
       }
     }
@@ -18679,6 +18713,7 @@
     var action = target.getAttribute && target.getAttribute("data-action");
     if (action === "meta-ads-account-ids" && state.customMcpToolEditor) state.customMcpToolEditor.accountIds = target.value;
     if (action === "connection-account-key-input" && state.connectionKeyEditor) state.connectionKeyEditor.credential = target.value;
+    if (action === "connection-account-check-path-input" && state.connectionKeyEditor) state.connectionKeyEditor.checkPath = target.value;
     if (action === "channels-index-query") {
       var channelQueryCaret = target.selectionStart;
       state.channelIndexQuery = target.value;
