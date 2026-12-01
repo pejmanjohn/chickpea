@@ -386,7 +386,7 @@ export type AgentConnectionWrite =
 export function agentConnectionWrites(
   current: AgentConnections,
   desired: { mcpServers?: readonly McpConnectionConfig[]; apiConnections?: readonly ApiConnectionConfig[] },
-  fence: CredentialFence = 'destination',
+  fence: CredentialFence,
 ): AgentConnectionWrite[] {
   const mcpKeyStays = fence === 'destination' ? sameMcpCredentialDestination : sameMcpCredentialPolicy;
   const apiKeyStays = fence === 'destination' ? sameApiCredentialDestination : sameApiCredentialPolicy;
