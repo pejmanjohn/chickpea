@@ -4518,6 +4518,9 @@
         "modelAttribution?": "#AgentModelAttribution",
         "modelCredential?": "#RuntimePlanModelCredentialV3",
         "ownerIncarnation?": "number",
+        "personalReconnects?": {
+          "array": "#RuntimePlanTeamReconnectV1"
+        },
         "repositories": {
           "array": "#RuntimePlanRepositoryV2"
         },
@@ -6536,6 +6539,7 @@
         "allowedMethods": {
           "array": "string"
         },
+        "attention?": "#ConnectionAttention",
         "authMode": {
           "union": [
             "\"credential\"",
@@ -6612,6 +6616,7 @@
         "allowedTools": {
           "array": "string"
         },
+        "attention?": "#ConnectionAttention",
         "authMode": {
           "union": [
             "\"bearer\"",
@@ -6644,6 +6649,7 @@
           "object": {},
           "index": "#McpToolPolicy"
         },
+        "toolsListed?": "#McpToolsListed",
         "transport": {
           "union": [
             "\"sse\"",
@@ -6672,6 +6678,24 @@
         "group": "string",
         "providerId": "string"
       }
+    },
+    "ConnectionAttention": {
+      "object": {
+        "at": "number",
+        "code": "#ConnectionAttentionCode",
+        "status?": "number"
+      }
+    },
+    "ConnectionAttentionCode": {
+      "union": [
+        "\"key_missing\"",
+        "\"key_rejected\"",
+        "\"needs_sign_in\"",
+        "\"sign_in_app_changed\"",
+        "\"sign_in_expired\"",
+        "\"sign_in_failed\"",
+        "\"switched_to_sign_in\""
+      ]
     },
     "ConnectionDraft": {
       "object": {
@@ -12691,6 +12715,7 @@
           "object": {},
           "index": "#McpToolPolicy"
         },
+        "toolsListed?": "#McpToolsListed",
         "transport": {
           "union": [
             "\"sse\"",
@@ -12752,6 +12777,13 @@
             "\"write\""
           ]
         }
+      }
+    },
+    "McpToolsListed": {
+      "object": {
+        "at": "number",
+        "more?": "true",
+        "total": "number"
       }
     },
     "Membership": {
@@ -17671,7 +17703,8 @@
     "RuntimePlanTeamReconnectV1": {
       "object": {
         "label": "string",
-        "providerId": "string"
+        "providerId": "string",
+        "reason?": "string"
       }
     },
     "RuntimePlanV2": {
@@ -17738,6 +17771,9 @@
         "modelAttribution?": "#AgentModelAttribution",
         "modelCredential?": "#RuntimePlanModelCredentialV3",
         "ownerIncarnation?": "number",
+        "personalReconnects?": {
+          "array": "#RuntimePlanTeamReconnectV1"
+        },
         "repositories": {
           "array": "#RuntimePlanRepositoryV2"
         },
