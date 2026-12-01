@@ -36,7 +36,7 @@ import {
   saveMcpSecrets,
   stageMcpSecretCleanup,
 } from '../src/config/mcp-secrets.ts';
-import { CfSettingsStore } from '../src/config/cf-state-proxies.ts';
+import { CfSettingsStore, StateStoreDisconnectedError } from '../src/config/cf-state-proxies.ts';
 import {
   SettingsStoreLogic,
   SqliteSettingsStore,
@@ -77,22 +77,43 @@ async function stored(store: ReturnType<typeof encryptedSettingsStore>, key: str
   };
 }
 
+/**
+ * Both forms at once, as a write on the base build leaves them during an
+ * update: the encrypted `value`, and a stale plaintext row under it. This
+ * build's own plaintext write would drop the revision, so the revision is
+ * put back beside the row.
+ */
+async function shadowed(store: ReturnType<typeof encryptedSettingsStore>, key: string, value: string) {
+  await store.setSetting(key, value);
+  const revision = (await store.raw.getEncryptedCredentialRevision(connectionSecretCredentialKey(key)))!;
+  await store.raw.setSetting(key, `${value}-old`);
+  await store.raw.applyCredentialSettingsPatch({ putCredentials: [{
+    key: revision.key, revision: revision.revision, contextId: revision.contextId, envelope: revision.envelope,
+  }] });
+  const { plaintext, encrypted } = await stored(store, key);
+  assert.ok(plaintext && encrypted, `${key} has both forms`);
+}
+
 test('every key a connection secret is stored under is classified, and nothing else is', () => {
   const mcpOAuth = mcpOAuthSettingKeys(MCP);
   const apiOAuth = apiOAuthSettingKeys(API);
   const accountMcpOAuth = mcpOAuthSettingKeys(connectionAccountOAuthRef('connection_docs'));
   const accountApiOAuth = apiOAuthSettingKeys(connectionAccountOAuthRef('connection_calendar'));
+  // A reference without a credential still names an OAuth record.
+  const unboundMcpOAuth = mcpOAuthSettingKeys({ agentId: MCP.agentId, connectionId: MCP.connectionId });
+  const unboundApiOAuth = apiOAuthSettingKeys({ agentId: API.agentId, connectionId: API.connectionId });
   const secrets = [
     ACCOUNT_KEY,
     connectorCredentialSettingKey(API),
     mcpBearerSettingKey(MCP),
     mcpHeaderSettingKey(MCP, 'X-Api-Key'),
     mcpHeaderSettingKey(MCP, 'x.dotted'),
-    ...[mcpOAuth, apiOAuth, accountMcpOAuth, accountApiOAuth].flatMap(([client, pending, tokens]) =>
-      [client, pending, tokens]),
+    ...[mcpOAuth, apiOAuth, accountMcpOAuth, accountApiOAuth, unboundMcpOAuth, unboundApiOAuth]
+      .flatMap(([client, pending, tokens]) => [client, pending, tokens]),
   ];
   const plain = [
     mcpOAuth[3], mcpOAuth[4], apiOAuth[3], accountMcpOAuth[3], accountMcpOAuth[4], accountApiOAuth[3],
+    unboundMcpOAuth[3], unboundMcpOAuth[4], unboundApiOAuth[3],
     mcpSecretCleanupMarkerKey(MCP.agentId),
     connectorSecretCleanupMarkerKey(API.agentId),
     'connection-oauth-continuation.abc',
@@ -169,13 +190,7 @@ test('replacing a plaintext secret stores the new one encrypted and retires the 
 
 test('disconnect and remove delete both forms of a secret', async () => {
   const store = encryptedSettingsStore();
-  const both = async (key: string, value: string) => {
-    await store.setSetting(key, value);
-    // A shadowed plaintext row, as a write on the old build during an update leaves.
-    await store.raw.setSetting(key, `${value}-old`);
-    const { plaintext, encrypted } = await stored(store, key);
-    assert.ok(plaintext && encrypted, `${key} starts with both forms`);
-  };
+  const both = (key: string, value: string) => shadowed(store, key, value);
   const gone = async (key: string) => assert.deepEqual(await stored(store, key), {
     plaintext: undefined, encrypted: undefined,
   }, `${key} is gone in both forms`);
@@ -208,8 +223,7 @@ test('disconnect and remove delete both forms of a secret', async () => {
 
 test('an encrypted secret wins over a plaintext row, and one that will not open never falls back', async () => {
   const store = encryptedSettingsStore();
-  await saveConnectionAccountSecret(ACCOUNT, 'current', undefined, store);
-  await store.raw.setSetting(ACCOUNT_KEY, 'stale');
+  await shadowed(store, ACCOUNT_KEY, 'current');
   assert.equal(await resolveConnectionAccountSecret({ secretRefId: ACCOUNT }, undefined, store), 'current');
 
   const otherKeyring = encryptedSettingsStore({ raw: store.raw, keyring: generateCredentialKeyring('other') });
@@ -323,6 +337,8 @@ test('without its keyring, a secret is neither saved nor read, while a plaintext
 
 /** A Worker's stub of a state store on the current build, or on the base build that lacks the credential patch. */
 function stateStoreStub(logic: SettingsStoreLogic, build: 'current' | 'base'): TagStateRpc {
+  // The base build's plaintext writes leave an encrypted revision alone.
+  if (build === 'base') Object.assign(logic, { dropConnectionSecretRevision: () => undefined });
   const answer = <T>(read: () => T) => Promise.resolve({ ok: true as const, value: read() });
   return {
     settingGet: (key: string) => answer(() => logic.getSetting(key) ?? null),
@@ -410,4 +426,78 @@ test('every settings port production hands out keeps connection secrets in custo
   );
   assert.ok(localGatewayAppStores(tag).settings instanceof ConnectionSecretSettingsStore);
   assert.ok(localSettingsPort(tag) instanceof ConnectionSecretSettingsStore);
+});
+
+// Defects caught: an old Worker's disconnect or key replace, written as a
+// plaintext row during an update, losing to the encrypted revision this
+// build wrote, so the old key keeps working.
+test('a plaintext write or delete from an older build drops the encrypted revision, so the latest write wins', async () => {
+  const store = encryptedSettingsStore();
+  await saveConnectionAccountSecret(ACCOUNT, 'saved-by-this-build', undefined, store);
+  // The older build's replace and disconnect reach the state store as plain settings calls.
+  await store.raw.setSetting(ACCOUNT_KEY, 'replaced-by-older-build');
+  assert.deepEqual(await stored(store, ACCOUNT_KEY), { plaintext: 'replaced-by-older-build', encrypted: undefined });
+  assert.equal(await resolveConnectionAccountSecret({ secretRefId: ACCOUNT }, undefined, store), 'replaced-by-older-build');
+  await saveConnectionAccountSecret(ACCOUNT, 'saved-again', undefined, store);
+  await store.raw.applySettingsPatch({ delete: [ACCOUNT_KEY] });
+  assert.deepEqual(await stored(store, ACCOUNT_KEY), { plaintext: undefined, encrypted: undefined });
+  assert.equal(await resolveConnectionAccountSecret({ secretRefId: ACCOUNT }, undefined, store), undefined);
+});
+
+// Defects caught: the credential patch, reachable by any Worker of the
+// deployment, writing a model key or another class outside its own fence,
+// or an envelope moved onto a key it was not sealed for.
+test('the credential patch writes only connection secrets, each with its own context', async () => {
+  const store = encryptedSettingsStore();
+  await store.setSetting(ACCOUNT_KEY, 'value');
+  const row = (await store.raw.getEncryptedCredentialRevision(connectionSecretCredentialKey(ACCOUNT_KEY)))!;
+  const put = { key: row.key, revision: row.revision, contextId: row.contextId, envelope: row.envelope };
+  await assert.rejects(store.raw.applyCredentialSettingsPatch({ putCredentials: [{ ...put, key: 'model_provider.openai' }] }),
+    /outside the connection-secret class/);
+  await assert.rejects(store.raw.applyCredentialSettingsPatch({ deleteCredentials: ['website_login.wl_x'] }),
+    /outside the connection-secret class/);
+  await assert.rejects(store.raw.applyCredentialSettingsPatch({
+    putCredentials: [{ ...put, key: connectionSecretCredentialKey(connectionAccountSecretSettingKey('secret_other')) }],
+  }), /context does not match/);
+  await assert.rejects(store.raw.applyCredentialSettingsPatch({
+    deleteCredentials: Array.from({ length: 65 }, (_, index) =>
+      connectionSecretCredentialKey(connectionAccountSecretSettingKey(`secret_${index}`))),
+  }), /too large/);
+  assert.equal(await store.getSetting(ACCOUNT_KEY), 'value');
+});
+
+// Defects caught: the stepped path running after a current-build store
+// dropped a call it may have committed (a replay that answers `false` over
+// the caller's own write), a failure between the steps losing both forms of
+// a legacy key, and a lost unfenced write reported as saved.
+test('the stepped path runs only for a store without the method, keeps the new value, and reports a lost write', async () => {
+  const outcome = async (stub: Partial<Record<keyof TagStateRpc, unknown>>) => {
+    const logic = new SettingsStoreLogic(openStateDb(':memory:'));
+    const base = stateStoreStub(logic, 'base');
+    const store = withConnectionSecretCustody(
+      new CfSettingsStore({ ...base, ...stub } as TagStateRpc),
+      connectionSecretCustody(undefined, TEST_CONNECTION_KEYRING),
+    );
+    return { logic, store };
+  };
+
+  const dropped = await outcome({
+    encryptedCredentialPatch: () => Promise.reject(new Error('The Durable Object was reset')),
+  });
+  await assert.rejects(dropped.store.setSetting(ACCOUNT_KEY, 'value'), StateStoreDisconnectedError);
+  assert.equal(dropped.logic.getEncryptedCredentialRevision(connectionSecretCredentialKey(ACCOUNT_KEY)), undefined,
+    'a dropped call runs no steps');
+
+  // The base build replaces a legacy plaintext key and the store goes away after the put.
+  const interrupted = await outcome({
+    settingApplyPatch: () => Promise.reject(new Error('The Durable Object was reset')),
+  });
+  interrupted.logic.setSetting(ACCOUNT_KEY, 'legacy');
+  await assert.rejects(interrupted.store.setSetting(ACCOUNT_KEY, 'replacement'));
+  assert.equal(await interrupted.store.getSetting(ACCOUNT_KEY), 'replacement', 'the new value, never neither');
+
+  const racing = await outcome({
+    encryptedCredentialReplace: () => Promise.resolve({ ok: true, value: null }),
+  });
+  await assert.rejects(racing.store.setSetting(ACCOUNT_KEY, 'value'), /did not apply/);
 });

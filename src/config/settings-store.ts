@@ -3,6 +3,11 @@ import { promisify } from '../state/async-facade.ts';
 import { schemaInstallRequired, type StateDb } from '../state/state-db.ts';
 import type { SlackSecretEnvelope } from '../slack/secret-envelope.ts';
 import {
+  connectionSecretCredentialKey,
+  connectionSecretKeyContextId,
+  isConnectionSecretSettingKey,
+} from './connection-secret-keys.ts';
+import {
   modelCredentialRevision,
   modelCredentialSettingKeys,
   type ModelCredentialSettingKeys,
@@ -264,10 +269,24 @@ export class SettingsStoreLogic {
       value,
       this.now(),
     );
+    this.dropConnectionSecretRevision(key);
   }
 
   deleteSetting(key: string): void {
     this.db.run('DELETE FROM app_settings WHERE key = ?', key);
+    this.dropConnectionSecretRevision(key);
+  }
+
+  /**
+   * Only a build from before connection secrets were encrypted writes or
+   * deletes one as a plaintext row; this build writes them through
+   * applyCredentialSettingsPatch. That write is the latest, so it drops the
+   * encrypted revision: an old Worker's disconnect or replace holds.
+   */
+  private dropConnectionSecretRevision(key: string): void {
+    if (!isConnectionSecretSettingKey(key)) return;
+    this.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key = ?',
+      connectionSecretCredentialKey(key));
   }
 
   applySettingsPatch(patch: SettingsPatch): boolean {
@@ -281,25 +300,24 @@ export class SettingsStoreLogic {
 
   applyCredentialSettingsPatch(patch: CredentialSettingsPatch): boolean {
     const { writes, deletes } = settingsPatchWrites(patch);
-    const fences = (patch.expectedCredentials ?? []).map(({ key, revision }) => ({
-      key: credentialKey(key),
+    const fences = boundedList(patch.expectedCredentials).map(({ key, revision }) => ({
+      key: connectionSecretKey(key),
       revision: revision === null ? null : credentialRevision(revision),
     }));
-    const puts = (patch.putCredentials ?? []).map((write) => {
+    const puts = boundedList(patch.putCredentials).map((write) => {
+      const key = connectionSecretKey(write.key);
       validEnvelope(write.envelope, CREDENTIAL_PATCH_CIPHERTEXT_LENGTH);
-      return {
-        key: credentialKey(write.key),
-        revision: credentialRevision(write.revision),
-        contextId: credentialContextId(write.contextId),
-        envelope: write.envelope,
-      };
+      if (write.contextId !== connectionSecretKeyContextId(key)) {
+        throw new Error('Credential settings patch context does not match its credential.');
+      }
+      return { key, revision: credentialRevision(write.revision), contextId: write.contextId, envelope: write.envelope };
     });
     const putKeys = new Set<string>();
     for (const { key } of puts) {
       if (putKeys.has(key)) throw new Error(`Credential settings patch writes duplicate credential: ${key}`);
       putKeys.add(key);
     }
-    const credentialDeletes = [...new Set((patch.deleteCredentials ?? []).map(credentialKey))];
+    const credentialDeletes = [...new Set(boundedList(patch.deleteCredentials).map(connectionSecretKey))];
     for (const key of credentialDeletes) {
       if (putKeys.has(key)) throw new Error(`Credential settings patch both writes and deletes credential: ${key}`);
     }
@@ -531,6 +549,22 @@ export class SqliteSettingsStore {
   }
 }
 
+/** Only the connection-secret class: model keys, logins and the rest keep their own fenced writes. */
+function connectionSecretKey(value: string): string {
+  if (typeof value !== 'string' || connectionSecretKeyContextId(value) === undefined) {
+    throw new Error('Credential settings patch names a credential outside the connection-secret class.');
+  }
+  return value;
+}
+
+function boundedList<T>(list: readonly T[] | undefined): readonly T[] {
+  if (list === undefined) return [];
+  if (!Array.isArray(list) || list.length > CREDENTIAL_PATCH_ENTRIES) {
+    throw new Error('Credential settings patch is too large.');
+  }
+  return list;
+}
+
 function settingsPatchWrites(patch: SettingsPatch): { writes: SettingWrite[]; deletes: string[] } {
   const writes = [...(patch.set ?? [])];
   const writeKeys = new Set<string>();
@@ -630,14 +664,19 @@ export function sameEnvelope(left: SlackSecretEnvelope | undefined, right: Slack
       left.nonce === right.nonce && left.ciphertext === right.ciphertext;
 }
 
-/** A model key's envelope; a credential patch's may be larger (a connection's OAuth record). */
+/**
+ * A model key's envelope. A connection secret's may be larger: up to 64 Ki
+ * code units of JSON-escaped text, which control characters inflate sixfold.
+ */
 const MODEL_CREDENTIAL_CIPHERTEXT_LENGTH = 32_768;
-const CREDENTIAL_PATCH_CIPHERTEXT_LENGTH = 524_288;
+const CREDENTIAL_PATCH_CIPHERTEXT_LENGTH = 1_048_576;
+/** A connection secret patch touches a handful of keys; more is a caller bug. */
+const CREDENTIAL_PATCH_ENTRIES = 64;
 
 function validEnvelope(envelope: SlackSecretEnvelope, maxCiphertext = MODEL_CREDENTIAL_CIPHERTEXT_LENGTH): void {
   if (envelope.version !== 1 || envelope.algorithm !== 'AES-GCM-256' ||
-      !ENCRYPTION_KEY_ID.test(envelope.keyId) ||
-      !/^[A-Za-z0-9_-]{16}$/.test(envelope.nonce) ||
+      typeof envelope.keyId !== 'string' || !ENCRYPTION_KEY_ID.test(envelope.keyId) ||
+      typeof envelope.nonce !== 'string' || !/^[A-Za-z0-9_-]{16}$/.test(envelope.nonce) ||
       typeof envelope.ciphertext !== 'string' || envelope.ciphertext.length > maxCiphertext ||
       !/^[A-Za-z0-9_-]+$/.test(envelope.ciphertext)) {
     throw new Error('Encrypted credential envelope is invalid.');

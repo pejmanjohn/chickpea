@@ -26,6 +26,7 @@ import type {
 import type {
   CredentialSettingsPatch,
   CredentialSettingsPatchStore,
+  EncryptedCredentialWrite,
   EncryptedCredentialCensusStore,
   EncryptedCredentialListingStore,
   ModelCredentialStore,
@@ -2717,23 +2718,33 @@ implements SettingsStore, EncryptedCredentialListingStore, EncryptedCredentialCe
     return rpcVia(this.stub, 'encryptedCredentialPatch', (stub) => withStoreFallback(
       'encryptedCredentialPatch',
       () => stub.encryptedCredentialPatch(patch),
-      async () => ({ ok: true, value: await this.applyCredentialSettingsPatchInSteps(patch) }),
+      async (reason) => {
+        // Only a store without the method ran nothing. One that dropped the
+        // call may have committed it, so it fails as any other write does.
+        if (reason !== 'method_missing') throw new StateStoreDisconnectedError(reason);
+        return { ok: true, value: await this.applyCredentialSettingsPatchInSteps(patch) };
+      },
     ));
   }
 
   /**
-   * Each encrypted write and delete is fenced on the revision the patch
-   * expects, so a lost race still writes nothing to that secret. Only the
-   * settings rows and the encrypted rows are no longer written as one: for
-   * the minutes a deploy holds a store on older code.
+   * For the minutes a deploy holds a store on older code. Fences are checked
+   * first and each encrypted write or delete is fenced on its revision. A put
+   * lands before the settings patch retires the plaintext row, so a failure
+   * between them leaves the new value, which wins on read. The settings rows
+   * and encrypted rows are no longer written as one: a fence lost after the
+   * first step can answer `false` over a partial write.
    */
   private async applyCredentialSettingsPatchInSteps(patch: CredentialSettingsPatch): Promise<boolean> {
     const expected = new Map((patch.expectedCredentials ?? []).map(({ key, revision }) => [key, revision]));
-    const currentRevision = async (key: string) => expected.has(key)
-      ? expected.get(key) ?? null
-      : (await this.getEncryptedCredentialRevision(key))?.revision ?? null;
     for (const [key, revision] of expected) {
       if (((await this.getEncryptedCredentialRevision(key))?.revision ?? null) !== revision) return false;
+    }
+    const settingsFences = [...(patch.expected ? [patch.expected] : []), ...(patch.expectedAll ?? [])];
+    const current = await this.getSettings(settingsFences.map(({ key }) => key));
+    if (settingsFences.some((fence, index) => (current[index] ?? null) !== fence.value)) return false;
+    for (const put of patch.putCredentials ?? []) {
+      if (!await this.putCredentialInSteps(put, expected)) return false;
     }
     const settings: SettingsPatch = {
       ...(patch.expected ? { expected: patch.expected } : {}),
@@ -2742,18 +2753,37 @@ implements SettingsStore, EncryptedCredentialListingStore, EncryptedCredentialCe
       ...(patch.delete?.length ? { delete: patch.delete } : {}),
     };
     if (Object.keys(settings).length > 0 && !await this.applySettingsPatch(settings)) return false;
-    for (const put of patch.putCredentials ?? []) {
-      if (!await this.replaceEncryptedCredentialRevision({ ...put, expectedRevision: await currentRevision(put.key) })) {
-        return false;
-      }
-    }
     for (const key of patch.deleteCredentials ?? []) {
-      const revision = await currentRevision(key);
-      if (revision !== null && !await this.deleteEncryptedCredentialRevision(key, revision) && expected.has(key)) {
-        return false;
-      }
+      if (!await this.deleteCredentialInSteps(key, expected)) return false;
     }
     return true;
+  }
+
+  /** Fenced: on the revision the patch expects. Unfenced: on the current one, again after a lost race. */
+  private async putCredentialInSteps(
+    put: EncryptedCredentialWrite,
+    expected: ReadonlyMap<string, string | null>,
+  ): Promise<boolean> {
+    const fenced = expected.has(put.key);
+    for (let attempt = 0; attempt < (fenced ? 1 : 3); attempt += 1) {
+      const expectedRevision = fenced
+        ? expected.get(put.key) ?? null
+        : (await this.getEncryptedCredentialRevision(put.key))?.revision ?? null;
+      if (await this.replaceEncryptedCredentialRevision({ ...put, expectedRevision })) return true;
+    }
+    return false;
+  }
+
+  private async deleteCredentialInSteps(key: string, expected: ReadonlyMap<string, string | null>): Promise<boolean> {
+    if (expected.has(key)) {
+      const revision = expected.get(key) ?? null;
+      return revision === null || await this.deleteEncryptedCredentialRevision(key, revision);
+    }
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const row = await this.getEncryptedCredentialRevision(key);
+      if (!row || await this.deleteEncryptedCredentialRevision(key, row.revision)) return true;
+    }
+    return false;
   }
 
   async readModelCredential(providerId: string) {

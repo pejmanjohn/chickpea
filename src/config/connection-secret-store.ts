@@ -14,7 +14,7 @@
  *
  * Every other key passes through unchanged.
  */
-import { sha256HexNode, toHex } from '../security/digest.ts';
+import { toHex } from '../security/digest.ts';
 import { CREDENTIAL_KEYRING_UNAVAILABLE, loadCredentialKeyring } from '../slack/credential-keyring.ts';
 import {
   decryptSlackSecretEnvelope,
@@ -23,6 +23,12 @@ import {
   type SlackSecretEnvelopeContext,
   workspaceCredentialContext,
 } from '../slack/secret-envelope.ts';
+import {
+  CONNECTION_SECRET_CREDENTIAL_CLASS,
+  connectionSecretContextId,
+  connectionSecretCredentialKey,
+  isConnectionSecretSettingKey,
+} from './connection-secret-keys.ts';
 import { requireInstallationScope } from './installation-scope.ts';
 import type {
   CredentialSettingsPatch,
@@ -40,36 +46,7 @@ import type {
 } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
 
-/** The census class, and the key prefix, of connection secrets in the encrypted realm. */
-export const CONNECTION_SECRET_CREDENTIAL_CLASS = 'connection_secret';
-
-const CREDENTIAL_REF = 'connection_[0-9a-f]{32}';
-const OAUTH_RECORD = String.raw`oauth\.(?:client|pending|tokens)`;
-/**
- * The settings keys that hold a connection secret, as connector-secrets.ts,
- * mcp-secrets.ts, mcp-oauth.ts and api-oauth.ts build them. OAuth leases,
- * cleanup markers and policy rows hold none and stay plaintext.
- */
-const CONNECTION_SECRET_KEYS: readonly RegExp[] = [
-  /^connection-account\.[a-z0-9][a-z0-9_-]{0,127}\.credential$/,
-  new RegExp(String.raw`^connector\.[^.]+\.credential\.${CREDENTIAL_REF}\.(?:credential|${OAUTH_RECORD})$`),
-  new RegExp(String.raw`^mcp\.[^.]+\.credential\.${CREDENTIAL_REF}\.(?:bearer|header\..+|${OAUTH_RECORD})$`),
-  new RegExp(String.raw`^(?:mcp|connector)\.connection_[^.]*\.account\.${OAUTH_RECORD}$`),
-];
-
-export function isConnectionSecretSettingKey(key: string): boolean {
-  return CONNECTION_SECRET_KEYS.some((pattern) => pattern.test(key));
-}
-
-/** The encrypted-realm key of a connection secret's settings key. */
-export function connectionSecretCredentialKey(settingKey: string): string {
-  return `${CONNECTION_SECRET_CREDENTIAL_CLASS}.${connectionSecretContextId(settingKey)}`;
-}
-
-/** Binds an envelope to the exact settings key it was written for. */
-function connectionSecretContextId(settingKey: string): string {
-  return sha256HexNode(settingKey);
-}
+export { connectionSecretCredentialKey, isConnectionSecretSettingKey } from './connection-secret-keys.ts';
 
 export interface ConnectionSecretCustody {
   /** The deployment keyring, loaded at each use: a path that touches no connection secret never needs it. */
@@ -149,9 +126,11 @@ export class ConnectionSecretSettingsStore implements CustodySettingsStore {
 
   async getSetting(key: string): Promise<string | undefined> {
     if (!isConnectionSecretSettingKey(key)) return this.inner.getSetting(key);
-    const encrypted = await this.readEncrypted(key);
+    const [encrypted, plaintext] = await Promise.all([this.readEncrypted(key), this.inner.getSetting(key)]);
     if (encrypted) return encrypted.value;
-    return await this.inner.getSetting(key) ?? (await this.readEncrypted(key))?.value;
+    if (plaintext !== undefined) return plaintext;
+    // Read again: a replace that committed between the two reads moved it from one form to the other.
+    return (await this.readEncrypted(key))?.value;
   }
 
   /** Plaintext keys come from one snapshot; each secret is read beside it. */
@@ -172,12 +151,19 @@ export class ConnectionSecretSettingsStore implements CustodySettingsStore {
 
   async setSetting(key: string, value: string): Promise<void> {
     if (!isConnectionSecretSettingKey(key)) return this.inner.setSetting(key, value);
-    await this.applyCredentialSettingsPatch({ set: [{ key, value }] });
+    await this.unfenced({ set: [{ key, value }] });
   }
 
   async deleteSetting(key: string): Promise<void> {
     if (!isConnectionSecretSettingKey(key)) return this.inner.deleteSetting(key);
-    await this.applyCredentialSettingsPatch({ delete: [key] });
+    await this.unfenced({ delete: [key] });
+  }
+
+  /** A write without a fence always applies, so a `false` answer means it was lost. */
+  private async unfenced(patch: SettingsPatch): Promise<void> {
+    if (!await this.applyCredentialSettingsPatch(patch)) {
+      throw new Error('A connection secret write did not apply; retry it.');
+    }
   }
 
   async applySettingsPatch(patch: SettingsPatch): Promise<boolean> {
