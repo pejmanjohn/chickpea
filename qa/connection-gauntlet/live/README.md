@@ -2,7 +2,7 @@
 
 The in-process gauntlet (`../README.md`) drives Chickpea's engine with no model in the loop. This one measures what a person goes through to connect a custom service when a model drives. It covers three doors:
 
-- **Slack:** the person asks their Agent, in a DM with Chickpea, on a QA lane.
+- **Slack:** the person asks in their DM with Chickpea, on a QA lane.
 - **Claude Code:** headless, with the Chickpea plugin's skills.
 - **Codex:** headless (`codex exec`), with the same skills.
 
@@ -74,7 +74,7 @@ Each run uses a fresh run-owned Agent. Create it with `create_agent` before the 
 
 ### Slack
 
-Mention the Agent in the person's DM with Chickpea and send the first message. Read the thread back with `npm run lane:slack -- <lane> thread <link> --out <file>`. Slack's message times are the clock. Open setup links in the lane's browser.
+Send the first message, with the same words the coding agents get ("Connect my Chickpea Agent <name> to …"), at the root of the person's DM with Chickpea. Chickpea answers it, or hands the thread to the Agent. Read the thread back with `npm run lane:slack -- <lane> thread <link> --out <file>`. Slack's message times are the clock. Open setup links in the lane's browser.
 
 ### Claude Code and Codex
 

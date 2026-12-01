@@ -1,8 +1,7 @@
 /**
  * The live gauntlet's rows: six shapes from the manifest (../scenarios.ts),
  * each with the first message the person sends and what the person knows but
- * says only when asked. Every door gets the same words; only how the person
- * names the Agent differs (a Slack mention, or its name in a coding agent).
+ * says only when asked. Every door gets the same words.
  */
 import { GAUNTLET, QUERY_KEY_PARAM } from '../target/credentials.ts';
 
@@ -22,7 +21,7 @@ export type LiveRowId = typeof LIVE_ROW_IDS[number];
 export interface LiveRow {
   /** The manifest row this one drives. */
   id: LiveRowId;
-  /** The person's first message. `{agent}` is replaced by how the door names the Agent, `{target}` by the target's origin. */
+  /** The person's first message. `{agent}` becomes "my Chickpea Agent <name>", `{target}` the target's origin. */
   opening: string;
   /** What the person knows and says only when the agent asks. Anything else, the person doesn't know. */
   facts: string[];
