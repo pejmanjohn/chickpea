@@ -134,12 +134,15 @@ function requestsTaskKeptFrom(
 }
 
 /**
- * The save that recorded the request the revision at `version` carries. A
- * control copies its save's request, so that save is the first to hold it.
+ * The save whose task and request the revision at `version` carries. A
+ * control copies its save's request and records no surface, so that save is
+ * the last one at or below `version` to hold the request. One message can
+ * save twice, so an earlier save may hold the same request for another task.
  */
 function saveOfRequestAt(revisions: readonly RoutineRevision[], version: number): RoutineRevision | undefined {
   const eventId = revisions.find((revision) => revision.version === version)?.provenance?.eventId;
-  return eventId === undefined ? undefined : revisions.find((revision) => revision.provenance?.eventId === eventId);
+  return eventId === undefined ? undefined : revisions.findLast((revision) =>
+    revision.version <= version && revision.saveSurface !== undefined && revision.provenance?.eventId === eventId);
 }
 
 /**

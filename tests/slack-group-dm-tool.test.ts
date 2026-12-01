@@ -265,6 +265,37 @@ test("after a take-over, the new member's edit that keeps the task does not keep
   }
 });
 
+test('an edit that keeps a task one turn rewrote does not count the request of the task before it', async (t) => {
+  const store = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
+  t.after(() => store.close());
+  const edit = (expectedVersion: number, scheduleInput: string) =>
+    ({ expectedVersion, scheduleInput, idempotencyKey: `edit:${expectedVersion}` });
+  await saveScheduledRoutine(store, {
+    taskText: 'Every Monday, send <@U0SAM> the open renewals.',
+    provenance: slackRequest('every monday send <@U0SAM> the open renewals'),
+  });
+  // One message, two saves: the first keeps the task and moves it, the second rewrites the task.
+  const asked = 'move it to Tuesday and make it a team thing';
+  await saveScheduledRoutine(store, {
+    taskText: 'Every Monday, send <@U0SAM> the open renewals.',
+    provenance: slackEdit(asked, 'Ev_rewrote', 1), edit: edit(1, '0 8 * * 2'),
+  });
+  await saveScheduledRoutine(store, {
+    taskText: RENEWALS_TASK, provenance: slackRequest(asked, 'Ev_rewrote'), edit: edit(2, '0 8 * * 2'),
+  });
+  await pauseAndResume(store);
+  const resumed = (await store.getRoutine('routine_scheduled'))!;
+  await saveScheduledRoutine(store, {
+    taskText: RENEWALS_TASK, provenance: slackEdit('move it to 10am', 'Ev_moved', resumed.version),
+    edit: edit(resumed.version, '0 10 * * 2'),
+  });
+  // The rewrite named nobody the member typed, and the edit that kept it adds nobody.
+  const { start, calls, principal } = groupDmsOf(t, (await runScheduledOccurrence(store)).principal);
+  assert.deepEqual(principal.namedPeople, []);
+  assert.equal((await start(['U0SAM'])).code, 'not_named');
+  assert.deepEqual(calls.open, []);
+});
+
 test('a group DM holds one to seven people besides the requester', () => {
   const ids = Array.from({ length: 8 }, (_, index) => `U0P${index}`);
   const text = ids.map((id) => `<@${id}>`).join(' ');
