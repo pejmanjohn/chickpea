@@ -108,8 +108,11 @@ export function createMcpToolsListFilter(options: McpToolsListFilterOptions) {
       const execution = listed.get(name)!.execution;
       if (isRecord(execution) && execution.taskSupport === 'required') listing.taskOnly.push(name);
     }
-    // The MCP client stops paging at a cursor it already sent, without an error.
-    if (result.nextCursor === undefined || listing.cursors.has(result.nextCursor)) {
+    // A cursor the client already sent ends the listing, so the page goes back
+    // without it. MCP client 2.3 and later page on through a repeated cursor
+    // until two pages match, and pages this filter trims never match.
+    const repeated = result.nextCursor !== undefined && listing.cursors.has(result.nextCursor);
+    if (result.nextCursor === undefined || repeated) {
       const { granted, taskOnly, listedCount, withheld } = listing;
       listing = newListing();
       const missing = options.grant.filter((name) => !granted.has(name) && !withheld.has(name));
@@ -122,7 +125,9 @@ export function createMcpToolsListFilter(options: McpToolsListFilterOptions) {
       if (granted.size === taskOnly.length) throw noGrantedTools(displayName, 'no-granted-tools');
       listingOpen = false;
     }
-    return { ...result, tools: kept.map((name) => withPatternsOpenAiAccepts(options.connectionId, listed.get(name)!)) };
+    const filtered: ToolsListResult = { ...result, tools: kept.map((name) => withPatternsOpenAiAccepts(options.connectionId, listed.get(name)!)) };
+    if (repeated) delete filtered.nextCursor;
+    return filtered;
   };
 
   /** Without the tools capability the MCP client lists nothing and Flue mounts nothing, silently. */
