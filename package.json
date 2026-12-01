@@ -99,7 +99,7 @@
     "@earendil-works/pi-schema": "1.5.2",
     "@earendil-works/pi-telemetry": "1.5.2",
     "@flue/slack": {
-      "hono": "4.13.13"
+      "hono": "4.13.16"
     },
     "agents": {
       "@modelcontextprotocol/sdk": "$@modelcontextprotocol/sdk",
@@ -235,7 +235,7 @@
     "@slack/web-api": "^8.0.0",
     "better-auth": "1.7.14",
     "croner": "10.0.1",
-    "hono": "^4.13.13",
+    "hono": "^4.13.16",
     "image-in-browser": "3.6.0",
     "jose": "6.2.8",
     "js-yaml": "5.4.2",
