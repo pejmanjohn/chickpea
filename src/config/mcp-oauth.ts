@@ -1496,11 +1496,19 @@ async function discoverMcpAuthorization(
  * when it comes from that issuer's own well-known location (RFC 8414 §3.3),
  * and protected-resource metadata is how a resource names an issuer
  * elsewhere. Without it, the MCP server can speak only for an issuer on its
- * own origin. That gives it nothing RFC 9728 doesn't already: it could
- * publish protected-resource metadata naming its own origin and serve the
- * same document there. A cross-origin issuer would instead be another
- * provider's metadata forged by the server, with endpoints that provider
- * never published, and everything that trusts the issuer would trust it.
+ * own origin. A server that owns its origin gains nothing RFC 9728 doesn't
+ * already give it: it could publish protected-resource metadata naming its
+ * own origin and serve the same document there. A cross-origin issuer would
+ * instead be another provider's metadata forged by the server, with
+ * endpoints that provider never published, and everything that trusts the
+ * issuer would trust it.
+ *
+ * Accepted limit: a server that is only a path on an origin it doesn't own
+ * can't publish that origin's well-known documents, yet the origin-root
+ * steps here pair it with the origin's authorization server, and it then
+ * receives the token a person gets there. Older MCP revisions and the MCP
+ * SDK's clients share this; the resource indicator names the server's URL
+ * so an authorization server can restrict the token's audience.
  *
  * Deliberately not tried: the 2025-03-26 revision's default endpoints
  * (`/authorize`, `/token` and `/register` at the origin) for a server with
