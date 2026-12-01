@@ -1,12 +1,15 @@
 import { z } from 'zod';
 
 import {
-  PLAYBOOK_TOPIC_ABOUT,
+  PLAYBOOK_FROZEN,
+  PLAYBOOK_NEXT,
   PLAYBOOK_TOPICS,
   playbookSection,
   playbookTopic,
+  type Playbook,
   type PlaybookReader,
 } from '../playbook/index.ts';
+import type { McpSurface } from './surface.ts';
 
 /**
  * `get_guide`: one section of the playbook (management/playbook), for a
@@ -41,14 +44,23 @@ const LIST_NEXT_STEP = 'Call get_guide again with the topic that fits the job.';
 const UNKNOWN_NEXT_STEP = `The guide has no such topic. ${LIST_NEXT_STEP}`;
 const SECTION_NEXT_STEP = 'Follow it step by step. When it names another topic, call get_guide with that topic.';
 
-export function getGuide(args: z.output<typeof getGuideInput>, reader: PlaybookReader = 'any'): GuideResult {
-  const topic = playbookTopic(args.topic);
-  if (topic) return { topic, ...playbookSection(topic, reader), nextStep: SECTION_NEXT_STEP };
+/** The playbook a surface serves: the frozen surface keeps its own copy. */
+export function surfacePlaybook(surface: McpSurface): Playbook {
+  return surface === 'next' ? PLAYBOOK_NEXT : PLAYBOOK_FROZEN;
+}
+
+export function getGuide(
+  args: z.output<typeof getGuideInput>,
+  reader: PlaybookReader = 'any',
+  playbook: Playbook = PLAYBOOK_NEXT,
+): GuideResult {
+  const topic = playbookTopic(args.topic, playbook);
+  if (topic) return { topic, ...playbookSection(topic, reader, playbook), nextStep: SECTION_NEXT_STEP };
   return {
-    topics: PLAYBOOK_TOPICS.map((each) => ({
+    topics: playbook.topics.map((each) => ({
       topic: each,
-      title: playbookSection(each).title,
-      about: PLAYBOOK_TOPIC_ABOUT[each],
+      title: playbookSection(each, 'any', playbook).title,
+      about: playbook.about[each],
     })),
     nextStep: args.topic?.trim() ? UNKNOWN_NEXT_STEP : LIST_NEXT_STEP,
   };
