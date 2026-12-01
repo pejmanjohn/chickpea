@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { encryptedSettingsStore } from './helpers/connection-secrets.ts';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 
@@ -18,11 +19,11 @@ import {
   saveMcpSecrets,
   stageMcpSecretCleanup,
 } from '../src/config/mcp-secrets.ts';
-import { SqliteSettingsStore, type SettingsStore } from '../src/config/settings-store.ts';
+import type { SettingsStore } from '../src/config/settings-store.ts';
 import { withEnv } from './helpers/env.ts';
 
-function newStore(): SqliteSettingsStore {
-  return new SqliteSettingsStore(':memory:');
+function newStore() {
+  return encryptedSettingsStore();
 }
 
 function testRef(agentId: string, connectionId: string) {

@@ -11,7 +11,8 @@ export type SlackCredentialPurpose =
   | 'chatgpt_plan'
   | 'website_login'
   | 'agent_slack_app'
-  | 'slack_configuration_token';
+  | 'slack_configuration_token'
+  | 'connection_secret';
 
 /**
  * The purpose of an installation's model provider key. It is not a Slack

@@ -6,6 +6,8 @@ import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { mintSetupCapability, setupCapabilityUrl } from '../src/auth/setup-capability.mjs';
 import { createWebsiteLogin } from '../src/browser/logins.ts';
 import { saveStoredComposioProjectKey } from '../src/config/composio-settings.ts';
+import { connectionSecretCustody, withConnectionSecretCustody } from '../src/config/connection-secret-store.ts';
+import { saveConnectionAccountSecret } from '../src/config/connector-secrets.ts';
 import { RETIRED_SETTING_KEYS } from '../src/config/retired-settings.ts';
 import {
   InstallationContextError,
@@ -331,6 +333,8 @@ test('a portable export nulls every envelope a setting keeps inside its JSON val
     method: 'credentials', username: 'ops@example.com', password: 'website-password-T_A',
   });
   await saveStoredComposioProjectKey(`ak_${'c'.repeat(32)}`, { settings, credentials: { store: settings, keyring } });
+  await saveConnectionAccountSecret('secret_export', 'connection-secret-T_A', undefined,
+    withConnectionSecretCustody(settings, connectionSecretCustody(a.env, keyring)));
   // A Flue instance's key-value entry holding the same shape.
   const agent = inventory(a).find((object) => object.kind === 'slack_agent')!;
   await deployment.object(SLACK_AGENT, agent.name).storage.put('chickpea:delivery', { key: delivery.active });
@@ -340,10 +344,11 @@ test('a portable export nulls every envelope a setting keeps inside its JSON val
     delivery.active!.secretEnvelope, delivery.pending!.secretEnvelope,
     ...a.db.all('SELECT nonce, ciphertext FROM app_encrypted_credential_revisions'),
   ] as Array<{ nonce: string; ciphertext: string }>;
-  assert.equal(envelopes.length, 6, 'a model key, a website login and the Composio key are encrypted revisions');
+  assert.equal(envelopes.length, 7, 'a model key, a website login, the Composio key and a connection key are encrypted revisions');
   const store = installationStateStoreObject(a.env);
   const full = (await exportAll(a.env, store, 'full')).text + (await exportAll(a.env, agent, 'full')).text;
   const portable = (await exportAll(a.env, store, 'portable')).text + (await exportAll(a.env, agent, 'portable')).text;
+  assert.equal(full.includes('connection-secret-T_A'), false, 'a connection key is in no export, only its envelope');
   for (const { nonce, ciphertext } of envelopes) {
     assert.ok(full.includes(ciphertext) && full.includes(nonce), 'a full export keeps every envelope');
     assert.equal(portable.includes(ciphertext), false, 'a portable export keeps no ciphertext');

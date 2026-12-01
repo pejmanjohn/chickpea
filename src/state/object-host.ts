@@ -826,6 +826,9 @@ const ENVELOPE_COLUMN = /(^|_)(ciphertext|nonce)$/i;
 /**
  * Settings a portable export leaves out: plaintext secrets, OAuth state and
  * the telemetry identity (its HMAC key). Matched as exact keys or prefixes.
+ * Connection secrets are written to the encrypted realm, whose envelopes a
+ * portable export nulls; the `mcp.`, `connector.` and `connection-account.`
+ * patterns still cover the plaintext rows earlier releases wrote.
  */
 const PORTABLE_EXCLUDED_SETTINGS: readonly RegExp[] = [
   /^mcp\./,

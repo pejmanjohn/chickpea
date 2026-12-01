@@ -2508,6 +2508,21 @@
             ]
           }
         },
+        "encryptedCredentialPatch": {
+          "params": [
+            {
+              "name": "patch",
+              "type": "#CredentialSettingsPatch"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "boolean"
+            ]
+          },
+          "fallback": true
+        },
         "encryptedCredentialReplace": {
           "params": [
             {
@@ -7226,6 +7241,59 @@
         "maximumSensitivity": "#WorkSensitivity"
       }
     },
+    "CredentialSettingsPatch": {
+      "object": {
+        "delete?": {
+          "array": "string"
+        },
+        "deleteCredentials?": {
+          "array": "string"
+        },
+        "expected?": {
+          "object": {
+            "key": "string",
+            "value": {
+              "union": [
+                "null",
+                "string"
+              ]
+            }
+          }
+        },
+        "expectedAll?": {
+          "array": {
+            "object": {
+              "key": "string",
+              "value": {
+                "union": [
+                  "null",
+                  "string"
+                ]
+              }
+            }
+          }
+        },
+        "expectedCredentials?": {
+          "array": {
+            "object": {
+              "key": "string",
+              "revision": {
+                "union": [
+                  "null",
+                  "string"
+                ]
+              }
+            }
+          }
+        },
+        "putCredentials?": {
+          "array": "#EncryptedCredentialWrite"
+        },
+        "set?": {
+          "array": "#SettingWrite"
+        }
+      }
+    },
     "CustomAgentConfig": {
       "object": {
         "apiConnections": {
@@ -7347,6 +7415,14 @@
         "key": "string",
         "revision": "string",
         "updatedAt": "number"
+      }
+    },
+    "EncryptedCredentialWrite": {
+      "object": {
+        "contextId": "string",
+        "envelope": "#SlackSecretEnvelope",
+        "key": "string",
+        "revision": "string"
       }
     },
     "EnsureAuthControlInput": {
@@ -18341,6 +18417,7 @@
         "\"app_credentials\"",
         "\"chatgpt_plan\"",
         "\"connected_credentials\"",
+        "\"connection_secret\"",
         "\"gateway_delivery_key\"",
         "\"gateway_deployment_key\"",
         "\"managed_connector_project_key\"",
