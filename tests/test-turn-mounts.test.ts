@@ -82,7 +82,7 @@ const IN_TEST_RUN = new Set([...TEST_TURN_TOOLS, 'read_skill_resource']);
 const OUT_OF_TEST_RUN = new Map(Object.entries({
   'uploads or posts a file, or makes an image': ['post_artifact', 'complete_file_delivery', 'generate_image', 'recover_image', 'attach_file_to_connection'],
   'changes Chickpea, its memory or its schedules': [
-    'manage_scheduled_work', 'prepare_connector_setup', 'inspect_workspace', 'discover_slack_channels', 'test_connection',
+    'manage_scheduled_work', 'prepare_connector_setup', 'inspect_workspace', 'discover_slack_channels', 'test_connection', 'inspect_connection',
     'save_connection_key', 'try_connection', 'inspect_memory', 'update_agent_memory', 'inspect_routines',
     'request_chickpea_handoff', 'export_workspace_recipe', 'preview_workspace_recipe', 'revoke_setup_link', 'import_skill',
     'manage_agent_skill', 'propose_skill_import', 'authorize_personal_connection',
