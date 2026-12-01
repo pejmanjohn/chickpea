@@ -652,6 +652,24 @@ test('a page whose next cursor repeats ends the listing, as the MCP client ends 
   assert.deepEqual(logs.refused, [refusedLine('no-granted-tools')]);
 });
 
+test('the page with a repeated cursor goes to the client without it, so the client asks for no more pages', async (t) => {
+  captureLogs(t);
+  for (const cursors of [['again', 'again'], ['a', 'b', 'a']]) {
+    const sent: unknown[] = [];
+    const server = mcpServer((rpc) => {
+      sent.push(rpc.params?.cursor);
+      return Response.json({
+        jsonrpc: '2.0', id: rpc.id,
+        result: { tools: ['gamma', 'alpha'].map(listedTool), nextCursor: cursors[sent.length - 1] },
+      });
+    });
+    await withRuntimeConnection(connectionConfig(), server.fetch, async (definition) => {
+      assert.deepEqual(await mountOutcome(definition), ['mcp__srv__alpha', 'mcp__srv__gamma']);
+    });
+    assert.deepEqual(sent, [undefined, ...cursors.slice(0, -1)], `cursors ${cursors.join(', ')}`);
+  }
+});
+
 test('a server that declares no tools fails the connection instead of mounting none', async (t) => {
   const logs = captureLogs(t);
   const server = pagedServer('json', [['alpha']]);
