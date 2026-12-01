@@ -10,6 +10,7 @@ import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { REMOVED_TOOL_NAMES } from '../src/management/mcp-v5/removed-v4.ts';
 import { MCP_ERROR_CODES } from '../src/management/mcp-v5/conventions.ts';
 import { GUIDE_RESULT_MAX_CHARACTERS, getGuideOutput } from '../src/management/mcp-v5/guide.ts';
+import { updateConnectionInput } from '../src/management/mcp-v5/schemas.ts';
 import { managementOperationValibotSchema } from '../src/management/schemas.ts';
 import PLAYBOOK from '../src/management/playbook/playbook.json' with { type: 'json' };
 import { PLAYBOOK_TOPICS, playbookForReader, playbookSection, type PlaybookTopic } from '../src/management/playbook/index.ts';
@@ -325,15 +326,19 @@ test('a connection is inspected, waited on without asking, tested, and handed of
       return index;
     };
     // A custom connection starts from what inspect_connection found, never from a guess.
-    assert.ok(at('Call `inspect_connection` with that URL') < at('Build `custom` from `suggested`'), reader);
-    assert.ok(at('Build `custom` from `suggested`') < at('call `connect_service` with `agentId`, the `version` from `get_agent`, `custom`'), reader);
-    // A card follows its own setup; without one, the client waits on the link itself.
-    assert.ok(at('Send `continues: true` with `connect_service` or `reconnect_service`') < at('Call `get_setup_status` with the `setup.setupToken` and `waitSeconds` 25'), reader);
+    assert.ok(at('Call `inspect_connection` once per address') < at('Build `custom`, narrowed to the job'), reader);
+    assert.ok(at('Build `custom`, narrowed to the job') < at('call `connect_service` with `agentId`, the `version` from `get_agent`, `custom`'), reader);
+    // A card follows its own setup; without one, the client shows the link itself, then waits on it (K1 dry run, 2026-12-01).
+    assert.ok(at('Send `continues: true` with `connect_service` or `reconnect_service`') < at('first send the person a message with the `setup.url`'), reader);
+    assert.ok(at('first send the person a message with the `setup.url`') < at('Then call `get_setup_status` with the `setup.setupToken` and `waitSeconds` 25'), reader);
     assert.ok(at('## 4. Fix a setup that failed') < at('## 5. Prove it works') && at('## 5. Prove it works') < at('## 6. Hand off'), reader);
-    assert.ok(at('Call `test_connection` with `agentId` and the `connectionId`.') > at('## 5. Prove it works'), reader);
+    // test_connection refuses a catalog service that signs in through its provider (check.ts).
+    assert.ok(at('For a custom connection, call `test_connection` with `agentId` and the `connectionId`') > at('## 5. Prove it works'), reader);
     // Server hints mark reads now, so the person is asked only about a mark they'd change.
     assert.ok(connect.includes('The server\'s own hints mark them') && connect.includes('a person\'s mark wins'), reader);
     assert.match(connect, /never deciding from a tool's name/);
+    // R1 once sent a person to "Profiles → Connections", which doesn't exist.
+    assert.ok(connect.includes('Name only real places: the setup link, the Agent\'s Connections tab in Chickpea Admin'), reader);
   }
   for (const topic of PLAYBOOK_TOPICS) {
     // The person is never asked to report back that a setup link is finished.
@@ -341,7 +346,27 @@ test('a connection is inspected, waited on without asking, tested, and handed of
   }
   for (const topic of ['start', 'research'] as const) {
     const section = playbookSection(topic).guide;
-    assert.ok(section.includes('`get_setup_status`') && section.includes('`waitSeconds`') && section.includes('`test_connection`'), `${topic} waits on its links and tests what they connect`);
+    assert.ok(section.includes('`get_setup_status`') && section.includes('`waitSeconds`'), `${topic} waits on its links`);
+    // A card client that polls never shows its card: cards draw when the turn ends.
+    assert.ok(section.includes('If your client shows Chickpea cards, each card holds its link and tells you when it\'s through')
+      || section.includes('If your client shows Chickpea cards, send `continues: true`: each card holds its link and tells you when it\'s through'), `${topic} leaves the wait to a card`);
+    assert.doesNotMatch(section, /`test_connection`/, `${topic} connects catalog services, which test_connection refuses`);
+  }
+});
+
+test('each field the connect guide sends in update_connection is one update_connection takes', () => {
+  const takes = new Set([
+    ...Object.keys(updateConnectionInput.shape),
+    ...Object.keys((updateConnectionInput.shape.changes as unknown as { shape: Record<string, unknown> }).shape),
+  ]);
+  const connect = playbookSection('connect').guide;
+  const sentences = connect.split(/(?<=[.;:])\s+/).filter((sentence) => sentence.includes('`update_connection`') && sentence.includes('`changes`'));
+  assert.ok(sentences.length >= 3, 'step 4 and both MCP tool steps send changes');
+  for (const sentence of sentences) {
+    for (const [, field] of sentence.matchAll(/`([A-Za-z]\w*)`/g)) {
+      if (/_/.test(field!)) continue;
+      assert.ok(takes.has(field!), `"${sentence}" sends ${field}, which update_connection doesn't take`);
+    }
   }
 });
 

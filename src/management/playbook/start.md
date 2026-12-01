@@ -49,7 +49,7 @@ If the person changes something, call `propose_agent` again with the new draft b
 
 ## 4. After it's created
 
-1. For each service in the proposal, call `connect_service` with the new `agentId`, the service's `service` from `list_services`, and `continues: true`. Give the person each `setup.url`: on Chickpea's page they pick Personal or Team, sign in and finish there. Don't ask them to tell you when they're done: before you test drive, call `get_setup_status` for each link, with `waitSeconds` while it still waits, and test each ready connection with `test_connection` (`get_guide` topic `connect`).
+1. For each service in the proposal, call `connect_service` with the new `agentId`, the service's `service` from `list_services`, and `continues: true`. On Chickpea's page the person picks Personal or Team, signs in and finishes there. Don't ask them to tell you when they're done. If your client shows Chickpea cards, each card holds its link and tells you when it's through. Otherwise send the person each `setup.url` in a message, and before you test drive, call `get_setup_status` for each link, with `waitSeconds` while it still waits. A service is connected when its `connection` `status` is `ready` (`get_guide` topic `connect`).
 2. Scope the new Agent with the person (`get_guide` topic `scope`): draft its brief and test questions from this conversation, then test drive it on them. The person can answer its questions while a sign-in is still open.
 3. If the chore happens on a schedule ("every Monday"), offer to set that up next (`get_guide` topic `schedule`).
 4. Close with the hand-off (the ground rules): the first message to send the Agent in its direct messages, or in its Channel.
