@@ -10,6 +10,8 @@ export const GAUNTLET = {
   revokedKey: 'gauntlet_fake_revoked_3a2b1c0d9e8f',
   /** The key that replaces `key` on the revocable shapes once the target revokes it. */
   rotatedKey: 'gauntlet_fake_rotated_4c3b2a1f0e9d',
+  /** A key the revocable shapes know but answer 403: it lacks the scope a read needs. */
+  limitedKey: 'gauntlet_fake_limited_6e5d4c3b2a1f',
   /** Basic `user:pass`. */
   username: 'gauntlet-fake-user',
   password: 'gauntlet_fake_password_5e4d3c2b',

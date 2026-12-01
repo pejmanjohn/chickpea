@@ -39,6 +39,7 @@ import {
   type SetupPageResult,
 } from './harness.ts';
 import { revokedLater } from './revoked-later.ts';
+import { rotated } from './rotated.ts';
 import type { ApiScenario, CompatScenario, Door, InspectScenario, McpScenario, Outcome, Scenario } from './scenarios.ts';
 import { INJECTED_DESCRIPTION, INJECTED_MARKER } from './target/app.ts';
 import { GAUNTLET } from './target/credentials.ts';
@@ -71,6 +72,10 @@ export async function runDoor(door: Door, scenario: Scenario, context: DoorConte
   if (scenario.kind === 'inspect') return inspectAt(door, scenario, context);
   const run = { admin: adminDoor, slack: slackDoor, mcp: mcpDoor }[door];
   const cell = await run(scenario, context);
+  // A saved key is replaced however its first check went.
+  if (scenario.inspect === 'rotated' && (cell.outcome === 'connected' || cell.outcome === 'saved_unverified')) {
+    return rotated(door, scenario, context, NAME);
+  }
   if (cell.outcome !== 'connected' || !scenario.inspect) return cell;
   if (scenario.inspect === 'revoked_later') {
     return door === 'admin'
