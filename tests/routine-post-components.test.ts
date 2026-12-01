@@ -85,8 +85,10 @@ interface SlackPost {
  * exists, an Agent app's token takes no persona, and a channel the bot is
  * not in refuses the post.
  */
-function routineSlack(options: { refusePosts?: string } = {}) {
+function routineSlack(options: { refusePosts?: string; notInChannel?: string } = {}) {
   const posts: SlackPost[] = [];
+  /** Posts Slack refused because the bot is not in the Channel, by token. */
+  const refused: string[] = [];
   let next = 1;
   const known = new Set([SAVED_THREAD]);
   const answer = (body: Record<string, unknown>) => Response.json(body);
@@ -96,6 +98,10 @@ function routineSlack(options: { refusePosts?: string } = {}) {
     const params = new URLSearchParams(String(init?.body ?? ''));
     if (method === 'chat.postMessage') {
       if (options.refusePosts) return answer({ ok: false, error: options.refusePosts });
+      if (token === options.notInChannel) {
+        refused.push(token);
+        return answer({ ok: false, error: 'not_in_channel' });
+      }
       if (token === 'xoxb-app' && (params.has('username') || params.has('icon_url'))) return answer({ ok: false, error: 'missing_scope' });
       const thread = params.get('thread_ts') ?? undefined;
       if (thread && !known.has(thread)) return answer({ ok: false, error: 'thread_not_found' });
@@ -115,7 +121,7 @@ function routineSlack(options: { refusePosts?: string } = {}) {
   const client = (token = 'xoxb-test') => new WebClient(token, {
     slackApiUrl: 'https://slack.invalid/api/', retryConfig: { retries: 0 }, fetch: fetch as never,
   });
-  return { posts, client };
+  return { posts, refused, client };
 }
 
 interface Fixture {
@@ -236,6 +242,8 @@ async function runOccurrence(f: Fixture, input: {
   slack: ReturnType<typeof routineSlack>;
   threadTs?: string;
   access?: Partial<RoutineRuntimeAccess>;
+  /** Access on a fresh resolve, as when the Agent's own bot is no longer in the Channel. */
+  respoken?: Partial<RoutineRuntimeAccess>;
 }): Promise<RoutineRun> {
   const store = new SqliteRoutineStore(':memory:', () => DUE_AT);
   try {
@@ -270,7 +278,10 @@ async function runOccurrence(f: Fixture, input: {
       workspaceId: TEAM, channelId: CHANNEL, agentId: AGENT.id, agent: AGENT, model: 'anthropic/claude-sonnet-4-6',
       provider: 'anthropic', instructions: AGENT.instructions, modelAttribution: { source: 'pinned', providerId: 'anthropic' },
     } as unknown as EffectiveSlackConfig;
-    const client = input.slack.client(input.access?.speaker?.kind === 'own_bot' ? 'xoxb-app' : 'xoxb-test');
+    const clientFor = (access?: Partial<RoutineRuntimeAccess>) =>
+      input.slack.client(access?.speaker?.kind === 'own_bot' ? 'xoxb-app' : 'xoxb-test');
+    const client = clientFor(input.access);
+    let resolves = 0;
     await executeRoutineOccurrence(
       { env: {}, store, occurrenceId: run.id, attempt: attempt.attempt },
       {
@@ -278,12 +289,15 @@ async function runOccurrence(f: Fixture, input: {
         usageRecordingEnabled: false,
         threadRecord: f.stores.config,
         resolveCredential: async () => null,
-        resolveAccess: async (_run: RoutineRun, saved: RoutineDefinition) => ({
-          config: { ...config, workspaceId: saved.workspaceId, channelId: saved.channelId },
-          accessHash: 'a'.repeat(64), botToken: 'xoxb-test', botUserId: 'UBOT', client,
-          actorMembershipId: f.ownerMembershipId, actorSlackUserId: RUNS_AS,
-          ...input.access,
-        }),
+        resolveAccess: async (_run: RoutineRun, saved: RoutineDefinition) => {
+          const access = (resolves += 1) > 1 && input.respoken ? input.respoken : input.access;
+          return {
+            config: { ...config, workspaceId: saved.workspaceId, channelId: saved.channelId },
+            accessHash: 'a'.repeat(64), botToken: 'xoxb-test', botUserId: 'UBOT', client: clientFor(access),
+            actorMembershipId: f.ownerMembershipId, actorSlackUserId: RUNS_AS,
+            ...access,
+          };
+        },
         resolveModel: async () => ({ model: config.model }),
         codingWorkspaceConfigured: async () => false,
         preparePrompt: (occurrence, saved, access, env) => prepareRoutinePrompt(occurrence, saved, access, env, client, {
@@ -461,4 +475,27 @@ test("an Agent with its own Slack app posts the result and its buttons as its ow
     assert.ok(!('username' in post) && !('icon_url' in post), "an app's token takes no persona");
   }
   assert.equal((await f.surface(uiSurfaceId('occurrence:rrun_own', INTERACTIVE_SURFACE_SLOT)))?.messageTs, slack.posts[1]!.ts);
+}));
+
+test("an own-app Agent whose bot left the Channel posts as Chickpea's bot under its name, and its buttons follow", async () => withFixture(async (f) => {
+  const slack = routineSlack({ notInChannel: 'xoxb-app' });
+  await runOccurrence(f, {
+    id: 'rrun_respeak', slack, access: { speaker: { kind: 'own_bot', botUserId: 'UAPPBOT' } }, respoken: {},
+    data: { ...result('succeeded'), [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [QUESTION] },
+  });
+  assert.deepEqual(slack.refused, ['xoxb-app'], "the app's bot tried the post first");
+  assert.equal(slack.posts.length, 2);
+  for (const post of slack.posts) {
+    assert.equal(post.token, 'xoxb-test', "Chickpea's bot posts both");
+    assert.equal(post.username, 'support', "under the Agent's name");
+  }
+}));
+
+test('a recorded surface that no longer passes the tools\' rules is left out, and the post stands', async () => withFixture(async (f) => {
+  const slack = routineSlack();
+  const oneOption = { kind: 'question', question: { question: 'Raise the budget?', options: [{ label: 'Raise' }] } };
+  const run = await runOccurrence(f, { id: 'rrun_invalid', slack, data: { ...result('succeeded'), [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [oneOption] } });
+  assert.equal(run.status, 'succeeded');
+  assert.equal(slack.posts.length, 1);
+  assert.deepEqual(await f.turnSurfaces('occurrence:rrun_invalid'), []);
 }));
