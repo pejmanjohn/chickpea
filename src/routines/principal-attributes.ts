@@ -47,15 +47,16 @@ export async function routinePrincipalAttributes(
   // A revision that cannot be read names nobody and admits nothing it typed.
   const runRevision = save && revisions.find((revision) => revision.version === run.routineVersion);
   const provenance = runRevision?.provenance;
-  const keptFrom = save?.saveSurface === 'slack' && provenance && typedRequest(provenance)
-    ? requestsTaskKeptFrom(revisions, provenance, save.version, access)
+  const typed = provenance && typedRequest(provenance) ? provenance : undefined;
+  const keptFrom = save?.saveSurface === 'slack' && typed
+    ? requestsTaskKeptFrom(revisions, typed, save.version, access)
     : [];
   const taskText = run.revision?.taskText ?? '';
   const savedThread = routine.destination.threadTs;
   const admitted = collectAdmittedSlackListIds({
     workspaceId: routine.workspaceId,
     // The model may drop a link when it writes the saved task, so the requests the person typed count too.
-    currentText: [taskText, provenance?.requestText, ...keptFrom].filter(Boolean).join('\n'),
+    currentText: [taskText, typed?.requestText, ...keptFrom].filter(Boolean).join('\n'),
     // A run that posts a new message has no thread whose history could name a List.
     activeRootTs: savedThread ?? '',
     contextMessages: save && savedThread ? prompt.context?.messages ?? [] : [],

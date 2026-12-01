@@ -66,6 +66,7 @@ import {
   slackRequest,
 } from './helpers/scheduled-occurrence.ts';
 import { SqliteRoutineStore } from '../src/routines/store.ts';
+import { uiResponseEventId } from '../src/slack/requester-text-source.ts';
 
 const MODEL = 'faux/schedule-parity';
 const WORKSPACE = 'TPARITY';
@@ -549,6 +550,14 @@ test('a List link only in the request the person typed is admitted; a write to a
     .run({ data: { listUrl: UNNAMED_LIST, title: 'Review the export' }, toolCallId: 'call_unnamed' }));
   assert.equal(refused.code, 'list_reference_required', JSON.stringify(refused));
   assert.equal(fake.calls.length, 0, 'nothing was asked of Slack');
+});
+
+test("a List link only in a click's stored request, whose text the host wrote, is not admitted", async () => {
+  const { message, principal } = await scheduledOccurrence({
+    taskText: REVIEWS_TASK, provenance: slackRequest(`Pressed "Track the due reviews in ${LIST_IN_REQUEST}"`, uiResponseEventId('surface_reviews')),
+  });
+  assert.equal(message.attributes.admittedListIds, undefined);
+  assert.equal(principal.admittedListIds, undefined);
 });
 
 test('a scheduled run writes a row to an admitted List, in a ledger of its occurrence', async (t) => {
