@@ -17,8 +17,30 @@ not added; the Agent asks the requester to @-mention them. A group DM holds the
 app and eight people, so a request can add one to seven teammates.
 
 Only a person's own request names anyone. A click on a card, Chickpea's setup
-note, an ask from another Agent, and a routine have no requester words, so the
-tool refuses them. Routines do not mount the tool at all.
+note and an ask from another Agent have no requester words, so the tool
+refuses them. A routine's scheduled run starts one only with the people its
+runs-as member named; see [Scheduled runs](#scheduled-runs).
+
+## Scheduled runs
+
+A routine's scheduled run can start a group DM. Its runs-as member stands in
+for the requester: that member is always in it, and so are only the people
+that member named. Chickpea works out who was named when it prepares each
+run, and the Agent cannot add anyone:
+
+- For a routine saved in Slack, a person counts as named only when the
+  member's own typed request @-mentioned them. A mention that appears only in
+  the saved task does not count. When an edit kept the task, for example
+  "move it to 10am", the typed requests the task came from count too.
+- For a routine saved over MCP or in Admin, the people its task @-mentions
+  count, because the member wrote that task.
+- A routine saved before v0.1.44, a Slack save with no typed request on
+  record, and a routine whose runs-as member changed and has not saved it
+  since name nobody. Their runs cannot start a group DM until the member saves
+  the routine again.
+
+Every other rule on this page still applies at the run. Receipts are keyed by
+the run's occurrence, so a retried run never posts twice.
 
 ## Who can be added
 

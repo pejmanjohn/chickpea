@@ -99,11 +99,13 @@ the `message.mpim` event and has the `mpim:history` permission. Tell the user
 this optional step is in [Group DMs](SETUP_AGENT.md#group-dms), and change
 their Slack app only if they ask.
 
-Releases that request permissions for upcoming features need nothing to
+Releases from v0.1.44 request seven more Slack permissions, for creating
+channels, starting group DMs and using canvases. Updating needs nothing to
 configure. A customer-owned Slack app created before them keeps working
-without them, and no feature in this release uses them. Tell the user this
-optional step is in
-[Permissions for upcoming features](SETUP_AGENT.md#permissions-for-upcoming-features),
+without them; those features then tell the person that Chickpea's Slack
+permissions need an update. Tell the user this optional
+step is in
+[Permissions for channels, group DMs and canvases](SETUP_AGENT.md#permissions-for-channels-group-dms-and-canvases),
 and change their Slack app only if they ask.
 
 v0.1.27, v0.1.28 and v0.1.29 cannot read two kinds of record that v0.1.30
@@ -160,6 +162,32 @@ failed replies on v0.1.33 until you update again. Prefer deploying a fixed
 release forward to rolling back across v0.1.34.
 
 ## 3. Deploy to the same Worker
+
+v0.1.44 is a large release; read its release notes before deploying. Agents
+can read, create and update Slack canvases, start a group DM and create a
+channel for the people a requester names, and a routine's scheduled runs read
+and write Slack as their runs-as member. These features use the Slack
+permissions described in step 2; an app without them keeps working. Google
+Gemini is a fourth key-backed model provider. Every DM and mention now also
+asks the Workers AI model Clef, through the `AI` binding the Worker already
+has, whether it needs a reply; that uses a little Workers AI capacity on the
+user's Cloudflare account. The management MCP server moves to contract 5
+(`chickpea-workspace` 5.2.0) and removes the 4.x tools, so connected coding
+agents and apps must reconnect or start a new session, and `chickpea-cli`
+must be 0.3.0 or later. Practice runs are not available on self-hosted
+installations. Connection keys, MCP header values and OAuth tokens saved
+after the update are encrypted with the installation's existing credential
+key, the `CHICKPEA_CREDENTIAL_KEY_CURRENT_ID` and `CHICKPEA_CREDENTIAL_KEY_<ID>`
+Worker secrets that already protect its Slack credentials. Keep them: a
+connection secret saved after the update cannot be read without them. Secrets
+saved earlier keep working. The deploy applies the `v12` Durable Object
+migration and the Better Auth migration `0003_client_assertion_expiry`, which
+adds one index, and the stores add their new columns and tables on their first
+start. The storage contract raises `config_agents`,
+`config_agents.slack_presence_json`, `config_connection_accounts.policy_json`,
+`mcp.*` and `connector.*`, and adds `slack.agent_apps.v1`, so `release.json`'s
+`configuration` digest changes. Updating needs no other step. There is no
+rollback path: recovery means deploying a fixed release forward.
 
 v0.1.43 has Chickpea ask before an Agent the person has not used takes a
 message at the top of their direct message with Chickpea. Chickpea still hands

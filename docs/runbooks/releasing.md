@@ -248,11 +248,11 @@ exact entries together. Keep the root Node version guard enabled separately.
 
 | Locked hook | Decision | Reason |
 | --- | --- | --- |
-| esbuild 0.28.1 | Allow | Installs and validates the platform build binary. |
-| workerd 1.20260815.1 | Allow | Installs and validates the local Worker runtime binary. |
-| @google/genai 1.52.0 | Deny | Published preinstall only prints a no-op message. |
-| core-js-pure 3.49.0 | Deny | Sponsorship banner and its temporary throttle file are not needed by the polyfills. |
-| protobufjs 7.6.5 | Deny | Postinstall only warns about dependency version notation. |
+| esbuild 0.28.2 | Allow | Installs and validates the platform build binary. |
+| workerd 1.20261006.1 | Allow | Installs and validates the local Worker runtime binary. |
+| @google/genai 2.21.0 | Deny | Published preinstall only prints a no-op message. |
+| core-js-pure 3.50.0 | Deny | Sponsorship banner and its temporary throttle file are not needed by the polyfills. |
+| protobufjs 7.6.6 | Deny | Postinstall only warns about dependency version notation. |
 | @mongodb-js/zstd 7.0.0 | Deny | just-bash 3.0.2 leaves native codecs disabled; avoid an unnecessary binary download and broken source-build fallback. |
 | node-liblzma 2.2.0 | Deny | The same codec guard makes the native compiler/system-library setup unnecessary. |
 

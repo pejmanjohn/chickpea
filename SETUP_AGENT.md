@@ -111,15 +111,28 @@ installation on it gets the permission when an Owner or Admin uses
 **Reconnect with Slack** in **Settings → Slack**, and hears only `@Chickpea` in
 group DMs until then.
 
-## Permissions for upcoming features
+## Permissions for channels, group DMs and canvases
 
 A customer-owned app created from this release's manifest requests seven
-more permissions: `channels:manage`, `groups:write`, `im:read`,
-`mpim:write`, `team:read`, `canvases:read` and `canvases:write`. This
-release uses none of them. Upcoming releases will.
+permissions that apps created before v0.1.44 lack: `channels:manage`,
+`groups:write`, `im:read`, `mpim:write`, `team:read`, `canvases:read` and
+`canvases:write`. They are used for:
+
+- `channels:manage` and `groups:write`: an Agent creates a public or private
+  channel for the people the requester names.
+- `mpim:write`: an Agent starts a group DM with the people the requester
+  names.
+- `canvases:read` and `canvases:write`: Agents read, create and update Slack
+  canvases.
+- `im:read`: before an Agent reads another channel from a DM, Chickpea checks
+  that the DM is not shared with another organization.
+- `team:read`: requested for a later release. Nothing uses it yet.
 
 An installation on an app created earlier keeps working without them, and
-credential recovery still passes. A fresh setup adopts only an app whose
+credential recovery still passes. Without them, creating a channel, starting
+a group DM and using canvases tell the person that Chickpea's Slack
+permissions need an update. Without `im:read`, Chickpea takes the DM a request came from as the
+app's own, unshared DM. A fresh setup adopts only an app whose
 manifest matches this release's, so add them before adopting such an app.
 To add them to an app, including a local Worker lane's own app,
 add all seven, not some of them. Recovery recognizes an app that holds all
