@@ -3,6 +3,7 @@ import { AgentPresenceError } from '../slack/agent-presence/errors.ts';
 import {
   ChickpeaHandoffRequired,
   ManagementError,
+  type ApplyWorkspaceChangesInput,
   type ManagementActorContext,
   type ManageAgentSkillAction,
   type ManagementOperation,
@@ -188,6 +189,8 @@ export type WorkspaceManagementToolResult =
 interface WorkspaceManagementToolAdapterInput {
   service: WorkspaceManagementService;
   resolveContext(): Promise<ManagementActorContext>;
+  /** The caller's own trusted basis for an apply_workspace_changes call; never from the call's arguments. */
+  approvalBasis?: ApplyWorkspaceChangesInput['approvalBasis'];
 }
 
 /** The one invocation seam behind the Slack door's tools, in-process or through the state store's RPC. */
@@ -206,6 +209,7 @@ export async function invokeWorkspaceManagementTool<TName extends WorkspaceManag
       context,
       name,
       args,
+      input.approvalBasis,
     );
     emitManagementMetric('tool.call', {
       surface,
@@ -259,6 +263,7 @@ async function executeWorkspaceManagementTool<TName extends WorkspaceManagementT
   context: ManagementActorContext,
   name: TName,
   args: WorkspaceManagementToolArguments[TName],
+  approvalBasis: ApplyWorkspaceChangesInput['approvalBasis'],
 ): Promise<unknown> {
   switch (name) {
       case 'inspect_workspace':
@@ -375,7 +380,7 @@ async function executeWorkspaceManagementTool<TName extends WorkspaceManagementT
       }
       case 'apply_workspace_changes': {
         const value = args as WorkspaceManagementToolArguments['apply_workspace_changes'];
-        return service.applyWorkspaceChanges({ context, ...value });
+        return service.applyWorkspaceChanges({ context, ...value, ...(approvalBasis ? { approvalBasis } : {}) });
       }
       case 'undo_workspace_change': {
         const value = args as WorkspaceManagementToolArguments['undo_workspace_change'];

@@ -23,7 +23,7 @@ import type { EffectiveSlackConfig } from '../src/config/effective-config.ts';
 import { closeNodeStateStores, getConfigStore } from '../src/config/state-backend.ts';
 import type { CustomAgentConfig } from '../src/config/types.ts';
 import { startedWithoutPerson, slackManagementOrigin } from '../src/management/service.ts';
-import { invokeSlackWorkspaceManagementTool } from '../src/management/slack-tools.ts';
+import { invokeSlackWorkspaceManagementTool, slackManagementRoutingInstruction } from '../src/management/slack-tools.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { executeRoutineOccurrence } from '../src/routines/execution.ts';
 import { prepareRoutinePrompt } from '../src/routines/prompt.ts';
@@ -222,20 +222,22 @@ test('a live tool the run table does not classify fails the parity check', () =>
   assert.ok(!SLACK_FAMILY_TOOLS.has('brand_new_live_tool'));
 });
 
-test('a scheduled run mounts the Slack read families, declares only the List reads, and gets their guidance', async () => {
+test('a scheduled run mounts the Slack read families, the inspect tools and memory saves, declares only the List reads, and gets their guidance', async () => {
   await withAgentStores(async () => {
     const { tools, system } = await routine(plan(), scheduleSignal());
     for (const tool of ['read_slack_list', 'read_slack_list_item', 'read_slack_thread', 'read_slack_channel',
-      'lookup_slack_user', 'read_slack_canvas', 'discover_slack_channels']) {
+      'lookup_slack_user', 'read_slack_canvas', 'discover_slack_channels', 'inspect_workspace', 'inspect_memory',
+      'inspect_routines', 'update_agent_memory']) {
       assert.ok(tools.includes(tool), tool);
     }
     for (const tool of ['create_slack_list_item', 'create_slack_canvas', 'start_slack_group_dm', 'manage_scheduled_work',
-      'update_agent_memory', 'inspect_workspace', 'ask_user']) {
+      'propose_workspace_changes', 'apply_workspace_changes', 'get_operation', 'ask_user']) {
       assert.ok(!tools.includes(tool), tool);
     }
     const declared = /Native Slack Lists action tools mounted for this turn \(closed set\): (\[[^\n]+?\])\./.exec(system);
     assert.deepEqual(JSON.parse(declared?.[1] ?? 'null'), ['read_slack_list', 'read_slack_list_item']);
-    assert.match(system, /Workspace-management tools are not mounted for this turn\./);
+    assert.match(system, /Workspace-management tools are also mounted/);
+    assert.ok(system.includes(slackManagementRoutingInstruction(AGENT.id)), 'the inspect tools need its Agent ID');
     for (const guidance of [SLACK_LISTS_INSTRUCTION, SLACK_READING_INSTRUCTION, SLACK_CANVASES_INSTRUCTION]) {
       assert.ok(system.includes(guidance));
     }
@@ -295,13 +297,13 @@ test('a scheduled principal is the runs-as member at the saved destination, with
   assert.equal(startedWithoutPerson({ origin: slackManagementOrigin(identity) }), true);
 });
 
-test('a scheduled run cannot reach a management tool beyond channel discovery', async () => {
+test('a scheduled run cannot reach a management tool beyond its reads and memory saves', async () => {
   let served = 0;
   const result = await invokeSlackWorkspaceManagementTool({
     signal: principalManagementSignal(schedulePrincipal()),
     identity: { resolveSlackIdentity: async () => { served += 1; return undefined; } },
     service: {} as never,
-    name: 'inspect_workspace',
+    name: 'propose_workspace_changes',
     args: {} as never,
   });
   assert.deepEqual(result, { ok: false, error: { code: 'forbidden', message: 'A scheduled run cannot use this tool.' } });

@@ -4,12 +4,14 @@ import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import {
   parseSlackManagementSignal,
+  type PracticeSlackManagementSignal,
   type ScheduledSlackManagementSignal,
   type SlackManagementIdentity,
   type SlackManagementSignal,
 } from '../management/slack-tools.ts';
 import {
   ROUTINE_SCHEDULE_SIGNAL_TYPE,
+  scheduleSignalMessageTs,
   scheduleSignalMessageTsFromAttribute,
 } from '../routines/schedule-signal.ts';
 import { storedRunSpeaker } from './agent-apps/index.ts';
@@ -19,10 +21,10 @@ import type { SlackSpeaker } from './speaker.ts';
 /**
  * Who a Slack-facing run acts for, and where. A live message names its
  * requester; a scheduled occurrence acts as its runs-as member in its saved
- * destination. Either way the host wrote every field: nothing here comes
- * from the model.
+ * destination; a practice run acts as its caller, in no Slack conversation.
+ * The host wrote every field: nothing here comes from the model.
  */
-export type SlackRunPrincipal = SlackMessagePrincipal | SlackSchedulePrincipal;
+export type SlackRunPrincipal = SlackMessagePrincipal | SlackSchedulePrincipal | SlackPracticePrincipal;
 
 interface SlackRunPlace {
   agentId: string;
@@ -57,7 +59,52 @@ export interface SlackSchedulePrincipal extends SlackRunPlace {
   startedWithoutPerson: true;
 }
 
+/**
+ * A practice run: a question from an app its caller connected, answered as
+ * their direct message with the Agent would be. Its conversation is the
+ * practice run's own, which is no Slack conversation, so DM rules apply and
+ * nothing in Slack is current.
+ */
+export interface SlackPracticePrincipal extends SlackRunPlace {
+  origin: 'practice';
+  conversationKind: 'im';
+  /** The bot the caller's direct message with the Agent speaks as, decided by the host at admission. */
+  speaker: SlackSpeaker;
+}
+
 export type SlackRunOrigin = SlackRunPrincipal['origin'];
+
+/** What practice admission found about its caller in Slack (test-turn.ts carries it to the run). */
+export interface PracticeSlackFacts {
+  userId: string;
+  admittedListIds?: readonly string[] | undefined;
+  /** The Agent's own app's bot, when the caller's direct message with the Agent speaks as it. */
+  speakerBotUserId?: string | undefined;
+}
+
+/** A test run's principal, or undefined for any other plan. `runKey` names the run. */
+export function practicePrincipal(
+  plan: RuntimePlanV2,
+  facts: PracticeSlackFacts,
+  requester: { timezone: string; askedAt: number },
+  runKey: string,
+): SlackPracticePrincipal | undefined {
+  if (plan.conversation.surface !== 'test' || !plan.actorMembershipId) return undefined;
+  return {
+    origin: 'practice',
+    agentId: plan.agentId,
+    workspaceId: plan.conversation.workspaceId,
+    channelId: plan.conversation.channelId,
+    conversationKind: 'im',
+    slackUserId: facts.userId,
+    runKey,
+    thread: undefined,
+    watermark: scheduleSignalMessageTs(requester.askedAt),
+    ...(facts.admittedListIds?.length ? { admittedListIds: facts.admittedListIds } : {}),
+    requesterTimezone: requester.timezone,
+    speaker: facts.speakerBotUserId ? { kind: 'own_bot', botUserId: facts.speakerBotUserId } : { kind: 'chickpea_as_agent' },
+  };
+}
 
 const SLACK_TS = /^\d{1,12}\.\d{1,6}$/;
 /** Bounded like a live signal's attributes. */
@@ -146,25 +193,30 @@ function schedulePrincipal(delivery: DeliveredMessage, plan: RuntimePlanV2): Sla
 /** Whom the run's management calls act for. */
 export function principalManagementSignal(principal: SlackRunPrincipal): SlackManagementIdentity {
   if (principal.origin === 'message') return principal.signal;
+  const { agentId, workspaceId, channelId, slackUserId } = principal;
+  if (principal.origin === 'practice') {
+    return { origin: 'practice', agentId, workspaceId, channelId, threadTs: '', conversationKind: 'im', slackUserId } satisfies PracticeSlackManagementSignal;
+  }
   return {
     origin: 'schedule',
-    agentId: principal.agentId,
-    workspaceId: principal.workspaceId,
-    channelId: principal.channelId,
+    agentId,
+    workspaceId,
+    channelId,
     threadTs: principal.thread ?? '',
     conversationKind: principal.conversationKind,
-    slackUserId: principal.slackUserId,
+    slackUserId,
   } satisfies ScheduledSlackManagementSignal;
 }
 
 /**
- * The bot a run speaks as: the speaker a live turn's admission stored, or the
- * one a scheduled occurrence's runtime access chose. A failed read of a live
- * turn's speaker throws: the caller must not guess the bot.
+ * The bot a run speaks as: the speaker a live turn's admission stored, the
+ * one a scheduled occurrence's runtime access chose, or the one a practice
+ * run's caller's direct message would. A failed read of a live turn's
+ * speaker throws: the caller must not guess the bot.
  */
 export async function runSpeaker(
   env: PlatformEnv | undefined,
   principal: SlackRunPrincipal,
 ): Promise<SlackSpeaker | undefined> {
-  return principal.origin === 'schedule' ? principal.speaker : storedRunSpeaker(env, principal.runKey);
+  return principal.origin === 'message' ? storedRunSpeaker(env, principal.runKey) : principal.speaker;
 }

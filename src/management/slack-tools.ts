@@ -80,6 +80,7 @@ import type { SlackAgentCreationTerminalIntent } from '../slack/agent-creation-t
 import {
   SLACK_UPDATE_AGENT_MEMORY_DESCRIPTION,
   executeSlackMemoryUpdate,
+  type SlackMemoryRun,
   slackUpdateAgentMemoryInputSchema,
 } from './slack-memory-actions.ts';
 import { parseAdmittedSlackListIds } from '../slack/lists/admission.ts';
@@ -175,14 +176,52 @@ export interface ScheduledSlackManagementSignal {
   slackUserId: string;
 }
 
-/** Whom a management call acts for: a live Slack message's requester, or a scheduled run's member. */
-export type SlackManagementIdentity = SlackManagementSignal | ScheduledSlackManagementSignal;
+/**
+ * A practice run's identity: its caller, in the practice run's own
+ * conversation, which is no Slack conversation. Like a scheduled run's, it
+ * names no message and carries no requester text.
+ */
+export interface PracticeSlackManagementSignal {
+  origin: 'practice';
+  agentId: string;
+  workspaceId: string;
+  /** The practice run's own conversation ID, never a Slack channel. */
+  channelId: string;
+  threadTs: '';
+  conversationKind: 'im';
+  slackUserId: string;
+}
 
-/** The only management tools a scheduled run mounts; the host refuses any other with its identity. */
-export const SCHEDULED_MANAGEMENT_TOOL_NAMES = ['discover_slack_channels'] as const satisfies readonly WorkspaceManagementToolName[];
+/** Whom a management call acts for: a live Slack message's requester, a scheduled run's member, or a practice run's caller. */
+export type SlackManagementIdentity = SlackManagementSignal | ScheduledSlackManagementSignal | PracticeSlackManagementSignal;
 
-export function isScheduledManagementSignal(signal: SlackManagementIdentity): signal is ScheduledSlackManagementSignal {
-  return 'origin' in signal && signal.origin === 'schedule';
+/** The management tools that only read. A scheduled run mounts them; get_operation reads too, but mounts only with the change tools. */
+export const MANAGEMENT_READ_TOOL_NAMES = [
+  'inspect_workspace', 'inspect_memory', 'inspect_routines', 'export_workspace_recipe', 'preview_workspace_recipe',
+] as const satisfies readonly WorkspaceManagementToolName[];
+type ManagementReadToolName = (typeof MANAGEMENT_READ_TOOL_NAMES)[number];
+
+/**
+ * Whether a run that answers no Slack message may make this management call.
+ * A practice run only discovers channels. A scheduled run also reads, and
+ * saves its own Agent's memory in a call that changes nothing else.
+ */
+function admitsWithoutMessage(
+  signal: ScheduledSlackManagementSignal | PracticeSlackManagementSignal,
+  name: WorkspaceManagementToolName,
+  args: unknown,
+): boolean {
+  if (name === 'discover_slack_channels') return true;
+  if (signal.origin !== 'schedule') return false;
+  return (MANAGEMENT_READ_TOOL_NAMES as readonly WorkspaceManagementToolName[]).includes(name) ||
+    (name === 'apply_workspace_changes' && savesOnlyOwnMemory(signal.agentId, args));
+}
+
+/** One apply whose one operation saves this Agent's memory: what update_agent_memory sends. */
+function savesOnlyOwnMemory(agentId: string, args: unknown): boolean {
+  const operations = (args as Partial<WorkspaceManagementToolArguments['apply_workspace_changes']> | undefined)?.operations;
+  return Array.isArray(operations) && operations.length === 1 &&
+    operations[0]?.kind === 'update_agent_memory' && operations[0].agentId === agentId;
 }
 
 export type PlatformEnvResolver = () => Promise<PlatformEnv | undefined>;
@@ -735,16 +774,7 @@ export function useWorkspaceManagementSlackTools(
       return slackToolOutput(result, connectorSetupActionLinks(result, data.connector));
     },
   });
-  useTool({
-    name: 'inspect_workspace',
-    description: workspaceManagementToolDescription('inspect_workspace'),
-    input: inspectWorkspaceValibotSchema,
-    async run({ data }) {
-      return slackToolOutput(await invokeLiveSlackTool(
-        signal, resolvePlatformEnv, 'inspect_workspace', data, turnGuard,
-      ));
-    },
-  });
+  useTool(createManagementReadTool('inspect_workspace', signal, resolvePlatformEnv, turnGuard));
   useTool(createDiscoverSlackChannelsTool(signal, resolvePlatformEnv, turnGuard));
   useTool({
     name: 'test_connection',
@@ -789,42 +819,20 @@ export function useWorkspaceManagementSlackTools(
       ));
     },
   });
-  useTool({
-    name: 'inspect_memory',
-    description: workspaceManagementToolDescription('inspect_memory'),
-    input: inspectMemoryValibotSchema,
-    async run({ data }) {
-      return slackToolOutput(await invokeLiveSlackTool(
-        signal, resolvePlatformEnv, 'inspect_memory', data, turnGuard,
-      ));
+  useTool(createManagementReadTool('inspect_memory', signal, resolvePlatformEnv, turnGuard));
+  useTool(createSlackMemoryTool(
+    { agentId: signal.agentId, runKey: signal.turnJobId },
+    () => signalAfterPageRead(signal, pageRead()),
+    resolvePlatformEnv,
+    {
+      turnGuard,
+      applied: (result, receipt) => {
+        if (receipt) writeMemoryUpdate?.(receipt);
+        creationCoordinator.recordFollowOn(result);
+      },
     },
-  });
-  useTool({
-    name: 'update_agent_memory',
-    description: SLACK_UPDATE_AGENT_MEMORY_DESCRIPTION,
-    input: slackUpdateAgentMemoryInputSchema,
-    async run({ data }) {
-      const { result, receipt } = await executeSlackMemoryUpdate({
-        signal, data,
-        apply: (args) => invokeLiveSlackTool(
-          signalAfterPageRead(signal, pageRead()), resolvePlatformEnv, 'apply_workspace_changes', args, turnGuard,
-        ),
-      });
-      if (receipt) writeMemoryUpdate?.(receipt);
-      creationCoordinator.recordFollowOn(result);
-      return slackToolOutput(result);
-    },
-  });
-  useTool({
-    name: 'inspect_routines',
-    description: workspaceManagementToolDescription('inspect_routines'),
-    input: inspectRoutinesValibotSchema,
-    async run({ data }) {
-      return slackToolOutput(await invokeLiveSlackTool(
-        signal, resolvePlatformEnv, 'inspect_routines', data, turnGuard,
-      ));
-    },
-  });
+  ));
+  useTool(createManagementReadTool('inspect_routines', signal, resolvePlatformEnv, turnGuard));
   useTool({
     name: 'request_chickpea_handoff',
     description: 'Create a bounded, read-only handoff when this user Agent cannot perform cross-Agent or workspace-authority work. The host supplies the trusted acting Agent; do not use this to reveal or select another Agent configuration.',
@@ -835,26 +843,8 @@ export function useWorkspaceManagementSlackTools(
       return JSON.stringify(createSlackChickpeaHandoff(signal, data.reason));
     },
   });
-  useTool({
-    name: 'export_workspace_recipe',
-    description: workspaceManagementToolDescription('export_workspace_recipe'),
-    input: exportRecipeValibotSchema,
-    async run({ data }) {
-      return slackToolOutput(await invokeLiveSlackTool(
-        signal, resolvePlatformEnv, 'export_workspace_recipe', data, turnGuard,
-      ));
-    },
-  });
-  useTool({
-    name: 'preview_workspace_recipe',
-    description: workspaceManagementToolDescription('preview_workspace_recipe'),
-    input: previewRecipeValibotSchema,
-    async run({ data }) {
-      return slackToolOutput(await invokeLiveSlackTool(
-        signal, resolvePlatformEnv, 'preview_workspace_recipe', data, turnGuard,
-      ));
-    },
-  });
+  useTool(createManagementReadTool('export_workspace_recipe', signal, resolvePlatformEnv, turnGuard));
+  useTool(createManagementReadTool('preview_workspace_recipe', signal, resolvePlatformEnv, turnGuard));
   useTool({
     name: 'revoke_setup_link',
     description: workspaceManagementToolDescription('revoke_setup_link'),
@@ -1003,6 +993,60 @@ export function useWorkspaceManagementSlackTools(
   };
 }
 
+const MANAGEMENT_READ_TOOL_INPUTS = {
+  inspect_workspace: inspectWorkspaceValibotSchema,
+  inspect_memory: inspectMemoryValibotSchema,
+  inspect_routines: inspectRoutinesValibotSchema,
+  export_workspace_recipe: exportRecipeValibotSchema,
+  preview_workspace_recipe: previewRecipeValibotSchema,
+} as const satisfies Record<ManagementReadToolName, unknown>;
+
+/** A management tool that only reads, for the run's member: a live turn's requester or a scheduled run's member. */
+export function createManagementReadTool<TName extends ManagementReadToolName>(
+  name: TName,
+  signal: SlackManagementIdentity,
+  resolvePlatformEnv: PlatformEnvResolver,
+  turnGuard?: SlackManagementTurnGuard,
+) {
+  return {
+    name,
+    description: workspaceManagementToolDescription(name),
+    input: MANAGEMENT_READ_TOOL_INPUTS[name],
+    async run({ data }: { data: WorkspaceManagementToolArguments[TName] }) {
+      return slackToolOutput(await invokeLiveSlackTool(signal, resolvePlatformEnv, name, data, turnGuard));
+    },
+  };
+}
+
+/**
+ * update_agent_memory, for the run its saves are keyed on: a live turn's job
+ * or a scheduled occurrence. `identity` is whom the save acts for when it
+ * applies; `applied` sees each result and its receipt.
+ */
+export function createSlackMemoryTool(
+  run: SlackMemoryRun,
+  identity: () => SlackManagementIdentity,
+  resolvePlatformEnv: PlatformEnvResolver,
+  options: {
+    turnGuard?: SlackManagementTurnGuard;
+    applied?: (result: WorkspaceManagementToolResult, receipt: SlackMemoryUpdate | undefined) => void;
+  } = {},
+) {
+  return {
+    name: 'update_agent_memory',
+    description: SLACK_UPDATE_AGENT_MEMORY_DESCRIPTION,
+    input: slackUpdateAgentMemoryInputSchema,
+    async run({ data }: { data: v.InferOutput<typeof slackUpdateAgentMemoryInputSchema> }) {
+      const { result, receipt } = await executeSlackMemoryUpdate({
+        run, data,
+        apply: (args) => invokeLiveSlackTool(identity(), resolvePlatformEnv, 'apply_workspace_changes', args, options.turnGuard),
+      });
+      options.applied?.(result, receipt);
+      return slackToolOutput(result);
+    },
+  };
+}
+
 /** The channels the run's member is in, through the same management call either origin makes. */
 export function createDiscoverSlackChannelsTool(
   signal: SlackManagementIdentity,
@@ -1126,13 +1170,18 @@ export async function invokeSlackWorkspaceManagementTool<
   name: TName;
   args: WorkspaceManagementToolArguments[TName];
 }): Promise<WorkspaceManagementToolResult> {
-  if (isScheduledManagementSignal(input.signal) &&
-      !(SCHEDULED_MANAGEMENT_TOOL_NAMES as readonly WorkspaceManagementToolName[]).includes(input.name)) {
-    return { ok: false, error: { code: 'forbidden', message: 'A scheduled run cannot use this tool.' } };
+  const unattended = 'origin' in input.signal ? input.signal : undefined;
+  if (unattended && !admitsWithoutMessage(unattended, input.name, input.args)) {
+    const run = unattended.origin === 'schedule' ? 'A scheduled run' : 'A practice run';
+    return { ok: false, error: { code: 'forbidden', message: `${run} cannot use this tool.` } };
   }
   const result = await invokeWorkspaceManagementTool({
     service: input.service,
     resolveContext: () => resolveSlackManagementActor(input.signal, input.identity),
+    // Only its runs-as member can change a saved task, so it is their standing request: a save it asks for applies.
+    ...(unattended?.origin === 'schedule' && input.name === 'apply_workspace_changes'
+      ? { approvalBasis: 'explicit_requester_command' as const }
+      : {}),
   }, input.name, input.args);
   return withApprovalInstruction(
     result,

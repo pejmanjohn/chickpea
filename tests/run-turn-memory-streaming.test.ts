@@ -421,7 +421,7 @@ async function writeOwnMemory(
     requesterText: turn.text,
   };
   const { receipt } = await executeSlackMemoryUpdate({
-    signal,
+    run: { agentId: signal.agentId, runKey: signal.turnJobId },
     data: { expectedRevision, body },
     apply: async (args) => ({ ok: true, result: await f.service.applyWorkspaceChanges({
       context: await resolveSlackManagementActor(signal, f.identity), ...args,

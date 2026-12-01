@@ -35,7 +35,7 @@ test('memory tool input is portable and rejects model-selected authority', () =>
 test('memory tool contract carries exact actionable references and their qualifiers', () => {
   const url = 'https://app.slack.com/client/T_WORKSPACE/unified-files/list/F_LIST';
   const body = `For channel C_CHANNEL, use ${url} unless another tool or List is explicitly named. Do not use it in DMs or other channels.`;
-  const args = slackMemoryUpdateArguments({ agentId: 'a', turnJobId: 't' }, {
+  const args = slackMemoryUpdateArguments({ agentId: 'a', runKey: 't' }, {
     expectedRevision: 3,
     body,
   });
@@ -67,7 +67,7 @@ test('memory tool delegates scoped, idempotent writes and forget to existing man
       slackUserId: f.admin.binding.slackUserId, eventId: 'Ev_memory',
       messageTs: '400.1', turnJobId: 'turn_memory', requesterText: 'Remember that the warehouse opens at nine.',
     };
-    const args = slackMemoryUpdateArguments(signal, { expectedRevision: 0, body: 'The warehouse opens at nine.' });
+    const args = slackMemoryUpdateArguments({ agentId: signal.agentId, runKey: signal.turnJobId }, { expectedRevision: 0, body: 'The warehouse opens at nine.' });
     assert.equal(args.operations[0]?.kind, 'update_agent_memory');
     const invoke = (nextSignal = signal, nextArgs = args) => invokeSlackWorkspaceManagementTool({
       signal: nextSignal, identity: f.identity, service: f.service,
@@ -94,12 +94,12 @@ test('memory tool delegates scoped, idempotent writes and forget to existing man
     } });
     const blocked = await invoke({ ...signal, slackUserId: 'U_UNKNOWN' });
     assert.equal(blocked.ok, false);
-    const stale = await invoke(signal, slackMemoryUpdateArguments({ ...signal, turnJobId: 'turn_stale' }, {
+    const stale = await invoke(signal, slackMemoryUpdateArguments({ agentId: signal.agentId, runKey: 'turn_stale' }, {
       expectedRevision: 0, body: 'Overwrite stale memory.',
     }));
     assert.match(JSON.stringify(stale), /revision_conflict/);
     assert.equal((await f.memory.getAgentMemory(agent.id)).body, 'The warehouse opens at nine.');
-    const forget = await invoke(signal, slackMemoryUpdateArguments({ ...signal, turnJobId: 'turn_forget' }, {
+    const forget = await invoke(signal, slackMemoryUpdateArguments({ agentId: signal.agentId, runKey: 'turn_forget' }, {
       expectedRevision: 1, body: '',
     }));
     assert.equal(forget.ok, true);
@@ -110,7 +110,7 @@ test('memory tool delegates scoped, idempotent writes and forget to existing man
 test('memory tool handler returns the applied receipt and nothing for a failed write', async () => {
   let applied = 0;
   const { receipt } = await executeSlackMemoryUpdate({
-    signal: { agentId: 'a', turnJobId: 't' },
+    run: { agentId: 'a', runKey: 't' },
     data: { expectedRevision: 0, body: 'Use readable dates.' },
     apply: async () => {
       applied += 1;
@@ -122,7 +122,7 @@ test('memory tool handler returns the applied receipt and nothing for a failed w
   assert.equal(applied, 1);
   assert.deepEqual(receipt, { operationId: 'op', revision: 1 });
   const rejected = await executeSlackMemoryUpdate({
-    signal: { agentId: 'a', turnJobId: 't' },
+    run: { agentId: 'a', runKey: 't' },
     data: { expectedRevision: 0, body: 'Use dates.' },
     apply: async () => ({ ok: false, error: { code: 'revision_conflict', message: 'Changed' } }),
   });
@@ -157,7 +157,7 @@ test('an ask turn proposes a memory write the person did not ask for; a person\'
       });
       const saved = await invokeSlackWorkspaceManagementTool({
         signal, identity: f.identity, service: f.service, name: 'apply_workspace_changes',
-        args: slackMemoryUpdateArguments(signal, { expectedRevision: 0, body: 'The warehouse opens at nine.' }),
+        args: slackMemoryUpdateArguments({ agentId: signal.agentId, runKey: signal.turnJobId }, { expectedRevision: 0, body: 'The warehouse opens at nine.' }),
       });
       assert.ok(saved.ok);
       const actor = await resolveSlackManagementActor(signal, f.identity);

@@ -31,6 +31,11 @@ export interface SlackReadCurrentConversation {
   messageTs: string;
   /** The due-time stamp a scheduled run's prompt shows as its message. No Slack message has it. */
   scheduledTs?: string;
+  /**
+   * A practice run's own conversation, which is no Slack conversation: Slack
+   * is never asked about it, and it reads as an unshared DM, so DM rules apply.
+   */
+  practice?: true;
 }
 
 export interface SlackReadAuthorityPorts {
@@ -213,10 +218,13 @@ export function slackReadAuthorityPorts(input: {
 /** Conversation facts for these ports, cached for one turn; a transient failure is not cached. */
 export function slackConversationFacts(
   client: Pick<WebClient, 'conversations'>,
-  current: Pick<SlackReadCurrentConversation, 'channelId'>,
+  current: Pick<SlackReadCurrentConversation, 'channelId' | 'practice'>,
 ): SlackReadAuthorityPorts['conversation'] {
   const conversations = new Map<string, Promise<SlackReadConversationFacts | undefined>>();
   return (channelId) => {
+    if (current.practice && channelId === current.channelId) {
+      return Promise.resolve({ id: channelId, im: true, mpim: false, private: false, member: true, shared: false });
+    }
     let facts = conversations.get(channelId);
     if (!facts) {
       facts = (async () => {

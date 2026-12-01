@@ -37,7 +37,7 @@ A practice run only reads, in a direct message. Mark each test that practice can
 
 - A post on a schedule: practice can run the task as a question, but nothing is posted.
 - A change in a service, such as creating or sending something: the Agent only says what it would do.
-- An answer that depends on Channel messages, reading Slack, a website login, a code repository or making images.
+- An answer that depends on the thread it's asked in, a website login, a code repository or making images.
 
 ## 5. Keep them
 

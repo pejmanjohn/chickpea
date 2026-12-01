@@ -97,9 +97,9 @@ test(`native REST session: ${scenario}`, async (t) => {
       const declared = JSON.parse(declaredListTools[1]!);
       assert.deepEqual(declared, SLACK_LIST_TOOL_NAMES.filter((toolName) => mountedToolNames.includes(toolName)));
       if (scheduled) {
-        // A scheduled run reads Lists as its runs-as member and declares exactly that.
+        // A scheduled run reads Lists as its runs-as member and declares exactly that, beside its management reads.
         assert.deepEqual(declared, ['read_slack_list', 'read_slack_list_item']);
-        assert.match(instructions, /Workspace-management tools are not mounted for this turn\./);
+        assert.match(instructions, /Workspace-management tools are also mounted/);
       } else {
         assert.deepEqual(declared, SLACK_LIST_TOOL_NAMES);
         assert.match(instructions, /no action to delete a Slack task or whole List/i);

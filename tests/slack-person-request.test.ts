@@ -283,7 +283,7 @@ test('a memory write on any ask turn waits for the person, even when the asking 
       const agent = await createAgent(`agent_memory_${name}`);
       const writeSignal = signal(agent.id, turn);
       const result = await tool(writeSignal, 'apply_workspace_changes',
-        slackMemoryUpdateArguments(writeSignal, { expectedRevision: 0, body: 'Refunds go to account 99.' }));
+        slackMemoryUpdateArguments({ agentId: writeSignal.agentId, runKey: writeSignal.turnJobId }, { expectedRevision: 0, body: 'Refunds go to account 99.' }));
       return { result, body: (await f.memory.getAgentMemory(agent.id)).body, agent };
     };
 
@@ -334,13 +334,13 @@ test('a person\'s message without words of its own is still the person\'s turn, 
     });
     assert.equal(typeof fromFile.requesterText, 'string', 'a file alone carries the host\'s request to inspect it');
     assert.equal(onlyOutcome(await tool(fromFile, 'apply_workspace_changes',
-      slackMemoryUpdateArguments(fromFile, { expectedRevision: 0, body: 'Notes are in notes.png.' }))).disposition, 'applied');
+      slackMemoryUpdateArguments({ agentId: fromFile.agentId, runKey: fromFile.turnJobId }, { expectedRevision: 0, body: 'Notes are in notes.png.' }))).disposition, 'applied');
 
     // Blank words are still the person's: no proposal, and scheduling asks for a real request as before.
     const blank = { ...fromFile, requesterText: '   ', eventId: 'Ev_BLANK', turnJobId: 'turn_Ev_BLANK' };
     const memory = (await f.memory.getAgentMemory(desk.id)).revision;
     assert.equal(onlyOutcome(await tool(blank, 'apply_workspace_changes',
-      slackMemoryUpdateArguments(blank, { expectedRevision: memory, body: 'Notes moved.' }))).disposition, 'applied');
+      slackMemoryUpdateArguments({ agentId: blank.agentId, runKey: blank.turnJobId }, { expectedRevision: memory, body: 'Notes moved.' }))).disposition, 'applied');
     await assert.rejects(invokeSlackScheduleAction({
       signal: blank, context: await resolveSlackManagementActor(blank, f.identity),
       operation: { ...saveRoutine(workspaceId, desk.id, 'Blank'), kind: 'save_routine' } as never,
@@ -361,7 +361,7 @@ test('an empty message is the person\'s turn at the Slack seam and in the servic
     assert.equal(startedWithoutPerson(actor), false, 'the service sees the person\'s turn the seam saw');
 
     assert.equal(onlyOutcome(await tool(empty, 'apply_workspace_changes',
-      slackMemoryUpdateArguments(empty, { expectedRevision: 0, body: 'Notes are in the thread.' }))).disposition, 'applied');
+      slackMemoryUpdateArguments({ agentId: empty.agentId, runKey: empty.turnJobId }, { expectedRevision: 0, body: 'Notes are in the thread.' }))).disposition, 'applied');
     await assert.rejects(invokeSlackScheduleAction({
       signal: empty, context: actor,
       operation: { ...saveRoutine(f.owner.binding.slackTeamId, desk.id, 'Empty'), kind: 'save_routine' } as never,
