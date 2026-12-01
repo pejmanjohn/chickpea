@@ -15,6 +15,7 @@ import {
   createConnectionRequestTool,
   MAX_CONNECTION_REQUEST_BODY_BYTES,
   MAX_CONNECTION_RESPONSE_CHARS,
+  planConnectionSendsSavedKey,
   type ConnectionRequestLogEvent,
 } from '../src/connections/request-tool.ts';
 import {
@@ -355,6 +356,13 @@ test('a DNS resolver outage is a transient failure, not a scope refusal', async 
   } finally {
     globalThis.fetch = previous;
   }
+});
+
+test('only a connection that sends a saved key reports a 401 as one; a Google sign-in has no key to replace', () => {
+  const plan = { apiConnections: [{ id: 'conn_asana', authMode: 'credential' as const }, { id: 'conn_google', authMode: 'oauth' as const }] };
+  assert.equal(planConnectionSendsSavedKey(plan, 'conn_asana'), true);
+  assert.equal(planConnectionSendsSavedKey(plan, 'conn_google'), false);
+  assert.equal(planConnectionSendsSavedKey(plan, 'conn_gone'), false);
 });
 
 test('the tool mounts for any API connection with an actor, and narration names the call', () => {

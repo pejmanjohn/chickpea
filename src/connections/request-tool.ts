@@ -61,6 +61,17 @@ export function planAllowsConnectionRequests(plan: {
   return Boolean(plan.actorMembershipId) && plan.apiConnections.length > 0;
 }
 
+/**
+ * Whether a 401 from this connection is about a key Chickpea saved for it. A
+ * Google sign-in has no key to replace, so its 401 is never reported as one.
+ */
+export function planConnectionSendsSavedKey(
+  plan: { apiConnections: ReadonlyArray<{ id: string; authMode: 'credential' | 'oauth' }> },
+  connectionId: string,
+): boolean {
+  return plan.apiConnections.some(({ id, authMode }) => id === connectionId && authMode === 'credential');
+}
+
 export interface ConnectionRequestToolOptions {
   /** This turn's live connections; resolved per call. */
   resolveAccess(): Promise<ConnectionAccess>;
