@@ -70,6 +70,13 @@ const MAX_PROPERTY_NAME = 120;
 
 export interface McpDiscoveryResult {
   tools: McpConnectionToolInfo[];
+  /**
+   * The usable tools (an accepted name, no required task support) in the
+   * pages discovery fetched, kept or not. Discovery fetches no page to count.
+   */
+  total: number;
+  /** A page cursor remained when discovery stopped, so the server has at least `total`. */
+  more?: true;
 }
 
 export interface McpConnectInput {
@@ -98,7 +105,8 @@ const connectWithFlueV2: McpConnector = (name, definition) =>
 
 /**
  * Connect + list tools + close. Generic servers retain their first
- * `MAX_MCP_TOOLS` tools.
+ * `MAX_MCP_TOOLS` tools; the rest of the page discovery stops in is counted
+ * in `total`, and a cursor left over sets `more`.
  * Meta Ads scans a separately bounded complete catalog and retains only the
  * reviewed reporting tools, including schema-incompatible entries that the UI
  * must explain. Throws classifiable errors; callers map via classify/safeText.
@@ -114,11 +122,7 @@ export async function discoverMcpTools(
   if (!connect) return discoverProtocolTools(input, createGuardedFetch);
   const connection = await connectMcp(input, connect);
   try {
-    return { tools: mapTools(
-      input.id,
-      connection.tools,
-      isMetaAdsMcpConnection({ url: input.url }),
-    ) };
+    return mapTools(input.id, connection.tools, isMetaAdsMcpConnection({ url: input.url }));
   } finally {
     await connection.close().catch(() => undefined);
   }
@@ -172,6 +176,7 @@ async function discoverProtocolTools(
     const reviewedNames = new Set<string>();
     let rawToolCount = 0;
     let pageCount = 0;
+    let total = 0;
     let cursor: string | undefined;
     const listTools = async (): Promise<void> => {
       do {
@@ -192,8 +197,10 @@ async function discoverProtocolTools(
           }
           if (metaAds && !isReviewedMetaAdsTool(tool.name)) continue;
           if (tool.execution?.taskSupport === 'required') continue;
-          if (!metaAds && tools.length >= MAX_MCP_TOOLS) break;
           if (!supportedToolName(tool.name)) continue;
+          total += 1;
+          // Past the cap, the rest of this page is counted, not kept.
+          if (!metaAds && tools.length >= MAX_MCP_TOOLS) continue;
           const description = truncate(tool.description, DESCRIPTION_MAX);
           const title = truncate(tool.title ?? tool.annotations?.title, 160);
           const inputSchema = projectMcpToolInputSchema(
@@ -224,10 +231,11 @@ async function discoverProtocolTools(
         (error) => controller.abort(error),
         'Meta Ads MCP discovery',
       );
-      return { tools };
+    } else {
+      await listTools();
     }
-    await listTools();
-    return { tools };
+    // Meta Ads pages to its end, so only a generic server stops with a cursor left.
+    return { tools, total, ...(cursor ? { more: true as const } : {}) };
   } catch (error) {
     noteMcpDiscoveryEvidence(error, { stage, ...(failedAnswer ? { answer: failedAnswer } : {}) });
     throw error;
@@ -298,12 +306,13 @@ function raceDeadline<T>(
   });
 }
 
-function mapTools(id: string, tools: ToolDefinition[], metaAds = false): McpConnectionToolInfo[] {
+function mapTools(id: string, tools: ToolDefinition[], metaAds = false): McpDiscoveryResult {
   if (metaAds && tools.length > MAX_META_DISCOVERY_RAW_TOOLS) {
     throw new Error('Meta Ads MCP discovery exceeded the raw tool limit.');
   }
   const mapped: McpConnectionToolInfo[] = [];
   const reviewedNames = new Set<string>();
+  let total = 0;
   for (const raw of tools) {
     const name = stripPrefix(id, raw.name);
     if (metaAds) {
@@ -312,13 +321,13 @@ function mapTools(id: string, tools: ToolDefinition[], metaAds = false): McpConn
         throw new Error(`Meta Ads MCP discovery returned duplicate reviewed tool ${name}.`);
       }
       reviewedNames.add(name);
-    } else if (mapped.length >= MAX_MCP_TOOLS) {
-      break;
     }
     if (!supportedToolName(name)) continue;
+    total += 1;
+    if (!metaAds && mapped.length >= MAX_MCP_TOOLS) continue;
     mapped.push(toDiscovered(id, raw));
   }
-  return mapped;
+  return { tools: mapped, total };
 }
 
 function toDiscovered(id: string, raw: ToolDefinition): McpConnectionToolInfo {

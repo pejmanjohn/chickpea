@@ -30,6 +30,7 @@ import { agentRoutineDeletion } from '../src/routines/store.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
 import { fakeMcpOAuthProvider } from './helpers/fake-mcp-oauth-provider.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
+import { listedTools, listedWithMore } from './helpers/mcp-listing.ts';
 
 const ORIGIN = 'https://chickpea.example.test';
 const CLAUDE_CODE_CLIENT = 'client_claude_code';
@@ -132,7 +133,7 @@ async function harness(
       startMcpOAuthAuthorization(input, { ...dependencies, fetchFn: oauthProvider.fetchFn }),
     completeMcpOAuth: (input, dependencies) =>
       completeMcpOAuthAuthorization(input, { ...dependencies, fetchFn: oauthProvider.fetchFn }),
-    discoverMcp: options.discoverMcp ?? (async () => ({ tools: [{ name: 'search_issues' }] })),
+    discoverMcp: options.discoverMcp ?? (async () => listedTools([{ name: 'search_issues' }])),
     identifyMcp: async () => ({ workspaceName: 'Acme Linear' }),
     mcpOAuthClients: async () => mcpOAuthClients,
     wakeAgent: async (request) => {
@@ -379,9 +380,10 @@ test('on Node, Exa connects without a key, as its server takes anonymous request
   const h = await harness(t, 'exa-keyless-node', {
     discoverMcp: async (input) => {
       sent.push(input.headers);
-      return { tools: EXA_TOOLS };
+      return listedWithMore(EXA_TOOLS);
     },
   });
+  const before = Date.now();
   const { setupId, cookie, html } = await openExaLink(h);
   assert.equal(EXA_KEY_INPUT.exec(html)?.[1], undefined, 'the key field is optional');
   assert.match(html, /Also works without a key at lower limits\./);
@@ -395,6 +397,9 @@ test('on Node, Exa connects without a key, as its server takes anonymous request
   assert.ok(account?.policy.kind === 'mcp');
   assert.equal(account.policy.credentialOptional, true);
   assert.deepEqual(account.policy.allowedTools, ['web_search_exa', 'web_fetch_exa']);
+  const { at, ...listed } = account.policy.toolsListed ?? { at: 0 };
+  assert.ok(at >= before && at <= Date.now(), 'the catalog add records when it listed the tools');
+  assert.deepEqual(listed, { total: 70, more: true });
 });
 
 test('on Cloudflare Workers, Exa asks for its key, because Exa refuses a Worker\'s request without one', async (t) => {
@@ -403,7 +408,7 @@ test('on Cloudflare Workers, Exa asks for its key, because Exa refuses a Worker\
   const h = await harness(t, 'exa-keyless-workers', {
     discoverMcp: async (input) => {
       sent.push(input.headers);
-      return { tools: EXA_TOOLS };
+      return listedTools(EXA_TOOLS);
     },
   });
   const { setupId, cookie, html } = await openExaLink(h);

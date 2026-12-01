@@ -35,6 +35,7 @@ import { checkedKeyShapes, checkSavedKey } from '../src/management/saved-key-che
 import { createManagementSetupRoutes } from '../src/management/setup-routes.ts';
 import { withConnectionNetwork, type StubbedRequest } from './helpers/connection-network.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
+import { listedTools } from './helpers/mcp-listing.ts';
 
 /**
  * U4c: a saved key is fenced on where it goes, not on how it is sent. A key
@@ -404,7 +405,7 @@ function trackerServer(header: string, value: string) {
     if (sent !== value) {
       throw Object.assign(new Error('Unauthorized'), { code: 401 });
     }
-    return { tools: [{ name: 'search', readOnlyHint: true }] };
+    return listedTools([{ name: 'search', readOnlyHint: true }]);
   };
 }
 

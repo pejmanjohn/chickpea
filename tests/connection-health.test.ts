@@ -102,7 +102,7 @@ for (const name of Object.keys(POLICIES) as PolicyName[]) {
   test(`replacing a rejected ${name} key in Admin makes it ready and resumes the schedules it paused`, async () => {
     const f = await fixture({ policy: name });
     try {
-      assert.equal(await markConnectionAccountNeedsAttention(f.config, f.account), true);
+      assert.equal(await markConnectionAccountNeedsAttention(f.config, f.account, { code: 'key_rejected', status: 401, at: Date.now() }), true);
       assert.deepEqual((await f.schedule())?.connectionPauseAccountIds, [f.account.id]);
       const demoted = await f.current();
       const service = new ConnectionAccountService({ config: f.config, settings: f.settings });
@@ -122,7 +122,7 @@ for (const name of Object.keys(POLICIES) as PolicyName[]) {
 test('a key saved through the setup page or the Slack key form resumes the schedules its demotion paused', async () => {
   const f = await fixture();
   try {
-    await markConnectionAccountNeedsAttention(f.config, f.account);
+    await markConnectionAccountNeedsAttention(f.config, f.account, { code: 'key_rejected', status: 401, at: Date.now() });
     const demoted = await f.current();
     await saveConnectionCredential({ config: f.config, settings: f.settings }, { account: demoted, binding: f.binding },
       'tickets-key-new', { surface: 'slack', retired: async () => false });
@@ -540,7 +540,7 @@ test('a schedule pause that fails after the demotion landed still sends the DM',
   const oauth = await fixture();
   try {
     oauth.config.putAgentScheduleReference = async () => { throw new Error('schedule store unavailable'); };
-    await assert.rejects(markConnectionAccountNeedsAttention(oauth.config, oauth.account), /schedule store unavailable/,
+    await assert.rejects(markConnectionAccountNeedsAttention(oauth.config, oauth.account, { code: 'sign_in_expired', at: Date.now() }), /schedule store unavailable/,
       'the shared demotion helper still throws for its other callers');
   } finally { oauth.close(); }
 });

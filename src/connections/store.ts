@@ -2111,7 +2111,7 @@ export async function markApiOAuthAccountExpired(
 export async function markConnectionAccountNeedsAttention(
   config: ConfigStore,
   account: ConnectionAccount,
-  attention?: ConnectionAttention,
+  attention: ConnectionAttention,
 ): Promise<boolean> {
   const demoted = await demoteConnectionAccount(config, account, attention);
   if (demoted?.pauseFailed) throw demoted.pauseFailed.error;
@@ -2124,7 +2124,7 @@ export function attentionNow(code: ConnectionAttentionCode): ConnectionAttention
 }
 
 /**
- * Demote one exact account revision, with why (none removes an earlier one),
+ * Demote one exact account revision, with why (replacing any earlier reason),
  * and pause work that depends on it. Returns how many active schedules it
  * paused, or undefined when another write changed the account first. A pause
  * that fails after the demotion landed is returned, not thrown.
@@ -2132,7 +2132,7 @@ export function attentionNow(code: ConnectionAttentionCode): ConnectionAttention
 export async function demoteConnectionAccount(
   config: ConfigStore,
   account: ConnectionAccount,
-  attention?: ConnectionAttention,
+  attention: ConnectionAttention,
 ): Promise<{ pausedSchedules: number; pauseFailed?: { error: unknown } } | undefined> {
   const index = await demotionScheduleIndex(config, account);
   if (!await putConnectionAccountIfCurrent(
@@ -2159,14 +2159,8 @@ export async function switchConnectionAccountToSignIn(
   }, expectedRevision);
 }
 
-function withAttention(
-  policy: ConnectionAccountPolicy,
-  attention: ConnectionAttention | undefined,
-): ConnectionAccountPolicy {
-  if (policy.kind === 'managed') return policy;
-  const next = { ...policy };
-  delete next.attention;
-  return attention ? { ...next, attention } : next;
+function withAttention(policy: ConnectionAccountPolicy, attention: ConnectionAttention): ConnectionAccountPolicy {
+  return policy.kind === 'managed' ? policy : { ...policy, attention };
 }
 
 /** How many active schedules demoting this account would pause, changing nothing. */

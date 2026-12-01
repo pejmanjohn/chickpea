@@ -150,6 +150,8 @@ test('protocol discovery preserves true, false and absent read-only declarations
   ]);
   assert.ok(result.tools.every((entry) => entry.inputSchema?.ambiguous === true));
   assert.ok(methods.includes('tools/list'));
+  assert.equal(result.total, 4, 'a task-only tool and an unacceptable name are not counted');
+  assert.equal(result.more, undefined);
 });
 
 test('Meta protocol discovery scans past the generic tool cap and retains reviewed reporting tools', async () => {
@@ -182,6 +184,8 @@ test('Meta protocol discovery scans past the generic tool cap and retains review
   assert.equal(result.tools.find(({ name }) => name === 'ads_get_ad_entities')?.inputSchema?.ambiguous, false,
     'production discovery applies the exact reviewed-tool schema exception');
   assert.deepEqual(cursors, [undefined, 'reporting']);
+  assert.equal(result.total, reviewedMetaToolNames.length, 'Meta Ads counts the reviewed tools it keeps');
+  assert.equal(result.more, undefined, 'Meta Ads pages to its end');
 });
 
 test('generic protocol discovery keeps every tool a 56-tool server lists across pages', async () => {
@@ -194,6 +198,25 @@ test('generic protocol discovery keeps every tool a 56-tool server lists across 
   const result = await discoverMcpTools(baseInput, undefined, () => fetch);
 
   assert.deepEqual(result.tools.map((entry) => entry.name), names);
+  assert.equal(result.total, 56);
+  assert.equal(result.more, undefined);
+});
+
+test('a 70-tool server listed 32 to a page: discovery keeps 64, counts 64, notes more, and never asks for the third page', async () => {
+  const names = Array.from({ length: 70 }, (_, index) => `tool_${String(index).padStart(2, '0')}`);
+  const cursors: Array<string | undefined> = [];
+  const fetch = pagedProtocolFetch({
+    '': { tools: names.slice(0, 32).map((name) => protocolTool(name)), nextCursor: 'second' },
+    second: { tools: names.slice(32, 64).map((name) => protocolTool(name)), nextCursor: 'third' },
+    third: { tools: names.slice(64).map((name) => protocolTool(name)) },
+  }, cursors);
+
+  const result = await discoverMcpTools(baseInput, undefined, () => fetch);
+
+  assert.equal(result.tools.length, MAX_MCP_TOOLS);
+  assert.equal(result.total, 64);
+  assert.equal(result.more, true);
+  assert.deepEqual(cursors, [undefined, 'second']);
 });
 
 test('generic protocol discovery stops at the tool cap and does not scan later pages', async () => {
@@ -216,6 +239,8 @@ test('generic protocol discovery stops at the tool cap and does not scan later p
     'generic tools remain discoverable even when their schema cannot prove Meta account scoping');
   assert.equal(result.tools.at(-1)?.name, `generic_${MAX_MCP_TOOLS - 1}`);
   assert.deepEqual(cursors, [undefined]);
+  assert.equal(result.total, MAX_MCP_TOOLS + 10, 'the rest of the page it stopped in is counted');
+  assert.equal(result.more, true);
 });
 
 test('Meta protocol discovery fails closed for raw bounds, pagination bounds, repeated cursors and duplicate reviewed tools', async () => {
@@ -981,12 +1006,15 @@ test('discoverMcpTools keeps a 56-tool server whole and caps longer lists', asyn
   const fiftySix = Array.from({ length: 56 }, (_, i) => tool('mcp__srv__t' + i, 'd'));
   const whole = await discoverMcpTools(baseInput, stubConnect(fakeConnection(fiftySix)).fn);
   assert.deepEqual(whole.tools.map((entry) => entry.name), fiftySix.map((_, i) => 't' + i));
+  assert.equal(whole.total, 56);
 
   const many = Array.from({ length: MAX_MCP_TOOLS + 25 }, (_, i) => tool('mcp__srv__t' + i, 'd'));
   const capped = await discoverMcpTools(baseInput, stubConnect(fakeConnection(many)).fn);
   assert.equal(capped.tools.length, MAX_MCP_TOOLS);
   assert.equal(capped.tools[0]?.name, 't0');
   assert.equal(capped.tools.at(-1)?.name, `t${MAX_MCP_TOOLS - 1}`);
+  assert.equal(capped.total, MAX_MCP_TOOLS + 25, 'a connection that lists everything is counted whole');
+  assert.equal(capped.more, undefined);
 });
 
 test('discoverMcpTools rejects at the connect deadline when connect hangs', async () => {

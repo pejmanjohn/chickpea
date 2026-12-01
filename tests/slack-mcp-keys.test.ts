@@ -113,7 +113,10 @@ test('a key pasted with an MCP server\'s URL is tried, saved and its tools liste
     assert.deepEqual(tried, { check: { kind: 'ok', tools: TOOLS, toolsTotal: 2 }, triesLeft: 7 });
     assert.equal((await account(f)).lifecycle, 'pending', 'a try saves nothing');
     assert.equal((await account(f)).key, undefined);
+    const pending = (await account(f)).policy;
+    assert.equal(pending.kind === 'mcp' ? pending.toolsListed : undefined, undefined, 'nor records its listing');
 
+    const before = Date.now();
     const saved = ok<SaveConnectionKeyResult>(await saveKey(f, { key: GAUNTLET.key }, message));
     assert.deepEqual(saved.check, { kind: 'ok', tools: TOOLS, toolsTotal: 2 });
     assert.deepEqual(saved.connection.sendsKeyTo, [`${TARGET_ORIGIN}/mcp/bearer`]);
@@ -128,6 +131,9 @@ test('a key pasted with an MCP server\'s URL is tried, saved and its tools liste
     const policy = after.policy as Extract<ConnectionAccountPolicy, { kind: 'mcp' }>;
     assert.deepEqual(policy.discoveredTools.map(({ name }) => name), TOOLS);
     assert.deepEqual(policy.allowedTools, TOOLS);
+    const { at, ...listed } = policy.toolsListed ?? { at: 0 };
+    assert.ok(at >= before && at <= Date.now(), 'the save records when it listed the tools');
+    assert.deepEqual(listed, { total: 2 }, 'the whole server was listed');
 
     assert.ok(sent.length > 0);
     for (const request of sent) {

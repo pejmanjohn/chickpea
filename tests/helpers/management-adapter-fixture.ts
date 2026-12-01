@@ -22,8 +22,12 @@ import type {
 import { SqliteMemoryStateStore } from '../../src/memory/store.ts';
 import { agentRoutineDeletion, SqliteRoutineStore } from '../../src/routines/store.ts';
 import { createSlackOwner } from './slack-owner.ts';
+import { listedTools } from './mcp-listing.ts';
 
 /** The tools every open MCP server offers in this fixture unless a test supplies its own discovery. */
+/** The clock every store and the management service read. */
+export const FIXTURE_NOW = 1_800_000_000_000;
+
 export const FIXTURE_MCP_TOOLS = ['search', 'read_page', 'delete_page', 'export_all', 'list_errors', 'delete_project'];
 
 /** Service inputs to change; a function gets the fixture's own stores to build them from. */
@@ -37,7 +41,7 @@ export async function createManagementAdapterFixture(
   options: { teamId?: string } = {},
 ) {
   let sequence = 0;
-  const now = 1_800_000_000_000;
+  const now = FIXTURE_NOW;
   const identity = new SqliteIdentityStore(':memory:', { now: () => now });
   const owner = await createSlackOwner(identity, {
     now,
@@ -73,7 +77,7 @@ export async function createManagementAdapterFixture(
     config,
     connectionAccounts: new ConnectionAccountService({ config, settings }),
     websiteLogins: { store: settings },
-    discoverMcpServer: async () => ({ ok: true, tools: FIXTURE_MCP_TOOLS.map((name) => ({ name })) }),
+    discoverMcpServer: async () => ({ ok: true, ...listedTools(FIXTURE_MCP_TOOLS.map((name) => ({ name }))) }),
     management,
     memory,
     routines,

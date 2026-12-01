@@ -14,12 +14,14 @@ import type { ManagementMcpConnection } from '../src/management/agent-connection
 import { invokeWorkspaceManagementTool, type WorkspaceManagementToolResult } from '../src/management/tool-adapter.ts';
 import type { ManagementApplyResult, ManagementWorkspaceSnapshot } from '../src/management/types.ts';
 import { withConnectionNetwork } from './helpers/connection-network.ts';
-import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
+import { createManagementAdapterFixture, FIXTURE_NOW } from './helpers/management-adapter-fixture.ts';
 
 interface FakeServer {
   /** The header and value this server requires, or undefined for an open server. */
   credential?: { header: string; value: string };
   tools: string[];
+  /** Lists its tools this many to a page, with a cursor to the next. */
+  pageSize?: number;
 }
 
 /**
@@ -39,11 +41,16 @@ function fakeRemoteServers() {
       return new Response('unauthorized', { status: 401 });
     }
     if (request.method !== 'POST') return new Response(null, { status: 405 });
-    const rpc = await request.json() as { id?: number; method: string };
+    const rpc = await request.json() as { id?: number; method: string; params?: { cursor?: string } };
     if (rpc.id === undefined) return new Response(null, { status: 202 });
+    const from = Number(rpc.params?.cursor ?? 0);
+    const to = server.pageSize === undefined ? server.tools.length : from + server.pageSize;
     const result = rpc.method === 'initialize'
       ? { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
-      : { tools: server.tools.map((name) => ({ name, inputSchema: { type: 'object' } })) };
+      : {
+          tools: server.tools.slice(from, to).map((name) => ({ name, inputSchema: { type: 'object' } })),
+          ...(to < server.tools.length ? { nextCursor: String(to) } : {}),
+        };
     return Response.json({ jsonrpc: '2.0', id: rpc.id, result });
   };
   return {
@@ -568,6 +575,23 @@ test('a no-auth MCP server added through management is checked, and saves the to
   if (account.policy.kind !== 'mcp') return;
   assert.deepEqual(account.policy.discoveredTools.map(({ name }) => name), ['ask_wiki_question', 'read_wiki_structure']);
   assert.deepEqual(account.policy.allowedTools, ['read_wiki_structure']);
+  assert.deepEqual(account.policy.toolsListed, { at: FIXTURE_NOW, total: 2 }, 'the whole server was listed');
+}));
+
+test('a no-auth server with more tools than Chickpea keeps records how many it saw and that more remain, fetching no page to count them', () => withFixture(async (f) => {
+  const tools = Array.from({ length: 70 }, (_, index) => `wiki_tool_${String(index).padStart(2, '0')}`);
+  f.remote.servers.set('https://open-wiki.example.com', { tools: ['read_wiki_structure', ...tools.slice(1)], pageSize: 32 });
+  const result = await applyAsAdmin(f, 'add-large-wiki', wiki);
+  assert.equal(result.status, 'completed', JSON.stringify(result.outcomes));
+  const sent = await Promise.all(f.remote.requestsTo('https://open-wiki.example.com')
+    .filter((request) => request.method === 'POST')
+    .map(async (request) => await request.json() as { method: string; params?: { cursor?: string } }));
+  assert.deepEqual(sent.filter(({ method }) => method === 'tools/list').map(({ params }) => params?.cursor),
+    [undefined, '32'], 'discovery stopped at its cap, with the third page never asked for');
+  const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ providerId }) => providerId === 'wiki')!;
+  assert.ok(account.policy.kind === 'mcp');
+  assert.equal(account.policy.discoveredTools.length, 64);
+  assert.deepEqual(account.policy.toolsListed, { at: FIXTURE_NOW, total: 64, more: true });
 }));
 
 test('an empty allowedTools on a checked no-auth server allows every tool it offers', () => withFixture(async (f) => {
@@ -602,10 +626,15 @@ test('re-pointing a no-auth server checks the new server', () => withFixture(asy
   const moved = await applyAsAdmin(f, 'move-wiki', { ...wiki, url: 'https://next-wiki.example.com/mcp' });
   assert.equal(moved.outcomes[0]?.disposition, 'failed', JSON.stringify(moved.outcomes));
   assert.equal(moved.outcomes[0]?.warning, 'Wiki does not offer read_wiki_structure. Its tools are: search_pages.');
+  const listing = async () => {
+    const { policy } = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ providerId }) => providerId === 'wiki')!;
+    return policy.kind === 'mcp' ? [policy.discoveredTools.map(({ name }) => name), policy.toolsListed] : [];
+  };
+  assert.deepEqual(await listing(), [['ask_wiki_question', 'read_wiki_structure'], { at: FIXTURE_NOW, total: 2 }],
+    'a refused move keeps the old tools and the listing they came from');
   const repointed = await applyAsAdmin(f, 'move-wiki-tools', {
     ...wiki, url: 'https://next-wiki.example.com/mcp', allowedTools: ['search_pages'],
   });
   assert.equal(repointed.status, 'completed', JSON.stringify(repointed.outcomes));
-  const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ providerId }) => providerId === 'wiki')!;
-  assert.deepEqual(account.policy.kind === 'mcp' ? account.policy.discoveredTools.map(({ name }) => name) : [], ['search_pages']);
+  assert.deepEqual(await listing(), [['search_pages'], { at: FIXTURE_NOW, total: 1 }], 'the new server\'s listing replaces the old one');
 }));

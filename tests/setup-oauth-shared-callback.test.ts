@@ -23,6 +23,7 @@ import { SqliteManagementStore } from '../src/management/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import { FAKE_AUTH_SERVER, fakeMcpOAuthProvider } from './helpers/fake-mcp-oauth-provider.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
+import { listedTools } from './helpers/mcp-listing.ts';
 
 const ORIGIN = 'https://chickpea.example.test';
 const SHARED_CALLBACK = `${ORIGIN}/oauth/callback`;
@@ -100,7 +101,7 @@ async function harness(t: { after: (fn: () => void) => void }, registration: 'ci
       completeMcpOAuthAuthorization(input, { ...dependencies, fetchFn: provider.fetchFn }),
     discoverMcp: async (input) => {
       discoveredWith.push(input.headers.Authorization ?? '');
-      return { tools: [{ name: 'search_issues' }] };
+      return listedTools([{ name: 'search_issues' }]);
     },
     identifyMcp: async () => ({ workspaceName: 'Acme Linear' }),
     deliverReceipt: async () => ({ deliveryRef: 'slack:D_SETUP:receipt.1' }),
@@ -190,7 +191,7 @@ function withAdmin(h: Awaited<ReturnType<typeof harness>>): Hono {
     management: h.management,
     identity: h.identity,
     oauthFetch: h.provider.fetchFn,
-    discoverMcp: async () => ({ tools: [{ name: 'search_issues' }] }),
+    discoverMcp: async () => listedTools([{ name: 'search_issues' }]),
     identifyMcp: async () => undefined,
   }));
   return app;

@@ -34,6 +34,7 @@ import { createManagementSetupRoutes, replaceCatalogConnection } from '../src/ma
 import { SqliteManagementStore } from '../src/management/store.ts';
 import type { ProductTelemetryEventInput } from '../src/telemetry/events.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
+import { listedTools } from './helpers/mcp-listing.ts';
 
 const NOW = 1_800_200_000_000;
 const CAPABILITY = 'c'.repeat(43);
@@ -263,7 +264,7 @@ test('a native connector welcome link stays on the dedicated setup surface until
         discoverCalls += 1;
         await duringDiscovery?.();
         assert.equal(input.headers.Authorization, 'Bearer linear-access-token');
-        return { tools: [{ name: 'search_issues' }, { name: 'create_issue' }] };
+        return listedTools([{ name: 'search_issues' }, { name: 'create_issue' }]);
       },
       identifyMcp: async () => {
         identifyCalls += 1;
@@ -716,7 +717,7 @@ test('catalog replacement requires management authority and rolls back failed wr
         authenticatePrincipal: async () => principal,
         discoverMcp: async () => {
           discoverCalls += 1;
-          return { tools: [{ name: 'replacement_tool' }] };
+          return listedTools([{ name: 'replacement_tool' }]);
         },
         identifyMcp: async () => {
           identifyCalls += 1;
@@ -1036,6 +1037,50 @@ test('an OAuth catalog reconnect keeps each argument limit, as a write, and drop
   }
 });
 
+test('a reviewed catalog reconnect keeps its listing record with the tools it keeps; any other reconnect drops both', async () => {
+  const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+  const settings = new SqliteSettingsStore(':memory:');
+  try {
+    await config.createAgent({
+      id: 'agent_triage', name: 'Triage', creatorMembershipId: 'membership_owner',
+      editPolicy: 'all_workspace_members', lifecycle: 'active', configurationGeneration: 1,
+      instructions: 'Triage new issues.', enabled: true,
+      skills: [], mcpServers: [], apiConnections: [], repositories: [],
+    });
+    const toolsListed = { at: 1_800_000_000_000, total: 70, more: true as const };
+    const reconnect = async (id: string, toolAccessMode?: 'review') => {
+      const policy = {
+        kind: 'mcp' as const, url: `https://${id}.example.test/mcp`, transport: 'streamable-http' as const,
+        authMode: 'oauth' as const, headerNames: [], presetId: id, ...(toolAccessMode ? { toolAccessMode } : {}),
+      };
+      const { account, binding } = await config.createAgentOwnedConnection({
+        account: {
+          id: `connection_${id}`, workspaceId: 'T_REPLACE', ownerKind: 'team',
+          createdByMembershipId: 'membership_owner', providerId: id, label: id,
+          policy: { ...policy, discoveredTools: [{ name: 'search' }], toolsListed, allowedTools: ['search'] },
+          secretRefId: `secret_${id}`, lifecycle: 'ready',
+        },
+        binding: {
+          agentId: 'agent_triage', connectionAccountId: `connection_${id}`, providerId: id,
+          allowedCapabilities: ['search'], enabled: true,
+        },
+      });
+      // A prepared listing record never sits beside tools that came from another listing.
+      const prepared = { ...policy, discoveredTools: [], toolsListed: { at: 1_800_000_000_001, total: 3 }, allowedTools: [] };
+      const replaced = await replaceCatalogConnection({
+        config, settings, account, binding,
+        prepared: { policy: toolAccessMode ? prepared : { ...policy, discoveredTools: [], allowedTools: [] }, allowedCapabilities: [] },
+      });
+      return replaced.policy.kind === 'mcp' ? [replaced.policy.discoveredTools, replaced.policy.toolsListed] : null;
+    };
+    assert.deepEqual(await reconnect('reviewed', 'review'), [[{ name: 'search' }], toolsListed]);
+    assert.deepEqual(await reconnect('plain'), [[], undefined]);
+  } finally {
+    config.close();
+    settings.close();
+  }
+});
+
 test('a failed catalog replacement restores only the binding it wrote, so a later change stays', async () => {
   const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
   const settings = new SqliteSettingsStore(':memory:');
@@ -1172,7 +1217,7 @@ async function catalogReconnectHarness(input: {
     authenticatePrincipal: async () => principal,
     discoverMcp: async () => {
       discoverCalls += 1;
-      return { tools: [{ name: 'replacement_tool' }] };
+      return listedTools([{ name: 'replacement_tool' }]);
     },
     identifyMcp: async () => ({ workspaceName: 'Replacement', accountName: 'replacement@example.test' }),
     deliverReceipt: async () => ({ deliveryRef: 'slack:D_RECONNECT:receipt.1' }),
@@ -2367,7 +2412,7 @@ test('BugSnag Slack setup stays pending through OAuth until reviewed tool access
       completeMcpOAuth: async () => ({ ref: started.ref, accountRevision: started.accountRevision!,
         oauthAttemptId: started.oauthAttemptId!, authorizationAuthority: started.authorizationAuthority!, returnAgentId: agent.id }),
       resolveMcpOAuthToken: async () => 'test-bugsnag-token',
-      discoverMcp: async () => ({ tools: discoveredTools }),
+      discoverMcp: async () => listedTools(discoveredTools),
       identifyMcp: async () => undefined,
       deliverReceipt: async () => ({ deliveryRef: 'slack:D_BUGSNAG:receipt.1' }),
     });
