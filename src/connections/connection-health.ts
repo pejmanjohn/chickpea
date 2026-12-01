@@ -161,9 +161,8 @@ export async function confirmRejectedCredential(
     agentId: rejection.agentId,
     connectionAccountId: account.id,
     connection: account.policy.kind,
-    checkedAt: checkedAt(account.policy, checked),
     code: checked.kind === 'ok' ? 'ok' : checked.reason?.code ?? checked.kind,
-    ...(status === undefined ? {} : { status }),
+    ...(status === undefined ? {} : { status, checkedAt: checkedAt(account.policy, checked) }),
     mode,
   };
   if (checked.kind === 'ok' || status !== 401) {
@@ -359,8 +358,8 @@ export const NOTE_WAIT_MS = 10_000;
  * Report a turn's 401 and return what the turn should read: a note after a
  * demotion, else nothing. Record mode never changes what the turn reads, so
  * the request does not wait for the check. In act mode it waits at most
- * NOTE_WAIT_MS; a slower check still finishes, and the window's next 401
- * reads its outcome.
+ * NOTE_WAIT_MS. A slower check still demotes and sends the DM, but no turn
+ * reads the note.
  */
 export function noteForRejectedCredential(
   rejection: RejectedCredential,

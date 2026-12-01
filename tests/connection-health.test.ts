@@ -289,6 +289,7 @@ for (const answer of [200, 403, 404, 429, 500, 503, 'network'] as const) {
         assert.deepEqual(h.dms, []);
         assert.deepEqual(h.events.map(({ event, status }) => ({ event, status })),
           [{ event: KEY_UNCONFIRMED_EVENT, status: answer === 'network' ? undefined : answer }]);
+        assert.equal('checkedAt' in h.events[0]!, answer !== 'network', 'checkedAt only when an HTTP answer came back');
       } finally { f.close(); }
     }
   });
