@@ -1,5 +1,5 @@
 import { createConnectionScopedFetch, matchesEgressPrefix } from '../config/egress.ts';
-import { classifyMcpError, safeMcpFailureText, type McpErrorCode } from '../config/mcp-errors.ts';
+import { classifyMcpError, mcpTransportStatus, safeMcpFailureText, type McpErrorCode } from '../config/mcp-errors.ts';
 import { McpOAuthError } from '../config/mcp-oauth.ts';
 import { discoverMcpTools, type McpConnectInput, type McpDiscoveryResult } from '../config/mcp-test.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
@@ -321,8 +321,7 @@ export async function mcpCheckFailure(
   if (error instanceof McpOAuthError && error.code === 'reauthorization_required') {
     return { kind: 'key_rejected', detail: 'This connection needs OAuth authorization.', reason };
   }
-  const code = (error as { code?: unknown } | null | undefined)?.code;
-  const status = typeof code === 'number' && code >= 100 && code <= 599 ? code : undefined;
+  const status = mcpTransportStatus(error);
   const kind = status === undefined ? MCP_FAILURES[classifyMcpError(error)] : statusKind(status);
   return {
     kind: kind === 'ok' ? 'inconclusive' : kind,

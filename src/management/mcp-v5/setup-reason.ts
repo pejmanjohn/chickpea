@@ -1,0 +1,158 @@
+import type { ConnectionReasonCode } from '../../connections/connection-reason.ts';
+
+/**
+ * Why a setup link failed, for get_setup_status, from the one code the setup
+ * stored (management/setup-routes.ts `safeFailureCode`). The page showed the
+ * person the full reason; only its code is kept, so this record names no
+ * status, wait or scope. Loaded only when a setup has failed.
+ */
+export interface SetupFailureReason {
+  code: string;
+  summary: string;
+  evidence: { host?: string };
+  nextStep: string;
+}
+
+/** What the setup was for: a custom API, a custom MCP server, or a catalog service. */
+export type SetupFailureKind = 'api' | 'mcp' | 'service';
+
+type Text = { summary: (name: string) => string; nextStep: (kind: SetupFailureKind) => string };
+
+const AGAIN = 'The person can try again on the setup page they have open';
+
+const CHECK_FAILURES: Readonly<Record<ConnectionReasonCode, Text>> = {
+  needs_sign_in: {
+    summary: (name) => `${name} asked for a sign-in and didn't accept the key.`,
+    nextStep: () => 'The server answered with an OAuth sign-in challenge, so a key won\'t connect it. Remove the connection and connect it again with auth sign_in, then send the person that link. Ask for another key only if the service\'s docs say it takes keys too.',
+  },
+  key_rejected: {
+    summary: (name) => `${name} rejected the key.`,
+    nextStep: (kind) => kind === 'api'
+      ? `${AGAIN}, once they check they copied the whole key. If it fails again, check headerName and headerValuePrefix against the service's docs; update_connection fixes them and returns a new link.`
+      : kind === 'mcp'
+        ? `${AGAIN}, once they check they copied the whole key. If it fails again, check in the service's docs whether the key goes in Authorization as "Bearer <key>" or in another header, and connect it again that way.`
+        : `${AGAIN}, once they check they copied the whole key.`,
+  },
+  not_permitted: {
+    summary: (name) => `${name} refused the key's request. The key may be missing a permission.`,
+    nextStep: () => `Tell the person which permission or role the key needs, from the service's docs. ${AGAIN} with a key that has it.`,
+  },
+  path_not_found: {
+    summary: (name) => `${name} had nothing at the address Chickpea checked.`,
+    nextStep: (kind) => kind === 'api'
+      ? 'The key was not checked. Call reconnect_service with checkPath set to a read endpoint inside the connection, such as a list endpoint, never the bare prefix, and send the person the new link.'
+      : 'The key was not checked. Find the server\'s MCP URL in the service\'s docs and correct it with update_connection url.',
+  },
+  rate_limited: {
+    summary: (name) => `${name} was limiting requests, so Chickpea couldn't finish its check.`,
+    nextStep: () => `${AGAIN} after a minute. Change nothing: a rate limit says nothing about the key.`,
+  },
+  server_error: {
+    summary: (name) => `${name} had an error on its side, so Chickpea couldn't finish its check.`,
+    nextStep: () => `${AGAIN} in a few minutes. Change nothing: a server error says nothing about the key.`,
+  },
+  unreachable: {
+    summary: (name) => `Chickpea couldn't reach ${name}.`,
+    nextStep: () => `No answer: a network error or a timeout. Check the address against the service's docs and that the service is on the public internet. ${AGAIN} if it may have been brief.`,
+  },
+  blocked_url: {
+    summary: () => 'Chickpea connects only to public internet addresses, and only to the one the connection names.',
+    nextStep: () => 'The address is private or internal, or redirected elsewhere. Use the service\'s public HTTPS address, the one a redirect points to, and correct it with update_connection.',
+  },
+  not_mcp: {
+    summary: (name) => `${name} answered, but not as an MCP server.`,
+    nextStep: () => 'Call inspect_connection with its URL for the server\'s MCP address and transport, or connect it as an API instead.',
+  },
+  discovery_failed: {
+    summary: (name) => `Chickpea connected to ${name}, but couldn't read its list of tools.`,
+    nextStep: () => `${AGAIN} once. If it fails again, tell the person the server's tool list is broken and only its maintainer can fix it.`,
+  },
+  tool_name_collision: {
+    summary: (name) => `Two of ${name}'s tools have names that clash once Chickpea formats them.`,
+    nextStep: () => 'Tell the person only the server\'s maintainer can fix it, by renaming one of them.',
+  },
+  inconclusive: {
+    summary: () => 'Chickpea couldn\'t confirm the key with its check.',
+    nextStep: () => `${AGAIN}. If it fails again, check the connection's address and auth against the service's docs.`,
+  },
+};
+
+const SIGN_IN_AGAIN = 'Ask the person to sign in again on the setup page they have open.';
+const SIGN_IN_FAILED: Text = {
+  summary: (name) => `The sign-in to ${name} didn't finish.`,
+  nextStep: () => SIGN_IN_AGAIN,
+};
+const SIGN_IN_UNAVAILABLE: Text = {
+  summary: (name) => `Chickpea couldn't start a sign-in with ${name}.`,
+  nextStep: () => 'Call inspect_connection with its URL: sign_in_needs_client means the service needs an OAuth app registered on its side, which Chickpea can\'t use yet. Otherwise the person can try again on the setup page they have open.',
+};
+
+/** Setup failures that are not a connection check's, by their stored code. */
+const SETUP_FAILURES: Readonly<Record<string, Text>> = {
+  target_changed: {
+    summary: (name) => `${name} changed after this link was made, so the link can't save to it.`,
+    nextStep: () => 'Call reconnect_service for a new link to the connection as it is now.',
+  },
+  validation_failed: {
+    summary: () => 'What was entered on the setup page wasn\'t accepted.',
+    nextStep: () => 'Ask the person to check what they entered and try again on the setup page they have open.',
+  },
+  oauth_discovery_failed: {
+    summary: (name) => `Chickpea couldn't find how ${name} signs people in.`,
+    nextStep: () => 'The server publishes no OAuth details Chickpea can use. Call inspect_connection with its URL: if it takes a key, remove the connection and connect it again with auth key; otherwise tell the person Chickpea can\'t sign in to it yet.',
+  },
+  oauth_unavailable: SIGN_IN_UNAVAILABLE,
+  oauth_configuration_required: SIGN_IN_UNAVAILABLE,
+  authorization_expired: {
+    summary: (name) => `The sign-in to ${name} took too long and expired.`,
+    nextStep: () => SIGN_IN_AGAIN,
+  },
+  reauthorization_required: SIGN_IN_FAILED,
+  invalid_state: SIGN_IN_FAILED,
+  oauth_attempt_superseded: SIGN_IN_FAILED,
+  oauth_storage_invalid: SIGN_IN_FAILED,
+  connection_missing: SIGN_IN_FAILED,
+};
+
+/** A catalog service's discovery failure, stored by its error class (setup-routes.ts `SetupMcpDiscoveryError`). */
+const CATALOG_DISCOVERY: Readonly<Record<string, ConnectionReasonCode>> = {
+  mcp_blocked_url: 'blocked_url',
+  mcp_unauthorized: 'key_rejected',
+  mcp_timeout: 'unreachable',
+  mcp_network: 'unreachable',
+  mcp_tool_name_collision: 'tool_name_collision',
+  mcp_discovery_failed: 'discovery_failed',
+  mcp_connection_failed: 'inconclusive',
+};
+
+/**
+ * Failures whose next step corrects the connection's address or auth, or
+ * inspects its URL. A catalog service's are Chickpea's, and get_agent shows
+ * no URL for one, so it gets CATALOG_NEXT_STEP instead.
+ */
+const CORRECTS_THE_CONNECTION: ReadonlySet<string> = new Set([
+  'needs_sign_in', 'path_not_found', 'blocked_url', 'not_mcp', 'unreachable', 'inconclusive',
+  'oauth_discovery_failed', 'oauth_unavailable', 'oauth_configuration_required',
+]);
+const CATALOG_NEXT_STEP = `A catalog service's address and sign-in are set by Chickpea, so the connection has nothing to correct. ${AGAIN}. If it fails again, tell them it can't be connected right now.`;
+
+const SETUP_FAILED: Text = {
+  summary: (name) => `The setup of ${name} didn't finish.`,
+  nextStep: () => 'Ask the person what the setup page said. cancel_setup_link with sendNewLink gives them a fresh link.',
+};
+
+export function setupFailureReason(
+  stored: string,
+  context: { name: string; kind: SetupFailureKind; host?: string | undefined },
+): SetupFailureReason {
+  const code = Object.hasOwn(CATALOG_DISCOVERY, stored) ? CATALOG_DISCOVERY[stored]! : stored;
+  const [known, text] = Object.hasOwn(CHECK_FAILURES, code) ? [code, CHECK_FAILURES[code as ConnectionReasonCode]]
+    : Object.hasOwn(SETUP_FAILURES, code) ? [code, SETUP_FAILURES[code]!]
+      : ['setup_failed', SETUP_FAILED];
+  return {
+    code: known,
+    summary: text.summary(context.name),
+    evidence: context.host ? { host: context.host } : {},
+    nextStep: context.kind === 'service' && CORRECTS_THE_CONNECTION.has(known) ? CATALOG_NEXT_STEP : text.nextStep(context.kind),
+  };
+}

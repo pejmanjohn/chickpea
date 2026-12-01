@@ -76,6 +76,7 @@ const LAZY_MODULES: Record<string, string> = {
   'src/usage/test-run-usage.ts': 'the test-run lifecycle or tools (state/test-run-lifecycle.ts, management/mcp-v5/test-runs.ts)',
   'src/agents/test-run-plan.ts': 'the test-run instance port or tools (state/test-run-instance.ts, management/mcp-v5/test-runs.ts)',
   'src/management/mcp-v5/test-runs.ts': "a practice tool's first call (management/mcp-v5/tools.ts)",
+  'src/management/mcp-v5/setup-reason.ts': 'get_setup_status reading a failed setup (management/mcp-v5/reads.ts)',
   'src/browser/approval.ts': "browser_open's or browser_act's first call (browser/tools.ts)",
   'src/slack/turn-plan-reads.ts': "a thread runner's first turn (slack/thread-runner.ts)",
   'src/config/turn-read-batch.ts': "a thread runner's first turn, or a state store's first read batch (cloudflare.ts)",

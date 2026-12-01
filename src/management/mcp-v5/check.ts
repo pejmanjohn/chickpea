@@ -6,6 +6,7 @@ import { getGithubConnection, type GithubConnection } from '../../config/github-
 import { MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
 import { isProviderKeyId, PROVIDER_DISPLAY_NAMES } from '../../config/provider-key-ids.ts';
 import type { ConnectionCheckOutcome } from '../../connections/connection-check.ts';
+import type { ConnectionReason } from '../../connections/connection-reason.ts';
 import { ADMIN_PATH, adminOrigin, adminSettingsLinks, adminTeamLinks } from '../admin-links.ts';
 import { ManagementError } from '../types.ts';
 import {
@@ -140,13 +141,31 @@ async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading): P
         : { ...base, status: 'ok', detail: `Answered with HTTP ${outcome.status}.`, plain: 'It answered.' };
     }
     const [status, summary] = CHECK_DETAIL[outcome.kind];
-    const detail = [summary, 'status' in outcome && outcome.status ? `HTTP ${outcome.status}.` : '', outcome.detail]
-      .filter(Boolean).join(' ');
     const fix = (outcome.kind === 'key_rejected' || outcome.kind === 'not_permitted') && mayReplaceKey
       ? reconnectFix(reading, 'Send a link to save a new key', row.connectionId)
       : undefined;
+    if (outcome.reason) return withFix({ ...base, status, ...await reasonDetail(outcome.reason) }, fix);
+    const detail = [summary, 'status' in outcome && outcome.status ? `HTTP ${outcome.status}.` : '', outcome.detail]
+      .filter(Boolean).join(' ');
     return withFix({ ...base, status, detail, plain: summary }, fix);
   }));
+}
+
+/**
+ * A failed check's row from its reason: what was found and what to do, for
+ * the model, with the service's own answer when an API gave one; for a card,
+ * the finding alone, and how long to wait when the service is limiting
+ * requests. The finding never carries a status code.
+ */
+async function reasonDetail(reason: ConnectionReason): Promise<Pick<Check, 'detail' | 'plain'>> {
+  const { excerpt, retryAfterSeconds } = reason.evidence;
+  const wait = reason.code === 'rate_limited'
+    ? ` Wait ${(await import('../../connections/connection-reason.ts')).retryWait(retryAfterSeconds)}, then check again.`
+    : '';
+  return {
+    detail: `${reason.summary} ${reason.nextStep}${excerpt ? ` Its answer began: ${excerpt}` : ''}`,
+    plain: `${reason.summary}${wait}`,
+  };
 }
 
 /**
