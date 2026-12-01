@@ -166,7 +166,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'mcp-oauth-legacy', title: 'MCP, OAuth on an older server (RFC 8414 at the origin only)', kind: 'mcp', path: '/mcp/oauth-legacy', transport: 'streamable-http',
     auth: { kind: 'sign_in' },
     expected: { outcome: 'sign_in_ready', code: 'dcr', why: 'With no protected-resource metadata, Chickpea falls back to the origin\'s authorization server metadata.' },
-    today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-oauth-as-key', title: 'MCP, OAuth server set up as a key', kind: 'mcp', path: '/mcp/oauth-dcr', transport: 'streamable-http',
@@ -350,8 +350,8 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: 'inspect-oauth-legacy', title: 'Inspect: MCP OAuth with RFC 8414 at the origin only', kind: 'inspect', path: '/mcp/oauth-legacy',
-    expected: inspected('mcp/streamable-http/sign_in/dcr', 'With no protected-resource metadata, the origin\'s authorization server metadata still means a sign-in (U2b).'),
-    today: { admin: 'unsupported', slack: 'partial', mcp: 'partial' },
+    expected: inspected('mcp/streamable-http/sign_in/dcr', 'With no protected-resource metadata, a challenge that names OAuth and the origin\'s own authorization server metadata mean a sign-in.'),
+    today: INSPECT_TODAY,
   },
   {
     id: 'inspect-sse-only', title: 'Inspect: MCP over legacy SSE only', kind: 'inspect', path: '/mcp/sse-only/sse',

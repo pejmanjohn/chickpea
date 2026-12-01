@@ -39,6 +39,8 @@ export const MCP_TEST_PATTERNS = [
   'tests/model-access.test.ts',
   'tests/run-fees-flue.test.ts',
   'tests/admin-usage-report.test.ts',
+  // Every listed tool's schema patterns, which OpenAI refuses a request over.
+  'tests/tool-schema-patterns.test.ts',
   // The startup budget every program PR has grown.
   'tests/worker-startup-imports.test.ts',
 ];

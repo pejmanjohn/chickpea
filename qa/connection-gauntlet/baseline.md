@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 6 | 8 | 7 | 18 | 0 | 5 |
-| slack | 25 | 3 | 9 | 5 | 0 | 2 |
-| mcp | 28 | 4 | 7 | 5 | 0 | 0 |
-| all | 59 | 15 | 23 | 28 | 0 | 7 |
+| admin | 7 | 8 | 6 | 18 | 0 | 5 |
+| slack | 27 | 2 | 8 | 5 | 0 | 2 |
+| mcp | 30 | 3 | 6 | 5 | 0 | 0 |
+| all | 64 | 13 | 20 | 28 | 0 | 7 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -29,9 +29,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-oauth-preregistered | admin | fail | refused | oauth_unavailable | Gauntlet OAuth could not be prepared. Check that this install has a reachable callback URL, then try again. |
 | mcp-oauth-preregistered | slack | fail | refused | oauth_unavailable | Setup did not complete. Try again. |
 | mcp-oauth-preregistered | mcp | fail | refused | oauth_unavailable | Setup did not complete. Try again. [get_setup_status: status="failed", reason={"code":"oauth_unavailable","summary":"Chickpea couldn't start a sign-in with Gauntlet.","evidence":{"host":"gauntlet.chickpea-qa.example"},"nextStep":"Call inspect_connection with its URL: sign_in_needs_client means the service needs an OAuth app registered on its side, which Chickpea can't use yet. Otherwise the person can try again on the setup page they have open."}] |
-| mcp-oauth-legacy | admin | fail | refused | oauth_discovery_failed | Gauntlet OAuth could not be prepared. Check that this install has a reachable callback URL, then try again. |
-| mcp-oauth-legacy | slack | fail | refused | oauth_discovery_failed | Setup did not complete. Try again. |
-| mcp-oauth-legacy | mcp | fail | refused | oauth_discovery_failed | Setup did not complete. Try again. [get_setup_status: status="failed", reason={"code":"oauth_discovery_failed","summary":"Chickpea couldn't find how Gauntlet signs people in.","evidence":{"host":"gauntlet.chickpea-qa.example"},"nextStep":"The server publishes no OAuth details Chickpea can use. Call inspect_connection with its URL: if it takes a key, remove the connection and connect it again with auth key; otherwise tell the person Chickpea can't sign in to it yet."}] |
+| mcp-oauth-legacy | admin | pass | sign_in_ready | dcr | (Admin sends the person to https://gauntlet.chickpea-qa.example/oauth/legacy/authorize.) |
+| mcp-oauth-legacy | slack | pass | sign_in_ready | dcr | Continue to Gauntlet. Opening the secure sign-in page to finish connecting Gauntlet. |
+| mcp-oauth-legacy | mcp | pass | sign_in_ready | dcr | Continue to Gauntlet. Opening the secure sign-in page to finish connecting Gauntlet. |
 | mcp-oauth-as-key | admin | partial | refused | key_rejected | The MCP server rejected the connection. Check the token or headers. |
 | mcp-oauth-as-key | slack | pass | refused | needs_sign_in | gauntlet.chickpea-qa.example rejected the key for Gauntlet, so it wasn't saved. |
 | mcp-oauth-as-key | mcp | pass | refused | needs_sign_in | gauntlet.chickpea-qa.example asks for a sign-in, so a key won't work. Gauntlet wasn't added. |
@@ -117,8 +117,8 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | inspect-oauth-needs-client | slack | pass | inspected | mcp/streamable-http/sign_in_needs_client/needs_client | (inspect_connection: mcp/streamable-http/sign_in_needs_client/needs_client.) |
 | inspect-oauth-needs-client | mcp | pass | inspected | mcp/streamable-http/sign_in_needs_client/needs_client | (inspect_connection: mcp/streamable-http/sign_in_needs_client/needs_client.) |
 | inspect-oauth-legacy | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
-| inspect-oauth-legacy | slack | partial | inspected | unknown/key | (inspect_connection: unknown/key.) |
-| inspect-oauth-legacy | mcp | partial | inspected | unknown/key | (inspect_connection: unknown/key.) |
+| inspect-oauth-legacy | slack | pass | inspected | mcp/streamable-http/sign_in/dcr | (inspect_connection: mcp/streamable-http/sign_in/dcr.) |
+| inspect-oauth-legacy | mcp | pass | inspected | mcp/streamable-http/sign_in/dcr | (inspect_connection: mcp/streamable-http/sign_in/dcr.) |
 | inspect-sse-only | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
 | inspect-sse-only | slack | pass | inspected | mcp/sse/none | (inspect_connection: mcp/sse/none.) |
 | inspect-sse-only | mcp | pass | inspected | mcp/sse/none | (inspect_connection: mcp/sse/none.) |
