@@ -8284,6 +8284,27 @@ test('Admin\'s Set up checks a key at the address the person names when the stor
   }
 });
 
+// Defect caught: a connection switched to a sign-in that still says a typed key is saved but not working.
+test('switching a custom MCP connection to a sign-in drops a typed key\'s pending reason', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const created = await createKeyAccount(fixture, keyedMcpPolicy);
+    const pendingKey = { code: 'key_rejected', summary: 'Tracker rejected this key.', nextStep: 'Fix the header.', checkedAt: 1 };
+    const pending = await fixture.store.putConnectionAccount({ ...created, policy: { ...keyedMcpPolicy, pendingKey } }, created.revision);
+    const converted = await fixture.app.request(
+      `http://localhost/admin/api/agents/agent_support/connections/${pending.id}/mcp/authentication`,
+      { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: pending.revision, authMode: 'oauth' }) },
+    );
+    assert.equal(converted.status, 200, await converted.clone().text());
+    const { policy } = await storedAccount(fixture, pending.id);
+    assert.deepEqual(policy.kind === 'mcp' ? [policy.authMode, policy.pendingKey] : [], ['oauth', undefined]);
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 /** A schedule that needs the account, active while the account is ready. */
 async function scheduleNeeding(fixture: ReturnType<typeof harness>, accountId: string): Promise<() => Promise<string | undefined>> {
   await fixture.store.putAgentScheduleReference({

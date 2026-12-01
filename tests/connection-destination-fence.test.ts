@@ -437,6 +437,47 @@ test('an MCP key stays through a header, prefix or transport change that works, 
   assert.equal((await h.account(tracker.id)).lifecycle, 'pending');
 });
 
+// Defect caught: a connection that took an optional key, has none, and now needs one still reading ready, so Agents call it with no key.
+test('a header change that makes an optional key required leaves a connection with no key waiting for one', async (t) => {
+  const h = await harness(t, 'optional-key', trackerServer('x-other', KEY));
+  const notes = await h.connect('notes', {
+    kind: 'mcp', url: 'https://mcp.notes.example/mcp', transport: 'streamable-http', authMode: 'none',
+    headerNames: ['X-Api-Key'], credentialHeaderName: 'X-Api-Key', credentialOptional: true,
+    discoveredTools: [{ name: 'search' }], allowedTools: ['search'],
+  });
+  assert.deepEqual([notes.lifecycle, await h.savedKey(notes.id)], ['ready', undefined], 'ready with no key: the key is optional');
+  const context = {
+    userId: h.f.owner.user.id, membershipId: h.f.owner.membership.id, organizationId: h.f.owner.membership.organizationId,
+    origin: { kind: 'mcp' as const, clientId: 'codex' },
+  };
+  const current = (await h.f.service.inspectWorkspace(context)).agents.find(({ id }) => id === AGENT)!.mcpServers.find(({ id }) => id === 'notes')!;
+  const result = await h.f.service.applyWorkspaceChanges({
+    context, idempotencyKey: 'optional-key',
+    operations: [{ itemId: 'edit', kind: 'update_agent', agentId: AGENT, expectedRevision: (await h.f.config.getAgent(AGENT)).revision,
+      patch: { mcpServers: [{ ...current, headerNames: ['X-Other'] }] } }],
+  });
+  assert.ok('outcomes' in result && result.outcomes[0]!.disposition === 'applied', JSON.stringify(result));
+  const after = await h.account(notes.id);
+  assert.deepEqual(after.policy.kind === 'mcp' ? [after.policy.credentialHeaderName, after.policy.credentialOptional] : [],
+    ['X-Other', undefined], 'the new header is the server\'s one key header, and it is required');
+  assert.equal(after.lifecycle, 'pending', 'it has no key to send there, so it waits for one');
+  assert.equal(await h.inUse(notes.id), false);
+});
+
+// Defect caught: a ready connection whose status still says its key isn't working, from a reason no write removed.
+test('a ready connection never reads as a saved key that is not working', async (t) => {
+  const h = await harness(t, 'ready-status');
+  const ledger = await h.connect('ledger', apiPolicy(), KEY);
+  const stale = { code: 'key_rejected', summary: 'Ledger rejected this key.', nextStep: 'Fix the header.', checkedAt: 1 };
+  await h.f.config.putConnectionAccount({ ...ledger, policy: { ...apiPolicy(), pendingKey: stale } }, ledger.revision);
+  const context = {
+    userId: h.f.owner.user.id, membershipId: h.f.owner.membership.id, organizationId: h.f.owner.membership.organizationId,
+    origin: { kind: 'mcp' as const, clientId: 'codex' },
+  };
+  const agent = (await h.f.service.inspectWorkspace(context)).agents.find(({ id }) => id === AGENT)!;
+  assert.deepEqual(agent.connectionStatus.map(({ lifecycleStatus, statusText }) => [lifecycleStatus, statusText]), [['ready', 'Connected']]);
+});
+
 // A catalog API's settings are Chickpea's, so update_connection takes only a check path for its saved key.
 test('checkPath alone checks a catalog API connection\'s saved key, and nothing else about it changes', async (t) => {
   const h = await harness(t, 'catalog-check-path');

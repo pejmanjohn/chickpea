@@ -9485,7 +9485,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (account.policy.kind !== 'mcp' || account.policy.presetId || account.policy.authMode === 'oauth' || account.lifecycle === 'revoked') {
         return c.json({ error: 'authentication_change_unavailable' }, 409);
       }
-      const { credentialHeaderName: _header, credentialValuePrefix: _prefix, credentialOptional: _optional, ...oauthPolicy } = account.policy;
+      // A sign-in takes no key, so a typed key's pending reason goes with the key's header policy.
+      const {
+        credentialHeaderName: _header, credentialValuePrefix: _prefix, credentialOptional: _optional, pendingKey: _pendingKey,
+        ...oauthPolicy
+      } = account.policy;
       const updated = await store(c).putConnectionAccount({
         ...account, lifecycle: 'needs_attention',
         policy: { ...oauthPolicy, authMode: 'oauth', headerNames: [], discoveredTools: [], allowedTools: [] },
