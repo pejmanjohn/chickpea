@@ -201,7 +201,10 @@ export async function checkedKeyShapes(input: {
       ...(path === undefined ? {} : { path }),
       unchanged: async () => await input.revisionOf(account).catch(() => undefined) === account.revision,
     });
-    if (result.kind === 'no_key') return write;
+    // No key to carry to settings that need one: the connection waits for setup, as after a destination change.
+    if (result.kind === 'no_key') {
+      return { ...write, policy: withoutPendingKey(write.policy), resetCredential: true, keyShapeChanged: false };
+    }
     if (result.kind === 'works') {
       notes.push(replacement
         ? `Chickpea checked ${write.label}'s saved key with these settings, and it works.`
