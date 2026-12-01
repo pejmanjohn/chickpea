@@ -4914,10 +4914,19 @@ export class WorkspaceManagementService {
         'addScopes takes the one to five scope names the refusal named, exactly as the server wrote them.',
       );
     }
-    if (configuredMcpOAuthClientDescriptor(policy.url)) {
+    if (configuredMcpOAuthClientDescriptor(policy.url) || policy.presetId !== undefined) {
       throw new ManagementError(
         'invalid_request',
-        `${account.label} signs in with a reviewed set of permissions, so Chickpea can't add one to it.`,
+        `${account.label} is a catalog connection whose sign-in asks for a set list of permissions, so Chickpea can't add one to it.`,
+      );
+    }
+    // A step-up must ask for something the connection's own scope doesn't, which is what keeps its sign-in in use
+    // (setup-routes.ts keepsSignInUntilDone); otherwise it would be a plain reconnect without Slack's review.
+    const own = scopeTokens(policy.oauthScope);
+    if (addScopes.every((scope) => own.includes(scope))) {
+      throw new ManagementError(
+        'invalid_request',
+        `${account.label}'s sign-in already asks for ${addScopes.join(', ')}, so signing in again would add nothing. Tell the person the service didn't grant it, and that whoever manages the connection can sign it in again from Admin and allow it.`,
       );
     }
     const held = this.stores.settings

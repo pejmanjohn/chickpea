@@ -38,6 +38,8 @@ export const REQUIRED_SCOPE = 'tools:read';
 /** The scoped sign-in's scopes: read is its default grant, and its write tool needs write. */
 export const SCOPED_READ = 'notes:read';
 export const SCOPED_WRITE = 'notes:write';
+/** A scope the scoped server grants but then fails tools/list for: a sign-in whose check fails after its tokens arrive. */
+export const SCOPED_BROKEN = 'notes:broken';
 /** The two headers of the two-header shape. */
 export const APP_ID_HEADER = 'X-App-Id';
 export const APP_SECRET_HEADER = 'X-App-Secret';

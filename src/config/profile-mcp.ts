@@ -242,6 +242,7 @@ export function resolveRuntimePlanMcpConnections(
     let rejectedAccessToken: string | undefined;
     // Flue keeps the first connection's fetch for the conversation, so these are its offers to add a scope.
     const stepUpOffers = new Map<string, number>();
+    let stepUpBearer: string | undefined;
     const takeRejectedAccessToken = (ref: McpSecretRef): string | undefined => {
       const token = rejectedAccessToken;
       rejectedAccessToken = undefined;
@@ -335,9 +336,17 @@ export function resolveRuntimePlanMcpConnections(
       const response = await guardedFetch(new Request(request, { headers }));
       if (response.status === 403 && invocation) {
         // A missing scope: the turn reads what to do instead of the server's answer, and nothing is turned off.
+        // Offers last while the sign-in does: a new token, after a step-up or a renewal, may hold the scope.
+        const presented = presentedBearerToken(headers);
+        if (presented !== stepUpBearer) {
+          stepUpOffers.clear();
+          stepUpBearer = presented;
+        }
+        const credential = server.authMode === 'oauth' ? isMetaAdsMcpConnection(server) ? 'reviewed_sign_in' : 'sign_in'
+          : sendsSavedKey(server) ? 'key' : 'none';
         const note = (await import('../connections/scope-step-up.ts')).insufficientScopeRefusal(
           response.headers.get('www-authenticate') ?? undefined,
-          { connectionId: server.id, label: server.displayName, tool: invocation.name, signIn: server.authMode === 'oauth' },
+          { connectionId: server.id, label: server.displayName, tool: invocation.name, credential },
           stepUpOffers,
         );
         if (note) {

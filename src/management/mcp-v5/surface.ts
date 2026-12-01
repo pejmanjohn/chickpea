@@ -120,6 +120,8 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'oauthApp',
   // X3: the reason code for a server that speaks only a newer MCP version.
   'mcp_protocol_too_new',
+  // U7c: reconnect_service's scopes for a sign-in a tool call was refused for.
+  'addScopes',
 ];
 
 /** The first next-only name `text` mentions, if any. */

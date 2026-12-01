@@ -49,7 +49,7 @@ import {
   GITHUB_SETTING_KEYS,
   normalizePrivateKeyPem,
 } from '../config/github-app.ts';
-import { buildMcpRequestHeaders } from '../config/mcp-secrets.ts';
+import { buildMcpRequestHeaders, type McpSecretRef } from '../config/mcp-secrets.ts';
 import { resolveConnectionAccountMcpSecrets } from '../config/profile-mcp.ts';
 import {
   cancelMcpOAuthAuthorization,
@@ -61,8 +61,11 @@ import {
   MAX_OAUTH_CLIENT_SECRET_LENGTH,
   readMcpOAuthAttemptSetupId,
   readMcpOAuthSetupContinuation,
+  readMcpOAuthSignInScopes,
+  readMcpOAuthTokenRecord,
   readRegisteredMcpOAuthClient,
   resolveMcpOAuthAccessToken,
+  restoreMcpOAuthTokenRecord,
   startMcpOAuthAuthorization,
   validOAuthClientCredential,
   type McpOAuthClientRequirement,
@@ -1346,11 +1349,14 @@ async function completeManagementMcpOAuthCallback(
     }
   }
   let completedMcpOAuthRef: { agentId: string; connectionId: string } | undefined;
+  let kept: Awaited<ReturnType<typeof keptSignInRecord>>;
+  let verified = false;
   try {
     if (setup.action === 'catalog_connection') {
       requireAgentEdit(principal, await currentCatalogAgent(setup, dependencies.config));
     }
     await requireSetupOAuthCallbackAuthority(setup, principal, state, dependencies);
+    kept = await keptSignInRecord(setup, state, dependencies);
     await assertExactTarget(setup, dependencies);
     // RFC 9207: the issuer the provider says answered, checked against the attempt's. Custom
     // servers only for now: no catalog provider's answer has been checked against it yet.
@@ -1365,6 +1371,10 @@ async function completeManagementMcpOAuthCallback(
       mcpOAuthDependencies(dependencies, true),
     );
     completedMcpOAuthRef = completed.ref;
+    if (kept) {
+      const replacedBy = await readMcpOAuthTokenRecord(kept.ref, dependencies.settings);
+      if (replacedBy !== undefined) kept.replacedBy = replacedBy;
+    }
     const result = await verifyMcpConnection(
       setup,
       dependencies,
@@ -1375,6 +1385,7 @@ async function completeManagementMcpOAuthCallback(
       completed.oauthAttemptId,
       completed.authorizationAuthority,
     );
+    verified = true;
     if (result.requiresToolReview) {
       if (setup.action === 'catalog_connection') {
         return c.redirect(`/setup/${encodeURIComponent(setupId)}?review=1`, 303);
@@ -1395,11 +1406,14 @@ async function completeManagementMcpOAuthCallback(
     clearSetupCookie(c, setupId);
     return c.redirect(`/setup/${encodeURIComponent(setupId)}`, 303);
   } catch (error) {
+    // A step-up that replaced its sign-in and then failed puts the earlier one back, so it changed nothing.
+    const restored = !verified && kept?.replacedBy !== undefined &&
+      await restoreMcpOAuthTokenRecord(kept.ref, dependencies.settings, kept.previous, kept.replacedBy).catch(() => false);
     if (error instanceof McpOAuthError && error.code === 'oauth_attempt_superseded') {
       return c.redirect(`/setup/${encodeURIComponent(setupId)}?status=superseded`, 303);
     }
     if (error instanceof McpOAuthError && error.code === 'authorization_expired') {
-      if (completedMcpOAuthRef) {
+      if (completedMcpOAuthRef && !restored) {
         await invalidateMcpOAuthAuthorization(
           completedMcpOAuthRef,
           dependencies.settings,
@@ -1408,7 +1422,7 @@ async function completeManagementMcpOAuthCallback(
       return genericDenied(c);
     }
     if (error instanceof AuthorizationError) {
-      if (completedMcpOAuthRef) {
+      if (completedMcpOAuthRef && !restored) {
         await invalidateMcpOAuthAuthorization(
           completedMcpOAuthRef,
           dependencies.settings,
@@ -3020,11 +3034,17 @@ async function signInAccess(
   setup: ManagementSetupRecord,
   result: SetupCompletion,
   dependencies: SetupDependencies,
-): Promise<{ access?: 'read' | 'write'; added?: string[] }> {
+): Promise<{ access?: 'read' | 'write'; added?: string[]; notGranted?: string[] }> {
   if (setup.action === 'mcp_oauth') {
-    const policy = (await setupConnectionEntry(setup, dependencies).catch(() => undefined))?.account.policy;
-    const added = policy?.kind === 'mcp' ? stepUpAdds(policy.oauthScope, setup) : [];
-    if (added.length > 0) return { added };
+    const account = (await setupConnectionEntry(setup, dependencies).catch(() => undefined))?.account;
+    const asked = account?.policy.kind === 'mcp' ? stepUpAdds(account.policy.oauthScope, setup) : [];
+    if (account && asked.length > 0) {
+      // What the token response granted; completion records the asked scopes when it names none.
+      const granted = await readMcpOAuthSignInScopes(connectionAccountOAuthRef(account.id), dependencies.settings).catch((): string[] => []);
+      const added = granted.length === 0 ? asked : asked.filter((scope) => granted.includes(scope));
+      const notGranted = asked.filter((scope) => !added.includes(scope));
+      return { added, ...(notGranted.length > 0 ? { notGranted } : {}) };
+    }
   }
   const lane = result.accessLane ?? setup.target.accessLane;
   if (lane) return { access: lane };
@@ -3641,9 +3661,28 @@ function scopeTokens(scope: string | undefined): string[] {
  * declined or abandoned step-up leaves the connection as it was. The attempt
  * is fenced on the account's revision and attempt as they are now.
  */
-function keepsSignInUntilDone(setup: Pick<ManagementSetupRecord, 'scopes'>, account: ConnectionAccount): boolean {
-  return account.lifecycle === 'ready' && account.policy.kind === 'mcp' && account.policy.authMode === 'oauth' &&
-    stepUpAdds(account.policy.oauthScope, setup).length > 0;
+function keepsSignInUntilDone(setup: Pick<ManagementSetupRecord, 'action' | 'scopes'>, account: ConnectionAccount): boolean {
+  return setup.action === 'mcp_oauth' && account.lifecycle === 'ready' && account.policy.kind === 'mcp' &&
+    account.policy.authMode === 'oauth' && stepUpAdds(account.policy.oauthScope, setup).length > 0;
+}
+
+/**
+ * A step-up's earlier sign-in, read before its callback replaces it, so a
+ * failure after the replacement puts it back. Undefined for any other
+ * sign-in, which replaces nothing that works.
+ */
+async function keptSignInRecord(
+  setup: ManagementSetupRecord,
+  state: string,
+  dependencies: SetupDependencies,
+): Promise<{ ref: McpSecretRef; previous: string; replacedBy?: string } | undefined> {
+  if (setup.action !== 'mcp_oauth') return undefined;
+  const ref = mcpOAuthReturnRefFromState(state);
+  const connectionAccountId = connectionAccountIdFromOAuthRef(ref);
+  const account = connectionAccountId ? await findConnectionAccount(dependencies.config, connectionAccountId) : undefined;
+  if (!account || !keepsSignInUntilDone(setup, account)) return undefined;
+  const previous = await readMcpOAuthTokenRecord(ref, dependencies.settings);
+  return previous === undefined ? undefined : { ref, previous };
 }
 
 /** The one callback a setup page's sign-ins return to, on the origin the page was opened at. */

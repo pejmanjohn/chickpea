@@ -13,6 +13,7 @@ import {
   GAUNTLET,
   QUERY_KEY_PARAM,
   REQUIRED_SCOPE,
+  SCOPED_BROKEN,
   SCOPED_READ,
   SCOPED_WRITE,
 } from './credentials.ts';
@@ -90,19 +91,21 @@ const SCOPED_TOOLS: Array<ToolSpec & { scope: string }> = [
   { name: 'scoped_write', description: 'Pretends to write a note. Takes no input.', readOnly: false, scope: SCOPED_WRITE },
 ];
 const SCOPED_SCOPES = [SCOPED_READ, SCOPED_WRITE];
+/** Every scope the server grants when asked, notes:broken included. */
+const SCOPED_GRANTABLE = [...SCOPED_SCOPES, SCOPED_BROKEN];
 const SCOPED_TOKEN_PREFIX = `${GAUNTLET.accessToken}.scoped.`;
 /** How a code or token spells each scope: a token takes no colon (RFC 6750 b64token). */
-const SCOPED_SPELLING: Record<string, string> = { [SCOPED_READ]: 'read', [SCOPED_WRITE]: 'write' };
+const SCOPED_SPELLING: Record<string, string> = { [SCOPED_READ]: 'read', [SCOPED_WRITE]: 'write', [SCOPED_BROKEN]: 'broken' };
 
 /** The scopes a scoped sign-in asked for that the server knows, or its default grant when none. */
 function scopedGrant(requested: string | null | undefined): string[] {
-  const known = SCOPED_SCOPES.filter((scope) => (requested ?? '').split(/\s+/).includes(scope));
+  const known = SCOPED_GRANTABLE.filter((scope) => (requested ?? '').split(/\s+/).includes(scope));
   return known.length > 0 ? known : [SCOPED_READ];
 }
 
 const spellScopes = (scopes: readonly string[]) => scopes.map((scope) => SCOPED_SPELLING[scope]).join('-');
 const readSpelledScopes = (spelled: string) =>
-  SCOPED_SCOPES.filter((scope) => spelled.split('-').includes(SCOPED_SPELLING[scope]!));
+  SCOPED_GRANTABLE.filter((scope) => spelled.split('-').includes(SCOPED_SPELLING[scope]!));
 
 /** The scopes a scoped access token carries, or undefined when it is none of the server's. */
 function scopedTokenScopes(authorization: string | undefined): string[] | undefined {
@@ -278,6 +281,9 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
         { 'www-authenticate': `Bearer resource_metadata="${metadata}"` });
     }
     return streamable(c, SCOPED_TOOLS, (message) => {
+      if (message.method === 'tools/list' && granted.includes(SCOPED_BROKEN)) {
+        return c.json({ jsonrpc: '2.0', id: message.id ?? null, error: { code: -32603, message: 'Listing failed.' } }, 500);
+      }
       if (message.method !== 'tools/call') return undefined;
       const needed = SCOPED_TOOLS.find((tool) => tool.name === message.params?.name)?.scope;
       if (needed === undefined || granted.includes(needed)) return undefined;

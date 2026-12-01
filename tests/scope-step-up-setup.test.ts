@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { AGENT_ID, TARGET_ORIGIN, createDoorFixture, withTargetNetwork, type DoorFixture } from '../qa/connection-gauntlet/harness.ts';
+import { AGENT_ID, CHICKPEA_ORIGIN, TARGET_ORIGIN, createDoorFixture, declineThrough, signInThrough, withTargetNetwork, type DoorFixture } from '../qa/connection-gauntlet/harness.ts';
+import { connectionAccountOAuthRef } from '../src/config/api-oauth.ts';
+import { mcpOAuthSettingKeys } from '../src/config/mcp-oauth.ts';
 import { createGauntletTarget } from '../qa/connection-gauntlet/target/app.ts';
 import type { ManagementApplyResult } from '../src/management/types.ts';
 
@@ -76,5 +78,89 @@ test('a step-up is refused for a key and for scope names a server could not have
     const refused = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:write'] });
     assert.equal(refused.setup, undefined);
     assert.match(JSON.stringify(refused.outcome ?? refused.error), /takes a key, and only a sign-in can add permissions/);
+  });
+});
+
+test('a step-up that adds nothing to the connection\'s own scope is refused: it would be a plain reconnect', async () => {
+  await withConnection({ url: `${TARGET_ORIGIN}/mcp/oauth-scoped`, authMode: 'oauth', oauthScope: 'notes:read notes:write' }, async (f, connectionId) => {
+    const refused = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:write'] });
+    assert.equal(refused.setup, undefined);
+    assert.match(JSON.stringify(refused.outcome ?? refused.error), /already asks for notes:write, so signing in again would add nothing/);
+  });
+});
+
+test('a step-up whose check fails after its tokens arrive puts the earlier sign-in back', async () => {
+  await withConnection({ url: `${TARGET_ORIGIN}/mcp/oauth-scoped`, authMode: 'oauth' }, async (f, connectionId) => {
+    const first = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId });
+    assert.equal((await signInThrough(f, first.outcome!.setupUrl!)).kind, 'connected');
+    const tokenKey = mcpOAuthSettingKeys(connectionAccountOAuthRef(connectionId))[2];
+    const before = await f.settings.getSetting(tokenKey);
+    assert.match(before ?? '', /notes:read/);
+
+    // notes:broken is granted, then the server fails the listing that checks the new sign-in.
+    const stepUp = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:broken'] });
+    assert.deepEqual(stepUp.setup?.scopes, ['notes:read', 'notes:broken']);
+    const page = await signInThrough(f, stepUp.outcome!.setupUrl!);
+    assert.equal(page.kind, 'refused');
+    assert.equal(page.authorizationUrl?.searchParams.get('scope'), 'notes:read notes:broken');
+    assert.equal(await f.settings.getSetting(tokenKey), before, 'the earlier sign-in is the stored one again');
+    const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === connectionId);
+    assert.equal(account?.lifecycle, 'ready');
+  });
+});
+
+test('a step-up after a declined one asks again only for what the sign-in holds plus the new scope', async () => {
+  await withConnection({ url: `${TARGET_ORIGIN}/mcp/oauth-scoped`, authMode: 'oauth' }, async (f, connectionId) => {
+    const first = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId });
+    assert.equal((await signInThrough(f, first.outcome!.setupUrl!)).kind, 'connected');
+    const declined = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:write'] });
+    await declineThrough(f, declined.outcome!.setupUrl!);
+    assert.equal((await f.management.getSetup(declined.outcome!.setupOperationId!))?.failureCode, 'authorization_cancelled');
+    const next = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:broken'] });
+    assert.deepEqual(next.setup?.scopes, ['notes:read', 'notes:broken'], 'the declined notes:write is not counted as held');
+  });
+});
+
+/** Opens a setup link and presses Continue, stopping at the provider: what finishing it later would do. */
+async function startSignIn(f: DoorFixture, link: string): Promise<{ authorizationUrl: URL; finish(): Promise<number> }> {
+  const url = new URL(link);
+  const setupId = decodeURIComponent(url.pathname.split('/')[2] ?? '');
+  const setup = await f.management.getSetup(setupId);
+  const page = f.setupPage(setup!.createdAt);
+  const claimed = await page.request(`${CHICKPEA_ORIGIN}/setup/${setupId}/exchange`, {
+    method: 'POST', headers: { origin: CHICKPEA_ORIGIN, 'content-type': 'application/json' },
+    body: JSON.stringify({ capability: url.hash.slice('#setup='.length) }),
+  });
+  const cookie = claimed.headers.get('set-cookie') ?? '';
+  const posted = await page.request(`${CHICKPEA_ORIGIN}/setup/${setupId}/authorize`, {
+    method: 'POST', headers: { origin: CHICKPEA_ORIGIN, cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: '',
+  });
+  const authorizationUrl = new URL(/href="(https:[^"]+)"/.exec((await posted.text()).replaceAll('&amp;', '&'))![1]!);
+  return {
+    authorizationUrl,
+    async finish() {
+      const signedIn = await globalThis.fetch(authorizationUrl, { redirect: 'manual' });
+      return (await page.request(signedIn.headers.get('location')!, { headers: { cookie } })).status;
+    },
+  };
+}
+
+test('a step-up finished after a newer sign-in landed changes nothing', async () => {
+  await withConnection({ url: `${TARGET_ORIGIN}/mcp/oauth-scoped`, authMode: 'oauth' }, async (f, connectionId) => {
+    const first = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId });
+    assert.equal((await signInThrough(f, first.outcome!.setupUrl!)).kind, 'connected');
+    const stale = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:broken'] });
+    const started = await startSignIn(f, stale.outcome!.setupUrl!);
+    assert.equal(started.authorizationUrl.searchParams.get('scope'), 'notes:read notes:broken');
+
+    const newer = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:write'] });
+    assert.equal((await signInThrough(f, newer.outcome!.setupUrl!)).kind, 'connected');
+    const tokenKey = mcpOAuthSettingKeys(connectionAccountOAuthRef(connectionId))[2];
+    const landed = await f.settings.getSetting(tokenKey);
+    assert.match(landed ?? '', /notes:read notes:write/);
+
+    await started.finish();
+    assert.equal(await f.settings.getSetting(tokenKey), landed, 'the newer sign-in is still the stored one');
+    assert.equal((await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === connectionId)?.lifecycle, 'ready');
   });
 });

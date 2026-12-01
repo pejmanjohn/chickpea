@@ -477,7 +477,7 @@ const reconnectServiceShape = {
 export const reconnectServiceInput = z.strictObject({
   ...reconnectServiceShape,
   addScopes: z.array(z.string().min(1).max(64)).min(1).max(5).optional()
-    .describe('MCP that signs in only: scopes a tool call was refused for, exactly as the server named them. The link signs in again asking for them beside the ones the connection already has, and its current sign-in stays in use until the person finishes.'),
+    .describe('MCP that signs in only: scopes the server said a call or check lacked, exactly as it named them. The link signs in again asking for them beside the ones the connection already has, and its current sign-in stays in use until the person finishes.'),
 });
 export const reconnectServiceInputFrozen = z.strictObject(reconnectServiceShape);
 const zConnectionChanges = {

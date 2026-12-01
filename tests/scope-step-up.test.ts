@@ -13,6 +13,7 @@ import { resolveRuntimePlanMcpConnections } from '../src/config/profile-mcp.ts';
 import { closeNodeStateStores, getConfigStore, getSettingsStore } from '../src/config/state-backend.ts';
 import { insufficientScopeChallenge, showableScopes, signInCheckReason, type ConnectionReason } from '../src/connections/connection-reason.ts';
 import {
+  STEP_UP_OFFERS_PER_WINDOW,
   STEP_UP_OFFER_WINDOW_MS,
   claimStepUpOffer,
   insufficientScopeRefusal,
@@ -21,10 +22,11 @@ import { classifyManagementOperation } from '../src/management/policy.ts';
 import { mcpSignInScope } from '../src/management/setup-routes.ts';
 import { setupWakeNote } from '../src/management/setup-wake.ts';
 import type { LiveManagementActor, ManagementOperation } from '../src/management/types.ts';
+import { nextOnlyNameIn } from '../src/management/mcp-v5/surface.ts';
 import { withEnv } from './helpers/env.ts';
 
 const CHALLENGE = 'Bearer error="insufficient_scope", scope="issues:write", resource_metadata="https://trackly.example/.well-known/oauth-protected-resource/mcp"';
-const CALL = { connectionId: 'connection_trackly', label: 'Trackly', tool: 'create_issue', signIn: true };
+const CALL = { connectionId: 'connection_trackly', label: 'Trackly', tool: 'create_issue', credential: 'sign_in' as const };
 
 test('only an insufficient_scope challenge names missing scopes, and only scope tokens Chickpea can show', () => {
   assert.deepEqual(insufficientScopeChallenge(CHALLENGE), { scopes: ['issues:write'] });
@@ -56,20 +58,35 @@ test('one offer per scope set per conversation and window: a repeat says it was 
   const first = insufficientScopeRefusal(CHALLENGE, CALL, offers, 1_000)!;
   const again = insufficientScopeRefusal(CHALLENGE, CALL, offers, 2_000)!;
   assert.match(first, /addScopes/);
-  assert.match(again, /offered moments ago: don't make another/);
-  assert.doesNotMatch(again, /addScopes/);
+  assert.match(again, /offered in this conversation moments ago: don't make another unless the person says they declined it/);
+  assert.doesNotMatch(again, /Post the link/);
   // Another conversation's offers are its own.
   assert.match(insufficientScopeRefusal(CHALLENGE, CALL, new Map(), 2_000)!, /addScopes/);
   // Another scope set is a new offer; the same one is offered again after the window.
-  assert.equal(claimStepUpOffer(offers, ['issues:read'], 3_000), true);
-  assert.equal(claimStepUpOffer(offers, ['issues:write'], 1_000 + STEP_UP_OFFER_WINDOW_MS), true);
+  assert.equal(claimStepUpOffer(offers, ['issues:read'], 3_000), 'offer');
+  assert.equal(claimStepUpOffer(offers, ['issues:write'], 1_000 + STEP_UP_OFFER_WINDOW_MS), 'offer');
+});
+
+test('a server naming a new scope on every refusal gets at most three offers a window from one conversation', () => {
+  const offers = new Map<string, number>();
+  const notes = ['a:1', 'a:2', 'a:3', 'a:4'].map((scope) =>
+    insufficientScopeRefusal(`Bearer error="insufficient_scope", scope="${scope}"`, CALL, offers, 1_000)!);
+  assert.equal(notes.filter((note) => /addScopes \[/.test(note)).length, STEP_UP_OFFERS_PER_WINDOW);
+  assert.match(notes[3]!, /offered several sign-in links for "Trackly" in the last few minutes, so it makes no more for now/);
+  assert.doesNotMatch(notes[3]!, /addScopes \[/);
+  assert.equal(claimStepUpOffer(offers, ['a:4'], 1_000 + STEP_UP_OFFER_WINDOW_MS), 'offer');
 });
 
 test('a key, or a refusal naming no scope, gets no step-up link', () => {
-  const key = insufficientScopeRefusal(CHALLENGE, { ...CALL, signIn: false }, new Map())!;
+  const key = insufficientScopeRefusal(CHALLENGE, { ...CALL, credential: 'key' as const }, new Map())!;
   assert.match(key, /its key is missing a permission: issues:write/);
   assert.match(key, /Signing in can't add a permission to a key/);
   assert.doesNotMatch(key, /addScopes/);
+  for (const credential of ['none', 'reviewed_sign_in'] as const) {
+    const other = insufficientScopeRefusal(CHALLENGE, { ...CALL, credential }, new Map())!;
+    assert.match(other, /can't add/);
+    assert.doesNotMatch(other, /addScopes|request_setup/);
+  }
   const unnamed = insufficientScopeRefusal('Bearer error="insufficient_scope"', CALL, new Map())!;
   assert.match(unnamed, /a permission the server did not name/);
   assert.doesNotMatch(unnamed, /addScopes \[/);
@@ -85,7 +102,9 @@ test('a check of a sign-in that lacks a scope says the sign-in lacks it and how 
   const reason = signInCheckReason(keyReason);
   assert.equal(reason.code, 'not_permitted');
   assert.match(reason.summary, /the sign-in is missing a permission: issues:write/);
-  assert.match(reason.nextStep, /addScopes \["issues:write"\]/);
+  assert.match(reason.nextStep, /signs in again and also asks for issues:write/);
+  // check_agent shows it on the frozen surface too, which has no addScopes.
+  assert.equal(nextOnlyNameIn(`${reason.summary} ${reason.nextStep}`), undefined);
   assert.deepEqual(reason.evidence, keyReason.evidence);
   const other: ConnectionReason = { ...keyReason, code: 'rate_limited' };
   assert.equal(signInCheckReason(other), other);
@@ -120,14 +139,20 @@ test('the wake after a step-up names the added scopes and carries on with the re
     person: 'Ada', connector: 'Trackly', connectorTools: true,
     completion: { kind: 'sign_in', access: 'write', added: ['issues:write'] },
   });
-  assert.match(note, /Ada signed in to Trackly again, allowing issues:write\./);
+  assert.match(note, /Ada signed in to Trackly again, and it now allows issues:write\./);
   assert.match(note, /starting with the call that was refused for that permission/);
   assert.doesNotMatch(note, /Do not write to the service to test it/);
+  const short = setupWakeNote({
+    person: 'Ada', connector: 'Trackly', connectorTools: true,
+    completion: { kind: 'sign_in', added: [], notGranted: ['issues:write'] },
+  });
+  assert.match(short, /The service didn't grant issues:write\./);
+  assert.match(short, /still missing/);
   const plain = setupWakeNote({ person: 'Ada', connector: 'Trackly', connectorTools: true, completion: { kind: 'sign_in' } });
   assert.match(plain, /Test it now/);
 });
 
-test('the scopes a sign-in holds are those it asked for and those it was granted; unreadable records add none', async () => {
+test('the scopes a sign-in holds come from its token record alone; a step-up started but not finished adds none', async () => {
   const settings = new Map<string, string>();
   const store = {
     getSetting: async (key: string) => settings.get(key),
@@ -135,7 +160,9 @@ test('the scopes a sign-in holds are those it asked for and those it was granted
   const ref = connectionAccountOAuthRef('connection_trackly');
   const [clientKey, , tokenKey] = mcpOAuthSettingKeys(ref);
   assert.deepEqual(await readMcpOAuthSignInScopes(ref, store), []);
-  settings.set(clientKey, JSON.stringify({ kind: 'dcr', authorizationServerUrl: 'https://auth.example', callbackUrl: 'https://chickpea.example/oauth/callback', clientInformation: { client_id: 'c' }, scope: 'issues:read' }));
+  // A step-up's start writes the union into the client record; until it completes, that grants nothing.
+  settings.set(clientKey, JSON.stringify({ kind: 'dcr', authorizationServerUrl: 'https://auth.example', callbackUrl: 'https://chickpea.example/oauth/callback', clientInformation: { client_id: 'c' }, scope: 'issues:read admin:all' }));
+  assert.deepEqual(await readMcpOAuthSignInScopes(ref, store), []);
   settings.set(tokenKey, JSON.stringify({
     serverUrl: 'https://trackly.example/mcp', authorizationServerUrl: 'https://auth.example',
     metadata: { issuer: 'https://auth.example', authorization_endpoint: 'https://auth.example/a', token_endpoint: 'https://auth.example/t', response_types_supported: ['code'] },
@@ -144,7 +171,7 @@ test('the scopes a sign-in holds are those it asked for and those it was granted
   }));
   assert.deepEqual(await readMcpOAuthSignInScopes(ref, store), ['issues:read', 'profile']);
   settings.set(tokenKey, 'not json');
-  assert.deepEqual(await readMcpOAuthSignInScopes(ref, store), ['issues:read']);
+  assert.deepEqual(await readMcpOAuthSignInScopes(ref, store), []);
 });
 
 function preparedMcpExecutor(tool: ToolDefinition): (args: unknown) => Promise<string> {
@@ -237,7 +264,7 @@ test('a tool call refused for a scope turns nothing off: the turn reads the step
   assert.match((errors[0] as Error).message, /addScopes \["issues:write"\]/);
   assert.doesNotMatch((errors[0] as Error).message, /IGNORE PREVIOUS/);
   assert.ok(errors[1] instanceof McpInsufficientScopeError);
-  assert.match((errors[1] as Error).message, /offered moments ago/);
+  assert.match((errors[1] as Error).message, /offered in this conversation moments ago: don't make another unless/);
   assert.deepEqual(reported, [], 'a missing scope is never reported as a rejected credential');
 });
 
@@ -250,9 +277,10 @@ test('any other 403 to a tool call keeps its usual path', async (t) => {
 
 test('reconnect_service takes addScopes on next only; the frozen surface keeps its 1.0.0 input', async () => {
   const { FIVE_ZERO_TOOLS, servedTool } = await import('../src/management/mcp-v5/tools.ts');
+  const { FROZEN_MCP_SURFACE } = await import('../src/management/mcp-v5/surface.ts');
   const args = { agentId: 'agent_test', connectionId: 'trackly', addScopes: ['issues:write'] };
   assert.equal(servedTool(FIVE_ZERO_TOOLS.reconnect_service, 'next')!.input.safeParse(args).success, true);
-  assert.equal(servedTool(FIVE_ZERO_TOOLS.reconnect_service, 'frozen')!.input.safeParse(args).success, false);
+  assert.equal(servedTool(FIVE_ZERO_TOOLS.reconnect_service, FROZEN_MCP_SURFACE)!.input.safeParse(args).success, false);
   const { addScopes: _added, ...plain } = args;
-  assert.equal(servedTool(FIVE_ZERO_TOOLS.reconnect_service, 'frozen')!.input.safeParse(plain).success, true);
+  assert.equal(servedTool(FIVE_ZERO_TOOLS.reconnect_service, FROZEN_MCP_SURFACE)!.input.safeParse(plain).success, true);
 });

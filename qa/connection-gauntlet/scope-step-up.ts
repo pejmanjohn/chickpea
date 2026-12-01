@@ -38,7 +38,7 @@ export async function scopeStepUp(door: Door, scenario: McpScenario, { f }: Door
   const refused = await callTool(f, account.id, url, 'scoped_write');
   if (refused.status !== 403) return { outcome: 'refused', code: `write_answered_${refused.status}`, sentence: '(The write was not refused.)' };
   const note = insufficientScopeRefusal(refused.wwwAuthenticate, {
-    connectionId: account.id, label: name, tool: 'scoped_write', signIn: true,
+    connectionId: account.id, label: name, tool: 'scoped_write', credential: 'sign_in',
   }, new Map());
   if (!note) return { outcome: 'refused', code: 'no_note', sentence: '(The 403 gave the turn no note.)' };
   const addScopes = /addScopes (\[[^\]]*\])/.exec(note)?.[1];
