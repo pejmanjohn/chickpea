@@ -801,7 +801,7 @@ const SETUP_STATUS: Record<ManagementSetupPublicStatus['status'], Out<typeof sch
   expired: 'expired',
 };
 
-function isSetupStatus(result: ManagementOperationResult | undefined): result is ManagementSetupPublicStatus {
+export function isSetupStatus(result: ManagementOperationResult | undefined): result is ManagementSetupPublicStatus {
   return result !== undefined && 'setupOperationId' in result && 'target' in result;
 }
 
@@ -823,6 +823,9 @@ const SETUP_STATUS_POLL_MS = 2_000;
 /** A link in one of these never changes again, so there is nothing to wait for. A failed one can: the person may try again. */
 const SETTLED_SETUP: ReadonlySet<SetupStatus['status']> = new Set(['done', 'cancelled', 'expired']);
 
+/** A link that did not finish, which reads done on next once the connection it was made for is ready. */
+const FINISHED_ELSEWHERE: ReadonlySet<SetupStatus['status']> = new Set(['waiting', 'opened', 'signing_in', 'cancelled', 'expired']);
+
 /**
  * Where a setup link stands. With waitSeconds it reads the link again every
  * 2 s, or sooner when less time is left, and answers as soon as anything the
@@ -833,11 +836,12 @@ export async function getSetupStatus(
   deps: FiveZeroDeps,
   input: Out<typeof schemas.getSetupStatusInput>,
   timing: SetupStatusTiming = REAL_TIME,
+  surface: McpSurface = 'next',
 ): Promise<SetupStatus> {
   const context = await deps.context();
   const until = timing.now() + (input.waitSeconds ?? 0) * 1_000;
   let started = timing.now();
-  const first = await readSetupStatus(deps, context, input.setupToken);
+  const first = await readSetupStatus(deps, context, input.setupToken, surface);
   let read = timing.now() - started;
   const seen = setupStatusState(first);
   while (!SETTLED_SETUP.has(first.status)) {
@@ -846,7 +850,7 @@ export async function getSetupStatus(
     if (left <= 0) break;
     await timing.sleep(Math.min(SETUP_STATUS_POLL_MS, left));
     started = timing.now();
-    const next = await readSetupStatus(deps, context, input.setupToken);
+    const next = await readSetupStatus(deps, context, input.setupToken, surface);
     read = timing.now() - started;
     if (setupStatusState(next) !== seen) return next;
   }
@@ -861,10 +865,20 @@ function setupStatusState({ status, reason, connection }: SetupStatus): string {
   return JSON.stringify([status, reason?.code, connection?.status]);
 }
 
+/**
+ * One read of a link. On next, a link that did not finish reads done once
+ * the connection it was made for is ready, however it got there: through
+ * another link, such as the one a retried connect_service handed out, or a
+ * moment before the page marks this one done. A link made for a connection
+ * that was already ready, to replace its key or sign-in, learns nothing from
+ * that connection being ready, so it keeps its own status, as a failed link
+ * keeps its reason.
+ */
 async function readSetupStatus(
   deps: FiveZeroDeps,
   context: ManagementActorContext,
   setupToken: string,
+  surface: McpSurface,
 ): Promise<SetupStatus> {
   const result = await deps.service.getOperation(context, setupToken);
   if (!isSetupStatus(result)) {
@@ -877,7 +891,9 @@ async function readSetupStatus(
   const { receipt } = result;
   const picked = receipt && 'kind' in receipt && receipt.kind === 'connector_connected' ? receipt.ownerKind : target.ownerKind;
   const { connection, avatarUrl, hasFirstAsk, host, keySaved } = await setupConnection(deps, context, { ...target, ...picked ? { ownerKind: picked } : {} });
-  const status = SETUP_STATUS[result.status];
+  const linkStatus = SETUP_STATUS[result.status];
+  const status = surface === 'next' && !target.replacement && connection?.status === 'ready' &&
+    FINISHED_ELSEWHERE.has(linkStatus) ? 'done' : linkStatus;
   const kind = connection ? FAILURE_KINDS[connection.kind]
     : target.kind === 'api_connection' ? 'api' : target.kind === 'mcp_connection' ? 'mcp' : 'service';
   const reason = status === 'failed' && result.failureCode
