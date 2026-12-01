@@ -423,7 +423,7 @@ test('a setup that names no read path saves a form key only on a 2xx, and asks t
 // Defect caught: a stored check at the prefix itself, as Admin stores for the URL its form took, read as a read
 // path the Agent named, so a 404 at the bare prefix saved the key.
 test('a stored check at the bare prefix is still the bare prefix: a form key saves there only on a 2xx', async () => {
-  for (const [stored, saves] of [['/v1', false], ['/v1/', false], ['/v1/tasks', true]] as const) {
+  for (const [stored, saves] of [['/v1', false], ['/v1/', false], ['/v1/.', false], ['/v1?limit=1', true], ['/v1/tasks', true]] as const) {
     await withDirectSlackInstall({}, async ({ stores }) => {
       const fixture = await keyedAgent(stores, 'api.tasks.example', { method: 'GET', path: stored });
       const { setupOperationId } = await fixture.requestSetup('D1', 'im');

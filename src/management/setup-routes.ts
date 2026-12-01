@@ -2609,6 +2609,17 @@ function principalMatchesSetup(
  * a Slack thread is for anyone there who can edit its Agent. One an app asked
  * for over MCP was handed to one person, so only that person can use it.
  */
+/** Whether two URLs name one address, as a request reads them: a query makes another, a trailing slash doesn't. */
+function sameAddress(url: string, other: string): boolean {
+  try {
+    const [a, b] = [new URL(url), new URL(other)];
+    return a.origin === b.origin && a.search === b.search &&
+      a.pathname.replace(/\/+$/, '') === b.pathname.replace(/\/+$/, '');
+  } catch {
+    return false;
+  }
+}
+
 function connectorLinkIsFor(principal: AuthPrincipal, setup: ManagementSetupRecord): boolean {
   return setup.origin.kind === 'slack' || principalMatchesSetup(principal, setup);
 }
@@ -2690,15 +2701,16 @@ export async function completeFormAction(
     if (check.kind === 'key_rejected') throw new SetupKeyRejectedError(policy.allowedHosts[0]!, check.reason);
     // A bare prefix often answers 404 whatever the key, so a Slack form key checked there needs a 2xx.
     // A stored check at the prefix itself, as Admin stores for the URL its form took, is the bare prefix too.
-    const checkedPath = apiCheckRequest(policy, credential, path).path;
-    const atBarePrefix = checkedPath === undefined ||
-      `https://${policy.allowedHosts[0]}${checkedPath}`.replace(/\/+$/, '') === connectionUrlPrefixes(policy)[0];
-    if (check.kind !== 'ok' && atBarePrefix && setup.target.form === 'slack') {
+    const barePrefix = (checked: string | undefined) =>
+      checked === undefined || sameAddress(`https://${policy.allowedHosts[0]}${checked}`, connectionUrlPrefixes(policy)[0]!);
+    if (check.kind !== 'ok' && barePrefix(apiCheckRequest(policy, credential, path).path) && setup.target.form === 'slack') {
       throw new SetupKeyUnconfirmedError(policy.allowedHosts[0]!, check.kind, check.reason);
     }
     // The path this link checked becomes the connection's check, which every later check without a path sends,
-    // unless the service had nothing there: a mistyped path never replaces a check the connection already has.
-    const stored = path === undefined || check.kind === 'path_not_found' ||
+    // unless the service had nothing there. A path that did not answer 2xx never replaces a read path the
+    // connection already checks: a mistyped path can answer 400, 403 or 405 as well as 404.
+    const keepsCheck = check.kind !== 'ok' && !barePrefix(apiCheckRequest(policy, credential).path);
+    const stored = path === undefined || check.kind === 'path_not_found' || keepsCheck ||
         (policy.checkRequest?.method === 'GET' && policy.checkRequest.path === path)
       ? {}
       : { policy: { ...policy, checkRequest: { method: 'GET' as const, path } } };

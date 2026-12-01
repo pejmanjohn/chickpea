@@ -2129,6 +2129,60 @@ test('a link\'s read endpoint the API has nothing at is never stored, and never 
   }
 });
 
+// Defect caught: a mistyped checkPath an API answers 403, 405 or 5xx for replacing the read path the connection checks.
+test('a link\'s read endpoint that does not answer 2xx is stored only while the connection checks no read path', async () => {
+  const f = await claimedTasksSetup('setup-key-unproven-check', '/v1/me');
+  const answers = (statuses: Record<string, number>) => (request: { url: string }) => {
+    const status = statuses[new URL(request.url).pathname] ?? 404;
+    return status === 200 ? Response.json({ tasks: [] }) : new Response(null, { status });
+  };
+  const checkOf = async () => {
+    const { policy } = await currentAccount(f.config, f.tasks);
+    return policy.kind === 'api' ? policy.checkRequest : undefined;
+  };
+  const relink = async (path: string) => {
+    (f.service as unknown as { randomId: () => string }).randomId = () => `setup-key-unproven-check${path.replaceAll('/', '-')}`;
+    const reissued = await f.service.applyWorkspaceChanges({
+      context: {
+        userId: f.owner.user.id,
+        membershipId: f.owner.membership.id,
+        organizationId: f.owner.membership.organizationId,
+        origin: { kind: 'mcp', clientId: 'codex' },
+      },
+      idempotencyKey: `relink${path}`,
+      operations: [{
+        itemId: 'setup', kind: 'request_setup',
+        target: { kind: 'api_connection', agentId: f.agent.id, connectionId: 'tasks', path },
+      }],
+    });
+    requireMutationResult(reissued);
+    const again = reissued.outcomes[0]!.setupOperationId!;
+    return { again, cookie: await claimSetup(f.app, again) };
+  };
+  try {
+    // No read path yet: a 403 says the key lacks a scope there, and the path is still better than the bare prefix.
+    await withConnectionNetwork(answers({ '/v1/me': 403 }), async () =>
+      postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-first' }));
+    assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/me' });
+
+    const proven = await relink('/v1/tasks');
+    await withConnectionNetwork(answers({ '/v1/tasks': 200 }), async () =>
+      postSetupForm(f.app, proven.again, 'complete', proven.cookie, { credential: 'sk-second' }));
+    assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/tasks' }, 'a path that answers 2xx replaces the check');
+
+    for (const [path, status] of [['/v1/tasks/new', 405], ['/v1/taks', 403], ['/v1/busy', 503]] as const) {
+      const link = await relink(path);
+      const saved = await withConnectionNetwork(answers({ '/v1/tasks': 200, [path]: status }), async () =>
+        postSetupForm(f.app, link.again, 'complete', link.cookie, { credential: `sk-${status}` }));
+      assert.equal(saved.status, 303, path);
+      assert.equal(await storedSecret(f.settings, f.tasks), `sk-${status}`, 'the person typed the key, so it is saved');
+      assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/tasks' }, `${path} (${status}) leaves the check that works`);
+    }
+  } finally {
+    f.close();
+  }
+});
+
 async function slackTasksSetup(suffix: string, wake: 'queued' | 'refused', options: { otherDrainHolds?: boolean } = {}) {
   const woken: SetupWakeRequest[] = [];
   const posted: string[] = [];
