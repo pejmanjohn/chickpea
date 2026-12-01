@@ -3869,7 +3869,8 @@ const ASK_SENDER = 'the Agent or coding agent that sent this link';
 /** What the person on a key setup page can do about a failed check, where they can do something. */
 const SETUP_FIX: Readonly<Record<Exclude<ConnectionReasonCode, 'rate_limited'>, string | undefined>> = {
   needs_sign_in: `If this service also takes keys, check that you copied the whole key. Otherwise, ask ${ASK_SENDER} to set it up with a sign-in instead.`,
-  key_rejected: 'Check that you copied the whole key, then try again.',
+  // A rejected key may be cut short, or right and sent where the service doesn't read it (G1 finding 6b).
+  key_rejected: `The key may be incomplete, or Chickpea may be sending it where the service doesn't look for it. Paste the whole key and try again. If it still fails, ask ${ASK_SENDER} to check how the service takes its key.`,
   not_permitted: 'Give the key the access this connection needs, or create one that has it, then try again.',
   path_not_found: `Ask ${ASK_SENDER} to check the address.`,
   server_error: 'Try again in a few minutes.',

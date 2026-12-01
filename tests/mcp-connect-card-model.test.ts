@@ -183,7 +183,7 @@ test('a link still waiting after the service was connected another way shows con
 
   await bindManaged(f, teamId, 'gmail', { ownerKind: 'team', lifecycle: 'ready', label: 'Gmail' });
   const status = (await call('get_setup_status', { setupToken })).structuredContent!;
-  assert.equal(status.status, 'waiting', 'the link itself was never used');
+  assert.equal(status.status, 'done', 'the link was never used, but the new connection it was for is ready');
   assert.deepEqual(status.connection, { connectionId: 'connection_gmail_team', name: 'Gmail', kind: 'service', status: 'ready' });
   await connect.dispatch({ type: 'reread', now: clock.now });
   assert.equal(connect.state.view.kind, 'connected');

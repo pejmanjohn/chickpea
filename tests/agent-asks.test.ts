@@ -1292,6 +1292,52 @@ test('an approval\'s wake is queued once in its thread as the person who approve
   });
 });
 
+// X4 live probe: Chickpea's turn after an approval for another Agent was built, then refused here ("not_available").
+test('an approval\'s wake in Chickpea\'s own thread wakes Chickpea there, and never in another Agent\'s thread', async () => {
+  await withGatewayLane(async ({ stores, gateway, jobs, enqueueTurn }) => {
+    const state = stores.slackState as unknown as { enqueueTurn(job: TurnJob): Promise<boolean> };
+    const queue = async (job: TurnJob) => {
+      await state.enqueueTurn(job);
+      return enqueueTurn(job);
+    };
+    // Chickpea answers with the workspace's model, as on a real workspace.
+    const owner = (await stores.config.getAgent('agent_support')).creatorMembershipId!;
+    await stores.config.putWorkspaceModelDefault({
+      workspaceId: 'T1', modelId: 'local-stub/chickpea', provenance: 'admin_selected', lastChangedByMembershipId: owner,
+    }, (await stores.config.getWorkspaceModelDefault('T1'))?.revision ?? 0);
+    for (const [ts, text] of [
+      ['5200.000100', '<@UBOT> Connect our Docs MCP server to Support.'],
+      ['5300.000100', '<!subteam^SSUPPORT|@support> Look up our Docs.'],
+    ] as const) {
+      await processGatewaySlackEnvelope({
+        workspaceId: 'T1', eventId: `Ev${ts}`, eventTime: Number(ts),
+        event: { type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1', ts, text },
+      }, undefined, gateway, { stores, enqueueTurn: queue });
+    }
+    assert.deepEqual(jobs.map(({ assignment }) => assignment.agentId), [CHICKPEA_AGENT_ID, 'agent_support']);
+    const wake = (threadTs: string) => ({
+      setupOperationId: `changeset_${threadTs}.approved`, workspaceId: 'T1', channelId: 'C1', threadTs,
+      wake: {
+        agentId: CHICKPEA_AGENT_ID,
+        slackUserId: 'U1',
+        conversationKind: 'channel' as const,
+        note: 'Chickpea note, not typed by "Owner": "Owner" approved the change you proposed, and Chickpea applied it.',
+      },
+      notice: 'Reply here and I’ll carry on.',
+      startedBy: 'approval' as const,
+    });
+    assert.equal(await admitSetupWake(wake('5200.000100'), undefined, { stores, gatewayClient: gateway, enqueueTurn: queue }), 'queued');
+    const woken = jobs[2]!;
+    assert.equal(woken.assignment.agentId, CHICKPEA_AGENT_ID, 'Chickpea carries on in its own thread');
+    assert.equal(woken.assignment.threadGuest, undefined);
+    assert.equal(personRequestTextSource(woken.turn), 'approval', 'its writes still wait for the person');
+
+    assert.equal(await admitSetupWake(wake('5300.000100'), undefined, { stores, gatewayClient: gateway, enqueueTurn: queue }), 'refused',
+      'a note never wakes Chickpea in a thread that is another Agent\'s');
+    assert.equal(jobs.length, 3);
+  });
+});
+
 test('a wake\'s note reads as Chickpea\'s, not the person\'s', () => {
   const wakeTurn = turn({
     messageTs: '100.900000',

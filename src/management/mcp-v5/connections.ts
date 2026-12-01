@@ -7,11 +7,12 @@ import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
 import { keptToolPolicies } from '../../config/mcp-tool-policy.ts';
 import { CONNECTION_CATALOG_PRESETS, resolveConnectorCatalogPreset } from '../../config/presets.ts';
 import { ADMIN_PATH, adminOrigin } from '../admin-links.ts';
-import type {
-  ManagementActorContext,
-  ManagementOperation,
-  ManagementWorkspaceSnapshot,
-  PrepareConnectorSetupResult,
+import {
+  ManagementError,
+  type ManagementActorContext,
+  type ManagementOperation,
+  type ManagementWorkspaceSnapshot,
+  type PrepareConnectorSetupResult,
 } from '../types.ts';
 import {
   agentSummary,
@@ -23,7 +24,7 @@ import {
   type ChangeResult,
 } from './changes.ts';
 import { fail } from './conventions.ts';
-import { agentVersion, catalogConnection, connectionRows, forManagedAgent, requireAgent, type FiveZeroDeps } from './reads.ts';
+import { agentVersion, catalogConnection, connectionRows, forManagedAgent, isSetupStatus, requireAgent, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
 import type { McpSurface } from './surface.ts';
 import type { ConnectionInspection } from '../../connections/inspect.ts';
@@ -41,10 +42,19 @@ type SetupTarget = Extract<ManagementOperation, { kind: 'request_setup' }>['targ
 type Setup = NonNullable<ChangeResult['setup']>;
 type ConnectionRow = ReturnType<typeof connectionRows>[number];
 
-/** For the model: hand the link over. Only a link with a setupToken can be followed. */
-function setupNextStep(setups: readonly Setup[]): string {
+/**
+ * For the model: hand the link over. Only a link with a setupToken can be
+ * followed. On next it says to send the link in a message first: a client
+ * that shows tool results collapsed, or not at all, would otherwise wait on
+ * a link the person never saw. A card host never reads this: the card holds
+ * the link, and card-host.ts gives its model the card's words instead.
+ */
+function setupNextStep(setups: readonly Setup[], surface: McpSurface): string {
+  const one = setups.length === 1;
   return [
-    setups.length === 1 ? 'Give the person the link; they finish there.' : 'Give the person each link; they finish there.',
+    surface === 'next'
+      ? `Send the person ${one ? 'this link' : 'each link'} in a message now: a link only in this result never reaches them. They finish there.`
+      : one ? 'Give the person the link; they finish there.' : 'Give the person each link; they finish there.',
     'Never ask for the key or password itself.',
     ...(setups.some(({ setupToken }) => setupToken) ? ['get_setup_status with a setupToken says when it is done.'] : []),
   ].join(' ');
@@ -61,8 +71,9 @@ function needsSetup(
   agent: ChangeResult['agent'],
   setup: Setup,
   summary: string,
+  surface: McpSurface,
 ): ChangeResult {
-  return { status: 'needs_setup', summary, nextStep: setupNextStep([setup]), ...(agent ? { agent } : {}), setup };
+  return { status: 'needs_setup', summary, nextStep: setupNextStep([setup], surface), ...(agent ? { agent } : {}), setup };
 }
 
 /**
@@ -81,30 +92,85 @@ function linkFrom(result: PrepareConnectorSetupResult, ownerAsked = true): Setup
 }
 
 /**
- * A fresh setup link for one connection or repository. It is never replayed:
- * a stored result keeps no link, so a retry gets a new one.
+ * One setup request under `key`: the link it makes, or, when a request under
+ * that key already made one, that link's setupToken alone. Only a digest of
+ * a link's secret is kept, so a stored request cannot show its URL again.
  */
+async function requestSetup(
+  deps: FiveZeroDeps,
+  context: ManagementActorContext,
+  target: SetupTarget,
+  key: string,
+): Promise<{ setupToken: string; url?: string }> {
+  const result = await deps.service.applyWorkspaceChanges({
+    context,
+    idempotencyKey: key,
+    operations: [{ itemId: 'setup', kind: 'request_setup', target }],
+    operationId: callOperationId(context, 'request_setup', { target, key }),
+    // A setup applies at once today. Were it ever to wait for confirmation, it expires as every 5.0 one does.
+    confirmationLifetimeMs: CONFIRMATION_LIFETIME_MS,
+  });
+  const outcome = 'outcomes' in result ? result.outcomes[0] : undefined;
+  if (outcome?.disposition === 'setup_required' && outcome.setupOperationId) {
+    return { setupToken: outcome.setupOperationId, ...(outcome.setupUrl ? { url: outcome.setupUrl } : {}) };
+  }
+  await changeResult(deps, context, result);
+  return fail('temporarily_unavailable', 'Chickpea could not make the setup link.', { nextStep: 'Try the same call again in a moment.' });
+}
+
+/** A fresh setup link for one connection or repository, whatever made one before. */
 async function issueSetup(
   deps: FiveZeroDeps,
   context: ManagementActorContext,
   target: SetupTarget,
   what: string,
 ): Promise<Setup> {
-  const nonce = randomUUID();
-  const result = await deps.service.applyWorkspaceChanges({
-    context,
-    idempotencyKey: `setup:${nonce}`,
-    operations: [{ itemId: 'setup', kind: 'request_setup', target }],
-    operationId: callOperationId(context, 'request_setup', { target, nonce }),
-    // A setup applies at once today. Were it ever to wait for confirmation, it expires as every 5.0 one does.
-    confirmationLifetimeMs: CONFIRMATION_LIFETIME_MS,
-  });
-  const outcome = 'outcomes' in result ? result.outcomes[0] : undefined;
-  if (outcome?.disposition === 'setup_required' && outcome.setupUrl && outcome.setupOperationId) {
-    return { url: outcome.setupUrl, setupToken: outcome.setupOperationId, what };
-  }
-  await changeResult(deps, context, result);
+  const { setupToken, url } = await requestSetup(deps, context, target, `setup:${randomUUID()}`);
+  if (url) return { url, setupToken, what };
   return fail('temporarily_unavailable', 'Chickpea could not make the setup link.', { nextStep: 'Try the same call again in a moment.' });
+}
+
+/** How many of one call's links a retry looks through before it gives up. */
+const MAX_CALL_LINKS = 8;
+
+/**
+ * Next only: the setup link of one connect_service call, `callId` being the
+ * call's operation ID. Its link is requested under a key the call derives, so
+ * a retry of the call finds the link it made. That URL can't be shown again,
+ * so while nobody has opened it, the retry cancels it and hands out a new
+ * one, under a key derived from the old one for the next retry to find: the
+ * call keeps one live link. A link the person already opened stays theirs,
+ * and the retry's new link goes beside it, except one opened in the moment
+ * between the read and the cancel. Whichever they finish, both read
+ * done (readSetupStatus). The link comes back with whether it cancelled one,
+ * for the result to say.
+ */
+async function callSetup(
+  deps: FiveZeroDeps,
+  context: ManagementActorContext,
+  target: SetupTarget,
+  what: string,
+  callId: string,
+): Promise<{ setup: Setup; cancelled: boolean }> {
+  let key = `setup:${callId}`;
+  let cancelled = false;
+  for (let looked = 0; looked < MAX_CALL_LINKS; looked += 1) {
+    const { setupToken, url } = await requestSetup(deps, context, target, key);
+    if (url) return { setup: { url, setupToken, what }, cancelled };
+    const earlier = await deps.service.getOperation(context, setupToken);
+    if (isSetupStatus(earlier) && earlier.status === 'pending') {
+      cancelled = await deps.service.revokeSetupLink(context, setupToken).then(() => true, (error: unknown) => {
+        // It began a sign-in, finished or ran out since it was read. A link opened in that same moment is
+        // cancelled all the same, since the store revokes an opened link too.
+        if (error instanceof ManagementError && (error.code === 'setup_unavailable' || error.code === 'setup_expired')) return cancelled;
+        throw error;
+      });
+    }
+    key = `setup:${callId}:after:${setupToken}`;
+  }
+  return fail('temporarily_unavailable', 'This call was sent again more often than Chickpea follows its setup links.', {
+    nextStep: 'Call reconnect_service with the connection\'s connectionId from get_agent for a new link.',
+  });
 }
 
 export async function connectService(
@@ -139,7 +205,7 @@ export async function connectService(
     alreadyConnected(agent, { connectionId: setup.reconnect.connectionId, name: setup.reconnect.label });
   }
   const { agent: summary } = await agentSummary(deps, context, agent.id);
-  return needsSetup(summary, linkFrom(setup, input.owner !== undefined), `Open the link to connect ${connector.name} to ${agent.name}.`);
+  return needsSetup(summary, linkFrom(setup, input.owner !== undefined), `Open the link to connect ${connector.name} to ${agent.name}.`, surface);
 }
 
 function alreadyConnected(agent: SnapshotAgent, connection: { connectionId: string; name: string }): never {
@@ -272,7 +338,8 @@ function connectionTarget(agentId: string, kind: 'api' | 'mcp', connectionId: st
 
 /**
  * Adds the connection to the Agent, then makes its setup link: the add is
- * stored under the call's key, the link is new on every call.
+ * stored under the call's key. On next, so is the link (callSetup); on the
+ * frozen surface the link is new on every call.
  */
 async function connectCustom(
   deps: FiveZeroDeps,
@@ -310,7 +377,8 @@ async function connectCustom(
   // A replay runs no operations; the connection it added is the one with this name.
   const isAdded = (row: ConnectionRow) => addedId ? row.connectionId === addedId : sameName(row.name, custom.name);
   const oauthApp = await saveOAuthApp(deps, context, input.agentId, custom, inspected, saved, isAdded);
-  return withSetup(deps, context, saved, input.agentId, isAdded, input.checkPath, surface, oauthApp);
+  const callId = surface === 'next' ? callOperationId(context, 'connect_service', input) : undefined;
+  return withSetup(deps, context, saved, input.agentId, isAdded, input.checkPath, surface, oauthApp, callId);
 }
 
 /**
@@ -397,6 +465,7 @@ async function refuseContradictedServer(
  * next, a connection whose typed key is saved but not working yet gets a link
  * too, for when the key itself is wrong; the frozen surface's update_connection
  * deletes that key on a header change, so there the link is the only fix.
+ * With `callId`, the link is that call's (callSetup).
  */
 async function withSetup(
   deps: FiveZeroDeps,
@@ -407,30 +476,34 @@ async function withSetup(
   checkPath: string | undefined,
   surface: McpSurface,
   oauthApp?: 'client_id' | 'needs_client_id',
+  callId?: string,
 ): Promise<ChangeResult> {
   if (saved.status !== 'done') return saved;
   const { agent } = await readAgent(deps, context, agentId);
   const row = connectionRows(agent).find(isConnection);
   if (row?.status !== 'waiting_for_setup') return saved;
   const mcp = agent.mcpServers.find(({ id }) => id === row.connectionId);
-  const setup = {
-    ...await issueSetup(deps, context, connectionTarget(agentId, mcp ? 'mcp' : 'api', row.connectionId, checkPath), row.name),
-    ...(row.owner ? { owner: row.owner } : {}),
-  };
+  const target = connectionTarget(agentId, mcp ? 'mcp' : 'api', row.connectionId, checkPath);
+  const issued = callId
+    ? await callSetup(deps, context, target, row.name, callId)
+    : { setup: await issueSetup(deps, context, target, row.name), cancelled: false };
+  const setup = { ...issued.setup, ...(row.owner ? { owner: row.owner } : {}) };
+  // A retry's link replaces the one this call made before: the person never sees two.
+  const replaced = issued.cancelled ? ' This link replaces the one this call made before, which nobody opened and no longer works.' : '';
   const account = agent.connections?.find(({ id, providerId }) => id === row.connectionId || providerId === row.connectionId);
   if (surface === 'next' && account?.savedKeyNotInUse) {
     return {
       ...saved,
       status: 'needs_setup',
-      summary: `${saved.summary} Its saved key isn't in use yet; the link takes a different key if the key itself is wrong.`,
-      nextStep: `If the key's header, prefix or check path may still be wrong, fix it with update_connection first: Chickpea checks the saved key again, so the person types nothing. ${setupNextStep([setup])}`,
+      summary: `${saved.summary} Its saved key isn't in use yet; the link takes a different key if the key itself is wrong.${replaced}`,
+      nextStep: `If the key's header, prefix or check path may still be wrong, fix it with update_connection first: Chickpea checks the saved key again, so the person types nothing. ${setupNextStep([setup], surface)}`,
       setup,
     };
   }
   const finish = oauthApp === 'client_id' ? 'sign it in with the person\'s OAuth app: the page takes the app\'s client secret, if it has one'
     : oauthApp === 'needs_client_id' ? 'sign it in with an OAuth app the person registers with the service: the page takes the app\'s client ID, and its client secret if it has one'
       : mcp?.authMode === 'oauth' ? 'sign it in' : 'add its key';
-  return { ...saved, status: 'needs_setup', summary: `${saved.summary} Open the link to ${finish}.`, nextStep: setupNextStep([setup]), setup };
+  return { ...saved, status: 'needs_setup', summary: `${saved.summary} Open the link to ${finish}.${replaced}`, nextStep: setupNextStep([setup], surface), setup };
 }
 
 export async function inspectConnection(
@@ -443,6 +516,7 @@ export async function inspectConnection(
 export async function reconnectService(
   deps: FiveZeroDeps,
   input: In<typeof schemas.reconnectServiceInput>,
+  surface: McpSurface = 'next',
 ): Promise<ChangeResult> {
   const context = await deps.context();
   const { snapshot, agent } = await readAgent(deps, context, input.agentId);
@@ -461,6 +535,7 @@ export async function reconnectService(
       ...(row.owner ? { owner: row.owner } : {}),
     },
     `Open the link to reconnect ${row.name}.`,
+    surface,
   );
   const lanePreset = laneEntry?.presetId ? resolveConnectorCatalogPreset(laneEntry.presetId) : undefined;
   // A catalog connection whose sign-in was left unfinished or needs attention gets the page connect_service gives.
@@ -485,7 +560,7 @@ export async function reconnectService(
     if (lane) return laneLink();
     cannotReconnect(deps, agent.id, row.name);
   }
-  return needsSetup(summary, linkFrom(setup), `Open the link to reconnect ${row.name}.`);
+  return needsSetup(summary, linkFrom(setup), `Open the link to reconnect ${row.name}.`, surface);
 }
 
 function teamConnectionRefused(what: string): never {
@@ -754,6 +829,7 @@ function repositoryGrants(deps: FiveZeroDeps, agent: SnapshotAgent, asked: Reado
 export async function setAgentRepositories(
   deps: FiveZeroDeps,
   input: In<typeof schemas.setAgentRepositoriesInput>,
+  surface: McpSurface = 'next',
 ): Promise<z.infer<typeof schemas.setAgentRepositoriesOutput>> {
   const context = await deps.context();
   const saved = await applyChange(deps, context, {
@@ -785,7 +861,7 @@ export async function setAgentRepositories(
     ...result,
     status: 'needs_setup',
     summary: `${result.summary} ${waiting.length === 1 ? 'It needs' : `${waiting.length} need`} GitHub access before the Agent can use ${waiting.length === 1 ? 'it' : 'them'}.`,
-    nextStep: setupNextStep(links),
+    nextStep: setupNextStep(links, surface),
     setup: first!,
     ...(rest.length ? { moreSetups: rest } : {}),
   };
