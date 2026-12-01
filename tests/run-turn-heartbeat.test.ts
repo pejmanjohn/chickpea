@@ -3597,7 +3597,7 @@ test(`a successful own-turn memory write ${verb} ${scenario.name}`, async () => 
       revision = expectedRevision + ('concurrent' in scenario ? 1 : 0),
       body = scenario.first ?? scenario.body,
     ) => executeSlackMemoryUpdate({
-      signal,
+      run: { agentId: signal.agentId, runKey: signal.turnJobId },
       data: { expectedRevision: revision, body },
       apply: async (args) => ({ ok: true, result: await f.service.applyWorkspaceChanges({
         context: await resolveSlackManagementActor(signal, f.identity), ...args,

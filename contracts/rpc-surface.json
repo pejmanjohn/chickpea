@@ -13892,6 +13892,17 @@
         "organizationId": "string"
       }
     },
+    "PracticeSlackManagementSignal": {
+      "object": {
+        "agentId": "string",
+        "channelId": "string",
+        "conversationKind": "\"im\"",
+        "origin": "\"practice\"",
+        "slackUserId": "string",
+        "threadTs": "\"\"",
+        "workspaceId": "string"
+      }
+    },
     "PracticeStep": {
       "object": {
         "input?": "string",
@@ -18937,7 +18948,8 @@
     "SlackManagementIdentity": {
       "union": [
         "#SlackManagementSignal",
-        "#ScheduledSlackManagementSignal"
+        "#ScheduledSlackManagementSignal",
+        "#PracticeSlackManagementSignal"
       ]
     },
     "SlackManagementSignal": {

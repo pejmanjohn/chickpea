@@ -19,6 +19,7 @@ import {
   practiceName,
 } from '../../agents/practice-steps.ts';
 import { resolveAgentRunPlan, type AgentRunPlanParts } from '../../agents/run-plan-resolution.ts';
+import { slackRunToolNames } from '../../agents/slack-run-capabilities.ts';
 import type { RuntimePlanV2 } from '../../agents/runtime-plan.ts';
 import { compileTestRunPlan, untestableConnections } from '../../agents/test-run-plan.ts';
 import type { TestTurnInitialData } from '../../agents/test-turn.ts';
@@ -27,6 +28,7 @@ import { canManageOwnedResource } from '../../auth/permissions.ts';
 import { installationOwnershipOf } from '../../config/installation-scope.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
 import { mcpServerSaysWrites, mcpToolDeclaredRead } from '../../config/mcp-tool-policy.ts';
+import { agentAppIsLive, type CustomAgentConfig } from '../../config/types.ts';
 import { resolveModelCredentialAttribution } from '../../config/model-credential-refs.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../../connections/catalog/index.ts';
 import { CONNECTION_REQUEST_TOOL_NAME } from '../../connections/request-tool.ts';
@@ -34,6 +36,7 @@ import type { EffectiveConnectionAccount } from '../../connections/types.ts';
 import { agentMemoryPromptBlock } from '../../memory/runtime.ts';
 import { hasCredentialLikeContent } from '../../security/content-validation.ts';
 import { fundingRefusalText } from '../../slack/credits-ask.ts';
+import { collectAdmittedSlackListIds } from '../../slack/lists/admission.ts';
 import { withSlackDateFallbacks } from '../../slack/message-format.ts';
 import type { SlackMember } from '../../slack/transport/types.ts';
 import { classifySlackUserForAdmission } from '../../slack/user-classification.ts';
@@ -44,6 +47,7 @@ import { leftOutLine, markReadsLabel } from '../practice-words.ts';
 import { PRACTICE_STEP_READ_CHARS, PRACTICE_TURNS, practiceQuestionDigest } from '../test-runs.ts';
 import { ManagementError } from '../types.ts';
 import { readAgentInCallerDm, resolveAgentModel, type AgentAdmissionReading } from './agent-run.ts';
+import { removedTool } from './removed-v4.ts';
 import { admissionChecks, agentAdminFix, modelChecks } from './check.ts';
 import { fail, fiveZeroCode, guideFirst, McpToolFailure, versionToken, type McpErrorFix } from './conventions.ts';
 import { agentConnectionsOf, when, type FiveZeroDeps } from './reads.ts';
@@ -208,6 +212,7 @@ async function ask(
     ...asked,
     question,
     idempotencyKey: input.idempotencyKey ?? `minted_${token(20)}`,
+    slackUserId: member.id,
     ...(member.timezone ? { timezone: member.timezone } : {}),
   });
   const started = await store.start(request);
@@ -334,6 +339,8 @@ async function resolvePracticeRun(
     questionDigest: string;
     practiceId: string | null;
     idempotencyKey: string;
+    /** The caller as Slack confirmed them. */
+    slackUserId: string;
     timezone?: string;
   },
 ) {
@@ -395,6 +402,9 @@ async function resolvePracticeRun(
     runtimePlan: plan,
     ...(memoryBlock ? { memoryBlock } : {}),
     requester: { name: reading.person.name ?? 'The person', timezone: validTimezone(asked.timezone), askedAt },
+    slack: practiceSlackFacts({
+      workspaceId, slackUserId: asked.slackUserId, agent, question: asked.question, instructions: plan.instructions, memoryBlock,
+    }),
   };
   const { effort } = resolved.model;
   return {
@@ -466,12 +476,38 @@ function stableJson(value: unknown): string {
 }
 
 /**
+ * The caller as the run reads Slack: their Slack user, the Lists the question,
+ * the Agent's instructions and its memory name, as a direct message admits
+ * them, and the Agent's own app's bot when their direct message with it
+ * speaks as that bot (an Agent's own app answers in its own DM).
+ */
+export function practiceSlackFacts(input: {
+  workspaceId: string;
+  slackUserId: string;
+  agent: Pick<CustomAgentConfig, 'slackPresence'>;
+  question: string;
+  instructions: string;
+  memoryBlock: string | undefined;
+}): NonNullable<TestTurnInitialData['slack']> {
+  const admittedListIds = collectAdmittedSlackListIds({
+    workspaceId: input.workspaceId, currentText: input.question, activeRootTs: '', contextMessages: [],
+    instructions: input.instructions, memoryPromptBlock: input.memoryBlock,
+  });
+  const presence = input.agent.slackPresence;
+  return {
+    userId: input.slackUserId,
+    ...(admittedListIds.length > 0 ? { admittedListIds } : {}),
+    ...(agentAppIsLive(presence) ? { speakerBotUserId: presence.app.botUserId } : {}),
+  };
+}
+
+/**
  * What a direct message from the caller could use that this run cannot:
- * Slack's own tools, memory writes, coding and the browser, a connection
- * left out, and each connection's tools that change things.
+ * Slack's tools that post or change, memory writes, coding and the browser,
+ * a connection left out, and each connection's tools that change things.
  */
 function practiceOff(parts: AgentRunPlanParts, untestable: readonly EffectiveConnectionAccount[]): string[] {
-  const lines = ['Posting, files and images in Slack', 'Reading Slack', 'Saving to memory'];
+  const lines = ['Posting, files and images in Slack', 'Saving to memory'];
   if (parts.assignment.agent.repositories.length > 0) lines.push('Coding workspaces');
   if (parts.websiteLogins.length > 0) lines.push('The browser and website logins');
   for (const connection of parts.connections) {
@@ -496,6 +532,8 @@ function practiceOff(parts: AgentRunPlanParts, untestable: readonly EffectiveCon
 function practiceAvailable(plan: RuntimePlanV2): Array<{ service: string; tools: string[] }> {
   const services = [
     { service: 'the web', tools: [READ_WEB_PAGE_TOOL_NAME, ...plan.webSearch ? [WEB_SEARCH_TOOL_NAME] : []] },
+    // A client is never told a removed 4.x tool's name, such as channel discovery's.
+    { service: 'Slack', tools: slackRunToolNames('practice').filter((tool) => !removedTool(tool)) },
     ...plan.mcpConnections.map(({ displayName, allowedTools }) => ({ service: displayName ?? 'An MCP connection', tools: allowedTools })),
     ...plan.apiConnections.map(({ displayName }) => ({ service: displayName ?? 'An API connection', tools: [CONNECTION_REQUEST_TOOL_NAME] })),
     ...(plan.managedConnections ?? []).map(({ toolkit, allowedCapabilities }) => ({

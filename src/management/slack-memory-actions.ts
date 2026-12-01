@@ -2,7 +2,6 @@ import * as v from 'valibot';
 
 import { opaqueId } from '../work/admission.ts';
 import { appliedMemoryReceipt, type SlackMemoryUpdate } from '../slack/memory-update-terminal.ts';
-import type { SlackManagementSignal } from './slack-tools.ts';
 import type { WorkspaceManagementToolArguments, WorkspaceManagementToolResult } from './tool-adapter.ts';
 
 export const SLACK_UPDATE_AGENT_MEMORY_DESCRIPTION =
@@ -13,31 +12,41 @@ export const slackUpdateAgentMemoryInputSchema = v.strictObject({
   body: v.pipe(v.string(), v.maxLength(65_536)),
 });
 
+/**
+ * The run a save belongs to: its Agent, and the key of the run that saves,
+ * a live turn's job or a scheduled occurrence's, so a retry of the same run
+ * repeats the save it made and never makes a second one.
+ */
+export interface SlackMemoryRun {
+  agentId: string;
+  runKey: string;
+}
+
 /** Apply the write and return its receipt. */
 export async function executeSlackMemoryUpdate(input: {
-  signal: Pick<SlackManagementSignal, 'agentId' | 'turnJobId'>;
+  run: SlackMemoryRun;
   data: v.InferOutput<typeof slackUpdateAgentMemoryInputSchema>;
   apply(args: WorkspaceManagementToolArguments['apply_workspace_changes']): Promise<WorkspaceManagementToolResult>;
 }): Promise<{ result: WorkspaceManagementToolResult; receipt?: SlackMemoryUpdate }> {
-  const { signal, data } = input;
-  const result = await input.apply(slackMemoryUpdateArguments(signal, data));
-  const receipt = result.ok ? appliedMemoryReceipt(result.result, signal.agentId) : undefined;
+  const { run, data } = input;
+  const result = await input.apply(slackMemoryUpdateArguments(run, data));
+  const receipt = result.ok ? appliedMemoryReceipt(result.result, run.agentId) : undefined;
   if (!receipt || receipt.revision !== data.expectedRevision + 1) return { result };
   return { result, receipt };
 }
 
 /** Reduce the model-facing contract without changing management authority. */
 export function slackMemoryUpdateArguments(
-  signal: Pick<SlackManagementSignal, 'agentId' | 'turnJobId'>,
+  run: SlackMemoryRun,
   input: v.InferOutput<typeof slackUpdateAgentMemoryInputSchema>,
 ): WorkspaceManagementToolArguments['apply_workspace_changes'] {
   const data = v.parse(slackUpdateAgentMemoryInputSchema, input);
   return {
-    idempotencyKey: opaqueId('memory', `${signal.turnJobId}:${data.expectedRevision}`),
+    idempotencyKey: opaqueId('memory', `${run.runKey}:${data.expectedRevision}`),
     operations: [{
       itemId: 'memory',
       kind: 'update_agent_memory',
-      agentId: signal.agentId,
+      agentId: run.agentId,
       expectedRevision: data.expectedRevision,
       body: data.body,
     }],

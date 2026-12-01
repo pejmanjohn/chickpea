@@ -18,6 +18,7 @@ import { createSlackOwner } from './helpers/slack-owner.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 import { approveAsPerson } from './helpers/slack-person-approval.ts';
 import { runScheduledOccurrence } from './helpers/scheduled-occurrence.ts';
+import { uiResponseEventId } from '../src/slack/requester-text-source.ts';
 
 const NOW = Date.UTC(2026, 7, 21, 12);
 
@@ -252,7 +253,7 @@ async function saveSurfaceFixture(now: () => number) {
     return { revision, namedPeople: principal.namedPeople };
   };
   return {
-    config, management, routines, service, signal, actor, operation, saved,
+    identity, config, management, routines, service, signal, actor, operation, saved,
     close() {
       identity.close();
       config.close();
@@ -317,6 +318,74 @@ test('a schedule saved on a Slack turn whose message has no text is a Slack save
     assert.equal(namedPeople, undefined, 'nobody is named');
   } finally {
     f.close();
+  }
+});
+
+test('a schedule saved from the person\'s typed message names the people it and the task both @-mention', async () => {
+  const f = await saveSurfaceFixture(() => NOW);
+  try {
+    const typed = 'every Monday post the pipeline summary and loop in <@U0SAM> and <@U0PRIYA>';
+    const signal = { ...f.signal, requesterText: typed };
+    const result = await f.service.applyWorkspaceChanges({
+      context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(signal) },
+      idempotencyKey: 'save-typed',
+      operations: [f.operation('Every Monday, post the pipeline summary, then start a group DM with <@U0SAM>, <@U0PRIYA> and <@U0OTHER> about it.')],
+    });
+    assert.equal(result.status, 'completed', JSON.stringify(result));
+    const { revision, namedPeople } = await f.saved();
+    assert.equal(revision?.provenance?.requestText, typed);
+    assert.deepEqual(namedPeople, ['U0SAM', 'U0PRIYA']);
+  } finally {
+    f.close();
+  }
+});
+
+test('a schedule saved on a turn whose text the host wrote records no request, and its runs name nobody', async () => {
+  const hostText = 'Pressed "Loop in <@U0SAM> and <@U0PRIYA>"';
+  const task = 'Every Monday, post the pipeline summary, then start a group DM with <@U0SAM> and <@U0PRIYA> about it.';
+  const turns = [
+    { requesterTextSource: 'click' as const, eventId: uiResponseEventId('surface_card') },
+    { requesterTextSource: 'setup' as const, eventId: 'setup-wake:setup_pipeline' },
+    { requesterTextSource: 'approval' as const, eventId: 'setup-wake:proposal_pipeline.approved' },
+  ];
+  for (const turn of turns) {
+    const source = turn.requesterTextSource;
+    const f = await saveSurfaceFixture(() => NOW);
+    try {
+      const signal = { ...f.signal, ...turn, requesterText: hostText };
+      const result = await f.service.applyWorkspaceChanges({
+        context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(signal) },
+        idempotencyKey: `save-${source}`,
+        operations: [f.operation(task)],
+      });
+      if (source === 'click') {
+        assert.equal(result.status, 'completed', JSON.stringify(result));
+      } else {
+        // A wake's save waits for the person, and their Approve click applies it.
+        assert.ok('outcomes' in result, JSON.stringify(result));
+        assert.equal(result.status, 'confirmation_required', source);
+        const proposalId = result.outcomes[0]?.proposalId;
+        assert.ok(proposalId, JSON.stringify(result));
+        const approved = await approveAsPerson({
+          signal: {
+            ...f.signal,
+            eventId: uiResponseEventId('surface_approve'),
+            requesterText: 'Approved the proposed workspace changes with the Approve button.',
+            requesterTextSource: 'click',
+          },
+          identity: f.identity,
+          service: f.service,
+          args: { proposalId },
+        });
+        assert.equal(approved.ok, true, JSON.stringify(approved));
+      }
+      const { revision, namedPeople } = await f.saved();
+      assert.equal(revision?.saveSurface, 'slack', source);
+      assert.equal(revision?.provenance, null, source);
+      assert.equal(namedPeople, undefined, source);
+    } finally {
+      f.close();
+    }
   }
 });
 

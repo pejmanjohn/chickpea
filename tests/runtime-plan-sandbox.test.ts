@@ -100,7 +100,7 @@ test(`native REST session: ${scenario}`, async (t) => {
       assert.deepEqual(declared, SLACK_LIST_TOOL_NAMES);
       assert.match(instructions, /no action to delete a Slack task or whole List/i);
       if (scheduled) {
-        assert.match(instructions, /Workspace-management tools are not mounted for this turn\./);
+        assert.match(instructions, /Workspace-management tools are also mounted/);
       } else {
         assert.match(instructions, /deletion operation in those schemas applies only to the named Agent configuration or routine/i);
         assert.match(instructions, /proposal or approval cannot execute or unlock a native Slack Lists action/i);
