@@ -201,6 +201,7 @@
     "verify:live:record": "node scripts/verification-record.mjs",
     "verify:smoke": "node scripts/verify-smoke.mjs",
     "verify:live:runner-matrix": "node --import tsx qa/live/runner-matrix/cli.ts",
+    "gauntlet": "node --import tsx qa/connection-gauntlet/run.ts",
     "verify:live:candidate": "node scripts/verify-qa-candidate.mjs",
     "verify:live:kickoff": "node scripts/verify-live-kickoff.mjs",
     "verify:live:fixtures": "node scripts/verification-fixtures.mjs",

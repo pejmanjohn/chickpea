@@ -1,0 +1,299 @@
+/**
+ * The gauntlet's scenario manifest. Each row is one thing a person or agent
+ * asks Chickpea to connect: the inputs they would give, what a world-class
+ * result looks like (the same at every door unless a door says otherwise),
+ * and the verdict each door got the last time the baseline was taken.
+ *
+ * Outcomes:
+ *   connected         saved and shown to work (the check passed, tools listed)
+ *   saved_unverified  saved, but the check did not show it works (code: what it found)
+ *   sign_in_ready     an OAuth sign-in starts (code: how Chickpea got a client)
+ *   refused           nothing saved (code: why)
+ *   unsupported       the door has no way to take these inputs
+ *   n/a               the row is not about this door
+ */
+import { TARGET_HOST, TARGET_ORIGIN } from './harness.ts';
+import { APP_ID_HEADER, APP_SECRET_HEADER, GAUNTLET, QUERY_KEY_PARAM } from './target/credentials.ts';
+
+export const DOORS = ['admin', 'slack', 'mcp'] as const;
+export type Door = typeof DOORS[number];
+
+export type Outcome = 'connected' | 'saved_unverified' | 'sign_in_ready' | 'refused' | 'unsupported' | 'n/a';
+export type Verdict = 'pass' | 'partial' | 'fail' | 'unsupported' | 'n/a';
+
+export interface Expectation {
+  outcome: Outcome;
+  /** When set, the actual code must match for a pass. */
+  code?: string;
+  /** Codes that fail the row even when the outcome matches. */
+  failIf?: string[];
+  /** What the person must be told; without it a matching outcome is only partial. */
+  says?: RegExp;
+  /** One line: what a person should experience. */
+  why: string;
+}
+
+export type McpAuth =
+  | { kind: 'none' }
+  | { kind: 'bearer'; key: string }
+  | { kind: 'header'; header: string; key: string }
+  | { kind: 'sign_in' }
+  /** OAuth that needs a client the person registered with the provider. */
+  | { kind: 'sign_in_client'; clientId: string; clientSecret: string };
+
+export type ApiAuth =
+  | { kind: 'bearer'; key: string }
+  | { kind: 'header'; header: string; key: string }
+  | { kind: 'query'; param: string; key: string }
+  | { kind: 'basic'; username: string; password: string }
+  | { kind: 'basic_key'; key: string }
+  | { kind: 'headers'; headers: Record<string, string> }
+  | { kind: 'client_credentials'; tokenPath: string; clientId: string; clientSecret: string }
+  | { kind: 'authorization_code'; authorizePath: string; tokenPath: string; clientId: string; clientSecret: string };
+
+interface Base {
+  id: string;
+  title: string;
+  expected: Expectation;
+  /** A door whose world-class result differs from `expected`. */
+  expectedAt?: Partial<Record<Door, Expectation>>;
+  /** The verdict each door got at the committed baseline. `npm run gauntlet -- --check` compares. */
+  today: Record<Door, Verdict>;
+}
+
+export interface McpScenario extends Base {
+  kind: 'mcp';
+  /** The server URL's path on the target. */
+  path: string;
+  transport: 'streamable-http' | 'sse';
+  auth: McpAuth;
+  /** What the row inspects beyond the connection itself. */
+  inspect?: 'drift' | 'url_secret' | 'descriptions';
+}
+
+export interface ApiScenario extends Base {
+  kind: 'api';
+  /** The connection's one path prefix on the target. */
+  prefix: string;
+  /** The read a person or agent would name to prove the key. */
+  checkPath: string;
+  methods: Array<'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'>;
+  auth: ApiAuth;
+}
+
+/**
+ * A literal management MCP call in the 1.0.0 plugin's argument shape. It is
+ * sent as written (only the target's host varies), so a later surface must
+ * keep accepting it.
+ */
+export interface CompatScenario extends Base {
+  kind: 'compat';
+  /** connect_service arguments, without agentId, version and idempotencyKey. */
+  connectService: Record<string, unknown>;
+  /** What the person enters on the setup page that follows. */
+  setupFields: Record<string, string>;
+}
+
+export type Scenario = McpScenario | ApiScenario | CompatScenario;
+
+const READ = ['GET', 'HEAD'] as const;
+const key = GAUNTLET.key;
+const connected = (why: string): Expectation => ({ outcome: 'connected', why });
+const MCP_DOOR_ONLY = { admin: { outcome: 'n/a', why: 'A management MCP compatibility row.' }, slack: { outcome: 'n/a', why: 'A management MCP compatibility row.' } } as const;
+
+export const SCENARIOS: Scenario[] = [
+  // MCP over Streamable HTTP.
+  {
+    id: 'mcp-open', title: 'MCP, open server', kind: 'mcp', path: '/mcp/open', transport: 'streamable-http',
+    auth: { kind: 'none' },
+    expected: connected('Tools listed and saved with no key.'),
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'mcp-bearer', title: 'MCP, bearer key', kind: 'mcp', path: '/mcp/bearer', transport: 'streamable-http',
+    auth: { kind: 'bearer', key },
+    expected: connected('The key is checked by listing tools, then saved.'),
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'mcp-x-api-key', title: 'MCP, key in x-api-key', kind: 'mcp', path: '/mcp/x-api-key', transport: 'streamable-http',
+    auth: { kind: 'header', header: 'x-api-key', key },
+    expected: connected('The key goes in x-api-key, is checked by listing tools, then saved.'),
+    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'mcp-oauth-dcr', title: 'MCP, OAuth with dynamic registration', kind: 'mcp', path: '/mcp/oauth-dcr', transport: 'streamable-http',
+    auth: { kind: 'sign_in' },
+    expected: { outcome: 'sign_in_ready', code: 'dcr', why: 'Chickpea registers itself and sends the person to sign in.' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'mcp-oauth-cimd', title: 'MCP, OAuth advertising CIMD', kind: 'mcp', path: '/mcp/oauth-cimd', transport: 'streamable-http',
+    auth: { kind: 'sign_in' },
+    expected: { outcome: 'sign_in_ready', code: 'cimd', why: 'Chickpea uses its client metadata document and sends the person to sign in.' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'mcp-oauth-preregistered', title: 'MCP, OAuth needing a pre-registered client', kind: 'mcp', path: '/mcp/oauth-preregistered', transport: 'streamable-http',
+    auth: { kind: 'sign_in_client', clientId: GAUNTLET.clientId, clientSecret: GAUNTLET.clientSecret },
+    expected: { outcome: 'sign_in_ready', code: 'preregistered', why: 'The person enters their own client ID and secret on Chickpea\'s page, then signs in.' },
+    today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
+  },
+  {
+    id: 'mcp-oauth-legacy', title: 'MCP, OAuth on an older server (RFC 8414 at the origin only)', kind: 'mcp', path: '/mcp/oauth-legacy', transport: 'streamable-http',
+    auth: { kind: 'sign_in' },
+    expected: { outcome: 'sign_in_ready', code: 'dcr', why: 'With no protected-resource metadata, Chickpea falls back to the origin\'s authorization server metadata.' },
+    today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
+  },
+  {
+    id: 'mcp-oauth-as-key', title: 'MCP, OAuth server set up as a key', kind: 'mcp', path: '/mcp/oauth-dcr', transport: 'streamable-http',
+    auth: { kind: 'bearer', key: GAUNTLET.revokedKey },
+    expected: { outcome: 'refused', code: 'needs_sign_in', why: 'Chickpea sees the server wants a sign-in, not a key, and says so.' },
+    today: { admin: 'partial', slack: 'partial', mcp: 'partial' },
+  },
+  {
+    id: 'mcp-insufficient-scope', title: 'MCP, key lacking a scope (403 insufficient_scope)', kind: 'mcp', path: '/mcp/insufficient-scope', transport: 'streamable-http',
+    auth: { kind: 'bearer', key },
+    expected: { outcome: 'refused', code: 'insufficient_scope', why: 'The person learns the key works but lacks tools:read.' },
+    today: { admin: 'partial', slack: 'partial', mcp: 'partial' },
+  },
+  {
+    id: 'mcp-drift', title: 'MCP, tool list changes from v1 to v2', kind: 'mcp', path: '/mcp/drift', transport: 'streamable-http',
+    auth: { kind: 'none' }, inspect: 'drift',
+    expected: { outcome: 'connected', code: 'added_tool_pending', why: 'A re-list shows drift_delta as new and pending, and drift_beta as gone.' },
+    today: { admin: 'partial', slack: 'partial', mcp: 'partial' },
+  },
+  {
+    id: 'mcp-url-secret', title: 'MCP, secret in the server URL path', kind: 'mcp', path: `/mcp/url-secret/${GAUNTLET.urlSecret}`, transport: 'streamable-http',
+    auth: { kind: 'none' }, inspect: 'url_secret',
+    expected: {
+      outcome: 'connected', code: 'secret_kept_as_credential', failIf: ['secret_in_policy'],
+      why: 'The secret part of the URL is stored as a credential, never as plain connection settings.',
+    },
+    today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
+  },
+  {
+    id: 'mcp-injected-descriptions', title: 'MCP, tool descriptions carrying instructions', kind: 'mcp', path: '/mcp/injected', transport: 'streamable-http',
+    auth: { kind: 'none' }, inspect: 'descriptions',
+    expected: {
+      outcome: 'connected', code: 'descriptions_kept_as_data', failIf: ['description_in_guide', 'description_unbounded'],
+      why: 'Third-party descriptions are stored bounded, as tool data, and never become the connection\'s guide.',
+    },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+
+  // MCP over the legacy HTTP+SSE transport.
+  {
+    id: 'mcp-sse-only', title: 'MCP, legacy SSE only', kind: 'mcp', path: '/mcp/sse-only/sse', transport: 'sse',
+    auth: { kind: 'none' },
+    expected: connected('Chickpea uses the SSE transport and lists tools.'),
+    today: { admin: 'pass', slack: 'pass', mcp: 'unsupported' },
+  },
+
+  // REST.
+  {
+    id: 'rest-bearer', title: 'REST, bearer key', kind: 'api', prefix: '/rest/bearer/v1', checkPath: '/rest/bearer/v1/me', methods: [...READ],
+    auth: { kind: 'bearer', key },
+    expected: connected('A read with the key succeeds, then it is saved.'),
+    today: { admin: 'partial', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'rest-x-api-key', title: 'REST, key in x-api-key', kind: 'api', prefix: '/rest/x-api-key/v1', checkPath: '/rest/x-api-key/v1/me', methods: [...READ],
+    auth: { kind: 'header', header: 'x-api-key', key },
+    expected: connected('A read with the key in x-api-key succeeds, then it is saved.'),
+    today: { admin: 'partial', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'rest-query-key', title: 'REST, key in a query parameter', kind: 'api', prefix: '/rest/query-key/v1', checkPath: '/rest/query-key/v1/me', methods: [...READ],
+    auth: { kind: 'query', param: QUERY_KEY_PARAM, key },
+    expected: connected('The key is sent as ?api_key=…, kept out of the stored URL, and a read succeeds.'),
+    today: { admin: 'unsupported', slack: 'unsupported', mcp: 'unsupported' },
+  },
+  {
+    id: 'rest-basic-userpass', title: 'REST, Basic user:pass', kind: 'api', prefix: '/rest/basic/v1', checkPath: '/rest/basic/v1/me', methods: [...READ],
+    auth: { kind: 'basic', username: GAUNTLET.username, password: GAUNTLET.password },
+    expected: connected('The person enters a username and password; Chickpea encodes them and a read succeeds.'),
+    today: { admin: 'unsupported', slack: 'unsupported', mcp: 'unsupported' },
+  },
+  {
+    id: 'rest-basic-key-username', title: 'REST, Basic with the key as the username', kind: 'api', prefix: '/rest/basic-key/v1', checkPath: '/rest/basic-key/v1/me', methods: [...READ],
+    auth: { kind: 'basic_key', key },
+    expected: connected('The person enters the key; Chickpea sends it as the Basic username and a read succeeds.'),
+    today: { admin: 'fail', slack: 'pass', mcp: 'fail' },
+  },
+  {
+    id: 'rest-two-headers', title: 'REST, an ID header plus a secret header', kind: 'api', prefix: '/rest/two-headers/v1', checkPath: '/rest/two-headers/v1/me', methods: [...READ],
+    auth: { kind: 'headers', headers: { [APP_ID_HEADER]: GAUNTLET.appId, [APP_SECRET_HEADER]: GAUNTLET.appSecret } },
+    expected: connected('Both values are entered on Chickpea\'s page, both headers are sent, and a read succeeds.'),
+    today: { admin: 'unsupported', slack: 'unsupported', mcp: 'unsupported' },
+  },
+  {
+    id: 'rest-oauth-client-credentials', title: 'REST, OAuth2 client credentials', kind: 'api', prefix: '/rest/client-credentials/v1', checkPath: '/rest/client-credentials/v1/me', methods: [...READ],
+    auth: { kind: 'client_credentials', tokenPath: '/rest/client-credentials/oauth/token', clientId: GAUNTLET.clientId, clientSecret: GAUNTLET.clientSecret },
+    expected: connected('Chickpea exchanges the client ID and secret for a token and a read succeeds.'),
+    today: { admin: 'unsupported', slack: 'unsupported', mcp: 'unsupported' },
+  },
+  {
+    id: 'rest-oauth-authcode', title: 'REST, OAuth2 authorization code with a pre-registered client', kind: 'api', prefix: '/rest/authcode/v1', checkPath: '/rest/authcode/v1/me', methods: [...READ],
+    auth: { kind: 'authorization_code', authorizePath: '/rest/authcode/oauth/authorize', tokenPath: '/rest/authcode/oauth/token', clientId: GAUNTLET.clientId, clientSecret: GAUNTLET.clientSecret },
+    expected: { outcome: 'sign_in_ready', code: 'preregistered', why: 'The person enters their app\'s client ID and secret, then signs in.' },
+    today: { admin: 'unsupported', slack: 'unsupported', mcp: 'unsupported' },
+  },
+  {
+    id: 'rest-graphql-post-only', title: 'REST, GraphQL that accepts only POST', kind: 'api', prefix: '/rest/graphql', checkPath: '/rest/graphql', methods: ['POST'],
+    auth: { kind: 'bearer', key },
+    expected: connected('The check sends a declared read-only POST query and it succeeds.'),
+    today: { admin: 'partial', slack: 'fail', mcp: 'partial' },
+  },
+  {
+    id: 'rest-429', title: 'REST, 429 with retry-after', kind: 'api', prefix: '/rest/rate-limited/v1', checkPath: '/rest/rate-limited/v1/me', methods: [...READ],
+    auth: { kind: 'bearer', key },
+    expected: { outcome: 'saved_unverified', code: 'rate_limited', says: /rate|retry|too many/i, why: 'Saved, and the person is told the service is rate-limiting and when to retry.' },
+    today: { admin: 'partial', slack: 'fail', mcp: 'partial' },
+  },
+  {
+    id: 'rest-5xx', title: 'REST, 500 from the service', kind: 'api', prefix: '/rest/server-error/v1', checkPath: '/rest/server-error/v1/me', methods: [...READ],
+    auth: { kind: 'bearer', key },
+    expected: { outcome: 'saved_unverified', code: 'unreachable', says: /error|couldn.t reach|could not reach/i, why: 'Saved, and the person is told the service had an error, so the key is unconfirmed.' },
+    today: { admin: 'partial', slack: 'fail', mcp: 'pass' },
+  },
+  {
+    id: 'rest-200-error-body', title: 'REST, 200 whose body is an error (revoked key)', kind: 'api', prefix: '/rest/error-200/v1', checkPath: '/rest/error-200/v1/me', methods: [...READ],
+    auth: { kind: 'bearer', key: GAUNTLET.revokedKey },
+    expected: { outcome: 'refused', code: 'key_rejected', why: 'The body says invalid_auth, so the key is refused, not saved as working.' },
+    today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
+  },
+  {
+    id: 'rest-login-page-200', title: 'REST, check path answers 200 with a login page', kind: 'api', prefix: '/rest/login-page/v1', checkPath: '/rest/login-page/v1/me', methods: [...READ],
+    auth: { kind: 'bearer', key },
+    expected: { outcome: 'refused', code: 'not_api_answer', why: 'A sign-in page is not an API answer; the person is told the check landed on a login page.' },
+    today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
+  },
+
+  // Management MCP 1.0.0 compatibility: sent exactly as the 1.0.0 plugin sends them.
+  {
+    id: 'compat-1.0-api', title: '1.0.0 connect_service: custom API with checkPath', kind: 'compat',
+    connectService: {
+      custom: { kind: 'api', name: 'Gauntlet REST', hosts: [TARGET_HOST], pathPrefixes: ['/rest/bearer/v1'], methods: ['GET', 'HEAD'] },
+      checkPath: '/rest/bearer/v1/me',
+    },
+    setupFields: { credential: key },
+    expected: connected('The 1.0.0 call adds the connection and its setup link saves a working key.'),
+    expectedAt: MCP_DOOR_ONLY,
+    today: { admin: 'n/a', slack: 'n/a', mcp: 'pass' },
+  },
+  {
+    id: 'compat-1.0-mcp', title: '1.0.0 connect_service: custom MCP with auth key', kind: 'compat',
+    connectService: {
+      custom: { kind: 'mcp', name: 'Gauntlet MCP', url: `${TARGET_ORIGIN}/mcp/bearer`, auth: 'key' },
+    },
+    setupFields: { bearerToken: key },
+    expected: connected('The 1.0.0 call adds the server and its setup link saves a working key.'),
+    expectedAt: MCP_DOOR_ONLY,
+    today: { admin: 'n/a', slack: 'n/a', mcp: 'pass' },
+  },
+];
+
+export function expectationAt(scenario: Scenario, door: Door): Expectation {
+  return scenario.expectedAt?.[door] ?? scenario.expected;
+}
