@@ -4914,6 +4914,13 @@ export class WorkspaceManagementService {
         'addScopes takes the one to five scope names the refusal named, exactly as the server wrote them.',
       );
     }
+    // Only a working sign-in is kept in use while the person signs in again; any other needs a plain reconnect.
+    if (account.lifecycle !== 'ready') {
+      throw new ManagementError(
+        'invalid_request',
+        `${account.label} isn't working right now, so it needs a full sign-in first: ask for one with request_setup, without addScopes.`,
+      );
+    }
     if (configuredMcpOAuthClientDescriptor(policy.url) || policy.presetId !== undefined) {
       throw new ManagementError(
         'invalid_request',

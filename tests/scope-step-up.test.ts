@@ -17,6 +17,7 @@ import {
   STEP_UP_OFFER_WINDOW_MS,
   claimStepUpOffer,
   insufficientScopeRefusal,
+  stepUpOffers,
 } from '../src/connections/scope-step-up.ts';
 import { classifyManagementOperation } from '../src/management/policy.ts';
 import { mcpSignInScope } from '../src/management/setup-routes.ts';
@@ -44,31 +45,31 @@ test('only an insufficient_scope challenge names missing scopes, and only scope 
 });
 
 test('a sign-in refused for a scope gets a note naming it, with the step-up request to make', () => {
-  const note = insufficientScopeRefusal(CHALLENGE, CALL, new Map(), 1_000)!;
+  const note = insufficientScopeRefusal(CHALLENGE, CALL, stepUpOffers(), 1_000)!;
   assert.match(note, /"Trackly" needs one more permission for create_issue: issues:write\./);
   assert.match(note, /request_setup for MCP connection connection_trackly and addScopes \["issues:write"\]/);
   assert.match(note, /call create_issue again then, not before/);
   // The server's own words never reach the turn.
   assert.doesNotMatch(note, /resource_metadata|trackly\.example/);
-  assert.equal(insufficientScopeRefusal('Bearer error="invalid_token"', CALL, new Map()), undefined);
+  assert.equal(insufficientScopeRefusal('Bearer error="invalid_token"', CALL, stepUpOffers()), undefined);
 });
 
 test('one offer per scope set per conversation and window: a repeat says it was offered', () => {
-  const offers = new Map<string, number>();
+  const offers = stepUpOffers();
   const first = insufficientScopeRefusal(CHALLENGE, CALL, offers, 1_000)!;
   const again = insufficientScopeRefusal(CHALLENGE, CALL, offers, 2_000)!;
   assert.match(first, /addScopes/);
   assert.match(again, /offered in this conversation moments ago: don't make another unless the person says they declined it/);
   assert.doesNotMatch(again, /Post the link/);
   // Another conversation's offers are its own.
-  assert.match(insufficientScopeRefusal(CHALLENGE, CALL, new Map(), 2_000)!, /addScopes/);
+  assert.match(insufficientScopeRefusal(CHALLENGE, CALL, stepUpOffers(), 2_000)!, /addScopes/);
   // Another scope set is a new offer; the same one is offered again after the window.
   assert.equal(claimStepUpOffer(offers, ['issues:read'], 3_000), 'offer');
   assert.equal(claimStepUpOffer(offers, ['issues:write'], 1_000 + STEP_UP_OFFER_WINDOW_MS), 'offer');
 });
 
 test('a server naming a new scope on every refusal gets at most three offers a window from one conversation', () => {
-  const offers = new Map<string, number>();
+  const offers = stepUpOffers();
   const notes = ['a:1', 'a:2', 'a:3', 'a:4'].map((scope) =>
     insufficientScopeRefusal(`Bearer error="insufficient_scope", scope="${scope}"`, CALL, offers, 1_000)!);
   assert.equal(notes.filter((note) => /addScopes \[/.test(note)).length, STEP_UP_OFFERS_PER_WINDOW);
@@ -77,17 +78,25 @@ test('a server naming a new scope on every refusal gets at most three offers a w
   assert.equal(claimStepUpOffer(offers, ['a:4'], 1_000 + STEP_UP_OFFER_WINDOW_MS), 'offer');
 });
 
+test('a new sign-in token forgets which scopes were offered, but not how many offers were made', () => {
+  const offers = stepUpOffers();
+  for (const scope of ['a:1', 'a:2', 'a:3']) assert.equal(claimStepUpOffer(offers, [scope], 1_000), 'offer');
+  offers.scopes.clear();
+  assert.equal(claimStepUpOffer(offers, ['a:1'], 2_000), 'capped');
+  assert.equal(claimStepUpOffer(offers, ['a:9'], 2_000), 'capped');
+});
+
 test('a key, or a refusal naming no scope, gets no step-up link', () => {
-  const key = insufficientScopeRefusal(CHALLENGE, { ...CALL, credential: 'key' as const }, new Map())!;
+  const key = insufficientScopeRefusal(CHALLENGE, { ...CALL, credential: 'key' as const }, stepUpOffers())!;
   assert.match(key, /its key is missing a permission: issues:write/);
   assert.match(key, /Signing in can't add a permission to a key/);
   assert.doesNotMatch(key, /addScopes/);
   for (const credential of ['none', 'reviewed_sign_in'] as const) {
-    const other = insufficientScopeRefusal(CHALLENGE, { ...CALL, credential }, new Map())!;
+    const other = insufficientScopeRefusal(CHALLENGE, { ...CALL, credential }, stepUpOffers())!;
     assert.match(other, /can't add/);
     assert.doesNotMatch(other, /addScopes|request_setup/);
   }
-  const unnamed = insufficientScopeRefusal('Bearer error="insufficient_scope"', CALL, new Map())!;
+  const unnamed = insufficientScopeRefusal('Bearer error="insufficient_scope"', CALL, stepUpOffers())!;
   assert.match(unnamed, /a permission the server did not name/);
   assert.doesNotMatch(unnamed, /addScopes \[/);
 });
@@ -181,11 +190,14 @@ function preparedMcpExecutor(tool: ToolDefinition): (args: unknown) => Promise<s
   return (args) => adapter.execute(args);
 }
 
-/** An OAuth MCP account whose server answers tools/call with `refusal`. */
+let tokenSaver: ((accessToken: string) => Promise<void>) | undefined;
+
+/** An OAuth MCP account whose server answers tools/call with `refusal`. `between` runs after each call. */
 async function refusedToolCall(
   t: TestContext,
   refusal: { status: number; wwwAuthenticate?: string },
   calls = 1,
+  between?: (call: number) => Promise<void>,
 ): Promise<{ errors: unknown[]; reported: string[] }> {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-scope-step-up-'));
   try {
@@ -203,13 +215,15 @@ async function refusedToolCall(
       t.mock.method(identity, 'resolveSlackIdentity', async () => ({ user: { id: 'user' }, membership: { id: 'member' }, binding: { membershipId: 'member' } }));
       t.mock.method(config, 'listConnectionAccounts', async () => [account]);
       t.mock.method(config, 'listAgentConnectionBindings', async () => [binding]);
-      await getSettingsStore().setSetting(mcpOAuthSettingKeys(connectionAccountOAuthRef(account.id))[2], JSON.stringify({
+      const saveToken = (accessToken: string) => getSettingsStore().setSetting(mcpOAuthSettingKeys(connectionAccountOAuthRef(account.id))[2], JSON.stringify({
         serverUrl: policy.url, authorizationServerUrl: 'https://auth.example',
         metadata: { issuer: 'https://auth.example', authorization_endpoint: 'https://auth.example/a', token_endpoint: 'https://auth.example/t', response_types_supported: ['code'] },
         resource: policy.url, clientInformation: { client_id: 'client' },
-        tokens: { access_token: 'narrow-token', token_type: 'Bearer', expires_in: 3600 },
+        tokens: { access_token: accessToken, token_type: 'Bearer', expires_in: 3600 },
         obtainedAt: Date.now(),
       }));
+      await saveToken('narrow-token');
+      tokenSaver = saveToken;
       const reported: string[] = [];
       const server = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const request = new Request(input, init);
@@ -244,6 +258,7 @@ async function refusedToolCall(
         const execute = preparedMcpExecutor(connection.tools[0]!);
         for (let call = 0; call < calls; call += 1) {
           errors.push(await execute({}).then(() => undefined, (error: unknown) => error));
+          await between?.(call);
         }
       } finally {
         await connection.close();
@@ -266,6 +281,13 @@ test('a tool call refused for a scope turns nothing off: the turn reads the step
   assert.ok(errors[1] instanceof McpInsufficientScopeError);
   assert.match((errors[1] as Error).message, /offered in this conversation moments ago: don't make another unless/);
   assert.deepEqual(reported, [], 'a missing scope is never reported as a rejected credential');
+});
+
+test('after the sign-in\'s token changes, the same refusal offers a link again', async (t) => {
+  const { errors } = await refusedToolCall(t, { status: 403, wwwAuthenticate: CHALLENGE }, 2, async () => {
+    await tokenSaver!('stepped-up-token');
+  });
+  assert.match((errors[1] as Error).message, /addScopes \["issues:write"\]; it makes a link/);
 });
 
 test('any other 403 to a tool call keeps its usual path', async (t) => {

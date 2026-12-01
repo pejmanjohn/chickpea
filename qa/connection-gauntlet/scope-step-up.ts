@@ -10,7 +10,7 @@
  */
 import { connectionAccountOAuthRef } from '../../src/config/api-oauth.ts';
 import { resolveMcpOAuthAccessToken } from '../../src/config/mcp-oauth.ts';
-import { insufficientScopeRefusal } from '../../src/connections/scope-step-up.ts';
+import { insufficientScopeRefusal, stepUpOffers } from '../../src/connections/scope-step-up.ts';
 import type { ManagementApplyResult } from '../../src/management/types.ts';
 import type { Cell, DoorContext } from './doors.ts';
 import { AGENT_ID, TARGET_ORIGIN, declineThrough, signInThrough, type DoorFixture } from './harness.ts';
@@ -39,7 +39,7 @@ export async function scopeStepUp(door: Door, scenario: McpScenario, { f }: Door
   if (refused.status !== 403) return { outcome: 'refused', code: `write_answered_${refused.status}`, sentence: '(The write was not refused.)' };
   const note = insufficientScopeRefusal(refused.wwwAuthenticate, {
     connectionId: account.id, label: name, tool: 'scoped_write', credential: 'sign_in',
-  }, new Map());
+  }, stepUpOffers());
   if (!note) return { outcome: 'refused', code: 'no_note', sentence: '(The 403 gave the turn no note.)' };
   const addScopes = /addScopes (\[[^\]]*\])/.exec(note)?.[1];
   if (!addScopes) return { outcome: 'refused', code: 'no_add_scopes', sentence: note };

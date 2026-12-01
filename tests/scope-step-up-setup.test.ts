@@ -49,8 +49,15 @@ async function withConnection(
   }
 }
 
+/** The connection's first sign-in, finished, so it is ready. */
+async function signIn(f: DoorFixture, connectionId: string): Promise<void> {
+  const first = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId });
+  assert.equal((await signInThrough(f, first.outcome!.setupUrl!)).kind, 'connected');
+}
+
 test('a step-up link asks for the connection\'s scope plus the ones added, and leaves the policy as it was', async () => {
   await withConnection({ url: `${TARGET_ORIGIN}/mcp/oauth-scoped`, authMode: 'oauth', oauthScope: 'notes:read' }, async (f, connectionId) => {
+    await signIn(f, connectionId);
     const { outcome, setup } = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:write'] });
     assert.equal(outcome?.disposition, 'setup_required', JSON.stringify(outcome));
     assert.equal(setup?.action, 'mcp_oauth');
@@ -58,9 +65,10 @@ test('a step-up link asks for the connection\'s scope plus the ones added, and l
     const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === connectionId);
     assert.equal(account?.policy.kind === 'mcp' ? account.policy.oauthScope : undefined, 'notes:read');
 
-    // Without addScopes the link asks for the connection's own scope, as before.
+    // Without addScopes, re-signing a working connection replaces it outright, which Slack still leaves to Admin.
     const plain = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId });
-    assert.deepEqual(plain.setup?.scopes, ['notes:read']);
+    assert.equal(plain.setup, undefined);
+    assert.equal(plain.outcome?.code, 'credential_replacement');
   });
 });
 
@@ -83,6 +91,7 @@ test('a step-up is refused for a key and for scope names a server could not have
 
 test('a step-up that adds nothing to the connection\'s own scope is refused: it would be a plain reconnect', async () => {
   await withConnection({ url: `${TARGET_ORIGIN}/mcp/oauth-scoped`, authMode: 'oauth', oauthScope: 'notes:read notes:write' }, async (f, connectionId) => {
+    await signIn(f, connectionId);
     const refused = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:write'] });
     assert.equal(refused.setup, undefined);
     assert.match(JSON.stringify(refused.outcome ?? refused.error), /already asks for notes:write, so signing in again would add nothing/);
@@ -162,5 +171,38 @@ test('a step-up finished after a newer sign-in landed changes nothing', async ()
     await started.finish();
     assert.equal(await f.settings.getSetting(tokenKey), landed, 'the newer sign-in is still the stored one');
     assert.equal((await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === connectionId)?.lifecycle, 'ready');
+  });
+});
+
+test('a step-up on a connection that isn\'t working is refused: it needs a full sign-in, which Slack reviews', async () => {
+  await withConnection({ url: `${TARGET_ORIGIN}/mcp/oauth-scoped`, authMode: 'oauth' }, async (f, connectionId) => {
+    const refused = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:write'] });
+    assert.equal(refused.setup, undefined);
+    assert.match(JSON.stringify(refused.outcome ?? refused.error), /isn't working right now, so it needs a full sign-in first/);
+  });
+});
+
+test('a step-up that fails after a renewal replaced its tokens keeps the renewal and deletes nothing', async () => {
+  await withConnection({ url: `${TARGET_ORIGIN}/mcp/oauth-scoped`, authMode: 'oauth' }, async (f, connectionId) => {
+    await signIn(f, connectionId);
+    const tokenKey = mcpOAuthSettingKeys(connectionAccountOAuthRef(connectionId))[2];
+    const stepUp = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:broken'] });
+    // While Chickpea checks the new sign-in, a renewal rewrites the token record.
+    const renewed = JSON.stringify({ ...JSON.parse((await f.settings.getSetting(tokenKey))!), obtainedAt: 7 });
+    const network = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method === 'POST' && /broken/.test(request.headers.get('authorization') ?? '')) {
+        const body = await request.clone().text();
+        if (body.includes('tools/list')) await f.settings.setSetting(tokenKey, renewed);
+      }
+      return network(request);
+    }) as typeof fetch;
+    try {
+      assert.equal((await signInThrough(f, stepUp.outcome!.setupUrl!)).kind, 'refused');
+    } finally {
+      globalThis.fetch = network;
+    }
+    assert.equal(await f.settings.getSetting(tokenKey), renewed, 'the renewal stays: nothing was put back over it, and nothing deleted');
   });
 });

@@ -25,7 +25,7 @@ export type StepUpOffer = 'offer' | 'repeat' | 'capped';
 export function insufficientScopeRefusal(
   wwwAuthenticate: string | undefined,
   call: Omit<InsufficientScopeCall, 'scopes'>,
-  offers: Map<string, number>,
+  offers: StepUpOffers,
   now = Date.now(),
 ): string | undefined {
   const challenge = insufficientScopeChallenge(wwwAuthenticate);
@@ -56,24 +56,41 @@ export interface InsufficientScopeCall {
 }
 
 /**
- * Whether this refusal makes the offer. `offers` belongs to one
- * conversation's connection, so another conversation's offer never silences
- * this one. The same scopes are offered once per window, and at most
- * STEP_UP_OFFERS_PER_WINDOW scope sets are, so a server that names a new
- * scope on every refusal can't drive a link per call.
+ * One conversation's offers for one connection: the scope sets offered, which
+ * a new sign-in token forgets, and every offer's time, which it doesn't, so
+ * renewals can't reopen the cap.
+ */
+export interface StepUpOffers {
+  scopes: Map<string, number>;
+  times: number[];
+}
+
+export function stepUpOffers(): StepUpOffers {
+  return { scopes: new Map(), times: [] };
+}
+
+/**
+ * Whether this refusal makes the offer. The offers belong to one
+ * conversation's connection, so another conversation's never silence this
+ * one. The same scopes are offered once per window, and at most
+ * STEP_UP_OFFERS_PER_WINDOW offers are made in a window, so a server that
+ * names a new scope on every refusal, or renews its tokens on every call,
+ * can't drive a link per call.
  */
 export function claimStepUpOffer(
-  offers: Map<string, number>,
+  offers: StepUpOffers,
   scopes: readonly string[],
   now = Date.now(),
 ): StepUpOffer {
-  for (const [key, at] of offers) {
-    if (now - at >= STEP_UP_OFFER_WINDOW_MS) offers.delete(key);
+  for (const [key, at] of offers.scopes) {
+    if (now - at >= STEP_UP_OFFER_WINDOW_MS) offers.scopes.delete(key);
   }
+  offers.times = offers.times.filter((at) => now - at < STEP_UP_OFFER_WINDOW_MS);
   const key = [...new Set(scopes)].sort().join(' ');
-  if (offers.has(key)) return 'repeat';
-  if (offers.size >= STEP_UP_OFFERS_PER_WINDOW) return 'capped';
-  offers.set(key, now);
+  if (offers.scopes.has(key)) return 'repeat';
+  if (offers.times.length >= STEP_UP_OFFERS_PER_WINDOW) return 'capped';
+  offers.scopes.set(key, now);
+  offers.times.push(now);
   return 'offer';
 }
 

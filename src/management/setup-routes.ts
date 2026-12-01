@@ -1368,13 +1368,13 @@ async function completeManagementMcpOAuthCallback(
     }
     const completed = await (options.completeMcpOAuth ?? completeMcpOAuthAuthorization)(
       { code, state, ...(iss !== undefined ? { iss } : {}) },
-      mcpOAuthDependencies(dependencies, true),
+      {
+        ...mcpOAuthDependencies(dependencies, true),
+        // This attempt's own record, so a failure from here on puts the earlier sign-in back.
+        ...(kept ? { onTokensPublished: (_ref: McpSecretRef, record: string) => { kept!.replacedBy = record; } } : {}),
+      },
     );
     completedMcpOAuthRef = completed.ref;
-    if (kept) {
-      const replacedBy = await readMcpOAuthTokenRecord(kept.ref, dependencies.settings);
-      if (replacedBy !== undefined) kept.replacedBy = replacedBy;
-    }
     const result = await verifyMcpConnection(
       setup,
       dependencies,
@@ -1407,13 +1407,15 @@ async function completeManagementMcpOAuthCallback(
     return c.redirect(`/setup/${encodeURIComponent(setupId)}`, 303);
   } catch (error) {
     // A step-up that replaced its sign-in and then failed puts the earlier one back, so it changed nothing.
-    const restored = !verified && kept?.replacedBy !== undefined &&
+    if (!verified && kept?.replacedBy !== undefined) {
       await restoreMcpOAuthTokenRecord(kept.ref, dependencies.settings, kept.previous, kept.replacedBy).catch(() => false);
+    }
     if (error instanceof McpOAuthError && error.code === 'oauth_attempt_superseded') {
       return c.redirect(`/setup/${encodeURIComponent(setupId)}?status=superseded`, 303);
     }
     if (error instanceof McpOAuthError && error.code === 'authorization_expired') {
-      if (completedMcpOAuthRef && !restored) {
+      // A step-up never deletes: what it can't put back is a renewal of its own grant, still in use.
+      if (completedMcpOAuthRef && !kept) {
         await invalidateMcpOAuthAuthorization(
           completedMcpOAuthRef,
           dependencies.settings,
@@ -1422,7 +1424,7 @@ async function completeManagementMcpOAuthCallback(
       return genericDenied(c);
     }
     if (error instanceof AuthorizationError) {
-      if (completedMcpOAuthRef && !restored) {
+      if (completedMcpOAuthRef && !kept) {
         await invalidateMcpOAuthAuthorization(
           completedMcpOAuthRef,
           dependencies.settings,

@@ -185,6 +185,11 @@ export interface McpOAuthDependencies {
     expectedConnectionRevision?: number,
   ) => void | Promise<void>;
   refreshTelemetry?: OAuthRefreshTelemetry;
+  /**
+   * Completion published this sign-in's token record, exactly as stored, so
+   * a step-up that fails after it can put the earlier one back.
+   */
+  onTokensPublished?: (ref: McpSecretRef, record: string) => void;
   /** A check's resolve: an unusable credential throws, but is neither deleted nor reported. */
   keepUnusableAuthorization?: true;
   onAuthorizationCancelled?: (
@@ -631,6 +636,7 @@ export async function completeMcpOAuthAuthorization(
       unavailable: () =>
         new McpOAuthError('oauth_unavailable', 'Could not publish OAuth credentials'),
     });
+    dependencies.onTokensPublished?.(ref, JSON.stringify(bundle));
 
     try {
       await requireConfiguredClientGeneration(
