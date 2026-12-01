@@ -1,6 +1,7 @@
 import type { Transport } from '@modelcontextprotocol/server';
 
 import { envValue } from '../../config/env-value.ts';
+import type { McpReadMarks } from '../../config/mcp-tool-policy.ts';
 import type { PlatformEnv } from '../../config/state-backend.ts';
 import type { CardName } from '../../mcp-cards/published.ts';
 
@@ -46,6 +47,17 @@ export const NEXT_SURFACE_CLIENT_IDS: ReadonlySet<string> = new Set([
   'https://claude.ai/oauth/mcp-oauth-client-metadata',
   'https://claude.ai/oauth/claude-code-client-metadata',
 ]);
+
+/**
+ * Which marks make an MCP tool a read for a practice run started from a
+ * surface. Next counts a server's read-only hint where no person marked the
+ * tool; the frozen surface describes a practice run that uses a person's
+ * marks only (get_service's `practice`, get_agent's `readTools`), so its runs
+ * keep to those.
+ */
+export function practiceReadMarks(surface: McpSurface): McpReadMarks {
+  return surface === 'next' ? 'person_or_server' : 'person';
+}
 
 /** The surface one client gets from a deployment that serves `deployment`. */
 export function clientSurface(deployment: McpSurface, clientId: string): McpSurface {

@@ -26,7 +26,7 @@ import { slackTenantInstructions } from '../../agents/shared-prefix-layout.ts';
 import { canManageOwnedResource } from '../../auth/permissions.ts';
 import { installationOwnershipOf } from '../../config/installation-scope.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
-import { mcpServerSaysWrites, mcpToolDeclaredRead } from '../../config/mcp-tool-policy.ts';
+import { mcpServerSaysWrites, mcpToolDeclaredRead, type McpReadMarks } from '../../config/mcp-tool-policy.ts';
 import { resolveModelCredentialAttribution } from '../../config/model-credential-refs.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../../connections/catalog/index.ts';
 import { CONNECTION_REQUEST_TOOL_NAME } from '../../connections/request-tool.ts';
@@ -48,6 +48,7 @@ import { admissionChecks, agentAdminFix, modelChecks } from './check.ts';
 import { fail, fiveZeroCode, guideFirst, McpToolFailure, versionToken, type McpErrorFix } from './conventions.ts';
 import { agentConnectionsOf, when, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
+import { practiceReadMarks, type McpSurface } from './surface.ts';
 
 type PracticeOutput = z.infer<typeof schemas.practiceRunOutput>;
 type ListOutput = z.infer<typeof schemas.listPracticeRunsOutput>;
@@ -98,8 +99,9 @@ export async function practiceAgent(
   deps: FiveZeroDeps,
   input: z.infer<typeof schemas.practiceAgentInput>,
   timing: TestRunTiming = REAL_TIME,
+  surface: McpSurface = 'next',
 ): Promise<PracticeOutput> {
-  return practiceResult(await ask(deps, input, timing));
+  return practiceResult(await ask(deps, input, timing, practiceReadMarks(surface)));
 }
 
 /**
@@ -175,6 +177,7 @@ async function ask(
   deps: FiveZeroDeps,
   input: { agentId: string; question?: string | undefined; practiceId?: string | undefined; idempotencyKey?: string | undefined },
   timing: TestRunTiming,
+  marks: McpReadMarks,
 ): Promise<Asked> {
   const until = timing.now() + PRACTICE_RETURNS_BY_MS;
   const [store, reading] = await Promise.all([testRunStore(deps), readPracticedAgent(deps, input.agentId)]);
@@ -204,7 +207,7 @@ async function ask(
   if (model?.status === 'failing') {
     fail('model_unavailable', `${agent.name} can't run right now. ${model.plain ?? model.detail}`, model.fix ? { fix: model.fix } : {});
   }
-  const request = await resolvePracticeRun(deps, reading, resolved, {
+  const request = await resolvePracticeRun(deps, reading, resolved, marks, {
     ...asked,
     question,
     idempotencyKey: input.idempotencyKey ?? `minted_${token(20)}`,
@@ -329,6 +332,7 @@ async function resolvePracticeRun(
   deps: FiveZeroDeps,
   reading: AgentAdmissionReading,
   resolved: Awaited<ReturnType<typeof resolveAgentModel>>,
+  marks: McpReadMarks,
   asked: {
     question: string;
     questionDigest: string;
@@ -368,7 +372,7 @@ async function resolvePracticeRun(
       : agentAdminFix(deps, reading, 'Finish its setup in Admin');
     fail('needs_setup', `Finish setting up ${service} first, then try again.`, fix ? { fix } : {});
   }
-  const untestable = untestableConnections(parts.connections);
+  const untestable = untestableConnections(parts.connections, marks);
   const fixes: PracticeFix[] = [];
   const leftOut: PracticeLeftOut[] = [];
   for (const connection of untestable) {
@@ -389,7 +393,7 @@ async function resolvePracticeRun(
     ...(installation ? { installation } : {}),
     instructions: slackTenantInstructions(admitted),
     memoryEpoch: Math.max(1, (memory?.revision ?? 0) + 1),
-  });
+  }, marks);
   const askedAt = Date.now();
   const initialData: TestTurnInitialData = {
     runtimePlan: plan,
@@ -420,7 +424,7 @@ async function resolvePracticeRun(
           place: 'dm' as const,
         },
         ...(untestable.length > 0 ? { partial: true as const } : {}),
-        off: practiceOff(parts, untestable),
+        off: practiceOff(parts, untestable, marks),
         ...(leftOut.length > 0 ? { leftOut: leftOut.slice(0, OFF_LINES) } : {}),
         available: practiceAvailable(plan),
         ...(fixes.length > 0 ? { fixes } : {}),
@@ -470,7 +474,7 @@ function stableJson(value: unknown): string {
  * Slack's own tools, memory writes, coding and the browser, a connection
  * left out, and each connection's tools that change things.
  */
-function practiceOff(parts: AgentRunPlanParts, untestable: readonly EffectiveConnectionAccount[]): string[] {
+function practiceOff(parts: AgentRunPlanParts, untestable: readonly EffectiveConnectionAccount[], marks: McpReadMarks): string[] {
   const lines = ['Posting, files and images in Slack', 'Reading Slack', 'Saving to memory'];
   if (parts.assignment.agent.repositories.length > 0) lines.push('Coding workspaces');
   if (parts.websiteLogins.length > 0) lines.push('The browser and website logins');
@@ -480,7 +484,7 @@ function practiceOff(parts: AgentRunPlanParts, untestable: readonly EffectiveCon
     if (untestable.includes(connection)) {
       lines.push(leftOutLine(name));
     } else if (policy.kind === 'mcp') {
-      const writes = policy.allowedTools.filter((tool) => !mcpToolDeclaredRead(policy, tool));
+      const writes = policy.allowedTools.filter((tool) => !mcpToolDeclaredRead(policy, tool, marks));
       if (writes.length > 0) lines.push(`${name}: ${writes.join(', ')} (not marked as a read)`);
     } else if (policy.kind === 'managed') {
       const writes = policy.allowedCapabilities.filter((id) => MANAGED_CONNECTOR_CATALOG.capability(id)?.effect !== 'read');

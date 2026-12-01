@@ -92,7 +92,7 @@ export const SETUP_STATUS_MAX_WAIT_SECONDS = 25;
 export const getSetupStatusInput = z.strictObject({
   ...getSetupStatusShape,
   waitSeconds: z.number().int().min(0).max(SETUP_STATUS_MAX_WAIT_SECONDS).optional()
-    .describe(`Up to ${SETUP_STATUS_MAX_WAIT_SECONDS}: wait this long for the link to change, such as the person finishing, and answer as soon as it does. Omit or 0 answers at once.`),
+    .describe(`Up to ${SETUP_STATUS_MAX_WAIT_SECONDS}: wait this long for the link to change, such as the person finishing, and answer as soon as it does. A failed link waits too, for the person to try again; a done, cancelled or expired one answers at once. Omit or 0 answers at once.`),
 });
 /** As the frozen surface takes it: no waitSeconds. */
 export const getSetupStatusInputFrozen = z.strictObject(getSetupStatusShape);
@@ -424,8 +424,8 @@ function updateConnection<Changes extends z.ZodRawShape>(changes: Changes) {
 }
 export const updateConnectionInput = updateConnection({
   ...zConnectionChanges,
-  oauthScope: zOAuthScope.optional()
-    .describe('MCP that signs in only: the OAuth scopes its sign-in asks for, separated by spaces. A change signs it out; the result links to sign in again.'),
+  oauthScope: zOAuthScope.nullable().optional()
+    .describe('MCP that signs in only: the OAuth scopes its sign-in asks for, separated by spaces; null for the server\'s default. A change signs it out; the result links to sign in again.'),
 });
 /** As the frozen surface takes it: no oauthScope. */
 export const updateConnectionInputFrozen = updateConnection(zConnectionChanges);

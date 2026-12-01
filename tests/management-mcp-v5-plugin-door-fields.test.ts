@@ -260,6 +260,10 @@ test('a wait never runs past waitSeconds, stops at the first change, and never w
   const instant = fakeClock();
   await getSetupStatus(none.deps, { setupToken: 'setup_scripted' }, instant.timing);
   assert.deepEqual([none.reads(), instant.elapsed()], [1, 0]);
+  const brief = scriptedSetup(['pending']);
+  const second = fakeClock();
+  await getSetupStatus(brief.deps, { setupToken: 'setup_scripted', waitSeconds: 1 }, second.timing);
+  assert.deepEqual([brief.reads(), second.elapsed()], [2, 1_000], 'a wait shorter than the poll still waits, and reads once more');
 });
 
 // Defect caught: get_agent hiding a server's other tools, an MCP key's header, an API's prefix or a sign-in's scope; or any of them on frozen.
@@ -313,8 +317,8 @@ test('get_agent names each custom connection\'s key header and prefix, a sign-in
 
   const frozen = await rows(FROZEN_MCP_SURFACE);
   assert.deepEqual(frozen.docs, {
-    url: 'https://docs.example/mcp', allowedTools: ['search', 'read_page', 'delete_page'], readTools: ['search'], writeTools: ['read_page'],
-  });
+    url: 'https://docs.example/mcp', allowedTools: ['search', 'read_page', 'delete_page'], writeTools: ['read_page'],
+  }, 'the frozen surface\'s readTools are a person\'s marks only, as its practice runs use');
   assert.deepEqual(frozen.reports.headerName, 'Authorization');
   for (const custom of Object.values(frozen)) {
     for (const field of ['headerValuePrefix', 'oauthScope', 'serverReadTools', 'availableTools', 'toolsTotal']) {
@@ -362,6 +366,10 @@ test('connect_service and update_connection take a sign-in\'s OAuth scope on nex
   errorOf(await as(FROZEN_MCP_SURFACE)('update_connection', {
     agentId: AGENT, connectionId: 'notes', version: await version(), changes: { oauthScope: 'notes:read' }, idempotencyKey: 'frozen',
   }), 'invalid_input');
+  structured(await call('update_connection', {
+    agentId: AGENT, connectionId: 'notes', version: await version(), changes: { oauthScope: null }, idempotencyKey: 'default',
+  }));
+  assert.equal(scope(await stored()), undefined, 'null goes back to the server\'s default scope');
 
   structured(await call('connect_service', {
     agentId: AGENT, custom: { kind: 'mcp', name: 'Docs', url: 'https://docs.example/mcp', auth: 'key' },
@@ -461,4 +469,14 @@ test('every name U1b adds to next is a watched next-only name', () => {
   for (const name of ['waitSeconds', 'oauthScope', 'availableTools', 'serverReadTools', 'toolsTotal']) {
     assert.ok(NEXT_ONLY_NAMES.includes(name), name);
   }
+});
+
+// Defect caught: the frozen surface describing person-only marks while its practice runs use a server's hints.
+test('the frozen surface keeps get_service\'s practice text to a person\'s marks, and next names the server\'s', async (t) => {
+  const { as } = await harness(t, 'practice-text');
+  const nextStep = async (surface: McpSurface) => structured(await as(surface)('get_service', { service: 'linear' })).nextStep as string;
+  assert.match(await nextStep('next'), /A practice run uses the ones its server says only read/);
+  const frozen = await nextStep(FROZEN_MCP_SURFACE);
+  assert.match(frozen, /a practice run leaves it out until update_connection marks the ones that only read with readTools/);
+  assert.doesNotMatch(frozen, /server says/);
 });

@@ -440,6 +440,13 @@ function changedEntry<T extends object>(
   };
 }
 
+/** An oauthScope changed to null: the connection's sign-in asks for the server's default scope again. */
+function scopeCleared(entry: SnapshotAgent['mcpServers'][number]): SnapshotAgent['mcpServers'][number] {
+  if ((entry as { oauthScope?: unknown }).oauthScope !== null) return entry;
+  const { oauthScope: _cleared, ...rest } = entry;
+  return rest;
+}
+
 /**
  * The MCP connection with the named tools marked as reads or writes, the
  * tool policy Admin's API and the Slack door declare; a tool not named keeps its mark
@@ -544,7 +551,7 @@ export async function updateConnection(
         ? { apiConnections: agent.apiConnections.map((entry) => entry === api ? changedEntry(entry, input.changes, API_CHANGES, 'API') : entry) }
         : {
             mcpServers: agent.mcpServers.map((entry) => entry === mcp
-              ? markedTools(entry, changedEntry(entry, input.changes, MCP_CHANGES, 'MCP', MCP_MARKS), input.changes,
+              ? markedTools(entry, scopeCleared(changedEntry(entry, input.changes, MCP_CHANGES, 'MCP', MCP_MARKS)), input.changes,
                 agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === entry.id)?.discoveredTools)
               : entry),
           };

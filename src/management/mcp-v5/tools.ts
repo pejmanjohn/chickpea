@@ -159,7 +159,7 @@ export const FIVE_ZERO_TOOLS = {
     cardCalls: true,
     text: async (output) => (await import('./skill-text.ts')).agentText(output),
     frozen: { output: { schema: schemas.getAgentOutputFrozen, from: frozenAgent } },
-    run: (deps, args) => reads.getAgent(deps, args),
+    run: (deps, args, call) => reads.getAgent(deps, args, call.surface),
   }),
   list_services: tool({
     title: 'List services',
@@ -174,7 +174,7 @@ export const FIVE_ZERO_TOOLS = {
     input: schemas.getServiceInput,
     output: schemas.getServiceOutput,
     text: async (output) => services.serviceText(output),
-    run: (deps, args) => services.getService(deps, args),
+    run: (deps, args, call) => services.getService(deps, args, call.surface),
   }),
   list_models: tool({
     title: 'List models',
@@ -287,7 +287,7 @@ export const FIVE_ZERO_TOOLS = {
     write: writeHints({ destructive: true, openWorld: true }),
     cardCalls: true,
     text: async (output) => (await import('./test-runs.ts')).practiceText(output),
-    run: async (deps, args) => (await import('./test-runs.ts')).practiceAgent(deps, args),
+    run: async (deps, args, call) => (await import('./test-runs.ts')).practiceAgent(deps, args, undefined, call.surface),
   }),
   get_practice_run: tool({
     title: 'Get a practice run',
@@ -663,25 +663,38 @@ export type FiveZeroToolName = keyof typeof FIVE_ZERO_TOOLS;
 
 type AgentOutput = z.output<typeof schemas.getAgentOutput>;
 
-/** get_agent as the frozen surface returns it: without what next added to each connection. */
+/**
+ * get_agent as the frozen surface returns it: without what next added to
+ * each connection. Its readTools are a person's marks only, the reads a
+ * practice run started there uses (surface.ts `practiceReadMarks`).
+ */
 function frozenAgent(agent: AgentOutput): Structured {
   return {
     ...agent,
     connections: agent.connections.map(({ custom, tools, ...connection }) => {
       const kept = { ...connection } as Structured;
       if (custom) {
-        const { headerValuePrefix: _prefix, oauthScope: _scope, serverReadTools: _server, availableTools: _available, toolsTotal: _total, ...frozen } = custom;
+        const { headerValuePrefix: _prefix, oauthScope: _scope, serverReadTools, availableTools: _available, toolsTotal: _total, ...frozen } = custom;
         // Next names an MCP server's key header too; the frozen surface named only an API's.
         const { headerName: _header, ...mcp } = frozen;
-        kept.custom = connection.kind === 'custom_mcp' ? mcp : frozen;
+        kept.custom = withPersonReads(connection.kind === 'custom_mcp' ? mcp : frozen, serverReadTools);
       }
       if (tools) {
-        const { serverReadTools: _server, ...frozen } = tools;
-        kept.tools = frozen;
+        const { serverReadTools, ...frozen } = tools;
+        kept.tools = withPersonReads(frozen, serverReadTools);
       }
       return kept;
     }),
   };
+}
+
+/** The marks, in their order, with the reads only a server's hint made left out of readTools. */
+function withPersonReads(marks: object, serverReads: readonly string[] = []): Structured {
+  return Object.fromEntries(Object.entries(marks).flatMap(([field, value]) => {
+    if (field !== 'readTools') return [[field, value]];
+    const person = (value as string[]).filter((tool) => !serverReads.includes(tool));
+    return person.length > 0 ? [[field, person]] : [];
+  }));
 }
 
 /** Its card carries the job on after the person's press: the result says so, for the card. */
