@@ -3,6 +3,9 @@ import { test } from 'node:test';
 import { ErrorCode, type WebClient } from '@slack/web-api';
 import { canonicalSlackReplyText } from '../src/slack/message-format.ts';
 import { deliverRoutineResult } from '../src/routines/delivery.ts';
+import { routineResultComponents } from '../src/routines/post-components.ts';
+import type { SlackStateStore } from '../src/slack/claim-store.ts';
+import { SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../src/slack/ui/display-tools.ts';
 import type { RoutineDefinition, RoutineRun, RoutineStore } from '../src/routines/types.ts';
 import type { RoutineRuntimeAccess } from '../src/routines/runtime.ts';
 import type { CompletedSlackArtifactReceipt, SlackArtifactReceipt } from '../src/slack/artifact-receipts.ts';
@@ -206,6 +209,25 @@ test('a definitive artifact post rejection records failure without another messa
   await assert.rejects(deliverRoutineResult(h.input, h.client));
   assert.equal(h.posts.length, 1);
   assert.deepEqual(h.transportCalls, []);
+});
+
+test('a post with files that Slack refuses for its content is never posted again without them', async () => {
+  const h = setup();
+  const chart = routineResultComponents({
+    [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [[{
+      kind: 'chart', spec: { title: 'Bookings', type: 'line', categories: ['Mon', 'Tue'], series: [{ name: 'GRE', values: [3, 5] }] },
+    }]],
+  })!;
+  h.options.postError = { code: ErrorCode.PlatformError, data: { error: 'invalid_blocks' } };
+  await assert.rejects(deliverRoutineResult({
+    ...h.input,
+    access: { ...h.input.access, actorSlackUserId: 'U12345678' },
+    components: { value: chart, state: () => ({}) as SlackStateStore },
+  }, h.client));
+  assert.equal(h.posts.length, 1, 'its text alone would drop the file links, so it is not sent in its place');
+  for (const file of h.completedFiles) assert.ok(String(h.posts[0]!.text).includes(`<${file.permalink}|${file.filename}>`));
+  assert.equal(h.records[0]!.outcome, 'unknown');
+  assert.equal(h.records[0]!.failureClass, 'delivery_unknown');
 });
 
 for (const response of [{ ok: true, channel: 'C12345678' }, { ok: true, channel: 'C87654321', ts: messageTs }]) {

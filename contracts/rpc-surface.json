@@ -7381,6 +7381,28 @@
         "owner": "string"
       }
     },
+    "DisplaySurfaceSpec": {
+      "union": [
+        {
+          "object": {
+            "cards": "#PresentCardsSpec",
+            "kind": "\"cards\""
+          }
+        },
+        {
+          "object": {
+            "chart": "#PresentChartSpec",
+            "kind": "\"chart\""
+          }
+        },
+        {
+          "object": {
+            "details": "#PresentDetailsSpec",
+            "kind": "\"details\""
+          }
+        }
+      ]
+    },
     "EffectiveConfigRevision": {
       "object": {
         "canonicalJson": "string",
@@ -15178,6 +15200,7 @@
             "string"
           ]
         },
+        "components?": "#RoutineResultComponentsV1",
         "message": "string",
         "status": {
           "union": [
@@ -15691,6 +15714,64 @@
         "\"slack_clone\"",
         "\"slack_request\""
       ]
+    },
+    "RoutineResultComponentsV1": {
+      "object": {
+        "display?": {
+          "array": "#DisplaySurfaceSpec"
+        },
+        "interactive?": {
+          "union": [
+            "#QuestionSurfaceSpec",
+            "#ActionsSurfaceSpec",
+            "#FormSurfaceSpec"
+          ]
+        },
+        "table?": {
+          "object": {
+            "caption": "string",
+            "columns": {
+              "array": {
+                "object": {
+                  "align?": {
+                    "union": [
+                      "\"center\"",
+                      "\"left\"",
+                      "\"right\""
+                    ]
+                  },
+                  "header": "string",
+                  "type?": {
+                    "union": [
+                      "\"number\"",
+                      "\"text\""
+                    ]
+                  },
+                  "wrap?": "boolean"
+                }
+              }
+            },
+            "pageSize?": "number",
+            "presentation": {
+              "union": [
+                "\"explore\"",
+                "\"static\""
+              ]
+            },
+            "rowHeaderIndex?": "number",
+            "rows": {
+              "array": {
+                "array": {
+                  "union": [
+                    "number",
+                    "string"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "RoutineRevision": {
       "object": {

@@ -7,7 +7,11 @@ import type {
   LlmMessage,
 } from '@flue/runtime';
 
-import { CHICKPEA_TEST_TURN_AGENT_NAME, MANAGED_SUBMISSION_AGENT_NAMES } from '../agents/names.ts';
+import {
+  CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME,
+  CHICKPEA_TEST_TURN_AGENT_NAME,
+  MANAGED_SUBMISSION_AGENT_NAMES,
+} from '../agents/names.ts';
 import {
   ARTIFACT_DELIVERY_TOOL_NAMES,
   currentRequestOffersProgressiveStreaming,
@@ -28,6 +32,8 @@ import { DISPLAY_TOOL_KINDS, type RecordedDisplayComponent } from './ui/display-
 
 interface PresentationToolPolicyState {
   envelope?: CurrentRequestEnvelope;
+  /** A scheduled run: its reply ends with submit_routine_result, not with text. */
+  routine?: true;
   answerOnly: boolean;
   /** A component was presented: only other presentation tools may follow. */
   presented?: boolean;
@@ -77,15 +83,21 @@ export const PRESENTATION_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...INTERACTIVE_TOOL_NAMES,
 ]);
 
+/** How a refused tool's message ends: a scheduled run still owes its result. */
+function finishNow(routine: boolean | undefined): string {
+  return routine ? 'Call submit_routine_result now with your result; call no other tool.' : 'End your reply now.';
+}
+
 export class SlackInteractiveComponentLimitError extends Error {
-  constructor() {
-    super('Use at most one of ask_user, request_form or offer_actions per reply. End your reply now.');
+  constructor(routine?: boolean) {
+    super(`Use at most one of ask_user, request_form or offer_actions per reply. ${finishNow(routine)}`);
     this.name = 'SlackInteractiveComponentLimitError';
   }
 }
 
+const ROUTINE_RESULT_TOOL_NAME = 'submit_routine_result';
 const FILE_REPAIR_TOOLS = new Set([
-  'read', 'glob', 'grep', 'post_artifact', 'complete_file_delivery', 'submit_routine_result',
+  'read', 'glob', 'grep', 'post_artifact', 'complete_file_delivery', ROUTINE_RESULT_TOOL_NAME,
   SLACK_STREAM_ANSWER_TOOL_NAME, SLACK_PRESENT_TABLE_TOOL_NAME,
 ]);
 
@@ -116,9 +128,10 @@ export function bindFileDeliveryCheck(pending: () => boolean, attempted?: () => 
 }
 
 export class SlackAnswerOnlyToolDeniedError extends Error {
-  constructor() {
+  constructor(routine?: boolean) {
     super(
-      'This response declared answer-only delivery. Finish the answer using facts already gathered; additional tools are unavailable. Do not claim a denied tool ran or attached a file. Include useful information inline.',
+      'This response declared answer-only delivery. Finish the answer using facts already gathered; additional tools are unavailable. Do not claim a denied tool ran or attached a file. Include useful information inline.' +
+        (routine ? ` ${finishNow(routine)}` : ''),
     );
     this.name = 'SlackAnswerOnlyToolDeniedError';
   }
@@ -126,8 +139,10 @@ export class SlackAnswerOnlyToolDeniedError extends Error {
 
 /** Tools after a posted question: the answer arrives as the next message. */
 export class SlackQuestionPostedToolDeniedError extends Error {
-  constructor() {
-    super('Your question is posted, so this reply is finished. Do not call more tools; end your reply now.');
+  constructor(routine?: boolean) {
+    super(routine
+      ? `Your question is posted with this run's result. ${finishNow(routine)}`
+      : 'Your question is posted, so this reply is finished. Do not call more tools; end your reply now.');
     this.name = 'SlackQuestionPostedToolDeniedError';
   }
 }
@@ -155,6 +170,7 @@ export const presentationToolPolicyInterceptor: FlueExecutionInterceptor = async
       answerOnly: false,
       artifactDeliveryAttempted: false,
       inFlightTools: 0,
+      ...(context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME ? { routine: true as const } : {}),
     }, next);
   }
 
@@ -184,8 +200,8 @@ export const presentationToolPolicyInterceptor: FlueExecutionInterceptor = async
 
   if (operation.toolName === SLACK_PRESENT_TABLE_TOOL_NAME || DISPLAY_TOOL_NAMES.has(operation.toolName)) {
     assertFileDeliveryChecked(active);
-    if (active.questionAsked) throw new SlackQuestionPostedToolDeniedError();
-    if (active.answerOnly) throw new SlackAnswerOnlyToolDeniedError();
+    if (active.questionAsked) throw new SlackQuestionPostedToolDeniedError(active.routine);
+    if (active.answerOnly) throw new SlackAnswerOnlyToolDeniedError(active.routine);
     const result = await next();
     assertFileDeliveryChecked(active);
     active.presented = true;
@@ -194,9 +210,9 @@ export const presentationToolPolicyInterceptor: FlueExecutionInterceptor = async
 
   if (INTERACTIVE_TOOL_NAMES.has(operation.toolName)) {
     assertFileDeliveryChecked(active);
-    if (active.questionAsked) throw new SlackQuestionPostedToolDeniedError();
-    if (active.answerOnly) throw new SlackAnswerOnlyToolDeniedError();
-    if (active.interactiveUsed) throw new SlackInteractiveComponentLimitError();
+    if (active.questionAsked) throw new SlackQuestionPostedToolDeniedError(active.routine);
+    if (active.answerOnly) throw new SlackAnswerOnlyToolDeniedError(active.routine);
+    if (active.interactiveUsed) throw new SlackInteractiveComponentLimitError(active.routine);
     const result = await next();
     assertFileDeliveryChecked(active);
     active.interactiveUsed = true;
@@ -209,8 +225,10 @@ export const presentationToolPolicyInterceptor: FlueExecutionInterceptor = async
     return result;
   }
 
-  if (active.questionAsked) throw new SlackQuestionPostedToolDeniedError();
-  if (active.answerOnly || active.presented) throw new SlackAnswerOnlyToolDeniedError();
+  // A scheduled run's result is its reply: the components above ride with it.
+  if (operation.toolName === ROUTINE_RESULT_TOOL_NAME) return next();
+  if (active.questionAsked) throw new SlackQuestionPostedToolDeniedError(active.routine);
+  if (active.answerOnly || active.presented) throw new SlackAnswerOnlyToolDeniedError(active.routine);
   // A failed/uncertain upload may already have staged a private file. Keep
   // that response on terminal delivery too; never stream ahead of its result.
   if (isArtifactUploadTool(operation.toolName)) {

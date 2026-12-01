@@ -234,42 +234,17 @@ import { useReadSlackFileTool } from '../slack/slack-file-tool.ts';
 import { useSlackAttachmentContext } from '../slack/attachment-context.ts';
 import { slackPresentationIntentCapability } from '../slack/presentation-intent.ts';
 import {
-  createAskUserTool,
-  createOfferActionsTool,
-  createRequestFormTool,
-  interactiveSurfaceScope,
   SLACK_INTERACTIVE_QUESTION_DATA_NAME,
   SlackInteractiveQuestionSchema,
   type SlackInteractiveQuestion,
 } from '../slack/ui/interactive-tools.ts';
 import {
-  SLACK_ASK_USER_TOOL_NAME,
-  SLACK_OFFER_ACTIONS_TOOL_NAME,
-  SLACK_PRESENT_CARDS_TOOL_NAME,
-  SLACK_PRESENT_CHART_TOOL_NAME,
-  SLACK_PRESENT_DETAILS_TOOL_NAME,
-  SLACK_REQUEST_FORM_TOOL_NAME,
-  slackPresentationGuide,
-} from '../slack/ui/presentation-tools.ts';
-import {
-  createDisplayTools,
   SLACK_DISPLAY_COMPONENTS_DATA_NAME,
   SlackDisplayComponentsSchema,
   type SlackDisplayComponentPart,
 } from '../slack/ui/display-tools.ts';
-import { KEY_SETUP_TOOL_DATA_NAME, type UiSurfaceRecord } from '../slack/ui/surface.ts';
-import { createUpdateCardTool } from '../slack/ui/card-outcome-tool.ts';
-import { replyDisplayHistory } from '../slack/presentation-tool-policy.ts';
-
-/** Display components the guide describes wherever they mount. */
-const DISPLAY_GUIDE_TOOLS = [
-  'present_table',
-  SLACK_PRESENT_CARDS_TOOL_NAME,
-  SLACK_PRESENT_CHART_TOOL_NAME,
-  SLACK_PRESENT_DETAILS_TOOL_NAME,
-];
+import { KEY_SETUP_TOOL_DATA_NAME } from '../slack/ui/surface.ts';
 import {
-  createSlackPresentTableTool,
   SLACK_PRESENT_TABLE_TOOL_NAME,
   SLACK_TABLE_PRESENTATION_DATA_NAME,
   SlackTablePresentationSchema,
@@ -310,7 +285,7 @@ import { SLACK_READ_TOOL_NAMES } from '../slack/reading/tools.ts';
 import { SLACK_GROUP_DM_TOOL_NAME } from '../slack/group-dm/tools.ts';
 import { SLACK_CREATE_CHANNEL_TOOL_NAME } from '../slack/channel-creation/tools.ts';
 import { messagePrincipal, turnSpeakerSource, type SlackSchedulePrincipal } from '../slack/run-principal.ts';
-import { slackRunListToolNames, useSlackRunCapabilities } from './slack-run-capabilities.ts';
+import { slackRunListToolNames, useSlackRunCapabilities, useSlackRunComponents } from './slack-run-capabilities.ts';
 import {
   parseSlackManagementSignal,
   useWorkspaceManagementSlackTools,
@@ -1027,8 +1002,11 @@ export function useChickpeaSlackRuntimeCapabilities(
         ),
       });
       useSlackMidRunReplyTool(followUps);
-      useTool(createSlackPresentTableTool(writeTablePresentation));
-      useSlackInteractiveComponents(plan, writeInteractiveQuestion, writeDisplayComponent);
+      useSlackRunComponents(plan, principal, {
+        table: writeTablePresentation,
+        ...(writeDisplayComponent ? { display: writeDisplayComponent } : {}),
+        ...(writeInteractiveQuestion ? { question: writeInteractiveQuestion } : {}),
+      }, resolveAgentPlatformEnv);
       if (presentationIntent) {
         useInstruction(presentationIntent.instruction);
         useTool(presentationIntent.tool);
@@ -1052,53 +1030,6 @@ export function useChickpeaSlackRuntimeCapabilities(
   if (plan.frontDesk) {
     const writeHandoff = useDataWriter(SLACK_FRONT_DESK_HANDOFF_DATA_NAME, { schema: FrontDeskHandoffSchema });
     useTool(createFrontDeskTool({ plan: plan.frontDesk, write: writeHandoff }));
-  }
-}
-
-/**
- * ask_user, offer_actions, request_form and update_card, bound to this
- * request's host coordinates. They mount only where a click can be admitted
- * like a reply (see interactiveSurfaceScope) and never without a trusted
- * Slack signal. The guide names only mounted tools.
- */
-function useSlackInteractiveComponents(
-  plan: RuntimePlanV2,
-  writeInteractiveQuestion?: (record: SlackInteractiveQuestion) => void,
-  writeDisplayComponent?: (parts: SlackDisplayComponentPart[]) => void,
-): void {
-  const signal = parseSlackManagementSignal(useDelivery(), plan);
-  const scope = signal && interactiveSurfaceScope(signal, plan.agentId);
-  // Display components need no click round trip, so they mount wherever a
-  // reply is delivered; the interactive ones need a trusted Slack signal.
-  if (writeDisplayComponent) {
-    const display = createDisplayTools(writeDisplayComponent, {
-      requestButtons: Boolean(scope),
-      history: replyDisplayHistory,
-      ...(scope ? { turnJobId: scope.turnJobId } : {}),
-    });
-    useTool(display.cards);
-    useTool(display.chart);
-    useTool(display.details);
-  }
-  if (!scope) {
-    if (writeDisplayComponent) useInstruction(slackPresentationGuide(DISPLAY_GUIDE_TOOLS));
-    return;
-  }
-  const store = async () => getSlackStateStore(await resolveAgentPlatformEnv());
-  useInstruction(slackPresentationGuide([
-    SLACK_ASK_USER_TOOL_NAME, SLACK_OFFER_ACTIONS_TOOL_NAME, SLACK_REQUEST_FORM_TOOL_NAME,
-    ...(writeDisplayComponent ? DISPLAY_GUIDE_TOOLS : [SLACK_PRESENT_TABLE_TOOL_NAME]),
-  ]));
-  const fallback = writeInteractiveQuestion
-    ? { onRecorded: (question: string) => writeInteractiveQuestion({ question }) }
-    : {};
-  useTool(createAskUserTool({ store, scope, ...fallback }));
-  useTool(createOfferActionsTool({ store, scope }));
-  useTool(createRequestFormTool({ store, scope, ...fallback }));
-  if (writeDisplayComponent) {
-    const redraw = async (surface: UiSurfaceRecord) => (await import('../slack/ui/agent-card-redraw.ts'))
-      .redrawCardSetAsAgent(await resolveAgentPlatformEnv(), plan.agentId, surface, scope.turnJobId);
-    useTool(createUpdateCardTool({ store, scope, redraw }));
   }
 }
 

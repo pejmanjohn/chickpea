@@ -14,6 +14,7 @@ import {
   deliverRoutineResult,
   renderRoutineDelivery,
 } from '../src/routines/delivery.ts';
+import { routineResultComponents } from '../src/routines/post-components.ts';
 import { RoutineRuntimeError } from '../src/routines/runtime.ts';
 import type {
   ClaimRoutineDeliveryInput,
@@ -25,6 +26,9 @@ import type {
   RoutineRun,
   RoutineStore,
 } from '../src/routines/types.ts';
+import type { SlackStateStore } from '../src/slack/claim-store.ts';
+import { SlackTransportError } from '../src/slack/transport/types.ts';
+import { SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../src/slack/ui/display-tools.ts';
 import type { ShadowWorkLifecycle } from '../src/work/lifecycle.ts';
 
 const routine = {
@@ -927,4 +931,57 @@ test('routine render is durable before Slack and the receipt settles the same Wo
     'record:delivered:1785000000.000700:',
     'work:after:delivered:slack:C_TEST:1785000000.000700',
   ]);
+});
+
+test('through the gateway, a post refused for its blocks posts once more as its text alone under the same claim; an unconfirmed one is never posted again', async () => {
+  const chart = routineResultComponents({
+    [SLACK_DISPLAY_COMPONENTS_DATA_NAME]: [[{
+      kind: 'chart', spec: { title: 'Spend by hour', type: 'line', categories: ['6am', '7am'], series: [{ name: 'Spend', values: [40, 71] }] },
+    }]],
+  })!;
+  const surfaces: string[] = [];
+  const state = () => ({
+    executeUiSurface: async (request: { kind: string }) => {
+      surfaces.push(request.kind);
+      return { kind: 'surface', surface: null };
+    },
+  }) as unknown as SlackStateStore;
+  const deliver = async (refusal: Error) => {
+    const events: string[] = [];
+    const requests: Array<Record<string, unknown>> = [];
+    const client = {
+      chat: {
+        postMessage: async (payload: Record<string, unknown>) => {
+          requests.push(payload);
+          if (JSON.stringify(payload.blocks).includes('data_visualization')) throw refusal;
+          return { ok: true, channel: 'C_TEST', ts: '1785000000.000200' };
+        },
+      },
+    } as unknown as WebClient;
+    const outcome = await deliverRoutineResult({
+      store: store(events), run, routine, access: { ...access, actorSlackUserId: 'U_RUNS_AS' }, message: 'Spend is on pace.',
+      changeKeyHash: null, now: () => 1_000, components: { value: chart, state },
+    }, client).catch((error: unknown) => error);
+    return { events, requests, outcome };
+  };
+
+  // The gateway relays Slack's refusal with its code and no stated effect, as it does for a live reply.
+  const refused = await deliver(new SlackTransportError('chat.postMessage', 'invalid_blocks'));
+  assert.deepEqual(refused.outcome, { channelId: 'C_TEST', messageTs: '1785000000.000200' });
+  assert.deepEqual(refused.events, ['claim', 'record:delivered:1785000000.000200:'], 'one claim and one receipt for both posts');
+  assert.equal(refused.requests.length, 2);
+  const textAlone = renderRoutineDelivery('Spend is on pace.\n\nSpend by hour\n6am 40, 7am 71', {
+    agentName: 'Default', modelLabel: 'anthropic/claude-sonnet-4', agentId: 'agent_default', publicUrl: 'https://chickpea.example',
+  });
+  assert.deepEqual(
+    { text: refused.requests[1]!.text, blocks: refused.requests[1]!.blocks },
+    { text: textAlone.text, blocks: textAlone.blocks },
+    'the second post is the result as text, with what the refused chart said',
+  );
+  assert.deepEqual(surfaces, [], 'the refused chart records no surface');
+
+  const unconfirmed = await deliver(new SlackTransportError('chat.postMessage', 'request_timeout'));
+  assert.ok(unconfirmed.outcome instanceof RoutineRuntimeError && unconfirmed.outcome.failureClass === 'delivery_unknown');
+  assert.equal(unconfirmed.requests.length, 1, 'a post that may have landed is never posted again');
+  assert.deepEqual(unconfirmed.events, ['claim', 'record:unknown::delivery_unknown']);
 });

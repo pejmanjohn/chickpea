@@ -9,11 +9,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { fauxAssistantMessage, fauxProvider, getCurrentTools, type Context } from '@earendil-works/pi-ai';
-import { init, type DeliveredMessage } from '@flue/runtime';
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, type Context } from '@earendil-works/pi-ai';
+import { init, instrument, type DeliveredMessage } from '@flue/runtime';
 import { start } from '@flue/runtime/node';
 
-import { ChickpeaRoutineExecution, ROUTINE_UNREAD_SOURCE_INSTRUCTION } from '../src/agents/routine-execution.ts';
+import { ChickpeaRoutineExecution, ROUTINE_RESULT_DATA_NAME, ROUTINE_UNREAD_SOURCE_INSTRUCTION } from '../src/agents/routine-execution.ts';
 import { compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import {
   SCHEDULED_NAMED_PEOPLE_INSTRUCTION,
@@ -28,6 +28,7 @@ import { startedWithoutPerson, slackManagementOrigin } from '../src/management/s
 import { invokeSlackWorkspaceManagementTool } from '../src/management/slack-tools.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { scheduleSignalMessageTs } from '../src/routines/schedule-signal.ts';
+import { routineResultComponents } from '../src/routines/post-components.ts';
 import { SLACK_CANVASES_INSTRUCTION } from '../src/slack/canvases/tools.ts';
 import { SLACK_CREATE_CHANNEL_INSTRUCTION } from '../src/slack/channel-creation/tools.ts';
 import { SLACK_GROUP_DM_INSTRUCTION } from '../src/slack/group-dm/tools.ts';
@@ -49,6 +50,8 @@ import {
   resolveSlackRunPrincipal,
   type SlackSchedulePrincipal,
 } from '../src/slack/run-principal.ts';
+import { observePresentationToolPolicy, presentationToolPolicyInterceptor } from '../src/slack/presentation-tool-policy.ts';
+import { SCHEDULED_ASK_USER_ACKNOWLEDGEMENT } from '../src/slack/ui/interactive-tools.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { withEnv } from './helpers/env.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
@@ -247,7 +250,7 @@ test('a scheduled run mounts the Slack read and write families, declares every L
       'create_slack_channel']) {
       assert.ok(tools.includes(tool), tool);
     }
-    for (const tool of ['manage_scheduled_work', 'update_agent_memory', 'inspect_workspace', 'ask_user', 'present_table']) {
+    for (const tool of ['manage_scheduled_work', 'update_agent_memory', 'inspect_workspace']) {
       assert.ok(!tools.includes(tool), tool);
     }
     const declared = /Native Slack Lists action tools mounted for this turn \(closed set\): (\[[^\n]+?\])\./.exec(system);
@@ -259,6 +262,65 @@ test('a scheduled run mounts the Slack read and write families, declares every L
     }
     assert.equal(system.split(SCHEDULED_NAMED_PEOPLE_INSTRUCTION).length, 2, 'the scheduled people rule is said once');
     assert.ok(system.includes(ROUTINE_UNREAD_SOURCE_INSTRUCTION));
+  });
+});
+
+test('a scheduled run mounts the display and button tools, with the presentation guide, in every destination', async () => {
+  await withAgentStores(async () => {
+    for (const [kind, savedThread] of [['channel', undefined], ['channel', SAVED_THREAD], ['im', SAVED_THREAD]] as const) {
+      const channelId = kind === 'im' ? 'DPARITY' : CHANNEL;
+      const p = plan({ channelId, ...(savedThread ? { threadTs: savedThread } : {}), dm: kind === 'im' });
+      const { tools, system } = await routine(p, scheduleSignal({
+        threadTs: savedThread ?? '', destinationKind: kind === 'im' ? 'direct_thread' : 'channel',
+      }, channelId));
+      for (const tool of ['present_table', 'present_cards', 'present_chart', 'present_details',
+        'ask_user', 'offer_actions', 'request_form', 'update_card']) {
+        assert.ok(tools.includes(tool), `${tool} mounts for a ${kind} ${savedThread ?? 'top-level'} schedule`);
+      }
+      assert.match(system, /Slack presentation\./);
+      assert.match(system, /→ ask_user/);
+    }
+  });
+});
+
+test('a scheduled run that asks with buttons still submits its result, and is told to', async () => {
+  await withAgentStores(async () => {
+    const dispose = instrument({ interceptor: presentationToolPolicyInterceptor, observe: observePresentationToolPolicy, dispose() {} });
+    const faux = fauxProvider({ models: [{ id: 'schedule-parity' }] });
+    const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
+      fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: 'toolUse' });
+    faux.setResponses([
+      call('present_cards', { cards: [{ title: 'Spring sale', body: '118% of pace', actions: [{ label: 'Pause it' }] }] }),
+      call('ask_user', { question: 'Raise the daily budget to $120?', options: [{ label: 'Raise to $120' }, { label: 'Keep $100' }] }),
+      call('submit_routine_result', { outcome: 'succeeded', message: 'Spend reached 92% of the daily budget.' }),
+    ]);
+    const flue = await start({
+      agents: [{ agent: ChickpeaRoutineExecution, name: ChickpeaRoutineExecution.agentName! }], providers: [faux.provider],
+    });
+    try {
+      const handle = init(ChickpeaRoutineExecution, { id: `schedule-parity-${probes += 1}` });
+      const outputs = new Map<string, string>();
+      const reply = await handle.read(await handle.dispatch({
+        message: scheduleSignal(), initialData: { runtimePlan: plan(), requestedModel: MODEL },
+      } as Parameters<typeof handle.dispatch>[0]), {
+        onEvent: (event) => {
+          if (event.type === 'tool-output') outputs.set(event.toolCallId, JSON.stringify(event.output));
+          if (event.type === 'tool-output-error') outputs.set(event.toolCallId, `error: ${event.errorText}`);
+        },
+      });
+      const results = [...outputs.values()];
+      assert.ok(results.every((output) => !output.startsWith('error')), results.join('\n'));
+      assert.ok(results.some((output) => output.includes(SCHEDULED_ASK_USER_ACKNOWLEDGEMENT)), 'ask_user tells the run to finish with its result');
+      assert.ok(!results.some((output) => output.includes('End your reply now')));
+      assert.equal((reply.data[ROUTINE_RESULT_DATA_NAME] as unknown[]).length, 1, 'the result was submitted after the question');
+      const components = routineResultComponents(reply.data);
+      assert.equal(components?.interactive?.kind, 'question');
+      assert.equal(components?.interactive?.kind === 'question' && components.interactive.question.answerFrom, 'requester');
+      assert.deepEqual(components?.display?.map(({ kind }) => kind), ['cards']);
+    } finally {
+      await flue.stop();
+      await dispose();
+    }
   });
 });
 

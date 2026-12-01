@@ -90,12 +90,14 @@ import { validatePresentCards } from '../src/slack/ui/presentation-tools.ts';
 import { renderCards } from '../src/slack/ui/render-display.ts';
 import type { ResolvedRoutineAuthority } from '../src/routines/agent-authority.ts';
 import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
+import { deliverRoutineResult } from '../src/routines/delivery.ts';
+import { routineResultComponents } from '../src/routines/post-components.ts';
 import { resolveRoutineRuntimeAccess } from '../src/routines/runtime.ts';
-import type { RoutineDefinition, RoutineRun, RoutineScheduleActionResult } from '../src/routines/types.ts';
+import type { RoutineDefinition, RoutineRun, RoutineScheduleActionResult, RoutineStore } from '../src/routines/types.ts';
 import { recordDeliveredSlackAgentMessage } from '../src/slack/public-context.ts';
 import { SLACK_READ_MESSAGES, SlackReadError } from '../src/slack/reading/errors.ts';
 import { slackReadingService } from '../src/slack/reading/tools.ts';
-import { messagePrincipal, resolveSlackRunPrincipal, turnSpeakerSource } from '../src/slack/run-principal.ts';
+import { messagePrincipal, resolveSlackRunPrincipal, turnSpeakerSource, type SlackRunPrincipal, type SlackSchedulePrincipal } from '../src/slack/run-principal.ts';
 import { routineSpeakerSettingKey, serializeRoutineSpeaker } from '../src/routines/schedule-signal.ts';
 import { generatedAgentAvatarPng } from '../src/slack/agent-presence/avatar-assets.ts';
 import { AgentPresenceReconciler } from '../src/slack/agent-presence/reconciler.ts';
@@ -105,6 +107,7 @@ import type { SlackTransport } from '../src/slack/transport/types.ts';
 import { editTurnJobId } from '../src/slack/edits.ts';
 import type { PendingTurnJob } from '../src/slack/turn-jobs.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
+import { INTERACTIVE_SURFACE_SLOT, SLACK_SCHEDULED_SURFACE_DATA_NAME } from '../src/slack/ui/interactive-tools.ts';
 import { formFieldBlockId } from '../src/slack/ui/render-form.ts';
 import { displaySurfaceId, uiActionId, uiBlockId, uiSurfaceId, uiValue, type UiSurfaceRecord } from '../src/slack/ui/surface.ts';
 import { escapeMrkdwn } from '../src/slack/ui/text.ts';
@@ -2250,6 +2253,14 @@ test('the speaker is decided once: the app bot joining after admission does not 
   assert.deepEqual(personaOnAppToken(h), []);
 }, { notMemberOf: { [AGENT_BOT]: ['C1'] } }));
 
+/** A turn job's run, as its tools see it. */
+function runOf(job: PendingTurnJob) {
+  return messagePrincipal({
+    agentId: 'agent_support', workspaceId: TEAM, channelId: job.turn.channelId, threadTs: job.turn.threadTs,
+    slackUserId: 'U1', eventId: job.turn.eventId, messageTs: job.turn.messageTs, turnJobId: job.id,
+  });
+}
+
 test('a card is redrawn by the bot that posted it', async (t) => withHarness(t, async (h) => {
   const env = withHostedSlackApp(h.base, MAIN_APP);
   const spec = validatePresentCards({ caption: 'Refunds', cards: [{ title: 'Order 1', actions: [{ label: 'Refund' }, { label: 'Skip' }] }] });
@@ -2263,7 +2274,7 @@ test('a card is redrawn by the bot that posted it', async (t) => withHarness(t, 
     };
     const answerMessage = { ts: '1900003500.000900', text: 'Refunds', blocks: renderCards(spec, surface.id).blocks };
     const before = h.calls.length;
-    assert.equal(await redrawCardSetAsAgent(env, 'agent_support', { ...surface, answerMessage }, job.id), true);
+    assert.equal(await redrawCardSetAsAgent(env, runOf(job), { ...surface, answerMessage }), true);
     return sender(h.calls.slice(before).find((call) => call.method === 'chat.update'));
   };
   const throughChickpea = await admitSupportTurn(h, CHICKPEA_DM, '1900003500.000100', '1900003500.000200');
@@ -2338,6 +2349,81 @@ test("a schedule made in the app Agent's own DM runs as the app's bot, and the a
   const access = await resolveRoutineRuntimeAccess(run, routine, env, { authority });
   assert.deepEqual(access.speaker, { kind: 'own_bot', botUserId: AGENT_BOT_USER });
   assert.deepEqual(dmQuestions(h, AGENT_BOT, before), ['conversations.open U1'], "the app's token only opened its DM with the Owner");
+}));
+
+test("a click under the app Agent's scheduled post comes in through the app's own ingress and is the Agent's live turn", async (t) => withHarness(t, async (h) => {
+  const env = withHostedSlackApp(h.base, MAIN_APP);
+  const agent = await h.stores.config.getAgent('agent_support');
+  const routine: RoutineDefinition = {
+    id: 'routine_own_channel', workspaceId: TEAM, channelId: 'C1', creatorUserId: 'U1', destination: { kind: 'channel', channelId: 'C1' },
+    name: 'Refund queue', description: '', taskText: 'Report the refund queue and ask before escalating.', triggerKind: 'schedule',
+    scheduleInput: '0 * * * *', scheduleJson: '{"version":1,"kind":"cron","expression":"0 * * * *"}',
+    timezone: 'UTC', outputPolicy: 'post', authorityMode: 'live_channel_v1',
+    state: 'active', version: 1, nextRunAt: 1, lastScheduledAt: null, lastFinishedAt: null,
+    consecutiveFailures: 0, lastChangeKeyHash: null, projectedDailyStarts: 24,
+    reservationWindows: [{ windowStart: 1, count: 1 }], createdAt: 1, createdBy: 'U1',
+    updatedAt: 1, updatedBy: 'U1', pausedAt: null, pausedBy: null, pausedReason: null,
+    disabledAt: null, disabledBy: null, disabledReason: null, deletedAt: null, deletedBy: null,
+  };
+  const run = {
+    id: 'rrun_own_channel', routineId: routine.id, status: 'running', scheduledFor: Date.now(),
+    revision: { name: routine.name, description: '', taskText: routine.taskText, triggerKind: 'schedule',
+      scheduleInput: routine.scheduleInput, scheduleJson: routine.scheduleJson, timezone: 'UTC', outputPolicy: 'post',
+      authorityMode: routine.authorityMode },
+  } as unknown as RoutineRun;
+  const authority = async (): Promise<ResolvedRoutineAuthority> => ({
+    reference: {
+      scheduleId: routine.id, agentId: agent.id, workspaceId: TEAM, channelId: 'C1', destinationKind: 'channel',
+      destinationBindingDigest: null, createdByMembershipId: h.ownerMembershipId, runsAsMembershipId: h.ownerMembershipId,
+      authorityReceiptId: 'receipt_owner', requiredConnectionAccountIds: [], state: 'active',
+      revision: 1, createdAt: 1, updatedAt: 1,
+    },
+    agent,
+    agentGrants: [{
+      workspaceId: TEAM, channelId: 'C1', agentId: agent.id, status: 'active', createdByMembershipId: h.ownerMembershipId,
+      channelLabel: 'team', channelIsPrivate: false, createdAt: 1, updatedAt: 1,
+    }],
+    assignment: {
+      workspaceId: TEAM, channelId: 'C1', agentId: agent.id, agent,
+      model: 'local-stub/agent-app', modelAttribution: { source: 'pinned', providerId: 'local-stub' },
+    },
+    actorSlackUserId: 'U1',
+    effectiveConnections: [],
+  } as unknown as ResolvedRoutineAuthority);
+  const access = await resolveRoutineRuntimeAccess(run, routine, env, { authority });
+  assert.deepEqual(access.speaker, { kind: 'own_bot', botUserId: AGENT_BOT_USER });
+  const question = routineResultComponents({
+    [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [{ kind: 'question', question: { question: 'Escalate the oldest refund?', options: [{ label: 'Escalate' }, { label: 'Wait a day' }] } }],
+  })!;
+  const store = { claimDelivery: async () => 'claimed', recordDelivery: async () => run } as unknown as RoutineStore;
+  const before = h.calls.length;
+  const posted = await deliverRoutineResult({
+    store, run, routine, access, message: 'Refund queue: 14 open.', changeKeyHash: null,
+    threadRecord: h.stores.config, components: { value: question, state: () => h.stores.slackState },
+  });
+  const posts = h.calls.slice(before).filter((call) => call.method === 'chat.postMessage');
+  assert.deepEqual(posts.map((call) => [call.token, call.body.get('thread_ts') ?? undefined]), [[AGENT_BOT, undefined], [AGENT_BOT, posted.messageTs]],
+    "the app's bot posts the result, then the question in its thread");
+  const surfaceId = uiSurfaceId('occurrence:rrun_own_channel', INTERACTIVE_SURFACE_SLOT);
+  const cardTs = (await h.stores.slackState.executeUiSurface!({ kind: 'get_surface', id: surfaceId }) as { surface?: UiSurfaceRecord }).surface?.messageTs;
+  assert.ok(cardTs);
+
+  h.calls.length = 0;
+  const clicked = await h.deliver('interactions', {
+    type: 'block_actions', api_app_id: AGENT_APP, team: { id: TEAM }, user: { id: 'U1' }, trigger_id: 'trigger-1',
+    container: { type: 'message', channel_id: 'C1', message_ts: cardTs, is_ephemeral: false },
+    channel: { id: 'C1' }, message: { ts: cardTs, thread_ts: posted.messageTs },
+    actions: [{ type: 'button', action_id: uiActionId('ui', 'question', 0), block_id: uiBlockId('ui', surfaceId, 1), value: uiValue(surfaceId, 0), action_ts: '1900004000.000900' }],
+  });
+  assert.equal(clicked.status, 200);
+  const job = await pendingTurn(h.stores, (pending) => pending.turn.threadTs === posted.messageTs);
+  assert.ok(job, 'the click became a turn');
+  assert.equal(job.assignment.agentId, 'agent_support');
+  assert.equal(job.turn.userId, 'U1');
+  assert.deepEqual(job.turn.uiResponse, { surfaceId, namespace: 'ui', kind: 'question', choice: 0, values: ['0'] });
+  assert.deepEqual(job.turn.speaker, { kind: 'own_bot', botUserId: AGENT_BOT_USER }, "the turn answers as the app's bot");
+  assert.ok(h.calls.length > 0);
+  assert.ok(h.calls.every((call) => call.token === AGENT_BOT), "the click is handled with the Agent's own bot");
 }));
 
 /** A person's message in `channel` as each bot hears it; `G…` is a group DM, `thread` a reply under that root. */
@@ -2765,7 +2851,7 @@ test("a failed read of the run's turn row fails its reading tool and its card re
     conversationThreadTs: job.turn.threadTs, conversationKind: 'im', agentId: 'agent_support', turnJobId: job.id, requesterUserId: 'U1',
     spec: { kind: 'cards', cards: spec }, status: 'open', messageTs: '1900004200.000900', createdAt: now, updatedAt: now, expiresAt: now + 60_000,
   };
-  await assert.rejects(() => redrawCardSetAsAgent(env, 'agent_support', surface, job.id), /state store unreachable/);
+  await assert.rejects(() => redrawCardSetAsAgent(env, runOf(job), surface), /state store unreachable/);
   assert.deepEqual(h.calls.slice(before).filter((call) => call.token === AGENT_BOT), [], "the app's token is never tried");
 }));
 
@@ -2789,9 +2875,9 @@ test("a card whose run has finished is redrawn with this run's bot: the same bot
       status: 'open', messageTs: ts, createdAt: now, updatedAt: now, expiresAt: now + 60_000, answerMessage: { ts, text: 'Refunds', blocks },
     };
   };
-  const redraw = async (surface: UiSurfaceRecord, from: PendingTurnJob) => {
+  const redraw = async (surface: UiSurfaceRecord, from: PendingTurnJob | SlackRunPrincipal) => {
     const before = h.calls.length;
-    const redrawn = await redrawCardSetAsAgent(env, 'agent_support', surface, from.id);
+    const redrawn = await redrawCardSetAsAgent(env, 'origin' in from ? from : runOf(from), surface);
     return [redrawn, h.calls.slice(before).filter((call) => call.method === 'chat.update').map((call) => call.token)] as const;
   };
   const root = '1900004300.000100';
@@ -2810,6 +2896,20 @@ test("a card whose run has finished is redrawn with this run's bot: the same bot
   assert.deepEqual(ownBot.turn.speaker, { kind: 'own_bot', botUserId: AGENT_BOT_USER });
   assert.deepEqual(await redraw(chickpeaCard, ownBot), [false, [AGENT_BOT]],
     "the other bot tries the edit, Slack refuses it, and the card stays as it was");
+
+  // A scheduled run has no turn job: it edits as the bot its occurrence speaks as. The card is an
+  // earlier occurrence's, posted as the app's bot, so no stored speaker answers for it either.
+  const scheduled = (speaker: SlackSchedulePrincipal['speaker']): SlackSchedulePrincipal => ({
+    origin: 'schedule', agentId: 'agent_support', workspaceId: TEAM, channelId: 'C1', conversationKind: 'channel',
+    slackUserId: 'U1', runKey: 'occurrence:rrun_today', thread: root, watermark: '1900004300.000500',
+    speaker, dueTs: '1900004300.000500', startedWithoutPerson: true,
+  });
+  const earlier = { ...ownBot, id: 'occurrence:rrun_earlier' } as PendingTurnJob;
+  const appCard = await finishedCard(earlier, AGENT_BOT);
+  assert.deepEqual(await redraw(appCard, scheduled({ kind: 'own_bot', botUserId: AGENT_BOT_USER })), [true, [AGENT_BOT]],
+    "a scheduled run speaking as the app's bot edits the app's card");
+  assert.deepEqual(await redraw(appCard, scheduled({ kind: 'chickpea_as_agent' })), [false, [MAIN_BOT]],
+    "a scheduled run speaking as Chickpea's bot edits as Chickpea's bot, which Slack refuses on the app's card");
 }, { notMemberOf: { [AGENT_BOT]: ['C1'] } }));
 
 test("a turn Chickpea builds in a Channel its bot is not in answers as the app's bot when that bot is there, and has no speaker when neither is", async (t) => withHarness(t, async (h) => {
