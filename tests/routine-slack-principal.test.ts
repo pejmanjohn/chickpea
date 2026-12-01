@@ -308,6 +308,27 @@ test('a scheduled run cannot reach a management tool beyond channel discovery', 
   assert.equal(served, 0);
 });
 
+test('a scheduled run discovers channels as its runs-as member, as a call nobody typed', async () => {
+  const actors: Array<{ membershipId: string; origin: Parameters<typeof startedWithoutPerson>[0]['origin'] }> = [];
+  const f = await createManagementAdapterFixture('schedule-discovery', {
+    discoverSlackChannels: async (actor) => { actors.push(actor); return { channels: [] }; },
+  });
+  try {
+    const workspaceId = f.admin.binding.slackTeamId;
+    const principal = schedulePrincipal({ workspaceId, actorSlackUserId: f.admin.binding.slackUserId },
+      { ...plan(), conversation: { ...plan().conversation, workspaceId } });
+    const result = await invokeSlackWorkspaceManagementTool({
+      signal: principalManagementSignal(principal), identity: f.identity, service: f.service,
+      name: 'discover_slack_channels', args: {},
+    });
+    assert.deepEqual(result, { ok: true, result: { channels: [] } });
+    assert.deepEqual(actors.map(({ membershipId }) => membershipId), [f.admin.membership.id]);
+    assert.equal(startedWithoutPerson(actors[0]!), true);
+  } finally {
+    f.close();
+  }
+});
+
 /** A Slack client that answers like Slack: no thread at a ts no message has. */
 function readClient() {
   const calls: Array<[string, Record<string, unknown>]> = [];
