@@ -57,8 +57,9 @@ export function untestableConnections(connections: readonly EffectiveConnectionA
 
 /**
  * A connection as a test run may use it, or none when it has nothing that
- * reads. An MCP tool counts only when an Admin declared it a read; the run
- * checks that again at every call. An API connection keeps its methods; on a
+ * reads. An MCP tool counts when a person marked it a read, or no one marked
+ * it and its server says it only reads (mcpToolDeclaredRead); the run checks
+ * that again at every call. An API connection keeps its methods; on a
  * test run its egress scopes and `connection_request` allow only GET and HEAD.
  */
 function readsOnly(connection: EffectiveConnectionAccount): EffectiveConnectionAccount[] {

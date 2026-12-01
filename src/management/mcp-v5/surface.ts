@@ -82,6 +82,12 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   // U4a: the connection test, and the check request it reports.
   'test_connection',
   'checkRequest',
+  // U1b: get_setup_status's wait, a sign-in's scope, and get_agent's tools a server offers and marks.
+  'waitSeconds',
+  'oauthScope',
+  'availableTools',
+  'serverReadTools',
+  'toolsTotal',
 ];
 
 /** The first next-only name `text` mentions, if any. */

@@ -1355,7 +1355,7 @@ const TEST_RUN_FORBIDDEN: ReadonlyArray<readonly [string, (plan: RuntimePlanV2) 
   ['connection selections', ({ connectionSelections }) => connectionSelections],
   ['connection authorizations', ({ connectionAuthorizations }) => connectionAuthorizations?.length],
   ['connection choices', ({ connectionChoices }) => connectionChoices?.length],
-  // Parsing sees only what is listed; the test run compile and every call check that an Admin declared it.
+  // Parsing sees only what is listed; the test run compile and every call check that it is a read (mcpToolDeclaredRead).
   ['an MCP tool not listed as a read', ({ mcpConnections }) => mcpConnections.some(({ allowedTools, readOnlyTools }) =>
     allowedTools.some((tool) => !readOnlyTools?.includes(tool)))],
   ['a connector capability that writes', ({ managedConnections }) => managedConnections?.some(({ allowedCapabilities }) =>

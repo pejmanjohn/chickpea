@@ -170,6 +170,12 @@ const REASON_TOKENS = new Set([
   'base_agent_capabilities_require_setup',
   'setup_failed', 'setup_not_found', 'setup_session_mismatch', 'setup_unavailable',
   'target_changed', 'undo_unavailable', 'validation_failed', 'mcp_client_not_found',
+  // A connection check's reason (connections/connection-reason.ts) not already above, as a setup stores it.
+  'needs_sign_in', 'not_permitted', 'path_not_found', 'server_error', 'unreachable', 'blocked_url', 'not_mcp',
+  'discovery_failed', 'tool_name_collision', 'inconclusive',
+  // An MCP sign-in's failure (config/mcp-oauth.ts), as a setup stores it.
+  'authorization_expired', 'connection_missing', 'oauth_attempt_superseded', 'oauth_configuration_required',
+  'oauth_discovery_failed', 'oauth_storage_invalid', 'oauth_unavailable', 'reauthorization_required',
   // A catalog setup's MCP discovery failure, by classifyMcpError's class.
   'mcp_blocked_url', 'mcp_unauthorized', 'mcp_timeout', 'mcp_network', 'mcp_tool_name_collision',
   'mcp_discovery_failed', 'mcp_connection_failed',

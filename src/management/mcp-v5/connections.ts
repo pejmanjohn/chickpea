@@ -229,6 +229,7 @@ function mcpEntry(id: string, custom: Custom): SnapshotAgent['mcpServers'][numbe
     headerNames: header ? [header] : [],
     enabled: true,
     allowedTools: custom.allowedTools ?? [],
+    ...(auth === 'sign_in' && custom.oauthScope ? { oauthScope: custom.oauthScope } : {}),
     ...(custom.guide ? { guide: custom.guide } : {}),
   };
 }
@@ -309,8 +310,14 @@ async function refuseContradictedServer(
       nextStep: 'Tell the person the service needs an OAuth app registered on its side, which Chickpea can\'t use yet. inspect_connection names the redirect URI and scopes such an app would list.',
     });
   }
-  const { mcpTransport: _declared, ...kept } = custom;
-  const fixed = { ...kept, auth: corrected.auth, ...(corrected.mcpTransport ? { mcpTransport: corrected.mcpTransport } : {}) };
+  const { mcpTransport: _declared, oauthScope, ...kept } = custom;
+  const fixed = {
+    ...kept,
+    auth: corrected.auth,
+    ...(corrected.mcpTransport ? { mcpTransport: corrected.mcpTransport } : {}),
+    // A scope goes only with a sign-in.
+    ...(corrected.auth === 'sign_in' && oauthScope ? { oauthScope } : {}),
+  };
   fail('invalid_input', conflict.message, {
     nextStep: 'Call connect_service again with fix.arguments, which keeps your custom block with auth and mcpTransport corrected, and a new idempotencyKey.',
     fix: {
@@ -413,7 +420,7 @@ function cannotReconnect(deps: FiveZeroDeps, agentId: string, name: string): nev
 }
 
 const API_CHANGES = { name: 'displayName', hosts: 'allowedHosts', pathPrefixes: 'pathPrefixes', methods: 'allowedMethods', headerName: 'headerName', headerValuePrefix: 'headerValuePrefix', guide: 'guide' } as const;
-const MCP_CHANGES = { name: 'displayName', url: 'url', allowedTools: 'allowedTools', guide: 'guide' } as const;
+const MCP_CHANGES = { name: 'displayName', url: 'url', allowedTools: 'allowedTools', oauthScope: 'oauthScope', guide: 'guide' } as const;
 /** An MCP connection's marks, which markedTools applies after the fields above. */
 const MCP_MARKS: readonly string[] = ['readTools', 'writeTools'] satisfies Array<keyof CustomChanges>;
 
@@ -526,6 +533,11 @@ export async function updateConnection(
       if ((!api && !mcp) || api?.presetId) {
         fail('invalid_input', `${agent.name} has no custom connection or catalog MCP service with that connectionId.`, {
           nextStep: 'Send a custom_api or custom_mcp connectionId from get_agent, or a service\'s that lists tools. Another catalog service\'s settings are Chickpea\'s; reconnect_service signs it in again.',
+        });
+      }
+      if (mcp && input.changes.oauthScope !== undefined && mcp.authMode !== 'oauth') {
+        fail('invalid_input', `${mcp.displayName} doesn't sign in with OAuth, so it has no OAuth scope to change.`, {
+          nextStep: 'Leave out oauthScope. To have it sign in instead, remove it and connect it again with auth sign_in and the scope.',
         });
       }
       const patch = api

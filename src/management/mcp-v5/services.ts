@@ -23,7 +23,7 @@ const READ_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD']);
 
 const PRACTICE: Readonly<Record<Service['practice'], string>> = {
   reads_ready: 'A practice run can use its read actions.',
-  needs_read_marks: 'Once someone connects it, get_agent lists its tools under tools, and a practice run leaves it out until update_connection marks the ones that only read with readTools. Mark only the tools the person confirms only read.',
+  needs_read_marks: 'Once someone connects it, get_agent lists its tools under tools. A practice run uses the ones its server says only read, and any update_connection marks with readTools. Mark only the tools the person confirms only read.',
   not_in_practice: 'A practice run leaves it out, since none of its actions only reads; ask the Agent in Slack to try it.',
   get_only: 'A practice run sends it only GET and HEAD requests.',
 };

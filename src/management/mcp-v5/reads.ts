@@ -336,28 +336,35 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
           methods: [...api.allowedMethods],
           headerName: api.headerName,
           ...(api.guide ? { guide: api.guide } : {}),
+          headerValuePrefix: api.headerValuePrefix ?? '',
         },
       }),
     })),
-    ...agent.mcpServers.map((mcp): ConnectionRow => ({
-      connectionId: mcp.id,
-      name: mcp.displayName,
-      kind: mcp.presetId ? 'service' : 'custom_mcp',
-      ...owner(mcp.id),
-      status: laneStatus('mcp', mcp.id, mcp.enabled),
-      ...(mcp.presetId ? {} : {
-        custom: {
-          url: mcp.url,
-          allowedTools: [...mcp.allowedTools],
-          ...toolMarks(mcp, discovered(mcp.id)),
-          ...(mcp.guide ? { guide: mcp.guide } : {}),
-        },
-      }),
-      // A reviewed connector's tools are chosen in Admin, and update_connection marks none of them.
-      ...(mcp.presetId && !isMcpToolReviewRequired(mcp)
-        ? { tools: { allowedTools: [...mcp.allowedTools], ...toolMarks(mcp, discovered(mcp.id)) } }
-        : {}),
-    })),
+    ...agent.mcpServers.map((mcp): ConnectionRow => {
+      const status = laneStatus('mcp', mcp.id, mcp.enabled);
+      return {
+        connectionId: mcp.id,
+        name: mcp.displayName,
+        kind: mcp.presetId ? 'service' : 'custom_mcp',
+        ...owner(mcp.id),
+        status,
+        ...(mcp.presetId ? {} : {
+          custom: {
+            ...mcpKeyHeader(mcp),
+            url: mcp.url,
+            allowedTools: [...mcp.allowedTools],
+            ...toolMarks(mcp, discovered(mcp.id)),
+            ...(mcp.guide ? { guide: mcp.guide } : {}),
+            ...(mcp.authMode === 'oauth' && mcp.oauthScope ? { oauthScope: mcp.oauthScope } : {}),
+            ...(status === 'ready' ? offeredTools(mcp, discovered(mcp.id)) : {}),
+          },
+        }),
+        // A reviewed connector's tools are chosen in Admin, and update_connection marks none of them.
+        ...(mcp.presetId && !isMcpToolReviewRequired(mcp)
+          ? { tools: { allowedTools: [...mcp.allowedTools], ...toolMarks(mcp, discovered(mcp.id)) } }
+          : {}),
+      };
+    }),
   ];
   const shown = new Set(lanes.map(({ connectionId }) => connectionId));
   const signIns = accounts
@@ -376,17 +383,51 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
 
 /**
  * The allowed tools marked as reads or writes; a tool with no mark is in
- * neither. A read is one a practice run calls (mcpToolDeclaredRead), so a read
- * mark its server now says writes is in neither too.
+ * neither. A read is one a practice run calls (mcpToolDeclaredRead): one a
+ * person marked, or that no one marked and its server says only reads. So a
+ * read mark its server now says writes is in neither. serverReadTools are
+ * the reads only the server marks.
  */
 function toolMarks(
   mcp: AgentConnectionView['mcpServers'][number],
   discoveredTools: McpConnectionConfig['discoveredTools'],
-): { readTools?: string[]; writeTools?: string[] } {
+): { readTools?: string[]; writeTools?: string[]; serverReadTools?: string[] } {
   const connection = { ...mcp, discoveredTools };
   const readTools = mcp.allowedTools.filter((tool) => mcpToolDeclaredRead(connection, tool));
   const writeTools = mcp.allowedTools.filter((tool) => mcp.toolPolicies?.[tool]?.effect === 'write');
-  return { ...(readTools.length ? { readTools } : {}), ...(writeTools.length ? { writeTools } : {}) };
+  const serverReadTools = readTools.filter((tool) => mcp.toolPolicies?.[tool] === undefined);
+  return {
+    ...(readTools.length ? { readTools } : {}),
+    ...(writeTools.length ? { writeTools } : {}),
+    ...(serverReadTools.length ? { serverReadTools } : {}),
+  };
+}
+
+/** Where a custom MCP server's key goes, as its snapshot says; getAgent reads a header's stored prefix. */
+function mcpKeyHeader(mcp: AgentConnectionView['mcpServers'][number]): { headerName?: string; headerValuePrefix?: string } {
+  if (mcp.authMode === 'bearer') return { headerName: 'Authorization', headerValuePrefix: 'Bearer ' };
+  const [header] = mcp.headerNames;
+  return mcp.authMode === 'none' && header !== undefined ? { headerName: header, headerValuePrefix: '' } : {};
+}
+
+/**
+ * A ready custom MCP server's tools the Agent does not use, with the hints
+ * discovery keeps, and how many tools Chickpea kept from it in all. Before
+ * its first discovery its tools are only the names it was granted.
+ */
+function offeredTools(
+  mcp: AgentConnectionView['mcpServers'][number],
+  discoveredTools: McpConnectionConfig['discoveredTools'],
+): { availableTools: Array<{ name: string; title?: string; readOnlyHint?: boolean }>; toolsTotal: number } {
+  const allowed = new Set(mcp.allowedTools);
+  return {
+    availableTools: discoveredTools.filter(({ name }) => !allowed.has(name)).map(({ name, title, readOnlyHint }) => ({
+      name,
+      ...(title ? { title } : {}),
+      ...(readOnlyHint === undefined ? {} : { readOnlyHint }),
+    })),
+    toolsTotal: discoveredTools.length,
+  };
 }
 
 type Connector = NonNullable<ReturnType<typeof resolveConnectorCatalogPreset>>;
@@ -441,7 +482,7 @@ export async function getAgent(
       enabled: skill.enabled,
       from: skill.importSource ? 'github' as const : skill.suggestedSkillId ? 'suggested' as const : 'custom' as const,
     })),
-    connections: connectionRows(agent),
+    connections: await withKeyHeaders(deps, context, agent, connectionRows(agent)),
     websiteLogins: (agent.websiteLogins ?? []).map(({ loginId, host }) => ({ loginId, site: host })),
     repositories: agent.repositories.map((grant) => ({
       repository: grant.allRepos ? `${grant.accountLogin}/*` : grant.fullName,
@@ -454,6 +495,27 @@ export async function getAgent(
   return input.includeSkillText || input.skill !== undefined || input.offset !== undefined
     ? withSkillText(output, agent.skills, input)
     : output;
+}
+
+/**
+ * A custom MCP server that takes its key in a header of its own: the header
+ * and prefix the connection stores, read only when the Agent has one, since
+ * the workspace snapshot carries neither.
+ */
+async function withKeyHeaders(
+  deps: FiveZeroDeps,
+  context: ManagementActorContext,
+  agent: SnapshotAgent,
+  rows: ConnectionRow[],
+): Promise<ConnectionRow[]> {
+  // mcpKeyHeader gives such a header an empty prefix: the snapshot can't say.
+  const header = (row: ConnectionRow) => row.kind === 'custom_mcp' && row.custom?.headerValuePrefix === '';
+  if (!rows.some(header)) return rows;
+  const stored = (await agentConnectionsOf(deps, context, agent.id))?.mcpKeyHeaders;
+  return rows.map((row) => {
+    const kept = header(row) ? stored?.get(row.connectionId) : undefined;
+    return kept ? { ...row, custom: { ...row.custom, ...kept } } : row;
+  });
 }
 
 /** A member sees only the Agents they may edit, so any other ID reads as missing. */
@@ -736,12 +798,64 @@ function isSetupStatus(result: ManagementOperationResult | undefined): result is
   return result !== undefined && 'setupOperationId' in result && 'target' in result;
 }
 
+type SetupStatus = Out<typeof schemas.getSetupStatusOutput>;
+
+/** How get_setup_status waits: the clock it reads and how it sleeps. Tests pass their own. */
+export interface SetupStatusTiming {
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
+const REAL_TIME: SetupStatusTiming = {
+  now: () => Date.now(),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+/** While waiting, get_setup_status reads the link again this often, as the connect card does. */
+const SETUP_STATUS_POLL_MS = 2_000;
+/** A link in one of these never changes again, so there is nothing to wait for. A failed one can: the person may try again. */
+const SETTLED_SETUP: ReadonlySet<SetupStatus['status']> = new Set(['done', 'cancelled', 'expired']);
+
+/**
+ * Where a setup link stands. With waitSeconds it reads the link again every
+ * 2 s and answers as soon as anything the result says changes, or once
+ * waitSeconds would pass, so a call never runs past it by more than one read.
+ */
 export async function getSetupStatus(
   deps: FiveZeroDeps,
   input: Out<typeof schemas.getSetupStatusInput>,
-): Promise<Out<typeof schemas.getSetupStatusOutput>> {
+  timing: SetupStatusTiming = REAL_TIME,
+): Promise<SetupStatus> {
   const context = await deps.context();
-  const result = await deps.service.getOperation(context, input.setupToken);
+  const until = timing.now() + (input.waitSeconds ?? 0) * 1_000;
+  let started = timing.now();
+  const first = await readSetupStatus(deps, context, input.setupToken);
+  let read = timing.now() - started;
+  const seen = setupStatusState(first);
+  while (!SETTLED_SETUP.has(first.status) && timing.now() + SETUP_STATUS_POLL_MS + read <= until) {
+    await timing.sleep(SETUP_STATUS_POLL_MS);
+    started = timing.now();
+    const next = await readSetupStatus(deps, context, input.setupToken);
+    read = timing.now() - started;
+    if (setupStatusState(next) !== seen) return next;
+  }
+  return first;
+}
+
+/** What a failed setup was for, which decides its reason's next step. */
+const FAILURE_KINDS = { custom_api: 'api', custom_mcp: 'mcp', service: 'service' } as const;
+
+/** What a wait watches: the link's status and reason, and its connection's status. */
+function setupStatusState({ status, reason, connection }: SetupStatus): string {
+  return JSON.stringify([status, reason?.code, connection?.status]);
+}
+
+async function readSetupStatus(
+  deps: FiveZeroDeps,
+  context: ManagementActorContext,
+  setupToken: string,
+): Promise<SetupStatus> {
+  const result = await deps.service.getOperation(context, setupToken);
   if (!isSetupStatus(result)) {
     fail('not_found', 'No setup link of yours has that setupToken.', {
       nextStep: 'Use the setupToken a setup link came with.',
@@ -751,9 +865,15 @@ export async function getSetupStatus(
   // connect_service's owner is a hint when the person picked on the page: a finished link's receipt says which.
   const { receipt } = result;
   const picked = receipt && 'kind' in receipt && receipt.kind === 'connector_connected' ? receipt.ownerKind : target.ownerKind;
-  const { connection, avatarUrl, hasFirstAsk } = await setupConnection(deps, context, { ...target, ...picked ? { ownerKind: picked } : {} });
+  const { connection, avatarUrl, hasFirstAsk, host } = await setupConnection(deps, context, { ...target, ...picked ? { ownerKind: picked } : {} });
+  const status = SETUP_STATUS[result.status];
+  const kind = connection ? FAILURE_KINDS[connection.kind]
+    : target.kind === 'api_connection' ? 'api' : target.kind === 'mcp_connection' ? 'mcp' : 'service';
+  const reason = status === 'failed' && result.failureCode
+    ? (await import('./setup-reason.ts')).setupFailureReason(result.failureCode, { name: target.targetLabel, kind, host })
+    : undefined;
   return {
-    status: SETUP_STATUS[result.status],
+    status,
     what: target.targetLabel,
     expires: when(result.expiresAt),
     ...(target.agentId
@@ -767,6 +887,7 @@ export async function getSetupStatus(
         }
       : {}),
     ...(connection ? { connection } : {}),
+    ...(reason ? { reason } : {}),
   };
 }
 
@@ -785,7 +906,7 @@ async function setupConnection(
   deps: FiveZeroDeps,
   context: ManagementActorContext,
   target: ManagementSetupPublicStatus['target'],
-): Promise<{ connection?: Out<typeof schemas.getSetupStatusOutput>['connection']; avatarUrl?: string; hasFirstAsk?: true }> {
+): Promise<{ connection?: SetupStatus['connection']; avatarUrl?: string; hasFirstAsk?: true; host?: string }> {
   if (!target.agentId || !CONNECTION_TARGETS.has(target.kind)) return {};
   const agent = await agentConnectionsOf(deps, context, target.agentId);
   if (!agent) return {};
@@ -799,11 +920,21 @@ async function setupConnection(
     const connector = target.presetId ? resolveConnectorCatalogPreset(target.presetId) : undefined;
     row = connector && target.ownerKind ? catalogConnection(agent, connector, target.ownerKind) : undefined;
   }
+  const host = row && connectionHost(agent, row.connectionId);
   return {
     ...row ? { connection: { connectionId: row.connectionId, name: row.name, kind: row.kind, status: row.status } } : {},
     ...agentAvatar(deps, agent.config),
     ...agent.hasFirstAsk ? { hasFirstAsk: true as const } : {},
+    ...host ? { host } : {},
   };
+}
+
+/** The host a custom connection's key goes to: an API's first host, or an MCP server's. */
+function connectionHost(agent: AgentConnectionView, connectionId: string): string | undefined {
+  const api = agent.apiConnections.find(({ id }) => id === connectionId);
+  if (api) return api.allowedHosts[0];
+  const url = agent.mcpServers.find(({ id }) => id === connectionId)?.url;
+  return url && URL.canParse(url) ? new URL(url).host : undefined;
 }
 
 /**
@@ -816,7 +947,12 @@ export async function agentConnectionsOf(
   deps: FiveZeroDeps,
   context: ManagementActorContext,
   agentId: string,
-): Promise<(AgentConnectionView & { config: CustomAgentConfig; hasFirstAsk: boolean }) | undefined> {
+): Promise<(AgentConnectionView & {
+  config: CustomAgentConfig;
+  hasFirstAsk: boolean;
+  /** Each MCP lane's key header and the text before its key, which the snapshot leaves out. */
+  mcpKeyHeaders: ReadonlyMap<string, { headerName: string; headerValuePrefix: string }>;
+}) | undefined> {
   const reader = await deps.service.agentReader(context, agentId).catch((error: unknown) => {
     if (error instanceof ManagementError) return undefined;
     throw error;
@@ -842,6 +978,8 @@ export async function agentConnectionsOf(
     ...(projected.length > 0 ? { connections: projected.map(withoutRevisions) } : {}),
     config: reader.agent,
     hasFirstAsk: Boolean(firstAsk),
+    mcpKeyHeaders: new Map(lanes.mcpServers.flatMap(({ id, credentialHeaderName, credentialValuePrefix }) =>
+      credentialHeaderName ? [[id, { headerName: credentialHeaderName, headerValuePrefix: credentialValuePrefix ?? '' }]] : [])),
   };
 }
 

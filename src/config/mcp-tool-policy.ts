@@ -37,17 +37,25 @@ export function mcpToolEffect(connection: Pick<McpConnectionConfig, 'toolPolicie
 }
 
 /**
- * A tool a test run may call: an Admin declared it a read, since a server's
- * own hint is not a declaration, and a Meta Ads tool is also a reviewed read.
- * A server that says the tool changes things outranks the mark, whichever
- * door set it and however long ago.
+ * A tool a test run may call: one a person marked as a read, or, where no one
+ * marked it, one its server says only reads (readOnlyHint true). A person's
+ * mark wins over the server's hint either way, except that a server which
+ * says the tool changes things outranks a read mark, whichever door set it
+ * and however long ago. A Meta Ads tool is also a reviewed read.
  */
 export function mcpToolDeclaredRead(
   connection: Pick<McpConnectionConfig, 'toolPolicies' | 'presetId' | 'url' | 'discoveredTools'>,
   name: string,
 ): boolean {
-  return connection.toolPolicies?.[name]?.effect === 'read' && !mcpServerSaysWrites(connection, name) &&
+  const marked = connection.toolPolicies?.[name];
+  const read = marked ? marked.effect === 'read' : mcpServerSaysReads(connection, name);
+  return read && !mcpServerSaysWrites(connection, name) &&
     (!isMetaAdsMcpConnection(connection) || metaAdsToolEffect(name) === 'read');
+}
+
+/** The server's last discovery said this tool only reads (readOnlyHint true). */
+function mcpServerSaysReads(connection: Pick<McpConnectionConfig, 'discoveredTools'>, name: string): boolean {
+  return connection.discoveredTools.some((tool) => tool.name === name && tool.readOnlyHint === true);
 }
 
 /** The server's last discovery said this tool changes things (readOnlyHint false); no hint says nothing. */

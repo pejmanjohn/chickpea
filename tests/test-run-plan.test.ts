@@ -137,7 +137,7 @@ test('a test run compiles the same Agent as V5 on its own coordinate, narrowed t
   }));
 });
 
-test('an MCP tool counts as a read only when declared one, and a Meta Ads tool only when reviewed as one', async () => {
+test('an MCP tool counts as a read when a person marked it one, or no one marked it and its server says it only reads; a Meta Ads tool only when reviewed as one', async () => {
   await withTestRunLane(async (lane) => {
     const parts = await lane.parts();
     const withPolicy = (policy: object) => ({
@@ -148,9 +148,11 @@ test('an MCP tool counts as a read only when declared one, and a Meta Ads tool o
     });
     const toolsOf = (plan: RuntimePlanV2) => plan.mcpConnections.flatMap(({ allowedTools }) => allowedTools);
 
-    // A server's own read-only hint is not a declaration.
+    // A server's read-only hint marks a tool no one marked; a person's write mark outranks it.
     const hinted = withPolicy({ discoveredTools: Object.values(MCP_TOOLS).map((name) => ({ name, readOnlyHint: true })) });
-    assert.deepEqual(toolsOf(compileTestRunPlan(hinted, testConversation(lane))), [MCP_TOOLS.read]);
+    assert.deepEqual(toolsOf(compileTestRunPlan(hinted, testConversation(lane))), [MCP_TOOLS.undeclared, MCP_TOOLS.read]);
+    // With no hint and no mark, a tool is not a read.
+    assert.deepEqual(toolsOf(compileTestRunPlan(parts, testConversation(lane))), [MCP_TOOLS.read]);
 
     // Nothing declared a read: the connection drops out, account and all.
     const writesOnly = compileTestRunPlan(withPolicy({ toolPolicies: { [MCP_TOOLS.read]: { effect: 'write' } } }), testConversation(lane));
@@ -167,7 +169,7 @@ test('an MCP tool counts as a read only when declared one, and a Meta Ads tool o
   });
 });
 
-test('a catalog MCP tool is a read only when marked one: never one its server added later, nor one its server says writes', async () => {
+test('a catalog MCP tool is a read when marked one, or unmarked and read-only by its server\'s word; never one its server says writes', async () => {
   await withTestRunLane(async (lane) => {
     const parts = await lane.parts();
     const catalog = (policy: object) => compileTestRunPlan({
@@ -184,7 +186,7 @@ test('a catalog MCP tool is a read only when marked one: never one its server ad
     assert.deepEqual(toolsOf(catalog({
       allowedTools: [...names, added],
       discoveredTools: [...names.map((name) => ({ name })), { name: added, readOnlyHint: true }],
-    })), [MCP_TOOLS.read], 'a tool the server added later, read-only by its own word, has no mark');
+    })), [added, MCP_TOOLS.read], 'a tool the server added later, read-only by its own word, is a read until someone marks it');
     const flipped = catalog({ discoveredTools: names.map((name) => ({ name, ...(name === MCP_TOOLS.read ? { readOnlyHint: false } : {}) })) });
     assert.deepEqual(flipped.mcpConnections, [], 'its one read mark is outranked by the server, so the connection drops out');
     assert.equal(flipped.connectionAccountIds?.includes(MCP_ACCOUNT), false);
