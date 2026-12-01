@@ -58,6 +58,7 @@ import {
   type ChannelCreateReceipt,
 } from '../src/slack/channel-creation/service.ts';
 import { createSlackCreateChannelTool } from '../src/slack/channel-creation/tools.ts';
+import { peopleNamedInRequest } from '../src/slack/requested-conversations/people.ts';
 import { GroupDmReceipts } from '../src/slack/group-dm/receipts.ts';
 import { SlackGroupDmService } from '../src/slack/group-dm/service.ts';
 import { createSlackGroupDmTool } from '../src/slack/group-dm/tools.ts';
@@ -271,8 +272,7 @@ function GroupDmProbe() {
   useTool(createSlackGroupDmTool((people, message) => new SlackGroupDmService({
     workspaceId: MENTION.workspaceId,
     requesterSlackUserId: 'U_REQUESTER',
-    requesterText: 'start a group DM with <@U0SAM>',
-    requesterTextSource: undefined,
+    namedPeople: peopleNamedInRequest('start a group DM with <@U0SAM>', undefined),
     currentConversation: {
       current: { channelId: 'D_REQUESTER', threadTs: '1000.000100', messageTs: '1000.000100' },
       conversation: async (id) => ({ id, im: true, mpim: false, private: false, member: true, shared: false }),
@@ -305,8 +305,7 @@ function CreateChannelProbe() {
   useTool(createSlackCreateChannelTool((request) => new SlackChannelCreateService({
     workspaceId: MENTION.workspaceId,
     requesterSlackUserId: 'U_REQUESTER',
-    requesterText: 'make a channel for the launch with <@U0SAM>',
-    requesterTextSource: undefined,
+    namedPeople: peopleNamedInRequest('make a channel for the launch with <@U0SAM>', undefined),
     currentConversation: {
       current: { channelId: 'D_REQUESTER', threadTs: '1000.000100', messageTs: '1000.000100' },
       conversation: async (id) => ({ id, im: true, mpim: false, private: false, member: true, shared: false }),

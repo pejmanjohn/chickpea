@@ -59,7 +59,7 @@ test('the shared schedule command replays save and immediate run effects once', 
       createRunId: () => 'run_schedule_command',
     };
     const save = {
-      kind: 'save' as const, requiredConnectionAccountIds: [],
+      kind: 'save' as const, saveSurface: 'slack' as const, requiredConnectionAccountIds: [],
       actionKey: 'rsaction_shared_save',
       itemId: 'save',
       actorUserId: owner.user.id,
@@ -167,7 +167,7 @@ test('authority failure leaves a durable safe routine state', async () => {
     });
     await assert.rejects(
       executeSlackScheduleCommand({
-        kind: 'save', requiredConnectionAccountIds: [],
+        kind: 'save', saveSurface: 'slack', requiredConnectionAccountIds: [],
         actionKey: 'rsaction_authority_failure',
         itemId: 'save',
         actorUserId: owner.user.id,
@@ -226,7 +226,7 @@ test('a direct schedule retry activates the saved pending routine without report
       skills: [], mcpServers: [], apiConnections: [], repositories: [],
     });
     const command = {
-      kind: 'save' as const, requiredConnectionAccountIds: [],
+      kind: 'save' as const, saveSurface: 'slack' as const, requiredConnectionAccountIds: [],
       actionKey: 'rsaction_direct_retry',
       itemId: 'save',
       actorUserId: owner.user.id,

@@ -2,14 +2,14 @@ import type { RuntimePlanV2 } from '../../agents/runtime-plan.ts';
 import { isActiveConnectionActor } from '../../connections/runtime.ts';
 import type { AgentChannelGrant, CustomAgentConfig } from '../../config/types.ts';
 import type { IdentityStore } from '../../identity/types.ts';
-import { resolveSlackManagementActor, type SlackManagementSignal } from '../../management/slack-tools.ts';
+import { resolveSlackManagementActor, type SlackManagementIdentity } from '../../management/slack-tools.ts';
 import { agentIsActive } from '../agent-routing.ts';
 
 export type RequesterAgentRefusal = 'requester_unavailable' | 'agent_unavailable';
 
 export async function requesterAgentRefusal(input: {
   plan: Pick<RuntimePlanV2, 'agentId' | 'actorMembershipId'>;
-  signal: SlackManagementSignal;
+  signal: SlackManagementIdentity;
   agent: CustomAgentConfig;
   identity: IdentityStore;
   grants: () => Promise<readonly AgentChannelGrant[]>;

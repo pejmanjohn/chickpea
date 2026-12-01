@@ -15803,6 +15803,13 @@
           ]
         },
         "routineId": "string",
+        "saveSurface?": {
+          "union": [
+            "\"admin\"",
+            "\"mcp\"",
+            "\"slack\""
+          ]
+        },
         "version": "number"
       }
     },
@@ -16844,6 +16851,7 @@
                 "\"direct_thread\""
               ]
             },
+            "namedPeople?": "string",
             "occurrenceId": "string",
             "ownerAgentId": "string",
             "ownerMembershipId": "string",
@@ -17883,6 +17891,13 @@
           "union": [
             "#RoutineRequestProvenanceInput",
             "null"
+          ]
+        },
+        "saveSurface?": {
+          "union": [
+            "\"admin\"",
+            "\"mcp\"",
+            "\"slack\""
           ]
         },
         "sourceVisibility?": {

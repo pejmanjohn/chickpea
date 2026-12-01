@@ -23,6 +23,9 @@ export class StrictListsFake {
   ignoreColumn: string | undefined;
   private sequence = 0;
 
+  /** The workspace whose Lists these are. */
+  constructor(readonly team = 'TWORK') {}
+
   call: SlackListsCall = async (method, input) => {
     this.calls.push({ method, input: structuredClone(input) });
     await this.before?.(method, input);
@@ -41,7 +44,7 @@ export class StrictListsFake {
       const listId = String(input.list_id);
       const data = this.lists.get(listId);
       if (!data) return { ok: false, error: 'list_not_found' };
-      const list = { id: listId, title: data.name, user_team: 'TWORK', editable: true, list_metadata: { schema: data.columns }, permalink: `https://example.slack.com/lists/TWORK/${listId}` };
+      const list = { id: listId, title: data.name, user_team: this.team, editable: true, list_metadata: { schema: data.columns }, permalink: `https://example.slack.com/lists/${this.team}/${listId}` };
       switch (method) {
         case 'slackLists.items.list': {
           assert.equal(input.include_list, true);

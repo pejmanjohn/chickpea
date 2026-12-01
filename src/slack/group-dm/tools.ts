@@ -1,10 +1,10 @@
-import { defineTool, useDelivery, useTool } from '@flue/runtime';
+import { defineTool, useTool } from '@flue/runtime';
 import * as v from 'valibot';
 
 import type { RuntimePlanV2 } from '../../agents/runtime-plan.ts';
 import type { PlatformEnv } from '../../config/state-backend.ts';
-import { parseSlackManagementSignal } from '../../management/slack-tools.ts';
 import { slackMarkdownBlockTextLimit } from '../message-format.ts';
+import type { SlackRunPrincipal } from '../run-principal.ts';
 
 export const SLACK_GROUP_DM_TOOL_NAME = 'start_slack_group_dm';
 
@@ -32,11 +32,15 @@ export function createSlackGroupDmTool(
   });
 }
 
-export function useSlackGroupDmTool(plan: RuntimePlanV2, resolveEnv: () => Promise<PlatformEnv | undefined>): void {
-  const signal = parseSlackManagementSignal(useDelivery(), plan);
-  if (!signal || !plan.actorMembershipId) return;
+/** Mounts start_slack_group_dm for a run with a host-verified principal and a member of record. */
+export function useSlackGroupDmTool(
+  plan: RuntimePlanV2,
+  principal: SlackRunPrincipal | undefined,
+  resolveEnv: () => Promise<PlatformEnv | undefined>,
+): void {
+  if (!principal || !plan.actorMembershipId) return;
   useTool(createSlackGroupDmTool(async (people, message) => {
     const { startSlackGroupDm } = await import('./runtime.ts');
-    return startSlackGroupDm(plan, signal, await resolveEnv(), people, message);
+    return startSlackGroupDm(plan, principal, await resolveEnv(), people, message);
   }));
 }

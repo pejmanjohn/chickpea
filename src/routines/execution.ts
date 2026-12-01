@@ -99,8 +99,13 @@ import {
   RoutineModelResultSchema,
   type PreparedRoutinePrompt,
 } from './prompt.ts';
-import { ROUTINE_SCHEDULE_SIGNAL_ATTRIBUTE_MAX_LENGTH, ROUTINE_SCHEDULE_SIGNAL_TYPE } from './schedule-signal.ts';
-import { collectAdmittedSlackListIds, serializeAdmittedSlackListIds } from '../slack/lists/admission.ts';
+import {
+  ROUTINE_SCHEDULE_SIGNAL_TYPE,
+  routineOccurrenceRunKey,
+  routineSpeakerSettingKey,
+  serializeRoutineSpeaker,
+} from './schedule-signal.ts';
+import type { RoutinePrincipalAttributes } from './principal-attributes.ts';
 import {
   parseSlackArtifactReceipts,
   SLACK_ARTIFACT_RECEIPTS_DATA_NAME,
@@ -524,10 +529,11 @@ async function prepareExecution(
     );
   }
   const access = input.access;
+  const settingsStore = input.settingsStore;
   if (input.run.flueAgentEnvelope) {
     assertRoutineReattachmentAttribution(input.run, input.run.flueAgentEnvelope, access);
+    if (access.actorMembershipId) await recordAttemptSpeaker(settingsStore, input.run, input.run.flueAgentEnvelope, access);
   }
-  const settingsStore = input.settingsStore;
   const usageStore = dependencies.usageStore ?? getUsageStore(input.env);
   const resolveModel = dependencies.resolveModel ?? resolveRuntimeModel;
   const frozenInitialData = input.run.flueAgentEnvelope
@@ -605,7 +611,8 @@ async function prepareExecution(
       attemptId,
       parts,
       ...(access.actorMembershipId
-        ? { principal: await routinePrincipalAttributes(input.store, input.run, input.routine, access, prompt, startedAt) }
+        ? { principal: await (await import('./principal-attributes.ts'))
+            .routinePrincipalAttributes(input.store, input.run, input.routine, access, prompt, startedAt) }
         : {}),
     });
     sandboxUnavailableFallback = parts.sandboxUnavailableFallback;
@@ -726,55 +733,24 @@ function routineAssignment(
 }
 
 /**
- * Host facts a scheduled run's Slack principal needs that the model cannot
- * write: when the occurrence started, the Lists it may read, the bot it
- * speaks as, and its timezone. They travel as schedule signal attributes,
- * which an older Agent build ignores; an envelope without them runs with no
- * Slack tools.
+ * A Channel's access does not fence which bot speaks, so a later attempt may
+ * speak as another bot than its envelope names. Its Slack tools take the bot
+ * this attempt's access chose, as its post does: the Agent reads it under the
+ * run key (runSpeaker).
  */
-type RoutinePrincipalAttributes = Pick<
-  RoutineAgentDispatchEnvelopeV2['message']['attributes'],
-  'startedAt' | 'admittedListIds' | 'speakerBotUserId' | 'requesterTimezone'
->;
-
-async function routinePrincipalAttributes(
-  store: RoutineStore,
+async function recordAttemptSpeaker(
+  settings: SettingsStore,
   run: RoutineRun,
-  routine: RoutineDefinition,
+  envelope: RoutineAgentDispatchEnvelope,
   access: RoutineRuntimeAccess,
-  prompt: PreparedRoutinePrompt,
-  startedAt: number,
-): Promise<RoutinePrincipalAttributes> {
-  // The model may drop a link when it writes the saved task, so the request the person typed counts too.
-  const requestText = (await store.listRevisions(routine.id))
-    .find((revision) => revision.version === run.routineVersion)?.provenance?.requestText;
-  const savedThread = routine.destination.threadTs;
-  const admitted = collectAdmittedSlackListIds({
-    workspaceId: routine.workspaceId,
-    currentText: [run.revision?.taskText, requestText].filter(Boolean).join('\n'),
-    // A run that posts a new message has no thread whose history could name a List.
-    activeRootTs: savedThread ?? '',
-    contextMessages: savedThread ? prompt.context?.messages ?? [] : [],
-    instructions: access.config.instructions,
-    memoryPromptBlock: prompt.memoryPromptBlock,
-    agentId: access.config.agentId,
-  });
-  const admittedListIds = scheduleListIdsAttribute(admitted);
-  return {
-    startedAt: String(startedAt),
-    ...(admittedListIds ? { admittedListIds } : {}),
-    ...(access.speaker?.kind === 'own_bot' ? { speakerBotUserId: access.speaker.botUserId } : {}),
-    requesterTimezone: routine.timezone,
-  };
-}
-
-/** As many admitted List IDs as one schedule signal attribute holds. */
-function scheduleListIdsAttribute(ids: readonly string[]): string | undefined {
-  for (let count = ids.length; count > 0; count -= 1) {
-    const serialized = serializeAdmittedSlackListIds(ids.slice(0, count));
-    if (serialized && serialized.length <= ROUTINE_SCHEDULE_SIGNAL_ATTRIBUTE_MAX_LENGTH) return serialized;
-  }
-  return undefined;
+): Promise<void> {
+  if (envelope.schemaVersion !== 2) return;
+  const key = routineSpeakerSettingKey(routineOccurrenceRunKey(run.id));
+  const enveloped = envelope.message.attributes.speakerBotUserId;
+  const current = serializeRoutineSpeaker(access.speaker);
+  const effective = await settings.getSetting(key) ??
+    serializeRoutineSpeaker(enveloped ? { kind: 'own_bot', botUserId: enveloped } : undefined);
+  if (effective !== current) await settings.setSetting(key, current);
 }
 
 function createEnvelope(input: {

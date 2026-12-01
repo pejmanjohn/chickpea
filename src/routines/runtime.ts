@@ -73,6 +73,8 @@ export interface RoutineRuntimeAccess {
   avatarInstallationId?: string | undefined;
   actorMembershipId?: string;
   actorSlackUserId?: string;
+  /** The runs-as member's Chickpea user, whom a save's revision names. */
+  actorUserId?: string;
   authorityReceiptId?: string;
   effectiveConnections?: EffectiveConnectionAccount[];
   /**
@@ -367,6 +369,7 @@ export async function resolveRoutineRuntimeAccess(
       avatarInstallationId: agentAvatarInstallation(env),
       actorMembershipId: authority.reference.runsAsMembershipId,
       actorSlackUserId,
+      ...(authority.actorUserId ? { actorUserId: authority.actorUserId } : {}),
       authorityReceiptId: authority.reference.authorityReceiptId,
       effectiveConnections: authority.effectiveConnections,
     };
@@ -492,6 +495,7 @@ export async function resolveRoutineRuntimeAccess(
       ? {
           actorMembershipId: authority.reference.runsAsMembershipId,
           actorSlackUserId: authority.actorSlackUserId,
+          ...(authority.actorUserId ? { actorUserId: authority.actorUserId } : {}),
           authorityReceiptId: authority.reference.authorityReceiptId,
           effectiveConnections: authority.effectiveConnections,
         }

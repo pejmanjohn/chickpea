@@ -2,7 +2,7 @@ import type { ConfigStore } from '../config/store.ts';
 import type { CustomAgentConfig } from '../config/types.ts';
 import type { SlackStateStore } from '../slack/claim-store.ts';
 import { renderSlackReplyTable, type RenderedSlackReplyExtras } from '../slack/reply-continuations.ts';
-import { scheduleRunKey } from '../slack/run-principal.ts';
+import { routineOccurrenceRunKey } from './schedule-signal.ts';
 import { parseSlackTablePresentations, SLACK_TABLE_PRESENTATION_DATA_NAME } from '../slack/table-presentation.ts';
 import { cardHasRequests } from '../slack/ui/card-set.ts';
 import { parseDisplayComponents, SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../slack/ui/display-tools.ts';
@@ -70,7 +70,7 @@ export function prepareRoutinePostComponents(input: {
   withFiles: boolean;
   now: number;
 }): RoutinePostComponents {
-  const runKey = scheduleRunKey(input.run.id);
+  const runKey = routineOccurrenceRunKey(input.run.id);
   const record = (id: string, spec: UiSurfaceSpec, createdAt: number): UiSurfaceRecord => ({
     id,
     namespace: 'ui',
@@ -178,7 +178,7 @@ export async function recordRoutinePostSurfaces(input: {
     await deliverInteractiveSurfaces({
       turn: { workspaceId, channelId, threadTs },
       agentId: input.agent.id,
-      turnJobId: scheduleRunKey(input.run.id),
+      turnJobId: routineOccurrenceRunKey(input.run.id),
       state,
       messenger: input.messenger(threadTs),
       answerText: input.answerText,

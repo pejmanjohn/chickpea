@@ -30,6 +30,7 @@ import {
   RoutineStateError,
   type RoutineDefinition,
   type RoutineOutputPolicy,
+  type RoutineSaveSurface,
   type RoutineStore,
 } from './types.ts';
 import { validateRoutineDefinition } from './validation.ts';
@@ -51,6 +52,8 @@ export type SlackScheduleCommand =
       channelId: string;
       agentId: string;
       channelThreadTs?: string;
+      /** Where the person saved it; a retry of a Slack save is a Slack save. */
+      saveSurface: RoutineSaveSurface;
       sourceRequest?: {
         requestText: string;
         eventId: string;
@@ -280,6 +283,7 @@ export async function executeSlackScheduleCommand(
       projectedDailyStarts: projection.projectedDailyStarts,
       reservations: projection.reservations,
       sourceVisibility: direct ? 'private' : 'unknown',
+      saveSurface: command.saveSurface,
       ...(command.sourceRequest ? { provenance: {
         ...command.sourceRequest,
         sourceKind: 'slack_request' as const,

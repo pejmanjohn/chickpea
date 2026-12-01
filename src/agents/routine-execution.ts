@@ -62,6 +62,7 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
     artifactToolsDisabled: artifactPlan === undefined,
     ...(principal
       ? {
+          schedule: principal,
           slackCapabilities: { slackListToolNames: slackRunListToolNames(principal.origin), workspaceManagementMounted: false },
           additionalActivityToolDescriptors: scheduledSlackActivityDescriptors(),
           mountBeforeTenantTools: () => {
