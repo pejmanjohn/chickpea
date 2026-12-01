@@ -9,12 +9,14 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 /** A connection turned off says why: only connections/store.ts writes needs_attention, beside its reason. */
 const OWNER = 'src/connections/store.ts';
 
-const WRITES_NEEDS_ATTENTION = /\blifecycle\s*:\s*['"`]needs_attention['"`]|['"`]needs_attention['"`]\s+as\s+const\b/;
+const WRITES_NEEDS_ATTENTION =
+  /\blifecycle\s*:\s*(?:[^,;\n|]*\?[^,;\n]*)?['"`]needs_attention['"`]|['"`]needs_attention['"`]\s+as\s+const\b/;
 
 const ALLOWED = new Map<string, string>([
   ['src/connections/slack-authorization.ts',
     'Creates a personal account waiting for its first sign-in; it was never on, so there is no reason to give.'],
   ['src/management/mcp-v5/reads.ts', 'An Agent\'s own Slack app status, not a connection lifecycle.'],
+  ['src/slack/agent-presence/reconciler.ts', 'An Agent\'s own lifecycle when its Slack user group fails, not a connection\'s.'],
 ]);
 
 function sourceFiles(directory: string): string[] {
@@ -49,9 +51,11 @@ test('the scan finds needs_attention written as a literal or as const', () => {
     'lifecycle: "needs_attention",',
     "const updated = { ...account, lifecycle: 'needs_attention' as const };",
     ": 'needs_attention' as const,",
+    "lifecycle: failed ? 'needs_attention' : 'ready',",
   ]) assert.match(line, WRITES_NEEDS_ATTENTION, line);
   for (const line of [
     "if (account.lifecycle === 'needs_attention') return;",
     "account.lifecycle !== 'needs_attention'",
+    "lifecycle: 'pending' | 'ready' | 'needs_attention';",
   ]) assert.doesNotMatch(line, WRITES_NEEDS_ATTENTION, line);
 });

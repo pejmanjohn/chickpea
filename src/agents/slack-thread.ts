@@ -1156,7 +1156,7 @@ function runtimePlanPersonalReconnectsDeclaration(
 ): string {
   if (!reconnects?.length) return '';
   const named = reconnects.map(({ label, reason }) => ({ connection: label, note: reason }));
-  return ` The user's own connections that Chickpea turned off: ${JSON.stringify(named)}. ` +
+  return ` The user's own connections that are off: ${JSON.stringify(named)}. ` +
     'Their tools are not available in this turn. When a request would use one of them, tell the user plainly ' +
     'that it is off and what the note says. Never ask for a key in chat, and do not guess what it would have returned.';
 }

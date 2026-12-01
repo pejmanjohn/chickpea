@@ -235,7 +235,11 @@ test('a turn names a team connection that is off with why, and the requester\'s 
   const mineOAuth = account('connection_notes', { ...TRACKER, authMode: 'oauth' },
     { lifecycle: 'needs_attention', ownerKind: 'member', ownerMembershipId: OWNER });
   const theirs = account('connection_drive', ZENDESK, { lifecycle: 'needs_attention', ownerKind: 'member', ownerMembershipId: MEMBER });
-  const accounts = [team, mineKey, mineOAuth, theirs];
+  // A Google sign-in is renewed in Slack (authorize_personal_connection), so it gets no note, expired or never finished.
+  const google = { ...ZENDESK, authMode: 'oauth' as const, oauthProvider: 'google' as const };
+  const mineGoogle = account('connection_gmail', { ...google, attention }, { lifecycle: 'needs_attention', ownerKind: 'member', ownerMembershipId: OWNER });
+  const mineGoogleUnfinished = account('connection_calendar', google, { lifecycle: 'needs_attention', ownerKind: 'member', ownerMembershipId: OWNER });
+  const accounts = [team, mineKey, mineOAuth, theirs, mineGoogle, mineGoogleUnfinished];
   const bindings = accounts.map(binding);
 
   assert.deepEqual(projectTeamConnectionsNeedingReconnect(accounts, bindings), [

@@ -783,7 +783,7 @@ test('the connected-services instruction says why a connection is off and how th
   }));
   assert.match(instruction, /Chickpea Admin: \[\{"connection":"BugSnag","why":"The sign-in to BugSnag expired and couldn't be renewed\."\},"Sentry"\]/);
   assert.match(instruction, /which connection is unavailable, why when the list says, and that an admin needs to reconnect it/);
-  assert.ok(instruction.includes(`The user's own connections that Chickpea turned off: ${JSON.stringify([{ connection: 'My Zendesk', note }])}.`));
+  assert.ok(instruction.includes(`The user's own connections that are off: ${JSON.stringify([{ connection: 'My Zendesk', note }])}.`));
   assert.match(instruction, /Never ask for a key in chat/);
   assert.doesNotMatch(instruction, /zendesk|bugsnag|needs_attention|key_rejected|401/);
 });

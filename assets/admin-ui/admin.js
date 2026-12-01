@@ -9874,6 +9874,7 @@
     var attention = account.lifecycle === "needs_attention" && account.attentionNote;
     if (attention) {
       var since = new Date(attention.since);
+      if (isNaN(since.getTime())) return '<span class="connection-account-key-note">' + esc(attention.summary) + '</span>';
       return '<span class="connection-account-key-note">' + esc(attention.summary) +
         ' <time datetime="' + esc(since.toISOString()) + '">' +
         esc("Since " + since.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) + ".") + '</time></span>';

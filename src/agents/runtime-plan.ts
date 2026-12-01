@@ -193,8 +193,6 @@ export interface RuntimePlanTeamReconnectV1 {
   reason?: string;
 }
 
-
-
 export interface RuntimePlanConnectionChoiceV2 {
   providerId: string;
   previousAccountUnavailable?: boolean;

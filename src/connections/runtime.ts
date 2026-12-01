@@ -146,7 +146,10 @@ export function projectTeamConnectionsNeedingReconnect(
   });
 }
 
-/** The requester's own connections bound to this Agent that Chickpea turned off; only their turns name them. */
+/**
+ * The requester's own connections bound to this Agent that are off; only their
+ * turns name them. A Google sign-in is left out: they renew it in Slack.
+ */
 export function projectPersonalConnectionsNeedingAttention(
   accounts: ConnectionAccount[],
   bindings: AgentConnectionBinding[],
@@ -157,7 +160,8 @@ export function projectPersonalConnectionsNeedingAttention(
     const account = byId.get(binding.connectionAccountId);
     if (!account || !binding.enabled || account.providerId !== binding.providerId ||
         account.ownerKind !== 'member' || account.ownerMembershipId !== actorMembershipId ||
-        account.lifecycle !== 'needs_attention' || account.policy.kind === 'managed') return [];
+        account.lifecycle !== 'needs_attention' || account.policy.kind === 'managed' ||
+        (account.policy.kind === 'api' && account.policy.authMode === 'oauth')) return [];
     return [{ providerId: account.providerId, label: account.label, reason: ownConnectionNote(account) }];
   });
 }

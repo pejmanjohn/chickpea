@@ -1119,7 +1119,7 @@ export class ConnectionAccountService {
     // deletion fails, needs_attention remains a fail-closed intermediate state.
     const scheduleIndex = await buildConnectionScheduleIndex(this.dependencies.config);
     const needsAttention = await this.dependencies.config.putConnectionAccount(
-      { ...account, lifecycle: 'needs_attention' },
+      { ...account, lifecycle: 'needs_attention', policy: withAttention(account.policy, undefined) },
       account.revision,
     );
     let revoked: ConnectionAccount | undefined;
@@ -2111,7 +2111,7 @@ export async function markConnectionAccountNeedsAttention(
   return demoted !== undefined;
 }
 
-
+/** Why an account is turned off, as of now. */
 export function attentionNow(code: ConnectionAttentionCode): ConnectionAttention {
   return { code, at: Date.now() };
 }
