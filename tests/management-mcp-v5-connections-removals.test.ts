@@ -979,8 +979,10 @@ test('update_connection marks and unmarks a catalog MCP service\'s tools, which 
   const linear = async () => (structured(await call('get_agent', { agentId: 'agent_research' })).connections as Array<Record<string, any>>)
     .find(({ connectionId }) => connectionId === 'linear')!;
   const allowedTools = ['list_issues', 'get_issue', 'save_issue'];
-  assert.deepEqual(await linear(), { connectionId: 'linear', name: 'Linear', kind: 'service', owner: 'team', status: 'ready', tools: { allowedTools } },
-    'its tools are listed, unmarked: a server\'s own hint is not a mark');
+  assert.deepEqual(await linear(), {
+    connectionId: 'linear', name: 'Linear', kind: 'service', owner: 'team', status: 'ready',
+    tools: { allowedTools, readTools: ['list_issues'], serverReadTools: ['list_issues'] },
+  }, 'its tools are listed, and the one its server says only reads is a read by the server\'s mark until someone marks it');
   const mark = async (changes: Record<string, unknown>, key: string) => structured(await call('update_connection', {
     agentId: 'agent_research', connectionId: 'linear', version: await version(call, 'agent_research'), changes, idempotencyKey: key,
   }));
@@ -1100,7 +1102,9 @@ test('a custom MCP tool its server says changes things is never marked as a read
   }, current.revision);
   const { custom } = (structured(await call('get_agent', { agentId: 'agent_research' })).connections as Array<Record<string, any>>)
     .find(({ connectionId }) => connectionId === 'docs')!;
-  assert.deepEqual(custom, { url: 'https://docs.example/mcp', allowedTools: ['list_issues', 'get_issue', 'save_issue'] });
+  assert.deepEqual(custom, {
+    url: 'https://docs.example/mcp', allowedTools: ['list_issues', 'get_issue', 'save_issue'], availableTools: [], toolsTotal: 3,
+  });
 });
 
 test('marking a catalog service that waits for its sign-in gives no key link: reconnect_service signs it in', async (t) => {
@@ -1174,7 +1178,7 @@ test('a reviewed catalog connector lists no tools to mark, and update_connection
   assert.equal(await version(call, 'agent_research'), before);
 });
 
-test('a tool a catalog server adds later is not a read until someone marks it', async (t) => {
+test('a tool a catalog server adds later is a read by its server\'s word until someone marks it, and a person\'s mark wins', async (t) => {
   const { f, teamId, call } = await harness(t, 'catalog-marks-new-tool');
   await installAgent(f);
   const account = await bindReadyCatalog(f, teamId, 'agent_research', 'linear');
@@ -1195,12 +1199,14 @@ test('a tool a catalog server adds later is not a read until someone marks it', 
   }, current!.revision);
   const tools = async () => (structured(await call('get_agent', { agentId: 'agent_research' })).connections as Array<Record<string, any>>)
     .find(({ connectionId }) => connectionId === 'linear')!.tools;
-  assert.deepEqual(await tools(), { allowedTools: ['list_issues', 'get_issue', 'save_issue', 'list_projects'], readTools: ['list_issues'] });
+  const allowedTools = ['list_issues', 'get_issue', 'save_issue', 'list_projects'];
+  assert.deepEqual(await tools(), { allowedTools, readTools: ['list_issues', 'list_projects'], serverReadTools: ['list_projects'] });
   structured(await call('update_connection', {
     agentId: 'agent_research', connectionId: 'linear', version: await version(call, 'agent_research'),
-    changes: { readTools: ['list_projects'] }, idempotencyKey: 'mark-new',
+    changes: { writeTools: ['list_projects'] }, idempotencyKey: 'mark-new',
   }));
-  assert.deepEqual((await tools()).readTools, ['list_issues', 'list_projects']);
+  assert.deepEqual(await tools(), { allowedTools, readTools: ['list_issues'], writeTools: ['list_projects'] },
+    'the person\'s write mark outranks the server\'s read-only hint');
 });
 
 test('a custom API whose stored prefix predates the rule still renames and gains a neighbor; a changed prefix meets the rule', async (t) => {

@@ -17,6 +17,7 @@ import {
   practiceAgent,
   practiceSlackFacts,
 } from '../src/management/mcp-v5/test-runs.ts';
+import { FROZEN_MCP_SURFACE } from '../src/management/mcp-v5/surface.ts';
 import { FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
 import type { WorkspaceManagementServiceInput } from '../src/management/service.ts';
 import type { TestRunResult, TestRunStore } from '../src/management/test-run-types.ts';
@@ -401,8 +402,8 @@ test('only someone who may change a connection is offered its fix, as in Admin; 
   assert.equal(instances.dispatched.length, 5, 'each ran without the connection it left out');
 });
 
-test('a practice run uses a catalog MCP service\'s tools marked as reads, never an unmarked one, nor one its server added later', async (t) => {
-  const { f, teamId, call, instances } = await harness(t, 'catalog_reads');
+test('a practice run uses a catalog MCP service\'s reads: a person\'s marks, and where no one marked a tool, its server\'s read-only hint', async (t) => {
+  const { f, teamId, call, instances, deps, timing } = await harness(t, 'catalog_reads');
   await seedAgent(f);
   const tools = [{ name: 'list_issues', readOnlyHint: true }, { name: 'get_issue' }, { name: 'save_issue', readOnlyHint: false }];
   await connect(f, teamId, 'agent_tested', {
@@ -416,23 +417,31 @@ test('a practice run uses a catalog MCP service\'s tools marked as reads, never 
     const { mcpConnections } = parseTestTurnInitialData(instances.dispatched.at(-1)!.initialData).runtimePlan;
     return { run, mounted: mcpConnections.map(({ allowedTools }) => allowedTools) };
   };
-  const unmarked = await practice('Which issues are open?');
-  assert.deepEqual([unmarked.run.partial, unmarked.mounted], [true, []], 'a server\'s own read-only hint is not a mark: the service is left out');
-  assert.deepEqual(unmarked.run.fixes,
-    [{ label: 'Mark Linear\'s read tools', tool: 'update_connection', arguments: { agentId: 'agent_tested', connectionId: 'linear' } }],
-    'and its fix is the custom connection\'s');
+  const hinted = await practice('Which issues are open?');
+  assert.deepEqual([hinted.run.partial, hinted.mounted], [undefined, [['list_issues']]],
+    'no one marked a tool: the one its server says only reads is a read; get_issue has no hint, save_issue says it writes');
+  // The frozen surface describes a practice run that uses a person's marks only, so a run it starts keeps to them.
+  const frozen = await practiceAgent(deps(f.owner), { agentId: 'agent_tested', question: 'Which issues are stale?' }, timing, FROZEN_MCP_SURFACE);
+  assert.equal(frozen.status, 'answered');
+  assert.deepEqual([frozen.partial, parseTestTurnInitialData(instances.dispatched.at(-1)!.initialData).runtimePlan.mcpConnections], [true, []]);
   const mark = async (changes: Record<string, unknown>, key: string) => call('update_connection', {
     agentId: 'agent_tested', connectionId: 'linear',
     version: (structured(await call('get_agent', { agentId: 'agent_tested' })) as { version: string }).version, changes, idempotencyKey: key,
   });
+  assert.equal(structured(await mark({ writeTools: ['list_issues'] }, 'write')).status, 'done');
+  const unmarked = await practice('Which issues are assigned to me?');
+  assert.deepEqual([unmarked.run.partial, unmarked.mounted], [true, []], 'the person\'s write mark outranks the server\'s hint: the service is left out');
+  assert.deepEqual(unmarked.run.fixes,
+    [{ label: 'Mark Linear\'s read tools', tool: 'update_connection', arguments: { agentId: 'agent_tested', connectionId: 'linear' } }],
+    'and its fix is the custom connection\'s');
   assert.equal(errorOf(await mark({ readTools: ['save_issue'] }, 'write-as-read')).code, 'invalid_input');
-  assert.equal(structured(await mark({ readTools: ['list_issues'], writeTools: ['save_issue'] }, 'marks')).status, 'done');
+  assert.equal(structured(await mark({ readTools: ['list_issues', 'get_issue'], writeTools: ['save_issue'] }, 'marks')).status, 'done');
 
-  const marked = await practice('Which issues are assigned to me?');
-  assert.deepEqual([marked.run.partial, marked.mounted], [undefined, [['list_issues']]],
-    'only the marked read: get_issue has no mark, save_issue is a write');
+  const marked = await practice('Which issues are late?');
+  assert.deepEqual([marked.run.partial, marked.mounted], [undefined, [['get_issue', 'list_issues']]],
+    'the marked reads: get_issue by the person\'s mark alone, save_issue is a write');
 
-  // The server adds a tool that says it only reads, and the connection allows it: still not a read.
+  // The server adds a tool that says it only reads, and the connection allows it: a read until someone marks it.
   const [account] = (await f.config.listConnectionAccounts(teamId)).filter(({ id }) => id === 'connection_linear');
   if (account!.policy.kind !== 'mcp') throw new Error('not an MCP account');
   await f.config.putConnectionAccount({
@@ -443,7 +452,7 @@ test('a practice run uses a catalog MCP service\'s tools marked as reads, never 
       allowedTools: [...account!.policy.allowedTools, 'list_projects'],
     },
   }, account!.revision);
-  assert.deepEqual((await practice('Which projects are late?')).mounted, [['list_issues']]);
+  assert.deepEqual((await practice('Which projects are late?')).mounted, [['get_issue', 'list_issues', 'list_projects']]);
 });
 
 test('a personal connection the caller has signed in to is no reason to refuse', async (t) => {

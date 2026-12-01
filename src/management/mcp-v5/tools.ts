@@ -158,7 +158,8 @@ export const FIVE_ZERO_TOOLS = {
     output: schemas.getAgentOutput,
     cardCalls: true,
     text: async (output) => (await import('./skill-text.ts')).agentText(output),
-    run: (deps, args) => reads.getAgent(deps, args),
+    frozen: { output: { schema: schemas.getAgentOutputFrozen, from: frozenAgent } },
+    run: (deps, args, call) => reads.getAgent(deps, args, call.surface),
   }),
   list_services: tool({
     title: 'List services',
@@ -173,7 +174,7 @@ export const FIVE_ZERO_TOOLS = {
     input: schemas.getServiceInput,
     output: schemas.getServiceOutput,
     text: async (output) => services.serviceText(output),
-    run: (deps, args) => services.getService(deps, args),
+    run: (deps, args, call) => services.getService(deps, args, call.surface),
   }),
   list_models: tool({
     title: 'List models',
@@ -212,10 +213,15 @@ export const FIVE_ZERO_TOOLS = {
   }),
   get_setup_status: tool({
     title: 'Get setup status',
-    description: 'Where one setup link stands, by the setupToken it came with: waiting, opened, signing in, done, failed, cancelled or expired, what it sets up, when it expires, and the Agent\'s connection it sets up, as it is now. Only the person\'s own links. Reads only; changes nothing.',
+    description: 'Where one setup link stands, by the setupToken it came with: waiting, opened, signing in, done, failed, cancelled or expired, what it sets up, when it expires, the Agent\'s connection as it is now, and why a failed one failed. waitSeconds waits up to 25 seconds for a change, such as the person finishing. Only the person\'s own links. Reads only; changes nothing.',
     input: schemas.getSetupStatusInput,
     output: schemas.getSetupStatusOutput,
     cardCalls: true,
+    frozen: {
+      description: 'Where one setup link stands, by the setupToken it came with: waiting, opened, signing in, done, failed, cancelled or expired, what it sets up, when it expires, and the Agent\'s connection it sets up, as it is now. Only the person\'s own links. Reads only; changes nothing.',
+      input: schemas.getSetupStatusInputFrozen,
+      output: { schema: schemas.getSetupStatusOutputFrozen, from: ({ reason: _reason, ...frozen }) => frozen },
+    },
     run: (deps, args) => reads.getSetupStatus(deps, args),
   }),
   export_agents: tool({
@@ -281,7 +287,7 @@ export const FIVE_ZERO_TOOLS = {
     write: writeHints({ destructive: true, openWorld: true }),
     cardCalls: true,
     text: async (output) => (await import('./test-runs.ts')).practiceText(output),
-    run: async (deps, args) => (await import('./test-runs.ts')).practiceAgent(deps, args),
+    run: async (deps, args, call) => (await import('./test-runs.ts')).practiceAgent(deps, args, undefined, call.surface),
   }),
   get_practice_run: tool({
     title: 'Get a practice run',
@@ -478,11 +484,15 @@ export const FIVE_ZERO_TOOLS = {
   }),
   update_connection: tool({
     title: 'Update a connection',
-    description: 'Change a custom API or MCP connection\'s settings: its name, hosts, paths, methods, key header or prefix, server URL, tools, which tools only read, or guide. For a catalog service, only which tools only read. Send get_agent\'s version; it overwrites them at once. Changing its hosts, paths, methods, key header or prefix, or server URL deletes the saved key; the result links to enter it again. Tell the person first.',
+    description: 'Change a custom API or MCP connection\'s name, hosts, paths, methods, key header or prefix, server URL, OAuth scope, tools, which tools only read, or guide; for a catalog service, only which tools only read. Send get_agent\'s version; it overwrites them at once. Changing anything but the name, tools, read marks or guide deletes the saved key or sign-in; the result links to enter it again. Tell the person first.',
     input: schemas.updateConnectionInput,
     output: schemas.changeResultOutput,
     // A new MCP server URL is asked for its tools.
     write: writeHints({ destructive: true, openWorld: true }),
+    frozen: {
+      description: 'Change a custom API or MCP connection\'s settings: its name, hosts, paths, methods, key header or prefix, server URL, tools, which tools only read, or guide. For a catalog service, only which tools only read. Send get_agent\'s version; it overwrites them at once. Changing its hosts, paths, methods, key header or prefix, or server URL deletes the saved key; the result links to enter it again. Tell the person first.',
+      input: schemas.updateConnectionInputFrozen,
+    },
     run: (deps, args) => connections.updateConnection(deps, args),
   }),
   remove_connection: tool({
@@ -650,6 +660,42 @@ export const FIVE_ZERO_TOOLS = {
 } as const satisfies Record<string, FiveZeroTool>;
 
 export type FiveZeroToolName = keyof typeof FIVE_ZERO_TOOLS;
+
+type AgentOutput = z.output<typeof schemas.getAgentOutput>;
+
+/**
+ * get_agent as the frozen surface returns it: without what next added to
+ * each connection. Its readTools are a person's marks only, the reads a
+ * practice run started there uses (surface.ts `practiceReadMarks`).
+ */
+function frozenAgent(agent: AgentOutput): Structured {
+  return {
+    ...agent,
+    connections: agent.connections.map(({ custom, tools, ...connection }) => {
+      const kept = { ...connection } as Structured;
+      if (custom) {
+        const { headerValuePrefix: _prefix, oauthScope: _scope, serverReadTools, availableTools: _available, toolsTotal: _total, ...frozen } = custom;
+        // Next names an MCP server's key header too; the frozen surface named only an API's.
+        const { headerName: _header, ...mcp } = frozen;
+        kept.custom = withPersonReads(connection.kind === 'custom_mcp' ? mcp : frozen, serverReadTools);
+      }
+      if (tools) {
+        const { serverReadTools, ...frozen } = tools;
+        kept.tools = withPersonReads(frozen, serverReadTools);
+      }
+      return kept;
+    }),
+  };
+}
+
+/** The marks, in their order, with the reads only a server's hint made left out of readTools. */
+function withPersonReads(marks: object, serverReads: readonly string[] = []): Structured {
+  return Object.fromEntries(Object.entries(marks).flatMap(([field, value]) => {
+    if (field !== 'readTools') return [[field, value]];
+    const person = (value as string[]).filter((tool) => !serverReads.includes(tool));
+    return person.length > 0 ? [[field, person]] : [];
+  }));
+}
 
 /** Its card carries the job on after the person's press: the result says so, for the card. */
 function continuing(continues: boolean | undefined): { continues?: true } {

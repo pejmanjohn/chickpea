@@ -754,6 +754,8 @@ export interface ManagementSetupPublicStatus {
   target: ManagementSetupTarget;
   scopes: string[];
   status: ManagementSetupStatus;
+  /** A failed setup's code, as setup-routes.ts `safeFailureCode` stored it. */
+  failureCode?: string;
   expiresAt: number;
   receipt?: ManagementSetupCompletionReceipt;
   delivery?: {

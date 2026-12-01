@@ -79,6 +79,18 @@ export function mcpDiscoveryEvidence(error: unknown): McpDiscoveryEvidence | und
   return typeof error === 'object' && error !== null ? discoveryEvidence.get(error) : undefined;
 }
 
+/**
+ * The HTTP status an MCP transport error carries in its `code`: the
+ * Streamable HTTP and SSE transports' errors. A JSON-RPC error the server
+ * sent (the SDK's McpError) has a `code` too, which is not an HTTP status even
+ * when it reads 404 or 429, so it gives none.
+ */
+export function mcpTransportStatus(err: unknown): number | undefined {
+  if (err instanceof Error && err.name === 'McpError') return undefined;
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'number' && Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined;
+}
+
 export function classifyMcpError(err: unknown): McpErrorCode {
   const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
   if (message.includes('blocked url')) return 'blocked_url';

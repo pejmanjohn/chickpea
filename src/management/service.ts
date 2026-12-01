@@ -4545,6 +4545,7 @@ export class WorkspaceManagementService {
       target: setup.target,
       scopes: setup.scopes,
       status: setup.status,
+      ...(setup.status === 'failed' && setup.failureCode ? { failureCode: setup.failureCode } : {}),
       expiresAt: setup.expiresAt,
       ...(setup.receipt ? { receipt: setup.receipt } : {}),
       ...(outbox ? { delivery: { status: outbox.status, attempts: outbox.attempts } } : {}),
