@@ -350,6 +350,33 @@ test('a refresh refused as invalid_client asks again for an app whose client ID 
   assert.deepEqual(await readRegisteredMcpOAuthClient(REF, deps.settings), { clientId, issuer: ISSUER, secretSaved: false });
 });
 
+// Defect caught: a refresh that can't read the client record guessing its kind by shape, so a person's colon-ID
+// app sent its ID raw, drew invalid_client, and lost its sign-in over a read that may work a moment later.
+test('a refresh that can\'t read the app\'s client record now fails as unavailable and keeps the sign-in', async () => {
+  const colonId = 'tenant:app-0001';
+  const server = fakeServer({ authMethods: ['client_secret_basic'], acceptSecret: CLIENT_SECRET, clientId: colonId });
+  const deps = dependencies(server.fetchFn);
+  await signIn(deps, { clientId: colonId, clientSecret: CLIENT_SECRET, expectedIssuer: ISSUER });
+  const [clientKey, , tokenKey] = mcpOAuthSettingKeys(REF);
+  const unreadable = new Proxy(deps.settings, {
+    get(target, property) {
+      if (property === 'getSetting') {
+        return async (key: string) => {
+          if (key === clientKey) throw new Error('settings unavailable');
+          return target.getSetting(key);
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  await rejects(resolveMcpOAuthAccessToken({ ref: REF, serverUrl: SERVER_URL, rejectedAccessToken: 'access-1' }, {
+    ...deps, settings: unreadable, now: () => 1_700_000_000_000 + 120_000,
+  }), 'oauth_unavailable');
+  assert.equal(server.tokenRequests.length, 1, 'nothing was sent with a guessed client kind');
+  assert.ok(await deps.settings.getSetting(tokenKey), 'the sign-in stays for a later refresh');
+});
+
 // Defect caught: client_secret_basic joining a client ID that holds a colon as it is, so the server reads a shorter ID.
 test('a person\'s app whose client ID has a colon is sent as RFC 6749 encodes it; any other client keeps the header it had', async () => {
   const colonId = 'tenant:app-0001';

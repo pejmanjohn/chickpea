@@ -2628,6 +2628,50 @@ test('Agent PATCH refuses an MCP key prefix with a line break or other control c
   }
 });
 
+// Defect caught: Admin's MCP door storing a key as the value prefix, which the management door refuses.
+test('Agent PATCH refuses a new MCP key prefix that looks like a key, and keeps a stored one', async () => {
+  const fixture = harness();
+  try {
+    const keyLike = `Token ${'3f9a8b7c'.repeat(3)} `;
+    const server = {
+      id: 'header-mcp', displayName: 'Header MCP', url: 'https://mcp.example.com/rpc',
+      transport: 'streamable-http' as const, authMode: 'none' as const, headerNames: ['X-Api-Key'],
+      credentialHeaderName: 'X-Api-Key', credentialOptional: false, enabled: true,
+      lifecycleStatus: 'ready' as const, statusText: '', discoveredTools: [{ name: 'search' }], allowedTools: ['search'],
+    };
+    const patch = async (agent: Awaited<ReturnType<typeof fixture.store.createAgent>>, credentialValuePrefix: string) => {
+      const { credentialRef: _credentialRef, ...connection } = agent.mcpServers[0]!;
+      return fixture.app.request(`http://localhost/admin/api/agents/${agent.id}`, {
+        method: 'PATCH', headers: auth(),
+        body: JSON.stringify({
+          expectedRevision: agent.revision,
+          credentialConfigurationBinding: agentCredentialConfigurationBinding(agent.credentialIncarnation),
+          mcpServers: [{ ...connection, displayName: 'Renamed', credentialValuePrefix }],
+        }),
+      });
+    };
+    const fresh = await fixture.store.createAgent({
+      id: 'agent_mcp_prefix_new', name: 'New prefix', instructions: 'Keep keys out of config.', enabled: true,
+      model: 'local-stub/security', skills: [], mcpServers: [{ ...server, credentialValuePrefix: 'Token ' }],
+      apiConnections: [], repositories: [],
+    });
+    const refused = await patch(fresh, keyLike);
+    assert.equal(refused.status, 400);
+    assert.match(await refused.text(), /value prefix is the text before the key/);
+
+    const stored = await fixture.store.createAgent({
+      id: 'agent_mcp_prefix_stored', name: 'Stored prefix', instructions: 'Keep keys out of config.', enabled: true,
+      model: 'local-stub/security', skills: [], mcpServers: [{ ...server, credentialValuePrefix: keyLike }],
+      apiConnections: [], repositories: [],
+    });
+    const kept = await patch(stored, keyLike);
+    assert.equal(kept.status, 200, await kept.clone().text());
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 test('Agent PATCH preserves MCP credential policy across header casing changes', async () => {
   const fixture = harness();
   try {

@@ -813,8 +813,9 @@ export async function resolveMcpOAuthAccessToken(
       let tokens: OAuthTokens;
       try {
         const oauth = await mcpOAuthSdk.load();
-        const colonClientKind = current.clientInformation.client_id.includes(':')
-          ? await tokenClientKind(input.ref, current, dependencies.settings)
+        // Only a client with a secret and a colon in its ID can be sent another way; an unread kind is no guess.
+        const colonClientKind = current.clientInformation.client_secret && current.clientInformation.client_id.includes(':')
+          ? await tokenClientKind(input.ref, current, dependencies.settings) ?? clientRecordUnreadable()
           : undefined;
         tokens = await oauth.refreshAuthorization(current.authorizationServerUrl, {
           metadata: current.metadata,
@@ -1066,31 +1067,40 @@ function oauthErrorCode(error: unknown): string | null {
  * Provider answers that no retry can fix. `invalid_client` is terminal for
  * every client but Chickpea's published client metadata document, for which
  * it more likely means the server could not fetch the document, which
- * recovers without user action. The kind is read only for `invalid_client`.
+ * recovers without user action. The kind is read only for `invalid_client`;
+ * one that can't be read now leaves the sign-in for a later refresh.
  */
 async function isTerminalRefreshRejection(
   code: string | null,
-  clientKind: () => Promise<McpOAuthClientKind>,
+  clientKind: () => Promise<McpOAuthClientKind | undefined>,
 ): Promise<boolean> {
   if (code === 'invalid_grant' || code === 'unauthorized_client') return true;
-  return code === 'invalid_client' && await clientKind() !== 'cimd';
+  if (code !== 'invalid_client') return false;
+  const kind = await clientKind();
+  return kind !== undefined && kind !== 'cimd';
 }
 
 /**
  * The kind of client a token was issued to: the kind its client record names,
  * so a person's app whose client ID is an https URL is never read as a
- * metadata document. A record that is gone, or holds another client by now,
- * leaves the token's own client, read by its shape.
+ * metadata document. A record that is gone, unreadable as a record, or holds
+ * another client by now leaves the token's own client, read by its shape.
+ * Undefined when the settings store can't be read now.
  */
 async function tokenClientKind(
   ref: McpSecretRef,
   bundle: StoredTokenBundle,
   settings: SettingsStore,
-): Promise<McpOAuthClientKind> {
+): Promise<McpOAuthClientKind | undefined> {
   const [clientKey] = mcpOAuthSettingKeys(ref);
+  let raw: string | undefined;
+  try {
+    raw = await settings.getSetting(clientKey);
+  } catch {
+    return undefined;
+  }
   let stored: StoredClient | undefined;
   try {
-    const raw = await settings.getSetting(clientKey);
     stored = raw ? parseStoredClient(raw) : undefined;
   } catch {
     stored = undefined;
@@ -1101,6 +1111,10 @@ async function tokenClientKind(
         clientInformation: bundle.clientInformation,
         ...(bundle.configurationGeneration !== undefined ? { configurationGeneration: bundle.configurationGeneration } : {}),
       });
+}
+
+function clientRecordUnreadable(): never {
+  throw new McpOAuthError('oauth_unavailable', 'The OAuth client record could not be read');
 }
 
 function isClientMetadataDocumentId(clientId: string): boolean {
