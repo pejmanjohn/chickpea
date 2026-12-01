@@ -47,6 +47,7 @@ import {
   type SetupPageResult,
 } from './harness.ts';
 import { pastedKey } from './pasted-key.ts';
+import { sentTwice } from './sent-twice.ts';
 import { revokedLater } from './revoked-later.ts';
 import { rotated } from './rotated.ts';
 import { wrongHeader } from './wrong-header.ts';
@@ -82,6 +83,7 @@ export async function runDoor(door: Door, scenario: Scenario, context: DoorConte
   if (scenario.kind === 'inspect') return inspectAt(door, scenario, context);
   if (scenario.inspect === 'wrong_header') return wrongHeader(door, scenario, context, NAME);
   if (scenario.kind === 'mcp' && scenario.inspect === 'pasted') return pastedKey(door, scenario, context, NAME);
+  if (scenario.kind === 'mcp' && scenario.inspect === 'sent_twice') return sentTwice(door, scenario, context, NAME);
   if (scenario.kind === 'mcp' && scenario.inspect === 'rotated_in_chat' && door !== 'slack') {
     return { outcome: 'n/a', code: '-', sentence: 'A key pasted in Slack chat is a Slack row.' };
   }

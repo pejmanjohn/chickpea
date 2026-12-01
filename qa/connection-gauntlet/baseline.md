@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 12 | 8 | 5 | 28 | 0 | 8 |
-| slack | 44 | 3 | 7 | 5 | 0 | 2 |
-| mcp | 45 | 4 | 4 | 5 | 0 | 3 |
-| all | 101 | 15 | 16 | 38 | 0 | 13 |
+| admin | 12 | 8 | 5 | 28 | 0 | 9 |
+| slack | 44 | 3 | 7 | 5 | 0 | 3 |
+| mcp | 46 | 4 | 4 | 5 | 0 | 3 |
+| all | 102 | 15 | 16 | 38 | 0 | 15 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -73,7 +73,7 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | rest-basic-userpass | mcp | unsupported | unsupported | - | connect_service takes one key: the person would have to base64-encode user:pass themselves, with headerValuePrefix "Basic ". |
 | rest-basic-key-username | admin | fail | refused | key_rejected | gauntlet.chickpea-qa.example rejected this token. Check the token, and the token header and prefix under Advanced, then save again. |
 | rest-basic-key-username | slack | pass | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/basic-key/v1/me found ok.) |
-| rest-basic-key-username | mcp | partial | saved_pending | key_rejected | Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example rejected this key. Check that you copied the whole key, then try again. [get_setup_status: status="failed", reason={"code":"key_rejected","summary":"Gauntlet rejected the key. Chickpea saved the key, but it isn't in use yet.","evidence":{"host":"gauntlet.chickpea-qa.example"},"nextStep":"If headerName or headerValuePrefix may be wrong, check them against the service's docs and fix them with update_connection: Chickpea checks the saved key again, and the connection is ready once it works, with nothing typed again. If the key itself is wrong, the person can try another key on the setup page they have open."}] |
+| rest-basic-key-username | mcp | partial | saved_pending | key_rejected | Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example rejected this key. The key may be incomplete, or Chickpea may be sending it where the service doesn't look for it. Paste the whole key and try again. If it still fails, ask the Agent or coding agent that sent this link to check how the service takes its key. [get_setup_status: status="failed", reason={"code":"key_rejected","summary":"Gauntlet rejected the key. Chickpea saved the key, but it isn't in use yet.","evidence":{"host":"gauntlet.chickpea-qa.example"},"nextStep":"If headerName or headerValuePrefix may be wrong, check them against the service's docs and fix them with update_connection: Chickpea checks the saved key again, and the connection is ready once it works, with nothing typed again. If the key itself is wrong, the person can try another key on the setup page they have open."}] |
 | rest-two-headers | admin | unsupported | unsupported | - | Admin sends one token in one header. |
 | rest-two-headers | slack | unsupported | unsupported | - | An API connection has one headerName. |
 | rest-two-headers | mcp | unsupported | unsupported | - | connect_service takes one headerName. |
@@ -124,10 +124,13 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-bearer-pasted-wrong | mcp | n/a | n/a | - | A key pasted in Slack chat is a Slack row. |
 | rest-wrong-header-fixed | admin | pass | connected | fixed_without_retyping | Guess: "gauntlet.chickpea-qa.example rejected this token. Check the token, and the token header and prefix under Advanced, then save again." Fix: the form keeps the same key; with x-api-key under Advanced, Admin saves it. |
 | rest-wrong-header-fixed | slack | pass | connected | fixed_without_retyping | Guess: "(Add key form: pending, key_rejected.)" Fix: "(apply_workspace_changes: the saved key works with these settings.)" |
-| rest-wrong-header-fixed | mcp | pass | connected | fixed_without_retyping | Guess: "Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example rejected this key. Check that you copied the whole key, then try again." Fix: "Saved the connection. Gauntlet's saved key works with these settings, so it is ready now." |
+| rest-wrong-header-fixed | mcp | pass | connected | fixed_without_retyping | Guess: "Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example rejected this key. The key may be incomplete, or Chickpea may be sending it where the service doesn't look for it. Paste the whole key and try again. If it still fails, ask the Agent or coding agent that sent this link to check how the service takes its key." Fix: "Saved the connection. Gauntlet's saved key works with these settings, so it is ready now." |
 | mcp-wrong-header-fixed | admin | unsupported | unsupported | - | Admin's custom MCP form has no header field; only OAuth, Bearer token or None (assets/admin-ui/admin.js). |
 | mcp-wrong-header-fixed | slack | pass | connected | fixed_without_retyping | Guess: "(Add key form: pending, key_rejected.)" Fix: "(apply_workspace_changes: the saved key works with these settings.)" |
-| mcp-wrong-header-fixed | mcp | pass | connected | fixed_without_retyping | Guess: "Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example rejected this key. Check that you copied the whole key, then try again." Fix: "Saved the connection. Gauntlet's saved key works with these settings, so it is ready now." |
+| mcp-wrong-header-fixed | mcp | pass | connected | fixed_without_retyping | Guess: "Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example rejected this key. The key may be incomplete, or Chickpea may be sending it where the service doesn't look for it. Paste the whole key and try again. If it still fails, ask the Agent or coding agent that sent this link to check how the service takes its key." Fix: "Saved the connection. Gauntlet's saved key works with these settings, so it is ready now." |
+| mcp-bearer-sent-twice | admin | n/a | n/a | - | A management MCP call sent twice is an MCP row. |
+| mcp-bearer-sent-twice | slack | n/a | n/a | - | A management MCP call sent twice is an MCP row. |
+| mcp-bearer-sent-twice | mcp | pass | connected | one_live_link | Send the person this link in a message now: a link only in this result never reaches them. They finish there. Never ask for the key or password itself. get_setup_status with a setupToken says when it is done. [first link: cancelled then done; second: done; page: Key saved. Chickpea checked it, and it works. You can close this window.] |
 | inspect-mcp-open | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
 | inspect-mcp-open | slack | pass | inspected | mcp/streamable-http/none | (inspect_connection: mcp/streamable-http/none. 2 tools listed without a key.) |
 | inspect-mcp-open | mcp | pass | inspected | mcp/streamable-http/none | (inspect_connection: mcp/streamable-http/none. 2 tools listed without a key.) |
