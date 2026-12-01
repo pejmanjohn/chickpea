@@ -125,6 +125,57 @@ test('routine schema is additive and portable across the target-neutral StateDb 
   sqlite.close();
 });
 
+test('revisions an older build wrote read back with no save surface, beside new saves that record theirs', () => {
+  const sqlite = openStateDb(':memory:');
+  sqlite.exec(
+    `CREATE TABLE routine_revisions (
+      routine_id TEXT NOT NULL, version INTEGER NOT NULL, definition_json TEXT,
+      definition_hash TEXT NOT NULL, actor_id TEXT, actor_class TEXT NOT NULL,
+      confirmation_id TEXT, created_at INTEGER NOT NULL,
+      PRIMARY KEY (routine_id, version)
+    )`,
+  );
+  sqlite.run(
+    `INSERT INTO routine_revisions (
+      routine_id, version, definition_json, definition_hash, actor_id, actor_class, confirmation_id, created_at
+    ) VALUES (?, 1, ?, ?, 'U_MEMBER', 'operator', NULL, ?)`,
+    'routine_older',
+    JSON.stringify(definition()),
+    'b'.repeat(64),
+    CREATED_AT,
+  );
+  const store = new RoutineStoreLogic(sqlite, () => CREATED_AT);
+  const [older] = store.listRevisions('routine_older');
+  assert.equal(older?.actorId, 'U_MEMBER');
+  assert.equal(older?.saveSurface, undefined);
+  assert.ok(!('saveSurface' in older!));
+
+  for (const [routineId, saveSurface] of [['routine_slack', 'slack'], ['routine_mcp', 'mcp'], ['routine_admin', 'admin']] as const) {
+    store.save({
+      actorId: 'U_MEMBER', actorClass: 'operator', workspaceId: 'T_TEST', channelId: 'C_TEST',
+      draft: createDraft(routineId), saveSurface, idempotencyKey: `save:${routineId}`,
+    });
+    assert.equal(store.listRevisions(routineId)[0]?.saveSurface, saveSurface);
+  }
+  store.save({
+    actorId: 'U_MEMBER', actorClass: 'operator', workspaceId: 'T_TEST', channelId: 'C_TEST',
+    draft: createDraft('routine_unrecorded'), idempotencyKey: 'save:routine_unrecorded',
+  });
+  assert.equal(store.listRevisions('routine_unrecorded')[0]?.saveSurface, undefined, 'a save that names no surface records none');
+  assert.throws(() => store.save({
+    actorId: 'U_MEMBER', actorClass: 'operator', workspaceId: 'T_TEST', channelId: 'C_TEST',
+    draft: createDraft('routine_unknown'), saveSurface: 'email' as never, idempotencyKey: 'save:routine_unknown',
+  }), /surface is invalid/);
+  const slack = store.getRoutine('routine_slack')!;
+  store.control({
+    routineId: slack.id, expectedVersion: slack.version, action: 'pause', actorId: 'U_MEMBER', actorClass: 'operator',
+    idempotencyKey: 'control:routine_slack:pause',
+  });
+  assert.deepEqual(store.listRevisions('routine_slack').map(({ saveSurface }) => saveSurface), ['slack', undefined],
+    'a control is not a save and records no surface');
+  sqlite.close();
+});
+
 test('intermediate legacy schedule actions upgrade without replaying stale receipts', () => {
   const sqlite = openStateDb(':memory:');
   sqlite.exec(

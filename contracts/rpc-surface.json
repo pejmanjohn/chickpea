@@ -26,6 +26,10 @@
       "to": "dab8c49b7c46",
       "reason": "allowDm only records where the Allow message was posted; no build, base or head, reads it. A press that sends the Owner's browser to Slack posts no message, so its record has none. Both builds read such a record the same way; safe from this release."
     },
+    "type SlackWorkspaceManagementRpcRequest": {
+      "to": "3620bb03818d",
+      "reason": "SlackManagementSignal is unchanged; it is named now because signal became a union with ScheduledSlackManagementSignal, so a base caller's signal is still accepted. A new Agent sends the scheduled identity only for discover_slack_channels from a scheduled run. A held base store serves it as a Slack actor from workspaceId, slackUserId, channelId, threadTs and agentId, which it carries, with no requester text, so the call counts as started without a person on either build. Both builds serve side by side; safe from this release."
+    },
     "type ThreadRunnerTurnOps": {
       "to": "36670cb0b5a4",
       "reason": "ThreadRunnerTurnOps is a type-level table of threadRunnerTurn's kinds; no object returns it. The wire change is the new kind, which Admin alone sends. A base store refuses it as an unknown operation (ok: false), which Admin reads as not knowing the Agent-apps setting, so it answers 503 updating and stores nothing. Safe from this release."
@@ -7388,6 +7392,28 @@
         "nextAttemptAt": "number",
         "owner": "string"
       }
+    },
+    "DisplaySurfaceSpec": {
+      "union": [
+        {
+          "object": {
+            "cards": "#PresentCardsSpec",
+            "kind": "\"cards\""
+          }
+        },
+        {
+          "object": {
+            "chart": "#PresentChartSpec",
+            "kind": "\"chart\""
+          }
+        },
+        {
+          "object": {
+            "details": "#PresentDetailsSpec",
+            "kind": "\"details\""
+          }
+        }
+      ]
     },
     "EffectiveConfigRevision": {
       "object": {
@@ -15186,6 +15212,7 @@
             "string"
           ]
         },
+        "components?": "#RoutineResultComponentsV1",
         "message": "string",
         "status": {
           "union": [
@@ -15700,6 +15727,64 @@
         "\"slack_request\""
       ]
     },
+    "RoutineResultComponentsV1": {
+      "object": {
+        "display?": {
+          "array": "#DisplaySurfaceSpec"
+        },
+        "interactive?": {
+          "union": [
+            "#QuestionSurfaceSpec",
+            "#ActionsSurfaceSpec",
+            "#FormSurfaceSpec"
+          ]
+        },
+        "table?": {
+          "object": {
+            "caption": "string",
+            "columns": {
+              "array": {
+                "object": {
+                  "align?": {
+                    "union": [
+                      "\"center\"",
+                      "\"left\"",
+                      "\"right\""
+                    ]
+                  },
+                  "header": "string",
+                  "type?": {
+                    "union": [
+                      "\"number\"",
+                      "\"text\""
+                    ]
+                  },
+                  "wrap?": "boolean"
+                }
+              }
+            },
+            "pageSize?": "number",
+            "presentation": {
+              "union": [
+                "\"explore\"",
+                "\"static\""
+              ]
+            },
+            "rowHeaderIndex?": "number",
+            "rows": {
+              "array": {
+                "array": {
+                  "union": [
+                    "number",
+                    "string"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "RoutineRevision": {
       "object": {
         "actorClass": "#RoutineActorClass",
@@ -15730,6 +15815,13 @@
           ]
         },
         "routineId": "string",
+        "saveSurface?": {
+          "union": [
+            "\"admin\"",
+            "\"mcp\"",
+            "\"slack\""
+          ]
+        },
         "version": "number"
       }
     },
@@ -16771,6 +16863,7 @@
                 "\"direct_thread\""
               ]
             },
+            "namedPeople?": "string",
             "occurrenceId": "string",
             "ownerAgentId": "string",
             "ownerMembershipId": "string",
@@ -17810,6 +17903,13 @@
           "union": [
             "#RoutineRequestProvenanceInput",
             "null"
+          ]
+        },
+        "saveSurface?": {
+          "union": [
+            "\"admin\"",
+            "\"mcp\"",
+            "\"slack\""
           ]
         },
         "sourceVisibility?": {

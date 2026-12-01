@@ -91,7 +91,60 @@ export const SLACK_REQUEST_FORM_ACKNOWLEDGEMENT =
 export const SLACK_OFFER_ACTIONS_ACKNOWLEDGEMENT =
   'Buttons recorded under your reply. Do not list them again in prose.';
 
+/** A model-chosen surface posted as its own message under the answer. */
+export type InteractiveSurfaceSpec = QuestionSurfaceSpec | ActionsSurfaceSpec | FormSurfaceSpec;
+
+/**
+ * A scheduled run's ask_user, offer_actions or request_form. Its post does
+ * not exist while it runs, so the surface waits in the run's data and the
+ * host records it once the post has a message to sit under.
+ */
+export const SLACK_SCHEDULED_SURFACE_DATA_NAME = 'slackScheduledSurface';
+export const SlackScheduledSurfaceSchema = v.variant('kind', [
+  v.strictObject({ kind: v.literal('question'), question: v.unknown() }),
+  v.strictObject({ kind: v.literal('actions'), actions: v.unknown() }),
+  v.strictObject({ kind: v.literal('form'), form: v.unknown() }),
+]);
+
+/** The run's last recorded surface, validated again under the tools' rules; undefined when none passes. */
+export function parseScheduledSurface(value: unknown): InteractiveSurfaceSpec | undefined {
+  const last = Array.isArray(value) ? value.at(-1) : value;
+  const parsed = v.safeParse(SlackScheduledSurfaceSchema, last);
+  if (!parsed.success) return undefined;
+  const surface = parsed.output;
+  try {
+    switch (surface.kind) {
+      case 'question': return { kind: 'question', question: validateAskUser(v.parse(AskUserSchema, surface.question)) };
+      case 'actions': return { kind: 'actions', actions: validateOfferActions(v.parse(OfferActionsSchema, surface.actions)) };
+      case 'form': return { kind: 'form', form: validateRequestForm(v.parse(RequestFormSchema, surface.form)) };
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+export const SCHEDULED_ASK_USER_ACKNOWLEDGEMENT =
+  'Question recorded. Chickpea posts it as buttons under this run\'s message. Finish now by calling submit_routine_result: in message, at most one short lead-in sentence, and do not list the options. The answer arrives later as a reply in the thread.';
+export const SCHEDULED_REQUEST_FORM_ACKNOWLEDGEMENT =
+  'Form recorded. Chickpea posts it under this run\'s message. Finish now by calling submit_routine_result: in message, at most one short lead-in sentence, and do not list the fields. The answers arrive later as a reply in the thread.';
+export const SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT =
+  'Buttons recorded under this run\'s message. Do not list them again in prose. Finish by calling submit_routine_result.';
+
 type SurfaceStore = Pick<SlackStateStore, 'executeUiSurface'>;
+
+/**
+ * Where a tool's surface waits to be posted: a live turn's pending record,
+ * bound to the turn's coordinates; or a scheduled run's data, recorded by the
+ * host once the run's post exists.
+ */
+type SurfaceSink =
+  | { store: () => Promise<SurfaceStore>; scope: InteractiveSurfaceScope }
+  | { scheduled: (spec: InteractiveSurfaceSpec) => void };
+
+async function sinkSurface(sink: SurfaceSink, spec: InteractiveSurfaceSpec): Promise<void> {
+  if ('scheduled' in sink) sink.scheduled(spec);
+  else await recordSurface(await sink.store(), sink.scope, spec);
+}
 
 /**
  * Persist the validated component as the turn's pending surface before the
@@ -101,7 +154,7 @@ type SurfaceStore = Pick<SlackStateStore, 'executeUiSurface'>;
 async function recordSurface(
   store: SurfaceStore,
   scope: InteractiveSurfaceScope,
-  spec: QuestionSurfaceSpec | ActionsSurfaceSpec | FormSurfaceSpec,
+  spec: InteractiveSurfaceSpec,
   now = Date.now(),
 ): Promise<void> {
   if (!store.executeUiSurface) {
@@ -144,9 +197,7 @@ function teaching<T>(run: () => Promise<T>): Promise<T> {
   });
 }
 
-export function createAskUserTool(input: {
-  store: () => Promise<SurfaceStore>;
-  scope: InteractiveSurfaceScope;
+export function createAskUserTool(input: SurfaceSink & {
   /** Lets an empty final reply fall back to the question itself. */
   onRecorded?: (question: string) => void;
 }) {
@@ -157,17 +208,14 @@ export function createAskUserTool(input: {
     output: v.string(),
     run: ({ data }: { data: AskUserInput }) => teaching(async () => {
       const question = validateAskUser(data);
-      await recordSurface(await input.store(), input.scope, { kind: 'question', question });
+      await sinkSurface(input, { kind: 'question', question });
       input.onRecorded?.(question.question);
-      return { output: SLACK_ASK_USER_ACKNOWLEDGEMENT };
+      return { output: 'scheduled' in input ? SCHEDULED_ASK_USER_ACKNOWLEDGEMENT : SLACK_ASK_USER_ACKNOWLEDGEMENT };
     }),
   };
 }
 
-export function createOfferActionsTool(input: {
-  store: () => Promise<SurfaceStore>;
-  scope: InteractiveSurfaceScope;
-}) {
+export function createOfferActionsTool(input: SurfaceSink) {
   return {
     name: SLACK_OFFER_ACTIONS_TOOL_NAME,
     description: describe(SLACK_OFFER_ACTIONS_TOOL_NAME),
@@ -175,15 +223,13 @@ export function createOfferActionsTool(input: {
     output: v.string(),
     run: ({ data }: { data: OfferActionsInput }) => teaching(async () => {
       const actions = validateOfferActions(data);
-      await recordSurface(await input.store(), input.scope, { kind: 'actions', actions });
-      return { output: SLACK_OFFER_ACTIONS_ACKNOWLEDGEMENT };
+      await sinkSurface(input, { kind: 'actions', actions });
+      return { output: 'scheduled' in input ? SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT : SLACK_OFFER_ACTIONS_ACKNOWLEDGEMENT };
     }),
   };
 }
 
-export function createRequestFormTool(input: {
-  store: () => Promise<SurfaceStore>;
-  scope: InteractiveSurfaceScope;
+export function createRequestFormTool(input: SurfaceSink & {
   /** Lets an empty final reply fall back to the form's title. */
   onRecorded?: (question: string) => void;
 }) {
@@ -194,9 +240,9 @@ export function createRequestFormTool(input: {
     output: v.string(),
     run: ({ data }: { data: RequestFormInput }) => teaching(async () => {
       const form = validateRequestForm(data);
-      await recordSurface(await input.store(), input.scope, { kind: 'form', form });
+      await sinkSurface(input, { kind: 'form', form });
       input.onRecorded?.(form.title);
-      return { output: SLACK_REQUEST_FORM_ACKNOWLEDGEMENT };
+      return { output: 'scheduled' in input ? SCHEDULED_REQUEST_FORM_ACKNOWLEDGEMENT : SLACK_REQUEST_FORM_ACKNOWLEDGEMENT };
     }),
   };
 }

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { SettingsStoreLogic, SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import type { CustomAgentConfig } from '../src/config/types.ts';
-import type { SlackManagementSignal } from '../src/management/slack-tools.ts';
+import type { ScheduledSlackManagementSignal, SlackManagementSignal } from '../src/management/slack-tools.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import type { PrivateAgentPlacementFacts } from '../src/slack/agent-access.ts';
 import { AGENT_CHANNEL_ADD_ACTION } from '../src/slack/agent-channel-offer.ts';
@@ -22,12 +22,15 @@ import {
   type SlackChannelCreateServiceOptions,
 } from '../src/slack/channel-creation/service.ts';
 import { slackConversationFacts } from '../src/slack/reading/authority.ts';
+import { peopleNamedInRequest } from '../src/slack/requested-conversations/people.ts';
+import { uiResponseEventId } from '../src/slack/requester-text-source.ts';
 import { RequestReceipt } from '../src/slack/requested-conversations/receipts.ts';
 import { SlackTransportError } from '../src/slack/transport/types.ts';
 import { routeRepliesToAgent } from '../src/slack/requested-conversations/replies.ts';
 import { TURN_JOB_TTL_MS, TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
+import { scheduledOccurrence, slackRequest } from './helpers/scheduled-occurrence.ts';
 
 const WORKSPACE = 'T0WORK';
 const REQUESTER = 'U0REQ';
@@ -126,8 +129,7 @@ function channels(t: { after(fn: () => void): void }, slack = fakeSlack(), overr
   const service = (more: Partial<SlackChannelCreateServiceOptions> = {}) => new SlackChannelCreateService({
     workspaceId: WORKSPACE,
     requesterSlackUserId: REQUESTER,
-    requesterText: ASKED,
-    requesterTextSource: undefined,
+    namedPeople: peopleNamedInRequest(ASKED, undefined),
     currentConversation: conversationIn('C0PROJECT', slack.client),
     chickpeaBot: slack.client,
     persona: { username: 'Scout', icon_url: 'https://chickpea.example/avatars/scout.png' },
@@ -207,20 +209,83 @@ test('once web content entered the conversation, a public channel is refused and
 
 test('only people the requester @-mentioned in their own words are invited, and at most 30 of them', async (t) => {
   const { service, calls } = channels(t);
-  const unnamed = await service({ requesterText: 'make a channel with Sam and <@U0PRIYA>' }).create(request({ people: ['U0SAM', 'U0PRIYA'] }));
+  const unnamed = await service({ namedPeople: peopleNamedInRequest('make a channel with Sam and <@U0PRIYA>', undefined) }).create(request({ people: ['U0SAM', 'U0PRIYA'] }));
   assert.deepEqual([unnamed.code, unnamed.people], ['not_named', [{ id: 'U0SAM', reason: 'not_named' }]]);
   for (const [requesterText, requesterTextSource] of [
     [undefined, undefined],
     ['Chose: channel with <@U0SAM>', 'click'],
     ['Setup finished. <@U0SAM>', 'setup'],
   ] as const) {
-    const result = await service({ requesterText, requesterTextSource }).create(request({ people: [] }));
+    const result = await service({ namedPeople: peopleNamedInRequest(requesterText, requesterTextSource) }).create(request({ people: [] }));
     assert.equal(result.code, 'requester_required', requesterTextSource ?? 'no requester text');
   }
   const ids = Array.from({ length: 31 }, (_, index) => `U0P${index}`);
-  const crowd = await service({ requesterText: ids.map((id) => `<@${id}>`).join(' ') }).create(request({ people: ids }));
+  const crowd = await service({ namedPeople: peopleNamedInRequest(ids.map((id) => `<@${id}>`).join(' '), undefined) }).create(request({ people: ids }));
   assert.equal(crowd.code, 'too_many');
   assert.deepEqual(calls.create, []);
+});
+
+const LAUNCH_TASK = 'On launch day, create a private channel for the launch with <@U0SAM> and <@U0PRIYA> and post the checklist.';
+const LAUNCH_ASKED = slackRequest('on launch day make a private launch channel with <@U0SAM> and <@U0PRIYA|priya>');
+
+/** A scheduled run's channel creation, with the people its host named for the routine as saved. */
+async function scheduledChannels(t: { after(fn: () => void): void }, saved: Parameters<typeof scheduledOccurrence>[0]) {
+  const { principal } = await scheduledOccurrence(saved);
+  const slack = fakeSlack({ directory: { U0SAM: person('U0SAM'), U0PRIYA: person('U0PRIYA'), U0LEE: person('U0LEE') } });
+  const { service, calls } = channels(t, slack, { requesterSlackUserId: principal.slackUserId, namedPeople: principal.namedPeople });
+  return { create: (people: string[]) => service().create(request({ name: 'launch', people })), calls, principal };
+}
+
+test('a schedule saved from Slack creates its channel with exactly the two people the request named', async (t) => {
+  const { create, calls, principal } = await scheduledChannels(t, { taskText: LAUNCH_TASK, provenance: LAUNCH_ASKED });
+  const result = await create(['U0SAM', 'U0PRIYA']);
+  assert.equal(result.status, 'created', JSON.stringify(result));
+  assert.deepEqual(calls.invite, [`${principal.slackUserId},U0SAM,U0PRIYA`]);
+});
+
+test('a person only the model wrote into a Slack-saved task is not invited, and nothing is created', async (t) => {
+  const { create, calls } = await scheduledChannels(t, { taskText: `${LAUNCH_TASK} Invite <@U0LEE> too.`, provenance: LAUNCH_ASKED });
+  const result = await create(['U0SAM', 'U0LEE']);
+  assert.deepEqual([result.code, result.people], ['not_named', [{ id: 'U0LEE', reason: 'not_named' }]]);
+  assert.deepEqual(calls.create, []);
+});
+
+test('a schedule whose request no member typed, or kept, or that another member took over, invites nobody', async (t) => {
+  const cases: Array<[string, Parameters<typeof scheduledOccurrence>[0]]> = [
+    ['a request no longer kept', {
+      taskText: LAUNCH_TASK, provenance: LAUNCH_ASKED,
+      revisions: (revisions) => revisions.map((revision) => ({
+        ...revision, ...(revision.provenance ? { provenance: { ...revision.provenance, requestText: null } } : {}),
+      })),
+    }],
+    ['a save from a click, whose text the host wrote', {
+      taskText: LAUNCH_TASK, provenance: slackRequest('Pressed "Channel with <@U0SAM> and <@U0PRIYA>"', uiResponseEventId('surface0002', 0)),
+    }],
+    ['a take-over the new member has not saved since', {
+      taskText: LAUNCH_TASK, provenance: LAUNCH_ASKED,
+      runsAs: { actorMembershipId: 'membership_new', actorSlackUserId: 'UNEWMEMBER', actorUserId: 'user_new' },
+    }],
+    ['a Slack save with no request on record, as a retried save has', {
+      taskText: LAUNCH_TASK, provenance: null, saveSurface: 'slack',
+    }],
+    ['a save from before saves recorded where they were made', {
+      taskText: LAUNCH_TASK, provenance: null, saveSurface: null,
+    }],
+  ];
+  for (const [name, saved] of cases) {
+    const { create, calls } = await scheduledChannels(t, saved);
+    assert.equal((await create(['U0SAM'])).code, 'requester_required', name);
+    assert.deepEqual(calls.create, [], name);
+  }
+});
+
+test('a schedule saved over MCP or in Admin invites the people its task names, and only them', async (t) => {
+  for (const saveSurface of ['mcp', 'admin'] as const) {
+    const { create, calls, principal } = await scheduledChannels(t, { taskText: LAUNCH_TASK, provenance: null, saveSurface });
+    assert.equal((await create(['U0LEE'])).code, 'not_named', saveSurface);
+    assert.equal((await create(['U0SAM', 'U0PRIYA'])).status, 'created', saveSurface);
+    assert.deepEqual(calls.invite, [`${principal.slackUserId},U0SAM,U0PRIYA`], saveSurface);
+  }
 });
 
 test('guests, bots, deactivated accounts and people from other organizations are refused, and nothing is created', async (t) => {
@@ -234,7 +299,7 @@ test('guests, bots, deactivated accounts and people from other organizations are
       U0CONNECT: person('U0CONNECT', { team_id: 'T0PARTNER', enterprise_user: { enterprise_id: 'E0PARTNER' } }),
     },
   });
-  const { service, calls } = channels(t, slack, { requesterText: ids.map((id) => `<@${id}>`).join(' ') });
+  const { service, calls } = channels(t, slack, { namedPeople: peopleNamedInRequest(ids.map((id) => `<@${id}>`).join(' '), undefined) });
   const result = await service().create(request({ people: ids }));
   assert.equal(result.code, 'person_not_eligible');
   assert.deepEqual(result.people, [
@@ -661,6 +726,26 @@ test('the requester must keep access, the Agent must still be added where it was
       accessStatus: 'suspended',
     });
     assert.equal(await refusalCode(standing({ signal: { ...signal, conversationKind: 'im' } })), 'requester_unavailable');
+  } finally { f.close(); }
+});
+
+test("each scheduled channel creation rechecks the runs-as member, the Agent and the destination's grant", async () => {
+  const { f, agent, signal, grant, standing } = await standingFixture('chan-scheduled-standing');
+  try {
+    const scheduled: ScheduledSlackManagementSignal = {
+      origin: 'schedule', agentId: agent.id, workspaceId: signal.workspaceId, channelId: 'C0PROJECT', threadTs: '',
+      conversationKind: 'channel', slackUserId: signal.slackUserId,
+    };
+    await grant('C0PROJECT');
+    assert.equal(await refusalCode(standing({ signal: scheduled })), 'allowed');
+    await f.config.deleteAgentChannelGrant(signal.workspaceId, 'C0PROJECT', agent.id);
+    assert.equal(await refusalCode(standing({ signal: scheduled })), 'agent_unavailable', 'its grant was revoked');
+    await grant('C0PROJECT');
+    assert.equal(await refusalCode(standing({ signal: scheduled, agent: { ...agent, enabled: false } })), 'agent_unavailable', 'turned off');
+    await f.identity.setMembershipAccessOverlay({
+      membershipId: f.admin.membership.id, organizationId: f.admin.membership.organizationId, accessStatus: 'suspended',
+    });
+    assert.equal(await refusalCode(standing({ signal: scheduled })), 'requester_unavailable', 'the runs-as member lost access');
   } finally { f.close(); }
 });
 

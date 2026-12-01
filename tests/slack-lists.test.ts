@@ -15,6 +15,7 @@ import { SLACK_LIST_OPERATIONS, type JsonObject, type SlackListsCall } from '../
 import {
   assertSlackListsAccess,
   createSlackListTools,
+  SLACK_LISTS_INSTRUCTION,
   slackListsHostContext,
 } from '../src/slack/lists/tools.ts';
 import type { SlackManagementSignal } from '../src/management/slack-tools.ts';
@@ -88,6 +89,15 @@ test('List admission uses only current, same-root, and saved exact links', () =>
   for (const malformed of ['not-json', '[]', '["FGOOD","FGOOD"]', '["FBAD-lower"]', '["FZ","FA"]']) {
     assert.equal(parseAdmittedSlackListIds(malformed), undefined);
   }
+});
+
+test('the Lists guidance says a List action can repeat or wait through scheduled work, which a deadline alone never asks for', () => {
+  const sentences = SLACK_LISTS_INSTRUCTION.split(/(?<=\.) /);
+  assert.ok(!sentences.some((sentence) => /cannot/.test(sentence) && /schedul/i.test(sentence)),
+    'nothing says these tools cannot be used on a schedule');
+  assert.ok(sentences.some((sentence) => /repeat|later/.test(sentence) && /schedule the work/.test(sentence) &&
+    /scheduled runs use these same tools/.test(sentence)), 'a repeated or later List action is scheduled work that uses these tools');
+  assert.match(SLACK_LISTS_INSTRUCTION, /A deadline does not authorize reminders, chasing, scheduled work, or messages to the assignee\./);
 });
 
 test('Lists host context declares missing frozen destination context before a tool call', () => {
