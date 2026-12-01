@@ -12,7 +12,7 @@ Call `list_agents` and match the Agent the person means. If they haven't said wh
 - `needs_attention`: it has to be signed in again. `reconnect_service` (below) makes the link.
 - Not connected: continue.
 
-Say in one line what the connection will let the Agent do, such as "read orders in Shopify". Ask for the narrowest access that does the job, and read-only when the job only reads.
+Say in one line what the connection will let the Agent do. Ask for the narrowest access that does the job, and read-only when the job only reads.
 
 <!-- include: connect -->
 
