@@ -2658,6 +2658,44 @@ export class WorkspaceManagementService {
     });
   }
 
+  /**
+   * Record that a custom MCP server signs in with an OAuth app the person
+   * registered with its service, and the app's client ID when known, so its
+   * setup page asks for the app and its sign-in uses it. `issuer` is the
+   * authorization server inspection found, which the page shows before the
+   * app's secret goes anywhere. A client ID is not a secret; the app's secret
+   * is typed only on the setup page.
+   */
+  async saveMcpOAuthAppClientId(
+    context: ApplyWorkspaceChangesInput['context'],
+    input: { agentId: string; connectionId: string; clientId?: string; issuer?: string },
+  ): Promise<void> {
+    const actor = await this.requireLiveActor(context);
+    const { connections } = await this.agentWithConnections(actor, await this.requireEditableAgent(actor, input.agentId));
+    const connectionId = resolveAgentConnectionId(connections, 'mcp', input.connectionId);
+    const account = connectionId === undefined ? undefined : connections.mcp.get(connectionId)?.account;
+    if (account?.policy.kind !== 'mcp' || account.policy.authMode !== 'oauth' || account.policy.presetId !== undefined) {
+      throw new ManagementError('invalid_request', 'Only a custom MCP connection that signs in takes an OAuth app.');
+    }
+    if (!canManageOwnedResource(managementActorPrincipal(actor), account)) {
+      throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
+    }
+    if (!this.stores.settings) throw new ManagementError('invalid_request', 'Saving an OAuth app is unavailable.');
+    const [{ McpOAuthError, saveRegisteredMcpOAuthClientId }, { connectionAccountOAuthRef }] = await Promise.all([
+      import('../config/mcp-oauth.ts'),
+      import('../config/api-oauth.ts'),
+    ]);
+    try {
+      await saveRegisteredMcpOAuthClientId(connectionAccountOAuthRef(account.id), {
+        ...(input.clientId !== undefined ? { clientId: input.clientId } : {}),
+        ...(input.issuer ? { issuer: input.issuer } : {}),
+      }, this.stores.settings);
+    } catch (error) {
+      if (error instanceof McpOAuthError) throw new ManagementError('invalid_request', 'That OAuth client ID is not one Chickpea can send.');
+      throw error;
+    }
+  }
+
   /** Slack's turn budget arrives from its tools; any other door takes from the member's window. */
   private async takeConnectionTry(actor: LiveManagementActor, turnTriesLeft: number | undefined): Promise<number> {
     if (actor.origin.kind === 'slack') {

@@ -104,8 +104,18 @@ export interface ConnectionInspection {
       redirectUri?: string;
     };
   };
-  /** `checkPath`: for an API from an OpenAPI document, a read inside the connection to check the key against. */
-  suggested?: { custom: SuggestedCustom; checkPath?: string };
+  /**
+   * `checkPath`: for an API from an OpenAPI document, a read inside the
+   * connection to check the key against. `requires` `oauth_client`: the
+   * sign-in works only with an OAuth app the person registers with the
+   * service, which lists `oauthApp`'s redirect URI and scopes.
+   */
+  suggested?: {
+    custom: SuggestedCustom;
+    checkPath?: string;
+    requires?: Array<'oauth_client'>;
+    oauthApp?: { redirectUri?: string; scopes: string[] };
+  };
   problems: ConnectionReason[];
 }
 
@@ -210,7 +220,18 @@ export async function inspectConnectionUrl(url: string, options: InspectOptions)
   const { fromSpec, ...inspection } = await probe.run();
   if (fromSpec) return { ...inspection, suggested: fromSpec };
   const custom = suggestedCustom(inspection);
-  return custom ? { ...inspection, suggested: { custom } } : inspection;
+  if (!custom) return inspection;
+  const { oauth } = inspection.auth;
+  return {
+    ...inspection,
+    suggested: inspection.auth.plan === 'sign_in_needs_client' && oauth
+      ? {
+          custom,
+          requires: ['oauth_client'],
+          oauthApp: { ...(oauth.redirectUri ? { redirectUri: oauth.redirectUri } : {}), scopes: oauth.scopesSupported },
+        }
+      : { custom },
+  };
 }
 
 type Timeouts = typeof TIMEOUTS;
@@ -823,15 +844,16 @@ function specLinks(html: string, page: URL): string[] {
 }
 
 /**
- * What `connect_service` takes for this server, or nothing when no setup
- * Chickpea offers today would work: a server that needs an OAuth app
- * registered by hand, or what isn't a server at all.
+ * What `connect_service` takes for this server, or nothing for what isn't a
+ * server at all. A server that needs an OAuth app registered by hand signs
+ * in with the person's app.
  */
 export function suggestedCustom(inspection: Inspection): SuggestedCustom | undefined {
   const host = new URL(inspection.url).host;
   if (inspection.kind === 'api') return { kind: 'api', name: host, hosts: [host] };
   if (inspection.kind !== 'mcp' || !inspection.mcp) return undefined;
-  const auth = ({ none: 'none', key: 'key', sign_in: 'sign_in' } as const)[inspection.auth.plan as 'none' | 'key' | 'sign_in'];
+  const auth = ({ none: 'none', key: 'key', sign_in: 'sign_in', sign_in_needs_client: 'sign_in' } as const)[
+    inspection.auth.plan as 'none' | 'key' | 'sign_in' | 'sign_in_needs_client'];
   if (!auth) return undefined;
   return {
     kind: 'mcp',
@@ -853,10 +875,9 @@ export interface DeclaredMcpServer {
  * A custom MCP server's declared auth or transport that can't work against
  * what inspection found: a key or none for a server that asks for a sign-in,
  * none for one that asks for a key, or a transport other than the one that
- * answered. `corrected` holds
- * the fields that would work; it is absent when no setup Chickpea offers
- * today would, as for a server that needs an OAuth app registered by hand.
- * A sign-in declared where a key was found stands: the sign-in reads the
+ * answered. `corrected` holds the fields that would work. A server that needs
+ * an OAuth app registered by hand is a sign-in, with the person's app. A
+ * sign-in declared where a key was found stands: the sign-in reads the
  * server's OAuth metadata again, and fails on its own when there is none
  * Chickpea can use. A bare refusal leaves the kind unknown, yet the server
  * declared here still needs a key.
@@ -864,7 +885,7 @@ export interface DeclaredMcpServer {
 export interface ConnectConflict {
   /** For the person: what the server wants. */
   message: string;
-  corrected?: { auth: 'key' | 'sign_in' | 'none'; mcpTransport?: 'sse' };
+  corrected: { auth: 'key' | 'sign_in' | 'none'; mcpTransport?: 'sse' };
 }
 
 export function connectConflict(declared: DeclaredMcpServer, inspection: ConnectionInspection): ConnectConflict | undefined {
@@ -872,10 +893,8 @@ export function connectConflict(declared: DeclaredMcpServer, inspection: Connect
   if (inspection.kind !== 'mcp' && !(inspection.kind === 'unknown' && plan === 'key')) return undefined;
   const host = new URL(inspection.url).host;
   const auth = declared.auth ?? 'key';
-  if (plan === 'sign_in_needs_client' && auth !== 'sign_in') {
-    return { message: `${host} needs an OAuth app registered with it before anyone can sign in, and Chickpea can't use one yet. ${declared.name} wasn't added.` };
-  }
-  const wantedAuth = plan === 'sign_in' && auth !== 'sign_in' ? 'sign_in' : plan === 'key' && auth === 'none' ? 'key' : undefined;
+  const signIn = plan === 'sign_in' || plan === 'sign_in_needs_client';
+  const wantedAuth = signIn && auth !== 'sign_in' ? 'sign_in' : plan === 'key' && auth === 'none' ? 'key' : undefined;
   const declaredTransport = declared.mcpTransport ?? 'streamable-http';
   // A 401 to initialize says nothing of the transport: a key-protected SSE
   // server refuses the POST the same way, so the declared one stands.
@@ -884,7 +903,7 @@ export function connectConflict(declared: DeclaredMcpServer, inspection: Connect
   const wantedTransport = transport !== declaredTransport ? transport : undefined;
   if (!wantedAuth && !wantedTransport) return undefined;
   const reasons = [
-    wantedAuth === 'sign_in' && `asks for a sign-in, so ${auth === 'key' ? 'a key' : 'connecting with no key'} won't work`,
+    wantedAuth === 'sign_in' && `asks for a sign-in${plan === 'sign_in_needs_client' ? ' with an OAuth app registered with it' : ''}, so ${auth === 'key' ? 'a key' : 'connecting with no key'} won't work`,
     wantedAuth === 'key' && 'asks for a key, so connecting with no key won\'t work',
     wantedTransport === 'sse' && 'speaks only the older SSE transport',
     wantedTransport === 'streamable-http' && 'speaks Streamable HTTP, not SSE',

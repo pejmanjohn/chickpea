@@ -284,12 +284,13 @@ async function connectCustom(
   refuseKeyPrefix(custom.name, custom.mcpKeyPrefix);
   const context = await deps.context();
   let addedId: string | undefined;
+  let inspected: ConnectionInspection | undefined;
   const added = await applyChange(deps, context, {
     tool: 'connect_service',
     args: input,
     operations: async () => {
       // Here, so a retry of a call that already added the server replays it unchecked.
-      if (surface === 'next' && custom.kind === 'mcp') await refuseContradictedServer(deps, context, input, custom);
+      if (surface === 'next' && custom.kind === 'mcp') inspected = await refuseContradictedServer(deps, context, input, custom);
       const { agent } = await readAgent(deps, context, input.agentId, input.version);
       const rows = connectionRows(agent);
       const existing = rows.find(({ name }) => sameName(name, custom.name));
@@ -307,8 +308,41 @@ async function connectCustom(
   });
   const saved = await changeResult(deps, context, added, { agentId: input.agentId, summary: `Added ${custom.name}.` });
   // A replay runs no operations; the connection it added is the one with this name.
-  return withSetup(deps, context, saved, input.agentId,
-    (row) => addedId ? row.connectionId === addedId : sameName(row.name, custom.name), input.checkPath, surface);
+  const isAdded = (row: ConnectionRow) => addedId ? row.connectionId === addedId : sameName(row.name, custom.name);
+  const oauthApp = await saveOAuthApp(deps, context, input.agentId, custom, inspected, saved, isAdded);
+  return withSetup(deps, context, saved, input.agentId, isAdded, input.checkPath, surface, oauthApp);
+}
+
+/**
+ * Next only: a sign-in with an OAuth app the person registered with the
+ * service. With oauthClientId, or for a server inspection found registers no
+ * client itself, the connection records that it uses the person's app, so its
+ * setup page opens at the app's fields and shows the authorization server
+ * inspection found. Whether the page already has the client ID, or undefined
+ * when the sign-in uses a client Chickpea gets itself.
+ */
+async function saveOAuthApp(
+  deps: FiveZeroDeps,
+  context: ManagementActorContext,
+  agentId: string,
+  custom: Custom,
+  inspected: ConnectionInspection | undefined,
+  saved: ChangeResult,
+  isAdded: (row: ConnectionRow) => boolean,
+): Promise<'client_id' | 'needs_client_id' | undefined> {
+  if (custom.kind !== 'mcp' || custom.auth !== 'sign_in' || saved.status !== 'done') return undefined;
+  if (custom.oauthClientId === undefined && inspected?.auth.plan !== 'sign_in_needs_client') return undefined;
+  const { agent } = await readAgent(deps, context, agentId);
+  const row = connectionRows(agent).find(isAdded);
+  if (!row) return undefined;
+  const issuer = inspected?.auth.oauth?.issuer;
+  await deps.service.saveMcpOAuthAppClientId(context, {
+    agentId,
+    connectionId: row.connectionId,
+    ...(custom.oauthClientId !== undefined ? { clientId: custom.oauthClientId } : {}),
+    ...(issuer ? { issuer } : {}),
+  });
+  return custom.oauthClientId !== undefined ? 'client_id' : 'needs_client_id';
 }
 
 /**
@@ -323,23 +357,18 @@ async function refuseContradictedServer(
   context: ManagementActorContext,
   input: In<typeof schemas.connectServiceInput>,
   custom: Custom,
-): Promise<void> {
+): Promise<ConnectionInspection | undefined> {
   await editableAgent(deps, context, input.agentId, input.version);
   let inspection: ConnectionInspection;
   try {
     inspection = await deps.service.inspectConnection(context, { url: custom.url! });
   } catch {
-    return;
+    return undefined;
   }
   const { connectConflict } = await import('../../connections/inspect.ts');
   const conflict = connectConflict(custom, inspection);
-  if (!conflict) return;
+  if (!conflict) return inspection;
   const { corrected } = conflict;
-  if (!corrected) {
-    fail('invalid_input', conflict.message, {
-      nextStep: 'Tell the person the service needs an OAuth app registered on its side, which Chickpea can\'t use yet. inspect_connection names the redirect URI and scopes such an app would list.',
-    });
-  }
   const { mcpTransport: _declared, oauthScope, ...declared } = custom;
   // A key's header and prefix go only with a key: a sign-in block that kept them would be refused.
   const { mcpKeyHeader: _header, mcpKeyPrefix: _prefix, ...unkeyed } = declared;
@@ -350,8 +379,11 @@ async function refuseContradictedServer(
     // A scope goes only with a sign-in.
     ...(corrected.auth === 'sign_in' && oauthScope ? { oauthScope } : {}),
   };
+  const needsApp = inspection.auth.plan === 'sign_in_needs_client';
   fail('invalid_input', conflict.message, {
-    nextStep: 'Call connect_service again with fix.arguments, which keeps your custom block with auth and mcpTransport corrected, and a new idempotencyKey.',
+    nextStep: `Call connect_service again with fix.arguments, which keeps your custom block with auth and mcpTransport corrected, and a new idempotencyKey.${needsApp
+      ? ' The sign-in needs an OAuth app the person registers with the service: tell them where, with the redirect URI and scopes inspect_connection names. Add oauthClientId once they give you its client ID; otherwise the setup page asks for it.'
+      : ''}`,
     fix: {
       label: corrected.auth === 'sign_in' ? 'Connect with a sign-in' : corrected.auth === 'key' ? 'Connect with a key' : 'Connect it',
       tool: 'connect_service',
@@ -374,6 +406,7 @@ async function withSetup(
   isConnection: (row: ConnectionRow) => boolean,
   checkPath: string | undefined,
   surface: McpSurface,
+  oauthApp?: 'client_id' | 'needs_client_id',
 ): Promise<ChangeResult> {
   if (saved.status !== 'done') return saved;
   const { agent } = await readAgent(deps, context, agentId);
@@ -394,7 +427,9 @@ async function withSetup(
       setup,
     };
   }
-  const finish = mcp?.authMode === 'oauth' ? 'sign it in' : 'add its key';
+  const finish = oauthApp === 'client_id' ? 'sign it in with the person\'s OAuth app: the page takes the app\'s client secret, if it has one'
+    : oauthApp === 'needs_client_id' ? 'sign it in with an OAuth app the person registers with the service: the page takes the app\'s client ID, and its client secret if it has one'
+      : mcp?.authMode === 'oauth' ? 'sign it in' : 'add its key';
   return { ...saved, status: 'needs_setup', summary: `${saved.summary} Open the link to ${finish}.`, nextStep: setupNextStep([setup]), setup };
 }
 

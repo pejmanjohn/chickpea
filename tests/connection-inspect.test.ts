@@ -137,7 +137,7 @@ test('an OAuth server advertising client ID metadata documents prefers them over
   assert.equal(result.auth.oauth?.issuer, `${ORIGIN}/oauth/cimd`);
 });
 
-test('an OAuth server with neither needs a client registered by hand, and gets no suggestion that cannot work', async () => {
+test('an OAuth server with neither needs a client registered by hand: a sign-in that requires the person\'s app, with what the app lists', async () => {
   const { result } = await inspect('/mcp/oauth-preregistered');
   assert.equal(result.auth.plan, 'sign_in_needs_client');
   assert.deepEqual(result.auth.oauth, {
@@ -146,7 +146,14 @@ test('an OAuth server with neither needs a client registered by hand, and gets n
     scopesSupported: [],
     redirectUri: REDIRECT_URI,
   });
-  assert.equal(result.suggested, undefined);
+  assert.deepEqual(result.suggested, {
+    custom: { kind: 'mcp', name: HOST, url: `${ORIGIN}/mcp/oauth-preregistered`, auth: 'sign_in' },
+    requires: ['oauth_client'],
+    oauthApp: { redirectUri: REDIRECT_URI, scopes: [] },
+  });
+  // A server Chickpea can register itself with requires nothing.
+  const dcr = (await inspect('/mcp/oauth-dcr')).result;
+  assert.deepEqual(Object.keys(dcr.suggested ?? {}), ['custom']);
 });
 
 test('no protected-resource metadata: an OAuth challenge and RFC 8414 at the origin are a sign-in there', async () => {
@@ -537,9 +544,11 @@ test('declared auth or transport the server contradicts is corrected; a matching
   assert.deepEqual(connectConflict({ name: 'Docs', auth: 'none', mcpTransport: 'sse' }, open)?.corrected, { auth: 'none' });
   assert.equal(connectConflict({ name: 'Docs', auth: 'key' }, open), undefined, 'a key for an open server still works');
   const preregistered = (await inspect('/mcp/oauth-preregistered')).result;
-  const needsClient = connectConflict({ name: 'Docs', auth: 'key' }, preregistered);
-  assert.equal(needsClient?.corrected, undefined, 'no setup Chickpea offers today would work');
-  assert.match(needsClient?.message ?? '', /needs an OAuth app registered with it/);
+  assert.deepEqual(connectConflict({ name: 'Docs', auth: 'key' }, preregistered), {
+    message: `${HOST} asks for a sign-in with an OAuth app registered with it, so a key won't work. Docs wasn't added.`,
+    corrected: { auth: 'sign_in' },
+  });
+  assert.equal(connectConflict({ name: 'Docs', auth: 'sign_in' }, preregistered), undefined, 'the person\'s app signs in');
   const down = (await inspect('/mcp', 'https://down.inspect.example')).result;
   assert.equal(connectConflict({ name: 'Docs', auth: 'key' }, down), undefined);
 });

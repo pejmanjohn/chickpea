@@ -113,6 +113,11 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'mcpKeyHeader',
   'mcpKeyPrefix',
   'mcpAuth',
+  // U5: connect_service's OAuth app client ID, and inspect_connection's suggestion for a server that needs one.
+  // `requires` isn't listed: it is a plain word.
+  'oauthClientId',
+  'oauth_client',
+  'oauthApp',
 ];
 
 /** The first next-only name `text` mentions, if any. */
