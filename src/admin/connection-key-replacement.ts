@@ -24,7 +24,14 @@ import type {
   ConnectionAccountMcpPolicy,
   McpConnectionIdentity,
 } from '../config/types.ts';
-import { checkSendsNothing, type ConnectionCheckOptions } from '../connections/connection-check.ts';
+import {
+  apiCheckRequest,
+  checkSendsNothing,
+  connectionUrlPrefixes,
+  keyInPath,
+  pathInsideConnection,
+  type ConnectionCheckOptions,
+} from '../connections/connection-check.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import { connectionSetupBinding, type AgentConnectionEntry } from '../management/agent-connections.ts';
@@ -137,11 +144,32 @@ export async function saveAwaitedKey(input: KeyFormInput): Promise<Exclude<Typed
   if (check.kind !== 'works') await fence.requireUnchanged();
   // A connection that allows no read can't be checked, so a key typed for it is used as typed.
   const unchecked = check.kind !== 'works' && account.policy.kind === 'api' && checkSendsNothing(account.policy);
+  const kept = check.kind === 'works' ? undefined : namedCheckKept(account.policy, credential, input.checkPath, check.reason);
   const saved = await saveTypedKey(stores, { account, binding }, credential, check.kind === 'works'
     ? { ok: true, changes: { policy: check.policy } }
-    : unchecked ? { ok: true } : { ok: false, reason: check.reason }, { surface: 'admin', retired: fence.retired, now: Date.now() });
+    : unchecked ? { ok: true } : { ok: false, reason: check.reason, ...(kept ? { changes: { policy: kept } } : {}) },
+  { surface: 'admin', retired: fence.retired, now: Date.now() });
   if (saved.kind === 'kept') throw new Error('A connection with no working key keeps none');
   return saved;
+}
+
+/**
+ * As the setup page keeps it: a read path the person named becomes the API's check even when the key failed there,
+ * so fixing how the key is sent checks it again at that read. Not when the service had nothing there, and never in
+ * place of a read the connection already checks: a mistyped path can answer 400, 403 or 405 as well as 404.
+ */
+function namedCheckKept(
+  policy: ConnectionAccount['policy'],
+  credential: string,
+  path: string | undefined,
+  reason: ConnectionReason,
+): ConnectionAccount['policy'] | undefined {
+  if (policy.kind !== 'api' || path === undefined || reason.code === 'path_not_found' ||
+      !pathInsideConnection(policy, path) || keyInPath(path, credential)) return undefined;
+  const checked = apiCheckRequest(policy, credential).path;
+  const bare = checked === undefined ||
+    `https://${policy.allowedHosts[0]}${checked}`.replace(/\/+$/, '') === connectionUrlPrefixes(policy)[0];
+  return bare ? { ...policy, checkRequest: { method: 'GET', path } } : undefined;
 }
 
 /** The account a catalog MCP server's new key works as, read as the setup page reads it; undefined when it can't tell. */

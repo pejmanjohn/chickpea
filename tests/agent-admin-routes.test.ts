@@ -7165,8 +7165,8 @@ test('Admin creates a custom API by the one save rule, checking the key at the r
     const pending = await storedAccount(fixture, held.account.id);
     assert.equal(pending.lifecycle, 'pending');
     assert.equal(pending.policy.kind === 'api' ? pending.policy.pendingKey?.code : undefined, 'key_rejected');
-    assert.deepEqual(pending.policy.kind === 'api' ? pending.policy.checkRequest : undefined, { method: 'GET', path: '/v1' },
-      'a read path that never answered 2xx doesn\'t become the check');
+    assert.deepEqual(pending.policy.kind === 'api' ? pending.policy.checkRequest : undefined, { method: 'GET', path: '/v1/reports' },
+      'the read the person named is the check, so fixing how the key is sent checks it there');
     assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-wrong',
       'the key is saved unused, to be fixed without typing it again');
 
@@ -7185,7 +7185,18 @@ test('Admin creates a custom API by the one save rule, checking the key at the r
       return response;
     });
     assert.equal(outside.status, 201);
-    assert.equal((await outside.json() as { keyNotInUse: { reason: string } }).keyNotInUse.reason, 'inconclusive');
+    const unsent = await outside.json() as { account: ConnectionAccount; keyNotInUse: { reason: string } };
+    assert.equal(unsent.keyNotInUse.reason, 'inconclusive');
+    const kept = await storedAccount(fixture, unsent.account.id);
+    assert.deepEqual(kept.policy.kind === 'api' ? kept.policy.checkRequest : undefined, { method: 'GET', path: '/v1' },
+      'an address outside the connection never becomes its check');
+
+    const nothingThere = await withConnectionNetwork(reports, async () => save('ledger2', 'sk-right', '/v1/missing'));
+    const missing = await nothingThere.json() as { account: ConnectionAccount; keyNotInUse: { reason: string } };
+    assert.equal(missing.keyNotInUse.reason, 'path_not_found');
+    const unchanged = await storedAccount(fixture, missing.account.id);
+    assert.deepEqual(unchanged.policy.kind === 'api' ? unchanged.policy.checkRequest : undefined, { method: 'GET', path: '/v1' },
+      'an address where the service has nothing never becomes the check');
   } finally {
     fixture.store.close();
     fixture.settings.close();
