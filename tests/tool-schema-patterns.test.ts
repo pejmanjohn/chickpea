@@ -49,14 +49,20 @@ function patternRefusal(pattern: string): string | undefined {
   return undefined;
 }
 
-/** Every `pattern` in a JSON Schema, by its path. */
+/** Every `pattern` in a JSON Schema, and every `patternProperties` key, by its path. */
 function patternsIn(schema: unknown, path: string, found: Array<{ path: string; pattern: string }> = []) {
   if (Array.isArray(schema)) {
     schema.forEach((item, index) => patternsIn(item, `${path}[${index}]`, found));
   } else if (typeof schema === 'object' && schema !== null) {
     for (const [key, value] of Object.entries(schema)) {
-      if (key === 'pattern' && typeof value === 'string') found.push({ path, pattern: value });
-      else patternsIn(value, `${path}.${key}`, found);
+      if (key === 'pattern' && typeof value === 'string') {
+        found.push({ path, pattern: value });
+        continue;
+      }
+      if (key === 'patternProperties' && typeof value === 'object' && value !== null) {
+        for (const pattern of Object.keys(value)) found.push({ path: `${path}.${key}`, pattern });
+      }
+      patternsIn(value, `${path}.${key}`, found);
     }
   }
   return found;
@@ -81,6 +87,14 @@ test('the check refuses what OpenAI refuses and accepts what it accepts', () => 
     "^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$",
     '^\\/(?!\\/)\\S*$',
   ]) assert.equal(patternRefusal(accepted), undefined, accepted);
+});
+
+test('the walk reads a pattern wherever a schema carries one', () => {
+  const schema = {
+    properties: { pattern: { type: 'string', pattern: '^a$' }, list: { items: [{ propertyNames: { pattern: '^b$' } }] } },
+    patternProperties: { '^c$': { pattern: '^d$' } },
+  };
+  assert.deepEqual(patternsIn(schema, '$').map(({ pattern }) => pattern).sort(), ['^a$', '^b$', '^c$', '^d$']);
 });
 
 let mcp: StubMcpServer;
