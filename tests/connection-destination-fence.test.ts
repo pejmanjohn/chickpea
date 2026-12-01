@@ -593,3 +593,19 @@ test('a key header is never one HTTP or the MCP transport sets, so a saved key i
   });
   assert.match(errorOf(added).nextStep, /HTTP or the MCP transport sets that header itself/);
 });
+
+test('a transport change signs a signed-in MCP connection out, as update_connection\'s mcpTransport says', async (t) => {
+  const h = await harness(t, 'mcp-sign-in-transport');
+  const tracker = await h.connect('tracker', {
+    kind: 'mcp', url: 'https://mcp.tracker.example/mcp', transport: 'streamable-http', authMode: 'oauth',
+    headerNames: [], discoveredTools: [{ name: 'search' }], allowedTools: ['search'],
+  }, ['access', 'token', '0123456789'].join('-'));
+  assert.equal((await h.account(tracker.id)).lifecycle, 'ready');
+  const moved = structured(await h.call('update_connection', {
+    agentId: AGENT, connectionId: 'tracker', version: await h.version(), changes: { mcpTransport: 'sse' }, idempotencyKey: 'sign-in-transport',
+  }));
+  assert.equal(moved.status, 'needs_setup');
+  assert.match(moved.summary, /Open the link to sign it in/);
+  assert.equal(await h.savedKey(tracker.id), undefined);
+  assert.equal((await h.account(tracker.id)).lifecycle, 'pending');
+});
