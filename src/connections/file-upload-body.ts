@@ -24,8 +24,12 @@ export interface UploadRequestBody {
 
 const encoder = new TextEncoder();
 
-/** Form field names Chickpea writes into a part header: plain tokens only. */
-export const FORM_FIELD_NAME = /^[A-Za-z0-9_.\-[\]]{1,64}$/;
+/**
+ * Form field names Chickpea writes into a part header: plain tokens only.
+ * Its source is the tool schema's `pattern`, and OpenAI reads an unescaped `[`
+ * inside a class as a nested class, refusing every request that carries it.
+ */
+export const FORM_FIELD_NAME = /^[A-Za-z0-9_.\-\[\]]{1,64}$/;
 
 /**
  * A quoted-string for a Content-Disposition parameter. Names reaching here are
