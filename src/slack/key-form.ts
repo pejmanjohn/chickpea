@@ -116,7 +116,8 @@ export function keyTargetOf(
   const entry = agent && setupConnectionTarget(setup, agent, accounts, bindings);
   if (!entry) return undefined;
   const { policy, ownerKind } = entry.account;
-  const binding = connectionSetupBinding(entry);
+  // The link's own binding, which may be one from before destination bindings: setupConnectionTarget found it holds.
+  const binding = setup.target.credentialBinding ?? connectionSetupBinding(entry);
   if (policy.kind === 'api') {
     return { binding, valuePrefix: policy.headerValuePrefix ?? '', ownerKind, destinations: connectionUrlPrefixes(policy) };
   }
@@ -373,6 +374,7 @@ export async function explainKeyCardClick(context: KeyFormContext, action: Slack
 const SAVE_EVENT: Record<Exclude<SlackFormKeyOutcome['kind'], 'saved'>, KeyUnsaved> = {
   rejected: 'rejected',
   unconfirmed: 'unconfirmed',
+  pending: 'pending',
   target_changed: 'changed',
   expired: 'expired',
   access_lost: 'error',
@@ -427,14 +429,15 @@ export async function saveKeyFromForm(context: KeyFormContext, submission: Slack
   await redraw(context.slack, card);
   if (outcome.kind === 'saved') {
     context.deliverSetupReceipt?.();
-  } else if (outcome.kind === 'rejected' || outcome.kind === 'unconfirmed') {
+  } else if (outcome.kind === 'rejected' || outcome.kind === 'unconfirmed' || outcome.kind === 'pending') {
     await wakeOnUnsavedKey(context, live.setup, reading.row, submission.userId, outcome);
   } else if (outcome.kind === 'access_lost' || outcome.kind === 'not_saved') {
     await notify(context.slack, card, submission.userId, keyNotSavedNotice(card));
   }
 }
 
-type KeyFinding = Extract<SlackFormKeyOutcome, { kind: 'rejected' | 'unconfirmed' }>;
+type KeyFinding = Extract<SlackFormKeyOutcome, { kind: 'rejected' | 'unconfirmed' | 'pending' }>;
+type UnsavedFinding = Extract<SlackFormKeyOutcome, { kind: 'rejected' | 'unconfirmed' }>;
 
 /** One wake per setup and finding: a later rejection updates the card, and the thread admits its wake once. */
 async function wakeOnUnsavedKey(
@@ -457,9 +460,13 @@ async function wakeOnUnsavedKey(
       agentId: agent.agentId,
       slackUserId,
       ...(setup.origin.conversationKind ? { conversationKind: setup.origin.conversationKind } : {}),
-      note: setupKeyUnsavedNote({ person: person?.displayName ?? 'The person', connector: row.label, host, finding }),
+      note: finding.kind === 'pending'
+        ? (await import('../management/pending-key-note.ts')).pendingKeyWakeNote({
+          person: person?.displayName ?? 'The person', connector: row.label, host, reason: finding.reason, door: 'form',
+        })
+        : setupKeyUnsavedNote({ person: person?.displayName ?? 'The person', connector: row.label, host, finding }),
     },
-    notice: keyUnsavedNotice(row, finding.kind, finding.kept),
+    notice: keyUnsavedNotice(row, finding.kind, 'kept' in finding && finding.kept),
   }).catch(() => {
     console.warn('[chickpea] Slack key form could not wake the Agent');
   });
@@ -559,7 +566,7 @@ async function postKeyCard(input: Omit<KeyCardDelivery, 'state' | 'management'> 
 }
 
 /** The Agent's wake note: what Chickpea's check found, the reason's next step, and what this form allows. */
-function setupKeyUnsavedNote(input: { person: string; connector: string; host: string; finding: KeyFinding }): string {
+function setupKeyUnsavedNote(input: { person: string; connector: string; host: string; finding: UnsavedFinding }): string {
   const { person, connector, host, finding: { reason, kept } } = input;
   const gave = `Chickpea note, not typed by ${person}: ${person} gave a key for ${connector} with Chickpea's Add key form in Slack`;
   const got = reason.evidence.status === undefined ? '' : ` and got HTTP ${reason.evidence.status}`;
@@ -583,3 +590,4 @@ function setupKeyUnsavedNote(input: { person: string; connector: string; host: s
     `To try again, call request_setup for ${connector} again with path set to a read endpoint inside the connection that a working key can read, such as a list endpoint, never the bare prefix. Chickpea then posts a new ${kept ? 'Replace key' : 'Add key'} button: tell the person in one sentence to use it, and never ask them to paste a key here.`,
   ].join('\n\n');
 }
+

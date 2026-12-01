@@ -40,7 +40,11 @@ export function verdictOf(expected: Expectation, cell: Cell): Verdict {
     return (expected.code === undefined || expected.code === cell.code) && told ? 'pass' : 'partial';
   }
   // Saved but unproven when a proven save was expected; or refused for another reason than expected.
-  if (expected.outcome === 'connected' && cell.outcome === 'saved_unverified') return 'partial';
+  if (expected.outcome === 'connected' && (cell.outcome === 'saved_unverified' || cell.outcome === 'saved_pending')) return 'partial';
+  // Kept unused where a refusal was expected: nothing reaches the service with it, as with a refusal for another reason.
+  if (expected.outcome === 'refused' && cell.outcome === 'saved_pending') return 'partial';
+  // Saved and in use without proof where it should wait unused.
+  if (expected.outcome === 'saved_pending' && cell.outcome === 'saved_unverified') return 'partial';
   return 'fail';
 }
 

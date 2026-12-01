@@ -1,9 +1,9 @@
-import { saveConnectionAccountSecret, tombstoneConnectionAccountSecret } from '../config/connector-secrets.ts';
+import { tombstoneConnectionAccountSecret } from '../config/connector-secrets.ts';
 import { isMcpToolReviewRequired } from '../config/mcp-access.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
-import type { AgentConnectionBinding, ConnectionAccount } from '../config/types.ts';
+import type { AgentConnectionBinding, ConnectionAccount, ConnectionAccountPolicy } from '../config/types.ts';
 import { resumeSchedulesForReadyAccount } from '../connections/store.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import type { ProductTelemetryEventInput } from '../telemetry/events.ts';
@@ -16,9 +16,9 @@ export interface ConnectionCredentialStores {
   productTelemetry?: ProductTelemetryCapture | undefined;
 }
 
-type ConnectionReadySurface = Extract<ProductTelemetryEventInput, { event: 'connection_ready' }>['surface'];
+export type ConnectionReadySurface = Extract<ProductTelemetryEventInput, { event: 'connection_ready' }>['surface'];
 
-interface ConnectionEntry {
+export interface ConnectionEntry {
   account: ConnectionAccount;
   binding: AgentConnectionBinding;
 }
@@ -34,7 +34,7 @@ export async function markConnectionAccountReady(
   surface: ConnectionReadySurface,
 ): Promise<ConnectionAccount> {
   const ready = await stores.config.putConnectionAccount(
-    { ...account, ...changes, lifecycle: 'ready' },
+    { ...account, ...changes, policy: withoutPendingKey(changes.policy ?? account.policy), lifecycle: 'ready' },
     account.revision,
   );
   if (account.lifecycle !== 'ready' &&
@@ -54,9 +54,10 @@ export async function markConnectionAccountReady(
 
 /**
  * Save a credential into its account's secret slot and mark the account
- * ready. When marking it ready fails and `retired` reports the slot no longer
- * serves the credential policy it was read with, the credential is
- * tombstoned so it cannot outlive that policy.
+ * ready. `retired` answers whether the slot stopped serving the destination
+ * the credential was checked against: the slot is written only while it
+ * answers false (checked-key-write.ts), and when marking it ready fails on
+ * a retired slot, the credential is tombstoned so it cannot outlive it.
  *
  * A ready account's working key is replaced only once the fenced account
  * write lands, so a write that lost a race leaves the old key in the slot.
@@ -72,12 +73,13 @@ export async function saveConnectionCredential(
   },
 ): Promise<ConnectionAccount> {
   const { secretRefId } = entry.account;
+  const { saveKeyWhereChecked } = await import('./checked-key-write.ts');
   if (entry.account.lifecycle === 'ready') {
     const ready = await markConnectionAccountReady(stores, entry, options.changes ?? {}, options.surface);
-    await saveConnectionAccountSecret(secretRefId, credential, stores.platformEnv, stores.settings);
+    await saveKeyWhereChecked(stores, entry.account, credential, options.retired);
     return ready;
   }
-  await saveConnectionAccountSecret(secretRefId, credential, stores.platformEnv, stores.settings);
+  await saveKeyWhereChecked(stores, entry.account, credential, options.retired);
   try {
     return await markConnectionAccountReady(stores, entry, options.changes ?? {}, options.surface);
   } catch (error) {
@@ -86,4 +88,11 @@ export async function saveConnectionCredential(
     }
     throw error;
   }
+}
+
+/** A policy without a saved key's pending reason, which only a connection that isn't ready has. */
+export function withoutPendingKey<T extends ConnectionAccountPolicy>(policy: T): T {
+  if (!('pendingKey' in policy)) return policy;
+  const { pendingKey: _pendingKey, ...rest } = policy;
+  return rest as T;
 }

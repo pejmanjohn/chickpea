@@ -40,7 +40,7 @@ import {
   type ApiOAuthDependencies,
 } from '../config/api-oauth.ts';
 import { isValidApiOAuthConnectionPolicy } from '../config/api-oauth-policy.ts';
-import { connectionAccountSecretSettingKey, saveConnectionAccountSecret } from '../config/connector-secrets.ts';
+import { connectionAccountSecretSettingKey } from '../config/connector-secrets.ts';
 import {
   exchangeGithubAppManifest,
   getGithubConnection,
@@ -127,13 +127,15 @@ import {
   type McpConnectionConfig,
 } from '../config/types.ts';
 import type { IdentityStore } from '../identity/types.ts';
-import { markConnectionAccountReady, saveConnectionCredential } from './connection-credential.ts';
+import { markConnectionAccountReady } from './connection-credential.ts';
+import type { TypedKeyCheck, TypedKeySave } from './typed-key.ts';
 import type { UsageStore } from '../usage/types.ts';
 import { MANAGED_CONNECTOR_CATALOG, type ManagedConnectorCatalog } from '../connections/catalog/index.ts';
 import {
   apiCheckRequest,
   checkConnection,
   checkReplacementKey,
+  checkSendsNothing,
   connectionUrlPrefixes,
   keyInPath,
   pathInsideConnection,
@@ -182,7 +184,7 @@ import {
 import { resolveSlackInstallationExecutionContext } from '../slack/installation-execution.ts';
 import { slackPresentationStatePort } from '../slack/presentation-state-port.ts';
 import {
-  connectionSetupBinding,
+  connectionSetupBindingHolds,
   findSetupConnection,
   mcpCredentialField,
   setupConnectionTarget,
@@ -419,6 +421,7 @@ export function createManagementSetupRoutes(
     return c.html(await renderSetupSummary(setup, {
       destination: await setupDestination(setup, dependencies),
       kept: await workingKeyKept(setup, dependencies),
+      pending: await savedKeyNotInUse(setup, dependencies),
     }));
   });
 
@@ -506,14 +509,15 @@ export function createManagementSetupRoutes(
         browserSessionDigest: digest(setupSession(c, setupId)!),
         at: now(),
       });
-      const { reason, ...result } = await completeFormAction(setup, fields, dependencies, options, now());
+      const result = await completeFormAction(setup, fields, dependencies, options, now());
       await finishSetup(c, setup, result, dependencies, options, now());
       clearSetupCookie(c, setupId);
-      return c.redirect(`/setup/${encodeURIComponent(setupId)}${savedCheckQuery(reason)}`, 303);
+      return c.redirect(`/setup/${encodeURIComponent(setupId)}${result.check && result.check !== 'ok' ? '?check=unchecked' : ''}`, 303);
     } catch (error) {
       if (error instanceof AuthorizationError) return genericDenied(c);
       const code = safeFailureCode(error);
       await markSetupFailure(setup, c, dependencies.management, code, now());
+      if (error instanceof SetupKeyPendingError) await wakeOnPendingKey(setup, error, dependencies, options).catch(() => undefined);
       if (code === 'target_changed') return staleLinkPage(c, setup, 422);
       return formFailure(
         c, setup, dependencies, error instanceof SetupCheckFailedError ? error.message : undefined,
@@ -2283,18 +2287,17 @@ export async function replaceCatalogConnection(input: {
         : prepared.allowedCapabilities,
     });
     if (prepared.credential) {
-      await saveConnectionAccountSecret(
-        account.secretRefId,
-        prepared.credential,
-        input.platformEnv,
-        input.settings,
-      );
+      const { saveReplacedCatalogKey } = await import('./checked-key-write.ts');
+      await saveReplacedCatalogKey(input, updatedAccount, updatedBinding, prepared.credential);
     }
   } catch (error) {
     const rollbackErrors: unknown[] = [];
+    // The previous key goes back only beside the account it served: a write since this one owns the slot.
+    let accountRestored = false;
     if (updatedAccount) {
       try {
         await input.config.putConnectionAccount(previousAccount, updatedAccount.revision);
+        accountRestored = true;
       } catch (rollbackError) {
         rollbackErrors.push(rollbackError);
       }
@@ -2309,7 +2312,7 @@ export async function replaceCatalogConnection(input: {
         rollbackErrors.push(rollbackError);
       }
     }
-    if (prepared.credential) {
+    if (prepared.credential && accountRestored) {
       try {
         if (previousCredential === undefined) {
           await input.settings.deleteSetting(credentialKey);
@@ -2645,7 +2648,7 @@ export async function completeFormAction(
   dependencies: SetupDependencies,
   options: ManagementSetupRoutesOptions,
   at: number,
-): Promise<{ connector?: string; accountLabel?: string; check?: SavedKeyCheck; reason?: ConnectionReason }> {
+): Promise<{ connector?: string; accountLabel?: string; check?: SavedKeyCheck }> {
   await assertExactTarget(setup, dependencies);
   if (setup.action === 'provider_credential') {
     const providerId = setup.target.provider as ProviderKeyId;
@@ -2707,29 +2710,31 @@ export async function completeFormAction(
     const check = kept
       ? await checkReplacementKey(target, options.connectionCheck)
       : await checkConnection(target, options.connectionCheck);
-    if (check.kind === 'key_rejected') throw new SetupKeyRejectedError(policy.allowedHosts[0]!, check.reason, kept);
-    if (check.kind !== 'ok' && kept) throw new SetupKeyUnconfirmedError(policy.allowedHosts[0]!, check.kind, check.reason, kept);
-    // A bare prefix often answers 404 whatever the key, so a Slack form key checked there needs a 2xx.
+    const host = policy.allowedHosts[0]!;
+    if (kept && check.kind !== 'ok') {
+      throw check.kind === 'key_rejected'
+        ? new SetupKeyRejectedError(host, check.reason, kept)
+        : new SetupKeyUnconfirmedError(host, check.kind, check.reason, kept);
+    }
     // A stored check at the prefix itself, as Admin stores for the URL its form took, is the bare prefix too.
     const barePrefix = (checked: string | undefined) =>
-      checked === undefined || sameAddress(`https://${policy.allowedHosts[0]}${checked}`, connectionUrlPrefixes(policy)[0]!);
-    if (check.kind !== 'ok' && barePrefix(apiCheckRequest(policy, credential, path).path) && setup.target.form === 'slack') {
-      throw new SetupKeyUnconfirmedError(policy.allowedHosts[0]!, check.kind, check.reason);
-    }
+      checked === undefined || sameAddress(`https://${host}${checked}`, connectionUrlPrefixes(policy)[0]!);
     // The path this link checked becomes the connection's check, which every later check without a path sends,
     // unless the service had nothing there. A path that did not answer 2xx never replaces a read path the
     // connection already checks: a mistyped path can answer 400, 403 or 405 as well as 404.
+    // A connection that allows no read can't be checked, so a key typed for it is used as typed.
+    if (check.kind !== 'ok' && checkSendsNothing(policy)) {
+      await saveSetupKey(setup, dependencies, entry, credential, { ok: true, changes: {} });
+      return { connector: setup.target.targetLabel, check: 'inconclusive' };
+    }
     const keepsCheck = check.kind !== 'ok' && !barePrefix(apiCheckRequest(policy, credential).path);
     const stored = path === undefined || check.kind === 'path_not_found' || keepsCheck ||
         (policy.checkRequest?.method === 'GET' && policy.checkRequest.path === path)
       ? {}
       : { policy: { ...policy, checkRequest: { method: 'GET' as const, path } } };
-    await completeSetupCredential(setup, dependencies, entry, credential, stored);
-    return {
-      connector: setup.target.targetLabel,
-      check: check.kind,
-      ...(check.kind === 'ok' ? {} : { reason: check.reason }),
-    };
+    if (check.kind !== 'ok') await holdSetupKey(setup, dependencies, entry, credential, check.reason, stored, host);
+    await saveSetupKey(setup, dependencies, entry, credential, { ok: true, changes: stored });
+    return { connector: setup.target.targetLabel, check: 'ok' };
   }
   if (setup.action === 'mcp_credentials') {
     const entry = await currentSetupConnection(setup, dependencies);
@@ -2769,21 +2774,27 @@ export async function completeFormAction(
       ...(options.discoverMcp ? { discoverMcp: options.discoverMcp } : {}),
     });
     await authorizeRequest();
-    // Nothing is saved unless the server lists its tools, so a working key stays until a new one does.
+    // A working key stays until a new one lists the server's tools.
     const kept = account.lifecycle === 'ready' && policy.credentialOptional !== true;
-    if (check.kind === 'key_rejected') throw new SetupKeyRejectedError(new URL(validated.url).host, check.reason, kept);
-    if (check.kind !== 'ok') throw new SetupCheckFailedError(check.reason, kept);
+    const host = new URL(validated.url).host;
+    if (check.kind !== 'ok' && account.lifecycle === 'ready') {
+      throw check.kind === 'key_rejected' ? new SetupKeyRejectedError(host, check.reason, kept) : new SetupCheckFailedError(check.reason, kept);
+    }
+    if (check.kind !== 'ok') return holdSetupKey(setup, dependencies, entry, credential, check.reason, {}, host);
     const identity = await (options.identifyMcp ?? discoverMcpConnectionIdentity)({
       ...discoveryInput,
       ...(policy.presetId ? { presetId: policy.presetId } : {}),
     }).catch(() => undefined);
-    await completeSetupCredential(setup, dependencies, entry, credential, {
-      policy: {
-        ...policy,
-        discoveredTools: check.tools,
-        allowedTools: allowedToolsAfterMcpDiscovery(policy, check.tools),
+    await saveSetupKey(setup, dependencies, entry, credential, {
+      ok: true,
+      changes: {
+        policy: {
+          ...policy,
+          discoveredTools: check.tools,
+          allowedTools: allowedToolsAfterMcpDiscovery(policy, check.tools),
+        },
+        ...(identity ? { identity } : {}),
       },
-      ...(identity ? { identity } : {}),
     });
     const accountLabel = identity?.accountName ?? identity?.workspaceName;
     return {
@@ -3150,18 +3161,20 @@ async function setupWorkspaceId(
   return organization?.id === setup.organizationId ? organization.slackTeamId ?? undefined : undefined;
 }
 
-async function completeSetupCredential(
+/** Saves a typed key by the one save rule (typed-key.ts). */
+async function saveSetupKey(
   setup: ManagementSetupRecord,
   dependencies: SetupDependencies,
   entry: AgentConnectionEntry,
   credential: string,
-  changes: Partial<Pick<ConnectionAccount, 'policy' | 'identity'>>,
-): Promise<void> {
+  check: TypedKeyCheck,
+): Promise<TypedKeySave> {
+  const { saveTypedKey } = await import('./typed-key.ts');
   try {
-    await saveConnectionCredential(dependencies, entry, credential, {
-      changes,
+    return await saveTypedKey(dependencies, entry, credential, check, {
       surface: setup.origin.kind,
       retired: () => setupCredentialWasRetired(setup, dependencies),
+      now: Date.now(),
     });
   } catch (error) {
     // Another write moved the account during the check without changing what
@@ -3171,6 +3184,24 @@ async function completeSetupCredential(
     }
     throw error;
   }
+}
+
+/**
+ * A key whose check did not answer 2xx, for a connection with no working key:
+ * saved unused beside its reason, so the page says so and the person can try
+ * another key on it. A connection that became ready meanwhile keeps its key.
+ */
+async function holdSetupKey(
+  setup: ManagementSetupRecord,
+  dependencies: SetupDependencies,
+  entry: AgentConnectionEntry,
+  credential: string,
+  reason: ConnectionReason,
+  changes: Partial<Pick<ConnectionAccount, 'policy'>>,
+  host: string,
+): Promise<never> {
+  const saved = await saveSetupKey(setup, dependencies, entry, credential, { ok: false, reason, changes });
+  throw saved.kind === 'pending' ? new SetupKeyPendingError(host, saved.reason) : new SetupCheckFailedError(reason, true);
 }
 
 class SetupSaveRaceError extends Error {
@@ -3218,7 +3249,7 @@ async function setupCredentialWasRetired(
 ): Promise<boolean | undefined> {
   try {
     const entry = await setupConnectionEntry(setup, dependencies);
-    return !entry || connectionSetupBinding(entry) !== setup.target.credentialBinding;
+    return !entry || !connectionSetupBindingHolds(entry, setup.target.credentialBinding);
   } catch {
     return undefined;
   }
@@ -3432,9 +3463,11 @@ async function markSetupFailure(
 
 async function renderSetupSummary(
   setup: ManagementSetupRecord,
-  input: { failure?: string | undefined; destination?: SetupDestination | undefined; kept?: boolean } = {},
+  input: { failure?: string | undefined; destination?: SetupDestination | undefined; kept?: boolean; pending?: boolean } = {},
 ): Promise<string> {
-  const failure = input.failure ?? (setup.status === 'failed' ? storedFailureText(setup, input.kept === true) : undefined);
+  const failure = input.failure ?? (setup.status === 'failed'
+    ? storedFailureText(setup, input.kept === true, input.pending === true)
+    : undefined);
   const action = setup.action === 'api_oauth' || setup.action === 'mcp_oauth' ||
       setup.action === 'repository_access'
     ? 'authorize'
@@ -3476,15 +3509,16 @@ async function terminalPage(
   }
   if (setup.status === 'completed') {
     const agent = await wakeQueued(setup, management) ? setupWakeAgent(setup)?.agentName : undefined;
-    const saved = savedCheckText(c.req.query('check'), c.req.query('wait'));
+    // checkSendsNothing: a key for a connection that allows no read is saved unchecked.
+    const unchecked = c.req.query('check') === 'unchecked';
     const next = agent
-      ? `${escapeHtml(agent)} is ${saved ? 'trying it' : 'testing it'} in Slack now.`
-      : saved?.alone ?? 'Chickpea checked it, and it works.';
+      ? `${escapeHtml(agent)} is ${unchecked ? 'trying' : 'testing'} it in Slack now.`
+      : unchecked ? 'Your Agent will use it on its next request.' : 'Chickpea checked it, and it works.';
     return c.html(renderSetupPanelPage({
       title: 'Setup complete',
       surface: 'setup-complete',
       content: setup.action === 'api_credential' || setup.action === 'mcp_credentials'
-        ? `<h1>Key saved</h1><p>${saved ? `${escapeHtml(saved.finding)} ` : ''}${next} You can close this window.</p>`
+        ? `<h1>Key saved</h1><p>${unchecked ? 'This connection allows no reads, so Chickpea couldn&#39;t check the key. ' : ''}${next} You can close this window.</p>`
         : `<h1>Connected</h1><p>${agent ? `${escapeHtml(agent)} is continuing in Slack.` : 'This setup is complete.'} You can close this window.</p>`,
     }));
   }
@@ -3555,74 +3589,26 @@ function setupFailedText(setup: ManagementSetupRecord): string {
 
 type KeySavedCheck = Exclude<ApiConnectionCheck['kind'], 'ok' | 'key_rejected'>;
 
-/** Why an API key was saved without its check showing it works: the reason codes an answer other than 2xx or 401 gets. */
-type KeySavedReason = Extract<ConnectionReasonCode,
-  'not_permitted' | 'path_not_found' | 'rate_limited' | 'server_error' | 'unreachable' | 'inconclusive'>;
-
-/**
- * What the completed page says when an API key was saved but Chickpea's one
- * check did not show it working: what the check found, by the reason's code,
- * then the next step when no Agent is testing the key in Slack. A rate limit
- * also says how long the service asked to wait.
- */
-const KEY_SAVED_TEXT: Record<KeySavedReason, { finding: string; alone: string }> = {
-  not_permitted: {
-    finding: 'The API turned down Chickpea\'s check, which usually means the key works but is missing a permission.',
-    alone: 'Some requests may be refused until you add it.',
-  },
-  path_not_found: {
-    finding: 'Chickpea\'s check landed on an address this API doesn\'t serve, which says nothing about the key.',
-    alone: 'Ask your Agent in Slack to read something to test it.',
-  },
-  rate_limited: {
-    finding: 'The API is limiting requests right now, so Chickpea couldn\'t finish its check.',
-    alone: 'Your Agent can use it after that.',
-  },
-  server_error: {
-    finding: 'The API had an error on its side, so Chickpea couldn\'t finish its check.',
-    alone: 'Your Agent will use it on its next request.',
-  },
-  unreachable: {
-    finding: 'Chickpea couldn\'t reach the API to check it.',
-    alone: 'Your Agent will use it on its next request.',
-  },
-  inconclusive: {
-    finding: 'Chickpea couldn\'t confirm it with its check.',
-    alone: 'Your Agent will use it on its next request.',
-  },
-};
-
-/** The completed page's query for a key saved without a 2xx: the reason's code, and a rate limit's wait. */
-function savedCheckQuery(reason: ConnectionReason | undefined): string {
-  if (!reason || !Object.hasOwn(KEY_SAVED_TEXT, reason.code)) return '';
-  const wait = reason.code === 'rate_limited' ? reason.evidence.retryAfterSeconds : undefined;
-  return `?check=${reason.code}${wait === undefined ? '' : `&wait=${wait}`}`;
-}
-
-/**
- * The completed page's words for its query. A page from before reasons, which
- * named the check's kind, still reads: each kind it saved is a reason code.
- */
-function savedCheckText(check: string | undefined, wait: string | undefined): { finding: string; alone: string } | undefined {
-  if (check === undefined || !Object.hasOwn(KEY_SAVED_TEXT, check)) return undefined;
-  const text = KEY_SAVED_TEXT[check as KeySavedReason];
-  if (check !== 'rate_limited') return text;
-  const seconds = wait !== undefined && /^\d{1,5}$/.test(wait) ? Number(wait) : undefined;
-  return { ...text, finding: `${text.finding} Wait ${retryWait(seconds)} before using it.` };
-}
-
 /**
  * What a failed key setup says when its page loads again: the stored reason
  * code's finding about the connection and the person's fix, or the generic
  * line for a failure that has no reason.
  */
-function storedFailureText(setup: ManagementSetupRecord, kept: boolean): string {
+function storedFailureText(setup: ManagementSetupRecord, kept: boolean, pending: boolean): string {
   const code = setup.failureCode;
   if (code === undefined || !Object.hasOwn(STORED_FAILURE_FINDING, code)) return setupFailedText(setup);
   const reason = code as ConnectionReasonCode;
   const fix = reason === 'rate_limited' ? `Wait ${retryWait(undefined)}, then try again.` : SETUP_FIX[reason];
   const finding = STORED_FAILURE_FINDING[reason](setup.target.targetLabel);
-  return [finding, fix, kept ? CURRENT_KEY_KEPT : undefined].filter(Boolean).join(' ');
+  return [pending ? KEY_SAVED_NOT_IN_USE : undefined, finding, fix, kept ? CURRENT_KEY_KEPT : undefined]
+    .filter(Boolean).join(' ');
+}
+
+/** Whether a key page's connection holds a key this page saved that isn't working yet, read now. */
+async function savedKeyNotInUse(setup: ManagementSetupRecord, dependencies: SetupDependencies): Promise<boolean> {
+  if (setup.action !== 'api_credential' && setup.action !== 'mcp_credentials') return false;
+  const account = (await setupConnectionEntry(setup, dependencies).catch(() => undefined))?.account;
+  return account !== undefined && account.lifecycle !== 'ready' && account.policy.pendingKey !== undefined;
 }
 
 /** Whether a key page's connection still has the working key a failed key left in place, read now, not from the link. */
@@ -3700,15 +3686,57 @@ export class SetupKeyRejectedError extends SetupCheckFailedError {
 }
 
 /**
- * A key whose check did not answer 2xx where it needs one, so nothing was
- * saved: a Slack form key checked at the bare prefix, or any key that would
- * replace a working one (`kept`).
+ * A key that would replace a working one and whose check did not answer
+ * 2xx, so nothing was saved and the connection keeps its key.
  */
 export class SetupKeyUnconfirmedError extends SetupCheckFailedError {
   constructor(readonly host: string, readonly check: KeySavedCheck, reason: ConnectionReason, kept = false) {
     super(reason, kept);
   }
 }
+
+/**
+ * A setup link from Slack whose key was saved but isn't in use: the Agent that
+ * asked is woken with the finding, as the Slack Add key form does, since no
+ * finished setup wakes it. One wake per setup, which the thread admits once.
+ */
+async function wakeOnPendingKey(
+  setup: ManagementSetupRecord,
+  error: SetupKeyPendingError,
+  dependencies: SetupDependencies,
+  options: ManagementSetupRoutesOptions,
+): Promise<void> {
+  const agent = setupWakeAgent(setup);
+  if (!options.wakeAgent || !agent || setup.origin.kind !== 'slack') return;
+  const person = await dependencies.identity.getUser(setup.actorUserId);
+  if (!person || person.slackTeamId !== setup.origin.workspaceId) return;
+  const connector = setup.target.targetLabel;
+  const { pendingKeyWakeNote } = await import('./pending-key-note.ts');
+  await options.wakeAgent({
+    setupOperationId: `${setup.setupOperationId}.pending`,
+    workspaceId: setup.origin.workspaceId,
+    channelId: setup.origin.channelId,
+    threadTs: setup.origin.threadTs,
+    wake: {
+      agentId: agent.agentId,
+      slackUserId: person.slackUserId,
+      ...(setup.origin.conversationKind ? { conversationKind: setup.origin.conversationKind } : {}),
+      note: pendingKeyWakeNote({ person: person.displayName ?? 'The person', connector, host: error.host, reason: error.reason, door: 'link' }),
+    },
+    notice: `${error.host} didn't accept the key for ${connector}. Chickpea saved it, but it isn't in use until it works.`,
+  }, dependencies.platformEnv);
+}
+
+/** A key saved for a connection with no working key, whose check did not answer 2xx: it waits unused beside its reason. */
+export class SetupKeyPendingError extends SetupCheckFailedError {
+  constructor(readonly host: string, reason: ConnectionReason) {
+    super(reason);
+    this.message = `${KEY_SAVED_NOT_IN_USE} ${this.message}`;
+  }
+}
+
+/** What a key page says first when it saved a key that isn't working yet. */
+const KEY_SAVED_NOT_IN_USE = 'Chickpea saved this key, but it isn\'t in use yet.';
 
 /** Where a key setup's key goes: an API's URL prefixes, or an MCP server's origin. */
 type SetupDestination =

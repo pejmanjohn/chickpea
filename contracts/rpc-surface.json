@@ -6557,6 +6557,7 @@
         "pathPrefixes": {
           "array": "string"
         },
+        "pendingKey?": "#PendingConnectionKey",
         "presetId?": "string"
       }
     },
@@ -6627,6 +6628,7 @@
         "kind": "\"mcp\"",
         "oauthAttemptId?": "string",
         "oauthScope?": "string",
+        "pendingKey?": "#PendingConnectionKey",
         "presetId?": "string",
         "toolAccessMode?": {
           "union": [
@@ -9840,6 +9842,11 @@
         },
         {
           "object": {
+            "is": "\"pending\""
+          }
+        },
+        {
+          "object": {
             "is": "\"rejected\"",
             "kept?": "true"
           }
@@ -11125,13 +11132,20 @@
           "object": {
             "agentId": "string",
             "confirmationReason?": "\"recipe_overwrite\"",
+            "credentialFence?": "\"policy\"",
             "dependsOn?": {
               "array": "string"
             },
             "expectedRevision": "number",
             "itemId": "string",
             "kind": "\"update_agent\"",
-            "patch": "#ManagementAgentPatch"
+            "patch": "#ManagementAgentPatch",
+            "savedKeyCheckPath?": {
+              "object": {
+                "connectionId": "string",
+                "path": "string"
+              }
+            }
           }
         },
         {
@@ -11519,13 +11533,20 @@
               "object": {
                 "agentId": "string",
                 "confirmationReason?": "\"recipe_overwrite\"",
+                "credentialFence?": "\"policy\"",
                 "dependsOn?": {
                   "array": "string"
                 },
                 "expectedRevision": "number",
                 "itemId": "string",
                 "kind": "\"update_agent\"",
-                "patch": "#ManagementAgentPatch"
+                "patch": "#ManagementAgentPatch",
+                "savedKeyCheckPath?": {
+                  "object": {
+                    "connectionId": "string",
+                    "path": "string"
+                  }
+                }
               }
             },
             {
@@ -13419,6 +13440,13 @@
           ]
         },
         "updatedAt": "number"
+      }
+    },
+    "PendingConnectionKey": {
+      "object": {
+        "checkedAt": "number",
+        "code": "string",
+        "summary": "string"
       }
     },
     "PendingTurnJob": {

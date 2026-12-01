@@ -9860,11 +9860,20 @@
     return '<div class="connection-account-row connection-account-row-attached">' +
       connectionAccountLogoHtml(account) +
       '<span class="connection-account-copy"><span class="connection-account-name">' + esc(displayName) + '</span>' +
-      '<span class="connection-account-identity">' + (identity ? esc(identity) + ' &middot; ' : '') + owner + (pagesSummary ? ' &middot; ' + esc(pagesSummary) : '') + '</span></span>' +
+      '<span class="connection-account-identity">' + (identity ? esc(identity) + ' &middot; ' : '') + owner + (pagesSummary ? ' &middot; ' + esc(pagesSummary) : '') + '</span>' +
+      savedKeyNotInUseHtml(account) + '</span>' +
       status + connectionAccountCapabilitiesHtml(account, entry.binding ? entry.binding.allowedCapabilities : null) + action + menu +
       (customMcpEditor ? '<div class="connection-row-editor">' + customMcpEditor + '</div>' : '') +
       (resourceEditor ? '<div class="connection-row-editor">' + resourceEditor + '</div>' : '') +
       (keyEditor ? '<div class="connection-row-editor">' + keyEditor + '</div>' : '') + '</div>';
+  }
+
+  // A key saved for a connection with no working key, whose check didn't pass: say so and why. Set up takes another key.
+  function savedKeyNotInUseHtml(account) {
+    var pendingKey = account.lifecycle !== "ready" && account.policy && account.policy.pendingKey;
+    return pendingKey
+      ? '<span class="connection-account-key-note">' + esc("Key saved, but not working yet: " + pendingKey.summary) + '</span>'
+      : "";
   }
 
   // Mirrors the server's credential route: a native account waiting for its stored key,
@@ -9899,7 +9908,7 @@
     var saveLabel = editor.busy ? (replacing ? 'Checking&hellip;' : 'Saving&hellip;') : (replacing ? 'Replace key' : 'Save connection');
     var prefix = account.policy.kind === "api" && (account.policy.pathPrefixes || [])[0] || "";
     // Shown once the check landed where the API has nothing, so the person can name a read the key can make.
-    var pathField = replacing && editor.askPath
+    var pathField = editor.askPath
       ? '<div class="field"><label class="field-label" for="connection-account-check-path">Address to check</label>' +
         '<input id="connection-account-check-path" class="input mono" type="text" autocomplete="off" value="' + esc(editor.checkPath) + '" placeholder="' + esc(prefix.replace(/\/+$/, "") + "/") + '" data-action="connection-account-check-path-input"' + (editor.busy ? ' disabled' : '') + '>' +
         '<p class="hint">A read endpoint this key can read, such as a list. Chickpea checks the new key there, and checks the connection there from now on.</p></div>'
@@ -9939,7 +9948,7 @@
     editor.error = "";
     invalidateAgentConnections(agentId, workspaceId);
     render();
-    var checkPath = editor.replacing && editor.askPath ? connectionCheckPathInput(editor.accountId, editor.checkPath) : "";
+    var checkPath = editor.askPath ? connectionCheckPathInput(editor.accountId, editor.checkPath) : "";
     if (checkPath === null) {
       var host = connectionAccountFirstHost(editor.accountId);
       editor.error = "Enter a path on " + host + ", such as /v1/me, or a full address on that host.";
@@ -9958,8 +9967,14 @@
       editor.busy = false;
       editor.error = error.serverMessage || "Could not save the key. Try again in a moment.";
       var entry = attachedConnectionEntry(editor.accountId);
+      // A key saved without a working check: the row shows why, so load it again.
+      if (error.payload && error.payload.error === "key_not_in_use") {
+        if (error.payload.account) editor.revision = error.payload.account.revision;
+        invalidateAgentConnections(agentId, workspaceId);
+        loadAgentConnections(agentId);
+      }
       // Any refusal but a rejected key may say more about the address Chickpea checked than about the key.
-      if (editor.replacing && error.payload && error.payload.reason &&
+      if (error.payload && error.payload.reason &&
           error.payload.reason !== "key_rejected" && error.payload.reason !== "needs_sign_in" &&
           entry && entry.account.policy && entry.account.policy.kind === "api") {
         editor.askPath = true;

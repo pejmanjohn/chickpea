@@ -366,14 +366,14 @@ async function compileRecipeAgent(
   const setups: SetupTarget[] = [];
   const setupRequired: string[] = [];
   const unavailable: string[] = [];
-  for (const connection of mcpConnectionsAfterWrite(existing?.mcpServers ?? [], recipe.mcpRequirements)) {
+  for (const connection of mcpConnectionsAfterWrite(existing?.mcpServers ?? [], recipe.mcpRequirements, 'destination')) {
     if (connection.lifecycleStatus === 'ready') continue;
     setupRequired.push(connection.displayName);
     // A connection with no credential to enter has nothing for a setup link to do.
     if (connection.authMode === 'none' && (!connection.credentialHeaderName || connection.credentialOptional)) continue;
     setups.push({ kind: 'mcp_connection', connectionId: connection.id });
   }
-  for (const connection of apiConnectionsAfterWrite(existing?.apiConnections ?? [], recipe.apiRequirements)) {
+  for (const connection of apiConnectionsAfterWrite(existing?.apiConnections ?? [], recipe.apiRequirements, 'destination')) {
     if ((connection.lifecycleStatus ?? 'ready') === 'ready') continue;
     setups.push({ kind: 'api_connection', connectionId: connection.id });
     setupRequired.push(connection.displayName);

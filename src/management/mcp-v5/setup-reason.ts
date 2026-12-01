@@ -28,7 +28,7 @@ const CHECK_FAILURES: Readonly<Record<ConnectionReasonCode, Text>> = {
   key_rejected: {
     summary: (name) => `${name} rejected the key.`,
     nextStep: (kind) => kind === 'api'
-      ? `${AGAIN}, once they check they copied the whole key. If it fails again, check headerName and headerValuePrefix against the service's docs; update_connection fixes them and returns a new link.`
+      ? `${AGAIN}, once they check they copied the whole key. If it fails again, check headerName and headerValuePrefix against the service's docs; update_connection fixes them.`
       : kind === 'mcp'
         ? `${AGAIN}, once they check they copied the whole key. If it fails again, check in the service's docs whether the key goes in Authorization as "Bearer <key>" or in another header, and connect it again that way.`
         : `${AGAIN}, once they check they copied the whole key.`,
@@ -141,18 +141,41 @@ const SETUP_FAILED: Text = {
   nextStep: () => 'Ask the person what the setup page said. cancel_setup_link with sendNewLink gives them a fresh link.',
 };
 
+/**
+ * A custom connection's key that the setup page saved though its check failed:
+ * fixing how an API sends it, or where it checks it, makes it work with nothing
+ * typed again. A rate limit or a server error says nothing about either.
+ */
+const KEY_SAVED_NEXT: Partial<Record<ConnectionReasonCode, (kind: 'api' | 'mcp') => string | undefined>> = {
+  key_rejected: (kind) => kind === 'api'
+    ? `If headerName or headerValuePrefix may be wrong, check them against the service's docs and fix them with update_connection: Chickpea checks the saved key again, and the connection is ready once it works, with nothing typed again. If the key itself is wrong, the person can try another key on the setup page they have open.`
+    : undefined,
+  not_permitted: (kind) => kind === 'api'
+    ? `Tell the person which permission or role the key needs, from the service's docs. ${AGAIN} with a key that has it. If the address Chickpea checked may be wrong, update_connection with checkPath checks the saved key at a read endpoint instead.`
+    : undefined,
+  path_not_found: (kind) => kind === 'api'
+    ? 'The key was not checked. Call update_connection with checkPath set to a read endpoint inside the connection, such as a list endpoint, never the bare prefix: Chickpea checks the saved key there, and the connection is ready once it works.'
+    : undefined,
+  inconclusive: (kind) => kind === 'api'
+    ? 'Call update_connection with checkPath set to a read endpoint the key can read, such as a list endpoint: Chickpea checks the saved key there, and the connection is ready once it works.'
+    : undefined,
+};
+
 export function setupFailureReason(
   stored: string,
-  context: { name: string; kind: SetupFailureKind; host?: string | undefined },
+  context: { name: string; kind: SetupFailureKind; host?: string | undefined; keySaved?: boolean | undefined },
 ): SetupFailureReason {
   const code = Object.hasOwn(CATALOG_DISCOVERY, stored) ? CATALOG_DISCOVERY[stored]! : stored;
   const [known, text] = Object.hasOwn(CHECK_FAILURES, code) ? [code, CHECK_FAILURES[code as ConnectionReasonCode]]
     : Object.hasOwn(SETUP_FAILURES, code) ? [code, SETUP_FAILURES[code]!]
       : ['setup_failed', SETUP_FAILED];
+  const { kind } = context;
+  const saved = context.keySaved && kind !== 'service' ? KEY_SAVED_NEXT[known as ConnectionReasonCode]?.(kind) : undefined;
   return {
     code: known,
-    summary: text.summary(context.name),
+    summary: context.keySaved ? `${text.summary(context.name)} Chickpea saved the key, but it isn't in use yet.` : text.summary(context.name),
     evidence: context.host ? { host: context.host } : {},
-    nextStep: context.kind === 'service' && CORRECTS_THE_CONNECTION.has(known) ? CATALOG_NEXT_STEP : text.nextStep(context.kind),
+    nextStep: kind === 'service' && CORRECTS_THE_CONNECTION.has(known) ? CATALOG_NEXT_STEP
+      : saved ?? text.nextStep(kind),
   };
 }

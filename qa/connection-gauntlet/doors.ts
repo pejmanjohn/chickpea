@@ -44,6 +44,7 @@ import {
 } from './harness.ts';
 import { revokedLater } from './revoked-later.ts';
 import { rotated } from './rotated.ts';
+import { wrongHeader } from './wrong-header.ts';
 import type { ApiScenario, CompatScenario, Door, InspectScenario, McpScenario, Outcome, Scenario } from './scenarios.ts';
 import { ACCEPTED_PATTERN, INJECTED_DESCRIPTION, INJECTED_MARKER, REFUSED_PATTERN } from './target/app.ts';
 import { GAUNTLET } from './target/credentials.ts';
@@ -74,6 +75,7 @@ export async function runDoor(door: Door, scenario: Scenario, context: DoorConte
     return door === 'mcp' ? compatAtMcpDoor(scenario, context) : notApplicable();
   }
   if (scenario.kind === 'inspect') return inspectAt(door, scenario, context);
+  if (scenario.inspect === 'wrong_header') return wrongHeader(door, scenario, context, NAME);
   const run = { admin: adminDoor, slack: slackDoor, mcp: mcpDoor }[door];
   const cell = await run(scenario, context);
   // A saved key is replaced however its first check went.
@@ -292,6 +294,8 @@ function fromSlackForm(outcome: SlackFormKeyOutcome, url: string): Cell {
       return outcome.check === 'ok'
         ? { outcome: 'connected', code: 'ok', sentence: '(Add key form: added.)' }
         : { outcome: 'saved_unverified', code: outcome.check, sentence: '(Add key form: added, with a warning.)' };
+    case 'pending':
+      return { outcome: 'saved_pending', code: outcome.reason.code, sentence: `${host} didn't accept the key for ${NAME}. Chickpea saved it, but it isn't in use until it works.` };
     case 'rejected':
       return { outcome: 'refused', code: outcome.reason.code, sentence: `${host} rejected the key for ${NAME}, so it wasn't saved.` };
     case 'unconfirmed':
@@ -363,7 +367,7 @@ async function connectAtMcpDoor(
     const row = (health?.checks as Array<Record<string, unknown>> | undefined)?.find(({ part }) => part === 'connection');
     return row ? { ...cell, sentence: `${cell.sentence} [check_agent: ${String(row.status)}, "${String(row.plain)}"]` } : cell;
   }
-  if (cell.outcome !== 'refused') return cell;
+  if (cell.outcome !== 'refused' && cell.outcome !== 'saved_pending') return cell;
   // What the coding agent can learn afterwards.
   const token = (added.setup as { setupToken?: string }).setupToken;
   const status = mcpStructured(await f.mcpTool('get_setup_status', { setupToken: token })) ?? {};
@@ -473,6 +477,8 @@ function fromSetupPage(page: SetupPageResult): Cell {
       return page.check === 'ok'
         ? { outcome: 'connected', code: 'ok', sentence: page.sentence }
         : { outcome: 'saved_unverified', code: page.check ?? 'unknown', sentence: page.sentence };
+    case 'pending':
+      return { outcome: 'saved_pending', code: page.failureCode ?? 'setup_failed', sentence: page.sentence };
     case 'sign_in':
       return { outcome: 'sign_in_ready', code: clientKind(page.authorizationUrl!), sentence: page.sentence };
     case 'refused':

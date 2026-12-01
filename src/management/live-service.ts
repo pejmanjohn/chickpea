@@ -276,6 +276,10 @@ export function createLiveWorkspaceManagementService(
       }
     },
     discoverMcpServer: (server) => discoverOpenMcpServer({ server }),
+    checkSavedConnectionKey: async (input) => (await import('./saved-key-check.ts')).checkSavedKey(input, {
+      ...(env ? { env } : {}),
+      settings,
+    }),
     testConnection: (input) => testManagedConnection({
       ...input,
       ...(env ? { env } : {}),

@@ -1,5 +1,6 @@
 import { connectionAccountOAuthRef } from '../config/api-oauth.ts';
 import { resolveConnectionAccountSecret } from '../config/connector-secrets.ts';
+import { ConnectionAccountRevisionConflictError } from '../config/errors.ts';
 import { matchesEgressPrefix } from '../config/egress.ts';
 import {
   classifyMcpError,
@@ -348,6 +349,8 @@ export async function saveManagedConnectionKey(
         return undefined;
       }
     },
+  }).catch((error: unknown) => {
+    throw error instanceof ConnectionAccountRevisionConflictError ? new ManagementError('invalid_request', CONNECTION_CHANGED) : error;
   });
   return check;
 }

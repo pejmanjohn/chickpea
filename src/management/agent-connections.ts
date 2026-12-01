@@ -1,6 +1,9 @@
 import {
   connectionAccountCredentialBinding,
+  connectionAccountCredentialBindingHolds,
+  sameApiCredentialDestination,
   sameApiCredentialPolicy,
+  sameMcpCredentialDestination,
   sameMcpCredentialPolicy,
 } from '../config/connection-credential-binding.ts';
 import type {
@@ -95,6 +98,15 @@ export interface ManagementConnectionStatus {
   lastCheckedAt?: number;
 }
 
+/**
+ * What an edit must keep the same for a connection's saved key to stay:
+ * `destination`, where the key goes (connection-credential-binding.ts), or
+ * `policy`, every field of how it is sent as well. Every door uses
+ * `destination`, except the management MCP's frozen surface, whose
+ * update_connection says a header or prefix change deletes the key.
+ */
+export type CredentialFence = 'destination' | 'policy';
+
 export function managementMcpConnection(connection: ManagementMcpConnection): ManagementMcpConnection {
   return withTrimmedGuide(pickDefined(connection, MCP_CLIENT_FIELDS));
 }
@@ -115,13 +127,14 @@ function withTrimmedGuide<T extends { guide?: string }>(picked: T): T {
  * The stored MCP connections after a management write. Each takes only the
  * client fields from the write, except that a write which leaves out
  * toolPolicies leaves them unchanged. Matched by id, the stored connection
- * supplies review mode and its header policy, and, while the credential policy
- * is unchanged, its secret namespace and observed state. A connection that is
- * new or whose credential policy changed starts unconfigured.
+ * supplies review mode and its header policy, and, while the fence holds, its
+ * secret namespace and observed state. A connection that is new or whose
+ * fence broke starts unconfigured.
  */
 export function mcpConnectionsAfterWrite(
   stored: readonly McpConnectionConfig[],
   written: readonly ManagementMcpConnection[],
+  fence: CredentialFence = 'destination',
 ): McpConnectionConfig[] {
   const storedById = new Map(stored.map((connection) => [connection.id, connection]));
   return written.map((input) => {
@@ -148,6 +161,10 @@ export function mcpConnectionsAfterWrite(
     if (!kept.credentialHeaderName && kept.authMode === 'none' && onlyHeader !== undefined) {
       kept.credentialHeaderName = onlyHeader;
     }
+    // A new header or transport for the same server: the key and what Chickpea saw of the server stay.
+    if (previous && fence === 'destination' && sameMcpCredentialDestination(previous, kept)) {
+      return { ...pickDefined(previous, MCP_OBSERVED_FIELDS), ...kept };
+    }
     const ready = kept.authMode === 'none' &&
       (!kept.credentialHeaderName || kept.credentialOptional === true);
     return {
@@ -166,11 +183,16 @@ export function mcpConnectionsAfterWrite(
 export function apiConnectionsAfterWrite(
   stored: readonly ApiConnectionConfig[],
   written: readonly ManagementApiConnection[],
+  fence: CredentialFence = 'destination',
 ): ApiConnectionConfig[] {
   const storedById = new Map(stored.map((connection) => [connection.id, connection]));
   return written.map((input) => {
     const policy = managementApiConnection(input);
-    const kept = apiConnectionStateKept(storedById.get(policy.id), policy);
+    const previous = storedById.get(policy.id);
+    const kept = apiConnectionStateKept(previous, policy) ??
+      (previous && fence === 'destination' && sameApiCredentialDestination(previous, policy)
+        ? pickDefined(previous, API_OBSERVED_FIELDS)
+        : undefined);
     return { ...(kept ?? API_CONNECTION_AWAITING_CREDENTIAL), ...policy };
   });
 }
@@ -254,6 +276,19 @@ const ACCOUNT_STATUS = {
   { lifecycleStatus: McpConnectionConfig['lifecycleStatus']; statusText: string }
 >;
 
+/** An account's status, and for a saved key that doesn't work yet, why. A ready account has a working credential. */
+function accountStatus(lifecycle: Exclude<ConnectionAccount['lifecycle'], 'revoked'>, policy: NativeConnectionPolicy) {
+  const status = ACCOUNT_STATUS[lifecycle];
+  return policy.pendingKey && lifecycle !== 'ready'
+    ? { ...status, statusText: pendingKeyStatusText(policy.pendingKey) }
+    : status;
+}
+
+/** The one sentence a connection with a saved key that doesn't work yet shows: that, and why. */
+function pendingKeyStatusText(pendingKey: NonNullable<NativeConnectionPolicy['pendingKey']>): string {
+  return `Key saved, but not working yet. ${pendingKey.summary}`;
+}
+
 export function agentConnections(
   accounts: readonly ConnectionAccount[],
   bindings: readonly AgentConnectionBinding[],
@@ -321,7 +356,7 @@ export function withAgentConnectionIds<T extends { id: string }>(
   });
 }
 
-type NativeConnectionPolicy = ConnectionAccountApiPolicy | ConnectionAccountMcpPolicy;
+export type NativeConnectionPolicy = ConnectionAccountApiPolicy | ConnectionAccountMcpPolicy;
 
 export type AgentConnectionWrite =
   | { kind: 'create'; providerId: string; label: string; policy: NativeConnectionPolicy }
@@ -331,7 +366,10 @@ export type AgentConnectionWrite =
       label: string;
       policy: NativeConnectionPolicy;
       identity?: McpConnectionIdentity;
+      /** Where the key goes changed (or, on the policy fence, how it is sent): the saved key is dropped. */
       resetCredential: boolean;
+      /** How the key is sent changed and the key stays: a saved key is checked again under the new policy. */
+      keyShapeChanged: boolean;
     }
   | { kind: 'revoke'; entry: AgentConnectionEntry };
 
@@ -343,11 +381,19 @@ export type AgentConnectionWrite =
 export function agentConnectionWrites(
   current: AgentConnections,
   desired: { mcpServers?: readonly McpConnectionConfig[]; apiConnections?: readonly ApiConnectionConfig[] },
+  fence: CredentialFence,
 ): AgentConnectionWrite[] {
+  const mcpKeyStays = fence === 'destination' ? sameMcpCredentialDestination : sameMcpCredentialPolicy;
+  const apiKeyStays = fence === 'destination' ? sameApiCredentialDestination : sameApiCredentialPolicy;
   return [
-    ...laneWrites(current, 'mcp', current.mcpServers, desired.mcpServers, mcpAccountPolicy, sameMcpCredentialPolicy),
-    ...laneWrites(current, 'api', current.apiConnections, desired.apiConnections, apiAccountPolicy, sameApiCredentialPolicy),
+    ...laneWrites(current, 'mcp', current.mcpServers, desired.mcpServers, mcpAccountPolicy, mcpKeyStays, sameMcpCredentialPolicy),
+    ...laneWrites(current, 'api', current.apiConnections, desired.apiConnections, apiAccountPolicy, apiKeyStays, sameApiKeySending),
   ];
+}
+
+/** Whether an API key is sent the same way: methods change what it may do, not how it is sent. */
+function sameApiKeySending(left: ApiConnectionConfig, right: ApiConnectionConfig): boolean {
+  return sameApiCredentialPolicy(left, { ...right, allowedMethods: left.allowedMethods });
 }
 
 function laneWrites<T extends McpConnectionConfig | ApiConnectionConfig>(
@@ -356,7 +402,8 @@ function laneWrites<T extends McpConnectionConfig | ApiConnectionConfig>(
   stored: readonly T[],
   next: readonly T[] | undefined,
   accountPolicy: (connection: T, stored?: AgentConnectionEntry, resetCredential?: boolean) => NativeConnectionPolicy,
-  sameCredentialPolicy: (left: T, right: T) => boolean,
+  keyStays: (left: T, right: T) => boolean,
+  sameKeySending: (left: T, right: T) => boolean,
 ): AgentConnectionWrite[] {
   if (!next) return [];
   const storedById = new Map(stored.map((connection) => [connection.id, connection]));
@@ -371,7 +418,7 @@ function laneWrites<T extends McpConnectionConfig | ApiConnectionConfig>(
         policy: accountPolicy(connection),
       }];
     }
-    const resetCredential = !sameCredentialPolicy(previous, connection);
+    const resetCredential = !keyStays(previous, connection);
     const policy = accountPolicy(connection, entry, resetCredential);
     if (!resetCredential && entry.account.label === connection.displayName &&
         canonicalJson(entry.account.policy) === canonicalJson(policy)) return [];
@@ -382,6 +429,7 @@ function laneWrites<T extends McpConnectionConfig | ApiConnectionConfig>(
       policy,
       ...(connection.identity ? { identity: connection.identity } : {}),
       resetCredential,
+      keyShapeChanged: !resetCredential && !sameKeySending(previous, connection),
     }];
   });
   const kept = new Set(next.map(({ id }) => id));
@@ -391,12 +439,22 @@ function laneWrites<T extends McpConnectionConfig | ApiConnectionConfig>(
   return writes;
 }
 
-/** The fence a setup link holds on one connection: its account's secret slot and credential policy. */
+/** The fence a setup link holds on one connection: its account's secret slot and where its key goes. */
 export function connectionSetupBinding(entry: AgentConnectionEntry): string {
   const { account } = entry;
-  return connectionAccountCredentialBinding(account.secretRefId, account.policy.kind === 'mcp'
-    ? { lane: 'mcp', policy: mcpConnectionFromAccount(account.id, entry) }
-    : { lane: 'api', policy: apiConnectionFromAccount(account.id, entry) });
+  return connectionAccountCredentialBinding(account.secretRefId, laneConnection(entry));
+}
+
+/** Whether a binding a setup link stored, new or from before destination bindings, still fences this connection. */
+export function connectionSetupBindingHolds(entry: AgentConnectionEntry, stored: string | undefined): boolean {
+  return connectionAccountCredentialBindingHolds(stored, entry.account.secretRefId, laneConnection(entry));
+}
+
+function laneConnection(entry: AgentConnectionEntry) {
+  const { account } = entry;
+  return account.policy.kind === 'mcp'
+    ? { lane: 'mcp' as const, policy: mcpConnectionFromAccount(account.id, entry) }
+    : { lane: 'api' as const, policy: apiConnectionFromAccount(account.id, entry) };
 }
 
 /** The setup's connection on its Agent as the requesting member manages it, if it is still there. */
@@ -425,7 +483,7 @@ export function setupConnectionTarget(
   if (agent.lifecycle === 'archived') return undefined;
   const entry = findSetupConnection(setup, accounts, bindings);
   return entry && entry.account.label === setup.target.targetLabel &&
-      connectionSetupBinding(entry) === setup.target.credentialBinding
+      connectionSetupBindingHolds(entry, setup.target.credentialBinding)
     ? entry
     : undefined;
 }
@@ -435,7 +493,7 @@ export function mcpCredentialField(policy: ConnectionAccountMcpPolicy): string {
   return policy.credentialHeaderName ? `header:${policy.credentialHeaderName}` : 'bearerToken';
 }
 
-function isNativeAccount(account: ConnectionAccount): account is NativeConnectionAccount {
+export function isNativeAccount(account: ConnectionAccount): account is NativeConnectionAccount {
   return account.policy.kind === 'mcp' || account.policy.kind === 'api';
 }
 
@@ -466,7 +524,7 @@ function mcpConnectionFromAccount(id: string, { account, binding }: AgentConnect
     headerNames: [...policy.headerNames],
     ...pickDefined(policy, MCP_HEADER_POLICY_FIELDS),
     enabled: binding.enabled,
-    ...ACCOUNT_STATUS[lifecycle],
+    ...accountStatus(lifecycle, policy),
     discoveredTools: [...policy.discoveredTools],
     ...(policy.toolAccessMode ? { toolAccessMode: policy.toolAccessMode } : {}),
     ...(policy.toolPolicies ? { toolPolicies: keptToolPolicies(policy, policy.allowedTools) } : {}),
@@ -495,14 +553,23 @@ function apiConnectionFromAccount(id: string, { account, binding }: AgentConnect
     ...(policy.oauthProvider ? { oauthProvider: policy.oauthProvider } : {}),
     ...(policy.oauthScopes ? { oauthScopes: [...policy.oauthScopes] } : {}),
     ...(policy.oauthAppType ? { oauthAppType: policy.oauthAppType } : {}),
-    ...ACCOUNT_STATUS[lifecycle],
+    ...accountStatus(lifecycle, policy),
     ...(account.identity ? { identity: account.identity } : {}),
     ...(policy.presetId ? { presetId: policy.presetId } : {}),
     ...(policy.guide ? { guide: policy.guide } : {}),
   };
 }
 
-function mcpAccountPolicy(connection: McpConnectionConfig): ConnectionAccountMcpPolicy {
+/**
+ * The MCP account policy an Agent write stores. A saved key that doesn't work
+ * yet stays beside its reason while the write keeps it.
+ */
+function mcpAccountPolicy(
+  connection: McpConnectionConfig,
+  stored?: AgentConnectionEntry,
+  resetCredential = false,
+): ConnectionAccountMcpPolicy {
+  const pendingKey = resetCredential ? undefined : stored?.account.policy.pendingKey;
   return {
     kind: 'mcp',
     url: canonicalMcpServerUrl(connection.url),
@@ -518,14 +585,16 @@ function mcpAccountPolicy(connection: McpConnectionConfig): ConnectionAccountMcp
     ...(connection.oauthAttemptId ? { oauthAttemptId: connection.oauthAttemptId } : {}),
     ...(connection.presetId ? { presetId: connection.presetId } : {}),
     ...(connection.guide ? { guide: connection.guide } : {}),
+    ...(pendingKey ? { pendingKey: { ...pendingKey } } : {}),
   };
 }
 
 /**
- * The API account policy an Agent write stores. Two fields are the server's,
- * so a write never carries them: the OAuth attempt, kept while the credential
- * is, and the check request, kept until a key is saved against another path.
- * A check ignores a stored request that no longer fits the connection.
+ * The API account policy an Agent write stores. Three fields are the
+ * server's, so a write never carries them: the OAuth attempt and a saved key's
+ * pending reason, kept while the key is, and the check request, kept until a
+ * key is saved against another path. A check ignores a stored request that no
+ * longer fits the connection.
  */
 function apiAccountPolicy(
   connection: ApiConnectionConfig,
@@ -534,6 +603,7 @@ function apiAccountPolicy(
 ): ConnectionAccountApiPolicy {
   const storedPolicy = stored?.account.policy.kind === 'api' ? stored.account.policy : undefined;
   const attempt = resetCredential ? undefined : storedPolicy?.oauthAttemptId;
+  const pendingKey = resetCredential ? undefined : storedPolicy?.pendingKey;
   const checkRequest = storedPolicy?.checkRequest;
   return {
     kind: 'api',
@@ -550,6 +620,7 @@ function apiAccountPolicy(
     ...(connection.presetId ? { presetId: connection.presetId } : {}),
     ...(connection.guide ? { guide: connection.guide } : {}),
     ...(checkRequest ? { checkRequest: { ...checkRequest } } : {}),
+    ...(pendingKey ? { pendingKey: { ...pendingKey } } : {}),
   };
 }
 
