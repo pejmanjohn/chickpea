@@ -57,6 +57,7 @@ import {
 } from './slack/installation-execution.ts';
 import { SANDBOX_PACKAGE_REGISTRY_HOSTS } from './config/sandbox-settings.ts';
 import type {
+  CredentialSettingsPatch,
   EncryptedCredentialStore,
   ModelCredentialStore,
   PublishModelCredentialInput,
@@ -299,6 +300,7 @@ import { DoSqlStateDb } from './state/do-state-db.ts';
 import {
   buildTagStateStores,
   localGatewayAppStores,
+  localSettingsPort,
   localTurnEnqueue,
   type TagStateStores,
 } from './state/tag-state-stores.ts';
@@ -2201,6 +2203,10 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       key,
       expectedRevision,
     ));
+  }
+
+  async encryptedCredentialPatch(patch: CredentialSettingsPatch) {
+    return this.call((stores) => stores.settings.applyCredentialSettingsPatch(patch));
   }
 
   async modelCredentialRead(providerId: string) {
@@ -4172,22 +4178,7 @@ async function loadKeyFormFor(delivery: GatewayInboundDelivery): Promise<typeof 
  * credential methods, so this port carries them.
  */
 function localSettingsStore(stores: TagStateStores): SettingsStore & ModelCredentialStore & EncryptedCredentialStore {
-  return {
-    getSetting: async (key) => stores.settings.getSetting(key),
-    getSettings: async (keys) => stores.settings.getSettings(keys),
-    setSetting: async (key, value) => stores.settings.setSetting(key, value),
-    deleteSetting: async (key) => stores.settings.deleteSetting(key),
-    applySettingsPatch: async (patch) => stores.settings.applySettingsPatch(patch),
-    mergeSettingStringSet: async (key, values) =>
-      stores.settings.mergeSettingStringSet(key, values),
-    readModelCredential: async (providerId) => stores.settings.readModelCredential(providerId),
-    publishModelCredential: async (input) => stores.settings.publishModelCredential(input),
-    rewrapModelCredential: async (input) => stores.settings.rewrapModelCredential(input),
-    getEncryptedCredentialRevision: async (key) => stores.settings.getEncryptedCredentialRevision(key),
-    replaceEncryptedCredentialRevision: async (input) => stores.settings.replaceEncryptedCredentialRevision(input),
-    deleteEncryptedCredentialRevision: async (key, expectedRevision) =>
-      stores.settings.deleteEncryptedCredentialRevision(key, expectedRevision),
-  };
+  return localSettingsPort(stores);
 }
 
 function localManagementRuntime(

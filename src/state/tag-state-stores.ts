@@ -1,3 +1,9 @@
+import {
+  connectionSecretCustody,
+  type ConnectionSecretCustody,
+  type CustodySettingsStore,
+  withConnectionSecretCustody,
+} from '../config/connection-secret-store.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import { onboardingJourneyStart } from '../config/onboarding-state.ts';
 import { SettingsStoreLogic } from '../config/settings-store.ts';
@@ -46,6 +52,8 @@ export interface TagStateStores {
   management: ManagementStoreLogic;
   /** Test runs, over the management table and the usage store (management/test-runs.ts). */
   testRuns: TestRunStoreLogic;
+  /** How this state store's own settings ports keep connection secrets: under its installation's env. */
+  connectionSecretCustody: ConnectionSecretCustody;
 }
 
 /**
@@ -97,6 +105,7 @@ export function buildTagStateStores(
     routines: new RoutineStoreLogic(db, Date.now, objectInventory),
     usage: new UsageStoreLogic(db),
     management: new ManagementStoreLogic(db),
+    connectionSecretCustody: connectionSecretCustody(env),
   } as Omit<TagStateStores, 'work' | 'testRuns'>;
   return {
     ...stores,
@@ -122,13 +131,21 @@ export function localGatewayAppStores(stores: TagStateStores): AppStores {
     config: promiseBackedStatePort(stores.config),
     snapshots: promiseBackedStatePort(stores.snapshots),
     slackState: localSlackStateStore(stores),
-    settings: promiseBackedStatePort(stores.settings),
+    settings: localSettingsPort(stores),
     memory: promiseBackedStatePort(stores.memory),
     routines: promiseBackedStatePort(stores.routines),
     usage: promiseBackedStatePort(stores.usage),
     work: promiseBackedStatePort(stores.work),
     management: promiseBackedStatePort(stores.management),
   } as unknown as AppStores;
+}
+
+/** This state store's own settings, as a public store port that keeps connection secrets encrypted. */
+export function localSettingsPort(stores: Pick<TagStateStores, 'settings' | 'connectionSecretCustody'>) {
+  return withConnectionSecretCustody(
+    promiseBackedStatePort(stores.settings) as unknown as CustodySettingsStore,
+    stores.connectionSecretCustody,
+  );
 }
 
 /** Enqueues a turn admitted inside this state store into its own queue. */

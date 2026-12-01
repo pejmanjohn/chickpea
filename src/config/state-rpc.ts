@@ -10,6 +10,7 @@ import type {
   TestRunView,
 } from '../management/test-run-types.ts';
 import type {
+  CredentialSettingsPatch,
   EncryptedCredentialCensusRow,
   EncryptedCredentialRevision,
   ModelCredentialRecord,
@@ -736,6 +737,8 @@ export interface TagStateRpc {
     key: string,
     expectedRevision: string,
   ): Promise<StateRpcResult<boolean>>;
+  /** Settings and encrypted revisions, fenced and written in one transaction. */
+  encryptedCredentialPatch(patch: CredentialSettingsPatch): Promise<StateRpcResult<boolean>>;
   /** Encrypted revisions per class and key ID; no value is read. */
   encryptedCredentialCensus(): Promise<StateRpcResult<EncryptedCredentialCensusRow[]>>;
   /** The revisions whose key starts with `prefix`, compared literally. */

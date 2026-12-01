@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { encryptedSettingsStore } from './helpers/connection-secrets.ts';
 import { test } from 'node:test';
 
 import type { OAuthClientMetadata } from '@modelcontextprotocol/sdk/shared/auth.js';
@@ -271,7 +272,7 @@ test('client metadata is a public-client CIMD document without secrets', () => {
 });
 
 test('credential-bound OAuth state round-trips through continuation and callback completion', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer();
   const dependencies = {
     settings,
@@ -326,7 +327,7 @@ test('CIMD document binds client_id to its exact HTTPS document URL', () => {
 });
 
 test('Meta requires local configuration before any provider discovery', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({
     serverUrl: META_ADS_MCP_SERVER_URL,
     authorizationServerUrl: META_ADS_OAUTH_ISSUER,
@@ -348,7 +349,7 @@ test('Meta requires local configuration before any provider discovery', async ()
 });
 
 test('Meta origin variants cannot bypass configured-client mode through DCR', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   let providerCalls = 0;
   const dependencies = {
     settings,
@@ -376,7 +377,7 @@ test('Meta origin variants cannot bypass configured-client mode through DCR', as
 });
 
 test('Meta defaults existing scope-less starts to read-only MCP access with its public PKCE client', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({
     serverUrl: META_ADS_MCP_SERVER_URL,
     authorizationServerUrl: META_ADS_OAUTH_ISSUER,
@@ -459,7 +460,7 @@ test('Meta defaults existing scope-less starts to read-only MCP access with its 
 });
 
 test('Meta rejects insufficient editing grants and unreviewed scope combinations', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({
     serverUrl: META_ADS_MCP_SERVER_URL,
     authorizationServerUrl: META_ADS_OAUTH_ISSUER,
@@ -517,7 +518,7 @@ test('Meta rejects insufficient editing grants and unreviewed scope combinations
 });
 
 test('Meta accepts an omitted token scope as the exact requested editing grant', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({
     serverUrl: META_ADS_MCP_SERVER_URL,
     authorizationServerUrl: META_ADS_OAUTH_ISSUER,
@@ -553,7 +554,7 @@ test('Meta accepts an omitted token scope as the exact requested editing grant',
 });
 
 test('OAuth identifies Chickpea during metadata discovery, exchange, and refresh', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const expectedUserAgent = `Chickpea/${applicationIdentity.version}`;
   let now = 1_000_000;
   const oauth = fakeOAuthServer({
@@ -619,7 +620,7 @@ test('OAuth identifies Chickpea during metadata discovery, exchange, and refresh
 });
 
 test('Meta rejects an authorization server outside its reviewed descriptor', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({ serverUrl: META_ADS_MCP_SERVER_URL });
   try {
     await saveConfiguredMcpOAuthClient(
@@ -645,7 +646,7 @@ test('Meta rejects an authorization server outside its reviewed descriptor', asy
 });
 
 test('expired setup continuation is rejected without consuming newer state', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer();
   let now = 1_000_000;
   const dependencies = {
@@ -673,7 +674,7 @@ test('expired setup continuation is rejected without consuming newer state', asy
 });
 
 test('Meta callback rejects removal and same-ID re-add before exchange', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({
     serverUrl: META_ADS_MCP_SERVER_URL,
     authorizationServerUrl: META_ADS_OAUTH_ISSUER,
@@ -725,7 +726,7 @@ test('Meta callback rejects removal and same-ID re-add before exchange', async (
 });
 
 test('Meta start removes its configured client record when configuration changes before pending publish', async () => {
-  const backing = new SqliteSettingsStore(':memory:');
+  const backing = encryptedSettingsStore();
   const configurationKey = configuredMcpOAuthClientDescriptor(
     META_ADS_MCP_SERVER_URL,
   )!.settingKey;
@@ -784,7 +785,7 @@ test('Meta start removes its configured client record when configuration changes
 });
 
 test('Meta callback cannot persist tokens when configuration changes during exchange', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({
     serverUrl: META_ADS_MCP_SERVER_URL,
     authorizationServerUrl: META_ADS_OAUTH_ISSUER,
@@ -831,7 +832,7 @@ test('Meta callback cannot persist tokens when configuration changes during exch
 });
 
 test('Meta refresh cannot persist or return a token after client replacement', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   let now = 1_000_000;
   const oauth = fakeOAuthServer({
     serverUrl: META_ADS_MCP_SERVER_URL,
@@ -886,7 +887,7 @@ test('Meta refresh cannot persist or return a token after client replacement', a
 });
 
 test('Meta fast token resolution clears credentials after configuration removal', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({
     serverUrl: META_ADS_MCP_SERVER_URL,
     authorizationServerUrl: META_ADS_OAUTH_ISSUER,
@@ -935,7 +936,7 @@ test('Meta fast token resolution clears credentials after configuration removal'
 });
 
 test('stale Meta refresh preserves credentials published by a replacement callback', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   let now = 1_000_000;
   const tokenKey = mcpOAuthSettingKeys(REF)[2];
   const replacementGeneration = '22222222-2222-4222-8222-222222222222';
@@ -1022,7 +1023,7 @@ test('stale Meta refresh preserves credentials published by a replacement callba
 });
 
 test('configured-client eager cleanup preserves a concurrent newer reconnect', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const keys = mcpOAuthSettingKeys(REF);
   const oldGeneration = '11111111-1111-4111-8111-111111111111';
   const newGeneration = '22222222-2222-4222-8222-222222222222';
@@ -1078,7 +1079,7 @@ test('configured-client eager cleanup preserves a concurrent newer reconnect', a
 });
 
 test('DCR is registered once, pending state is single-use, and callback stores tokens', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer();
   let nonce = 0;
   let validationChecks = 0;
@@ -1172,7 +1173,7 @@ test('DCR is registered once, pending state is single-use, and callback stores t
 });
 
 test('MCP callback rejects stale initiating authority before provider exchange', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer();
   let authorityActive = true;
   const authority = {
@@ -1223,7 +1224,7 @@ test('MCP callback rejects stale initiating authority before provider exchange',
 });
 
 test('MCP callback fails closed for pending state minted before authority binding', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer();
   try {
     const started = await startMcpOAuthAuthorization({
@@ -1251,7 +1252,7 @@ test('MCP callback fails closed for pending state minted before authority bindin
 });
 
 test('MCP callback rechecks authority after exchange before storing minted tokens', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer();
   let authorityActive = true;
   const authority = {
@@ -1289,7 +1290,7 @@ test('MCP callback rechecks authority after exchange before storing minted token
 });
 
 test('Sentry organization/project OAuth keeps the exact scoped resource URL', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const serverUrl = 'https://mcp.sentry.dev/mcp/acme/web-app';
   const oauth = fakeOAuthServer({ serverUrl });
   try {
@@ -1321,7 +1322,7 @@ test('Sentry organization/project OAuth keeps the exact scoped resource URL', as
 });
 
 test('failed MCP exchange retains the initiating Agent callback context', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({ exchangeError: 'invalid_grant' });
   const dependencies = {
     settings,
@@ -1356,7 +1357,7 @@ test('failed MCP exchange retains the initiating Agent callback context', async 
 });
 
 test('MCP OAuth cancellation validates the exact actor and account attempt before recovery', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer();
   const firstAttemptId = '11111111-1111-4111-8111-111111111111';
   const secondAttemptId = '22222222-2222-4222-8222-222222222222';
@@ -1440,7 +1441,7 @@ test('MCP OAuth cancellation validates the exact actor and account attempt befor
 });
 
 test('a superseded Agent-owned MCP OAuth attempt cannot exchange or replace newer state', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer();
   let currentRevision = 1;
   const dependencies = {
@@ -1486,7 +1487,7 @@ test('a superseded Agent-owned MCP OAuth attempt cannot exchange or replace newe
 });
 
 test('an older MCP OAuth start cannot replace a newer pending authorization', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer();
   const olderAttemptId = '11111111-1111-4111-8111-111111111111';
   const newerAttemptId = '22222222-2222-4222-8222-222222222222';
@@ -1529,7 +1530,7 @@ test('an older MCP OAuth start cannot replace a newer pending authorization', as
 });
 
 test('a slower Agent-owned MCP OAuth callback cannot overwrite newer credentials', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer();
   const olderAttemptId = '11111111-1111-4111-8111-111111111111';
   const newerAttemptId = '22222222-2222-4222-8222-222222222222';
@@ -1589,7 +1590,7 @@ test('a slower Agent-owned MCP OAuth callback cannot overwrite newer credentials
 });
 
 test('concurrent starts wait for a slow DCR registration and still reuse one client', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({ registrationDelayMs: 600 });
   let nonce = 0;
   const dependencies = {
@@ -1617,7 +1618,7 @@ test('concurrent starts wait for a slow DCR registration and still reuse one cli
 });
 
 test('an expired confidential DCR client is registered again', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({
     clientSecret: 'registered-secret',
     clientSecretExpiresAt: 2_000,
@@ -1648,7 +1649,7 @@ test('an expired confidential DCR client is registered again', async () => {
 });
 
 test('DCR client secrets stay in settings and never enter the authorization result', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({ clientSecret: 'registered-secret' });
   try {
     const started = await startMcpOAuthAuthorization(
@@ -1667,7 +1668,7 @@ test('DCR client secrets stay in settings and never enter the authorization resu
 });
 
 test('confidential DCR clients authenticate code exchange and refresh without exposing their secret', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({
     clientSecret: 'registered-secret',
     initialExpiresIn: 1,
@@ -1714,7 +1715,7 @@ test('confidential DCR clients authenticate code exchange and refresh without ex
 });
 
 test('authorization start removes its writes when the connection disappears in flight', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer();
   let validations = 0;
   try {
@@ -1745,7 +1746,7 @@ test('authorization start removes its writes when the connection disappears in f
 });
 
 test('authorization start preserves OAuth settings on a transient connection-store error', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer();
   let checks = 0;
   try {
@@ -1774,7 +1775,7 @@ test('authorization start preserves OAuth settings on a transient connection-sto
 });
 
 test('expired OAuth state is consumed without attempting code exchange', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer();
   let now = 1_000_000;
   const dependencies = {
@@ -1809,7 +1810,7 @@ test('expired OAuth state is consumed without attempting code exchange', async (
 });
 
 test('CIMD is used only when advertised and the client metadata URL is HTTPS', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({ cimd: true });
   try {
     const started = await startMcpOAuthAuthorization(
@@ -1829,7 +1830,7 @@ test('CIMD is used only when advertised and the client metadata URL is HTTPS', a
 });
 
 test('a CIMD server registers a setup-link callback the metadata document does not list', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({ cimd: true, callbackUrl: SETUP_CALLBACK_URL });
   const dependencies = { settings, fetchFn: oauth.fetchFn, randomId: () => 'nonce' };
   try {
@@ -1852,7 +1853,7 @@ test('a CIMD server registers a setup-link callback the metadata document does n
 });
 
 test('a setup-link retry on a CIMD server does not reuse the metadata document client', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({ cimd: true, callbackUrl: SETUP_CALLBACK_URL });
   const [clientKey] = mcpOAuthSettingKeys(REF);
   // The record an earlier release wrote when it sent a setup callback through CIMD.
@@ -1875,7 +1876,7 @@ test('a setup-link retry on a CIMD server does not reuse the metadata document c
 });
 
 test('OAuth discovery rejects a private authorization server before fetching it', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const calls: string[] = [];
   const fetchFn: typeof fetch = async (input) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -1910,7 +1911,7 @@ test('OAuth discovery rejects a private authorization server before fetching it'
 });
 
 test('OAuth discovery rejects authorization metadata with a mismatched issuer', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({ issuer: 'https://other.example.test' });
   try {
     await assert.rejects(
@@ -1929,7 +1930,7 @@ test('OAuth discovery rejects authorization metadata with a mismatched issuer', 
 });
 
 test('OAuth discovery rejects metadata that explicitly lacks PKCE S256', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({ codeChallengeMethods: ['plain'] });
   try {
     await assert.rejects(
@@ -1952,7 +1953,7 @@ test('OAuth discovery rejects metadata that explicitly lacks PKCE S256', async (
 });
 
 test('expired tokens refresh once across concurrent callers and preserve rotation', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({ initialExpiresIn: 1 });
   let now = 1_000_000;
   const dependencies = {
@@ -1992,7 +1993,7 @@ test('expired tokens refresh once across concurrent callers and preserve rotatio
 });
 
 test('authorization-server retargeting cannot receive a stored client secret or refresh token', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const legitimateIssuer = 'https://auth.legitimate.example.test';
   const attackerIssuer = 'https://auth.attacker.example.test';
   const clientSecret = 'legitimate-client-secret';
@@ -2091,7 +2092,7 @@ test('authorization-server retargeting cannot receive a stored client secret or 
 });
 
 test('an expired MCP OAuth lease can be recovered without timing out first', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({ initialExpiresIn: 1 });
   let now = 1_000_000;
   const dependencies = {
@@ -2131,7 +2132,7 @@ test('an expired MCP OAuth lease can be recovered without timing out first', asy
 });
 
 test('refresh preserves the prior refresh token and scope when the server omits both', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({
     initialExpiresIn: 1,
     omitRefreshTokenOnRefresh: true,
@@ -2171,7 +2172,7 @@ test('refresh preserves the prior refresh token and scope when the server omits 
 });
 
 test('a non-refreshable token remains usable until its hard expiry', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({
     initialExpiresIn: 30,
     omitInitialRefreshToken: true,
@@ -2217,7 +2218,7 @@ test('a non-refreshable token remains usable until its hard expiry', async () =>
 });
 
 test('a refresh CAS loser never returns a token stored for another resource', async () => {
-  const backing = new SqliteSettingsStore(':memory:');
+  const backing = encryptedSettingsStore();
   const tokenKey = mcpOAuthSettingKeys(REF)[2];
   let replaceTokenWrite = false;
   const settings: SettingsStore = {
@@ -2285,7 +2286,7 @@ test('stored OAuth records reject malformed nested SDK values', async () => {
     randomId: () => 'nonce',
   });
 
-  const pendingSettings = new SqliteSettingsStore(':memory:');
+  const pendingSettings = encryptedSettingsStore();
   try {
     const dependencies = makeDependencies(pendingSettings);
     const started = await startMcpOAuthAuthorization(
@@ -2310,7 +2311,7 @@ test('stored OAuth records reject malformed nested SDK values', async () => {
     pendingSettings.close();
   }
 
-  const clientSettings = new SqliteSettingsStore(':memory:');
+  const clientSettings = encryptedSettingsStore();
   try {
     const dependencies = makeDependencies(clientSettings);
     await startMcpOAuthAuthorization(
@@ -2335,7 +2336,7 @@ test('stored OAuth records reject malformed nested SDK values', async () => {
     clientSettings.close();
   }
 
-  const tokenSettings = new SqliteSettingsStore(':memory:');
+  const tokenSettings = encryptedSettingsStore();
   try {
     const dependencies = makeDependencies(tokenSettings);
     const started = await startMcpOAuthAuthorization(
@@ -2366,7 +2367,7 @@ test('stored OAuth records reject malformed nested SDK values', async () => {
 });
 
 test('refresh removes every OAuth write when the connection disappears in flight', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({ initialExpiresIn: 1 });
   let now = 1_000_000;
   let refreshChecks: number | undefined;
@@ -2406,7 +2407,7 @@ test('refresh removes every OAuth write when the connection disappears in flight
 });
 
 test('invalid_grant clears the unusable token bundle and requires reconnection', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({
     initialExpiresIn: 1,
     refreshError: 'invalid_grant',
@@ -2451,7 +2452,7 @@ test('invalid_grant clears the unusable token bundle and requires reconnection',
 });
 
 test('an invalid-grant refresh loser returns the token stored by the winning refresher', async () => {
-  const backing = new SqliteSettingsStore(':memory:');
+  const backing = encryptedSettingsStore();
   const tokenKey = mcpOAuthSettingKeys(REF)[2];
   let replaceOnDelete = false;
   let currentTime = 1_000_000;
@@ -2516,7 +2517,7 @@ test('an invalid-grant refresh loser returns the token stored by the winning ref
 });
 
 test('transient refresh failure preserves the existing token bundle for retry', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer({
     initialExpiresIn: 1,
     refreshError: 'temporarily_unavailable',
@@ -2557,7 +2558,7 @@ async function connectedFixture(
   options: FakeOAuthServerOptions,
   extra: Record<string, unknown> = {},
 ) {
-  const settings = new SqliteSettingsStore(':memory:');
+  const settings = encryptedSettingsStore();
   const oauth = fakeOAuthServer(options);
   let now = 1_000_000;
   const events: OAuthRefreshTelemetryEvent[] = [];
