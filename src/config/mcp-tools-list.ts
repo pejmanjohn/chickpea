@@ -122,7 +122,7 @@ export function createMcpToolsListFilter(options: McpToolsListFilterOptions) {
       if (granted.size === taskOnly.length) throw noGrantedTools(displayName, 'no-granted-tools');
       listingOpen = false;
     }
-    return { ...result, tools: kept.map((name) => listed.get(name)) };
+    return { ...result, tools: kept.map((name) => withPatternsOpenAiAccepts(options.connectionId, listed.get(name)!)) };
   };
 
   /** Without the tools capability the MCP client lists nothing and Flue mounts nothing, silently. */
@@ -240,6 +240,129 @@ export function createMcpToolsListFilter(options: McpToolsListFilterOptions) {
       };
     },
   };
+}
+
+/**
+ * Why OpenAI's tool-schema validator refuses `pattern`, or undefined when it
+ * compiles. OpenAI refuses a whole request over one such pattern in any
+ * tool. It reads `[` inside a character class as the start of a nested
+ * class, as the `v` flag does, so an unescaped `[` there leaves the class
+ * unclosed. Otherwise it accepts what ECMAScript's `u` flag does. The `v`
+ * flag alone is stricter than OpenAI: it also refuses a literal `-`, `/` or
+ * `|` in a class, which OpenAI accepts. Verdicts read from OpenAI's
+ * Responses API on 2026-12-01 (tests/tool-schema-patterns.test.ts).
+ */
+export function openAiPatternRefusal(pattern: string): string | undefined {
+  try {
+    new RegExp(pattern, 'u');
+  } catch (error) {
+    return (error as Error).message;
+  }
+  let inClass = false;
+  for (let at = 0; at < pattern.length; at += 1) {
+    const char = pattern[at];
+    if (char === '\\') at += 1;
+    else if (char === '[' && inClass) return `unescaped "[" inside a character class at ${at}`;
+    else if (char === '[') inClass = true;
+    else if (char === ']') inClass = false;
+  }
+  return undefined;
+}
+
+/** JSON Schema keywords that hold one subschema, a list of them, or subschemas by name. */
+const ONE_SUBSCHEMA = [
+  'additionalProperties', 'additionalItems', 'contains', 'propertyNames', 'not', 'if', 'then', 'else',
+  'unevaluatedProperties', 'unevaluatedItems',
+] as const;
+const SUBSCHEMA_LISTS = ['allOf', 'anyOf', 'oneOf', 'prefixItems'] as const;
+const SUBSCHEMA_MAPS = ['properties', 'dependentSchemas', '$defs', 'definitions'] as const;
+/** Deeper than any real tool schema; past it a schema is passed on as listed. */
+const MAX_PATTERN_WALK_DEPTH = 64;
+const MAX_LOGGED_FIELDS = 20;
+const MAX_LOGGED_NAME = 64;
+
+/**
+ * A third-party MCP tool as the model may be shown it on any provider:
+ * without a `pattern`, or a `patternProperties` key, that OpenAI would refuse
+ * the whole request over. Validation stays the server's. The tool is copied
+ * only where it changes, and one line names the connection, the tool and
+ * the fields dropped, never a pattern.
+ */
+function withPatternsOpenAiAccepts(connectionId: string, tool: Record<string, unknown>): Record<string, unknown> {
+  const dropped: string[] = [];
+  const inputSchema = withoutRefusedPatterns(tool.inputSchema, 'inputSchema', dropped, 0);
+  if (dropped.length === 0) return tool;
+  console.info({
+    event: 'chickpea.mcp.tool_patterns_dropped', connectionId, tool: tool.name,
+    fields: dropped.slice(0, MAX_LOGGED_FIELDS), count: dropped.length,
+  });
+  return { ...tool, inputSchema };
+}
+
+function withoutRefusedPatterns(schema: unknown, path: string, dropped: string[], depth: number): unknown {
+  if (!isRecord(schema) || depth > MAX_PATTERN_WALK_DEPTH) return schema;
+  let copy: Record<string, unknown> | undefined;
+  const set = (key: string, value: unknown) => {
+    if (value === (copy ?? schema)[key]) return;
+    copy ??= { ...schema };
+    if (value === undefined) delete copy[key];
+    else copy[key] = value;
+  };
+  const walk = (value: unknown, at: string) => withoutRefusedPatterns(value, at, dropped, depth + 1);
+  const walkList = (list: unknown[], at: string) => {
+    const walked = list.map((item, index) => walk(item, `${at}[${index}]`));
+    return walked.some((item, index) => item !== list[index]) ? walked : list;
+  };
+  const walkMap = (map: Record<string, unknown>, at: (name: string, index: number) => string) => {
+    let changed = false;
+    const walked = Object.fromEntries(Object.entries(map).map(([name, value], index) => {
+      const next = walk(value, at(name, index));
+      changed ||= next !== value;
+      return [name, next];
+    }));
+    return changed ? walked : map;
+  };
+
+  if (typeof schema.pattern === 'string' && openAiPatternRefusal(schema.pattern) !== undefined) {
+    dropped.push(`${path}.pattern`);
+    set('pattern', undefined);
+  }
+  for (const key of ONE_SUBSCHEMA) set(key, walk(schema[key], `${path}.${key}`));
+  for (const key of SUBSCHEMA_LISTS) {
+    const list = schema[key];
+    if (Array.isArray(list)) set(key, walkList(list, `${path}.${key}`));
+  }
+  // `items` is one subschema, or a list of them in older drafts.
+  set('items', Array.isArray(schema.items) ? walkList(schema.items, `${path}.items`) : walk(schema.items, `${path}.items`));
+  for (const key of SUBSCHEMA_MAPS) {
+    const map = schema[key];
+    if (isRecord(map)) set(key, walkMap(map, (name) => `${path}.${key}.${name.slice(0, MAX_LOGGED_NAME)}`));
+  }
+  // A patternProperties key is a pattern itself, so its path names its place, never the key.
+  const patternProperties = schema.patternProperties;
+  if (isRecord(patternProperties)) {
+    const walked = walkMap(patternProperties, (_name, index) => `${path}.patternProperties[${index}]`);
+    const refused = Object.keys(walked).filter((key) => openAiPatternRefusal(key) !== undefined);
+    if (refused.length === 0) {
+      set('patternProperties', walked);
+    } else {
+      Object.keys(walked).forEach((key, index) => {
+        if (refused.includes(key)) dropped.push(`${path}.patternProperties[${index}]`);
+      });
+      const kept = Object.fromEntries(Object.entries(walked).filter(([key]) => !refused.includes(key)));
+      set('patternProperties', Object.keys(kept).length > 0 ? kept : undefined);
+      // The names a refused key matched become plain additional properties, with its schema.
+      set('additionalProperties', widenedAdditional((copy ?? schema).additionalProperties, refused.map((key) => walked[key])));
+    }
+  }
+  return copy ?? schema;
+}
+
+/** `additionalProperties` that also accepts what each of `schemas` accepts. */
+function widenedAdditional(additional: unknown, schemas: unknown[]): unknown {
+  if (additional === undefined || additional === true) return additional;
+  const accepted = additional === false ? schemas : [additional, ...schemas];
+  return accepted.length === 1 ? accepted[0] : { anyOf: accepted };
 }
 
 function unsupportedResponse(displayName: string, reason: string): Error {
