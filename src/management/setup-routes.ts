@@ -2293,9 +2293,12 @@ export async function replaceCatalogConnection(input: {
         prepared.policy.oauthScope === META_ADS_OAUTH_MANAGEMENT_SCOPE
         ? account.policy.allowedTools
         : account.policy.allowedTools.filter((tool) => metaAdsToolEffect(tool) !== 'write');
+      // The kept tools keep the record of the listing they came from, and no other.
+      const { toolsListed: _preparedListing, ...preparedPolicy } = prepared.policy;
       nextPolicy = {
-        ...prepared.policy,
+        ...preparedPolicy,
         discoveredTools: account.policy.discoveredTools,
+        ...(account.policy.toolsListed ? { toolsListed: account.policy.toolsListed } : {}),
         allowedTools,
         ...(account.policy.toolPolicies
           ? {

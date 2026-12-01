@@ -626,10 +626,15 @@ test('re-pointing a no-auth server checks the new server', () => withFixture(asy
   const moved = await applyAsAdmin(f, 'move-wiki', { ...wiki, url: 'https://next-wiki.example.com/mcp' });
   assert.equal(moved.outcomes[0]?.disposition, 'failed', JSON.stringify(moved.outcomes));
   assert.equal(moved.outcomes[0]?.warning, 'Wiki does not offer read_wiki_structure. Its tools are: search_pages.');
+  const listing = async () => {
+    const { policy } = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ providerId }) => providerId === 'wiki')!;
+    return policy.kind === 'mcp' ? [policy.discoveredTools.map(({ name }) => name), policy.toolsListed] : [];
+  };
+  assert.deepEqual(await listing(), [['ask_wiki_question', 'read_wiki_structure'], { at: FIXTURE_NOW, total: 2 }],
+    'a refused move keeps the old tools and the listing they came from');
   const repointed = await applyAsAdmin(f, 'move-wiki-tools', {
     ...wiki, url: 'https://next-wiki.example.com/mcp', allowedTools: ['search_pages'],
   });
   assert.equal(repointed.status, 'completed', JSON.stringify(repointed.outcomes));
-  const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ providerId }) => providerId === 'wiki')!;
-  assert.deepEqual(account.policy.kind === 'mcp' ? account.policy.discoveredTools.map(({ name }) => name) : [], ['search_pages']);
+  assert.deepEqual(await listing(), [['search_pages'], { at: FIXTURE_NOW, total: 1 }], 'the new server\'s listing replaces the old one');
 }));
