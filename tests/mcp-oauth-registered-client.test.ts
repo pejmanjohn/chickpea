@@ -352,7 +352,7 @@ test('a refresh refused as invalid_client asks again for an app whose client ID 
 
 // Defect caught: a refresh that can't read the client record guessing its kind by shape, so a person's colon-ID
 // app sent its ID raw, drew invalid_client, and lost its sign-in over a read that may work a moment later.
-test('a refresh that can\'t read the app\'s client record now fails as unavailable and keeps the sign-in', async () => {
+test('a refresh that can\'t read the app\'s client record now fails as unavailable and keeps the sign-in; one that never opens ends it', async () => {
   const colonId = 'tenant:app-0001';
   const server = fakeServer({ authMethods: ['client_secret_basic'], acceptSecret: CLIENT_SECRET, clientId: colonId });
   const deps = dependencies(server.fetchFn);
@@ -375,6 +375,23 @@ test('a refresh that can\'t read the app\'s client record now fails as unavailab
   }), 'oauth_unavailable');
   assert.equal(server.tokenRequests.length, 1, 'nothing was sent with a guessed client kind');
   assert.ok(await deps.settings.getSetting(tokenKey), 'the sign-in stays for a later refresh');
+
+  // An envelope that will never open is a record that is gone: the token's own client decides, and the sign-in ends.
+  const neverOpens = new Proxy(deps.settings, {
+    get(target, property) {
+      if (property === 'getSetting') {
+        return async (key: string) => {
+          if (key === clientKey) throw Object.assign(new Error('A stored connection secret could not be read.'), { name: 'ConnectionSecretUnreadableError' });
+          return target.getSetting(key);
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  await rejects(resolveMcpOAuthAccessToken({ ref: REF, serverUrl: SERVER_URL, rejectedAccessToken: 'access-1' }, {
+    ...deps, settings: neverOpens, now: () => 1_700_000_000_000 + 120_000,
+  }), 'reauthorization_required');
 });
 
 // Defect caught: client_secret_basic joining a client ID that holds a colon as it is, so the server reads a shorter ID.

@@ -1083,9 +1083,10 @@ async function isTerminalRefreshRejection(
 /**
  * The kind of client a token was issued to: the kind its client record names,
  * so a person's app whose client ID is an https URL is never read as a
- * metadata document. A record that is gone, unreadable as a record, or holds
- * another client by now leaves the token's own client, read by its shape.
- * Undefined when the settings store can't be read now.
+ * metadata document. A record that is gone, will never open or parse, or
+ * holds another client by now leaves the token's own client, read by its
+ * shape. Undefined when the settings store can't be read now, such as while
+ * the keyring is unavailable.
  */
 async function tokenClientKind(
   ref: McpSecretRef,
@@ -1096,8 +1097,10 @@ async function tokenClientKind(
   let raw: string | undefined;
   try {
     raw = await settings.getSetting(clientKey);
-  } catch {
-    return undefined;
+  } catch (error) {
+    // connection-secret-store.ts's, by name: an envelope that will never open is a record that is gone.
+    if (!(error instanceof Error && error.name === 'ConnectionSecretUnreadableError')) return undefined;
+    raw = undefined;
   }
   let stored: StoredClient | undefined;
   try {
@@ -1137,10 +1140,12 @@ async function forgetRejectedClient(
   settings: SettingsStore,
 ): Promise<void> {
   const [clientKey] = mcpOAuthSettingKeys(ref);
-  const raw = await settings.getSetting(clientKey);
-  if (!raw) return;
+  let raw: string | undefined;
   let stored: StoredClient;
   try {
+    // A record that can't be read or parsed is left alone: the rejection still ends the sign-in and says so.
+    raw = await settings.getSetting(clientKey);
+    if (!raw) return;
     stored = parseStoredClient(raw);
   } catch {
     return;
