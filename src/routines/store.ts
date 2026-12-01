@@ -1156,6 +1156,14 @@ export class RoutineStoreLogic {
    * An isolated store without the settings table has none.
    */
   private deleteExpiredRunSettings(retentionCutoff: number): void {
+    // Idle maintenance stops at one indexed lookup: reading sqlite_master scans the whole schema.
+    if (!this.db.get(
+      `SELECT 1 FROM routine_runs
+       WHERE status IN ('succeeded', 'no_op', 'failed', 'skipped', 'cancelled', 'superseded')
+         AND finished_at IS NOT NULL AND finished_at < ?
+       LIMIT 1`,
+      retentionCutoff,
+    )) return;
     if (!this.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'")) return;
     const prefixes = [...RUN_RECEIPT_KEY_PREFIXES, ROUTINE_SPEAKER_SETTING_PREFIX]
       .map((prefix) => `${prefix}${routineOccurrenceRunKey('')}`);
