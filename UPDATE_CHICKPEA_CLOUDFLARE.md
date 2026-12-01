@@ -186,7 +186,8 @@ adds one index, and the stores add their new columns and tables on their first
 start. The storage contract raises `config_agents`,
 `config_agents.slack_presence_json`, `config_connection_accounts.policy_json`,
 `mcp.*` and `connector.*`, and adds `slack.agent_apps.v1`, so `release.json`'s
-`configuration` digest changes. Updating needs no other step. There is no
+`configuration` digest changes, as do `d1` and `workerConfiguration` for the two
+migrations. Updating needs no other step. There is no
 rollback path: recovery means deploying a fixed release forward.
 
 v0.1.43 has Chickpea ask before an Agent the person has not used takes a
@@ -246,7 +247,7 @@ no rollback path: recovery means deploying a fixed release forward.
 
 v0.1.40 lets a person install skills by attaching `SKILL.md` files or `.zip`
 and `.skill` archives to a Slack message, and lets a coding agent upload skill
-files over MCP (`upload_skills`) or with `chickpea skills upload`. Agents list
+files over MCP (`upload_skills`; `upload_skill_files` from v0.1.44) or with `chickpea skills upload`. Agents list
 the files inside an attached zip, read files inside it, and read an earlier
 file in the thread with `read_slack_file`. On the shared Chickpea Slack app, a
 file attached to a thread before this update has no handle. A message sent

@@ -195,7 +195,7 @@ legacy default Agent. Archiving it needs another active Agent as the
 replacement default, and that replacement becomes the default in turn, so the
 last active Agent in such a workspace cannot be archived; see below. If this
 coding agent is connected over MCP,
-it can archive the Agents with `apply_workspace_changes` instead.
+it can archive each Agent with `archive_agent` instead.
 
 Confirm that each Agent shows **Archived**. When the workspace limits who can
 manage user groups, Slack refuses to let the user's own app deactivate a

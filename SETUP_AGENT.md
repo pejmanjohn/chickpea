@@ -131,9 +131,10 @@ permissions that apps created before v0.1.44 lack: `channels:manage`,
 An installation on an app created earlier keeps working without them, and
 credential recovery still passes. Without them, creating a channel, starting
 a group DM and using canvases tell the person that Chickpea's Slack
-permissions need an update. Without `im:read`, Chickpea takes the DM a request came from as the
-app's own, unshared DM. A fresh setup adopts only an app whose
-manifest matches this release's, so add them before adopting such an app.
+permissions need an update. Without `im:read`, Chickpea takes the DM a
+request came from as the app's own, unshared DM. A fresh setup adopts only
+an app whose manifest matches this release's, so add them before adopting
+such an app.
 To add them to an app, including a local Worker lane's own app,
 add all seven, not some of them. Recovery recognizes an app that holds all
 seven or none, and one that holds some of them only while its installed
