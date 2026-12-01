@@ -66,7 +66,7 @@ export async function routinePrincipalAttributes(
   });
   const admittedListIds = scheduleListIdsAttribute(admitted);
   const namedPeople = save && runRevision
-    ? scheduleNamedPeople(taskText, save.saveSurface, runRevision.provenance, keptFrom)
+    ? scheduleNamedPeople(taskText, save.saveSurface, typed, keptFrom)
     : undefined;
   return {
     startedAt: String(startedAt),
@@ -100,10 +100,10 @@ function savedByRunsAs(revision: RoutineRevision, access: RoutineRuntimeAccess):
     (revision.actorId === access.actorUserId || revision.actorId === access.actorSlackUserId);
 }
 
+type TypedRequest = RoutineRequestProvenance & { requestText: string };
+
 /** A request a person typed and that is still kept. A click's request text is the host's. */
-function typedRequest(
-  provenance: RoutineRequestProvenance,
-): provenance is RoutineRequestProvenance & { requestText: string } {
+function typedRequest(provenance: RoutineRequestProvenance): provenance is TypedRequest {
   return provenance.requestText !== null && !isUiResponseEventId(provenance.eventId);
 }
 
@@ -116,7 +116,7 @@ function typedRequest(
  */
 function requestsTaskKeptFrom(
   revisions: readonly RoutineRevision[],
-  from: RoutineRequestProvenance,
+  from: TypedRequest,
   fromVersion: number,
   access: RoutineRuntimeAccess,
 ): string[] {
@@ -158,13 +158,13 @@ function saveOfRequestAt(revisions: readonly RoutineRevision[], version: number)
 function scheduleNamedPeople(
   taskText: string,
   surface: RoutineSaveSurface | undefined,
-  provenance: RoutineRequestProvenance | null,
+  typed: TypedRequest | undefined,
   keptFrom: readonly string[],
 ): string[] | undefined {
   if (surface === 'mcp' || surface === 'admin') return slackUserMentions(taskText);
-  if (surface !== 'slack' || !provenance || !typedRequest(provenance)) return undefined;
-  const typed = new Set([provenance.requestText, ...keptFrom].flatMap((text) => slackUserMentions(text)));
-  return slackUserMentions(taskText).filter((id) => typed.has(id));
+  if (surface !== 'slack' || !typed) return undefined;
+  const typedPeople = new Set([typed.requestText, ...keptFrom].flatMap((text) => slackUserMentions(text)));
+  return slackUserMentions(taskText).filter((id) => typedPeople.has(id));
 }
 
 /** As many admitted List IDs as one schedule signal attribute holds. */
