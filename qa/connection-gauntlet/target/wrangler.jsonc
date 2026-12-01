@@ -1,0 +1,14 @@
+// The gauntlet target Worker. Deploy it under a run-owned name with --name;
+// the account comes from your Wrangler login. See ../README.md.
+{
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "chickpea-gauntlet-target",
+  "main": "worker.ts",
+  "compatibility_date": "2026-09-30",
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [{ "name": "GAUNTLET", "class_name": "GauntletHost" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GauntletHost"] }],
+  "observability": { "enabled": true }
+}

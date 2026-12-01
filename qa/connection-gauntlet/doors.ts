@@ -1,0 +1,486 @@
+/**
+ * How each door takes a scenario's inputs and what the person meets.
+ *
+ * - mcp: the management MCP door, for real. `connect_service` through the MCP
+ *   server a plugin calls, then the setup link it returns, opened and
+ *   submitted as the person would.
+ * - slack: the Slack door's management tools, for real (`apply_workspace_changes`,
+ *   `save_connection_key`, `request_setup`), with the person's message as the
+ *   tools see it. A held change is approved through the Slack host's approval
+ *   handler. An API key pasted in chat goes through `save_connection_key`, an
+ *   MCP key through the Add key form's save, and a sign-in through the setup link.
+ * - admin: engine level. Admin's routes need a browser session, so the runner
+ *   calls what Admin's create route calls (the connection check, MCP discovery,
+ *   the OAuth start) and applies Admin's save rule (src/admin/routes.ts,
+ *   `POST /admin/api/agents/:id/connections`: anything but a 401 saves). What
+ *   the form can't express (assets/admin-ui/admin.js) is `unsupported`.
+ *
+ * A door that can't take an input returns `unsupported` with the reason. When
+ * a later unit adds the input, change the door here and rerun.
+ */
+import { connectionAccountOAuthRef } from '../../src/config/api-oauth.ts';
+import { allowedToolsAfterMcpDiscovery } from '../../src/config/mcp-access.ts';
+import { McpOAuthError } from '../../src/config/mcp-oauth.ts';
+import { checkConnection } from '../../src/connections/connection-check.ts';
+import type { ManagementApiConnection, ManagementMcpConnection } from '../../src/management/agent-connections.ts';
+import type { WorkspaceManagementToolResult } from '../../src/management/tool-adapter.ts';
+import type { SlackFormKeyOutcome } from '../../src/management/slack-key-save.ts';
+import type { ManagementApplyResult } from '../../src/management/types.ts';
+import {
+  AGENT_ID,
+  CHICKPEA_ORIGIN,
+  discoverOnWorkers,
+  startOAuthOnWorkers,
+  TARGET_HOST,
+  TARGET_ORIGIN,
+  useSetupLink,
+  type DoorFixture,
+  type McpToolResult,
+  type SetupPageResult,
+} from './harness.ts';
+import type { ApiScenario, CompatScenario, Door, McpScenario, Outcome, Scenario } from './scenarios.ts';
+import { INJECTED_DESCRIPTION, INJECTED_MARKER } from './target/app.ts';
+import { GAUNTLET } from './target/credentials.ts';
+
+export interface Cell {
+  outcome: Outcome;
+  /** Why: a check kind, failure code, client kind, or inspection result. */
+  code: string;
+  /** What the person (or, at the MCP door, the coding agent) is told. */
+  sentence: string;
+}
+
+export interface DoorContext {
+  f: DoorFixture;
+  /** Flip the drift server between its tool lists. */
+  setDriftVersion(version: 1 | 2): Promise<void>;
+}
+
+const CONNECTION_ID = 'gauntlet';
+/** Admin saves a custom API connection and shows no check result; its check runs at the first host and prefix. */
+const ADMIN_SAVED = '(Admin saves it and shows no message.)';
+const NAME = 'Gauntlet';
+
+export async function runDoor(door: Door, scenario: Scenario, context: DoorContext): Promise<Cell> {
+  if (scenario.kind === 'compat') {
+    return door === 'mcp' ? compatAtMcpDoor(scenario, context) : notApplicable();
+  }
+  const run = { admin: adminDoor, slack: slackDoor, mcp: mcpDoor }[door];
+  const cell = await run(scenario, context);
+  return scenario.kind === 'mcp' && cell.outcome === 'connected' && scenario.inspect
+    ? inspect(door, scenario, context, cell)
+    : cell;
+}
+
+// ---------------------------------------------------------------------------
+// Admin
+
+async function adminDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext): Promise<Cell> {
+  if (scenario.kind === 'mcp') {
+    const url = TARGET_ORIGIN + scenario.path;
+    switch (scenario.auth.kind) {
+      case 'header':
+        return unsupported('Admin\'s custom MCP form has no header field; only OAuth, Bearer token or None (assets/admin-ui/admin.js).');
+      case 'sign_in':
+      case 'sign_in_client':
+        return engineSignIn(f, url);
+      case 'none':
+      case 'bearer': {
+        // Admin's "Test connection" lists tools before anything is saved.
+        const headers: Record<string, string> = scenario.auth.kind === 'bearer' ? { authorization: `Bearer ${scenario.auth.key}` } : {};
+        const check = await checkConnection(
+          { kind: 'mcp', server: { id: CONNECTION_ID, url, transport: scenario.transport, headers } },
+          { discoverMcp: discoverOnWorkers },
+        );
+        return check.kind === 'ok'
+          ? { outcome: 'connected', code: `tools:${check.tools.length}`, sentence: '(Admin lists the tools to pick, then saves.)' }
+          : { outcome: 'refused', code: check.kind, sentence: check.detail };
+      }
+    }
+  }
+  const shape = adminApiShape(scenario);
+  if ('unsupported' in shape) return unsupported(shape.unsupported);
+  const check = await checkConnection({
+    kind: 'api',
+    connection: {
+      allowedHosts: [TARGET_HOST],
+      pathPrefixes: [scenario.prefix],
+      headerName: shape.headerName,
+      headerValuePrefix: shape.headerValuePrefix,
+      // Admin offers "Read only (GET, HEAD)" or "Read and write" (all six).
+      allowedMethods: scenario.methods.every((method) => method === 'GET' || method === 'HEAD')
+        ? ['GET', 'HEAD'] : ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    },
+    credential: shape.credential,
+  }, { cloudflare: true });
+  if (check.kind === 'key_rejected') {
+    // src/admin/routes.ts, the key_rejected answer of the connection-accounts create route.
+    return { outcome: 'refused', code: check.kind, sentence: `${TARGET_HOST} rejected this token. Check the token, and the token header and prefix under Advanced, then save again.` };
+  }
+  return check.kind === 'ok'
+    ? { outcome: 'connected', code: 'ok', sentence: ADMIN_SAVED }
+    : { outcome: 'saved_unverified', code: check.kind, sentence: ADMIN_SAVED };
+}
+
+function adminApiShape(scenario: ApiScenario):
+  | { headerName: string; headerValuePrefix: string; credential: string }
+  | { unsupported: string } {
+  const { auth } = scenario;
+  switch (auth.kind) {
+    case 'bearer': return { headerName: 'Authorization', headerValuePrefix: 'Bearer ', credential: auth.key };
+    case 'header': return { headerName: auth.header, headerValuePrefix: '', credential: auth.key };
+    // The person has a username and password, or a key; Admin takes one token and a prefix.
+    case 'basic': return { unsupported: 'Admin takes one token: the person would have to base64-encode user:pass and set the prefix "Basic " under Advanced.' };
+    case 'basic_key': return { headerName: 'Authorization', headerValuePrefix: 'Basic ', credential: auth.key };
+    case 'query': return { unsupported: 'Admin sends a key only in a header (assets/admin-ui/admin.js; src/config/egress.ts transforms headers only).' };
+    case 'headers': return { unsupported: 'Admin sends one token in one header.' };
+    case 'client_credentials': return { unsupported: 'No OAuth client-credentials grant for REST.' };
+    case 'authorization_code': return { unsupported: 'REST OAuth is Google only (src/config/api-oauth.ts).' };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Slack
+
+async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext): Promise<Cell> {
+  if (scenario.kind === 'mcp') {
+    const url = TARGET_ORIGIN + scenario.path;
+    const { auth } = scenario;
+    const server: ManagementMcpConnection = {
+      id: CONNECTION_ID,
+      displayName: NAME,
+      url,
+      transport: scenario.transport,
+      authMode: auth.kind === 'sign_in' || auth.kind === 'sign_in_client' ? 'oauth' : auth.kind === 'bearer' ? 'bearer' : 'none',
+      headerNames: auth.kind === 'header' ? [auth.header] : [],
+      enabled: true,
+      allowedTools: [],
+    };
+    const added = await slackApply(f, { mcpServers: [server] }, `connect our ${NAME} MCP server at ${url}`);
+    if (added) return added;
+    if (auth.kind === 'none') return { outcome: 'connected', code: 'ok', sentence: '(Applied; tools listed when the server was added.)' };
+    const setup = await slackRequestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId: CONNECTION_ID });
+    if ('outcome' in setup) return setup;
+    if (auth.kind === 'sign_in' || auth.kind === 'sign_in_client') {
+      return setup.url
+        ? fromSetupPage(await useSetupLink(f, setup.url, 'sign_in'))
+        : { outcome: 'refused', code: 'no_setup_link', sentence: 'request_setup gave no sign-in link.' };
+    }
+    // A key goes through Slack's Add key form, never a link.
+    return fromSlackForm(await f.slackFormKey(setup.setupOperationId, auth.key), url);
+  }
+
+  const { auth } = scenario;
+  let headerName = 'Authorization';
+  let headerValuePrefix = 'Bearer ';
+  let key: string;
+  let authShape: 'header' | 'basic_username' | undefined;
+  switch (auth.kind) {
+    case 'bearer': key = auth.key; break;
+    case 'header': headerName = auth.header; headerValuePrefix = ''; key = auth.key; break;
+    case 'basic_key': headerValuePrefix = 'Basic '; key = auth.key; authShape = 'basic_username'; break;
+    case 'basic': return unsupported('Slack takes one key: basic_username refuses a key with a colon and points to request_setup (src/management/service.ts), whose form saves the typed value as is, so the person would have to base64-encode user:pass.');
+    case 'query': return unsupported('A key in a query string is refused: path prefixes take no query, and egress sends keys in headers only.');
+    case 'headers': return unsupported('An API connection has one headerName.');
+    case 'client_credentials': return unsupported('No OAuth client-credentials grant for REST.');
+    case 'authorization_code': return unsupported('REST OAuth is Google only (authMode oauth requires oauthProvider google).');
+  }
+  const connection: ManagementApiConnection = {
+    id: CONNECTION_ID,
+    displayName: NAME,
+    allowedHosts: [TARGET_HOST],
+    pathPrefixes: [scenario.prefix],
+    headerName,
+    headerValuePrefix,
+    allowedMethods: scenario.methods,
+    enabled: true,
+    authMode: 'credential',
+  };
+  // The person types the API's URL and pastes the key, as the Slack guidance expects.
+  const message = `connect the ${NAME} API at ${TARGET_ORIGIN}${scenario.prefix}, the key is ${key}`;
+  const added = await slackApply(f, { apiConnections: [connection] }, message);
+  if (added) return added;
+  const saved = await f.slackTool('save_connection_key', {
+    connectionId: CONNECTION_ID, key, path: scenario.checkPath, ...(authShape ? { authShape } : {}),
+  }, message);
+  if (saved.ok) {
+    const check = (saved.result as { check?: { kind?: string; url?: string } }).check;
+    // Today Core saves a key pasted in Slack only when its check is ok; the outcome still follows the check it reports.
+    return {
+      outcome: check?.kind === 'ok' ? 'connected' : 'saved_unverified',
+      code: check?.kind ?? 'unknown',
+      sentence: `(save_connection_key saved it; its check at ${check?.url ?? '?'} found ${check?.kind ?? '?'}.)`,
+    };
+  }
+  const { code, message: refusal } = (saved as { error: { code: string; message: string } }).error;
+  return { outcome: 'refused', code: refusalCheck(refusal) ?? code, sentence: refusal };
+}
+
+/** Adds the connection from Slack; approves the card if one is held. Returns a cell only when it stops there. */
+async function slackApply(f: DoorFixture, patch: Record<string, unknown>, message: string): Promise<Cell | undefined> {
+  const agent = await f.config.getAgent(AGENT_ID);
+  const result = await f.slackTool('apply_workspace_changes', {
+    idempotencyKey: `gauntlet-${agent.revision}`,
+    operations: [{ itemId: 'connect', kind: 'update_agent', agentId: AGENT_ID, expectedRevision: agent.revision, patch }],
+  } as never, message);
+  if (!result.ok) {
+    const error = (result as { error: { code: string; message: string } }).error;
+    return error.code === 'invalid_arguments'
+      ? unsupported(`The Slack tool refused the arguments: ${error.message}`)
+      : { outcome: 'refused', code: error.code, sentence: error.message };
+  }
+  const applied = (result as { result: ManagementApplyResult }).result;
+  const held = applied.outcomes.find((outcome) => outcome.disposition === 'confirmation_required');
+  if (held?.proposalId) {
+    // The click answers with the message the person sees; the store shows what it applied.
+    const clicked = await f.slackApprove(held.proposalId);
+    const added = (await f.config.listConnectionAccounts(f.workspaceId)).some((account) => account.label === NAME);
+    return added ? undefined : { outcome: 'refused', code: 'not_applied', sentence: firstSentences(JSON.stringify(clicked)) };
+  }
+  const failed = applied.outcomes.find((outcome) => outcome.disposition !== 'applied');
+  if (failed) {
+    return {
+      outcome: 'refused',
+      code: failed.code ?? failed.disposition,
+      sentence: failed.warning ?? failed.instruction ?? failed.disposition,
+    };
+  }
+  return undefined;
+}
+
+/** request_setup from Slack: a sign-in link, or an Add key form for a key. */
+async function slackRequestSetup(
+  f: DoorFixture,
+  target: Record<string, unknown>,
+): Promise<{ setupOperationId: string; url?: string } | Cell> {
+  const result: WorkspaceManagementToolResult = await f.slackTool('apply_workspace_changes', {
+    idempotencyKey: 'gauntlet-setup',
+    operations: [{ itemId: 'setup', kind: 'request_setup', target }],
+  } as never, 'set it up');
+  const outcome = result.ok ? (result as { result: ManagementApplyResult }).result.outcomes[0] : undefined;
+  if (!outcome?.setupOperationId) {
+    return { outcome: 'refused', code: outcome?.code ?? 'no_setup', sentence: firstSentences(JSON.stringify(result)) };
+  }
+  return { setupOperationId: outcome.setupOperationId, ...(outcome.setupUrl ? { url: outcome.setupUrl } : {}) };
+}
+
+/** What Slack's Add key form shows after the key is checked (src/slack/ui/key-card.ts). */
+function fromSlackForm(outcome: SlackFormKeyOutcome, url: string): Cell {
+  const host = new URL(url).host;
+  switch (outcome.kind) {
+    case 'saved':
+      return outcome.check === 'ok'
+        ? { outcome: 'connected', code: 'ok', sentence: '(Add key form: added.)' }
+        : { outcome: 'saved_unverified', code: outcome.check, sentence: '(Add key form: added, with a warning.)' };
+    case 'rejected':
+      return { outcome: 'refused', code: 'key_rejected', sentence: `${host} rejected the key for ${NAME}, so it wasn't saved.` };
+    case 'unconfirmed':
+      return { outcome: 'refused', code: outcome.check, sentence: `${host} didn't confirm the key for ${NAME}, so it wasn't saved.` };
+    default:
+      return { outcome: 'refused', code: outcome.kind, sentence: `That key wasn't saved. Try again, or ask ${NAME} for help.` };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Management MCP
+
+async function mcpDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext): Promise<Cell> {
+  if (scenario.kind === 'mcp') {
+    const { auth } = scenario;
+    const custom: Record<string, unknown> = { kind: 'mcp', name: NAME, url: TARGET_ORIGIN + scenario.path };
+    if (scenario.transport !== 'streamable-http') custom.transport = scenario.transport;
+    if (auth.kind === 'none') custom.auth = 'none';
+    if (auth.kind === 'sign_in' || auth.kind === 'sign_in_client') custom.auth = 'sign_in';
+    if (auth.kind === 'header') custom.headerName = auth.header;
+    const key = auth.kind === 'bearer' || auth.kind === 'header' ? auth.key : undefined;
+    return connectAtMcpDoor(f, { custom }, key === undefined ? 'sign_in' : (link) => keyFields(f, link, key));
+  }
+  const { auth } = scenario;
+  const custom: Record<string, unknown> = {
+    kind: 'api', name: NAME, hosts: [TARGET_HOST], pathPrefixes: [scenario.prefix], methods: scenario.methods,
+  };
+  let credential: string;
+  switch (auth.kind) {
+    case 'bearer': credential = auth.key; break;
+    case 'header': custom.headerName = auth.header; credential = auth.key; break;
+    case 'basic_key': custom.headerValuePrefix = 'Basic '; credential = auth.key; break;
+    case 'basic': return unsupported('connect_service takes one key: the person would have to base64-encode user:pass themselves, with headerValuePrefix "Basic ".');
+    case 'query': return unsupported('connect_service sends a key only in a header (src/management/mcp-v5/schemas.ts).');
+    case 'headers': return unsupported('connect_service takes one headerName.');
+    case 'client_credentials': return unsupported('connect_service has no OAuth for a custom API.');
+    case 'authorization_code': return unsupported('connect_service has no OAuth for a custom API.');
+  }
+  return connectAtMcpDoor(f, { custom, checkPath: scenario.checkPath }, async () => ({ credential }));
+}
+
+async function compatAtMcpDoor(scenario: CompatScenario, { f }: DoorContext): Promise<Cell> {
+  return connectAtMcpDoor(f, scenario.connectService, async () => scenario.setupFields);
+}
+
+async function connectAtMcpDoor(
+  f: DoorFixture,
+  args: Record<string, unknown>,
+  finish: 'sign_in' | ((link: string) => Promise<Record<string, string>>),
+): Promise<Cell> {
+  const agent = await mcpStructured(await f.mcpTool('get_agent', { agentId: AGENT_ID }));
+  const result = await f.mcpTool('connect_service', {
+    agentId: AGENT_ID, ...args, version: agent?.version, idempotencyKey: 'gauntlet',
+  });
+  const added = mcpStructured(result);
+  if (!added) return mcpRefusal(result);
+  if (added.status === 'done') {
+    return { outcome: 'connected', code: 'ok', sentence: String(added.summary ?? '') };
+  }
+  const link = (added.setup as { url?: string } | undefined)?.url;
+  if (added.status !== 'needs_setup' || !link) {
+    return { outcome: 'refused', code: String(added.status), sentence: String(added.summary ?? '') };
+  }
+  const page = await useSetupLink(f, link, finish === 'sign_in' ? 'sign_in' : await finish(link));
+  const cell = fromSetupPage(page);
+  if (cell.outcome !== 'refused') return cell;
+  // What the coding agent can learn afterwards.
+  const token = (added.setup as { setupToken?: string }).setupToken;
+  const status = mcpStructured(await f.mcpTool('get_setup_status', { setupToken: token })) ?? {};
+  const seen = Object.entries(status).filter(([field]) => !['what', 'expires', 'agent', 'connection'].includes(field));
+  return { ...cell, sentence: `${cell.sentence} [get_setup_status: ${seen.map(([field, value]) => `${field}=${JSON.stringify(value)}`).join(', ')}]` };
+}
+
+function mcpStructured(result: McpToolResult): Record<string, unknown> | undefined {
+  return result.isError ? undefined : result.structuredContent;
+}
+
+function mcpRefusal(result: McpToolResult): Cell {
+  const error = result.structuredContent?.error as { code?: string; message?: string; nextStep?: string } | undefined;
+  const text = error?.message ?? result.content.map(({ text }) => text).join(' ');
+  // Arguments the tool's input schema doesn't take (src/management/mcp-v5/transport.ts).
+  if (error?.code === 'invalid_input' && text === 'Chickpea did not accept that request.') {
+    return unsupported(`connect_service refused the arguments: ${firstSentences(error.nextStep ?? text)}`);
+  }
+  return { outcome: 'refused', code: error?.code ?? 'error', sentence: text };
+}
+
+// ---------------------------------------------------------------------------
+// Shared
+
+/** MCP sign-in at engine level: Core's OAuth start, as Admin's route calls it. */
+async function engineSignIn(f: DoorFixture, url: string): Promise<Cell> {
+  try {
+    const { authorizationUrl } = await startOAuthOnWorkers({
+      // A connection account's OAuth reference, as Admin's route builds it.
+      ref: connectionAccountOAuthRef('connection_00000000000000000000000000000001'),
+      serverUrl: url,
+      callbackUrl: `${CHICKPEA_ORIGIN}/oauth/callback`,
+    }, { settings: f.settings, validateConnection: () => true });
+    return { outcome: 'sign_in_ready', code: clientKind(authorizationUrl), sentence: `(Admin sends the person to ${authorizationUrl.origin}${authorizationUrl.pathname}.)` };
+  } catch (error) {
+    const code = error instanceof McpOAuthError ? error.code : 'internal_error';
+    // assets/admin-ui/admin.js oauthStartErrorText, for the route's oauth_unavailable answer.
+    return { outcome: 'refused', code, sentence: `${NAME} OAuth could not be prepared. Check that this install has a reachable callback URL, then try again.` };
+  }
+}
+
+function fromSetupPage(page: SetupPageResult): Cell {
+  switch (page.kind) {
+    case 'saved':
+      return page.check === 'ok'
+        ? { outcome: 'connected', code: 'ok', sentence: page.sentence }
+        : { outcome: 'saved_unverified', code: page.check ?? 'unknown', sentence: page.sentence };
+    case 'sign_in':
+      return { outcome: 'sign_in_ready', code: clientKind(page.authorizationUrl!), sentence: page.sentence };
+    case 'refused':
+      return { outcome: 'refused', code: page.failureCode ?? 'setup_failed', sentence: page.sentence };
+  }
+}
+
+/** How Chickpea got an OAuth client, read from the authorization URL. */
+function clientKind(url: URL): string {
+  const clientId = url.searchParams.get('client_id') ?? '';
+  if (clientId === 'gauntlet-registered-client') return 'dcr';
+  if (clientId.endsWith('/.well-known/oauth-client-metadata.json')) return 'cimd';
+  if (clientId === GAUNTLET.clientId) return 'preregistered';
+  return 'other';
+}
+
+/** The setup page's one key field for an MCP connection, filled with the key. */
+async function keyFields(f: DoorFixture, link: string, key: string): Promise<Record<string, string>> {
+  const setupId = decodeURIComponent(new URL(link).pathname.split('/')[2] ?? '');
+  const fields = (await f.management.getSetup(setupId))?.target.formFields ?? [];
+  return { [fields[0] ?? 'credential']: key };
+}
+
+/** The check kind a save_connection_key refusal names, if it names one. */
+function refusalCheck(message: string): string | undefined {
+  return /\b(key_rejected|not_permitted|path_not_found|unreachable|inconclusive)\b/.exec(message)?.[1];
+}
+
+// ---------------------------------------------------------------------------
+// Inspections: what a connected row is really about.
+
+async function inspect(door: Door, scenario: McpScenario, context: DoorContext, cell: Cell): Promise<Cell> {
+  const { f } = context;
+  switch (scenario.inspect) {
+    case 'drift': {
+      // No door re-lists a connected server's tools today; tools are listed
+      // again only when a key is saved again. Show what that re-list grants.
+      const url = TARGET_ORIGIN + scenario.path;
+      const discover = async () => (await discoverOnWorkers({ id: CONNECTION_ID, url, transport: scenario.transport, headers: {} })).tools;
+      await context.setDriftVersion(1);
+      const v1 = await discover();
+      const granted = allowedToolsAfterMcpDiscovery({ url, discoveredTools: [], allowedTools: [] } as never, v1);
+      await context.setDriftVersion(2);
+      const v2 = await discover();
+      await context.setDriftVersion(1);
+      const after = allowedToolsAfterMcpDiscovery({ url, discoveredTools: v1, allowedTools: granted } as never, v2);
+      const added = v2.map(({ name }) => name).filter((name) => !v1.some((tool) => tool.name === name));
+      const removed = v1.map(({ name }) => name).filter((name) => !v2.some((tool) => tool.name === name));
+      return {
+        outcome: 'connected',
+        code: 'no_relist',
+        sentence: `No ${door} action re-lists tools. A re-key would keep ${after.join(', ')}; ${added.join(', ')} is not offered and ${removed.join(', ')} drops silently.`,
+      };
+    }
+    case 'url_secret': {
+      if (door === 'admin') {
+        return { ...cell, code: 'secret_in_policy', sentence: 'Admin stores the URL as typed, secret included, as plain connection settings.' };
+      }
+      const stored = JSON.stringify(await f.config.listConnectionAccounts(f.workspaceId));
+      return stored.includes(GAUNTLET.urlSecret)
+        ? { ...cell, code: 'secret_in_policy', sentence: 'Saved; the URL\'s secret is stored in plain connection settings.' }
+        : { ...cell, code: 'secret_kept_as_credential', sentence: 'Saved; the URL\'s secret is kept out of the connection settings.' };
+    }
+    case 'descriptions': {
+      const tools = door === 'admin'
+        ? (await discoverOnWorkers({ id: CONNECTION_ID, url: TARGET_ORIGIN + scenario.path, transport: scenario.transport, headers: {} })).tools
+        : (await f.config.listConnectionAccounts(f.workspaceId))
+          .flatMap((account) => account.policy.kind === 'mcp' ? account.policy.discoveredTools : []);
+      const accounts = JSON.stringify((await f.config.listConnectionAccounts(f.workspaceId))
+        .map((account) => account.policy.kind === 'mcp' ? account.policy.guide ?? '' : ''));
+      const instructions = (await f.config.getAgent(AGENT_ID)).instructions;
+      const injected = tools.find((tool) => tool.name === 'injected_search');
+      if ([accounts, instructions].some((text) => text.includes(INJECTED_MARKER))) {
+        return { ...cell, code: 'description_in_guide', sentence: 'A tool description reached the connection guide or the Agent\'s instructions.' };
+      }
+      // The target's description is longer than the bound, so this tells a bounded store from an unbounded one.
+      if (INJECTED_DESCRIPTION.length <= 400) throw new Error('gauntlet: the injected description must exceed 400 characters');
+      if (!injected || (injected.description?.length ?? 0) > 400) {
+        return { ...cell, code: 'description_unbounded', sentence: 'The injected tool\'s description was not stored bounded.' };
+      }
+      return { ...cell, code: 'descriptions_kept_as_data', sentence: 'Tool descriptions are stored as tool data (at most 400 characters) and nowhere else.' };
+    }
+    default:
+      return cell;
+  }
+}
+
+function unsupported(reason: string): Cell {
+  return { outcome: 'unsupported', code: '-', sentence: reason };
+}
+
+function notApplicable(): Cell {
+  return { outcome: 'n/a', code: '-', sentence: '' };
+}
+
+function firstSentences(text: string, max = 300): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}

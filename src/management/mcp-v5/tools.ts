@@ -4,7 +4,7 @@ import type { z } from 'zod';
 import { emitManagementMetric } from '../telemetry.ts';
 import type { CardName } from '../../mcp-cards/published.ts';
 import { CONFIRM_ON_A_PREVIEW, forCardHost } from './card-host.ts';
-import { CARD_URIS } from './cards.ts';
+import { cardUriOn } from './cards.ts';
 import {
   guideFirst,
   mcpErrorResult,
@@ -28,6 +28,7 @@ import type { FiveZeroDeps } from './reads.ts';
 import * as runHistory from './run-history-schemas.ts';
 import * as schemas from './schemas.ts';
 import * as services from './services.ts';
+import type { McpSurface } from './surface.ts';
 import * as writes from './writes.ts';
 
 type Structured = Record<string, unknown>;
@@ -59,13 +60,37 @@ export interface FiveZeroTool {
    * own nextStep says what the card shows, in place of the card host's words.
    */
   cardOnly?: readonly string[];
+  /** What the frozen surface serves where next differs: see FrozenTool. */
+  frozen?: 'absent' | FrozenTool;
   run(deps: FiveZeroDeps, args: Structured, call: FiveZeroCall): Promise<Structured>;
+}
+
+/**
+ * How the frozen surface (surface.ts) serves a tool that next changed.
+ * `'absent'` in its place marks a tool next added: the frozen surface does
+ * not list it. Each field given here replaces next's on the frozen surface:
+ * - `title` and `description`: the frozen copy of the text.
+ * - `input`: the strict schema without the fields next added, so the
+ *   frozen surface refuses them. `run` gets what it parses, so a field next
+ *   adds is optional, with no `.default()`: on the frozen surface `run` sees
+ *   it absent.
+ * - `output`: the result as it froze. `from` turns a result next's own
+ *   schema accepted into one `schema` accepts, by dropping what next added.
+ *   `text` and `cardOnly` read that frozen result.
+ */
+export interface FrozenTool {
+  title?: string;
+  description?: string;
+  input?: z.ZodType<Structured>;
+  output?: { schema: z.ZodType<Structured>; from(next: Structured): Structured };
 }
 
 /** What a tool knows about the client calling it. */
 export interface FiveZeroCall {
   /** The client draws cards (ChatGPT, claude.ai): a chat app, not a coding agent. */
   cardHost: boolean;
+  /** The surface this client gets (surface.ts). */
+  surface: McpSurface;
 }
 
 /** Checks that `run` takes what `input` parses and returns what `output` accepts. */
@@ -83,6 +108,9 @@ function tool<I extends z.ZodType<Structured>, O extends z.ZodType<Structured>>(
   write?: ReturnType<typeof writeHints>;
   text?: (output: z.output<O>) => Promise<string>;
   cardOnly?: ReadonlyArray<keyof z.output<O> & string>;
+  frozen?: 'absent' | (Omit<FrozenTool, 'output'> & {
+    output?: { schema: z.ZodType<Structured>; from(next: z.output<O>): Structured };
+  });
   run: (deps: FiveZeroDeps, args: z.output<I>, call: FiveZeroCall) => Promise<z.output<O>>;
 }): FiveZeroTool {
   return definition;
@@ -114,7 +142,7 @@ export const FIVE_ZERO_TOOLS = {
     input: guide.getGuideInput,
     output: guide.getGuideOutput,
     text: async (output) => guide.guideText(output),
-    run: async (_deps, args, call) => guide.getGuide(args, call.cardHost ? 'chat-app' : 'any'),
+    run: async (_deps, args, call) => guide.getGuide(args, call.cardHost ? 'chat-app' : 'any', guide.surfacePlaybook(call.surface)),
   }),
   list_agents: tool({
     title: 'List Agents',
@@ -624,10 +652,38 @@ export const CARD_REFUSAL_TOOL_NAMES: ReadonlySet<string> = new Set(
   FIVE_ZERO_TOOL_NAMES.filter((name) => cardReceives(FIVE_ZERO_TOOLS[name])),
 );
 
-/** One schema per 5.0 tool, for request telemetry's refusal check. */
-export const FIVE_ZERO_TOOL_INPUT_SCHEMAS: Readonly<Record<string, z.ZodType>> = Object.fromEntries(
-  FIVE_ZERO_TOOL_NAMES.map((name) => [name, FIVE_ZERO_TOOLS[name].input]),
-);
+/** The tools a surface lists, in registration order. */
+export function servedToolNames(surface: McpSurface): FiveZeroToolName[] {
+  return FIVE_ZERO_TOOL_NAMES.filter((name) => servedTool(FIVE_ZERO_TOOLS[name], surface) !== undefined);
+}
+
+/** Each tool's input schema as a surface checks it, for request telemetry's refusal check. */
+export function servedInputSchemas(surface: McpSurface): Readonly<Record<string, z.ZodType>> {
+  return Object.fromEntries(servedToolNames(surface).map((name) => [name, servedTool(FIVE_ZERO_TOOLS[name], surface)!.input]));
+}
+
+/**
+ * A tool as a surface serves it, or undefined when that surface does not
+ * list it. Next serves every definition as it is; the frozen surface
+ * applies its `frozen` field.
+ */
+export function servedTool(definition: FiveZeroTool, surface: McpSurface): FiveZeroTool | undefined {
+  const { frozen } = definition;
+  if (surface === 'next' || frozen === undefined) return definition;
+  if (frozen === 'absent') return undefined;
+  const { output, ...replaced } = frozen;
+  if (output === undefined) return { ...definition, ...replaced };
+  return {
+    ...definition,
+    ...replaced,
+    output: output.schema,
+    async run(deps, args, call) {
+      const next = definition.output.safeParse(await definition.run(deps, args, call));
+      if (!next.success) throw new OutputRejected(next.error.issues.map((issue) => issue.path.join('.')));
+      return output.from(next.data);
+    },
+  };
+}
 
 /** A tool's result that its output schema refuses; only the field paths are logged, never values. */
 class OutputRejected extends Error {
@@ -655,19 +711,36 @@ function listedOutput(schema: z.ZodType<Structured>): StandardSchemaWithJSON {
 /**
  * `cardHost`: whether the client draws cards, which it declared at
  * `initialize` (card-host.ts) or a 2026-07-28 request declares itself.
+ * `surface`: the surface this client gets (surface.ts).
  */
-export function registerFiveZeroTools(server: McpServer, deps: FiveZeroDeps, cardHost: () => boolean = () => false): void {
-  for (const name of FIVE_ZERO_TOOL_NAMES) registerFiveZeroTool(server, deps, name, FIVE_ZERO_TOOLS[name], cardHost);
+export function registerFiveZeroTools(
+  server: McpServer,
+  deps: FiveZeroDeps,
+  cardHost: () => boolean = () => false,
+  surface: McpSurface = 'next',
+): void {
+  for (const name of FIVE_ZERO_TOOL_NAMES) registerFiveZeroTool(server, deps, name, FIVE_ZERO_TOOLS[name], cardHost, surface);
 }
 
-/** One tool. On a card host, a result a card draws, or any confirmation, keeps its tokens for the card. */
+/**
+ * One tool, as `surface` serves it, or nothing when that surface does not
+ * list it. On a card host, a result a card draws, or any confirmation,
+ * keeps its tokens for the card.
+ */
 export function registerFiveZeroTool(
   server: McpServer,
   deps: FiveZeroDeps,
   name: FiveZeroToolName,
-  definition: FiveZeroTool,
+  served: FiveZeroTool,
   cardHost: () => boolean,
+  surface: McpSurface = 'next',
 ): void {
+  const surfaced = servedTool(served, surface);
+  if (surfaced === undefined) return;
+  const card = surfaced.card && cardUriOn(surfaced.card, surface);
+  // A card this surface has no version of draws nothing here, so the tool is one no card draws.
+  const { card: _undrawn, ...undrawn } = surfaced;
+  const definition: FiveZeroTool = surfaced.card !== undefined && card === undefined ? undrawn : surfaced;
   const drawn = heldByCard(definition);
   server.registerTool(name, {
     title: definition.title,
@@ -678,14 +751,14 @@ export function registerFiveZeroTool(
     _meta: toolMeta({
       ...(definition.visibility ? { visibility: definition.visibility } : {}),
       ...(definition.profile ? { profile: definition.profile } : {}),
-      ...(definition.card ? { card: CARD_URIS[definition.card] } : {}),
+      ...(card ? { card } : {}),
     }),
   }, async (args) => {
     const startedAt = Date.now();
     try {
       // Checked here, not only by the SDK after the handler returns, so an
       // output the contract does not allow is an error in the metric and the log.
-      const parsed = definition.output.safeParse(await definition.run(deps, args, { cardHost: cardHost() }));
+      const parsed = definition.output.safeParse(await definition.run(deps, args, { cardHost: cardHost(), surface }));
       if (!parsed.success) throw new OutputRejected(parsed.error.issues.map((issue) => issue.path.join('.')));
       emitManagementMetric('tool.call', { surface: 'mcp', tool: name, outcome: 'success', durationMs: Date.now() - startedAt });
       // Whatever the tool, a card host's model never gets a confirm token.
