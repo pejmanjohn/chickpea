@@ -107,7 +107,8 @@ export async function readMcpHttpAnswer(
   } catch {
     return answer;
   } finally {
-    await reader.cancel().catch(() => undefined);
+    // Not awaited: a copy's cancel settles only once the original is read or cancelled too.
+    void reader.cancel().catch(() => undefined);
   }
   let code: unknown;
   try {

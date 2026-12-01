@@ -288,7 +288,11 @@ class Probe {
     const fetch: typeof globalThis.fetch = async (request, init) => {
       const response = await guarded(request, init);
       const method = init?.method ?? (request instanceof Request ? request.method : 'GET');
-      if (!response.ok && method === 'POST' && !seen.failed) seen.failed = await readMcpHttpAnswer(response);
+      if (!response.ok && method === 'POST' && !seen.failed) {
+        // The headers first, so a body that stalls still leaves them.
+        seen.failed = mcpHttpAnswer(response);
+        seen.failed = await readMcpHttpAnswer(response);
+      }
       return byteLimited(response, MAX_MCP_ANSWER_BYTES);
     };
     const transport = new sdk.StreamableHTTPClientTransport(new URL(this.url), { fetch });

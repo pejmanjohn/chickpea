@@ -1609,6 +1609,16 @@ test('additional properties widen to every refused patternProperties schema, and
   assert.deepEqual(await listed({ type: 'object', patternProperties: refused, additionalProperties: { type: 'boolean' } }), {
     type: 'object', additionalProperties: { anyOf: [{ type: 'boolean' }, { type: 'string' }, { type: 'number' }] },
   });
+  // Draft 7 `dependencies` holds subschemas or lists of names; `contentSchema` holds one subschema.
+  assert.deepEqual(await listed({
+    type: 'object',
+    properties: { body: { type: 'string', contentSchema: { type: 'string', pattern: REFUSED } } },
+    dependencies: { a: { properties: { b: { type: 'string', pattern: REFUSED } } }, c: ['d'] },
+  }), {
+    type: 'object',
+    properties: { body: { type: 'string', contentSchema: { type: 'string' } } },
+    dependencies: { a: { properties: { b: { type: 'string' } } }, c: ['d'] },
+  });
   assert.deepEqual(await listed({ type: 'object', patternProperties: refused }), { type: 'object' });
   assert.deepEqual(await listed({ type: 'object', patternProperties: refused, additionalProperties: true }), {
     type: 'object', additionalProperties: true,

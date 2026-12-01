@@ -272,10 +272,11 @@ export function openAiPatternRefusal(pattern: string): string | undefined {
 /** JSON Schema keywords that hold one subschema, a list of them, or subschemas by name. */
 const ONE_SUBSCHEMA = [
   'additionalProperties', 'additionalItems', 'contains', 'propertyNames', 'not', 'if', 'then', 'else',
-  'unevaluatedProperties', 'unevaluatedItems',
+  'unevaluatedProperties', 'unevaluatedItems', 'contentSchema',
 ] as const;
 const SUBSCHEMA_LISTS = ['allOf', 'anyOf', 'oneOf', 'prefixItems'] as const;
-const SUBSCHEMA_MAPS = ['properties', 'dependentSchemas', '$defs', 'definitions'] as const;
+/** `dependencies` (draft 7) maps a name to a subschema or to a list of names, which passes as it is. */
+const SUBSCHEMA_MAPS = ['properties', 'dependentSchemas', 'dependencies', '$defs', 'definitions'] as const;
 /** Deeper than any real tool schema; past it a schema is passed on as listed. */
 const MAX_PATTERN_WALK_DEPTH = 64;
 const MAX_LOGGED_FIELDS = 20;

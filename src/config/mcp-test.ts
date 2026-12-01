@@ -10,6 +10,7 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 
 import {
   McpBlockedUrlError,
+  mcpHttpAnswer,
   noteMcpDiscoveryEvidence,
   readMcpHttpAnswer,
   type McpDiscoveryEvidence,
@@ -141,7 +142,11 @@ async function discoverProtocolTools(
   let failedAnswer: McpHttpAnswer | undefined;
   const fetch: typeof globalThis.fetch = async (request, init) => {
     const response = await guardedFetch(request, init);
-    if (!response.ok) failedAnswer = await readMcpHttpAnswer(response, input.headers);
+    if (!response.ok) {
+      // The headers first, so a body that stalls still leaves them.
+      failedAnswer = mcpHttpAnswer(response, input.headers);
+      failedAnswer = await readMcpHttpAnswer(response, input.headers);
+    }
     return response;
   };
   const options = { requestInit: { headers: input.headers }, fetch };

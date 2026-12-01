@@ -111,6 +111,35 @@ test('a 400 with any other JSON-RPC error, or with no JSON, reads as before', as
   }
 });
 
+test('a 400 JSON answer longer than the bound, or one that stalls, never holds the answer back', async () => {
+  const within = <T>(work: Promise<T>) => Promise.race([
+    work, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the answer was held back')), 2_000).unref()),
+  ]);
+  const json = { status: 400, headers: { 'content-type': 'application/json' } };
+  // One chunk past the bound: the copy stops, and the client still reads all of it.
+  const long = JSON.stringify({ jsonrpc: '2.0', id: 0, error: { code: -32600, message: 'x'.repeat(20_000) } });
+  const response = new Response(long, json);
+  assert.equal((await within(readMcpHttpAnswer(response))).status, 400);
+  assert.equal(await response.text(), long);
+  // Many chunks past the bound, never ending: only the first few are read.
+  let chunks = 0;
+  const endless = new Response(new ReadableStream<Uint8Array>({
+    pull(controller) {
+      chunks += 1;
+      controller.enqueue(new TextEncoder().encode(' '.repeat(1_024)));
+    },
+  }), json);
+  assert.deepEqual(await within(readMcpHttpAnswer(endless)), { status: 400 });
+  assert.ok(chunks < 16, `read ${chunks} chunks`);
+  await endless.body!.cancel();
+  // Discovery of such a server fails as before, not on a timeout.
+  const error = await within(discoverMcpTools(
+    { id: 'long', url: `${ORIGIN}/mcp`, transport: 'streamable-http', headers: {} }, undefined,
+    (options) => createMcpGuardedFetch({ ...options, cloudflare: true, fetch: async () => new Response(long, json) }),
+  ).then(() => undefined, (failure: unknown) => failure));
+  assert.equal(safeMcpFailureText(error), 'Could not connect to this MCP server. Check the URL.');
+});
+
 test('the version error as a JSON-RPC error the client threw reads the same', () => {
   const error = Object.assign(new Error('MCP error -32022: Unsupported protocol version'), { name: 'McpError', code: -32022 });
   assert.equal(safeMcpFailureText(error), SENTENCE);
