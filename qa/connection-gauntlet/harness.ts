@@ -16,7 +16,7 @@ import type { McpAuthenticatedPrincipal } from '../../src/auth/mcp-oauth-routes.
 import type { AuthPrincipal } from '../../src/auth/types.ts';
 import { discoverMcpTools } from '../../src/config/mcp-test.ts';
 import { inspectConnectionUrl } from '../../src/connections/inspect.ts';
-import { startMcpOAuthAuthorization } from '../../src/config/mcp-oauth.ts';
+import { completeMcpOAuthAuthorization, resolveMcpOAuthAccessToken, startMcpOAuthAuthorization } from '../../src/config/mcp-oauth.ts';
 import { createMcpGuardedFetch, type McpGuardedFetchOptions } from '../../src/config/mcp-url.ts';
 import {
   discoverOpenMcpServer,
@@ -61,6 +61,12 @@ export const discoverOnWorkers: typeof discoverMcpTools = (input) =>
 export const startOAuthOnWorkers: typeof startMcpOAuthAuthorization = (input, dependencies) =>
   startMcpOAuthAuthorization(input, { ...dependencies, fetchFn: (request, init) => globalThis.fetch(request, init) });
 
+/** The code exchange after a sign-in, and the token it stored, likewise. */
+const completeOAuthOnWorkers: typeof completeMcpOAuthAuthorization = (input, dependencies) =>
+  completeMcpOAuthAuthorization(input, { ...dependencies, fetchFn: (request, init) => globalThis.fetch(request, init) });
+const resolveOAuthOnWorkers: typeof resolveMcpOAuthAccessToken = (input, dependencies) =>
+  resolveMcpOAuthAccessToken(input, { ...dependencies, fetchFn: (request, init) => globalThis.fetch(request, init) });
+
 /** Run with the platform fetch routed to the in-process target; a live target uses the real network. */
 export async function withTargetNetwork<T>(target: GauntletTarget, run: () => Promise<T>): Promise<T> {
   if (TARGET_IS_LIVE) return run();
@@ -87,6 +93,8 @@ export type DoorFixture = Awaited<ReturnType<typeof createDoorFixture>>;
 export async function createDoorFixture(suffix: string) {
   const f = await createManagementAdapterFixture(`gauntlet-${suffix}`, ({ config, settings }) => ({
     setupBaseUrl: CHICKPEA_ORIGIN,
+    // As the live service has it, for what a connection keeps in settings, such as an OAuth app's client ID.
+    settings,
     discoverMcpServer: (server) => discoverOpenMcpServer({ server, createGuardedFetch: workersGuardedFetch }),
     saveConnectionKey: (input) => saveManagedConnectionKey({
       ...input, config, settings, connectionCheck: { cloudflare: true, discoverMcp: discoverOnWorkers },
@@ -205,6 +213,8 @@ export async function createDoorFixture(suffix: string) {
     discoverMcp: discoverOnWorkers,
     identifyMcp: async () => undefined as never,
     startMcpOAuth: startOAuthOnWorkers,
+    completeMcpOAuth: completeOAuthOnWorkers,
+    resolveMcpOAuthToken: resolveOAuthOnWorkers,
   });
 
   /** The owner's Approve click on a held change, as the Slack host applies it. */
@@ -250,8 +260,11 @@ export interface McpToolResult {
 
 /** What the person met on the setup page. */
 export interface SetupPageResult {
-  /** Saved, saved but not in use (its check did not answer 2xx), refused on the page, or handed to a sign-in. */
-  kind: 'saved' | 'pending' | 'refused' | 'sign_in';
+  /**
+   * Saved, saved but not in use (its check did not answer 2xx), refused on
+   * the page, handed to a sign-in, or signed in and connected.
+   */
+  kind: 'saved' | 'pending' | 'refused' | 'sign_in' | 'connected';
   /** The check the page reported for a saved key, from its redirect. */
   check?: string;
   /** The setup's stored failure code. */
@@ -259,6 +272,12 @@ export interface SetupPageResult {
   /** Where the sign-in went. */
   authorizationUrl?: URL;
   sentence: string;
+}
+
+/** An OAuth app the person registered with the service: what they type on the setup page. */
+export interface OAuthAppEntry {
+  clientId: string;
+  clientSecret: string;
 }
 
 /**
@@ -304,6 +323,61 @@ export async function useSetupLink(
   // src/management/setup-routes.ts KEY_SAVED_NOT_IN_USE: the key is saved, and the page says why it isn't in use.
   const pending = html.includes('Chickpea saved this key, but it isn&#39;t in use yet.');
   return { kind: pending ? 'pending' : 'refused', ...(failureCode ? { failureCode } : {}), sentence: pageSentence(html) };
+}
+
+/**
+ * A sign-in with the person's OAuth app, as they meet it: the page asks for
+ * the app at once, or after Continue when the server turns out to need one.
+ * They copy the client ID and secret from where they registered the app,
+ * keep the authorization server the page shows, and continue. The provider
+ * sends them back to Chickpea's callback with a code.
+ */
+export async function signInWithOAuthApp(f: DoorFixture, link: string, app: OAuthAppEntry): Promise<SetupPageResult> {
+  const url = new URL(link);
+  const setupId = decodeURIComponent(url.pathname.split('/')[2] ?? '');
+  const setup = await f.management.getSetup(setupId);
+  if (!setup) throw new Error(`gauntlet: no setup ${setupId}`);
+  const pageApp = f.setupPage(setup.createdAt);
+  const claimed = await pageApp.request(`${CHICKPEA_ORIGIN}/setup/${setupId}/exchange`, {
+    method: 'POST',
+    headers: { origin: CHICKPEA_ORIGIN, 'content-type': 'application/json' },
+    body: JSON.stringify({ capability: url.hash.slice('#setup='.length) }),
+  });
+  if (claimed.status !== 200) throw new Error(`gauntlet: setup claim ${claimed.status}: ${await claimed.text()}`);
+  const cookie = claimed.headers.get('set-cookie') ?? '';
+  const post = (form: Record<string, string>) => pageApp.request(`${CHICKPEA_ORIGIN}/setup/${setupId}/authorize`, {
+    method: 'POST',
+    headers: { origin: CHICKPEA_ORIGIN, cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(form).toString(),
+  });
+  const refused = async (html: string): Promise<SetupPageResult> => {
+    const failureCode = (await f.management.getSetup(setupId))?.failureCode ?? undefined;
+    return { kind: 'refused', ...(failureCode ? { failureCode } : {}), sentence: pageSentence(html) };
+  };
+  let html = await (await pageApp.request(`${CHICKPEA_ORIGIN}/setup/${setupId}`, { headers: { cookie } })).text();
+  if (!html.includes('name="clientId"')) html = await (await post({})).text();
+  if (!html.includes('name="clientId"')) return refused(html);
+  const issuer = /name="issuer" value="([^"]*)"/.exec(html)?.[1]?.replaceAll('&amp;', '&');
+  const posted = await post({ clientId: app.clientId, clientSecret: app.clientSecret, ...(issuer ? { issuer } : {}) });
+  const departure = await posted.text();
+  const authorization = /href="(https:[^"]+)"/.exec(departure.replaceAll('&amp;', '&'))?.[1];
+  if (posted.status !== 200 || !authorization) return refused(departure);
+  const authorizationUrl = new URL(authorization);
+  // The provider: the person signs in and it redirects back with a code.
+  const signedIn = await globalThis.fetch(authorizationUrl, { redirect: 'manual' });
+  const callback = signedIn.headers.get('location');
+  if (signedIn.status !== 302 || !callback) {
+    return { kind: 'refused', authorizationUrl, sentence: `(The provider answered ${signedIn.status}: ${firstLine(await signedIn.text())})` };
+  }
+  const returned = await pageApp.request(callback, { headers: { cookie } });
+  const landing = new URL(returned.headers.get('location') ?? '', CHICKPEA_ORIGIN);
+  const page = await (await pageApp.request(landing.href, { headers: { cookie } })).text();
+  if (returned.status !== 303 || landing.searchParams.has('status')) return { ...await refused(page), authorizationUrl };
+  return { kind: 'connected', authorizationUrl, sentence: pageSentence(page) };
+}
+
+function firstLine(text: string): string {
+  return text.split('\n')[0]?.slice(0, 200) ?? '';
 }
 
 /** The sentence a page shows: its error line, or its heading and first paragraph. */

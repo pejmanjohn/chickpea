@@ -176,8 +176,8 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'mcp-oauth-preregistered', title: 'MCP, OAuth needing a pre-registered client', kind: 'mcp', path: '/mcp/oauth-preregistered', transport: 'streamable-http',
     auth: { kind: 'sign_in_client', clientId: GAUNTLET.clientId, clientSecret: GAUNTLET.clientSecret },
-    expected: { outcome: 'sign_in_ready', code: 'preregistered', why: 'The person enters their own client ID and secret on Chickpea\'s page, then signs in.' },
-    today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
+    expected: { outcome: 'connected', code: 'preregistered', why: 'The person enters their own app\'s client ID and secret on Chickpea\'s page, signs in, and the server\'s tools are listed.' },
+    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-oauth-legacy', title: 'MCP, OAuth on an older server (RFC 8414 at the origin only)', kind: 'mcp', path: '/mcp/oauth-legacy', transport: 'streamable-http',

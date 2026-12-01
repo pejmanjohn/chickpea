@@ -35,6 +35,7 @@ import {
   AGENT_ID,
   CHICKPEA_ORIGIN,
   discoverOnWorkers,
+  signInWithOAuthApp,
   startOAuthOnWorkers,
   TARGET_HOST,
   TARGET_ORIGIN,
@@ -42,6 +43,7 @@ import {
   workersGuardedFetch,
   type DoorFixture,
   type McpToolResult,
+  type OAuthAppEntry,
   type SetupPageResult,
 } from './harness.ts';
 import { pastedKey } from './pasted-key.ts';
@@ -109,8 +111,9 @@ async function adminDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
       case 'header':
         return unsupported('Admin\'s custom MCP form has no header field; only OAuth, Bearer token or None (assets/admin-ui/admin.js).');
       case 'sign_in':
-      case 'sign_in_client':
         return engineSignIn(f, url);
+      case 'sign_in_client':
+        return unsupported('Admin\'s custom MCP form takes no OAuth app; a setup link does (src/management/setup-routes.ts).');
       case 'none':
       case 'bearer': {
         // Admin's "Test connection" lists tools before anything is saved.
@@ -189,9 +192,10 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
     const setup = await slackRequestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId: CONNECTION_ID });
     if ('outcome' in setup) return setup;
     if (auth.kind === 'sign_in' || auth.kind === 'sign_in_client') {
-      return setup.url
-        ? fromSetupPage(await useSetupLink(f, setup.url, 'sign_in'))
-        : { outcome: 'refused', code: 'no_setup_link', sentence: 'request_setup gave no sign-in link.' };
+      if (!setup.url) return { outcome: 'refused', code: 'no_setup_link', sentence: 'request_setup gave no sign-in link.' };
+      return fromSetupPage(auth.kind === 'sign_in_client'
+        ? await signInWithOAuthApp(f, setup.url, auth)
+        : await useSetupLink(f, setup.url, 'sign_in'));
     }
     // A key goes through Slack's Add key form, never a link.
     return fromSlackForm(await f.slackFormKey(setup.setupOperationId, auth.key));
@@ -321,9 +325,12 @@ async function mcpDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext):
     if (scenario.transport !== 'streamable-http') custom.mcpTransport = scenario.transport;
     if (auth.kind === 'none') custom.auth = 'none';
     if (auth.kind === 'sign_in' || auth.kind === 'sign_in_client') custom.auth = 'sign_in';
+    // The coding agent passes the app's client ID the person gave it; the secret goes only on the page.
+    if (auth.kind === 'sign_in_client') custom.oauthClientId = auth.clientId;
     if (auth.kind === 'header') custom.headerName = auth.header;
     const key = auth.kind === 'bearer' || auth.kind === 'header' ? auth.key : undefined;
-    return connectAtMcpDoor(f, { custom }, key === undefined ? 'sign_in' : (link) => keyFields(f, link, key));
+    return connectAtMcpDoor(f, { custom }, auth.kind === 'sign_in_client' ? { oauthApp: auth }
+      : key === undefined ? 'sign_in' : (link) => keyFields(f, link, key));
   }
   const { auth } = scenario;
   const custom: Record<string, unknown> = {
@@ -350,7 +357,7 @@ async function compatAtMcpDoor(scenario: CompatScenario, { f }: DoorContext): Pr
 async function connectAtMcpDoor(
   f: DoorFixture,
   args: Record<string, unknown>,
-  finish: 'sign_in' | ((link: string) => Promise<Record<string, string>>),
+  finish: 'sign_in' | { oauthApp: OAuthAppEntry } | ((link: string) => Promise<Record<string, string>>),
 ): Promise<Cell> {
   const agent = await mcpStructured(await f.mcpTool('get_agent', { agentId: AGENT_ID }));
   const result = await f.mcpTool('connect_service', {
@@ -365,7 +372,8 @@ async function connectAtMcpDoor(
   if (added.status !== 'needs_setup' || !link) {
     return { outcome: 'refused', code: String(added.status), sentence: String(added.summary ?? '') };
   }
-  const page = await useSetupLink(f, link, finish === 'sign_in' ? 'sign_in' : await finish(link));
+  const page = typeof finish === 'object' ? await signInWithOAuthApp(f, link, finish.oauthApp)
+    : await useSetupLink(f, link, finish === 'sign_in' ? 'sign_in' : await finish(link));
   const cell = fromSetupPage(page);
   if (cell.outcome === 'connected' || cell.outcome === 'saved_unverified') {
     // What the coding agent learns afterwards, when it checks the Agent as the guide says.
@@ -487,6 +495,8 @@ function fromSetupPage(page: SetupPageResult): Cell {
       return { outcome: 'saved_pending', code: page.failureCode ?? 'setup_failed', sentence: page.sentence };
     case 'sign_in':
       return { outcome: 'sign_in_ready', code: clientKind(page.authorizationUrl!), sentence: page.sentence };
+    case 'connected':
+      return { outcome: 'connected', code: clientKind(page.authorizationUrl!), sentence: page.sentence };
     case 'refused':
       return { outcome: 'refused', code: page.failureCode ?? 'setup_failed', sentence: page.sentence };
   }

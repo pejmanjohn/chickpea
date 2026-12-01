@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 12 | 8 | 6 | 27 | 0 | 8 |
-| slack | 43 | 3 | 8 | 5 | 0 | 2 |
-| mcp | 44 | 4 | 5 | 5 | 0 | 3 |
-| all | 99 | 15 | 19 | 37 | 0 | 13 |
+| admin | 12 | 8 | 5 | 28 | 0 | 8 |
+| slack | 44 | 3 | 7 | 5 | 0 | 2 |
+| mcp | 45 | 4 | 4 | 5 | 0 | 3 |
+| all | 101 | 15 | 16 | 38 | 0 | 13 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -26,9 +26,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-oauth-cimd | admin | pass | sign_in_ready | cimd | (Admin sends the person to https://gauntlet.chickpea-qa.example/oauth/cimd/authorize.) |
 | mcp-oauth-cimd | slack | pass | sign_in_ready | cimd | Continue to Gauntlet. Opening the secure sign-in page to finish connecting Gauntlet. |
 | mcp-oauth-cimd | mcp | pass | sign_in_ready | cimd | Continue to Gauntlet. Opening the secure sign-in page to finish connecting Gauntlet. |
-| mcp-oauth-preregistered | admin | fail | refused | oauth_unavailable | Gauntlet OAuth could not be prepared. Check that this install has a reachable callback URL, then try again. |
-| mcp-oauth-preregistered | slack | fail | refused | oauth_unavailable | Setup did not complete. Try again. |
-| mcp-oauth-preregistered | mcp | fail | refused | oauth_unavailable | Setup did not complete. Try again. [get_setup_status: status="failed", reason={"code":"oauth_unavailable","summary":"Chickpea couldn't start a sign-in with Gauntlet.","evidence":{"host":"gauntlet.chickpea-qa.example"},"nextStep":"Call inspect_connection with its URL: sign_in_needs_client means the service needs an OAuth app registered on its side, which Chickpea can't use yet. Otherwise the person can try again on the setup page they have open."}] |
+| mcp-oauth-preregistered | admin | unsupported | unsupported | - | Admin's custom MCP form takes no OAuth app; a setup link does (src/management/setup-routes.ts). |
+| mcp-oauth-preregistered | slack | pass | connected | preregistered | Connected. This setup is complete. You can close this window. |
+| mcp-oauth-preregistered | mcp | pass | connected | preregistered | Connected. This setup is complete. You can close this window. [check_agent: ok, "Answered and listed 2 tools."] |
 | mcp-oauth-legacy | admin | pass | sign_in_ready | dcr | (Admin sends the person to https://gauntlet.chickpea-qa.example/oauth/legacy/authorize.) |
 | mcp-oauth-legacy | slack | pass | sign_in_ready | dcr | Continue to Gauntlet. Opening the secure sign-in page to finish connecting Gauntlet. |
 | mcp-oauth-legacy | mcp | pass | sign_in_ready | dcr | Continue to Gauntlet. Opening the secure sign-in page to finish connecting Gauntlet. |

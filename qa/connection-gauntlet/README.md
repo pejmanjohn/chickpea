@@ -87,4 +87,4 @@ Keep the deployed URL, the account, and the removal command outside this reposit
 
 - The Admin door is engine level, so a change to Admin's routes or form doesn't show here unless `doors.ts` changes with it. Its `mcp-url-secret*` cells are stated, not measured: the runner saves nothing through Admin, and Admin's create route stores the URL it is given (`src/admin/routes.ts`, `POST /admin/api/agents/:id/connections`).
 - No door re-lists a connected MCP server's tools today. `mcp-drift` reports `no_relist` and shows what a re-key would grant.
-- `mcp-oauth-*` rows stop at the authorization redirect. The target can finish a sign-in (authorize redirects with a code, and the token endpoint answers), but the runner doesn't follow it yet.
+- `mcp-oauth-*` rows stop at the authorization redirect, except `mcp-oauth-preregistered`: there the person enters their app's client ID and secret where the page asks, and the runner follows the sign-in through the target's authorize and token endpoints, back to Chickpea's callback, to a connection with its tools listed (`signInWithOAuthApp` in `harness.ts`).
