@@ -2090,7 +2090,7 @@ function runAdminPageHarness(
       const agentId = decodeURIComponent(agentConnectionsMatch[1] as string);
       const body = JSON.parse(options?.body ?? '{}') as Record<string, unknown>;
       connectionAccountPosts.push({ agentId, body });
-      const keyNotInUse = body.api && body.credential ? harnessOptions.connectionAccountKeyNotInUse : undefined;
+      const keyNotInUse = (body.api || body.mcp) && body.credential ? harnessOptions.connectionAccountKeyNotInUse : undefined;
       const keyCheck = body.api && body.credential && !keyNotInUse
         ? harnessOptions.connectionAccountCheck ?? { kind: 'ok', status: 200 }
         : undefined;
@@ -22811,6 +22811,31 @@ test('a custom MCP server\'s key in a named header is tested and saved in that h
   assert.deepEqual([mcp.authMode, mcp.headerNames, mcp.credentialHeaderName, mcp.credentialValuePrefix],
     ['none', ['x-api-key'], 'x-api-key', 'Token ']);
   assert.equal(body?.credential, 'test-secret');
+});
+
+test('a custom MCP server whose key the save rule keeps unused names no address to check', async () => {
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: { attached: [] },
+    mcpTestResult: { ok: true, tools: [{ name: 'read_reports' }] },
+    connectionAccountKeyNotInUse: {
+      reason: 'key_rejected',
+      message: 'Chickpea saved this key, but it isn\'t in use yet. reports.example.test rejected this key.',
+    },
+  });
+  const { click, input, change } = await openNewConnection(harness);
+  change({ target: inputTarget({ 'data-action': 'connection-account-kind' }, 'mcp') });
+  change({ target: inputTarget({ 'data-action': 'connection-account-auth' }, 'bearer') });
+  input({ target: inputTarget({ 'data-action': 'connection-account-label' }, 'Reports') });
+  input({ target: inputTarget({ 'data-action': 'connection-account-url' }, 'https://reports.example.test/mcp') });
+  input({ target: inputTarget({ 'data-action': 'connection-account-credential' }, 'test-secret') });
+  chooseConnectionOwner(harness);
+  click({ target: actionTarget({ 'data-action': 'connection-account-create' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'connection-account-create' }) });
+  await flushAsync();
+  assert.ok(harness.app.innerHTML.includes(
+    'rejected this key. Choose Edit connection in its menu to change how the key is sent.</div>',
+  ), harness.app.innerHTML);
 });
 
 test('a custom REST API sends the address to check the person names, as a path on its host', async () => {

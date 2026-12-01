@@ -6848,7 +6848,7 @@
       var noticeCheck = form.preset && createdCheck === "path_not_found" ? "inconclusive" : createdCheck;
       if (createdKeyNotInUse) {
         // The save rule kept the key unused: the row says why, and Edit connection or Set up fixes it without a new connection.
-        state.agentConnections.actionError = label + ": " + createdKeyNotInUse + " Choose Edit connection in its menu to change how the key is sent or the address to check.";
+        state.agentConnections.actionError = label + ": " + createdKeyNotInUse + " Choose Edit connection in its menu to change how the key is sent" + (form.kind === "api" ? " or the address to check." : ".");
         render();
         return;
       }
