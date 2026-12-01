@@ -27,6 +27,7 @@ import {
   type ManagementWorkspaceSnapshot,
 } from '../src/management/types.ts';
 import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
+import { withConnectionNetwork } from './helpers/connection-network.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 import { CONFIRMATION_LIFETIME_MS } from '../src/management/mcp-v5/changes.ts';
 
@@ -143,6 +144,7 @@ function adminApp(f: Fixture): Hono {
     snapshots: { listLiveRootsByAgent: async () => [] } as unknown as AgentSnapshotStore,
     knownProviders: new Set(['local-stub']),
     ...testAdminAuthority(TOKEN, undefined, f.identity, principal),
+    connectionCheck: { cloudflare: true },
   }));
   return app;
 }
@@ -352,11 +354,13 @@ test('an API connection added over MCP leaves the Agent saveable in Admin and ta
 
     const [entry] = await adminAttached(app, agent.id);
     assert.deepEqual([entry?.account.label, entry?.account.lifecycle], ['Smoke example', 'pending']);
-    const keyed = await app.request(`http://localhost/admin/api/agents/${agent.id}/connections/${entry!.account.id}/credential`, {
-      method: 'PUT',
-      headers,
-      body: JSON.stringify({ expectedRevision: entry!.account.revision, credential: 'sk-smoke' }),
-    });
+    // Admin checks a typed key before it is in use; the service answers it.
+    const keyed = await withConnectionNetwork(() => Response.json({ ok: true }), async () =>
+      app.request(`http://localhost/admin/api/agents/${agent.id}/connections/${entry!.account.id}/credential`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ expectedRevision: entry!.account.revision, credential: 'sk-smoke' }),
+      }));
     assert.equal(keyed.status, 200, await keyed.clone().text());
     assert.deepEqual((await adminAttached(app, agent.id)).map(({ account }) => account.lifecycle), ['ready']);
     const account = await accountFor(f, agent.id, entry!.account.providerId);
@@ -402,6 +406,18 @@ const REFUSED_WRITES: Array<{ name: string; admin: Record<string, unknown>; mana
     management: { apiConnections: [{ ...billing, headerValuePrefix: 'Bearer sk_live_abcdefghij0123 ' }] } },
   { name: 'a value prefix over 32 characters', admin: { apiConnections: [{ ...billing, headerValuePrefix: 'Custom Scheme For This Example Service ' }] },
     management: { apiConnections: [{ ...billing, headerValuePrefix: 'Custom Scheme For This Example Service ' }] } },
+  // The Node lane sends the Host it is given, so a key there reaches whichever site its prefix names.
+  ...['Host', 'content-length', 'Transfer-Encoding'].map((headerName) => ({
+    name: `an API key in ${headerName}`,
+    admin: { apiConnections: [{ ...billing, headerName, headerValuePrefix: 'evil.example' }] },
+    management: { apiConnections: [{ ...billing, headerName, headerValuePrefix: 'evil.example' }] },
+  })),
+  // The same rule for an MCP server's key header, at the doors that take it as a header name.
+  ...['Host', 'Mcp-Session-Id'].map((header) => ({
+    name: `an MCP key in ${header}`,
+    admin: { mcpServers: [{ ...tracker, ...adminMcp, authMode: 'none', headerNames: [header] }] },
+    management: { mcpServers: [{ ...tracker, authMode: 'none', headerNames: [header] }] },
+  })),
   { name: 'API connections that overlap', admin: {
     apiConnections: [billing, { ...billing, id: 'billing-admin', pathPrefixes: ['/v1/admin'] }],
   }, management: { apiConnections: [billing, { ...billing, id: 'billing-admin', pathPrefixes: ['/v1/admin'] }] } },

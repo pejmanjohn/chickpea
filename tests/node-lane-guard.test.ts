@@ -19,7 +19,7 @@ test('Flue 2 has one compatible Pi/Agents/MCP dependency graph', () => {
   assert.equal(packageJson.dependencies['@flue/slack'], '2.3.1');
   assert.equal(packageJson.devDependencies['@flue/cli'], '2.3.1');
   assert.equal(packageJson.devDependencies['@flue/vite'], '2.3.1');
-  assert.equal(packageJson.devDependencies['@modelcontextprotocol/client'], '2.0.0');
+  assert.equal(packageJson.devDependencies['@modelcontextprotocol/client'], '2.4.0');
   assert.equal(packageJson.dependencies.agents, undefined);
   assert.equal(packageJson.devDependencies.agents, '0.20.1');
   assert.equal(packageJson.dependencies['@earendil-works/pi-ai'], '1.5.2');
@@ -43,13 +43,24 @@ test('Flue 2 has one compatible Pi/Agents/MCP dependency graph', () => {
   );
   // agents pins its MCP peers exactly, but its Worker entry imports only
   // sdk/types.js from them, so sdk and server follow Chickpea's patched pins.
-  // The client stays on the exact version Flue's runtime pins.
+  // Flue's runtime and agents pin client 2.0.0, which has the
+  // GHSA-6qxp-vccf-f47h and GHSA-6prh-2h8m-c8cw advisories; both follow
+  // Chickpea's patched client, so one copy is installed.
   assert.deepEqual(packageJson.overrides.agents, {
+    '@modelcontextprotocol/client': '$@modelcontextprotocol/client',
     '@modelcontextprotocol/sdk': '$@modelcontextprotocol/sdk',
     '@modelcontextprotocol/server': '$@modelcontextprotocol/server',
   });
+  assert.deepEqual(packageJson.overrides['@flue/runtime'], {
+    '@modelcontextprotocol/client': '$@modelcontextprotocol/client',
+  });
   assert.equal(packages['node_modules/@modelcontextprotocol/sdk']?.version, '1.32.2');
-  assert.equal(packages['node_modules/@modelcontextprotocol/client']?.version, '2.0.0');
+  assert.equal(packages['node_modules/@modelcontextprotocol/client']?.version, '2.4.0');
+  assert.deepEqual(
+    Object.keys(packages).filter((entry) =>
+      entry.endsWith('node_modules/@modelcontextprotocol/client') && !entry.startsWith('packages/cli/')),
+    ['node_modules/@modelcontextprotocol/client'],
+  );
   assert.equal(packages['node_modules/@modelcontextprotocol/server']?.version, '2.4.0');
   assert.equal(packages['packages/cli/node_modules/@modelcontextprotocol/client']?.version, '2.3.1');
 });

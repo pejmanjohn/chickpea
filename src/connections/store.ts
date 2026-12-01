@@ -306,7 +306,9 @@ export class ConnectionAccountService {
   /**
    * Replace a native account's label and policy for the Agent it belongs to.
    * A policy whose credential no longer applies loses its stored credential
-   * and OAuth tokens and waits for setup again.
+   * and OAuth tokens and waits for setup again. `promote`: the saved key
+   * answered 2xx under the new policy, so the account becomes ready and gets
+   * back the schedules its demotion paused.
    */
   async updateForAgent(input: {
     principal: AuthPrincipal;
@@ -317,8 +319,9 @@ export class ConnectionAccountService {
     policy: ConnectionAccountApiPolicy | ConnectionAccountMcpPolicy;
     identity?: McpConnectionIdentity;
     resetCredential: boolean;
+    promote?: boolean;
   }): Promise<ConnectionAccount> {
-    const { account } = await this.requireAgentOwnedAccount(input);
+    const { account, binding } = await this.requireAgentOwnedAccount(input);
     if (account.revision !== input.expectedRevision) {
       throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, account.revision);
     }
@@ -330,15 +333,23 @@ export class ConnectionAccountService {
       await deleteRevokedConnectionOAuthSettings(account, undefined, this.dependencies.settings);
     }
     const { identity: _identity, ...withoutIdentity } = account;
-    return this.dependencies.config.putConnectionAccount({
+    const promote = input.promote === true && !input.resetCredential;
+    const updated = await this.dependencies.config.putConnectionAccount({
       ...withoutIdentity,
       label: input.label,
       policy: input.policy,
       ...(input.identity ? { identity: input.identity } : {}),
-      lifecycle: !input.resetCredential
-        ? account.lifecycle
+      lifecycle: promote ? 'ready'
+        : !input.resetCredential ? account.lifecycle
         : nativeCredentialRequired(input.policy) ? 'pending' : 'ready',
     }, account.revision);
+    // Again: a key checked for the old destination may have landed meanwhile (checked-key-write.ts).
+    if (input.resetCredential) await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings);
+    if (promote && account.lifecycle !== 'ready') {
+      this.captureConnectionReady(account.lifecycle, updated, binding);
+      await resumeSchedulesForReadyAccount(this.dependencies.config, updated.id);
+    }
+    return updated;
   }
 
   /**

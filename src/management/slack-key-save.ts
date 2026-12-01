@@ -9,6 +9,7 @@ import {
   completeSetupWithReceipt,
   requireCurrentLegacySetupAuthority,
   safeFailureCode,
+  SetupKeyPendingError,
   SetupKeyRejectedError,
   SetupKeyUnconfirmedError,
   type ManagementSetupRoutesOptions,
@@ -16,9 +17,13 @@ import {
 } from './setup-routes.ts';
 import type { ManagementSetupRecord } from './types.ts';
 
-/** `kept`: the connection had a working key, and keeps it. */
+/**
+ * `kept`: the connection had a working key, and keeps it. `pending`: the
+ * connection had none, so the key is saved but unused until it works.
+ */
 export type SlackFormKeyOutcome =
   | { kind: 'saved'; check: SavedKeyCheck }
+  | { kind: 'pending'; host: string; reason: ConnectionReason }
   | { kind: 'rejected'; host: string; reason: ConnectionReason; kept: boolean }
   | { kind: 'unconfirmed'; host: string; check: Exclude<SavedKeyCheck, 'ok'>; reason: ConnectionReason; kept: boolean }
   | { kind: 'target_changed' }
@@ -58,6 +63,7 @@ export async function saveSlackFormKey(input: {
   try {
     result = await completeFormAction(setup, { [field]: input.key }, dependencies, input.options ?? {}, now());
   } catch (error) {
+    if (error instanceof SetupKeyPendingError) return { kind: 'pending', host: error.host, reason: error.reason };
     if (error instanceof SetupKeyRejectedError) {
       return { kind: 'rejected', host: error.host, reason: error.reason, kept: error.kept };
     }

@@ -158,6 +158,14 @@ async function storedSecret(settings: SqliteSettingsStore, account: ConnectionAc
   return settings.getSetting(connectionAccountSecretSettingKey(account.secretRefId));
 }
 
+/** Why the account's saved key isn't in use, by its reason code, or undefined when none is waiting. */
+async function pendingKeyCode(config: SqliteConfigStore, account: ConnectionAccount): Promise<string | undefined> {
+  const { policy } = await currentAccount(config, account);
+  return policy.kind === 'api' || policy.kind === 'mcp' ? policy.pendingKey?.code : undefined;
+}
+
+const SAVED_NOT_IN_USE = 'Chickpea saved this key, but it isn\'t in use yet.';
+
 function receiptAccountLabel(setup: ManagementSetupRecord | undefined): string | undefined {
   const receipt = setup?.receipt;
   return receipt && 'accountLabel' in receipt ? receipt.accountLabel : undefined;
@@ -1938,7 +1946,8 @@ async function claimedTasksSetup(suffix: string, path?: string) {
   return { ...f, setupId, cookie: await claimSetup(f.app, setupId) };
 }
 
-test('the setup page refuses a key the API rejects, saves nothing, and names the host', async () => {
+// U4c: a key whose check fails is saved unused beside its reason, so fixing the connection needs no new key.
+test('the setup page keeps a key the API rejects unused, names the host, and a working key on the same link replaces it', async () => {
   const f = await claimedTasksSetup('setup-key-rejected');
   try {
     const rejected = await withConnectionNetwork(
@@ -1953,10 +1962,11 @@ test('the setup page refuses a key the API rejects, saves nothing, and names the
     );
     assert.equal(rejected.status, 422);
     const html = await rejected.text();
-    assert.match(html, /api\.example\.com rejected this key/);
+    assert.match(html, /Chickpea saved this key, but it isn&#39;t in use yet\. api\.example\.com rejected this key/);
     assert.doesNotMatch(html, /sk-wrong/);
-    assert.equal(await storedSecret(f.settings, f.tasks), undefined);
-    assert.equal((await currentAccount(f.config, f.tasks)).lifecycle, 'pending');
+    assert.equal(await storedSecret(f.settings, f.tasks), 'sk-wrong');
+    assert.equal((await currentAccount(f.config, f.tasks)).lifecycle, 'pending', 'an Agent never sends a key that failed its check');
+    assert.equal(await pendingKeyCode(f.config, f.tasks), 'key_rejected');
     assert.equal((await f.management.getSetup(f.setupId))?.failureCode, 'key_rejected');
 
     const accepted = await withConnectionNetwork(() => Response.json({ data: [] }), async () =>
@@ -1965,12 +1975,13 @@ test('the setup page refuses a key the API rejects, saves nothing, and names the
     assert.equal(accepted.headers.get('location'), `/setup/${f.setupId}`);
     assert.equal(await storedSecret(f.settings, f.tasks), 'sk-right');
     assert.equal((await currentAccount(f.config, f.tasks)).lifecycle, 'ready');
+    assert.equal(await pendingKeyCode(f.config, f.tasks), undefined);
   } finally {
     f.close();
   }
 });
 
-test('the setup page shows where the key goes, and saves a key the API answers 403 for', async () => {
+test('the setup page shows where the key goes, and keeps a key the API answers 403 for unused beside its reason', async () => {
   const f = await claimedTasksSetup('setup-key-not-permitted');
   try {
     const summary = await (await f.app.request(`http://localhost/setup/${f.setupId}`, {
@@ -1984,56 +1995,58 @@ test('the setup page shows where the key goes, and saves a key the API answers 4
       () => Response.json({ category: 'MISSING_SCOPES' }, { status: 403 }),
       async () => postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-limited' }),
     );
-    assert.equal(saved.status, 303, await saved.clone().text());
-    assert.equal(saved.headers.get('location'), `/setup/${f.setupId}?check=not_permitted`);
+    assert.equal(saved.status, 422);
+    assert.match(setupErrorLine(await saved.text()), new RegExp(`^${SAVED_NOT_IN_USE} `));
     assert.equal(await storedSecret(f.settings, f.tasks), 'sk-limited');
-    assert.equal((await currentAccount(f.config, f.tasks)).lifecycle, 'ready');
-    const done = await (await f.app.request(`http://localhost${saved.headers.get('location')}`)).text();
-    assert.match(done, /<h1>Key saved<\/h1>/);
-    assert.match(done, /The API turned down Chickpea&#39;s check, which usually means the key works but is missing a permission\. Some requests may be refused until you add it\./);
-    assert.doesNotMatch(done, /accepted/);
+    assert.equal((await currentAccount(f.config, f.tasks)).lifecycle, 'pending');
+    assert.equal(await pendingKeyCode(f.config, f.tasks), 'not_permitted');
   } finally {
     f.close();
   }
 });
 
-test('a key the setup page saves where the API answers 404 is never called accepted', async () => {
+test('a key the setup page checks where the API answers 404 is saved, never called accepted, and not in use', async () => {
   const f = await claimedTasksSetup('setup-key-path-not-found');
   try {
     const saved = await withConnectionNetwork(
       () => new Response(null, { status: 404 }),
       async () => postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-unchecked' }),
     );
-    assert.equal(saved.status, 303, await saved.clone().text());
-    assert.equal(saved.headers.get('location'), `/setup/${f.setupId}?check=path_not_found`);
+    assert.equal(saved.status, 422);
+    const line = setupErrorLine(await saved.text());
+    assert.match(line, new RegExp(`^${SAVED_NOT_IN_USE} `));
+    assert.doesNotMatch(line, /accepted/);
     assert.equal(await storedSecret(f.settings, f.tasks), 'sk-unchecked', 'the person typed this key on purpose');
-    const done = await (await f.app.request(`http://localhost${saved.headers.get('location')}`)).text();
-    assert.match(done, /<h1>Key saved<\/h1>/);
-    assert.match(done, /Chickpea&#39;s check landed on an address this API doesn&#39;t serve, which says nothing about the key\. Ask your Agent in Slack to read something to test it\./);
-    assert.doesNotMatch(done, /accepted/);
+    assert.equal((await currentAccount(f.config, f.tasks)).lifecycle, 'pending');
+    assert.equal(await pendingKeyCode(f.config, f.tasks), 'path_not_found');
   } finally {
     f.close();
   }
 });
 
-test('a key saved while the API limits requests says how long to wait; a server error is told apart from no answer', async () => {
+// G0 and U1b: a 429 or 5xx saved the key as working, and get_setup_status read done with no reason.
+test('a key checked while the API limits requests is saved unused and says how long to wait; a server error is told apart', async () => {
   const f = await claimedTasksSetup('setup-key-rate-limited');
   try {
     const limited = await withConnectionNetwork(
       () => Response.json({ message: 'Slow down' }, { status: 429, headers: { 'retry-after': '120' } }),
       async () => postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-busy' }),
     );
-    assert.equal(limited.status, 303, await limited.clone().text());
-    assert.equal(limited.headers.get('location'), `/setup/${f.setupId}?check=rate_limited&wait=120`);
+    assert.equal(limited.status, 422);
+    assert.match(setupErrorLine(await limited.text()), new RegExp(`^${SAVED_NOT_IN_USE} .*Wait about 2 minutes, then try again\\.$`));
     assert.equal(await storedSecret(f.settings, f.tasks), 'sk-busy');
-    const done = await (await f.app.request(`http://localhost${limited.headers.get('location')}`)).text();
-    assert.match(done, /<h1>Key saved<\/h1><p>The API is limiting requests right now, so Chickpea couldn&#39;t finish its check\. Wait about 2 minutes before using it\. Your Agent can use it after that\. You can close this window\.<\/p>/);
-    const unsaid = await (await f.app.request(`http://localhost/setup/${f.setupId}?check=rate_limited&wait=<b>`)).text();
-    assert.match(unsaid, /Wait a minute before using it\./, 'a wait that is not a number of seconds is never shown');
-    const errored = await (await f.app.request(`http://localhost/setup/${f.setupId}?check=server_error`)).text();
-    assert.match(errored, /The API had an error on its side, so Chickpea couldn&#39;t finish its check\. Your Agent will use it on its next request\./);
-    const before = await (await f.app.request(`http://localhost/setup/${f.setupId}?check=unreachable`)).text();
-    assert.match(before, /Chickpea couldn&#39;t reach the API to check it\./, 'a page from before reasons still reads');
+    assert.equal((await currentAccount(f.config, f.tasks)).lifecycle, 'pending');
+    assert.equal(await pendingKeyCode(f.config, f.tasks), 'rate_limited');
+    assert.equal((await f.management.getSetup(f.setupId))?.failureCode, 'rate_limited');
+
+    const errored = await withConnectionNetwork(
+      () => Response.json({ message: 'Bad gateway' }, { status: 502 }),
+      async () => postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-busy-again' }),
+    );
+    assert.equal(errored.status, 422);
+    assert.match(setupErrorLine(await errored.text()), /had an error on its side/);
+    assert.equal(await storedSecret(f.settings, f.tasks), 'sk-busy-again', 'another key on the same link replaces the unused one');
+    assert.equal(await pendingKeyCode(f.config, f.tasks), 'server_error');
   } finally {
     f.close();
   }
@@ -2048,7 +2061,7 @@ test('a failed key setup page loaded again says why the key was refused, not tha
     );
     assert.equal(rejected.status, 422);
     const reloaded = await (await f.app.request(`http://localhost/setup/${f.setupId}`, { headers: { cookie: f.cookie } })).text();
-    assert.match(reloaded, /<p class="error">Tasks rejected this key\. Check that you copied the whole key, then try again\.<\/p>/);
+    assert.match(reloaded, /<p class="error">Chickpea saved this key, but it isn&#39;t in use yet\. Tasks rejected this key\. Check that you copied the whole key, then try again\.<\/p>/);
     assert.doesNotMatch(reloaded, /Setup did not complete/);
   } finally {
     f.close();
@@ -2139,9 +2152,10 @@ test('a link\'s read endpoint the API has nothing at is never stored, and never 
 
     await demoteConnectionAccount(f.config, await currentAccount(f.config, f.tasks));
     const saved = await mistyped('third', 'sk-third');
-    assert.equal(saved.response.headers.get('location'), `/setup/${saved.again}?check=path_not_found`,
-      'once the saved key stopped working, the person typed the key, so it is saved');
-    assert.equal(await storedSecret(f.settings, f.tasks), 'sk-third');
+    assert.equal(saved.response.status, 422);
+    assert.equal(await storedSecret(f.settings, f.tasks), 'sk-third',
+      'once the saved key stopped working, the person typed the key, so it is saved, unused beside its reason');
+    assert.equal(await pendingKeyCode(f.config, f.tasks), 'path_not_found');
     assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/tasks' }, 'the check that works stays');
   } finally {
     f.close();
@@ -2184,6 +2198,7 @@ test('a link\'s read endpoint that does not answer 2xx is stored only while the 
     await withConnectionNetwork(answers({ '/v1/me': 403 }), async () =>
       postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-first' }));
     assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/me' });
+    assert.equal(await pendingKeyCode(f.config, f.tasks), 'not_permitted');
 
     const proven = await relink('/v1/tasks');
     await withConnectionNetwork(answers({ '/v1/tasks': 200 }), async () =>
@@ -2202,9 +2217,13 @@ test('a link\'s read endpoint that does not answer 2xx is stored only while the 
       const link = await relink(path, '-demoted');
       const saved = await withConnectionNetwork(answers({ '/v1/tasks': 200, [path]: status }), async () =>
         postSetupForm(f.app, link.again, 'complete', link.cookie, { credential: `sk-${status}` }));
-      assert.equal(saved.status, 303, path);
-      assert.equal(await storedSecret(f.settings, f.tasks), `sk-${status}`, 'the person typed the key, so it is saved');
+      assert.equal(saved.status, 422, path);
+      assert.equal(await storedSecret(f.settings, f.tasks), `sk-${status}`, 'the person typed the key, so it is saved, unused');
       assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/tasks' }, `${path} (${status}) leaves the check that works`);
+      const restored = await relink('/v1/tasks', `-restored-${status}`);
+      await withConnectionNetwork(answers({ '/v1/tasks': 200 }), async () =>
+        postSetupForm(f.app, restored.again, 'complete', restored.cookie, { credential: 'sk-second' }));
+      assert.equal((await currentAccount(f.config, f.tasks)).lifecycle, 'ready');
     }
   } finally {
     f.close();
@@ -2306,17 +2325,59 @@ test('the page says the Agent is testing the key while another drain still holds
 test('a setup whose wake cannot run posts its plain notice, and the page closes the loop itself', async () => {
   const f = await slackTasksSetup('setup-wake-refused', 'refused');
   try {
-    const saved = await withConnectionNetwork(() => new Response(null, { status: 404 }), async () =>
+    const saved = await withConnectionNetwork(() => Response.json({ tasks: [] }), async () =>
       postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-wake-456' }));
     assert.equal(saved.status, 303, await saved.clone().text());
     assert.equal(f.woken.length, 1);
-    assert.match(f.woken[0]!.wake.note, /Chickpea's check got a 404 at the address it tried, which says nothing about the key\./);
+    assert.match(f.woken[0]!.wake.note, /Chickpea checked it with one request, and the service accepted it\./);
     assert.deepEqual(f.posted, ['✅ Tasks is now connected to Tasks helper.']);
     const done = await (await f.app.request(`http://localhost${saved.headers.get('location')}`, {
       headers: { cookie: f.cookie },
     })).text();
-    assert.match(done, /doesn&#39;t serve, which says nothing about the key\. Ask your Agent in Slack to read something to test it\./);
+    assert.match(done, /Chickpea checked it, and it works\. You can close this window\./);
     assert.doesNotMatch(done, /in Slack now/);
+  } finally {
+    f.close();
+  }
+});
+
+// Review round 1: a setup link from Slack that saves a key unused woke no one, so the Agent never learned why.
+test('a key a Slack setup link saves unused wakes the Agent that asked with the finding', async () => {
+  const f = await slackTasksSetup('setup-wake-pending', 'queued');
+  try {
+    const page = await withConnectionNetwork(() => Response.json({ message: 'Invalid token' }, { status: 401 }), async () =>
+      postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-wake-wrong' }));
+    assert.equal(page.status, 422);
+    assert.deepEqual(f.woken.map(({ setupOperationId }) => setupOperationId), [`${f.setupId}.pending`]);
+    const [request] = f.woken;
+    assert.deepEqual([request?.channelId, request?.threadTs, request?.wake.agentId], ['G1', '100.000100', f.agent.id]);
+    assert.match(request!.wake.note, /gave a key for Tasks on its setup page\. Chickpea checked it with one request to api\.example\.com and got HTTP 401: .* Chickpea saved the key, but it is not in use until a check of it works\./);
+    assert.match(request!.wake.note, /If the key itself is wrong, the setup page they have open takes another key\./);
+    assert.equal(request!.notice, 'api.example.com didn\'t accept the key for Tasks. Chickpea saved it, but it isn\'t in use until it works.');
+    assert.ok(!JSON.stringify(f.woken).includes('sk-wake-wrong'), 'the wake never holds the key');
+    assert.deepEqual(f.posted, [], 'no receipt: the setup did not finish');
+  } finally {
+    f.close();
+  }
+});
+
+// Review round 1: a connection that allows no read can't be checked, so its key waited unused for good.
+test('a key for a connection that allows no read is used as typed, and the page says it could not be checked', async () => {
+  const f = await claimedTasksSetup('setup-post-only');
+  try {
+    const current = await currentAccount(f.config, f.tasks);
+    await f.config.putConnectionAccount({ ...current, policy: { ...TASKS_POLICY, allowedMethods: ['POST'] } }, current.revision);
+    const saved = await withConnectionNetwork(() => Response.json({}), async (requests) => {
+      const response = await postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-post-only' });
+      assert.deepEqual(requests, [], 'nothing could be sent');
+      return response;
+    });
+    assert.equal(saved.status, 303, await saved.clone().text());
+    assert.equal(saved.headers.get('location'), `/setup/${f.setupId}?check=unchecked`);
+    assert.equal(await storedSecret(f.settings, f.tasks), 'sk-post-only');
+    assert.equal((await currentAccount(f.config, f.tasks)).lifecycle, 'ready');
+    const done = await (await f.app.request(`http://localhost${saved.headers.get('location')}`)).text();
+    assert.match(done, /<h1>Key saved<\/h1><p>This connection allows no reads, so Chickpea couldn&#39;t check the key\. Your Agent will use it on its next request\. You can close this window\.<\/p>/);
   } finally {
     f.close();
   }
@@ -2460,7 +2521,8 @@ test('a setup record without a check path still renders and checks the first pre
     assert.match(await page.text(), /<dt>Key sent only to<\/dt><dd>https:\/\/api\.example\.com\/v1<\/dd>/);
     const { response, sent } = await completeTasksSetup(f, 'sk-right');
     assert.deepEqual(sent, ['GET https://api.example.com/v1']);
-    assert.equal(response.headers.get('location'), `/setup/${f.setupId}?check=path_not_found`);
+    assert.equal(response.status, 422, 'the first prefix answers 404, so the key waits unused');
+    assert.equal(await pendingKeyCode(f.config, f.tasks), 'path_not_found');
   } finally {
     f.close();
   }
@@ -2499,7 +2561,8 @@ test('a stored check path outside the connection as it is now is never sent; the
     const setup = { app: f.app, setupId: stale.setupOperationId, cookie: await claimSetup(f.app, stale.setupOperationId) };
     const { response, sent } = await completeTasksSetup(setup, 'sk-right');
     assert.deepEqual(sent, ['GET https://api.example.com/v1']);
-    assert.equal(response.status, 303, await response.clone().text());
+    assert.equal(response.status, 422, 'the first prefix answers 404, so the key waits unused');
+    assert.equal(await pendingKeyCode(f.config, f.tasks), 'path_not_found');
   } finally {
     f.close();
   }
@@ -2510,7 +2573,9 @@ test('a check path that holds the typed key is never sent; the first prefix is c
   try {
     const { response, sent } = await completeTasksSetup(f, 'sk-typed');
     assert.deepEqual(sent, ['GET https://api.example.com/v1']);
-    assert.equal(response.status, 303, await response.clone().text());
+    assert.equal(response.status, 422, 'the first prefix answers 404, so the key waits unused');
+    const { policy } = await currentAccount(f.config, f.tasks);
+    assert.equal(policy.kind === 'api' ? policy.checkRequest : undefined, undefined, 'a path holding the key is never stored');
   } finally {
     f.close();
   }
@@ -2720,7 +2785,7 @@ test('an optional-key MCP connection that needs attention, its key gone, is read
   }
 });
 
-test('an MCP header setup the server rejects names the host and saves nothing', async () => {
+test('an MCP header setup the server rejects names the host and keeps the key unused', async () => {
   const identity = new SqliteIdentityStore(':memory:', { now: () => START });
   const owner = await createSlackOwner(identity, { now: START, suffix: 'mcp-header-rejected' });
   const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
@@ -2759,10 +2824,11 @@ test('an MCP header setup the server rejects names the host and saves nothing', 
     const rejected = await postSetupForm(app, setupId, 'complete', cookie, { 'header:X-Api-Key': 'wrong-key-123' });
     assert.equal(rejected.status, 422);
     const html = await rejected.text();
-    assert.match(html, /mcp\.tracker\.example rejected this key/);
+    assert.match(html, /Chickpea saved this key, but it isn&#39;t in use yet\. mcp\.tracker\.example rejected this key/);
     assert.doesNotMatch(html, /wrong-key-123/);
-    assert.equal(await storedSecret(settings, tracker), undefined);
+    assert.equal(await storedSecret(settings, tracker), 'wrong-key-123');
     assert.equal((await currentAccount(config, tracker)).lifecycle, 'pending');
+    assert.equal(await pendingKeyCode(config, tracker), 'key_rejected');
   } finally {
     identity.close();
     config.close();
@@ -2808,7 +2874,7 @@ async function trackerKeySetup(suffix: string, server: typeof fetch) {
   });
   const cookie = await claimSetup(app, setupId);
   return {
-    app, setupId, cookie, management, settings, tracker,
+    app, setupId, cookie, config, management, settings, tracker,
     close() {
       identity.close();
       config.close();
@@ -2849,7 +2915,7 @@ test('the MCP key page shows the one origin the key is sent to', async () => {
   }
 });
 
-test('an MCP server that wants a sign-in says so on the key page, stores why, and saves nothing', async () => {
+test('an MCP server that wants a sign-in says so on the key page, stores why, and keeps the key unused', async () => {
   const f = await trackerKeySetup('mcp-key-needs-sign-in', mcpServerAnswering(() => Response.json(
     { error: 'invalid_token', error_description: 'Missing or invalid access token' },
     {
@@ -2862,14 +2928,15 @@ test('an MCP server that wants a sign-in says so on the key page, stores why, an
     assert.equal(refused.status, 422);
     const html = await refused.text();
     assert.equal(setupErrorLine(html),
-      'mcp.tracker.example asked for a sign-in and didn\'t accept this key. ' +
+      `${SAVED_NOT_IN_USE} mcp.tracker.example asked for a sign-in and didn't accept this key. ` +
       'If this service also takes keys, check that you copied the whole key. ' +
       'Otherwise, ask the Agent or coding agent that sent this link to set it up with a sign-in instead.');
     assert.doesNotMatch(setupErrorLine(html), /401|needs_sign_in|invalid_token|resource_metadata/);
     assert.match(html, /<dt>Key sent only to<\/dt><dd>https:\/\/mcp\.tracker\.example<\/dd>/, 'the failure page still says where the key goes');
     assert.doesNotMatch(html, /pat-tracker-123456/);
     assert.equal((await f.management.getSetup(f.setupId))?.failureCode, 'needs_sign_in');
-    assert.equal(await storedSecret(f.settings, f.tracker), undefined);
+    assert.equal(await storedSecret(f.settings, f.tracker), 'pat-tracker-123456');
+    assert.equal((await currentAccount(f.config, f.tracker)).lifecycle, 'pending');
   } finally {
     f.close();
   }
@@ -2895,9 +2962,10 @@ test('an MCP key check that fails for any other reason shows its own sentence an
     try {
       const refused = await postSetupForm(f.app, f.setupId, 'complete', f.cookie, { bearerToken: 'tracker-token-123' });
       assert.equal(refused.status, 422, code);
-      assert.equal(setupErrorLine(await refused.text()), sentence);
+      assert.equal(setupErrorLine(await refused.text()), `${SAVED_NOT_IN_USE} ${sentence}`);
       assert.equal((await f.management.getSetup(f.setupId))?.failureCode, code);
-      assert.equal(await storedSecret(f.settings, f.tracker), undefined);
+      assert.equal(await storedSecret(f.settings, f.tracker), 'tracker-token-123');
+      assert.equal(await pendingKeyCode(f.config, f.tracker), code);
     } finally {
       f.close();
     }

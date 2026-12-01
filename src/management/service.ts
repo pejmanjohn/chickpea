@@ -211,6 +211,7 @@ import {
   type AgentConnectionEntry,
   type AgentConnections,
   type AgentConnectionWrite,
+  type CredentialFence,
   type ManagementApiConnection,
   type ManagementMcpConnection,
 } from './agent-connections.ts';
@@ -242,6 +243,7 @@ import type { SlackMember } from '../slack/transport/types.ts';
 import { approvedNewKeyedApiConnections, CONNECTION_APPROVAL_WINDOW_MS } from './connection-approval.ts';
 import type { IssuedSetup, SetupDelivery } from './slack-key-setup.ts';
 import { isConnectionSetup, setupWakeAgent } from './setup-wake.ts';
+import type { SavedKeyCheckInput, SavedKeyCheckResult } from './saved-key-check.ts';
 import {
   assertPathInsideConnection,
   assertScopeInsideConnection,
@@ -579,6 +581,12 @@ export interface WorkspaceManagementServiceInput {
   testRuns?: TestRunStore;
   /** Lists an open MCP server's tools before a write saves it, as Admin's Test connection does. */
   discoverMcpServer?: (server: OpenMcpServer) => Promise<McpConnectionTestResult>;
+  /**
+   * Checks a connection's saved key under a new way of sending it to the same
+   * destination (saved-key-check.ts). Without it, such an edit keeps the key
+   * unchecked: the connection's status stays as it was.
+   */
+  checkSavedConnectionKey?: (input: SavedKeyCheckInput) => Promise<SavedKeyCheckResult>;
   /** The website-login realm Admin reads and deletes from. */
   websiteLogins?: Pick<WebsiteLoginDependencies, 'store'>;
   managedConnectorAvailable?: (input: {
@@ -2553,7 +2561,9 @@ export class WorkspaceManagementService {
       });
     } catch (error) {
       if (!(error instanceof ConnectionKeyRefusedError)) throw error;
-      const setup = await this.setupAfterRefusedKey(actor, agent.id, account.id);
+      // The link checks the new key where this one was checked, unless the service had nothing there.
+      const setup = await this.setupAfterRefusedKey(actor, agent.id, account.id,
+        error.check.kind === 'path_not_found' ? undefined : input.path);
       throw setup
         ? new ConnectionKeyRefusedError(error.check, setup.kind === 'link'
           ? { url: setup.url, pastedInChat: actor.origin.kind === 'slack' }
@@ -2849,11 +2859,12 @@ export class WorkspaceManagementService {
     actor: LiveManagementActor,
     agentId: string,
     connectionId: string,
+    path: string | undefined,
   ): Promise<SetupDelivery | undefined> {
     return (await this.immediateSetup(actor, {
       itemId: 'save_connection_key',
       kind: 'request_setup',
-      target: { kind: 'api_connection', agentId, connectionId },
+      target: { kind: 'api_connection', agentId, connectionId, ...(path === undefined ? {} : { path }) },
     }))?.delivery;
   }
 
@@ -5197,21 +5208,41 @@ export class WorkspaceManagementService {
     actor: LiveManagementActor,
     operation: Extract<ManagementOperation, { kind: 'update_agent' }>,
     credentialIncarnation: string | undefined,
-  ): Promise<CustomAgentConfig> {
+  ): Promise<{ agent: CustomAgentConfig; warning?: string }> {
     const edit = await this.agentEdit(actor, operation.agentId, operation.patch);
-    const { mcpServers, apiConnections, ...agentPatch } = projectManagementAgentPatch(edit.agent, edit.patch);
-    const writes = await this.checkedMcpWrites(agentConnectionWrites(edit.connections, {
+    // Without a way to check a saved key under new settings, a change to them drops it, as before destination fences.
+    const fence = operation.credentialFence ?? (this.stores.checkSavedConnectionKey ? 'destination' : 'policy');
+    const { mcpServers, apiConnections, ...agentPatch } = projectManagementAgentPatch(edit.agent, edit.patch, fence);
+    const planned = await this.checkedMcpWrites(agentConnectionWrites(edit.connections, {
       ...(mcpServers ? { mcpServers } : {}),
       ...(apiConnections ? { apiConnections } : {}),
-    }));
+    }, fence));
+    const principal = managementActorPrincipal(actor);
+    const mayManage = (account: ConnectionAccount) => canManageOwnedResource(principal, account);
+    // Refuse before any check or write what Admin would refuse the member.
+    if (planned.some((write) => write.kind !== 'create' && !mayManage(write.entry.account))) {
+      throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
+    }
+    const checkSavedKey = this.stores.checkSavedConnectionKey;
+    const { writes, notes } = checkSavedKey &&
+        (operation.savedKeyCheckPath || planned.some((write) => write.kind === 'update' && write.keyShapeChanged))
+      ? await (await import('./saved-key-check.ts')).checkedKeyShapes({
+          writes: planned,
+          connections: edit.connections,
+          checkPath: operation.savedKeyCheckPath,
+          check: checkSavedKey,
+          mayManage,
+          revisionOf: async (account) => (await this.stores.config.listConnectionAccounts(account.workspaceId))
+            .find(({ id }) => id === account.id)?.revision,
+        })
+      : { writes: planned, notes: [] };
     const accounts = this.stores.connectionAccounts;
     const [workspaceId] = connectionWorkspaceIds(actor, await this.stores.identity.getOrganization());
     if (writes.length > 0 && (!accounts || !workspaceId)) {
       throw new ManagementError('invalid_request', 'Connection changes are unavailable in this workspace.');
     }
-    const principal = managementActorPrincipal(actor);
-    // Refuse before the first write what Admin would refuse the member.
-    if (writes.some((write) => write.kind !== 'create' && !canManageOwnedResource(principal, write.entry.account))) {
+    // A check path alone adds a write for its connection, which the member must manage too.
+    if (writes.some((write) => write.kind !== 'create' && !mayManage(write.entry.account))) {
       throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
     }
     const agent = await this.updateAgent(
@@ -5220,7 +5251,8 @@ export class WorkspaceManagementService {
       withAgentCredentialRequirement(agentPatch, credentialIncarnation),
       operation.expectedRevision,
     );
-    if (writes.length === 0 || !accounts || !workspaceId) return agent;
+    const warning = notes.length ? notes.join(' ') : undefined;
+    if (writes.length === 0 || !accounts || !workspaceId) return { agent, ...(warning ? { warning } : {}) };
     const ownerKind = permissionForRole(actor.role).has('connection.create_team') ? 'team' : 'member';
     try {
       // Removals go last, so a failed write never leaves the Agent with fewer working connections.
@@ -5248,6 +5280,7 @@ export class WorkspaceManagementService {
             policy: write.policy,
             ...(write.identity ? { identity: write.identity } : {}),
             resetCredential: write.resetCredential,
+            ...('promote' in write && write.promote ? { promote: true } : {}),
           });
         } else {
           requirePermission(
@@ -5270,7 +5303,7 @@ export class WorkspaceManagementService {
       }
       throw error;
     }
-    return agent;
+    return { agent, ...(warning ? { warning } : {}) };
   }
 
   /**
@@ -5282,7 +5315,8 @@ export class WorkspaceManagementService {
     return Promise.all(writes.map(async (write) => {
       if (write.kind === 'revoke' || write.policy.kind !== 'mcp') return write;
       const { policy } = write;
-      if (write.kind === 'create' || write.resetCredential) {
+      // A server that takes no key is asked for its tools again whenever where or how Chickpea reaches it changes.
+      if (write.kind === 'create' || write.resetCredential || write.keyShapeChanged) {
         if (nativeCredentialRequired(policy) || isMcpToolReviewRequired(policy)) return write;
         const tools = await this.openMcpServerTools(write.label, {
           id: write.kind === 'create' ? write.providerId : write.entry.account.id,
@@ -6856,7 +6890,7 @@ export class WorkspaceManagementService {
           const model = operation.patch.model === undefined ? before.model : operation.patch.model ?? undefined;
           await this.assertModelEffortChoice(before.kind === 'system' ? undefined : model, operation.patch.modelEffort);
         }
-        const patch = projectManagementAgentPatch(before, connectionPatch);
+        const patch = projectManagementAgentPatch(before, connectionPatch, operation.credentialFence ?? 'destination');
         return {
           itemId: operation.itemId,
           operation,
@@ -7293,8 +7327,11 @@ export class WorkspaceManagementService {
         );
       }
       case 'update_agent': {
-        const agent = await this.writeAgentEdit(actor, operation, prepared.agentCredentialIncarnation);
-        return mutationForAgentEdit(agent, prepared.inverse as AgentEditInverse | undefined);
+        const { agent, warning } = await this.writeAgentEdit(actor, operation, prepared.agentCredentialIncarnation);
+        return {
+          ...mutationForAgentEdit(agent, prepared.inverse as AgentEditInverse | undefined),
+          ...(warning ? { warning } : {}),
+        };
       }
       case 'put_channel': {
         if (actor.role === 'member') {
@@ -8526,13 +8563,14 @@ function materializeManagedAgent(
 function projectManagementAgentPatch(
   agent: CustomAgentConfig,
   patch: ManagementAgentPatch,
+  fence: CredentialFence,
 ): ConfigAgentPatch {
   const { requestedHandle, mcpServers, apiConnections, ...rest } = patch;
   const configPatch: ConfigAgentPatch = {
     ...rest,
-    ...(mcpServers ? { mcpServers: mcpConnectionsAfterWrite(agent.mcpServers, mcpServers) } : {}),
+    ...(mcpServers ? { mcpServers: mcpConnectionsAfterWrite(agent.mcpServers, mcpServers, fence) } : {}),
     ...(apiConnections
-      ? { apiConnections: apiConnectionsAfterWrite(agent.apiConnections, apiConnections) }
+      ? { apiConnections: apiConnectionsAfterWrite(agent.apiConnections, apiConnections, fence) }
       : {}),
   };
   if (requestedHandle === undefined) return configPatch;
@@ -8563,7 +8601,7 @@ function inverseMcpServers(
   before: CustomAgentConfig,
   written: NonNullable<ManagementAgentPatch['mcpServers']>,
 ): CustomAgentConfig['mcpServers'] {
-  const after = new Map(mcpConnectionsAfterWrite(before.mcpServers, written).map((connection) => [connection.id, connection]));
+  const after = new Map(mcpConnectionsAfterWrite(before.mcpServers, written, 'destination').map((connection) => [connection.id, connection]));
   return before.mcpServers.map((connection) =>
     connection.toolPolicies || !after.get(connection.id)?.toolPolicies ? connection : { ...connection, toolPolicies: {} });
 }
@@ -9083,6 +9121,9 @@ function managementConnectionProjection(
     lifecycle: account.lifecycle,
     enabled: binding.enabled,
     allowedCapabilities,
+    ...(account.policy.kind !== 'managed' && account.policy.pendingKey && account.lifecycle !== 'ready'
+      ? { savedKeyNotInUse: true as const }
+      : {}),
     accountRevision: account.revision,
     bindingAccountId: binding.connectionAccountId,
     bindingRevision: Number.parseInt(createHash('sha256')
@@ -9279,7 +9320,7 @@ function normalizeAgentIdentityName(name: string): string {
 
 function agentPatchMatches(agent: CustomAgentConfig, patch: ManagementAgentPatch): boolean {
   const before = { ...agent, revision: agent.revision - 1 };
-  const expected = applyAgentPatch(before, projectManagementAgentPatch(before, patch));
+  const expected = applyAgentPatch(before, projectManagementAgentPatch(before, patch, 'destination'));
   return canonicalJson(agent) === canonicalJson(expected);
 }
 

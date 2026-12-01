@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { AGENT_ID_PATTERN } from '../../config/agent-id.ts';
-import { CONNECTION_GUIDE_MAX_LENGTH, HEADER_VALUE_PREFIX_MAX_LENGTH } from '../../config/agent-write-rules.ts';
+import { CONNECTION_GUIDE_MAX_LENGTH, HEADER_VALUE_PREFIX_MAX_LENGTH, isTransportOwnedHeader } from '../../config/agent-write-rules.ts';
 import { MAX_MCP_OAUTH_SCOPE_LENGTH, MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
 import { MODEL_EFFORTS } from '../../config/model-effort.ts';
 import { PROVIDER_KEY_IDS } from '../../config/provider-key-ids.ts';
@@ -282,12 +282,20 @@ const zCheckPath = z.string().max(2_048).regex(/^\/(?!\/)\S*$/)
   .describe('API only: a read endpoint the setup page checks the key against, such as /v1/me; never the bare prefix.');
 /** The fields only one kind of custom connection has; the other kind refuses them. */
 const API_ONLY_FIELDS = ['hosts', 'pathPrefixes', 'methods'] as const;
-const MCP_ONLY_FIELDS = ['url', 'allowedTools', 'auth', 'mcpTransport', 'oauthScope'] as const;
+const MCP_ONLY_FIELDS = ['url', 'allowedTools', 'auth', 'mcpTransport', 'oauthScope', 'mcpKeyHeader', 'mcpKeyPrefix'] as const;
 /** RFC 6749 §3.3: scope tokens separated by single spaces. Checked in code, so the listed schema carries no pattern. */
 const OAUTH_SCOPE = /^[\x21\x23-\x5B\x5D-\x7E]+(?: [\x21\x23-\x5B\x5D-\x7E]+)*$/;
 const zOAuthScope = z.string().min(1).max(MAX_MCP_OAUTH_SCOPE_LENGTH)
   .refine((scope) => OAUTH_SCOPE.test(scope), 'Scopes are names separated by single spaces, such as "read write".')
   .describe('MCP with sign_in only: the OAuth scopes the sign-in asks for, separated by spaces, such as "read write". Omit for the server\'s default.');
+/** A header name, as an MCP server's key header is stored. Checked in code, so the listed schema carries no pattern. */
+const MCP_KEY_HEADER = /^[A-Za-z0-9-]{1,128}$/;
+const zMcpKeyHeader = z.string().min(1).max(128)
+  .refine((header) => MCP_KEY_HEADER.test(header), 'A header name is letters, digits and "-".')
+  .refine((header) => !isTransportOwnedHeader(header), 'HTTP or the MCP transport sets that header itself, so the key can\'t go in it.')
+  .describe('MCP with a key: the header the key goes in, such as X-Api-Key or Authorization.');
+const zMcpKeyPrefix = z.string().max(HEADER_VALUE_PREFIX_MAX_LENGTH)
+  .describe('MCP with a key: the text sent before the key, such as "Token "; "" for none. Omit for "Bearer " in Authorization and none in another header. Never the key itself.');
 const zCustomFields = {
   name: zText(240).optional().describe('What people call the connection.'),
   hosts: z.array(zText(253)).min(1).max(100).optional().describe('API: the hosts the key is sent to, such as api.example.com.'),
@@ -321,8 +329,13 @@ export const zCustomConnection = z.strictObject({
   mcpTransport: z.enum(['streamable-http', 'sse']).optional()
     .describe('MCP: sse for a server that speaks only the older SSE transport, as inspect_connection reports; omit for Streamable HTTP.'),
   oauthScope: zOAuthScope.optional(),
+  mcpKeyHeader: zMcpKeyHeader.optional(),
+  mcpKeyPrefix: zMcpKeyPrefix.optional(),
 }).refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE).superRefine(customKindFields)
-  .refine((custom) => custom.oauthScope === undefined || custom.auth === 'sign_in', 'oauthScope goes with auth sign_in.');
+  .refine((custom) => custom.oauthScope === undefined || custom.auth === 'sign_in', 'oauthScope goes with auth sign_in.')
+  .refine((custom) => (custom.mcpKeyHeader === undefined && custom.mcpKeyPrefix === undefined) ||
+    ((custom.auth ?? 'key') === 'key' && custom.headerName === undefined && custom.headerValuePrefix === undefined),
+  'mcpKeyHeader and mcpKeyPrefix go with auth key, in place of headerName and headerValuePrefix.');
 /** As the frozen surface takes it: no mcpTransport. */
 const zCustomConnectionFrozen = z.strictObject(zCustomShape)
   .refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE).superRefine(customKindFields);
@@ -454,23 +467,37 @@ const zConnectionChanges = {
   writeTools: z.array(zText(120)).max(MAX_MCP_TOOLS).optional()
     .describe('MCP: allowed tools to mark as writes. A tool named in neither keeps its mark.'),
 };
-function updateConnection<Changes extends z.ZodRawShape>(changes: Changes) {
-  return z.strictObject({
-    agentId: zAgentId,
-    connectionId: zConnectionId.describe('A custom_api or custom_mcp connectionId from get_agent, or a service\'s with tools, for readTools and writeTools only.'),
-    version: zAgentVersion,
-    changes: z.strictObject(changes).refine((given) => Object.keys(given).length > 0, 'Name at least one field to change.'),
-    checkPath: zCheckPath.optional(),
-    idempotencyKey: zIdempotencyKey,
-  });
-}
-export const updateConnectionInput = updateConnection({
-  ...zConnectionChanges,
-  oauthScope: zOAuthScope.nullable().optional()
-    .describe('MCP that signs in only: the OAuth scopes its sign-in asks for, separated by spaces; null for the server\'s default. A change signs it out; the result links to sign in again.'),
+const NAME_A_CHANGE = 'Name at least one field to change.';
+const updateConnectionIds = {
+  agentId: zAgentId,
+  connectionId: zConnectionId.describe('A custom_api or custom_mcp connectionId from get_agent, or a service\'s with tools, for readTools and writeTools only.'),
+  version: zAgentVersion,
+};
+/** Next: checkPath alone checks a saved key, so changes may be empty beside it. */
+export const updateConnectionInput = z.strictObject({
+  ...updateConnectionIds,
+  changes: z.strictObject({
+    ...zConnectionChanges,
+    oauthScope: zOAuthScope.nullable().optional()
+      .describe('MCP that signs in only: the OAuth scopes its sign-in asks for, separated by spaces; null for the server\'s default. A change signs it out; the result links to sign in again.'),
+    mcpKeyHeader: zMcpKeyHeader.optional(),
+    mcpKeyPrefix: zMcpKeyPrefix.optional(),
+    mcpTransport: z.enum(['streamable-http', 'sse']).optional()
+      .describe('MCP: the transport Chickpea uses to reach the server. A saved key stays, checked first. On a connection that signs in, a change signs it out; the result links to sign in again.'),
+    mcpAuth: z.enum(['key', 'sign_in', 'none']).optional()
+      .describe('MCP: key for a key in a header, sign_in for an OAuth sign-in, none for an open server. A change to sign_in or none deletes a saved key.'),
+  }),
+  checkPath: zCheckPath.optional()
+    .describe('API only: a read endpoint to check the key against, such as /v1/me; never the bare prefix. A saved key is checked there now, and a key that works is in use at once.'),
+  idempotencyKey: zIdempotencyKey,
+}).refine((input) => Object.keys(input.changes).length > 0 || input.checkPath !== undefined, NAME_A_CHANGE);
+/** As the frozen surface takes it: no oauthScope, and at least one change. */
+export const updateConnectionInputFrozen = z.strictObject({
+  ...updateConnectionIds,
+  changes: z.strictObject(zConnectionChanges).refine((given) => Object.keys(given).length > 0, NAME_A_CHANGE),
+  checkPath: zCheckPath.optional(),
+  idempotencyKey: zIdempotencyKey,
 });
-/** As the frozen surface takes it: no oauthScope. */
-export const updateConnectionInputFrozen = updateConnection(zConnectionChanges);
 export const removeConnectionInput = z.strictObject({ agentId: zAgentId, connectionId: zConnectionId, idempotencyKey: zIdempotencyKey });
 export const setAgentRepositoriesInput = z.strictObject({
   agentId: zAgentId,

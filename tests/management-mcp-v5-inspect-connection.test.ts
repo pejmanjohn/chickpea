@@ -211,6 +211,18 @@ test('connect_service on next refuses a key for a sign-in server with the correc
   assert.equal(fixed.structuredContent?.status, 'needs_setup', JSON.stringify(fixed));
 });
 
+// Defect caught: a corrected block that kept the key's header and prefix beside auth sign_in, which connect_service refuses.
+test('the corrected custom for a sign-in server drops a key header and prefix, so connect_service takes it', async (t) => {
+  const { call, version } = await harness(t, 'contradiction-key-shape');
+  const refused = await call('connect_service', connect(
+    { url: `${ORIGIN}/mcp/oauth-dcr`, mcpKeyHeader: 'X-Api-Key', mcpKeyPrefix: 'Token ' }, await version(),
+  ));
+  const { fix } = refused.structuredContent!.error!;
+  assert.deepEqual(fix.arguments.custom, { kind: 'mcp', name: 'Docs', url: `${ORIGIN}/mcp/oauth-dcr`, auth: 'sign_in' });
+  const fixed = await call('connect_service', { ...fix.arguments, idempotencyKey: 'fixed' });
+  assert.equal(fixed.structuredContent?.status, 'needs_setup', JSON.stringify(fixed));
+});
+
 test('connect_service on next corrects the transport of an SSE-only server and stores the one it takes', async (t) => {
   const { f, call, version } = await harness(t, 'transport');
   const refused = await call('connect_service', connect({ url: `${ORIGIN}/mcp/sse-only/sse`, auth: 'none' }, await version()));

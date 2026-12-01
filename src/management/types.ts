@@ -155,6 +155,18 @@ export type ManagementOperation =
       /** Forces confirmation when a portable recipe replaces the Agent definition. */
       confirmationReason?: 'recipe_overwrite';
       patch: ManagementAgentPatch;
+      /**
+       * Server-set, never parsed from a client: `policy` when a change to how a
+       * key is sent must drop the saved key, as the management MCP's frozen
+       * update_connection says. Every other caller fences on where the key goes.
+       */
+      credentialFence?: 'policy';
+      /**
+       * Server-set: for an API connection this edit names, the read endpoint a
+       * saved key is checked at under its new header or prefix, as
+       * update_connection's checkPath.
+       */
+      savedKeyCheckPath?: { connectionId: string; path: string };
     })
   | (ManagementOperationBase & {
       kind: 'delete_agent';
@@ -1015,6 +1027,8 @@ export interface ManagementConnectionSnapshot {
   allowedCapabilities: string[];
   /** The call that reconnects a connection needing attention in place, when the requester may. */
   reconnect?: ManagementConnectionReconnect;
+  /** A key a person typed is saved but isn't in use: its check didn't answer 2xx. Fixing how it is sent can make it work. */
+  savedKeyNotInUse?: true;
 }
 
 export type ManagementConnectionReconnect =

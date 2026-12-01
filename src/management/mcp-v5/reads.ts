@@ -876,12 +876,12 @@ async function readSetupStatus(
   // connect_service's owner is a hint when the person picked on the page: a finished link's receipt says which.
   const { receipt } = result;
   const picked = receipt && 'kind' in receipt && receipt.kind === 'connector_connected' ? receipt.ownerKind : target.ownerKind;
-  const { connection, avatarUrl, hasFirstAsk, host } = await setupConnection(deps, context, { ...target, ...picked ? { ownerKind: picked } : {} });
+  const { connection, avatarUrl, hasFirstAsk, host, keySaved } = await setupConnection(deps, context, { ...target, ...picked ? { ownerKind: picked } : {} });
   const status = SETUP_STATUS[result.status];
   const kind = connection ? FAILURE_KINDS[connection.kind]
     : target.kind === 'api_connection' ? 'api' : target.kind === 'mcp_connection' ? 'mcp' : 'service';
   const reason = status === 'failed' && result.failureCode
-    ? (await import('./setup-reason.ts')).setupFailureReason(result.failureCode, { name: target.targetLabel, kind, host })
+    ? (await import('./setup-reason.ts')).setupFailureReason(result.failureCode, { name: target.targetLabel, kind, host, keySaved })
     : undefined;
   return {
     status,
@@ -917,7 +917,7 @@ async function setupConnection(
   deps: FiveZeroDeps,
   context: ManagementActorContext,
   target: ManagementSetupPublicStatus['target'],
-): Promise<{ connection?: SetupStatus['connection']; avatarUrl?: string; hasFirstAsk?: true; host?: string }> {
+): Promise<{ connection?: SetupStatus['connection']; avatarUrl?: string; hasFirstAsk?: true; host?: string; keySaved?: true }> {
   if (!target.agentId || !CONNECTION_TARGETS.has(target.kind)) return {};
   const agent = await agentConnectionsOf(deps, context, target.agentId);
   if (!agent) return {};
@@ -932,11 +932,14 @@ async function setupConnection(
     row = connector && target.ownerKind ? catalogConnection(agent, connector, target.ownerKind) : undefined;
   }
   const host = row && connectionHost(agent, row.connectionId);
+  const keySaved = row && row.status === 'waiting_for_setup' && agent.connections?.some(({ id, providerId, savedKeyNotInUse }) =>
+    savedKeyNotInUse && (id === row!.connectionId || providerId === row!.connectionId));
   return {
     ...row ? { connection: { connectionId: row.connectionId, name: row.name, kind: row.kind, status: row.status } } : {},
     ...agentAvatar(deps, agent.config),
     ...agent.hasFirstAsk ? { hasFirstAsk: true as const } : {},
     ...host ? { host } : {},
+    ...keySaved ? { keySaved: true as const } : {},
   };
 }
 

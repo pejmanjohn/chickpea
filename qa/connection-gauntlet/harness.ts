@@ -25,6 +25,7 @@ import {
   tryManagedConnection,
 } from '../../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../../src/management/mcp.ts';
+import { checkSavedKey } from '../../src/management/saved-key-check.ts';
 import { createManagementSetupRoutes } from '../../src/management/setup-routes.ts';
 import { executeHostSlackManagementApproval } from '../../src/management/slack-approval.ts';
 import { saveSlackFormKey, type SlackFormKeyOutcome } from '../../src/management/slack-key-save.ts';
@@ -93,6 +94,7 @@ export async function createDoorFixture(suffix: string) {
       ...input, config, settings, identity: f.identity, createGuardedFetch: workersGuardedFetch, connectionCheck: { cloudflare: true },
     }),
     inspectConnection: (input) => inspectConnectionUrl(input.url, { ...input, createGuardedFetch: workersGuardedFetch }),
+    checkSavedConnectionKey: (input) => checkSavedKey(input, { settings, connectionCheck: { cloudflare: true }, discoverMcp: discoverOnWorkers }),
     // A fresh workspace per row, so its window always has looks left.
     takeConnectionInspection: async () => 29,
   }));
@@ -244,8 +246,8 @@ export interface McpToolResult {
 
 /** What the person met on the setup page. */
 export interface SetupPageResult {
-  /** Saved, refused on the page, or handed to a sign-in. */
-  kind: 'saved' | 'refused' | 'sign_in';
+  /** Saved, saved but not in use (its check did not answer 2xx), refused on the page, or handed to a sign-in. */
+  kind: 'saved' | 'pending' | 'refused' | 'sign_in';
   /** The check the page reported for a saved key, from its redirect. */
   check?: string;
   /** The setup's stored failure code. */
@@ -295,7 +297,9 @@ export async function useSetupLink(
   if (posted.status === 200 && fields === 'sign_in' && departure?.[1]) {
     return { kind: 'sign_in', authorizationUrl: new URL(departure[1]), sentence: pageSentence(html) };
   }
-  return { kind: 'refused', ...(failureCode ? { failureCode } : {}), sentence: pageSentence(html) };
+  // src/management/setup-routes.ts KEY_SAVED_NOT_IN_USE: the key is saved, and the page says why it isn't in use.
+  const pending = html.includes('Chickpea saved this key, but it isn&#39;t in use yet.');
+  return { kind: pending ? 'pending' : 'refused', ...(failureCode ? { failureCode } : {}), sentence: pageSentence(html) };
 }
 
 /** The sentence a page shows: its error line, or its heading and first paragraph. */

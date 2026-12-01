@@ -377,10 +377,10 @@ test('editing a connection keeps its stored check, even when the edit resets its
   }));
   assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/reports' });
   structured(await call('update_connection', {
-    agentId: AGENT, connectionId: 'reports', version: await version(), changes: { headerName: 'X-Api-Key' },
-    idempotencyKey: 'header',
+    agentId: AGENT, connectionId: 'reports', version: await version(), changes: { pathPrefixes: ['/v1', '/v2'] },
+    idempotencyKey: 'paths',
   }));
-  assert.equal((await account(reports.id)).lifecycle, 'pending', 'a new header deletes the saved key');
+  assert.equal((await account(reports.id)).lifecycle, 'pending', 'a key never follows a connection to new paths');
   assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/reports' }, 'and keeps the check for the next key');
   const json = JSON.stringify(structured(await call('get_agent', { agentId: AGENT })));
   assert.doesNotMatch(json, /checkRequest/, 'the stored check is the server\'s: get_agent never shows it');

@@ -18,9 +18,12 @@
  * A door that can't take an input returns `unsupported` with the reason. When
  * a later unit adds the input, change the door here and rerun.
  */
+import { createMcpConnection } from '@flue/runtime';
+
 import { connectionAccountOAuthRef } from '../../src/config/api-oauth.ts';
 import { allowedToolsAfterMcpDiscovery } from '../../src/config/mcp-access.ts';
 import { McpOAuthError } from '../../src/config/mcp-oauth.ts';
+import { createMcpToolsListFilter } from '../../src/config/mcp-tools-list.ts';
 import { checkConnection } from '../../src/connections/connection-check.ts';
 import type { ManagementApiConnection, ManagementMcpConnection } from '../../src/management/agent-connections.ts';
 import type { WorkspaceManagementToolResult } from '../../src/management/tool-adapter.ts';
@@ -34,14 +37,16 @@ import {
   TARGET_HOST,
   TARGET_ORIGIN,
   useSetupLink,
+  workersGuardedFetch,
   type DoorFixture,
   type McpToolResult,
   type SetupPageResult,
 } from './harness.ts';
 import { revokedLater } from './revoked-later.ts';
 import { rotated } from './rotated.ts';
+import { wrongHeader } from './wrong-header.ts';
 import type { ApiScenario, CompatScenario, Door, InspectScenario, McpScenario, Outcome, Scenario } from './scenarios.ts';
-import { INJECTED_DESCRIPTION, INJECTED_MARKER } from './target/app.ts';
+import { ACCEPTED_PATTERN, INJECTED_DESCRIPTION, INJECTED_MARKER, REFUSED_PATTERN } from './target/app.ts';
 import { GAUNTLET } from './target/credentials.ts';
 
 export interface Cell {
@@ -70,6 +75,7 @@ export async function runDoor(door: Door, scenario: Scenario, context: DoorConte
     return door === 'mcp' ? compatAtMcpDoor(scenario, context) : notApplicable();
   }
   if (scenario.kind === 'inspect') return inspectAt(door, scenario, context);
+  if (scenario.inspect === 'wrong_header') return wrongHeader(door, scenario, context, NAME);
   const run = { admin: adminDoor, slack: slackDoor, mcp: mcpDoor }[door];
   const cell = await run(scenario, context);
   // A saved key is replaced however its first check went.
@@ -288,6 +294,8 @@ function fromSlackForm(outcome: SlackFormKeyOutcome, url: string): Cell {
       return outcome.check === 'ok'
         ? { outcome: 'connected', code: 'ok', sentence: '(Add key form: added.)' }
         : { outcome: 'saved_unverified', code: outcome.check, sentence: '(Add key form: added, with a warning.)' };
+    case 'pending':
+      return { outcome: 'saved_pending', code: outcome.reason.code, sentence: `${host} didn't accept the key for ${NAME}. Chickpea saved it, but it isn't in use until it works.` };
     case 'rejected':
       return { outcome: 'refused', code: outcome.reason.code, sentence: `${host} rejected the key for ${NAME}, so it wasn't saved.` };
     case 'unconfirmed':
@@ -359,7 +367,7 @@ async function connectAtMcpDoor(
     const row = (health?.checks as Array<Record<string, unknown>> | undefined)?.find(({ part }) => part === 'connection');
     return row ? { ...cell, sentence: `${cell.sentence} [check_agent: ${String(row.status)}, "${String(row.plain)}"]` } : cell;
   }
-  if (cell.outcome !== 'refused') return cell;
+  if (cell.outcome !== 'refused' && cell.outcome !== 'saved_pending') return cell;
   // What the coding agent can learn afterwards.
   const token = (added.setup as { setupToken?: string }).setupToken;
   const status = mcpStructured(await f.mcpTool('get_setup_status', { setupToken: token })) ?? {};
@@ -435,7 +443,7 @@ async function inspectAt(door: Door, scenario: InspectScenario, { f }: DoorConte
       ...(openapi.securitySchemes ?? []).filter(({ supported }) => !supported).map(({ name, reason }) => `${name}: ${reason}`),
       custom?.hosts ? `Suggests ${custom.methods?.join(' and ')} at ${custom.hosts[0]}${custom.pathPrefixes?.[0] ?? ''} with ${custom.headerName ?? 'no key header'}${suggested?.checkPath ? `, check ${suggested.checkPath}` : ''}.` : 'Suggests no connection.',
     ].join(' ') : '';
-  const said = spec ? problems.map(({ summary }) => summary).join(' ') : '';
+  const said = spec || kind === 'mcp' ? problems.map(({ summary }) => summary).join(' ') : '';
   return { outcome: 'inspected', code, sentence: `(inspect_connection: ${code}.${detail ? ` ${detail}` : ''}${said ? ` ${said}` : ''})` };
 }
 
@@ -469,6 +477,8 @@ function fromSetupPage(page: SetupPageResult): Cell {
       return page.check === 'ok'
         ? { outcome: 'connected', code: 'ok', sentence: page.sentence }
         : { outcome: 'saved_unverified', code: page.check ?? 'unknown', sentence: page.sentence };
+    case 'pending':
+      return { outcome: 'saved_pending', code: page.failureCode ?? 'setup_failed', sentence: page.sentence };
     case 'sign_in':
       return { outcome: 'sign_in_ready', code: clientKind(page.authorizationUrl!), sentence: page.sentence };
     case 'refused':
@@ -551,8 +561,46 @@ async function inspect(door: Door, scenario: McpScenario, context: DoorContext, 
       }
       return { ...cell, code: 'descriptions_kept_as_data', sentence: 'Tool descriptions are stored as tool data (at most 400 characters) and nowhere else.' };
     }
+    case 'mounted_schema': {
+      const url = TARGET_ORIGIN + scenario.path;
+      const { tools } = await discoverOnWorkers({ id: CONNECTION_ID, url, transport: scenario.transport, headers: {} });
+      const shown = JSON.stringify(await mountedSchemas(url, scenario.transport, tools.map(({ name }) => name)));
+      if (shown.includes(JSON.stringify(REFUSED_PATTERN))) {
+        return { ...cell, code: 'pattern_shown', sentence: 'A turn shows the model the pattern OpenAI refuses, so OpenAI refuses every turn of this Agent.' };
+      }
+      if (!shown.includes(JSON.stringify(ACCEPTED_PATTERN))) {
+        return { ...cell, code: 'accepted_pattern_dropped', sentence: 'A turn dropped a pattern OpenAI accepts.' };
+      }
+      return { ...cell, code: 'pattern_dropped', sentence: 'A turn shows the model the tool without the pattern OpenAI refuses, and with the one it accepts.' };
+    }
     default:
       return cell;
+  }
+}
+
+/**
+ * The input schema a turn shows the model for each granted tool: the
+ * server's listing through the runtime's tools/list filter, mounted by Flue,
+ * as src/config/profile-mcp.ts wires them.
+ */
+async function mountedSchemas(url: string, transport: McpScenario['transport'], grant: string[]): Promise<Record<string, unknown>> {
+  const filter = createMcpToolsListFilter({ connectionId: CONNECTION_ID, grant, transport });
+  const guarded = workersGuardedFetch({ allowedOrigin: new URL(url).origin });
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const rpc = request.method === 'POST' ? await request.clone().json() as { id?: unknown; method?: unknown } : undefined;
+    const read = filter.request(rpc, NAME);
+    const response = await guarded(request);
+    return read ? read(response) : response;
+  };
+  const connection = await createMcpConnection({ name: CONNECTION_ID, url, transport, fetch: filter.guardGets(fetch) });
+  try {
+    return Object.fromEntries(connection.tools.map((tool) => {
+      const adapter = Object.getOwnPropertySymbols(tool).find((symbol) => symbol.description === 'flue.preparedToolAdapter');
+      return [tool.name, adapter ? (Reflect.get(tool, adapter) as { parameters: unknown }).parameters : undefined];
+    }));
+  } finally {
+    await connection.close();
   }
 }
 

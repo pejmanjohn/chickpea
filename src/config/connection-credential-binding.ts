@@ -132,18 +132,98 @@ export function boundApiCredentialRef(agentId: string, connection: ApiConnection
   };
 }
 
-/** Fences a connection account's setup link to its secret slot and its credential policy. */
-export function connectionAccountCredentialBinding(
-  secretRefId: string,
-  connection: { lane: 'mcp'; policy: McpConnectionConfig } | { lane: 'api'; policy: ApiConnectionConfig },
-): string {
-  return credentialBinding(
+/**
+ * Whether a saved key may stay with a connection account through an edit:
+ * where the key can go is unchanged. Header, prefix, methods, check path and
+ * transport are how it is sent, and may change under it.
+ */
+export function sameMcpCredentialDestination(
+  left: Pick<McpConnectionConfig, McpDestinationField>,
+  right: Pick<McpConnectionConfig, McpDestinationField>,
+): boolean {
+  return mcpCredentialDestination(left) === mcpCredentialDestination(right);
+}
+
+/** See sameMcpCredentialDestination. */
+export function sameApiCredentialDestination(
+  left: Pick<ApiConnectionConfig, ApiDestinationField>,
+  right: Pick<ApiConnectionConfig, ApiDestinationField>,
+): boolean {
+  return apiCredentialDestination(left) === apiCredentialDestination(right);
+}
+
+type ConnectionAccountLanePolicy = { lane: 'mcp'; policy: McpConnectionConfig } | { lane: 'api'; policy: ApiConnectionConfig };
+
+/** Fences a connection account's setup link to its secret slot and the destination its key goes to. */
+export function connectionAccountCredentialBinding(secretRefId: string, connection: ConnectionAccountLanePolicy): string {
+  return `v3:${bindingDigest(
     connection.lane,
     secretRefId,
-    connection.lane === 'mcp'
-      ? comparableMcpCredentialPolicy(connection.policy)
-      : canonicalApiCredentialPolicy(connection.policy),
-  );
+    connection.lane === 'mcp' ? mcpCredentialDestination(connection.policy) : apiCredentialDestination(connection.policy),
+  )}`;
+}
+
+/**
+ * Whether a binding a setup link stored still fences this connection. A link
+ * made before destination bindings stored the whole credential policy, which
+ * matches only while nothing in it changed, so it still holds.
+ */
+export function connectionAccountCredentialBindingHolds(
+  stored: string | undefined,
+  secretRefId: string,
+  connection: ConnectionAccountLanePolicy,
+): boolean {
+  if (stored === undefined) return false;
+  return stored === connectionAccountCredentialBinding(secretRefId, connection) ||
+    stored === credentialBinding(
+      connection.lane,
+      secretRefId,
+      connection.lane === 'mcp'
+        ? comparableMcpCredentialPolicy(connection.policy)
+        : canonicalApiCredentialPolicy(connection.policy),
+    );
+}
+
+type McpDestinationField = 'presetId' | 'url' | 'transport' | 'authMode' | 'oauthScope' | 'credentialHeaderName';
+type ApiDestinationField = 'presetId' | 'allowedHosts' | 'pathPrefixes' | 'headerName' | 'headerValuePrefix' | 'authMode' |
+  'oauthProvider' | 'oauthScopes' | 'oauthAppType';
+
+/**
+ * The server a key goes to and what kind of secret it is. A key in
+ * Authorization as a bearer token and a key in another header are one kind,
+ * so moving it between them keeps it; a sign-in's tokens are another. A
+ * key's new header or transport is checked with the key before it counts
+ * (management/saved-key-check.ts); a sign-in's tokens are not, so for a
+ * sign-in how they are sent stays part of the fence.
+ */
+function mcpCredentialDestination(connection: Pick<McpConnectionConfig, McpDestinationField>): string {
+  const secret = connection.authMode === 'oauth' ? 'oauth'
+    : connection.authMode === 'bearer' || connection.credentialHeaderName !== undefined ? 'key' : 'none';
+  return JSON.stringify({
+    presetId: connection.presetId ?? null,
+    url: canonicalMcpServerUrl(connection.url),
+    secret,
+    signIn: secret === 'oauth' ? { scope: connection.oauthScope ?? null, transport: connection.transport } : null,
+  });
+}
+
+function apiCredentialDestination(connection: Pick<ApiConnectionConfig, ApiDestinationField>): string {
+  const oauth = connection.authMode === 'oauth';
+  return JSON.stringify({
+    presetId: connection.presetId ?? null,
+    allowedHosts: sorted(connection.allowedHosts, (value) => value.toLowerCase()),
+    pathPrefixes: sorted(connection.pathPrefixes),
+    secret: oauth ? 'oauth' : 'key',
+    signIn: oauth
+      ? {
+          provider: connection.oauthProvider ?? null,
+          scopes: sorted(connection.oauthScopes ?? []),
+          appType: connection.oauthAppType ?? null,
+          headerName: connection.headerName.toLowerCase(),
+          headerValuePrefix: connection.headerValuePrefix ?? '',
+        }
+      : null,
+  });
 }
 
 /** The policy with its server URL in canonical form, so a row stored raw matches its rewrite. */
@@ -189,11 +269,15 @@ function credentialBinding(
   credentialRef: string,
   canonicalPolicy: string,
 ): string {
-  return `v2:${createHash('sha256')
+  return `v2:${bindingDigest(lane, credentialRef, canonicalPolicy)}`;
+}
+
+function bindingDigest(lane: 'mcp' | 'api', credentialRef: string, canonical: string): string {
+  return createHash('sha256')
     .update(lane)
     .update('\0')
     .update(credentialRef)
     .update('\0')
-    .update(canonicalPolicy)
-    .digest('base64url')}`;
+    .update(canonical)
+    .digest('base64url');
 }

@@ -171,13 +171,14 @@ test('get_setup_status says why a setup failed and what to do next, on next only
   const submit = await openSetup(setup);
   await withConnectionNetwork(reportsApi(), async () => {
     const failed = await submit('sk-wrong-0123456789');
-    assert.notEqual(failed.headers.get('location'), `/setup/${setup.setupToken}`, 'the wrong key is not saved');
+    assert.notEqual(failed.headers.get('location'), `/setup/${setup.setupToken}`, 'the wrong key is not in use');
   });
   const status = structured(await call('get_setup_status', { setupToken: setup.setupToken }));
   assert.equal(status.status, 'failed');
   assert.equal(status.reason.code, 'key_rejected');
-  assert.equal(status.reason.summary, 'Reports API rejected the key.');
-  assert.match(status.reason.nextStep, /try again on the setup page they have open.*headerName and headerValuePrefix.*update_connection/);
+  assert.equal(status.reason.summary, 'Reports API rejected the key. Chickpea saved the key, but it isn\'t in use yet.');
+  assert.match(status.reason.nextStep,
+    /headerName or headerValuePrefix.*update_connection: Chickpea checks the saved key again.*another key on the setup page they have open/);
   assert.deepEqual(status.reason.evidence, { host: 'reports.example.com' });
 
   const frozen = structured(await as(FROZEN_MCP_SURFACE)('get_setup_status', { setupToken: setup.setupToken }));

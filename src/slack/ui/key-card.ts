@@ -19,6 +19,8 @@ export type KeyRowState =
   | { is: 'added_warning'; check: KeyWarning }
   /** `kept`: the connection kept the working key it had. */
   | { is: 'rejected'; kept?: true }
+  /** Saved for a connection with no working key, but its check did not answer 2xx, so it waits unused. */
+  | { is: 'pending' }
   /**
    * No 2xx where a key needs one, at the connection's bare prefix or in place
    * of a working key: not saved, and the Agent asks again with a read path.
@@ -44,7 +46,7 @@ export interface KeyCardSpec {
   rows: KeyRow[];
 }
 
-export type KeyUnsaved = 'rejected' | 'unconfirmed' | 'changed' | 'expired' | 'error';
+export type KeyUnsaved = 'rejected' | 'unconfirmed' | 'pending' | 'changed' | 'expired' | 'error';
 
 export type KeyRowEvent =
   | { kind: 'check'; at: number }
@@ -56,6 +58,7 @@ export type KeyRowEvent =
 const UNSAVED: Record<KeyUnsaved, KeyRowState> = {
   rejected: { is: 'rejected' },
   unconfirmed: { is: 'unconfirmed' },
+  pending: { is: 'pending' },
   changed: { is: 'superseded' },
   expired: { is: 'expired' },
   error: { is: 'waiting' },
@@ -77,7 +80,7 @@ function checkingFresh(state: KeyRowState, at: number): boolean {
 export function keyRowTransition(state: KeyRowState, event: KeyRowEvent): KeyRowState | undefined {
   switch (event.kind) {
     case 'check':
-      return state.is === 'waiting' || state.is === 'rejected' ||
+      return state.is === 'waiting' || state.is === 'rejected' || state.is === 'pending' ||
           (state.is === 'checking' && !checkingFresh(state, event.at))
         ? { is: 'checking', since: event.at }
         : undefined;
@@ -183,6 +186,8 @@ function statusLine(spec: KeyCardSpec, row: KeyRow, requester: string, style = I
       return `${style.icon(':white_check_mark:')}${requester} ${row.replaces ? 'replaced' : 'added'} the ${style.label(row)} key. ${WARNING[row.state.check]}.`;
     case 'rejected':
       return `${style.icon(':x:')}${host} rejected that key, so it wasn't saved.${keptLine(row.state)}`;
+    case 'pending':
+      return `${style.icon(':warning:')}${host} didn't accept that key. Chickpea saved it, but it isn't in use until it works.`;
     case 'unconfirmed':
       return `${host} didn't confirm that key, so it wasn't saved.${keptLine(row.state)}`;
     case 'expired':
@@ -358,8 +363,11 @@ export function keyNotSavedNotice(card: UiSurfaceRecord & { spec: KeyCardSpec })
 }
 
 /** The setup's notice, which the thread shows if the Agent's wake fails before it replies. */
-export function keyUnsavedNotice(row: KeyRow, finding: 'rejected' | 'unconfirmed', kept = false): string {
+export function keyUnsavedNotice(row: KeyRow, finding: 'rejected' | 'unconfirmed' | 'pending', kept = false): string {
   const host = escapeMrkdwn(keyHost(row));
+  if (finding === 'pending') {
+    return `${host} didn't accept the key for ${name(row)}. Chickpea saved it, but it isn't in use until it works.`;
+  }
   const unsaved = finding === 'rejected'
     ? `${host} rejected the key for ${name(row)}, so it wasn't saved.`
     : `${host} didn't confirm the key for ${name(row)}, so it wasn't saved.`;

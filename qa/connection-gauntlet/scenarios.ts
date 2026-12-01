@@ -7,7 +7,8 @@
  * Outcomes:
  *   inspected         inspect_connection looked at the URL (code: kind/transport/plan/registration)
  *   connected         saved and shown to work (the check passed, tools listed)
- *   saved_unverified  saved, but the check did not show it works (code: what it found)
+ *   saved_unverified  saved and in use, but the check did not show it works (code: what it found)
+ *   saved_pending     saved, but not in use until a check of it answers 2xx (code: the reason)
  *   sign_in_ready     an OAuth sign-in starts (code: how Chickpea got a client)
  *   refused           nothing saved (code: why)
  *   unsupported       the door has no way to take these inputs
@@ -19,7 +20,7 @@ import { APP_ID_HEADER, APP_SECRET_HEADER, GAUNTLET, QUERY_KEY_PARAM } from './t
 export const DOORS = ['admin', 'slack', 'mcp'] as const;
 export type Door = typeof DOORS[number];
 
-export type Outcome = 'inspected' | 'connected' | 'saved_unverified' | 'sign_in_ready' | 'refused' | 'unsupported' | 'n/a';
+export type Outcome = 'inspected' | 'connected' | 'saved_unverified' | 'saved_pending' | 'sign_in_ready' | 'refused' | 'unsupported' | 'n/a';
 export type Verdict = 'pass' | 'partial' | 'fail' | 'unsupported' | 'n/a';
 
 export interface Expectation {
@@ -69,7 +70,7 @@ export interface McpScenario extends Base {
   transport: 'streamable-http' | 'sse';
   auth: McpAuth;
   /** What the row inspects beyond the connection itself. */
-  inspect?: 'drift' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated';
+  inspect?: 'drift' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated' | 'wrong_header' | 'mounted_schema';
 }
 
 export interface ApiScenario extends Base {
@@ -81,7 +82,7 @@ export interface ApiScenario extends Base {
   methods: Array<'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'>;
   auth: ApiAuth;
   /** What the row inspects beyond the connection itself. */
-  inspect?: 'revoked_later' | 'rotated';
+  inspect?: 'revoked_later' | 'rotated' | 'wrong_header';
 }
 
 /**
@@ -125,6 +126,10 @@ const SAVED_AT_DOOR = { admin: { outcome: 'n/a', why: 'Admin\'s door runs at eng
 const ROTATED: Expectation = {
   outcome: 'connected', code: 'rotated_in_place', says: /current key|keeps its current key/i,
   why: 'The person replaces a working key. A new key the service refuses (403) changes nothing: the old key still answers, and a schedule that needs it stays active. A working one replaces it in place.',
+};
+const WRONG_HEADER: Expectation = {
+  outcome: 'connected', code: 'fixed_without_retyping', says: /works with these settings|same key/i,
+  why: 'The agent guessed Authorization: Bearer for a key that goes in x-api-key. The key the person typed is kept, unused; the agent fixes the header, and the connection works with nothing typed again.',
 };
 const inspected = (code: string, why: string): Expectation => ({ outcome: 'inspected', code, why });
 /** Admin shows no inspection until U7d's Detected labels. */
@@ -178,7 +183,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'mcp-oauth-as-key', title: 'MCP, OAuth server set up as a key', kind: 'mcp', path: '/mcp/oauth-dcr', transport: 'streamable-http',
     auth: { kind: 'bearer', key: GAUNTLET.revokedKey },
     expected: { outcome: 'refused', code: 'needs_sign_in', why: 'Chickpea sees the server wants a sign-in, not a key, and says so.' },
-    today: { admin: 'partial', slack: 'pass', mcp: 'pass' },
+    today: { admin: 'partial', slack: 'partial', mcp: 'pass' },
   },
   {
     id: 'mcp-insufficient-scope', title: 'MCP, key lacking a scope (403 insufficient_scope)', kind: 'mcp', path: '/mcp/insufficient-scope', transport: 'streamable-http',
@@ -220,6 +225,25 @@ export const SCENARIOS: Scenario[] = [
     today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
 
+  {
+    id: 'mcp-pattern-openai-refuses', title: 'MCP, a tool schema pattern OpenAI refuses', kind: 'mcp', path: '/mcp/bad-pattern', transport: 'streamable-http',
+    auth: { kind: 'none' }, inspect: 'mounted_schema',
+    expected: {
+      outcome: 'connected', code: 'pattern_dropped', failIf: ['pattern_shown', 'accepted_pattern_dropped'],
+      why: 'The tool mounts on a turn without the pattern OpenAI would refuse every request over; the pattern it accepts stays, and the server still validates.',
+    },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'mcp-modern-only', title: 'MCP, a server that speaks only MCP 2026-07-28', kind: 'mcp', path: '/mcp/modern-only', transport: 'streamable-http',
+    auth: { kind: 'none' },
+    expected: {
+      outcome: 'refused', failIf: ['not_mcp'], says: /newer MCP version/,
+      why: 'Nothing is saved, and the person is told the server speaks only a newer MCP version Chickpea can\'t use yet, not to check the URL.',
+    },
+    today: { admin: 'pass', slack: 'partial', mcp: 'pass' },
+  },
+
   // MCP over the legacy HTTP+SSE transport.
   {
     id: 'mcp-sse-only', title: 'MCP, legacy SSE only', kind: 'mcp', path: '/mcp/sse-only/sse', transport: 'sse',
@@ -257,7 +281,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'rest-basic-key-username', title: 'REST, Basic with the key as the username', kind: 'api', prefix: '/rest/basic-key/v1', checkPath: '/rest/basic-key/v1/me', methods: [...READ],
     auth: { kind: 'basic_key', key },
     expected: connected('The person enters the key; Chickpea sends it as the Basic username and a read succeeds.'),
-    today: { admin: 'fail', slack: 'pass', mcp: 'fail' },
+    today: { admin: 'fail', slack: 'pass', mcp: 'partial' },
   },
   {
     id: 'rest-two-headers', title: 'REST, an ID header plus a secret header', kind: 'api', prefix: '/rest/two-headers/v1', checkPath: '/rest/two-headers/v1/me', methods: [...READ],
@@ -286,13 +310,13 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'rest-429', title: 'REST, 429 with retry-after', kind: 'api', prefix: '/rest/rate-limited/v1', checkPath: '/rest/rate-limited/v1/me', methods: [...READ],
     auth: { kind: 'bearer', key },
-    expected: { outcome: 'saved_unverified', code: 'rate_limited', says: /rate|retry|too many|limiting requests/i, why: 'Saved, and the person is told the service is rate-limiting and when to retry.' },
+    expected: { outcome: 'saved_pending', code: 'rate_limited', says: /rate|retry|too many|limiting requests/i, why: 'Saved but not in use, and the person is told the service is rate-limiting and when to retry.' },
     today: { admin: 'partial', slack: 'fail', mcp: 'pass' },
   },
   {
     id: 'rest-5xx', title: 'REST, 500 from the service', kind: 'api', prefix: '/rest/server-error/v1', checkPath: '/rest/server-error/v1/me', methods: [...READ],
     auth: { kind: 'bearer', key },
-    expected: { outcome: 'saved_unverified', code: 'server_error', says: /error|couldn.t reach|could not reach/i, why: 'Saved, and the person is told the service had an error, so the key is unconfirmed.' },
+    expected: { outcome: 'saved_pending', code: 'server_error', says: /error|couldn.t reach|could not reach/i, why: 'Saved but not in use, and the person is told the service had an error, so the key is unconfirmed.' },
     today: { admin: 'partial', slack: 'fail', mcp: 'pass' },
   },
   {
@@ -341,6 +365,19 @@ export const SCENARIOS: Scenario[] = [
     expected: ROTATED,
     today: { admin: 'pass', slack: 'partial', mcp: 'pass' },
   },
+  {
+    id: 'rest-wrong-header-fixed', title: 'REST, wrong header guess fixed without re-typing', kind: 'api',
+    prefix: '/rest/x-api-key/v1', checkPath: '/rest/x-api-key/v1/me', methods: [...READ],
+    auth: { kind: 'header', header: 'x-api-key', key }, inspect: 'wrong_header',
+    expected: WRONG_HEADER,
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'mcp-wrong-header-fixed', title: 'MCP, wrong header guess fixed without re-typing', kind: 'mcp', path: '/mcp/x-api-key', transport: 'streamable-http',
+    auth: { kind: 'header', header: 'x-api-key', key }, inspect: 'wrong_header',
+    expected: WRONG_HEADER,
+    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
+  },
 
   // inspect_connection: what is at a URL, before anyone is asked for a key.
   {
@@ -376,6 +413,14 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'inspect-sse-only', title: 'Inspect: MCP over legacy SSE only', kind: 'inspect', path: '/mcp/sse-only/sse',
     expected: inspected('mcp/sse/none', 'Streamable HTTP refused, the SSE stream names its endpoint: an open SSE server.'),
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-mcp-modern-only', title: 'Inspect: MCP server that speaks only 2026-07-28', kind: 'inspect', path: '/mcp/modern-only',
+    expected: {
+      ...inspected('mcp/streamable-http/unknown', 'An MCP server whose initialize refusal names its newer version: said so, never "not an MCP server".'),
+      says: /speaks only a newer MCP version/,
+    },
     today: INSPECT_TODAY,
   },
   {

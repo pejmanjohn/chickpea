@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import type { z } from 'zod';
 
+import { headerValuePrefixProblem } from '../../config/agent-write-rules.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
 import { keptToolPolicies } from '../../config/mcp-tool-policy.ts';
 import { CONNECTION_CATALOG_PRESETS, resolveConnectorCatalogPreset } from '../../config/presets.ts';
@@ -203,30 +204,58 @@ function mcpKeyHeader(custom: Custom): string | undefined {
  * in another header. Its connection stores no other prefix, so one is refused
  * rather than dropped.
  */
-function refuseMcpPrefix(custom: Custom): void {
+function refuseMcpPrefix(custom: Custom, surface: McpSurface): void {
   const prefix = custom.headerValuePrefix?.trim();
   if (custom.kind !== 'mcp' || !prefix) return;
   const auth = custom.auth ?? 'key';
   const sent = auth !== 'key' ? undefined : mcpKeyHeader(custom) ? '' : 'bearer';
   if (prefix.toLowerCase() === sent) return;
-  fail('invalid_input', `A custom MCP connection sends its key as "Bearer <key>" in Authorization, or with no prefix in another header, so ${custom.name} cannot send "${prefix}" before it.`, {
-    nextStep: auth === 'key'
-      ? 'Leave out headerValuePrefix to connect it one of those ways, or tell the person Chickpea cannot send that prefix to a custom MCP server.'
-      : 'Leave out headerValuePrefix: this server takes no key.',
+  // Next sends any short prefix through mcpKeyHeader and mcpKeyPrefix; the frozen surface has neither.
+  const otherFields = surface === 'next' && auth === 'key';
+  fail('invalid_input', `${otherFields ? 'With headerName and headerValuePrefix, a' : 'A'} custom MCP connection sends its key as "Bearer <key>" in Authorization, or with no prefix in another header, so ${custom.name} cannot send "${prefix}" before it.`, {
+    nextStep: otherFields
+      ? 'Send mcpKeyHeader and mcpKeyPrefix in place of headerName and headerValuePrefix: mcpKeyPrefix takes any short text before the key.'
+      : auth === 'key'
+        ? 'Leave out headerValuePrefix to connect it one of those ways, or tell the person Chickpea cannot send that prefix to a custom MCP server.'
+        : 'Leave out headerValuePrefix: this server takes no key.',
+  });
+}
+
+/**
+ * How an MCP server's key is sent, from next's mcpKeyHeader and mcpKeyPrefix:
+ * "Bearer " in Authorization is a bearer token; any other header or prefix
+ * is that header with that prefix. A prefix left out is the header's usual
+ * one, "Bearer " in Authorization and none elsewhere.
+ */
+function mcpKeyShape(header: string, prefix: string | undefined): Pick<SnapshotAgent['mcpServers'][number], 'authMode' | 'headerNames' | 'credentialValuePrefix'> {
+  return header.toLowerCase() === 'authorization' && (prefix === undefined || prefix === 'Bearer ')
+    ? { authMode: 'bearer', headerNames: [] }
+    : { authMode: 'none', headerNames: [header], credentialValuePrefix: prefix ?? '' };
+}
+
+/** A key prefix stored as plain config: a short scheme such as "Token ", never a key. */
+function refuseKeyPrefix(name: string, prefix: string | undefined): void {
+  if (prefix === undefined || !headerValuePrefixProblem([{ id: name, headerValuePrefix: prefix }])) return;
+  fail('invalid_input', `${name}'s mcpKeyPrefix must be the short text before the key, such as "Token ", never the key.`, {
+    nextStep: 'Send only the scheme the service\'s docs put before the key. The person enters the key on the setup page.',
   });
 }
 
 function mcpEntry(id: string, custom: Custom): SnapshotAgent['mcpServers'][number] {
   const auth = custom.auth ?? 'key';
   const header = mcpKeyHeader(custom);
+  const shape = auth === 'key' && (custom.mcpKeyHeader !== undefined || custom.mcpKeyPrefix !== undefined)
+    ? mcpKeyShape(custom.mcpKeyHeader ?? 'Authorization', custom.mcpKeyPrefix)
+    : undefined;
   return {
     id,
     displayName: custom.name,
     url: custom.url!,
     transport: custom.mcpTransport ?? 'streamable-http',
     // A key in Authorization is a bearer token; in another header, that header carries it.
-    authMode: auth === 'sign_in' ? 'oauth' : auth === 'key' && !header ? 'bearer' : 'none',
-    headerNames: header ? [header] : [],
+    authMode: shape?.authMode ?? (auth === 'sign_in' ? 'oauth' : auth === 'key' && !header ? 'bearer' : 'none'),
+    headerNames: shape?.headerNames ?? (header ? [header] : []),
+    ...(shape?.credentialValuePrefix !== undefined ? { credentialValuePrefix: shape.credentialValuePrefix } : {}),
     enabled: true,
     allowedTools: custom.allowedTools ?? [],
     ...(auth === 'sign_in' && custom.oauthScope ? { oauthScope: custom.oauthScope } : {}),
@@ -251,7 +280,8 @@ async function connectCustom(
   custom: Custom,
   surface: McpSurface,
 ): Promise<ChangeResult> {
-  refuseMcpPrefix(custom);
+  refuseMcpPrefix(custom, surface);
+  refuseKeyPrefix(custom.name, custom.mcpKeyPrefix);
   const context = await deps.context();
   let addedId: string | undefined;
   const added = await applyChange(deps, context, {
@@ -278,7 +308,7 @@ async function connectCustom(
   const saved = await changeResult(deps, context, added, { agentId: input.agentId, summary: `Added ${custom.name}.` });
   // A replay runs no operations; the connection it added is the one with this name.
   return withSetup(deps, context, saved, input.agentId,
-    (row) => addedId ? row.connectionId === addedId : sameName(row.name, custom.name), input.checkPath);
+    (row) => addedId ? row.connectionId === addedId : sameName(row.name, custom.name), input.checkPath, surface);
 }
 
 /**
@@ -310,9 +340,11 @@ async function refuseContradictedServer(
       nextStep: 'Tell the person the service needs an OAuth app registered on its side, which Chickpea can\'t use yet. inspect_connection names the redirect URI and scopes such an app would list.',
     });
   }
-  const { mcpTransport: _declared, oauthScope, ...kept } = custom;
+  const { mcpTransport: _declared, oauthScope, ...declared } = custom;
+  // A key's header and prefix go only with a key: a sign-in block that kept them would be refused.
+  const { mcpKeyHeader: _header, mcpKeyPrefix: _prefix, ...unkeyed } = declared;
   const fixed = {
-    ...kept,
+    ...(corrected.auth === 'key' ? declared : unkeyed),
     auth: corrected.auth,
     ...(corrected.mcpTransport ? { mcpTransport: corrected.mcpTransport } : {}),
     // A scope goes only with a sign-in.
@@ -328,7 +360,12 @@ async function refuseContradictedServer(
   });
 }
 
-/** The change's result, or the setup link its connection now waits for. */
+/**
+ * The change's result, or the setup link its connection now waits for. On
+ * next, a connection whose typed key is saved but not working yet gets a link
+ * too, for when the key itself is wrong; the frozen surface's update_connection
+ * deletes that key on a header change, so there the link is the only fix.
+ */
 async function withSetup(
   deps: FiveZeroDeps,
   context: ManagementActorContext,
@@ -336,6 +373,7 @@ async function withSetup(
   agentId: string,
   isConnection: (row: ConnectionRow) => boolean,
   checkPath: string | undefined,
+  surface: McpSurface,
 ): Promise<ChangeResult> {
   if (saved.status !== 'done') return saved;
   const { agent } = await readAgent(deps, context, agentId);
@@ -346,6 +384,16 @@ async function withSetup(
     ...await issueSetup(deps, context, connectionTarget(agentId, mcp ? 'mcp' : 'api', row.connectionId, checkPath), row.name),
     ...(row.owner ? { owner: row.owner } : {}),
   };
+  const account = agent.connections?.find(({ id, providerId }) => id === row.connectionId || providerId === row.connectionId);
+  if (surface === 'next' && account?.savedKeyNotInUse) {
+    return {
+      ...saved,
+      status: 'needs_setup',
+      summary: `${saved.summary} Its saved key isn't in use yet; the link takes a different key if the key itself is wrong.`,
+      nextStep: `If the key's header, prefix or check path may still be wrong, fix it with update_connection first: Chickpea checks the saved key again, so the person types nothing. ${setupNextStep([setup])}`,
+      setup,
+    };
+  }
   const finish = mcp?.authMode === 'oauth' ? 'sign it in' : 'add its key';
   return { ...saved, status: 'needs_setup', summary: `${saved.summary} Open the link to ${finish}.`, nextStep: setupNextStep([setup]), setup };
 }
@@ -423,6 +471,40 @@ const API_CHANGES = { name: 'displayName', hosts: 'allowedHosts', pathPrefixes: 
 const MCP_CHANGES = { name: 'displayName', url: 'url', allowedTools: 'allowedTools', oauthScope: 'oauthScope', guide: 'guide' } as const;
 /** An MCP connection's marks, which markedTools applies after the fields above. */
 const MCP_MARKS: readonly string[] = ['readTools', 'writeTools'] satisfies Array<keyof CustomChanges>;
+/** How an MCP connection reaches its server and sends its key, which mcpShapeChanged applies. */
+const MCP_SHAPE: readonly string[] = ['mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth'] satisfies Array<keyof CustomChanges>;
+
+/**
+ * The MCP connection with next's transport, auth, key header and prefix
+ * changes. A key's header or prefix alone keeps it a key; mcpAuth sign_in or
+ * none takes the key away, and the service then deletes a saved one.
+ */
+function mcpShapeChanged(
+  entry: SnapshotAgent['mcpServers'][number],
+  changes: CustomChanges,
+): SnapshotAgent['mcpServers'][number] {
+  const { mcpKeyHeader, mcpKeyPrefix, mcpTransport, mcpAuth } = changes;
+  const next = mcpTransport ? { ...entry, transport: mcpTransport } : entry;
+  const keyed = mcpKeyHeader !== undefined || mcpKeyPrefix !== undefined;
+  const auth = mcpAuth ?? (keyed ? 'key' : undefined);
+  if (auth === undefined) return next;
+  if (keyed && auth !== 'key') {
+    fail('invalid_input', 'mcpKeyHeader and mcpKeyPrefix go with mcpAuth key.', {
+      nextStep: 'Leave them out to switch to a sign-in or no key, or send mcpAuth key.',
+    });
+  }
+  if (auth !== 'sign_in' && changes.oauthScope !== undefined) {
+    fail('invalid_input', 'oauthScope goes with mcpAuth sign_in.', {
+      nextStep: 'Leave out oauthScope: a connection with a key, or with none, has no sign-in to scope.',
+    });
+  }
+  const { credentialValuePrefix: _prefix, oauthScope: _scope, ...unkeyed } = next;
+  if (auth === 'sign_in') return { ...next, authMode: 'oauth', headerNames: [] };
+  if (auth === 'none') return { ...unkeyed, authMode: 'none', headerNames: [] };
+  const header = entry.authMode === 'bearer' ? 'Authorization' : entry.authMode === 'none' ? entry.headerNames[0] : undefined;
+  if (!keyed && header !== undefined) return next;
+  return { ...unkeyed, ...mcpKeyShape(mcpKeyHeader ?? header ?? 'Authorization', mcpKeyPrefix) };
+}
 
 /** The changed entry, or a refusal naming a field the connection's kind does not have. */
 function changedEntry<T extends object>(
@@ -510,13 +592,18 @@ function catalogMarks(agent: SnapshotAgent, entry: SnapshotAgent['mcpServers'][n
 
 /**
  * Changes a custom connection's settings, or a catalog MCP service's marks.
- * A change to where or how the key is sent (hosts, paths, methods, header,
- * prefix, or an MCP server's URL) makes the service delete the saved key, so
- * the result carries a link to enter it again.
+ * A change to where the key goes (hosts, paths, or an MCP server's URL or
+ * sign-in) makes the service delete the saved key, so the result carries a
+ * link to enter it again. On next, a change to how it is sent (header,
+ * prefix, methods) keeps the key and checks it again, and checkPath alone
+ * checks a saved key at that read endpoint; a key that works is in use at
+ * once. The frozen surface's description says a header, prefix or method
+ * change deletes the key too, so there it does.
  */
 export async function updateConnection(
   deps: FiveZeroDeps,
   input: In<typeof schemas.updateConnectionInput>,
+  surface: McpSurface = 'next',
 ): Promise<ChangeResult> {
   const context = await deps.context();
   const saved = await applyChange(deps, context, {
@@ -537,31 +624,43 @@ export async function updateConnection(
           ...(origin ? { fix: { label: 'Open the Agent in Admin', url: `${origin}${ADMIN_PATH}/agents/${encodeURIComponent(agent.id)}` } } : {}),
         });
       }
+      // A catalog API's settings are Chickpea's, but a check path alone only checks its saved key.
+      if (surface === 'next' && api?.presetId && input.checkPath && Object.keys(input.changes).length === 0) {
+        return [{
+          itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision,
+          patch: { apiConnections: agent.apiConnections }, savedKeyCheckPath: { connectionId: api.id, path: input.checkPath },
+        }];
+      }
       if ((!api && !mcp) || api?.presetId) {
         fail('invalid_input', `${agent.name} has no custom connection or catalog MCP service with that connectionId.`, {
           nextStep: 'Send a custom_api or custom_mcp connectionId from get_agent, or a service\'s that lists tools. Another catalog service\'s settings are Chickpea\'s; reconnect_service signs it in again.',
         });
       }
-      if (mcp && input.changes.oauthScope !== undefined && mcp.authMode !== 'oauth') {
+      if (mcp && input.changes.oauthScope !== undefined && mcp.authMode !== 'oauth' && input.changes.mcpAuth !== 'sign_in') {
         fail('invalid_input', `${mcp.displayName} doesn't sign in with OAuth, so it has no OAuth scope to change.`, {
-          nextStep: 'Leave out oauthScope. To have it sign in instead, remove it and connect it again with auth sign_in and the scope.',
+          nextStep: 'Leave out oauthScope, or send mcpAuth sign_in with it to have it sign in instead.',
         });
       }
+      const fence = surface === 'next'
+        ? (api && input.checkPath ? { savedKeyCheckPath: { connectionId: api.id, path: input.checkPath } } : {})
+        : { credentialFence: 'policy' as const };
+      if (mcp) refuseKeyPrefix(mcp.displayName, input.changes.mcpKeyPrefix);
       const patch = api
         ? { apiConnections: agent.apiConnections.map((entry) => entry === api ? changedEntry(entry, input.changes, API_CHANGES, 'API') : entry) }
         : {
             mcpServers: agent.mcpServers.map((entry) => entry === mcp
-              ? markedTools(entry, scopeCleared(changedEntry(entry, input.changes, MCP_CHANGES, 'MCP', MCP_MARKS)), input.changes,
-                agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === entry.id)?.discoveredTools)
+              ? markedTools(entry, mcpShapeChanged(
+                scopeCleared(changedEntry(entry, input.changes, MCP_CHANGES, 'MCP', [...MCP_MARKS, ...MCP_SHAPE])), input.changes,
+              ), input.changes, agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === entry.id)?.discoveredTools)
               : entry),
           };
-      return [{ itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch }];
+      return [{ itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch, ...fence }];
     },
   });
   const result = await changeResult(deps, context, saved, { agentId: input.agentId, summary: 'Saved the connection.' });
   // A catalog service's sign-in is reconnect_service's, never a custom key link.
   return withSetup(deps, context, result, input.agentId,
-    ({ connectionId, kind }) => connectionId === input.connectionId && kind !== 'service', input.checkPath);
+    ({ connectionId, kind }) => connectionId === input.connectionId && kind !== 'service', input.checkPath, surface);
 }
 
 export async function removeConnection(

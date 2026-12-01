@@ -98,10 +98,14 @@
     "@earendil-works/pi-agent-core": "1.5.2",
     "@earendil-works/pi-schema": "1.5.2",
     "@earendil-works/pi-telemetry": "1.5.2",
+    "@flue/runtime": {
+      "@modelcontextprotocol/client": "$@modelcontextprotocol/client"
+    },
     "@flue/slack": {
-      "hono": "4.13.13"
+      "hono": "4.13.16"
     },
     "agents": {
+      "@modelcontextprotocol/client": "$@modelcontextprotocol/client",
       "@modelcontextprotocol/sdk": "$@modelcontextprotocol/sdk",
       "@modelcontextprotocol/server": "$@modelcontextprotocol/server"
     },
@@ -235,7 +239,7 @@
     "@slack/web-api": "^8.0.0",
     "better-auth": "1.7.14",
     "croner": "10.0.1",
-    "hono": "^4.13.13",
+    "hono": "^4.13.16",
     "image-in-browser": "3.6.0",
     "jose": "6.2.8",
     "js-yaml": "5.4.2",
@@ -251,7 +255,7 @@
     "@cloudflare/workers-types": "5.20261011.1",
     "@flue/cli": "2.3.1",
     "@flue/vite": "2.3.1",
-    "@modelcontextprotocol/client": "2.0.0",
+    "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/ext-apps": "1.7.5",
     "@openai/mcp-extensions": "0.2.1",
     "@slack/socket-mode": "^3.1.0",

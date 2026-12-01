@@ -280,7 +280,8 @@ test('the requester adds a key with the form, and Slack, the card, the wake, log
   });
 });
 
-test('a key the service rejects saves nothing, offers Try again and wakes the Agent with the finding only', async () => {
+// U4c: a key whose check fails is saved unused, so the Agent can fix how it is sent without a new key.
+test('a key the service rejects is saved unused, offers Try again and wakes the Agent with the finding only', async () => {
   await withDirectSlackInstall({}, async ({ stores }) => {
     const fixture = await keyedAgent(stores, 'api.tasks.example');
     const { setupOperationId } = await fixture.requestSetup('D1', 'im');
@@ -313,19 +314,21 @@ test('a key the service rejects saves nothing, offers Try again and wakes the Ag
     });
     const rejected = await surface(stores, card.id);
     assert.ok(isKeyCard(rejected));
-    assert.deepEqual(rejected.spec.rows[0]!.state, { is: 'rejected' });
-    assert.match(updates.at(-1)!, /:x: api\.tasks\.example rejected that key, so it wasn't saved\..*"Try again"/);
+    assert.deepEqual(rejected.spec.rows[0]!.state, { is: 'pending' });
+    assert.match(updates.at(-1)!, /:warning: api\.tasks\.example didn't accept that key\. Chickpea saved it, but it isn't in use until it works\..*"Try again"/);
     assert.equal((await stores.management.getSetup(setupOperationId!))?.status, 'pending', 'Try again uses the same setup');
     const account = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
-    assert.equal(await stores.settings.getSetting(connectionAccountSecretSettingKey(account.secretRefId)), undefined);
+    assert.equal(await stores.settings.getSetting(connectionAccountSecretSettingKey(account.secretRefId)), KEY);
+    assert.equal(account.lifecycle, 'pending', 'no Agent sends a key that failed its check');
+    assert.equal(account.policy.kind === 'api' ? account.policy.pendingKey?.code : undefined, 'key_rejected');
 
     assert.equal(woken.length, 1);
     assert.deepEqual([woken[0]!.channelId, woken[0]!.threadTs, woken[0]!.wake.agentId, woken[0]!.wake.slackUserId],
       ['D1', MESSAGE_TS, fixture.agent.id, 'U1']);
-    assert.match(woken[0]!.wake.note, /gave a key for Tasks with Chickpea's Add key form in Slack, and nothing was saved\. Chickpea checked it with one request to api\.tasks\.example and got HTTP 401: api\.tasks\.example rejected this key\./);
+    assert.match(woken[0]!.wake.note, /gave a key for Tasks with Chickpea's Add key form in Slack\. Chickpea checked it with one request to api\.tasks\.example and got HTTP 401: api\.tasks\.example rejected this key\. Chickpea saved the key, but it is not in use until a check of it works\./);
     assert.match(woken[0]!.wake.note, /Next step: api\.tasks\.example answered 401\. Check the auth header and value prefix/);
-    assert.match(woken[0]!.wake.note, /The form offers Try again\..*Do not request another setup/s);
-    assert.equal(woken[0]!.setupOperationId, `${setupOperationId}.rejected`, 'the saved key\'s own wake stays distinct');
+    assert.match(woken[0]!.wake.note, /change them with apply_workspace_changes: Chickpea checks the saved key again with the new settings.*If the key itself is wrong, the form offers Try again\./s);
+    assert.equal(woken[0]!.setupOperationId, `${setupOperationId}.pending`, 'the saved key\'s own wake stays distinct');
     assert.ok(!JSON.stringify({ woken, updates, notices }).includes(KEY), 'the wake, the card and the notices never hold the key');
     const outbox = { outboxId: 'receipt_other', operationId: setupOperationId!, destination: { kind: 'thread' as const, workspaceId: 'T1', channelId: 'D1', threadTs: MESSAGE_TS }, receipt: { setupOperationId: setupOperationId!, connector: 'Tasks', target: 'Ops', scopes: [], initiator: 'U2', completedAt: Date.now() }, status: 'pending' as const, attempts: 0, nextAttemptAt: Date.now(), createdAt: Date.now(), updatedAt: Date.now() };
     await assert.rejects(() => stores.management.completeSetup({
@@ -339,9 +342,9 @@ test('a key the service rejects saves nothing, offers Try again and wakes the Ag
       await saveKeyFromForm(context, submitted);
     });
     assert.equal(updates.length, redraws + 2, 'the card shows the second check and its result');
-    assert.match(updates.at(-1)!, /:x: api\.tasks\.example rejected that key/);
-    assert.deepEqual(woken.map(({ setupOperationId: id }) => id), [`${setupOperationId}.rejected`, `${setupOperationId}.rejected`],
-      'every rejection of one setup asks for the same wake, which the thread admits once');
+    assert.match(updates.at(-1)!, /:warning: api\.tasks\.example didn't accept that key/);
+    assert.deepEqual(woken.map(({ setupOperationId: id }) => id), [`${setupOperationId}.pending`, `${setupOperationId}.pending`],
+      'every failed check of one setup asks for the same wake, which the thread admits once');
 
     await withConnectionNetwork(() => Response.json({ tasks: [] }), async () => {
       await saveKeyFromForm(context, submitted);
@@ -381,7 +384,7 @@ async function formSubmission(stores: Stores, card: UiSurfaceRecord, setupOperat
   };
 }
 
-test('a setup that names no read path saves a form key only on a 2xx, and asks the Agent for one that does', async () => {
+test('a form key a bare-prefix check cannot confirm is saved unused, and the Agent is told to check it at a read path', async () => {
   await withDirectSlackInstall({}, async ({ stores }) => {
     const fixture = await keyedAgent(stores, 'api.tasks.example');
     const { setupOperationId } = await fixture.requestSetup('D1', 'im');
@@ -394,36 +397,37 @@ test('a setup that names no read path saves a form key only on a 2xx, and asks t
       assert.deepEqual(requests.map(({ url }) => url), ['https://api.tasks.example/v1'], 'the check ran at the bare prefix');
     });
     const account = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
-    assert.equal(await stores.settings.getSetting(connectionAccountSecretSettingKey(account.secretRefId)), undefined,
-      'a 404 at the bare prefix saves nothing');
-    assert.equal(account.lifecycle, 'pending');
-    const unconfirmed = await surface(stores, card.id);
-    assert.ok(isKeyCard(unconfirmed));
-    assert.deepEqual(unconfirmed.spec.rows[0]!.state, { is: 'unconfirmed' });
-    assert.equal(unconfirmed.status, 'resolved', 'the row is final, so the card settles');
-    assert.match(updates.at(-1)!.blocks, /api\.tasks\.example didn't confirm that key, so it wasn't saved\./);
-    assert.doesNotMatch(updates.at(-1)!.blocks, /"button"/, 'no Add key or Try again');
-    assert.equal(updates.at(-1)!.text, 'api.tasks.example didn\'t confirm that key, so it wasn\'t saved.');
+    assert.equal(await stores.settings.getSetting(connectionAccountSecretSettingKey(account.secretRefId)), KEY,
+      'the person typed the key, so it is saved');
+    assert.equal(account.lifecycle, 'pending', 'a 404 at the bare prefix says nothing about the key, so it is not in use');
+    const pending = await surface(stores, card.id);
+    assert.ok(isKeyCard(pending));
+    assert.deepEqual(pending.spec.rows[0]!.state, { is: 'pending' });
+    assert.match(updates.at(-1)!.blocks, /api\.tasks\.example didn't accept that key\. Chickpea saved it, but it isn't in use until it works\./);
+    assert.match(updates.at(-1)!.blocks, /"Try again"/);
 
-    assert.deepEqual(woken.map(({ setupOperationId: id }) => id), [`${setupOperationId}.unconfirmed`]);
-    assert.match(woken[0]!.wake.note, /the connection's base path at api\.tasks\.example and got HTTP 404: api\.tasks\.example has nothing at the address Chickpea checked/);
+    assert.deepEqual(woken.map(({ setupOperationId: id }) => id), [`${setupOperationId}.pending`]);
+    assert.match(woken[0]!.wake.note, /one request to api\.tasks\.example and got HTTP 404: api\.tasks\.example has nothing at the address Chickpea checked/);
     assert.match(woken[0]!.wake.note, /Next step: api\.tasks\.example answered 404 at https:\/\/api\.tasks\.example\/v1\./);
     assert.match(woken[0]!.wake.note, /call request_setup for Tasks again with path set to a read endpoint/);
-    assert.equal(woken[0]!.notice, 'api.tasks.example didn\'t confirm the key for Tasks, so it wasn\'t saved.');
+    assert.equal(woken[0]!.notice, 'api.tasks.example didn\'t accept the key for Tasks. Chickpea saved it, but it isn\'t in use until it works.');
     assert.ok(!JSON.stringify({ woken, updates }).includes(KEY), 'the wake and the card never hold the key');
 
     await withConnectionNetwork(() => Response.json({ tasks: [] }), async (requests) => {
       await saveKeyFromForm(context, submitted);
-      assert.deepEqual(requests, [], 'a form still open on the settled row checks nothing');
+      assert.deepEqual(requests.map(({ url }) => url), ['https://api.tasks.example/v1'], 'Try again checks it again');
     });
-    assert.equal(woken.length, 1, 'one wake');
+    const ready = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
+    assert.equal(ready.lifecycle, 'ready');
+    assert.equal(ready.policy.kind === 'api' ? ready.policy.pendingKey : 'not api', undefined, 'a key that works has no reason left');
+    assert.equal(woken.length, 1, 'a saved key wakes the Agent through its setup receipt');
   });
 });
 
 // Defect caught: a stored check at the prefix itself, as Admin stores for the URL its form took, read as a read
-// path the Agent named, so a 404 at the bare prefix saved the key.
-test('a stored check at the bare prefix is still the bare prefix: a form key saves there only on a 2xx', async () => {
-  for (const [stored, saves] of [['/v1', false], ['/v1/', false], ['/v1/.', false], ['/v1?limit=1', true], ['/v1/tasks', true]] as const) {
+// path the Agent named, so a 404 at the bare prefix saved the key as working. U4c: no 404 makes a key work.
+test('a form key a stored check answers 404 for waits unused, wherever that check is', async () => {
+  for (const stored of ['/v1', '/v1/', '/v1/.', '/v1?limit=1', '/v1/tasks']) {
     await withDirectSlackInstall({}, async ({ stores }) => {
       const fixture = await keyedAgent(stores, 'api.tasks.example', { method: 'GET', path: stored });
       const { setupOperationId } = await fixture.requestSetup('D1', 'im');
@@ -434,7 +438,9 @@ test('a stored check at the bare prefix is still the bare prefix: a form key sav
         assert.deepEqual(requests.map(({ url }) => url), [`https://api.tasks.example${stored}`], 'the stored check was sent');
       });
       const account = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
-      assert.equal(account.lifecycle, saves ? 'ready' : 'pending', stored);
+      assert.equal(account.lifecycle, 'pending', stored);
+      assert.deepEqual(account.policy.kind === 'api' ? account.policy.checkRequest : undefined, { method: 'GET', path: stored },
+        `${stored}: the stored check stays`);
     });
   }
 });
@@ -459,7 +465,7 @@ test('an MCP server that wants a sign-in tells the woken Agent so, and not to as
 
     await saveKeyFromForm(context, await formSubmission(stores, card, setupOperationId!));
     assert.deepEqual(sent, [`POST https://mcp.tasks.example/mcp Bearer ${KEY}`], 'only the server sees the key');
-    assert.deepEqual(woken.map(({ setupOperationId: id }) => id), [`${setupOperationId}.rejected`]);
+    assert.deepEqual(woken.map(({ setupOperationId: id }) => id), [`${setupOperationId}.pending`]);
     const { note } = woken[0]!.wake;
     assert.match(note, /one request to mcp\.tasks\.example and got HTTP 401: mcp\.tasks\.example asked for a sign-in and didn't accept this key\./);
     assert.match(note, /Next step: mcp\.tasks\.example answered 401 with an OAuth sign-in challenge, so a key won't connect it\. Change this MCP connection to sign in with OAuth/);
@@ -469,7 +475,7 @@ test('an MCP server that wants a sign-in tells the woken Agent so, and not to as
   });
 });
 
-test('a setup with the Agent\'s read path keeps the setup page\'s rule and saves a key that path answers 404 for', async () => {
+test('a setup with the Agent\'s read path keeps the setup page\'s rule: a key that path answers 404 for waits unused', async () => {
   await withDirectSlackInstall({}, async ({ stores }) => {
     const fixture = await keyedAgent(stores, 'api.tasks.example');
     const { setupOperationId } = await fixture.requestSetup('D1', 'im', MESSAGE_TS, '/v1/tasks');
@@ -480,11 +486,14 @@ test('a setup with the Agent\'s read path keeps the setup page\'s rule and saves
       await saveKeyFromForm(context, await formSubmission(stores, card, setupOperationId!));
       assert.deepEqual(requests.map(({ url }) => url), ['https://api.tasks.example/v1/tasks']);
     });
-    const added = await surface(stores, card.id);
-    assert.ok(isKeyCard(added));
-    assert.deepEqual(added.spec.rows[0]!.state, { is: 'added_warning', check: 'path_not_found' });
-    assert.equal((await stores.management.getSetup(setupOperationId!))?.status, 'completed');
-    assert.deepEqual(woken, [], 'a saved key wakes the Agent through its setup receipt');
+    const pending = await surface(stores, card.id);
+    assert.ok(isKeyCard(pending));
+    assert.deepEqual(pending.spec.rows[0]!.state, { is: 'pending' });
+    assert.equal((await stores.management.getSetup(setupOperationId!))?.status, 'pending', 'Try again uses the same setup');
+    assert.deepEqual(woken.map(({ setupOperationId: id }) => id), [`${setupOperationId}.pending`]);
+    const account = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
+    assert.deepEqual(account.policy.kind === 'api' ? account.policy.checkRequest : undefined, undefined,
+      'a path the service had nothing at never becomes the check');
   });
 });
 
@@ -520,7 +529,7 @@ test('names the model chose reach Slack escaped in the form\'s private notice an
     await withConnectionNetwork(() => Response.json({ message: 'invalid token' }, { status: 401 }), async () => {
       await saveKeyFromForm(context(), submitted);
     });
-    assert.equal(woken[0]?.notice, 'api.tasks.example rejected the key for Tasks &lt;!here&gt;, so it wasn\'t saved.');
+    assert.equal(woken[0]?.notice, 'api.tasks.example didn\'t accept the key for Tasks &lt;!here&gt;. Chickpea saved it, but it isn\'t in use until it works.');
 
     const unsaved = new Proxy(stores.settings, {
       get(target, property) {
