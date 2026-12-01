@@ -87,7 +87,7 @@ import { deploymentServesManyInstallations } from '../config/installation-scope.
 import { sameMcpServerUrl, validateMcpUrl } from '../config/mcp-url.ts';
 import type { OAuthAuthorizationAuthority } from '../config/oauth-authorization.ts';
 import { discoverMcpConnectionIdentity } from '../config/mcp-identity.ts';
-import { classifyMcpError, mcpDebugText } from '../config/mcp-errors.ts';
+import { classifyMcpError, McpBlockedUrlError, mcpDebugText } from '../config/mcp-errors.ts';
 import { discoverMcpTools } from '../config/mcp-test.ts';
 import {
   mcpPresetKeyOptional,
@@ -139,6 +139,13 @@ import {
   type ApiConnectionScope,
   type ConnectionCheckOptions,
 } from '../connections/connection-check.ts';
+import {
+  apiAnswerReason,
+  mcpFailureReason,
+  retryWait,
+  type ConnectionReason,
+  type ConnectionReasonCode,
+} from '../connections/connection-reason.ts';
 import {
   ManagedConnectionLaneExistsError,
   cancelManagedAuthorizationFlow,
@@ -505,7 +512,7 @@ export function createManagementSetupRoutes(
       await markSetupFailure(setup, c, dependencies.management, code, now());
       if (code === 'target_changed') return staleLinkPage(c, setup, 422);
       return formFailure(
-        c, setup, dependencies, error instanceof SetupKeyRejectedError ? error.message : undefined,
+        c, setup, dependencies, error instanceof SetupCheckFailedError ? error.message : undefined,
       );
     }
   });
@@ -2680,10 +2687,10 @@ export async function completeFormAction(
       authorize: async () => (await currentSetupConnection(setup, dependencies)
         .catch(() => undefined))?.account.revision === entry.account.revision,
     }, options.connectionCheck);
-    if (check.kind === 'key_rejected') throw new SetupKeyRejectedError(policy.allowedHosts[0]!);
+    if (check.kind === 'key_rejected') throw new SetupKeyRejectedError(policy.allowedHosts[0]!, check.reason);
     // A bare prefix often answers 404 whatever the key, so a Slack form key checked there needs a 2xx.
     if (check.kind !== 'ok' && path === undefined && setup.target.form === 'slack') {
-      throw new SetupKeyUnconfirmedError(policy.allowedHosts[0]!, check.kind);
+      throw new SetupKeyUnconfirmedError(policy.allowedHosts[0]!, check.kind, check.reason);
     }
     await completeSetupCredential(setup, dependencies, entry, credential, {});
     return { connector: setup.target.targetLabel, check: check.kind };
@@ -2697,7 +2704,7 @@ export async function completeFormAction(
     const policy = account.policy;
     const credential = requiredField(fields, mcpCredentialField(policy), 16_384);
     const validated = validateMcpUrl(policy.url);
-    if (!validated.ok) throw new Error('blocked_url');
+    if (!validated.ok) throw new SetupCheckFailedError(mcpFailureReason(new McpBlockedUrlError(validated.reason)));
     const [server] = projectEffectiveMcpConnections([{
       account,
       binding: entry.binding,
@@ -2726,8 +2733,8 @@ export async function completeFormAction(
       ...(options.discoverMcp ? { discoverMcp: options.discoverMcp } : {}),
     });
     await authorizeRequest();
-    if (check.kind === 'key_rejected') throw new SetupKeyRejectedError(new URL(validated.url).host);
-    if (check.kind !== 'ok') throw new Error('mcp_check_failed');
+    if (check.kind === 'key_rejected') throw new SetupKeyRejectedError(new URL(validated.url).host, check.reason);
+    if (check.kind !== 'ok') throw new SetupCheckFailedError(check.reason);
     const identity = await (options.identifyMcp ?? discoverMcpConnectionIdentity)({
       ...discoveryInput,
       ...(policy.presetId ? { presetId: policy.presetId } : {}),
@@ -3387,7 +3394,7 @@ async function markSetupFailure(
 
 async function renderSetupSummary(
   setup: ManagementSetupRecord,
-  input: { failure?: string | undefined; destination?: ApiConnectionScope | undefined } = {},
+  input: { failure?: string | undefined; destination?: SetupDestination | undefined } = {},
 ): Promise<string> {
   const failure = input.failure ?? (setup.status === 'failed' ? setupFailedText(setup) : undefined);
   const action = setup.action === 'api_oauth' || setup.action === 'mcp_oauth' ||
@@ -3530,29 +3537,79 @@ const KEY_SAVED_TEXT: Record<KeySavedCheck, { finding: string; alone: string }> 
   },
 };
 
-export class SetupKeyRejectedError extends Error {
-  constructor(readonly host: string) {
-    super(`${host} rejected this key. Check that you copied the whole key, then try again.`);
+const ASK_SENDER = 'the Agent or coding agent that sent this link';
+
+/** What the person on a key setup page can do about a failed check, where they can do something. */
+const SETUP_FIX: Readonly<Record<Exclude<ConnectionReasonCode, 'rate_limited'>, string | undefined>> = {
+  needs_sign_in: `Ask ${ASK_SENDER} to set it up with a sign-in instead.`,
+  key_rejected: 'Check that you copied the whole key, then try again.',
+  not_permitted: 'Give the key the access this connection needs, or create one that has it, then try again.',
+  path_not_found: `Ask ${ASK_SENDER} to check the address.`,
+  server_error: 'Try again in a few minutes.',
+  unreachable: 'Check that the service is up and reachable from the internet, then try again.',
+  blocked_url: undefined,
+  not_mcp: `Ask ${ASK_SENDER} to check that this is the service's MCP address.`,
+  discovery_failed: 'Try again later. If it keeps failing, the server\'s maintainer needs to fix its tool list.',
+  tool_name_collision: 'Rename one of them on the server, or ask its maintainer to.',
+  inconclusive: `Try again, or ask ${ASK_SENDER} to check the address.`,
+};
+
+/** The setup page's line for a failed check: what Chickpea found, then the person's fix. */
+function setupFailureText(reason: ConnectionReason): string {
+  const fix = reason.code === 'rate_limited'
+    ? `Wait ${retryWait(reason.evidence.retryAfterSeconds)}, then try again.`
+    : SETUP_FIX[reason.code];
+  return fix ? `${reason.summary} ${fix}` : reason.summary;
+}
+
+/**
+ * A connection check that failed during setup. The page shows the reason's
+ * summary and the person's fix, and the setup stores the reason's code.
+ */
+export class SetupCheckFailedError extends Error {
+  constructor(readonly reason: ConnectionReason) {
+    super(setupFailureText(reason));
   }
 }
 
-export class SetupKeyUnconfirmedError extends Error {
-  constructor(readonly host: string, readonly check: KeySavedCheck) {
-    super(`${host} did not confirm this key.`);
+/** The service answered 401: the key was wrong, or the server wants a sign-in instead. */
+export class SetupKeyRejectedError extends SetupCheckFailedError {
+  constructor(readonly host: string, reason: ConnectionReason = apiAnswerReason({ status: 401, host })) {
+    super(reason);
   }
 }
 
-/** The API connection an API setup's key is for, so the page can show where the key goes. */
+/** A Slack form key whose check at the bare prefix did not answer 2xx, so nothing was saved. */
+export class SetupKeyUnconfirmedError extends SetupCheckFailedError {
+  constructor(readonly host: string, readonly check: KeySavedCheck, reason: ConnectionReason) {
+    super(reason);
+  }
+}
+
+/** Where a key setup's key goes: an API's URL prefixes, or an MCP server's origin. */
+type SetupDestination =
+  | { kind: 'api'; connection: ApiConnectionScope }
+  | { kind: 'mcp'; origin: string };
+
+/** The connection a key setup's key is for, so the page can show where the key goes. */
 async function setupDestination(
   setup: ManagementSetupRecord,
   dependencies: SetupDependencies,
-): Promise<ApiConnectionScope | undefined> {
-  if (setup.action !== 'api_credential') return undefined;
+): Promise<SetupDestination | undefined> {
+  if (setup.action !== 'api_credential' && setup.action !== 'mcp_credentials') return undefined;
   const policy = (await setupConnectionEntry(setup, dependencies))?.account.policy;
-  return policy?.kind === 'api' ? policy : undefined;
+  if (setup.action === 'api_credential') return policy?.kind === 'api' ? { kind: 'api', connection: policy } : undefined;
+  if (policy?.kind !== 'mcp') return undefined;
+  // The key goes only to the server's own origin: discovery and every call refuse a cross-origin redirect.
+  const validated = validateMcpUrl(policy.url);
+  return validated.ok ? { kind: 'mcp', origin: new URL(validated.url).origin } : undefined;
 }
 
-function destinationRows(connection: ApiConnectionScope): string {
+function destinationRows(destination: SetupDestination): string {
+  if (destination.kind === 'mcp') {
+    return `<div><dt>Key sent only to</dt><dd>${escapeHtml(destination.origin)}</dd></div>`;
+  }
+  const { connection } = destination;
   const methods = connection.allowedMethods.map((method) => method.toUpperCase());
   const access = methods.every((method) => method === 'GET' || method === 'HEAD') ? 'Read only' : 'Read and write';
   return `<div><dt>Key sent only to</dt><dd>${connectionUrlPrefixes(connection).map(escapeHtml).join('<br>')}</dd></div>
@@ -3694,7 +3751,7 @@ function digest(value: string): string {
 }
 
 export function safeFailureCode(error: unknown): string {
-  if (error instanceof SetupKeyRejectedError) return 'key_rejected';
+  if (error instanceof SetupCheckFailedError) return error.reason.code;
   if (error instanceof SetupSaveRaceError) return 'setup_failed';
   if (error instanceof SetupMcpDiscoveryError) return error.code;
   if (error instanceof ManagementError) return error.code;

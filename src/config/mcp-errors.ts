@@ -29,6 +29,44 @@ export class McpConnectionChangedError extends Error {}
 /** Chickpea could not narrow a tool listing to the Agent's tools. */
 export class McpToolsListRefusedError extends Error {}
 
+/** The headers of an MCP server's failing HTTP answer that say why. Never its body. */
+export interface McpHttpAnswer {
+  status: number;
+  wwwAuthenticate?: string;
+  retryAfter?: string;
+}
+
+/** How far discovery got before it failed, and the server's last failing HTTP answer. */
+export interface McpDiscoveryEvidence {
+  /** `connect` until initialize finished; `list` once tools/list began. */
+  stage: 'connect' | 'list';
+  answer?: McpHttpAnswer;
+}
+
+const MAX_ANSWER_HEADER_CHARS = 2_048;
+const discoveryEvidence = new WeakMap<object, McpDiscoveryEvidence>();
+
+/** The failing answer's status and its reason headers, bounded. */
+export function mcpHttpAnswer(response: Pick<Response, 'status' | 'headers'>): McpHttpAnswer {
+  const header = (name: string) => response.headers.get(name)?.slice(0, MAX_ANSWER_HEADER_CHARS);
+  const wwwAuthenticate = header('www-authenticate');
+  const retryAfter = header('retry-after');
+  return {
+    status: response.status,
+    ...(wwwAuthenticate ? { wwwAuthenticate } : {}),
+    ...(retryAfter ? { retryAfter } : {}),
+  };
+}
+
+/** Attach what discovery saw to the error it throws, leaving the error itself unchanged. */
+export function noteMcpDiscoveryEvidence(error: unknown, evidence: McpDiscoveryEvidence): void {
+  if (typeof error === 'object' && error !== null) discoveryEvidence.set(error, evidence);
+}
+
+export function mcpDiscoveryEvidence(error: unknown): McpDiscoveryEvidence | undefined {
+  return typeof error === 'object' && error !== null ? discoveryEvidence.get(error) : undefined;
+}
+
 export function classifyMcpError(err: unknown): McpErrorCode {
   const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
   if (message.includes('blocked url')) return 'blocked_url';

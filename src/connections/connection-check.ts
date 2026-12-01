@@ -5,6 +5,7 @@ import { discoverMcpTools, type McpConnectInput, type McpDiscoveryResult } from 
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import type { ConnectionAccountApiPolicy, McpConnectionToolInfo } from '../config/types.ts';
 import { bytesToBase64 } from '../security/base64url.ts';
+import type { ConnectionReason, McpReasonContext } from './connection-reason.ts';
 import { connectionFetchFailureReason, redactConnectionText } from './response.ts';
 
 export type ConnectionCheckFailure =
@@ -14,16 +15,26 @@ export type ConnectionCheckFailure =
   | 'unreachable'
   | 'inconclusive';
 
-/** What one GET with an API connection's key found. `url` and `detail` never carry the key. */
+/**
+ * What one GET with an API connection's key found. `url` and `detail` never
+ * carry the key. `reason` says why a failure failed and what to do next.
+ */
 export type ApiConnectionCheck =
   | { kind: 'ok'; url: string; status: number }
-  | { [K in ConnectionCheckFailure]: { kind: K; url: string; status?: number; detail: string } }[ConnectionCheckFailure];
+  | {
+    [K in ConnectionCheckFailure]: { kind: K; url: string; status?: number; detail: string; reason?: ConnectionReason }
+  }[ConnectionCheckFailure];
 
 export type McpConnectionCheck =
   | { kind: 'ok'; tools: McpConnectionToolInfo[] }
-  | { kind: ConnectionCheckFailure; status?: number; detail: string };
+  | { kind: ConnectionCheckFailure; status?: number; detail: string; reason?: ConnectionReason };
 
 export type ConnectionCheckOutcome = ApiConnectionCheck | McpConnectionCheck;
+
+/** A check as checkConnection returns it: every failure carries its reason. */
+type Explained<Check> = Check extends { kind: 'ok' } ? Check : Check & { reason: ConnectionReason };
+export type CheckedApiConnection = Explained<ApiConnectionCheck>;
+export type CheckedMcpConnection = Explained<McpConnectionCheck>;
 
 /**
  * How a key reaches an API: `header` sends the header value prefix and the
@@ -61,6 +72,9 @@ export interface ConnectionCheckOptions {
   discoverMcp?: (input: McpConnectInput) => Promise<McpDiscoveryResult>;
 }
 
+/** Why a check failed is worked out only when one fails, so Worker startup never loads it. */
+const reasons = () => import('./connection-reason.ts');
+
 const CONNECTION_CHECK_TIMEOUT_MS = 15_000;
 const MAX_DETAIL_CHARS = 200;
 const EXCERPT_WINDOW_BYTES = 8 * 1024;
@@ -94,16 +108,16 @@ const MCP_FAILURES: Record<McpErrorCode, ConnectionCheckFailure> = {
  * one GET inside its own hosts, path prefixes and methods; an MCP connection
  * lists its tools. Nothing is written and the credential is never returned.
  */
-export function checkConnection(target: ApiCheckTarget, options?: ConnectionCheckOptions): Promise<ApiConnectionCheck>;
-export function checkConnection(target: McpCheckTarget, options?: ConnectionCheckOptions): Promise<McpConnectionCheck>;
+export function checkConnection(target: ApiCheckTarget, options?: ConnectionCheckOptions): Promise<CheckedApiConnection>;
+export function checkConnection(target: McpCheckTarget, options?: ConnectionCheckOptions): Promise<CheckedMcpConnection>;
 export function checkConnection(
   target: ApiCheckTarget | McpCheckTarget,
   options?: ConnectionCheckOptions,
-): Promise<ConnectionCheckOutcome>;
+): Promise<CheckedApiConnection | CheckedMcpConnection>;
 export function checkConnection(
   target: ApiCheckTarget | McpCheckTarget,
   options: ConnectionCheckOptions = {},
-): Promise<ConnectionCheckOutcome> {
+): Promise<CheckedApiConnection | CheckedMcpConnection> {
   return target.kind === 'api' ? checkApi(target, options) : checkMcp(target, options);
 }
 
@@ -150,18 +164,34 @@ export function connectionHeaderCredential(key: string, authShape: ConnectionAut
   return authShape === 'basic_username' ? bytesToBase64(new TextEncoder().encode(`${key}:`)) : key;
 }
 
-async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions): Promise<ApiConnectionCheck> {
+async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions): Promise<CheckedApiConnection> {
   const { connection } = target;
   const credential = connectionHeaderCredential(target.credential, target.authShape);
   const headerValue = (connection.headerValuePrefix ?? '') + credential;
   const secrets = [...new Set([headerValue, credential, target.credential])];
   const requested = connectionCheckUrl(connection, target.path);
   if (requested === undefined) {
-    return { kind: 'inconclusive', url: '', detail: 'This connection has no host, so nothing was sent.' };
+    const detail = 'This connection has no host, so nothing was sent.';
+    return {
+      kind: 'inconclusive',
+      url: '',
+      detail,
+      reason: (await reasons()).apiNotCheckedReason(undefined, detail, 'Add the API\'s host to the connection, then check it again.'),
+    };
   }
   const url = redactConnectionText(requested, secrets);
+  const host = connection.allowedHosts[0];
   if (!connection.allowedMethods.some((method) => method.toUpperCase() === 'GET')) {
-    return { kind: 'inconclusive', url, detail: 'This connection does not allow GET requests, so nothing was sent.' };
+    return {
+      kind: 'inconclusive',
+      url,
+      detail: 'This connection does not allow GET requests, so nothing was sent.',
+      reason: (await reasons()).apiNotCheckedReason(
+        host,
+        'This connection doesn\'t allow reads, so Chickpea couldn\'t check the key.',
+        'Chickpea checks a key with one GET, and this connection allows none. Test the key with a real request the connection allows, and tell the person the check could not run.',
+      ),
+    };
   }
   const fetch = await createConnectionScopedFetch([{
     allowedHosts: [...connection.allowedHosts],
@@ -175,38 +205,66 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
     cloudflare: options.cloudflare ?? isCloudflareTarget(),
     timeoutMs: options.timeoutMs ?? CONNECTION_CHECK_TIMEOUT_MS,
   });
-  if (!fetch) return { kind: 'inconclusive', url, detail: 'Chickpea could not prepare a request for this connection.' };
+  if (!fetch) {
+    const detail = 'Chickpea could not prepare a request for this connection.';
+    return { kind: 'inconclusive', url, detail, reason: (await reasons()).apiNotCheckedReason(host, detail, 'Try the check once more.') };
+  }
   let result: Awaited<ReturnType<typeof fetch>>;
   try {
     result = await fetch(requested, { method: 'GET', headers: { accept: 'application/json' }, followRedirects: true });
   } catch (error) {
+    const { apiNotCheckedReason, apiUnreachableReason } = await reasons();
     return connectionFetchFailureReason(error) === 'failed'
-      ? { kind: 'unreachable', url, detail: 'The request did not complete (network error or timeout).' }
-      : { kind: 'inconclusive', url, detail: 'The request left this connection\'s hosts and paths, so Chickpea stopped it.' };
+      ? { kind: 'unreachable', url, detail: 'The request did not complete (network error or timeout).', reason: apiUnreachableReason(host) }
+      : {
+          kind: 'inconclusive',
+          url,
+          detail: 'The request left this connection\'s hosts and paths, so Chickpea stopped it.',
+          reason: apiNotCheckedReason(
+            host,
+            'Chickpea stopped its check because it would have left this connection\'s addresses.',
+            'The request would have gone outside the connection\'s hosts and path prefixes, usually through a redirect. Check with a path that does not redirect, or use the address the service\'s docs give as the connection\'s host and prefix.',
+          ),
+        };
   }
   const kind = statusKind(result.status);
   if (kind === 'ok') return { kind, url, status: result.status };
+  const excerpt = responseExcerpt(result.body, result.headers['content-type'], secrets);
   return {
     kind,
     url,
     status: result.status,
-    detail: responseExcerpt(result.body, result.headers['content-type'], secrets) ?? FAILURE_DETAIL[kind],
+    detail: excerpt ?? FAILURE_DETAIL[kind],
+    reason: (await reasons()).apiAnswerReason({
+      status: result.status,
+      url,
+      headers: result.headers,
+      ...(host ? { host } : {}),
+      ...(excerpt ? { excerpt } : {}),
+    }),
   };
 }
 
-async function checkMcp(target: McpCheckTarget, options: ConnectionCheckOptions): Promise<McpConnectionCheck> {
+async function checkMcp(target: McpCheckTarget, options: ConnectionCheckOptions): Promise<CheckedMcpConnection> {
   try {
     const { tools } = await (options.discoverMcp ?? discoverMcpTools)(target.server);
     return { kind: 'ok', tools };
   } catch (error) {
-    return mcpCheckFailure(error);
+    return mcpCheckFailure(error, {
+      sentCredential: Object.keys(target.server.headers).length > 0,
+      ...hostOf(target.server.url),
+    });
   }
 }
 
 /** A failed MCP check, from discovery or from resolving its credential first; never the server's own text. */
-export function mcpCheckFailure(error: unknown): McpConnectionCheck {
+export async function mcpCheckFailure(
+  error: unknown,
+  context: McpReasonContext = {},
+): Promise<Exclude<CheckedMcpConnection, { kind: 'ok' }>> {
+  const reason = (await reasons()).mcpFailureReason(error, context);
   if (error instanceof McpOAuthError && error.code === 'reauthorization_required') {
-    return { kind: 'key_rejected', detail: 'This connection needs OAuth authorization.' };
+    return { kind: 'key_rejected', detail: 'This connection needs OAuth authorization.', reason };
   }
   const code = (error as { code?: unknown } | null | undefined)?.code;
   const status = typeof code === 'number' && code >= 100 && code <= 599 ? code : undefined;
@@ -215,7 +273,16 @@ export function mcpCheckFailure(error: unknown): McpConnectionCheck {
     kind: kind === 'ok' ? 'inconclusive' : kind,
     ...(status === undefined ? {} : { status }),
     detail: safeMcpFailureText(error),
+    reason,
   };
+}
+
+function hostOf(url: string): { host?: string } {
+  try {
+    return { host: new URL(url).host };
+  } catch {
+    return {};
+  }
 }
 
 function statusKind(status: number): ApiConnectionCheck['kind'] {

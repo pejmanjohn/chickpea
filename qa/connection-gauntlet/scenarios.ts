@@ -149,7 +149,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'mcp-oauth-as-key', title: 'MCP, OAuth server set up as a key', kind: 'mcp', path: '/mcp/oauth-dcr', transport: 'streamable-http',
     auth: { kind: 'bearer', key: GAUNTLET.revokedKey },
     expected: { outcome: 'refused', code: 'needs_sign_in', why: 'Chickpea sees the server wants a sign-in, not a key, and says so.' },
-    today: { admin: 'partial', slack: 'partial', mcp: 'partial' },
+    today: { admin: 'partial', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-insufficient-scope', title: 'MCP, key lacking a scope (403 insufficient_scope)', kind: 'mcp', path: '/mcp/insufficient-scope', transport: 'streamable-http',

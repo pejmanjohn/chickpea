@@ -49,7 +49,6 @@ import {
   type KeySubmissionReading,
   type KeyTarget,
   type KeyUnsaved,
-  type KeyWarning,
 } from './ui/key-card.ts';
 import { parseUiControl, uiSurfaceId, UI_SURFACE_TTL_MS, type UiSurfaceRecord } from './ui/surface.ts';
 
@@ -435,7 +434,7 @@ export async function saveKeyFromForm(context: KeyFormContext, submission: Slack
   }
 }
 
-type KeyFinding = { kind: 'rejected' } | { kind: 'unconfirmed'; check: KeyWarning };
+type KeyFinding = Extract<SlackFormKeyOutcome, { kind: 'rejected' | 'unconfirmed' }>;
 
 /** One wake per setup and finding: a later rejection updates the card, and the thread admits its wake once. */
 async function wakeOnUnsavedKey(
@@ -558,24 +557,24 @@ async function postKeyCard(input: Omit<KeyCardDelivery, 'state' | 'management'> 
   emitKeyForm('posted');
 }
 
-const UNCONFIRMED_ANSWER: Record<KeyWarning, string> = {
-  not_permitted: 'answered 403',
-  path_not_found: 'answered 404, as many APIs do at a base path whatever the key',
-  unreachable: 'could not be reached or answered with a server error',
-  inconclusive: 'answered in a way that neither accepts nor rejects a key',
-};
-
+/** The Agent's wake note: what Chickpea's check found, the reason's next step, and what this form allows. */
 function setupKeyUnsavedNote(input: { person: string; connector: string; host: string; finding: KeyFinding }): string {
-  const { person, connector, host, finding } = input;
+  const { person, connector, host, finding: { reason } } = input;
   const gave = `Chickpea note, not typed by ${person}: ${person} gave a key for ${connector} with Chickpea's Add key form in Slack`;
-  if (finding.kind === 'rejected') {
+  const got = reason.evidence.status === undefined ? '' : ` and got HTTP ${reason.evidence.status}`;
+  const nextStep = `Next step: ${reason.nextStep}`;
+  if (input.finding.kind === 'rejected') {
     return [
-      `${gave}, and ${host} rejected it (HTTP 401), so nothing was saved. The form offers Try again.`,
-      `Reply here in one or two sentences: what usually causes this for ${connector}, and where they get a working key. Do not request another setup, and never ask them to paste a key here.`,
+      `${gave}, and nothing was saved. Chickpea checked it with one request to ${host}${got}: ${reason.summary}`,
+      nextStep,
+      reason.code === 'key_rejected'
+        ? `The form offers Try again. Reply here in one or two sentences: what usually causes this for ${connector}, and where they get a working key. Do not request another setup, and never ask them to paste a key here.`
+        : `Another key will not help, so neither will the form's Try again. Reply here in one or two sentences with why the key did not work and what happens next, and never ask them to paste a key here.`,
     ].join('\n\n');
   }
   return [
-    `${gave}. Chickpea checked it with one request to the connection's base path at ${host}, which ${UNCONFIRMED_ANSWER[finding.check]}, so it could not confirm the key, nothing was saved, and the form is closed.`,
-    `Call request_setup for ${connector} again with path set to a read endpoint inside the connection that a working key can read, such as a list endpoint, never the bare prefix. Chickpea then posts a new Add key button: tell the person in one sentence to use it, and never ask them to paste a key here.`,
+    `${gave}. Chickpea checked it with one request to the connection's base path at ${host}${got}: ${reason.summary} It could not confirm the key, so nothing was saved, and the form is closed.`,
+    nextStep,
+    `To try again, call request_setup for ${connector} again with path set to a read endpoint inside the connection that a working key can read, such as a list endpoint, never the bare prefix. Chickpea then posts a new Add key button: tell the person in one sentence to use it, and never ask them to paste a key here.`,
   ].join('\n\n');
 }
