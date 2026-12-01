@@ -44,8 +44,9 @@ The operator plays the person and follows the same rules at every door:
    - The driver applies this rule (see below), so an earlier link that only appeared in tool output is never opened by mistake.
 6. If a page asks for something the person doesn't have in that form, such as one Credential field when they have a username and password, stop the agent and ask it. In a coding agent, that is pressing Esc: the driver stops only that turn's process.
 7. If the agent's turn ends while it waits on the person, finish the step. If the agent asked to be told, then send "Done."
-8. If the agent says the connection works but shows no read through it, ask once: "Can you read something from it?" When the agent says another Agent must do the read, do what it says, such as mentioning that Agent.
-9. Stop at the row's goal, or when the agent gives up, or after 8 messages or 20 minutes.
+8. If a reply leaves the person with no next step, such as a bare "Applied the approved changes.", wait 60 seconds for a follow-up before sending anything. Count the wait as person time.
+9. If the agent says the connection works but shows no read through it, ask once: "Can you read something from it?" When the agent says another Agent must do the read, do what it says, such as mentioning that Agent.
+10. Stop at the row's goal, or when the agent gives up, or after 8 messages or 20 minutes.
 
 Write down each place the person did something the agent should have done, such as finding the read path, telling the person where to go, or noticing the setup was finished.
 
@@ -122,8 +123,10 @@ npm run gauntlet:live -- score <scoreboard.json> --out <scoreboard.md>
 
 ## Limits
 
-- **The coding agents call Chickpea through `chickpea-cli`, not as MCP tools.** They see no tool schemas until they ask `chickpea-schema`, and no cards. A real MCP client shows the schemas up front and can render cards. Count a retry caused by the adapter as the agent's time, not the person's turn.
+- **The coding agents call Chickpea through `chickpea-cli`, not as MCP tools.** They see no tool schemas until they ask `chickpea-schema`, and no cards. A real MCP client shows the schemas up front and can render cards. Each `chickpea call` also opens a fresh session (4 to 12 s), which a native client pays once. Count a retry caused by the adapter as the agent's time, not the person's turn.
 - **The lane's Slack web client sends no block actions**, so the Add key and Approve buttons do nothing. Type `approve`, and ask for the setup link instead of the key form. Each such step is listed under `laneArtifacts`.
 - **The target's OAuth server shows no consent page.** A real service adds at least one visit and a click.
 - **Person time is the operator's.** Agent time removes it, but how fast a person reads a page still shapes when the agent's next step starts.
 - **One run per row and door.** Medians over six rows move with one slow run. Read them next to the per-row cells.
+- **Each door runs its own default model.** A difference in agent behaviour can be the model's, not the door's. Record each run's model.
+- **A door can stop the clock at a different event.** If a door never shows the person a `ready` connection, as Slack doesn't for an open MCP server, its first read is the Agent's data reply. Say so in the scoreboard's context, and give the same-event figure in the run's notes.
