@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 10 | 8 | 6 | 19 | 0 | 5 |
-| slack | 29 | 4 | 8 | 5 | 0 | 2 |
-| mcp | 34 | 4 | 5 | 5 | 0 | 0 |
-| all | 73 | 16 | 19 | 29 | 0 | 7 |
+| admin | 10 | 8 | 6 | 26 | 0 | 5 |
+| slack | 36 | 4 | 8 | 5 | 0 | 2 |
+| mcp | 41 | 4 | 5 | 5 | 0 | 0 |
+| all | 87 | 16 | 19 | 36 | 0 | 7 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -138,11 +138,32 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | inspect-rest-api | slack | pass | inspected | api/key | (inspect_connection: api/key.) |
 | inspect-rest-api | mcp | pass | inspected | api/key | (inspect_connection: api/key.) |
 | inspect-openapi | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
-| inspect-openapi | slack | pass | inspected | openapi | (inspect_connection: openapi. Gauntlet REST API, 2 servers.) |
-| inspect-openapi | mcp | pass | inspected | openapi | (inspect_connection: openapi. Gauntlet REST API, 2 servers.) |
+| inspect-openapi | slack | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet REST API, 2 servers, 7 operations. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/bearer/v1 with Authorization, check /rest/bearer/v1/me.) |
+| inspect-openapi | mcp | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet REST API, 2 servers, 7 operations. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/bearer/v1 with Authorization, check /rest/bearer/v1/me.) |
+| inspect-openapi-30 | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-openapi-30 | slack | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Key API, 1 server, 4 operations. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/x-api-key/v1 with x-api-key, check /rest/x-api-key/v1/me.) |
+| inspect-openapi-30 | mcp | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Key API, 1 server, 4 operations. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/x-api-key/v1 with x-api-key, check /rest/x-api-key/v1/me.) |
+| inspect-openapi-31-yaml | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-openapi-31-yaml | slack | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet YAML API, 1 server, 4 operations. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/bearer/v1 with Authorization, check /rest/bearer/v1/me.) |
+| inspect-openapi-31-yaml | mcp | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet YAML API, 1 server, 4 operations. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/bearer/v1 with Authorization, check /rest/bearer/v1/me.) |
+| inspect-swagger-20 | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-swagger-20 | slack | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Swagger API, 1 server, 3 operations. oauth: A sign-in for an API isn't supported yet; ask whether the service also offers an API key or token. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/x-api-key/v1 with x-api-key, check /rest/x-api-key/v1/me.) |
+| inspect-swagger-20 | mcp | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Swagger API, 1 server, 3 operations. oauth: A sign-in for an API isn't supported yet; ask whether the service also offers an API key or token. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/x-api-key/v1 with x-api-key, check /rest/x-api-key/v1/me.) |
+| inspect-openapi-query-key | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-openapi-query-key | slack | pass | inspected | openapi/unknown | (inspect_connection: openapi/unknown. Gauntlet Query Key API, 1 server, 1 operation. queryKey: A key in the query string isn't supported yet. Suggests no connection.) |
+| inspect-openapi-query-key | mcp | pass | inspected | openapi/unknown | (inspect_connection: openapi/unknown. Gauntlet Query Key API, 1 server, 1 operation. queryKey: A key in the query string isn't supported yet. Suggests no connection.) |
+| inspect-openapi-private-servers | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-openapi-private-servers | slack | pass | inspected | openapi/key/blocked_url | (inspect_connection: openapi/key/blocked_url. Gauntlet Internal API, 4 servers, 1 operation. Suggests no connection. Every server the document names is one Chickpea won't send a key to: Private and internal IP addresses are not allowed.) |
+| inspect-openapi-private-servers | mcp | pass | inspected | openapi/key/blocked_url | (inspect_connection: openapi/key/blocked_url. Gauntlet Internal API, 4 servers, 1 operation. Suggests no connection. Every server the document names is one Chickpea won't send a key to: Private and internal IP addresses are not allowed.) |
+| inspect-openapi-oversized | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-openapi-oversized | slack | pass | inspected | openapi/unknown/inconclusive | (inspect_connection: openapi/unknown/inconclusive. The document at gauntlet.chickpea-qa.example is larger than Chickpea reads in one look (5 MB in all), so it wasn't read.) |
+| inspect-openapi-oversized | mcp | pass | inspected | openapi/unknown/inconclusive | (inspect_connection: openapi/unknown/inconclusive. The document at gauntlet.chickpea-qa.example is larger than Chickpea reads in one look (5 MB in all), so it wasn't read.) |
 | inspect-docs | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
 | inspect-docs | slack | pass | inspected | docs | (inspect_connection: docs.) |
 | inspect-docs | mcp | pass | inspected | docs | (inspect_connection: docs.) |
+| inspect-docs-linked-spec | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-docs-linked-spec | slack | pass | inspected | docs/openapi/key | (inspect_connection: docs/openapi/key. Gauntlet REST API, 2 servers, 7 operations. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/bearer/v1 with Authorization, check /rest/bearer/v1/me.) |
+| inspect-docs-linked-spec | mcp | pass | inspected | docs/openapi/key | (inspect_connection: docs/openapi/key. Gauntlet REST API, 2 servers, 7 operations. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/bearer/v1 with Authorization, check /rest/bearer/v1/me.) |
 | inspect-url-secret | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
 | inspect-url-secret | slack | pass | refused | credential_in_url | That address looks like it carries a key or token, so Chickpea didn't contact it. Ask the person for the address without the secret part; a key goes through Chickpea's setup page, never in a URL. |
 | inspect-url-secret | mcp | pass | refused | credential_in_url | That address looks like it carries a key or token, so Chickpea didn't contact it. Ask the person for the address without the secret part; a key goes through Chickpea's setup page, never in a URL. |
