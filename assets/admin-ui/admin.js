@@ -6142,6 +6142,7 @@
       state.customMcpToolEditor = null;
       state.managedToolEditor = null;
       state.connectionKeyEditor = null;
+      state.connectionSettingsEditor = null;
     }
     // A focus/visibility refresh must not replace a valid same-owner snapshot
     // with an empty list. Keep its rows and in-progress forms while the server
@@ -6613,10 +6614,12 @@
     var presetMcp = form.kind === "mcp" && form.mcpEditor;
     var credentialOptional = !!(form.preset && form.preset.auth && form.preset.auth.optional === true);
     var credentialRequired = !googleOauth && !credentialOptional && (
-      form.kind === "api" || (form.kind === "mcp" && form.authMode === "bearer") ||
+      form.kind === "api" || (form.kind === "mcp" && (form.authMode === "bearer" || form.authMode === "header")) ||
       (presetMcp && (presetMcp.authMode === "bearer" || (presetMcp.headerNames || []).length > 0))
     );
-    if (form.kind === "mcp" && !form.preset && ["none", "bearer", "oauth"].indexOf(form.authMode) < 0) form.error = "Choose an authentication method.";
+    var mcpKeyHeader = String(form.mcpHeaderName || "").trim();
+    if (form.kind === "mcp" && !form.preset && ["none", "bearer", "header", "oauth"].indexOf(form.authMode) < 0) form.error = "Choose an authentication method.";
+    else if (form.kind === "mcp" && !form.preset && form.authMode === "header" && !/^[A-Za-z0-9-]{1,128}$/.test(mcpKeyHeader)) form.error = "Enter the header the server reads the key from, such as x-api-key.";
     else if (!providerId) form.error = "Provider is required.";
     else if (!label) form.error = "Account label is required.";
     else if (!googleOauth && !presetApi && !rawUrl) form.error = form.kind === "mcp" ? "Server URL is required." : "API base URL is required.";
@@ -6645,6 +6648,11 @@
         }
       }
     }
+    var apiCheckPath = "";
+    if (!form.error && form.kind === "api" && !googleOauth && !presetApi && String(form.checkPath || "").trim()) {
+      apiCheckPath = checkPathOnHost(form.checkPath, parsedUrl.host);
+      if (apiCheckPath === null) form.error = "Enter a path on " + parsedUrl.host + ", such as /v1/me, or a full address on that host.";
+    }
     if (form.error) { render(); return; }
     var capabilities = connectionAccountCapabilities(form);
     var connectionId = providerId.slice(0, 48) || "custom";
@@ -6670,6 +6678,12 @@
         discoveredTools: [],
         allowedTools: []
       };
+      // A key in a header the person names, as the other doors send one: "Bearer " in Authorization is a bearer token.
+      var mcpKeyPrefix = String(form.mcpHeaderValuePrefix || "");
+      if (!presetMcp && form.authMode === "header") {
+        sourceMcp.authMode = mcpKeyHeader.toLowerCase() === "authorization" && mcpKeyPrefix === "Bearer " ? "bearer" : "none";
+        if (sourceMcp.authMode === "none") sourceMcp.headerNames = [mcpKeyHeader];
+      }
       var selectedMetaScope = metaAdsOAuthScope(form.preset, form.metaAdsAccess);
       if (selectedMetaScope) sourceMcp = Object.assign({}, sourceMcp, { oauthScope: selectedMetaScope });
       body.mcp = {
@@ -6691,6 +6705,10 @@
       };
       if (sourceMcp.oauthScope) body.mcp.oauthScope = sourceMcp.oauthScope;
       if (form.preset && !googleServicePresetById(form.presetId)) body.mcp.presetId = form.preset.id;
+      if (!presetMcp && form.authMode === "header" && body.mcp.authMode === "none") {
+        body.mcp.credentialHeaderName = mcpKeyHeader;
+        if (mcpKeyPrefix) body.mcp.credentialValuePrefix = mcpKeyPrefix;
+      }
       if (form.preset && form.preset.auth && form.preset.auth.kind === "header") {
         body.mcp.credentialHeaderName = form.preset.auth.headerName;
         if (form.preset.auth.valuePrefix) body.mcp.credentialValuePrefix = form.preset.auth.valuePrefix;
@@ -6749,6 +6767,7 @@
         enabled: true,
         authMode: "credential"
       };
+      if (apiCheckPath) body.checkPath = apiCheckPath;
     }
     form.busy = true;
     render();
@@ -6756,10 +6775,16 @@
     var accountCreated = false;
     var createdAccountId = "";
     var createdCheck = "";
+    var createdKeyNotInUse = "";
     var googleClientSaved = false;
     if (form.kind === "mcp" && !form.preset && !mcpOauth) {
       var customTest = { id: connectionId, url: body.mcp.url, transport: body.mcp.transport, authMode: body.mcp.authMode };
       if (body.mcp.authMode === "bearer") customTest.bearerToken = body.credential;
+      if (body.mcp.credentialHeaderName) {
+        customTest.headerNames = [body.mcp.credentialHeaderName];
+        customTest.headers = {};
+        customTest.headers[body.mcp.credentialHeaderName] = (body.mcp.credentialValuePrefix || "") + body.credential;
+      }
       if (!form.reviewedTools) {
         postJson("/admin/api/agents/" + encodeURIComponent(agentId) + "/mcp/test", "POST", customTest).then(function (tested) {
           if (state.connectionAccountForm !== form) return;
@@ -6801,6 +6826,7 @@
       accountCreated = true;
       createdAccountId = created && created.account && created.account.id || "";
       createdCheck = created && created.check && created.check.kind || "";
+      createdKeyNotInUse = created && created.keyNotInUse && created.keyNotInUse.message || "";
       if ((googleOauth || mcpOauth) && !createdAccountId) throw new Error("Connection response was missing its account.");
       if (googleOauth) {
         return postJson("/admin/api/agents/" + encodeURIComponent(agentId) + "/connections/" + encodeURIComponent(createdAccountId) + "/oauth/api/client", "PUT", {
@@ -6820,6 +6846,12 @@
       if (result && result.oauthStarted) return;
       // A preset's bare API path can answer 404 for any token, and the person did not choose that path.
       var noticeCheck = form.preset && createdCheck === "path_not_found" ? "inconclusive" : createdCheck;
+      if (createdKeyNotInUse) {
+        // The save rule kept the key unused: the row says why, and Edit connection or Set up fixes it without a new connection.
+        state.agentConnections.actionError = label + ": " + createdKeyNotInUse + " Choose Edit connection in its menu to change how the key is sent or the address to check.";
+        render();
+        return;
+      }
       setAgentConnectionNotice(label + (Object.prototype.hasOwnProperty.call(CONNECTION_CHECK_NOTICES, noticeCheck) ? CONNECTION_CHECK_NOTICES[noticeCheck] : " is connected to this Agent."), createdAccountId);
       render();
     }).catch(function (error) {
@@ -6869,12 +6901,26 @@
       location.assign(authorizationUrl.href);
       return { oauthStarted: true };
     }).catch(function (error) {
+      // The server registers no client for Chickpea: its setup page takes the person's own OAuth app, then signs in.
+      var setupUrl = error && error.payload && error.payload.error === "oauth_client_required" && ownSetupPageUrl(error.payload.setupUrl);
+      if (setupUrl) {
+        if (fromCreate) state.connectionAccountForm = null;
+        location.assign(setupUrl);
+        return { oauthStarted: true };
+      }
       if (fromCreate) throw error;
       if (!state.profileDraft || state.profileDraft.id !== agentId || state.agentConnections !== requestState) return { oauthStarted: false };
       requestState.actionError = (error && (error.serverMessage || error.message)) || "Could not start sign-in.";
       render();
       return { oauthStarted: false };
     });
+  }
+
+  // A setup link on this deployment's own setup page; empty for anything else.
+  function ownSetupPageUrl(value) {
+    var url;
+    try { url = new URL(String(value || ""), location.origin); } catch (error) { return ""; }
+    return url.origin === location.origin && url.pathname.indexOf("/setup/") === 0 ? url.href : "";
   }
 
   function managedAuthorizationStorageKey(agentId) {
@@ -9848,6 +9894,9 @@
     if (account.policy && account.policy.kind === "managed" && account.lifecycle === "ready") {
       menuItems.push('<button type="button" data-action="' + (entry.sharedWithOtherAgents ? "connection-account-shared-change" : "connection-account-managed-reconnect") + '" data-connection-id="' + esc(account.id) + '">' + esc(managedReconnectLabel(managedConnectorDescriptorByToolkit(account.policy.toolkit))) + '</button>');
     }
+    if (connectionAccountEditable(account)) {
+      menuItems.push('<button type="button" data-action="connection-settings-open" data-connection-id="' + esc(account.id) + '">Edit connection</button>');
+    }
     var replacesKey = connectionAccountReplacesKey(account);
     if (replacesKey) {
       menuItems.push('<button type="button" data-action="connection-account-key-replace" data-connection-id="' + esc(account.id) + '">Replace key</button>');
@@ -9856,7 +9905,7 @@
     var menu = '<details class="connection-row-menu"><summary aria-label="More actions for ' + esc(displayName) + '">&#8943;</summary>' +
       '<div class="connection-row-menu-panel">' + menuItems.join("") + '</div></details>';
     var resourceEditor = managedResourceEditorHtml(account) || managedToolEditorHtml(entry) || notionPagePickerHtml(entry) || sharedSignInConfirmHtml(entry);
-    var keyEditor = awaitsKey || replacesKey ? connectionAccountKeyEditorHtml(account) : "";
+    var keyEditor = (awaitsKey || replacesKey ? connectionAccountKeyEditorHtml(account) : "") || connectionSettingsEditorHtml(account);
     return '<div class="connection-account-row connection-account-row-attached">' +
       connectionAccountLogoHtml(account) +
       '<span class="connection-account-copy"><span class="connection-account-name">' + esc(displayName) + '</span>' +
@@ -9907,6 +9956,128 @@
       (policy.authMode === "bearer" || (!!policy.credentialHeaderName && policy.credentialOptional !== true));
   }
 
+  // A connection a person may edit in place: an API or MCP connection they manage, as the server's settings route takes it.
+  function connectionAccountEditable(account) {
+    var policy = account && account.policy;
+    if (!policy || (policy.kind !== "api" && policy.kind !== "mcp") || account.lifecycle === "revoked") return false;
+    return WORKSPACE_ADMIN_UI || account.ownerKind === "member";
+  }
+
+  function openConnectionSettings(accountId) {
+    var entry = attachedConnectionEntry(accountId);
+    if (!entry || !connectionAccountEditable(entry.account)) return;
+    var account = entry.account;
+    var policy = account.policy;
+    var custom = !policy.presetId;
+    state.connectionAccountForm = null;
+    state.connectionKeyEditor = null;
+    state.customMcpToolEditor = null;
+    state.connectionSettingsEditor = {
+      accountId: account.id, revision: account.revision, label: account.label || "", guide: policy.guide || "",
+      // Only a custom connection's key settings are the person's; a catalog connection's are the catalog's.
+      api: custom && policy.kind === "api" && policy.authMode === "credential" ? {
+        hosts: (policy.allowedHosts || []).join("\n"), prefixes: (policy.pathPrefixes || []).join("\n"),
+        headerName: policy.headerName || "Authorization", headerValuePrefix: policy.headerValuePrefix || "",
+        methods: (policy.allowedMethods || []).slice()
+      } : null,
+      mcp: custom && policy.kind === "mcp" && policy.authMode !== "oauth" && (policy.authMode === "bearer" || policy.credentialHeaderName) ? {
+        header: policy.authMode === "bearer" ? "Authorization" : policy.credentialHeaderName,
+        prefix: policy.authMode === "bearer" ? "Bearer " : (policy.credentialValuePrefix || "")
+      } : null,
+      checkPath: "", busy: false, error: ""
+    };
+    render();
+  }
+
+  function connectionSettingsEditorHtml(account) {
+    var editor = state.connectionSettingsEditor;
+    if (!editor || editor.accountId !== account.id) return "";
+    var off = editor.busy ? ' disabled' : '';
+    var field = function (id, label, control, hint) {
+      return '<div class="field"><label class="field-label" for="' + id + '">' + label + '</label>' + control + (hint ? '<p class="hint">' + hint + '</p>' : '') + '</div>';
+    };
+    var input = function (id, value, attributes) {
+      return '<input id="' + id + '" class="input mono" type="text" autocomplete="off" value="' + esc(value) + '" data-action="' + id + '"' + (attributes || '') + off + '>';
+    };
+    var api = editor.api;
+    var apiFields = api ? field("connection-settings-hosts", "Hosts", '<textarea id="connection-settings-hosts" class="textarea mono" rows="2" data-action="connection-settings-hosts"' + off + '>' + esc(api.hosts) + '</textarea>', "One host per line, such as api.example.com.") +
+      field("connection-settings-prefixes", "Paths", '<textarea id="connection-settings-prefixes" class="textarea mono" rows="2" data-action="connection-settings-prefixes"' + off + '>' + esc(api.prefixes) + '</textarea>', "One path per line, such as /v1. Leave it empty to allow the whole host. Chickpea sends the key only to these hosts and paths, so changing them removes the saved key and asks for it again.") +
+      '<div class="field"><span class="field-label">Request access</span><div class="conn-tools">' + API_CONNECTION_METHODS.map(function (method) {
+        var on = api.methods.indexOf(method) >= 0;
+        return '<label class="conn-tool"><span class="import-check' + (on ? ' on' : '') + '"><input type="checkbox" data-action="connection-settings-method" data-method="' + method + '"' + (on ? ' checked' : '') + off + ' aria-label="Allow ' + method + '"></span><span class="tool-body"><span class="tool-name">' + method + '</span></span></label>';
+      }).join("") + '</div></div>' +
+      field("connection-settings-header", "Token header", input("connection-settings-header", api.headerName)) +
+      field("connection-settings-prefix", "Token prefix", input("connection-settings-prefix", api.headerValuePrefix), "Use an empty prefix for headers such as X-API-Key.") +
+      field("connection-settings-check-path", 'Address to check <span class="hint">(optional)</span>', input("connection-settings-check-path", editor.checkPath, ' placeholder="/v1/me"'), "A read endpoint the key can read, such as a list. Chickpea checks the saved key there, and checks the connection there from now on.") : "";
+    var mcpFields = editor.mcp ? mcpKeyHeaderFieldsHtml("connection-settings-mcp", editor.mcp.header, editor.mcp.prefix) : "";
+    return '<div class="skill-form"><h3>Edit connection</h3><fieldset style="border:0;padding:0;margin:0;min-width:0;"' + off + '>' +
+      field("connection-settings-label", "Name", '<input id="connection-settings-label" class="input" value="' + esc(editor.label) + '" data-action="connection-settings-label"' + off + '>') +
+      apiFields + mcpFields +
+      (api || editor.mcp ? '<p class="hint">Chickpea checks the saved key with new key settings before it saves them.</p>' : '') +
+      field("connection-settings-guide", "Guide", '<textarea id="connection-settings-guide" class="textarea" rows="4" data-action="connection-settings-guide"' + off + '>' + esc(editor.guide) + '</textarea>', "Notes the Agent reads before it uses this connection, such as which endpoints to call. Never put a key here.") +
+      '</fieldset>' + (editor.error ? '<div class="err" role="alert">' + esc(editor.error) + '</div>' : '') +
+      '<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="connection-settings-cancel"' + off + '>Cancel</button><button type="button" class="btn btn-primary btn-sm" data-action="connection-settings-save"' + off + '>' + (editor.busy ? 'Saving&hellip;' : 'Save') + '</button></div></div>';
+  }
+
+  function saveConnectionSettings() {
+    var editor = state.connectionSettingsEditor;
+    var agentId = state.agentConnections.agentId;
+    var workspaceId = state.agentConnections.workspaceId;
+    if (!editor || editor.busy) return;
+    var lines = function (text) { return String(text || "").split(/[\s,]+/).filter(Boolean); };
+    var body = { expectedRevision: editor.revision, label: editor.label.trim(), guide: editor.guide };
+    editor.error = "";
+    if (!body.label) editor.error = "Enter a name for this connection.";
+    if (editor.api) {
+      var hosts = lines(editor.api.hosts);
+      var checkPath = connectionCheckPathInput(editor.accountId, editor.checkPath);
+      body.api = {
+        allowedHosts: hosts, pathPrefixes: lines(editor.api.prefixes), headerName: editor.api.headerName.trim(),
+        headerValuePrefix: editor.api.headerValuePrefix,
+        allowedMethods: API_CONNECTION_METHODS.filter(function (method) { return editor.api.methods.indexOf(method) >= 0; })
+      };
+      if (!editor.error && !hosts.length) editor.error = "Enter at least one host.";
+      if (!editor.error && !body.api.allowedMethods.length) editor.error = "Allow at least one kind of request.";
+      if (!editor.error && checkPath === null) editor.error = "Enter a path on " + connectionAccountFirstHost(editor.accountId) + ", such as /v1/me, or a full address on that host.";
+      if (checkPath) body.checkPath = checkPath;
+    }
+    if (editor.mcp) {
+      body.mcp = { keyHeader: editor.mcp.header.trim(), keyPrefix: editor.mcp.prefix };
+      if (!editor.error && !/^[A-Za-z0-9-]{1,128}$/.test(body.mcp.keyHeader)) editor.error = "Enter the header the server reads the key from, such as x-api-key.";
+    }
+    if (editor.error) { render(); return; }
+    editor.busy = true;
+    invalidateAgentConnections(agentId, workspaceId);
+    render();
+    postJson('/admin/api/agents/' + encodeURIComponent(agentId) + '/connections/' + encodeURIComponent(editor.accountId) + '/settings', 'PUT', body).then(function (saved) {
+      if (state.connectionSettingsEditor !== editor) return;
+      state.connectionSettingsEditor = null;
+      var account = saved && saved.account;
+      var name = account && account.label || body.label;
+      if (saved && saved.keyDropped && account) {
+        // Where the key goes changed, so the key it had is gone: ask for it here, as Set up does.
+        state.connectionKeyEditor = {
+          accountId: account.id, revision: account.revision, credential: "", busy: false, error: "",
+          replacing: false, askPath: false, checkPath: ""
+        };
+        setAgentConnectionNotice(name + " is saved. It sends its key somewhere new, so enter the key again.", account.id);
+      } else if (saved && saved.keyCheck === "works") {
+        setAgentConnectionNotice(name + " is saved, and its key works with these settings.", account && account.id);
+      } else if (saved && saved.keyCheck === "fails") {
+        setAgentConnectionNotice(name + " is saved, but Chickpea couldn't confirm its key with these settings. " + (saved.message || ""), account && account.id);
+      } else {
+        setAgentConnectionNotice(name + " is saved.", account && account.id);
+      }
+      invalidateAgentConnections(agentId, workspaceId);
+      return loadAgentConnections(agentId);
+    }).catch(function (error) {
+      if (state.connectionSettingsEditor !== editor) return;
+      editor.busy = false;
+      editor.error = error.serverMessage || "Could not save the connection. Try again in a moment.";
+      render();
+    });
+  }
+
   function connectionAccountKeyEditorHtml(account) {
     var editor = state.connectionKeyEditor;
     if (!editor || editor.accountId !== account.id) return "";
@@ -9939,12 +10110,16 @@
   // The address to check as the server takes it: a path, or a full address on the connection's first host
   // turned into its path. Null for anything else; empty when the field is empty.
   function connectionCheckPathInput(accountId, value) {
+    return checkPathOnHost(value, connectionAccountFirstHost(accountId));
+  }
+
+  function checkPathOnHost(value, host) {
     var typed = (value || "").trim();
     if (!typed) return "";
     if (typed.charAt(0) === "/" && typed.charAt(1) !== "/") return typed;
     var url;
     try { url = new URL(typed); } catch (_) { return null; }
-    if (url.protocol !== "https:" || url.host !== connectionAccountFirstHost(accountId)) return null;
+    if (url.protocol !== "https:" || url.host !== host) return null;
     return url.pathname + url.search;
   }
 
@@ -9982,14 +10157,25 @@
         invalidateAgentConnections(agentId, workspaceId);
         loadAgentConnections(agentId);
       }
-      // Any refusal but a rejected key may say more about the address Chickpea checked than about the key.
-      if (error.payload && error.payload.reason &&
-          error.payload.reason !== "key_rejected" && error.payload.reason !== "needs_sign_in" &&
+      // Any refusal but a rejected key may say more about the address Chickpea checked than about the key. A refusal
+      // at a read the connection names says the key lacks a permission there, and another address won't change that.
+      var reason = error.payload && error.payload.reason;
+      if (reason && reason !== "key_rejected" && reason !== "needs_sign_in" &&
+          !(reason === "not_permitted" && (checkPath || connectionChecksNamedRead(entry && entry.account.policy))) &&
           entry && entry.account.policy && entry.account.policy.kind === "api") {
         editor.askPath = true;
       }
       render();
     });
+  }
+
+  // Whether an API connection's stored check is a read someone named, not the bare address it sends its key to.
+  function connectionChecksNamedRead(policy) {
+    var path = policy && policy.kind === "api" && policy.checkRequest && policy.checkRequest.path;
+    if (!path) return false;
+    var trimmed = function (value) { return String(value || "").replace(/\/+$/, "") || "/"; };
+    var prefixes = policy.pathPrefixes && policy.pathPrefixes.length ? policy.pathPrefixes : ["/"];
+    return prefixes.every(function (prefix) { return trimmed(prefix) !== trimmed(path); });
   }
 
   function connectionAccountCanEditMcpTools(account) {
@@ -10203,8 +10389,9 @@
     return '<fieldset style="border:0;padding:0;margin:0;min-width:0;"' + (busy ? ' disabled' : '') + '><div class="skill-form"><h3>Custom connection</h3>' + customConnectionTypeHtml(form) + connectionAccountOwnerHtml(form) +
       '<div class="field"><label class="field-label" for="custom-api-name">Name</label><input id="custom-api-name" class="input" value="' + esc(form.label) + '" data-action="connection-account-label"></div>' +
       connectionAccountEndpointHtml(form, null, false) +
+      '<div class="field"><label class="field-label" for="custom-api-check-path">Address to check <span class="hint">(optional)</span></label><input id="custom-api-check-path" class="input mono" type="text" autocomplete="off" value="' + esc(form.checkPath || '') + '" placeholder="/v1/me" data-action="custom-api-check-path"><p class="hint">A read endpoint this token can read, such as a list. Chickpea checks the token there, and checks the connection there from now on. Leave it empty to check the base URL.</p></div>' +
       '<div class="field"><label class="field-label" for="custom-api-token">API token</label><input id="custom-api-token" class="input mono" type="password" autocomplete="off" value="' + esc(form.credential) + '" data-action="connection-account-credential"><p class="hint">For Google sign-in, choose a Google connector from Connections.</p></div>' +
-      '<div class="field"><label class="field-label" for="custom-api-access">Request access</label><select id="custom-api-access" class="input" data-action="custom-api-access"><option value="read"' + (form.apiAccess !== 'write' ? ' selected' : '') + '>Read only (GET, HEAD)</option><option value="write"' + (form.apiAccess === 'write' ? ' selected' : '') + '>Read and write</option></select><p class="hint">Requests are limited to the host and path entered above. Saving checks the token with one read request to that URL.</p></div>' +
+      '<div class="field"><label class="field-label" for="custom-api-access">Request access</label><select id="custom-api-access" class="input" data-action="custom-api-access"><option value="read"' + (form.apiAccess !== 'write' ? ' selected' : '') + '>Read only (GET, HEAD)</option><option value="write"' + (form.apiAccess === 'write' ? ' selected' : '') + '>Read and write</option></select><p class="hint">Requests are limited to the host and path entered above. Saving checks the token with one read request.</p></div>' +
       '<details class="advanced"><summary>Advanced</summary><div class="field"><label class="field-label" for="custom-api-header">Token header</label><input id="custom-api-header" class="input mono" value="' + esc(form.headerName || 'Authorization') + '" data-action="custom-api-header"></div><div class="field"><label class="field-label" for="custom-api-prefix">Token prefix</label><input id="custom-api-prefix" class="input mono" value="' + esc(form.headerValuePrefix === undefined ? 'Bearer ' : form.headerValuePrefix) + '" data-action="custom-api-prefix"><p class="hint">Use an empty prefix for headers such as X-API-Key.</p></div></details>' +
       (form.error ? '<div class="err" role="alert">' + esc(form.error) + '</div>' : '') +
       '<div class="skill-form-actions"><button class="btn btn-ghost btn-sm" data-action="connection-account-cancel">Cancel</button><button class="btn btn-primary btn-sm" data-action="connection-account-create"' + (busy || !form.ownerKind ? ' disabled' : '') + '>' + (busy ? 'Saving&hellip;' : 'Save connection') + '</button></div></div></fieldset>';
@@ -10271,11 +10458,18 @@
       '<div class="field"><label class="field-label" for="custom-mcp-name">Name</label><input id="custom-mcp-name" class="input" value="' + esc(form.label) + '" data-action="connection-account-label"></div>' +
       connectionAccountEndpointHtml(form, null, false) +
       '<div class="field"><label class="field-label" for="custom-mcp-auth">Authentication</label><select id="custom-mcp-auth" class="input" data-action="connection-account-auth"><option value=""' + (!form.authMode ? ' selected' : '') + '>Choose authentication</option>' +
-      [['oauth','OAuth'],['bearer','Bearer token'],['none','None']].map(function (option) { return '<option value="' + option[0] + '"' + (form.authMode === option[0] ? ' selected' : '') + '>' + option[1] + '</option>'; }).join('') + '</select></div>' +
+      [['oauth','OAuth'],['bearer','Bearer token'],['header','Key in a header'],['none','None']].map(function (option) { return '<option value="' + option[0] + '"' + (form.authMode === option[0] ? ' selected' : '') + '>' + option[1] + '</option>'; }).join('') + '</select></div>' +
+      (form.authMode === 'header' ? mcpKeyHeaderFieldsHtml('custom-mcp', form.mcpHeaderName || '', form.mcpHeaderValuePrefix || '') : '') +
       (form.authMode ? connectionAccountCredentialHtml(form, null, false, form.authMode === "oauth") : '') +
       '<details class="advanced"><summary>Advanced</summary><div class="field"><label class="field-label" for="custom-mcp-transport">Transport</label><select id="custom-mcp-transport" class="input" data-action="custom-mcp-transport"><option value="streamable-http">Streamable HTTP</option><option value="sse"' + (form.transport === 'sse' ? ' selected' : '') + '>SSE</option></select></div>' +
       (form.authMode === 'oauth' ? '<div class="field"><label class="field-label" for="custom-mcp-scope">Scope (optional)</label><input id="custom-mcp-scope" class="input" value="' + esc(form.oauthScope || '') + '" data-action="connection-account-oauth-scope"><p class="hint">Leave blank to use the provider’s default scope.</p></div>' : '') + '</details>' + error +
       '<div class="skill-form-actions"><button class="btn btn-ghost btn-sm" data-action="connection-account-cancel"' + (busy ? ' disabled' : '') + '>Cancel</button><button class="btn btn-primary btn-sm" data-action="connection-account-create"' + (busy || !form.ownerKind || !form.authMode ? ' disabled' : '') + '>' + (busy ? 'Connecting&hellip;' : form.authMode === 'oauth' ? 'Continue to sign in' : 'Test connection') + '</button></div></div>';
+  }
+
+  // The header an MCP server reads its key from and the text before the key, as the other doors take them.
+  function mcpKeyHeaderFieldsHtml(prefix, header, valuePrefix) {
+    return '<div class="field"><label class="field-label" for="' + prefix + '-header">Header name</label><input id="' + prefix + '-header" class="input mono" value="' + esc(header) + '" placeholder="x-api-key" data-action="' + prefix + '-header"></div>' +
+      '<div class="field"><label class="field-label" for="' + prefix + '-prefix">Value prefix <span class="hint">(optional)</span></label><input id="' + prefix + '-prefix" class="input mono" value="' + esc(valuePrefix) + '" data-action="' + prefix + '-prefix"><p class="hint">Text the server expects before the key, such as &ldquo;Token &rdquo;. Leave it empty if there is none.</p></div>';
   }
 
   function openCustomMcpTools(accountId, selectAllIfEmpty) {
@@ -17959,6 +18153,7 @@
       var keyEntry = (state.agentConnections.attached || []).find(function (entry) { return entry.account.id === target.getAttribute("data-connection-id"); });
       if (keyEntry) {
         state.connectionAccountForm = null;
+        state.connectionSettingsEditor = null;
         state.connectionKeyEditor = {
           accountId: keyEntry.account.id, revision: keyEntry.account.revision, credential: "", busy: false, error: "",
           replacing: action === "connection-account-key-replace", askPath: false, checkPath: ""
@@ -17967,6 +18162,9 @@
       }
     }
     if (action === "connection-account-key-save") saveConnectionAccountKey();
+    if (action === "connection-settings-open") openConnectionSettings(target.getAttribute("data-connection-id"));
+    if (action === "connection-settings-save") saveConnectionSettings();
+    if (action === "connection-settings-cancel" && state.connectionSettingsEditor && !state.connectionSettingsEditor.busy) { state.connectionSettingsEditor = null; render(); }
     if (action === "connection-account-key-cancel" && state.connectionKeyEditor && !state.connectionKeyEditor.busy) { state.connectionKeyEditor = null; render(); }
     if (action === "connection-account-retry" && state.profileDraft) { loadAgentConnections(state.profileDraft.id); }
     if (action === "composio-setup-close" && state.composioSetup && state.composioSetup.phase !== "validating" && state.composioSetup.phase !== "preparing") {
@@ -18764,6 +18962,18 @@
     if (action === "meta-ads-account-ids" && state.customMcpToolEditor) state.customMcpToolEditor.accountIds = target.value;
     if (action === "connection-account-key-input" && state.connectionKeyEditor) state.connectionKeyEditor.credential = target.value;
     if (action === "connection-account-check-path-input" && state.connectionKeyEditor) state.connectionKeyEditor.checkPath = target.value;
+    var settingsEditor = state.connectionSettingsEditor;
+    if (settingsEditor && action && action.indexOf("connection-settings-") === 0) {
+      var settingsField = action.slice("connection-settings-".length);
+      if (settingsField === "label" || settingsField === "guide") settingsEditor[settingsField] = target.value;
+      if (settingsField === "check-path") settingsEditor.checkPath = target.value;
+      if (settingsEditor.api && settingsField === "hosts") settingsEditor.api.hosts = target.value;
+      if (settingsEditor.api && settingsField === "prefixes") settingsEditor.api.prefixes = target.value;
+      if (settingsEditor.api && settingsField === "header") settingsEditor.api.headerName = target.value;
+      if (settingsEditor.api && settingsField === "prefix") settingsEditor.api.headerValuePrefix = target.value;
+      if (settingsEditor.mcp && settingsField === "mcp-header") settingsEditor.mcp.header = target.value;
+      if (settingsEditor.mcp && settingsField === "mcp-prefix") settingsEditor.mcp.prefix = target.value;
+    }
     if (action === "channels-index-query") {
       var channelQueryCaret = target.selectionStart;
       state.channelIndexQuery = target.value;
@@ -18843,6 +19053,9 @@
       if (action === "connection-account-capabilities") { state.connectionAccountForm.capabilities = target.value; }
       if (action === "custom-api-header") state.connectionAccountForm.headerName = target.value;
       if (action === "custom-api-prefix") state.connectionAccountForm.headerValuePrefix = target.value;
+      if (action === "custom-api-check-path") state.connectionAccountForm.checkPath = target.value;
+      if (action === "custom-mcp-header") state.connectionAccountForm.mcpHeaderName = target.value;
+      if (action === "custom-mcp-prefix") state.connectionAccountForm.mcpHeaderValuePrefix = target.value;
       if (action === "connection-account-oauth-scope") state.connectionAccountForm.oauthScope = target.value;
       if (action === "connection-account-credential") { state.connectionAccountForm.credential = target.value; }
       if (action === "connection-account-oauth-client-id") { state.connectionAccountForm.oauthClientId = target.value; state.connectionAccountForm.error = ""; }
@@ -19033,6 +19246,13 @@
       if (target.checked) state.managedToolEditor.selected.push(capabilityId);
       render();
     }
+    if (action === "connection-settings-method" && state.connectionSettingsEditor && state.connectionSettingsEditor.api && !state.connectionSettingsEditor.busy) {
+      var settingsMethod = target.getAttribute("data-method");
+      var settingsApi = state.connectionSettingsEditor.api;
+      settingsApi.methods = settingsApi.methods.filter(function (method) { return method !== settingsMethod; });
+      if (target.checked) settingsApi.methods.push(settingsMethod);
+      render();
+    }
     if (action === "custom-mcp-tool") {
       var selection = state.connectionAccountForm || state.customMcpToolEditor;
       if (selection && !selection.busy) {
@@ -19056,7 +19276,7 @@
     }
     if (state.connectionAccountForm && action === "connection-account-auth") {
       state.connectionAccountForm.authMode = state.connectionAccountForm.kind === "mcp"
-        ? (["oauth", "bearer", "none"].indexOf(target.value) >= 0 ? target.value : "")
+        ? (["oauth", "bearer", "header", "none"].indexOf(target.value) >= 0 ? target.value : "")
         : (target.value === "google_oauth" ? "google_oauth" : "credential");
       state.connectionAccountForm.credential = "";
       state.connectionAccountForm.reviewedTools = null;
