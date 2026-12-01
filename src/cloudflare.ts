@@ -3073,6 +3073,12 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       sandboxes: sandboxTurnReaders(this.env as PlatformEnv),
       dispatchAgentAsks: localAgentAskDispatcher(stores, this.env as PlatformEnv, productTelemetry),
       dispatchFrontDeskHandoff: localFrontDeskDispatcher(stores, this.env as PlatformEnv, productTelemetry),
+      // The turn after an approval goes into this state store's own queue, as its asks do.
+      admitSetupWake: (request) => admitSetupWake(
+        request,
+        this.env as PlatformEnv,
+        localHostAddressedAdmission(stores, this.env as PlatformEnv, productTelemetry),
+      ),
       runTurn,
       startJudgment: startEarlyJudgment,
     };

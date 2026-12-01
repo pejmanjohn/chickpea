@@ -722,6 +722,7 @@ function createNodeThreadDrain(
               }
             : {}),
           flueDispatch,
+          ...(setupWakeAdmitter ? { admitSetupWake: (request: SetupWakeRequest) => setupWakeAdmitter!(request, env) } : {}),
           ...(presentationState
             ? { presentationState, progressiveAttributionProven: true }
             : {}),

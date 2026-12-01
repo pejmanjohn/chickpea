@@ -2200,9 +2200,13 @@ export async function admitSetupWake(
     messageTs,
     threadTs: request.threadTs,
     source: 'agent_mention',
-    contextMode: 'thread',
+    contextMode: request.contextMode ?? 'thread',
     ...(wake.conversationKind ? { channelType: wake.conversationKind } : {}),
-    setupWake: { setupOperationId: request.setupOperationId, notice: request.notice },
+    setupWake: {
+      setupOperationId: request.setupOperationId,
+      notice: request.notice,
+      ...(request.startedBy ? { startedBy: request.startedBy } : {}),
+    },
   };
   const payload: SlackEventFixture = {
     token: '',

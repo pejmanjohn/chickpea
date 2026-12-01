@@ -2525,6 +2525,22 @@ test("a setup's wake in the app Agent's own DM is that app's DM, and its reply p
   assert.deepEqual(dmQuestions(h, AGENT_BOT), ['conversations.open U1'], "the app's token only opened its DM with the Owner");
 }));
 
+test("an approval typed at the top of a DM wakes the Agent reading the DM's history, where the proposing message is", async (t) => withHarness(t, async (h) => {
+  const env = withHostedSlackApp(h.base, MAIN_APP);
+  assert.equal((await h.deliver('events', dmEvent())).status, 200);
+  const asked = await pendingTurn(h.stores, (job) => job.turn.channelId === 'D1');
+  assert.ok(asked);
+  const approval = { ...setupWake('D1', asked.turn.threadTs, 'changeset_tasks.approved'), startedBy: 'approval' as const };
+  assert.equal(await admitSetupWake({ ...approval, contextMode: 'dm_history' }, env, { stores: h.stores }), 'queued');
+  const woken = await pendingTurn(h.stores, (job) => job.id === setupWakeTurnJobId('D1', 'changeset_tasks.approved'));
+  assert.ok(woken);
+  assert.equal(woken.turn.contextMode, 'dm_history', 'it reads the DM as the top-level approval did');
+  assert.equal(woken.turn.setupWake?.startedBy, 'approval');
+  assert.equal(await admitSetupWake({ ...approval, setupOperationId: 'changeset_other.approved' }, env, { stores: h.stores }), 'queued');
+  const inThread = await pendingTurn(h.stores, (job) => job.id === setupWakeTurnJobId('D1', 'changeset_other.approved'));
+  assert.equal(inThread?.turn.contextMode, 'thread', 'an approval typed in the thread reads that thread');
+}));
+
 test("a setup's wake in Chickpea's DM posts through Chickpea under the Agent's name, and the app's token never reads the DM", async (t) => withHarness(t, async (h) => {
   const env = withHostedSlackApp(h.base, MAIN_APP);
   const inChickpeaDm = await admitSupportTurn(h, CHICKPEA_DM, '1900003800.000100', '1900003800.000200');

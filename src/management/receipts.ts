@@ -511,6 +511,14 @@ export interface SetupWakeRequest {
   threadTs: string;
   wake: ManagementSetupWake;
   notice: string;
+  /** Set when the person's approval of the Agent's change, not a finished setup, starts the wake (SlackSetupWake). */
+  startedBy?: 'approval';
+  /**
+   * 'dm_history' when the approval was a top-level DM message: the wake reads
+   * the DM's recent messages, as that message's turn did, so it sees the
+   * message that proposed the change in another root. Otherwise it reads its thread.
+   */
+  contextMode?: 'dm_history';
 }
 
 function setupWakeRequest(record: ManagementReceiptOutboxRecord): SetupWakeRequest | undefined {

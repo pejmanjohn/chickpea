@@ -6,6 +6,7 @@ import type { WebClient } from '@slack/web-api';
 import ts from 'typescript';
 
 import type { ResolvedAssignment } from '../src/config/types.ts';
+import type { SetupWakeRequest } from '../src/management/receipts.ts';
 import {
   executeHostSlackManagementApproval,
   type SlackManagementApprovalRpcRequest,
@@ -216,6 +217,85 @@ test('a thread runner approval turn applies the proposal in the state store over
   } finally {
     f.close();
   }
+});
+
+test('an approval that changed connections queues the Agent\'s next turn before its receipt, and posts the receipt that leaves the next step to it', async () => {
+  const workspaceId = 'T_CONTINUE';
+  const agent = {
+    id: 'agent_continue', name: 'Continue', instructions: 'Help.', enabled: true, kind: 'user', lifecycle: 'active',
+    creatorMembershipId: 'membership_continue', configurationGeneration: 1, revision: 1,
+    skills: [], mcpServers: [], apiConnections: [], repositories: [],
+  } as unknown as ResolvedAssignment['agent'];
+  const assignment: ResolvedAssignment = {
+    workspaceId, channelId: 'D_CONTINUE', agentId: agent.id, runtimeContract: 'chickpea-v1', agent,
+  };
+  const turn: NormalizedSlackTurn = {
+    workspaceId, channelId: 'D_CONTINUE', eventId: 'Ev_CONTINUE', text: 'approve', userId: 'U_CONTINUE',
+    actorMembershipId: 'membership_continue', messageTs: '300.1', threadTs: '300.1', source: 'dm_message',
+    contextMode: 'dm_history', interactionIntent: { disposition: 'reply', reason: 'substantive_request' },
+    managementApprovalProposalId: 'changeset_continue',
+  };
+  const wake: SetupWakeRequest = {
+    setupOperationId: 'changeset_continue.approved', workspaceId, channelId: 'D_CONTINUE', threadTs: '300.1',
+    wake: { agentId: agent.id, slackUserId: 'U_CONTINUE', conversationKind: 'im', note: 'Chickpea note.' },
+    notice: 'Reply here and I’ll test the key you pasted.',
+    startedBy: 'approval',
+  };
+  const approval = {
+    kind: 'message' as const,
+    text: 'Applied the approved changes.\n\nReply here and I’ll test the key you pasted.',
+    continuation: { wake, text: 'Applied the approved changes.', withholdKeyCard: true },
+  };
+  const run = async (admit?: (request: SetupWakeRequest) => Promise<'queued' | 'refused'>) => {
+    const events: string[] = [];
+    const client = {
+      conversations: { history: async () => ({ ok: true, messages: [] }) },
+      chat: {
+        startStream: async (input: { markdown_text: string }) => {
+          events.push(`posted ${input.markdown_text}`);
+          return { ok: true, ts: '301.1' };
+        },
+        stopStream: async () => ({ ok: true }),
+        postMessage: async (input: { text: string }) => {
+          events.push(`posted ${input.text}`);
+          return { ok: true, channel: turn.channelId, ts: '301.1' };
+        },
+      },
+    } as unknown as WebClient;
+    await withCloudflareTarget(() => runTurn(structuredClone(turn), assignment, undefined, {
+      client,
+      turnId: 'turn_CONTINUE',
+      publicUrl: null,
+      agentPrompt: async () => {
+        throw new Error('the approval turn itself runs no model');
+      },
+      invokeManagementApproval: async () => structuredClone(approval),
+      ...(admit
+        ? {
+            admitSetupWake: async (request: SetupWakeRequest) => {
+              events.push(`queued ${request.setupOperationId} ${request.startedBy}`);
+              return await admit(request);
+            },
+          }
+        : {}),
+      usageRecordingEnabled: false,
+    }));
+    return events.filter((event) => !event.startsWith('posted ') || event.includes('Applied'));
+  };
+
+  assert.deepEqual(await run(async () => 'queued'), [
+    'queued changeset_continue.approved approval',
+    'posted Applied the approved changes.',
+  ], 'the turn is queued first and the receipt leaves the pasted key to it');
+  assert.deepEqual(await run(async () => 'refused'), [
+    'queued changeset_continue.approved approval',
+    `posted ${approval.text}`,
+  ], 'a refused wake leaves the receipt as it was');
+  assert.deepEqual(await run(async () => { throw new Error('admission failed'); }), [
+    'queued changeset_continue.approved approval',
+    `posted ${approval.text}`,
+  ], 'a failed admission leaves the receipt as it was');
+  assert.deepEqual(await run(), [`posted ${approval.text}`], 'an executor that cannot queue it posts the receipt as it was');
 });
 
 /**

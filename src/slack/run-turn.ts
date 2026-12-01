@@ -220,8 +220,10 @@ import {
 import { createSlackWebClient } from './web-client.ts';
 import { selectConnectionsForRequest } from '../connections/runtime.ts';
 import { createLiveWorkspaceManagementService } from '../management/live-service.ts';
+import type { SetupWakeRequest } from '../management/receipts.ts';
 import {
   executeHostSlackManagementApproval,
+  type HostSlackManagementApprovalResult,
   type SlackManagementApprovalDependencies,
   type SlackManagementApprovalInvoke,
 } from '../management/slack-approval.ts';
@@ -388,6 +390,12 @@ export interface RunTurnOptions {
    * management runtime, and the state store stays the only management writer.
    */
   invokeManagementApproval?: SlackManagementApprovalInvoke;
+  /**
+   * Queues the Agent's next turn in this thread after an approval that
+   * changed its connections (admitSetupWake). Without it, the approval's
+   * receipt stands alone and the person's next message carries on.
+   */
+  admitSetupWake?: (request: SetupWakeRequest) => Promise<'queued' | 'refused'>;
   /** Test/rollout override; otherwise USAGE_RUNTIME_RECORDING controls capture. */
   usageRecordingEnabled?: boolean;
   /** Test override, bounded to the product's 250 ms maximum. */
@@ -1405,6 +1413,25 @@ async function runTurnAttempt(
       console.warn('[chickpea] Slack Add key card was not posted');
     }
   };
+  /**
+   * An approval's receipt, once the turn that carries on from it is queued
+   * when it has one: that turn tests the changed connections or takes their
+   * next setup step, so the receipt leaves those to it. Queued before the
+   * receipt posts, it runs after this turn in the thread's queue.
+   */
+  const deliverApprovalReceipt = async (approval: Extract<HostSlackManagementApprovalResult, { kind: 'message' }>) => {
+    const { continuation } = approval;
+    const continued = continuation && options.admitSetupWake &&
+        await options.admitSetupWake(continuation.wake).catch(() => {
+          console.warn('[chickpea:management] the turn after an approval was not queued; its receipt stands alone');
+          return 'refused' as const;
+        }) === 'queued'
+      ? continuation
+      : undefined;
+    await statusTurn.prepareFinal();
+    await presenter.deliverFinal(continued?.text ?? approval.text, 'markdown');
+    if (!continued?.withholdKeyCard) await deliverTurnKeyCard();
+  };
   /** The thread record is Chickpea's contract's, and only when no hand-off's context stands in. */
   const threadRecordFor = (frozenHandoff: readonly SlackPublicHandoffMessage[]) =>
     assignment.runtimeContract === 'chickpea-v1' && frozenHandoff.length === 0 ? turnConfig() : undefined;
@@ -1923,11 +1950,7 @@ async function runTurnAttempt(
         rawStatus: 'host_management_approval_succeeded',
         modelInvoked: false,
       });
-      if (approval.kind === 'message') {
-        await statusTurn.prepareFinal();
-        await presenter.deliverFinal(approval.text, 'markdown');
-        await deliverTurnKeyCard();
-      }
+      if (approval.kind === 'message') await deliverApprovalReceipt(approval);
       await finishStatus('answer');
       await finishDelivery();
       return;
@@ -1990,11 +2013,7 @@ async function runTurnAttempt(
         rawStatus: 'host_management_approval_succeeded',
         modelInvoked: false,
       });
-      if (approval.kind === 'message') {
-        await statusTurn.prepareFinal();
-        await presenter.deliverFinal(approval.text, 'markdown');
-        await deliverTurnKeyCard();
-      }
+      if (approval.kind === 'message') await deliverApprovalReceipt(approval);
       await finishStatus('answer');
       await finishDelivery();
       return;

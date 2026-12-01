@@ -85,3 +85,61 @@ export function setupWakeNote(input: {
     `Test it now with ${read}, then reply here with what you found and what you will do next for their request. Do not write to the service to test it.`,
   ].join('\n\n');
 }
+
+/**
+ * What the Agent does next, once the person approved its change, for one
+ * connection that change added or changed: test it, set up the key the
+ * person pasted with their request, or ask for the key or sign-in it needs.
+ * `asked` says how the approval's receipt already asked for it.
+ */
+export type ApprovalConnectionNext =
+  | { kind: 'test' }
+  | { kind: 'pasted_key' }
+  | { kind: 'key'; asked?: 'form' | 'link' }
+  | { kind: 'sign_in'; asked?: 'link' };
+
+export interface ApprovalConnectionStep {
+  /** The connection's name, never its ID. */
+  connector: string;
+  /** An MCP server, read through its tools rather than API requests. */
+  mcp: boolean;
+  next: ApprovalConnectionNext;
+}
+
+function approvalStepLine({ connector: name, mcp, next }: ApprovalConnectionStep): string {
+  const connector = JSON.stringify(name);
+  switch (next.kind) {
+    case 'test':
+      return `${connector}: test it now with one real read ${mcp ? 'with its tools' : 'through the connection'}. If it has no key or sign-in yet, ask for it with request_setup.`;
+    case 'pasted_key':
+      return `${connector}: they pasted its key in the message that asked for it. Set it up now as your guide says for a pasted key: try it with try_connection, save the combination that worked with save_connection_key, then read a short sample. Never repeat the key.`;
+    case 'key':
+      return next.asked
+        ? `${connector}: Chickpea asked them for its key with ${next.asked === 'form' ? 'an Add key button' : 'a setup link'} in this thread. Do not ask again; say in a sentence which key it needs and where they find it, if you know. Chickpea wakes you to test it once they save it.`
+        : `${connector}: it needs a key. Ask for it now with request_setup; never ask them to paste it here.`;
+    case 'sign_in':
+      return next.asked
+        ? `${connector}: Chickpea posted its sign-in link in this thread. Do not post another; tell them to sign in there. Chickpea wakes you to test it once they finish.`
+        : `${connector}: they sign in to it. Ask for the sign-in now with request_setup and point them to its link.`;
+  }
+}
+
+/**
+ * Chickpea's note that starts the turn after the person approved the
+ * Agent's change to its connections: what applied, and for each connection
+ * what to do now. Like setupWakeNote, it never holds a key, a token or an
+ * ID, and its turn marks it as Chickpea's text. Names are quoted, so a name
+ * reads as a name, never as more of the note.
+ */
+export function approvalWakeNote(input: {
+  person: string;
+  steps: readonly ApprovalConnectionStep[];
+}): string {
+  const { steps } = input;
+  const person = JSON.stringify(input.person);
+  return [
+    `Chickpea note, not typed by ${person}: ${person} approved the change you proposed, and Chickpea applied it.`,
+    steps.map((step) => `- ${approvalStepLine(step)}`).join('\n'),
+    'Carry on now: reply here with what you did and what comes next for their request. Do not write to a service to test it.',
+  ].join('\n\n');
+}

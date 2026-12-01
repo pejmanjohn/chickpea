@@ -1,3 +1,4 @@
+import { API_CLIENT_FIELDS, MCP_CLIENT_FIELDS } from './agent-connections.ts';
 import { approvedNewKeyedApiConnections, approvedNewKeyedConnections } from './connection-approval.ts';
 import {
   addressedRequestText,
@@ -5,9 +6,10 @@ import {
   keyTypedForApprovedConnection,
   type WorkspaceManagementServiceInput,
 } from './service.ts';
-import { setupWakeAgent } from './setup-wake.ts';
+import { setupWakeAgent, type ApprovalConnectionNext, type ApprovalConnectionStep } from './setup-wake.ts';
 import type {
   LiveManagementActor,
+  ManagementChangeSetProposalRecord,
   ManagementDeferredSetup,
   ManagementOperation,
   ManagementSetupRecord,
@@ -97,4 +99,119 @@ function keyShapedWords(text: string): string[] {
   return text.split(/\s+/)
     .map((word) => word.replace(/^[(\[{'"`]+|[)\]}'"`.,;:!?]+$/g, ''))
     .filter((word) => /^[A-Za-z0-9_\-+=][A-Za-z0-9_\-+/=]{15,}$/.test(word) && /[A-Za-z]/.test(word) && /\d/.test(word));
+}
+
+/**
+ * What the Agent does next, after the person approved this completed change
+ * set, for each connection it added to or changed on the Agent: set up the
+ * key the proposing message holds, or take the step its kind needs, noting
+ * how the receipt already asked for a key or sign-in. `pasted` names the
+ * connections whose key the proposing message holds.
+ */
+export async function approvalConnectionSteps(input: {
+  proposal: ManagementChangeSetProposalRecord;
+  agentId: string;
+  deferredSetup: readonly ManagementDeferredSetup[];
+  /** Whether the proposing message holds a key for a new API connection not in `asked`. */
+  pastedKey: (asked: readonly string[]) => Promise<boolean>;
+}): Promise<{ steps: ApprovalConnectionStep[]; pasted: ReadonlySet<string> }> {
+  const { proposal, agentId } = input;
+  const changed = approvedConnectionChanges(proposal, agentId);
+  const pasted = new Set<string>();
+  if (changed.length === 0) return { steps: [], pasted };
+  // Each candidate is checked alone: the others count as asked, so only its own key is read.
+  const candidates = approvedNewKeyedApiConnections(proposal)
+    .filter((connection) => connection.agentId === agentId)
+    .map(({ connectionId }) => connectionId);
+  for (const connectionId of candidates) {
+    if (await input.pastedKey(candidates.filter((other) => other !== connectionId))) pasted.add(connectionId);
+  }
+  const steps = changed.map(({ connectionId, connector, mcp, next }): ApprovalConnectionStep => ({
+    connector,
+    mcp,
+    next: pasted.has(connectionId) ? { kind: 'pasted_key' } : withAsked(next, input.deferredSetup, connectionId),
+  }));
+  return { steps, pasted };
+}
+
+/** How the approval's receipt already asked for a connection's key or sign-in. */
+function withAsked(
+  next: ApprovalConnectionNext,
+  deferredSetup: readonly ManagementDeferredSetup[],
+  connectionId: string,
+): ApprovalConnectionNext {
+  if (next.kind !== 'key' && next.kind !== 'sign_in') return next;
+  const asked = deferredSetup.find((setup) => setup.kind !== 'not_issued' && setup.connectionId === connectionId);
+  if (!asked) return next;
+  return next.kind === 'key'
+    ? { kind: 'key', asked: asked.kind === 'form' ? 'form' : 'link' }
+    : { kind: 'sign_in', asked: 'link' };
+}
+
+const DESCRIPTIVE_FIELDS: ReadonlySet<string> = new Set(['id', 'displayName', 'guide', 'presetId']);
+
+/** The fields that decide where a connection reaches and how it signs in; a name or guide is neither. */
+const REACH_FIELDS = {
+  apiConnections: API_CLIENT_FIELDS.filter((field) => !DESCRIPTIVE_FIELDS.has(field)),
+  mcpServers: MCP_CLIENT_FIELDS.filter((field) => !DESCRIPTIVE_FIELDS.has(field)),
+};
+
+/**
+ * The connections an applied change set wrote to this Agent that are new to
+ * it or now reach elsewhere or sign in differently, with what each needs
+ * before it works: a new keyed connection its key, a new signed-in one its
+ * sign-in, and the rest a test.
+ */
+function approvedConnectionChanges(
+  proposal: ManagementChangeSetProposalRecord,
+  agentId: string,
+): Array<{ connectionId: string; connector: string; mcp: boolean; next: ApprovalConnectionNext }> {
+  if (proposal.status !== 'completed') return [];
+  return proposal.operations.flatMap((operation) => {
+    if (operation.kind !== 'update_agent' || operation.agentId !== agentId) return [];
+    const outcome = proposal.result?.outcomes.find(({ itemId }) => itemId === operation.itemId);
+    const change = proposal.preview.changes.find(({ itemId }) => itemId === operation.itemId);
+    if (outcome?.disposition !== 'applied') return [];
+    return (['apiConnections', 'mcpServers'] as const).flatMap((lane) => {
+      const before = recordValue(change?.before)?.[lane];
+      if (!Array.isArray(before)) return [];
+      return (operation.patch[lane] ?? []).flatMap((connection) => {
+        const prior = before.map(recordValue).find((entry) => entry?.id === connection.id);
+        const mcp = lane === 'mcpServers';
+        // A field the change left out keeps its value, and an API connection without authMode takes a key.
+        const reach = (entry: Record<string, unknown>, field: string) =>
+          comparable(field === 'authMode' && !mcp ? entry[field] ?? 'credential' : entry[field]);
+        if (prior && !REACH_FIELDS[lane].some((field) =>
+          field in connection && reach(connection as Record<string, unknown>, field) !== reach(prior, field))) {
+          return [];
+        }
+        const next: ApprovalConnectionNext = prior
+          ? { kind: 'test' }
+          : connection.authMode === 'oauth'
+            ? { kind: 'sign_in' }
+            : mcp && connection.authMode === 'none'
+              ? { kind: 'test' }
+              : { kind: 'key' };
+        return [{ connectionId: connection.id, connector: connection.displayName, mcp, next }];
+      });
+    });
+  });
+}
+
+/** A value as a change compares it: unset and empty alike, and lists in any order. */
+function comparable(value: unknown): string {
+  if (value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0)) {
+    return 'null';
+  }
+  if (Array.isArray(value)) return JSON.stringify(value.map(comparable).sort());
+  if (typeof value === 'object') {
+    return JSON.stringify(Object.keys(value).sort().map((key) => [key, comparable((value as Record<string, unknown>)[key])]));
+  }
+  return JSON.stringify(value);
+}
+
+function recordValue(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
 }

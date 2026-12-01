@@ -225,12 +225,13 @@ export function personRequestText(turn: Pick<NormalizedSlackTurn, 'text' | 'agen
 
 /**
  * Who wrote a turn's text when the person did not: a click's or form
- * answer's description, or Chickpea's note that a setup finished.
+ * answer's description, or Chickpea's note that a setup finished or that
+ * the person approved the Agent's change.
  */
 export function personRequestTextSource(
   turn: Pick<NormalizedSlackTurn, 'agentAsk' | 'uiResponse' | 'setupWake'>,
 ): RequesterTextSource | undefined {
   if (turn.agentAsk) return undefined;
-  if (turn.setupWake) return 'setup';
+  if (turn.setupWake) return turn.setupWake.startedBy === 'approval' ? 'approval' : 'setup';
   return turn.uiResponse ? 'click' : undefined;
 }

@@ -149,7 +149,7 @@ export async function invokeSlackScheduleAction(input: {
 }
 
 /**
- * Another Agent's ask or Chickpea's setup note started this turn, so no message of the person's asked
+ * Another Agent's ask or a note from Chickpea started this turn, so no message of the person's asked
  * for this work: it becomes a proposal the person approves, and nothing
  * enters the schedule-action ledger.
  */
