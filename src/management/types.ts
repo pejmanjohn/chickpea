@@ -352,6 +352,12 @@ type ManagementSetupRequestTarget =
       agentId?: string;
       agentClientRef?: string;
       connectionId: string;
+      /**
+       * A sign-in's step-up: OAuth scopes a tool call was refused for (403
+       * `insufficient_scope`). The link signs in again asking for these beside
+       * the scopes the connection already has.
+       */
+      addScopes?: string[];
     }
   | {
       kind: 'repository_access';

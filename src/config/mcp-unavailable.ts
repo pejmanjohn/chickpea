@@ -5,6 +5,7 @@ import {
   McpBlockedUrlError,
   McpConnectionChangedError,
   McpCredentialRejectedError,
+  McpInsufficientScopeError,
   McpToolsListRefusedError,
 } from './mcp-errors.ts';
 
@@ -87,6 +88,7 @@ export function withMcpFailureCause(
 function thrownCause(error: unknown): Cause | undefined {
   if (error instanceof McpConnectionChangedError) return { reason: 'policy_changed' };
   if (error instanceof McpCredentialRejectedError) return { reason: 'auth', status: 401 };
+  if (error instanceof McpInsufficientScopeError) return { reason: 'auth', status: 403 };
   if (error instanceof McpToolsListRefusedError) return { reason: 'tools_list_refused' };
   if (error instanceof ConnectionCredentialUnavailableError) return { reason: 'auth' };
   if (error instanceof McpBlockedUrlError) return { reason: 'blocked_url' };

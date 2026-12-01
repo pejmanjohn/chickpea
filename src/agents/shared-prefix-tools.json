@@ -5586,6 +5586,17 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 128
+               },
+               "addScopes": {
+                "type": "array",
+                "items": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 64
+                },
+                "minItems": 1,
+                "maxItems": 5,
+                "description": "Only for an MCP connection that signs in, after a tool call it made was refused for a missing permission: the scopes that refusal named, exactly. The link signs in again asking for them beside the ones the connection already has."
                }
               },
               "required": [

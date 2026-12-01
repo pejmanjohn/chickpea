@@ -47,7 +47,12 @@ export type SavedKeyCheck = Exclude<ApiConnectionCheck['kind'], 'key_rejected'>;
 /** How the person finished the setup, as the wake's note tells the Agent. */
 export type SetupWakeCompletion =
   | { kind: 'key'; check?: SavedKeyCheck; via?: 'slack_form' }
-  | { kind: 'sign_in'; access?: 'read' | 'write' };
+  | {
+      kind: 'sign_in';
+      access?: 'read' | 'write';
+      /** A step-up: the scopes the sign-in asked for beyond the connection's own, after a tool call lacked one. */
+      added?: readonly string[];
+    };
 
 const KEY_CHECK_FINDING: Record<SavedKeyCheck, string> = {
   ok: 'Chickpea checked it with one request, and the service accepted it.',
@@ -74,6 +79,12 @@ export function setupWakeNote(input: {
   const where = completion.kind === 'key' && completion.via === 'slack_form'
     ? 'with Chickpea\'s Add key form in Slack'
     : 'on its setup page';
+  if (completion.kind === 'sign_in' && completion.added?.length) {
+    return [
+      `Chickpea note, not typed by ${person}: ${person} signed in to ${connector} again, allowing ${completion.added.join(', ')}.`,
+      'Carry on with their request now, starting with the call that was refused for that permission, then reply here with what happened.',
+    ].join('\n\n');
+  }
   const finished = completion.kind === 'key'
     ? `${person} saved the key for ${connector} ${where}. ${completion.check ? KEY_CHECK_FINDING[completion.check] : ''}`.trimEnd()
     : `${person} signed in to ${connector}${completion.access ? `, granting ${completion.access === 'read' ? 'read-only' : 'read and write'} access` : ''}.`;

@@ -35,6 +35,9 @@ export const GAUNTLET = {
 export const QUERY_KEY_PARAM = 'api_key';
 /** The scope the insufficient-scope server says it needs. */
 export const REQUIRED_SCOPE = 'tools:read';
+/** The scoped sign-in's scopes: read is its default grant, and its write tool needs write. */
+export const SCOPED_READ = 'notes:read';
+export const SCOPED_WRITE = 'notes:write';
 /** The two headers of the two-header shape. */
 export const APP_ID_HEADER = 'X-App-Id';
 export const APP_SECRET_HEADER = 'X-App-Secret';

@@ -192,10 +192,14 @@ export async function testManagedConnection(
   } catch (error) {
     return mcpCheckFailure(error);
   }
-  return checkConnection({
+  const checked = await checkConnection({
     kind: 'mcp',
     server: { id: server.id, url: server.url, transport: server.transport, headers, authorizeRequest },
   }, { discoverMcp: (target) => discoverMcpTools(target, undefined, input.createGuardedFetch) });
+  if (checked.kind === 'ok' || server.authMode !== 'oauth' || checked.reason.code !== 'not_permitted') return checked;
+  // A sign-in, not a key, lacks the permission, and signing in again can add it.
+  const { signInCheckReason } = await import('../connections/connection-reason.ts');
+  return { ...checked, reason: signInCheckReason(checked.reason) };
 }
 
 export interface SaveManagedConnectionKeyInput {

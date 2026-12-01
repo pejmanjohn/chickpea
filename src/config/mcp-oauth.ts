@@ -1210,6 +1210,37 @@ export async function invalidateMcpOAuthAuthorization(
   await settings.applySettingsPatch({ delete: [pending, tokens, refreshLease] });
 }
 
+/**
+ * The scopes the connection's sign-in already holds, as far as Chickpea knows:
+ * those the last sign-in asked for, kept with its client, and those the token
+ * response said it granted. A step-up asks for these beside the new ones, so
+ * signing in again never drops one (MCP authorization, step-up). A record
+ * that can't be read adds none; it changes nothing.
+ */
+export async function readMcpOAuthSignInScopes(
+  ref: McpSecretRef,
+  settings: SettingsStore,
+): Promise<string[]> {
+  validateRef(ref);
+  const [clientKey, , tokenKey] = mcpOAuthSettingKeys(ref);
+  const [client, tokens] = await Promise.all([settings.getSetting(clientKey), settings.getSetting(tokenKey)]);
+  const scopes = new Set<string>();
+  const add = (scope: string | undefined) => {
+    for (const token of scope?.trim().split(/\s+/) ?? []) if (token) scopes.add(token);
+  };
+  try {
+    if (client) add(parseStoredClient(client).scope);
+  } catch {
+    // Unreadable: the step-up still asks for the policy's scope and the new one.
+  }
+  try {
+    if (tokens) add(parseStoredTokenBundle(tokens).tokens.scope);
+  } catch {
+    // As above.
+  }
+  return [...scopes];
+}
+
 /** The person's own OAuth app as a setup page shows it: never its secret. */
 export interface RegisteredMcpOAuthClientView {
   clientId?: string;
