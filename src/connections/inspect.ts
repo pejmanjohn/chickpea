@@ -12,7 +12,10 @@
  * 2. On a 404, a 405 or an answer that isn't JSON-RPC, the legacy HTTP+SSE
  *    transport: a GET read only until the stream names its endpoint.
  * 3. Otherwise a plain GET says whether it is an OpenAPI document, a docs
- *    page or a JSON API.
+ *    page or a JSON API. An OpenAPI or Swagger document becomes a compact
+ *    digest (openapi-digest.ts). A docs page is searched for the spec it
+ *    links, then at most four well-known spec paths at its origin are tried;
+ *    those reads share the document's byte and time budget.
  */
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { AuthorizationServerMetadata } from '@modelcontextprotocol/sdk/shared/auth.js';
@@ -28,8 +31,10 @@ import { discoverOriginAuthorizationServer } from '../config/mcp-oauth.ts';
 import { mcpClientSdk, mcpOAuthSdk } from '../config/mcp-sdk.ts';
 import { createMcpGuardedFetch, validateMcpUrl, type McpGuardedFetchOptions } from '../config/mcp-url.ts';
 import { hasCredentialLikeContent } from '../security/content-validation.ts';
+import type { OpenApiDigest } from './openapi-digest.ts';
 import {
   apiAnswerReason,
+  apiNotCheckedReason,
   apiUnreachableReason,
   bearerChallenge,
   mcpFailureReason,
@@ -61,6 +66,11 @@ export interface SuggestedCustom {
   auth?: 'key' | 'sign_in' | 'none';
   mcpTransport?: 'sse';
   hosts?: string[];
+  /** An API from an OpenAPI document: its base path, reads only, and the header its key goes in. */
+  pathPrefixes?: string[];
+  methods?: Array<'GET' | 'HEAD'>;
+  headerName?: string;
+  headerValuePrefix?: string;
 }
 
 export interface ConnectionInspection {
@@ -78,7 +88,8 @@ export interface ConnectionInspection {
     /** The first 64 of them. */
     tools: InspectedTool[];
   };
-  openapi?: { title?: string; servers: number };
+  /** An OpenAPI document's digest: at the URL, or linked from the docs page there. */
+  openapi?: OpenApiDigest;
   auth: {
     plan: InspectedAuthPlan;
     /** What Chickpea saw, one plain sentence each. */
@@ -91,7 +102,8 @@ export interface ConnectionInspection {
       redirectUri?: string;
     };
   };
-  suggested?: { custom: SuggestedCustom };
+  /** `checkPath`: for an API from an OpenAPI document, a read inside the connection to check the key against. */
+  suggested?: { custom: SuggestedCustom; checkPath?: string };
   problems: ConnectionReason[];
 }
 
@@ -117,7 +129,19 @@ const TIMEOUTS = {
 /** Counting stops here, so a huge catalog cannot hold the probe. */
 const MAX_COUNTED_TOOLS = 1_000;
 const MAX_TOOL_PAGES = 20;
-const MAX_BODY_BYTES = 1_048_576;
+/**
+ * What one inspection reads by GET in all: the document, or a docs page and
+ * the specs it leads to. JSON parses about 5 MB in 20 ms within a 32 MB
+ * heap; YAML is held to 2 MB, which js-yaml parses in about 50 ms within 48 MB.
+ */
+const MAX_READ_BYTES = 5 * 1_048_576;
+const MAX_YAML_BYTES = 2 * 1_048_576;
+/** A docs page's follow-up reads: how many, and how long they take together. */
+const MAX_SPEC_FOLLOW_UPS = 4;
+const SPEC_FOLLOW_UP_MS = 10_000;
+/** Where a service usually serves its spec, tried at a docs page's origin when the page links none. */
+const WELL_KNOWN_SPEC_PATHS = ['/openapi.json', '/openapi.yaml', '/swagger.json', '/v3/api-docs'];
+const SPEC_ACCEPT = 'application/json, application/yaml;q=0.9, text/yaml;q=0.9, */*;q=0.5';
 const MAX_METADATA_BYTES = 262_144;
 const MAX_SSE_BYTES = 16_384;
 /** One MCP answer, a tools/list page included. */
@@ -179,13 +203,15 @@ export async function inspectConnectionUrl(url: string, options: InspectOptions)
   const createGuardedFetch = options.createGuardedFetch ?? createMcpGuardedFetch;
   const host = new URL(url).host;
   const probe = new Probe(url, host, timeouts, createGuardedFetch, options.redirectUri);
-  const inspection = await probe.run();
+  const { fromSpec, ...inspection } = await probe.run();
+  if (fromSpec) return { ...inspection, suggested: fromSpec };
   const custom = suggestedCustom(inspection);
   return custom ? { ...inspection, suggested: { custom } } : inspection;
 }
 
 type Timeouts = typeof TIMEOUTS;
-type Inspection = Omit<ConnectionInspection, 'suggested'>;
+/** What the probe found; an OpenAPI digest brings its own suggestion. */
+type Inspection = Omit<ConnectionInspection, 'suggested'> & { fromSpec?: ConnectionInspection['suggested'] };
 
 /** What a failed `initialize` said, read from the HTTP answer the SDK threw on. */
 type StreamableOutcome =
@@ -195,6 +221,9 @@ type StreamableOutcome =
   | { kind: 'stop'; problem: ConnectionReason };
 
 class Probe {
+  /** What GETs may still read, shared by a docs page and the specs it leads to. */
+  private bytesLeft = MAX_READ_BYTES;
+
   constructor(
     private readonly url: string,
     private readonly host: string,
@@ -472,40 +501,114 @@ class Probe {
           headers: answer.retryAfter ? { 'retry-after': answer.retryAfter } : {},
         })], [notMcp]);
       }
-      let body: string;
+      let read: BoundedRead;
       try {
-        body = await boundedText(response, MAX_BODY_BYTES);
+        read = await readBounded(response, this.bytesLeft);
       } catch {
         return this.unknown([apiUnreachableReason(this.host)], [notMcp]);
       }
-      const document = await parseDocument(body, type);
-      if (isRecord(document) && (typeof document.openapi === 'string' || typeof document.swagger === 'string')) {
-        const info = isRecord(document.info) ? document.info : {};
-        const title = typeof info.title === 'string' ? bounded(info.title, MAX_TITLE) : undefined;
-        const servers = Array.isArray(document.servers) ? document.servers.length
-          : typeof document.host === 'string' ? 1 : 0;
-        return {
-          kind: 'openapi',
-          url: this.url,
-          openapi: { ...(title ? { title } : {}), servers },
-          auth: { plan: 'unknown', evidence: [notMcp, 'It is an OpenAPI document; its security schemes say how the API signs in.'] },
-          problems: [],
-        };
+      this.bytesLeft -= read.bytes;
+      const body = read.text;
+      // A JSON spec served as text/html is still a spec.
+      const html = (type.includes('html') && !/^\s*[[{]/.test(body)) || /^\s*(?:<!doctype html|<html)/i.test(body);
+      if (!html) {
+        const parsed = await parseDocument(read, type);
+        if (parsed.kind === 'too_large') {
+          return looksLikeSpec(body)
+            ? { kind: 'openapi', url: this.url, auth: { plan: 'unknown', evidence: [notMcp] }, problems: [tooLarge(this.host, parsed.yaml)] }
+            : this.unknown([tooLarge(this.host, parsed.yaml)], [notMcp]);
+        }
+        const { isOpenApiDocument } = await import('./openapi-digest.ts');
+        if (isOpenApiDocument(parsed.document)) return this.openapi(parsed.document, this.url, [notMcp]);
+        if (parsed.document !== undefined && (type.includes('json') || /^\s*[[{]/.test(body))) {
+          return {
+            kind: 'api',
+            url: this.url,
+            auth: { plan: 'unknown', evidence: [notMcp, 'A GET answered with JSON without a key; its docs say whether other endpoints take one.'] },
+            problems: [],
+          };
+        }
+        return this.unknown([], [notMcp, 'A GET answered with something that is neither JSON nor a web page.']);
       }
-      if (type.includes('html') || /^\s*(?:<!doctype html|<html)/i.test(body)) {
-        return { kind: 'docs', url: this.url, auth: { plan: 'unknown', evidence: [notMcp, 'It is a web page, such as API docs.'] }, problems: [] };
-      }
-      if (document !== undefined && (type.includes('json') || /^\s*[[{]/.test(body))) {
-        return {
-          kind: 'api',
-          url: this.url,
-          auth: { plan: 'unknown', evidence: [notMcp, 'A GET answered with JSON without a key; its docs say whether other endpoints take one.'] },
-          problems: [],
-        };
-      }
-      return this.unknown([], [notMcp, 'A GET answered with something that is neither JSON nor a web page.']);
+      return this.docs(body, notMcp);
     } finally {
       clearTimeout(timer);
+      controller.abort();
+    }
+  }
+
+  /** An OpenAPI document's digest, read at `specUrl`. */
+  private async openapi(document: Record<string, unknown>, specUrl: string, evidence: string[], kind: 'openapi' | 'docs' = 'openapi'): Promise<Inspection> {
+    const { digestOpenApi } = await import('./openapi-digest.ts');
+    const digested = digestOpenApi(document, specUrl, this.url);
+    return {
+      kind,
+      url: this.url,
+      openapi: digested.digest,
+      auth: { plan: digested.keyScheme ? 'key' : 'unknown', evidence: [...evidence, ...digested.evidence] },
+      problems: digested.problems,
+      ...(digested.suggested ? { fromSpec: digested.suggested } : {}),
+    };
+  }
+
+  /**
+   * A docs page: the spec it links, then the well-known spec paths at its
+   * origin, at most four reads in all within the inspection's byte budget
+   * and one deadline. The first OpenAPI document found is digested.
+   */
+  private async docs(html: string, notMcp: string): Promise<Inspection> {
+    const evidence = [notMcp, 'It is a web page, such as API docs.'];
+    const page = new URL(this.url);
+    const candidates = [...specLinks(html, page), ...WELL_KNOWN_SPEC_PATHS.map((path) => new URL(path, page.origin).href)]
+      .filter((candidate, index, all) => all.indexOf(candidate) === index && candidate !== this.url && admitInspectionUrl(candidate).ok)
+      .slice(0, MAX_SPEC_FOLLOW_UPS);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('spec search timeout')), SPEC_FOLLOW_UP_MS);
+    try {
+      for (const candidate of candidates) {
+        if (this.bytesLeft <= 0) break;
+        const found = await this.readSpec(candidate, controller.signal);
+        if (found.kind === 'spec') {
+          return this.openapi(found.document, candidate, [...evidence, `It links to an OpenAPI document${new URL(candidate).origin === page.origin ? '' : ` at ${new URL(candidate).host}`}, or serves one at a usual path.`], 'docs');
+        }
+        if (found.kind === 'too_large') {
+          return { kind: 'docs', url: this.url, auth: { plan: 'unknown', evidence }, problems: [tooLarge(new URL(candidate).host, found.yaml)] };
+        }
+        if (controller.signal.aborted) break;
+      }
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
+    evidence.push('Chickpea found no OpenAPI document it links to, or at the usual paths at its origin; read the page for the API.');
+    return { kind: 'docs', url: this.url, auth: { plan: 'unknown', evidence }, problems: [] };
+  }
+
+  /** One follow-up GET for a spec, pinned to its own origin; anything but an OpenAPI document is skipped. */
+  private async readSpec(url: string, phase: AbortSignal): Promise<{ kind: 'spec'; document: Record<string, unknown> } | { kind: 'too_large'; yaml: boolean } | { kind: 'none' }> {
+    const controller = new AbortController();
+    const abort = () => controller.abort(phase.reason);
+    phase.addEventListener('abort', abort, { once: true });
+    const timer = setTimeout(() => controller.abort(new Error('GET timeout')), this.timeouts.getMs);
+    try {
+      const response = await this.createGuardedFetch({ signal: controller.signal, allowedOrigin: new URL(url).origin })(url, { headers: { accept: SPEC_ACCEPT } });
+      const type = (response.headers.get('content-type') ?? '').toLowerCase();
+      if (!response.ok || type.includes('html')) {
+        await cancel(response);
+        return { kind: 'none' };
+      }
+      const read = await readBounded(response, this.bytesLeft);
+      this.bytesLeft -= read.bytes;
+      const parsed = await parseDocument(read, type);
+      // Every candidate has a spec's path, so one too large to read is reported, not passed over.
+      if (parsed.kind === 'too_large') return parsed;
+      const { isOpenApiDocument } = await import('./openapi-digest.ts');
+      return isOpenApiDocument(parsed.document) ? { kind: 'spec', document: parsed.document } : { kind: 'none' };
+    } catch {
+      return { kind: 'none' };
+    } finally {
+      clearTimeout(timer);
+      phase.removeEventListener('abort', abort);
       controller.abort();
     }
   }
@@ -551,6 +654,38 @@ async function namesEndpoint(body: ReadableStream<Uint8Array>): Promise<boolean>
       if (/(?:^|\n)event:\s*endpoint\s*\r?\ndata:\s*\S/.test(text)) return true;
     }
     return false;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+interface BoundedRead {
+  text: string;
+  bytes: number;
+  /** The body runs past the bound; `text` holds only its start. */
+  over: boolean;
+}
+
+/** Up to `maxBytes` of the body, and whether there was more. A declared length past the bound reads nothing. */
+async function readBounded(response: Response, maxBytes: number): Promise<BoundedRead> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await cancel(response);
+    return { text: '', bytes: 0, over: true };
+  }
+  if (!response.body) return { text: '', bytes: 0, over: false };
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  try {
+    while (bytes <= maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) return { text: text + decoder.decode(), bytes, over: false };
+      bytes += value.byteLength;
+      text += decoder.decode(value, { stream: true });
+    }
+    return { text, bytes, over: true };
   } finally {
     await reader.cancel().catch(() => undefined);
   }
@@ -603,22 +738,69 @@ function byteLimited(response: Response, maxBytes: number): Response {
   return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 
-/** JSON, or YAML when it says so or starts like an OpenAPI document. */
-async function parseDocument(body: string, type: string): Promise<unknown> {
+type Parsed = { kind: 'parsed'; document: unknown } | { kind: 'too_large'; yaml: boolean };
+
+/**
+ * JSON, or YAML when it says so or starts like an OpenAPI document. A body
+ * past the read bound, or YAML past `MAX_YAML_BYTES`, isn't parsed: the
+ * bounds keep a parse within tens of milliseconds and megabytes.
+ */
+async function parseDocument(read: BoundedRead, type: string): Promise<Parsed> {
+  if (read.over) return { kind: 'too_large', yaml: false };
+  const body = read.text;
   try {
     const parsed: unknown = JSON.parse(body);
-    if (isRecord(parsed) || Array.isArray(parsed)) return parsed;
+    if (isRecord(parsed) || Array.isArray(parsed)) return { kind: 'parsed', document: parsed };
   } catch {
     // Not JSON; maybe YAML.
   }
-  if (!/yaml/.test(type) && !/^\s*(?:openapi|swagger)\s*:/m.test(body.slice(0, 4_096))) return undefined;
+  if (!/yaml/.test(type) && !/^\s*["']?(?:openapi|swagger)["']?\s*:/m.test(body.slice(0, 4_096))) return { kind: 'parsed', document: undefined };
+  if (read.bytes > MAX_YAML_BYTES) return { kind: 'too_large', yaml: true };
   try {
-    const { parse } = await import('yaml');
-    const parsed: unknown = parse(body, { maxAliasCount: 100 });
-    return isRecord(parsed) ? parsed : undefined;
+    const { load } = await import('js-yaml');
+    const parsed: unknown = load(body, { json: true, maxAliases: 100 });
+    return { kind: 'parsed', document: isRecord(parsed) ? parsed : undefined };
   } catch {
-    return undefined;
+    return { kind: 'parsed', document: undefined };
   }
+}
+
+/** Whether a document's start reads like an OpenAPI or Swagger document, for one too large to parse. */
+function looksLikeSpec(start: string): boolean {
+  return /["']?(?:openapi|swagger)["']?\s*:\s*["']?\d/.test(start.slice(0, 4_096));
+}
+
+function tooLarge(host: string, yaml: boolean): ConnectionReason {
+  return yaml
+    ? apiNotCheckedReason(host, `The OpenAPI document at ${host} is YAML larger than 2 MB, more than Chickpea reads as YAML, so it wasn't read.`,
+      'Ask the person for the JSON version of the spec, which Chickpea reads up to 5 MB, or which part of the API they need, and set the connection up from that and the docs.')
+    : apiNotCheckedReason(host, `The document at ${host} is larger than Chickpea reads in one look (5 MB in all), so it wasn't read.`,
+      'Ask the person which part of the API they need, or for its docs page, and set the connection up from that and the docs.');
+}
+
+/** A spec's path: openapi.json, swagger.yaml, spec3.json, /v3/api-docs and the like. */
+const SPEC_PATH = /\/(?:[^/]*(?:openapi|swagger)[^/]*\.(?:json|ya?ml)|openapi|v[23]\/api-docs|api-docs(?:\.json)?|(?:api[-_.]?)?spec\d*\.(?:json|ya?ml))$/i;
+const MAX_PAGE_SCAN = 1_048_576;
+const MAX_SPEC_LINKS = 16;
+
+/** The spec URLs a docs page names in a link, a script or a Swagger UI or Redoc setting, its own origin's first. */
+function specLinks(html: string, page: URL): string[] {
+  const links: string[] = [];
+  for (const [, raw] of html.slice(0, MAX_PAGE_SCAN).matchAll(/["'`]([^"'`<>\s]{1,500})["'`]/g)) {
+    if (!/openapi|swagger|api-docs|spec/i.test(raw!)) continue;
+    let url: URL;
+    try {
+      url = new URL(raw!.replace(/&amp;/g, '&'), page);
+    } catch {
+      continue;
+    }
+    if (url.protocol !== 'https:' || !SPEC_PATH.test(url.pathname)) continue;
+    url.hash = '';
+    links.push(url.href);
+    if (links.length >= MAX_SPEC_LINKS) break;
+  }
+  const own = (link: string) => new URL(link).origin === page.origin;
+  return [...links.filter(own), ...links.filter((link) => !own(link))];
 }
 
 /**

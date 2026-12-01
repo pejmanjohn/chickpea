@@ -48,6 +48,8 @@ const LAZY_MODULES: Record<string, string> = {
   'src/management/slack-key-setup.ts': "an Add key setup's issue, its approval-time setups, or a pasted-key check (management/service.ts)",
   'src/slack/key-form.ts': 'an Add key card, click or form (channels/slack.ts, cloudflare.ts, slack/run-turn.ts)',
   'src/connections/connection-reason.ts': "a failed connection check (connections/connection-check.ts) or a key setup page (management/setup-routes.ts)",
+  'src/connections/inspect.ts': "inspect_connection's first call, or connect_service's check of a custom MCP server (management/service.ts, live-service.ts, mcp-v5/connections.ts)",
+  'src/connections/openapi-digest.ts': "the first OpenAPI document inspect_connection reads (connections/inspect.ts)",
   'src/slack/canvases/service.ts': 'a canvas tool call (slack/canvases/tools.ts)',
   'src/slack/ui/card-set-message.ts': 'a card click redraw or an update_card call (channels/slack.ts, slack/ui/agent-card-redraw.ts)',
   'src/slack/ui/agent-card-redraw.ts': "update_card's first call (agents/slack-thread.ts)",
