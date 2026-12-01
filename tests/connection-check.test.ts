@@ -10,6 +10,7 @@ import {
 } from '../src/connections/connection-check.ts';
 import type { ConnectionReason } from '../src/connections/connection-reason.ts';
 import { withConnectionNetwork } from './helpers/connection-network.ts';
+import { listedTools } from './helpers/mcp-listing.ts';
 
 const KEY = 'pat-na1-0123456789abcdef0123';
 
@@ -246,7 +247,7 @@ test('a connection saved before it stored a check request is checked as before, 
 test('an MCP check lists tools, and a failure maps to an outcome without the server\'s text', async () => {
   const server = { id: 'wiki', url: 'https://wiki.example.com/mcp', transport: 'streamable-http' as const, headers: {} };
   const discovered = await checkConnection({ kind: 'mcp', server }, {
-    discoverMcp: async () => ({ tools: [{ name: 'search_pages' }] }),
+    discoverMcp: async () => listedTools([{ name: 'search_pages' }]),
   });
   assert.deepEqual(discovered, { kind: 'ok', tools: [{ name: 'search_pages' }] });
 

@@ -34,6 +34,7 @@ import { createManagementSetupRoutes, replaceCatalogConnection } from '../src/ma
 import { SqliteManagementStore } from '../src/management/store.ts';
 import type { ProductTelemetryEventInput } from '../src/telemetry/events.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
+import { listedTools } from './helpers/mcp-listing.ts';
 
 const NOW = 1_800_200_000_000;
 const CAPABILITY = 'c'.repeat(43);
@@ -263,7 +264,7 @@ test('a native connector welcome link stays on the dedicated setup surface until
         discoverCalls += 1;
         await duringDiscovery?.();
         assert.equal(input.headers.Authorization, 'Bearer linear-access-token');
-        return { tools: [{ name: 'search_issues' }, { name: 'create_issue' }] };
+        return listedTools([{ name: 'search_issues' }, { name: 'create_issue' }]);
       },
       identifyMcp: async () => {
         identifyCalls += 1;
@@ -716,7 +717,7 @@ test('catalog replacement requires management authority and rolls back failed wr
         authenticatePrincipal: async () => principal,
         discoverMcp: async () => {
           discoverCalls += 1;
-          return { tools: [{ name: 'replacement_tool' }] };
+          return listedTools([{ name: 'replacement_tool' }]);
         },
         identifyMcp: async () => {
           identifyCalls += 1;
@@ -1172,7 +1173,7 @@ async function catalogReconnectHarness(input: {
     authenticatePrincipal: async () => principal,
     discoverMcp: async () => {
       discoverCalls += 1;
-      return { tools: [{ name: 'replacement_tool' }] };
+      return listedTools([{ name: 'replacement_tool' }]);
     },
     identifyMcp: async () => ({ workspaceName: 'Replacement', accountName: 'replacement@example.test' }),
     deliverReceipt: async () => ({ deliveryRef: 'slack:D_RECONNECT:receipt.1' }),
@@ -2367,7 +2368,7 @@ test('BugSnag Slack setup stays pending through OAuth until reviewed tool access
       completeMcpOAuth: async () => ({ ref: started.ref, accountRevision: started.accountRevision!,
         oauthAttemptId: started.oauthAttemptId!, authorizationAuthority: started.authorizationAuthority!, returnAgentId: agent.id }),
       resolveMcpOAuthToken: async () => 'test-bugsnag-token',
-      discoverMcp: async () => ({ tools: discoveredTools }),
+      discoverMcp: async () => listedTools(discoveredTools),
       identifyMcp: async () => undefined,
       deliverReceipt: async () => ({ deliveryRef: 'slack:D_BUGSNAG:receipt.1' }),
     });

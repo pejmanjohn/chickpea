@@ -67,6 +67,7 @@ import {
   apiConnectionStateKept,
 } from '../management/agent-connections.ts';
 import { mcpClientsPayload } from '../management/mcp-client-config.ts';
+import { withListing } from '../management/mcp-listing.ts';
 import { channelLabelKey, createUsageAdminApi } from './usage-api.ts';
 import { createRunReviewAdminApi } from './run-review-api.ts';
 import { platformBilling } from '../config/platform-billing.ts';
@@ -12468,7 +12469,7 @@ async function verifyAndStoreMcpOAuthConnection(
       statusText:
         `Connected · ${discovery.tools.length} tool` +
         (discovery.tools.length === 1 ? '' : 's'),
-      discoveredTools: discovery.tools,
+      discovery,
       lastCheckedAt: Date.now(),
       ...(identity ? { identity } : {}),
     }, input.accountRevision, input.oauthAttemptId);
@@ -12491,7 +12492,7 @@ type VerifiedMcpConnectionResult = Pick<
   (
     | {
         lifecycleStatus: 'ready';
-        discoveredTools: McpConnectionConfig['discoveredTools'];
+        discovery: McpDiscoveryResult;
         identity?: McpConnectionIdentity;
       }
     | {
@@ -12523,27 +12524,22 @@ async function replaceVerifiedMcpConnection(
       }
       throw new McpOAuthError('connection_missing', 'OAuth connection no longer exists');
     }
-    const discoveredTools = result.lifecycleStatus === 'ready'
-      ? result.discoveredTools
-      : account.policy.discoveredTools;
-    const allowedTools = result.lifecycleStatus === 'ready'
-      ? (account.policy.presetId
-          ? allowedToolsAfterMcpDiscovery(account.policy, discoveredTools)
-          : discoveredTools.map((tool) => tool.name).filter((name) => account.policy.kind === 'mcp' && account.policy.allowedTools.includes(name)))
-      : account.policy.allowedTools;
     if (result.lifecycleStatus === 'failed') {
       if (!await markConnectionAccountNeedsAttention(configStore, account, attentionNow('sign_in_failed'))) {
         throw new McpOAuthError('oauth_attempt_superseded', 'OAuth attempt was superseded');
       }
       return;
     }
+    const policy = account.policy;
+    const discoveredTools = result.discovery.tools;
+    const allowedTools = policy.presetId
+      ? allowedToolsAfterMcpDiscovery(policy, discoveredTools)
+      : discoveredTools.map((tool) => tool.name).filter((name) => policy.allowedTools.includes(name));
     await configStore.putConnectionAccount({
       ...account,
       lifecycle: 'ready',
-      policy: { ...account.policy, discoveredTools, allowedTools },
-      ...(result.lifecycleStatus === 'ready' && result.identity
-        ? { identity: result.identity }
-        : {}),
+      policy: { ...withListing(policy, result.discovery, Date.now()), allowedTools },
+      ...(result.identity ? { identity: result.identity } : {}),
     }, account.revision);
     return;
   }
@@ -12561,16 +12557,19 @@ async function replaceVerifiedMcpConnection(
   }
   const current = latest.mcpServers[index]!;
   const { identity: _priorIdentity, ...policy } = current;
-  const discoveredTools =
-    result.lifecycleStatus === 'ready'
-      ? result.discoveredTools
-      : current.discoveredTools;
-  const allowedTools =
-    result.lifecycleStatus === 'ready'
-      ? allowedToolsAfterMcpDiscovery(current, discoveredTools)
-      : current.allowedTools;
   const mcpServers = latest.mcpServers.slice();
-  mcpServers[index] = { ...policy, ...result, discoveredTools, allowedTools };
+  // A legacy Agent row keeps no listing record: config_agents.mcp_servers_json never stored one.
+  if (result.lifecycleStatus === 'ready') {
+    const { discovery, ...observed } = result;
+    mcpServers[index] = {
+      ...policy,
+      ...observed,
+      discoveredTools: discovery.tools,
+      allowedTools: allowedToolsAfterMcpDiscovery(current, discovery.tools),
+    };
+  } else {
+    mcpServers[index] = { ...policy, ...result };
+  }
   await configStore.updateAgent(ref.agentId, {
     mcpServers,
     credentialRequirements: { mcp: { [current.id]: current.credentialRef! } },

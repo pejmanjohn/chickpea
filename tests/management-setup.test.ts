@@ -24,7 +24,7 @@ import type {
   ConnectionAccountPolicy,
 } from '../src/config/types.ts';
 import { resolveEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
-import { ConnectionAccountService, demoteConnectionAccount } from '../src/connections/store.ts';
+import { attentionNow, ConnectionAccountService, demoteConnectionAccount } from '../src/connections/store.ts';
 import type { IdentityResolution } from '../src/identity/types.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import {
@@ -76,6 +76,7 @@ import { createManagementAdapterFixture } from './helpers/management-adapter-fix
 import { createSlackOwner } from './helpers/slack-owner.ts';
 import { unstyledClasses } from './helpers/unstyled-classes.ts';
 import { CONFIRMATION_LIFETIME_MS } from '../src/management/mcp-v5/changes.ts';
+import { listedTools, listedWithMore } from './helpers/mcp-listing.ts';
 
 const START = 1_800_100_000_000;
 const CAPABILITY = 'c'.repeat(43);
@@ -1230,8 +1231,7 @@ test('Meta Ads management setup uses the canonical callback and requires explici
         };
       },
       resolveMcpOAuthToken: async () => 'access-token',
-      discoverMcp: async () => ({
-        tools: [{
+      discoverMcp: async () => listedTools([{
           name: 'ads_get_ad_entities',
           description: 'Review campaigns for an ad account.',
           inputSchema: {
@@ -1257,8 +1257,7 @@ test('Meta Ads management setup uses the canonical callback and requires explici
             fingerprint: 'b'.repeat(64),
             propertyNames: [],
           },
-        }],
-      }),
+        }]),
       deliverReceipt: async () => ({ deliveryRef: 'slack:C_META:receipt.1' }),
     });
     const exchanged = await app.request(`http://localhost/setup/${setupId}/exchange`, {
@@ -2151,7 +2150,7 @@ test('a link\'s read endpoint the API has nothing at is never stored, and never 
     assert.equal(await storedSecret(f.settings, f.tasks), 'sk-first');
     assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/tasks' }, 'the check that works stays');
 
-    await demoteConnectionAccount(f.config, await currentAccount(f.config, f.tasks));
+    await demoteConnectionAccount(f.config, await currentAccount(f.config, f.tasks), attentionNow('key_rejected'));
     const saved = await mistyped('third', 'sk-third');
     assert.equal(saved.response.status, 422);
     assert.equal(await storedSecret(f.settings, f.tasks), 'sk-third',
@@ -2214,7 +2213,7 @@ test('a link\'s read endpoint that does not answer 2xx is stored only while the 
       assert.equal(kept.status, 422, `${path}: a working key is replaced only by one whose check answers 2xx`);
       assert.equal(await storedSecret(f.settings, f.tasks), before);
 
-      await demoteConnectionAccount(f.config, await currentAccount(f.config, f.tasks));
+      await demoteConnectionAccount(f.config, await currentAccount(f.config, f.tasks), attentionNow('key_rejected'));
       const link = await relink(path, '-demoted');
       const saved = await withConnectionNetwork(answers({ '/v1/tasks': 200, [path]: status }), async () =>
         postSetupForm(f.app, link.again, 'complete', link.cookie, { credential: `sk-${status}` }));
@@ -2635,7 +2634,7 @@ test('an MCP header setup stores one credential and records the tools the server
       deliverReceipt: async () => ({ deliveryRef: 'mcp:receipt' }),
       discoverMcp: async (input) => {
         requestHeaders.push(input.headers ?? {});
-        return { tools: [{ name: 'search' }, { name: 'delete_everything' }] };
+        return listedWithMore([{ name: 'search' }, { name: 'delete_everything' }]);
       },
       identifyMcp: async () => ({ workspaceName: 'Tracker team' }),
     });
@@ -2651,6 +2650,7 @@ test('an MCP header setup stores one credential and records the tools the server
     assert.ok(ready.policy.kind === 'mcp');
     assert.deepEqual(ready.policy.discoveredTools.map(({ name }) => name), ['search', 'delete_everything']);
     assert.deepEqual(ready.policy.allowedTools, ['search'], 'discovery never widens the granted tools');
+    assert.deepEqual(ready.policy.toolsListed, { at: START, total: 70, more: true }, 'the key page records what the listing learned');
     assert.equal(receiptAccountLabel(await management.getSetup(setupId)), 'Tracker team');
   } finally {
     identity.close();
@@ -2703,7 +2703,7 @@ test('a saved optional MCP key, such as Exa\'s, is replaced on the key page in t
       deliverReceipt: async () => ({ deliveryRef: 'mcp:receipt' }),
       discoverMcp: async (input) => {
         requestHeaders.push(input.headers ?? {});
-        return { tools: [{ name: 'web_search_exa' }] };
+        return listedTools([{ name: 'web_search_exa' }]);
       },
       identifyMcp: async () => undefined,
     });
@@ -2766,7 +2766,7 @@ test('an optional-key MCP connection that needs attention, its key gone, is read
       now: () => START,
       authenticatePrincipal: async () => browserPrincipal(owner),
       deliverReceipt: async () => ({ deliveryRef: 'mcp:receipt' }),
-      discoverMcp: async () => ({ tools: [{ name: 'search' }] }),
+      discoverMcp: async () => listedTools([{ name: 'search' }]),
       identifyMcp: async () => undefined,
     });
     const cookie = await claimSetup(app, setupId);
@@ -3028,7 +3028,7 @@ test('an MCP OAuth setup signs in to its connection account and marks it ready',
         completeMcpOAuthAuthorization(input, { ...dependencies, fetchFn: provider.fetchFn }),
       discoverMcp: async (input) => {
         assert.equal(input.headers?.Authorization, 'Bearer linear-access');
-        return { tools: [{ name: 'list_issues' }] };
+        return listedWithMore([{ name: 'list_issues' }]);
       },
       identifyMcp: async () => ({ workspaceName: 'Acme' }),
     });
@@ -3067,6 +3067,7 @@ test('an MCP OAuth setup signs in to its connection account and marks it ready',
     assert.equal(ready.identity?.workspaceName, 'Acme');
     assert.ok(ready.policy.kind === 'mcp');
     assert.deepEqual(ready.policy.allowedTools, ['list_issues']);
+    assert.deepEqual(ready.policy.toolsListed, { at: START, total: 70, more: true }, 'the sign-in records what the listing learned');
     assert.equal((await management.getSetup(setupId))?.status, 'completed');
   } finally {
     identity.close();
@@ -3187,7 +3188,7 @@ test('an MCP OAuth setup link completes for an account stored with a bare-origin
         };
       },
       resolveMcpOAuthToken: async () => 'logs-access-token',
-      discoverMcp: async () => ({ tools: [{ name: 'search_logs' }] }),
+      discoverMcp: async () => listedTools([{ name: 'search_logs' }]),
       identifyMcp: async () => undefined,
     });
     const cookie = await claimSetup(app, setupId);
@@ -3515,7 +3516,7 @@ test('an MCP key link still saves after an unrelated Agent edit', async () => {
       now: () => START,
       authenticatePrincipal: async () => browserPrincipal(owner),
       deliverReceipt: async () => ({ deliveryRef: 'mcp:receipt' }),
-      discoverMcp: async () => ({ tools: [{ name: 'search' }] }),
+      discoverMcp: async () => listedTools([{ name: 'search' }]),
       identifyMcp: async () => undefined,
     });
     const cookie = await claimSetup(app, setupId);

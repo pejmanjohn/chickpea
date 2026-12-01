@@ -94,7 +94,7 @@ import { sameMcpServerUrl, validateMcpUrl } from '../config/mcp-url.ts';
 import type { OAuthAuthorizationAuthority } from '../config/oauth-authorization.ts';
 import { discoverMcpConnectionIdentity } from '../config/mcp-identity.ts';
 import { classifyMcpError, McpBlockedUrlError, mcpDebugText, type McpErrorCode } from '../config/mcp-errors.ts';
-import { discoverMcpTools } from '../config/mcp-test.ts';
+import { discoverMcpTools, type McpDiscoveryResult } from '../config/mcp-test.ts';
 import {
   mcpPresetKeyOptional,
   resolveConnectorCatalogPreset,
@@ -130,10 +130,10 @@ import {
   type ConnectionAccount,
   type ConnectionAccountPolicy,
   type CustomAgentConfig,
-  type McpConnectionConfig,
 } from '../config/types.ts';
 import type { IdentityStore } from '../identity/types.ts';
 import { markConnectionAccountReady } from './connection-credential.ts';
+import { checkMcpListing, withListing } from './mcp-listing.ts';
 import type { TypedKeyCheck, TypedKeySave } from './typed-key.ts';
 import type { UsageStore } from '../usage/types.ts';
 import { MANAGED_CONNECTOR_CATALOG, type ManagedConnectorCatalog } from '../connections/catalog/index.ts';
@@ -178,6 +178,7 @@ import {
   ManagedConnectionConflictError,
   ManagedConnectionProviderUnavailableError,
   ManagedResourceSelectionError,
+  attentionNow,
   markCancelledMcpOAuthAccount,
   markConnectionAccountNeedsAttention,
 } from '../connections/store.ts';
@@ -1115,7 +1116,7 @@ export function createManagementSetupRoutes(
         completed.clientBinding,
         dependencies.settings,
       )) {
-        await markConnectionAccountNeedsAttention(dependencies.config, ready);
+        await markConnectionAccountNeedsAttention(dependencies.config, ready, attentionNow('sign_in_failed'));
         throw new Error('target_changed');
       }
       await finishSetup(
@@ -2405,7 +2406,7 @@ async function prepareCatalogConnection(
     const authMode = auth.kind === 'oauth' ? 'oauth' as const
       : auth.kind === 'bearer' ? 'bearer' as const
         : 'none' as const;
-    let discoveredTools: McpConnectionConfig['discoveredTools'] = [];
+    let discovery: McpDiscoveryResult | undefined;
     let identity: ConnectionAccount['identity'];
     if (auth.kind !== 'oauth') {
       const customHeaders = auth.kind === 'header' && credential
@@ -2422,7 +2423,7 @@ async function prepareCatalogConnection(
         headers,
       };
       try {
-        discoveredTools = (await (options.discoverMcp ?? discoverMcpTools)(discoveryInput)).tools;
+        discovery = await (options.discoverMcp ?? discoverMcpTools)(discoveryInput);
       } catch (error) {
         console.warn(`[chickpea] MCP setup discovery failed (${preset.id}): ${mcpDebugText(error)}`);
         throw new SetupMcpDiscoveryError(error);
@@ -2464,11 +2465,10 @@ async function prepareCatalogConnection(
       presetId: preset.id,
     };
     if (basePolicy.kind !== 'mcp') throw new Error('target_changed');
-    const allowedTools = allowedToolsAfterMcpDiscovery(basePolicy, discoveredTools);
+    const allowedTools = allowedToolsAfterMcpDiscovery(basePolicy, discovery?.tools ?? []);
     return {
       policy: {
-        ...basePolicy,
-        discoveredTools,
+        ...(discovery ? withListing(basePolicy, discovery, (options.now ?? Date.now)()) : basePolicy),
         allowedTools,
       },
       ...(credential ? { credential } : {}),
@@ -2810,7 +2810,7 @@ export async function completeFormAction(
       headers,
       authorizeRequest,
     };
-    const check = await checkConnection({ kind: 'mcp', server: discoveryInput }, {
+    const check = await checkMcpListing(discoveryInput, {
       ...options.connectionCheck,
       ...(options.discoverMcp ? { discoverMcp: options.discoverMcp } : {}),
     });
@@ -2830,9 +2830,8 @@ export async function completeFormAction(
       ok: true,
       changes: {
         policy: {
-          ...policy,
-          discoveredTools: check.tools,
-          allowedTools: allowedToolsAfterMcpDiscovery(policy, check.tools),
+          ...withListing(policy, check.listing, at),
+          allowedTools: allowedToolsAfterMcpDiscovery(policy, check.listing.tools),
         },
         ...(identity ? { identity } : {}),
       },
@@ -3097,7 +3096,7 @@ async function verifyMcpConnection(
   requireSetupOAuthAccountPermission(setup, principal, account, binding, workspaceId);
   await requireCurrentAccountOAuthAuthorization(dependencies, authorizationAuthority, ref);
   const ready = await markConnectionAccountReady(dependencies, { account, binding }, {
-    policy: { ...account.policy, discoveredTools: discovery.tools, allowedTools },
+    policy: { ...withListing(account.policy, discovery, (options.now ?? Date.now)()), allowedTools },
     ...(identity ? { identity } : {}),
   }, setup.origin.kind);
   return {
