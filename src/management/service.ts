@@ -56,6 +56,7 @@ import {
 } from '../config/provider-impact.ts';
 import { isMetaAdsMcpConnection } from '../config/meta-ads-policy.ts';
 import { allowedToolsAfterMcpDiscovery, isMcpToolReviewRequired } from '../config/mcp-access.ts';
+import type { McpDiscoveryResult } from '../config/mcp-test.ts';
 import {
   apiConnectionsWriteProblem,
   headerValuePrefixProblem,
@@ -260,6 +261,7 @@ import {
   type McpConnectionTestResult,
   type OpenMcpServer,
 } from './discovery.ts';
+import { withListing } from './mcp-listing.ts';
 import type { ManagementStore } from './store.ts';
 import { requesterTypedUrls } from '../slack/typed-urls.ts';
 import { addedInstructionLinks } from '../web/instruction-links.ts';
@@ -5407,15 +5409,18 @@ export class WorkspaceManagementService {
       // A server that takes no key is asked for its tools again whenever where or how Chickpea reaches it changes.
       if (write.kind === 'create' || write.resetCredential || write.keyShapeChanged) {
         if (nativeCredentialRequired(policy) || isMcpToolReviewRequired(policy)) return write;
-        const tools = await this.openMcpServerTools(write.label, {
+        const listing = await this.openMcpServerTools(write.label, {
           id: write.kind === 'create' ? write.providerId : write.entry.account.id,
           url: policy.url,
           transport: policy.transport,
         });
-        requireOfferedTools(write.label, policy.allowedTools, tools.map(({ name }) => name));
+        requireOfferedTools(write.label, policy.allowedTools, listing.tools.map(({ name }) => name));
         return {
           ...write,
-          policy: { ...policy, discoveredTools: tools, allowedTools: allowedToolsAfterMcpDiscovery(policy, tools) },
+          policy: {
+            ...withListing(policy, listing, this.now()),
+            allowedTools: allowedToolsAfterMcpDiscovery(policy, listing.tools),
+          },
         };
       }
       const { account, binding } = write.entry;
@@ -5432,7 +5437,7 @@ export class WorkspaceManagementService {
   private async openMcpServerTools(
     label: string,
     server: OpenMcpServer,
-  ): Promise<Extract<McpConnectionTestResult, { ok: true }>['tools']> {
+  ): Promise<McpDiscoveryResult> {
     if (!this.stores.discoverMcpServer) {
       throw new ManagementError('invalid_request', 'MCP server checks are unavailable in this workspace.');
     }
@@ -5440,7 +5445,8 @@ export class WorkspaceManagementService {
     if (!result.ok) {
       throw new AgentWriteRuleError(`${label} was not saved: Chickpea could not connect to it. ${result.message}`);
     }
-    return result.tools;
+    const { ok: _ok, ...listing } = result;
+    return listing;
   }
 
   /**

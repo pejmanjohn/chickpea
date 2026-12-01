@@ -19,7 +19,6 @@ import {
   connectionHeaderCredential,
   keyInPath,
   mcpCheckFailure,
-  type CheckedMcpConnection,
   type ConnectionAuthShape,
   type ConnectionCheckOptions,
 } from '../connections/connection-check.ts';
@@ -45,6 +44,7 @@ import {
   type SaveManagedConnectionKeyInput,
   type TryDependencies,
 } from './discovery.ts';
+import { checkMcpListing, withListing, type CheckedMcpListing } from './mcp-listing.ts';
 import { saveTypedKey } from './typed-key.ts';
 import { ManagementError, type McpKeyCheck, type SavedConnectionKeyCheck } from './types.ts';
 
@@ -213,7 +213,10 @@ async function checkMcpKeyToSave(
       },
     };
   }
-  const listed = { ...policy, discoveredTools: check.tools, allowedTools: allowedToolsAfterMcpDiscovery(policy, check.tools) };
+  const listed = {
+    ...withListing(policy, check.listing, Date.now()),
+    allowedTools: allowedToolsAfterMcpDiscovery(policy, check.listing.tools),
+  };
   return { ok: true, check: listedTools(listed.allowedTools), policy: listed };
 }
 
@@ -228,7 +231,7 @@ async function checkMcpKey(
   key: string,
   unchanged: () => Promise<boolean>,
   options: ConnectionCheckOptions = {},
-): Promise<CheckedMcpConnection> {
+): Promise<CheckedMcpListing> {
   const validated = validateMcpUrl(policy.url);
   if (!validated.ok) return mcpCheckFailure(new McpBlockedUrlError(validated.reason));
   const [server] = projectEffectiveMcpConnections([{
@@ -236,16 +239,13 @@ async function checkMcpKey(
   }]);
   if (!server) throw new ManagementError('invalid_request', CONNECTION_CHANGED);
   const headers = buildMcpRequestHeaders(policy.authMode, await resolveConnectionAccountMcpSecrets(server, async () => key));
-  return checkConnection({
-    kind: 'mcp',
-    server: {
-      id: account.id,
-      url: validated.url,
-      transport: policy.transport,
-      headers,
-      authorizeRequest: async () => {
-        if (!await unchanged()) throw new Error('connection_changed');
-      },
+  return checkMcpListing({
+    id: account.id,
+    url: validated.url,
+    transport: policy.transport,
+    headers,
+    authorizeRequest: async () => {
+      if (!await unchanged()) throw new Error('connection_changed');
     },
   }, options);
 }
@@ -294,7 +294,7 @@ export async function tryMcpKey(input: McpConnectionTrialRequest & TryDependenci
   const unchanged = async () => (await memberConnection(lookup).catch(() => undefined))?.account.revision === within.revision;
   const check = await checkMcpKey(entry, policy, key, unchanged, input.connectionCheck);
   if (check.kind !== 'ok' && !await unchanged()) throw new ManagementError('invalid_request', TRIAL_CONNECTION_CHANGED);
-  return check.kind === 'ok' ? listedTools(check.tools.map(({ name }) => name)) : check;
+  return check.kind === 'ok' ? listedTools(check.listing.tools.map(({ name }) => name)) : check;
 }
 
 /**

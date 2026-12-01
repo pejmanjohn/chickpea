@@ -124,7 +124,7 @@ test('a demotion records why in its own fenced write; one that lost the race wri
   assert.equal(await schedule(), 'needs_attention');
 });
 
-test('a demotion that names no reason removes one an older build left behind', async (t) => {
+test('a demotion replaces a reason an older build left behind with its own', async (t) => {
   const { config, raw, tracker, read } = await store(t);
   // An older build's ready write keeps the field it does not know.
   const left = { ...TRACKER, attention: { code: 'sign_in_expired', at: AT - 86_400_000 } };
@@ -133,10 +133,11 @@ test('a demotion that names no reason removes one an older build left behind', a
   assert.equal(ready.lifecycle, 'ready');
   assert.equal(connectionReason(ready), undefined, 'a ready account reads no reason');
 
-  await demoteConnectionAccount(config, ready);
+  const attention = { code: 'sign_in_failed' as const, at: AT };
+  await demoteConnectionAccount(config, ready, attention);
   const demoted = await read();
   assert.equal(demoted.lifecycle, 'needs_attention');
-  assert.equal(demoted.policy.kind === 'mcp' && demoted.policy.attention, undefined);
+  assert.deepEqual(demoted.policy.kind === 'mcp' && demoted.policy.attention, attention);
 });
 
 test('switching a key connection to a sign-in says so and pauses nothing', async (t) => {

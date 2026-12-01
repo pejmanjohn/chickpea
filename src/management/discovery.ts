@@ -72,7 +72,7 @@ interface TestManagedConnectionInput {
 }
 
 export type McpConnectionTestResult =
-  | { ok: true; tools: McpDiscoveryResult['tools'] }
+  | ({ ok: true } & McpDiscoveryResult)
   | { ok: false; code: McpErrorCode; message: string };
 
 /** An MCP server that needs no credential, before Chickpea saves it. */
@@ -494,7 +494,7 @@ export async function discoverOpenMcpServer(input: {
       transport: input.server.transport,
       headers: {},
     }, undefined, input.createGuardedFetch);
-    return { ok: true, tools: result.tools };
+    return { ok: true, ...result };
   } catch (error) {
     return testFailure(error, input.server.url);
   }

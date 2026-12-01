@@ -5,7 +5,7 @@ import * as v from 'valibot';
 
 import { connectionAccountSecretSettingKey } from '../src/config/connector-secrets.ts';
 import type { SettingsStore } from '../src/config/settings-store.ts';
-import { ConnectionAccountService, demoteConnectionAccount } from '../src/connections/store.ts';
+import { attentionNow, ConnectionAccountService, demoteConnectionAccount } from '../src/connections/store.ts';
 import { markConnectionAccountReady } from '../src/management/connection-credential.ts';
 import type { IdentityResolution } from '../src/identity/types.ts';
 import type { ManagementApiConnection } from '../src/management/agent-connections.ts';
@@ -832,7 +832,7 @@ test('request_setup on a working connection gives a Replace key link that checks
     assert.equal((await checkSavedKey(f)).kind, 'ok', 'the old key still answers');
     assert.match(await refused.reload(), /Your current key is still in use\./, 'the page says so when it loads again');
     // Once the key stopped working, a reload no longer says a working key is in use.
-    await demoteConnectionAccount(f.config, await f.account());
+    await demoteConnectionAccount(f.config, await f.account(), attentionNow('key_rejected'));
     assert.doesNotMatch(await refused.reload(), /Your current key is still in use/);
     await markConnectionAccountReady({ config: f.config }, {
       account: await f.account(),

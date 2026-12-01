@@ -42,6 +42,7 @@ import {
   type NativeConnectionPolicy,
 } from './agent-connections.ts';
 import { withoutPendingKey } from './connection-credential.ts';
+import { checkMcpListing, withListing } from './mcp-listing.ts';
 import { pendingConnectionKey } from './typed-key.ts';
 import { AgentWriteRuleError } from './types.ts';
 
@@ -127,22 +128,22 @@ export async function checkKey(
   }]);
   if (!server) throw new Error('The connection is not available to this Agent');
   const headers = buildMcpRequestHeaders(policy.authMode, await resolveConnectionAccountMcpSecrets(server, async () => credential));
-  const check = await checkConnection({
-    kind: 'mcp',
-    server: {
-      id: account.id,
-      url: validated.url,
-      transport: policy.transport,
-      headers,
-      authorizeRequest: async () => {
-        if (!await input.unchanged()) throw new Error('connection_changed');
-      },
+  const check = await checkMcpListing({
+    id: account.id,
+    url: validated.url,
+    transport: policy.transport,
+    headers,
+    authorizeRequest: async () => {
+      if (!await input.unchanged()) throw new Error('connection_changed');
     },
   }, { ...seams.connectionCheck, ...(seams.discoverMcp ? { discoverMcp: seams.discoverMcp } : {}) });
   if (check.kind !== 'ok') return { kind: 'fails', reason: check.reason };
   return {
     kind: 'works',
-    policy: { ...policy, discoveredTools: check.tools, allowedTools: allowedToolsAfterMcpDiscovery(policy, check.tools) },
+    policy: {
+      ...withListing(policy, check.listing, Date.now()),
+      allowedTools: allowedToolsAfterMcpDiscovery(policy, check.listing.tools),
+    },
   };
 }
 

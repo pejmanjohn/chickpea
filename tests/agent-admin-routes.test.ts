@@ -102,6 +102,7 @@ import {
   beginManagedAuthorization,
   recordManagedAuthorizationRequest,
 } from '../src/connections/managed-authorization.ts';
+import { listedTools, listedWithMore } from './helpers/mcp-listing.ts';
 
 const TOKEN = 'agent-admin-token';
 
@@ -3728,7 +3729,7 @@ test('an unsaved same-origin MCP retarget cannot borrow the saved bearer credent
   const fixture = harness(new FakeTransport(), {
     discoverMcp: async (input) => {
       presented.push(new Headers(input.headers).get('authorization'));
-      return { tools: [] };
+      return listedTools([]);
     },
   });
   try {
@@ -5341,10 +5342,11 @@ test('Agent-owned MCP OAuth accounts start and complete against the account refe
     resolveMcpOAuthToken: async () => 'oauth-access-token',
     discoverMcp: async (input) => {
       assert.equal(input.headers.Authorization, 'Bearer oauth-access-token');
-      return { tools: [{ name: 'search_issues' }, { name: 'create_issue' }] };
+      return listedWithMore([{ name: 'search_issues' }, { name: 'create_issue' }]);
     },
     identifyMcp: async () => ({ workspaceName: 'Acme Linear', accountName: 'Owner' }),
   });
+  const before = Date.now();
   try {
     await createAgent(fixture.app);
     await fixture.store.ensureWorkspaceInstallation({
@@ -5401,6 +5403,9 @@ test('Agent-owned MCP OAuth accounts start and complete against the account refe
       account?.policy.kind === 'mcp' ? account.policy.allowedTools : [],
       ['search_issues', 'create_issue'],
     );
+    const { at, ...listed } = (account?.policy.kind === 'mcp' && account.policy.toolsListed) || { at: 0 };
+    assert.ok(at >= before && at <= Date.now(), 'Admin\'s sign-in records when it listed the tools');
+    assert.deepEqual(listed, { total: 70, more: true });
 
     const oauthKeys = mcpOAuthSettingKeys(connectionAccountOAuthRef(accountId));
     await Promise.all(oauthKeys.map((key, index) => fixture.settings.setSetting(key, `secret-${index}`)));
@@ -5452,7 +5457,7 @@ test('an MCP OAuth account whose server URL is a bare origin signs in and resolv
     oauthFetch,
     discoverMcp: async (input) => {
       discoveryAuthorization = input.headers.Authorization;
-      return { tools: [{ name: 'search_logs' }] };
+      return listedTools([{ name: 'search_logs' }]);
     },
     identifyMcp: async () => undefined,
   });
@@ -5666,7 +5671,7 @@ test('revoking during Agent-owned MCP OAuth verification cannot reactivate the a
     discoverMcp: async () => {
       markDiscoveryStarted?.();
       await discoveryReleased;
-      return { tools: [{ name: 'search_issues' }] };
+      return listedTools([{ name: 'search_issues' }]);
     },
     identifyMcp: async () => ({ workspaceName: 'Acme Linear', accountName: 'Owner' }),
   });
@@ -5998,7 +6003,7 @@ test('a system-suspended sole Owner cannot exchange an MCP account callback', as
     resolveMcpOAuthToken: async () => 'oauth-access-token',
     discoverMcp: async () => {
       discoveryCalls += 1;
-      return { tools: [{ name: 'search_issues' }] };
+      return listedTools([{ name: 'search_issues' }]);
     },
     identifyMcp: async () => ({ workspaceName: 'Acme Linear' }),
   });
@@ -6176,7 +6181,7 @@ test('a current Agent editor can finish a legacy MCP OAuth callback', async () =
         : {}),
     }),
     resolveMcpOAuthToken: async () => 'oauth-access-token',
-    discoverMcp: async () => ({ tools: [{ name: 'search' }] }),
+    discoverMcp: async () => listedTools([{ name: 'search' }]),
     identifyMcp: async () => ({ workspaceName: 'Current workspace' }),
   });
   try {
@@ -6971,7 +6976,7 @@ test('workspace Members cannot use legacy connector authority from a creator-onl
       },
       discoverMcp: async () => {
         externalCalls.discoverMcp += 1;
-        return { tools: [] };
+        return listedTools([]);
       },
     }, { store, settings }, member);
     const requests: Array<{ method: string; path: string; body?: object }> = [
@@ -8056,7 +8061,7 @@ test(`custom MCP ${recoverFromToken ? 'token recovery' : 'OAuth creation'} requi
     resolveMcpOAuthToken: async () => 'oauth-access-token',
     discoverMcp: async (input) => {
       assert.equal(input.headers.Authorization, 'Bearer oauth-access-token');
-      return { tools: [{ name: 'search_issues' }, { name: 'create_issue' }] };
+      return listedTools([{ name: 'search_issues' }, { name: 'create_issue' }]);
     },
     identifyMcp: async () => ({ workspaceName: 'Acme Linear', accountName: 'Owner' }),
   });
@@ -8269,7 +8274,7 @@ async function storedAccount(fixture: ReturnType<typeof harness>, accountId: str
 
 for (const policy of [keyedApiPolicy, keyedMcpPolicy]) {
   test(`Admin saves the key a pending ${policy.kind === 'api' ? 'API credential' : 'MCP bearer'} account waits for`, async () => {
-    const fixture = harness(undefined, { discoverMcp: async () => ({ tools: [{ name: 'search' }] }) });
+    const fixture = harness(undefined, { discoverMcp: async () => listedTools([{ name: 'search' }]) });
     try {
       await seedKeyAgent(fixture);
       const pending = await createKeyAccount(fixture, policy);
@@ -8568,7 +8573,7 @@ test('Admin replaces a working MCP key only once the server lists its tools with
       const authorization = headers.authorization ?? headers.Authorization;
       sent.push(String(authorization));
       if (authorization !== 'Bearer sk-new') throw Object.assign(new Error('Unauthorized'), { code: 401 });
-      return { tools: [{ name: 'search' }, { name: 'create_issue', readOnlyHint: false }] };
+      return listedWithMore([{ name: 'search' }, { name: 'create_issue', readOnlyHint: false }]);
     },
   });
   try {
@@ -8587,6 +8592,7 @@ test('Admin replaces a working MCP key only once the server lists its tools with
     assert.deepEqual(await storedAccount(fixture, working.id), working);
     assert.equal(await schedule(), 'active');
 
+    const before = Date.now();
     const replaced = await putAccountKey(fixture.app, working.id, working.revision, 'sk-new');
     assert.equal(replaced.status, 200, await replaced.clone().text());
     assert.deepEqual(sent, ['Bearer sk-wrong', 'Bearer sk-new'], 'only the server sees each key');
@@ -8595,6 +8601,9 @@ test('Admin replaces a working MCP key only once the server lists its tools with
     assert.ok(after.policy.kind === 'mcp');
     assert.deepEqual(after.policy.discoveredTools.map(({ name }) => name), ['search', 'create_issue'], 'the new key\'s tools are listed');
     assert.deepEqual(after.policy.allowedTools, ['search'], 'a new tool waits to be chosen');
+    const { at, ...listed } = after.policy.toolsListed ?? { at: 0 };
+    assert.ok(at >= before && at <= Date.now(), 'Replace key records when it listed the tools');
+    assert.deepEqual(listed, { total: 70, more: true });
     assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-new');
     assert.equal(await schedule(), 'active');
   } finally {
@@ -9116,7 +9125,7 @@ test('changing the Meta App ID clears an Agent-level Meta Ads authorization unde
   };
   const fixture = harness(new FakeTransport(), {
     oauthFetch,
-    discoverMcp: async () => ({ tools: [{ name: 'search' }] }),
+    discoverMcp: async () => listedTools([{ name: 'search' }]),
     identifyMcp: async () => undefined,
   });
   const oauthServer = (id: string, displayName: string, url: string) => ({
