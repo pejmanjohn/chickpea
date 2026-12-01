@@ -204,16 +204,20 @@ function mcpKeyHeader(custom: Custom): string | undefined {
  * in another header. Its connection stores no other prefix, so one is refused
  * rather than dropped.
  */
-function refuseMcpPrefix(custom: Custom): void {
+function refuseMcpPrefix(custom: Custom, surface: McpSurface): void {
   const prefix = custom.headerValuePrefix?.trim();
   if (custom.kind !== 'mcp' || !prefix) return;
   const auth = custom.auth ?? 'key';
   const sent = auth !== 'key' ? undefined : mcpKeyHeader(custom) ? '' : 'bearer';
   if (prefix.toLowerCase() === sent) return;
-  fail('invalid_input', `A custom MCP connection sends its key as "Bearer <key>" in Authorization, or with no prefix in another header, so ${custom.name} cannot send "${prefix}" before it.`, {
-    nextStep: auth === 'key'
-      ? 'Leave out headerValuePrefix to connect it one of those ways, or tell the person Chickpea cannot send that prefix to a custom MCP server.'
-      : 'Leave out headerValuePrefix: this server takes no key.',
+  // Next sends any short prefix through mcpKeyHeader and mcpKeyPrefix; the frozen surface has neither.
+  const otherFields = surface === 'next' && auth === 'key';
+  fail('invalid_input', `${otherFields ? 'With headerName and headerValuePrefix, a' : 'A'} custom MCP connection sends its key as "Bearer <key>" in Authorization, or with no prefix in another header, so ${custom.name} cannot send "${prefix}" before it.`, {
+    nextStep: otherFields
+      ? 'Send mcpKeyHeader and mcpKeyPrefix in place of headerName and headerValuePrefix: mcpKeyPrefix takes any short text before the key.'
+      : auth === 'key'
+        ? 'Leave out headerValuePrefix to connect it one of those ways, or tell the person Chickpea cannot send that prefix to a custom MCP server.'
+        : 'Leave out headerValuePrefix: this server takes no key.',
   });
 }
 
@@ -276,7 +280,7 @@ async function connectCustom(
   custom: Custom,
   surface: McpSurface,
 ): Promise<ChangeResult> {
-  refuseMcpPrefix(custom);
+  refuseMcpPrefix(custom, surface);
   refuseKeyPrefix(custom.name, custom.mcpKeyPrefix);
   const context = await deps.context();
   let addedId: string | undefined;
@@ -489,6 +493,11 @@ function mcpShapeChanged(
       nextStep: 'Leave them out to switch to a sign-in or no key, or send mcpAuth key.',
     });
   }
+  if (auth !== 'sign_in' && changes.oauthScope !== undefined) {
+    fail('invalid_input', 'oauthScope goes with mcpAuth sign_in.', {
+      nextStep: 'Leave out oauthScope: a connection with a key, or with none, has no sign-in to scope.',
+    });
+  }
   const { credentialValuePrefix: _prefix, oauthScope: _scope, ...unkeyed } = next;
   if (auth === 'sign_in') return { ...next, authMode: 'oauth', headerNames: [] };
   if (auth === 'none') return { ...unkeyed, authMode: 'none', headerNames: [] };
@@ -629,7 +638,7 @@ export async function updateConnection(
       }
       if (mcp && input.changes.oauthScope !== undefined && mcp.authMode !== 'oauth' && input.changes.mcpAuth !== 'sign_in') {
         fail('invalid_input', `${mcp.displayName} doesn't sign in with OAuth, so it has no OAuth scope to change.`, {
-          nextStep: 'Leave out oauthScope. To have it sign in instead, remove it and connect it again with auth sign_in and the scope.',
+          nextStep: 'Leave out oauthScope, or send mcpAuth sign_in with it to have it sign in instead.',
         });
       }
       const fence = surface === 'next'

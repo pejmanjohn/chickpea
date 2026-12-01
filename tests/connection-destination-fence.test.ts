@@ -18,7 +18,7 @@ import type { ApiConnectionConfig, ConnectionAccountPolicy, McpConnectionConfig 
 import { projectEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
 import { ConnectionAccountService } from '../src/connections/store.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
-import { FROZEN_MCP_SURFACE, type McpSurface } from '../src/management/mcp-v5/surface.ts';
+import { FROZEN_MCP_SURFACE, nextOnlyNameIn, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import { checkedKeyShapes, checkSavedKey } from '../src/management/saved-key-check.ts';
 import { createManagementSetupRoutes } from '../src/management/setup-routes.ts';
 import { withConnectionNetwork, type StubbedRequest } from './helpers/connection-network.ts';
@@ -523,6 +523,16 @@ test('next\'s mcpKeyHeader and mcpKeyPrefix send an MCP key the way the server w
     version: await h.version(), idempotencyKey: 'key-like',
   });
   assert.match(errorOf(keyLike).message, /mcpKeyPrefix must be the short text before the key/);
+
+  // The 1.0.0 fields still refuse the prefix; only next can point at the fields that send it.
+  const old = { kind: 'mcp', name: 'Fourth', url: 'https://mcp.fourth.example/mcp', headerValuePrefix: 'Token ' };
+  const onNext = errorOf(await h.call('connect_service', { agentId: AGENT, custom: old, version: await h.version(), idempotencyKey: 'old-next' }));
+  assert.match(onNext.nextStep, /^Send mcpKeyHeader and mcpKeyPrefix in place of headerName and headerValuePrefix/);
+  const onFrozen = errorOf(await h.as(FROZEN_MCP_SURFACE)('connect_service', {
+    agentId: AGENT, custom: old, version: await h.version(), idempotencyKey: 'old-frozen',
+  }));
+  assert.equal(nextOnlyNameIn(JSON.stringify(onFrozen)), undefined, 'the frozen surface names no field it lacks');
+  assert.match(onFrozen.nextStep, /tell the person Chickpea cannot send that prefix/);
 });
 
 test('update_connection fixes a wrong MCP header guess with the key typed once, and a transport change keeps it', async (t) => {
@@ -556,4 +566,26 @@ test('update_connection fixes a wrong MCP header guess with the key typed once, 
     agentId: AGENT, connectionId, version: await h.version(), changes: { mcpAuth: 'none', mcpKeyHeader: 'X-Api-Key' }, idempotencyKey: 'mixed',
   });
   assert.match(errorOf(refused).message, /mcpKeyHeader and mcpKeyPrefix go with mcpAuth key/);
+  // Defect caught: a scope sent beside a switch to a key was dropped without a word.
+  const scoped = await h.call('update_connection', {
+    agentId: AGENT, connectionId, version: await h.version(), changes: { mcpAuth: 'key', oauthScope: 'read' }, idempotencyKey: 'scoped-key',
+  });
+  assert.equal(errorOf(scoped).message, 'oauthScope goes with mcpAuth sign_in.');
+  const policy = (await h.account(accountId)).policy;
+  assert.equal(policy.kind === 'mcp' && policy.authMode, 'oauth', 'nothing changed');
+});
+
+// update_connection's mcpTransport says so: a sign-in is never checked again under a new transport, so it is signed out.
+test('a transport change signs a sign-in out and links to sign in again', async (t) => {
+  const h = await harness(t, 'mcp-sign-in-transport');
+  const signer = await h.connect('signer', {
+    kind: 'mcp', url: 'https://mcp.signer.example/mcp', transport: 'streamable-http', authMode: 'oauth',
+    headerNames: [], discoveredTools: [{ name: 'search' }], allowedTools: ['search'], oauthScope: 'read',
+  }, 'signed-in');
+  assert.equal((await h.account(signer.id)).lifecycle, 'ready');
+  const moved = structured(await h.call('update_connection', {
+    agentId: AGENT, connectionId: 'signer', version: await h.version(), changes: { mcpTransport: 'sse' }, idempotencyKey: 'sse',
+  }));
+  assert.deepEqual([moved.status, moved.summary], ['needs_setup', 'Saved the connection. Open the link to sign it in.']);
+  assert.equal((await h.account(signer.id)).lifecycle, 'pending');
 });

@@ -439,7 +439,8 @@ export const updateConnectionInput = z.strictObject({
       .describe('MCP that signs in only: the OAuth scopes its sign-in asks for, separated by spaces; null for the server\'s default. A change signs it out; the result links to sign in again.'),
     mcpKeyHeader: zMcpKeyHeader.optional(),
     mcpKeyPrefix: zMcpKeyPrefix.optional(),
-    mcpTransport: z.enum(['streamable-http', 'sse']).optional().describe('MCP: the transport Chickpea uses to reach the server.'),
+    mcpTransport: z.enum(['streamable-http', 'sse']).optional()
+      .describe('MCP: the transport Chickpea uses to reach the server. A saved key stays, checked first. On a connection that signs in, a change signs it out; the result links to sign in again.'),
     mcpAuth: z.enum(['key', 'sign_in', 'none']).optional()
       .describe('MCP: key for a key in a header, sign_in for an OAuth sign-in, none for an open server. A change to sign_in or none deletes a saved key.'),
   }),
