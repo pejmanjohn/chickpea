@@ -32,6 +32,10 @@ export interface LiveRun {
   ttfrMs: number | null;
   /** The part of ttfrMs that waited on the person: reading, typing, filling pages. */
   personMs: number | null;
+  /** Without a read: from the first message to the outcome the person saw, such as a refusal. */
+  outcomeMs?: number;
+  /** Time already removed from ttfrMs or outcomeMs, with the reason in notes: a provider outage, or an operator error. */
+  excludedMs?: number;
   /** On anything but the row's goal: the sentence the person saw. */
   saw?: string;
   /** Each place the person had to do something the agent should have done. */
@@ -73,6 +77,8 @@ export function checkScoreboard(input: unknown): string[] {
     if (!isMsOrNull(run.ttfrMs) || !isMsOrNull(run.personMs)) problems.push(`${at}.ttfrMs and personMs are milliseconds or null`);
     if ((run.ttfrMs === null) !== (run.outcome !== 'read')) problems.push(`${at}.ttfrMs is set exactly when the outcome is read`);
     if (typeof run.ttfrMs === 'number' && typeof run.personMs === 'number' && run.personMs > run.ttfrMs) problems.push(`${at}.personMs exceeds ttfrMs`);
+    if (run.outcomeMs !== undefined && (!isCount(run.outcomeMs) || run.ttfrMs !== null)) problems.push(`${at}.outcomeMs is milliseconds, set only without a read`);
+    if (run.excludedMs !== undefined && (!isCount(run.excludedMs) || !run.notes)) problems.push(`${at}.excludedMs is milliseconds, and notes must say why`);
     if (!Array.isArray(run.agentShouldHave) || !Array.isArray(run.laneArtifacts)) problems.push(`${at}.agentShouldHave and laneArtifacts are lists`);
     if (typeof run.model !== 'string' || run.model === '') problems.push(`${at}.model missing`);
     if (run.outcome !== undefined && !metGoal(run as LiveRun) && !run.saw) problems.push(`${at}.saw is required when the run missed its goal`);
@@ -147,10 +153,14 @@ export function duration(ms: number | null): string {
 
 const DOOR_TITLES: Record<LiveDoor, string> = { slack: 'Slack', 'claude-code': 'Claude Code', codex: 'Codex' };
 
+const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? '' : 's'}`;
+
 function cell(run: LiveRun | undefined): string {
   if (!run) return 'not run';
-  const parts = [run.outcome, `${run.turns} turns`, `${run.visits} visits`];
+  const parts = [run.outcome, count(run.turns, 'turn'), count(run.visits, 'visit')];
   if (run.ttfrMs !== null) parts.push(`${duration(run.ttfrMs)} (agent ${duration(run.ttfrMs - (run.personMs ?? 0))})`);
+  else if (run.outcomeMs !== undefined) parts.push(`in ${duration(run.outcomeMs)}`);
+  if (run.excludedMs) parts.push(`${duration(run.excludedMs)} excluded`);
   const text = parts.join(' · ');
   return run.saw && !metGoal(run) ? `${text}<br>“${run.saw.replaceAll('|', '/')}”` : text;
 }

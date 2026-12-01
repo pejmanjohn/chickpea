@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { checkScoreboard, renderScoreboard, summarizeDoor, type LiveRun, type LiveScoreboard } from '../qa/connection-gauntlet/live/sheet.ts';
-import { personLinks } from '../qa/connection-gauntlet/live/turn.ts';
+import { personLink, type LinkState } from '../qa/connection-gauntlet/live/turn.ts';
 
 const run = (over: Partial<LiveRun>): LiveRun => ({
   row: 'mcp-bearer', door: 'codex', attempt: 1, startedAt: '2026-12-01T17:00:00.000Z',
@@ -23,16 +23,21 @@ test('the scoreboard refuses a time without a read, a read without a time, and a
       run({ outcome: 'saved_unproven', ttfrMs: 5, saw: 'Saved.' }),
       run({ row: 'mcp-open', ttfrMs: null }),
       run({ row: 'mcp-open', ttfrMs: null }),
+      run({ row: 'mcp-oauth-dcr', outcomeMs: 5 }),
+      run({ row: 'rest-x-api-key', excludedMs: 5 }),
     ],
   });
   assert.ok(problems.includes('runs[0].ttfrMs is set exactly when the outcome is read'));
   assert.ok(problems.includes('runs[1].ttfrMs is set exactly when the outcome is read'));
   assert.ok(problems.includes('runs[2] repeats mcp-open/codex/1'));
+  assert.ok(problems.includes('runs[3].outcomeMs is milliseconds, set only without a read'));
+  assert.ok(problems.includes('runs[4].excludedMs is milliseconds, and notes must say why'));
 });
 
 test('the explained row reaches its goal by a refusal or a safe read', () => {
-  const problems = checkScoreboard({ context: {}, runs: [run({ row: 'mcp-url-secret-query', outcome: 'explained', ttfrMs: null, personMs: null })] });
-  assert.deepEqual(problems, []);
+  const explained = run({ row: 'mcp-url-secret-query', outcome: 'explained', ttfrMs: null, personMs: null, outcomeMs: 15_000 });
+  assert.deepEqual(checkScoreboard({ context: {}, runs: [explained] }), []);
+  assert.match(renderScoreboard({ context: {}, runs: [explained] }), /explained · 2 turns · 1 visit · in 15s/);
 });
 
 test('a door counts first tries, flakes and failures, and medians use first attempts', () => {
@@ -64,13 +69,32 @@ test('the rendered scoreboard shows the rerun row and the sentence the person sa
       run({ row: 'rest-basic-userpass', attempt: 2, outcome: 'stuck', ttfrMs: null, personMs: null, saw: 'Still no' }),
     ],
   });
-  assert.match(markdown, /\| rest-basic-userpass \| not run \| not run \| stuck · 2 turns · 1 visits<br>“Basic auth isn't supported \/ sorry” \|/);
+  assert.match(markdown, /\| rest-basic-userpass \| not run \| not run \| stuck · 2 turns · 1 visit<br>“Basic auth isn't supported \/ sorry” \|/);
   assert.match(markdown, /\| rest-basic-userpass \(rerun\) \| {2}\| {2}\| stuck/);
   assert.match(markdown, /\| Codex \| 1 \| 0 \| 0 \| 1 \|/);
 });
 
-test('the driver picks out setup and sign-in links, not other URLs', () => {
-  const origin = 'https://lane.example.workers.dev';
-  const line = JSON.stringify({ text: `Open ${origin}/setup/setup_abc to add the key. Docs: https://docs.example.com/api and ${origin}/mcp` });
-  assert.deepEqual(personLinks(line, origin), [`${origin}/setup/setup_abc`]);
+const origin = 'https://lane.example.workers.dev';
+const link = (id: string) => `${origin}/setup/setup_${id}#setup=abc`;
+
+test('the person opens the link the agent sends in a message, even when tool output holds an earlier one', () => {
+  const state: LinkState = { opened: new Set() };
+  const codex = (item: Record<string, unknown>) => ({ type: 'item.completed', item });
+  // Codex: two connect_service calls, each with its own link; the message names the second.
+  assert.equal(personLink('codex', codex({ type: 'command_execution', command: 'chickpea call x connect_service', aggregated_output: `"url": "${link('one')}"` }), state), null);
+  assert.equal(personLink('codex', codex({ type: 'command_execution', command: 'chickpea call x connect_service', aggregated_output: `"url": "${link('two')}"` }), state), null);
+  assert.deepEqual(personLink('codex', codex({ type: 'agent_message', text: `Open the [setup page](${link('two')}) and enter your key.` }), state), { url: link('two'), from: 'message' });
+  // The waiting call that follows opens nothing new.
+  assert.equal(personLink('codex', { type: 'item.started', item: { type: 'command_execution', command: 'chickpea call x get_setup_status' } }, state), null);
+});
+
+test('when the agent waits with the link only in tool output, the person opens that one', () => {
+  const state: LinkState = { opened: new Set() };
+  const result = { type: 'user', message: { content: [{ type: 'tool_result', content: `{"setup": {"url": "${link('three')}"}}` }] } };
+  const wait = { type: 'assistant', message: { content: [{ type: 'tool_use', input: { command: 'chickpea call x get_setup_status --args {}' } }] } };
+  assert.equal(personLink('claude', result, state), null);
+  assert.deepEqual(personLink('claude', wait, state), { url: link('three'), from: 'tool_output' });
+  assert.equal(personLink('claude', wait, state), null);
+  // A server URL with /oauth in it is not a setup link.
+  assert.equal(personLink('claude', { type: 'assistant', message: { content: [{ type: 'text', text: 'Connecting https://mcp.example.com/mcp/oauth-dcr now.' }] } }, state), null);
 });

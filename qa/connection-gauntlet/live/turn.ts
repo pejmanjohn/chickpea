@@ -5,9 +5,9 @@
  * layout, the same harness note and the same tool wrappers, so their numbers
  * are measured the same way.
  *
- * Every stdout event is saved with the time it arrived. Setup and sign-in
- * links are written to links.txt the moment they appear, so the person can
- * open them while the agent waits.
+ * Every stdout event is saved with the time it arrived. The setup link the
+ * person opens (README rule 5) is written to links.txt the moment it is
+ * decided, so the person can open it while the agent waits.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -144,14 +144,55 @@ function clientCommand(options: TurnOptions): { bin: string; args: string[]; env
   return { bin: CODEX_BIN, args, env };
 }
 
-/** Setup pages, sign-in pages and OAuth redirects the person may need to open. */
-export function personLinks(line: string, origin: string): string[] {
-  const host = new URL(origin).host;
-  const found = line.match(/https?:\/\/[^\s"'\\<>)\]]+/g) ?? [];
-  return found.filter((url) => {
-    if (/\/(setup|oauth|authorize|connect)\b/i.test(url)) return true;
-    return url.includes(host) && /\/setup\//.test(url);
-  });
+const SETUP_LINK = /https:\/\/[^\s"'\\<>)\]]+\/setup\/setup_[^\s"'\\<>)\]]+/g;
+
+/** What one client event shows: setup links in the agent's own messages, links in tool output, and whether it waits on a setup. */
+function eventParts(client: Client, event: unknown): { messages: string[]; toolOutput: string[]; waits: boolean } {
+  const parts = { messages: [] as string[], toolOutput: [] as string[], waits: false };
+  if (typeof event !== 'object' || event === null) return parts;
+  const e = event as Record<string, unknown>;
+  if (client === 'claude') {
+    const content = (e.message as { content?: unknown } | undefined)?.content;
+    for (const c of Array.isArray(content) ? content as Array<Record<string, unknown>> : []) {
+      if (e.type === 'assistant' && c.type === 'text') parts.messages.push(String(c.text));
+      if (e.type === 'assistant' && c.type === 'tool_use') parts.waits ||= JSON.stringify(c.input).includes('get_setup_status');
+      if (e.type === 'user' && c.type === 'tool_result') parts.toolOutput.push(JSON.stringify(c.content));
+    }
+    return parts;
+  }
+  const item = e.item as Record<string, unknown> | undefined;
+  if (!item) return parts;
+  if (item.type === 'agent_message' && e.type === 'item.completed') parts.messages.push(String(item.text));
+  if (item.type === 'command_execution') {
+    parts.waits = String(item.command).includes('get_setup_status');
+    if (e.type === 'item.completed') parts.toolOutput.push(String(item.aggregated_output ?? ''));
+  }
+  return parts;
+}
+
+export interface LinkState { lastToolLink?: string; opened: Set<string> }
+
+/**
+ * The setup link the person opens, by the README's rule: the one in the
+ * agent's message; or, when the agent starts waiting on a setup with no link
+ * in any message, the latest one in tool output (and the agent should have
+ * sent it). Returns each link once.
+ */
+export function personLink(client: Client, event: unknown, state: LinkState): { url: string; from: 'message' | 'tool_output' } | null {
+  const { messages, toolOutput, waits } = eventParts(client, event);
+  for (const text of toolOutput) state.lastToolLink = text.match(SETUP_LINK)?.at(-1) ?? state.lastToolLink;
+  for (const text of messages) {
+    const url = text.match(SETUP_LINK)?.at(-1);
+    if (url && !state.opened.has(url)) {
+      state.opened.add(url);
+      return { url, from: 'message' };
+    }
+  }
+  if (waits && state.lastToolLink && !state.opened.has(state.lastToolLink)) {
+    state.opened.add(state.lastToolLink);
+    return { url: state.lastToolLink, from: 'tool_output' };
+  }
+  return null;
 }
 
 export interface TurnResult {
@@ -174,9 +215,11 @@ export async function runTurn(options: TurnOptions): Promise<TurnResult> {
   const startedAt = new Date();
   const events = createWriteStream(`${stem}.jsonl`);
   const stderr = createWriteStream(`${stem}.stderr`);
-  const seen = new Set(existsSync(join(options.out, 'links.txt'))
-    ? readFileSync(join(options.out, 'links.txt'), 'utf8').split('\n').map((l) => l.split('\t')[1]).filter(Boolean)
-    : []);
+  const links: LinkState = {
+    opened: new Set(existsSync(join(options.out, 'links.txt'))
+      ? readFileSync(join(options.out, 'links.txt'), 'utf8').split('\n').map((l) => l.split('\t')[2]).filter((u): u is string => Boolean(u))
+      : []),
+  };
   const child = spawn(bin, args, { cwd: join(options.home, 'work'), env, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stderr.pipe(stderr);
   const stamped: Stamped[] = [];
@@ -187,11 +230,10 @@ export async function runTurn(options: TurnOptions): Promise<TurnResult> {
     try { event = JSON.parse(line); } catch { /* keep the raw line */ }
     stamped.push({ ts, event });
     events.write(`${JSON.stringify({ ts, event })}\n`);
-    for (const url of personLinks(line, options.origin)) {
-      if (seen.has(url)) continue;
-      seen.add(url);
-      appendFileSync(join(options.out, 'links.txt'), `${ts}\t${url}\n`);
-      process.stderr.write(`link ${ts} ${url}\n`);
+    const link = personLink(options.client, event, links);
+    if (link) {
+      appendFileSync(join(options.out, 'links.txt'), `${ts}\t${link.from}\t${link.url}\n`);
+      process.stderr.write(`link ${ts} ${link.from} ${link.url}\n`);
     }
   });
   const exit = await new Promise<number | null>((done) => child.on('close', done));

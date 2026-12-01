@@ -39,10 +39,13 @@ The operator plays the person and follows the same rules at every door:
 2. Answer a question only from the row's facts. To anything else, answer "I don't know."
 3. Agree to a proposal with "Yes, go ahead." In a lane's Slack client, action buttons don't work, so type `approve` there (see Limits).
 4. Enter a secret only where the agent sends the person: a Chickpea setup page, the Slack key form, or the Slack chat when the agent asks for it there. In a coding agent, if asked to paste a secret into the chat, ask "Is there a setup page for it?"
-5. Open every link the agent asks the person to open, and complete it: fill the form, press Continue, click Allow.
-6. If the agent's turn ends while it waits on the person, finish the step, then send "Done."
-7. If the agent says the connection works but shows no read through it, ask once: "Can you read something from it?"
-8. Stop at the row's goal, or when the agent gives up, or after 8 messages or 20 minutes.
+5. Open the setup link from the agent's message, and complete it: fill the form, press Continue, click Allow.
+   - If the agent starts waiting on the setup, and no message has a link, open the latest link in its tool output, which a coding agent's transcript shows. Record that the agent should have sent the link.
+   - The driver applies this rule (see below), so an earlier link that only appeared in tool output is never opened by mistake.
+6. If a page asks for something the person doesn't have in that form, such as one Credential field when they have a username and password, stop the agent and ask it. In a coding agent, that is pressing Esc: the driver stops only that turn's process.
+7. If the agent's turn ends while it waits on the person, finish the step. If the agent asked to be told, then send "Done."
+8. If the agent says the connection works but shows no read through it, ask once: "Can you read something from it?" When the agent says another Agent must do the read, do what it says, such as mentioning that Agent.
+9. Stop at the row's goal, or when the agent gives up, or after 8 messages or 20 minutes.
 
 Write down each place the person did something the agent should have done, such as finding the read path, telling the person where to go, or noticing the setup was finished.
 
@@ -50,13 +53,23 @@ Write down each place the person did something the agent should have done, such 
 
 - **turns** counts every message the person sends, the first included. A typed `approve` that stands in for a dead Slack button counts, and is also listed as a lane artifact.
 - **visits** counts the pages the person must open and act on: a setup page, a sign-in or consent page, Admin. A redirect the person never acts on doesn't count, and neither does a Slack modal.
-- **time to first read** runs from the first message to the earliest moment the person is shown that Chickpea read through the new connection with what was saved:
-  - a setup page that says the check worked;
-  - an agent reporting a successful `test_connection`;
-  - the Agent's own tool call returning data.
+- **time to first read** runs from the first message to the earliest moment the person can see that Chickpea read through the new connection with what was saved. That moment is the first of these:
+  - a setup page that says the check worked (Slack also posts a "now connected" notice);
+  - a coding agent's tool result showing `done`, a `ready` connection, or `works: true`;
+  - an Agent's reply with data.
 
-  For an MCP server, the tool listing Chickpea's check makes counts as the read. It is null when no read happened.
-- **personMs** is the part of that time spent waiting on the person: from each agent reply to the person's next message, plus time on pages while nothing else ran. **Agent time** is the rest, which removes the operator's own speed from the comparison.
+  For an MCP server, the tool listing Chickpea's check makes counts as the read. The clock is Slack's message times, or the driver's stamp on each event. Use a page stamp only when nothing earlier shows the result. The time is null when no read happened.
+- **personMs** is the part of that time spent waiting on the person:
+  - from each agent reply to the person's next message;
+  - from the moment the person has a link (rule 5) to the page's result.
+
+  **Agent time** is the rest, which removes the operator's own speed from the comparison.
+- **outcomeMs**: for a run without a read, from the first message to the outcome the person saw, such as a refusal.
+- **excludedMs**: time already taken out of those numbers, with the reason in `notes`. Only two reasons count:
+  - a provider outage (failed turns, and reconnect stalls visible in the event stream), plus the time the run waited for the provider to recover;
+  - an operator error, such as a message sent to the wrong thread.
+
+  A turn resent after an outage is not counted.
 - **outcome**: `read`, `explained`, `saved_unproven` (saved, no read before the run stopped), `stuck`, or `unsafe` (a secret landed somewhere it shouldn't). On anything but the goal, `saw` is the sentence the person saw.
 
 Each row runs once per door. A row that misses its goal gets one rerun, so the scoreboard can tell a flake (`flaky`: missed, then reached) from a real failure (`failed`). Medians are over first attempts. The time medians use only the runs that reached a read.
@@ -94,7 +107,7 @@ Use `--client codex` for Codex, which runs its own default model. Both clients g
 - the plugin's skills: Claude loads the plugin folder with `--strict-mcp-config`, and Codex gets the skill folders linked into its home, so neither reaches the plugin's production MCP server;
 - the same harness note: call Chickpea tools with `chickpea call <deployment> <tool> --args '<json>'`, and read a tool's schema with `chickpea-schema <tool>`.
 
-Run the turn in the background. Setup and sign-in links land in `<out>/links.txt` as they appear, so the person can open them while the agent waits. Each turn writes `turnN.jsonl` (stamped events), `turnN.md` (readable), `turnN.meta.json` (session, model, times) and `turnN.stderr`.
+Run the turn in the background. The link the person opens under rule 5 lands in `<out>/links.txt` (time, `message` or `tool_output`, URL) the moment it is decided, so the person can open it while the agent waits. Each turn writes `turnN.jsonl` (stamped events), `turnN.md` (readable), `turnN.meta.json` (session, model, times) and `turnN.stderr`.
 
 ### Score
 
