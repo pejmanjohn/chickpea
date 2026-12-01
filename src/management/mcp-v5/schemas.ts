@@ -7,6 +7,7 @@ import { MODEL_EFFORTS } from '../../config/model-effort.ts';
 import { PROVIDER_KEY_IDS } from '../../config/provider-key-ids.ts';
 import { MAX_UPLOAD_FILES } from '../../config/skill-upload.ts';
 import type { ConnectionReasonCode } from '../../connections/connection-reason.ts';
+import type { DigestMethod } from '../../connections/openapi-digest.ts';
 import { DEFAULT_AGENT_AVATAR_NAMES } from '../../slack/agent-presence/default-avatar-pool.ts';
 import { MCP_ERROR_CODES } from './conventions.ts';
 
@@ -374,6 +375,41 @@ const zConnectionReason = z.strictObject({
   }),
   nextStep: z.string(),
 });
+const DIGEST_METHOD_NAMES = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE'] as const satisfies readonly DigestMethod[];
+const zMethodCounts = z.strictObject(Object.fromEntries(DIGEST_METHOD_NAMES.map((method) => [method, z.number().optional()])) as
+  Record<DigestMethod, z.ZodOptional<z.ZodNumber>>);
+/** Next only, inside inspect_connection: an OpenAPI document's digest. A spec never becomes tools. */
+const zOpenApiDigest = z.strictObject({
+  title: z.string().optional(),
+  servers: z.number(),
+  specVersion: z.string().optional(),
+  apiVersion: z.string().optional(),
+  specUrl: z.string().optional().describe('Where the spec was read, when the docs page at url links it or serves it at a usual path.'),
+  serverUrls: z.array(z.strictObject({
+    url: z.string(),
+    host: z.string(),
+    basePath: z.string(),
+    refused: z.string().optional().describe('Why Chickpea won\'t send a key there, such as a private address.'),
+  })).optional(),
+  securitySchemes: z.array(z.strictObject({
+    name: z.string(),
+    type: z.string(),
+    in: z.enum(['header', 'query', 'cookie']).optional(),
+    headerName: z.string().optional(),
+    headerValuePrefix: z.string().optional(),
+    supported: z.boolean().describe('Whether a Chickpea connection can send this key today; reason says how, or what isn\'t supported yet.'),
+    reason: z.string(),
+  })).optional(),
+  operationsTotal: z.number().optional(),
+  methodCounts: zMethodCounts.optional(),
+  tagCounts: z.array(z.strictObject({ tag: z.string(), total: z.number(), methods: zMethodCounts })).optional(),
+  operations: z.array(z.strictObject({
+    method: z.enum(DIGEST_METHOD_NAMES),
+    path: z.string(),
+    summary: z.string().optional(),
+    tag: z.string().optional(),
+  })).optional().describe('Up to 60, reads first; pick the ones the job needs and write the connection\'s guide from them.'),
+});
 export const inspectConnectionOutput = z.strictObject({
   kind: z.enum(['mcp', 'openapi', 'docs', 'api', 'unknown']),
   url: z.string(),
@@ -389,7 +425,8 @@ export const inspectConnectionOutput = z.strictObject({
       destructiveHint: z.boolean().optional(),
     })),
   }).optional(),
-  openapi: z.strictObject({ title: z.string().optional(), servers: z.number() }).optional(),
+  openapi: zOpenApiDigest.optional()
+    .describe('An OpenAPI or Swagger document\'s digest, read at url or from the spec its docs page links: servers, security schemes, operation counts by tag and method, and up to 60 operations. Descriptions are dropped; summaries are the service\'s text.'),
   auth: z.strictObject({
     plan: z.enum(['none', 'key', 'sign_in', 'sign_in_needs_client', 'unknown']),
     evidence: z.array(z.string()),
@@ -408,7 +445,12 @@ export const inspectConnectionOutput = z.strictObject({
       auth: z.enum(['key', 'sign_in', 'none']).optional(),
       mcpTransport: z.literal('sse').optional(),
       hosts: z.array(z.string()).optional(),
+      pathPrefixes: z.array(z.string()).optional(),
+      methods: z.array(z.enum(['GET', 'HEAD'])).optional(),
+      headerName: z.string().optional(),
+      headerValuePrefix: z.string().optional(),
     }),
+    checkPath: z.string().optional().describe('For an API from an OpenAPI document: a read to check the key against, for connect_service\'s checkPath.'),
   }).optional().describe('A custom block for connect_service: edit its name, and narrow an API\'s paths, before you send it.'),
   problems: z.array(zConnectionReason),
 });
