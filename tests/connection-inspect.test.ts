@@ -236,6 +236,7 @@ test('OpenAPI 3.1 JSON: a digest of servers, schemes and operations, reads first
   assert.equal(result.kind, 'openapi');
   assert.equal(result.auth.plan, 'key');
   assert.match(result.auth.evidence.join(' '), /OpenAPI 3\.1\.0 document with 7 operations/);
+  assert.doesNotMatch(result.auth.evidence.join(' '), /not the host the person gave/, 'the API is on the host given');
   const digest = result.openapi!;
   assert.equal(digest.title, 'Gauntlet REST API');
   assert.equal(digest.specVersion, '3.1.0');
@@ -270,6 +271,16 @@ test('OpenAPI 3.1 JSON: a digest of servers, schemes and operations, reads first
   }, 'the first security requirement, on the first server; the keyless health read is never the check');
   await suggestionWorks(result.suggested);
   assert.ok(!JSON.stringify(result).includes(SPEC_INJECTED_MARKER), 'descriptions stay out of the result');
+
+  // The target serves what the document declares, so a list an Agent picks as its check works too.
+  const target = createGauntletTarget();
+  const get = (path: string, key?: string) => target.app.fetch(new Request(`${ORIGIN}/rest/bearer/v1${path}`,
+    key ? { headers: { authorization: `Bearer ${key}` } } : {}));
+  for (const path of ['/me', '/items', '/items/item-1']) {
+    assert.equal((await get(path, GAUNTLET.key)).status, 200, `${path} with the key`);
+    assert.equal((await get(path)).status, 401, `${path} without it`);
+  }
+  assert.equal((await get('/health')).status, 200, 'the keyless read the document marks answers without a key');
 });
 
 test('OpenAPI 3.0 JSON: a server variable\'s default, a header key, and a parameter required by $ref', async () => {
@@ -359,13 +370,13 @@ test('a spec larger than 5 MB is refused without being read whole', async () => 
   assert.equal(result.openapi, undefined);
   assert.equal(result.suggested, undefined);
   assert.deepEqual(result.problems.map(({ code }) => code), ['inconclusive']);
-  assert.match(result.problems[0]!.summary, /larger than 5 MB/);
+  assert.match(result.problems[0]!.summary, /larger than Chickpea reads in one look \(5 MB in all\)/);
   assert.ok(delivered < OVERSIZED_SPEC_BYTES, `${delivered} bytes read of ${OVERSIZED_SPEC_BYTES}`);
 
   const declared = await scripted('https://declared.inspect.example/openapi.json', (request) => request.method === 'GET' && request.headers.get('accept') !== 'text/event-stream'
     ? new Response(new ReadableStream({ start: (controller) => controller.close() }), { headers: { 'content-type': 'application/json', 'content-length': String(6 * 1_048_576) } })
     : new Response('no', { status: 404 }));
-  assert.match(declared.problems[0]!.summary, /larger than 5 MB/, 'a declared length past the bound reads nothing');
+  assert.match(declared.problems[0]!.summary, /larger than Chickpea reads in one look \(5 MB in all\)/, 'a declared length past the bound reads nothing');
 
   const yaml = await scripted('https://yaml.inspect.example/openapi.yaml', (request) => request.method === 'GET' && request.headers.get('accept') !== 'text/event-stream'
     ? new Response(`openapi: 3.0.0\ninfo:\n  title: Big\n  version: "1"\npaths:\n${'  /p:\n    get:\n      summary: padding\n'.repeat(60_000)}`, { headers: { 'content-type': 'application/yaml' } })
@@ -422,6 +433,24 @@ test('a docs page\'s links and the well-known paths share four reads', async () 
   assert.equal(result.openapi, undefined);
 });
 
+// Defect caught: a spec too large to read reported as no spec at all, or a JSON spec served as a web page read as docs.
+test('a linked spec too large to read is reported; a JSON spec served as text/html is still a spec', async () => {
+  const large = await scripted('https://large.inspect.example/reference', (request) => {
+    if (request.method !== 'GET' || request.headers.get('accept') === 'text/event-stream') return new Response('no', { status: 404 });
+    if (new URL(request.url).pathname === '/reference') return new Response('<a href="/specs/openapi.json">Spec</a>', { headers: { 'content-type': 'text/html' } });
+    return new Response(new ReadableStream({ start: (controller) => controller.close() }), { headers: { 'content-type': 'application/json', 'content-length': String(6 * 1_048_576) } });
+  });
+  assert.equal(large.kind, 'docs');
+  assert.deepEqual(large.problems.map(({ code }) => code), ['inconclusive']);
+  assert.match(large.problems[0]!.summary, /large\.inspect\.example is larger than Chickpea reads in one look/);
+
+  const html = await scripted('https://html.inspect.example/openapi.json', (request) => request.method === 'GET' && request.headers.get('accept') !== 'text/event-stream'
+    ? new Response(JSON.stringify({ openapi: '3.0.0', info: { title: 'Served as HTML', version: '1' }, paths: {} }), { headers: { 'content-type': 'text/html; charset=utf-8' } })
+    : new Response('no', { status: 404 }));
+  assert.equal(html.kind, 'openapi');
+  assert.equal(html.openapi?.title, 'Served as HTML');
+});
+
 test('a docs page whose spec is at a well-known path is found there', async () => {
   const result = await scripted('https://developers.inspect.example/reference', (request) => {
     if (request.method !== 'GET' || request.headers.get('accept') === 'text/event-stream') return new Response('no', { status: 404 });
@@ -434,16 +463,10 @@ test('a docs page whose spec is at a well-known path is found there', async () =
   });
   assert.equal(result.kind, 'docs');
   assert.equal(result.openapi?.specUrl, 'https://developers.inspect.example/openapi.yaml');
-  assert.deepEqual(result.suggested, {
-    custom: {
-      kind: 'api', name: 'Developers API', hosts: ['api.inspect.example'], pathPrefixes: ['/v2'], methods: ['GET', 'HEAD'],
-      headerName: 'Authorization', headerValuePrefix: 'Basic ',
-    },
-    checkPath: '/v2/projects',
-  });
-  assert.match(result.openapi!.securitySchemes![0]!.reason, /Basic username with an empty password/);
-  assert.match(result.auth.evidence.join(' '), /Its API is at api\.inspect\.example, not the host the person gave/,
-    'a spec that puts the API on another host says so, for the person to approve');
+  assert.deepEqual(result.openapi!.serverUrls, [{ url: 'https://api.inspect.example/v2', host: 'api.inspect.example', basePath: '/v2' }]);
+  assert.equal(result.suggested, undefined, 'HTTP Basic only: nothing the setup page could save');
+  assert.match(result.openapi!.securitySchemes![0]!.reason, /authShape basic_username/);
+  assert.match(result.auth.evidence.join(' '), /None of its security schemes is one Chickpea supports yet/);
 });
 
 test('an unreachable host: one problem, and Chickpea stops after the first request', async () => {

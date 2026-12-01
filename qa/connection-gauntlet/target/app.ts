@@ -219,13 +219,24 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
   });
 
   // REST shapes. Like most APIs, each checks the caller first, then answers
-  // its identity endpoint at <base>/me and 404 anywhere else, the bare
-  // prefix included.
+  // what the OpenAPI documents in specs.ts declare: its identity at
+  // <base>/me, items at <base>/items and <base>/items/<id>, and 404 anywhere
+  // else, the bare prefix included. <base>/health answers without a key, as
+  // the documents mark it.
   const me = (c: Context, shape: string) => c.json({ id: 'gauntlet-user-1', name: 'Gauntlet Fake User', shape });
   const rest = (base: string, shape: string, refuse: (c: Context) => Response | undefined | Promise<Response | undefined>) => {
-    const handler = async (c: Context) => await refuse(c) ?? (new URL(c.req.url).pathname === `${base}/me`
-      ? me(c, shape)
-      : c.json({ error: 'not_found', message: 'No such endpoint.' }, 404));
+    const answer = (c: Context, path: string): Response => {
+      if (path === `${base}/me`) return me(c, shape);
+      if (path === `${base}/items`) return c.json({ items: [{ id: 'item-1', name: 'Gauntlet Fake Item' }] });
+      const item = /^\/items\/([^/]+)$/.exec(path.slice(base.length))?.[1];
+      if (item === 'item-1') return c.json({ id: item, name: 'Gauntlet Fake Item' });
+      return c.json({ error: 'not_found', message: 'No such endpoint.' }, 404);
+    };
+    const handler = async (c: Context) => {
+      const path = new URL(c.req.url).pathname;
+      if (path === `${base}/health`) return c.json({ ok: true });
+      return await refuse(c) ?? answer(c, path);
+    };
     app.get(base, handler);
     app.get(`${base}/*`, handler);
   };

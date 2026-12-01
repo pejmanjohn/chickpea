@@ -509,7 +509,8 @@ class Probe {
       }
       this.bytesLeft -= read.bytes;
       const body = read.text;
-      const html = type.includes('html') || /^\s*(?:<!doctype html|<html)/i.test(body);
+      // A JSON spec served as text/html is still a spec.
+      const html = (type.includes('html') && !/^\s*[[{]/.test(body)) || /^\s*(?:<!doctype html|<html)/i.test(body);
       if (!html) {
         const parsed = await parseDocument(read, type);
         if (parsed.kind === 'too_large') {
@@ -599,7 +600,8 @@ class Probe {
       const read = await readBounded(response, this.bytesLeft);
       this.bytesLeft -= read.bytes;
       const parsed = await parseDocument(read, type);
-      if (parsed.kind === 'too_large') return looksLikeSpec(read.text) ? parsed : { kind: 'none' };
+      // Every candidate has a spec's path, so one too large to read is reported, not passed over.
+      if (parsed.kind === 'too_large') return parsed;
       const { isOpenApiDocument } = await import('./openapi-digest.ts');
       return isOpenApiDocument(parsed.document) ? { kind: 'spec', document: parsed.document } : { kind: 'none' };
     } catch {
@@ -772,7 +774,7 @@ function tooLarge(host: string, yaml: boolean): ConnectionReason {
   return yaml
     ? apiNotCheckedReason(host, `The OpenAPI document at ${host} is YAML larger than 2 MB, more than Chickpea reads as YAML, so it wasn't read.`,
       'Ask the person for the JSON version of the spec, which Chickpea reads up to 5 MB, or which part of the API they need, and set the connection up from that and the docs.')
-    : apiNotCheckedReason(host, `The document at ${host} is larger than 5 MB, more than Chickpea reads in one look, so it wasn't read.`,
+    : apiNotCheckedReason(host, `The document at ${host} is larger than Chickpea reads in one look (5 MB in all), so it wasn't read.`,
       'Ask the person which part of the API they need, or for its docs page, and set the connection up from that and the docs.');
 }
 
@@ -785,6 +787,7 @@ const MAX_SPEC_LINKS = 16;
 function specLinks(html: string, page: URL): string[] {
   const links: string[] = [];
   for (const [, raw] of html.slice(0, MAX_PAGE_SCAN).matchAll(/["'`]([^"'`<>\s]{1,500})["'`]/g)) {
+    if (!/openapi|swagger|api-docs|spec/i.test(raw!)) continue;
     let url: URL;
     try {
       url = new URL(raw!.replace(/&amp;/g, '&'), page);

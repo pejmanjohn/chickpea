@@ -298,8 +298,9 @@ function basicScheme(type: string): Omit<DigestSecurityScheme, 'name'> {
     type,
     headerName: 'Authorization',
     headerValuePrefix: 'Basic ',
-    supported: true,
-    reason: 'Only an API key as the Basic username with an empty password: Slack saves it with authShape basic_username, and Chickpea\'s setup page can\'t encode it yet. A username and password pair isn\'t supported yet.',
+    // Not suggested: a key saved through the setup page or Slack's Add key form is sent as typed, never encoded.
+    supported: false,
+    reason: 'HTTP Basic isn\'t supported yet through Chickpea\'s setup page. In Slack, a key pasted in chat can be saved as the Basic username with authShape basic_username; a username and password pair isn\'t supported yet.',
   };
 }
 
@@ -500,11 +501,17 @@ interface Operations {
   checkCandidates: Array<{ path: string }>;
 }
 
-/** Drops listed operations, then tag counts, last first, until the digest fits `MAX_DIGEST_BYTES`. */
+/**
+ * Drops listed operations, then tag counts, then all but the first server and
+ * scheme, last first, until the digest fits `MAX_DIGEST_BYTES`. The suggestion
+ * comes from the first usable server and the chosen scheme, before this runs.
+ */
 function bounded(digest: OpenApiDigest): OpenApiDigest {
   const fits = () => JSON.stringify(digest).length <= MAX_DIGEST_BYTES;
   while (!fits() && digest.operations.length > 0) digest.operations.pop();
   while (!fits() && digest.tagCounts.length > 0) digest.tagCounts.pop();
+  while (!fits() && digest.serverUrls.length > 1) digest.serverUrls.pop();
+  while (!fits() && digest.securitySchemes.length > 1) digest.securitySchemes.pop();
   return digest;
 }
 

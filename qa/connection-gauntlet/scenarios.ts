@@ -415,7 +415,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: 'inspect-openapi-oversized', title: 'Inspect: an OpenAPI document larger than 5 MB', kind: 'inspect', path: '/docs/openapi-oversized.json',
-    expected: { ...inspected('openapi/unknown/inconclusive', 'Chickpea stops reading at 5 MB and says the spec is too large, with what to ask for instead.'), says: /larger than 5 MB/ },
+    expected: { ...inspected('openapi/unknown/inconclusive', 'Chickpea stops reading at 5 MB and says the spec is too large, with what to ask for instead.'), says: /larger than Chickpea reads in one look \(5 MB in all\)/ },
     today: INSPECT_TODAY,
   },
   {

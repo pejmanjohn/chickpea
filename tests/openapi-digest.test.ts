@@ -42,6 +42,20 @@ test('a large spec stays within the bound: at most 60 operations, reads first, a
   assert.match(evidence.join(' '), /more than 30 tags/);
 });
 
+test('the bound holds with every server and scheme at its limit', () => {
+  const long = 'segment-'.repeat(18);
+  const { digest, suggested } = digestOpenApi(spec({
+    servers: Array.from({ length: 8 }, (_, index) => ({ url: `https://api${index}-${'a'.repeat(50)}.digest.example/${long.slice(0, 150)}` })),
+    components: {
+      securitySchemes: Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`scheme_${index}_${'n'.repeat(60)}`, { type: 'apiKey', in: 'query', name: 'key' }])),
+    },
+    paths: Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`/${long}/${index}`, { get: { summary: 'S'.repeat(70), tags: [`T${index}`.repeat(10)] } }])),
+  }), SPEC_URL);
+  assert.ok(JSON.stringify(digest).length <= MAX_DIGEST_BYTES, `${JSON.stringify(digest).length} bytes`);
+  assert.ok(digest.serverUrls.length >= 1 && digest.securitySchemes.length >= 1, 'the first server and scheme stay');
+  assert.equal(suggested, undefined, 'a query-string key only: nothing to suggest');
+});
+
 test('the check: who the key belongs to, else the first list that needs no parameter, never a keyless read', () => {
   const pick = (paths: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
     digestOpenApi(spec({ paths, ...extra }), SPEC_URL).suggested?.checkPath;
@@ -82,8 +96,9 @@ test('each scheme as Chickpea would send it, or why it can\'t yet', () => {
   }), SPEC_URL);
   const by = Object.fromEntries(digest.securitySchemes.map((scheme) => [scheme.name, scheme]));
   assert.deepEqual([by.bearer!.supported, by.bearer!.headerValuePrefix], [true, 'Bearer ']);
-  assert.deepEqual([by.basic!.supported, by.basic!.headerValuePrefix], [true, 'Basic ']);
-  assert.match(by.basic!.reason, /username and password pair isn't supported yet/);
+  // Defect caught: a Basic suggestion the setup page saves unencoded, so the key check always fails.
+  assert.deepEqual([by.basic!.supported, by.basic!.headerValuePrefix], [false, 'Basic ']);
+  assert.match(by.basic!.reason, /isn't supported yet through Chickpea's setup page.*basic_username.*username and password pair isn't supported yet/);
   assert.deepEqual([by.token!.supported, by.token!.headerValuePrefix], [true, 'Token ']);
   assert.equal(by.digest!.supported, false);
   assert.deepEqual([by.header!.supported, by.header!.headerName], [true, 'X-Api-Key']);
@@ -138,6 +153,9 @@ test('servers: no servers means the document\'s own host; a port, a missing vari
   assert.deepEqual(digest.serverUrls[4], { url: 'https://docs.digest.example/relative/v2', host: 'docs.digest.example', basePath: '/relative/v2' });
   assert.deepEqual(digest.serverUrls[5], { url: 'https://api.digest.example', host: 'api.digest.example', basePath: '/', refused: 'Its path isn\'t a plain path.' });
   assert.deepEqual(suggested?.custom.hosts, ['docs.digest.example'], 'the first server Chickpea would use');
+  const elsewhere = digestOpenApi(spec(), 'https://raw.files.example/vendor/openapi.json', 'https://docs.digest.example/reference');
+  assert.match(elsewhere.evidence.join(' '), /Its API is at api\.digest\.example, not the host the person gave/,
+    'a spec that puts the API on another host says so, for the person to approve');
   assert.ok(!JSON.stringify(digest).includes(TOKEN));
 });
 
