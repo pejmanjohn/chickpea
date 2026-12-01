@@ -316,6 +316,35 @@ test('a card stops the job only when it waits for the person, a goal is consent,
   }
 });
 
+test('a connection is inspected, waited on without asking, tested, and handed off', () => {
+  for (const reader of ['chat-app', 'any'] as const) {
+    const connect = playbookSection('connect', reader).guide;
+    const at = (text: string) => {
+      const index = connect.indexOf(text);
+      assert.ok(index > 0, `connect for ${reader}: ${text}`);
+      return index;
+    };
+    // A custom connection starts from what inspect_connection found, never from a guess.
+    assert.ok(at('Call `inspect_connection` with that URL') < at('Build `custom` from `suggested`'), reader);
+    assert.ok(at('Build `custom` from `suggested`') < at('call `connect_service` with `agentId`, the `version` from `get_agent`, `custom`'), reader);
+    // A card follows its own setup; without one, the client waits on the link itself.
+    assert.ok(at('Send `continues: true` with `connect_service` or `reconnect_service`') < at('Call `get_setup_status` with the `setup.setupToken` and `waitSeconds` 25'), reader);
+    assert.ok(at('## 4. Fix a setup that failed') < at('## 5. Prove it works') && at('## 5. Prove it works') < at('## 6. Hand off'), reader);
+    assert.ok(at('Call `test_connection` with `agentId` and the `connectionId`.') > at('## 5. Prove it works'), reader);
+    // Server hints mark reads now, so the person is asked only about a mark they'd change.
+    assert.ok(connect.includes('The server\'s own hints mark them') && connect.includes('a person\'s mark wins'), reader);
+    assert.match(connect, /never deciding from a tool's name/);
+  }
+  for (const topic of PLAYBOOK_TOPICS) {
+    // The person is never asked to report back that a setup link is finished.
+    assert.doesNotMatch(playbookSection(topic).guide, /When (?:they|the person) says? (?:they're|they've) (?:done|finished)|When they're done, check/, topic);
+  }
+  for (const topic of ['start', 'research'] as const) {
+    const section = playbookSection(topic).guide;
+    assert.ok(section.includes('`get_setup_status`') && section.includes('`waitSeconds`') && section.includes('`test_connection`'), `${topic} waits on its links and tests what they connect`);
+  }
+});
+
 test('a request for an Agent ends in propose_agent, whose card is the proposal, in both sections that propose', () => {
   // A client once wrote the proposal as text and dropped the "check" that draws the card (2026-11-16).
   for (const topic of ['start', 'research'] as const) {
