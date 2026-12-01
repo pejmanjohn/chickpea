@@ -287,3 +287,79 @@ test('replay of Cobalt 2026-12-01: a new-source deploy stopped at REGISTRY_BUSY 
   assert.equal(after.sourceRevision, f.revision);
   assert.equal(after.reachable, true);
 });
+
+test('a deploy stopped at REGISTRY_BUSY never aborts once the audit no longer reaches back to its intent', async (context) => {
+  const f = fixture();
+  context.after(() => rmSync(f.parent, { recursive: true, force: true }));
+  await deployUnderOwnClaim(f, 'amber', 'version-first');
+  claimEnvironment('amber', f.options);
+  const plan = await preflight(f, 'amber');
+  const intent = beginStoppedAtRegistryBusy(f, plan);
+  makeMutationLockStale(evidence(f, 'amber'));
+
+  // The next revision as the registry would write it once trimming had dropped
+  // every event up to the intent's revision. Nothing else differs.
+  const current = readEnvironmentRegistry(f.options);
+  assert.ok(current.audit.some((event: { registryRevision: number }) => event.registryRevision <= intent.registryRevision));
+  const revision = current.revision + 1;
+  const trimmed = `${JSON.stringify({
+    ...current,
+    revision,
+    audit: [{ event: 'target_attested', target: 'cobalt', at: new Date(NOW).toISOString(), registryRevision: revision }],
+  })}\n`;
+  writeFileSync(join(f.root, 'revisions', `revision-${String(revision).padStart(16, '0')}.json`), trimmed, { mode: 0o600 });
+  writeFileSync(join(f.root, 'registry.json'), trimmed, { mode: 0o600 });
+  assert.deepEqual(deployEventsAfter(f, 'amber', intent.registryRevision), []);
+
+  assert.throws(() => abortEnvironmentDeploymentIntent('amber', intent, {
+    ...f.options, expectedTargetLockRunId: intent.runId,
+  }), code('DEPLOY_ABORT_STATE_CHANGED'));
+  await assert.rejects(reconcile(f, 'amber', plan, 'version-first'), code('DEPLOY_ABORT_STATE_CHANGED'));
+  assert.equal(existsSync(join(evidence(f, 'amber'), 'deploy-intent.json')), true);
+});
+
+test('a same-claim retry stopped at REGISTRY_BUSY after an aborted deploy aborts and releases', async (context) => {
+  const f = fixture();
+  context.after(() => rmSync(f.parent, { recursive: true, force: true }));
+  claimEnvironment('amber', f.options);
+  const first = await preflight(f, 'amber');
+  beginEnvironmentDeployment(first, { ...f.options, localContract: first.localContract });
+  makeMutationLockStale(evidence(f, 'amber'));
+  assert.equal((await reconcile(f, 'amber', first, 'version-amber')).aborted, true);
+  const firstPriorState = readFileSync(join(evidence(f, 'amber'), 'deploy-prior-state.json'), 'utf8');
+
+  // The first deploy's intent and abort events sit before the retry's revision.
+  const retry = await preflight(f, 'amber');
+  const intent = beginStoppedAtRegistryBusy(f, retry);
+  assert.equal(readFileSync(join(evidence(f, 'amber'), 'deploy-prior-state.json'), 'utf8'), firstPriorState);
+  assert.deepEqual(deployEventsAfter(f, 'amber', intent.registryRevision), []);
+  makeMutationLockStale(evidence(f, 'amber'));
+  assert.equal((await reconcile(f, 'amber', retry, 'version-amber')).aborted, true);
+  assert.equal(release(f, 'amber').released, true);
+  assert.equal(registration(f, 'amber').reachable, true);
+});
+
+test('the abort of a deploy stopped at REGISTRY_BUSY finishes after a crash in its cleanup', async (context) => {
+  for (const boundary of ['afterMutationJournalResolved', 'afterMutationLockUnlinked'] as const) {
+    const f = fixture();
+    context.after(() => rmSync(f.parent, { recursive: true, force: true }));
+    await deployUnderOwnClaim(f, 'amber', 'version-first');
+    claimEnvironment('amber', f.options);
+    const plan = await preflight(f, 'amber');
+    beginStoppedAtRegistryBusy(f, plan);
+    makeMutationLockStale(evidence(f, 'amber'));
+    await assert.rejects(reconcileEnvironmentDeployment('amber', {
+      ...f.options, localContract: plan.localContract,
+      [boundary]: () => { throw new Error(`crash:${boundary}`); },
+      observeAuthority: async () => authority('amber', {
+        activeVersion: 'version-first', deploymentMetadata: plan.deploymentMetadata,
+      }),
+    }), new RegExp(`crash:${boundary}`), boundary);
+    assert.equal(existsSync(join(evidence(f, 'amber'), 'deploy-intent.json')), true, boundary);
+    if (existsSync(join(evidence(f, 'amber'), 'target.lock'))) makeMutationLockStale(evidence(f, 'amber'));
+
+    assert.equal((await reconcile(f, 'amber', plan, 'version-first')).aborted, true, boundary);
+    assert.equal(existsSync(join(evidence(f, 'amber'), 'deploy-intent.json')), false, boundary);
+    assert.equal(release(f, 'amber').released, true, boundary);
+  }
+});
