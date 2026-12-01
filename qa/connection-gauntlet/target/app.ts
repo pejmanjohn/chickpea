@@ -14,6 +14,16 @@ import {
   QUERY_KEY_PARAM,
   REQUIRED_SCOPE,
 } from './credentials.ts';
+import {
+  DOCS_PAGE_WITH_SPEC,
+  openApi30Json,
+  openApi31Json,
+  openApi31Yaml,
+  openApiPrivateServers,
+  openApiQueryKey,
+  oversizedSpecStream,
+  swagger20Json,
+} from './specs.ts';
 
 /** State that must survive between requests: the drift server's version, and whether the revocable shapes revoked `key`. */
 export interface TargetState {
@@ -92,14 +102,26 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
       '/rest/graphql', '/rest/rate-limited/v1/me', '/rest/server-error/v1/me', '/rest/error-200/v1/me',
       '/rest/login-page/v1/me', '/rest/revocable/v1/me',
     ],
-    docs: ['/docs/openapi.json', '/docs/openapi.yaml', '/docs/api'],
+    docs: [
+      '/docs/openapi.json', '/docs/openapi.yaml', '/docs/api', '/docs/api-reference', '/docs/openapi-30.json', '/docs/openapi-31.yaml',
+      '/docs/swagger.json', '/docs/openapi-query-key.json', '/docs/openapi-private-servers.json', '/docs/openapi-oversized.json',
+    ],
   }));
 
   // What a person pastes when the service has no MCP server: its API's
-  // OpenAPI document, as JSON and YAML, and its docs page.
-  app.get('/docs/openapi.json', (c) => c.json(openApiDocument(new URL(c.req.url).origin)));
-  app.get('/docs/openapi.yaml', (c) => c.body(openApiYaml(new URL(c.req.url).origin), 200, { 'content-type': 'application/yaml' }));
+  // OpenAPI document, as JSON and YAML, in each version, and its docs pages.
+  const origin = (c: Context) => new URL(c.req.url).origin;
+  const yaml = (body: string) => new Response(body, { headers: { 'content-type': 'application/yaml' } });
+  app.get('/docs/openapi.json', (c) => c.json(openApi31Json(origin(c))));
+  app.get('/docs/openapi.yaml', (c) => yaml(openApiYaml(origin(c))));
+  app.get('/docs/openapi-30.json', (c) => c.json(openApi30Json(origin(c))));
+  app.get('/docs/openapi-31.yaml', (c) => yaml(openApi31Yaml(origin(c))));
+  app.get('/docs/swagger.json', (c) => c.json(swagger20Json(origin(c))));
+  app.get('/docs/openapi-query-key.json', (c) => c.json(openApiQueryKey(origin(c))));
+  app.get('/docs/openapi-private-servers.json', (c) => c.json(openApiPrivateServers()));
+  app.get('/docs/openapi-oversized.json', () => new Response(oversizedSpecStream(), { headers: { 'content-type': 'application/json' } }));
   app.get('/docs/api', (c) => c.html('<!doctype html><html><head><title>Gauntlet API docs</title></head><body><h1>Gauntlet API</h1><p>Send your key as a Bearer token to <code>/rest/bearer/v1/me</code>.</p></body></html>'));
+  app.get('/docs/api-reference', (c) => c.html(DOCS_PAGE_WITH_SPEC));
 
   // MCP over Streamable HTTP, stateless, JSON answers.
   app.all('/mcp/open', (c) => streamable(c, READ_WRITE_TOOLS));
@@ -197,13 +219,24 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
   });
 
   // REST shapes. Like most APIs, each checks the caller first, then answers
-  // its identity endpoint at <base>/me and 404 anywhere else, the bare
-  // prefix included.
+  // what the OpenAPI documents in specs.ts declare: its identity at
+  // <base>/me, items at <base>/items and <base>/items/<id>, and 404 anywhere
+  // else, the bare prefix included. <base>/health answers without a key, as
+  // the documents mark it.
   const me = (c: Context, shape: string) => c.json({ id: 'gauntlet-user-1', name: 'Gauntlet Fake User', shape });
   const rest = (base: string, shape: string, refuse: (c: Context) => Response | undefined | Promise<Response | undefined>) => {
-    const handler = async (c: Context) => await refuse(c) ?? (new URL(c.req.url).pathname === `${base}/me`
-      ? me(c, shape)
-      : c.json({ error: 'not_found', message: 'No such endpoint.' }, 404));
+    const answer = (c: Context, path: string): Response => {
+      if (path === `${base}/me`) return me(c, shape);
+      if (path === `${base}/items`) return c.json({ items: [{ id: 'item-1', name: 'Gauntlet Fake Item' }] });
+      const item = /^\/items\/([^/]+)$/.exec(path.slice(base.length))?.[1];
+      if (item === 'item-1') return c.json({ id: item, name: 'Gauntlet Fake Item' });
+      return c.json({ error: 'not_found', message: 'No such endpoint.' }, 404);
+    };
+    const handler = async (c: Context) => {
+      const path = new URL(c.req.url).pathname;
+      if (path === `${base}/health`) return c.json({ ok: true });
+      return await refuse(c) ?? answer(c, path);
+    };
     app.get(base, handler);
     app.get(`${base}/*`, handler);
   };
@@ -352,21 +385,6 @@ function basicMatches(c: Context, username: string, password: string | undefined
   if (separator < 0) return false;
   const [user, pass] = [decoded.slice(0, separator), decoded.slice(separator + 1)];
   return user === username && (password === undefined || pass === password);
-}
-
-function openApiDocument(origin: string): Record<string, unknown> {
-  return {
-    openapi: '3.1.0',
-    info: { title: 'Gauntlet REST API', version: '1' },
-    servers: [{ url: `${origin}/rest/bearer/v1` }, { url: `${origin}/rest/x-api-key/v1` }],
-    components: {
-      securitySchemes: {
-        bearer: { type: 'http', scheme: 'bearer' },
-        apiKey: { type: 'apiKey', in: 'header', name: 'x-api-key' },
-      },
-    },
-    paths: { '/me': { get: { summary: 'The signed-in user', responses: { 200: { description: 'The user' } } } } },
-  };
 }
 
 function openApiYaml(origin: string): string {

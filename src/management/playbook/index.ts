@@ -28,7 +28,7 @@ export const PLAYBOOK_TOPIC_ABOUT = {
   start: 'Set up a first Agent for a chore the person names, or suggest one when asked: one proposal, then create it.',
   research: 'Find a first Agent in the person\'s own work before proposing it.',
   scope: 'Agree on an Agent\'s job and write test questions, each with what a good answer does.',
-  connect: 'Connect a service, sign one in again, add a custom API or MCP server, or mark which tools only read.',
+  connect: 'Connect a service, or a custom API or MCP server after inspecting it, then wait for its setup and test it.',
   'test-drive': 'Practice an Agent on its test questions, judge each answer, and fix one thing at a time.',
   edit: 'Change an Agent: its instructions, name, model, memory, skills or Channels. Turn it off, or delete it.',
   schedule: 'Make an Agent post on a schedule, after practicing its task once.',

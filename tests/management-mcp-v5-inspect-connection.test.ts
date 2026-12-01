@@ -125,6 +125,24 @@ test('inspect_connection returns what is at the URL, with Chickpea\'s redirect U
   assert.equal(looks(), 2, 'each look takes one of the workspace\'s');
 });
 
+// Defect caught: a digest field the output schema lacks, or a suggestion connect_service refuses.
+test('an OpenAPI digest over MCP: its suggestion and check path go straight into connect_service', async (t) => {
+  const { call, version, looks } = await harness(t, 'openapi');
+  const result = await call('inspect_connection', { url: `${ORIGIN}/docs/openapi.json` });
+  assert.notEqual(result.isError, true, JSON.stringify(result));
+  const found = result.structuredContent!;
+  assert.equal(found.kind, 'openapi');
+  assert.equal(found.openapi.operationsTotal, 7);
+  assert.equal(found.openapi.securitySchemes[0].headerValuePrefix, 'Bearer ');
+  assert.equal(found.suggested.checkPath, '/rest/bearer/v1/me');
+  const { custom, checkPath } = found.suggested;
+  const made = await call('connect_service', { agentId: AGENT_ID, version: await version(), idempotencyKey: 'openapi', custom, checkPath });
+  assert.equal(made.structuredContent?.status, 'needs_setup', JSON.stringify(made));
+  const agent = (await call('get_agent', { agentId: AGENT_ID })).structuredContent!;
+  assert.match(JSON.stringify(agent.connections), /Gauntlet REST API/);
+  assert.equal(looks(), 1, 'an API connection takes no second look');
+});
+
 test('a URL with a secret is refused unsent, and takes no look', async (t) => {
   const { call, sent, looks } = await harness(t, 'secret');
   const result = await call('inspect_connection', { url: `${ORIGIN}/mcp/url-secret/${GAUNTLET.urlSecret}` });
@@ -159,6 +177,20 @@ test('the Slack door inspects through the same service', async (t) => {
   assert.equal(result.mcp.transport, 'sse');
   assert.deepEqual(result.suggested.custom, { kind: 'mcp', name: HOST, url: `${ORIGIN}/mcp/sse-only/sse`, auth: 'none', mcpTransport: 'sse' });
   assert.equal(looks(), 1);
+});
+
+test('the Slack door gets the digest of the spec a docs page links', async (t) => {
+  const { f } = await harness(t, 'slack-openapi');
+  const response = await invokeWorkspaceManagementTool({
+    service: f.service,
+    resolveContext: async () => ownerSlackDmContext(f),
+  }, 'inspect_connection', { url: `${ORIGIN}/docs/api-reference` });
+  assert.equal(response.ok, true, JSON.stringify(response));
+  const result = (response as { result: Record<string, any> }).result;
+  assert.equal(result.kind, 'docs');
+  assert.equal(result.openapi.specUrl, `${ORIGIN}/docs/openapi.json`);
+  assert.deepEqual(result.suggested.custom.hosts, [HOST]);
+  assert.equal(result.suggested.checkPath, '/rest/bearer/v1/me');
 });
 
 test('connect_service on next refuses a key for a sign-in server with the corrected custom, and adds nothing', async (t) => {

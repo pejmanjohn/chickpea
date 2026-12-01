@@ -100,6 +100,15 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'availableTools',
   'serverReadTools',
   'toolsTotal',
+  // U9: inspect_connection's OpenAPI digest. Its securitySchemes and operations aren't
+  // listed: the frozen listing says securitySchemes of every tool, and operations is a plain word.
+  'specUrl',
+  'specVersion',
+  'apiVersion',
+  'serverUrls',
+  'operationsTotal',
+  'methodCounts',
+  'tagCounts',
   // U4c: an MCP server's key header and prefix, and its auth on update_connection.
   'mcpKeyHeader',
   'mcpKeyPrefix',
