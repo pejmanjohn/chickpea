@@ -651,15 +651,12 @@ export const CARD_REFUSAL_TOOL_NAMES: ReadonlySet<string> = new Set(
   FIVE_ZERO_TOOL_NAMES.filter((name) => cardReceives(FIVE_ZERO_TOOLS[name])),
 );
 
-/** One schema per 5.0 tool, for request telemetry's refusal check. */
-export const FIVE_ZERO_TOOL_INPUT_SCHEMAS: Readonly<Record<string, z.ZodType>> = servedInputSchemas('next');
-
 /** The tools a surface lists, in registration order. */
 export function servedToolNames(surface: McpSurface): FiveZeroToolName[] {
   return FIVE_ZERO_TOOL_NAMES.filter((name) => servedTool(FIVE_ZERO_TOOLS[name], surface) !== undefined);
 }
 
-/** Each tool's input schema as a surface checks it. */
+/** Each tool's input schema as a surface checks it, for request telemetry's refusal check. */
 export function servedInputSchemas(surface: McpSurface): Readonly<Record<string, z.ZodType>> {
   return Object.fromEntries(servedToolNames(surface).map((name) => [name, servedTool(FIVE_ZERO_TOOLS[name], surface)!.input]));
 }

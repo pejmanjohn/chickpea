@@ -27,6 +27,9 @@ import {
   type FiveZeroTool,
   type FiveZeroToolName,
 } from '../src/management/mcp-v5/tools.ts';
+import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts';
+import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
+import type { WorkspaceManagementService } from '../src/management/service.ts';
 import { PLAYBOOK_FROZEN, type Playbook } from '../src/management/playbook/index.ts';
 import { jsonRequest } from './helpers/mcp-card-host.ts';
 
@@ -73,6 +76,34 @@ test('a frozen deployment serves next only to the Anthropic clients it names', (
     assert.equal(clientSurface(FROZEN_MCP_SURFACE, clientId), FROZEN_MCP_SURFACE, clientId);
     assert.equal(clientSurface('next', clientId), 'next', clientId);
   }
+});
+
+// Defect caught: a server built without its deployment's variable, or without its client, which the
+// captures cannot see while next and the frozen surface are the same.
+test('the server a deployment builds for a client takes its surface from the variable and the client ID', (t) => {
+  const before = process.env[MCP_SURFACE_VARIABLE];
+  t.after(() => {
+    if (before === undefined) delete process.env[MCP_SURFACE_VARIABLE];
+    else process.env[MCP_SURFACE_VARIABLE] = before;
+  });
+  delete process.env[MCP_SURFACE_VARIABLE];
+  const built = (clientId: string, input: { env?: Record<string, unknown>; surface?: McpSurface }) =>
+    (createWorkspaceManagementMcpServer({
+      principal: { clientId } as McpAuthenticatedPrincipal,
+      service: {} as WorkspaceManagementService,
+      ...input,
+    }) as unknown as { surface: McpSurface }).surface;
+  const chatgpt = 'https://chatgpt.com/oauth/client.json';
+  const claude = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
+  const frozen = { [MCP_SURFACE_VARIABLE]: 'directory-1.0' };
+  assert.equal(built(chatgpt, { env: frozen }), FROZEN_MCP_SURFACE);
+  assert.equal(built('client_registered_dynamically', { env: frozen }), FROZEN_MCP_SURFACE);
+  assert.equal(built(chatgpt, { env: { [MCP_SURFACE_VARIABLE]: 'nxt' } }), FROZEN_MCP_SURFACE, 'a typo fails closed');
+  assert.equal(built(claude, { env: frozen }), 'next');
+  assert.equal(built(chatgpt, { env: {} }), 'next');
+  assert.equal(built(chatgpt, {}), 'next');
+  assert.equal(built(chatgpt, { env: frozen, surface: 'next' }), 'next', 'a given surface wins over the variable');
+  assert.equal(built(claude, { surface: FROZEN_MCP_SURFACE }), 'next', 'and the client still decides');
 });
 
 const stubInput = z.strictObject({ name: z.string() });
