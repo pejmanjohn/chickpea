@@ -34,6 +34,30 @@ export interface EncryptedCredentialStore {
   deleteEncryptedCredentialRevision(key: string, expectedRevision: string): Promise<boolean>;
 }
 
+/** An encrypted revision a credential settings patch writes, whatever revision it replaces. */
+export interface EncryptedCredentialWrite {
+  key: string;
+  revision: string;
+  contextId: string;
+  envelope: SlackSecretEnvelope;
+}
+
+/**
+ * A settings patch that also reaches the encrypted realm. Every fence, on a
+ * setting's value or on an encrypted revision, is checked and every write is
+ * applied in one transaction, or nothing is written.
+ */
+export interface CredentialSettingsPatch extends SettingsPatch {
+  /** The revision the caller read, or `null` when it read none. */
+  expectedCredentials?: readonly { key: string; revision: string | null }[];
+  putCredentials?: readonly EncryptedCredentialWrite[];
+  deleteCredentials?: readonly string[];
+}
+
+export interface CredentialSettingsPatchStore {
+  applyCredentialSettingsPatch(patch: CredentialSettingsPatch): Promise<boolean>;
+}
+
 /** How many encrypted revisions one class of keys holds under one key ID. */
 export interface EncryptedCredentialCensusRow {
   /** The credential key's first segment: `model_provider`, `website_login`, ... */
@@ -247,36 +271,67 @@ export class SettingsStoreLogic {
   }
 
   applySettingsPatch(patch: SettingsPatch): boolean {
-    const writes = [...(patch.set ?? [])];
-    const writeKeys = new Set<string>();
-    for (const write of writes) {
-      if (writeKeys.has(write.key)) {
-        throw new Error(`Settings patch writes duplicate key: ${write.key}`);
-      }
-      writeKeys.add(write.key);
-    }
-    const deletes = [...new Set(patch.delete ?? [])];
-    for (const key of deletes) {
-      if (writeKeys.has(key)) {
-        throw new Error(`Settings patch both writes and deletes key: ${key}`);
-      }
-    }
-
+    const { writes, deletes } = settingsPatchWrites(patch);
     return this.db.transaction(() => {
-      for (const expected of [...(patch.expected ? [patch.expected] : []), ...(patch.expectedAll ?? [])]) {
-        const current = this.getSetting(expected.key) ?? null;
-        if (current !== expected.value) {
-          return false;
-        }
+      if (!this.settingsFencesHold(patch)) return false;
+      this.writeSettings(writes, deletes);
+      return true;
+    });
+  }
+
+  applyCredentialSettingsPatch(patch: CredentialSettingsPatch): boolean {
+    const { writes, deletes } = settingsPatchWrites(patch);
+    const fences = (patch.expectedCredentials ?? []).map(({ key, revision }) => ({
+      key: credentialKey(key),
+      revision: revision === null ? null : credentialRevision(revision),
+    }));
+    const puts = (patch.putCredentials ?? []).map((write) => {
+      validEnvelope(write.envelope, CREDENTIAL_PATCH_CIPHERTEXT_LENGTH);
+      return {
+        key: credentialKey(write.key),
+        revision: credentialRevision(write.revision),
+        contextId: credentialContextId(write.contextId),
+        envelope: write.envelope,
+      };
+    });
+    const putKeys = new Set<string>();
+    for (const { key } of puts) {
+      if (putKeys.has(key)) throw new Error(`Credential settings patch writes duplicate credential: ${key}`);
+      putKeys.add(key);
+    }
+    const credentialDeletes = [...new Set((patch.deleteCredentials ?? []).map(credentialKey))];
+    for (const key of credentialDeletes) {
+      if (putKeys.has(key)) throw new Error(`Credential settings patch both writes and deletes credential: ${key}`);
+    }
+    return this.db.transaction(() => {
+      for (const fence of fences) {
+        if ((this.getEncryptedCredentialRevision(fence.key)?.revision ?? null) !== fence.revision) return false;
       }
-      for (const key of deletes) {
-        this.deleteSetting(key);
+      if (!this.settingsFencesHold(patch)) return false;
+      this.writeSettings(writes, deletes);
+      for (const key of credentialDeletes) {
+        this.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key = ?', key);
       }
-      for (const { key, value } of writes) {
-        this.setSetting(key, value);
+      for (const put of puts) {
+        const current = this.getEncryptedCredentialRevision(put.key);
+        this.writeEncryptedCredentialRevision(put.key, put.revision, put.contextId, put.envelope, current?.createdAt);
       }
       return true;
     });
+  }
+
+  private settingsFencesHold(patch: SettingsPatch): boolean {
+    return [...(patch.expected ? [patch.expected] : []), ...(patch.expectedAll ?? [])]
+      .every((expected) => (this.getSetting(expected.key) ?? null) === expected.value);
+  }
+
+  private writeSettings(writes: readonly SettingWrite[], deletes: readonly string[]): void {
+    for (const key of deletes) {
+      this.deleteSetting(key);
+    }
+    for (const { key, value } of writes) {
+      this.setSetting(key, value);
+    }
   }
 
   mergeSettingStringSet(key: string, values: readonly string[]): string[] {
@@ -456,7 +511,8 @@ export class SettingsStoreLogic {
 
 /** Node backend: the target-neutral logic over `node:sqlite`, async-wrapped. */
 export interface SqliteSettingsStore
-  extends SettingsStore, EncryptedCredentialListingStore, EncryptedCredentialCensusStore, ModelCredentialStore {
+  extends SettingsStore, EncryptedCredentialListingStore, EncryptedCredentialCensusStore, ModelCredentialStore,
+    CredentialSettingsPatchStore {
   close(): void;
 }
 
@@ -467,12 +523,30 @@ export class SqliteSettingsStore {
     // binding is the conformance assertion that keeps it: a logic method that
     // stops matching SettingsStore fails typecheck here.
     const _conforms: SettingsStore & EncryptedCredentialListingStore & EncryptedCredentialCensusStore &
-      ModelCredentialStore = promisify(
+      ModelCredentialStore & CredentialSettingsPatchStore = promisify(
       new SettingsStoreLogic(db, now), {
         close: () => db.close(),
       });
     return _conforms as unknown as SqliteSettingsStore;
   }
+}
+
+function settingsPatchWrites(patch: SettingsPatch): { writes: SettingWrite[]; deletes: string[] } {
+  const writes = [...(patch.set ?? [])];
+  const writeKeys = new Set<string>();
+  for (const write of writes) {
+    if (writeKeys.has(write.key)) {
+      throw new Error(`Settings patch writes duplicate key: ${write.key}`);
+    }
+    writeKeys.add(write.key);
+  }
+  const deletes = [...new Set(patch.delete ?? [])];
+  for (const key of deletes) {
+    if (writeKeys.has(key)) {
+      throw new Error(`Settings patch both writes and deletes key: ${key}`);
+    }
+  }
+  return { writes, deletes };
 }
 
 function parseStringSet(raw: string): string[] {
@@ -556,11 +630,16 @@ export function sameEnvelope(left: SlackSecretEnvelope | undefined, right: Slack
       left.nonce === right.nonce && left.ciphertext === right.ciphertext;
 }
 
-function validEnvelope(envelope: SlackSecretEnvelope): void {
+/** A model key's envelope; a credential patch's may be larger (a connection's OAuth record). */
+const MODEL_CREDENTIAL_CIPHERTEXT_LENGTH = 32_768;
+const CREDENTIAL_PATCH_CIPHERTEXT_LENGTH = 524_288;
+
+function validEnvelope(envelope: SlackSecretEnvelope, maxCiphertext = MODEL_CREDENTIAL_CIPHERTEXT_LENGTH): void {
   if (envelope.version !== 1 || envelope.algorithm !== 'AES-GCM-256' ||
       !ENCRYPTION_KEY_ID.test(envelope.keyId) ||
       !/^[A-Za-z0-9_-]{16}$/.test(envelope.nonce) ||
-      !/^[A-Za-z0-9_-]{1,32768}$/.test(envelope.ciphertext)) {
-    throw new Error('Model credential envelope is invalid.');
+      typeof envelope.ciphertext !== 'string' || envelope.ciphertext.length > maxCiphertext ||
+      !/^[A-Za-z0-9_-]+$/.test(envelope.ciphertext)) {
+    throw new Error('Encrypted credential envelope is invalid.');
   }
 }

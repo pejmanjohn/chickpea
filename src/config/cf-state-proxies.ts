@@ -24,6 +24,8 @@ import type {
   TestRunStore,
 } from '../management/test-run-types.ts';
 import type {
+  CredentialSettingsPatch,
+  CredentialSettingsPatchStore,
   EncryptedCredentialCensusStore,
   EncryptedCredentialListingStore,
   ModelCredentialStore,
@@ -2656,7 +2658,8 @@ export class CfTurnJobsForRunner implements RunnerTurnJobsPort {
 }
 
 export class CfSettingsStore
-implements SettingsStore, EncryptedCredentialListingStore, EncryptedCredentialCensusStore, ModelCredentialStore {
+implements SettingsStore, EncryptedCredentialListingStore, EncryptedCredentialCensusStore, ModelCredentialStore,
+  CredentialSettingsPatchStore {
   constructor(private readonly stub: TagStateStubSource) {}
 
   async getSetting(key: string): Promise<string | undefined> {
@@ -2707,6 +2710,50 @@ implements SettingsStore, EncryptedCredentialListingStore, EncryptedCredentialCe
       'encryptedCredentialDelete',
       (stub) => stub.encryptedCredentialDelete(key, expectedRevision),
     );
+  }
+
+  /** A store on code from before encryptedCredentialPatch gets the patch as its own compare-and-set calls. */
+  async applyCredentialSettingsPatch(patch: CredentialSettingsPatch) {
+    return rpcVia(this.stub, 'encryptedCredentialPatch', (stub) => withStoreFallback(
+      'encryptedCredentialPatch',
+      () => stub.encryptedCredentialPatch(patch),
+      async () => ({ ok: true, value: await this.applyCredentialSettingsPatchInSteps(patch) }),
+    ));
+  }
+
+  /**
+   * Each encrypted write and delete is fenced on the revision the patch
+   * expects, so a lost race still writes nothing to that secret. Only the
+   * settings rows and the encrypted rows are no longer written as one: for
+   * the minutes a deploy holds a store on older code.
+   */
+  private async applyCredentialSettingsPatchInSteps(patch: CredentialSettingsPatch): Promise<boolean> {
+    const expected = new Map((patch.expectedCredentials ?? []).map(({ key, revision }) => [key, revision]));
+    const currentRevision = async (key: string) => expected.has(key)
+      ? expected.get(key) ?? null
+      : (await this.getEncryptedCredentialRevision(key))?.revision ?? null;
+    for (const [key, revision] of expected) {
+      if (((await this.getEncryptedCredentialRevision(key))?.revision ?? null) !== revision) return false;
+    }
+    const settings: SettingsPatch = {
+      ...(patch.expected ? { expected: patch.expected } : {}),
+      ...(patch.expectedAll?.length ? { expectedAll: patch.expectedAll } : {}),
+      ...(patch.set?.length ? { set: patch.set } : {}),
+      ...(patch.delete?.length ? { delete: patch.delete } : {}),
+    };
+    if (Object.keys(settings).length > 0 && !await this.applySettingsPatch(settings)) return false;
+    for (const put of patch.putCredentials ?? []) {
+      if (!await this.replaceEncryptedCredentialRevision({ ...put, expectedRevision: await currentRevision(put.key) })) {
+        return false;
+      }
+    }
+    for (const key of patch.deleteCredentials ?? []) {
+      const revision = await currentRevision(key);
+      if (revision !== null && !await this.deleteEncryptedCredentialRevision(key, revision) && expected.has(key)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   async readModelCredential(providerId: string) {

@@ -5,6 +5,7 @@ import { test } from 'node:test';
 
 import ts from 'typescript';
 
+import { connectionSecretCustody } from '../src/config/connection-secret-store.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import {
   resolveModelCredentialAttribution,
@@ -32,6 +33,7 @@ import { agentAvatarInstallationField } from '../src/slack/agent-presence/avatar
 import { loadCredentialKeyring } from '../src/slack/credential-keyring.ts';
 import { resolveSlackPublicUrl } from '../src/slack/credentials.ts';
 import { NodeStateDb } from '../src/state/node-state-db.ts';
+import { localSettingsPort } from '../src/state/tag-state-stores.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
 import { SqliteWorkStore } from '../src/work/store.ts';
 import { authoringProposalMetadata } from './helpers/agent-authoring.ts';
@@ -100,6 +102,7 @@ function productionStateManagement(input: {
   ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const { Probe, localSettingsStore } = new Function(
     'localGatewayAppStores',
+    'localSettingsPort',
     'createLiveWorkspaceManagementService',
     'loadCredentialKeyring',
     'resolveSlackPublicUrl',
@@ -110,6 +113,7 @@ function productionStateManagement(input: {
     `${compiled}\nreturn { Probe, localSettingsStore };`,
   )(
     () => input.appStores,
+    localSettingsPort,
     createLiveWorkspaceManagementService,
     loadCredentialKeyring,
     resolveSlackPublicUrl,
@@ -123,6 +127,7 @@ function productionStateManagement(input: {
   };
   const stores = {
     settings: input.settings,
+    connectionSecretCustody: connectionSecretCustody(input.env),
     management: { nextOutboxDueAt: () => undefined },
   };
   const probe = Object.assign(new Probe(), {
