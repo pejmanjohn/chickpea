@@ -193,14 +193,21 @@ async function fixture(options: { memberTries?: number[]; groupDm?: boolean } = 
       patch,
     }],
   });
-  /** The person's Approve click on a held change set, as the Slack host applies it: no model turn follows. */
-  const approve = async (proposalId: string, by: IdentityResolution = f.admin) => {
+  /**
+   * The person's approval of a held change set, as the Slack host applies it:
+   * an Approve click, or with `contextMode: 'thread'` a reply in the thread.
+   */
+  const approve = async (
+    proposalId: string,
+    by: IdentityResolution = f.admin,
+    contextMode: NormalizedSlackTurn['contextMode'] = 'dm_history',
+  ) => {
     turn += 1;
     const click: NormalizedSlackTurn = {
       workspaceId, channelId: conversation.channelId, threadTs: '500.1', channelType: conversation.kind,
       eventId: `Ev_SCRIBE_${turn}`, messageTs: `500.${turn + 1}`,
       text: 'Approved.', userId: by.binding.slackUserId,
-      source: 'dm_message', contextMode: 'dm_history',
+      source: 'dm_message', contextMode,
       uiResponse: { surfaceId: 'surface_approval', namespace: 'host', kind: 'approval', choice: 0 },
     };
     return executeHostSlackManagementApproval({
@@ -787,7 +794,8 @@ test('an approval that adds a connection whose key the person pasted wakes the A
       wake: { agentId: f.agent.id, slackUserId: f.admin.binding.slackUserId, conversationKind: 'im', note: '' },
       notice: 'Reply here and I’ll test the key you pasted.',
       startedBy: 'approval',
-    });
+      contextMode: 'dm_history',
+    }, 'an approval at the top of the DM wakes a turn that reads the DM, where the key was pasted');
     assert.match(wake.wake.note, /^Chickpea note, not typed by "Admin": "Admin" approved the change you proposed, and Chickpea applied it\./);
     assert.match(wake.wake.note, /- "Statusboard": they pasted its key in the message that asked for it\. Set it up now as your guide says for a pasted key/);
     for (const secretOrId of [KEY, proposalId, f.agent.id, CONNECTION.id, f.admin.binding.slackUserId]) {
@@ -808,6 +816,12 @@ test('an approval that adds a connection whose key the person pasted wakes the A
     assert.deepEqual(f.managementCalls.filter((call) => call.includes(KEY)), [], 'the key never entered a management record');
     assert.deepEqual(f.results.filter((result) => result.includes(KEY)), [], 'no result returned the key');
   } finally { f.close(); }
+
+  const inThread = await fixture();
+  try {
+    const continuation = continuationOf(await inThread.approve(await heldConnection(inThread), inThread.admin, 'thread'));
+    assert.equal(continuation.wake.contextMode, undefined, 'an approval in the thread wakes a turn that reads that thread');
+  } finally { inThread.close(); }
 
   const late = await fixture();
   try {

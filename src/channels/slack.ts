@@ -2200,7 +2200,7 @@ export async function admitSetupWake(
     messageTs,
     threadTs: request.threadTs,
     source: 'agent_mention',
-    contextMode: 'thread',
+    contextMode: request.contextMode ?? 'thread',
     ...(wake.conversationKind ? { channelType: wake.conversationKind } : {}),
     setupWake: {
       setupOperationId: request.setupOperationId,

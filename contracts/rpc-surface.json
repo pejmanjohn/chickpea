@@ -17910,6 +17910,7 @@
     "SetupWakeRequest": {
       "object": {
         "channelId": "string",
+        "contextMode?": "\"dm_history\"",
         "notice": "string",
         "setupOperationId": "string",
         "startedBy?": "\"approval\"",

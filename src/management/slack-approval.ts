@@ -620,6 +620,8 @@ async function approvalContinuation(input: {
       },
       notice: pasted.size > 0 ? TEST_PASTED_KEY : CARRY_ON,
       startedBy: 'approval',
+      // A top-level DM approval reads across the DM's roots, where the proposing message is.
+      ...(turn.contextMode === 'dm_history' ? { contextMode: 'dm_history' as const } : {}),
     },
   };
 }
