@@ -2051,6 +2051,28 @@ test('no protected-resource metadata: an MCP URL with a path finds RFC 8414 path
   }
 });
 
+// Defect caught: a server that answers every well-known path with its one
+// document (a catch-all route) stopped the search at the path-inserted
+// location, whose issuer that document doesn't name.
+test('no protected-resource metadata: a document for another issuer at the path-inserted location is skipped for the origin\'s own', async () => {
+  const settings = encryptedSettingsStore();
+  const serverUrl = `${LEGACY_ORIGIN}/mcp`;
+  const legacy = legacyOAuthServer(serverUrl, {
+    [`${LEGACY_RFC8414_ROOT}/mcp`]: legacyMetadata(LEGACY_ORIGIN),
+    [LEGACY_RFC8414_ROOT]: legacyMetadata(LEGACY_ORIGIN),
+  });
+  try {
+    await startMcpOAuthAuthorization(
+      { ref: REF, serverUrl, callbackUrl: CALLBACK_URL },
+      { settings, fetchFn: legacy.fetchFn, randomId: () => 'nonce', validateConnection: () => true },
+    );
+    assert.equal(await pendingAuthorizationServer(settings), LEGACY_ORIGIN);
+    assert.equal(legacy.gets().at(-1), LEGACY_RFC8414_ROOT);
+  } finally {
+    settings.close();
+  }
+});
+
 test('no protected-resource metadata: OpenID Connect discovery at the origin is the last place looked', async () => {
   const settings = encryptedSettingsStore();
   const serverUrl = `${LEGACY_ORIGIN}/mcp`;
@@ -2098,7 +2120,9 @@ test('no protected-resource metadata: origin metadata naming a cross-origin issu
         { ref: REF, serverUrl, callbackUrl: CALLBACK_URL },
         { settings, fetchFn: legacy.fetchFn, randomId: () => 'nonce', validateConnection: () => true },
       ),
-      (error: unknown) => error instanceof McpOAuthError && error.code === 'oauth_discovery_failed',
+      (error: unknown) => error instanceof McpOAuthError &&
+        error.code === 'oauth_discovery_failed' &&
+        /its origin no authorization server metadata of its own/.test(error.message),
     );
     assert.ok(legacy.calls.every((call) => call.startsWith(`GET ${LEGACY_ORIGIN}/`)),
       'nothing went to the other origin, and nothing was registered');
