@@ -387,24 +387,10 @@ export function keyNotSavedNotice(card: UiSurfaceRecord & { spec: KeyCardSpec })
  * The setup's notice, which the thread shows if the Agent's wake fails before
  * it replies: what Chickpea's check found, and whether the current key stays.
  */
-export function keyUnsavedNotice(
-  row: KeyRow,
-  finding: 'rejected' | 'unconfirmed' | 'pending',
-  kept = false,
-  reason?: string,
-): string {
-  const host = escapeMrkdwn(keyHost(row));
-  const found = reason ? `${escapeMrkdwn(clampDisplay(reason, MAX_REASON_CHARS))} ` : '';
-  if (finding === 'pending') {
-    return found
-      ? `${found}Chickpea saved the key for ${name(row)}, but it isn't in use until it works.`
-      : `${host} didn't accept the key for ${name(row)}. Chickpea saved it, but it isn't in use until it works.`;
-  }
-  const unsaved = found ? `${found}The key for ${name(row)} wasn't saved.`
-    : finding === 'rejected'
-      ? `${host} rejected the key for ${name(row)}, so it wasn't saved.`
-      : `${host} didn't confirm the key for ${name(row)}, so it wasn't saved.`;
-  return kept ? `${unsaved} ${CURRENT_KEY_KEPT}` : unsaved;
+export function keyUnsavedNotice(row: KeyRow, finding: 'rejected' | 'unconfirmed' | 'pending', kept: boolean, reason: string): string {
+  const found = escapeMrkdwn(clampDisplay(reason, MAX_REASON_CHARS));
+  if (finding === 'pending') return `${found} Chickpea saved the key for ${name(row)}, but it isn't in use until it works.`;
+  return `${found} The key for ${name(row)} wasn't saved.${kept ? ` ${CURRENT_KEY_KEPT}` : ''}`;
 }
 
 export interface KeyFormMetadata {
