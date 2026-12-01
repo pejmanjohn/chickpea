@@ -391,6 +391,8 @@ export async function resolveSandboxScopedRepositoryAccess(input: {
   return (input.resolve ?? resolveRepositoryAccess)(input.repositories, input.env);
 }
 
+type ActorIdentity = Parameters<typeof isActiveConnectionActor>[0]['identity'];
+
 export interface ApiConnectionResolutionDependencies {
   resolveCredential?: typeof resolveConnectorCredential;
   resolveOAuthToken?: (input: {
@@ -402,6 +404,8 @@ export interface ApiConnectionResolutionDependencies {
     settings?: SettingsStore;
     workspaceId: string;
     actorMembershipId: string;
+    /** Defaults to the deployment's identity store. */
+    identity?: ActorIdentity;
   };
   /** A ready account whose slot held no key: H1 records it, or turns the connection off. */
   reportMissingKey?: (missing: RejectedCredential) => void;
@@ -670,9 +674,9 @@ export async function resolveApiConnectionsForTurn(
       .then(({ reportMissingCredential }) => reportMissingCredential(missing, env))
       .catch(() => undefined);
   });
-  const identity = accountContext ? getIdentityStore(env) : undefined;
+  const identity = accountContext ? accountContext.identity ?? getIdentityStore(env) : undefined;
   if (accountContext && !(await isActiveConnectionActor({
-    identity: getIdentityStore(env),
+    identity: identity!,
     workspaceId: accountContext.workspaceId,
     actorMembershipId: accountContext.actorMembershipId,
   }))) return [];
@@ -734,6 +738,7 @@ export async function resolveApiConnectionsForTurn(
           try {
             credential = await resolveConnectionSecretForInvocation({
               config: accountContext.config,
+              identity: identity!,
               ...(accountContext.settings ? { settings: accountContext.settings } : {}),
               ...(env ? { env } : {}),
               workspaceId: accountContext.workspaceId,

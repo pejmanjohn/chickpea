@@ -234,8 +234,9 @@ function keySendingProblem(
         return `Connection ${id} key labels name each key in at most ${KEY_LABEL_MAX_LENGTH} characters, and are never a key.`;
       }
       if (isHeaderPart(part)) {
-        if (!HEADER_NAME_PATTERN.test(part.header) || isTransportOwnedHeader(part.header)) {
-          return `Connection ${id} has a header name that is not allowed.`;
+        if (!HEADER_NAME_PATTERN.test(part.header)) return `Connection ${id} has a header name that is not allowed.`;
+        if (isTransportOwnedHeader(part.header)) {
+          return `Connection ${id} can't send its key in ${part.header}: HTTP sets that header itself.`;
         }
         if (part.prefix !== undefined && !isHeaderValuePrefix(part.prefix)) {
           return `Connection ${id} value prefix is the text before the key, such as "Bearer ", at most ${HEADER_VALUE_PREFIX_MAX_LENGTH} characters. Keys go in the connection's setup.`;

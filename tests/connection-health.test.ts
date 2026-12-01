@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import type { AuthPrincipal } from '../src/auth/types.ts';
-import { resolveConnectionAccountSecret, saveConnectionAccountSecret } from '../src/config/connector-secrets.ts';
+import {
+  resolveConnectionAccountSecret,
+  saveConnectionAccountSecret,
+  tombstoneConnectionAccountSecret,
+} from '../src/config/connector-secrets.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import type { ConnectionAccountPolicy } from '../src/config/types.ts';
@@ -10,9 +14,11 @@ import type { ConnectionCheckOutcome } from '../src/connections/connection-check
 import {
   CONNECTION_HEALTH_ACTIONS_VARIABLE,
   CredentialRejectionMonitor,
+  KEY_MISSING_EVENT,
   KEY_REJECTED_EVENT,
   KEY_UNCONFIRMED_EVENT,
   REPLACE_KEY_NOTE,
+  confirmMissingCredential,
   confirmRejectedCredential,
   connectionHealthMode,
   demotedNote,
@@ -21,6 +27,7 @@ import {
   type ConnectionHealthDependencies,
   type ConnectionHealthMode,
   type KeyRejectedMessage,
+  type MissingKeyDependencies,
   type RejectedCredential,
 } from '../src/connections/connection-health.ts';
 import type { ConnectionReasonCode } from '../src/connections/connection-reason.ts';
@@ -550,4 +557,62 @@ test('record mode never holds the failing request and names where a key is repla
   const demoted = Promise.resolve({ kind: 'demoted' as const, label: 'Tickets', pausedSchedules: 0, asked: { kind: 'owners' as const } });
   assert.match(await noteFor(demoted, 'act', CREATOR, 1_000) ?? '', /^Tickets rejected its saved key twice/);
   assert.equal(await noteFor(Promise.resolve({ kind: 'recorded' as const }), 'act', CREATOR, 1_000), undefined);
+});
+
+function missingKey(
+  f: Awaited<ReturnType<typeof fixture>>,
+  mode: ConnectionHealthMode,
+): { dependencies: MissingKeyDependencies; events: Array<Record<string, unknown>> } {
+  const events: Array<Record<string, unknown>> = [];
+  return {
+    events,
+    dependencies: {
+      config: f.config,
+      mode,
+      now: () => 1_800_000_000_000,
+      log: (event) => events.push(event),
+      keySaved: async (account) => await resolveConnectionAccountSecret(account, undefined, f.settings) !== undefined,
+    },
+  };
+}
+
+test('a turn that finds a ready account\'s slot empty is recorded, or turns the connection off as key_missing, with nothing sent', async () => {
+  const missing = { workspaceId: WORKSPACE, agentId: AGENT, actorMembershipId: CREATOR, connectionAccountId: 'connection_tickets' };
+  const f = await fixture();
+  try {
+    await tombstoneConnectionAccountSecret(f.account.secretRefId, undefined, f.settings);
+    const recorded = missingKey(f, 'record');
+    assert.deepEqual(await confirmMissingCredential(missing, recorded.dependencies), { kind: 'recorded' });
+    assert.deepEqual(recorded.events.map(({ event, action, code }) => [event, action, code]), [[KEY_MISSING_EVENT, 'would_demote', 'key_missing']]);
+    assert.equal((await f.current()).lifecycle, 'ready', 'record mode changes nothing');
+
+    const acted = missingKey(f, 'act');
+    const outcome = await confirmMissingCredential(missing, acted.dependencies);
+    assert.equal(outcome.kind, 'demoted');
+    const demoted = await f.current();
+    assert.equal(demoted.lifecycle, 'needs_attention');
+    assert.equal(demoted.policy.kind === 'api' && demoted.policy.attention?.code, 'key_missing');
+    assert.deepEqual((await f.schedule())?.connectionPauseAccountIds, [f.account.id]);
+  } finally { f.close(); }
+
+  const saved = await fixture();
+  try {
+    assert.deepEqual(await confirmMissingCredential(missing, missingKey(saved, 'act').dependencies), { kind: 'unconfirmed' },
+      'a key saved since the turn read the slot');
+    assert.equal((await saved.current()).lifecycle, 'ready');
+  } finally { saved.close(); }
+
+  const shaped = await fixture();
+  try {
+    await tombstoneConnectionAccountSecret(shaped.account.secretRefId, undefined, shaped.settings);
+    const account = await shaped.current();
+    const { headerValuePrefix: _prefix, ...unprefixed } = POLICIES.api;
+    await shaped.config.putConnectionAccount({
+      ...account,
+      policy: { ...unprefixed, keySending: { kind: 'parts', parts: [{ label: 'Key', query: 'key' }] } },
+    }, account.revision);
+    assert.equal(sendsStaticKey((await shaped.current()).policy), false, 'a shape this build does not send');
+    assert.deepEqual(await confirmMissingCredential(missing, missingKey(shaped, 'act').dependencies), { kind: 'ignored' });
+    assert.equal((await shaped.current()).lifecycle, 'ready');
+  } finally { shaped.close(); }
 });

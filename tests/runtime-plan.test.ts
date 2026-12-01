@@ -212,6 +212,25 @@ test('runtime plans freeze approved MCP effects and keep legacy declarations rea
   assert.throws(() => parseRuntimePlanV2(invalid), /invalid tool effect/);
 });
 
+test('a connection whose key is stored in a shape this build does not send never enters a plan', () => {
+  const effectiveConnections = structuredClone(EFFECTIVE_CONNECTIONS);
+  const [server, api] = effectiveConnections;
+  for (const policy of [server!.account.policy, server!.policy]) {
+    if (policy.kind !== 'mcp') throw new Error('MCP fixture expected');
+    Object.assign(policy, { authMode: 'bearer', headerNames: [], keySending: { kind: 'server_url' } });
+  }
+  for (const policy of [api!.account.policy, api!.policy]) {
+    if (policy.kind !== 'api') throw new Error('API fixture expected');
+    delete policy.headerValuePrefix;
+    Object.assign(policy, { keySending: { kind: 'parts', parts: [{ label: 'API key', query: 'key' }] } });
+  }
+  const plan = compile({ effectiveConnections });
+  assert.deepEqual(plan.mcpConnections, []);
+  assert.deepEqual(plan.apiConnections, []);
+  const legacy = compile();
+  assert.deepEqual(legacy.apiConnections.map(({ id }) => id), ['crm']);
+});
+
 const META_HELPER = 'ads_get_ad_accounts';
 
 test("a Meta grant's restriction text names only the tools the reviewed contract lets mount", () => {
