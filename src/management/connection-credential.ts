@@ -1,4 +1,5 @@
 import { saveConnectionAccountSecret, tombstoneConnectionAccountSecret } from '../config/connector-secrets.ts';
+import { ConnectionAccountRevisionConflictError } from '../config/errors.ts';
 import { isMcpToolReviewRequired } from '../config/mcp-access.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
@@ -54,9 +55,10 @@ export async function markConnectionAccountReady(
 
 /**
  * Save a credential into its account's secret slot and mark the account
- * ready. When marking it ready fails and `retired` reports the slot no longer
- * serves the credential policy it was read with, the credential is
- * tombstoned so it cannot outlive that policy.
+ * ready. `retired` answers whether the slot stopped serving the destination
+ * the credential was checked against; the slot is written only while it
+ * answers false (saveKeyWhereChecked). When marking it ready fails and the
+ * slot was retired, the credential is tombstoned so it cannot outlive it.
  *
  * A ready account's working key is replaced only once the fenced account
  * write lands, so a write that lost a race leaves the old key in the slot.
@@ -74,10 +76,10 @@ export async function saveConnectionCredential(
   const { secretRefId } = entry.account;
   if (entry.account.lifecycle === 'ready') {
     const ready = await markConnectionAccountReady(stores, entry, options.changes ?? {}, options.surface);
-    await saveConnectionAccountSecret(secretRefId, credential, stores.platformEnv, stores.settings);
+    await saveKeyWhereChecked(stores, entry.account, credential, options.retired);
     return ready;
   }
-  await saveConnectionAccountSecret(secretRefId, credential, stores.platformEnv, stores.settings);
+  await saveKeyWhereChecked(stores, entry.account, credential, options.retired);
   try {
     return await markConnectionAccountReady(stores, entry, options.changes ?? {}, options.surface);
   } catch (error) {
@@ -85,6 +87,36 @@ export async function saveConnectionCredential(
       await tombstoneConnectionAccountSecret(secretRefId, stores.platformEnv, stores.settings);
     }
     throw error;
+  }
+}
+
+/** A key not saved because its connection now sends keys somewhere other than where it was checked. */
+export class ConnectionDestinationChangedError extends ConnectionAccountRevisionConflictError {
+  constructor(account: Pick<ConnectionAccount, 'id' | 'revision'>) {
+    super(account.id, account.revision, account.revision);
+    this.message = `Connection account ${account.id} changed where its key goes, so the key was not saved`;
+    this.name = 'ConnectionDestinationChangedError';
+  }
+}
+
+/**
+ * Writes a key into the account's slot only while `retired` answers false:
+ * the account still sends its key where this one was checked. Otherwise
+ * nothing is written. An edit that moves the destination as the key lands
+ * removes it (ConnectionAccountService.updateForAgent), and so does the read
+ * after the write here, so a late key never stays where it wasn't checked.
+ */
+export async function saveKeyWhereChecked(
+  stores: Pick<ConnectionCredentialStores, 'settings' | 'platformEnv'>,
+  account: Pick<ConnectionAccount, 'id' | 'revision' | 'secretRefId'>,
+  credential: string,
+  retired: () => Promise<boolean | undefined>,
+): Promise<void> {
+  if (await retired() !== false) throw new ConnectionDestinationChangedError(account);
+  await saveConnectionAccountSecret(account.secretRefId, credential, stores.platformEnv, stores.settings);
+  if (await retired() === true) {
+    await tombstoneConnectionAccountSecret(account.secretRefId, stores.platformEnv, stores.settings);
+    throw new ConnectionDestinationChangedError(account);
   }
 }
 

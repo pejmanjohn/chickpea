@@ -343,6 +343,8 @@ export class ConnectionAccountService {
         : !input.resetCredential ? account.lifecycle
         : nativeCredentialRequired(input.policy) ? 'pending' : 'ready',
     }, account.revision);
+    // A key checked for the old destination that landed while this edit wrote goes too (saveKeyWhereChecked).
+    if (input.resetCredential) await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings);
     if (promote && account.lifecycle !== 'ready') {
       this.captureConnectionReady(account.lifecycle, updated, binding);
       await resumeSchedulesForReadyAccount(this.dependencies.config, updated.id);

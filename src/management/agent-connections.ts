@@ -493,7 +493,7 @@ export function mcpCredentialField(policy: ConnectionAccountMcpPolicy): string {
   return policy.credentialHeaderName ? `header:${policy.credentialHeaderName}` : 'bearerToken';
 }
 
-function isNativeAccount(account: ConnectionAccount): account is NativeConnectionAccount {
+export function isNativeAccount(account: ConnectionAccount): account is NativeConnectionAccount {
   return account.policy.kind === 'mcp' || account.policy.kind === 'api';
 }
 

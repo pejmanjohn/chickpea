@@ -1,5 +1,6 @@
 import { connectionAccountOAuthRef } from '../config/api-oauth.ts';
 import { resolveConnectionAccountSecret } from '../config/connector-secrets.ts';
+import { ConnectionAccountRevisionConflictError } from '../config/errors.ts';
 import { matchesEgressPrefix } from '../config/egress.ts';
 import {
   classifyMcpError,
@@ -332,23 +333,28 @@ export async function saveManagedConnectionKey(
   if (check.kind !== 'ok') throw new ConnectionKeyRefusedError(check, undefined, ready);
   // The path that showed the key works becomes the connection's check, which every later check without a path sends.
   const checkKept = policy.checkRequest?.method === 'GET' && policy.checkRequest.path === input.path;
-  await saveConnectionCredential({
-    config: input.config,
-    settings: input.settings,
-    platformEnv: input.env,
-    productTelemetry: input.productTelemetry,
-  }, entry, credential, {
-    ...(checkKept ? {} : { changes: { policy: { ...policy, checkRequest: { method: 'GET', path: input.path } } } }),
-    surface: input.surface,
-    retired: async () => {
-      try {
-        const current = await memberApiConnection(input);
-        return !current || connectionSetupBinding(current) !== connectionSetupBinding(entry);
-      } catch {
-        return undefined;
-      }
-    },
-  });
+  try {
+    await saveConnectionCredential({
+      config: input.config,
+      settings: input.settings,
+      platformEnv: input.env,
+      productTelemetry: input.productTelemetry,
+    }, entry, credential, {
+      ...(checkKept ? {} : { changes: { policy: { ...policy, checkRequest: { method: 'GET', path: input.path } } } }),
+      surface: input.surface,
+      retired: async () => {
+        try {
+          const current = await memberApiConnection(input);
+          return !current || connectionSetupBinding(current) !== connectionSetupBinding(entry);
+        } catch {
+          return undefined;
+        }
+      },
+    });
+  } catch (error) {
+    if (error instanceof ConnectionAccountRevisionConflictError) throw new ManagementError('invalid_request', CONNECTION_CHANGED);
+    throw error;
+  }
   return check;
 }
 

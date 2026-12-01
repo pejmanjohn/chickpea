@@ -2,11 +2,11 @@
  * The one save rule for a key a person types (saveTypedKey). Its callers load
  * this module only when a key is typed, so Worker startup never pays for it.
  */
-import { saveConnectionAccountSecret, tombstoneConnectionAccountSecret } from '../config/connector-secrets.ts';
 import type { ConnectionAccount, PendingConnectionKey } from '../config/types.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
 import {
   saveConnectionCredential,
+  saveKeyWhereChecked,
   type ConnectionCredentialStores,
   type ConnectionEntry,
   type ConnectionReadySurface,
@@ -71,10 +71,6 @@ export async function saveTypedKey(
   const policy = { ...check.changes?.policy ?? account.policy, pendingKey: pendingConnectionKey(check.reason, options.now) };
   // The account first: a writer that lost the race to it never reaches the slot, and one that won leaves its key there.
   const pending = await stores.config.putConnectionAccount({ ...account, policy }, account.revision);
-  await saveConnectionAccountSecret(account.secretRefId, credential, stores.platformEnv, stores.settings);
-  // An edit that moved the key's destination in between tombstoned the slot before this key reached it.
-  if (await options.retired() === true) {
-    await tombstoneConnectionAccountSecret(account.secretRefId, stores.platformEnv, stores.settings);
-  }
+  await saveKeyWhereChecked(stores, account, credential, options.retired);
   return { kind: 'pending', account: pending, reason: check.reason };
 }
