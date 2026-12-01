@@ -117,8 +117,17 @@ export interface RoutineRevision {
   actorClass: RoutineActorClass;
   confirmationId: string | null;
   provenance: RoutineRequestProvenance | null;
+  /** Where the save was made. Absent on a control, and on a save made before saves recorded it. */
+  saveSurface?: RoutineSaveSurface;
   createdAt: number;
 }
+
+/**
+ * Where a person saved a routine: in Slack (a turn of theirs, or a retry of
+ * it), over the management MCP, or in Admin. A scheduled run reads from it
+ * whom the member named.
+ */
+export type RoutineSaveSurface = 'slack' | 'mcp' | 'admin';
 
 type RoutineRequestSourceKind = 'slack_request' | 'slack_clone';
 type RoutineAuthoritySource = 'current_request' | 'previous_revision' | 'cloned_revision';
@@ -216,6 +225,8 @@ export interface SaveRoutineInput {
   destination?: RoutineDestination;
   draft: Exclude<RoutineConfirmationDraft, { action: 'delete' }>;
   provenance?: RoutineRequestProvenanceInput | null;
+  /** Omitted, the revision records none, and its scheduled runs name nobody. */
+  saveSurface?: RoutineSaveSurface;
   idempotencyKey: string;
   /** Resolved at Slack creation time; omitted callers fail closed to unknown. */
   sourceVisibility?: SourceVisibility;
@@ -401,6 +412,12 @@ interface RoutineScheduleSignalV2 {
     speakerBotUserId?: string;
     /** The routine's timezone. */
     requesterTimezone?: string;
+    /**
+     * Serialized Slack user IDs the runs-as member named when they saved the
+     * task, which a group DM or new channel may include. Absent when no
+     * request of theirs names anyone.
+     */
+    namedPeople?: string;
   };
 }
 

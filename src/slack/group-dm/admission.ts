@@ -1,5 +1,4 @@
 import { admitNamedPeople, type NamedPeopleRefusal } from '../requested-conversations/people.ts';
-import type { RequesterTextSource } from '../requester-text-source.ts';
 
 /** A Slack group DM holds nine members: this app and eight people. */
 export const MAX_GROUP_DM_PEOPLE = 8;
@@ -12,8 +11,7 @@ export type GroupDmAdmission =
 
 export function admitGroupDmPeople(input: {
   requesterSlackUserId: string;
-  requesterText: string | undefined;
-  requesterTextSource: RequesterTextSource | undefined;
+  named: readonly string[] | undefined;
   people: readonly string[];
 }): GroupDmAdmission {
   const admission = admitNamedPeople({ ...input, maxOthers: MAX_GROUP_DM_PEOPLE - 1 });

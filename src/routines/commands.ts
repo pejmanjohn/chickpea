@@ -462,6 +462,7 @@ async function executeRoutineCommand(
         sourceRoutineId: routine.id,
         sourceRoutineVersion: routine.version,
       },
+      saveSurface: 'slack',
       sourceVisibility: destination
         ? 'private'
         : await resolveRoutineSourceVisibility(

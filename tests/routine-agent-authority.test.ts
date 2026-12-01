@@ -148,7 +148,7 @@ test('the Durable Object stores delete an Agent\'s live routines with the Agent'
   await config.ensureWorkspaceInstallation({ workspaceId: WORKSPACE, transportMode: 'direct', defaultAgentId: keeper.id });
   await config.putAgentChannelGrant({ workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id,
     status: 'active', createdByMembershipId: owner.membership.id });
-  const { routine } = await executeSlackScheduleCommand({ kind: 'save', actionKey: 'rsaction_do_delete', itemId: 'save',
+  const { routine } = await executeSlackScheduleCommand({ kind: 'save', saveSurface: 'slack', actionKey: 'rsaction_do_delete', itemId: 'save',
     workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id,
     actorUserId: owner.user.id, actorMembershipId: owner.membership.id,
     name: 'Digest', description: '', taskText: 'Summarize the Channel.',
@@ -513,10 +513,10 @@ test('Agent schedules capture one Runs as authority and safely reassign future r
       config,
       identity,
     });
-    assert.equal(
-      (await resolveRoutineAgentAuthority(routine, undefined, { config, identity })).actorSlackUserId,
-      'U_BOB',
-    );
+    const takenOver = await resolveRoutineAgentAuthority(routine, undefined, { config, identity });
+    assert.equal(takenOver.actorSlackUserId, 'U_BOB');
+    // A save's revision names its member by Chickpea user: the one a run compares to find who saved its task.
+    assert.equal(takenOver.actorUserId, bob.resolution.user.id);
 
     await connections.revoke({
       principal: ownerPrincipal,
@@ -839,7 +839,7 @@ for (const legacy of [false, true]) {
       await config.putAgentConnectionBinding({ agentId: agent.id, connectionAccountId: account.id,
         providerId: account.providerId, enabled: true, allowedCapabilities: [] });
       const dependencies = { config, routines, identity, env: undefined, schedulingAvailable: true };
-      const save = { kind: 'save' as const, actionKey: 'rsaction_fence_create', itemId: 'save',
+      const save = { kind: 'save' as const, saveSurface: 'slack' as const, actionKey: 'rsaction_fence_create', itemId: 'save',
         workspaceId: WORKSPACE, channelId: CHANNEL, agentId: agent.id,
         actorUserId: owner.user.id, actorMembershipId: owner.membership.id,
         name: 'Fence', description: '', taskText: 'Run saved work.',

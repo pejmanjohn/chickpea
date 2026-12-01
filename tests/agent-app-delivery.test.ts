@@ -95,7 +95,8 @@ import type { RoutineDefinition, RoutineRun, RoutineScheduleActionResult } from 
 import { recordDeliveredSlackAgentMessage } from '../src/slack/public-context.ts';
 import { SLACK_READ_MESSAGES, SlackReadError } from '../src/slack/reading/errors.ts';
 import { slackReadingService } from '../src/slack/reading/tools.ts';
-import { messagePrincipal, resolveSlackRunPrincipal } from '../src/slack/run-principal.ts';
+import { messagePrincipal, resolveSlackRunPrincipal, turnSpeakerSource } from '../src/slack/run-principal.ts';
+import { routineSpeakerSettingKey, serializeRoutineSpeaker } from '../src/routines/schedule-signal.ts';
 import { generatedAgentAvatarPng } from '../src/slack/agent-presence/avatar-assets.ts';
 import { AgentPresenceReconciler } from '../src/slack/agent-presence/reconciler.ts';
 import { AGENT_APP_BOT_SCOPES } from '../src/slack/scopes.ts';
@@ -1427,7 +1428,9 @@ test("a read Slack rate-limits on the app Agent's own bot is refused at once, as
 }, { history: C2_POSTS, rateLimited: appHistoryLimited }));
 
 /** A scheduled occurrence's principal, as the host sends it: no turn job to read a speaker from. */
-function scheduledPrincipal(h: Harness, agentId: string, channelId: string, speakerBotUserId?: string) {
+function scheduledPrincipal(
+  h: Harness, agentId: string, channelId: string, speakerBotUserId?: string, more: Record<string, string> = {},
+) {
   const dm = channelId.startsWith('D');
   const plan = {
     agentId, actorMembershipId: h.ownerMembershipId,
@@ -1439,7 +1442,7 @@ function scheduledPrincipal(h: Harness, agentId: string, channelId: string, spea
       routineId: 'routine_refunds', occurrenceId: 'rrun_refunds', workspaceId: TEAM, conversationId: channelId,
       destinationKind: dm ? 'direct_thread' : 'channel', ownerAgentId: agentId, ownerMembershipId: h.ownerMembershipId,
       threadTs: dm ? '1900001680.000100' : '', triggerSource: 'schedule', scheduledFor: '1900001690000',
-      actorSlackUserId: 'U1', startedAt: '1900001695000', ...(speakerBotUserId ? { speakerBotUserId } : {}),
+      actorSlackUserId: 'U1', startedAt: '1900001695000', ...(speakerBotUserId ? { speakerBotUserId } : {}), ...more,
     },
   } as DeliveredMessage, plan);
   assert.equal(principal?.origin, 'schedule');
@@ -1477,6 +1480,18 @@ test("an app Agent's scheduled run in its own DM is told canvases are not availa
   assert.deepEqual(refused, { status: 'not_read', code: 'not_in_this_conversation', message: CANVASES_NOT_IN_THIS_CONVERSATION });
   assert.deepEqual(h.calls.slice(before).filter((call) => call.method !== 'auth.test' && call.method !== 'users.info'), [],
     'nothing is asked of Slack');
+}));
+
+test("an app Agent's scheduled run in its own DM starts a group DM: its bot reads the DM, Chickpea's bot opens the group DM as the Agent", async (t) => withHarness(t, async (h) => {
+  const env = withHostedSlackApp(h.base, MAIN_APP);
+  const { plan, principal } = scheduledPrincipal(h, 'agent_support', 'D1', AGENT_BOT_USER, { namedPeople: '["U0SAM"]' });
+  const result = await startSlackGroupDm(plan, principal, env, ['U0SAM'], 'The Q3 refunds are due Friday.');
+  assert.equal(result.status, 'posted', JSON.stringify(result));
+  assert.deepEqual(h.calls.filter((call) => call.method === 'conversations.info' && call.body.get('channel') === 'D1').map((call) => call.token), [AGENT_BOT],
+    "the DM it runs in is read by the app's bot, the one in it");
+  const opened = h.calls.find((call) => call.method === 'conversations.open' && call.body.get('users')?.includes(','));
+  assert.deepEqual([opened?.token, opened?.body.get('users')], [MAIN_BOT, 'U1,U0SAM']);
+  assert.deepEqual(sender(h.calls.find((call) => call.method === 'chat.postMessage' && call.body.get('text') === 'The Q3 refunds are due Friday.')), AS_SUPPORT);
 }));
 
 // Chickpea's shared app reads once a minute per workspace, so each case below reads in a workspace of its own.
@@ -3318,9 +3333,10 @@ test("an app Agent asked in its own DM to create a Channel has Chickpea's bot cr
   assert.ok(own);
   const result = await createSlackChannel(
     { agentId: 'agent_support', actorMembershipId: h.ownerMembershipId },
-    signalOf(own, 'please make a channel for the Q3 refunds'),
+    messagePrincipal(signalOf(own, 'please make a channel for the Q3 refunds')),
     env,
     { name: 'q3-refunds', visibility: 'private', people: [], message: 'Kicking off Q3 refunds here.' },
+    false,
   );
   assert.equal(result.status, 'created', JSON.stringify(result));
   assert.deepEqual(h.calls.filter((call) => call.method === 'conversations.info' && call.body.get('channel') === 'D1').map((call) => call.token), [AGENT_BOT],
@@ -3336,7 +3352,7 @@ test("an app Agent asked in its own DM to start a group DM has Chickpea's bot op
   assert.ok(own);
   const result = await startSlackGroupDm(
     { agentId: 'agent_support', actorMembershipId: h.ownerMembershipId },
-    signalOf(own, 'please start a group DM with <@U0SAM> about the Q3 refunds'),
+    messagePrincipal(signalOf(own, 'please start a group DM with <@U0SAM> about the Q3 refunds')),
     env,
     ['U0SAM'],
     'Kicking off Q3 refunds here.',
@@ -4786,7 +4802,7 @@ async function filesGiven(h: Harness, job: PendingTurnJob): Promise<{ status: st
   const seen: string[] = [];
   const result = await createSlackAttachmentAnalysis({
     intake: { kind: 'ready', request: job.turn.text, count: fileIds.length, fileIds },
-    gateway: runAttachmentClient(env, { agentId: job.assignment.agentId, conversation: { workspaceId: TEAM } as RuntimePlanV2['conversation'] }, job.id),
+    gateway: runAttachmentClient(env, { agentId: job.assignment.agentId, conversation: { workspaceId: TEAM } as RuntimePlanV2['conversation'] }, turnSpeakerSource(job.id)),
     normalize: async (input) => {
       const normalized = await (await import('../src/slack/attachment-normalization.ts')).normalizeSlackAttachments(input);
       seen.push(...normalized.attachments.map((attachment) => JSON.stringify(attachment).includes('Boxes: 7') ? attachment.filename : 'unread'));
@@ -4869,7 +4885,7 @@ async function chartRun(h: Harness, job: PendingTurnJob, channelId: string): Pro
   const before = h.calls.length;
   let receipts: SlackArtifactReceipts = { schemaVersion: 1, receipts: [] };
   const outcome = await stageArtifactWithReceipt({
-    transport: createSlackFileTransport(await runSlackClient(env, { agentId, conversation: { workspaceId: TEAM } }, job.id)),
+    transport: createSlackFileTransport(await runSlackClient(env, { agentId, conversation: { workspaceId: TEAM } }, turnSpeakerSource(job.id))),
     artifact: { filename: 'boxes.png', bytes: new TextEncoder().encode(CHART), kind: 'chart', title: 'Boxes' },
     destination: { workspaceId: TEAM, agentId, channelId, threadTs: job.turn.messageTs },
     accumulator: createArtifactReceiptAccumulator((update) => { receipts = update(receipts); }),
@@ -4886,6 +4902,28 @@ async function chartRun(h: Harness, job: PendingTurnJob, channelId: string): Pro
 }
 
 const MADE_BY = (token: string) => [['files.getUploadURLExternal', token], ['files.upload', token], ['files.completeUploadExternal', token]];
+
+test("a scheduled run stages its files as the bot its latest attempt speaks as, not the one its envelope names", async (t) => withHarness(t, async (h) => {
+  const env = withHostedSlackApp(h.base, MAIN_APP);
+  // The first attempt spoke as Chickpea's bot; the attempt that reattached found the Agent's own bot in the Channel.
+  const { plan, principal } = scheduledPrincipal(h, 'agent_support', 'C1');
+  assert.deepEqual(principal.speaker, { kind: 'chickpea_as_agent' });
+  const stage = async () => {
+    const before = h.calls.length;
+    const outcome = await stageArtifactWithReceipt({
+      transport: createSlackFileTransport(await runSlackClient(env, plan, principal)),
+      artifact: { filename: 'boxes.png', bytes: new TextEncoder().encode(CHART), kind: 'chart', title: 'Boxes' },
+      destination: { workspaceId: TEAM, agentId: 'agent_support', channelId: 'C1' },
+      accumulator: createArtifactReceiptAccumulator(() => {}),
+      writeReceipts: () => {},
+    });
+    assert.equal(outcome.attached, true);
+    return h.calls.slice(before).filter(({ method }) => method.startsWith('files.')).map(({ method, token }) => [method, token]);
+  };
+  assert.deepEqual(await stage(), MADE_BY(MAIN_BOT));
+  await getSettingsStore(env).setSetting(routineSpeakerSettingKey(principal.runKey), serializeRoutineSpeaker({ kind: 'own_bot', botUserId: AGENT_BOT_USER }));
+  assert.deepEqual(await stage(), MADE_BY(AGENT_BOT), "staged by the Agent's own bot, which posts the result");
+}));
 
 // Mutation proof: staging with the installation's client, as before, leaves the person's DM without the chart and the
 // next run unable to read it.
@@ -4904,7 +4942,7 @@ test("a chart an Agent makes in its own app's DM is its own bot's, is in the per
   assert.equal((await h.deliver('events', appDm(next, { text: 'make the bars blue' }), { settle: true })).status, 200);
   const [follow] = await turnsOn(h, next);
   assert.ok(follow);
-  const read = await runAttachmentClient(withHostedSlackApp(h.base, MAIN_APP), { agentId: 'agent_support', conversation: { workspaceId: TEAM } }, follow.id)
+  const read = await runAttachmentClient(withHostedSlackApp(h.base, MAIN_APP), { agentId: 'agent_support', conversation: { workspaceId: TEAM } }, turnSpeakerSource(follow.id))
     .readAttachment(fileId, 1_000_000);
   assert.equal(new TextDecoder().decode(read.bytes), CHART, 'the next run reads the chart back to change it');
 }));
@@ -4933,7 +4971,7 @@ test("a run that speaks as an Agent app's bot uploads nothing once that app can 
   await setSupportApp(h, { state: 'needs_attention', at: Date.now(), startedBy: 'U1', reason: 'app_removed', resume: 'icon_set', app: { appId: AGENT_APP, clientId: '1.client' } });
   const before = h.calls.length;
   await assert.rejects(
-    runSlackClient(withHostedSlackApp(h.base, MAIN_APP), { agentId: 'agent_support', conversation: { workspaceId: TEAM } }, job.id),
+    runSlackClient(withHostedSlackApp(h.base, MAIN_APP), { agentId: 'agent_support', conversation: { workspaceId: TEAM } }, turnSpeakerSource(job.id)),
     (error: unknown) => error instanceof SlackInstallationUnavailableError && error.reasonCode === 'agent_app_unavailable',
   );
   assert.deepEqual(h.calls.slice(before).filter(({ method }) => method.startsWith('files.') || method.startsWith('chat.')), [], 'no bot uploads or posts');
@@ -4959,7 +4997,7 @@ test("a run whose stored speaker names a bot user its Agent's app no longer has 
   assert.deepEqual(tokens, [], 'no bot reads the Channel');
   const before = h.calls.length;
   await assert.rejects(
-    runSlackClient(withHostedSlackApp(h.base, MAIN_APP), { agentId: 'agent_support', conversation: { workspaceId: TEAM } }, job.id),
+    runSlackClient(withHostedSlackApp(h.base, MAIN_APP), { agentId: 'agent_support', conversation: { workspaceId: TEAM } }, turnSpeakerSource(job.id)),
     (error: unknown) => error instanceof SlackInstallationUnavailableError && error.reasonCode === 'agent_app_unavailable',
   );
   assert.deepEqual(await filesGiven(h, job), { status: 'failed', seen: [], readers: [] }, 'no bot reads the file');
@@ -4976,7 +5014,7 @@ test("a run that speaks as an Agent app's bot uploads nothing once the workspace
   await markSlackInstallationEnded(h.stores.config, TEAM, 'app_uninstalled');
   const before = h.calls.length;
   await assert.rejects(
-    runSlackClient(withHostedSlackApp(h.base, MAIN_APP), { agentId: 'agent_support', conversation: { workspaceId: TEAM } }, job.id),
+    runSlackClient(withHostedSlackApp(h.base, MAIN_APP), { agentId: 'agent_support', conversation: { workspaceId: TEAM } }, turnSpeakerSource(job.id)),
     (error: unknown) => error instanceof SlackInstallationUnavailableError && error.reasonCode === 'installation_revoked',
   );
   assert.deepEqual(h.calls.slice(before).filter(({ method }) => method.startsWith('files.') || method.startsWith('chat.')), [], 'no bot uploads or posts');

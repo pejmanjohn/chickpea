@@ -1208,8 +1208,13 @@ export function turnSlackFiles(
   speakerOf?: (turnJobId: string) => Promise<SlackSpeaker | undefined>,
 ): (installation: GatewayAttachmentClient) => GatewayAttachmentClient {
   const plan = { agentId: signal.agentId, conversation: { workspaceId: signal.workspaceId } };
-  return (installation) => ({ readAttachment: async (...read) => (await import('../slack/agent-apps/files.ts'))
-    .runAttachmentClient(env, plan, signal.turnJobId, { installation, ...(speakerOf ? { speakerOf } : {}) }).readAttachment(...read) });
+  return (installation) => ({ readAttachment: async (...read) => {
+    const [{ runAttachmentClient }, { turnSpeakerSource }] = await Promise.all([
+      import('../slack/agent-apps/files.ts'), import('../slack/run-principal.ts'),
+    ]);
+    const run = signal.turnJobId ? turnSpeakerSource(signal.turnJobId) : undefined;
+    return runAttachmentClient(env, plan, run, { installation, ...(speakerOf ? { speakerOf } : {}) }).readAttachment(...read);
+  } });
 }
 
 export async function invokeLiveSlackScheduleAction(
