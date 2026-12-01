@@ -18,7 +18,7 @@ A schedule makes an Agent post on its own, on a cadence, in a Slack Channel or i
 
 Before you save a new schedule, or change what one does, practice its task once. Say so first, and that it uses the workspace's usage like one Slack message. Call `practice_agent` with `agentId` and the task as the question, written the way it will run, such as "List invoices more than 30 days overdue in Stripe and post a summary with links." Then call `get_practice_run` with its `runToken` until it is answered or failed.
 
-A practice run posts nothing. The Agent does the reading and says what it would post. Show the person that answer as a preview of the first post, and say where the real post goes. If the run's `off` list shows the task needs something practice can't reach, such as reading Slack, say that the first real post is the check.
+A practice run posts nothing. The Agent does the reading and says what it would post. Show the person that answer as a preview of the first post, and say where the real post goes. Practice can't read Slack yet, but the scheduled run can: it reads Slack threads, channels, people, canvases and Lists as the person it runs as. Put the link of each Slack List it reads in the task. If the run's `off` list shows the task needs something practice can't reach, such as reading Slack, say that the first real post is the check for that part.
 
 If the answer is wrong or is missing data, fix the Agent or its connection first, with the task as the one test question of a test drive (`get_guide` topic `test-drive`). Save the schedule once the answer is right, or when the person says to save it as it is.
 

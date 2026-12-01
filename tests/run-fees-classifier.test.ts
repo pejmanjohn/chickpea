@@ -93,7 +93,7 @@ const FULL_PLAN: RuntimePlanV2 = {
 const ROUTINE_PLAN = compileRuntimePlanV2({
   turn: {
     workspaceId: WORKSPACE, channelId: CHANNEL, threadTs: THREAD_TS, eventId: 'E_ROUTINE', text: 'Run the saved task.',
-    userId: ACTOR, messageTs: MESSAGE_TS, source: 'app_mention', contextMode: 'thread',
+    userId: ACTOR, actorMembershipId: 'membership_fees', messageTs: MESSAGE_TS, source: 'app_mention', contextMode: 'thread',
   },
   assignment: {
     workspaceId: WORKSPACE, channelId: CHANNEL, agentId: AGENT.id, agent: AGENT, model: MODEL,
@@ -142,6 +142,13 @@ function scheduleSignal() {
       ownerAgentId: AGENT.id,
       destinationKind: 'channel',
       threadTs: '',
+      // The occurrence acts as its runs-as member, so it mounts the Slack reads a scheduled run gets.
+      routineId: 'routine_fees',
+      occurrenceId: 'rrun_fees',
+      ownerMembershipId: 'membership_fees',
+      actorSlackUserId: ACTOR,
+      scheduledFor: '1787000000000',
+      startedAt: '1787000001000',
     },
   };
 }

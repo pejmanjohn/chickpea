@@ -15,7 +15,13 @@ import {
   type RuntimePlanV2,
 } from './runtime-plan.ts';
 import { CHICKPEA_SUBMISSION_DURABILITY } from './coding-worker-task.ts';
-import { useRuntimePlanAgent } from './slack-thread.ts';
+import { resolveAgentPlatformEnv, useRuntimePlanAgent } from './slack-thread.ts';
+import {
+  scheduledSlackActivityDescriptors,
+  slackRunListToolNames,
+  useSlackRunCapabilities,
+} from './slack-run-capabilities.ts';
+import { resolveSlackRunPrincipal } from '../slack/run-principal.ts';
 import { creationPlanAgentExtension } from './cloudflare-extension.ts';
 import { RoutineModelResultSchema } from '../routines/prompt.ts';
 import { useChickpeaResponseMetadata } from '../usage/response-metadata.ts';
@@ -37,10 +43,28 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
   const data = parseRoutineExecutionInitialData(useInitialData());
   const delivery = useDelivery();
   const artifactPlan = routineArtifactPlan(data.runtimePlan, delivery);
+  // Acts as the runs-as member in the saved destination, never as a live
+  // message. A legacy routine, an occurrence admitted before the host sent
+  // its principal, and a file delivery check get none and mount no Slack tools.
+  const resolved = resolveSlackRunPrincipal(delivery, data.runtimePlan);
+  const principal = resolved?.origin === 'schedule' ? resolved : undefined;
   // One instance runs one occurrence, so its ID keys the occurrence's web reads and searches.
   const webTurn = useWebTurn(id);
   useRuntimePlanAgent(artifactPlan ?? data.runtimePlan, id, {
     artifactToolsDisabled: artifactPlan === undefined,
+    ...(principal
+      ? {
+          slackCapabilities: { slackListToolNames: slackRunListToolNames(principal.origin), workspaceManagementMounted: false },
+          additionalActivityToolDescriptors: scheduledSlackActivityDescriptors(),
+          mountBeforeTenantTools: () => {
+            useSlackRunCapabilities(data.runtimePlan, principal, {
+              resolveEnv: resolveAgentPlatformEnv,
+              pageRead: webTurn.pageRead,
+              familyGuidance: true,
+            });
+          },
+        }
+      : {}),
     // The saved task was written by a model, so none of its URLs counts as
     // typed by a person; its words still may not leave in a URL.
     web: { turn: webTurn, request: { typed: [], tokens: requestTokens(delivery.body) } },
@@ -55,6 +79,7 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
     useInstruction('This old queued occurrence has no verified file destination. Return its result as text; file delivery requires a newly scheduled occurrence.');
   }
   useChickpeaResponseMetadata(data.requestedModel);
+  useInstruction(ROUTINE_UNREAD_SOURCE_INSTRUCTION);
   useInstruction(
     'Finish by calling submit_routine_result. If an internal file-delivery check continues this response, check the files and submit the complete corrected result again. Only the latest submitted result is delivered. Ordinary assistant text and JSON are not a result.',
   );
@@ -73,6 +98,10 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
   });
   return data.runtimePlan.instructions;
 }
+
+/** A scheduled report is read without anyone checking it first, so a gap must read as a gap. */
+export const ROUTINE_UNREAD_SOURCE_INSTRUCTION =
+  'When the saved task names a source, such as a Slack List, channel, canvas, document or connected service, and you could not read it or did not read it, report that source as unknown and say why. Never report an unread source as empty, as having nothing due, or as having nothing to report.';
 
 /** Recover the saved destination from the durable host signal, including old plans. */
 export function routineArtifactPlan(

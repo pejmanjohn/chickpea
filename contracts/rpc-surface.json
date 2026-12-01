@@ -33,6 +33,10 @@
     "type UserGroupPresence": {
       "to": "a53c088fb1d3",
       "reason": "allowDm only records where the Allow message was posted; no build, base or head, reads it. A press that sends the Owner's browser to Slack posts no message, so its record has none. Both builds read such a record the same way; safe from this release."
+    },
+    "type SlackWorkspaceManagementRpcRequest": {
+      "to": "3620bb03818d",
+      "reason": "SlackManagementSignal is unchanged; it is named now because signal became a union with ScheduledSlackManagementSignal, so a base caller's signal is still accepted. A new Agent sends the scheduled identity only for discover_slack_channels from a scheduled run. A held base store serves it as a Slack actor from workspaceId, slackUserId, channelId, threadTs and agentId, which it carries, with no requester text, so the call counts as started without a person on either build. Both builds serve side by side; safe from this release."
     }
   },
   "classes": {
@@ -16675,6 +16679,7 @@
         "attributes": {
           "object": {
             "actorSlackUserId?": "string",
+            "admittedListIds?": "string",
             "conversationId": "string",
             "destinationKind": {
               "union": [
@@ -16685,8 +16690,11 @@
             "occurrenceId": "string",
             "ownerAgentId": "string",
             "ownerMembershipId": "string",
+            "requesterTimezone?": "string",
             "routineId": "string",
             "scheduledFor": "string",
+            "speakerBotUserId?": "string",
+            "startedAt?": "string",
             "threadTs": "string",
             "triggerSource": "#RoutineTriggerSource",
             "workspaceId": "string"
@@ -17730,6 +17738,22 @@
         "workspaceId": "string"
       }
     },
+    "ScheduledSlackManagementSignal": {
+      "object": {
+        "agentId": "string",
+        "channelId": "string",
+        "conversationKind": {
+          "union": [
+            "\"channel\"",
+            "\"im\""
+          ]
+        },
+        "origin": "\"schedule\"",
+        "slackUserId": "string",
+        "threadTs": "string",
+        "workspaceId": "string"
+      }
+    },
     "SemanticActivityPhase": {
       "union": [
         "\"drafting\"",
@@ -18725,6 +18749,12 @@
         "turn": "#NormalizedSlackTurn",
         "turnJobId": "string"
       }
+    },
+    "SlackManagementIdentity": {
+      "union": [
+        "#SlackManagementSignal",
+        "#ScheduledSlackManagementSignal"
+      ]
     },
     "SlackManagementSignal": {
       "object": {
@@ -21247,7 +21277,7 @@
             "\"upload_skills\""
           ]
         },
-        "signal": "#SlackManagementSignal"
+        "signal": "#SlackManagementIdentity"
       }
     },
     "SourceVisibility": {

@@ -157,6 +157,33 @@ export interface SlackManagementSignal {
   publicDocRead?: true;
 }
 
+/**
+ * A scheduled run's identity for the management tools it may call: its
+ * runs-as member and its saved destination. It names no Slack message and no
+ * turn job, and carries no requester text, so a call made with it always
+ * counts as started without a person.
+ */
+export interface ScheduledSlackManagementSignal {
+  origin: 'schedule';
+  agentId: string;
+  workspaceId: string;
+  channelId: string;
+  /** The saved thread, or '' for a run that posts a new channel message. */
+  threadTs: string;
+  conversationKind: 'channel' | 'im';
+  slackUserId: string;
+}
+
+/** Whom a management call acts for: a live Slack message's requester, or a scheduled run's member. */
+export type SlackManagementIdentity = SlackManagementSignal | ScheduledSlackManagementSignal;
+
+/** The only management tools a scheduled run mounts; the host refuses any other with its identity. */
+export const SCHEDULED_MANAGEMENT_TOOL_NAMES = ['discover_slack_channels'] as const satisfies readonly WorkspaceManagementToolName[];
+
+export function isScheduledManagementSignal(signal: SlackManagementIdentity): signal is ScheduledSlackManagementSignal {
+  return 'origin' in signal && signal.origin === 'schedule';
+}
+
 export type PlatformEnvResolver = () => Promise<PlatformEnv | undefined>;
 
 const SLACK_MANAGEMENT_TURN_GUARD_STATE = 'slack-management-turn-guard';
@@ -717,16 +744,7 @@ export function useWorkspaceManagementSlackTools(
       ));
     },
   });
-  useTool({
-    name: 'discover_slack_channels',
-    description: workspaceManagementToolDescription('discover_slack_channels'),
-    input: discoverSlackChannelsValibotSchema,
-    async run({ data }) {
-      return slackToolOutput(await invokeLiveSlackTool(
-        signal, resolvePlatformEnv, 'discover_slack_channels', data, turnGuard,
-      ));
-    },
-  });
+  useTool(createDiscoverSlackChannelsTool(signal, resolvePlatformEnv, turnGuard));
   useTool({
     name: 'test_connection',
     description: workspaceManagementToolDescription('test_connection'),
@@ -974,6 +992,24 @@ export function useWorkspaceManagementSlackTools(
   };
 }
 
+/** The channels the run's member is in, through the same management call either origin makes. */
+export function createDiscoverSlackChannelsTool(
+  signal: SlackManagementIdentity,
+  resolvePlatformEnv: PlatformEnvResolver,
+  turnGuard?: SlackManagementTurnGuard,
+) {
+  return {
+    name: 'discover_slack_channels',
+    description: workspaceManagementToolDescription('discover_slack_channels'),
+    input: discoverSlackChannelsValibotSchema,
+    async run({ data }: { data: v.InferOutput<typeof discoverSlackChannelsValibotSchema> }) {
+      return slackToolOutput(await invokeLiveSlackTool(
+        signal, resolvePlatformEnv, 'discover_slack_channels', data, turnGuard,
+      ));
+    },
+  };
+}
+
 export function createSlackChickpeaHandoff(
   signal: SlackManagementSignal,
   reason: 'cross_agent' | 'workspace_authority',
@@ -1049,7 +1085,7 @@ export function parseSlackManagementSignal(
 }
 
 export async function resolveSlackManagementActor(
-  signal: SlackManagementSignal,
+  signal: SlackManagementIdentity,
   identity: Pick<IdentityStore, 'resolveSlackIdentity'>,
 ): Promise<ManagementActorContext> {
   const resolution = await identity.resolveSlackIdentity(signal.workspaceId, signal.slackUserId);
@@ -1073,12 +1109,16 @@ export async function resolveSlackManagementActor(
 export async function invokeSlackWorkspaceManagementTool<
   TName extends WorkspaceManagementToolName,
 >(input: {
-  signal: SlackManagementSignal;
+  signal: SlackManagementIdentity;
   identity: Pick<IdentityStore, 'resolveSlackIdentity'>;
   service: WorkspaceManagementService;
   name: TName;
   args: WorkspaceManagementToolArguments[TName];
 }): Promise<WorkspaceManagementToolResult> {
+  if (isScheduledManagementSignal(input.signal) &&
+      !(SCHEDULED_MANAGEMENT_TOOL_NAMES as readonly WorkspaceManagementToolName[]).includes(input.name)) {
+    return { ok: false, error: { code: 'forbidden', message: 'A scheduled run cannot use this tool.' } };
+  }
   const result = await invokeWorkspaceManagementTool({
     service: input.service,
     resolveContext: () => resolveSlackManagementActor(input.signal, input.identity),
@@ -1113,7 +1153,7 @@ function withApprovalInstruction(
 }
 
 async function invokeLiveSlackTool<TName extends WorkspaceManagementToolName>(
-  signal: SlackManagementSignal,
+  signal: SlackManagementIdentity,
   resolvePlatformEnv: PlatformEnvResolver,
   name: TName,
   args: WorkspaceManagementToolArguments[TName],
@@ -1153,7 +1193,7 @@ async function invokeLiveSlackTool<TName extends WorkspaceManagementToolName>(
  */
 export function turnSlackFiles(
   env: PlatformEnv | undefined,
-  signal: Pick<SlackManagementSignal, 'agentId' | 'workspaceId' | 'turnJobId'>,
+  signal: Pick<SlackManagementSignal, 'agentId' | 'workspaceId'> & { turnJobId?: string },
   speakerOf?: (turnJobId: string) => Promise<SlackSpeaker | undefined>,
 ): (installation: GatewayAttachmentClient) => GatewayAttachmentClient {
   const plan = { agentId: signal.agentId, conversation: { workspaceId: signal.workspaceId } };
@@ -1236,7 +1276,7 @@ export async function invokeCloudflareSlackWorkspaceManagementTool<
   TName extends WorkspaceManagementToolName,
 >(input: {
   stub: Pick<TagStateRpc, 'workspaceManagementInvoke'>;
-  signal: SlackManagementSignal;
+  signal: SlackManagementIdentity;
   name: TName;
   args: WorkspaceManagementToolArguments[TName];
   turnGuard?: SlackManagementTurnGuard | undefined;
