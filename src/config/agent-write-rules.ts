@@ -5,7 +5,14 @@ import { validateMcpUrl } from './mcp-url.ts';
 import { hasCredentialLikeContent, hasDisallowedControlCharacter } from '../security/content-validation.ts';
 import type { SettingsStore } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
-import type { RepositoryGrant } from './types.ts';
+import type { ApiHostPaths, KeySending, RepositoryGrant } from './types.ts';
+import {
+  apiScopesOf,
+  hostPathsFitLegacyFields,
+  isHeaderPart,
+  keySendingFitsLegacyFields,
+  MAX_KEY_PARTS,
+} from '../connections/key-sending.ts';
 
 /**
  * The Agent write rules Admin and workspace management both enforce. Each
@@ -65,6 +72,9 @@ export function isTransportOwnedHeader(name: string): boolean {
 }
 /** Path-only: a query or fragment would widen credential injection to the whole path. */
 const PATH_PREFIX_PATTERN = /^\/[^\s?#]*$/;
+const QUERY_PARAMETER_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
+export const KEY_LABEL_MAX_LENGTH = 40;
+export const MAX_HOST_PATHS = 10;
 const API_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']);
 
 export const GITHUB_API_CONNECTION_ERROR =
@@ -83,8 +93,12 @@ interface SkillRuleInput {
 interface McpConnectionRuleInput {
   id: string;
   url: string;
+  authMode: 'none' | 'bearer' | 'oauth';
   headerNames: string[];
   credentialHeaderName?: string | undefined;
+  credentialValuePrefix?: string | undefined;
+  credentialOptional?: boolean | undefined;
+  keySending?: KeySending | undefined;
   guide?: string | undefined;
 }
 
@@ -101,6 +115,8 @@ interface ApiConnectionRuleInput {
   oauthScopes?: string[] | undefined;
   oauthAppType?: 'workspace-internal' | 'external' | undefined;
   identity?: object | undefined;
+  keySending?: KeySending | undefined;
+  hostPaths?: readonly ApiHostPaths[] | undefined;
   guide?: string | undefined;
 }
 
@@ -132,6 +148,8 @@ export function mcpConnectionsWriteProblem(connections: readonly McpConnectionRu
         !connection.headerNames.some((name) => name.toLowerCase() === credentialHeader)) {
       return 'credential header must be declared in headerNames';
     }
+    const keyProblem = connection.keySending && keySendingProblem(connection.id, 'mcp', connection, connection.keySending);
+    if (keyProblem) return keyProblem;
     const guideProblem = connectionGuideProblem(connection);
     if (guideProblem) return guideProblem;
   }
@@ -173,11 +191,89 @@ export function apiConnectionsShapeProblem(connections: readonly ApiConnectionRu
       : connection.oauthProvider === undefined && connection.oauthScopes === undefined &&
         connection.oauthAppType === undefined && connection.identity === undefined;
     if (!oauthPolicyValid) return 'OAuth connection policy is invalid';
+    const keyProblem = connection.keySending && keySendingProblem(connection.id, 'api', connection, connection.keySending);
+    if (keyProblem) return keyProblem;
+    const hostPathsProblem = connection.hostPaths && apiHostPathsProblem(connection, connection.hostPaths);
+    if (hostPathsProblem) return hostPathsProblem;
     const guideProblem = connectionGuideProblem(connection);
     if (guideProblem) return guideProblem;
   }
   if (!uniqueIds(connections.map(({ id }) => id))) return 'connection ids must be unique';
   return hasOverlappingConnections(connections) ? OVERLAPPING_CONNECTIONS_ERROR : undefined;
+}
+
+/**
+ * A connection's keys beyond the one its legacy fields describe: 1 to 4 typed
+ * keys, each to its own header or query parameter, or (MCP only) a server URL
+ * that holds the secret. Labels and names are policy, stored in the clear and
+ * exported, so none may hold a key. The legacy fields must say exactly what
+ * the keys stand for (connections/key-sending.ts).
+ */
+function keySendingProblem(
+  id: string,
+  lane: 'api' | 'mcp',
+  connection: Parameters<typeof keySendingFitsLegacyFields>[0],
+  keySending: KeySending,
+): string | undefined {
+  if (connection.authMode === 'oauth') return `Connection ${id} signs in, so it sends no key of its own.`;
+  if (keySending.kind === 'server_url' && lane === 'api') {
+    return `Connection ${id} can't take a server URL as its key: only an MCP server can.`;
+  }
+  if (keySending.kind === 'parts') {
+    const { parts } = keySending;
+    if (parts.length < 1 || parts.length > MAX_KEY_PARTS) return `Connection ${id} sends 1 to ${MAX_KEY_PARTS} keys.`;
+    const [only] = parts;
+    if (parts.length === 1 && only && isHeaderPart(only)) {
+      return `Connection ${id} sends one key in one header: set its header name and prefix instead of key parts.`;
+    }
+    const names = new Set<string>();
+    for (const part of parts) {
+      const label = part.label.trim();
+      if (!label || label.length > KEY_LABEL_MAX_LENGTH || hasDisallowedControlCharacter(label) ||
+          hasCredentialLikeContent(label)) {
+        return `Connection ${id} key labels name each key in at most ${KEY_LABEL_MAX_LENGTH} characters, and are never a key.`;
+      }
+      if (isHeaderPart(part)) {
+        if (!HEADER_NAME_PATTERN.test(part.header) || isTransportOwnedHeader(part.header)) {
+          return `Connection ${id} has a header name that is not allowed.`;
+        }
+        if (part.prefix !== undefined && !isHeaderValuePrefix(part.prefix)) {
+          return `Connection ${id} value prefix is the text before the key, such as "Bearer ", at most ${HEADER_VALUE_PREFIX_MAX_LENGTH} characters. Keys go in the connection's setup.`;
+        }
+      } else if (!QUERY_PARAMETER_PATTERN.test(part.query) || hasCredentialLikeContent(part.query)) {
+        return `Connection ${id} has a query parameter name that is not allowed.`;
+      }
+      const name = isHeaderPart(part) ? `the ${part.header} header` : `the ${part.query} parameter`;
+      if (names.has(name.toLowerCase())) return `Connection ${id} sends two keys in ${name}.`;
+      names.add(name.toLowerCase());
+    }
+  }
+  return keySendingFitsLegacyFields(connection, keySending)
+    ? undefined
+    : `Connection ${id} header fields must say how its keys are sent.`;
+}
+
+/** Each host with its own path prefixes: they only narrow where the key goes. */
+function apiHostPathsProblem(connection: ApiConnectionRuleInput, hostPaths: readonly ApiHostPaths[]): string | undefined {
+  const { id } = connection;
+  if (connection.authMode === 'oauth') return `Connection ${id} signs in, so its hosts take no paths of their own.`;
+  if (hostPaths.length < 1 || hostPaths.length > MAX_HOST_PATHS) {
+    return `Connection ${id} lists 1 to ${MAX_HOST_PATHS} hosts with their path prefixes.`;
+  }
+  const hosts = new Set<string>();
+  for (const { host, pathPrefixes } of hostPaths) {
+    if (isGithubAppManagedHost(host)) return GITHUB_API_CONNECTION_ERROR;
+    if (!isAllowedConnectorHost(host)) return `Connection ${id} has a host that is not allowed.`;
+    if (hosts.has(host.toLowerCase())) return `Connection ${id} lists ${host} twice.`;
+    hosts.add(host.toLowerCase());
+    if (pathPrefixes.length === 0 ||
+        !pathPrefixes.every((prefix) => PATH_PREFIX_PATTERN.test(prefix) && prefix.length <= 512)) {
+      return `Connection ${id} needs at least one path prefix for ${host}, each a path without a query or fragment; "/" is the whole host.`;
+    }
+  }
+  return hostPathsFitLegacyFields(connection, hostPaths)
+    ? undefined
+    : `Connection ${id} hosts and path prefixes must be exactly those its hosts with paths list.`;
 }
 
 type PrefixRuleInput = Pick<ApiConnectionRuleInput, 'id' | 'headerValuePrefix'>;
@@ -228,7 +324,12 @@ export function isAllowedConnectorHost(host: string): boolean {
 // so two connections that cover an overlapping URL space would inject both
 // credentials into one request, leaking one connection's secret to the other's
 // endpoint. Each connection must govern a distinct URL space.
-type ConnectionScope = { allowedHosts: readonly string[]; pathPrefixes: readonly string[]; enabled: boolean };
+type ConnectionScope = {
+  allowedHosts: readonly string[];
+  pathPrefixes: readonly string[];
+  hostPaths?: readonly ApiHostPaths[] | undefined;
+  enabled: boolean;
+};
 
 export function hasOverlappingConnections(connections: readonly ConnectionScope[]): boolean {
   return connections.some((left, index) =>
@@ -283,9 +384,12 @@ function pathPrefixesOverlap(left: readonly string[], right: readonly string[]):
   }));
 }
 
+/** Two connections overlap where any host of one shares a host and a path with the other, per `hostPaths` entry. */
 function connectionsOverlap(left: ConnectionScope, right: ConnectionScope): boolean {
   if (!left.enabled || !right.enabled) return false;
-  const rightHosts = new Set(right.allowedHosts.map((host) => host.toLowerCase()));
-  return left.allowedHosts.some((host) => rightHosts.has(host.toLowerCase())) &&
-    pathPrefixesOverlap(left.pathPrefixes, right.pathPrefixes);
+  return apiScopesOf(left).some((leftScope) => apiScopesOf(right).some((rightScope) => {
+    const rightHosts = new Set(rightScope.hosts.map((host) => host.toLowerCase()));
+    return leftScope.hosts.some((host) => rightHosts.has(host.toLowerCase())) &&
+      pathPrefixesOverlap(leftScope.pathPrefixes, rightScope.pathPrefixes);
+  }));
 }

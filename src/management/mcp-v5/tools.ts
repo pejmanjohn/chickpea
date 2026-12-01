@@ -668,16 +668,34 @@ type AgentOutput = z.output<typeof schemas.getAgentOutput>;
  * each connection. Its readTools are a person's marks only, the reads a
  * practice run started there uses (surface.ts `practiceReadMarks`).
  */
+/**
+ * A next-only custom field that says how a key is sent or where, and the
+ * frozen fields its connection would misstate: the frozen surface leaves
+ * those out rather than describe the key as one header key, or every host as
+ * taking every path prefix.
+ */
+const FROZEN_OMITS: Readonly<Record<string, readonly string[]>> = {
+  keyQueryParam: ['headerName'],
+  keyParts: ['headerName'],
+  keyFormat: [],
+  hostPaths: ['hosts', 'pathPrefixes'],
+};
+
 function frozenAgent(agent: AgentOutput): Structured {
   return {
     ...agent,
     connections: agent.connections.map(({ custom, tools, ...connection }) => {
       const kept = { ...connection } as Structured;
       if (custom) {
-        const { headerValuePrefix: _prefix, oauthScope: _scope, serverReadTools, availableTools: _available, toolsTotal: _total, ...frozen } = custom;
+        const { headerValuePrefix: _prefix, oauthScope: _scope, serverReadTools, availableTools: _available, toolsTotal: _total, ...next } = custom;
+        const frozen: Structured = { ...next };
+        for (const [field, untrue] of Object.entries(FROZEN_OMITS)) {
+          if (frozen[field] === undefined) continue;
+          for (const omitted of [field, ...untrue]) delete frozen[omitted];
+        }
         // Next names an MCP server's key header too; the frozen surface named only an API's.
-        const { headerName: _header, ...mcp } = frozen;
-        kept.custom = withPersonReads(connection.kind === 'custom_mcp' ? mcp : frozen, serverReadTools);
+        if (connection.kind === 'custom_mcp') delete frozen.headerName;
+        kept.custom = withPersonReads(frozen, serverReadTools);
       }
       if (tools) {
         const { serverReadTools, ...frozen } = tools;

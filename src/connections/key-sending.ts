@@ -1,0 +1,322 @@
+/**
+ * How a connection sends its key, and where. The legacy fields (an API's
+ * headerName and headerValuePrefix, an MCP server's authMode and credential
+ * header) stay canonical for the one key they describe. `keySending` and
+ * `hostPaths` cover what they can't, and this module is their only reader.
+ *
+ * A policy that holds either always holds their exact legacy projection too,
+ * so a reader that knows only the legacy fields stays conservative. Their keys
+ * live in the account's `.key.N` slots, which a build that predates them never
+ * reads, so it has nothing to send in a shape it doesn't understand.
+ */
+import type { ApiHostPaths, ConnectionAccountPolicy, KeyPart, KeySending } from '../config/types.ts';
+
+/** The fields of an API policy, stored or projected, that decide how and where its key goes. */
+export interface ApiKeyPolicy {
+  allowedHosts: readonly string[];
+  pathPrefixes: readonly string[];
+  headerName: string;
+  headerValuePrefix?: string | undefined;
+  authMode?: 'credential' | 'oauth' | undefined;
+  keySending?: KeySending | undefined;
+  hostPaths?: readonly ApiHostPaths[] | undefined;
+}
+
+/** The fields of an MCP policy, stored or projected, that decide how its key goes. */
+export interface McpKeyPolicy {
+  authMode: 'none' | 'bearer' | 'oauth';
+  credentialHeaderName?: string | undefined;
+  credentialValuePrefix?: string | undefined;
+  credentialOptional?: boolean | undefined;
+  keySending?: KeySending | undefined;
+}
+
+export type KeyPolicy = ApiKeyPolicy | McpKeyPolicy;
+
+export const BASIC_PREFIX = 'Basic ';
+
+/** How a connection sends its key: none, a sign-in, or a key in one of four shapes. */
+export type KeySendingView =
+  | { kind: 'none' }
+  | { kind: 'oauth' }
+  /** One key in one header, after `prefix`. An MCP bearer is Authorization with `Bearer `. */
+  | { kind: 'header'; header: string; prefix: string }
+  /** HTTP Basic: the legacy slot holds base64 of `username:password`. */
+  | { kind: 'basic' }
+  | { kind: 'parts'; parts: readonly KeyPart[] }
+  | { kind: 'server_url' };
+
+/** The slots a key lives in: `.credential`, or `.key.1` to `.key.4`. */
+export type KeySlotFamily = 'legacy' | 'v2';
+
+/** A shape only the new fields describe. Each writer PR makes one sendable. */
+export type KeyShape = 'query_key' | 'parts' | 'server_url' | 'host_paths';
+
+/** The shapes this build sends. A stored shape outside it is never mounted, checked or sent. */
+const SENDABLE_SHAPES: ReadonlySet<KeyShape> = new Set<KeyShape>();
+
+export const MAX_KEY_PARTS = 4;
+
+function isApi(policy: KeyPolicy): policy is ApiKeyPolicy {
+  return 'allowedHosts' in policy;
+}
+
+export function isHeaderPart(part: KeyPart): part is KeyPart & { header: string; prefix?: string } {
+  return 'header' in part;
+}
+
+export function keySendingOf(policy: KeyPolicy): KeySendingView {
+  if (policy.authMode === 'oauth') return { kind: 'oauth' };
+  const { keySending } = policy;
+  if (keySending) return keySending.kind === 'parts' ? { kind: 'parts', parts: keySending.parts } : { kind: 'server_url' };
+  const header = isApi(policy)
+    ? { header: policy.headerName, prefix: policy.headerValuePrefix ?? '' }
+    : policy.authMode === 'bearer'
+      ? { header: 'Authorization', prefix: 'Bearer ' }
+      : policy.credentialHeaderName === undefined
+        ? undefined
+        : { header: policy.credentialHeaderName, prefix: policy.credentialValuePrefix ?? '' };
+  if (!header) return { kind: 'none' };
+  return header.header.toLowerCase() === 'authorization' && header.prefix === BASIC_PREFIX
+    ? { kind: 'basic' }
+    : { kind: 'header', ...header };
+}
+
+/** One value a form asks for. Basic's two compose into the legacy slot; a part's goes in its own. */
+export interface KeyField {
+  id: 'key' | 'username' | 'password' | 'server_url' | `key.${number}`;
+  label: string;
+  optional?: true;
+}
+
+export function keyFieldsOf(policy: KeyPolicy): KeyField[] {
+  const view = keySendingOf(policy);
+  switch (view.kind) {
+    case 'none':
+    case 'oauth':
+      return [];
+    case 'header':
+      return [{ id: 'key', label: 'Key' }];
+    case 'basic':
+      return [{ id: 'username', label: 'Username' }, { id: 'password', label: 'Password or token', optional: true }];
+    case 'parts':
+      return view.parts.map((part, index) => ({ id: `key.${index + 1}`, label: part.label }));
+    case 'server_url':
+      return [{ id: 'server_url', label: 'Server URL' }];
+  }
+}
+
+export function keySlotFamily(policy: KeyPolicy): KeySlotFamily {
+  return policy.keySending !== undefined || (isApi(policy) && policy.hostPaths !== undefined) ? 'v2' : 'legacy';
+}
+
+/** How many `.key.N` slots a v2 policy's keys fill. */
+export function keySlotCount(policy: KeyPolicy): number {
+  return policy.keySending?.kind === 'parts' ? policy.keySending.parts.length : 1;
+}
+
+/**
+ * What kind of secret the connection holds, for the destination fence: a
+ * change of kind drops every slot. `key` is the legacy slot's one key, header
+ * or Basic; `keys:<n>` is n keys in the v2 slots.
+ */
+export function secretKindOf(policy: KeyPolicy): string {
+  const view = keySendingOf(policy);
+  if (view.kind === 'oauth' || view.kind === 'none' || view.kind === 'server_url') return view.kind;
+  return keySlotFamily(policy) === 'v2' ? `keys:${keySlotCount(policy)}` : 'key';
+}
+
+export function keyShapesOf(policy: KeyPolicy): KeyShape[] {
+  const shapes: KeyShape[] = [];
+  const { keySending } = policy;
+  if (keySending?.kind === 'server_url') shapes.push('server_url');
+  if (keySending?.kind === 'parts') shapes.push(keySending.parts.length === 1 ? 'query_key' : 'parts');
+  if (isApi(policy) && policy.hostPaths !== undefined) shapes.push('host_paths');
+  return shapes;
+}
+
+/** Whether this build sends the policy's key as it says. A legacy shape always; a new one once its writer ships. */
+export function sendableByThisBuild(policy: KeyPolicy): boolean {
+  return keyShapesOf(policy).every((shape) => SENDABLE_SHAPES.has(shape));
+}
+
+/** One host set and the path prefixes a key may go to on each of them. */
+export interface ApiScope {
+  hosts: string[];
+  pathPrefixes: string[];
+}
+
+/** Where an API key may go: each `hostPaths` entry alone, or every host with every prefix. */
+export function apiScopesOf(policy: Pick<ApiKeyPolicy, 'allowedHosts' | 'pathPrefixes' | 'hostPaths'>): ApiScope[] {
+  return policy.hostPaths
+    ? policy.hostPaths.map(({ host, pathPrefixes }) => ({ hosts: [host], pathPrefixes: [...pathPrefixes] }))
+    : [{ hosts: [...policy.allowedHosts], pathPrefixes: [...policy.pathPrefixes] }];
+}
+
+/** The legacy key fields an API's `keySending` stands for. A `server_url` has none: it is MCP only. */
+export function apiLegacyKeyFields(
+  keySending: KeySending,
+): { headerName: string; headerValuePrefix?: string } | undefined {
+  if (keySending.kind !== 'parts') return undefined;
+  const header = keySending.parts.find(isHeaderPart);
+  if (!header) return { headerName: 'Authorization' };
+  return { headerName: header.header, ...(header.prefix ? { headerValuePrefix: header.prefix } : {}) };
+}
+
+/** The legacy key fields an MCP server's `keySending` stands for: a keyed server, so older readers treat it as one. */
+export function mcpLegacyKeyFields(
+  keySending: KeySending,
+): { authMode: 'bearer'; credentialHeaderName?: string; credentialValuePrefix?: string } {
+  const header = keySending.kind === 'parts' ? keySending.parts.find(isHeaderPart) : undefined;
+  return {
+    authMode: 'bearer',
+    ...(header ? { credentialHeaderName: header.header } : {}),
+    ...(header?.prefix ? { credentialValuePrefix: header.prefix } : {}),
+  };
+}
+
+/** The hosts and path prefixes `hostPaths` stands for: its hosts, and the union of its prefixes. */
+export function hostPathsLegacyFields(hostPaths: readonly ApiHostPaths[]): { allowedHosts: string[]; pathPrefixes: string[] } {
+  return {
+    allowedHosts: unique(hostPaths.map(({ host }) => host)),
+    pathPrefixes: unique(hostPaths.flatMap(({ pathPrefixes }) => pathPrefixes)),
+  };
+}
+
+/**
+ * Whether the policy's legacy key fields are exactly what `keySending` stands
+ * for. One canonical comparison serves the store and the Agent write: header
+ * names without case, and an absent prefix equal to an empty one.
+ */
+export function keySendingFitsLegacyFields(policy: KeyPolicy, keySending: KeySending): boolean {
+  if (policy.authMode === 'oauth') return false;
+  if (isApi(policy)) {
+    const projected = apiLegacyKeyFields(keySending);
+    return projected !== undefined && canonicalApiKeyFields(policy) === canonicalApiKeyFields(projected);
+  }
+  return canonicalMcpKeyFields(policy) === canonicalMcpKeyFields(mcpLegacyKeyFields(keySending));
+}
+
+/** Whether the policy's hosts and path prefixes are exactly what `hostPaths` stands for, compared as sets. */
+export function hostPathsFitLegacyFields(
+  policy: Pick<ApiKeyPolicy, 'allowedHosts' | 'pathPrefixes' | 'authMode'>,
+  hostPaths: readonly ApiHostPaths[],
+): boolean {
+  return policy.authMode !== 'oauth' &&
+    canonicalHostFields(policy) === canonicalHostFields(hostPathsLegacyFields(hostPaths));
+}
+
+/**
+ * The policy with `keySending` and `hostPaths` dropped wherever the legacy
+ * fields no longer say what they stand for: a writer that knew only the legacy
+ * fields changed them, or the connection signs in. Every account write passes
+ * here (config/store.ts), so a stored policy never holds a new field beside
+ * legacy fields that contradict it.
+ */
+export function normalizeKeySending(policy: ConnectionAccountPolicy): ConnectionAccountPolicy {
+  if (policy.kind === 'managed') return policy;
+  const dropKeySending = policy.keySending !== undefined && !keySendingFitsLegacyFields(policy, policy.keySending);
+  const dropHostPaths = policy.kind === 'api' && policy.hostPaths !== undefined &&
+    !hostPathsFitLegacyFields(policy, policy.hostPaths);
+  if (!dropKeySending && !dropHostPaths) return policy;
+  const next = { ...policy };
+  if (dropKeySending) delete next.keySending;
+  if (dropHostPaths && next.kind === 'api') delete next.hostPaths;
+  return next;
+}
+
+/** The new fields a written connection holds. */
+export interface CarriedKeyFields {
+  keySending?: KeySending;
+  hostPaths?: ApiHostPaths[];
+}
+
+/**
+ * The new fields a written connection keeps from its stored one when the
+ * write leaves them out: each while the written legacy fields still say what
+ * it stands for, else none. A write that names a field keeps what it names.
+ */
+export function carriedKeyFields(
+  written: ApiKeyPolicy,
+  named: Pick<ApiKeyPolicy, 'keySending' | 'hostPaths'>,
+  stored: Pick<ApiKeyPolicy, 'keySending' | 'hostPaths'> | undefined,
+): CarriedKeyFields;
+export function carriedKeyFields(
+  written: McpKeyPolicy,
+  named: Pick<McpKeyPolicy, 'keySending'>,
+  stored: Pick<McpKeyPolicy, 'keySending'> | undefined,
+): Omit<CarriedKeyFields, 'hostPaths'>;
+export function carriedKeyFields(
+  written: KeyPolicy,
+  named: Pick<ApiKeyPolicy, 'keySending' | 'hostPaths'>,
+  stored: Pick<ApiKeyPolicy, 'keySending' | 'hostPaths'> | undefined,
+): CarriedKeyFields {
+  const keySending = named.keySending ??
+    (stored?.keySending && keySendingFitsLegacyFields(written, stored.keySending) ? stored.keySending : undefined);
+  const hostPaths = isApi(written)
+    ? named.hostPaths ?? (stored?.hostPaths && hostPathsFitLegacyFields(written, stored.hostPaths) ? stored.hostPaths : undefined)
+    : undefined;
+  return {
+    ...(keySending ? { keySending: copyKeySending(keySending) } : {}),
+    ...(hostPaths ? { hostPaths: copyHostPaths(hostPaths) } : {}),
+  };
+}
+
+export function copyKeySending(keySending: KeySending): KeySending {
+  return keySending.kind === 'parts' ? { kind: 'parts', parts: keySending.parts.map((part) => ({ ...part })) } : { kind: 'server_url' };
+}
+
+export function copyHostPaths(hostPaths: readonly ApiHostPaths[]): ApiHostPaths[] {
+  return hostPaths.map(({ host, pathPrefixes }) => ({ host, pathPrefixes: [...pathPrefixes] }));
+}
+
+/** `keySending` in canonical form, part order kept: part N is slot `.key.N`. */
+export function canonicalKeySending(keySending: KeySending): unknown {
+  return keySending.kind === 'server_url'
+    ? { kind: 'server_url' }
+    : {
+        kind: 'parts',
+        parts: keySending.parts.map((part) => isHeaderPart(part)
+          ? { label: part.label, header: part.header.toLowerCase(), prefix: part.prefix ?? '' }
+          : { label: part.label, query: part.query }),
+      };
+}
+
+/** `hostPaths` in canonical form: hosts without case, entries by host, prefixes as sets. */
+export function canonicalHostPaths(hostPaths: readonly ApiHostPaths[]): unknown {
+  return hostPaths
+    .map(({ host, pathPrefixes }) => ({ host: host.toLowerCase(), pathPrefixes: sortedSet(pathPrefixes) }))
+    .sort((left, right) => compare(left.host, right.host));
+}
+
+function canonicalApiKeyFields(fields: Pick<ApiKeyPolicy, 'headerName' | 'headerValuePrefix'>): string {
+  return JSON.stringify({ headerName: fields.headerName.toLowerCase(), headerValuePrefix: fields.headerValuePrefix ?? '' });
+}
+
+function canonicalMcpKeyFields(fields: Omit<McpKeyPolicy, 'keySending'>): string {
+  return JSON.stringify({
+    authMode: fields.authMode,
+    credentialHeaderName: fields.credentialHeaderName?.toLowerCase() ?? null,
+    credentialValuePrefix: fields.credentialValuePrefix ?? '',
+    credentialOptional: fields.credentialOptional === true,
+  });
+}
+
+function canonicalHostFields(fields: Pick<ApiKeyPolicy, 'allowedHosts' | 'pathPrefixes'>): string {
+  return JSON.stringify({
+    allowedHosts: sortedSet(fields.allowedHosts.map((host) => host.toLowerCase())),
+    pathPrefixes: sortedSet(fields.pathPrefixes),
+  });
+}
+
+function unique(values: readonly string[]): string[] {
+  return [...new Set(values)];
+}
+
+function sortedSet(values: readonly string[]): string[] {
+  return unique(values).sort(compare);
+}
+
+function compare(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}

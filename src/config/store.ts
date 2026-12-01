@@ -87,6 +87,8 @@ import {
   withSignInGroupPolicy,
 } from './sign-in-group.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../connections/catalog/index.ts';
+import { keySlotFamily, normalizeKeySending } from '../connections/key-sending.ts';
+import { connectionAccountSecretEnvVarName, deploymentSecretOverride } from './secret-keys.ts';
 import { NOTION_ID_PATTERN } from '../connections/notion-pages.ts';
 import { promisify } from '../state/async-facade.ts';
 import { openStateDb } from '../state/node-state-db.ts';
@@ -2065,7 +2067,7 @@ export class ConfigStoreLogic {
     submitted: ConnectionAccountInput,
     expectedRevision?: number,
   ): ConnectionAccount {
-    const input = withoutStaleAttention(submitted);
+    const input = withKeySendingItsLegacyFieldsSay(withoutStaleAttention(submitted));
     const current = this.db.get(
       'SELECT * FROM config_connection_accounts WHERE id = ?',
       input.id,
@@ -4523,6 +4525,22 @@ function requireMatchingInitialBinding(input: AgentOwnedConnectionInput): void {
   ) {
     throw new Error('Connection account and initial binding identity must match');
   }
+}
+
+/**
+ * Every account write passes here, so a stored policy never holds
+ * `keySending` or `hostPaths` beside legacy fields that no longer say what
+ * they stand for (connections/key-sending.ts). A policy whose keys live in the
+ * v2 slots is refused while the environment overrides the legacy slot: a
+ * build before those slots would send the override under the legacy fields.
+ */
+function withKeySendingItsLegacyFieldsSay(input: ConnectionAccountInput): ConnectionAccountInput {
+  const policy = normalizeKeySending(input.policy);
+  if (policy.kind !== 'managed' && keySlotFamily(policy) === 'v2' &&
+      deploymentSecretOverride(connectionAccountSecretEnvVarName(input.secretRefId), undefined) !== undefined) {
+    throw new Error(`Connection account ${input.id} has its key in the deployment environment, so it can only send one key the legacy way.`);
+  }
+  return policy === input.policy ? input : { ...input, policy };
 }
 
 /** `attention` says why an account needs attention, so no other lifecycle's write keeps it. */

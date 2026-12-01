@@ -580,6 +580,8 @@ const CONNECTED_ACCOUNT: ConnectionField = {
 const CONNECTOR_PRESET: ConnectionField = { show: 'named', label: 'Connector', widens: true };
 /** What the owning Agent is told about using the connection. */
 const CONNECTION_GUIDE: ConnectionField = { show: 'text', label: 'Guide', noun: 'guide' };
+/** Where each of a connection's keys goes: a header or a query parameter. */
+const KEY_SENDING: ConnectionField = { show: 'named', label: 'How the key is sent', widens: true };
 /**
  * The store derives the credential reference on every write, so a patch
  * cannot choose one and the preview's record drops it.
@@ -613,6 +615,7 @@ const MCP_FIELDS: ConnectionFields<McpConnectionConfig> = {
   credentialHeaderName: { show: 'named', label: 'Custom headers', widens: true },
   credentialValuePrefix: { show: 'named', label: 'Custom headers', widens: false },
   credentialOptional: { show: 'named', label: 'Authentication', widens: true },
+  keySending: KEY_SENDING,
   guide: CONNECTION_GUIDE,
   discoveredTools: BOOKKEEPING,
   toolsListed: BOOKKEEPING,
@@ -656,6 +659,8 @@ const API_FIELDS: ConnectionFields<ApiConnectionConfig> = {
   oauthScopes: { show: 'list', label: 'Scope', noun: 'scopes' },
   headerName: { show: 'value', label: 'Header name', format: 'code', widens: false, unlessNew: 'Authorization' },
   headerValuePrefix: { show: 'value', label: 'Value prefix', format: 'code', widens: false, unlessNew: 'Bearer ' },
+  keySending: KEY_SENDING,
+  hostPaths: { show: 'named', label: 'Paths per host', widens: true },
   enabled: CONNECTION_STATUS,
   identity: CONNECTED_ACCOUNT,
   guide: CONNECTION_GUIDE,
