@@ -93,7 +93,7 @@ import { deploymentServesManyInstallations } from '../config/installation-scope.
 import { sameMcpServerUrl, validateMcpUrl } from '../config/mcp-url.ts';
 import type { OAuthAuthorizationAuthority } from '../config/oauth-authorization.ts';
 import { discoverMcpConnectionIdentity } from '../config/mcp-identity.ts';
-import { classifyMcpError, McpBlockedUrlError, mcpDebugText } from '../config/mcp-errors.ts';
+import { classifyMcpError, McpBlockedUrlError, mcpDebugText, type McpErrorCode } from '../config/mcp-errors.ts';
 import { discoverMcpTools } from '../config/mcp-test.ts';
 import {
   mcpPresetKeyOptional,
@@ -3251,9 +3251,12 @@ class SetupSaveRaceError extends Error {
   }
 }
 
+/** A catalog setup's MCP discovery failure, by classifyMcpError's class. */
+type SetupMcpDiscoveryCode = 'mcp_connection_failed' | `mcp_${Exclude<McpErrorCode, 'mcp_connection_failed'>}`;
+
 /** Setup could not list an MCP server's tools. The code names the class of failure, never the server's words. */
 class SetupMcpDiscoveryError extends Error {
-  readonly code: `mcp_${string}`;
+  readonly code: SetupMcpDiscoveryCode;
 
   constructor(cause: unknown) {
     const kind = classifyMcpError(cause);
@@ -3472,11 +3475,34 @@ async function requireBrowserSetup(
     : undefined;
 }
 
+type ManagedTerminalReason = Extract<Awaited<ReturnType<typeof pollManagedAuthorizationFlow>>, { status: 'terminal' }>['reason'];
+
+/**
+ * Every code a failed setup stores, which its setup.lifecycle metric counts
+ * as its reason. management/telemetry.ts lists each one by this type, so a
+ * code added here and not there fails to compile.
+ */
+export type SetupFailureCode =
+  | ConnectionReasonCode
+  | McpOAuthError['code']
+  | ManagementError['code']
+  | SetupMcpDiscoveryCode
+  | 'setup_failed'
+  | 'target_changed'
+  | 'managed_provider_unavailable'
+  | 'validation_failed'
+  | 'invalid_state'
+  | 'managed_sign_in_mix_refused'
+  | `managed_authorization_${ManagedTerminalReason}`
+  | 'catalog_setup_required'
+  | 'authorization_cancelled'
+  | 'tool_access_review_required';
+
 async function markSetupFailure(
   setup: ManagementSetupRecord,
   c: Context,
   management: ManagementStore,
-  code: string,
+  code: SetupFailureCode,
   at: number,
 ): Promise<void> {
   const session = setupSession(c, setup.setupOperationId);
@@ -3834,6 +3860,7 @@ const STORED_FAILURE_FINDING: Readonly<Record<ConnectionReasonCode, (name: strin
   not_mcp: (name) => `${name} answered, but not as an MCP server.`,
   discovery_failed: (name) => `Chickpea connected to ${name}, but couldn't read its list of tools.`,
   tool_name_collision: (name) => `Two of ${name}'s tools have names that clash once Chickpea formats them.`,
+  mcp_protocol_too_new: (name) => `${name} speaks only a newer MCP version that Chickpea can't use yet.`,
   inconclusive: () => 'Chickpea couldn\'t confirm the key with its check.',
 };
 
@@ -3851,6 +3878,7 @@ const SETUP_FIX: Readonly<Record<Exclude<ConnectionReasonCode, 'rate_limited'>, 
   not_mcp: `Ask ${ASK_SENDER} to check that this is the service's MCP address.`,
   discovery_failed: 'Try again later. If it keeps failing, the server\'s maintainer needs to fix its tool list.',
   tool_name_collision: 'Rename one of them on the server, or ask its maintainer to.',
+  mcp_protocol_too_new: `Ask ${ASK_SENDER} whether the service has an older MCP address. Another key won't help.`,
   inconclusive: `Try again, or ask ${ASK_SENDER} to check the address.`,
 };
 
@@ -4100,7 +4128,7 @@ function digest(value: string): string {
   return createHash('sha256').update(value).digest('base64url');
 }
 
-export function safeFailureCode(error: unknown): string {
+export function safeFailureCode(error: unknown): SetupFailureCode {
   if (error instanceof SetupCheckFailedError) return error.reason.code;
   if (error instanceof SetupSaveRaceError) return 'setup_failed';
   if (error instanceof SetupMcpDiscoveryError) return error.code;

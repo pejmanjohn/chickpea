@@ -581,6 +581,14 @@ test('next\'s mcpKeyHeader and mcpKeyPrefix send an MCP key the way the server w
     version: await h.version(), idempotencyKey: 'key-like',
   });
   assert.match(errorOf(keyLike).message, /mcpKeyPrefix must be the short text before the key/);
+  // Defect caught: a prefix with a line break, which starts a header value that can't hold one.
+  for (const [prefix, id] of [['Token\r\n', 'crlf'], ['Token\n', 'lf'], ['Token\r', 'cr']] as const) {
+    const broken = await h.call('connect_service', {
+      agentId: AGENT, custom: { kind: 'mcp', name: 'Broken', url: 'https://mcp.broken.example/mcp', mcpKeyPrefix: prefix },
+      version: await h.version(), idempotencyKey: `line-break-${id}`,
+    });
+    assert.match(errorOf(broken).message, /mcpKeyPrefix must be the short text before the key/, id);
+  }
 
   // The 1.0.0 fields still refuse the prefix; only next can point at the fields that send it.
   const old = { kind: 'mcp', name: 'Fourth', url: 'https://mcp.fourth.example/mcp', headerValuePrefix: 'Token ' };

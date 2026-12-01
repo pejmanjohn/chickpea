@@ -118,6 +118,8 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'oauthClientId',
   'oauth_client',
   'oauthApp',
+  // X3: the reason code for a server that speaks only a newer MCP version.
+  'mcp_protocol_too_new',
 ];
 
 /** The first next-only name `text` mentions, if any. */

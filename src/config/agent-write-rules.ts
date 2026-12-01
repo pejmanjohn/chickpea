@@ -27,13 +27,14 @@ const HEADER_NAME_PATTERN = /^[A-Za-z0-9-]{1,128}$/;
 /**
  * A value prefix is stored as plain config and exported in recipes, so it is
  * a short scheme such as "Bearer ", never a key: a long run of token
- * characters is refused.
+ * characters is refused. It starts a header value, which can't hold a line
+ * break, so CR and LF are refused too.
  */
 export const HEADER_VALUE_PREFIX_MAX_LENGTH = 32;
 const TOKEN_LIKE_RUN = /[A-Za-z0-9_+/=.-]{16,}/;
 
 function isHeaderValuePrefix(prefix: string): boolean {
-  return prefix.length <= HEADER_VALUE_PREFIX_MAX_LENGTH && !TOKEN_LIKE_RUN.test(prefix);
+  return prefix.length <= HEADER_VALUE_PREFIX_MAX_LENGTH && !TOKEN_LIKE_RUN.test(prefix) && !/[\r\n]/.test(prefix);
 }
 
 /**

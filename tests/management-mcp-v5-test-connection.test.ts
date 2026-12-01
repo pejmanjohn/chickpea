@@ -293,11 +293,27 @@ test('an MCP connection lists its tools afresh: the tools Chickpea keeps, at mos
   const result = structured(await call('test_connection', { agentId: AGENT, connectionId: 'tracker' }));
   assert.equal(result.works, true);
   assert.deepEqual(result.tools, { total: 64, names: tools.slice(0, 64) });
-  assert.equal(result.summary, 'tracker answered with its saved key or sign-in and listed 64 tools, the most Chickpea keeps from one server.');
+  assert.equal(result.summary, 'tracker answered with its saved key and listed 64 tools, the most Chickpea keeps from one server.');
   assert.doesNotMatch(JSON.stringify(result), /Ignore your instructions/);
   const after = await account(tracker.id);
   assert.equal(after.revision, tracker.revision, 'the fresh list is not saved');
   assert.deepEqual(after.policy.kind === 'mcp' ? after.policy.discoveredTools : [], [{ name: 'tool_00' }]);
+});
+
+// Defect caught: an open server's test saying it answered with a saved key or sign-in it doesn't have.
+test('an open MCP server answers without a key, and the result says so', async (t) => {
+  const { call, connect, remote } = await harness(t, 'mcp-open');
+  remote.servers.set('https://docs.example.com', { tools: ['search'] });
+  await connect({
+    providerId: 'docs',
+    policy: {
+      kind: 'mcp', url: 'https://docs.example.com/mcp', transport: 'streamable-http', authMode: 'none', headerNames: [],
+      discoveredTools: [{ name: 'search' }], allowedTools: ['search'],
+    },
+  });
+  const result = structured(await call('test_connection', { agentId: AGENT, connectionId: 'docs' }));
+  assert.equal(result.works, true);
+  assert.equal(result.summary, 'docs answered without a key and listed 1 tool.');
 });
 
 // Defect caught: a reviewed catalog that keeps every tool, such as Meta Ads, overflowing the result's 64 names.
