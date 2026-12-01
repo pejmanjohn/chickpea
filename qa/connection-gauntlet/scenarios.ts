@@ -68,7 +68,7 @@ export interface McpScenario extends Base {
   transport: 'streamable-http' | 'sse';
   auth: McpAuth;
   /** What the row inspects beyond the connection itself. */
-  inspect?: 'drift' | 'url_secret' | 'descriptions';
+  inspect?: 'drift' | 'url_secret' | 'descriptions' | 'revoked_later';
 }
 
 export interface ApiScenario extends Base {
@@ -79,6 +79,8 @@ export interface ApiScenario extends Base {
   checkPath: string;
   methods: Array<'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'>;
   auth: ApiAuth;
+  /** What the row inspects beyond the connection itself. */
+  inspect?: 'revoked_later';
 }
 
 /**
@@ -100,6 +102,11 @@ const READ = ['GET', 'HEAD'] as const;
 const key = GAUNTLET.key;
 const connected = (why: string): Expectation => ({ outcome: 'connected', why });
 const MCP_DOOR_ONLY = { admin: { outcome: 'n/a', why: 'A management MCP compatibility row.' }, slack: { outcome: 'n/a', why: 'A management MCP compatibility row.' } } as const;
+const REVOKED_LATER: Expectation = {
+  outcome: 'connected', code: 'demoted_then_recovered', says: /stopped accepting its key/,
+  why: 'The service revokes the saved key. In record mode a turn\'s 401, confirmed by one check, is only logged; in act mode the connection turns off, its schedule pauses, one DM asks for a new key, and the new key brings both back.',
+};
+const SAVED_AT_DOOR = { admin: { outcome: 'n/a', why: 'Admin\'s door runs at engine level here and stores no connection to revoke later.' } } as const;
 
 export const SCENARIOS: Scenario[] = [
   // MCP over Streamable HTTP.
@@ -277,6 +284,26 @@ export const SCENARIOS: Scenario[] = [
     auth: { kind: 'bearer', key },
     expected: { outcome: 'refused', code: 'not_api_answer', why: 'A sign-in page is not an API answer; the person is told the check landed on a login page.' },
     today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
+  },
+
+  // A saved key the service revokes later.
+  {
+    id: 'rest-key-revoked-later', title: 'REST, bearer key revoked after it was saved', kind: 'api', prefix: '/rest/revocable/v1', checkPath: '/rest/revocable/v1/me', methods: [...READ],
+    auth: { kind: 'bearer', key }, inspect: 'revoked_later',
+    expected: REVOKED_LATER, expectedAt: SAVED_AT_DOOR,
+    today: { admin: 'n/a', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'mcp-key-revoked-later', title: 'MCP, bearer key revoked after it was saved', kind: 'mcp', path: '/mcp/revocable', transport: 'streamable-http',
+    auth: { kind: 'bearer', key }, inspect: 'revoked_later',
+    expected: REVOKED_LATER, expectedAt: SAVED_AT_DOOR,
+    today: { admin: 'n/a', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'mcp-header-key-revoked-later', title: 'MCP, x-api-key revoked after it was saved', kind: 'mcp', path: '/mcp/revocable-header', transport: 'streamable-http',
+    auth: { kind: 'header', header: 'x-api-key', key }, inspect: 'revoked_later',
+    expected: REVOKED_LATER, expectedAt: SAVED_AT_DOOR,
+    today: { admin: 'n/a', slack: 'pass', mcp: 'pass' },
   },
 
   // Management MCP 1.0.0 compatibility: sent exactly as the 1.0.0 plugin sends them.

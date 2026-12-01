@@ -304,7 +304,9 @@ export function keyRejectedMessage(input: {
 export function demotedNote(outcome: Extract<CredentialHealthOutcome, { kind: 'demoted' }>): string {
   const paused = outcome.pausedSchedules === 0
     ? ''
-    : ` and paused ${outcome.pausedSchedules} schedule${outcome.pausedSchedules === 1 ? '' : 's'} that use it`;
+    : outcome.pausedSchedules === 1
+      ? ' and paused 1 schedule that uses it'
+      : ` and paused ${outcome.pausedSchedules} schedules that use it`;
   const asked = outcome.asked;
   const who = asked.kind === 'person'
     ? asked.isActor ? 'The person you are talking to' : asked.name ? clampDisplay(asked.name, 40) : 'The person who set it up'

@@ -438,6 +438,8 @@ test('the failing turn is told who was asked to replace the key, within Flue\'s 
   assert.equal(notes[0], 'Tickets rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 2 schedules that use it. ' +
     'Dana Creator got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don\'t retry.');
   assert.match(notes[1]!, /turned it off\. The person you are talking to got a Slack DM/);
+  assert.match(demotedNote({ kind: 'demoted', label: 'Tickets', pausedSchedules: 1, asked: { kind: 'owners' } }),
+    /and paused 1 schedule that uses it\./);
   assert.match(notes[2]!, /The workspace Owners got a Slack DM/);
   assert.match(notes[3]!, /No one could be messaged/);
   for (const note of notes) assert.ok(note.length <= 300, `${note.length}: ${note}`);

@@ -15,17 +15,22 @@ import {
   REQUIRED_SCOPE,
 } from './credentials.ts';
 
-/** State that must survive between requests: the drift server's version. */
+/** State that must survive between requests: the drift server's version, and whether the revocable shapes revoked `key`. */
 export interface TargetState {
   driftVersion(): Promise<1 | 2>;
   setDriftVersion(version: 1 | 2): Promise<void>;
+  keyRevoked(): Promise<boolean>;
+  setKeyRevoked(revoked: boolean): Promise<void>;
 }
 
 export function memoryTargetState(): TargetState {
   let version: 1 | 2 = 1;
+  let revoked = false;
   return {
     driftVersion: async () => version,
     setDriftVersion: async (next) => { version = next; },
+    keyRevoked: async () => revoked,
+    setKeyRevoked: async (next) => { revoked = next; },
   };
 }
 
@@ -77,6 +82,7 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     service: 'chickpea-connection-gauntlet',
     mcp: [
       '/mcp/open', '/mcp/bearer', '/mcp/x-api-key', '/mcp/insufficient-scope', '/mcp/drift', '/mcp/injected',
+      '/mcp/revocable', '/mcp/revocable-header',
       '/mcp/url-secret/<secret>', `/mcp/url-secret-query?${QUERY_KEY_PARAM}=<secret>`, '/mcp/sse-only/sse',
       ...OAUTH_VARIANTS.map((variant) => `/mcp/oauth-${variant}`),
     ],
@@ -84,7 +90,7 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
       '/rest/bearer/v1/me', '/rest/x-api-key/v1/me', '/rest/query-key/v1/me', '/rest/basic/v1/me',
       '/rest/basic-key/v1/me', '/rest/two-headers/v1/me', '/rest/client-credentials/v1/me', '/rest/authcode/v1/me',
       '/rest/graphql', '/rest/rate-limited/v1/me', '/rest/server-error/v1/me', '/rest/error-200/v1/me',
-      '/rest/login-page/v1/me',
+      '/rest/login-page/v1/me', '/rest/revocable/v1/me',
     ],
   }));
 
@@ -107,6 +113,17 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     })));
   });
   app.all('/mcp/injected', (c) => streamable(c, INJECTED_TOOLS));
+  // `key` works until /control/revoke revokes it; `rotatedKey` always works.
+  const revocable = async (c: Context, header: 'authorization' | 'x-api-key') => {
+    const sent = header === 'authorization'
+      ? /^Bearer (.+)$/.exec(c.req.header('authorization') ?? '')?.[1]
+      : c.req.header('x-api-key');
+    return sent === GAUNTLET.rotatedKey || (sent === GAUNTLET.key && !await state.keyRevoked())
+      ? undefined
+      : unauthorized(c, 'This key was revoked or is not valid.');
+  };
+  app.all('/mcp/revocable', async (c) => await revocable(c, 'authorization') ?? streamable(c, READ_WRITE_TOOLS));
+  app.all('/mcp/revocable-header', async (c) => await revocable(c, 'x-api-key') ?? streamable(c, READ_WRITE_TOOLS));
   app.all('/mcp/url-secret/:secret', (c) => c.req.param('secret') === GAUNTLET.urlSecret
     ? streamable(c, READ_WRITE_TOOLS)
     : unauthorized(c, 'Unknown server path.'));
@@ -171,8 +188,8 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
   // its identity endpoint at <base>/me and 404 anywhere else, the bare
   // prefix included.
   const me = (c: Context, shape: string) => c.json({ id: 'gauntlet-user-1', name: 'Gauntlet Fake User', shape });
-  const rest = (base: string, shape: string, refuse: (c: Context) => Response | undefined) => {
-    const handler = (c: Context) => refuse(c) ?? (new URL(c.req.url).pathname === `${base}/me`
+  const rest = (base: string, shape: string, refuse: (c: Context) => Response | undefined | Promise<Response | undefined>) => {
+    const handler = async (c: Context) => await refuse(c) ?? (new URL(c.req.url).pathname === `${base}/me`
       ? me(c, shape)
       : c.json({ error: 'not_found', message: 'No such endpoint.' }, 404));
     app.get(base, handler);
@@ -209,6 +226,7 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
   // An SSO proxy in front of the API: every request lands on its sign-in page.
   rest('/rest/login-page/v1', 'login-page', (c) =>
     c.html('<!doctype html><html><head><title>Sign in</title></head><body><h1>Sign in to continue</h1><form method="post" action="/login"><input name="email"><input name="password" type="password"></form></body></html>'));
+  rest('/rest/revocable/v1', 'revocable', (c) => revocable(c, 'authorization'));
 
   app.post('/control/drift', async (c) => {
     if (c.req.header('x-gauntlet-control') !== GAUNTLET.controlToken) return c.text('Forbidden', 403);
@@ -218,6 +236,14 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     return c.json({ version });
   });
   app.get('/control/drift', async (c) => c.json({ version: await state.driftVersion() }));
+  app.post('/control/revoke', async (c) => {
+    if (c.req.header('x-gauntlet-control') !== GAUNTLET.controlToken) return c.text('Forbidden', 403);
+    const { revoked } = await c.req.json<{ revoked?: unknown }>().catch(() => ({ revoked: undefined }));
+    if (typeof revoked !== 'boolean') return c.text('revoked must be true or false', 400);
+    await state.setKeyRevoked(revoked);
+    return c.json({ revoked });
+  });
+  app.get('/control/revoke', async (c) => c.json({ revoked: await state.keyRevoked() }));
 
   app.notFound((c) => c.json({ error: 'not_found' }, 404));
 

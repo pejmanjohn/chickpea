@@ -71,7 +71,7 @@ Never hand-merge `baseline.md`. On a conflict, take either side and run `npm run
 
 ## Deploy the target
 
-The target deploys as a throwaway Worker with one Durable Object, which holds legacy SSE sessions and the drift version between requests.
+The target deploys as a throwaway Worker with one Durable Object, which holds legacy SSE sessions, the drift version, and whether the revocable shapes revoked their key between requests. `POST /control/drift` and `POST /control/revoke` flip them, with the control token from `target/credentials.ts`.
 
 ```sh
 npx wrangler deploy --config qa/connection-gauntlet/target/wrangler.jsonc --name <run-owned name>

@@ -38,6 +38,7 @@ import {
   type McpToolResult,
   type SetupPageResult,
 } from './harness.ts';
+import { revokedLater } from './revoked-later.ts';
 import type { ApiScenario, CompatScenario, Door, McpScenario, Outcome, Scenario } from './scenarios.ts';
 import { INJECTED_DESCRIPTION, INJECTED_MARKER } from './target/app.ts';
 import { GAUNTLET } from './target/credentials.ts';
@@ -54,6 +55,8 @@ export interface DoorContext {
   f: DoorFixture;
   /** Flip the drift server between its tool lists. */
   setDriftVersion(version: 1 | 2): Promise<void>;
+  /** Revoke, or restore, the key the revocable shapes accept. */
+  setKeyRevoked(revoked: boolean): Promise<void>;
 }
 
 const CONNECTION_ID = 'gauntlet';
@@ -67,9 +70,13 @@ export async function runDoor(door: Door, scenario: Scenario, context: DoorConte
   }
   const run = { admin: adminDoor, slack: slackDoor, mcp: mcpDoor }[door];
   const cell = await run(scenario, context);
-  return scenario.kind === 'mcp' && cell.outcome === 'connected' && scenario.inspect
-    ? inspect(door, scenario, context, cell)
-    : cell;
+  if (cell.outcome !== 'connected' || !scenario.inspect) return cell;
+  if (scenario.inspect === 'revoked_later') {
+    return door === 'admin'
+      ? { outcome: 'n/a', code: '-', sentence: 'Admin\'s door runs at engine level here and stores no connection to revoke.' }
+      : revokedLater(scenario, context, NAME);
+  }
+  return scenario.kind === 'mcp' ? inspect(door, scenario, context, cell) : cell;
 }
 
 // ---------------------------------------------------------------------------
