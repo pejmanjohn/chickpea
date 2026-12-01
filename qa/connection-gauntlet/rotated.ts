@@ -10,20 +10,15 @@
  *   alone), an MCP key through `request_setup`'s Replace key form, or, for a
  *   `rotated_in_chat` row, pasted in chat too.
  * - mcp: `reconnect_service`, then its setup link.
- * - admin: engine level, as everywhere in this runner. The connection is
- *   stored as Admin's create route stores it (an API's check is a GET of the
- *   URL its form took), then Admin's Replace key runs (src/admin/connection-key-replacement.ts).
+ * - admin: Admin's Replace key route (src/admin/routes.ts) on the connection
+ *   the Admin door created.
  */
-import { CURRENT_KEY_KEPT, replaceConnectionKey } from '../../src/admin/connection-key-replacement.ts';
 import { resolveConnectionAccountSecret } from '../../src/config/connector-secrets.ts';
-import type { ConnectionAccountPolicy } from '../../src/config/types.ts';
-import { connectionCheckUrl } from '../../src/connections/connection-check.ts';
-import { ConnectionAccountService } from '../../src/connections/store.ts';
 import { testManagedConnection } from '../../src/management/discovery.ts';
 import type { WorkspaceManagementToolResult } from '../../src/management/tool-adapter.ts';
 import type { ManagementApplyResult } from '../../src/management/types.ts';
 import type { Cell, DoorContext } from './doors.ts';
-import { AGENT_ID, TARGET_HOST, TARGET_ORIGIN, discoverOnWorkers, useSetupLink, workersGuardedFetch, type DoorFixture } from './harness.ts';
+import { AGENT_ID, useSetupLink, workersGuardedFetch, type DoorFixture } from './harness.ts';
 import type { ApiScenario, Door, McpScenario } from './scenarios.ts';
 import { GAUNTLET } from './target/credentials.ts';
 
@@ -40,7 +35,6 @@ type Rotate = (key: string) => Promise<Attempt>;
 
 export async function rotated(door: Door, scenario: McpScenario | ApiScenario, context: DoorContext, name: string): Promise<Cell> {
   const { f } = context;
-  if (door === 'admin') await storeAsAdmin(f, scenario, name);
   const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ label }) => label === name);
   if (!account) return { outcome: 'refused', code: 'no_account', sentence: 'The door said connected but stored no connection.' };
   const actor = { workspaceId: f.workspaceId, actorMembershipId: f.owner.membership.id };
@@ -158,58 +152,26 @@ function mcpReconnect(f: DoorFixture, name: string): Rotate {
 }
 
 /**
- * Admin's Replace key, as its credential route calls it. Once a check lands
- * where the API has nothing, Admin's editor asks for an address to check, and
- * the person names the read they know (assets/admin-ui/admin.js).
+ * Admin's Replace key route. Once a check lands where the API has nothing,
+ * Admin's editor asks for an address to check, and the person names the read
+ * they know (assets/admin-ui/admin.js).
  */
 function adminReplace(f: DoorFixture, accountId: string, readPath: string | undefined): Rotate {
   return async (key) => {
     const replace = async (checkPath?: string) => {
       const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === accountId)!;
-      const binding = (await f.config.listAgentConnectionBindings(AGENT_ID)).find(({ connectionAccountId }) => connectionAccountId === accountId)!;
-      return replaceConnectionKey({
-        stores: { config: f.config, settings: f.settings },
-        account, binding, credential: key, ...(checkPath ? { checkPath } : {}),
-        connectionCheck: { cloudflare: true }, discoverMcp: discoverOnWorkers,
+      return f.admin('PUT', `/admin/api/agents/${AGENT_ID}/connections/${accountId}/credential`, {
+        expectedRevision: account.revision, credential: key, ...(checkPath ? { checkPath } : {}),
       });
     };
-    const said = (result: Awaited<ReturnType<typeof replace>>) => result.replaced
-      ? '(Admin replaced it.)'
-      // As the credential route words a refusal (src/admin/routes.ts).
-      : `${result.reason.summary} ${CURRENT_KEY_KEPT}`;
+    const said = ({ status, body }: Awaited<ReturnType<typeof replace>>) => status === 200 ? '(Admin replaced it.)' : String(body.message);
     const first = await replace();
-    if (first.replaced || first.reason.code !== 'path_not_found' || !readPath) {
-      return { replaced: first.replaced, sentence: said(first) };
+    if (first.status === 200 || first.body.reason !== 'path_not_found' || !readPath) {
+      return { replaced: first.status === 200, sentence: said(first) };
     }
     const named = await replace(readPath);
-    return { replaced: named.replaced, sentence: `${said(first)} Address to check ${readPath}: ${said(named)}` };
+    return { replaced: named.status === 200, sentence: `${said(first)} Address to check ${readPath}: ${said(named)}` };
   };
-}
-
-/** The working connection as Admin's create route stores it, with `key`. */
-async function storeAsAdmin(f: DoorFixture, scenario: McpScenario | ApiScenario, name: string): Promise<void> {
-  let policy: ConnectionAccountPolicy;
-  if (scenario.kind === 'api') {
-    const api = {
-      kind: 'api' as const, allowedHosts: [TARGET_HOST], pathPrefixes: [scenario.prefix],
-      headerName: 'Authorization', headerValuePrefix: 'Bearer ', allowedMethods: ['GET', 'HEAD'], authMode: 'credential' as const,
-    };
-    // src/admin/routes.ts: a GET of the URL the form took is a custom API's check.
-    policy = { ...api, checkRequest: { method: 'GET', path: new URL(connectionCheckUrl(api)!).pathname } };
-  } else {
-    const { tools } = await discoverOnWorkers({
-      id: 'gauntlet', url: TARGET_ORIGIN + scenario.path, transport: scenario.transport,
-      headers: { authorization: `Bearer ${GAUNTLET.key}` },
-    });
-    policy = {
-      kind: 'mcp', url: TARGET_ORIGIN + scenario.path, transport: scenario.transport, authMode: 'bearer', headerNames: [],
-      discoveredTools: tools, allowedTools: tools.map((tool) => tool.name),
-    };
-  }
-  await new ConnectionAccountService({ config: f.config, settings: f.settings }).createForAgent({
-    principal: f.ownerPrincipal, agentId: AGENT_ID, workspaceId: f.workspaceId, ownerKind: 'team',
-    providerId: 'gauntlet', label: name, policy, credential: GAUNTLET.key, allowedCapabilities: [],
-  });
 }
 
 function refusalText(result: WorkspaceManagementToolResult): string {

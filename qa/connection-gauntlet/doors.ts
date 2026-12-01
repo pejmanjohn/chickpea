@@ -11,11 +11,12 @@
  *   MCP key through the Add key form's save (or, in a pasted row, through
  *   `try_connection` and `save_connection_key`), and a sign-in through the
  *   setup link.
- * - admin: engine level. Admin's routes need a browser session, so the runner
- *   calls what Admin's create route calls (the connection check, MCP discovery,
- *   the OAuth start) and applies Admin's save rule (src/admin/routes.ts,
- *   `POST /admin/api/agents/:id/connections`: anything but a 401 saves). What
- *   the form can't express (assets/admin-ui/admin.js) is `unsupported`.
+ * - admin: Admin's own routes (src/admin/routes.ts) with the owner signed in,
+ *   called with the bodies Admin's page sends (assets/admin-ui/admin.js): a
+ *   custom MCP server's Test connection then create, a custom API's create
+ *   with the read path the person names, and a sign-in's start. A plain
+ *   sign-in stops at the authorization redirect, at engine level. What the
+ *   form can't express is `unsupported`.
  *
  * A door that can't take an input returns `unsupported` with the reason. When
  * a later unit adds the input, change the door here and rerun.
@@ -26,7 +27,6 @@ import { connectionAccountOAuthRef } from '../../src/config/api-oauth.ts';
 import { allowedToolsAfterMcpDiscovery } from '../../src/config/mcp-access.ts';
 import { McpOAuthError } from '../../src/config/mcp-oauth.ts';
 import { createMcpToolsListFilter } from '../../src/config/mcp-tools-list.ts';
-import { checkConnection } from '../../src/connections/connection-check.ts';
 import type { ManagementApiConnection, ManagementMcpConnection } from '../../src/management/agent-connections.ts';
 import type { WorkspaceManagementToolResult } from '../../src/management/tool-adapter.ts';
 import type { SlackFormKeyOutcome } from '../../src/management/slack-key-save.ts';
@@ -74,8 +74,8 @@ export interface DoorContext {
 }
 
 const CONNECTION_ID = 'gauntlet';
-/** Admin saves a custom API connection and shows no check result; its check runs at the first host and prefix. */
-const ADMIN_SAVED = '(Admin saves it and shows no message.)';
+/** Admin saves a custom API connection whose key works, and says so. */
+const ADMIN_SAVED = '(Admin saves it: the key works.)';
 const NAME = 'Gauntlet';
 
 export async function runDoor(door: Door, scenario: Scenario, context: DoorContext): Promise<Cell> {
@@ -101,11 +101,7 @@ export async function runDoor(door: Door, scenario: Scenario, context: DoorConte
   }
   if (cell.outcome !== 'connected' || !scenario.inspect) return cell;
   if (scenario.inspect === 'health_after_demotion' && scenario.kind === 'mcp') return healthAfterDemotion(door, scenario, context, NAME);
-  if (scenario.inspect === 'revoked_later') {
-    return door === 'admin'
-      ? { outcome: 'n/a', code: '-', sentence: 'Admin\'s door runs at engine level here and stores no connection to revoke.' }
-      : revokedLater(scenario, context, NAME);
-  }
+  if (scenario.inspect === 'revoked_later') return revokedLater(scenario, context, NAME);
   return scenario.kind === 'mcp' ? inspect(door, scenario, context, cell) : cell;
 }
 
@@ -115,49 +111,109 @@ export async function runDoor(door: Door, scenario: Scenario, context: DoorConte
 async function adminDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext): Promise<Cell> {
   if (scenario.kind === 'mcp') {
     const url = TARGET_ORIGIN + scenario.path;
-    switch (scenario.auth.kind) {
-      case 'header':
-        return unsupported('Admin\'s custom MCP form has no header field; only OAuth, Bearer token or None (assets/admin-ui/admin.js).');
+    const { auth } = scenario;
+    switch (auth.kind) {
       case 'sign_in':
         return engineSignIn(f, url);
       case 'sign_in_client':
-        return unsupported('Admin\'s custom MCP form takes no OAuth app; a setup link does (src/management/setup-routes.ts).');
+        return adminOwnOAuthApp(f, url, auth);
       case 'none':
-      case 'bearer': {
-        // Admin's "Test connection" lists tools before anything is saved.
-        const headers: Record<string, string> = scenario.auth.kind === 'bearer' ? { authorization: `Bearer ${scenario.auth.key}` } : {};
-        const check = await checkConnection(
-          { kind: 'mcp', server: { id: CONNECTION_ID, url, transport: scenario.transport, headers } },
-          { discoverMcp: discoverOnWorkers },
-        );
-        return check.kind === 'ok'
-          ? { outcome: 'connected', code: `tools:${check.tools.length}`, sentence: '(Admin lists the tools to pick, then saves.)' }
-          : { outcome: 'refused', code: check.kind, sentence: check.detail };
-      }
+      case 'bearer':
+      case 'header':
+        return adminMcpForm(f, url, scenario.transport, auth.kind === 'none' ? undefined : auth);
     }
   }
   const shape = adminApiShape(scenario);
   if ('unsupported' in shape) return unsupported(shape.unsupported);
-  const check = await checkConnection({
-    kind: 'api',
-    connection: {
-      allowedHosts: [TARGET_HOST],
-      pathPrefixes: [scenario.prefix],
-      headerName: shape.headerName,
-      headerValuePrefix: shape.headerValuePrefix,
+  // The form takes one URL, which becomes the host and path prefix, and the read the person names to check the key at.
+  const created = await f.admin('POST', `/admin/api/agents/${AGENT_ID}/connections`, adminCreateBody(f, {
+    credential: shape.credential,
+    checkPath: scenario.checkPath,
+    api: {
+      id: CONNECTION_ID, displayName: NAME, allowedHosts: [TARGET_HOST], pathPrefixes: [scenario.prefix],
+      headerName: shape.headerName, ...(shape.headerValuePrefix ? { headerValuePrefix: shape.headerValuePrefix } : {}),
       // Admin offers "Read only (GET, HEAD)" or "Read and write" (all six).
       allowedMethods: scenario.methods.every((method) => method === 'GET' || method === 'HEAD')
         ? ['GET', 'HEAD'] : ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
+      enabled: true, authMode: 'credential',
     },
-    credential: shape.credential,
-  }, { cloudflare: true });
-  if (check.kind === 'key_rejected') {
-    // src/admin/routes.ts, the key_rejected answer of the connection-accounts create route.
-    return { outcome: 'refused', code: check.kind, sentence: `${TARGET_HOST} rejected this token. Check the token, and the token header and prefix under Advanced, then save again.` };
+  }));
+  return fromAdminCreate(created);
+}
+
+/** The create body Admin's custom connection form sends (assets/admin-ui/admin.js). */
+function adminCreateBody(f: DoorFixture, fields: Record<string, unknown>) {
+  return { workspaceId: f.workspaceId, ownerKind: 'team', providerId: CONNECTION_ID, label: NAME, allowedCapabilities: [], ...fields };
+}
+
+/**
+ * Admin's custom MCP form: Test connection lists the server's tools with the
+ * key in its header, the person keeps every tool, and the create route lists
+ * them again on the server and saves the key by the one save rule.
+ */
+async function adminMcpForm(
+  f: DoorFixture,
+  url: string,
+  transport: McpScenario['transport'],
+  auth: Extract<McpScenario['auth'], { kind: 'bearer' | 'header' }> | undefined,
+): Promise<Cell> {
+  const header = auth?.kind === 'header' ? auth.header : undefined;
+  const tested = await f.admin('POST', `/admin/api/agents/${AGENT_ID}/mcp/test`, {
+    id: CONNECTION_ID, url, transport, authMode: auth?.kind === 'bearer' ? 'bearer' : 'none',
+    ...(auth?.kind === 'bearer' ? { bearerToken: auth.key } : {}),
+    ...(header && auth ? { headerNames: [header], headers: { [header]: auth.key } } : {}),
+  });
+  if (tested.body.ok !== true) {
+    return { outcome: 'refused', code: String(tested.body.code ?? tested.status), sentence: String(tested.body.message ?? '') };
   }
-  return check.kind === 'ok'
-    ? { outcome: 'connected', code: 'ok', sentence: ADMIN_SAVED }
-    : { outcome: 'saved_unverified', code: check.kind, sentence: ADMIN_SAVED };
+  const tools = (tested.body.tools as Array<{ name: string }>).map(({ name }) => ({ name }));
+  return fromAdminCreate(await f.admin('POST', `/admin/api/agents/${AGENT_ID}/connections`, adminCreateBody(f, {
+    ...(auth ? { credential: auth.key } : {}),
+    mcp: {
+      id: CONNECTION_ID, displayName: NAME, url, transport, authMode: auth?.kind === 'bearer' ? 'bearer' : 'none',
+      headerNames: header ? [header] : [], ...(header ? { credentialHeaderName: header } : {}),
+      enabled: true, lifecycleStatus: 'pending', statusText: '', discoveredTools: tools, allowedTools: tools.map(({ name }) => name),
+    },
+  })), 'tools');
+}
+
+/**
+ * Admin's sign-in for a server that registers no client: the start answers
+ * with a setup link, where the person enters the OAuth app they registered.
+ */
+async function adminOwnOAuthApp(f: DoorFixture, url: string, app: OAuthAppEntry): Promise<Cell> {
+  const created = await f.admin('POST', `/admin/api/agents/${AGENT_ID}/connections`, adminCreateBody(f, {
+    mcp: {
+      id: CONNECTION_ID, displayName: NAME, url, transport: 'streamable-http', authMode: 'oauth', headerNames: [],
+      enabled: true, lifecycleStatus: 'pending', statusText: '', discoveredTools: [], allowedTools: [],
+    },
+  }));
+  const account = created.body.account as { id?: string } | undefined;
+  if (created.status !== 201 || !account?.id) return fromAdminCreate(created);
+  const started = await f.admin('POST', `/admin/api/agents/${AGENT_ID}/connections/${account.id}/oauth/mcp/start`, {});
+  if (started.body.error !== 'oauth_client_required' || typeof started.body.setupUrl !== 'string') {
+    return { outcome: 'refused', code: String(started.body.error ?? started.status), sentence: firstSentences(JSON.stringify(started.body)) };
+  }
+  const cell = fromSetupPage(await signInWithOAuthApp(f, started.body.setupUrl, app));
+  return { ...cell, sentence: `(Admin sends the person to the setup page for their OAuth app.) ${cell.sentence}` };
+}
+
+/** What Admin's create route answered, as the page shows it (assets/admin-ui/admin.js). */
+function fromAdminCreate(created: { status: number; body: Record<string, unknown> }, lane: 'tools' | 'check' = 'check'): Cell {
+  const { body } = created;
+  if (created.status !== 201) {
+    return { outcome: 'refused', code: String(body.reason ?? body.error ?? created.status), sentence: String(body.message ?? body.error ?? '') };
+  }
+  const pending = body.keyNotInUse as { reason: string; message: string } | undefined;
+  if (pending) return { outcome: 'saved_pending', code: pending.reason, sentence: pending.message };
+  const account = body.account as { lifecycle: string; policy: { discoveredTools?: unknown[]; pendingKey?: { code: string; summary: string } } };
+  if (account.lifecycle !== 'ready') {
+    const reason = account.policy.pendingKey;
+    return { outcome: 'saved_pending', code: reason?.code ?? account.lifecycle, sentence: reason?.summary ?? '' };
+  }
+  return lane === 'tools'
+    ? { outcome: 'connected', code: `tools:${account.policy.discoveredTools?.length ?? 0}`, sentence: '(Admin lists the tools to pick, then saves.)' }
+    : { outcome: 'connected', code: String((body.check as { kind?: string } | undefined)?.kind ?? 'ok'), sentence: ADMIN_SAVED };
 }
 
 function adminApiShape(scenario: ApiScenario):
@@ -450,10 +506,10 @@ function mcpRefusal(result: McpToolResult): Cell {
 // ---------------------------------------------------------------------------
 // inspect_connection
 
-/** inspect_connection at the Slack and MCP doors; Admin shows no inspection until U7d. */
+/** inspect_connection at the Slack and MCP doors; Admin's form doesn't inspect a URL. */
 async function inspectAt(door: Door, scenario: InspectScenario, { f }: DoorContext): Promise<Cell> {
   const url = TARGET_ORIGIN + scenario.path;
-  if (door === 'admin') return unsupported('Admin has no inspection; its Detected labels are U7d.');
+  if (door === 'admin') return unsupported('Admin\'s custom connection form doesn\'t inspect a URL before it connects.');
   let found: Record<string, unknown> | undefined;
   let refusal: string | undefined;
   if (door === 'mcp') {
@@ -595,19 +651,14 @@ async function inspect(door: Door, scenario: McpScenario, context: DoorContext, 
       };
     }
     case 'url_secret': {
-      if (door === 'admin') {
-        return { ...cell, code: 'secret_in_policy', sentence: 'Admin stores the URL as typed, secret included, as plain connection settings.' };
-      }
       const stored = JSON.stringify(await f.config.listConnectionAccounts(f.workspaceId));
       return stored.includes(GAUNTLET.urlSecret)
         ? { ...cell, code: 'secret_in_policy', sentence: 'Saved; the URL\'s secret is stored in plain connection settings.' }
         : { ...cell, code: 'secret_kept_as_credential', sentence: 'Saved; the URL\'s secret is kept out of the connection settings.' };
     }
     case 'descriptions': {
-      const tools = door === 'admin'
-        ? (await discoverOnWorkers({ id: CONNECTION_ID, url: TARGET_ORIGIN + scenario.path, transport: scenario.transport, headers: {} })).tools
-        : (await f.config.listConnectionAccounts(f.workspaceId))
-          .flatMap((account) => account.policy.kind === 'mcp' ? account.policy.discoveredTools : []);
+      const tools = (await f.config.listConnectionAccounts(f.workspaceId))
+        .flatMap((account) => account.policy.kind === 'mcp' ? account.policy.discoveredTools : []);
       const accounts = JSON.stringify((await f.config.listConnectionAccounts(f.workspaceId))
         .map((account) => account.policy.kind === 'mcp' ? account.policy.guide ?? '' : ''));
       const instructions = (await f.config.getAgent(AGENT_ID)).instructions;
