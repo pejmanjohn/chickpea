@@ -51,6 +51,7 @@ const MCP_TASKS = {
 async function keyedAgent(
   stores: Pick<Stores, 'identity' | 'config' | 'settings' | 'management'>,
   host: string | typeof MCP_TASKS,
+  checkRequest?: { method: 'GET'; path: string },
 ) {
   const owner = (await stores.identity.resolveSlackIdentity('T1', 'U1'))!;
   const agent = await stores.config.createAgent({
@@ -75,6 +76,7 @@ async function keyedAgent(
     policy: typeof host === 'string' ? {
       kind: 'api', allowedHosts: [host], pathPrefixes: ['/v1'], headerName: 'Authorization',
       headerValuePrefix: 'Bearer ', allowedMethods: ['GET'], authMode: 'credential',
+      ...(checkRequest ? { checkRequest } : {}),
     } : { ...host, headerNames: [...host.headerNames], discoveredTools: [], allowedTools: [] },
     pendingSetup: true,
     allowedCapabilities: [],
@@ -416,6 +418,25 @@ test('a setup that names no read path saves a form key only on a 2xx, and asks t
     });
     assert.equal(woken.length, 1, 'one wake');
   });
+});
+
+// Defect caught: a stored check at the prefix itself, as Admin stores for the URL its form took, read as a read
+// path the Agent named, so a 404 at the bare prefix saved the key.
+test('a stored check at the bare prefix is still the bare prefix: a form key saves there only on a 2xx', async () => {
+  for (const [stored, saves] of [['/v1', false], ['/v1/', false], ['/v1/tasks', true]] as const) {
+    await withDirectSlackInstall({}, async ({ stores }) => {
+      const fixture = await keyedAgent(stores, 'api.tasks.example', { method: 'GET', path: stored });
+      const { setupOperationId } = await fixture.requestSetup('D1', 'im');
+      const card = await postCard(stores, fixture);
+      const submitted = await formSubmission(stores, card, setupOperationId!);
+      await withConnectionNetwork(() => Response.json({ message: 'no route' }, { status: 404 }), async (requests) => {
+        await saveKeyFromForm(formContext(stores).context, submitted);
+        assert.deepEqual(requests.map(({ url }) => url), [`https://api.tasks.example${stored}`], 'the stored check was sent');
+      });
+      const account = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
+      assert.equal(account.lifecycle, saves ? 'ready' : 'pending', stored);
+    });
+  }
 });
 
 test('an MCP server that wants a sign-in tells the woken Agent so, and not to ask for another key', async () => {

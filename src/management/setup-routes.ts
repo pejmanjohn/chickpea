@@ -2689,8 +2689,11 @@ export async function completeFormAction(
     }, options.connectionCheck);
     if (check.kind === 'key_rejected') throw new SetupKeyRejectedError(policy.allowedHosts[0]!, check.reason);
     // A bare prefix often answers 404 whatever the key, so a Slack form key checked there needs a 2xx.
-    if (check.kind !== 'ok' && apiCheckRequest(policy, credential, path).path === undefined &&
-        setup.target.form === 'slack') {
+    // A stored check at the prefix itself, as Admin stores for the URL its form took, is the bare prefix too.
+    const checkedPath = apiCheckRequest(policy, credential, path).path;
+    const atBarePrefix = checkedPath === undefined ||
+      `https://${policy.allowedHosts[0]}${checkedPath}`.replace(/\/+$/, '') === connectionUrlPrefixes(policy)[0];
+    if (check.kind !== 'ok' && atBarePrefix && setup.target.form === 'slack') {
       throw new SetupKeyUnconfirmedError(policy.allowedHosts[0]!, check.kind, check.reason);
     }
     // The path this link checked becomes the connection's check, which every later check without a path sends.
