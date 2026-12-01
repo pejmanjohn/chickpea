@@ -15,6 +15,7 @@ import {
   confirmRejectedCredential,
   connectionHealthMode,
   demotedNote,
+  noteFor,
   sendsStaticKey,
   type ConnectionHealthDependencies,
   type ConnectionHealthMode,
@@ -239,7 +240,8 @@ for (const name of Object.keys(POLICIES) as PolicyName[]) {
       assert.deepEqual(h.dms, []);
       assert.deepEqual(h.events, [{
         event: KEY_REJECTED_EVENT, workspaceId: WORKSPACE, agentId: AGENT, connectionAccountId: f.account.id,
-        connection: POLICIES[name].kind, code: 'key_rejected', status: 401, mode: 'record',
+        connection: POLICIES[name].kind, checkedAt: name === 'api' ? 'prefix' : 'tools_list',
+        code: 'key_rejected', status: 401, mode: 'record',
         action: 'would_demote', schedules: 1,
       }]);
     } finally { f.close(); }
@@ -482,4 +484,60 @@ test('the failing turn is told who was asked to replace the key, within Flue\'s 
   assert.match(notes[2]!, /The workspace Owners got a Slack DM/);
   assert.match(notes[3]!, /No one could be messaged/);
   for (const note of notes) assert.ok(note.length <= 300, `${note.length}: ${note}`);
+});
+
+test('the DM\'s notification text escapes the connection and Agent names', async () => {
+  const f = await fixture();
+  try {
+    await f.config.putConnectionAccount({ ...await f.current(), label: 'Tickets <!channel>' }, (await f.current()).revision);
+    const h = health(f);
+    await confirmRejectedCredential(REJECTION, h.dependencies);
+    assert.doesNotMatch(h.dms[0]!.message.text, /<!channel>/);
+  } finally { f.close(); }
+});
+
+test('the log says where the confirming check asked, so a bare-prefix confirmation stands apart', async () => {
+  const f = await fixture();
+  try {
+    const h = health(f, {
+      mode: 'record',
+      answer: async () => ({ kind: 'key_rejected', url: 'https://api.example.test/v1/tickets', status: 401, detail: 'x',
+        reason: { code: 'key_rejected', summary: 's', evidence: { status: 401 }, nextStep: 'n' } }),
+    });
+    await confirmRejectedCredential(REJECTION, h.dependencies);
+    assert.equal(h.events[0]?.checkedAt, 'path');
+  } finally { f.close(); }
+});
+
+test('a schedule pause that fails after the demotion landed still sends the DM', async () => {
+  const f = await fixture();
+  try {
+    const original = f.config.putAgentScheduleReference.bind(f.config);
+    f.config.putAgentScheduleReference = async () => { throw new Error('schedule store unavailable'); };
+    const h = health(f);
+    const outcome = await confirmRejectedCredential(REJECTION, h.dependencies);
+    f.config.putAgentScheduleReference = original;
+    assert.equal(outcome.kind, 'demoted');
+    assert.equal((await f.current()).lifecycle, 'needs_attention');
+    assert.equal(h.dms.length, 1);
+    assert.equal(h.events[0]?.schedulePause, 'failed');
+  } finally { f.close(); }
+
+  const oauth = await fixture();
+  try {
+    oauth.config.putAgentScheduleReference = async () => { throw new Error('schedule store unavailable'); };
+    await assert.rejects(markConnectionAccountNeedsAttention(oauth.config, oauth.account), /schedule store unavailable/,
+      'the shared demotion helper still throws for its other callers');
+  } finally { oauth.close(); }
+});
+
+test('record mode never holds the failing request; act mode waits at most the bound', async () => {
+  const never = new Promise<never>(() => undefined);
+  const started = Date.now();
+  assert.equal(await noteFor(never, 'record', CREATOR, 60_000), undefined);
+  assert.equal(await noteFor(never, 'act', CREATOR, 20), undefined);
+  assert.ok(Date.now() - started < 5_000);
+  const demoted = Promise.resolve({ kind: 'demoted' as const, label: 'Tickets', pausedSchedules: 0, asked: { kind: 'owners' as const } });
+  assert.match(await noteFor(demoted, 'act', CREATOR, 1_000) ?? '', /^Tickets rejected its saved key twice/);
+  assert.equal(await noteFor(Promise.resolve({ kind: 'recorded' as const }), 'act', CREATOR, 1_000), undefined);
 });

@@ -2089,23 +2089,30 @@ export async function markConnectionAccountNeedsAttention(
   config: ConfigStore,
   account: ConnectionAccount,
 ): Promise<boolean> {
-  return await demoteConnectionAccount(config, account) !== undefined;
+  const demoted = await demoteConnectionAccount(config, account);
+  if (demoted?.pauseFailed) throw demoted.pauseFailed.error;
+  return demoted !== undefined;
 }
 
 /**
  * Demote one exact account revision and pause work that depends on it.
  * Returns how many active schedules it paused, or undefined when another
- * write changed the account first and nothing was demoted.
+ * write changed the account first and nothing was demoted. A pause that
+ * fails after the demotion landed is returned, not thrown.
  */
 export async function demoteConnectionAccount(
   config: ConfigStore,
   account: ConnectionAccount,
-): Promise<number | undefined> {
+): Promise<{ pausedSchedules: number; pauseFailed?: { error: unknown } } | undefined> {
   const index = await demotionScheduleIndex(config, account);
   if (!await putConnectionAccountIfCurrent(
     config, { ...account, lifecycle: 'needs_attention' }, account.revision,
   )) return undefined;
-  return pauseDependentSchedules(config, account.id, index);
+  try {
+    return { pausedSchedules: await pauseDependentSchedules(config, account.id, index) };
+  } catch (error) {
+    return { pausedSchedules: 0, pauseFailed: { error } };
+  }
 }
 
 /** How many active schedules demoting this account would pause, changing nothing. */

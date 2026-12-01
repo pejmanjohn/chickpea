@@ -25,7 +25,7 @@ import { activeOwnerSlackUserIds, sendOwnerDm } from '../slack/credits-ask.ts';
 import { resolveSlackPublicUrl } from '../slack/credentials.ts';
 import { buildSlackAdminUrl } from '../slack/message-format.ts';
 import { clampDisplay, escapeMrkdwn, mrkdwn, plain, slackDateTime } from '../slack/ui/text.ts';
-import type { ConnectionCheckOutcome } from './connection-check.ts';
+import { connectionCheckUrl, type ConnectionCheckOutcome } from './connection-check.ts';
 import { countSchedulesPausedByDemotion, demoteConnectionAccount } from './store.ts';
 
 /**
@@ -161,6 +161,7 @@ export async function confirmRejectedCredential(
     agentId: rejection.agentId,
     connectionAccountId: account.id,
     connection: account.policy.kind,
+    checkedAt: checkedAt(account.policy, checked),
     code: checked.kind === 'ok' ? 'ok' : checked.reason?.code ?? checked.kind,
     ...(status === undefined ? {} : { status }),
     mode,
@@ -174,14 +175,30 @@ export async function confirmRejectedCredential(
     dependencies.log({ event: KEY_REJECTED_EVENT, ...fields, action: 'would_demote', schedules });
     return { kind: 'recorded' };
   }
-  const pausedSchedules = await demoteConnectionAccount(config, account);
-  if (pausedSchedules === undefined) {
+  const demoted = await demoteConnectionAccount(config, account);
+  if (!demoted) {
     dependencies.log({ event: KEY_REJECTED_EVENT, ...fields, action: 'superseded' });
     return { kind: 'superseded' };
   }
+  // The connection is off once the demotion lands, so a failed schedule pause
+  // still gets its DM; only the count it reports is unknown.
+  const { pausedSchedules } = demoted;
   const asked = await askToReplaceKey(account, rejection, pausedSchedules, dependencies);
-  dependencies.log({ event: KEY_REJECTED_EVENT, ...fields, action: 'demoted', schedules: pausedSchedules, asked: asked.kind });
+  dependencies.log({
+    event: KEY_REJECTED_EVENT, ...fields, action: 'demoted', schedules: pausedSchedules, asked: asked.kind,
+    ...(demoted.pauseFailed ? { schedulePause: 'failed' } : {}),
+  });
   return { kind: 'demoted', label: account.label, pausedSchedules, asked };
+}
+
+/**
+ * Where the confirming check asked: an MCP server's tool list, or an API
+ * path. `prefix` is the bare first path prefix, which some services answer
+ * 401 whatever the key, so the record soak counts those apart.
+ */
+function checkedAt(policy: ConnectionAccountPolicy, checked: ConnectionCheckOutcome): 'tools_list' | 'prefix' | 'path' {
+  if (policy.kind !== 'api' || !('url' in checked)) return 'tools_list';
+  return checked.url === connectionCheckUrl(policy) ? 'prefix' : 'path';
 }
 
 interface Person {
@@ -278,7 +295,7 @@ export function keyRejectedMessage(input: {
     : 'Once a working key is saved, the connection is back.';
   const where = input.url ? '' : ' Replace it on this Agent\'s Connections tab in Chickpea Admin.';
   return {
-    text: `${service} stopped accepting its key, so ${agent} can't use it. Replace the key to turn it back on.`,
+    text: `${escapeMrkdwn(service)} stopped accepting its key, so ${escapeMrkdwn(agent)} can't use it. Replace the key to turn it back on.`,
     blocks: [
       {
         type: 'section',
@@ -335,13 +352,41 @@ export function reportRejectedCredential(
   return monitor.report(rejection, async () => runtimeDependencies(env));
 }
 
-/** Report a turn's 401 and return what the turn should read: a note after a demotion, else nothing. */
-export async function noteForRejectedCredential(
+/** How long a failing request waits in act mode for the check to settle, well inside Flue's 30 s request timeout. */
+export const NOTE_WAIT_MS = 10_000;
+
+/**
+ * Report a turn's 401 and return what the turn should read: a note after a
+ * demotion, else nothing. Record mode never changes what the turn reads, so
+ * the request does not wait for the check. In act mode it waits at most
+ * NOTE_WAIT_MS; a slower check still finishes, and the window's next 401
+ * reads its outcome.
+ */
+export function noteForRejectedCredential(
   rejection: RejectedCredential,
   env: PlatformEnv | undefined,
 ): Promise<string | undefined> {
-  const outcome = await reportRejectedCredential(rejection, env);
-  return outcome.kind === 'demoted' ? demotedNote(outcome, rejection.actorMembershipId) : undefined;
+  return noteFor(reportRejectedCredential(rejection, env), connectionHealthMode(env), rejection.actorMembershipId);
+}
+
+export async function noteFor(
+  outcome: Promise<CredentialHealthOutcome>,
+  mode: ConnectionHealthMode,
+  actorMembershipId: string,
+  waitMs = NOTE_WAIT_MS,
+): Promise<string | undefined> {
+  if (mode === 'record') return undefined;
+  const settled = await settledWithin(outcome, waitMs);
+  return settled?.kind === 'demoted' ? demotedNote(settled, actorMembershipId) : undefined;
+}
+
+async function settledWithin<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([promise, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function runtimeDependencies(env: PlatformEnv | undefined): ConnectionHealthDependencies {

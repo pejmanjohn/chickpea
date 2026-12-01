@@ -1172,6 +1172,7 @@ async function rejectedAccountMcp(
   t: TestContext,
   policy: Record<string, unknown> & { authMode: string; headerNames: string[] },
   note: string | undefined,
+  status = 401,
 ): Promise<{ error: unknown; reported: string[] }> {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-account-mcp-401-key-'));
   try {
@@ -1208,7 +1209,7 @@ async function rejectedAccountMcp(
       }], undefined, { workspaceId: 'T_TEST', actorMembershipId: 'member' }, {
         createGuardedFetch: () => (async () => Response.json(
           { error: 'invalid_key', message: 'Send a valid key.' },
-          { status: 401, headers: { 'www-authenticate': 'Bearer realm="test"' } },
+          { status, headers: { 'www-authenticate': 'Bearer realm="test"' } },
         )) as typeof fetch,
         onCredentialRejected: async (connectionAccountId) => {
           reported.push(connectionAccountId);
@@ -1252,4 +1253,12 @@ test('an MCP 401 for an optional header key is never reported as a rejected save
   }, HEALTH_NOTE);
   assert.deepEqual(optional.reported, []);
   assert.ok(!(optional.error instanceof McpCredentialRejectedError));
+});
+
+test('an MCP 403 or 5xx for a saved key is never reported as a rejected key', async (t) => {
+  for (const status of [403, 500, 503]) {
+    const answered = await rejectedAccountMcp(t, { authMode: 'bearer', headerNames: [] }, HEALTH_NOTE, status);
+    assert.deepEqual(answered.reported, [], String(status));
+    assert.ok(!(answered.error instanceof McpCredentialRejectedError), String(status));
+  }
 });
