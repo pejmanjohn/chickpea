@@ -9,6 +9,7 @@
  * The runtime loads this module only after a 401, so Worker startup never
  * pays for it.
  */
+import { resolveConnectionAccountSecret } from '../config/connector-secrets.ts';
 import { envValue } from '../config/env-value.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import {
@@ -26,6 +27,7 @@ import { resolveSlackPublicUrl } from '../slack/credentials.ts';
 import { buildSlackAdminUrl } from '../slack/message-format.ts';
 import { clampDisplay, escapeMrkdwn, mrkdwn, plain, slackDateTime } from '../slack/ui/text.ts';
 import { connectionCheckUrl, type ConnectionCheckOutcome } from './connection-check.ts';
+import { keySendingOf, sendableByThisBuild } from './key-sending.ts';
 import { countSchedulesPausedByDemotion, demoteConnectionAccount } from './store.ts';
 
 /**
@@ -90,6 +92,13 @@ export interface ConnectionHealthDependencies {
 
 export const KEY_REJECTED_EVENT = 'chickpea.connection_health.key_rejected';
 export const KEY_UNCONFIRMED_EVENT = 'chickpea.connection_health.unconfirmed';
+export const KEY_MISSING_EVENT = 'chickpea.connection_health.key_missing';
+
+/** What a turn's report of an empty slot needs: no check, since there is no key to send. */
+export type MissingKeyDependencies = Pick<ConnectionHealthDependencies, 'config' | 'mode' | 'log' | 'now'> & {
+  /** Whether the account's slot holds a key now, read as a turn reads it. */
+  keySaved(account: ConnectionAccount): Promise<boolean>;
+};
 
 /**
  * One confirming check per account per window, per isolate. Reports inside
@@ -109,6 +118,21 @@ export class CredentialRejectionMonitor {
     rejection: RejectedCredential,
     dependencies: () => Promise<ConnectionHealthDependencies>,
   ): Promise<CredentialHealthOutcome> {
+    return this.reportWith(rejection, async () => confirmRejectedCredential(rejection, await dependencies()));
+  }
+
+  /** A turn found the account's slot empty. It shares the window of the account's 401 reports. */
+  reportMissing(
+    missing: RejectedCredential,
+    dependencies: () => Promise<MissingKeyDependencies>,
+  ): Promise<CredentialHealthOutcome> {
+    return this.reportWith(missing, async () => confirmMissingCredential(missing, await dependencies()));
+  }
+
+  private reportWith(
+    rejection: RejectedCredential,
+    confirm: () => Promise<CredentialHealthOutcome>,
+  ): Promise<CredentialHealthOutcome> {
     const now = this.now();
     for (const [key, entry] of this.recent) {
       if (now - entry.at >= this.windowMs) this.recent.delete(key);
@@ -116,8 +140,7 @@ export class CredentialRejectionMonitor {
     const key = `${rejection.workspaceId}/${rejection.connectionAccountId}`;
     const recent = this.recent.get(key);
     if (recent) return recent.outcome;
-    const outcome = dependencies()
-      .then((resolved) => confirmRejectedCredential(rejection, resolved))
+    const outcome = confirm()
       .catch((error: unknown): CredentialHealthOutcome => {
         console.warn(JSON.stringify({
           event: 'chickpea.connection_health.failed',
@@ -138,12 +161,55 @@ export class CredentialRejectionMonitor {
   }
 }
 
-/** Whether Chickpea sends this connection a key of its own: never OAuth, never an optional key. */
+/**
+ * Whether Chickpea sends this connection a key of its own: never OAuth, never
+ * an optional key, and never a key stored in a shape this build doesn't send.
+ */
 export function sendsStaticKey(policy: ConnectionAccountPolicy): boolean {
-  if (policy.kind === 'api') return policy.authMode === 'credential';
-  if (policy.kind !== 'mcp' || policy.authMode === 'oauth') return false;
-  return policy.authMode === 'bearer' ||
-    (policy.credentialHeaderName !== undefined && policy.credentialOptional !== true);
+  if (policy.kind === 'managed' || !sendableByThisBuild(policy)) return false;
+  const { kind } = keySendingOf(policy);
+  if (kind === 'none' || kind === 'oauth') return false;
+  return policy.kind === 'api' || policy.authMode === 'bearer' || policy.credentialOptional !== true;
+}
+
+/**
+ * A turn found a ready account's slot empty, so its connection was left out.
+ * Nothing is sent to confirm it: there is no key to send. Record mode logs it;
+ * act mode turns the connection off with the reason `key_missing` and pauses
+ * the schedules that need it. Only a turn reports this, never a check.
+ */
+export async function confirmMissingCredential(
+  missing: RejectedCredential,
+  dependencies: MissingKeyDependencies,
+): Promise<CredentialHealthOutcome> {
+  const { config, mode } = dependencies;
+  const account = (await config.listConnectionAccounts(missing.workspaceId))
+    .find(({ id }) => id === missing.connectionAccountId);
+  if (!account || account.lifecycle !== 'ready' || !sendsStaticKey(account.policy)) return { kind: 'ignored' };
+  if (await dependencies.keySaved(account)) return { kind: 'unconfirmed' };
+  const fields = {
+    workspaceId: missing.workspaceId,
+    agentId: missing.agentId,
+    connectionAccountId: account.id,
+    connection: account.policy.kind,
+    code: 'key_missing',
+    mode,
+  };
+  if (mode === 'record') {
+    const schedules = await countSchedulesPausedByDemotion(config, account);
+    dependencies.log({ event: KEY_MISSING_EVENT, ...fields, action: 'would_demote', schedules });
+    return { kind: 'recorded' };
+  }
+  const demoted = await demoteConnectionAccount(config, account, { code: 'key_missing', at: dependencies.now() });
+  if (!demoted) {
+    dependencies.log({ event: KEY_MISSING_EVENT, ...fields, action: 'superseded' });
+    return { kind: 'superseded' };
+  }
+  dependencies.log({
+    event: KEY_MISSING_EVENT, ...fields, action: 'demoted', schedules: demoted.pausedSchedules,
+    ...(demoted.pauseFailed ? { schedulePause: 'failed' } : {}),
+  });
+  return { kind: 'demoted', label: account.label, pausedSchedules: demoted.pausedSchedules, asked: { kind: 'nobody' } };
 }
 
 export async function confirmRejectedCredential(
@@ -346,6 +412,21 @@ export function demotedNote(
 }
 
 const monitor = new CredentialRejectionMonitor();
+
+/** The runtime's report of a ready account whose slot held no key. */
+export function reportMissingCredential(
+  missing: RejectedCredential,
+  env: PlatformEnv | undefined,
+): Promise<CredentialHealthOutcome> {
+  return monitor.reportMissing(missing, async () => {
+    const dependencies = runtimeDependencies(env);
+    const settings = getSettingsStore(env);
+    return {
+      ...dependencies,
+      keySaved: async (account) => await resolveConnectionAccountSecret(account, env, settings) !== undefined,
+    };
+  });
+}
 
 /** The runtime's report of a 401 from a saved key, with this deployment's stores and Slack. */
 export function reportRejectedCredential(

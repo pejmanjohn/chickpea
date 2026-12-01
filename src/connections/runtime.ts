@@ -25,7 +25,8 @@ import type {
   PersonalConnectionAuthorizationOption,
   TeamConnectionNeedingReconnect,
 } from './types.ts';
-import { ConnectionCredentialUnavailableError } from './errors.ts';
+import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from './errors.ts';
+import { apiScopesOf, copyHostPaths, copyKeySending, sendableByThisBuild } from './key-sending.ts';
 import { attentionOf, attentionSummary, ownConnectionNote } from './health-view.ts';
 import {
   MANAGED_CONNECTOR_CATALOG,
@@ -358,8 +359,9 @@ function connectionSelectionGroupKeys(
   // withheld and the Agent asks the member which labeled account to use.
   if (connection.policy.kind === 'managed') return [providerId];
   if (providerId !== 'google' || connection.policy.kind !== 'api') return [providerId];
-  const hosts = new Set(connection.policy.allowedHosts.map((host) => host.toLowerCase()));
-  const paths = connection.policy.pathPrefixes;
+  const scopes = apiScopesOf(connection.policy);
+  const hosts = new Set(scopes.flatMap((scope) => scope.hosts.map((host) => host.toLowerCase())));
+  const paths = scopes.flatMap((scope) => scope.pathPrefixes);
   const services: string[] = [];
   if (hosts.has('gmail.googleapis.com')) services.push('google:gmail');
   if (paths.some((path) => path.startsWith('/calendar/'))) services.push('google:calendar');
@@ -407,6 +409,8 @@ export function projectEffectiveApiConnections(
     pathPrefixes: [...policy.pathPrefixes],
     headerName: policy.headerName,
     ...(policy.headerValuePrefix ? { headerValuePrefix: policy.headerValuePrefix } : {}),
+    ...(policy.keySending ? { keySending: copyKeySending(policy.keySending) } : {}),
+    ...(policy.hostPaths ? { hostPaths: copyHostPaths(policy.hostPaths) } : {}),
     allowedMethods: [...policy.allowedMethods],
     enabled: true,
     authMode: policy.authMode,
@@ -438,6 +442,7 @@ export function projectEffectiveMcpConnections(
       ? { credentialValuePrefix: policy.credentialValuePrefix }
       : {}),
     ...(policy.credentialOptional ? { credentialOptional: true } : {}),
+    ...(policy.keySending ? { keySending: copyKeySending(policy.keySending) } : {}),
     enabled: true,
     lifecycleStatus: 'ready' as const,
     statusText: account.purpose ?? `${account.label} is connected.`,
@@ -470,7 +475,8 @@ export function projectEffectiveManagedConnections(
 
 /**
  * Final per-invocation fence. Runtime planning is not authority: this re-reads
- * the account and binding immediately before returning secret material.
+ * the account and binding immediately before returning secret material. A key
+ * stored in a shape this build doesn't send is never returned.
  */
 export async function resolveConnectionSecretForInvocation(input: {
   config: Pick<ConfigStore, 'listConnectionAccounts' | 'listAgentConnectionBindings'>;
@@ -499,8 +505,10 @@ export async function resolveConnectionSecretForInvocation(input: {
   const eligible = await resolveEffectiveConnectionAccounts(input);
   const selected = eligible.find(({ account }) => account.id === input.connectionAccountId);
   if (!selected) throw new Error('Connection account is not available to this actor');
+  const { policy } = selected.account;
+  if (policy.kind !== 'managed' && !sendableByThisBuild(policy)) throw new ConnectionKeyShapeUnsupportedError();
   const secret = await resolveConnectionAccountSecret(
-    { secretRefId: selected.account.secretRefId } satisfies ConnectionAccountSecretRef,
+    { secretRefId: selected.account.secretRefId, policy } satisfies ConnectionAccountSecretRef,
     input.env,
     input.settings,
   );

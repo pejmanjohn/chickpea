@@ -60,6 +60,30 @@ export interface McpConnectionIdentity {
 }
 
 /**
+ * One typed key of a connection and where it goes: a header, with an
+ * optional text before the key, or a query parameter. The label names it on
+ * the forms; it is never the key.
+ */
+export type KeyPart = { label: string } & ({ header: string; prefix?: string } | { query: string });
+
+/**
+ * How a connection sends a key its legacy fields can't describe. Absent: the
+ * one key as the legacy fields say. `parts` holds 1 to 4 keys, each to its own
+ * header or query parameter. `server_url` (MCP only) is a server URL the
+ * person pastes, which holds the secret. Its keys live in the account's `.key.N`
+ * slots, never in `.credential` (connections/key-sending.ts).
+ */
+export type KeySending =
+  | { kind: 'parts'; parts: KeyPart[] }
+  | { kind: 'server_url' };
+
+/** An API host with the path prefixes its key may go to on that host. */
+export interface ApiHostPaths {
+  host: string;
+  pathPrefixes: string[];
+}
+
+/**
  * An Agent-attached remote MCP server ("Connection"): tools added by URL that
  * join the Agent's toolset at the `slack-thread.ts` seam. This is POLICY ONLY —
  * bearer tokens and header values live in the settings store by reference
@@ -82,6 +106,7 @@ export interface McpConnectionConfig {
   credentialValuePrefix?: string;
   /** The connector remains usable when no credential is stored. */
   credentialOptional?: boolean;
+  keySending?: KeySending;
   enabled: boolean;
   lifecycleStatus: 'pending' | 'ready' | 'failed';
   statusText: string;
@@ -121,6 +146,9 @@ export interface ApiConnectionConfig {
   pathPrefixes: string[];
   headerName: string;
   headerValuePrefix?: string;
+  keySending?: KeySending;
+  /** Each host with its own path prefixes, in place of the hosts × prefixes product. */
+  hostPaths?: ApiHostPaths[];
   allowedMethods: string[];
   enabled: boolean;
   /** Missing on legacy rows; credential means a static write-only secret. */
@@ -869,6 +897,14 @@ export interface ConnectionAccountApiPolicy {
   pathPrefixes: string[];
   headerName: string;
   headerValuePrefix?: string;
+  /** Absent: the one key as headerName and headerValuePrefix say. */
+  keySending?: KeySending;
+  /**
+   * Each host with its own path prefixes. When present, allowedHosts and
+   * pathPrefixes hold its exact legacy projection: its hosts and the union of
+   * its prefixes.
+   */
+  hostPaths?: ApiHostPaths[];
   allowedMethods: string[];
   authMode: 'credential' | 'oauth';
   oauthProvider?: 'google';
@@ -901,6 +937,8 @@ export interface ConnectionAccountMcpPolicy {
   credentialValuePrefix?: string;
   /** The connector remains usable when no credential is stored. */
   credentialOptional?: boolean;
+  /** Absent: the one key as authMode and the credential header fields say. */
+  keySending?: KeySending;
   discoveredTools: McpConnectionToolInfo[];
   toolAccessMode?: 'auto' | 'review';
   toolPolicies?: Record<string, McpToolPolicy>;

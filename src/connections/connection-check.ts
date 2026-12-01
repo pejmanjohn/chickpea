@@ -6,6 +6,7 @@ import { isCloudflareTarget } from '../config/runtime-target.ts';
 import type { ApiConnectionCheckRequest, ConnectionAccountApiPolicy, McpConnectionToolInfo } from '../config/types.ts';
 import { bytesToBase64 } from '../security/base64url.ts';
 import type { ConnectionReason, McpReasonContext } from './connection-reason.ts';
+import { apiScopesOf, sendableByThisBuild } from './key-sending.ts';
 import { connectionFetchFailureReason, redactConnectionText } from './response.ts';
 
 export type ConnectionCheckFailure =
@@ -53,7 +54,8 @@ export type ConnectionAuthShape = 'header' | 'basic_username';
 
 export type ApiConnectionScope = Pick<
   ConnectionAccountApiPolicy,
-  'allowedHosts' | 'pathPrefixes' | 'headerName' | 'headerValuePrefix' | 'allowedMethods' | 'checkRequest'
+  'allowedHosts' | 'pathPrefixes' | 'headerName' | 'headerValuePrefix' | 'allowedMethods' | 'checkRequest' |
+  'keySending' | 'hostPaths'
 >;
 
 export interface ApiCheckTarget {
@@ -175,19 +177,24 @@ function unusableKey(): string {
   return `chickpea-check-${[...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
+type ScopeFields = Pick<ApiConnectionScope, 'allowedHosts' | 'pathPrefixes' | 'hostPaths'>;
+
 /** Every `https://<host><prefix>` the connection sends its key to. */
-export function connectionUrlPrefixes(connection: Pick<ApiConnectionScope, 'allowedHosts' | 'pathPrefixes'>): string[] {
-  const prefixes = connection.pathPrefixes.length > 0 ? connection.pathPrefixes : [''];
-  return connection.allowedHosts.flatMap((host) =>
-    prefixes.map((prefix) => 'https://' + host + prefix.replace(/\/+$/, '')));
+export function connectionUrlPrefixes(connection: ScopeFields): string[] {
+  return apiScopesOf(connection).flatMap(({ hosts, pathPrefixes }) => {
+    const prefixes = pathPrefixes.length > 0 ? pathPrefixes : [''];
+    return hosts.flatMap((host) => prefixes.map((prefix) => 'https://' + host + prefix.replace(/\/+$/, '')));
+  });
+}
+
+/** The host a check asks: the connection's first. */
+export function connectionCheckHost(connection: ScopeFields): string | undefined {
+  return apiScopesOf(connection)[0]?.hosts[0];
 }
 
 /** The URL a check GETs: `path` on the first host, or the first host and path prefix. */
-export function connectionCheckUrl(
-  connection: Pick<ApiConnectionScope, 'allowedHosts' | 'pathPrefixes'>,
-  path?: string,
-): string | undefined {
-  const host = connection.allowedHosts[0];
+export function connectionCheckUrl(connection: ScopeFields, path?: string): string | undefined {
+  const host = connectionCheckHost(connection);
   if (host === undefined) return undefined;
   return path === undefined ? connectionUrlPrefixes(connection)[0] : 'https://' + host + path;
 }
@@ -228,10 +235,7 @@ function storedCheckFits(connection: ApiConnectionScope, stored: unknown, creden
 }
 
 /** Whether `path` on the connection's first host sits inside one of its URL prefixes. */
-export function pathInsideConnection(
-  connection: Pick<ApiConnectionScope, 'allowedHosts' | 'pathPrefixes'>,
-  path: string,
-): boolean {
+export function pathInsideConnection(connection: ScopeFields, path: string): boolean {
   const url = connectionCheckUrl(connection, path);
   return url !== undefined && connectionUrlPrefixes(connection).some((prefix) => matchesEgressPrefix(url, prefix));
 }
@@ -255,6 +259,15 @@ export function connectionHeaderCredential(key: string, authShape: ConnectionAut
 
 async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions): Promise<CheckedApiConnection> {
   const { connection } = target;
+  if (!sendableByThisBuild(connection)) {
+    const detail = 'This connection sends its key in a way this version of Chickpea does not support yet, so nothing was sent.';
+    return {
+      kind: 'inconclusive',
+      url: '',
+      detail,
+      reason: (await reasons()).keyShapeUnsupportedReason(connectionCheckHost(connection)),
+    };
+  }
   const credential = connectionHeaderCredential(target.credential, target.authShape);
   const headerValue = (connection.headerValuePrefix ?? '') + credential;
   const secrets = [...new Set([headerValue, credential, target.credential])];
@@ -272,7 +285,7 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
     };
   }
   const url = redactConnectionText(requested, secrets);
-  const host = connection.allowedHosts[0];
+  const host = connectionCheckHost(connection);
   if (!connection.allowedMethods.some((allowed) => allowed.toUpperCase() === method)) {
     return {
       kind: 'inconclusive',
@@ -285,15 +298,15 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
       ),
     };
   }
-  const fetch = await createConnectionScopedFetch([{
-    allowedHosts: [...connection.allowedHosts],
-    pathPrefixes: [...connection.pathPrefixes],
+  // The check's own scopes hold only its one read method, so neither it nor a redirect can write.
+  const fetch = await createConnectionScopedFetch(apiScopesOf(connection).map((scope) => ({
+    allowedHosts: scope.hosts,
+    pathPrefixes: scope.pathPrefixes,
     headerName: connection.headerName,
     headerValue,
-    // The check's own scope holds only its one read method, so neither it nor a redirect can write.
     allowedMethods: [method],
     ...(target.authorize ? { authorize: target.authorize } : {}),
-  }], {
+  })), {
     cloudflare: options.cloudflare ?? isCloudflareTarget(),
     timeoutMs: options.timeoutMs ?? CONNECTION_CHECK_TIMEOUT_MS,
   });

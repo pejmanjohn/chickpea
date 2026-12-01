@@ -45,6 +45,7 @@ import {
   projectEffectiveManagedConnections,
   projectEffectiveMcpConnections,
 } from '../connections/runtime.ts';
+import { sendableByThisBuild } from '../connections/key-sending.ts';
 import type { ConnectionAccountSelection, EffectiveConnectionAccount } from '../connections/types.ts';
 import type {
   PersonalConnectionAuthorizationOption,
@@ -1432,7 +1433,8 @@ function compileMcpConnections(
       (connection) =>
         connection.enabled &&
         connection.lifecycleStatus === 'ready' &&
-        connection.allowedTools.length > 0,
+        connection.allowedTools.length > 0 &&
+        sendableByThisBuild(connection),
     )
     .map((connection) => ({
       id: connection.id,
@@ -1474,7 +1476,8 @@ function compileApiConnections(
     .filter(
       (connection) =>
         connection.enabled &&
-        (connection.lifecycleStatus === undefined || connection.lifecycleStatus === 'ready'),
+        (connection.lifecycleStatus === undefined || connection.lifecycleStatus === 'ready') &&
+        sendableByThisBuild(connection),
     )
     .map((connection) => ({
       id: connection.id,

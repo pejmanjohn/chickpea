@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import { canonicalHostPaths, canonicalKeySending, secretKindOf } from '../connections/key-sending.ts';
 import { canonicalMcpServerUrl } from './mcp-url.ts';
 import type { ApiConnectionConfig, McpConnectionConfig } from './types.ts';
 
@@ -184,21 +185,22 @@ export function connectionAccountCredentialBindingHolds(
     );
 }
 
-type McpDestinationField = 'presetId' | 'url' | 'transport' | 'authMode' | 'oauthScope' | 'credentialHeaderName';
+type McpDestinationField = 'presetId' | 'url' | 'transport' | 'authMode' | 'oauthScope' | 'credentialHeaderName' | 'keySending';
 type ApiDestinationField = 'presetId' | 'allowedHosts' | 'pathPrefixes' | 'headerName' | 'headerValuePrefix' | 'authMode' |
-  'oauthProvider' | 'oauthScopes' | 'oauthAppType';
+  'oauthProvider' | 'oauthScopes' | 'oauthAppType' | 'keySending' | 'hostPaths';
 
 /**
  * The server a key goes to and what kind of secret it is. A key in
  * Authorization as a bearer token and a key in another header are one kind,
- * so moving it between them keeps it; a sign-in's tokens are another. A
- * key's new header or transport is checked with the key before it counts
+ * so moving it between them keeps it; a sign-in's tokens are another, and so
+ * are keys in the v2 slots: `keys:<n>` for n typed keys, or a server URL that
+ * holds the secret (connections/key-sending.ts). A key's new header or
+ * transport is checked with the key before it counts
  * (management/saved-key-check.ts); a sign-in's tokens are not, so for a
  * sign-in how they are sent stays part of the fence.
  */
 function mcpCredentialDestination(connection: Pick<McpConnectionConfig, McpDestinationField>): string {
-  const secret = connection.authMode === 'oauth' ? 'oauth'
-    : connection.authMode === 'bearer' || connection.credentialHeaderName !== undefined ? 'key' : 'none';
+  const secret = secretKindOf(connection);
   return JSON.stringify({
     presetId: connection.presetId ?? null,
     url: canonicalMcpServerUrl(connection.url),
@@ -207,13 +209,15 @@ function mcpCredentialDestination(connection: Pick<McpConnectionConfig, McpDesti
   });
 }
 
+/** A connection with `hostPaths` names it too, so a legacy row hashes as it always did. */
 function apiCredentialDestination(connection: Pick<ApiConnectionConfig, ApiDestinationField>): string {
   const oauth = connection.authMode === 'oauth';
   return JSON.stringify({
     presetId: connection.presetId ?? null,
     allowedHosts: sorted(connection.allowedHosts, (value) => value.toLowerCase()),
     pathPrefixes: sorted(connection.pathPrefixes),
-    secret: oauth ? 'oauth' : 'key',
+    ...(connection.hostPaths ? { hostPaths: canonicalHostPaths(connection.hostPaths) } : {}),
+    secret: secretKindOf(connection),
     signIn: oauth
       ? {
           provider: connection.oauthProvider ?? null,
@@ -242,6 +246,7 @@ function canonicalMcpCredentialPolicy(connection: McpConnectionConfig): string {
     credentialHeaderName: connection.credentialHeaderName?.toLowerCase() ?? null,
     credentialValuePrefix: connection.credentialValuePrefix ?? '',
     credentialOptional: connection.credentialOptional === true,
+    ...(connection.keySending ? { keySending: canonicalKeySending(connection.keySending) } : {}),
   });
 }
 
@@ -257,6 +262,8 @@ function canonicalApiCredentialPolicy(connection: ApiConnectionConfig): string {
     oauthProvider: connection.oauthProvider ?? null,
     oauthScopes: sorted(connection.oauthScopes ?? []),
     oauthAppType: connection.oauthAppType ?? null,
+    ...(connection.keySending ? { keySending: canonicalKeySending(connection.keySending) } : {}),
+    ...(connection.hostPaths ? { hostPaths: canonicalHostPaths(connection.hostPaths) } : {}),
   });
 }
 
