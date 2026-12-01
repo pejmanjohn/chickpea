@@ -4,7 +4,9 @@
  * '<pattern>' is not a 'regex'"), so one bad pattern fails every turn of an
  * Agent that mounts that tool before the model runs. This walks every tool a
  * Slack turn shows a model and every tool the management MCP server lists,
- * and checks each `pattern` the way that validator does.
+ * and checks each `pattern` the way that validator does. The runtime drops
+ * such a pattern from a third-party MCP server's tools by the same check
+ * (src/config/mcp-tools-list.ts); Chickpea's own tools must carry none.
  */
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
@@ -15,6 +17,7 @@ import { start } from '@flue/runtime/node';
 
 import { compileAgentRunPlan, type AgentRunPlanParts } from '../src/agents/run-plan-resolution.ts';
 import { useChickpeaSlackRuntimeCapabilities } from '../src/agents/slack-thread.ts';
+import { openAiPatternRefusal as patternRefusal } from '../src/config/mcp-tools-list.ts';
 import { preloadAllConnectorDetails } from '../src/connections/catalog/index.ts';
 import { FROZEN_MCP_SURFACE } from '../src/management/mcp-v5/surface.ts';
 import { parseSlackManagementSignal } from '../src/management/slack-tools.ts';
@@ -23,31 +26,6 @@ import { slackPresentationIntentCapability } from '../src/slack/presentation-int
 import { captureSurface, SURFACE_CLIENTS } from './helpers/mcp-surface.ts';
 import { installStubMcpServer, type StubMcpServer } from './helpers/stub-mcp-server.ts';
 import { MCP_TOOLS, MCP_URL, withTestRunLane } from './helpers/test-run-lane.ts';
-
-/**
- * Why OpenAI's validator refuses `pattern`, or undefined when it compiles.
- * It reads `[` inside a character class as the start of a nested class, as
- * the `v` flag does, so an unescaped `[` there leaves the class unclosed.
- * Otherwise it accepts what ECMAScript's `u` flag does. The `v` flag alone is
- * stricter than OpenAI: it also refuses a literal `-`, `/` or `|` in a class,
- * which OpenAI accepts and several of these tools carry.
- */
-function patternRefusal(pattern: string): string | undefined {
-  try {
-    new RegExp(pattern, 'u');
-  } catch (error) {
-    return (error as Error).message;
-  }
-  let inClass = false;
-  for (let at = 0; at < pattern.length; at += 1) {
-    const char = pattern[at];
-    if (char === '\\') at += 1;
-    else if (char === '[' && inClass) return `unescaped "[" inside a character class at ${at}`;
-    else if (char === '[') inClass = true;
-    else if (char === ']') inClass = false;
-  }
-  return undefined;
-}
 
 /** Every `pattern` in a JSON Schema, and every `patternProperties` key, by its path. */
 function patternsIn(schema: unknown, path: string, found: Array<{ path: string; pattern: string }> = []) {

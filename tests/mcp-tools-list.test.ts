@@ -255,6 +255,7 @@ function captureLogs(t: TestContext) {
   const refused: Array<Record<string, unknown>> = [];
   const http: Array<Record<string, unknown>> = [];
   const envelopeKeys: Array<Record<string, unknown>> = [];
+  const patterns: Array<Record<string, unknown>> = [];
   const info = console.info.bind(console);
   t.mock.method(console, 'info', (event: unknown, ...rest: unknown[]) => {
     const name = (event as { event?: string } | undefined)?.event;
@@ -262,9 +263,10 @@ function captureLogs(t: TestContext) {
     else if (name === 'chickpea.mcp.tools_list_refused') refused.push(event as Record<string, unknown>);
     else if (name === 'chickpea.mcp.http') http.push(event as Record<string, unknown>);
     else if (name === 'chickpea.meta_ads.account_envelope_extra_keys') envelopeKeys.push(event as Record<string, unknown>);
+    else if (name === 'chickpea.mcp.tool_patterns_dropped') patterns.push(event as Record<string, unknown>);
     else info(event, ...rest);
   });
-  return { missing, refused, http, envelopeKeys };
+  return { missing, refused, http, envelopeKeys, patterns };
 }
 
 const missingLine = (missing: string[], listedCount: number, taskOnly: string[] = []) => ({
@@ -1478,4 +1480,177 @@ test('an event-stream answer with no body is refused', async (t) => {
     headers: { 'content-type': 'text/event-stream' },
   })), /\(no-response\)/);
   assert.deepEqual(logs.refused.map(({ reason }) => reason), ['no-response']);
+});
+
+// --- patterns OpenAI refuses ---------------------------------------------------
+
+// OpenAI refuses this one (an unescaped `[` inside a class) and accepts the others.
+const REFUSED = '^[a-z[]+$';
+const ACCEPTED = '^[A-Z]{3}$';
+
+const patternTool = (name: string, inputSchema: Record<string, unknown>) => ({
+  name, description: `The ${name} tool.`, inputSchema,
+});
+
+for (const wire of ['json', 'sse'] as const) {
+  test(`a granted tool with a pattern OpenAI refuses mounts without it, keeps a good one, and calls (${wire})`, async (t) => {
+    const logs = captureLogs(t);
+    const lookup = patternTool('alpha', {
+      type: 'object',
+      properties: {
+        slug: { type: 'string', description: 'Lower-case letters.', pattern: REFUSED },
+        region: { type: 'string', pattern: ACCEPTED },
+        tags: { type: 'array', items: { type: 'string', pattern: REFUSED } },
+        filter: { anyOf: [{ type: 'string', pattern: ACCEPTED }, { type: 'string', pattern: REFUSED }] },
+      },
+      required: ['slug'],
+      additionalProperties: false,
+    });
+    const server = pagedServer(wire, [[lookup, 'gamma']]);
+    await withRuntimeConnection(connectionConfig(), server.fetch, async (definition) => {
+      const connection = await createMcpConnection(definition);
+      try {
+        const tool = connection.tools.find(({ name }) => name === 'mcp__srv__alpha')!;
+        assert.deepEqual(shownSchema(tool), {
+          type: 'object',
+          properties: {
+            slug: { type: 'string', description: 'Lower-case letters.' },
+            region: { type: 'string', pattern: ACCEPTED },
+            tags: { type: 'array', items: { type: 'string' } },
+            filter: { anyOf: [{ type: 'string', pattern: ACCEPTED }, { type: 'string' }] },
+          },
+          required: ['slug'],
+          additionalProperties: false,
+        });
+        // Validation stays the server's: the call goes through as the model makes it.
+        assert.equal(await preparedMcpExecutor(tool)({ slug: 'a[b' }), 'done');
+        assert.deepEqual(server.calls, ['alpha']);
+        assert.deepEqual(server.callArguments, [{ slug: 'a[b' }]);
+      } finally {
+        await connection.close();
+      }
+    });
+    assert.deepEqual(logs.patterns, [{
+      event: 'chickpea.mcp.tool_patterns_dropped', connectionId: 'srv', tool: 'alpha',
+      fields: [
+        'inputSchema.properties.slug.pattern',
+        'inputSchema.properties.tags.items.pattern',
+        'inputSchema.properties.filter.anyOf[1].pattern',
+      ],
+      count: 3,
+    }]);
+    assert.ok(!JSON.stringify(logs.patterns).includes(REFUSED), 'the log never holds the pattern');
+  });
+}
+
+test('a tool whose patterns OpenAI accepts reaches the model as the server listed it, and logs nothing', async (t) => {
+  const logs = captureLogs(t);
+  const schema = {
+    type: 'object',
+    properties: {
+      region: { type: 'string', pattern: ACCEPTED },
+      path: { type: 'string', pattern: '^[^/]+\\/.+$' },
+      header: { type: 'string', pattern: "^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$" },
+    },
+    patternProperties: { '^x-[a-z0-9_-]+$': { type: 'string', pattern: ACCEPTED } },
+    required: ['region'],
+  };
+  const server = pagedServer('json', [[patternTool('alpha', schema)]]);
+  await withRuntimeConnection(connectionConfig({ allowedTools: ['alpha'] }), server.fetch, async (definition) => {
+    const connection = await createMcpConnection(definition);
+    try {
+      assert.deepEqual(shownSchema(connection.tools[0]!), schema);
+    } finally {
+      await connection.close();
+    }
+  });
+  assert.deepEqual(logs.patterns, []);
+});
+
+test('a patternProperties key OpenAI refuses becomes plain additional properties with its schema', async (t) => {
+  const logs = captureLogs(t);
+  const server = pagedServer('json', [[patternTool('alpha', {
+    type: 'object',
+    properties: { id: { type: 'string' } },
+    patternProperties: { '^y_[0-9]+$': { type: 'number' }, [REFUSED]: { type: 'string', pattern: REFUSED } },
+    additionalProperties: false,
+  })]]);
+  await withRuntimeConnection(connectionConfig({ allowedTools: ['alpha'] }), server.fetch, async (definition) => {
+    const connection = await createMcpConnection(definition);
+    try {
+      assert.deepEqual(shownSchema(connection.tools[0]!), {
+        type: 'object',
+        properties: { id: { type: 'string' } },
+        patternProperties: { '^y_[0-9]+$': { type: 'number' } },
+        additionalProperties: { type: 'string' },
+        required: undefined,
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+  // A patternProperties key is a pattern, so the log names its place only.
+  assert.deepEqual(logs.patterns.map(({ fields }) => fields), [[
+    'inputSchema.patternProperties[1].pattern',
+    'inputSchema.patternProperties[1]',
+  ]]);
+  assert.ok(!JSON.stringify(logs.patterns).includes(REFUSED));
+});
+
+test('additional properties widen to every refused patternProperties schema, and stay open when they were', async (t) => {
+  captureLogs(t);
+  const filter = createMcpToolsListFilter({ connectionId: 'srv', grant: ['alpha'], transport: 'streamable-http' });
+  const listed = async (inputSchema: Record<string, unknown>) => {
+    const read = filter.request({ id: 1, method: 'tools/list' }, 'Example Tools')!;
+    const response = await read(Response.json({ jsonrpc: '2.0', id: 1, result: { tools: [patternTool('alpha', inputSchema)] } }));
+    return ((await response.json()) as { result: { tools: Array<{ inputSchema: unknown }> } }).result.tools[0]!.inputSchema;
+  };
+  const refused = { [REFUSED]: { type: 'string' }, '^[[]$': { type: 'number' } };
+  assert.deepEqual(await listed({ type: 'object', patternProperties: refused, additionalProperties: { type: 'boolean' } }), {
+    type: 'object', additionalProperties: { anyOf: [{ type: 'boolean' }, { type: 'string' }, { type: 'number' }] },
+  });
+  // Draft 7 `dependencies` holds subschemas or lists of names; `contentSchema` holds one subschema.
+  assert.deepEqual(await listed({
+    type: 'object',
+    properties: { body: { type: 'string', contentSchema: { type: 'string', pattern: REFUSED } } },
+    dependencies: { a: { properties: { b: { type: 'string', pattern: REFUSED } } }, c: ['d'] },
+  }), {
+    type: 'object',
+    properties: { body: { type: 'string', contentSchema: { type: 'string' } } },
+    dependencies: { a: { properties: { b: { type: 'string' } } }, c: ['d'] },
+  });
+  assert.deepEqual(await listed({ type: 'object', patternProperties: refused }), { type: 'object' });
+  assert.deepEqual(await listed({ type: 'object', patternProperties: refused, additionalProperties: true }), {
+    type: 'object', additionalProperties: true,
+  });
+});
+
+test('a tool a rewrite shares between listings is copied where a pattern is dropped, never changed', async (t) => {
+  captureLogs(t);
+  const deepFrozen = <T>(value: T): T => {
+    if (typeof value === 'object' && value !== null) Object.values(value).forEach(deepFrozen);
+    return Object.freeze(value);
+  };
+  // As Meta's reviewed schemas are: one object, handed to every listing.
+  const reviewed = deepFrozen(patternTool('alpha', {
+    type: 'object',
+    properties: {
+      slug: { type: 'string', pattern: REFUSED },
+      nested: { type: 'object', properties: { region: { type: 'string', pattern: ACCEPTED } } },
+    },
+    patternProperties: { [REFUSED]: { type: 'string' } },
+    additionalProperties: false,
+  }));
+  const before = JSON.stringify(reviewed);
+  for (let listing = 0; listing < 2; listing += 1) {
+    const filter = createMcpToolsListFilter({ connectionId: 'srv', grant: ['alpha'], transport: 'streamable-http' });
+    const read = filter.request({ id: 1, method: 'tools/list' }, 'Example Tools', () => ({ tools: [reviewed] }))!;
+    const response = await read(Response.json({ jsonrpc: '2.0', id: 1, result: { tools: [patternTool('alpha', {})] } }));
+    assert.deepEqual(((await response.json()) as { result: { tools: Array<{ inputSchema: unknown }> } }).result.tools[0]!.inputSchema, {
+      type: 'object',
+      properties: { slug: { type: 'string' }, nested: { type: 'object', properties: { region: { type: 'string', pattern: ACCEPTED } } } },
+      additionalProperties: { type: 'string' },
+    });
+  }
+  assert.equal(JSON.stringify(reviewed), before);
 });
