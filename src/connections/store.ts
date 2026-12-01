@@ -88,7 +88,9 @@ import {
   signInMixRefusal,
   signInSigner,
 } from './sign-in-mix.ts';
+import { ConnectionKeyShapeUnsupportedError } from './errors.ts';
 import { connectionReason } from './health-view.ts';
+import { sendableByThisBuild } from './key-sending.ts';
 import { managedPrincipalRef } from './managed-principal.ts';
 
 export interface ConnectionAccountServiceDependencies {
@@ -382,6 +384,8 @@ export class ConnectionAccountService {
     if (account.revision !== input.expectedRevision) {
       throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, account.revision);
     }
+    // This build writes only the legacy slot, so it saves no key for a shape it doesn't send.
+    if (policy.kind !== 'managed' && !sendableByThisBuild(policy)) throw new ConnectionKeyShapeUnsupportedError();
     await saveConnectionAccountSecret(account.secretRefId, input.credential, undefined, this.dependencies.settings);
     let ready: ConnectionAccount;
     try {
@@ -477,6 +481,9 @@ export class ConnectionAccountService {
       }
     }
     let secretSaved = false;
+    if (input.credential && accountInput.policy.kind !== 'managed' && !sendableByThisBuild(accountInput.policy)) {
+      throw new ConnectionKeyShapeUnsupportedError();
+    }
     try {
       if (input.credential) {
         await saveConnectionAccountSecret(

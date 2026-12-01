@@ -13,8 +13,10 @@ import {
 } from '../src/config/connection-secret-store.ts';
 import {
   clearConnectorCredential,
+  connectionAccountKeySlotSettingKey,
   connectionAccountSecretEnvVar,
   connectionAccountSecretSettingKey,
+  connectionAccountSlotSettingKeys,
   connectorCredentialSettingKey,
   connectorSecretCleanupMarkerKey,
   describeConnectorCredentialSource,
@@ -219,6 +221,25 @@ test('disconnect and remove delete both forms of a secret', async () => {
   await stageMcpSecretCleanup(MCP.agentId, [mcpBearerSettingKey(MCP)], store);
   assert.equal(await finishMcpSecretCleanup(MCP.agentId, store), true);
   await gone(mcpBearerSettingKey(MCP));
+});
+
+test('every slot of an account, in both families, is a connection secret, and a tombstone deletes all five in both forms', async () => {
+  const slots = connectionAccountSlotSettingKeys(ACCOUNT);
+  assert.deepEqual(slots, [ACCOUNT_KEY, ...[1, 2, 3, 4].map((n) => `connection-account.${ACCOUNT}.key.${n}`)]);
+  for (const key of slots) assert.equal(isConnectionSecretSettingKey(key), true, key);
+  for (const key of [`connection-account.${ACCOUNT}.key.0`, `connection-account.${ACCOUNT}.key.5`, `connection-account.${ACCOUNT}.keys`]) {
+    assert.equal(isConnectionSecretSettingKey(key), false, key);
+  }
+  assert.throws(() => connectionAccountKeySlotSettingKey(ACCOUNT, 5), /slot is invalid/);
+
+  const store = encryptedSettingsStore();
+  for (const key of slots) await shadowed(store, key, `synthetic ${key}`);
+  await tombstoneConnectionAccountSecret(ACCOUNT, undefined, store);
+  for (const key of slots) {
+    assert.deepEqual(await stored(store, key), { plaintext: undefined, encrypted: undefined }, `${key} is gone in both forms`);
+  }
+  // Deleting a slot that holds nothing is harmless.
+  await tombstoneConnectionAccountSecret(ACCOUNT, undefined, store);
 });
 
 test('an encrypted secret wins over a plaintext row, and one that will not open never falls back', async () => {
