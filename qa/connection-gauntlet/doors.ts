@@ -409,22 +409,42 @@ async function inspectAt(door: Door, scenario: InspectScenario, { f }: DoorConte
     const credential = /carries a key or token/.test(refusal ?? '');
     return { outcome: 'refused', code: credential ? 'credential_in_url' : 'refused', sentence: refusal ?? '' };
   }
-  const { kind, mcp, auth, openapi } = found as {
+  const { kind, mcp, auth, openapi, suggested, problems } = found as {
     kind: string;
     mcp?: { transport: string; toolsTotal?: number };
     auth: { plan: string; oauth?: { registration: string } };
-    openapi?: { title?: string; servers: number };
+    openapi?: {
+      title?: string;
+      servers: number;
+      operationsTotal?: number;
+      securitySchemes?: Array<{ name: string; supported: boolean; reason: string }>;
+    };
+    suggested?: { custom: { hosts?: string[]; pathPrefixes?: string[]; methods?: string[]; headerName?: string }; checkPath?: string };
+    problems: Array<{ code: string; summary: string }>;
   };
+  // An OpenAPI digest's code also names its first problem: `openapi/key`, `docs/openapi/key`, `openapi/unknown/inconclusive`.
+  const spec = kind === 'openapi' || openapi !== undefined;
   const code = kind === 'mcp'
     ? ['mcp', mcp?.transport, auth.plan, auth.oauth?.registration].filter(Boolean).join('/')
+    : spec ? [kind, kind === 'docs' ? 'openapi' : undefined, auth.plan, problems[0]?.code].filter(Boolean).join('/')
     : kind === 'api' || kind === 'unknown' ? `${kind}/${auth.plan}` : kind;
+  const custom = suggested?.custom;
   const detail = mcp?.toolsTotal !== undefined ? `${mcp.toolsTotal} tools listed without a key.`
-    : openapi ? `${openapi.title ?? 'Untitled'}, ${openapi.servers} servers.` : '';
-  return { outcome: 'inspected', code, sentence: `(inspect_connection: ${code}.${detail ? ` ${detail}` : ''})` };
+    : openapi ? [
+      `${openapi.title ?? 'Untitled'}, ${count(openapi.servers, 'server')}, ${count(openapi.operationsTotal ?? 0, 'operation')}.`,
+      ...(openapi.securitySchemes ?? []).filter(({ supported }) => !supported).map(({ name, reason }) => `${name}: ${reason}`),
+      custom?.hosts ? `Suggests ${custom.methods?.join(' and ')} at ${custom.hosts[0]}${custom.pathPrefixes?.[0] ?? ''} with ${custom.headerName ?? 'no key header'}${suggested?.checkPath ? `, check ${suggested.checkPath}` : ''}.` : 'Suggests no connection.',
+    ].join(' ') : '';
+  const said = spec ? problems.map(({ summary }) => summary).join(' ') : '';
+  return { outcome: 'inspected', code, sentence: `(inspect_connection: ${code}.${detail ? ` ${detail}` : ''}${said ? ` ${said}` : ''})` };
 }
 
 // ---------------------------------------------------------------------------
 // Shared
+
+function count(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? '' : 's'}`;
+}
 
 /** MCP sign-in at engine level: Core's OAuth start, as Admin's route calls it. */
 async function engineSignIn(f: DoorFixture, url: string): Promise<Cell> {

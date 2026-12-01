@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import { createGauntletTarget } from '../qa/connection-gauntlet/target/app.ts';
 import { GAUNTLET, QUERY_KEY_PARAM } from '../qa/connection-gauntlet/target/credentials.ts';
+import { OVERSIZED_SPEC_BYTES, SPEC_INJECTED_MARKER } from '../qa/connection-gauntlet/target/specs.ts';
 import { createMcpGuardedFetch } from '../src/config/mcp-url.ts';
 import {
   admitInspectionUrl,
@@ -217,20 +218,232 @@ test('a JSON API root that answers without a key is an API whose auth its docs s
   assert.equal(result.auth.plan, 'unknown');
 });
 
-test('an OpenAPI document, JSON or YAML: a minimal title and the servers count only', async () => {
-  const json = (await inspect('/docs/openapi.json')).result;
-  assert.equal(json.kind, 'openapi');
-  assert.deepEqual(json.openapi, { title: 'Gauntlet REST API', servers: 2 });
-  assert.equal(json.suggested, undefined);
-  const yaml = (await inspect('/docs/openapi.yaml')).result;
-  assert.equal(yaml.kind, 'openapi');
-  assert.deepEqual(yaml.openapi, { title: 'Gauntlet REST API', servers: 1 });
+/** Whether the target answers `path` with 200 when sent the suggested header and the key, and refuses it without. */
+async function suggestionWorks(suggested: ConnectionInspection['suggested']): Promise<void> {
+  const target = createGauntletTarget();
+  const { custom, checkPath } = suggested!;
+  assert.ok(checkPath?.startsWith(custom.pathPrefixes?.[0] ?? '/'), 'the check is inside the connection');
+  const url = `https://${custom.hosts![0]}${checkPath}`;
+  const header = custom.headerName ?? 'authorization';
+  const withKey = await target.app.fetch(new Request(url, { headers: { [header]: `${custom.headerValuePrefix ?? ''}${GAUNTLET.key}` } }));
+  assert.equal(withKey.status, 200, `${checkPath} with the key`);
+  assert.equal((await target.app.fetch(new Request(url))).status, 401, `${checkPath} without it`);
+}
+
+// Defect caught: a digest whose suggested connection or check can't work against the API the spec describes.
+test('OpenAPI 3.1 JSON: a digest of servers, schemes and operations, reads first, and a read-only connection that works', async () => {
+  const { result } = await inspect('/docs/openapi.json');
+  assert.equal(result.kind, 'openapi');
+  assert.equal(result.auth.plan, 'key');
+  assert.match(result.auth.evidence.join(' '), /OpenAPI 3\.1\.0 document with 7 operations/);
+  const digest = result.openapi!;
+  assert.equal(digest.title, 'Gauntlet REST API');
+  assert.equal(digest.specVersion, '3.1.0');
+  assert.equal(digest.apiVersion, '1');
+  assert.equal(digest.servers, 2);
+  assert.equal(digest.specUrl, undefined, 'read at the URL inspected');
+  assert.deepEqual(digest.serverUrls, [
+    { url: `${ORIGIN}/rest/bearer/v1`, host: HOST, basePath: '/rest/bearer/v1' },
+    { url: `${ORIGIN}/rest/x-api-key/v1`, host: HOST, basePath: '/rest/x-api-key/v1' },
+  ]);
+  assert.deepEqual(digest.securitySchemes!.map(({ name, supported, headerName, headerValuePrefix }) => ({ name, supported, headerName, headerValuePrefix })), [
+    { name: 'bearer', supported: true, headerName: 'Authorization', headerValuePrefix: 'Bearer ' },
+    { name: 'apiKey', supported: true, headerName: 'x-api-key', headerValuePrefix: undefined },
+  ]);
+  assert.equal(digest.operationsTotal, 7);
+  assert.deepEqual(digest.methodCounts, { GET: 4, POST: 1, PATCH: 1, DELETE: 1 });
+  assert.deepEqual(digest.tagCounts, [
+    { tag: 'Meta', total: 1, methods: { GET: 1 } },
+    { tag: 'Account', total: 1, methods: { GET: 1 } },
+    { tag: 'Items', total: 5, methods: { GET: 2, POST: 1, PATCH: 1, DELETE: 1 } },
+  ]);
+  assert.deepEqual(digest.operations!.map(({ method, path }) => `${method} ${path}`), [
+    'GET /health', 'GET /me', 'GET /items', 'GET /items/{id}', 'POST /items', 'PATCH /items/{id}', 'DELETE /items/{id}',
+  ]);
+  assert.deepEqual(digest.operations![1], { method: 'GET', path: '/me', summary: 'The signed-in user', tag: 'Account' });
+  assert.deepEqual(result.suggested, {
+    custom: {
+      kind: 'api', name: 'Gauntlet REST API', hosts: [HOST], pathPrefixes: ['/rest/bearer/v1'], methods: ['GET', 'HEAD'],
+      headerName: 'Authorization', headerValuePrefix: 'Bearer ',
+    },
+    checkPath: '/rest/bearer/v1/me',
+  }, 'the first security requirement, on the first server; the keyless health read is never the check');
+  await suggestionWorks(result.suggested);
+  assert.ok(!JSON.stringify(result).includes(SPEC_INJECTED_MARKER), 'descriptions stay out of the result');
 });
 
-test('a docs page is docs', async () => {
-  const { result } = await inspect('/docs/api');
-  assert.equal(result.kind, 'docs');
+test('OpenAPI 3.0 JSON: a server variable\'s default, a header key, and a parameter required by $ref', async () => {
+  const { result } = await inspect('/docs/openapi-30.json');
+  assert.equal(result.kind, 'openapi');
+  assert.equal(result.openapi!.specVersion, '3.0.3');
+  assert.equal(result.openapi!.apiVersion, '2024-06-01');
+  assert.deepEqual(result.openapi!.serverUrls, [{ url: `${ORIGIN}/rest/x-api-key/v1`, host: HOST, basePath: '/rest/x-api-key/v1' }]);
+  assert.deepEqual(result.suggested?.custom, {
+    kind: 'api', name: 'Gauntlet Key API', hosts: [HOST], pathPrefixes: ['/rest/x-api-key/v1'], methods: ['GET', 'HEAD'], headerName: 'x-api-key',
+  });
+  assert.equal(result.suggested?.checkPath, '/rest/x-api-key/v1/me', 'who the key belongs to, over a list');
+  await suggestionWorks(result.suggested);
+});
+
+test('OpenAPI 3.1 YAML: parsed with its aliases, bearer, and the identity read as the check', async () => {
+  const { result } = await inspect('/docs/openapi-31.yaml');
+  assert.equal(result.kind, 'openapi');
+  assert.equal(result.openapi!.specVersion, '3.1.0');
+  assert.equal(result.openapi!.apiVersion, '3');
+  assert.equal(result.openapi!.operationsTotal, 4, 'the aliased operation counts once per path');
+  assert.deepEqual(result.openapi!.operations!.map(({ method, path }) => `${method} ${path}`), ['GET /me', 'GET /whoami', 'GET /items', 'POST /items']);
+  assert.equal(result.suggested?.custom.headerValuePrefix, 'Bearer ');
+  assert.equal(result.suggested?.checkPath, '/rest/bearer/v1/me');
+  await suggestionWorks(result.suggested);
+  const older = (await inspect('/docs/openapi.yaml')).result;
+  assert.equal(older.kind, 'openapi');
+  assert.equal(older.openapi!.specVersion, '3.0.3');
+  assert.equal(older.openapi!.servers, 1);
+});
+
+test('Swagger 2.0: host, basePath and schemes make the server; OAuth beside a header key is reported, not used', async () => {
+  const { result } = await inspect('/docs/swagger.json');
+  assert.equal(result.kind, 'openapi');
+  assert.equal(result.openapi!.specVersion, '2.0');
+  assert.equal(result.openapi!.servers, 1);
+  assert.deepEqual(result.openapi!.serverUrls, [{ url: `${ORIGIN}/rest/x-api-key/v1`, host: HOST, basePath: '/rest/x-api-key/v1' }]);
+  const [key, oauth] = result.openapi!.securitySchemes!;
+  assert.deepEqual([key!.name, key!.supported, key!.headerName], ['api_key', true, 'x-api-key']);
+  assert.deepEqual([oauth!.name, oauth!.supported], ['oauth', false]);
+  assert.match(oauth!.reason, /sign-in for an API isn't supported yet/);
+  assert.deepEqual(result.openapi!.methodCounts, { GET: 2, POST: 1 });
+  assert.equal(result.suggested?.checkPath, '/rest/x-api-key/v1/me');
+  await suggestionWorks(result.suggested);
+});
+
+// Defect caught: a query-string key suggested as a header, which sends the key where the API never reads it.
+test('a spec whose only scheme is a query-string key: reported as not supported yet, and nothing suggested', async () => {
+  const { result } = await inspect('/docs/openapi-query-key.json');
+  assert.equal(result.kind, 'openapi');
+  assert.equal(result.auth.plan, 'unknown');
+  assert.deepEqual(result.openapi!.securitySchemes, [
+    { name: 'queryKey', type: 'apiKey', in: 'query', supported: false, reason: 'A key in the query string isn\'t supported yet.' },
+  ]);
+  assert.match(result.auth.evidence.join(' '), /None of its security requirements is one Chickpea supports yet/);
   assert.equal(result.suggested, undefined);
+});
+
+// Defect caught: a spec's servers steering a key, or the agent, to a private address.
+test('a spec whose servers point at private and internal addresses: each refused, nothing suggested, none contacted', async () => {
+  const { result, seen } = await inspect('/docs/openapi-private-servers.json');
+  assert.equal(result.kind, 'openapi');
+  assert.equal(result.openapi!.serverUrls!.length, 4);
+  for (const server of result.openapi!.serverUrls!) assert.ok(server.refused, `${server.url} is refused`);
+  assert.match(result.openapi!.serverUrls![0]!.refused!, /Private and internal IP addresses are not allowed/);
+  assert.match(result.openapi!.serverUrls![2]!.refused!, /Local and internal hostnames are not allowed/);
+  assert.deepEqual(result.problems.map(({ code }) => code), ['blocked_url']);
+  assert.equal(result.suggested, undefined);
+  assert.ok(seen.every((request) => new URL(request.url).origin === ORIGIN), 'only the document\'s own host was contacted');
+});
+
+// Defect caught: a spec read whole however large, filling the Worker's memory.
+test('a spec larger than 5 MB is refused without being read whole', async () => {
+  let delivered = 0;
+  const target = createGauntletTarget();
+  const result = await scripted(`${ORIGIN}/docs/openapi-oversized.json`, async (request) => {
+    const response = await target.app.fetch(request);
+    if (!response.body) return response;
+    return new Response(response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        delivered += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    })), response);
+  });
+  assert.equal(result.kind, 'openapi', 'its start reads like a spec');
+  assert.equal(result.openapi, undefined);
+  assert.equal(result.suggested, undefined);
+  assert.deepEqual(result.problems.map(({ code }) => code), ['inconclusive']);
+  assert.match(result.problems[0]!.summary, /larger than 5 MB/);
+  assert.ok(delivered < OVERSIZED_SPEC_BYTES, `${delivered} bytes read of ${OVERSIZED_SPEC_BYTES}`);
+
+  const declared = await scripted('https://declared.inspect.example/openapi.json', (request) => request.method === 'GET' && request.headers.get('accept') !== 'text/event-stream'
+    ? new Response(new ReadableStream({ start: (controller) => controller.close() }), { headers: { 'content-type': 'application/json', 'content-length': String(6 * 1_048_576) } })
+    : new Response('no', { status: 404 }));
+  assert.match(declared.problems[0]!.summary, /larger than 5 MB/, 'a declared length past the bound reads nothing');
+
+  const yaml = await scripted('https://yaml.inspect.example/openapi.yaml', (request) => request.method === 'GET' && request.headers.get('accept') !== 'text/event-stream'
+    ? new Response(`openapi: 3.0.0\ninfo:\n  title: Big\n  version: "1"\npaths:\n${'  /p:\n    get:\n      summary: padding\n'.repeat(60_000)}`, { headers: { 'content-type': 'application/yaml' } })
+    : new Response('no', { status: 404 }));
+  assert.equal(yaml.kind, 'openapi');
+  assert.match(yaml.problems[0]!.summary, /YAML larger than 2 MB/);
+  assert.match(yaml.problems[0]!.nextStep, /JSON version/);
+});
+
+test('a docs page that links its spec: the spec is read there and digested', async () => {
+  const { result, seen } = await inspect('/docs/api-reference');
+  assert.equal(result.kind, 'docs');
+  assert.equal(result.openapi?.specUrl, `${ORIGIN}/docs/openapi.json`);
+  assert.equal(result.openapi?.title, 'Gauntlet REST API');
+  assert.equal(result.suggested?.checkPath, '/rest/bearer/v1/me');
+  assert.match(result.auth.evidence.join(' '), /It links to an OpenAPI document/);
+  assert.deepEqual(seen.filter(({ method }) => method === 'GET').map(({ url }) => new URL(url).pathname).slice(-2),
+    ['/docs/api-reference', '/docs/openapi.json'], 'one follow-up, to the linked spec');
+});
+
+test('a docs page that links no spec: at most the four well-known paths, then docs', async () => {
+  const { result, seen } = await inspect('/docs/api');
+  assert.equal(result.kind, 'docs');
+  assert.equal(result.openapi, undefined);
+  assert.equal(result.suggested, undefined);
+  assert.match(result.auth.evidence.at(-1)!, /found no OpenAPI document/);
+  assert.deepEqual(seen.filter(({ method }) => method === 'GET').map(({ url }) => new URL(url).pathname).slice(-5),
+    ['/docs/api', '/openapi.json', '/openapi.yaml', '/swagger.json', '/v3/api-docs']);
+});
+
+test('a docs page\'s links and the well-known paths share four reads', async () => {
+  const fetched: string[] = [];
+  const result = await scripted('https://developers.inspect.example/reference', (request) => {
+    if (request.method !== 'GET' || request.headers.get('accept') === 'text/event-stream') return new Response('no', { status: 404 });
+    const url = new URL(request.url);
+    fetched.push(url.href);
+    if (url.pathname === '/reference') {
+      return new Response('<html><body><a href="https://cdn.inspect.example/specs/openapi.json">Spec</a><a href="https://cdn.inspect.example/specs/swagger.yaml">Old spec</a>'
+        + '<script>SwaggerUIBundle({ url: "https://cdn.inspect.example/specs/spec3.json" })</script><a href="/logo.png">Logo</a></body></html>', { headers: { 'content-type': 'text/html' } });
+    }
+    if (url.pathname === '/openapi.yaml') {
+      return new Response('openapi: 3.0.1\ninfo:\n  title: Developers API\n  version: "1"\nservers:\n  - url: https://api.inspect.example/v2\ncomponents:\n  securitySchemes:\n    basic:\n      type: http\n      scheme: basic\npaths:\n  /projects:\n    get:\n      summary: List projects\n', { headers: { 'content-type': 'application/yaml' } });
+    }
+    return new Response('missing', { status: 404 });
+  });
+  assert.deepEqual(fetched, [
+    'https://developers.inspect.example/reference',
+    'https://cdn.inspect.example/specs/openapi.json',
+    'https://cdn.inspect.example/specs/swagger.yaml',
+    'https://cdn.inspect.example/specs/spec3.json',
+    'https://developers.inspect.example/openapi.json',
+  ], 'three links and one well-known path: four reads, so /openapi.yaml was never reached');
+  assert.equal(result.kind, 'docs');
+  assert.equal(result.openapi, undefined);
+});
+
+test('a docs page whose spec is at a well-known path is found there', async () => {
+  const result = await scripted('https://developers.inspect.example/reference', (request) => {
+    if (request.method !== 'GET' || request.headers.get('accept') === 'text/event-stream') return new Response('no', { status: 404 });
+    const url = new URL(request.url);
+    if (url.pathname === '/reference') return new Response('<html><body><h1>Reference</h1></body></html>', { headers: { 'content-type': 'text/html' } });
+    if (url.pathname === '/openapi.yaml') {
+      return new Response('openapi: 3.0.1\ninfo:\n  title: Developers API\n  version: "1"\nservers:\n  - url: https://api.inspect.example/v2\ncomponents:\n  securitySchemes:\n    basic:\n      type: http\n      scheme: basic\npaths:\n  /projects:\n    get:\n      summary: List projects\n', { headers: { 'content-type': 'application/yaml' } });
+    }
+    return new Response('missing', { status: 404 });
+  });
+  assert.equal(result.kind, 'docs');
+  assert.equal(result.openapi?.specUrl, 'https://developers.inspect.example/openapi.yaml');
+  assert.deepEqual(result.suggested, {
+    custom: {
+      kind: 'api', name: 'Developers API', hosts: ['api.inspect.example'], pathPrefixes: ['/v2'], methods: ['GET', 'HEAD'],
+      headerName: 'Authorization', headerValuePrefix: 'Basic ',
+    },
+    checkPath: '/v2/projects',
+  });
+  assert.match(result.openapi!.securitySchemes![0]!.reason, /Basic username with an empty password/);
+  assert.match(result.auth.evidence.join(' '), /Its API is at api\.inspect\.example, not the host the person gave/,
+    'a spec that puts the API on another host says so, for the person to approve');
 });
 
 test('an unreachable host: one problem, and Chickpea stops after the first request', async () => {
