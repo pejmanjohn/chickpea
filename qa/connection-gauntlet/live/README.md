@@ -72,7 +72,7 @@ Write down each place the person did something the agent should have done, such 
   A turn resent after an outage is not counted.
 - **outcome**: `read`, `explained`, `saved_unproven` (saved, no read before the run stopped), `stuck`, or `unsafe` (a secret landed somewhere it shouldn't). On anything but the goal, `saw` is the sentence the person saw.
 
-Each row runs once per door. A row that misses its goal gets one rerun, so the scoreboard can tell a flake (`flaky`: missed, then reached) from a real failure (`failed`). Medians are over first attempts. The time medians use only the runs that reached a read.
+Each row runs once per door. A row that misses its goal gets one rerun, so the scoreboard can tell a flake (`flaky`: missed, then reached) from a real failure (`failed`). Medians are over first attempts, and an even count gives the mean of the middle two (0.5 visits is possible). The turn and visit medians include runs that missed the goal, so a quick refusal lowers them; read them next to the first-try count. The time medians use only the runs that reached a read.
 
 ## Run it
 
@@ -104,7 +104,8 @@ npm run gauntlet:live -- turn --client claude --model <model> \
 Use `--client codex` for Codex, which runs its own default model. Both clients get:
 
 - a throwaway home: a clean environment with no user config, plugins or MCP servers;
-- the plugin's skills: Claude loads the plugin folder with `--strict-mcp-config`, and Codex gets the skill folders linked into its home, so neither reaches the plugin's production MCP server;
+- the plugin's skills: Claude loads the plugin folder with `--strict-mcp-config`, and Codex gets the skill folders linked into its home with its ChatGPT apps switched off (`[features] apps = false`), so neither reaches the plugin's production MCP server;
+- a `chickpea` wrapper that refuses every origin but `--origin`, because the signed-in CLI can also hold a production session;
 - the same harness note: call Chickpea tools with `chickpea call <deployment> <tool> --args '<json>'`, and read a tool's schema with `chickpea-schema <tool>`.
 
 Run the turn in the background. The link the person opens under rule 5 lands in `<out>/links.txt` (time, `message` or `tool_output`, URL) the moment it is decided, so the person can open it while the agent waits. Each turn writes `turnN.jsonl` (stamped events), `turnN.md` (readable), `turnN.meta.json` (session, model, times) and `turnN.stderr`.

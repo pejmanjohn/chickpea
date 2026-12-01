@@ -80,8 +80,17 @@ export function prepareHome(options: Pick<TurnOptions, 'client' | 'origin' | 'pl
   const { home, origin, plugin } = options;
   for (const dir of ['bin', 'work']) mkdirSync(join(home, dir), { recursive: true });
   const configHome = process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config');
+  // The signed-in CLI can hold sessions for other deployments, production
+  // included, so the wrapper refuses every origin but the one under test.
+  const pinned = origin.replace(/\/+$/, '');
   writeExecutable(join(home, 'bin/chickpea'), [
     '#!/bin/sh',
+    'for arg in "$@"; do',
+    '  case "$arg" in',
+    `    "${pinned}"|"${pinned}/") ;;`,
+    `    http://*|https://*) echo "This harness only reaches ${pinned}." >&2; exit 64 ;;`,
+    '  esac',
+    'done',
     `exec env XDG_CONFIG_HOME="${configHome}" "${NODE}" --import "${REPO}/node_modules/tsx/dist/loader.mjs" "${REPO}/packages/cli/src/bin.ts" "$@"`,
     '',
   ].join('\n'));
@@ -108,7 +117,9 @@ export function prepareHome(options: Pick<TurnOptions, 'client' | 'origin' | 'pl
   }
   const codexHome = join(home, '.codex');
   mkdirSync(join(codexHome, 'skills'), { recursive: true });
-  writeFileSync(join(codexHome, 'config.toml'), 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n');
+  // `apps` off: with a ChatGPT sign-in, Codex otherwise loads the account's
+  // ChatGPT apps as MCP tools, which can include the production Chickpea app.
+  writeFileSync(join(codexHome, 'config.toml'), 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n\n[features]\napps = false\n');
   linkOnce(join(homedir(), '.codex/auth.json'), join(codexHome, 'auth.json'));
   const skills = join(plugin, 'codex/plugins/chickpea/skills');
   for (const skill of readdirSync(skills)) linkOnce(join(skills, skill), join(codexHome, 'skills', skill));
@@ -144,6 +155,9 @@ function clientCommand(options: TurnOptions): { bin: string; args: string[]; env
   return { bin: CODEX_BIN, args, env };
 }
 
+/** Whether a command calls get_setup_status; reading its schema with chickpea-schema is not a wait. */
+const waitsOnSetup = (command: string): boolean => command.replace(/chickpea-schema(\s+[\w-]+)?/g, '').includes('get_setup_status');
+
 const SETUP_LINK = /https:\/\/[^\s"'\\<>)\]]+\/setup\/setup_[^\s"'\\<>)\]]+/g;
 
 /** What one client event shows: setup links in the agent's own messages, links in tool output, and whether it waits on a setup. */
@@ -155,7 +169,7 @@ function eventParts(client: Client, event: unknown): { messages: string[]; toolO
     const content = (e.message as { content?: unknown } | undefined)?.content;
     for (const c of Array.isArray(content) ? content as Array<Record<string, unknown>> : []) {
       if (e.type === 'assistant' && c.type === 'text') parts.messages.push(String(c.text));
-      if (e.type === 'assistant' && c.type === 'tool_use') parts.waits ||= JSON.stringify(c.input).includes('get_setup_status');
+      if (e.type === 'assistant' && c.type === 'tool_use') parts.waits ||= waitsOnSetup(JSON.stringify(c.input));
       if (e.type === 'user' && c.type === 'tool_result') parts.toolOutput.push(JSON.stringify(c.content));
     }
     return parts;
@@ -164,7 +178,7 @@ function eventParts(client: Client, event: unknown): { messages: string[]; toolO
   if (!item) return parts;
   if (item.type === 'agent_message' && e.type === 'item.completed') parts.messages.push(String(item.text));
   if (item.type === 'command_execution') {
-    parts.waits = String(item.command).includes('get_setup_status');
+    parts.waits = waitsOnSetup(String(item.command));
     if (e.type === 'item.completed') parts.toolOutput.push(String(item.aggregated_output ?? ''));
   }
   return parts;

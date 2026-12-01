@@ -39,13 +39,15 @@ if (command === 'rows') {
   });
   const client = need(values, 'client');
   if (client !== 'claude' && client !== 'codex') throw new Error('--client is claude or codex');
+  const turn = Number(need(values, 'turn'));
+  if (!Number.isInteger(turn) || turn < 1) throw new Error('--turn is 1 or more');
   const result = await runTurn({
     client: client as Client,
     origin: need(values, 'origin'),
     plugin: need(values, 'plugin'),
     home: need(values, 'home'),
     out: need(values, 'out'),
-    turn: Number(need(values, 'turn')),
+    turn,
     prompt: need(values, 'prompt'),
     ...(values.resume ? { resume: values.resume } : {}),
     ...(values.model ? { model: values.model } : {}),

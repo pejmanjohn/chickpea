@@ -76,6 +76,7 @@ export function checkScoreboard(input: unknown): string[] {
     if (!isCount(run.turns) || run.turns === 0) problems.push(`${at}.turns must count the first message`);
     if (!isMsOrNull(run.ttfrMs) || !isMsOrNull(run.personMs)) problems.push(`${at}.ttfrMs and personMs are milliseconds or null`);
     if ((run.ttfrMs === null) !== (run.outcome !== 'read')) problems.push(`${at}.ttfrMs is set exactly when the outcome is read`);
+    if ((run.ttfrMs === null) !== (run.personMs === null)) problems.push(`${at}.personMs is set exactly when ttfrMs is`);
     if (typeof run.ttfrMs === 'number' && typeof run.personMs === 'number' && run.personMs > run.ttfrMs) problems.push(`${at}.personMs exceeds ttfrMs`);
     if (run.outcomeMs !== undefined && (!isCount(run.outcomeMs) || run.ttfrMs !== null)) problems.push(`${at}.outcomeMs is milliseconds, set only without a read`);
     if (run.excludedMs !== undefined && (!isCount(run.excludedMs) || !run.notes)) problems.push(`${at}.excludedMs is milliseconds, and notes must say why`);
@@ -95,11 +96,12 @@ export function metGoal(run: Pick<LiveRun, 'row' | 'outcome'>): boolean {
   return goal === 'explained' ? run.outcome === 'explained' || run.outcome === 'read' : run.outcome === 'read';
 }
 
+/** The exact median: an even count gives the mean of the middle two, so 0 and 1 visits read 0.5, not 1. */
 export function median(values: readonly number[]): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[middle]! : Math.round((sorted[middle - 1]! + sorted[middle]!) / 2);
+  return sorted.length % 2 === 1 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
 }
 
 export interface DoorSummary {
@@ -162,7 +164,7 @@ function cell(run: LiveRun | undefined): string {
   else if (run.outcomeMs !== undefined) parts.push(`in ${duration(run.outcomeMs)}`);
   if (run.excludedMs) parts.push(`${duration(run.excludedMs)} excluded`);
   const text = parts.join(' · ');
-  return run.saw && !metGoal(run) ? `${text}<br>“${run.saw.replaceAll('|', '/')}”` : text;
+  return run.saw && !metGoal(run) ? `${text}<br>“${run.saw.replaceAll('|', '/').replace(/\s*\n\s*/g, ' ')}”` : text;
 }
 
 /** The scoreboard as markdown: row × door for first attempts and reruns, then per-door counts and medians. */
