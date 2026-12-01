@@ -143,6 +143,11 @@ async function seedConnection(
   return account;
 }
 
+/** Whether a request carries a key these tests issued, not the random key a replacement check sends to see it refused. */
+function issuedKey(request: StubbedRequest): boolean {
+  return /^Bearer sk-/.test(request.headers.get('authorization') ?? '');
+}
+
 async function currentAccount(config: SqliteConfigStore, account: ConnectionAccount): Promise<ConnectionAccount> {
   const current = (await config.listConnectionAccounts(account.workspaceId)).find(({ id }) => id === account.id);
   assert.ok(current, `${account.id} still exists`);
@@ -2077,10 +2082,12 @@ test('the read endpoint a setup link checked becomes the connection\'s check, wh
     const again = reissued.outcomes[0]!.setupOperationId!;
     const cookie = await claimSetup(f.app, again);
     const replaced = await withConnectionNetwork(
-      (request) => new URL(request.url).pathname === '/v1/tasks' ? Response.json({ tasks: [] }) : new Response(null, { status: 404 }),
+      (request) => !issuedKey(request) ? new Response(null, { status: 401 })
+        : new URL(request.url).pathname === '/v1/tasks' ? Response.json({ tasks: [] }) : new Response(null, { status: 404 }),
       async (requests) => {
         const response = await postSetupForm(f.app, again, 'complete', cookie, { credential: 'sk-second' });
-        assert.deepEqual(requests.map(({ url }) => url), ['https://api.example.com/v1/tasks']);
+        // A replacement also checks that the address refuses a key that cannot work.
+        assert.deepEqual(requests.map(({ url }) => url), ['https://api.example.com/v1/tasks', 'https://api.example.com/v1/tasks']);
         return response;
       },
     );
@@ -2144,7 +2151,8 @@ test('a link\'s read endpoint the API has nothing at is never stored, and never 
 // Defect caught: a mistyped checkPath an API answers 403, 405 or 5xx for replacing the read path the connection checks.
 test('a link\'s read endpoint that does not answer 2xx is stored only while the connection checks no read path', async () => {
   const f = await claimedTasksSetup('setup-key-unproven-check', '/v1/me');
-  const answers = (statuses: Record<string, number>) => (request: { url: string }) => {
+  const answers = (statuses: Record<string, number>) => (request: StubbedRequest) => {
+    if (!issuedKey(request)) return new Response(null, { status: 401 });
     const status = statuses[new URL(request.url).pathname] ?? 404;
     return status === 200 ? Response.json({ tasks: [] }) : new Response(null, { status });
   };

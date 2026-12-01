@@ -9934,7 +9934,8 @@
       editor.busy = false;
       editor.error = error.serverMessage || "Could not save the key. Try again in a moment.";
       var entry = attachedConnectionEntry(editor.accountId);
-      if (editor.replacing && error.payload && error.payload.reason === "path_not_found" &&
+      // The check landed where the API has nothing, or on an address that answers any key.
+      if (editor.replacing && error.payload && (error.payload.reason === "path_not_found" || error.payload.reason === "inconclusive") &&
           entry && entry.account.policy && entry.account.policy.kind === "api") {
         editor.askPath = true;
       }

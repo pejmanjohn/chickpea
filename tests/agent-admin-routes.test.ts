@@ -8208,7 +8208,8 @@ for (const policy of [keyedApiPolicy, keyedMcpPolicy]) {
       assert.equal((await storedAccount(fixture, pending.id)).lifecycle, 'ready');
       assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-live');
 
-      const again = await withConnectionNetwork(() => Response.json({}), async () =>
+      const again = await withConnectionNetwork((request) => request.headers.get('authorization') === 'Bearer sk-replaced'
+        ? Response.json({}) : Response.json({}, { status: 401 }), async () =>
         putAccountKey(fixture.app, pending.id, account.revision as number, 'sk-replaced'));
       assert.equal(again.status, 200, 'a ready account takes a key that passes its check');
       assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-replaced');
@@ -8343,13 +8344,37 @@ test('Admin checks a new API key at the address the person names, only inside th
 
     const replaced = await put('sk-new', '/v1/invoices');
     assert.equal(replaced.response.status, 200, await replaced.response.clone().text());
-    assert.deepEqual(replaced.sent, ['https://billing.example.test/v1/invoices'], 'one check, at the named address');
+    assert.deepEqual(replaced.sent, ['https://billing.example.test/v1/invoices', 'https://billing.example.test/v1/invoices'],
+      'at the named address: the new key, then a key that cannot work, which it refuses');
     const after = await storedAccount(fixture, working.id);
     assert.equal(after.lifecycle, 'ready');
     assert.deepEqual(after.policy, { ...working.policy, checkRequest: { method: 'GET', path: '/v1/invoices' } },
       'the address that showed the key works is the connection\'s check from now on');
     assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-new');
     assert.equal(await schedule(), 'active');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+// Defect caught (security review): the secret was written before the fenced account write, so a replacement that
+// lost a race answered "This connection changed" with the new key already in the slot and the old one gone.
+test('Admin\'s replacement that loses a race to another write leaves the old key in place', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const working = await createKeyAccount(fixture, { ...keyedApiPolicy, checkRequest: { method: 'GET', path: '/v1/invoices' } },
+      { credential: 'sk-old' });
+    const raced = await withConnectionNetwork(async () => {
+      // Another write lands while the new key's check is out: a rename, which changes nothing the key reaches.
+      const current = await storedAccount(fixture, working.id);
+      await fixture.store.putConnectionAccount({ ...current, label: 'Billing (renamed)' }, current.revision);
+      return Response.json({ invoices: [] });
+    }, async () => putAccountKey(fixture.app, working.id, working.revision, 'sk-new'));
+    assert.equal(raced.status, 409, await raced.clone().text());
+    assert.equal(await resolveConnectionAccountSecret(working, undefined, fixture.settings), 'sk-old',
+      'the answer says nothing changed, and nothing did');
   } finally {
     fixture.store.close();
     fixture.settings.close();

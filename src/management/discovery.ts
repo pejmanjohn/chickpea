@@ -18,6 +18,7 @@ import type { ConfigStore } from '../config/store.ts';
 import {
   apiCheckRequest,
   checkConnection,
+  checkReplacementKey,
   connectionCheckUrl,
   connectionHeaderCredential,
   keyInPath,
@@ -314,16 +315,21 @@ export async function saveManagedConnectionKey(
   }
   const unchanged = async () =>
     (await memberApiConnection(input).catch(() => undefined))?.account.revision === entry.account.revision;
-  const check = await checkConnection({
-    kind: 'api',
+  const ready = entry.account.lifecycle === 'ready';
+  const target = {
+    kind: 'api' as const,
     connection: policy,
     credential: input.key,
     ...(input.authShape ? { authShape: input.authShape } : {}),
     path: input.path,
     authorize: unchanged,
-  }, input.connectionCheck);
-  // A ready connection keeps its working key: nothing is written unless the new one answers 2xx.
-  if (check.kind !== 'ok') throw new ConnectionKeyRefusedError(check, undefined, entry.account.lifecycle === 'ready');
+  };
+  // A ready connection keeps its working key: nothing is written unless the new one answers 2xx where a
+  // key that cannot work does not, so a path that answers anyone never replaces it.
+  const check = ready
+    ? await checkReplacementKey(target, input.connectionCheck)
+    : await checkConnection(target, input.connectionCheck);
+  if (check.kind !== 'ok') throw new ConnectionKeyRefusedError(check, undefined, ready);
   // The path that showed the key works becomes the connection's check, which every later check without a path sends.
   const checkKept = policy.checkRequest?.method === 'GET' && policy.checkRequest.path === input.path;
   await saveConnectionCredential({

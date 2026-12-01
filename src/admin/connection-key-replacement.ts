@@ -18,6 +18,7 @@ import { resolveConnectionAccountMcpSecrets } from '../config/profile-mcp.ts';
 import type { AgentConnectionBinding, ConnectionAccount } from '../config/types.ts';
 import {
   checkConnection,
+  checkReplacementKey,
   keyInPath,
   mcpCheckFailure,
   pathInsideConnection,
@@ -89,7 +90,8 @@ export async function replaceConnectionKey(input: {
     if (checkPath !== undefined && keyInPath(checkPath, credential)) {
       return { replaced: false, reason: apiNotCheckedReason(host, 'That address contains the key, so Chickpea didn\'t send it.', 'Name the address without the key; the key goes only in its own field.') };
     }
-    const check = await checkConnection({
+    // A 2xx counts only where a key that cannot work is refused, so an address that answers anyone replaces nothing.
+    const check = await checkReplacementKey({
       kind: 'api', connection: policy, credential, authorize: unchanged, ...(checkPath === undefined ? {} : { path: checkPath }),
     }, input.connectionCheck);
     if (check.kind !== 'ok') return refused(check.reason);

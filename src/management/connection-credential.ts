@@ -57,6 +57,9 @@ export async function markConnectionAccountReady(
  * ready. When marking it ready fails and `retired` reports the slot no longer
  * serves the credential policy it was read with, the credential is
  * tombstoned so it cannot outlive that policy.
+ *
+ * A ready account's working key is replaced only once the fenced account
+ * write lands, so a write that lost a race leaves the old key in the slot.
  */
 export async function saveConnectionCredential(
   stores: ConnectionCredentialStores,
@@ -69,6 +72,11 @@ export async function saveConnectionCredential(
   },
 ): Promise<ConnectionAccount> {
   const { secretRefId } = entry.account;
+  if (entry.account.lifecycle === 'ready') {
+    const ready = await markConnectionAccountReady(stores, entry, options.changes ?? {}, options.surface);
+    await saveConnectionAccountSecret(secretRefId, credential, stores.platformEnv, stores.settings);
+    return ready;
+  }
   await saveConnectionAccountSecret(secretRefId, credential, stores.platformEnv, stores.settings);
   try {
     return await markConnectionAccountReady(stores, entry, options.changes ?? {}, options.surface);

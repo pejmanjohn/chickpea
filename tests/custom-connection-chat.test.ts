@@ -650,8 +650,11 @@ test('a key typed with its URLs is checked, saved and makes the connection ready
     // The working key's URLs were approved with it, so a replacement needs only the key typed.
     const replaced = await withConnectionNetwork(hubspot(OTHER_KEY), async (requests) => {
       const response = await f.slack('save_connection_key', { ...SAVE, key: OTHER_KEY }, `rotated it, the new one is ${OTHER_KEY}`);
-      assert.deepEqual(requests.map(({ method, url }) => [method, url]), [['GET', `${KB_URL}/knowledge-bases`]],
-        'one GET inside the connection');
+      assert.deepEqual(requests.map(({ method, url }) => [method, url]),
+        [['GET', `${KB_URL}/knowledge-bases`], ['GET', `${KB_URL}/knowledge-bases`]],
+        'two GETs inside the connection: the new key, then a key that cannot work, which the API refuses');
+      assert.equal(requests[0]!.headers.get('authorization'), `Bearer ${OTHER_KEY}`);
+      assert.match(requests[1]!.headers.get('authorization') ?? '', /^Bearer chickpea-check-[0-9a-f]{32}$/);
       return response;
     });
     assert.equal(saved(replaced).check.kind, 'ok');
@@ -818,6 +821,46 @@ test('request_setup on a working connection gives a Replace key link that checks
     assert.equal(await f.savedKey(), OTHER_KEY);
     assert.equal((await f.account()).lifecycle, 'ready');
     assert.equal(await schedule(), 'active', 'the schedule never paused');
+  } finally { f.close(); }
+});
+
+// Defect caught (security review): on a working connection, a path the model names that answers without a key
+// let any word from the requester's message replace the working key.
+test('a replacement key that passes only where any key passes replaces nothing, from chat or a link', async () => {
+  const f = await fixture('creator_and_admins', 'mpim');
+  try {
+    await addKeyedConnection(f);
+    await withConnectionNetwork(hubspot(KEY), async () => saved(await f.slack('save_connection_key', SAVE, PASTED)));
+    const stored = { method: 'GET', path: SAVE.path };
+    const checkOf = async () => { const { policy } = await f.account(); return policy.kind === 'api' ? policy.checkRequest : undefined; };
+    assert.deepEqual(await checkOf(), stored);
+    // A public endpoint under the prefix answers 200 to any key, or none.
+    const open = (request: StubbedRequest) => new URL(request.url).pathname === `${KB_PATH}/public`
+      ? Response.json({ status: 'ok' })
+      : hubspot(KEY)(request);
+
+    const pasted = await withConnectionNetwork(open, async (requests) => {
+      const response = await f.slack('save_connection_key', { ...SAVE, key: OTHER_KEY, path: `${KB_PATH}/public` },
+        `here is the new key ${OTHER_KEY}`);
+      assert.deepEqual(requests.map(({ url }) => url), [`${KB_URL}/public`, `${KB_URL}/public`],
+        'the new key, then a key that cannot work, which the address also answers');
+      return response;
+    });
+    assert.equal(refusal(pasted).code, 'key_unconfirmed');
+    assert.match(refusal(pasted).message, /keeps its current key\..*That address answers any key/);
+    assert.equal(await f.savedKey(), KEY);
+    assert.deepEqual(await checkOf(), stored, 'the stored check is never re-pointed');
+
+    const outcome = applied(await f.slack('apply_workspace_changes', {
+      idempotencyKey: 'replace-open-path',
+      operations: [{ itemId: 'key', kind: 'request_setup',
+        target: { kind: 'api_connection', agentId: f.agent.id, connectionId: KB_CONNECTION.id, path: `${KB_PATH}/public` } }],
+    }, 'take the new key'));
+    const page = await submitSetupLink(f, new URL(String((outcome as { setupUrl?: string }).setupUrl)), OTHER_KEY, open);
+    assert.equal(page.status, 422, 'the link holds the key to the same test');
+    assert.match(page.page, /That address answers any key, so Chickpea couldn(&#39;|')t tell whether the new key works\./);
+    assert.equal(await f.savedKey(), KEY);
+    assert.deepEqual(await checkOf(), stored);
   } finally { f.close(); }
 });
 

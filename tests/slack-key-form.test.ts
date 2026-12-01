@@ -607,7 +607,8 @@ test('request_setup on a working connection asks for a Replace key; a key that f
     assert.match(woken[0]!.wake.note, /and nothing was saved: the connection keeps its current key\. Chickpea checked it/);
     assert.equal(woken[0]!.notice, 'api.tasks.example rejected the key for Tasks, so it wasn\'t saved. The current key is still in use.');
 
-    await withConnectionNetwork(() => Response.json({ tasks: [] }), async () => {
+    await withConnectionNetwork((request) => request.headers.get('authorization') === `Bearer ${KEY}`
+      ? Response.json({ tasks: [] }) : Response.json({ message: 'nope' }, { status: 401 }), async () => {
       await saveKeyFromForm(context, submitted);
     });
     const after = await now();

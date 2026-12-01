@@ -133,6 +133,7 @@ import { MANAGED_CONNECTOR_CATALOG, type ManagedConnectorCatalog } from '../conn
 import {
   apiCheckRequest,
   checkConnection,
+  checkReplacementKey,
   connectionUrlPrefixes,
   keyInPath,
   pathInsideConnection,
@@ -2690,16 +2691,19 @@ export async function completeFormAction(
     // A stored path outside the connection as it is now, or one holding the key, is never sent.
     const path = checkPath !== undefined && pathInsideConnection(policy, checkPath) &&
       !keyInPath(checkPath, credential) ? checkPath : undefined;
-    const check = await checkConnection({
-      kind: 'api',
+    // A connection with a working key keeps it unless the new key answers 2xx where a key that cannot work does not.
+    const kept = entry.account.lifecycle === 'ready';
+    const target = {
+      kind: 'api' as const,
       connection: policy,
       credential,
       ...(path === undefined ? {} : { path }),
       authorize: async () => (await currentSetupConnection(setup, dependencies)
         .catch(() => undefined))?.account.revision === entry.account.revision,
-    }, options.connectionCheck);
-    // A connection with a working key keeps it unless the new key's check answers 2xx.
-    const kept = entry.account.lifecycle === 'ready';
+    };
+    const check = kept
+      ? await checkReplacementKey(target, options.connectionCheck)
+      : await checkConnection(target, options.connectionCheck);
     if (check.kind === 'key_rejected') throw new SetupKeyRejectedError(policy.allowedHosts[0]!, check.reason, kept);
     if (check.kind !== 'ok' && kept) throw new SetupKeyUnconfirmedError(policy.allowedHosts[0]!, check.kind, check.reason, kept);
     // A bare prefix often answers 404 whatever the key, so a Slack form key checked there needs a 2xx.
