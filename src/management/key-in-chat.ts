@@ -193,6 +193,8 @@ async function checkMcpKeyToSave(
 ): Promise<KeyCheckToSave> {
   const server = mcpServerAddress(policy.url);
   const check = await checkMcpKey(entry, policy, key, unchanged, input.connectionCheck);
+  // An edit that lands during the check stops its requests, which reads as a failed connection.
+  if (check.kind !== 'ok' && !await unchanged()) throw new ManagementError('invalid_request', CONNECTION_CHANGED);
   if (check.kind !== 'ok') return { ok: false, refused: { ...check, server } };
   if (replacement && (await checkMcpKey(entry, policy, unusableKey(), unchanged, input.connectionCheck)).kind === 'ok') {
     const host = new URL(server).host;
@@ -291,6 +293,7 @@ export async function tryMcpKey(input: McpConnectionTrialRequest & TryDependenci
   }
   const unchanged = async () => (await memberConnection(lookup).catch(() => undefined))?.account.revision === within.revision;
   const check = await checkMcpKey(entry, policy, key, unchanged, input.connectionCheck);
+  if (check.kind !== 'ok' && !await unchanged()) throw new ManagementError('invalid_request', TRIAL_CONNECTION_CHANGED);
   return check.kind === 'ok' ? listedTools(check.tools.map(({ name }) => name)) : check;
 }
 

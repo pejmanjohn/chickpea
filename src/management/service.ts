@@ -2553,7 +2553,7 @@ export class WorkspaceManagementService {
     }
     if (key !== undefined && actor.origin.kind === 'slack') {
       const refusal = await this.pastedKeyRefusal(actor, agent.id, keyed, keyDestinations(policy), key);
-      if (refusal) throw new ManagementError('invalid_request', SAVE_KEY_REFUSALS[refusal.reason](refusal.untyped));
+      if (refusal) throw new ManagementError('invalid_request', SAVE_KEY_REFUSALS[refusal.reason](refusal.untyped, policy.kind));
     }
     if (!this.stores.saveConnectionKey) {
       throw new ManagementError('invalid_request', 'Saving a connection key is unavailable.');
@@ -2739,7 +2739,7 @@ export class WorkspaceManagementService {
       }
       if (actor.origin.kind === 'slack') {
         const refusal = await this.pastedKeyRefusal(actor, agent.id, keyed, keyDestinations(policy), key);
-        if (refusal) throw new ManagementError('invalid_request', TRY_KEY_REFUSALS[refusal.reason](refusal.untyped));
+        if (refusal) throw new ManagementError('invalid_request', TRY_KEY_REFUSALS[refusal.reason](refusal.untyped, 'mcp'));
       }
       return { kind: 'mcp', credential: { kind: 'key', key, within } };
     }
@@ -10375,14 +10375,21 @@ function slackPastedKeyRefusal(
   return untyped.length > 0 ? { reason: 'urls_not_typed', untyped } : undefined;
 }
 
-const SAVE_KEY_REFUSALS: Record<PastedKeyRefusal['reason'], (untyped: readonly string[]) => string> = {
-  key_not_typed: () => 'Nothing was saved: save_connection_key takes only a key the requester typed in their own current message to this Agent, or, when they approved this connection in this conversation in the last 30 minutes, in the message that proposed it. Ask for the key with request_setup instead, and never ask anyone to paste a key in chat.',
+/** The approval window admits a key from the proposing message for an API connection only (keyFromApprovedConnection). */
+const APPROVED_PROPOSAL_KEY = ', or, when they approved this connection in this conversation in the last 30 minutes, in the message that proposed it';
+
+type PastedKeyRefusalText = (untyped: readonly string[], kind?: KeyedConnection['policy']['kind']) => string;
+
+const SAVE_KEY_REFUSALS: Record<PastedKeyRefusal['reason'], PastedKeyRefusalText> = {
+  key_not_typed: (_untyped, kind = 'api') => `Nothing was saved: save_connection_key takes only a key the requester typed in their own current message to this Agent${kind === 'api' ? APPROVED_PROPOSAL_KEY : ''}. Ask for the key with request_setup instead, and never ask anyone to paste a key in chat.`,
   urls_not_typed: (untyped) => `Nothing was saved: this connection sends its key to ${untyped.join(', ')}, which the requester did not type in the same message as the key. Ask for the key with request_setup instead, which shows the person where the key goes.`,
 };
 
-const TRY_KEY_REFUSALS: Record<PastedKeyRefusal['reason'], (untyped: readonly string[]) => string> = {
-  key_not_typed: () => 'Nothing was sent: try_connection takes only a key the requester typed in their own current message to this Agent, or, when they approved this connection in this conversation in the last 30 minutes, in the message that proposed it. Never use a key from someone else\'s message, and never ask anyone to paste a key in chat.',
-  urls_not_typed: (untyped) => `Nothing was sent: the key would go to ${untyped.join(', ')}, which the requester did not type in the same message as the key. Narrow the draft to the hosts and paths they typed and try again. Only if the API lives outside them, add the connection with update_agent so the person approves where the key goes, then try it with connectionId after they approve.`,
+const TRY_KEY_REFUSALS: Record<PastedKeyRefusal['reason'], PastedKeyRefusalText> = {
+  key_not_typed: (_untyped, kind = 'api') => `Nothing was sent: try_connection takes only a key the requester typed in their own current message to this Agent${kind === 'api' ? APPROVED_PROPOSAL_KEY : ''}. Never use a key from someone else's message, and never ask anyone to paste a key in chat.`,
+  urls_not_typed: (untyped, kind = 'api') => kind === 'mcp'
+    ? `Nothing was sent: the key would go to ${untyped.join(', ')}, which the requester did not type in the same message as the key. Ask for the key with request_setup instead, which shows the person where the key goes.`
+    : `Nothing was sent: the key would go to ${untyped.join(', ')}, which the requester did not type in the same message as the key. Narrow the draft to the hosts and paths they typed and try again. Only if the API lives outside them, add the connection with update_agent so the person approves where the key goes, then try it with connectionId after they approve.`,
 };
 
 /**

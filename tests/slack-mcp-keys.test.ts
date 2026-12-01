@@ -28,14 +28,21 @@ interface Sent {
 
 let fixtures = 0;
 
-/** A fresh workspace and gauntlet target; `sent` records every request the target answered. */
-async function run(body: (f: DoorFixture, sent: Sent[]) => Promise<void>): Promise<void> {
+/**
+ * A fresh workspace and gauntlet target; `sent` records every request the
+ * target answered, and `onRequest`, when a test sets it, runs before each.
+ */
+async function run(
+  body: (f: DoorFixture, sent: Sent[], hooks: { onRequest?: () => Promise<void> }) => Promise<void>,
+): Promise<void> {
   const target = createGauntletTarget(memoryTargetState());
   const sent: Sent[] = [];
+  const hooks: { onRequest?: () => Promise<void> } = {};
   const recording = {
     ...target,
     app: {
-      fetch: (request: Request) => {
+      fetch: async (request: Request) => {
+        await hooks.onRequest?.();
         sent.push({
           path: new URL(request.url).pathname,
           authorization: request.headers.get('authorization') ?? undefined,
@@ -47,7 +54,7 @@ async function run(body: (f: DoorFixture, sent: Sent[]) => Promise<void>): Promi
   } as unknown as typeof target;
   const f = await createDoorFixture(`slack-mcp-keys-${fixtures += 1}`);
   try {
-    await withTargetNetwork(recording, () => body(f, sent));
+    await withTargetNetwork(recording, () => body(f, sent, hooks));
   } finally {
     target.closeStreams();
     f.close();
@@ -330,5 +337,52 @@ test('the Replace key form on an MCP server that refuses the new key says why an
     assert.match(outcome.reason.summary, /missing a permission: tools:read/);
     assert.equal((await account(f)).key, GAUNTLET.key, 'the current key stays');
     assert.equal((await account(f)).lifecycle, 'ready');
+  });
+});
+
+test('a ready MCP connection is tried with its saved key, and a server URL typed with its query is admitted', async () => {
+  await run(async (f) => {
+    const url = `${TARGET_ORIGIN}/mcp/bearer?team=alpha`;
+    const message = `connect ${NAME} at ${url} with ${GAUNTLET.key}`;
+    await connect(f, '/mcp/bearer?team=alpha', message);
+    const saved = ok<SaveConnectionKeyResult>(await saveKey(f, { key: GAUNTLET.key }, message));
+    assert.deepEqual(saved.connection.sendsKeyTo, [`${TARGET_ORIGIN}/mcp/bearer`], 'the query is never shown');
+    assert.deepEqual(ok<TryConnectionResult>(await tryKey(f, {}, 'is it still working?')).check,
+      { kind: 'ok', tools: TOOLS, toolsTotal: 2 });
+  });
+});
+
+test('an MCP refusal never offers the approval window, which admits API keys only', async () => {
+  await run(async (f) => {
+    await connect(f, '/mcp/bearer', `connect ${NAME} at ${TARGET_ORIGIN}/mcp/bearer`);
+    for (const response of [
+      await saveKey(f, { key: GAUNTLET.key }, 'no key in this message'),
+      await tryKey(f, { key: GAUNTLET.key }, 'no key in this message'),
+    ]) {
+      const { message } = refused(response);
+      assert.match(message, /takes only a key the requester typed in their own current message to this Agent\./);
+      assert.doesNotMatch(message, /approved this connection|proposed it/);
+    }
+    assert.match(refused(await tryKey(f, { key: GAUNTLET.key }, `the token is ${GAUNTLET.key}`)).message,
+      /^Nothing was sent: the key would go to .*Ask for the key with request_setup instead/);
+  });
+});
+
+test('an edit that lands while an MCP key is checked says the connection changed, and saves nothing', async () => {
+  await run(async (f, _sent, hooks) => {
+    const message = `connect ${NAME} at ${TARGET_ORIGIN}/mcp/bearer with ${GAUNTLET.key}`;
+    await connect(f, '/mcp/bearer', message);
+    let edited = false;
+    hooks.onRequest = async () => {
+      if (edited) return;
+      edited = true;
+      const current = await account(f);
+      const { key: _key, ...stored } = current;
+      await f.config.putConnectionAccount({ ...stored, label: `${NAME} renamed` }, current.revision);
+    };
+    assert.match(refused(await saveKey(f, { key: GAUNTLET.key }, message)).message, /^The connection changed while the key was being saved/);
+    const after = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ label }) => label === `${NAME} renamed`)!;
+    assert.equal(after.lifecycle, 'pending');
+    assert.equal(await resolveConnectionAccountSecret(after, undefined, f.settings), undefined);
   });
 });

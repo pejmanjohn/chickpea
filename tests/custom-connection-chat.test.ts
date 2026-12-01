@@ -1078,3 +1078,37 @@ test('save_connection_key refuses an empty key, a path outside the connection, a
     assert.equal(await f.savedKey(), undefined);
   } finally { f.close(); }
 });
+
+test('save_connection_key without a key checks the saved key that is not in use at a read path, and makes it ready', async () => {
+  const f = await fixture();
+  try {
+    await addKeyedConnection(f);
+    // The Add key form saved the key unused: its check at the bare prefix found nothing.
+    const pending = await f.account();
+    assert.equal(pending.policy.kind, 'api');
+    await f.config.putConnectionAccount({
+      ...pending,
+      policy: { ...pending.policy, pendingKey: { code: 'path_not_found', summary: 'Nothing at the prefix.', checkedAt: 1 } },
+    } as never, pending.revision);
+    await f.settings.setSetting(connectionAccountSecretSettingKey(pending.secretRefId), KEY);
+    const { path: _path, key: _key, ...bare } = SAVE;
+
+    const refusedWithoutPath = await withConnectionNetwork(hubspot(KEY), async (requests) =>
+      ({ result: await f.slack('save_connection_key', bare, 'check the key again'), requests }));
+    assert.match(refusal(refusedWithoutPath.result).message, /^Nothing was sent: an API connection needs path/);
+    assert.deepEqual(refusedWithoutPath.requests, []);
+
+    const { result, requests } = await withConnectionNetwork(hubspot(KEY), async (sent) =>
+      ({ result: await f.slack('save_connection_key', { ...bare, path: `${KB_PATH}/knowledge-bases` }, 'check it at the list'), requests: sent }));
+    const done = saved(result);
+    assert.equal(done.check.kind, 'ok');
+    assert.doesNotMatch(done.instruction, /rotate/, 'nothing was pasted');
+    assert.deepEqual(requests.map(({ url, headers }) => [url, headers.get('authorization')]),
+      [[`${KB_URL}/knowledge-bases`, `Bearer ${KEY}`]], 'the saved key goes only to the path inside the connection');
+    const after = await f.account();
+    assert.equal(after.lifecycle, 'ready');
+    assert.equal(await f.savedKey(), KEY);
+    assert.deepEqual(after.policy.kind === 'api' ? [after.policy.checkRequest, after.policy.pendingKey] : [],
+      [{ method: 'GET', path: `${KB_PATH}/knowledge-bases` }, undefined]);
+  } finally { f.close(); }
+});
