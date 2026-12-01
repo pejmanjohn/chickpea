@@ -28,6 +28,7 @@ import type {
   RoutineDefinition,
   RoutineDeliveryFailureClass,
   RoutineRecoveryDelivery,
+  RoutineResultComponentsV1,
   RoutineRun,
   RoutineStore,
 } from './types.ts';
@@ -40,6 +41,14 @@ import {
 } from '../slack/artifact-receipts.ts';
 import type { SlackFileTransport } from '../slack/file-transport.ts';
 import { ARTIFACT_UNDELIVERED_NOTE } from '../slack/web-client-presenter.ts';
+import type { SlackStateStore } from '../slack/claim-store.ts';
+import {
+  renderSlackReplyPart,
+  slackReplyClosingExtras,
+  type RenderedSlackReplyExtras,
+} from '../slack/reply-continuations.ts';
+import { surfaceMessenger, type UiSurfaceMessenger } from '../slack/ui/host-surfaces.ts';
+import type { RoutinePostComponents } from './post-components.ts';
 
 const ROUTINE_SLACK_TIMEOUT_MS = 10_000;
 const DEFINITIVE_DIRECT_THREAD_ERRORS = new Set([
@@ -67,8 +76,12 @@ export interface RoutineDeliveryReceipt {
   messageTs: string;
 }
 
-/** The thread record a run's posts go in as the Agent's own messages (recordRoutinePost). */
-export type RoutineThreadRecord = Pick<ConfigStore, 'getWorkspaceInstallation' | 'putSlackPublicContext'>;
+/**
+ * The thread record a run's posts go in as the Agent's own messages
+ * (recordRoutinePost). A top-level post with surfaces also routes its thread
+ * to the Agent (recordRoutinePostSurfaces).
+ */
+export type RoutineThreadRecord = Pick<ConfigStore, 'getWorkspaceInstallation' | 'putSlackPublicContext' | 'putAgentThreadRoute'>;
 
 type RoutineRecoveryDeliveryOutcome =
   | 'accepted'
@@ -152,6 +165,8 @@ export async function deliverRoutineResult(
     now?: () => number;
     sleep?: (delayMs: number) => Promise<void>;
     fileTransport?: SlackFileTransport;
+    /** The run's cards, chart, details, table and buttons, and the store their surfaces are kept in. */
+    components?: { value: RoutineResultComponentsV1; state: () => SlackStateStore };
   },
   client: WebClient = input.access.client ?? createRoutineSlackClient(requiredRoutineBotToken(input.access)),
 ): Promise<RoutineDeliveryReceipt> {
@@ -169,21 +184,86 @@ export async function deliverRoutineResult(
     ? `${ARTIFACT_UNDELIVERED_NOTE}\n\n${input.message}`
     : input.message;
   const footer = routineReplyFooter(input.access, input.routine);
+  const post = await routinePostComponents(input, message, completedFiles.length > 0);
   const rendered = completedFiles.length > 0
     ? renderSlackArtifactMessage(message, 'markdown', {
       ...footer,
       includeConfigureLink: false,
       scheduled: true,
-    }, completedFiles)
-    : renderRoutineDelivery(message, footer);
+    }, completedFiles, post?.extras?.fallbackText || undefined)
+    : renderRoutineDelivery(message, footer, post?.extras);
   const approvedOutput = canonicalSlackReplyText(input.message, 'markdown');
+  const surfaceState = input.components?.state;
   return deliverRoutineSlackMessage({
     ...input,
     approvedOutput,
     // As a reply's record does: the note on a file Slack did not take, and the files it shares.
     recordedPost: { text: canonicalSlackReplyText(message, 'markdown'), ...recordedArtifactFiles(completedFiles) },
     unfurlArtifacts: completedFiles.length > 0,
+    ...(post?.surfaces.length && surfaceState
+      ? {
+          afterDelivered: async (posted: RoutinePosted) => (await import('./post-components.ts')).recordRoutinePostSurfaces({
+            state: surfaceState(),
+            ...(input.threadRecord ? { routes: input.threadRecord } : {}),
+            run: input.run,
+            routine: input.routine,
+            agent: posted.access.config.agent,
+            surfaces: post.surfaces,
+            messageTs: posted.messageTs,
+            messenger: (threadTs) => routineSurfaceMessenger(posted, input.routine.channelId, threadTs),
+            answerText: message,
+          }),
+        }
+      : {}),
   }, rendered, client);
+}
+
+/**
+ * The post's components, when the run has a runs-as member to answer its
+ * questions. A component that cannot be compiled leaves the post its text.
+ */
+async function routinePostComponents(
+  input: Parameters<typeof deliverRoutineResult>[0],
+  message: string,
+  withFiles: boolean,
+): Promise<RoutinePostComponents | undefined> {
+  const requesterUserId = input.access.actorSlackUserId;
+  if (!input.components || !requesterUserId) return undefined;
+  const { prepareRoutinePostComponents } = await import('./post-components.ts');
+  try {
+    return prepareRoutinePostComponents({
+      components: input.components.value,
+      run: input.run,
+      routine: input.routine,
+      agentId: input.access.config.agentId,
+      requesterUserId,
+      message,
+      withFiles,
+      now: (input.now ?? Date.now)(),
+    });
+  } catch {
+    console.warn('[chickpea] scheduled post components were not compiled; the post carries its text');
+    return undefined;
+  }
+}
+
+/** Posts in the post's thread, and edits there, as the bot and persona that posted it. */
+function routineSurfaceMessenger(posted: RoutinePosted, channel: string, threadTs: string): UiSurfaceMessenger {
+  return {
+    async post(rendered) {
+      const response = await posted.client.chat.postMessage({
+        channel,
+        thread_ts: threadTs,
+        text: rendered.text,
+        blocks: rendered.blocks,
+        unfurl_links: false,
+        unfurl_media: false,
+        ...routinePersona(posted.access),
+      } as unknown as Parameters<WebClient['chat']['postMessage']>[0]);
+      return typeof response.ts === 'string' && response.ts ? response.ts : undefined;
+    },
+    update: surfaceMessenger(posted.client, channel).update,
+  };
 }
 
 export async function deliverRoutineFailureNotice(
@@ -251,8 +331,17 @@ export interface ClaimedRoutineMessageInput {
   workLifecycle?: ShadowWorkLifecycle;
   /** Fresh access, for one more post when the Agent's own bot is no longer there. */
   respeak?: () => Promise<RoutineRuntimeAccess>;
+  /** Once Slack confirmed the post and its receipt is kept. It must not throw: the post stands. */
+  afterDelivered?: (posted: RoutinePosted) => Promise<void>;
   now?: () => number;
   sleep?: (delayMs: number) => Promise<void>;
+}
+
+/** A post Slack confirmed, with the client and access that posted it. */
+export interface RoutinePosted {
+  messageTs: string;
+  client: WebClient;
+  access: RoutineRuntimeAccess;
 }
 
 /** The client a routine posts with: its access's own, or one for its bot token. */
@@ -297,22 +386,14 @@ async function postClaimedRoutineMessage(
   claimedAt: number,
 ): Promise<RoutineDeliveryReceipt> {
   const now = input.now ?? Date.now;
-  const payloadFor = (access: RoutineRuntimeAccess) => {
-    // The Agent's own app's bot already carries its name and picture; its token never takes a persona.
-    const persona = access.speaker?.kind !== 'own_bot';
-    const agentAvatarUrl = persona
-      ? agentAvatarUrlForPresentation(access.config.agent, access.publicUrl, access.avatarInstallationId)
-      : undefined;
-    return {
-      channel: input.routine.channelId,
-      ...(input.routine.destination.threadTs ? { thread_ts: input.routine.destination.threadTs } : {}),
-      ...(typeof message === 'string' ? { text: message } : message),
-      ...(persona ? { username: access.config.agent.name } : {}),
-      ...(agentAvatarUrl ? { icon_url: agentAvatarUrl } : {}),
-      unfurl_links: input.unfurlArtifacts === true,
-      unfurl_media: input.unfurlArtifacts === true,
-    };
-  };
+  const payloadFor = (access: RoutineRuntimeAccess) => ({
+    channel: input.routine.channelId,
+    ...(input.routine.destination.threadTs ? { thread_ts: input.routine.destination.threadTs } : {}),
+    ...(typeof message === 'string' ? { text: message } : message),
+    ...routinePersona(access),
+    unfurl_links: input.unfurlArtifacts === true,
+    unfurl_media: input.unfurlArtifacts === true,
+  });
   let payload = payloadFor(input.access);
   const workAttemptId = await input.workLifecycle?.beforeDelivery({
     method: 'slack_chat_post_message',
@@ -335,6 +416,7 @@ async function postClaimedRoutineMessage(
   let response: ChatPostMessageResponse;
   let rateLimitRetries = 0;
   let poster = client;
+  let postedAs = input.access;
   let respeak = input.access.speaker?.kind === 'own_bot' ? input.respeak : undefined;
   while (true) {
     try {
@@ -347,6 +429,7 @@ async function postClaimedRoutineMessage(
         if (fresh) {
           payload = payloadFor(fresh);
           poster = routineSlackClient(fresh);
+          postedAs = fresh;
           continue;
         }
       }
@@ -383,13 +466,23 @@ async function postClaimedRoutineMessage(
     );
   }
   // The post is in Slack whether or not its receipt is kept, so the record takes it either way.
+  let receipt: RoutineDeliveryReceipt;
   try {
-    return await recordRoutineDelivered(input, workAttemptId, channelId, messageTs, now);
+    receipt = await recordRoutineDelivered(input, workAttemptId, channelId, messageTs, now);
   } finally {
     await recordRoutinePost(input.threadRecord, input.routine, input.access.config.agentId, {
       channelId, messageTs, text: input.approvedOutput, ...input.recordedPost,
     });
   }
+  await input.afterDelivered?.({ messageTs, client: poster, access: postedAs });
+  return receipt;
+}
+
+/** The Agent's name and picture on a post from Chickpea's bot; an Agent app's own bot carries its own, and its token never takes a persona. */
+function routinePersona(access: RoutineRuntimeAccess): { username?: string; icon_url?: string } {
+  if (access.speaker?.kind === 'own_bot') return {};
+  const agentAvatarUrl = agentAvatarUrlForPresentation(access.config.agent, access.publicUrl, access.avatarInstallationId);
+  return { username: access.config.agent.name, ...(agentAvatarUrl ? { icon_url: agentAvatarUrl } : {}) };
 }
 
 /**
@@ -536,12 +629,12 @@ export async function deliverRoutineRecoveryNotice(
 export function renderRoutineDelivery(
   message: string,
   footer: SlackReplyFooter,
+  /** The table and display components that ride with the post, as with a reply's last message. */
+  extras?: RenderedSlackReplyExtras,
 ): RenderedSlackMessage {
-  const rendered = renderSlackMessage(message, 'markdown');
-  return appendSlackReplyFooter(rendered, {
-    ...footer,
-    includeConfigureLink: false,
-    scheduled: true,
+  return renderSlackReplyPart(message, 'markdown', {
+    footer: { ...footer, includeConfigureLink: false, scheduled: true },
+    ...slackReplyClosingExtras(extras),
   });
 }
 

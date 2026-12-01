@@ -51,6 +51,7 @@ import { runGrantsWebsiteLogins } from '../browser/capability.ts';
 import {
   getConfigStore,
   getSettingsStore,
+  getSlackStateStore,
   getUsageStore,
   getWorkStore,
   type PlatformEnv,
@@ -438,7 +439,7 @@ export async function executeRoutineOccurrence(
       );
     }
     await prepared.prompt.confirmMemory();
-    const result = routineResult(reply, prepared.run, prepared.routine);
+    const result = await routineResult(reply, prepared.run, prepared.routine);
     if (prepared.sandboxUnavailableFallback) {
       result.message = result.message
         ? `${SANDBOX_UNAVAILABLE_FALLBACK_NOTICE}\n\n${result.message}`
@@ -984,6 +985,9 @@ async function finalizeSettlement(
             access: prepared.access, message: settlement.result.message,
             changeKeyHash: settlement.result.changeKeyHash,
             ...(settlement.result.artifacts ? { artifacts: settlement.result.artifacts } : {}),
+            ...(settlement.result.components
+              ? { components: { value: settlement.result.components, state: () => getSlackStateStore(prepared.env) } }
+              : {}),
             ...(prepared.workLifecycle ? { workLifecycle: prepared.workLifecycle } : {}),
             threadRecord: prepared.threadRecord,
             respeak: prepared.resolveAccess,
@@ -1219,7 +1223,7 @@ class RoutinePersistenceTracker {
   }
 }
 
-function routineResult(reply: AgentReply, run: RoutineRun, routine: RoutineDefinition) {
+async function routineResult(reply: AgentReply, run: RoutineRun, routine: RoutineDefinition) {
   const values = reply.data[ROUTINE_RESULT_DATA_NAME] ?? [];
   if (values.length !== 1) {
     throw new RoutineRuntimeError('result_invalid', 'The routine did not produce one valid structured result.');
@@ -1235,10 +1239,15 @@ function routineResult(reply: AgentReply, run: RoutineRun, routine: RoutineDefin
   } catch {
     throw new RoutineRuntimeError('result_invalid', 'The routine staged files without a valid receipt.');
   }
+  // Only a post carries components: a run that posts nothing leaves its buttons unposted.
+  const components = normalized.status === 'succeeded'
+    ? (await import('./post-components.ts')).routineResultComponents(reply.data)
+    : undefined;
   return {
     ...normalized,
     message: resolveFileDeliveryText(normalized.message, reply.data[FILE_DELIVERY_DATA_NAME]),
     ...(artifacts.length > 0 && normalized.status === 'succeeded' ? { artifacts } : {}),
+    ...(components ? { components } : {}),
   };
 }
 

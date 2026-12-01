@@ -55,6 +55,7 @@ const LAZY_MODULES: Record<string, string> = {
   'src/slack/answer-release.ts': "a turn's shadow of the host answer release, with its latency log (slack/run-turn.ts), or the host release itself",
   'src/slack/host-release-relay.ts': "a reply's relay while host answer release is on (slack/agent-view-presentation.ts)",
   'src/routines/pause-notice.ts': "a routine's out-of-usage pause, or the good run after it (routines/execution.ts)",
+  'src/routines/post-components.ts': "a routine result that posts (routines/execution.ts) and a post with components (routines/delivery.ts)",
   'src/review/record.ts': "a run's Help improve Chickpea copy being built, after its reply (review/capture.ts)",
   'src/review/website-logins.ts': "a run's Help improve Chickpea copy being built, after its reply (review/record.ts, from review/capture.ts)",
   'src/review/html-references.ts': "a run's Help improve Chickpea copy being built, after its reply (review/website-logins.ts)",

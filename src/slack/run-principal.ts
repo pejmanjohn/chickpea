@@ -59,6 +59,11 @@ export interface SlackSchedulePrincipal extends SlackRunPlace {
 
 export type SlackRunOrigin = SlackRunPrincipal['origin'];
 
+/** A scheduled occurrence's run key: its ledgers, receipts and surfaces are keyed by it. */
+export function scheduleRunKey(occurrenceId: string): string {
+  return `occurrence:${occurrenceId}`;
+}
+
 const SLACK_TS = /^\d{1,12}\.\d{1,6}$/;
 /** Bounded like a live signal's attributes. */
 const bounded = (value: string | undefined, max: number) =>
@@ -132,7 +137,7 @@ function schedulePrincipal(delivery: DeliveredMessage, plan: RuntimePlanV2): Sla
     channelId: plan.conversation.channelId,
     conversationKind,
     slackUserId,
-    runKey: `occurrence:${occurrenceId}`,
+    runKey: scheduleRunKey(occurrenceId),
     thread,
     watermark,
     ...(admittedListIds ? { admittedListIds } : {}),

@@ -20,8 +20,12 @@ import {
   scheduledSlackActivityDescriptors,
   slackRunListToolNames,
   useSlackRunCapabilities,
+  useSlackRunComponents,
 } from './slack-run-capabilities.ts';
 import { resolveSlackRunPrincipal } from '../slack/run-principal.ts';
+import { SLACK_TABLE_PRESENTATION_DATA_NAME, SlackTablePresentationSchema } from '../slack/table-presentation.ts';
+import { SLACK_DISPLAY_COMPONENTS_DATA_NAME, SlackDisplayComponentsSchema } from '../slack/ui/display-tools.ts';
+import { SLACK_SCHEDULED_SURFACE_DATA_NAME, SlackScheduledSurfaceSchema } from '../slack/ui/interactive-tools.ts';
 import { creationPlanAgentExtension } from './cloudflare-extension.ts';
 import { RoutineModelResultSchema } from '../routines/prompt.ts';
 import { useChickpeaResponseMetadata } from '../usage/response-metadata.ts';
@@ -50,6 +54,10 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
   const principal = resolved?.origin === 'schedule' ? resolved : undefined;
   // One instance runs one occurrence, so its ID keys the occurrence's web reads and searches.
   const webTurn = useWebTurn(id);
+  // What the run's post carries beside its text; the host renders them with the post.
+  const writeTable = useDataWriter(SLACK_TABLE_PRESENTATION_DATA_NAME, { schema: SlackTablePresentationSchema });
+  const writeDisplay = useDataWriter(SLACK_DISPLAY_COMPONENTS_DATA_NAME, { schema: SlackDisplayComponentsSchema });
+  const writeSurface = useDataWriter(SLACK_SCHEDULED_SURFACE_DATA_NAME, { schema: SlackScheduledSurfaceSchema });
   useRuntimePlanAgent(artifactPlan ?? data.runtimePlan, id, {
     artifactToolsDisabled: artifactPlan === undefined,
     ...(principal
@@ -62,6 +70,9 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
               pageRead: webTurn.pageRead,
               familyGuidance: true,
             });
+            useSlackRunComponents(data.runtimePlan, principal, {
+              table: writeTable, display: writeDisplay, scheduledSurface: writeSurface,
+            }, resolveAgentPlatformEnv);
           },
         }
       : {}),

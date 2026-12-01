@@ -1,4 +1,7 @@
 import type { SlackArtifactReceipt } from '../slack/artifact-receipts.ts';
+import type { SlackTablePresentation } from '../slack/table-presentation.ts';
+import type { InteractiveSurfaceSpec } from '../slack/ui/interactive-tools.ts';
+import type { DisplaySurfaceSpec } from '../slack/ui/surface.ts';
 import type { AuditEvent, AuditEventFilter } from '../audit/types.ts';
 import type { ProviderAuthRoute } from '../config/runtime-model.ts';
 import type { SourceVisibility } from '../work/types.ts';
@@ -446,6 +449,21 @@ interface RoutineAgentCompletedResultV1 {
   usage: RoutineAgentUsageV1;
   /** Host-staged files to publish with the result; never model-authored. */
   artifacts?: SlackArtifactReceipt[];
+  /** Added with scheduled posts' cards and buttons; earlier builds never write it. */
+  components?: RoutineResultComponentsV1;
+}
+
+/**
+ * What a scheduled post carries beside its text: the run's own component
+ * calls, validated under the tools' rules when the run settled. Their
+ * surfaces are recorded only once the post exists.
+ */
+export interface RoutineResultComponentsV1 {
+  /** Cards, charts and details, in call order; they ride in the post. */
+  display?: DisplaySurfaceSpec[];
+  table?: SlackTablePresentation;
+  /** An ask_user, offer_actions or request_form, posted under the post. */
+  interactive?: InteractiveSurfaceSpec;
 }
 
 export type RoutineAgentSettlementV1 =

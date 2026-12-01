@@ -95,7 +95,7 @@ import type { RoutineDefinition, RoutineRun, RoutineScheduleActionResult } from 
 import { recordDeliveredSlackAgentMessage } from '../src/slack/public-context.ts';
 import { SLACK_READ_MESSAGES, SlackReadError } from '../src/slack/reading/errors.ts';
 import { slackReadingService } from '../src/slack/reading/tools.ts';
-import { messagePrincipal, resolveSlackRunPrincipal } from '../src/slack/run-principal.ts';
+import { messagePrincipal, resolveSlackRunPrincipal, type SlackRunPrincipal, type SlackSchedulePrincipal } from '../src/slack/run-principal.ts';
 import { generatedAgentAvatarPng } from '../src/slack/agent-presence/avatar-assets.ts';
 import { AgentPresenceReconciler } from '../src/slack/agent-presence/reconciler.ts';
 import { AGENT_APP_BOT_SCOPES } from '../src/slack/scopes.ts';
@@ -2235,6 +2235,14 @@ test('the speaker is decided once: the app bot joining after admission does not 
   assert.deepEqual(personaOnAppToken(h), []);
 }, { notMemberOf: { [AGENT_BOT]: ['C1'] } }));
 
+/** A turn job's run, as its tools see it. */
+function runOf(job: PendingTurnJob) {
+  return messagePrincipal({
+    agentId: 'agent_support', workspaceId: TEAM, channelId: job.turn.channelId, threadTs: job.turn.threadTs,
+    slackUserId: 'U1', eventId: job.turn.eventId, messageTs: job.turn.messageTs, turnJobId: job.id,
+  });
+}
+
 test('a card is redrawn by the bot that posted it', async (t) => withHarness(t, async (h) => {
   const env = withHostedSlackApp(h.base, MAIN_APP);
   const spec = validatePresentCards({ caption: 'Refunds', cards: [{ title: 'Order 1', actions: [{ label: 'Refund' }, { label: 'Skip' }] }] });
@@ -2248,7 +2256,7 @@ test('a card is redrawn by the bot that posted it', async (t) => withHarness(t, 
     };
     const answerMessage = { ts: '1900003500.000900', text: 'Refunds', blocks: renderCards(spec, surface.id).blocks };
     const before = h.calls.length;
-    assert.equal(await redrawCardSetAsAgent(env, 'agent_support', { ...surface, answerMessage }, job.id), true);
+    assert.equal(await redrawCardSetAsAgent(env, runOf(job), { ...surface, answerMessage }), true);
     return sender(h.calls.slice(before).find((call) => call.method === 'chat.update'));
   };
   const throughChickpea = await admitSupportTurn(h, CHICKPEA_DM, '1900003500.000100', '1900003500.000200');
@@ -2750,7 +2758,7 @@ test("a failed read of the run's turn row fails its reading tool and its card re
     conversationThreadTs: job.turn.threadTs, conversationKind: 'im', agentId: 'agent_support', turnJobId: job.id, requesterUserId: 'U1',
     spec: { kind: 'cards', cards: spec }, status: 'open', messageTs: '1900004200.000900', createdAt: now, updatedAt: now, expiresAt: now + 60_000,
   };
-  await assert.rejects(() => redrawCardSetAsAgent(env, 'agent_support', surface, job.id), /state store unreachable/);
+  await assert.rejects(() => redrawCardSetAsAgent(env, runOf(job), surface), /state store unreachable/);
   assert.deepEqual(h.calls.slice(before).filter((call) => call.token === AGENT_BOT), [], "the app's token is never tried");
 }));
 
@@ -2774,9 +2782,9 @@ test("a card whose run has finished is redrawn with this run's bot: the same bot
       status: 'open', messageTs: ts, createdAt: now, updatedAt: now, expiresAt: now + 60_000, answerMessage: { ts, text: 'Refunds', blocks },
     };
   };
-  const redraw = async (surface: UiSurfaceRecord, from: PendingTurnJob) => {
+  const redraw = async (surface: UiSurfaceRecord, from: PendingTurnJob | SlackRunPrincipal) => {
     const before = h.calls.length;
-    const redrawn = await redrawCardSetAsAgent(env, 'agent_support', surface, from.id);
+    const redrawn = await redrawCardSetAsAgent(env, 'origin' in from ? from : runOf(from), surface);
     return [redrawn, h.calls.slice(before).filter((call) => call.method === 'chat.update').map((call) => call.token)] as const;
   };
   const root = '1900004300.000100';
@@ -2795,6 +2803,20 @@ test("a card whose run has finished is redrawn with this run's bot: the same bot
   assert.deepEqual(ownBot.turn.speaker, { kind: 'own_bot', botUserId: AGENT_BOT_USER });
   assert.deepEqual(await redraw(chickpeaCard, ownBot), [false, [AGENT_BOT]],
     "the other bot tries the edit, Slack refuses it, and the card stays as it was");
+
+  // A scheduled run has no turn job: it edits as the bot its occurrence speaks as. The card is an
+  // earlier occurrence's, posted as the app's bot, so no stored speaker answers for it either.
+  const scheduled = (speaker: SlackSchedulePrincipal['speaker']): SlackSchedulePrincipal => ({
+    origin: 'schedule', agentId: 'agent_support', workspaceId: TEAM, channelId: 'C1', conversationKind: 'channel',
+    slackUserId: 'U1', runKey: 'occurrence:rrun_today', thread: root, watermark: '1900004300.000500',
+    speaker, dueTs: '1900004300.000500', startedWithoutPerson: true,
+  });
+  const earlier = { ...ownBot, id: 'occurrence:rrun_earlier' } as PendingTurnJob;
+  const appCard = await finishedCard(earlier, AGENT_BOT);
+  assert.deepEqual(await redraw(appCard, scheduled({ kind: 'own_bot', botUserId: AGENT_BOT_USER })), [true, [AGENT_BOT]],
+    "a scheduled run speaking as the app's bot edits the app's card");
+  assert.deepEqual(await redraw(appCard, scheduled({ kind: 'chickpea_as_agent' })), [false, [MAIN_BOT]],
+    "a scheduled run speaking as Chickpea's bot edits as Chickpea's bot, which Slack refuses on the app's card");
 }, { notMemberOf: { [AGENT_BOT]: ['C1'] } }));
 
 test("a turn Chickpea builds in a Channel its bot is not in answers as the app's bot when that bot is there, and has no speaker when neither is", async (t) => withHarness(t, async (h) => {

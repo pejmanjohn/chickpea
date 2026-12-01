@@ -84,8 +84,9 @@ export class SlackInteractiveComponentLimitError extends Error {
   }
 }
 
+const ROUTINE_RESULT_TOOL_NAME = 'submit_routine_result';
 const FILE_REPAIR_TOOLS = new Set([
-  'read', 'glob', 'grep', 'post_artifact', 'complete_file_delivery', 'submit_routine_result',
+  'read', 'glob', 'grep', 'post_artifact', 'complete_file_delivery', ROUTINE_RESULT_TOOL_NAME,
   SLACK_STREAM_ANSWER_TOOL_NAME, SLACK_PRESENT_TABLE_TOOL_NAME,
 ]);
 
@@ -209,6 +210,8 @@ export const presentationToolPolicyInterceptor: FlueExecutionInterceptor = async
     return result;
   }
 
+  // A scheduled run's result is its reply: the components above ride with it.
+  if (operation.toolName === ROUTINE_RESULT_TOOL_NAME) return next();
   if (active.questionAsked) throw new SlackQuestionPostedToolDeniedError();
   if (active.answerOnly || active.presented) throw new SlackAnswerOnlyToolDeniedError();
   // A failed/uncertain upload may already have staged a private file. Keep
