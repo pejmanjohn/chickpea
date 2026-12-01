@@ -72,6 +72,9 @@ test(`native REST session: ${scenario}`, async (t) => {
     attributes: {
       workspaceId: 'T_TEST', conversationId: 'C_TEST', ownerAgentId: agent.id,
       destinationKind: 'channel', threadTs: scenario === 'routine-scheduled-top' ? '' : '1786999999.000900',
+      // The host's principal: the occurrence acts as its runs-as member.
+      routineId: 'routine_rest', occurrenceId: 'rrun_rest', ownerMembershipId: 'member', actorSlackUserId: 'U_TEST',
+      scheduledFor: '1787000000000', startedAt: '1787000001000',
     },
   } as const : signal;
   const harness = scenario.startsWith('routine')
@@ -83,21 +86,26 @@ test(`native REST session: ${scenario}`, async (t) => {
     const connectedServices = runtimePlanConnectedServicesInstruction(plan);
     assert.match(instructions, /Active connected-service access selected and configured for this turn:/);
     assert.match(instructions, /not a guarantee of remote service health/);
-    if (scenario.startsWith('routine')) {
+    if (scenario === 'routine') {
+      // A live message delivered to the routine agent is not a schedule: it acts as nobody.
       assert.doesNotMatch(instructions, /Native Slack Lists action tools mounted for this turn/);
     } else {
       const declaredListTools = instructions.match(
         /Native Slack Lists action tools mounted for this turn \(closed set\): (\[[^\n]+?\])\./,
       );
       assert.ok(declaredListTools);
-      assert.deepEqual(
-        JSON.parse(declaredListTools[1]!),
-        SLACK_LIST_TOOL_NAMES.filter((toolName) => mountedToolNames.includes(toolName)),
-      );
-      assert.deepEqual(JSON.parse(declaredListTools[1]!), SLACK_LIST_TOOL_NAMES);
-      assert.match(instructions, /no action to delete a Slack task or whole List/i);
-      assert.match(instructions, /deletion operation in those schemas applies only to the named Agent configuration or routine/i);
-      assert.match(instructions, /proposal or approval cannot execute or unlock a native Slack Lists action/i);
+      const declared = JSON.parse(declaredListTools[1]!);
+      assert.deepEqual(declared, SLACK_LIST_TOOL_NAMES.filter((toolName) => mountedToolNames.includes(toolName)));
+      if (scheduled) {
+        // A scheduled run reads Lists as its runs-as member and declares exactly that.
+        assert.deepEqual(declared, ['read_slack_list', 'read_slack_list_item']);
+        assert.match(instructions, /Workspace-management tools are not mounted for this turn\./);
+      } else {
+        assert.deepEqual(declared, SLACK_LIST_TOOL_NAMES);
+        assert.match(instructions, /no action to delete a Slack task or whole List/i);
+        assert.match(instructions, /deletion operation in those schemas applies only to the named Agent configuration or routine/i);
+        assert.match(instructions, /proposal or approval cannot execute or unlock a native Slack Lists action/i);
+      }
     }
     if (scenario === 'empty') {
       assert.doesNotMatch(instructions, /API connections are declared/);

@@ -25,8 +25,12 @@ export interface SlackReadConversationFacts {
 
 export interface SlackReadCurrentConversation {
   channelId: string;
-  threadTs: string;
+  /** The thread the run answers in; undefined for a scheduled run that posts a new message. */
+  threadTs: string | undefined;
+  /** Reads of this conversation stop here: the trigger, or a scheduled run's start. */
   messageTs: string;
+  /** The due-time stamp a scheduled run's prompt shows as its message. No Slack message has it. */
+  scheduledTs?: string;
 }
 
 export interface SlackReadAuthorityPorts {

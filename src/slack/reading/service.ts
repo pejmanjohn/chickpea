@@ -99,6 +99,12 @@ export class SlackReadingService {
   async readThread(input: { target: SlackReadTarget; cursor?: string; limit?: number; signal?: AbortSignal }): Promise<JsonResult> {
     const { target } = input;
     if (!target.ts) throw new SlackReadError('invalid_target', 'A thread needs a message link or a message timestamp; for a whole channel use read_slack_channel.');
+    const { current: here } = this.options.authority;
+    // The due-time stamp a scheduled run's prompt shows is no Slack message: there is no thread to ask Slack for.
+    if (here.threadTs === undefined && here.scheduledTs !== undefined && target.channelId === here.channelId &&
+        (target.ts === here.scheduledTs || target.threadTs === here.scheduledTs)) {
+      throw new SlackReadError('no_current_thread');
+    }
     const conversation = await authorizeSlackRead(this.options.authority, target.channelId);
     const anchorTs = target.threadTs ?? target.ts;
     const slackCursor = decodeCursor(input.cursor, 'thread', target.channelId, anchorTs);
@@ -282,7 +288,7 @@ export class SlackReadingService {
   private async currentThreadRecord(target: SlackReadTarget): Promise<SlackPublicContextEntry[] | undefined> {
     const record = this.options.record;
     const current = this.options.authority.current;
-    if (!record || target.channelId !== current.channelId) return undefined;
+    if (!record || current.threadTs === undefined || target.channelId !== current.channelId) return undefined;
     if (target.threadTs !== undefined && target.threadTs !== current.threadTs) return undefined;
     let entries: SlackPublicContextEntry[];
     try {
@@ -336,8 +342,8 @@ export class SlackReadingService {
     truncated: boolean,
   ): Promise<void> {
     const record = this.options.record;
-    if (!record) return;
     const current = this.options.authority.current;
+    if (!record || current.threadTs === undefined) return;
     const turn = {
       workspaceId: this.options.authority.workspaceId,
       channelId: current.channelId,

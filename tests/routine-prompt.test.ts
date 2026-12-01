@@ -43,6 +43,18 @@ test('the unattended prompt makes host-owned Slack delivery explicit', () => {
   assert.doesNotMatch(directInstructions, /owning Slack channel/i);
 });
 
+test('only a routine with a Runs as member is told to read Slack with its tools', () => {
+  const legacy = routineExecutionInstructions('channel', false, false);
+  assert.ok(
+    legacy.includes('Use a Slack tool only when the saved task explicitly requests an additional Slack side effect distinct from posting this routine result.'),
+    'a routine with no Slack tools keeps the line it ran with before',
+  );
+  assert.doesNotMatch(legacy.join('\n'), /Read Slack with the Slack tools/);
+  const runsAs = routineExecutionInstructions('channel', false, true).join('\n');
+  assert.match(runsAs, /Read Slack with the Slack tools when the saved task needs it\./);
+  assert.match(runsAs, /change Slack only when the saved task explicitly requests an additional Slack side effect/);
+});
+
 test('the unattended prompt stages files for combined host delivery', () => {
   const channel = routineExecutionInstructions().join('\n');
   assert.match(channel, /follow the saved task and Agent instructions using the available tools/);

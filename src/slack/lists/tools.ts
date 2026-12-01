@@ -1,4 +1,4 @@
-import { defineTool, useDelivery, useInstruction, useTool } from '@flue/runtime';
+import { defineTool, useInstruction, useTool } from '@flue/runtime';
 import * as v from 'valibot';
 import type { RuntimePlanV2 } from '../../agents/runtime-plan.ts';
 import type { ConfigStore } from '../../config/store.ts';
@@ -14,8 +14,9 @@ import {
   type PlatformEnv,
 } from '../../config/state-backend.ts';
 import { isActiveConnectionActor } from '../../connections/runtime.ts';
-import { parseSlackManagementSignal, resolveSlackManagementActor, type SlackManagementSignal } from '../../management/slack-tools.ts';
+import { resolveSlackManagementActor, type SlackManagementIdentity } from '../../management/slack-tools.ts';
 import { resolveSlackInstallationExecutionContext } from '../installation-execution.ts';
+import { principalManagementSignal, type SlackRunPrincipal } from '../run-principal.ts';
 import { createSlackListsCall, listToolFailure, SlackListsService } from './service.ts';
 import { SlackListError, type JsonObject } from './types.ts';
 import { ListWriteLedger } from './writes.ts';
@@ -109,32 +110,41 @@ export function createSlackListTools(resolve: (signal: AbortSignal | undefined) 
   ];
 }
 
-/** Interactive Slack only; no generic runtime, routine, or Admin registration. */
-export function useSlackListsTools(plan: RuntimePlanV2, resolveEnv: () => Promise<PlatformEnv | undefined>): void {
-  const signal = parseSlackManagementSignal(useDelivery(), plan);
-  if (!signal || !plan.actorMembershipId) return;
-  const hostContext = slackListsHostContext(signal.admittedListIds);
+/**
+ * Mounts the Lists tools in `toolNames` for a run with a host-verified
+ * principal and a member of record; no generic runtime, legacy routine, or
+ * Admin registration.
+ */
+export function useSlackListsTools(
+  plan: RuntimePlanV2,
+  principal: SlackRunPrincipal | undefined,
+  resolveEnv: () => Promise<PlatformEnv | undefined>,
+  toolNames: readonly (typeof SLACK_LIST_TOOL_NAMES)[number][] = SLACK_LIST_TOOL_NAMES,
+): void {
+  if (!principal || !plan.actorMembershipId) return;
+  const hostContext = slackListsHostContext(principal.admittedListIds);
   if (hostContext) useInstruction(hostContext);
+  const signal = principalManagementSignal(principal);
   for (const tool of createSlackListTools(async (abort) => {
     const env = await resolveEnv();
     const config = getConfigStore(env);
     const identity = getIdentityStore(env);
     await assertSlackListsAccess(plan, signal, config, identity);
     const settings = getSettingsStore(env);
-    const installation = await resolveSlackInstallationExecutionContext(signal.workspaceId, env, {
+    const installation = await resolveSlackInstallationExecutionContext(principal.workspaceId, env, {
       config,
       settings,
       credentialDependencies: getSlackCredentialResolutionDependencies(env),
       rejectRateLimitedCalls: true,
     });
-    return new SlackListsService({ workspaceId: signal.workspaceId, call: createSlackListsCall(installation.client), ledger: new ListWriteLedger(settings, signal.workspaceId, signal.turnJobId), admittedListIds: signal.admittedListIds, timezone: signal.requesterTimezone, signal: abort, hosted: deploymentTenancy(env) === 'installation' });
-  })) useTool(tool);
+    return new SlackListsService({ workspaceId: principal.workspaceId, call: createSlackListsCall(installation.client), ledger: new ListWriteLedger(settings, principal.workspaceId, principal.runKey), admittedListIds: principal.admittedListIds, timezone: principal.requesterTimezone, signal: abort, hosted: deploymentTenancy(env) === 'installation' });
+  })) if ((toolNames as readonly string[]).includes(tool.name)) useTool(tool);
 }
 
 /** Resolve current authority before credentials or any Slack operation. */
 export async function assertSlackListsAccess(
   plan: Pick<RuntimePlanV2, 'agentId' | 'actorMembershipId'>,
-  signal: SlackManagementSignal,
+  signal: SlackManagementIdentity,
   config: Pick<ConfigStore, 'getAgent' | 'listAgentChannelGrants'>,
   identity: IdentityStore,
 ): Promise<CustomAgentConfig> {

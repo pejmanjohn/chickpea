@@ -113,9 +113,3 @@ test('an Anthropic client gets next from a frozen deployment, and only an Anthro
     assert.deepEqual(canonical(onFrozen[name]!.surface), canonical(onNext[name]!.surface), name);
   }
 });
-
-// Nothing is next-only yet, so next serves the frozen surface too. The first
-// change marked next-only makes this fail: delete this test in that change.
-test('until a change is marked next-only, a next deployment serves the same surface', async () => {
-  await assertMatchesFixture(await captured('next', 'frozen'), 'What a next deployment serves');
-});

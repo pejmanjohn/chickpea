@@ -1,4 +1,4 @@
-import { defineTool, useDelivery, useTool } from '@flue/runtime';
+import { defineTool, useTool } from '@flue/runtime';
 import * as v from 'valibot';
 
 import type { RuntimePlanV2 } from '../../agents/runtime-plan.ts';
@@ -12,9 +12,8 @@ import {
   getSlackStateStore,
   type PlatformEnv,
 } from '../../config/state-backend.ts';
-import { parseSlackManagementSignal, type SlackManagementSignal } from '../../management/slack-tools.ts';
 import { type AgentAppBot, agentAppSiblings, listAgentAppBots } from '../agent-app-bots.ts';
-import { runOwnBot } from '../agent-apps/index.ts';
+import { speakerOwnBot } from '../agent-apps/index.ts';
 import {
   resolveSlackInstallationExecutionContext,
   type SlackInstallationExecutionContext,
@@ -22,6 +21,7 @@ import {
 import { assertSlackListsAccess } from '../lists/tools.ts';
 import { SlackListError } from '../lists/types.ts';
 import { createSlackReadGate } from '../read-budget.ts';
+import { principalManagementSignal, runSpeaker, type SlackRunPrincipal } from '../run-principal.ts';
 import { slackReadAuthorityPorts, type SlackReadAuthorityPorts } from './authority.ts';
 import { SlackReadError, SLACK_READ_MESSAGES } from './errors.ts';
 import { resolveSlackReadTarget } from './links.ts';
@@ -100,15 +100,18 @@ export function createSlackReadingTools(resolve: () => Promise<SlackReadingServi
   ];
 }
 
-/** Interactive Slack turns with a trusted requester only; not routines or Admin. */
-export function useSlackReadingTools(plan: RuntimePlanV2, resolveEnv: () => Promise<PlatformEnv | undefined>): void {
-  const signal = parseSlackManagementSignal(useDelivery(), plan);
-  if (!signal || !plan.actorMembershipId) return;
+/** Runs with a host-verified principal and a member of record only; not legacy routines or Admin. */
+export function useSlackReadingTools(
+  plan: RuntimePlanV2,
+  principal: SlackRunPrincipal | undefined,
+  resolveEnv: () => Promise<PlatformEnv | undefined>,
+): void {
+  if (!principal || !plan.actorMembershipId) return;
   // One service per render: its request caps and authority caches span the turn's
   // calls; authority is still checked again on every call.
   let service: Promise<SlackReadingService> | undefined;
   for (const tool of createSlackReadingTools(async () => {
-    service ??= resolveEnv().then((env) => slackReadingService(plan, signal, env));
+    service ??= resolveEnv().then((env) => slackReadingService(plan, principal, env));
     try {
       return await service;
     } catch (error) {
@@ -120,7 +123,7 @@ export function useSlackReadingTools(plan: RuntimePlanV2, resolveEnv: () => Prom
 
 export async function slackReadingService(
   plan: Pick<RuntimePlanV2, 'agentId' | 'actorMembershipId'>,
-  signal: SlackManagementSignal,
+  principal: SlackRunPrincipal,
   env: PlatformEnv | undefined,
 ): Promise<SlackReadingService> {
   const config = getConfigStore(env);
@@ -130,14 +133,14 @@ export async function slackReadingService(
   let reader: SlackInstallationExecutionContext;
   let appBots: AgentAppBot[];
   try {
-    workspace = await resolveSlackInstallationExecutionContext(signal.workspaceId, env, {
+    workspace = await resolveSlackInstallationExecutionContext(principal.workspaceId, env, {
       config,
       settings,
       credentialDependencies: getSlackCredentialResolutionDependencies(env),
       rejectRateLimitedCalls: true,
     });
     [reader, appBots] = await Promise.all([
-      readingBot(workspace, env, plan.agentId, signal.turnJobId),
+      readingBot(workspace, env, principal),
       listAgentAppBots(config, workspace),
     ]);
   } catch {
@@ -147,12 +150,12 @@ export async function slackReadingService(
   const apps = agentAppSiblings(appBots);
   const siblingBotUserIds = [workspace.botUserId, ...apps.siblingBotUserIds]
     .filter((id): id is string => id !== undefined && id !== reader.botUserId);
-  const authority = turnSlackReadAuthority(plan, signal, config, identity, client, reader !== workspace);
+  const authority = turnSlackReadAuthority(plan, principal, config, identity, client, reader !== workspace);
   return new SlackReadingService({
     client,
     gate: createSlackReadGate({
       state: getSlackStateStore(env),
-      workspaceId: signal.workspaceId,
+      workspaceId: principal.workspaceId,
       gated: reader.sharedAppReads,
     }),
     authority,
@@ -162,43 +165,51 @@ export async function slackReadingService(
       ...(apps.siblingAppIds.length ? { siblingAppIds: apps.siblingAppIds } : {}),
     },
     record: config,
-    readThrough: async () => getSlackStateStore(env).turnReadThrough?.(signal.turnJobId),
+    // A scheduled run takes no follow-ups, so its start bounds its reads.
+    ...(principal.origin === 'message'
+      ? { readThrough: async () => getSlackStateStore(env).turnReadThrough?.(principal.runKey) }
+      : {}),
   });
 }
 
 export function turnSlackReadAuthority(
   plan: Pick<RuntimePlanV2, 'agentId' | 'actorMembershipId'>,
-  signal: SlackManagementSignal,
+  principal: SlackRunPrincipal,
   config: ConfigStore,
   identity: IdentityStore,
   client: SlackInstallationExecutionContext['client'],
   agentAppBot = false,
 ): SlackReadAuthorityPorts {
   return slackReadAuthorityPorts({
-    workspaceId: signal.workspaceId,
+    workspaceId: principal.workspaceId,
     agentId: plan.agentId,
-    requesterSlackUserId: signal.slackUserId,
-    current: { channelId: signal.channelId, threadTs: signal.threadTs, messageTs: signal.messageTs },
+    requesterSlackUserId: principal.slackUserId,
+    current: {
+      channelId: principal.channelId,
+      threadTs: principal.thread,
+      messageTs: principal.watermark,
+      ...(principal.origin === 'schedule' ? { scheduledTs: principal.dueTs } : {}),
+    },
     client,
     ...(agentAppBot ? { agentAppBot: true } : {}),
     // The same standing the Lists tools require: an active requester, an
     // enabled Agent, and the Agent's grant for the channel it is answering in.
     assertActive: async () => {
       try {
-        await assertSlackListsAccess(plan, signal, config, identity);
+        await assertSlackListsAccess(plan, principalManagementSignal(principal), config, identity);
       } catch (error) {
         if (error instanceof SlackListError && error.code === 'actor_unavailable') throw new SlackReadError('requester_unavailable');
         if (error instanceof SlackListError && error.code === 'agent_unavailable') throw new SlackReadError('agent_unavailable');
         throw new SlackReadError('unavailable');
       }
     },
-    hasActiveGrant: async (channelId) => (await config.listAgentChannelGrants(signal.workspaceId, channelId))
+    hasActiveGrant: async (channelId) => (await config.listAgentChannelGrants(principal.workspaceId, channelId))
       .some((grant) => grant.agentId === plan.agentId && grant.status === 'active'),
   });
 }
 
 /**
- * The bot an Agent reads as: the one its run speaks as (runOwnBot), so an
+ * The bot an Agent reads as: the one its run speaks as (runSpeaker), so an
  * Agent answering through Chickpea's bot reads the thread it answers in, and
  * one answering as its own app's bot reads the Channels that bot is in. A run
  * whose app can no longer answer reads nothing.
@@ -206,9 +217,9 @@ export function turnSlackReadAuthority(
 export async function readingBot(
   workspace: SlackInstallationExecutionContext,
   env: PlatformEnv | undefined,
-  agentId: string,
-  turnJobId: string,
+  principal: SlackRunPrincipal,
 ): Promise<SlackInstallationExecutionContext> {
-  const bot = await runOwnBot(env, { workspaceId: workspace.workspaceId, agentId, turnJobId }, { rejectRateLimitedCalls: true });
+  const bot = await speakerOwnBot(env, { workspaceId: workspace.workspaceId, agentId: principal.agentId },
+    await runSpeaker(env, principal), { rejectRateLimitedCalls: true });
   return bot ?? workspace;
 }

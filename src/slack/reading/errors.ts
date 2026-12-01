@@ -22,6 +22,7 @@ export type SlackReadErrorCode =
   | 'invalid_link'
   | 'invalid_target'
   | 'invalid_cursor'
+  | 'no_current_thread'
   | 'not_found'
   | 'unavailable';
 
@@ -51,6 +52,7 @@ export const SLACK_READ_MESSAGES: Record<SlackReadErrorCode, string> = {
   invalid_link: 'That is not a Slack message or channel link from this workspace.',
   invalid_target: 'Pass a Slack link, or a channel id with an optional message timestamp.',
   invalid_cursor: 'That cursor does not belong to this conversation. Start again without a cursor.',
+  no_current_thread: 'This scheduled run posts a new message, so it has no thread of its own yet. Read the channel, or a thread from its link.',
   not_found: 'That message or person was not found.',
   unavailable: 'Slack could not be read right now. Try again later or answer from what you have.',
 };

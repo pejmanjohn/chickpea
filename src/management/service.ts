@@ -265,7 +265,7 @@ import {
   formatSlackSkillImportProposal,
   SLACK_PRESENTATION_DIALECT,
 } from './slack-presentation.ts';
-import type { SlackManagementSignal } from './slack-tools.ts';
+import type { SlackManagementIdentity } from './slack-tools.ts';
 import {
   agentAuthoringArtifactClass,
   emitManagementMetric,
@@ -9737,8 +9737,19 @@ export function startedWithoutPerson(actor: Pick<ManagementActorContext, 'origin
 }
 
 export function slackManagementOrigin(
-  signal: SlackManagementSignal,
+  signal: SlackManagementIdentity,
 ): Extract<ManagementOrigin, { kind: 'slack' }> {
+  // A scheduled run answers no message and nobody typed its request.
+  if ('origin' in signal) {
+    return {
+      kind: 'slack',
+      workspaceId: signal.workspaceId,
+      channelId: signal.channelId,
+      threadTs: signal.threadTs,
+      conversationKind: signal.conversationKind,
+      agentId: signal.agentId,
+    };
+  }
   return {
     kind: 'slack',
     workspaceId: signal.workspaceId,

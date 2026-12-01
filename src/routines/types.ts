@@ -389,6 +389,18 @@ interface RoutineScheduleSignalV2 {
     scheduledFor: string;
     /** The Slack member the saved task runs as; absent on envelopes queued before it was stamped. */
     actorSlackUserId?: string;
+    /**
+     * The occurrence's start in milliseconds, which bounds its reads of the
+     * destination. Its presence marks an envelope that carries the run's
+     * Slack principal; older envelopes run without Slack tools.
+     */
+    startedAt?: string;
+    /** Serialized Slack List IDs the host admitted for this occurrence. */
+    admittedListIds?: string;
+    /** The Agent app bot the occurrence speaks as; absent means Chickpea's bot. */
+    speakerBotUserId?: string;
+    /** The routine's timezone. */
+    requesterTimezone?: string;
   };
 }
 
