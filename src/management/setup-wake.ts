@@ -104,9 +104,17 @@ export interface ApprovalConnectionStep {
   /** An MCP server, read through its tools rather than API requests. */
   mcp: boolean;
   next: ApprovalConnectionNext;
+  /**
+   * The name of the Agent that has the connection, when it is not the Agent
+   * woken: the Chickpea system Agent's change to another Agent. Its
+   * connections are not the woken turn's tools.
+   */
+  agent?: string;
 }
 
-function approvalStepLine({ connector: name, mcp, next }: ApprovalConnectionStep): string {
+function approvalStepLine(step: ApprovalConnectionStep): string {
+  if (step.agent !== undefined) return otherAgentStepLine({ ...step, agent: step.agent });
+  const { connector: name, mcp, next } = step;
   const connector = JSON.stringify(name);
   switch (next.kind) {
     case 'test':
@@ -121,6 +129,29 @@ function approvalStepLine({ connector: name, mcp, next }: ApprovalConnectionStep
       return next.asked
         ? `${connector}: Chickpea posted its sign-in link in this thread. Do not post another; tell them to sign in there. Chickpea wakes you to test it once they finish.`
         : `${connector}: they sign in to it. Ask for the sign-in now with request_setup and point them to its link.`;
+  }
+}
+
+/**
+ * A step on another Agent's connection, for the Chickpea system Agent: it
+ * tests and sets up keys with that Agent's id, and no setup it asks for
+ * wakes it again.
+ */
+function otherAgentStepLine({ connector: name, agent, next }: ApprovalConnectionStep & { agent: string }): string {
+  const connector = `${JSON.stringify(name)} on ${JSON.stringify(agent)}`;
+  switch (next.kind) {
+    case 'test':
+      return `${connector}: check it now with test_connection for that Agent. If it has no key or sign-in yet, ask for it with request_setup for that Agent.`;
+    case 'pasted_key':
+      return `${connector}: they pasted its key in the message that asked for it. Set it up now for that Agent as your guide says for a pasted key: try it with try_connection, save the combination that worked with save_connection_key, then check it with test_connection. Never repeat the key.`;
+    case 'key':
+      return next.asked
+        ? `${connector}: Chickpea asked them for its key with ${next.asked === 'form' ? 'an Add key button' : 'a setup link'} in this thread. Do not ask again; say in a sentence which key it needs and where they find it, if you know, and that ${JSON.stringify(agent)} can use it once they save it.`
+        : `${connector}: it needs a key. Ask for it now with request_setup for that Agent; never ask them to paste it here.`;
+    case 'sign_in':
+      return next.asked
+        ? `${connector}: Chickpea posted its sign-in link in this thread. Do not post another; tell them to sign in there.`
+        : `${connector}: they sign in to it. Ask for the sign-in now with request_setup for that Agent and point them to its link.`;
   }
 }
 

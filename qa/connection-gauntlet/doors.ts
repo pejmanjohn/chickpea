@@ -8,7 +8,9 @@
  *   `save_connection_key`, `request_setup`), with the person's message as the
  *   tools see it. A held change is approved through the Slack host's approval
  *   handler. An API key pasted in chat goes through `save_connection_key`, an
- *   MCP key through the Add key form's save, and a sign-in through the setup link.
+ *   MCP key through the Add key form's save (or, in a pasted row, through
+ *   `try_connection` and `save_connection_key`), and a sign-in through the
+ *   setup link.
  * - admin: engine level. Admin's routes need a browser session, so the runner
  *   calls what Admin's create route calls (the connection check, MCP discovery,
  *   the OAuth start) and applies Admin's save rule (src/admin/routes.ts,
@@ -44,6 +46,7 @@ import {
   type OAuthAppEntry,
   type SetupPageResult,
 } from './harness.ts';
+import { pastedKey } from './pasted-key.ts';
 import { revokedLater } from './revoked-later.ts';
 import { rotated } from './rotated.ts';
 import { wrongHeader } from './wrong-header.ts';
@@ -78,10 +81,15 @@ export async function runDoor(door: Door, scenario: Scenario, context: DoorConte
   }
   if (scenario.kind === 'inspect') return inspectAt(door, scenario, context);
   if (scenario.inspect === 'wrong_header') return wrongHeader(door, scenario, context, NAME);
+  if (scenario.kind === 'mcp' && scenario.inspect === 'pasted') return pastedKey(door, scenario, context, NAME);
+  if (scenario.kind === 'mcp' && scenario.inspect === 'rotated_in_chat' && door !== 'slack') {
+    return { outcome: 'n/a', code: '-', sentence: 'A key pasted in Slack chat is a Slack row.' };
+  }
   const run = { admin: adminDoor, slack: slackDoor, mcp: mcpDoor }[door];
   const cell = await run(scenario, context);
   // A saved key is replaced however its first check went.
-  if (scenario.inspect === 'rotated' && (cell.outcome === 'connected' || cell.outcome === 'saved_unverified')) {
+  if ((scenario.inspect === 'rotated' || scenario.inspect === 'rotated_in_chat') &&
+      (cell.outcome === 'connected' || cell.outcome === 'saved_unverified')) {
     return rotated(door, scenario, context, NAME);
   }
   if (cell.outcome !== 'connected' || !scenario.inspect) return cell;
@@ -190,7 +198,7 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
         : await useSetupLink(f, setup.url, 'sign_in'));
     }
     // A key goes through Slack's Add key form, never a link.
-    return fromSlackForm(await f.slackFormKey(setup.setupOperationId, auth.key), url);
+    return fromSlackForm(await f.slackFormKey(setup.setupOperationId, auth.key));
   }
 
   const { auth } = scenario;
@@ -291,19 +299,17 @@ async function slackRequestSetup(
  * What Slack's Add key form shows after the key is checked (src/slack/ui/key-card.ts).
  * A rejected or unconfirmed key also wakes the Agent with the check's reason, so its code is the reason's.
  */
-function fromSlackForm(outcome: SlackFormKeyOutcome, url: string): Cell {
-  const host = new URL(url).host;
+function fromSlackForm(outcome: SlackFormKeyOutcome): Cell {
   switch (outcome.kind) {
     case 'saved':
       return outcome.check === 'ok'
         ? { outcome: 'connected', code: 'ok', sentence: '(Add key form: added.)' }
         : { outcome: 'saved_unverified', code: outcome.check, sentence: '(Add key form: added, with a warning.)' };
     case 'pending':
-      return { outcome: 'saved_pending', code: outcome.reason.code, sentence: `${host} didn't accept the key for ${NAME}. Chickpea saved it, but it isn't in use until it works.` };
+      return { outcome: 'saved_pending', code: outcome.reason.code, sentence: `${outcome.reason.summary} Chickpea saved the key for ${NAME}, but it isn't in use until it works.` };
     case 'rejected':
-      return { outcome: 'refused', code: outcome.reason.code, sentence: `${host} rejected the key for ${NAME}, so it wasn't saved.` };
     case 'unconfirmed':
-      return { outcome: 'refused', code: outcome.reason.code, sentence: `${host} didn't confirm the key for ${NAME}, so it wasn't saved.` };
+      return { outcome: 'refused', code: outcome.reason.code, sentence: `${outcome.reason.summary} The key for ${NAME} wasn't saved.${outcome.kept ? ' The current key is still in use.' : ''}` };
     default:
       return { outcome: 'refused', code: outcome.kind, sentence: `That key wasn't saved. Try again, or ask ${NAME} for help.` };
   }

@@ -424,7 +424,12 @@ export async function saveKeyFromForm(context: KeyFormContext, submission: Slack
   emitKeyForm('checked', outcome.kind === 'saved' ? `saved_${outcome.check}` : outcome.kind);
   const settled = await transitionRow(state, found.id, metadata.setupOperationId, outcome.kind === 'saved'
     ? { kind: 'saved', check: outcome.check }
-    : { kind: 'unsaved', because: SAVE_EVENT[outcome.kind], kept: 'kept' in outcome && outcome.kept });
+    : {
+        kind: 'unsaved',
+        because: SAVE_EVENT[outcome.kind],
+        kept: 'kept' in outcome && outcome.kept,
+        ...('reason' in outcome ? { reason: outcome.reason.summary } : {}),
+      });
   const card = settled.card ?? checking.card;
   await redraw(context.slack, card);
   if (outcome.kind === 'saved') {
@@ -466,7 +471,7 @@ async function wakeOnUnsavedKey(
         })
         : setupKeyUnsavedNote({ person: person?.displayName ?? 'The person', connector: row.label, host, finding }),
     },
-    notice: keyUnsavedNotice(row, finding.kind, 'kept' in finding && finding.kept),
+    notice: keyUnsavedNotice(row, finding.kind, 'kept' in finding && finding.kept, finding.reason.summary),
   }).catch(() => {
     console.warn('[chickpea] Slack key form could not wake the Agent');
   });

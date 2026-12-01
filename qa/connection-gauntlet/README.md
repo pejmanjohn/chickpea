@@ -24,7 +24,7 @@ GAUNTLET_TARGET=https://<deployed target> npm run gauntlet   # against a deploye
 | Door | How |
 |---|---|
 | `mcp` (management MCP) | For real. `connect_service` through the MCP server a plugin calls, then the setup link it returns: the runner claims the link and submits the form as the person would, or presses Continue for a sign-in. After a failure it reads `get_setup_status`, which is what the coding agent can learn. |
-| `slack` | For real. `apply_workspace_changes`, `save_connection_key` and `request_setup` through the Slack tool adapter, with the person's message as the tools see it. A held change is approved through the Slack host's approval handler. An MCP key goes through the Add key form's save (`saveSlackFormKey`), and a sign-in through the setup link. |
+| `slack` | For real. `apply_workspace_changes`, `save_connection_key` and `request_setup` through the Slack tool adapter, with the person's message as the tools see it. A held change is approved through the Slack host's approval handler. An MCP key goes through the Add key form's save (`saveSlackFormKey`), or, in the `*-pasted` and `*-in-chat` rows, through `try_connection` and `save_connection_key` as a key pasted in chat; a sign-in goes through the setup link. |
 | `admin` | Engine level. Admin's routes need a browser session, so the runner calls what Admin's create route calls (the connection check, MCP discovery, the OAuth start) and applies its create form's rule: anything but a 401 saves, and a 401 keeps what the person typed. What Admin's form can't express is `unsupported`. |
 
 Every row runs in a fresh in-memory workspace.

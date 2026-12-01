@@ -211,6 +211,7 @@ import {
   CONNECTION_REQUEST_TIMEOUT_MS,
   createConnectionRequestTool,
   planAllowsConnectionRequests,
+  planConnectionSendsSavedKey,
 } from '../connections/request-tool.ts';
 import {
   allowsConnectionFileUpload,
@@ -2352,12 +2353,14 @@ export function createRuntimePlanConnectionRequestTool(plan: RuntimePlanV2) {
     ...(actorMembershipId
       ? {
           onCredentialRejected: async (connectionAccountId: string) =>
-            (await import('../connections/connection-health.ts')).noteForRejectedCredential({
-              workspaceId: plan.conversation.workspaceId,
-              agentId: plan.agentId,
-              actorMembershipId,
-              connectionAccountId,
-            }, await resolveAgentPlatformEnv()),
+            planConnectionSendsSavedKey(plan, connectionAccountId)
+              ? (await import('../connections/connection-health.ts')).noteForRejectedCredential({
+                  workspaceId: plan.conversation.workspaceId,
+                  agentId: plan.agentId,
+                  actorMembershipId,
+                  connectionAccountId,
+                }, await resolveAgentPlatformEnv())
+              : undefined,
         }
       : {}),
   });

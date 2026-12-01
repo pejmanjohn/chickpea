@@ -26,6 +26,10 @@
       "to": "dab8c49b7c46",
       "reason": "allowDm only records where the Allow message was posted; no build, base or head, reads it. A press that sends the Owner's browser to Slack posts no message, so its record has none. Both builds read such a record the same way; safe from this release."
     },
+    "type SlackWorkspaceManagementRpcRequest": {
+      "to": "69888f8a3ea6",
+      "reason": "A state store held on the base build gets a call without path, or a save without key, only from a newer runner's model call. It refuses an MCP connection (keyedApiConnection) before it reads either field. For an API connection: save_connection_key throws in keyInPath on the missing path, or in trim on the missing key, before any request; try_connection with a key throws in keyInPath the same way; try_connection with only connectionId sends the connection's saved key to its stored check or first path prefix, inside its own hosts, the request test_connection sends. Nothing new is sent or saved. An older runner always sends both fields. Safe once both builds run this release."
+    },
     "type ThreadRunnerTurnOps": {
       "to": "36670cb0b5a4",
       "reason": "ThreadRunnerTurnOps is a type-level table of threadRunnerTurn's kinds; no object returns it. The wire change is the new kind, which Admin alone sends. A base store refuses it as an unknown operation (ok: false), which Admin reads as not knowing the Agent-apps setting, so it answers 503 updating and stores nothing. Safe from this release."
@@ -9842,13 +9846,15 @@
         },
         {
           "object": {
-            "is": "\"pending\""
+            "is": "\"pending\"",
+            "reason?": "string"
           }
         },
         {
           "object": {
             "is": "\"rejected\"",
-            "kept?": "true"
+            "kept?": "true",
+            "reason?": "string"
           }
         },
         {
@@ -9859,7 +9865,8 @@
         {
           "object": {
             "is": "\"unconfirmed\"",
-            "kept?": "true"
+            "kept?": "true",
+            "reason?": "string"
           }
         },
         {
@@ -21374,8 +21381,8 @@
                   ]
                 },
                 "connectionId": "string",
-                "key": "string",
-                "path": "string"
+                "key?": "string",
+                "path?": "string"
               }
             },
             {
@@ -21384,7 +21391,7 @@
                 "connectionId?": "string",
                 "draft?": "#ConnectionDraft",
                 "key?": "string",
-                "path": "string",
+                "path?": "string",
                 "turnTriesLeft?": "number"
               }
             },

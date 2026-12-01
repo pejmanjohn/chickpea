@@ -30,6 +30,7 @@ import {
   type SlackManagementSignal,
 } from './slack-tools.ts';
 import {
+  AgentWriteRuleError,
   ManagementError,
   type ManagementAgentCreatedWelcome,
   type ManagementActorContext,
@@ -321,6 +322,7 @@ export async function executeHostSlackManagementApproval(input: {
         pastedKey,
         identity: input.dependencies.identity,
         management: input.dependencies.management,
+        config: input.dependencies.config,
       }),
       config: input.dependencies.config,
       management: input.dependencies.management,
@@ -341,7 +343,7 @@ export async function executeHostSlackManagementApproval(input: {
           text: 'That proposal is still being applied; it won’t be applied twice.',
         };
       }
-      return { kind: 'message', text: managementApprovalFailureText(error.code) };
+      return { kind: 'message', text: managementApprovalFailureText(error) };
     }
     throw error;
   }
@@ -454,11 +456,13 @@ async function formatHostSlackManagementReceipt(input: {
   };
   const message = (text: string, details: readonly string[] = []): HostSlackManagementApprovalResult =>
     ({ kind: 'message', text: receiptText(text, details) });
+  // An item that failed says why in its warning: an MCP server Chickpea couldn't add names what its check found.
+  const reasons = warnings.map(escapeSlackControlCharacters);
   if (applied.length === 0) {
     if (incomplete.length > 0) {
-      return message(incomplete.join('\n'), issueSentences(codes));
+      return message(incomplete.join('\n'), [...issueSentences(codes), ...reasons]);
     }
-    return message('I couldn’t apply the approved changes. Nothing was changed.', issueSentences(codes));
+    return message('I couldn’t apply the approved changes. Nothing was changed.', [...issueSentences(codes), ...reasons]);
   }
   const creation = result.outcomes.find(({ operationKind }) => operationKind === 'create_agent');
   const originKind = slackConversationKind(input.turn);
@@ -536,7 +540,7 @@ async function formatHostSlackManagementReceipt(input: {
     : `Applied some approved changes, but ${attention.length} ${
       attention.length === 1 ? 'item needs' : 'items need'
     } attention.`;
-  const details = [...incomplete, ...issueSentences(codes), ...warnings.map(escapeSlackControlCharacters)];
+  const details = [...incomplete, ...issueSentences(codes), ...reasons];
   const [pastedKey, continued] = await Promise.all([
     input.pastedKey(askedConnections(deferredSetup)).catch(() => false),
     input.continuation?.(deferredSetup).catch(() => {
@@ -567,11 +571,12 @@ interface ApprovalContinuationPlan {
 
 /**
  * The turn that carries on after the person approved a change set that
- * added or changed connections of the Agent in this thread: one per
+ * added or changed connections of the Agent in this thread, or, in the
+ * Chickpea system Agent's thread, of any Agent it changed: one per
  * approval, in this thread, as the person, from Chickpea's note
  * (approvalWakeNote). Undefined when the approval needs nothing more than
- * its receipt: it changed no connection of this Agent, or only removed,
- * renamed or re-described them.
+ * its receipt: it changed no such connection, or only removed, renamed or
+ * re-described them.
  */
 async function approvalContinuation(input: {
   turn: NormalizedSlackTurn;
@@ -581,6 +586,7 @@ async function approvalContinuation(input: {
   pastedKey: (asked: readonly string[]) => Promise<boolean>;
   identity: Pick<IdentityStore, 'resolveSlackIdentity'>;
   management: SlackManagementApprovalDependencies['management'];
+  config: Pick<ConfigStore, 'getAgent'>;
 }): Promise<ApprovalContinuationPlan | undefined> {
   const { turn, assignment } = input;
   const proposal = await input.management.getChangeSetProposal?.(input.proposalId);
@@ -592,6 +598,9 @@ async function approvalContinuation(input: {
     agentId,
     deferredSetup: input.deferredSetup,
     pastedKey: input.pastedKey,
+    ...(assignment.agent.kind === 'system'
+      ? { otherAgents: async (id: string) => (await input.config.getAgent(id)).name }
+      : {}),
   });
   if (steps.length === 0) return undefined;
   const person = (await input.identity.resolveSlackIdentity(turn.workspaceId, turn.userId).catch(() => undefined))
@@ -727,7 +736,8 @@ function normalizeConnectorText(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-function managementApprovalFailureText(code: ManagementError['code']): string {
+function managementApprovalFailureText(error: ManagementError): string {
+  const { code } = error;
   if (code === 'proposal_not_found' || code === 'proposal_stale' ||
       code === 'revision_conflict') {
     return 'I couldn’t apply that proposal because it is no longer current. Ask me to prepare an updated proposal.';
@@ -735,5 +745,8 @@ function managementApprovalFailureText(code: ManagementError['code']): string {
   if (code === 'forbidden' || code === 'proposal_binding_mismatch') {
     return 'I couldn’t apply that proposal from this requester or conversation.';
   }
-  return 'I couldn’t apply the approved changes. Nothing else was proposed or applied.';
+  // A write rule's refusal is written for the person: what was refused, and why.
+  return error instanceof AgentWriteRuleError
+    ? `I couldn’t apply the approved changes. Nothing else was proposed or applied.\n\n${escapeSlackControlCharacters(error.message)}`
+    : 'I couldn’t apply the approved changes. Nothing else was proposed or applied.';
 }

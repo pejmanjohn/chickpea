@@ -147,7 +147,7 @@ An existing installation may omit whole feature scope groups and optional
 events if removing exactly those from the candidate produces the baseline's
 entire manifest and scope set. The groups are `SLACK_FEATURE_SCOPE_GROUPS` in
 `src/slack/scopes.ts`: `lists:read` with `lists:write`, `mpim:history`, and, as one
-group, the seven scopes requested for upcoming features (`channels:manage`,
+group, the seven scopes added in v0.1.44 (`channels:manage`,
 `groups:write`, `im:read`, `mpim:write`, `team:read`, `canvases:read`,
 `canvases:write`). The optional events are `SLACK_OPTIONAL_BOT_EVENTS`
 (`agent_session_stopped`, `message.mpim`). The local contract lists every

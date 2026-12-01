@@ -9,6 +9,7 @@ import {
   completeSetupWithReceipt,
   requireCurrentLegacySetupAuthority,
   safeFailureCode,
+  SetupCheckFailedError,
   SetupKeyPendingError,
   SetupKeyRejectedError,
   SetupKeyUnconfirmedError,
@@ -18,8 +19,12 @@ import {
 import type { ManagementSetupRecord } from './types.ts';
 
 /**
- * `kept`: the connection had a working key, and keeps it. `pending`: the
- * connection had none, so the key is saved but unused until it works.
+ * What the form's key came to. `kept`: the connection had a working key, and
+ * keeps it. `pending`: the connection had none, so the key is saved but
+ * unused until it works. `rejected`: its check failed and nothing was saved;
+ * the form stays open. `unconfirmed`: an API's check couldn't confirm a key
+ * at its bare prefix or in place of a working one; the form closes, and the
+ * Agent asks again with a read path. Each failure carries its reason.
  */
 export type SlackFormKeyOutcome =
   | { kind: 'saved'; check: SavedKeyCheck }
@@ -69,6 +74,10 @@ export async function saveSlackFormKey(input: {
     }
     if (error instanceof SetupKeyUnconfirmedError) {
       return { kind: 'unconfirmed', host: error.host, check: error.check, reason: error.reason, kept: error.kept };
+    }
+    // Any other failed check, such as an MCP server's 403, 429 or 5xx, saved nothing, and says why.
+    if (error instanceof SetupCheckFailedError) {
+      return { kind: 'rejected', host: error.reason.evidence.host ?? 'the service', reason: error.reason, kept: error.kept };
     }
     return safeFailureCode(error) === 'target_changed' ? { kind: 'target_changed' } : { kind: 'not_saved' };
   }

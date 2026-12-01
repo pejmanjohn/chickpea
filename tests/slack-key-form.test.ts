@@ -314,8 +314,8 @@ test('a key the service rejects is saved unused, offers Try again and wakes the 
     });
     const rejected = await surface(stores, card.id);
     assert.ok(isKeyCard(rejected));
-    assert.deepEqual(rejected.spec.rows[0]!.state, { is: 'pending' });
-    assert.match(updates.at(-1)!, /:warning: api\.tasks\.example didn't accept that key\. Chickpea saved it, but it isn't in use until it works\..*"Try again"/);
+    assert.deepEqual(rejected.spec.rows[0]!.state, { is: 'pending', reason: 'api.tasks.example rejected this key.' });
+    assert.match(updates.at(-1)!, /:warning: api\.tasks\.example rejected this key\. Chickpea saved the key, but it isn't in use until it works\..*"Try again"/);
     assert.equal((await stores.management.getSetup(setupOperationId!))?.status, 'pending', 'Try again uses the same setup');
     const account = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
     assert.equal(await stores.settings.getSetting(connectionAccountSecretSettingKey(account.secretRefId)), KEY);
@@ -342,7 +342,7 @@ test('a key the service rejects is saved unused, offers Try again and wakes the 
       await saveKeyFromForm(context, submitted);
     });
     assert.equal(updates.length, redraws + 2, 'the card shows the second check and its result');
-    assert.match(updates.at(-1)!, /:warning: api\.tasks\.example didn't accept that key/);
+    assert.match(updates.at(-1)!, /:warning: api\.tasks\.example rejected this key\./);
     assert.deepEqual(woken.map(({ setupOperationId: id }) => id), [`${setupOperationId}.pending`, `${setupOperationId}.pending`],
       'every failed check of one setup asks for the same wake, which the thread admits once');
 
@@ -402,15 +402,16 @@ test('a form key a bare-prefix check cannot confirm is saved unused, and the Age
     assert.equal(account.lifecycle, 'pending', 'a 404 at the bare prefix says nothing about the key, so it is not in use');
     const pending = await surface(stores, card.id);
     assert.ok(isKeyCard(pending));
-    assert.deepEqual(pending.spec.rows[0]!.state, { is: 'pending' });
-    assert.match(updates.at(-1)!.blocks, /api\.tasks\.example didn't accept that key\. Chickpea saved it, but it isn't in use until it works\./);
+    assert.deepEqual(pending.spec.rows[0]!.state, { is: 'pending', reason: 'api.tasks.example has nothing at the address Chickpea checked, so the check says nothing about the key.' });
+    assert.match(updates.at(-1)!.blocks, /api\.tasks\.example has nothing at the address Chickpea checked, so the check says nothing about the key\. Chickpea saved the key, but it isn't in use until it works\./);
     assert.match(updates.at(-1)!.blocks, /"Try again"/);
 
     assert.deepEqual(woken.map(({ setupOperationId: id }) => id), [`${setupOperationId}.pending`]);
     assert.match(woken[0]!.wake.note, /one request to api\.tasks\.example and got HTTP 404: api\.tasks\.example has nothing at the address Chickpea checked/);
     assert.match(woken[0]!.wake.note, /Next step: api\.tasks\.example answered 404 at https:\/\/api\.tasks\.example\/v1\./);
-    assert.match(woken[0]!.wake.note, /call request_setup for Tasks again with path set to a read endpoint/);
-    assert.equal(woken[0]!.notice, 'api.tasks.example didn\'t accept the key for Tasks. Chickpea saved it, but it isn\'t in use until it works.');
+    assert.match(woken[0]!.wake.note, /call save_connection_key for Tasks without key and with path set to a read endpoint .*Chickpea checks the saved key there/);
+    assert.match(woken[0]!.wake.note, /If that still fails, call request_setup for Tasks again with that path/);
+    assert.equal(woken[0]!.notice, 'api.tasks.example has nothing at the address Chickpea checked, so the check says nothing about the key. Chickpea saved the key for Tasks, but it isn\'t in use until it works.');
     assert.ok(!JSON.stringify({ woken, updates }).includes(KEY), 'the wake and the card never hold the key');
 
     await withConnectionNetwork(() => Response.json({ tasks: [] }), async (requests) => {
@@ -488,7 +489,7 @@ test('a setup with the Agent\'s read path keeps the setup page\'s rule: a key th
     });
     const pending = await surface(stores, card.id);
     assert.ok(isKeyCard(pending));
-    assert.deepEqual(pending.spec.rows[0]!.state, { is: 'pending' });
+    assert.deepEqual(pending.spec.rows[0]!.state, { is: 'pending', reason: 'api.tasks.example has nothing at the address Chickpea checked, so the check says nothing about the key.' });
     assert.equal((await stores.management.getSetup(setupOperationId!))?.status, 'pending', 'Try again uses the same setup');
     assert.deepEqual(woken.map(({ setupOperationId: id }) => id), [`${setupOperationId}.pending`]);
     const account = (await stores.config.listConnectionAccounts('T1')).find(({ label }) => label === 'Tasks')!;
@@ -529,7 +530,7 @@ test('names the model chose reach Slack escaped in the form\'s private notice an
     await withConnectionNetwork(() => Response.json({ message: 'invalid token' }, { status: 401 }), async () => {
       await saveKeyFromForm(context(), submitted);
     });
-    assert.equal(woken[0]?.notice, 'api.tasks.example didn\'t accept the key for Tasks &lt;!here&gt;. Chickpea saved it, but it isn\'t in use until it works.');
+    assert.equal(woken[0]?.notice, 'api.tasks.example rejected this key. Chickpea saved the key for Tasks &lt;!here&gt;, but it isn\'t in use until it works.');
 
     const unsaved = new Proxy(stores.settings, {
       get(target, property) {
@@ -611,10 +612,10 @@ test('request_setup on a working connection asks for a Replace key; a key that f
     assert.deepEqual(await now(), before, 'a rejected key changes nothing: the old key, the connection and its schedule');
     const rejected = await surface(stores, card.id);
     assert.ok(isKeyCard(rejected));
-    assert.deepEqual(rejected.spec.rows[0]!.state, { is: 'rejected', kept: true });
-    assert.match(updates.at(-1)!.blocks, /rejected that key, so it wasn't saved\. The current key is still in use\..*"Try again"/);
+    assert.deepEqual(rejected.spec.rows[0]!.state, { is: 'rejected', kept: true, reason: 'api.tasks.example rejected this key.' });
+    assert.match(updates.at(-1)!.blocks, /rejected this key\. It wasn't saved\. The current key is still in use\..*"Try again"/);
     assert.match(woken[0]!.wake.note, /and nothing was saved: the connection keeps its current key\. Chickpea checked it/);
-    assert.equal(woken[0]!.notice, 'api.tasks.example rejected the key for Tasks, so it wasn\'t saved. The current key is still in use.');
+    assert.equal(woken[0]!.notice, 'api.tasks.example rejected this key. The key for Tasks wasn\'t saved. The current key is still in use.');
 
     await withConnectionNetwork((request) => request.headers.get('authorization') === `Bearer ${KEY}`
       ? Response.json({ tasks: [] }) : Response.json({ message: 'nope' }, { status: 401 }), async () => {
@@ -644,8 +645,10 @@ test('a replacement form key the check cannot confirm keeps the old key and its 
       assert.deepEqual(await now(), before, `a ${status} replaces nothing, where a key for a new connection would save`);
       const settled = await surface(stores, card.id);
       assert.ok(isKeyCard(settled));
-      assert.deepEqual(settled.spec.rows[0]!.state, { is: 'unconfirmed', kept: true }, String(status));
-      assert.match(updates.at(-1)!.text, /didn't confirm that key, so it wasn't saved\. The current key is still in use\./);
+      const { reason, ...state } = settled.spec.rows[0]!.state as { reason?: string };
+      assert.deepEqual(state, { is: 'unconfirmed', kept: true }, String(status));
+      assert.ok(reason, `the row keeps what a ${status} said`);
+      assert.ok(updates.at(-1)!.text.includes(`${reason} It wasn't saved. The current key is still in use.`), updates.at(-1)!.text);
       const { note } = woken[0]!.wake;
       assert.match(note, new RegExp(`one request to api\\.tasks\\.example and got HTTP ${status}: `));
       assert.match(note, /so nothing was saved: the connection keeps its current key, and the form is closed\./);
