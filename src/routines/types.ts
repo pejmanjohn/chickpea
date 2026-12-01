@@ -1,4 +1,7 @@
 import type { SlackArtifactReceipt } from '../slack/artifact-receipts.ts';
+import type { SlackTablePresentation } from '../slack/table-presentation.ts';
+import type { InteractiveSurfaceSpec } from '../slack/ui/interactive-tools.ts';
+import type { DisplaySurfaceSpec } from '../slack/ui/surface.ts';
 import type { AuditEvent, AuditEventFilter } from '../audit/types.ts';
 import type { ProviderAuthRoute } from '../config/runtime-model.ts';
 import type { SourceVisibility } from '../work/types.ts';
@@ -117,8 +120,17 @@ export interface RoutineRevision {
   actorClass: RoutineActorClass;
   confirmationId: string | null;
   provenance: RoutineRequestProvenance | null;
+  /** Where the save was made. Absent on a control, and on a save made before saves recorded it. */
+  saveSurface?: RoutineSaveSurface;
   createdAt: number;
 }
+
+/**
+ * Where a person saved a routine: in Slack (a turn of theirs, or a retry of
+ * it), over the management MCP, or in Admin. A scheduled run reads from it
+ * whom the member named.
+ */
+export type RoutineSaveSurface = 'slack' | 'mcp' | 'admin';
 
 type RoutineRequestSourceKind = 'slack_request' | 'slack_clone';
 type RoutineAuthoritySource = 'current_request' | 'previous_revision' | 'cloned_revision';
@@ -216,6 +228,8 @@ export interface SaveRoutineInput {
   destination?: RoutineDestination;
   draft: Exclude<RoutineConfirmationDraft, { action: 'delete' }>;
   provenance?: RoutineRequestProvenanceInput | null;
+  /** Omitted, the revision records none, and its scheduled runs name nobody. */
+  saveSurface?: RoutineSaveSurface;
   idempotencyKey: string;
   /** Resolved at Slack creation time; omitted callers fail closed to unknown. */
   sourceVisibility?: SourceVisibility;
@@ -401,6 +415,12 @@ interface RoutineScheduleSignalV2 {
     speakerBotUserId?: string;
     /** The routine's timezone. */
     requesterTimezone?: string;
+    /**
+     * Serialized Slack user IDs the runs-as member named when they saved the
+     * task, which a group DM or new channel may include. Absent when no
+     * request of theirs names anyone.
+     */
+    namedPeople?: string;
   };
 }
 
@@ -446,6 +466,21 @@ interface RoutineAgentCompletedResultV1 {
   usage: RoutineAgentUsageV1;
   /** Host-staged files to publish with the result; never model-authored. */
   artifacts?: SlackArtifactReceipt[];
+  /** Added with scheduled posts' cards and buttons; earlier builds never write it. */
+  components?: RoutineResultComponentsV1;
+}
+
+/**
+ * What a scheduled post carries beside its text: the run's own component
+ * calls, validated under the tools' rules when the run settled. Their
+ * surfaces are recorded only once the post exists.
+ */
+export interface RoutineResultComponentsV1 {
+  /** Cards, charts and details, in call order; they ride in the post. */
+  display?: DisplaySurfaceSpec[];
+  table?: SlackTablePresentation;
+  /** An ask_user, offer_actions or request_form, posted under the post. */
+  interactive?: InteractiveSurfaceSpec;
 }
 
 export type RoutineAgentSettlementV1 =

@@ -6663,6 +6663,7 @@ export class WorkspaceManagementService {
       workspaceId: operation.workspaceId,
       channelId,
       agentId: operation.agentId,
+      saveSurface: actor.origin.kind,
       ...(actor.origin.kind === 'slack' && actor.origin.requestText &&
           actor.origin.eventId && actor.origin.messageTs
         ? { sourceRequest: {

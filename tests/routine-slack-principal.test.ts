@@ -9,29 +9,36 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { fauxAssistantMessage, fauxProvider, getCurrentTools, type Context } from '@earendil-works/pi-ai';
-import { init, type AgentInstanceHandle, type DeliveredMessage, type DispatchReceipt } from '@flue/runtime';
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, type Context } from '@earendil-works/pi-ai';
+import { init, instrument, type DeliveredMessage } from '@flue/runtime';
 import { start } from '@flue/runtime/node';
-import { WebClient } from '@slack/web-api';
 
 import { ChickpeaRoutineExecution, ROUTINE_RESULT_DATA_NAME, ROUTINE_UNREAD_SOURCE_INSTRUCTION } from '../src/agents/routine-execution.ts';
-import { parseRoutineExecutionInitialData } from '../src/agents/routine-execution-data.ts';
 import { compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
-import { SLACK_RUN_FAMILIES, type SlackRunFamily, type SlackRunFamilyName } from '../src/agents/slack-run-capabilities.ts';
+import {
+  SCHEDULED_NAMED_PEOPLE_INSTRUCTION,
+  SLACK_RUN_FAMILIES,
+  type SlackRunFamily,
+  type SlackRunFamilyName,
+} from '../src/agents/slack-run-capabilities.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
-import type { EffectiveSlackConfig } from '../src/config/effective-config.ts';
 import { closeNodeStateStores, getConfigStore } from '../src/config/state-backend.ts';
 import type { CustomAgentConfig } from '../src/config/types.ts';
 import { startedWithoutPerson, slackManagementOrigin } from '../src/management/service.ts';
 import { invokeSlackWorkspaceManagementTool } from '../src/management/slack-tools.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
-import { executeRoutineOccurrence } from '../src/routines/execution.ts';
-import { prepareRoutinePrompt } from '../src/routines/prompt.ts';
 import { scheduleSignalMessageTs } from '../src/routines/schedule-signal.ts';
-import { SqliteRoutineStore } from '../src/routines/store.ts';
-import type { RoutineAgentDispatchEnvelopeV2, RoutineDefinition, RoutineRun } from '../src/routines/types.ts';
+import { routineResultComponents } from '../src/routines/post-components.ts';
 import { SLACK_CANVASES_INSTRUCTION } from '../src/slack/canvases/tools.ts';
-import { createSlackListTools, assertSlackListsAccess, SLACK_LISTS_INSTRUCTION, SLACK_LISTS_NO_REFERENCE_CONTEXT } from '../src/slack/lists/tools.ts';
+import { SLACK_CREATE_CHANNEL_INSTRUCTION } from '../src/slack/channel-creation/tools.ts';
+import { SLACK_GROUP_DM_INSTRUCTION } from '../src/slack/group-dm/tools.ts';
+import {
+  createSlackListTools,
+  assertSlackListsAccess,
+  SLACK_LIST_TOOL_NAMES,
+  SLACK_LISTS_INSTRUCTION,
+  SLACK_LISTS_NO_REFERENCE_CONTEXT,
+} from '../src/slack/lists/tools.ts';
 import { SlackListsService } from '../src/slack/lists/service.ts';
 import { ListWriteLedger } from '../src/slack/lists/writes.ts';
 import { authorizeSlackRead } from '../src/slack/reading/authority.ts';
@@ -43,10 +50,22 @@ import {
   resolveSlackRunPrincipal,
   type SlackSchedulePrincipal,
 } from '../src/slack/run-principal.ts';
+import { observePresentationToolPolicy, presentationToolPolicyInterceptor } from '../src/slack/presentation-tool-policy.ts';
+import { SCHEDULED_ASK_USER_ACKNOWLEDGEMENT } from '../src/slack/ui/interactive-tools.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { withEnv } from './helpers/env.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
-import { StrictListsFake } from './helpers/slack-lists.ts';
+import { StrictListsFake, TASK_COLUMNS } from './helpers/slack-lists.ts';
+import {
+  runScheduledOccurrence,
+  saveScheduledRoutine,
+  SCHEDULED_DUE_AT,
+  SCHEDULED_STARTED_AT,
+  scheduledOccurrence,
+  slackEdit,
+  slackRequest,
+} from './helpers/scheduled-occurrence.ts';
+import { SqliteRoutineStore } from '../src/routines/store.ts';
 
 const MODEL = 'faux/schedule-parity';
 const WORKSPACE = 'TPARITY';
@@ -214,7 +233,7 @@ test('a scheduled run mounts what a live turn mounts, apart from the run table e
 });
 
 test('a live tool the run table does not classify fails the parity check', () => {
-  const liveTools = ['read', 'read_slack_list', 'create_slack_list_item', 'brand_new_live_tool'];
+  const liveTools = ['read', 'read_slack_list', 'manage_scheduled_work', 'brand_new_live_tool'];
   const scheduled = ['read', 'read_slack_list', 'submit_routine_result'];
   assert.deepEqual(parityGaps(liveTools, scheduled), { unclassified: ['brand_new_live_tool'], missing: [], extra: [] });
   assert.deepEqual(parityGaps(['read', 'read_slack_list_item'], ['read']).missing, ['read_slack_list_item'],
@@ -222,24 +241,86 @@ test('a live tool the run table does not classify fails the parity check', () =>
   assert.ok(!SLACK_FAMILY_TOOLS.has('brand_new_live_tool'));
 });
 
-test('a scheduled run mounts the Slack read families, declares only the List reads, and gets their guidance', async () => {
+test('a scheduled run mounts the Slack read and write families, declares every Lists tool, and gets their guidance', async () => {
   await withAgentStores(async () => {
     const { tools, system } = await routine(plan(), scheduleSignal());
     for (const tool of ['read_slack_list', 'read_slack_list_item', 'read_slack_thread', 'read_slack_channel',
-      'lookup_slack_user', 'read_slack_canvas', 'discover_slack_channels']) {
+      'lookup_slack_user', 'read_slack_canvas', 'discover_slack_channels', 'create_slack_list_item', 'update_slack_list_item',
+      'create_slack_task_list', 'share_slack_list', 'create_slack_canvas', 'update_slack_canvas', 'start_slack_group_dm',
+      'create_slack_channel']) {
       assert.ok(tools.includes(tool), tool);
     }
-    for (const tool of ['create_slack_list_item', 'create_slack_canvas', 'start_slack_group_dm', 'manage_scheduled_work',
-      'update_agent_memory', 'inspect_workspace', 'ask_user']) {
+    for (const tool of ['manage_scheduled_work', 'update_agent_memory', 'inspect_workspace']) {
       assert.ok(!tools.includes(tool), tool);
     }
     const declared = /Native Slack Lists action tools mounted for this turn \(closed set\): (\[[^\n]+?\])\./.exec(system);
-    assert.deepEqual(JSON.parse(declared?.[1] ?? 'null'), ['read_slack_list', 'read_slack_list_item']);
+    assert.deepEqual(JSON.parse(declared?.[1] ?? 'null'), [...SLACK_LIST_TOOL_NAMES]);
     assert.match(system, /Workspace-management tools are not mounted for this turn\./);
-    for (const guidance of [SLACK_LISTS_INSTRUCTION, SLACK_READING_INSTRUCTION, SLACK_CANVASES_INSTRUCTION]) {
-      assert.ok(system.includes(guidance));
+    for (const guidance of [SLACK_LISTS_INSTRUCTION, SLACK_READING_INSTRUCTION, SLACK_CANVASES_INSTRUCTION,
+      SLACK_GROUP_DM_INSTRUCTION, SLACK_CREATE_CHANNEL_INSTRUCTION, SCHEDULED_NAMED_PEOPLE_INSTRUCTION]) {
+      assert.ok(system.includes(guidance), guidance);
     }
+    assert.equal(system.split(SCHEDULED_NAMED_PEOPLE_INSTRUCTION).length, 2, 'the scheduled people rule is said once');
     assert.ok(system.includes(ROUTINE_UNREAD_SOURCE_INSTRUCTION));
+  });
+});
+
+test('a scheduled run mounts the display and button tools, with the presentation guide, in every destination', async () => {
+  await withAgentStores(async () => {
+    for (const [kind, savedThread] of [['channel', undefined], ['channel', SAVED_THREAD], ['im', SAVED_THREAD]] as const) {
+      const channelId = kind === 'im' ? 'DPARITY' : CHANNEL;
+      const p = plan({ channelId, ...(savedThread ? { threadTs: savedThread } : {}), dm: kind === 'im' });
+      const { tools, system } = await routine(p, scheduleSignal({
+        threadTs: savedThread ?? '', destinationKind: kind === 'im' ? 'direct_thread' : 'channel',
+      }, channelId));
+      for (const tool of ['present_table', 'present_cards', 'present_chart', 'present_details',
+        'ask_user', 'offer_actions', 'request_form', 'update_card']) {
+        assert.ok(tools.includes(tool), `${tool} mounts for a ${kind} ${savedThread ?? 'top-level'} schedule`);
+      }
+      assert.match(system, /Slack presentation\./);
+      assert.match(system, /→ ask_user/);
+    }
+  });
+});
+
+test('a scheduled run that asks with buttons still submits its result, and is told to', async () => {
+  await withAgentStores(async () => {
+    const dispose = instrument({ interceptor: presentationToolPolicyInterceptor, observe: observePresentationToolPolicy, dispose() {} });
+    const faux = fauxProvider({ models: [{ id: 'schedule-parity' }] });
+    const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
+      fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: 'toolUse' });
+    faux.setResponses([
+      call('present_cards', { cards: [{ title: 'Spring sale', body: '118% of pace', actions: [{ label: 'Pause it' }] }] }),
+      call('ask_user', { question: 'Raise the daily budget to $120?', options: [{ label: 'Raise to $120' }, { label: 'Keep $100' }] }),
+      call('submit_routine_result', { outcome: 'succeeded', message: 'Spend reached 92% of the daily budget.' }),
+    ]);
+    const flue = await start({
+      agents: [{ agent: ChickpeaRoutineExecution, name: ChickpeaRoutineExecution.agentName! }], providers: [faux.provider],
+    });
+    try {
+      const handle = init(ChickpeaRoutineExecution, { id: `schedule-parity-${probes += 1}` });
+      const outputs = new Map<string, string>();
+      const reply = await handle.read(await handle.dispatch({
+        message: scheduleSignal(), initialData: { runtimePlan: plan(), requestedModel: MODEL },
+      } as Parameters<typeof handle.dispatch>[0]), {
+        onEvent: (event) => {
+          if (event.type === 'tool-output') outputs.set(event.toolCallId, JSON.stringify(event.output));
+          if (event.type === 'tool-output-error') outputs.set(event.toolCallId, `error: ${event.errorText}`);
+        },
+      });
+      const results = [...outputs.values()];
+      assert.ok(results.every((output) => !output.startsWith('error')), results.join('\n'));
+      assert.ok(results.some((output) => output.includes(SCHEDULED_ASK_USER_ACKNOWLEDGEMENT)), 'ask_user tells the run to finish with its result');
+      assert.ok(!results.some((output) => output.includes('End your reply now')));
+      assert.equal((reply.data[ROUTINE_RESULT_DATA_NAME] as unknown[]).length, 1, 'the result was submitted after the question');
+      const components = routineResultComponents(reply.data);
+      assert.equal(components?.interactive?.kind, 'question');
+      assert.equal(components?.interactive?.kind === 'question' && components.interactive.question.answerFrom, 'requester');
+      assert.deepEqual(components?.display?.map(({ kind }) => kind), ['cards']);
+    } finally {
+      await flue.stop();
+      await dispose();
+    }
   });
 });
 
@@ -429,116 +510,136 @@ test('each scheduled read and List call rechecks the runs-as member, the Agent a
 
 const LIST_IN_REQUEST = `https://acme.slack.com/lists/${WORKSPACE}/FREVIEWS`;
 const UNNAMED_LIST = `https://acme.slack.com/lists/${WORKSPACE}/FELSEWHERE`;
+const REVIEWS_TASK = 'Every morning, report which reviews in the review List are due.';
+const REVIEWS_REQUEST = slackRequest(`Every morning tell me which reviews are due in ${LIST_IN_REQUEST}`);
 
-/** One occurrence through the real executor, its saved task written without the List link the person typed. */
-async function dispatchedOccurrence(): Promise<{ message: RoutineAgentDispatchEnvelopeV2['message']; initialData: unknown }> {
-  const store = new SqliteRoutineStore(':memory:', () => DUE_AT);
-  try {
-    await store.save({
-      actorId: MEMBER, actorClass: 'member', workspaceId: WORKSPACE, channelId: CHANNEL,
-      draft: {
-        action: 'create', routineId: 'routine_reviews', nextRunAt: DUE_AT, projectedDailyStarts: 1,
-        reservations: [{ windowStart: DUE_AT, count: 1 }],
-        definition: {
-          name: 'Reviews due', description: '', taskText: 'Every morning, report which reviews in the review List are due.',
-          triggerKind: 'schedule', scheduleInput: '0 8 * * *',
-          scheduleJson: JSON.stringify({ version: 1, kind: 'cron', expression: '0 8 * * *' }),
-          timezone: 'Europe/London', outputPolicy: 'post', authorityMode: 'live_channel_v1',
-        },
-      },
-      provenance: {
-        sourceKind: 'slack_request', requestText: `Every morning tell me which reviews are due in ${LIST_IN_REQUEST}`,
-        eventId: 'Ev_reviews', messageTs: '1794990000.000100', threadTs: '1794990000.000100', authoritySource: 'current_request',
-      },
-      idempotencyKey: 'create:reviews',
-    });
-    const run = await store.createOccurrence({
-      runId: 'rrun_reviews', idempotencyKey: 'run:reviews', routineId: 'routine_reviews', routineVersion: 1,
-      scheduledFor: DUE_AT, triggerSource: 'schedule', queuedAt: DUE_AT, deadlineAt: DUE_AT + 60_000,
-    });
-    const attempt = await store.startAdmissionAttempt({ occurrenceId: run.id, owner: 'heartbeat', invokeStartedAt: DUE_AT, leaseUntil: DUE_AT + 30_000 });
-    const client = new WebClient('xoxb-test', {
-      slackApiUrl: 'https://slack.invalid/api/', retryConfig: { retries: 0 },
-      fetch: async () => Response.json({ ok: true, messages: [], channel: CHANNEL, ts: '1795000200.000100' }),
-    });
-    const dispatches: Array<{ message: RoutineAgentDispatchEnvelopeV2['message']; initialData: unknown }> = [];
-    const receipt: DispatchReceipt = { submissionId: 'submission_reviews', acceptedAt: new Date(DUE_AT).toISOString(), uid: 'uid_reviews' };
-    const handle: AgentInstanceHandle = {
-      id: 'routineagent_reviews',
-      async dispatch(request) {
-        dispatches.push(request as (typeof dispatches)[number]);
-        return receipt;
-      },
-      async read() {
-        return { submissionId: receipt.submissionId, uid: receipt.uid, text: '',
-          data: { [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'no_op', message: '' }] } };
-      },
-      async abort() {},
-    };
-    const config = {
-      workspaceId: WORKSPACE, channelId: CHANNEL, agentId: AGENT.id, agent: AGENT, model: 'anthropic/claude-sonnet-4-6',
-      provider: 'anthropic', instructions: AGENT.instructions, modelAttribution: { source: 'pinned', providerId: 'anthropic' },
-    } as unknown as EffectiveSlackConfig;
-    const outcome = await executeRoutineOccurrence(
-      { env: {}, store, occurrenceId: run.id, attempt: attempt.attempt },
-      {
-        now: () => STARTED_AT,
-        usageRecordingEnabled: false,
-        resolveCredential: async () => null,
-        resolveAccess: async (_run: RoutineRun, saved: RoutineDefinition) => ({
-          config: { ...config, workspaceId: saved.workspaceId, channelId: saved.channelId },
-          accessHash: 'a'.repeat(64), botToken: 'xoxb-test', botUserId: 'UBOT', client,
-          speaker: { kind: 'own_bot', botUserId: 'UAPPBOT' },
-          actorMembershipId: MEMBERSHIP, actorSlackUserId: MEMBER,
-        }),
-        resolveModel: async () => ({ model: config.model }),
-        codingWorkspaceConfigured: async () => false,
-        preparePrompt: (occurrence, saved, access, env) => prepareRoutinePrompt(occurrence, saved, access, env, client, {
-          contextStore: { listSlackPublicContext: () => [], listRecentSlackPublicContext: () => [] },
-          prepareMemory: async () => ({
-            conversationKey: 'routine-context', memoryEpoch: 1, selection: { entries: [] },
-            footerItems: [], visibilityBarrierAt: null, ownerBound: true,
-            validateLease: async () => true, confirmInjection: async () => true,
-          }),
-        }),
-        handle,
-      },
-    );
-    assert.equal(outcome, 'completed');
-    assert.equal(dispatches.length, 1);
-    return dispatches[0]!;
-  } finally {
-    store.close();
-  }
+type ListTool = { name: string; run(input: { data: object; toolCallId: string }): Promise<string> };
+
+/** The Lists tools of a scheduled run, over a Slack fake that refuses what Slack refuses. */
+function scheduledListTools(principal: SlackSchedulePrincipal, settings: SqliteSettingsStore, fake: StrictListsFake) {
+  const tools = createSlackListTools(async () => new SlackListsService({
+    workspaceId: principal.workspaceId, call: fake.call, ledger: new ListWriteLedger(settings, principal.workspaceId, principal.runKey),
+    admittedListIds: principal.admittedListIds ?? [], timezone: principal.requesterTimezone,
+  })) as unknown as ListTool[];
+  return (name: string) => tools.find((tool) => tool.name === name)!;
+}
+
+function reviewsList(): StrictListsFake {
+  const fake = new StrictListsFake(WORKSPACE);
+  fake.lists.set('FREVIEWS', { name: 'Reviews', columns: structuredClone(TASK_COLUMNS), items: [] });
+  return fake;
 }
 
 test('a List link only in the request the person typed is admitted; a write to a List no source names is refused', async (t) => {
-  const { message, initialData } = await dispatchedOccurrence();
+  const { message, principal } = await scheduledOccurrence({
+    taskText: REVIEWS_TASK, provenance: REVIEWS_REQUEST, speaker: { kind: 'own_bot', botUserId: 'UAPPBOT' },
+  });
   assert.equal(message.attributes.admittedListIds, '["FREVIEWS"]');
-  assert.equal(message.attributes.startedAt, String(STARTED_AT));
+  assert.equal(message.attributes.startedAt, String(SCHEDULED_STARTED_AT));
   assert.equal(message.attributes.speakerBotUserId, 'UAPPBOT');
   assert.equal(message.attributes.requesterTimezone, 'Europe/London');
   assert.ok(!('turnJobId' in message.attributes));
-  const runtimePlan = parseRoutineExecutionInitialData(initialData).runtimePlan;
-  const principal = resolveSlackRunPrincipal(message as DeliveredMessage, runtimePlan);
-  assert.equal(principal?.origin, 'schedule');
-  assert.deepEqual(principal?.admittedListIds, ['FREVIEWS']);
-  assert.deepEqual(principal?.origin === 'schedule' && principal.speaker, { kind: 'own_bot', botUserId: 'UAPPBOT' });
+  assert.deepEqual(principal.admittedListIds, ['FREVIEWS']);
+  assert.deepEqual(principal.speaker, { kind: 'own_bot', botUserId: 'UAPPBOT' });
 
-  // The admitted set gates List writes, which scheduled runs mount in a later change; Slack's access
-  // decides reads. Over a Slack fake that refuses what Slack refuses, a write to a List no source
-  // names is refused before Slack is asked.
   const settings = new SqliteSettingsStore(':memory:');
   t.after(() => settings.close());
-  const fake = new StrictListsFake();
-  const tools = createSlackListTools(async () => new SlackListsService({
-    workspaceId: WORKSPACE, call: fake.call, ledger: new ListWriteLedger(settings, WORKSPACE, principal!.runKey),
-    admittedListIds: principal!.admittedListIds ?? [], timezone: principal!.requesterTimezone,
-  })) as unknown as Array<{ name: string; run(input: { data: object; toolCallId: string }): Promise<string> }>;
-  const create = tools.find(({ name }) => name === 'create_slack_list_item')!;
-  const refused = JSON.parse(await create.run({ data: { listUrl: UNNAMED_LIST, title: 'Review the export' }, toolCallId: 'call_unnamed' }));
+  const fake = reviewsList();
+  const refused = JSON.parse(await scheduledListTools(principal, settings, fake)('create_slack_list_item')
+    .run({ data: { listUrl: UNNAMED_LIST, title: 'Review the export' }, toolCallId: 'call_unnamed' }));
   assert.equal(refused.code, 'list_reference_required', JSON.stringify(refused));
   assert.equal(fake.calls.length, 0, 'nothing was asked of Slack');
+});
+
+test('a scheduled run writes a row to an admitted List, in a ledger of its occurrence', async (t) => {
+  const { principal } = await scheduledOccurrence({ taskText: REVIEWS_TASK, provenance: REVIEWS_REQUEST });
+  assert.equal(principal.runKey, 'occurrence:rrun_scheduled');
+  const settings = new SqliteSettingsStore(':memory:');
+  t.after(() => settings.close());
+  const fake = reviewsList();
+  const created = JSON.parse(await scheduledListTools(principal, settings, fake)('create_slack_list_item')
+    .run({ data: { listUrl: LIST_IN_REQUEST, title: 'Review the export' }, toolCallId: 'call_review' }));
+  assert.equal(created.status, 'confirmed', JSON.stringify(created));
+  assert.equal(fake.lists.get('FREVIEWS')?.items.length, 1);
+  const ledger = JSON.parse(String(await settings.getSetting('slack_lists.writes.v1:occurrence:rrun_scheduled')));
+  assert.deepEqual(ledger.entries.map(({ status }: { status: string }) => status), ['confirmed']);
+});
+
+test("a crashed attempt's unresolved List write blocks the occurrence's retry, reworded or not", async (t) => {
+  const { principal } = await scheduledOccurrence({ taskText: REVIEWS_TASK, provenance: REVIEWS_REQUEST });
+  const settings = new SqliteSettingsStore(':memory:');
+  t.after(() => settings.close());
+  // The first attempt reserved its write and stopped before Slack answered.
+  const crashed = new ListWriteLedger(settings, principal.workspaceId, principal.runKey);
+  assert.equal((await crashed.reserve('call_first', 'slackLists.items.create', { list_id: 'FREVIEWS', title: 'Review the export' })).reserved, true);
+  const fake = reviewsList();
+  const retry = JSON.parse(await scheduledListTools(principal, settings, fake)('create_slack_list_item')
+    .run({ data: { listUrl: LIST_IN_REQUEST, title: 'Please review the export' }, toolCallId: 'call_retry' }));
+  assert.notEqual(retry.status, 'confirmed', JSON.stringify(retry));
+  assert.deepEqual(fake.calls.filter(({ method }) => method === 'slackLists.items.create'), [], 'no second row was written');
+});
+
+test('after a take-over, the previous member\'s typed request admits no List and names nobody until the new member saves', async () => {
+  const task = `${REVIEWS_TASK} Start a group DM with <@U0SAM> about any that are overdue.`;
+  const request = slackRequest(`Every morning check ${LIST_IN_REQUEST} and loop in <@U0SAM> on overdue ones`);
+  const own = await scheduledOccurrence({ taskText: task, provenance: request });
+  assert.deepEqual(own.principal.admittedListIds, ['FREVIEWS']);
+  assert.deepEqual(own.principal.namedPeople, ['U0SAM']);
+
+  const newMember = { actorMembershipId: 'membership_new', actorSlackUserId: 'UNEWMEMBER', actorUserId: 'user_new' };
+  const takenOver = await scheduledOccurrence({ taskText: task, provenance: request, runsAs: newMember });
+  assert.equal(takenOver.principal.slackUserId, 'UNEWMEMBER');
+  assert.equal(takenOver.message.attributes.admittedListIds, undefined, 'the old request admits no List');
+  assert.equal(takenOver.principal.namedPeople, undefined, 'nobody is named');
+
+  const savedByNewMember = await scheduledOccurrence({ taskText: task, provenance: request, runsAs: newMember, savedBy: 'user_new' });
+  assert.deepEqual(savedByNewMember.principal.admittedListIds, ['FREVIEWS']);
+  assert.deepEqual(savedByNewMember.principal.namedPeople, ['U0SAM']);
+});
+
+test('an edit that keeps the task keeps the List its earlier request linked, until another member takes it over', async (t) => {
+  const newMember = { actorMembershipId: 'membership_new', actorSlackUserId: 'UNEWMEMBER', actorUserId: 'user_new' };
+  const moved = async (editedBy?: string, runsAs?: typeof newMember) => {
+    const store = new SqliteRoutineStore(':memory:', () => SCHEDULED_DUE_AT);
+    t.after(() => store.close());
+    await saveScheduledRoutine(store, { taskText: REVIEWS_TASK, provenance: REVIEWS_REQUEST });
+    await saveScheduledRoutine(store, {
+      taskText: REVIEWS_TASK, provenance: slackEdit('make it 10am instead', 'Ev_moved', 1),
+      ...(editedBy ? { savedBy: editedBy } : {}),
+      edit: { expectedVersion: 1, scheduleInput: '0 10 * * *', idempotencyKey: 'edit:moved' },
+    });
+    return (await runScheduledOccurrence(store, runsAs ? { runsAs } : {})).principal;
+  };
+  assert.deepEqual((await moved()).admittedListIds, ['FREVIEWS']);
+  assert.equal((await moved('user_new', newMember)).admittedListIds, undefined);
+});
+
+test("after a take-over, the saved thread's history admits no List the previous member's messages there named", async () => {
+  const savedThread = {
+    ts: SAVED_THREAD,
+    history: [{
+      workspaceId: WORKSPACE, channelId: CHANNEL, rootTs: SAVED_THREAD, messageTs: SAVED_THREAD, role: 'human' as const,
+      authorId: MEMBER, text: `Track the reviews in ${LIST_IN_REQUEST} here`, updatedAt: SCHEDULED_STARTED_AT - 60_000,
+    }],
+  };
+  const own = await scheduledOccurrence({ taskText: REVIEWS_TASK, provenance: slackRequest('report the reviews every morning'), savedThread });
+  assert.deepEqual(own.principal.admittedListIds, ['FREVIEWS'], 'the thread the member set it up in names the List');
+  const takenOver = await scheduledOccurrence({
+    taskText: REVIEWS_TASK, provenance: slackRequest('report the reviews every morning'), savedThread,
+    runsAs: { actorMembershipId: 'membership_new', actorSlackUserId: 'UNEWMEMBER', actorUserId: 'user_new' },
+  });
+  assert.equal(takenOver.principal.admittedListIds, undefined);
+});
+
+test('a scheduled principal carries the people the host named, and none when the host named nobody', () => {
+  assert.deepEqual(schedulePrincipal({ namedPeople: '["U0SAM","U0PRIYA"]' }).namedPeople, ['U0SAM', 'U0PRIYA']);
+  assert.deepEqual(schedulePrincipal({ namedPeople: '[]' }).namedPeople, []);
+  assert.equal(schedulePrincipal().namedPeople, undefined);
+  for (const malformed of ['U0SAM', '["not a user"]', '["U0SAM","U0SAM"]', `[${'"U0SAMXXXXXX",'.repeat(30)}"U0LAST"]`]) {
+    assert.equal(resolveSlackRunPrincipal(scheduleSignal({ namedPeople: malformed }) as DeliveredMessage, plan()), undefined, malformed);
+  }
+  const live = resolveSlackRunPrincipal(liveSignal(plan(), 'channel') as DeliveredMessage, plan());
+  assert.deepEqual(live?.namedPeople, [], 'a live request names its own @-mentions');
 });
 
 test('a scheduled run told no List was admitted asks for a link instead of guessing one', async () => {

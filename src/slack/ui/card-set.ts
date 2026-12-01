@@ -25,7 +25,7 @@ export function cardRequestButtonAt(
   return card && action && !action.url ? { card, label: action.label } : undefined;
 }
 
-function cardHasRequests(card: CardSpec): boolean {
+export function cardHasRequests(card: CardSpec): boolean {
   return card.actions?.some((action) => !action.url) ?? false;
 }
 

@@ -2,7 +2,7 @@ import { useInstruction, useTool } from '@flue/runtime';
 
 import type { ActivityToolDescriptor } from '../activity/status.ts';
 import { semanticDescriptorForCoreTool } from '../activity/semantic.ts';
-import type { PlatformEnv } from '../config/state-backend.ts';
+import { getSlackStateStore, type PlatformEnv } from '../config/state-backend.ts';
 import {
   createDiscoverSlackChannelsTool,
   SCHEDULED_MANAGEMENT_TOOL_NAMES,
@@ -10,11 +10,38 @@ import {
 } from '../management/slack-tools.ts';
 import { workspaceManagementSemanticDescriptor } from '../management/tool-adapter.ts';
 import { SLACK_CANVAS_TOOL_NAMES, SLACK_CANVASES_INSTRUCTION, useSlackCanvasTools } from '../slack/canvases/tools.ts';
-import { useSlackCreateChannelTool } from '../slack/channel-creation/tools.ts';
-import { useSlackGroupDmTool } from '../slack/group-dm/tools.ts';
+import { SLACK_CREATE_CHANNEL_INSTRUCTION, useSlackCreateChannelTool } from '../slack/channel-creation/tools.ts';
+import { SLACK_GROUP_DM_INSTRUCTION, useSlackGroupDmTool } from '../slack/group-dm/tools.ts';
 import { SLACK_LIST_TOOL_NAMES, SLACK_LISTS_INSTRUCTION, useSlackListsTools } from '../slack/lists/tools.ts';
 import { SLACK_READ_TOOL_NAMES, SLACK_READING_INSTRUCTION, useSlackReadingTools } from '../slack/reading/tools.ts';
+import { replyDisplayHistory } from '../slack/presentation-tool-policy.ts';
 import { principalManagementSignal, type SlackRunOrigin, type SlackRunPrincipal } from '../slack/run-principal.ts';
+import {
+  createSlackPresentTableTool,
+  SLACK_PRESENT_TABLE_TOOL_NAME,
+  type SlackTablePresentation,
+} from '../slack/table-presentation.ts';
+import { createUpdateCardTool, SLACK_UPDATE_CARD_TOOL_NAME } from '../slack/ui/card-outcome-tool.ts';
+import { createDisplayTools, type SlackDisplayComponentPart } from '../slack/ui/display-tools.ts';
+import {
+  createAskUserTool,
+  createOfferActionsTool,
+  createRequestFormTool,
+  interactiveSurfaceScope,
+  type InteractiveSurfaceSpec,
+  type SlackInteractiveQuestion,
+} from '../slack/ui/interactive-tools.ts';
+import {
+  SLACK_ASK_USER_TOOL_NAME,
+  SLACK_OFFER_ACTIONS_TOOL_NAME,
+  SLACK_PRESENT_CARDS_TOOL_NAME,
+  SLACK_PRESENT_CHART_TOOL_NAME,
+  SLACK_PRESENT_DETAILS_TOOL_NAME,
+  SLACK_REQUEST_FORM_TOOL_NAME,
+  slackPresentationGuide,
+} from '../slack/ui/presentation-tools.ts';
+import type { CardSetScope } from '../slack/ui/surface-store.ts';
+import type { UiSurfaceRecord } from '../slack/ui/surface.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
 
 export interface SlackRunFamily {
@@ -23,13 +50,20 @@ export interface SlackRunFamily {
   /** Why a scheduled run does not mount the family: a later change, or never. */
   readonly notScheduled?: string;
   /** The family's tool guidance, for a run whose system base does not carry it. */
-  readonly guidance?: string;
+  readonly guidance?: readonly string[];
 }
 
+const DISPLAY_TOOL_NAMES = [SLACK_PRESENT_CARDS_TOOL_NAME, SLACK_PRESENT_CHART_TOOL_NAME, SLACK_PRESENT_DETAILS_TOOL_NAME];
+/** Display components the guide describes wherever they mount. */
+const DISPLAY_GUIDE_TOOLS = [SLACK_PRESENT_TABLE_TOOL_NAME, ...DISPLAY_TOOL_NAMES];
 const EVERY_ORIGIN = ['message', 'schedule'] as const satisfies readonly SlackRunOrigin[];
 const MESSAGE_ONLY = ['message'] as const satisfies readonly SlackRunOrigin[];
 type ListToolName = (typeof SLACK_LIST_TOOL_NAMES)[number];
 type CanvasToolName = (typeof SLACK_CANVAS_TOOL_NAMES)[number];
+
+/** Who "the requester" and "the people they @-mentioned" are when no one asked just now. */
+export const SCHEDULED_NAMED_PEOPLE_INSTRUCTION =
+  'In a scheduled run, the requester is the member it runs as, and the people they @-mentioned are the people they named when they set up the schedule. Anyone else is refused; report that in your result and do not message them another way.';
 
 /**
  * Every capability family a live Slack turn mounts beyond what any run plan
@@ -41,43 +75,39 @@ export const SLACK_RUN_FAMILIES = {
   listReads: {
     tools: ['read_slack_list', 'read_slack_list_item'] satisfies ListToolName[],
     origins: EVERY_ORIGIN,
-    guidance: SLACK_LISTS_INSTRUCTION,
+    guidance: [SLACK_LISTS_INSTRUCTION],
   },
+  // Write ledgers are keyed on the run: a scheduled run's on its occurrence.
   listWrites: {
     tools: ['create_slack_list_item', 'update_slack_list_item', 'create_slack_task_list', 'share_slack_list'] satisfies ListToolName[],
-    origins: MESSAGE_ONLY,
-    notScheduled: 'PR 1b: unattended List writes, with ledgers keyed on the occurrence',
-    guidance: SLACK_LISTS_INSTRUCTION,
+    origins: EVERY_ORIGIN,
+    guidance: [SLACK_LISTS_INSTRUCTION],
   },
-  reading: { tools: SLACK_READ_TOOL_NAMES, origins: EVERY_ORIGIN, guidance: SLACK_READING_INSTRUCTION },
-  canvasRead: { tools: ['read_slack_canvas'] satisfies CanvasToolName[], origins: EVERY_ORIGIN, guidance: SLACK_CANVASES_INSTRUCTION },
+  reading: { tools: SLACK_READ_TOOL_NAMES, origins: EVERY_ORIGIN, guidance: [SLACK_READING_INSTRUCTION] },
+  canvasRead: { tools: ['read_slack_canvas'] satisfies CanvasToolName[], origins: EVERY_ORIGIN, guidance: [SLACK_CANVASES_INSTRUCTION] },
   canvasWrites: {
     tools: ['create_slack_canvas', 'update_slack_canvas'] satisfies CanvasToolName[],
-    origins: MESSAGE_ONLY,
-    notScheduled: 'PR 1b: unattended canvas writes',
-    guidance: SLACK_CANVASES_INSTRUCTION,
+    origins: EVERY_ORIGIN,
+    guidance: [SLACK_CANVASES_INSTRUCTION],
   },
   // Mounted on its own for a schedule: the rest of the management tools stay live-only.
   channelDiscovery: { tools: SCHEDULED_MANAGEMENT_TOOL_NAMES, origins: EVERY_ORIGIN },
+  // A scheduled run's people are the ones its host found the runs-as member named.
   groupDm: {
     tools: ['start_slack_group_dm'],
-    origins: MESSAGE_ONLY,
-    notScheduled: 'PR 1b: with the people named when the schedule was set up',
+    origins: EVERY_ORIGIN,
+    guidance: [SLACK_GROUP_DM_INSTRUCTION, SCHEDULED_NAMED_PEOPLE_INSTRUCTION],
   },
   channelCreation: {
     tools: ['create_slack_channel'],
-    origins: MESSAGE_ONLY,
-    notScheduled: 'PR 1b: with the people named when the schedule was set up',
+    origins: EVERY_ORIGIN,
+    guidance: [SLACK_CREATE_CHANNEL_INSTRUCTION, SCHEDULED_NAMED_PEOPLE_INSTRUCTION],
   },
-  display: {
-    tools: ['present_table', 'present_cards', 'present_chart', 'present_details'],
-    origins: MESSAGE_ONLY,
-    notScheduled: 'PR 2: rendered with the scheduled post',
-  },
+  // A scheduled run's components ride in, or post under, its result; the host records them once the post exists.
+  display: { tools: [SLACK_PRESENT_TABLE_TOOL_NAME, ...DISPLAY_TOOL_NAMES], origins: EVERY_ORIGIN },
   interactive: {
-    tools: ['ask_user', 'offer_actions', 'request_form', 'update_card'],
-    origins: MESSAGE_ONLY,
-    notScheduled: 'PR 2: surfaces bound once the post has a message',
+    tools: [SLACK_ASK_USER_TOOL_NAME, SLACK_OFFER_ACTIONS_TOOL_NAME, SLACK_REQUEST_FORM_TOOL_NAME, SLACK_UPDATE_CARD_TOOL_NAME],
+    origins: EVERY_ORIGIN,
   },
   memoryWrites: { tools: ['update_agent_memory'], origins: MESSAGE_ONLY, notScheduled: 'PR 3: unattended memory saves' },
   managementReads: {
@@ -163,16 +193,95 @@ export function useSlackRunCapabilities(
   const listTools = slackRunListToolNames(origin);
   if (listTools.length) useSlackListsTools(plan, principal, options.resolveEnv, listTools);
   if (admits('reading')) useSlackReadingTools(plan, principal, options.resolveEnv);
-  if (admits('groupDm')) useSlackGroupDmTool(plan, options.resolveEnv);
+  if (admits('groupDm')) useSlackGroupDmTool(plan, principal, options.resolveEnv);
   const canvasTools = admittedTools(origin, ['canvasRead', 'canvasWrites'], SLACK_CANVAS_TOOL_NAMES);
   if (canvasTools.length) useSlackCanvasTools(plan, principal, options.resolveEnv, canvasTools);
-  if (admits('channelCreation')) useSlackCreateChannelTool(plan, options.resolveEnv, options.pageRead);
+  if (admits('channelCreation')) useSlackCreateChannelTool(plan, principal, options.resolveEnv, options.pageRead);
   if (options.familyGuidance && plan.actorMembershipId) {
     const guidance = new Set((Object.keys(SLACK_RUN_FAMILIES) as SlackRunFamilyName[])
       .filter(admits)
-      .map((family) => (SLACK_RUN_FAMILIES[family] as SlackRunFamily).guidance)
-      .filter((text): text is string => text !== undefined));
+      .flatMap((family) => (SLACK_RUN_FAMILIES[family] as SlackRunFamily).guidance ?? []));
     for (const text of guidance) useInstruction(text);
   }
   return management;
+}
+
+/** Where a run's components record what they show; a component whose writer is absent stays unmounted. */
+export interface SlackRunComponentWriters {
+  table: (presentation: SlackTablePresentation) => void;
+  display?: (parts: SlackDisplayComponentPart[]) => void;
+  /** Lets an empty live reply fall back to the question it asked. */
+  question?: (record: SlackInteractiveQuestion) => void;
+  /** A scheduled run's ask_user, offer_actions or request_form, posted under its result. */
+  scheduledSurface?: (spec: InteractiveSurfaceSpec) => void;
+}
+
+/**
+ * present_table, the display components, and ask_user, offer_actions,
+ * request_form and update_card. Display components need no click round
+ * trip, so they mount wherever a reply is delivered, including a live render
+ * with no message principal. The interactive ones mount only where a click
+ * can be admitted like a reply: a live message's conversation (see
+ * interactiveSurfaceScope), or a scheduled run's post, whose surfaces the
+ * host records once the post exists. The guide names only mounted tools.
+ */
+export function useSlackRunComponents(
+  plan: RuntimePlanV2,
+  principal: SlackRunPrincipal | undefined,
+  writers: SlackRunComponentWriters,
+  resolveEnv: () => Promise<PlatformEnv | undefined>,
+): void {
+  if (principal && !slackRunAdmits('display', principal.origin)) return;
+  useTool(createSlackPresentTableTool(writers.table));
+  const clicks = principal && slackRunAdmits('interactive', principal.origin)
+    ? interactiveTarget(plan, principal, writers.scheduledSurface, resolveEnv)
+    : undefined;
+  if (writers.display) {
+    const display = createDisplayTools(writers.display, {
+      requestButtons: Boolean(clicks),
+      history: replyDisplayHistory,
+      ...(clicks ? { turnJobId: clicks.principal.runKey } : {}),
+    });
+    useTool(display.cards);
+    useTool(display.chart);
+    useTool(display.details);
+  }
+  if (!clicks) {
+    if (writers.display) useInstruction(slackPresentationGuide(DISPLAY_GUIDE_TOOLS));
+    return;
+  }
+  useInstruction(slackPresentationGuide([
+    SLACK_ASK_USER_TOOL_NAME, SLACK_OFFER_ACTIONS_TOOL_NAME, SLACK_REQUEST_FORM_TOOL_NAME,
+    ...(writers.display ? DISPLAY_GUIDE_TOOLS : [SLACK_PRESENT_TABLE_TOOL_NAME]),
+  ]));
+  const question = writers.question;
+  const fallback = question ? { onRecorded: (text: string) => question({ question: text }) } : {};
+  useTool(createAskUserTool({ ...clicks.sink, ...fallback }));
+  useTool(createOfferActionsTool(clicks.sink));
+  useTool(createRequestFormTool({ ...clicks.sink, ...fallback }));
+  if (writers.display) {
+    const redraw = async (surface: UiSurfaceRecord) => (await import('../slack/ui/agent-card-redraw.ts'))
+      .redrawCardSetAsAgent(await resolveEnv(), clicks.principal, surface);
+    useTool(createUpdateCardTool({ store: clicks.store, scope: clicks.cardSets, redraw }));
+  }
+}
+
+/** Where the run's interactive surfaces wait and which card sets are its own; undefined where no click could come back. */
+function interactiveTarget(
+  plan: RuntimePlanV2,
+  principal: SlackRunPrincipal,
+  scheduledSurface: SlackRunComponentWriters['scheduledSurface'],
+  resolveEnv: () => Promise<PlatformEnv | undefined>,
+) {
+  const store = async () => getSlackStateStore(await resolveEnv());
+  if (principal.origin === 'message') {
+    const scope = interactiveSurfaceScope(principal.signal, plan.agentId);
+    return scope && { principal, store, sink: { store, scope }, cardSets: scope };
+  }
+  if (!scheduledSurface) return undefined;
+  // A run posting a new message has no conversation yet, so no earlier card set is its own.
+  const cardSets: CardSetScope = {
+    workspaceId: principal.workspaceId, channelId: principal.channelId, threadTs: principal.thread ?? '', agentId: principal.agentId,
+  };
+  return { principal, store, sink: { scheduled: scheduledSurface }, cardSets };
 }

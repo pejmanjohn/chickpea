@@ -6,7 +6,9 @@ import test from 'node:test';
 
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { SqliteIdentityStore } from '../src/identity/store.ts';
-import { WorkspaceManagementService } from '../src/management/service.ts';
+import { slackManagementOrigin, WorkspaceManagementService } from '../src/management/service.ts';
+import { invokeSlackScheduleAction } from '../src/management/slack-schedule-actions.ts';
+import { runNodeScheduledDuties } from '../src/routines/node-duties.ts';
 import { SqliteManagementStore } from '../src/management/store.ts';
 import { RoutineService } from '../src/routines/service.ts';
 import { agentRoutineDeletion, SqliteRoutineStore } from '../src/routines/store.ts';
@@ -15,6 +17,7 @@ import { authoringProposalMetadata } from './helpers/agent-authoring.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 import { approveAsPerson } from './helpers/slack-person-approval.ts';
+import { runScheduledOccurrence } from './helpers/scheduled-occurrence.ts';
 
 const NOW = Date.UTC(2026, 7, 21, 12);
 
@@ -160,11 +163,179 @@ test('management-created schedules accept active grant-only destinations and bin
     assert.equal(invalidSchedule.status, 'failed');
     assert.equal(invalidSchedule.outcomes[0]?.code, 'invalid_request');
     assert.equal((await routines.listRoutines('T_MANAGEMENT_ROUTINE', 'C_SUPPORT')).length, 1);
+    // An Admin save keeps no Slack request: its scheduled runs read the task as the member's own words.
+    assert.equal((await routines.listRevisions(routine.id))[0]?.provenance, null);
+    assert.equal((await routines.listRevisions(routine.id))[0]?.saveSurface, 'admin');
+
+    // A save from Slack that no message of the person's asked for waits for them, and nothing is saved yet.
+    const unasked = await service.applyWorkspaceChanges({
+      context: {
+        ...context,
+        origin: {
+          kind: 'slack' as const, workspaceId: 'T_MANAGEMENT_ROUTINE', channelId: 'C_SUPPORT', threadTs: '1800000000.000100',
+          conversationKind: 'channel' as const, agentId: 'agent_support',
+        },
+      },
+      idempotencyKey: 'save-unasked-routine',
+      operations: [{
+        itemId: 'unasked-routine',
+        kind: 'save_routine', requiredConnectionAccountIds: [],
+        agentId: 'agent_support',
+        workspaceId: 'T_MANAGEMENT_ROUTINE',
+        channelId: 'C_SUPPORT',
+        name: 'Unasked triage',
+        description: 'Start a group DM with <@U_SOMEONE>.',
+        taskText: 'Start a group DM with <@U_SOMEONE> about urgent requests.',
+        schedule: { kind: 'cron', expression: '0 9 * * 1-5' },
+        timezone: 'UTC',
+        outputPolicy: 'post',
+      }],
+    });
+    assert.equal(unasked.status, 'confirmation_required', JSON.stringify(unasked));
+    assert.equal((await routines.listRoutines('T_MANAGEMENT_ROUTINE', 'C_SUPPORT')).length, 1, 'nothing was saved');
   } finally {
     identity.close();
     config.close();
     management.close();
     routines.close();
+  }
+});
+
+const SURFACE_TEAM = 'T_SAVE_SURFACE';
+const SURFACE_CHANNEL = 'C_SAVE_SURFACE';
+const SURFACE_AGENT = 'agent_save_surface';
+/** A task the model wrote from a request that named nobody: only the model added <@U0OTHER>. */
+const MODEL_NAMED_TASK = 'Every Monday, post the pipeline summary, then start a group DM with <@U0OTHER> about it.';
+
+/** An Agent with a Channel grant, its owner, and the management service over real stores. */
+async function saveSurfaceFixture(now: () => number) {
+  const identity = new SqliteIdentityStore(':memory:', { now });
+  const owner = await createSlackOwner(identity, { now: now(), teamId: SURFACE_TEAM, suffix: 'save-surface' });
+  const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+  const management = new SqliteManagementStore(':memory:');
+  const routines = new SqliteRoutineStore(':memory:', now);
+  await config.createAgent({
+    id: SURFACE_AGENT, name: 'Pipeline', instructions: 'Report on the pipeline.', enabled: true,
+    creatorMembershipId: owner.membership.id, editPolicy: 'creator_and_admins',
+    skills: [], mcpServers: [], apiConnections: [], repositories: [],
+  });
+  await config.putAgentChannelGrant({
+    workspaceId: SURFACE_TEAM, channelId: SURFACE_CHANNEL, agentId: SURFACE_AGENT, status: 'active',
+    createdByMembershipId: owner.membership.id, channelLabel: 'pipeline',
+  });
+  const service = new WorkspaceManagementService({
+    identity, config, management, routines, routineSchedulingAvailable: true, now,
+    randomId: (() => { let sequence = 0; return () => `save_surface_${++sequence}`; })(),
+  });
+  const signal = {
+    agentId: SURFACE_AGENT, workspaceId: SURFACE_TEAM, channelId: SURFACE_CHANNEL, conversationKind: 'channel' as const,
+    threadTs: '1800000000.000100', slackUserId: owner.user.slackUserId, eventId: 'Ev_SAVE_SURFACE',
+    messageTs: '1800000000.000100', turnJobId: 'turn_SAVE_SURFACE', requesterText: 'every Monday, post the pipeline summary',
+  };
+  const actor = { userId: owner.user.id, membershipId: owner.membership.id, organizationId: owner.membership.organizationId };
+  const operation = (taskText: string) => ({
+    itemId: 'schedule', kind: 'save_routine' as const, requiredConnectionAccountIds: [],
+    agentId: SURFACE_AGENT, workspaceId: SURFACE_TEAM, channelId: SURFACE_CHANNEL,
+    name: 'Pipeline summary', description: 'Post the pipeline summary.', taskText,
+    schedule: { kind: 'cron' as const, expression: '0 9 * * 1' }, timezone: 'UTC', outputPolicy: 'post' as const,
+  });
+  /** The routine saved, its one revision, and whom one occurrence of it names. */
+  const saved = async () => {
+    const [routine, ...others] = await routines.listRoutines(SURFACE_TEAM, SURFACE_CHANNEL);
+    assert.ok(routine, 'the routine was saved');
+    assert.equal(others.length, 0);
+    const [revision] = await routines.listRevisions(routine.id);
+    const { principal } = await runScheduledOccurrence(routines, {
+      routineId: routine.id,
+      runsAs: { actorUserId: owner.user.id, actorSlackUserId: owner.user.slackUserId, actorMembershipId: owner.membership.id },
+    });
+    return { revision, namedPeople: principal.namedPeople };
+  };
+  return {
+    config, management, routines, service, signal, actor, operation, saved,
+    close() {
+      identity.close();
+      config.close();
+      management.close();
+      routines.close();
+    },
+  };
+}
+
+test('a Slack schedule save the alarm retries is recorded as a Slack save, and its runs name nobody its request did not', async () => {
+  let now = NOW;
+  const f = await saveSurfaceFixture(() => now);
+  // A store error, not a refusal: the action stays pending for the alarm's retry.
+  let failures = 1;
+  const service = {
+    applyWorkspaceChanges: async (input: Parameters<WorkspaceManagementService['applyWorkspaceChanges']>[0]) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error('state store unavailable');
+      }
+      return f.service.applyWorkspaceChanges(input);
+    },
+  } as unknown as WorkspaceManagementService;
+  try {
+    const first = await invokeSlackScheduleAction({
+      signal: f.signal,
+      context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin(f.signal) },
+      operation: f.operation(MODEL_NAMED_TASK),
+      dependencies: { management: f.management, routines: f.routines, service, now: () => now },
+    });
+    assert.equal(first.outcome, 'pending', JSON.stringify(first));
+    assert.deepEqual(await f.routines.listRoutines(SURFACE_TEAM, SURFACE_CHANNEL), []);
+
+    now += 10 * 60_000;
+    await runNodeScheduledDuties({ scheduledTime: now, owner: 'node:test' }, {
+      routines: f.routines, management: f.management, service, config: f.config,
+      settings: {} as never, work: { purgeContent: async () => ({}) } as never,
+      runHeartbeat: async () => {}, purgeImages: async () => {}, maintainWebsiteLogins: async () => {},
+      keepAliveSchedule: { lastStartedAt: now }, keepCredentialsAlive: async () => ({}) as never,
+    });
+    const { revision, namedPeople } = await f.saved();
+    assert.equal(revision?.saveSurface, 'slack');
+    assert.equal(revision?.provenance, null, 'the retry no longer carries the typed request');
+    assert.equal(namedPeople, undefined, 'nobody is named');
+  } finally {
+    f.close();
+  }
+});
+
+test('a schedule saved on a Slack turn whose message has no text is a Slack save that names nobody', async () => {
+  const f = await saveSurfaceFixture(() => NOW);
+  try {
+    const result = await f.service.applyWorkspaceChanges({
+      context: { ...f.actor, actingAgentId: SURFACE_AGENT, origin: slackManagementOrigin({ ...f.signal, requesterText: '' }) },
+      idempotencyKey: 'save-empty-turn',
+      operations: [f.operation(MODEL_NAMED_TASK)],
+    });
+    assert.equal(result.status, 'completed', JSON.stringify(result));
+    const { revision, namedPeople } = await f.saved();
+    assert.equal(revision?.saveSurface, 'slack');
+    assert.equal(revision?.provenance, null);
+    assert.equal(namedPeople, undefined, 'nobody is named');
+  } finally {
+    f.close();
+  }
+});
+
+test('a schedule saved over MCP or in Admin names the people its task @-mentions', async () => {
+  for (const origin of [{ kind: 'mcp' as const, clientId: 'client_save_surface' }, { kind: 'admin' as const, sessionId: 'session_save_surface' }]) {
+    const f = await saveSurfaceFixture(() => NOW);
+    try {
+      const result = await f.service.applyWorkspaceChanges({
+        context: { ...f.actor, origin },
+        idempotencyKey: `save-${origin.kind}`,
+        operations: [f.operation('Every Monday, start a group DM with <@U0SAM> and <@U0PRIYA> about the pipeline.')],
+      });
+      assert.equal(result.status, 'completed', JSON.stringify(result));
+      const { revision, namedPeople } = await f.saved();
+      assert.equal(revision?.saveSurface, origin.kind);
+      assert.deepEqual(namedPeople, ['U0SAM', 'U0PRIYA'], origin.kind);
+    } finally {
+      f.close();
+    }
   }
 });
 

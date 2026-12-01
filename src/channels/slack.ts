@@ -327,6 +327,7 @@ import {
   readFormSubmission,
 } from '../slack/ui/render-form.ts';
 import { approvalChoice, uiResponseTurnText } from '../slack/ui/render.ts';
+import { uiResponseEventId } from '../slack/requester-text-source.ts';
 import { escapeMrkdwn } from '../slack/ui/text.ts';
 import {
   interactiveAnswer,
@@ -2992,9 +2993,7 @@ async function admitUiAnswer(
     outcome: 'unavailable',
   };
   // Each card of a set is answered once; any other surface once.
-  const eventId = surface.spec.kind === 'cards'
-    ? `EvUI${surface.id}c${cardOfSlot(answer.choice)}`
-    : `EvUI${surface.id}`;
+  const eventId = uiResponseEventId(surface.id, surface.spec.kind === 'cards' ? cardOfSlot(answer.choice) : undefined);
   await processSlackEvent({
     token: '',
     team_id: surface.workspaceId,

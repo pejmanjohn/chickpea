@@ -1,4 +1,5 @@
 import { parseFrontDeskHandoff } from './front-desk-tool.ts';
+import { RUN_RECEIPT_KEY_PREFIXES } from './run-receipt-keys.ts';
 import { parseSlackMemoryUpdate } from './memory-update-terminal.ts';
 import type {
   SlackInteractionProgressPatch,
@@ -194,7 +195,6 @@ export function oauthResumeTurnJobId(continuationId: string): string {
 // and their claims are retained until explicitly resolved and terminalized.
 export const TURN_JOB_TTL_MS = CLAIM_TTL_MS;
 
-const TURN_RECEIPT_KEY_PREFIXES = ['slack_lists.writes.v1:', 'slack_group_dm.v1:', 'slack_channel_create.v1:'];
 const SLACK_AGENT_BINDING_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const TURN_JOB_RECOVERY_BACKSTOP_MS = SLACK_AGENT_BINDING_TTL_MS;
 
@@ -3028,12 +3028,12 @@ export class TurnJobStoreLogic {
     // Isolated TurnJob stores may not have installed SettingsStore yet.
     const purgeTerminalRows = () => {
       if (this.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'")) {
-        const receiptKeys = TURN_RECEIPT_KEY_PREFIXES
+        const receiptKeys = RUN_RECEIPT_KEY_PREFIXES
           .map(() => `SELECT ? || id FROM turn_jobs ${expiredTerminalPredicate}`)
           .join(' UNION ALL ');
         this.db.run(
           `DELETE FROM app_settings WHERE key IN (${receiptKeys})`,
-          ...TURN_RECEIPT_KEY_PREFIXES.flatMap((prefix) => [prefix, now - TURN_JOB_TTL_MS]),
+          ...RUN_RECEIPT_KEY_PREFIXES.flatMap((prefix) => [prefix, now - TURN_JOB_TTL_MS]),
         );
       }
       this.db.run(`DELETE FROM turn_jobs ${expiredTerminalPredicate}`, now - TURN_JOB_TTL_MS);
