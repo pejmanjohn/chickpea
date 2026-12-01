@@ -300,6 +300,23 @@ test('an MCP connection lists its tools afresh: the tools Chickpea keeps, at mos
   assert.deepEqual(after.policy.kind === 'mcp' ? after.policy.discoveredTools : [], [{ name: 'tool_00' }]);
 });
 
+// Defect caught: a reviewed catalog that keeps every tool, such as Meta Ads, overflowing the result's 64 names.
+test('a server Chickpea keeps more than 64 tools of is counted in full and named up to 64', async (t) => {
+  const { call, connect, f } = await harness(t, 'mcp-many');
+  await connect({
+    providerId: 'tracker', credential: 'mcp-token-0123456789',
+    policy: {
+      kind: 'mcp', url: 'https://tracker.example.com/mcp', transport: 'streamable-http', authMode: 'bearer', headerNames: [],
+      discoveredTools: [{ name: 'tool_00' }], allowedTools: ['tool_00'],
+    },
+  });
+  const tools = Array.from({ length: 80 }, (_, index) => ({ name: `tool_${String(index).padStart(2, '0')}` }));
+  f.service.testConnection = async () => ({ kind: 'ok', tools });
+  const result = structured(await call('test_connection', { agentId: AGENT, connectionId: 'tracker' }));
+  assert.deepEqual(result.tools, { total: 80, names: tools.slice(0, 64).map(({ name }) => name) });
+  assert.match(result.summary, /listed 80 tools; the first 64 are named\.$/);
+});
+
 test('a personal connection is tested by its owner only; another member cannot reach it by any id', async (t) => {
   const { as, connect, member, f } = await harness(t, 'personal');
   const mine = await connect({

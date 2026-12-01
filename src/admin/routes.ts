@@ -9416,7 +9416,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       }
       // A custom API's form takes one URL, which becomes its host and path prefix; a GET of it is the connection's check.
       const typedUrl = policy.kind === 'api' && policy.authMode === 'credential' && !policy.presetId &&
-          policy.allowedMethods.includes('GET')
+          policy.allowedMethods.some((method) => method.toUpperCase() === 'GET')
         ? connectionCheckUrl(policy)
         : undefined;
       if (policy.kind === 'api' && typedUrl !== undefined) {

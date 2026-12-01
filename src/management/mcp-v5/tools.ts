@@ -327,7 +327,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   test_connection: tool({
     title: 'Test a connection',
-    description: 'Test one of an Agent\'s connections once with its saved key or sign-in, by its connectionId from get_agent. An API connection sends one GET to the checkPath its key was last saved with, or to its first path prefix; an MCP server lists its tools. Returns whether it works and, if not, why and what to do next. Saves nothing; changes nothing.',
+    description: 'Test one of an Agent\'s connections once with its saved key or sign-in, by its connectionId from get_agent. An API connection sends one GET to the checkPath its key was last saved with, or to its first path prefix; an MCP server lists its tools. Returns whether it works and, if not, why and what to do next. Changes nothing.',
     input: schemas.testConnectionInput,
     output: schemas.testConnectionOutput,
     // It reaches the connection's own hosts, which the workspace chose.

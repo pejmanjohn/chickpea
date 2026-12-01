@@ -2090,6 +2090,45 @@ test('the read endpoint a setup link checked becomes the connection\'s check, wh
   }
 });
 
+// Defect caught: a mistyped checkPath that answers 404 saved as the connection's check, so every later check reads "path not found".
+test('a link\'s read endpoint the API has nothing at is never stored, and never replaces the check a connection has', async () => {
+  const f = await claimedTasksSetup('setup-key-missing-check', '/v1/tasks');
+  const tasksOnly = (request: { url: string }) =>
+    new URL(request.url).pathname === '/v1/tasks' ? Response.json({ tasks: [] }) : new Response(null, { status: 404 });
+  const checkOf = async () => {
+    const { policy } = await currentAccount(f.config, f.tasks);
+    return policy.kind === 'api' ? policy.checkRequest : undefined;
+  };
+  try {
+    await withConnectionNetwork(tasksOnly, async () => postSetupForm(f.app, f.setupId, 'complete', f.cookie, { credential: 'sk-first' }));
+    assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/tasks' });
+
+    (f.service as unknown as { randomId: () => string }).randomId = () => 'setup-key-missing-check-again';
+    const reissued = await f.service.applyWorkspaceChanges({
+      context: {
+        userId: f.owner.user.id,
+        membershipId: f.owner.membership.id,
+        organizationId: f.owner.membership.organizationId,
+        origin: { kind: 'mcp', clientId: 'codex' },
+      },
+      idempotencyKey: 'mistyped-tasks-path',
+      operations: [{
+        itemId: 'setup', kind: 'request_setup',
+        target: { kind: 'api_connection', agentId: f.agent.id, connectionId: 'tasks', path: '/v1/taks' },
+      }],
+    });
+    requireMutationResult(reissued);
+    const again = reissued.outcomes[0]!.setupOperationId!;
+    const saved = await withConnectionNetwork(tasksOnly, async () =>
+      postSetupForm(f.app, again, 'complete', await claimSetup(f.app, again), { credential: 'sk-second' }));
+    assert.equal(saved.headers.get('location'), `/setup/${again}?check=path_not_found`, 'the person typed the key, so it is saved');
+    assert.equal(await storedSecret(f.settings, f.tasks), 'sk-second');
+    assert.deepEqual(await checkOf(), { method: 'GET', path: '/v1/tasks' }, 'the check that works stays');
+  } finally {
+    f.close();
+  }
+});
+
 async function slackTasksSetup(suffix: string, wake: 'queued' | 'refused', options: { otherDrainHolds?: boolean } = {}) {
   const woken: SetupWakeRequest[] = [];
   const posted: string[] = [];

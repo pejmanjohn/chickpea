@@ -187,12 +187,15 @@ export async function testConnection(
   }
   const outcome = await deps.service.testConnection(context, { agentId: agent.id, connectionId: row.connectionId });
   if ('tools' in outcome) {
+    // Discovery keeps at most MAX_MCP_TOOLS from a server, but a reviewed catalog's whole list, such as Meta Ads'.
     const total = outcome.tools.length;
+    const listed = total > MAX_MCP_TOOLS ? `; the first ${MAX_MCP_TOOLS} are named`
+      : total === MAX_MCP_TOOLS ? ', the most Chickpea keeps from one server' : '';
     return {
       connection,
       works: true,
-      tools: { total, names: outcome.tools.map(({ name }) => name) },
-      summary: `${row.name} answered with its saved key or sign-in and listed ${total} tools${total >= MAX_MCP_TOOLS ? ', the most Chickpea keeps from one server' : ''}.`,
+      tools: { total, names: outcome.tools.slice(0, MAX_MCP_TOOLS).map(({ name }) => name) },
+      summary: `${row.name} answered with its saved key or sign-in and listed ${total} tools${listed}.`,
     };
   }
   const sent = 'url' in outcome && outcome.url

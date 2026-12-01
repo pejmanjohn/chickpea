@@ -1106,7 +1106,7 @@ export const testConnectionOutput = z.strictObject({
   tools: z.strictObject({
     total: z.number().int().nonnegative(),
     names: z.array(z.string()).max(MAX_MCP_TOOLS),
-  }).optional().describe(`MCP: the tools the server listed that Chickpea keeps, at most ${MAX_MCP_TOOLS}, by name.`),
+  }).optional().describe(`MCP: how many tools Chickpea keeps from the server, and up to ${MAX_MCP_TOOLS} of their names.`),
   reason: z.strictObject({
     code: z.enum(CONNECTION_REASON_CODES),
     summary: z.string().describe('What went wrong, for the person.'),

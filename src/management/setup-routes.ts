@@ -2696,8 +2696,10 @@ export async function completeFormAction(
     if (check.kind !== 'ok' && atBarePrefix && setup.target.form === 'slack') {
       throw new SetupKeyUnconfirmedError(policy.allowedHosts[0]!, check.kind, check.reason);
     }
-    // The path this link checked becomes the connection's check, which every later check without a path sends.
-    const stored = path === undefined || (policy.checkRequest?.method === 'GET' && policy.checkRequest.path === path)
+    // The path this link checked becomes the connection's check, which every later check without a path sends,
+    // unless the service had nothing there: a mistyped path never replaces a check the connection already has.
+    const stored = path === undefined || check.kind === 'path_not_found' ||
+        (policy.checkRequest?.method === 'GET' && policy.checkRequest.path === path)
       ? {}
       : { policy: { ...policy, checkRequest: { method: 'GET' as const, path } } };
     await completeSetupCredential(setup, dependencies, entry, credential, stored);
