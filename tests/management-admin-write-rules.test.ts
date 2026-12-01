@@ -412,6 +412,12 @@ const REFUSED_WRITES: Array<{ name: string; admin: Record<string, unknown>; mana
     admin: { apiConnections: [{ ...billing, headerName, headerValuePrefix: 'evil.example' }] },
     management: { apiConnections: [{ ...billing, headerName, headerValuePrefix: 'evil.example' }] },
   })),
+  // The same rule for an MCP server's key header, at the doors that take it as a header name.
+  ...['Host', 'Mcp-Session-Id'].map((header) => ({
+    name: `an MCP key in ${header}`,
+    admin: { mcpServers: [{ ...tracker, ...adminMcp, authMode: 'none', headerNames: [header] }] },
+    management: { mcpServers: [{ ...tracker, authMode: 'none', headerNames: [header] }] },
+  })),
   { name: 'API connections that overlap', admin: {
     apiConnections: [billing, { ...billing, id: 'billing-admin', pathPrefixes: ['/v1/admin'] }],
   }, management: { apiConnections: [billing, { ...billing, id: 'billing-admin', pathPrefixes: ['/v1/admin'] }] } },
