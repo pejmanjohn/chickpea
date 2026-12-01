@@ -635,7 +635,7 @@ test('a GET that resumes a stream waits for the listing to finish, then reaches 
   assert.deepEqual(logs.http.filter(({ httpMethod }) => httpMethod === 'GET').map(({ status }) => status), [200]);
 });
 
-test('a page whose next cursor repeats ends the listing, as the MCP client ends it', async (t) => {
+test('a page whose next cursor repeats ends the listing', async (t) => {
   const logs = captureLogs(t);
   const looping = (tools: readonly string[]) => mcpServer((rpc) => Response.json({
     jsonrpc: '2.0', id: rpc.id, result: { tools: tools.map(listedTool), nextCursor: 'again' },
