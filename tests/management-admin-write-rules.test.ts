@@ -406,6 +406,12 @@ const REFUSED_WRITES: Array<{ name: string; admin: Record<string, unknown>; mana
     management: { apiConnections: [{ ...billing, headerValuePrefix: 'Bearer sk_live_abcdefghij0123 ' }] } },
   { name: 'a value prefix over 32 characters', admin: { apiConnections: [{ ...billing, headerValuePrefix: 'Custom Scheme For This Example Service ' }] },
     management: { apiConnections: [{ ...billing, headerValuePrefix: 'Custom Scheme For This Example Service ' }] } },
+  // The Node lane sends the Host it is given, so a key there reaches whichever site its prefix names.
+  ...['Host', 'content-length', 'Transfer-Encoding'].map((headerName) => ({
+    name: `an API key in ${headerName}`,
+    admin: { apiConnections: [{ ...billing, headerName, headerValuePrefix: 'evil.example' }] },
+    management: { apiConnections: [{ ...billing, headerName, headerValuePrefix: 'evil.example' }] },
+  })),
   { name: 'API connections that overlap', admin: {
     apiConnections: [billing, { ...billing, id: 'billing-admin', pathPrefixes: ['/v1/admin'] }],
   }, management: { apiConnections: [billing, { ...billing, id: 'billing-admin', pathPrefixes: ['/v1/admin'] }] } },

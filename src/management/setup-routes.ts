@@ -40,7 +40,7 @@ import {
   type ApiOAuthDependencies,
 } from '../config/api-oauth.ts';
 import { isValidApiOAuthConnectionPolicy } from '../config/api-oauth-policy.ts';
-import { connectionAccountSecretSettingKey, saveConnectionAccountSecret } from '../config/connector-secrets.ts';
+import { connectionAccountSecretSettingKey } from '../config/connector-secrets.ts';
 import {
   exchangeGithubAppManifest,
   getGithubConnection,
@@ -127,7 +127,7 @@ import {
   type McpConnectionConfig,
 } from '../config/types.ts';
 import type { IdentityStore } from '../identity/types.ts';
-import { markConnectionAccountReady } from './connection-credential.ts';
+import { markConnectionAccountReady, saveKeyWhereChecked } from './connection-credential.ts';
 import type { TypedKeyCheck, TypedKeySave } from './typed-key.ts';
 import type { UsageStore } from '../usage/types.ts';
 import { MANAGED_CONNECTOR_CATALOG, type ManagedConnectorCatalog } from '../connections/catalog/index.ts';
@@ -184,8 +184,10 @@ import {
 import { resolveSlackInstallationExecutionContext } from '../slack/installation-execution.ts';
 import { slackPresentationStatePort } from '../slack/presentation-state-port.ts';
 import {
+  connectionSetupBinding,
   connectionSetupBindingHolds,
   findSetupConnection,
+  isNativeAccount,
   mcpCredentialField,
   setupConnectionTarget,
   type AgentConnectionEntry,
@@ -2287,18 +2289,27 @@ export async function replaceCatalogConnection(input: {
         : prepared.allowedCapabilities,
     });
     if (prepared.credential) {
-      await saveConnectionAccountSecret(
-        account.secretRefId,
-        prepared.credential,
-        input.platformEnv,
-        input.settings,
-      );
+      const binding = updatedBinding;
+      const destination = (each: ConnectionAccount) =>
+        isNativeAccount(each) ? connectionSetupBinding({ account: each, binding }) : undefined;
+      const written = destination(updatedAccount);
+      await saveKeyWhereChecked(input, account, prepared.credential, async () => {
+        try {
+          const current = (await input.config.listConnectionAccounts(account.workspaceId)).find(({ id }) => id === account.id);
+          return !current || destination(current) !== written;
+        } catch {
+          return undefined;
+        }
+      });
     }
   } catch (error) {
     const rollbackErrors: unknown[] = [];
+    // The previous key goes back only beside the account it served: a write since this one owns the slot.
+    let accountRestored = false;
     if (updatedAccount) {
       try {
         await input.config.putConnectionAccount(previousAccount, updatedAccount.revision);
+        accountRestored = true;
       } catch (rollbackError) {
         rollbackErrors.push(rollbackError);
       }
@@ -2313,7 +2324,7 @@ export async function replaceCatalogConnection(input: {
         rollbackErrors.push(rollbackError);
       }
     }
-    if (prepared.credential) {
+    if (prepared.credential && accountRestored) {
       try {
         if (previousCredential === undefined) {
           await input.settings.deleteSetting(credentialKey);

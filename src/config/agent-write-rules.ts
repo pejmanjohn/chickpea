@@ -150,6 +150,9 @@ export function apiConnectionsShapeProblem(connections: readonly ApiConnectionRu
     if (!HEADER_NAME_PATTERN.test(connection.headerName)) {
       return `Connection ${connection.id} has a header name that is not allowed.`;
     }
+    if (isTransportOwnedHeader(connection.headerName)) {
+      return `Connection ${connection.id} can't send its key in ${connection.headerName}: HTTP sets that header itself.`;
+    }
     if (connection.allowedMethods.length === 0 ||
         !connection.allowedMethods.every((method) => API_METHODS.has(method))) {
       return `Connection ${connection.id} methods must be GET, HEAD, POST, PUT, PATCH or DELETE.`;

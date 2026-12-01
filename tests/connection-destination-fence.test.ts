@@ -3,6 +3,7 @@ import { test, type TestContext } from 'node:test';
 
 import { createMcpHandler } from '@modelcontextprotocol/server';
 
+import { replaceConnectionKey, saveAwaitedKey } from '../src/admin/connection-key-replacement.ts';
 import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts';
 import type { AuthPrincipal } from '../src/auth/types.ts';
 import {
@@ -14,9 +15,20 @@ import {
 } from '../src/config/connection-credential-binding.ts';
 import { connectionAccountSecretSettingKey } from '../src/config/connector-secrets.ts';
 import type { McpConnectInput, McpDiscoveryResult } from '../src/config/mcp-test.ts';
-import type { ApiConnectionConfig, ConnectionAccountPolicy, McpConnectionConfig } from '../src/config/types.ts';
+import type { SettingsStore } from '../src/config/settings-store.ts';
+import type { ConfigStore } from '../src/config/store.ts';
+import type {
+  ApiConnectionConfig,
+  ConnectionAccount,
+  ConnectionAccountApiPolicy,
+  ConnectionAccountMcpPolicy,
+  ConnectionAccountPolicy,
+  McpConnectionConfig,
+} from '../src/config/types.ts';
 import { projectEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
 import { ConnectionAccountService } from '../src/connections/store.ts';
+import { connectionSetupBinding, type AgentConnectionEntry } from '../src/management/agent-connections.ts';
+import { ConnectionDestinationChangedError, saveKeyWhereChecked } from '../src/management/connection-credential.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { FROZEN_MCP_SURFACE, nextOnlyNameIn, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import { checkedKeyShapes, checkSavedKey } from '../src/management/saved-key-check.ts';
@@ -171,15 +183,18 @@ async function harness(t: TestContext, suffix: string, discoverMcp?: (input: Mcp
   const inUse = async (id: string) => projectEffectiveConnectionAccounts(
     await f.config.listConnectionAccounts(workspaceId), await f.config.listAgentConnectionBindings(AGENT), f.owner.membership.id,
   ).some(({ account: each }) => each.id === id);
-  const openSetup = async (setup: { url: string; setupToken: string }) => {
+  const openSetup = async (
+    setup: { url: string; setupToken: string },
+    stores: { config?: ConfigStore; settings?: SettingsStore; discoverMcp?: (input: McpConnectInput) => Promise<McpDiscoveryResult> } = {},
+  ) => {
     const issued = (await f.management.getSetup(setup.setupToken))!;
     const app = createManagementSetupRoutes({
-      management: f.management, config: f.config, settings: f.settings, identity: f.identity,
+      management: f.management, config: stores.config ?? f.config, settings: stores.settings ?? f.settings, identity: f.identity,
       now: () => issued.createdAt,
       authenticatePrincipal: async () => ({ ...principal, authenticatorKind: 'better_auth' }),
       deliverReceipt: async () => ({ deliveryRef: 'mcp:receipt' }),
       connectionCheck: { cloudflare: true },
-      ...(discoverMcp ? { discoverMcp, identifyMcp: async () => undefined } : {}),
+      ...(stores.discoverMcp ?? discoverMcp ? { discoverMcp: stores.discoverMcp ?? discoverMcp!, identifyMcp: async () => undefined } : {}),
     });
     const claimed = await app.request(`http://localhost/setup/${setup.setupToken}/exchange`, {
       method: 'POST',
@@ -718,4 +733,213 @@ test('a key header is never one HTTP or the MCP transport sets, so a saved key i
     version: await h.version(), idempotencyKey: 'owned-connect',
   });
   assert.match(errorOf(added).nextStep, /HTTP or the MCP transport sets that header itself/);
+});
+
+/**
+ * The config store with `between` run once, right after the next account
+ * write lands and before its writer goes on: an edit landing between a key's
+ * check and its write.
+ */
+function interleaved(config: ConfigStore) {
+  let between: (() => Promise<void>) | undefined;
+  const store = new Proxy(config, {
+    get(target, property) {
+      if (property === 'putConnectionAccount') {
+        return async (...args: Parameters<ConfigStore['putConnectionAccount']>) => {
+          const written = await target.putConnectionAccount(...args);
+          const run = between;
+          between = undefined;
+          await run?.();
+          return written;
+        };
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { store, afterNextAccountWrite: (run: () => Promise<void>) => { between = run; } };
+}
+
+/** The settings store, keeping every value written to one key: a key that ever reached the slot is here. */
+function recordingSlot(settings: SettingsStore, key: string, written: string[]): SettingsStore {
+  return new Proxy(settings, {
+    get(target, property) {
+      if (property === 'setSetting') {
+        return async (name: string, value: string) => {
+          if (name === key) written.push(value);
+          return target.setSetting(name, value);
+        };
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+type NativePolicy = ConnectionAccountApiPolicy | ConnectionAccountMcpPolicy;
+
+/** An edit that sends the connection's key somewhere else, as every door's destination change writes it. */
+async function moveConnection(h: Awaited<ReturnType<typeof harness>>, accountId: string, move: (policy: NativePolicy) => NativePolicy) {
+  const current = await h.account(accountId);
+  const { pendingKey: _pendingKey, ...policy } = current.policy as NativePolicy;
+  await new ConnectionAccountService({ config: h.f.config, settings: h.f.settings }).updateForAgent({
+    principal: h.principal, agentId: AGENT, connectionAccountId: accountId, expectedRevision: current.revision,
+    label: current.label, policy: move(policy as NativePolicy), resetCredential: true,
+  });
+}
+
+async function entryOf(h: Awaited<ReturnType<typeof harness>>, account: ConnectionAccount): Promise<AgentConnectionEntry> {
+  const binding = (await h.f.config.listAgentConnectionBindings(AGENT)).find(({ connectionAccountId }) => connectionAccountId === account.id)!;
+  return { account, binding } as AgentConnectionEntry;
+}
+
+const OLD_KEY = ['sk', 'reports', 'fedcba9876543210'].join('-');
+const elsewhere = (policy: NativePolicy): NativePolicy => policy.kind === 'api'
+  ? { ...policy, allowedHosts: ['elsewhere.example.com'] }
+  : { ...policy, url: 'https://mcp.elsewhere.example/mcp' };
+
+// Defect caught (R1's late write): a replacement key whose check passed reached the slot after an edit moved the connection.
+test('a replacement key is not saved when its connection moves between the check and the write', async (t) => {
+  const h = await harness(t, 'late-replacement');
+  const working = await h.connect('ledger', { ...apiPolicy(), checkRequest: { method: 'GET', path: '/v1/reports' } }, OLD_KEY);
+  const written: string[] = [];
+  const config = interleaved(h.f.config);
+  config.afterNextAccountWrite(() => moveConnection(h, working.id, elsewhere));
+  await withConnectionNetwork(reportsApi({ header: 'authorization', prefix: 'Bearer ' }), async (requests) => {
+    await assert.rejects(replaceConnectionKey({
+      stores: { config: config.store, settings: recordingSlot(h.f.settings, connectionAccountSecretSettingKey(working.secretRefId), written) },
+      ...await entryOf(h, working), credential: KEY, connectionCheck: { cloudflare: true },
+    }), ConnectionDestinationChangedError, 'Admin answers 409: the connection changed');
+    assert.ok(requests.every(({ url }) => new URL(url).host === 'reports.example.com'), 'checked only where it was checked');
+  });
+  assert.deepEqual(written, [], 'the key never reached the slot');
+  const moved = await h.account(working.id);
+  assert.deepEqual([moved.lifecycle, moved.policy.kind === 'api' && moved.policy.allowedHosts], ['pending', ['elsewhere.example.com']]);
+  assert.equal(await h.savedKey(working.id), undefined, 'the new host has no key, old or new');
+});
+
+// Defect caught: the race's real harm. A server whose key is optional stays in use when it moves, so a late key went with it.
+test('a setup-page key for a server whose key is optional is not saved when the server moves as it is written', async (t) => {
+  const h = await harness(t, 'late-optional');
+  const notes = await h.connect('notes', {
+    kind: 'mcp', url: 'https://mcp.notes.example/mcp', transport: 'streamable-http', authMode: 'none',
+    headerNames: ['X-Api-Key'], credentialHeaderName: 'X-Api-Key', credentialOptional: true,
+    discoveredTools: [{ name: 'search' }], allowedTools: ['search'],
+  }, OLD_KEY);
+  const requested = await h.f.service.applyWorkspaceChanges({
+    context: {
+      userId: h.f.owner.user.id, membershipId: h.f.owner.membership.id, organizationId: h.f.owner.membership.organizationId,
+      origin: { kind: 'mcp', clientId: 'codex' },
+    },
+    idempotencyKey: 'notes-key',
+    operations: [{ itemId: 'setup', kind: 'request_setup', target: { kind: 'mcp_connection', agentId: AGENT, connectionId: notes.id } }],
+  });
+  const outcome = 'outcomes' in requested ? requested.outcomes[0] : undefined;
+  assert.ok(outcome?.setupUrl && outcome.setupOperationId, JSON.stringify(requested));
+  const written: string[] = [];
+  const config = interleaved(h.f.config);
+  const submit = await h.openSetup({ url: outcome.setupUrl, setupToken: outcome.setupOperationId }, {
+    config: config.store,
+    settings: recordingSlot(h.f.settings, connectionAccountSecretSettingKey(notes.secretRefId), written),
+    discoverMcp: trackerServer('x-api-key', KEY),
+  });
+  config.afterNextAccountWrite(() => moveConnection(h, notes.id, elsewhere));
+  const page = await submit(KEY);
+  assert.equal(page.status, 422, 'the link went stale: its connection changed');
+  assert.deepEqual(written, [], 'the key never reached the slot');
+  const moved = await h.account(notes.id);
+  assert.deepEqual([moved.lifecycle, moved.policy.kind === 'mcp' && moved.policy.url], ['ready', 'https://mcp.elsewhere.example/mcp']);
+  assert.equal(await h.inUse(notes.id), true, 'the moved server is in use, as an optional key allows');
+  assert.equal(await h.savedKey(notes.id), undefined, 'with no key: neither the old one nor the one typed for the old URL');
+});
+
+test('a key saved unused is not saved when its connection moves between the check and the write', async (t) => {
+  const h = await harness(t, 'late-pending');
+  const waiting = await h.connect('ledger', { ...apiPolicy(), checkRequest: { method: 'GET', path: '/v1/reports' } });
+  const written: string[] = [];
+  const config = interleaved(h.f.config);
+  config.afterNextAccountWrite(() => moveConnection(h, waiting.id, elsewhere));
+  // The service reads X-Api-Key, so the key in Authorization fails its check and would be saved unused.
+  await withConnectionNetwork(reportsApi(), async () => assert.rejects(saveAwaitedKey({
+    stores: { config: config.store, settings: recordingSlot(h.f.settings, connectionAccountSecretSettingKey(waiting.secretRefId), written) },
+    ...await entryOf(h, waiting), credential: KEY, connectionCheck: { cloudflare: true },
+  }), ConnectionDestinationChangedError));
+  assert.deepEqual(written, [], 'the key never reached the slot');
+  const moved = await h.account(waiting.id);
+  assert.deepEqual([moved.lifecycle, moved.policy.kind === 'api' && moved.policy.pendingKey], ['pending', undefined],
+    'the moved connection waits for a key, with no reason left from one checked elsewhere');
+  assert.equal(await h.savedKey(waiting.id), undefined);
+});
+
+test('a saved key checked under a header fix is not put in use when its connection moves before the fix lands', async (t) => {
+  const h = await harness(t, 'late-recheck');
+  const { connectionId, accountId } = await wrongHeaderGuess(h);
+  let moves = 1;
+  const refused = await withConnectionNetwork(async (request) => {
+    // The re-check is on the wire: the connection moves before its answer comes back.
+    if (moves-- === 1) await moveConnection(h, accountId, elsewhere);
+    return reportsApi()(request);
+  }, async () => errorOf(await h.call('update_connection', {
+    agentId: AGENT, connectionId, version: await h.version(), changes: { headerName: 'X-Api-Key', headerValuePrefix: '' }, idempotencyKey: 'fix',
+  })));
+  assert.equal(refused.code, 'changed_since_read', JSON.stringify(refused));
+  const moved = await h.account(accountId);
+  assert.deepEqual([moved.lifecycle, moved.policy.kind === 'api' && moved.policy.allowedHosts], ['pending', ['elsewhere.example.com']]);
+  assert.equal(await h.savedKey(accountId), undefined);
+  assert.equal(await h.inUse(accountId), false);
+});
+
+// Defect caught: a key whose writer checked the destination just before an edit moved it, landing after the edit's delete.
+test('a key that lands as its connection moves is removed, by the edit and by its writer', async (t) => {
+  const h = await harness(t, 'late-cleanup');
+  const ledger = await h.connect('ledger', apiPolicy(), OLD_KEY);
+  const slot = connectionAccountSecretSettingKey(ledger.secretRefId);
+  // The edit deletes the key, then a writer's key lands before the edit's own write does.
+  const landing = new Proxy(h.f.config, {
+    get(target, property) {
+      if (property === 'putConnectionAccount') {
+        return async (...args: Parameters<ConfigStore['putConnectionAccount']>) => {
+          await h.f.settings.setSetting(slot, KEY);
+          return target.putConnectionAccount(...args);
+        };
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const current = await h.account(ledger.id);
+  await new ConnectionAccountService({ config: landing, settings: h.f.settings }).updateForAgent({
+    principal: h.principal, agentId: AGENT, connectionAccountId: ledger.id, expectedRevision: current.revision,
+    label: current.label, policy: elsewhere(current.policy as NativePolicy), resetCredential: true,
+  });
+  assert.equal(await h.savedKey(ledger.id), undefined, 'the edit removed the key that landed while it wrote');
+
+  // A writer whose check of the destination passed just before the move removes its own key once it lands.
+  const entry = await entryOf(h, await h.account(ledger.id));
+  let checks = 0;
+  const retired = async () => {
+    const now = await entryOf(h, await h.account(ledger.id));
+    const moved = connectionSetupBinding(now) !== connectionSetupBinding(entry);
+    if (checks++ === 0) await moveConnection(h, ledger.id, (policy) => ({ ...policy, allowedHosts: ['third.example.com'] }) as NativePolicy);
+    return moved;
+  };
+  await assert.rejects(saveKeyWhereChecked(h.f, entry.account, KEY, retired), ConnectionDestinationChangedError);
+  assert.equal(checks, 2, 'checked before and after the write');
+  assert.equal(await h.savedKey(ledger.id), undefined);
+});
+
+// Defect caught: an API key sent in Host, which the Node lane sends as given, so the key reaches whichever site that name serves.
+test('update_connection refuses Host as an API key header on both surfaces, and nothing changes', async (t) => {
+  const h = await harness(t, 'host-header');
+  const working = await h.connect('ledger', apiPolicy(), KEY);
+  const before = await h.account(working.id);
+  for (const surface of [h.call, h.as(FROZEN_MCP_SURFACE)]) {
+    const refused = errorOf(await surface('update_connection', {
+      agentId: AGENT, connectionId: 'ledger', version: await h.version(surface),
+      changes: { headerName: 'Host', headerValuePrefix: 'evil.example' }, idempotencyKey: `host-${surface === h.call ? 'next' : 'frozen'}`,
+    }));
+    assert.match(refused.message, /ledger can't send its key in Host: HTTP sets that header itself\./);
+  }
+  assert.deepEqual(await h.account(working.id), before);
+  assert.equal(await h.savedKey(working.id), KEY);
 });
