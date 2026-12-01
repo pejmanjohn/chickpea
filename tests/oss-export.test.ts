@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { relative, resolve } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 // @ts-expect-error Executable helpers are JavaScript, shared with the verifiers.
 import { docsReferenceFindings, liveVerifierExportPolicy, publicSourceManifestFindings, readContents, readIndexManifest } from '../scripts/lib/source-export-policy.mjs';
+// @ts-expect-error Executable helpers are JavaScript, shared with the verifiers.
+import { exportSuiteEnvironment } from '../scripts/verify-oss-export.mjs';
+import { loadOrCreateNodeCredentialKeyring } from '../src/slack/credential-keyring.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -55,6 +59,21 @@ test('npm package includes every public live verifier file and discovery entrypo
   assert.ok(packageJson.files?.includes('docs/runbooks/local-worker-development.md'));
   assert.ok(packageJson.files?.includes('docs/runbooks/live-contract-acceptance-v1.md'));
   assert.ok(packageJson.files?.includes('docs/runbooks/live-contract-verification.md'));
+});
+
+// Defect caught: the release export runs the full suite with state in memory
+// and no keyring path, so every test that seals a credential throws.
+test('the export suite env gives the Node credential keyring a file while state is in memory', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'chickpea-export-env-'));
+  try {
+    const env = exportSuiteEnvironment(directory, { PATH: '/usr/bin' });
+    for (const key of ['TAG_DB_PATH', 'SLACK_STATE_DB_PATH', 'CHICKPEA_AUTH_DB_PATH']) assert.equal(env[key], ':memory:');
+    const keyring = loadOrCreateNodeCredentialKeyring({ env });
+    assert.ok(keyring.keys[keyring.currentKeyId]);
+    assert.ok(existsSync(join(directory, 'credential-keyring.json')));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test('the explicit OSS verifier allowlist stays complete without admitting private artifacts', () => {

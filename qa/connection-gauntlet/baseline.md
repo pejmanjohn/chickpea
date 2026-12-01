@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 10 | 8 | 6 | 26 | 0 | 5 |
-| slack | 36 | 4 | 8 | 5 | 0 | 2 |
-| mcp | 41 | 4 | 5 | 5 | 0 | 0 |
-| all | 87 | 16 | 19 | 36 | 0 | 7 |
+| admin | 12 | 8 | 6 | 27 | 0 | 5 |
+| slack | 38 | 5 | 8 | 5 | 0 | 2 |
+| mcp | 44 | 4 | 5 | 5 | 0 | 0 |
+| all | 94 | 17 | 19 | 37 | 0 | 7 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -50,6 +50,12 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-injected-descriptions | admin | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
 | mcp-injected-descriptions | slack | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
 | mcp-injected-descriptions | mcp | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
+| mcp-pattern-openai-refuses | admin | pass | connected | pattern_dropped | A turn shows the model the tool without the pattern OpenAI refuses, and with the one it accepts. |
+| mcp-pattern-openai-refuses | slack | pass | connected | pattern_dropped | A turn shows the model the tool without the pattern OpenAI refuses, and with the one it accepts. |
+| mcp-pattern-openai-refuses | mcp | pass | connected | pattern_dropped | A turn shows the model the tool without the pattern OpenAI refuses, and with the one it accepts. |
+| mcp-modern-only | admin | pass | refused | inconclusive | This server speaks only a newer MCP version that Chickpea can't use yet. |
+| mcp-modern-only | slack | partial | refused | not_applied | {"kind":"message","text":"I couldn’t apply the approved changes. Nothing was changed."} |
+| mcp-modern-only | mcp | pass | refused | invalid_input | Gauntlet was not saved: Chickpea could not connect to it. This server speaks only a newer MCP version that Chickpea can't use yet. |
 | mcp-sse-only | admin | pass | connected | tools:2 | (Admin lists the tools to pick, then saves.) |
 | mcp-sse-only | slack | pass | connected | ok | (Applied; tools listed when the server was added.) |
 | mcp-sse-only | mcp | pass | connected | ok | Added Gauntlet. |
@@ -134,6 +140,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | inspect-sse-only | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
 | inspect-sse-only | slack | pass | inspected | mcp/sse/none | (inspect_connection: mcp/sse/none.) |
 | inspect-sse-only | mcp | pass | inspected | mcp/sse/none | (inspect_connection: mcp/sse/none.) |
+| inspect-mcp-modern-only | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
+| inspect-mcp-modern-only | slack | pass | inspected | mcp/streamable-http/unknown | (inspect_connection: mcp/streamable-http/unknown. gauntlet.chickpea-qa.example speaks only a newer MCP version that Chickpea can't use yet.) |
+| inspect-mcp-modern-only | mcp | pass | inspected | mcp/streamable-http/unknown | (inspect_connection: mcp/streamable-http/unknown. gauntlet.chickpea-qa.example speaks only a newer MCP version that Chickpea can't use yet.) |
 | inspect-rest-api | admin | unsupported | unsupported | - | Admin has no inspection; its Detected labels are U7d. |
 | inspect-rest-api | slack | pass | inspected | api/key | (inspect_connection: api/key.) |
 | inspect-rest-api | mcp | pass | inspected | api/key | (inspect_connection: api/key.) |

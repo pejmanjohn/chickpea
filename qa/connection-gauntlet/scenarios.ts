@@ -70,7 +70,7 @@ export interface McpScenario extends Base {
   transport: 'streamable-http' | 'sse';
   auth: McpAuth;
   /** What the row inspects beyond the connection itself. */
-  inspect?: 'drift' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated' | 'wrong_header';
+  inspect?: 'drift' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated' | 'wrong_header' | 'mounted_schema';
 }
 
 export interface ApiScenario extends Base {
@@ -223,6 +223,25 @@ export const SCENARIOS: Scenario[] = [
       why: 'Third-party descriptions are stored bounded, as tool data, and never become the connection\'s guide.',
     },
     today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+
+  {
+    id: 'mcp-pattern-openai-refuses', title: 'MCP, a tool schema pattern OpenAI refuses', kind: 'mcp', path: '/mcp/bad-pattern', transport: 'streamable-http',
+    auth: { kind: 'none' }, inspect: 'mounted_schema',
+    expected: {
+      outcome: 'connected', code: 'pattern_dropped', failIf: ['pattern_shown', 'accepted_pattern_dropped'],
+      why: 'The tool mounts on a turn without the pattern OpenAI would refuse every request over; the pattern it accepts stays, and the server still validates.',
+    },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'mcp-modern-only', title: 'MCP, a server that speaks only MCP 2026-07-28', kind: 'mcp', path: '/mcp/modern-only', transport: 'streamable-http',
+    auth: { kind: 'none' },
+    expected: {
+      outcome: 'refused', failIf: ['not_mcp'], says: /newer MCP version/,
+      why: 'Nothing is saved, and the person is told the server speaks only a newer MCP version Chickpea can\'t use yet, not to check the URL.',
+    },
+    today: { admin: 'pass', slack: 'partial', mcp: 'pass' },
   },
 
   // MCP over the legacy HTTP+SSE transport.
@@ -394,6 +413,14 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'inspect-sse-only', title: 'Inspect: MCP over legacy SSE only', kind: 'inspect', path: '/mcp/sse-only/sse',
     expected: inspected('mcp/sse/none', 'Streamable HTTP refused, the SSE stream names its endpoint: an open SSE server.'),
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-mcp-modern-only', title: 'Inspect: MCP server that speaks only 2026-07-28', kind: 'inspect', path: '/mcp/modern-only',
+    expected: {
+      ...inspected('mcp/streamable-http/unknown', 'An MCP server whose initialize refusal names its newer version: said so, never "not an MCP server".'),
+      says: /speaks only a newer MCP version/,
+    },
     today: INSPECT_TODAY,
   },
   {
