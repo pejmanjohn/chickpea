@@ -442,7 +442,7 @@ test('an MCP server that wants a sign-in tells the woken Agent so, and not to as
     const { note } = woken[0]!.wake;
     assert.match(note, /one request to mcp\.tasks\.example and got HTTP 401: mcp\.tasks\.example asks for a sign-in instead of a key, and it didn't accept this one\./);
     assert.match(note, /Next step: mcp\.tasks\.example answered 401 with an OAuth sign-in challenge, so a key won't connect it\. Change this MCP connection to sign in with OAuth/);
-    assert.match(note, /Another key will not help, so neither will the form's Try again\./);
+    assert.match(note, /The form offers Try again, but another key helps only if the service's docs say this server also takes keys or tokens\./);
     assert.doesNotMatch(note, /Do not request another setup|where they get a working key/);
     assert.ok(!JSON.stringify(woken).includes(KEY), 'the wake never holds the key');
   });

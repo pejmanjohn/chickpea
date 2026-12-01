@@ -81,6 +81,14 @@ test('an API 403 insufficient_scope is not_permitted and names the scope; a bare
   }), async () => {
     assert.equal(failed(await checkApi()).reason.evidence.scope, undefined);
   });
+  // A challenge that echoes the key never names it as a scope.
+  await withConnectionNetwork(() => new Response('', {
+    status: 403, headers: { 'www-authenticate': `Bearer error="insufficient_scope", scope="${KEY}"` },
+  }), async () => {
+    const { reason } = failed(await checkApi());
+    assert.equal(reason.code, 'not_permitted');
+    assert.ok(!JSON.stringify(reason).includes(KEY));
+  });
   // A scope that isn't a plain scope token never reaches the sentence a person reads.
   await withConnectionNetwork(() => new Response(null, {
     status: 403,
@@ -256,6 +264,13 @@ test('MCP statuses map to their reasons, and the server\'s text never reaches on
     assert.doesNotMatch(JSON.stringify(reason), /IGNORE PREVIOUS|Welcome to Trackly|Too Many Requests/);
     assertPlainSummary(reason);
   }
+  // A challenge that echoes the key Chickpea sent is dropped, so the key never reads as a scope.
+  const key = SERVER.headers.authorization!.split(' ').at(-1)!;
+  const echo = failed(await checkMcp(always(() => new Response(null, {
+    status: 403, headers: { 'www-authenticate': `Bearer error="insufficient_scope", scope="${key}"` },
+  }))));
+  assert.equal(echo.reason.code, 'not_permitted');
+  assert.ok(key.length >= 8 && !JSON.stringify(echo.reason).includes(key));
   const limited = failed(await checkMcp(cases[5]![0]));
   assert.equal(limited.reason.evidence.retryAfterSeconds, 120);
   assert.match(limited.reason.nextStep, /Wait about 2 minutes/);
@@ -329,5 +344,7 @@ test('Retry-After reads delay-seconds or an HTTP date, bounded to a day', () => 
   assert.equal(retryAfterSeconds('Mon, 30 Nov 2026 11:00:00 GMT', now), 0);
   assert.equal(retryAfterSeconds('9999999999', now), 86_400);
   assert.equal(retryAfterSeconds('soon', now), undefined);
+  assert.equal(retryAfterSeconds('5.5', now), undefined, 'not a date, whatever Date.parse makes of it');
+  assert.equal(retryAfterSeconds('-5', now), undefined);
   assert.equal(retryAfterSeconds(undefined, now), undefined);
 });

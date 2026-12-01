@@ -569,7 +569,9 @@ function setupKeyUnsavedNote(input: { person: string; connector: string; host: s
       nextStep,
       reason.code === 'key_rejected'
         ? `The form offers Try again. Reply here in one or two sentences: what usually causes this for ${connector}, and where they get a working key. Do not request another setup, and never ask them to paste a key here.`
-        : `Another key will not help, so neither will the form's Try again. Reply here in one or two sentences with why the key did not work and what happens next, and never ask them to paste a key here.`,
+        : `${reason.code === 'needs_sign_in'
+            ? 'The form offers Try again, but another key helps only if the service\'s docs say this server also takes keys or tokens.'
+            : 'The form offers Try again.'} Reply here in one or two sentences with why the key did not work and what happens next, and never ask them to paste a key here.`,
     ].join('\n\n');
   }
   return [

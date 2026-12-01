@@ -46,10 +46,19 @@ export interface McpDiscoveryEvidence {
 const MAX_ANSWER_HEADER_CHARS = 2_048;
 const discoveryEvidence = new WeakMap<object, McpDiscoveryEvidence>();
 
-/** The failing answer's status and its reason headers, bounded. */
-export function mcpHttpAnswer(response: Pick<Response, 'status' | 'headers'>): McpHttpAnswer {
+/**
+ * The failing answer's status and its reason headers, bounded. A challenge
+ * that echoes a value Chickpea sent, such as the key, is dropped whole.
+ */
+export function mcpHttpAnswer(
+  response: Pick<Response, 'status' | 'headers'>,
+  sent: Readonly<Record<string, string>> = {},
+): McpHttpAnswer {
   const header = (name: string) => response.headers.get(name)?.slice(0, MAX_ANSWER_HEADER_CHARS);
-  const wwwAuthenticate = header('www-authenticate');
+  const challenge = header('www-authenticate');
+  const echoed = challenge !== undefined && Object.values(sent).some((value) =>
+    [value, ...value.split(/\s+/)].some((part) => part.length >= 8 && challenge.includes(part)));
+  const wwwAuthenticate = echoed ? undefined : challenge;
   const retryAfter = header('retry-after');
   return {
     status: response.status,

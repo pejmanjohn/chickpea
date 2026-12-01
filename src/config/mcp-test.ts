@@ -141,7 +141,7 @@ async function discoverProtocolTools(
   let failedAnswer: McpHttpAnswer | undefined;
   const fetch: typeof globalThis.fetch = async (request, init) => {
     const response = await guardedFetch(request, init);
-    if (!response.ok) failedAnswer = mcpHttpAnswer(response);
+    if (!response.ok) failedAnswer = mcpHttpAnswer(response, input.headers);
     return response;
   };
   const options = { requestInit: { headers: input.headers }, fetch };

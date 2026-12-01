@@ -394,7 +394,10 @@ export function bearerChallenge(header: string | undefined): Map<string, string>
 export function retryAfterSeconds(value: string | undefined, now: number): number | undefined {
   const trimmed = value?.trim();
   if (!trimmed) return undefined;
-  const seconds = /^\d{1,10}$/.test(trimmed) ? Number(trimmed) : Math.ceil((Date.parse(trimmed) - now) / 1_000);
+  // Date.parse reads "5.5" and "-5" as dates, so only a value with a month or zone name is one.
+  const seconds = /^\d{1,10}$/.test(trimmed)
+    ? Number(trimmed)
+    : /[A-Za-z]/.test(trimmed) ? Math.ceil((Date.parse(trimmed) - now) / 1_000) : Number.NaN;
   if (!Number.isFinite(seconds)) return undefined;
   return Math.min(Math.max(seconds, 0), MAX_RETRY_AFTER_SECONDS);
 }

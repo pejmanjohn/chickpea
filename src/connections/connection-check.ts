@@ -230,6 +230,9 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
   const kind = statusKind(result.status);
   if (kind === 'ok') return { kind, url, status: result.status };
   const excerpt = responseExcerpt(result.body, result.headers['content-type'], secrets);
+  // A challenge that echoes the key never reaches the reason, which reads its scope.
+  const challenge = result.headers['www-authenticate'];
+  const echoed = challenge !== undefined && secrets.some((secret) => secret.length >= 8 && challenge.includes(secret));
   return {
     kind,
     url,
@@ -238,7 +241,7 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
     reason: (await reasons()).apiAnswerReason({
       status: result.status,
       url,
-      headers: result.headers,
+      headers: echoed ? { ...result.headers, 'www-authenticate': '' } : result.headers,
       ...(host ? { host } : {}),
       ...(excerpt ? { excerpt } : {}),
     }),
