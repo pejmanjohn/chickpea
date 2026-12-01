@@ -167,7 +167,7 @@ export async function resolveBetterAuthEnvironment(
 export async function resolveBetterAuthBootstrapEnvironment(
   input: ResolveBetterAuthBootstrapEnvironmentInput,
 ): Promise<BetterAuthEnvironment | undefined> {
-  const stableSecret = input.authSecret ?? authSecret(input.platformEnv);
+  const stableSecret = input.authSecret ?? stableAuthSecret(input.platformEnv);
   if (!stableSecret) return undefined;
 
   const hostBackend = hostBetterAuthBackend(input.platformEnv);
@@ -195,7 +195,13 @@ export async function resolveBetterAuthBootstrapEnvironment(
   };
 }
 
-function authSecret(env: PlatformEnv | undefined): string | undefined {
+/**
+ * The deployment's CHICKPEA_AUTH_SECRET, which Better Auth signs sessions
+ * with. Every installation has it, hosted or self-hosted, in any isolate,
+ * including one where no request's Better Auth database is open. Rotating it
+ * signs everyone out, so it doesn't change in normal use.
+ */
+export function stableAuthSecret(env: PlatformEnv | undefined): string | undefined {
   const bound = env?.CHICKPEA_AUTH_SECRET;
   if (typeof bound === 'string' && bound) return validStableAuthSecret(bound);
   const local = process.env.CHICKPEA_AUTH_SECRET;
