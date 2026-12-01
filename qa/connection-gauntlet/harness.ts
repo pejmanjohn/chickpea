@@ -96,8 +96,12 @@ export async function createDoorFixture(suffix: string) {
     // As the live service has it, for what a connection keeps in settings, such as an OAuth app's client ID.
     settings,
     discoverMcpServer: (server) => discoverOpenMcpServer({ server, createGuardedFetch: workersGuardedFetch }),
-    saveConnectionKey: (input) => saveManagedConnectionKey({ ...input, config, settings, connectionCheck: { cloudflare: true } }),
-    tryConnection: (input) => tryManagedConnection({ ...input, config, settings, identity: f.identity, connectionCheck: { cloudflare: true } }),
+    saveConnectionKey: (input) => saveManagedConnectionKey({
+      ...input, config, settings, connectionCheck: { cloudflare: true, discoverMcp: discoverOnWorkers },
+    }),
+    tryConnection: (input) => tryManagedConnection({
+      ...input, config, settings, identity: f.identity, connectionCheck: { cloudflare: true, discoverMcp: discoverOnWorkers },
+    }),
     testConnection: (input) => testManagedConnection({
       ...input, config, settings, identity: f.identity, createGuardedFetch: workersGuardedFetch, connectionCheck: { cloudflare: true },
     }),

@@ -244,13 +244,19 @@ import { approvedNewKeyedApiConnections, CONNECTION_APPROVAL_WINDOW_MS } from '.
 import type { IssuedSetup, SetupDelivery } from './slack-key-setup.ts';
 import { isConnectionSetup, setupWakeAgent } from './setup-wake.ts';
 import type { SavedKeyCheckInput, SavedKeyCheckResult } from './saved-key-check.ts';
+import type { ConnectionReasonCode } from '../connections/connection-reason.ts';
 import {
+  API_PATH_REQUIRED,
   assertPathInsideConnection,
   assertScopeInsideConnection,
   ConnectionKeyRefusedError,
+  mcpServerAddress,
   urlsOutsideConnection,
+  type ApiConnectionTrialRequest,
   type ConnectionTestActor,
   type ConnectionTrialRequest,
+  type McpConnectionTrialRequest,
+  type RefusedConnectionKeyCheck,
   type McpConnectionTestResult,
   type OpenMcpServer,
 } from './discovery.ts';
@@ -335,6 +341,7 @@ import {
   type PrepareConnectorSetupInput,
   type SaveConnectionKeyInput,
   type SaveConnectionKeyResult,
+  type McpKeyCheck,
   type SavedConnectionKeyCheck,
   type ConnectionDraft,
   type TryConnectionInput,
@@ -543,24 +550,26 @@ export interface WorkspaceManagementServiceInput {
     path?: string;
   }) => Promise<ConnectionCheckOutcome>;
   /**
-   * Checks a key against one API connection with one GET to `path` and, only
-   * when it answers 2xx, saves it the way the setup page does; any other
-   * answer throws ConnectionKeyRefusedError. Never returns the key.
+   * Checks a key against one API connection with one GET to `path`, or one
+   * MCP connection by listing its tools, and, only when that works, saves it
+   * by the one save rule; any other answer throws ConnectionKeyRefusedError.
+   * Without `key`, checks the key the connection saved but doesn't use yet.
+   * Never returns the key.
    */
   saveConnectionKey?: (input: {
     agentId: string;
     /** The connection account id. */
     connectionId: string;
     actor: ConnectionTestActor;
-    key: string;
-    path: string;
+    key?: string;
+    path?: string;
     authShape?: ConnectionAuthShape;
-    /** The account revision whose hosts and paths the door checked the key may reach. */
+    /** The account revision whose destination the door checked the key may reach. */
     expectedRevision: number;
     surface: ManagementOrigin['kind'];
   }) => Promise<SavedConnectionKeyCheck>;
-  /** Sends the one GET of an admitted try_connection call; saves nothing and never returns the key. */
-  tryConnection?: (input: ConnectionTrialRequest) => Promise<ApiConnectionCheck>;
+  /** Sends the one GET, or the one tool list, of an admitted try_connection call; saves nothing and never returns the key. */
+  tryConnection?: (input: ConnectionTrialRequest) => Promise<ApiConnectionCheck | McpKeyCheck>;
   /**
    * Takes one of a member's try_connection tries outside Slack and returns
    * how many are left in the window, or undefined when none are.
@@ -2507,11 +2516,14 @@ export class WorkspaceManagementService {
   }
 
   /**
-   * Checks a key against one of an Agent's API connections and saves it, as
-   * the setup page does. It is a tool, not an operation, so the key never
-   * enters an operation record. From Slack the requester must have typed the
-   * key in their own current message (pastedKeyRefusal). A connection that
-   * already has a working key keeps it unless the new one answers 2xx.
+   * Checks a key against one of an Agent's connections that takes a key and
+   * saves it, as the setup page does: an API's with one GET to `path`, an MCP
+   * server's by listing its tools. It is a tool, not an operation, so the key
+   * never enters an operation record. From Slack the requester must have
+   * typed the key in their own current message (pastedKeyRefusal). A
+   * connection that already has a working key keeps it unless the new one
+   * works. Without a key, it checks again the key the connection saved but
+   * doesn't use yet.
    */
   async saveConnectionKey(
     context: ApplyWorkspaceChangesInput['context'],
@@ -2525,44 +2537,47 @@ export class WorkspaceManagementService {
       target: { kind: 'agent', id: input.agentId },
     });
     const agent = await this.requireUserAgentForConnectionKey(actor, input.agentId, 'Save the key to');
-    const keyed = await this.keyedApiConnection(actor, agent, input.connectionId, 'save_connection_key saves keys');
+    const keyed = await this.keyedConnection(actor, agent, input.connectionId);
     const { entry: { account }, policy } = keyed;
-    const key = input.key.trim();
-    if (!key) throw new ManagementError('invalid_request', 'The key is empty.');
-    if (input.authShape === 'basic_username' && !sendsBasicCredentials(policy)) {
+    const key = input.key?.trim();
+    if (input.key !== undefined && !key) throw new ManagementError('invalid_request', 'The key is empty.');
+    requirePathFor(policy, input.path);
+    if (input.authShape === 'basic_username' && (policy.kind !== 'api' || !sendsBasicCredentials(policy))) {
       throw new ManagementError(
         'invalid_request',
         'Nothing was saved: authShape basic_username needs a connection whose headerName is Authorization and headerValuePrefix is "Basic ". Change the connection first.',
       );
     }
-    if (input.authShape === 'basic_username' && key.includes(':')) {
+    if (input.authShape === 'basic_username' && key?.includes(':')) {
       throw new ManagementError('invalid_request', BASIC_USERNAME_COLON_REFUSAL.save);
     }
-    if (actor.origin.kind === 'slack') {
-      const refusal = await this.pastedKeyRefusal(actor, agent.id, keyed, connectionUrlPrefixes(policy), key);
-      if (refusal) throw new ManagementError('invalid_request', SAVE_KEY_REFUSALS[refusal.reason](refusal.untyped));
+    if (key !== undefined && actor.origin.kind === 'slack') {
+      const refusal = await this.pastedKeyRefusal(actor, agent.id, keyed, keyDestinations(policy), key);
+      if (refusal) throw new ManagementError('invalid_request', SAVE_KEY_REFUSALS[refusal.reason](refusal.untyped, policy.kind));
     }
     if (!this.stores.saveConnectionKey) {
       throw new ManagementError('invalid_request', 'Saving a connection key is unavailable.');
     }
     const [workspaceId] = connectionWorkspaceIds(actor, await this.stores.identity.getOrganization());
-    if (!workspaceId) throw new ManagementError('invalid_request', 'The API connection was not found.');
+    if (!workspaceId) throw new ManagementError('invalid_request', 'The connection was not found.');
     let check: SavedConnectionKeyCheck;
     try {
       check = await this.stores.saveConnectionKey({
         agentId: agent.id,
         connectionId: account.id,
         actor: { workspaceId, actorMembershipId: actor.membershipId },
-        key,
-        path: input.path,
+        ...(key === undefined ? {} : { key }),
+        ...(input.path === undefined ? {} : { path: input.path }),
         ...(input.authShape ? { authShape: input.authShape } : {}),
         expectedRevision: account.revision,
         surface: actor.origin.kind,
       });
     } catch (error) {
       if (!(error instanceof ConnectionKeyRefusedError)) throw error;
+      if (key === undefined) throw new ManagementError(error.code, savedKeyStillUnused(error.check));
+      if ('server' in error.check && MCP_KEY_FORM_WONT_HELP.has(error.check.reason.code)) throw error;
       // The link checks the new key where this one was checked, unless the service had nothing there.
-      const setup = await this.setupAfterRefusedKey(actor, agent.id, account.id,
+      const setup = await this.setupAfterRefusedKey(actor, agent.id, keyed,
         error.check.kind === 'path_not_found' ? undefined : input.path);
       throw setup
         ? new ConnectionKeyRefusedError(error.check, setup.kind === 'link'
@@ -2570,26 +2585,28 @@ export class WorkspaceManagementService {
           : { form: true }, error.kept)
         : error;
     }
+    const rotate = key !== undefined && actor.origin.kind === 'slack'
+      ? ' Because the person pasted the key in Slack, suggest they rotate it at the service and let you ask for the key through Chickpea next time instead of pasting it.'
+      : '';
     return {
       agent: { id: agent.id, name: agent.name },
       connection: {
         id: account.id,
         name: account.label,
-        sendsKeyTo: connectionUrlPrefixes(policy),
-        allowedMethods: [...policy.allowedMethods],
+        sendsKeyTo: keyDestinations(policy),
+        ...(policy.kind === 'api' ? { allowedMethods: [...policy.allowedMethods] } : {}),
       },
       check,
-      instruction: actor.origin.kind === 'slack'
-        ? `${SAVED_KEY_INSTRUCTION} Because the person pasted the key in Slack, suggest they rotate it at the service and let you ask for the key through Chickpea next time instead of pasting it.`
-        : SAVED_KEY_INSTRUCTION,
+      instruction: `${policy.kind === 'api' ? SAVED_KEY_INSTRUCTION : SAVED_MCP_KEY_INSTRUCTION}${rotate}`,
     };
   }
 
   /**
-   * Sends one GET with a key and saves nothing, so the Agent can find the
-   * host, auth header and endpoint that work before it saves a connection.
-   * Each call takes one try: eight a turn in Slack, thirty in ten minutes
-   * per member over MCP, and a refused call is not given back.
+   * Sends one GET with a key, or for an MCP connection lists its tools, and
+   * saves nothing, so the Agent can find the host, auth header and endpoint
+   * that work before it saves a connection. Each call takes one try: eight a
+   * turn in Slack, thirty in ten minutes per member over MCP, and a refused
+   * call is not given back.
    */
   async tryConnection(
     context: ApplyWorkspaceChangesInput['context'],
@@ -2605,11 +2622,11 @@ export class WorkspaceManagementService {
     const agent = await this.requireUserAgentForConnectionKey(actor, input.agentId, 'Try the key on');
     if (!this.stores.tryConnection) throw new ManagementError('invalid_request', 'Trying a connection is unavailable.');
     const [workspaceId] = connectionWorkspaceIds(actor, await this.stores.identity.getOrganization());
-    if (!workspaceId) throw new ManagementError('invalid_request', 'The API connection was not found.');
+    if (!workspaceId) throw new ManagementError('invalid_request', 'The connection was not found.');
     const triesLeft = await this.takeConnectionTry(actor, input.turnTriesLeft);
     const key = input.key?.trim();
     if (input.key !== undefined && !key) throw new ManagementError('invalid_request', 'The key is empty.');
-    if (key && keyInPath(input.path, key)) {
+    if (key && input.path !== undefined && keyInPath(input.path, key)) {
       throw new ManagementError('invalid_request', 'Nothing was sent: path contains the key. A key goes only in the auth header; pass a path without it.');
     }
     if (key?.includes(':') && input.draft?.authShape === 'basic_username') {
@@ -2618,12 +2635,10 @@ export class WorkspaceManagementService {
     const trial = input.connectionId === undefined
       ? this.admitDraftTrial(actor, input.draft, key)
       : await this.admitConnectionTrial(actor, agent, { ...input, connectionId: input.connectionId }, key);
-    const check = await this.stores.tryConnection({
-      agentId: agent.id,
-      actor: { workspaceId, actorMembershipId: actor.membershipId },
-      ...trial,
-      path: input.path,
-    });
+    const requester = { agentId: agent.id, actor: { workspaceId, actorMembershipId: actor.membershipId } };
+    if (trial.kind === 'mcp') return { check: await this.stores.tryConnection({ ...trial, ...requester }), triesLeft };
+    if (input.path === undefined) throw new ManagementError('invalid_request', API_PATH_REQUIRED);
+    const check = await this.stores.tryConnection({ ...trial, ...requester, path: input.path });
     return { check, triesLeft };
   }
 
@@ -2734,9 +2749,10 @@ export class WorkspaceManagementService {
   }
 
   /**
-   * One of the Agent's API connections, with its saved key (no `key`) or a
-   * pasted one. A draft may change the header but stays inside the
-   * connection's own hosts and paths, so a saved key never reaches a new host.
+   * One of the Agent's connections, with its saved key (no `key`) or a pasted
+   * one. For an API, a draft may change the header but stays inside the
+   * connection's own hosts and paths, so a saved key never reaches a new
+   * host. An MCP connection is tried as it is: its own URL and header.
    */
   private async admitConnectionTrial(
     actor: LiveManagementActor,
@@ -2744,8 +2760,27 @@ export class WorkspaceManagementService {
     input: TryConnectionInput & { connectionId: string },
     key: string | undefined,
   ): Promise<TrialAdmission> {
-    const keyed = await this.keyedApiConnection(actor, agent, input.connectionId, 'try_connection tries keys');
+    const keyed = await this.keyedConnection(actor, agent, input.connectionId);
     const { entry: { account }, policy } = keyed;
+    const within = { connectionId: account.id, revision: account.revision };
+    if (policy.kind === 'mcp') {
+      if (input.draft) {
+        throw new ManagementError(
+          'invalid_request',
+          'Nothing was sent: a draft applies only to API connections. An MCP connection is tried with its own URL and header; to try another header, change the connection first, then try it again.',
+        );
+      }
+      requirePathFor(policy, input.path);
+      if (!key) {
+        if (account.lifecycle === 'pending') throw new ManagementError('invalid_request', NO_SAVED_KEY_TO_TRY);
+        return { kind: 'mcp', credential: { kind: 'saved', within } };
+      }
+      if (actor.origin.kind === 'slack') {
+        const refusal = await this.pastedKeyRefusal(actor, agent.id, keyed, keyDestinations(policy), key);
+        if (refusal) throw new ManagementError('invalid_request', TRY_KEY_REFUSALS[refusal.reason](refusal.untyped, 'mcp'));
+      }
+      return { kind: 'mcp', credential: { kind: 'key', key, within } };
+    }
     const scope = input.draft ? draftScope(input.draft) : {
       allowedHosts: [...policy.allowedHosts],
       pathPrefixes: [...policy.pathPrefixes],
@@ -2754,14 +2789,8 @@ export class WorkspaceManagementService {
     };
     assertScopeInsideConnection(scope, policy);
     const authShape = input.draft?.authShape ?? 'header';
-    const within = { connectionId: account.id, revision: account.revision };
     if (!key) {
-      if (account.lifecycle === 'pending') {
-        throw new ManagementError(
-          'invalid_request',
-          'Nothing was sent: this connection has no saved key yet. Try the key the person gave you with key, or ask for the key with request_setup.',
-        );
-      }
+      if (account.lifecycle === 'pending') throw new ManagementError('invalid_request', NO_SAVED_KEY_TO_TRY);
       return { scope, authShape, credential: { kind: 'saved', within } };
     }
     if (actor.origin.kind === 'slack') {
@@ -2786,27 +2815,43 @@ export class WorkspaceManagementService {
     return agent;
   }
 
-  /** One of the Agent's API connections that takes a key, as the member manages it, which they may change. */
-  private async keyedApiConnection(
+  /**
+   * One of the Agent's connections that takes a key, as the member manages it,
+   * which they may change: an API connection's key, or an MCP server's token
+   * or key header.
+   */
+  private async keyedConnection(
     actor: LiveManagementActor,
     agent: CustomAgentConfig,
     id: string,
-    tool: string,
-  ): Promise<KeyedApiConnection> {
+  ): Promise<KeyedConnection> {
     const { connections } = await this.agentWithConnections(actor, agent);
-    const connectionId = resolveAgentConnectionId(connections, 'api', id);
-    const entry = connectionId === undefined ? undefined : connections.api.get(connectionId);
-    if (connectionId === undefined || !entry) {
+    const found = (['api', 'mcp'] as const).flatMap((lane) => {
+      const connectionId = resolveAgentConnectionId(connections, lane, id);
+      const entry = connectionId === undefined ? undefined : connections[lane].get(connectionId);
+      return connectionId === undefined || !entry ? [] : [{ connectionId, entry }];
+    });
+    if (found.length > 1) {
       throw new ManagementError(
         'invalid_request',
-        resolveAgentConnectionId(connections, 'mcp', id) === undefined
-          ? 'The API connection was not found.'
-          : `${tool} for API connections only. For an MCP server, ask for the key with request_setup.`,
+        `More than one connection uses ${id}, so Chickpea could not tell which one is meant. Name it by its own connection id.`,
       );
     }
+    const [match] = found;
+    if (!match) throw new ManagementError('invalid_request', 'The connection was not found.');
+    const { connectionId, entry } = match;
     const { policy } = entry.account;
-    if (policy.kind !== 'api' || policy.authMode !== 'credential') {
+    if (policy.kind === 'api' && policy.authMode !== 'credential') {
       throw new ManagementError('invalid_request', 'This connection signs in with Google, so it has no key.');
+    }
+    if (policy.kind === 'mcp' && policy.authMode === 'oauth') {
+      throw new ManagementError('invalid_request', 'This MCP server signs in with OAuth, so it has no key. Ask for the sign-in with request_setup.');
+    }
+    if (policy.kind === 'mcp' && policy.authMode !== 'bearer' && policy.credentialHeaderName === undefined) {
+      throw new ManagementError(
+        'invalid_request',
+        'This MCP server is set up without a key. If it takes one, change the connection so it sends one (authMode bearer, or the header the service names), then try the key.',
+      );
     }
     if (!canManageOwnedResource(managementActorPrincipal(actor), entry.account)) {
       throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
@@ -2815,20 +2860,20 @@ export class WorkspaceManagementService {
   }
 
   /**
-   * Why Slack refuses a key pasted for one of the Agent's API connections, or
+   * Why Slack refuses a key pasted for one of the Agent's connections, or
    * undefined when it admits it. The key is always one the requester typed in
    * their own current message. A connection still waiting for its first key
-   * also needs every URL it goes to typed beside it, or the requester's recent
-   * approval of the connection (keyFromApprovedConnection). A ready
-   * connection's URLs are where its working key already goes, so a key that
-   * replaces it needs only to be typed; it never leaves those URLs. As for an
-   * approved connection, a message that names another service's URL is about
-   * that service's key, so its key is not this connection's.
+   * also needs every URL it goes to typed beside it, or, for an API, the
+   * requester's recent approval of the connection (keyFromApprovedConnection).
+   * A ready connection's URLs are where its working key already goes, so a
+   * key that replaces it needs only to be typed; it never leaves those URLs.
+   * As for an approved connection, a message that names another service's URL
+   * is about that service's key, so its key is not this connection's.
    */
   private async pastedKeyRefusal(
     actor: LiveManagementActor,
     agentId: string,
-    keyed: KeyedApiConnection,
+    keyed: KeyedConnection,
     urls: readonly string[],
     key: string,
   ): Promise<PastedKeyRefusal | undefined> {
@@ -2836,33 +2881,35 @@ export class WorkspaceManagementService {
     if (!refusal) return undefined;
     if (refusal.reason === 'urls_not_typed' && keyed.entry.account.lifecycle === 'ready') {
       const current = requestAddressedHere(actor);
-      return current !== undefined && keyTypedForApprovedConnection(current, key, keyed.policy) ? undefined : refusal;
+      return current !== undefined && keyTypedForApprovedConnection(current, key, { allowedHosts: keyHosts(keyed.policy) })
+        ? undefined
+        : refusal;
     }
     return await this.keyFromApprovedConnection(actor, agentId, keyed, key) ? undefined : refusal;
   }
 
   /**
-   * Slack, once the requester approved a change that added this connection,
-   * in the last 30 minutes and in this conversation: approving the card that
-   * lists its hosts and paths is their choice of where the key goes, so the
-   * key may come from their current message, or from the message that
-   * proposed the connection, typed whole. It admits only the connection's
-   * first key, and only while the connection sends it inside the hosts and
-   * paths that change approved, so an edit made since cannot move the key
-   * elsewhere. Both texts are the host's own record of what the person typed;
-   * nothing is read from Slack, and nothing about the key is stored. The turn
-   * Chickpea starts after the approval (requestTextSource 'approval') may use
-   * the proposing message's key as their next message would; its own note is
-   * never read as typed words.
+   * Slack, once the requester approved a change that added this API
+   * connection, in the last 30 minutes and in this conversation: approving
+   * the card that lists its hosts and paths is their choice of where the key
+   * goes, so the key may come from their current message, or from the
+   * message that proposed the connection, typed whole. It admits only the
+   * connection's first key, and only while the connection sends it inside the
+   * hosts and paths that change approved, so an edit made since cannot move
+   * the key elsewhere. Both texts are the host's own record of what the
+   * person typed; nothing is read from Slack, and nothing about the key is
+   * stored. The turn Chickpea starts after the approval (requestTextSource
+   * 'approval') may use the proposing message's key as their next message
+   * would; its own note is never read as typed words.
    */
   private async keyFromApprovedConnection(
     actor: LiveManagementActor,
     agentId: string,
-    { connectionId, entry, policy }: KeyedApiConnection,
+    { connectionId, entry, policy }: KeyedConnection,
     key: string,
   ): Promise<boolean> {
     const { origin } = actor;
-    if (origin.kind !== 'slack') return false;
+    if (origin.kind !== 'slack' || policy.kind !== 'api') return false;
     if (startedWithoutPerson(actor) && origin.requestTextSource !== 'approval') return false;
     if (entry.account.lifecycle !== 'pending') return false;
     const proposal = await this.stores.management.findConnectionApproval({
@@ -2896,13 +2943,15 @@ export class WorkspaceManagementService {
   private async setupAfterRefusedKey(
     actor: LiveManagementActor,
     agentId: string,
-    connectionId: string,
+    { entry: { account }, policy }: KeyedConnection,
     path: string | undefined,
   ): Promise<SetupDelivery | undefined> {
     return (await this.immediateSetup(actor, {
       itemId: 'save_connection_key',
       kind: 'request_setup',
-      target: { kind: 'api_connection', agentId, connectionId, ...(path === undefined ? {} : { path }) },
+      target: policy.kind === 'api'
+        ? { kind: 'api_connection', agentId, connectionId: account.id, ...(path === undefined ? {} : { path }) }
+        : { kind: 'mcp_connection', agentId, connectionId: account.id },
     }))?.delivery;
   }
 
@@ -3995,6 +4044,8 @@ export class WorkspaceManagementService {
                   operationKind: operation.kind,
                   disposition: 'failed',
                   ...mutationFailure(error),
+                  // As an immediate apply does: a write rule's refusal is written for the person.
+                  ...(error instanceof AgentWriteRuleError ? { warning: error.message } : {}),
                 });
           }
         }
@@ -9844,6 +9895,7 @@ function setupWakeInstruction(setup: ManagementSetupRecord): { instruction?: str
 const SETUP_LINK_ON_APPROVAL = 'The person gets this setup with the receipt when they approve the change set: an Add key button for a key asked for in Slack, else a setup link. Tell them it follows their approval, and do not prepare it yourself.';
 const CHANGE_AFTER_APPROVAL = 'This change conflicts with the pending change set. Make it in a new request after the person approves that one.';
 const SAVED_KEY_INSTRUCTION = 'The key is saved and the connection is ready. Tell the person the connection name, where its requests go (sendsKeyTo), what it may do (allowedMethods), and that a test request with the key worked. Then make one real read with connection_request, such as a short list, and show a brief sample; when connection_request is not available in this turn, say they can ask for one in their next message. Never repeat the key.';
+const SAVED_MCP_KEY_INSTRUCTION = 'The key is saved and the connection is ready: Chickpea listed the server\'s tools with it. Tell the person the connection name, where its key goes (sendsKeyTo), and the tools it gave you, from check.tools in a short list (check.toolsTotal counts them all). You can use them from the person\'s next message, not in this turn, so offer to try one then. Never repeat the key.';
 
 const SLACK_SETUP_APPROVAL_UNAVAILABLE = 'Replacing saved credentials needs an approval Slack cannot collect for a setup link. Ask the person to replace them from Admin.';
 
@@ -10361,14 +10413,21 @@ function slackPastedKeyRefusal(
   return untyped.length > 0 ? { reason: 'urls_not_typed', untyped } : undefined;
 }
 
-const SAVE_KEY_REFUSALS: Record<PastedKeyRefusal['reason'], (untyped: readonly string[]) => string> = {
-  key_not_typed: () => 'Nothing was saved: save_connection_key takes only a key the requester typed in their own current message to this Agent, or, when they approved this connection in this conversation in the last 30 minutes, in the message that proposed it. Ask for the key with request_setup instead, and never ask anyone to paste a key in chat.',
+/** The approval window admits a key from the proposing message for an API connection only (keyFromApprovedConnection). */
+const APPROVED_PROPOSAL_KEY = ', or, when they approved this connection in this conversation in the last 30 minutes, in the message that proposed it';
+
+type PastedKeyRefusalText = (untyped: readonly string[], kind?: KeyedConnection['policy']['kind']) => string;
+
+const SAVE_KEY_REFUSALS: Record<PastedKeyRefusal['reason'], PastedKeyRefusalText> = {
+  key_not_typed: (_untyped, kind = 'api') => `Nothing was saved: save_connection_key takes only a key the requester typed in their own current message to this Agent${kind === 'api' ? APPROVED_PROPOSAL_KEY : ''}. Ask for the key with request_setup instead, and never ask anyone to paste a key in chat.`,
   urls_not_typed: (untyped) => `Nothing was saved: this connection sends its key to ${untyped.join(', ')}, which the requester did not type in the same message as the key. Ask for the key with request_setup instead, which shows the person where the key goes.`,
 };
 
-const TRY_KEY_REFUSALS: Record<PastedKeyRefusal['reason'], (untyped: readonly string[]) => string> = {
-  key_not_typed: () => 'Nothing was sent: try_connection takes only a key the requester typed in their own current message to this Agent, or, when they approved this connection in this conversation in the last 30 minutes, in the message that proposed it. Never use a key from someone else\'s message, and never ask anyone to paste a key in chat.',
-  urls_not_typed: (untyped) => `Nothing was sent: the key would go to ${untyped.join(', ')}, which the requester did not type in the same message as the key. Narrow the draft to the hosts and paths they typed and try again. Only if the API lives outside them, add the connection with update_agent so the person approves where the key goes, then try it with connectionId after they approve.`,
+const TRY_KEY_REFUSALS: Record<PastedKeyRefusal['reason'], PastedKeyRefusalText> = {
+  key_not_typed: (_untyped, kind = 'api') => `Nothing was sent: try_connection takes only a key the requester typed in their own current message to this Agent${kind === 'api' ? APPROVED_PROPOSAL_KEY : ''}. Never use a key from someone else's message, and never ask anyone to paste a key in chat.`,
+  urls_not_typed: (untyped, kind = 'api') => kind === 'mcp'
+    ? `Nothing was sent: the key would go to ${untyped.join(', ')}, which the requester did not type in the same message as the key. Ask for the key with request_setup instead, which shows the person where the key goes.`
+    : `Nothing was sent: the key would go to ${untyped.join(', ')}, which the requester did not type in the same message as the key. Narrow the draft to the hosts and paths they typed and try again. Only if the API lives outside them, add the connection with update_agent so the person approves where the key goes, then try it with connectionId after they approve.`,
 };
 
 /**
@@ -10380,21 +10439,63 @@ const BASIC_USERNAME_COLON_REFUSAL = {
   save: 'Nothing was saved: authShape basic_username saves the key as an HTTP Basic username, which cannot hold a colon. If the key is a username and password, ask for the key with request_setup instead.',
 } as const;
 
-/** What an admitted try sends, short of the request coordinates. */
-type TrialAdmission = Pick<ConnectionTrialRequest, 'scope' | 'authShape' | 'credential'>;
+/** What an admitted try sends, short of who asked and, for an API, the path. */
+type TrialAdmission =
+  | Pick<ApiConnectionTrialRequest, 'scope' | 'authShape' | 'credential'> & { kind?: never }
+  | Pick<McpConnectionTrialRequest, 'kind' | 'credential'>;
 
-/** One of an Agent's API connections that takes a key, by its Agent connection id. */
-interface KeyedApiConnection {
+const NO_SAVED_KEY_TO_TRY = 'Nothing was sent: this connection has no saved key yet. Try the key the person gave you with key, or ask for the key with request_setup.';
+
+/** One of an Agent's connections that takes a key, by its Agent connection id. */
+interface KeyedConnection {
   connectionId: string;
   entry: AgentConnectionEntry;
-  policy: ConnectionAccountApiPolicy;
+  policy: ConnectionAccountApiPolicy | ConnectionAccountMcpPolicy;
+}
+
+/** Where a connection sends its key: an API's URL prefixes, or an MCP server's URL without its query. */
+function keyDestinations(policy: KeyedConnection['policy']): string[] {
+  return policy.kind === 'api' ? connectionUrlPrefixes(policy) : [mcpServerAddress(policy.url)];
+}
+
+function keyHosts(policy: KeyedConnection['policy']): string[] {
+  if (policy.kind === 'api') return [...policy.allowedHosts];
+  return URL.canParse(policy.url) ? [new URL(policy.url).host] : [];
+}
+
+/** An API's key is checked at a read path; an MCP server's by listing its tools, so it takes none. */
+function requirePathFor(policy: KeyedConnection['policy'], path: string | undefined): void {
+  if (policy.kind === 'api' && path === undefined) throw new ManagementError('invalid_request', API_PATH_REQUIRED);
+  if (policy.kind === 'mcp' && path !== undefined) {
+    throw new ManagementError(
+      'invalid_request',
+      'Nothing was sent: path applies only to API connections. Chickpea checks an MCP server\'s key by listing its tools; call it again without path.',
+    );
+  }
+}
+
+/**
+ * Reasons an MCP key failed that a key form can't fix: the server wants a
+ * sign-in, or the connection's URL, transport or server is wrong. The
+ * refusal gives the reason's next step instead of asking for another key.
+ */
+const MCP_KEY_FORM_WONT_HELP: ReadonlySet<ConnectionReasonCode> = new Set([
+  'needs_sign_in', 'path_not_found', 'not_mcp', 'blocked_url', 'tool_name_collision',
+]);
+
+/** save_connection_key without a key: the saved key that isn't in use was checked again and still doesn't work. */
+function savedKeyStillUnused(check: RefusedConnectionKeyCheck): string {
+  const where = 'server' in check ? check.server : check.url;
+  const answer = check.status === undefined ? '' : ` ${where} answered HTTP ${check.status}.`;
+  const reason = check.reason ? `${check.reason.summary} Next step: ${check.reason.nextStep}` : check.detail;
+  return `Nothing changed: Chickpea checked the saved key again, and it still isn't in use.${answer} ${reason} Never ask the person to paste a key in chat.`;
 }
 
 /**
  * The scope a draft describes, held to the rules a saved API connection
  * meets. basic_username always sends `Authorization: Basic `.
  */
-function draftScope(draft: ConnectionDraft): ConnectionTrialRequest['scope'] {
+function draftScope(draft: ConnectionDraft): ApiConnectionTrialRequest['scope'] {
   const problem = apiConnectionsWriteProblem([{
     id: 'draft',
     allowedHosts: draft.allowedHosts,

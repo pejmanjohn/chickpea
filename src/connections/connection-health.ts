@@ -351,15 +351,23 @@ export function reportRejectedCredential(
   return monitor.report(rejection, async () => runtimeDependencies(env));
 }
 
+/**
+ * What a turn reads after a 401 from a saved key while Chickpea only records
+ * it: where the person replaces a key that stopped working. Flue cuts an
+ * unavailable MCP server's reason at 300 characters, so this stays under it.
+ */
+export const REPLACE_KEY_NOTE = 'The service answered HTTP 401 to this connection\'s saved key. If the key stopped working, it is replaced with Replace key on this Agent\'s Connections tab in Chickpea Admin, or in Slack with the Replace key button request_setup posts. Never ask for a key in chat.';
+
 /** How long a failing request waits in act mode for the check to settle, well inside Flue's 30 s request timeout. */
 export const NOTE_WAIT_MS = 10_000;
 
 /**
- * Report a turn's 401 and return what the turn should read: a note after a
- * demotion, else nothing. Record mode never changes what the turn reads, so
- * the request does not wait for the check. In act mode it waits at most
- * NOTE_WAIT_MS. A slower check still demotes and sends the DM, but no turn
- * reads the note.
+ * Report a turn's 401 and return what the turn should read. Record mode
+ * changes nothing about the connection, so the request does not wait for the
+ * check: the turn reads where a key that stopped working is replaced, so it
+ * never invents a path. In act mode it waits at most NOTE_WAIT_MS and reads a
+ * note after a demotion, else nothing. A slower check still demotes and sends
+ * the DM, but no turn reads the note.
  */
 export function noteForRejectedCredential(
   rejection: RejectedCredential,
@@ -374,7 +382,7 @@ export async function noteFor(
   actorMembershipId: string,
   waitMs = NOTE_WAIT_MS,
 ): Promise<string | undefined> {
-  if (mode === 'record') return undefined;
+  if (mode === 'record') return REPLACE_KEY_NOTE;
   const settled = await settledWithin(outcome, waitMs);
   return settled?.kind === 'demoted' ? demotedNote(settled, actorMembershipId) : undefined;
 }

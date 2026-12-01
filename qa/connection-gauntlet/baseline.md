@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 12 | 8 | 5 | 28 | 0 | 5 |
-| slack | 39 | 5 | 7 | 5 | 0 | 2 |
-| mcp | 45 | 4 | 4 | 5 | 0 | 0 |
-| all | 96 | 17 | 16 | 38 | 0 | 7 |
+| admin | 12 | 8 | 5 | 28 | 0 | 8 |
+| slack | 44 | 3 | 7 | 5 | 0 | 2 |
+| mcp | 45 | 4 | 4 | 5 | 0 | 3 |
+| all | 101 | 15 | 16 | 38 | 0 | 13 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -33,10 +33,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-oauth-legacy | slack | pass | sign_in_ready | dcr | Continue to Gauntlet. Opening the secure sign-in page to finish connecting Gauntlet. |
 | mcp-oauth-legacy | mcp | pass | sign_in_ready | dcr | Continue to Gauntlet. Opening the secure sign-in page to finish connecting Gauntlet. |
 | mcp-oauth-as-key | admin | partial | refused | key_rejected | The MCP server rejected the connection. Check the token or headers. |
-| mcp-oauth-as-key | slack | partial | saved_pending | needs_sign_in | gauntlet.chickpea-qa.example didn't accept the key for Gauntlet. Chickpea saved it, but it isn't in use until it works. |
+| mcp-oauth-as-key | slack | partial | saved_pending | needs_sign_in | gauntlet.chickpea-qa.example asked for a sign-in and didn't accept this key. Chickpea saved the key for Gauntlet, but it isn't in use until it works. |
 | mcp-oauth-as-key | mcp | pass | refused | needs_sign_in | gauntlet.chickpea-qa.example asks for a sign-in, so a key won't work. Gauntlet wasn't added. |
 | mcp-insufficient-scope | admin | partial | refused | not_permitted | The MCP server rejected the connection. Check the token or headers. |
-| mcp-insufficient-scope | slack | partial | saved_pending | not_permitted | gauntlet.chickpea-qa.example didn't accept the key for Gauntlet. Chickpea saved it, but it isn't in use until it works. |
+| mcp-insufficient-scope | slack | partial | saved_pending | not_permitted | gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Chickpea saved the key for Gauntlet, but it isn't in use until it works. |
 | mcp-insufficient-scope | mcp | partial | saved_pending | not_permitted | Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again. [get_setup_status: status="failed", reason={"code":"not_permitted","summary":"Gauntlet refused the key's request. The key may be missing a permission. Chickpea saved the key, but it isn't in use yet.","evidence":{"host":"gauntlet.chickpea-qa.example"},"nextStep":"Tell the person which permission or role the key needs, from the service's docs. The person can try again on the setup page they have open with a key that has it."}] |
 | mcp-drift | admin | partial | connected | no_relist | No admin action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
 | mcp-drift | slack | partial | connected | no_relist | No slack action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
@@ -54,8 +54,8 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-pattern-openai-refuses | slack | pass | connected | pattern_dropped | A turn shows the model the tool without the pattern OpenAI refuses, and with the one it accepts. |
 | mcp-pattern-openai-refuses | mcp | pass | connected | pattern_dropped | A turn shows the model the tool without the pattern OpenAI refuses, and with the one it accepts. |
 | mcp-modern-only | admin | pass | refused | inconclusive | This server speaks only a newer MCP version that Chickpea can't use yet. |
-| mcp-modern-only | slack | partial | refused | not_applied | {"kind":"message","text":"I couldn’t apply the approved changes. Nothing was changed."} |
-| mcp-modern-only | mcp | pass | refused | invalid_input | Gauntlet was not saved: Chickpea could not connect to it. This server speaks only a newer MCP version that Chickpea can't use yet. |
+| mcp-modern-only | slack | pass | refused | not_applied | {"kind":"message","text":"I couldn’t apply the approved changes. Nothing was changed.\n\nGauntlet was not saved: Chickpea could not connect to it. gauntlet.chickpea-qa.example speaks only a newer MCP version that Chickpea can't use yet."} |
+| mcp-modern-only | mcp | pass | refused | invalid_input | Gauntlet was not saved: Chickpea could not connect to it. gauntlet.chickpea-qa.example speaks only a newer MCP version that Chickpea can't use yet. |
 | mcp-sse-only | admin | pass | connected | tools:2 | (Admin lists the tools to pick, then saves.) |
 | mcp-sse-only | slack | pass | connected | ok | (Applied; tools listed when the server was added.) |
 | mcp-sse-only | mcp | pass | connected | ok | Added Gauntlet. |
@@ -111,8 +111,17 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | rest-key-rotated | slack | pass | connected | rotated_in_place | Refused key: "Nothing was saved: the connection keeps its current key. https://gauntlet.chickpea-qa.example/rest/revocable/v1/me answered HTTP 403. gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read." The old key still answers and the schedule stayed active. Working key: "(save_connection_key replaced it.)" The connection is ready, the schedule active, and the new key answers. |
 | rest-key-rotated | mcp | pass | connected | rotated_in_place | Refused key: "gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again. Your current key is still in use." The old key still answers and the schedule stayed active. Working key: "Key saved. Chickpea checked it, and it works. You can close this window." The connection is ready, the schedule active, and the new key answers. |
 | mcp-key-rotated | admin | pass | connected | rotated_in_place | Refused key: "gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Your current key is still in use." The old key still answers and the schedule stayed active. Working key: "(Admin replaced it.)" The connection is ready, the schedule active, and the new key answers. |
-| mcp-key-rotated | slack | partial | connected | rotated_in_place | Refused key: "(Replace key form: not saved, not_saved.)" The old key still answers and the schedule stayed active. Working key: "(Replace key form: replaced.)" The connection is ready, the schedule active, and the new key answers. |
+| mcp-key-rotated | slack | pass | connected | rotated_in_place | Refused key: "(Replace key form: gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. It wasn't saved.) The current key is still in use." The old key still answers and the schedule stayed active. Working key: "(Replace key form: replaced.)" The connection is ready, the schedule active, and the new key answers. |
 | mcp-key-rotated | mcp | pass | connected | rotated_in_place | Refused key: "gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again. Your current key is still in use." The old key still answers and the schedule stayed active. Working key: "Key saved. Chickpea checked it, and it works. You can close this window." The connection is ready, the schedule active, and the new key answers. |
+| mcp-key-rotated-in-chat | admin | n/a | n/a | - | A key pasted in Slack chat is a Slack row. |
+| mcp-key-rotated-in-chat | slack | pass | connected | rotated_in_place | Refused key: "Nothing was saved: the connection keeps its current key. https://gauntlet.chickpea-qa.example/mcp/revocable answered HTTP 403. gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Next step: gauntlet.chickpea-qa.example answered 403 naming the missing scope tools:read." The old key still answers and the schedule stayed active. Working key: "(save_connection_key replaced it.)" The connection is ready, the schedule active, and the new key answers. |
+| mcp-key-rotated-in-chat | mcp | n/a | n/a | - | A key pasted in Slack chat is a Slack row. |
+| mcp-bearer-pasted | admin | n/a | n/a | - | A key pasted in Slack chat is a Slack row. |
+| mcp-bearer-pasted | slack | pass | connected | ok | (try_connection: ok, 2 tools. save_connection_key saved it and listed gauntlet_read, gauntlet_write.) |
+| mcp-bearer-pasted | mcp | n/a | n/a | - | A key pasted in Slack chat is a Slack row. |
+| mcp-bearer-pasted-wrong | admin | n/a | n/a | - | A key pasted in Slack chat is a Slack row. |
+| mcp-bearer-pasted-wrong | slack | pass | refused | key_rejected | (try_connection: key_rejected.) Nothing was saved. https://gauntlet.chickpea-qa.example/mcp/bearer answered HTTP 401. gauntlet.chickpea-qa.example rejected this key. |
+| mcp-bearer-pasted-wrong | mcp | n/a | n/a | - | A key pasted in Slack chat is a Slack row. |
 | rest-wrong-header-fixed | admin | pass | connected | fixed_without_retyping | Guess: "gauntlet.chickpea-qa.example rejected this token. Check the token, and the token header and prefix under Advanced, then save again." Fix: the form keeps the same key; with x-api-key under Advanced, Admin saves it. |
 | rest-wrong-header-fixed | slack | pass | connected | fixed_without_retyping | Guess: "(Add key form: pending, key_rejected.)" Fix: "(apply_workspace_changes: the saved key works with these settings.)" |
 | rest-wrong-header-fixed | mcp | pass | connected | fixed_without_retyping | Guess: "Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example rejected this key. Check that you copied the whole key, then try again." Fix: "Saved the connection. Gauntlet's saved key works with these settings, so it is ready now." |

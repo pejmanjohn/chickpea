@@ -110,6 +110,10 @@ function keyShapedWords(text: string): string[] {
  * key the proposing message holds, or take the step its kind needs, noting
  * how the receipt already asked for a key or sign-in. `pasted` names the
  * connections whose key the proposing message holds.
+ *
+ * With `otherAgents`, the woken Agent is the Chickpea system Agent, which
+ * changes other Agents: every Agent's connections count, and each step on
+ * another Agent names it.
  */
 export async function approvalConnectionSteps(input: {
   proposal: ManagementChangeSetProposalRecord;
@@ -117,22 +121,30 @@ export async function approvalConnectionSteps(input: {
   deferredSetup: readonly ManagementDeferredSetup[];
   /** Whether the proposing message holds a key for a new API connection not in `asked`. */
   pastedKey: (asked: readonly string[]) => Promise<boolean>;
+  /** The name of another Agent the change set touched. */
+  otherAgents?: (agentId: string) => Promise<string | undefined>;
 }): Promise<{ steps: ApprovalConnectionStep[]; pasted: ReadonlySet<string> }> {
-  const { proposal, agentId } = input;
-  const changed = approvedConnectionChanges(proposal, agentId);
+  const { proposal, agentId, otherAgents } = input;
+  const ours = (owner: string) => otherAgents !== undefined || owner === agentId;
+  const changed = approvedConnectionChanges(proposal, ours);
   const pasted = new Set<string>();
   if (changed.length === 0) return { steps: [], pasted };
   // Each candidate is checked alone: the others count as asked, so only its own key is read.
   const candidates = approvedNewKeyedApiConnections(proposal)
-    .filter((connection) => connection.agentId === agentId)
+    .filter((connection) => ours(connection.agentId))
     .map(({ connectionId }) => connectionId);
   for (const connectionId of candidates) {
     if (await input.pastedKey(candidates.filter((other) => other !== connectionId))) pasted.add(connectionId);
   }
-  const steps = changed.map(({ connectionId, connector, mcp, next }): ApprovalConnectionStep => ({
+  const names = new Map<string, string>();
+  for (const owner of new Set(changed.map((change) => change.agentId))) {
+    if (owner !== agentId && otherAgents) names.set(owner, await otherAgents(owner).catch(() => undefined) ?? 'another Agent');
+  }
+  const steps = changed.map(({ agentId: owner, connectionId, connector, mcp, next }): ApprovalConnectionStep => ({
     connector,
     mcp,
     next: pasted.has(connectionId) ? { kind: 'pasted_key' } : withAsked(next, input.deferredSetup, connectionId),
+    ...(names.has(owner) ? { agent: names.get(owner)! } : {}),
   }));
   return { steps, pasted };
 }
@@ -167,11 +179,11 @@ const REACH_FIELDS = {
  */
 function approvedConnectionChanges(
   proposal: ManagementChangeSetProposalRecord,
-  agentId: string,
-): Array<{ connectionId: string; connector: string; mcp: boolean; next: ApprovalConnectionNext }> {
+  ours: (agentId: string) => boolean,
+): Array<{ agentId: string; connectionId: string; connector: string; mcp: boolean; next: ApprovalConnectionNext }> {
   if (proposal.status !== 'completed') return [];
   return proposal.operations.flatMap((operation) => {
-    if (operation.kind !== 'update_agent' || operation.agentId !== agentId) return [];
+    if (operation.kind !== 'update_agent' || !ours(operation.agentId)) return [];
     const outcome = proposal.result?.outcomes.find(({ itemId }) => itemId === operation.itemId);
     const change = proposal.preview.changes.find(({ itemId }) => itemId === operation.itemId);
     if (outcome?.disposition !== 'applied') return [];
@@ -195,7 +207,7 @@ function approvedConnectionChanges(
             : mcp && connection.authMode === 'none'
               ? { kind: 'test' }
               : { kind: 'key' };
-        return [{ connectionId: connection.id, connector: connection.displayName, mcp, next }];
+        return [{ agentId: operation.agentId, connectionId: connection.id, connector: connection.displayName, mcp, next }];
       });
     });
   });

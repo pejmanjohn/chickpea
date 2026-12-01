@@ -332,11 +332,20 @@ test('the MCP door adds a custom connection at once without typed URLs', async (
   } finally { f.close(); }
 });
 
-test('save_connection_key refuses a key without a path before anything runs', () => {
+test('save_connection_key refuses an API key without a path before anything is sent', async () => {
   const { path: _path, ...withoutPath } = SAVE;
-  const slack = v.safeParse(saveConnectionKeyValibotSchema, withoutPath);
-  assert.deepEqual(slack.success ? [] : slack.issues.map((issue) => issue.path?.map(({ key }) => key)), [['path']]);
+  // The schema takes no path for an MCP server, so the service asks an API for one.
+  assert.ok(v.safeParse(saveConnectionKeyValibotSchema, withoutPath).success);
   assert.ok(v.safeParse(saveConnectionKeyValibotSchema, SAVE).success);
+  const f = await fixture();
+  try {
+    await addKeyedConnection(f);
+    const { result, requests } = await withConnectionNetwork(hubspot(KEY), async (sent) =>
+      ({ result: await f.slack('save_connection_key', withoutPath, PASTED), requests: sent }));
+    assert.match(refusal(result).message, /^Nothing was sent: an API connection needs path, a read endpoint/);
+    assert.deepEqual(requests, []);
+    assert.equal(await f.savedKey(), undefined);
+  } finally { f.close(); }
 });
 
 test('save_connection_key refuses a key the requester did not type in this message, and sends nothing', async () => {
@@ -373,7 +382,7 @@ test('save_connection_key refuses a key from another person\'s message, a click,
   } finally { f.close(); }
 });
 
-test('save_connection_key refuses a Google sign-in and an MCP server', async () => {
+test('save_connection_key refuses a Google sign-in, and a path for an MCP server', async () => {
   const f = await fixture();
   try {
     const accounts = new ConnectionAccountService({ config: f.config, settings: f.settings });
@@ -401,7 +410,7 @@ test('save_connection_key refuses a Google sign-in and an MCP server', async () 
     assert.match(refusal(await f.slack('save_connection_key', { ...SAVE, connectionId: 'google' }, text)).message,
       /signs in with Google/);
     assert.match(refusal(await f.slack('save_connection_key', { ...SAVE, connectionId: 'example_mcp' }, text)).message,
-      /API connections only/);
+      /path applies only to API connections/);
   } finally { f.close(); }
 });
 
@@ -1067,5 +1076,39 @@ test('save_connection_key refuses an empty key, a path outside the connection, a
       assert.equal(requests.length, 0, 'no refused save sends anything');
     });
     assert.equal(await f.savedKey(), undefined);
+  } finally { f.close(); }
+});
+
+test('save_connection_key without a key checks the saved key that is not in use at a read path, and makes it ready', async () => {
+  const f = await fixture();
+  try {
+    await addKeyedConnection(f);
+    // The Add key form saved the key unused: its check at the bare prefix found nothing.
+    const pending = await f.account();
+    assert.equal(pending.policy.kind, 'api');
+    await f.config.putConnectionAccount({
+      ...pending,
+      policy: { ...pending.policy, pendingKey: { code: 'path_not_found', summary: 'Nothing at the prefix.', checkedAt: 1 } },
+    } as never, pending.revision);
+    await f.settings.setSetting(connectionAccountSecretSettingKey(pending.secretRefId), KEY);
+    const { path: _path, key: _key, ...bare } = SAVE;
+
+    const refusedWithoutPath = await withConnectionNetwork(hubspot(KEY), async (requests) =>
+      ({ result: await f.slack('save_connection_key', bare, 'check the key again'), requests }));
+    assert.match(refusal(refusedWithoutPath.result).message, /^Nothing was sent: an API connection needs path/);
+    assert.deepEqual(refusedWithoutPath.requests, []);
+
+    const { result, requests } = await withConnectionNetwork(hubspot(KEY), async (sent) =>
+      ({ result: await f.slack('save_connection_key', { ...bare, path: `${KB_PATH}/knowledge-bases` }, 'check it at the list'), requests: sent }));
+    const done = saved(result);
+    assert.equal(done.check.kind, 'ok');
+    assert.doesNotMatch(done.instruction, /rotate/, 'nothing was pasted');
+    assert.deepEqual(requests.map(({ url, headers }) => [url, headers.get('authorization')]),
+      [[`${KB_URL}/knowledge-bases`, `Bearer ${KEY}`]], 'the saved key goes only to the path inside the connection');
+    const after = await f.account();
+    assert.equal(after.lifecycle, 'ready');
+    assert.equal(await f.savedKey(), KEY);
+    assert.deepEqual(after.policy.kind === 'api' ? [after.policy.checkRequest, after.policy.pendingKey] : [],
+      [{ method: 'GET', path: `${KB_PATH}/knowledge-bases` }, undefined]);
   } finally { f.close(); }
 });
