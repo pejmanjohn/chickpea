@@ -96,10 +96,13 @@ const MAX_SUMMARY = 70;
 const MAX_PATH = 160;
 const MAX_TAG = 48;
 const MAX_URL = 300;
+/** A DNS name's limit. */
+const MAX_HOST = 253;
 /** Steps the walk may take: an operation or a parameter each. YAML aliases can share one subtree many times. */
 const MAX_WALK_STEPS = 100_000;
 const MAX_REF_DEPTH = 6;
-const HEADER_NAME = /^[A-Za-z0-9-]{1,128}$/;
+/** connect_service takes a header name up to 120 characters. */
+const HEADER_NAME = /^[A-Za-z0-9-]{1,120}$/;
 /** A path as an API names it: no whitespace, control characters, query or fragment. */
 const PLAIN_PATH = /^\/[^\s\u0000-\u001f\u007f?#]*$/;
 const AUTH_SCHEME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,20}$/;
@@ -116,7 +119,13 @@ type Json = Record<string, unknown>;
 
 /** Whether a parsed document is an OpenAPI or Swagger document. */
 export function isOpenApiDocument(document: unknown): document is Json {
-  return isRecord(document) && (typeof document.openapi === 'string' || typeof document.swagger === 'string');
+  return isRecord(document) && (version(document.openapi) !== undefined || version(document.swagger) !== undefined);
+}
+
+/** A version field's text. YAML reads an unquoted `swagger: 2.0` as a number. */
+function version(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return Number.isInteger(value) ? `${value}.0` : String(value);
+  return typeof value === 'string' ? value : undefined;
 }
 
 /**
@@ -126,10 +135,10 @@ export function isOpenApiDocument(document: unknown): document is Json {
  */
 export function digestOpenApi(document: Json, specUrl: string, inspectedUrl: string = specUrl): DigestResult {
   const walk = new Walk(document);
-  const swagger = typeof document.swagger === 'string';
+  const swagger = version(document.swagger) !== undefined;
   const info = isRecord(document.info) ? document.info : {};
   const title = line(info.title, MAX_TITLE);
-  const specVersion = line(swagger ? document.swagger : document.openapi, 20);
+  const specVersion = line(version(swagger ? document.swagger : document.openapi), 20);
   const apiVersion = line(info.version, 40);
   const declaredServers = swagger ? (typeof document.host === 'string' ? 1 : 0)
     : Array.isArray(document.servers) ? document.servers.length : 0;
@@ -298,7 +307,8 @@ function openApiServers(document: Json, specUrl: string): DigestServer[] {
   const declared = Array.isArray(document.servers) ? document.servers.filter(isRecord) : [];
   if (declared.length === 0) return [server('/', specUrl)];
   return declared.slice(0, MAX_SERVERS).map((entry) => {
-    let url = typeof entry.url === 'string' ? entry.url : '';
+    // A server with no URL is the default one, `/`; an empty URL would resolve to the document's own path.
+    let url = typeof entry.url === 'string' && entry.url.trim() ? entry.url : '/';
     const variables = isRecord(entry.variables) ? entry.variables : {};
     url = url.replace(/\{([^{}]{1,64})\}/g, (whole, name: string) => {
       const variable = variables[name];
@@ -328,6 +338,8 @@ function server(raw: string, specUrl: string): DigestServer {
   } catch {
     return { url: line(raw, MAX_URL) ?? '', host: '', basePath: '/', refused: 'It isn\'t a valid URL.' };
   }
+  // Bounded first: the host and path go out in the digest and the suggestion.
+  if (url.hostname.length > MAX_HOST) return { url: '', host: '', basePath: '/', refused: 'Its host name is too long.' };
   if (hasCredentialLikeContent(decodeSafely(url.href))) {
     // Show only what holds no part of the secret.
     const origin = hasCredentialLikeContent(url.origin) ? '' : url.origin;
@@ -336,6 +348,7 @@ function server(raw: string, specUrl: string): DigestServer {
   const shown = `${url.origin}${url.pathname}`.slice(0, MAX_URL);
   const basePath = decodeSafely(url.pathname).replace(/\/+$/, '') || '/';
   const host = url.hostname.toLowerCase();
+  if (basePath.length > MAX_PATH) return { url: url.origin, host, basePath: '/', refused: 'Its path is too long.' };
   const refuse = (refused: string): DigestServer => ({ url: shown, host, basePath, refused });
   if (/[{}]/.test(decodeSafely(url.href))) return refuse('Its URL has a variable with no default.');
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return refuse('It isn\'t a web address.');
@@ -434,7 +447,8 @@ class Walk {
           ...(summary ? { summary } : {}),
           ...(tag ? { tag } : {}),
         };
-        (method === 'GET' || method === 'HEAD' ? reads : writes).push(listed);
+        const list = method === 'GET' || method === 'HEAD' ? reads : writes;
+        if (list.length < MAX_OPERATIONS) list.push(listed);
         if (method === 'GET' && !path.includes('{')) {
           const parameters = [...shared, ...(Array.isArray(operation.parameters) ? operation.parameters : [])];
           const security = operation.security ?? globalSecurity;

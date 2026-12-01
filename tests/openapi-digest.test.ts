@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { digestOpenApi, MAX_DIGEST_BYTES } from '../src/connections/openapi-digest.ts';
+import { digestOpenApi, isOpenApiDocument, MAX_DIGEST_BYTES } from '../src/connections/openapi-digest.ts';
 
 /**
  * The OpenAPI digest on documents built here: its bounds, the scheme and
@@ -139,6 +139,43 @@ test('servers: no servers means the document\'s own host; a port, a missing vari
   assert.deepEqual(digest.serverUrls[5], { url: 'https://api.digest.example', host: 'api.digest.example', basePath: '/', refused: 'Its path isn\'t a plain path.' });
   assert.deepEqual(suggested?.custom.hosts, ['docs.digest.example'], 'the first server Chickpea would use');
   assert.ok(!JSON.stringify(digest).includes(TOKEN));
+});
+
+// Defect caught: a megabyte of server path or host carried into the digest and the suggestion, past the size bound.
+test('servers: a path or host too long to name is refused, so the result stays bounded', () => {
+  const { digest, suggested, problems } = digestOpenApi(spec({
+    servers: [
+      { url: `https://api.digest.example/${'seg/'.repeat(50_000)}` },
+      { url: `https://{tenant}.digest.example/${'seg/'.repeat(50_000)}` },
+      { url: `https://${'a.'.repeat(200)}digest.example/v1` },
+    ],
+  }), SPEC_URL);
+  assert.deepEqual(digest.serverUrls.map(({ refused }) => refused), ['Its path is too long.', 'Its path is too long.', 'Its host name is too long.']);
+  assert.equal(suggested, undefined);
+  assert.equal(problems[0]?.code, 'blocked_url');
+  assert.ok(JSON.stringify({ digest, problems }).length <= MAX_DIGEST_BYTES);
+});
+
+// Defect caught: a server entry with no URL suggested as the spec file's own path, a prefix no call is under.
+test('servers: an entry with an empty or missing URL is the default server at the document\'s host', () => {
+  for (const entry of [{ url: '' }, { description: 'default' }]) {
+    const { digest, suggested } = digestOpenApi(spec({ servers: [entry] }), SPEC_URL);
+    assert.deepEqual(digest.serverUrls, [{ url: 'https://docs.digest.example/', host: 'docs.digest.example', basePath: '/' }]);
+    assert.deepEqual(suggested?.custom.pathPrefixes, []);
+    assert.equal(suggested?.checkPath, '/me');
+  }
+});
+
+// Defect caught: a YAML spec with an unquoted `swagger: 2.0`, which parses as a number, taken for something other than a spec.
+test('a version YAML read as a number still marks the document', () => {
+  const document = { swagger: 2, info: { title: 'Old API' }, host: 'api.digest.example', basePath: '/v2', schemes: ['https'], paths: { '/me': { get: {} } } };
+  assert.equal(isOpenApiDocument(document), true);
+  assert.equal(isOpenApiDocument({ openapi: 3.1, paths: {} }), true);
+  assert.equal(isOpenApiDocument({ openapi: true }), false);
+  const { digest, evidence } = digestOpenApi(document, SPEC_URL);
+  assert.equal(digest.specVersion, '2.0');
+  assert.match(evidence[0]!, /a Swagger 2\.0 document/);
+  assert.deepEqual(digest.serverUrls, [{ url: 'https://api.digest.example/v2', host: 'api.digest.example', basePath: '/v2' }]);
 });
 
 test('third-party text: one bounded line each, and nothing that looks like a credential', () => {
