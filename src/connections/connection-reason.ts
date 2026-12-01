@@ -1,6 +1,7 @@
 import {
   classifyMcpError,
   mcpDiscoveryEvidence,
+  mcpTransportStatus,
   type McpHttpAnswer,
 } from '../config/mcp-errors.ts';
 import { McpOAuthError } from '../config/mcp-oauth.ts';
@@ -324,11 +325,11 @@ function discoveryFailed(names: Names, evidence: ConnectionReasonEvidence): Conn
 /**
  * The HTTP status an MCP transport error carries: the Streamable HTTP and SSE
  * errors' `code`, or the SSE transport's failed POST, which names it only in
- * its message.
+ * its message. A JSON-RPC error's code is never one (mcpTransportStatus).
  */
 function httpStatusOf(error: unknown): number | undefined {
-  const code = (error as { code?: unknown } | null | undefined)?.code;
-  if (typeof code === 'number' && code >= 100 && code <= 599) return code;
+  const status = mcpTransportStatus(error);
+  if (status !== undefined) return status;
   const posted = /Error POSTing to endpoint \(HTTP (\d{3})\):/.exec(error instanceof Error ? error.message : '')?.[1];
   return posted === undefined ? undefined : Number(posted);
 }

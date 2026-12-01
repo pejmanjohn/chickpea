@@ -98,7 +98,8 @@ test('a client holding get_agent\'s listing from before it gained tools accepts 
   // As this release lists every output: that contract, with no field refused.
   const result = await call(openOutputSchema(asServed));
   const [linear] = (result.structuredContent as { connections: Array<Record<string, unknown>> }).connections;
-  assert.deepEqual(linear?.tools, { allowedTools: ['list_issues', 'save_issue'] }, 'the result carries the field the listing does not name');
+  assert.deepEqual(linear?.tools, { allowedTools: ['list_issues', 'save_issue'], readTools: ['list_issues'], serverReadTools: ['list_issues'] },
+    'the result carries fields the listing does not name');
   // As it was served then: what a client that kept it hits until it lists the tools again.
   await assert.rejects(call(asServed), /does not match the tool's output schema/);
   // This release's own listing, which the client keeps for later results.

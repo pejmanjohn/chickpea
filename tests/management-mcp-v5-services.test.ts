@@ -142,7 +142,7 @@ test('an MCP preset says its tools come after connecting, and how practice gets 
   assert.equal(linear.capabilities, undefined);
   // update_connection marks a catalog MCP service's reads once it is connected, and get_agent lists the tools to mark.
   assert.equal(linear.practice, 'needs_read_marks');
-  assert.match(linear.nextStep, /get_agent lists its tools under tools, and a practice run leaves it out until update_connection marks the ones that only read with readTools\. Mark only the tools the person confirms only read\.$/);
+  assert.match(linear.nextStep, /get_agent lists its tools under tools\. A practice run uses the ones its server says only read, and any update_connection marks with readTools\. Mark only the tools the person confirms only read\.$/);
   assert.doesNotMatch(linear.nextStep, /Admin|in Slack/);
   assert.equal(service(await call('get_service', { service: 'stripe' })).signIn, 'key');
   assertNoInternals(JSON.stringify(linear), f);
