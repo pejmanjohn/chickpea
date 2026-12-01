@@ -4,6 +4,7 @@ import { AGENT_ID_PATTERN, CHICKPEA_AGENT_ID } from '../../config/agent-id.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
 import { mcpToolDeclaredRead } from '../../config/mcp-tool-policy.ts';
 import { resolveConnectorCatalogPreset } from '../../config/presets.ts';
+import { keySendingOf } from '../../connections/key-sending.ts';
 import type { PlatformEnv } from '../../config/state-backend.ts';
 import type { GithubConnection } from '../../config/github-app.ts';
 import type { CustomAgentConfig, McpConnectionConfig, RepositoryGrant } from '../../config/types.ts';
@@ -338,6 +339,7 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
           headerName: api.headerName,
           ...(api.guide ? { guide: api.guide } : {}),
           headerValuePrefix: api.headerValuePrefix ?? '',
+          ...(keySendingOf(api).kind === 'basic' ? { keyFormat: 'basic' as const } : {}),
         },
       }),
     })),

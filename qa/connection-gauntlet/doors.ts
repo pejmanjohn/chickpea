@@ -210,6 +210,7 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
   }
 
   const { auth } = scenario;
+  if (auth.kind === 'basic') return slackBasicForm(f, scenario, auth);
   let headerName = 'Authorization';
   let headerValuePrefix = 'Bearer ';
   let key: string;
@@ -218,7 +219,6 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
     case 'bearer': key = auth.key; break;
     case 'header': headerName = auth.header; headerValuePrefix = ''; key = auth.key; break;
     case 'basic_key': headerValuePrefix = 'Basic '; key = auth.key; authShape = 'basic_username'; break;
-    case 'basic': return unsupported('Slack takes one key: basic_username refuses a key with a colon and points to request_setup (src/management/service.ts), whose form saves the typed value as is, so the person would have to base64-encode user:pass.');
     case 'query': return unsupported('A key in a query string is refused: path prefixes take no query, and egress sends keys in headers only.');
     case 'headers': return unsupported('An API connection has one headerName.');
     case 'client_credentials': return unsupported('No OAuth client-credentials grant for REST.');
@@ -253,6 +253,35 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
   }
   const { code, message: refusal } = (saved as { error: { code: string; message: string } }).error;
   return { outcome: 'refused', code: refusalCheck(refusal) ?? code, sentence: refusal };
+}
+
+/**
+ * A username and password can't be pasted in chat (save_connection_key
+ * refuses a colon), so the Agent adds the connection with "Basic " and asks
+ * for them with request_setup, as the Slack guidance says. The person types
+ * them in the Add key form's two fields.
+ */
+async function slackBasicForm(
+  f: DoorFixture,
+  scenario: ApiScenario,
+  auth: { username: string; password: string },
+): Promise<Cell> {
+  const connection: ManagementApiConnection = {
+    id: CONNECTION_ID,
+    displayName: NAME,
+    allowedHosts: [TARGET_HOST],
+    pathPrefixes: [scenario.prefix],
+    headerName: 'Authorization',
+    headerValuePrefix: 'Basic ',
+    allowedMethods: scenario.methods,
+    enabled: true,
+    authMode: 'credential',
+  };
+  const added = await slackApply(f, { apiConnections: [connection] }, `connect the ${NAME} API at ${TARGET_ORIGIN}${scenario.prefix}; it takes my username and password`);
+  if (added) return added;
+  const setup = await slackRequestSetup(f, { kind: 'api_connection', agentId: AGENT_ID, connectionId: CONNECTION_ID, path: scenario.checkPath });
+  if ('outcome' in setup) return setup;
+  return fromSlackForm(await f.slackFormKey(setup.setupOperationId, { username: auth.username, password: auth.password }));
 }
 
 /** Adds the connection from Slack; approves the card if one is held. Returns a cell only when it stops there. */
@@ -344,18 +373,19 @@ async function mcpDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext):
   const custom: Record<string, unknown> = {
     kind: 'api', name: NAME, hosts: [TARGET_HOST], pathPrefixes: [scenario.prefix], methods: scenario.methods,
   };
-  let credential: string;
+  let fields: Record<string, string>;
   switch (auth.kind) {
-    case 'bearer': credential = auth.key; break;
-    case 'header': custom.headerName = auth.header; credential = auth.key; break;
-    case 'basic_key': custom.headerValuePrefix = 'Basic '; credential = auth.key; break;
-    case 'basic': return unsupported('connect_service takes one key: the person would have to base64-encode user:pass themselves, with headerValuePrefix "Basic ".');
+    case 'bearer': fields = { credential: auth.key }; break;
+    case 'header': custom.headerName = auth.header; fields = { credential: auth.key }; break;
+    // Next's keyFormat basic: the setup page asks for a username and a password, and the key goes in the username.
+    case 'basic_key': custom.keyFormat = 'basic'; fields = { username: auth.key, password: '' }; break;
+    case 'basic': custom.keyFormat = 'basic'; fields = { username: auth.username, password: auth.password }; break;
     case 'query': return unsupported('connect_service sends a key only in a header (src/management/mcp-v5/schemas.ts).');
     case 'headers': return unsupported('connect_service takes one headerName.');
     case 'client_credentials': return unsupported('connect_service has no OAuth for a custom API.');
     case 'authorization_code': return unsupported('connect_service has no OAuth for a custom API.');
   }
-  return connectAtMcpDoor(f, { custom, checkPath: scenario.checkPath }, async () => ({ credential }));
+  return connectAtMcpDoor(f, { custom, checkPath: scenario.checkPath }, async () => fields);
 }
 
 async function compatAtMcpDoor(scenario: CompatScenario, { f }: DoorContext): Promise<Cell> {
@@ -449,7 +479,10 @@ async function inspectAt(door: Door, scenario: InspectScenario, { f }: DoorConte
       operationsTotal?: number;
       securitySchemes?: Array<{ name: string; supported: boolean; reason: string }>;
     };
-    suggested?: { custom: { hosts?: string[]; pathPrefixes?: string[]; methods?: string[]; headerName?: string }; checkPath?: string };
+    suggested?: {
+      custom: { hosts?: string[]; pathPrefixes?: string[]; methods?: string[]; headerName?: string; headerValuePrefix?: string; keyFormat?: string };
+      checkPath?: string;
+    };
     problems: Array<{ code: string; summary: string }>;
   };
   // An OpenAPI digest's code also names its first problem: `openapi/key`, `docs/openapi/key`, `openapi/unknown/inconclusive`.
@@ -459,12 +492,16 @@ async function inspectAt(door: Door, scenario: InspectScenario, { f }: DoorConte
     : spec ? [kind, kind === 'docs' ? 'openapi' : undefined, auth.plan, problems[0]?.code].filter(Boolean).join('/')
     : kind === 'api' || kind === 'unknown' ? `${kind}/${auth.plan}` : kind;
   const custom = suggested?.custom;
+  // The MCP door suggests keyFormat basic; the Slack door, the header and prefix it stands for.
+  const basic = custom?.keyFormat === 'basic' || custom?.headerValuePrefix === 'Basic ';
+  const sends = basic ? 'Basic' : custom?.headerName ?? 'no key header';
   const detail = mcp?.toolsTotal !== undefined ? `${mcp.toolsTotal} tools listed without a key.`
     : openapi ? [
       `${openapi.title ?? 'Untitled'}, ${count(openapi.servers, 'server')}, ${count(openapi.operationsTotal ?? 0, 'operation')}.`,
       ...(openapi.securitySchemes ?? []).filter(({ supported }) => !supported).map(({ name, reason }) => `${name}: ${reason}`),
-      custom?.hosts ? `Suggests ${custom.methods?.join(' and ')} at ${custom.hosts[0]}${custom.pathPrefixes?.[0] ?? ''} with ${custom.headerName ?? 'no key header'}${suggested?.checkPath ? `, check ${suggested.checkPath}` : ''}.` : 'Suggests no connection.',
-    ].join(' ') : '';
+      custom?.hosts ? `Suggests ${custom.methods?.join(' and ')} at ${custom.hosts[0]}${custom.pathPrefixes?.[0] ?? ''} with ${sends}${suggested?.checkPath ? `, check ${suggested.checkPath}` : ''}.` : 'Suggests no connection.',
+    ].join(' ')
+    : basic ? 'Suggests Basic.' : '';
   const said = spec || kind === 'mcp' ? problems.map(({ summary }) => summary).join(' ') : '';
   return { outcome: 'inspected', code, sentence: `(inspect_connection: ${code}.${detail ? ` ${detail}` : ''}${said ? ` ${said}` : ''})` };
 }

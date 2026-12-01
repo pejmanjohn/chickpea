@@ -471,9 +471,30 @@ test('a docs page whose spec is at a well-known path is found there', async () =
   assert.equal(result.kind, 'docs');
   assert.equal(result.openapi?.specUrl, 'https://developers.inspect.example/openapi.yaml');
   assert.deepEqual(result.openapi!.serverUrls, [{ url: 'https://api.inspect.example/v2', host: 'api.inspect.example', basePath: '/v2' }]);
-  assert.equal(result.suggested, undefined, 'HTTP Basic only: nothing the setup page could save');
-  assert.match(result.openapi!.securitySchemes![0]!.reason, /authShape basic_username/);
-  assert.match(result.auth.evidence.join(' '), /None of its security schemes is one Chickpea supports yet/);
+  // HTTP Basic: the setup page and Slack's form ask for a username and a password, and Chickpea encodes them.
+  assert.deepEqual(result.suggested, {
+    custom: {
+      kind: 'api', name: 'Developers API', hosts: ['api.inspect.example'], pathPrefixes: ['/v2'], methods: ['GET', 'HEAD'],
+      headerName: 'Authorization', headerValuePrefix: 'Basic ',
+    },
+    checkPath: '/v2/projects',
+  });
+  assert.match(result.openapi!.securitySchemes![0]!.reason, /asks? the person for a username and a password or token, and Chickpea encodes them/);
+});
+
+// Defect caught: an API whose 401 asks for HTTP Basic suggested a Bearer key, which the person's username and password can't be.
+test('an API that answers 401 with a Basic challenge is suggested with Basic; any other challenge is not', async () => {
+  const challenged = (challenge: string) => scripted('https://basic.inspect.example/v1/me', (request) =>
+    request.method === 'GET' && request.headers.get('accept') !== 'text/event-stream'
+      ? Response.json({ error: 'unauthorized' }, { status: 401, headers: { 'www-authenticate': challenge } })
+      : new Response('no', { status: 404 }));
+  const basic = await challenged('Basic realm="api"');
+  assert.equal(basic.kind, 'api');
+  assert.deepEqual(basic.suggested?.custom, {
+    kind: 'api', name: 'basic.inspect.example', hosts: ['basic.inspect.example'], headerName: 'Authorization', headerValuePrefix: 'Basic ',
+  });
+  const bearer = await challenged('Bearer realm="api"');
+  assert.deepEqual(bearer.suggested?.custom, { kind: 'api', name: 'basic.inspect.example', hosts: ['basic.inspect.example'] });
 });
 
 test('an unreachable host: one problem, and Chickpea stops after the first request', async () => {

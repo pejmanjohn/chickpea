@@ -10,6 +10,7 @@ import type {
   ResolvedAssignment,
 } from '../config/types.ts';
 import { connectionUrlPrefixes, type ConnectionCheckOptions } from '../connections/connection-check.ts';
+import { keyFieldsOf, keySendingOf } from '../connections/key-sending.ts';
 import { connectionSetupBinding, setupConnectionTarget } from '../management/agent-connections.ts';
 import type { SetupWakeRequest } from '../management/receipts.ts';
 import type { ManagementStore } from '../management/store.ts';
@@ -119,11 +120,23 @@ export function keyTargetOf(
   // The link's own binding, which may be one from before destination bindings: setupConnectionTarget found it holds.
   const binding = setup.target.credentialBinding ?? connectionSetupBinding(entry);
   if (policy.kind === 'api') {
-    return { binding, valuePrefix: policy.headerValuePrefix ?? '', ownerKind, destinations: connectionUrlPrefixes(policy) };
+    return {
+      binding,
+      valuePrefix: policy.headerValuePrefix ?? '',
+      ownerKind,
+      destinations: connectionUrlPrefixes(policy),
+      ...(keySendingOf(policy).kind === 'basic' ? { basic: keyFieldsOf(policy) } : {}),
+    };
   }
   if (policy.kind !== 'mcp') return undefined;
   const server = serverUrlWithoutQuery(policy.url);
-  return server ? { binding, valuePrefix: policy.credentialValuePrefix ?? '', ownerKind, destinations: [server] } : undefined;
+  return server ? {
+    binding,
+    valuePrefix: policy.credentialValuePrefix ?? '',
+    ownerKind,
+    destinations: [server],
+    ...(keySendingOf(policy).kind === 'basic' ? { basic: keyFieldsOf(policy) } : {}),
+  } : undefined;
 }
 
 /** A server URL's query can carry a token, so only its origin and path are ever shown or stored. */

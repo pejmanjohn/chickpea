@@ -28,6 +28,7 @@ import { createWorkspaceManagementMcpServer } from '../../src/management/mcp.ts'
 import { checkSavedKey } from '../../src/management/saved-key-check.ts';
 import { createManagementSetupRoutes } from '../../src/management/setup-routes.ts';
 import { executeHostSlackManagementApproval } from '../../src/management/slack-approval.ts';
+import type { BasicFields } from '../../src/connections/key-sending.ts';
 import { saveSlackFormKey, type SlackFormKeyOutcome } from '../../src/management/slack-key-save.ts';
 import { invokeSlackWorkspaceManagementTool, type SlackManagementSignal } from '../../src/management/slack-tools.ts';
 import type { WorkspaceManagementToolArguments, WorkspaceManagementToolName, WorkspaceManagementToolResult } from '../../src/management/tool-adapter.ts';
@@ -237,7 +238,7 @@ export async function createDoorFixture(suffix: string) {
   };
 
   /** The owner enters a key in Slack's Add key form for a setup. */
-  const slackFormKey = async (setupOperationId: string, key: string): Promise<SlackFormKeyOutcome> => {
+  const slackFormKey = async (setupOperationId: string, key: string | BasicFields): Promise<SlackFormKeyOutcome> => {
     const setup = await f.management.getSetup(setupOperationId);
     return saveSlackFormKey({
       setupOperationId,
