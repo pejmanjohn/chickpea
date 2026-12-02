@@ -32,7 +32,11 @@ export async function checkCustomSignIn(
   const url = connectionCheckUrl(policy, apiCheckRequest(policy, '', input.path).path) ?? '';
   let token: string;
   try {
-    token = await custom.resolveCustomApiAccessToken({ account: current }, { settings: input.settings });
+    token = await custom.resolveCustomApiAccessToken({ account: current }, {
+      settings: input.settings,
+      // A check that runs as on Workers sends through the platform fetch, as its read does.
+      ...(input.connectionCheck?.cloudflare ? { fetchFn: (request, init) => globalThis.fetch(request, init) } : {}),
+    });
   } catch (error) {
     if (!(error instanceof custom.CustomApiTokenError)) throw error;
     const reason = reasons.customTokenFailureReason(error, account.label);
@@ -48,7 +52,8 @@ export async function checkCustomSignIn(
       allowedHosts: policy.allowedHosts,
       pathPrefixes: policy.pathPrefixes,
       headerName: policy.headerName,
-      ...(policy.headerValuePrefix !== undefined ? { headerValuePrefix: policy.headerValuePrefix } : {}),
+      // As a turn sends it (connections/connection-token.ts): "Bearer " when the connection names no prefix.
+      headerValuePrefix: policy.headerValuePrefix || 'Bearer ',
       allowedMethods: policy.allowedMethods,
       ...(policy.checkRequest ? { checkRequest: policy.checkRequest } : {}),
     },

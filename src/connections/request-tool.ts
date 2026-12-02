@@ -270,9 +270,14 @@ export function createConnectionRequestTool(options: ConnectionRequestToolOption
       } catch (error) {
         // A connection whose token Chickpea gets (connections/connection-token.ts) had none to send: nothing was sent.
         if (error instanceof Error && error.name === 'CustomApiTokenError') {
-          const { customTokenFailureReason } = await import('./connection-reason.ts');
-          const found = customTokenFailureReason(error as unknown as Parameters<typeof customTokenFailureReason>[0], connection.displayName);
-          return refuse('token_unavailable', `Nothing was sent: Chickpea couldn't get a token for ${connection.displayName}. ${found.summary} ${found.nextStep}`);
+          const [{ CustomApiTokenError }, { customTokenFailureReason }] = await Promise.all([
+            import('../config/api-oauth-custom.ts'),
+            import('./connection-reason.ts'),
+          ]);
+          if (error instanceof CustomApiTokenError) {
+            const found = customTokenFailureReason(error, connection.displayName);
+            return refuse('token_unavailable', `Nothing was sent: Chickpea couldn't get a token for ${connection.displayName}. ${found.summary} ${found.nextStep}`);
+          }
         }
         const reason = connectionFetchFailureReason(error);
         if (reason === 'method_not_allowed') {

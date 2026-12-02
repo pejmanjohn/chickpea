@@ -243,6 +243,20 @@ test('invalid_client forgets the secret and unauthorized_client keeps it, on the
   }
 });
 
+// Defect caught (U8-2 reviews): a gateway's 401 with no OAuth error deleted a working secret.
+test('a 401 that names no OAuth error turns the connection off and keeps the secret', async () => {
+  const settings = await settingsWith({ [CLIENT_KEY]: CLIENT_RAW, [TOKENS_KEY]: JSON.stringify(bundle()) });
+  const refused: string[] = [];
+  await assert.rejects(resolveCustomApiAccessToken({
+    account: async () => account(),
+    onAppRefused: async (_account, failure) => { refused.push(failure); },
+  }, { settings, fetchFn: tokenEndpoint(() => new Response('<html>401</html>', { status: 401 })).fetchFn, now: () => 1_000_000 + 3_600_000 }),
+  (error) => error instanceof CustomApiTokenError && error.failure === 'client_rejected' && error.evidence.error === undefined);
+  assert.deepEqual(refused, ['client_rejected']);
+  assert.equal(parseCustomApiOAuthClient((await settings.getSetting(CLIENT_KEY))!)?.clientInformation.client_secret, 'synthetic-client-secret');
+  settings.close();
+});
+
 test('a 5xx at the token endpoint never demotes or forgets anything', async () => {
   const settings = await settingsWith({ [CLIENT_KEY]: CLIENT_RAW, [TOKENS_KEY]: JSON.stringify(bundle()) });
   const refused: string[] = [];

@@ -311,6 +311,11 @@ function apiChanged(entry: ApiEntry, changes: CustomChanges): ApiEntry {
   if (signsIn && keyed.length > 0) {
     fail('invalid_input', `${entry.displayName} gets a token from its OAuth server and sends it in Authorization after "Bearer ", so it has no ${keyed.join(' or ')} to change.`);
   }
+  if (!signsInWithOwnServer(entry) && oauthGrant !== undefined && oauthIssuer === undefined && oauthTokenUrl === undefined) {
+    fail('invalid_input', 'oauthGrant needs oauthIssuer or oauthTokenUrl: where the app gets its token.', {
+      nextStep: 'Send the token URL from the service\'s docs as oauthTokenUrl, or its issuer as oauthIssuer, beside oauthGrant.',
+    });
+  }
   if (signInServerNamed(server) && oauthIssuer === undefined && oauthTokenUrl === undefined) {
     fail('invalid_input', 'Send the whole OAuth server: oauthIssuer or oauthTokenUrl, with oauthAudience and oauthResource when it needs them.', {
       nextStep: 'The fields left out are removed, so name the issuer or token URL again beside the change.',

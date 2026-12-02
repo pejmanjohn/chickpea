@@ -14,7 +14,7 @@ import type { ConnectionFetchResult, ConnectorToken } from '../config/egress.ts'
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { ConfigStore } from '../config/store.ts';
 import type { ApiConnectionConfig, ConnectionAccount } from '../config/types.ts';
-import { isActiveConnectionActor, resolveEffectiveConnectionAccounts } from './runtime.ts';
+import { resolveEffectiveConnectionAccounts } from './runtime.ts';
 import { attentionNow, markConnectionAccountNeedsAttention } from './store.ts';
 import { CREDENTIAL_REPLACEMENT } from '../security/content-validation.ts';
 import { cleanedError } from './query-key.ts';
@@ -74,7 +74,9 @@ async function currentToken(token: ConnectorToken, clean: (text: string) => stri
   try {
     return await token.current();
   } catch (error) {
-    throw cleanedError(error, clean);
+    // A token request's own error holds no token (config/api-oauth-custom.ts), and its failure and evidence say
+    // what to do next, so it goes on whole.
+    throw error instanceof Error && error.name === 'CustomApiTokenError' ? error : cleanedError(error, clean);
   }
 }
 
@@ -146,15 +148,24 @@ export function turnClientCredentialsToken(input: {
   settings: SettingsStore;
   workspaceId: string;
   actorMembershipId: string;
-  identity: Parameters<typeof isActiveConnectionActor>[0]['identity'];
+  /**
+   * Whether the connection is still the one the turn mounted, for this actor
+   * (the route's own authority check). Read before a stored token is used and
+   * after a mint, so a token is never placed on a request whose destination an
+   * edit moved while the token waited on a renewal.
+   */
+  mounted: () => Promise<boolean>;
+  /** Test seam; production asks the token endpoint through the guarded fetch on the running target. */
+  fetchFn?: typeof fetch;
 }): ConnectorToken {
-  const { agentId, connection, config, workspaceId, actorMembershipId, identity } = input;
+  const { agentId, connection, config, workspaceId, actorMembershipId } = input;
   return clientCredentialsToken({
     header: connection.headerName,
-    prefix: connection.headerValuePrefix ?? 'Bearer ',
+    prefix: signInTokenPrefix(connection),
     settings: input.settings,
+    ...(input.fetchFn ? { fetchFn: input.fetchFn } : {}),
     account: async () => {
-      if (!(await isActiveConnectionActor({ identity, workspaceId, actorMembershipId }))) return undefined;
+      if (!(await input.mounted())) return undefined;
       return (await resolveEffectiveConnectionAccounts({ config, workspaceId, agentId, actorMembershipId }))
         .find(({ account }) => account.id === connection.id)?.account;
     },
@@ -162,4 +173,9 @@ export function turnClientCredentialsToken(input: {
       await markConnectionAccountNeedsAttention(config, account, attentionNow('oauth_client_rejected'));
     },
   });
+}
+
+/** The text before a custom sign-in's token: its prefix, or "Bearer " when it names none, the only kind it sends. */
+export function signInTokenPrefix(policy: { headerValuePrefix?: string | undefined }): string {
+  return policy.headerValuePrefix || 'Bearer ';
 }

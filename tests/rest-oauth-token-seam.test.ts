@@ -13,6 +13,7 @@ import {
 import {
   clientCredentialsClient,
   customApiOAuthClientRaw,
+  CustomApiTokenError,
   oauthClientBinding,
 } from '../src/config/api-oauth-custom.ts';
 import { apiOAuthSettingKeys, connectionAccountOAuthRef } from '../src/config/api-oauth.ts';
@@ -241,8 +242,27 @@ test('concurrent requests through the turn\'s token share one renewal at expiry,
     // An edit rotates the attempt: the stored token is from another attempt now, and the account is pending.
     account = { ...account, lifecycle: 'pending', revision: 4, policy: { ...account.policy, oauthAttemptId: '5e0a4b3c-1d6f-4a9b-8c8e-3f4a5b6c7d8e' } as ConnectionAccount['policy'] };
     const before = sent.length;
-    await assert.rejects(fetch(`https://${HOST}/v1/me`), { name: 'CustomApiTokenError' });
+    await assert.rejects(fetch(`https://${HOST}/v1/me`),
+      (error) => error instanceof CustomApiTokenError && error.failure === 'not_usable', 'the token\'s own error, whole');
     assert.equal(sent.length, before, 'nothing was sent, and no token was minted');
   });
   settings.close();
+});
+
+// Defect caught (U8-2 review 1): a token request's error reached connection_request rebuilt without its failure, and
+// the tool threw instead of telling the Agent why nothing was sent.
+test('a token the service won\'t give tells the Agent why, and nothing is sent', async () => {
+  const refused: ConnectorToken = {
+    header: 'Authorization', prefix: 'Bearer ', sent: [],
+    async current() {
+      throw new CustomApiTokenError('client_rejected', { host: 'auth.parcels-id.example.net', status: 401, error: 'invalid_client' });
+    },
+  };
+  await withStubbedNetwork(() => Response.json({ ok: true }), async (sent) => {
+    const output = await requestTool(refused)({ url: `https://${HOST}/v1/me` });
+    assert.equal(output.ok, false, JSON.stringify(output));
+    assert.equal(output.reason, 'token_unavailable');
+    assert.match(output.message, /^Nothing was sent: Chickpea couldn't get a token for Parcels\. The service refused Parcels's OAuth app\./);
+    assert.deepEqual(sent, []);
+  });
 });

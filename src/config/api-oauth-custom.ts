@@ -415,8 +415,10 @@ function tokenErrorFor(response: Response, answer: Record<string, unknown> | und
     });
   }
   const error = typeof answer?.error === 'string' && OAUTH_ERROR_CODE.test(answer.error) ? answer.error : undefined;
+  // A 401 that names no OAuth error, such as a gateway's, refuses the app too; only invalid_client says the secret is
+  // wrong, which is what forgets it (refuseApp).
   if (error === 'invalid_client' || (error === undefined && status === 401)) {
-    return new CustomApiTokenError('client_rejected', { host, status, error: 'invalid_client' });
+    return new CustomApiTokenError('client_rejected', { host, status, ...(error ? { error } : {}) });
   }
   if (error === 'unauthorized_client') return new CustomApiTokenError('grant_refused', { host, status, error });
   return new CustomApiTokenError('request_refused', { host, status, ...(error ? { error } : {}) });
@@ -521,12 +523,12 @@ export async function clientCredentialsTokenEndpoint(
     throw new CustomApiTokenError('unavailable', host ? { host } : {});
   }
   const tokenEndpoint = metadata?.token_endpoint;
-  if (!metadata || !sameIssuer(metadata.issuer, issuer) || typeof tokenEndpoint !== 'string' ||
-      tokenEndpoint.length > MAX_OAUTH_URL_LENGTH || !validateMcpUrl(tokenEndpoint).ok || !tokenEndpoint.startsWith('https://')) {
+  const validated = typeof tokenEndpoint === 'string' && tokenEndpoint.length <= MAX_OAUTH_URL_LENGTH &&
+    tokenEndpoint.startsWith('https://') ? validateMcpUrl(tokenEndpoint) : undefined;
+  if (!metadata || !sameIssuer(metadata.issuer, issuer) || !validated?.ok) {
     throw new CustomApiTokenError('unavailable', { ...(host ? { host } : {}), error: 'invalid_metadata' });
   }
-  const validated = validateMcpUrl(tokenEndpoint);
-  return { tokenEndpoint: validated.ok ? validated.url : tokenEndpoint, issuer };
+  return { tokenEndpoint: validated.url, issuer };
 }
 
 /** Whether `client` was entered for this token endpoint and this connection's issuer: the page showed both. */
@@ -739,7 +741,7 @@ async function mintAndStore<Account extends CustomSignInAccount>(
   } catch (error) {
     if (error instanceof CustomApiTokenError && input.onAppRefused &&
         (error.failure === 'client_rejected' || error.failure === 'grant_refused')) {
-      await refuseApp(account, stored, error.failure, input.onAppRefused, dependencies.settings);
+      await refuseApp(account, stored, error.failure, error.evidence.error === 'invalid_client', input.onAppRefused, dependencies.settings);
     }
     throw error;
   }
@@ -772,19 +774,21 @@ async function mintAndStore<Account extends CustomSignInAccount>(
 }
 
 /**
- * A terminal refusal from the token endpoint on the runtime path. Only
- * `invalid_client` says the secret is wrong, so only it forgets the secret,
- * keeping the client ID for the page that asks for the secret again.
+ * A terminal refusal from the token endpoint on the runtime path. Only an
+ * answer that names `invalid_client` says the secret is wrong, so only it
+ * forgets the secret, keeping the client ID for the page that asks for the
+ * secret again (D2 N18). A bare 401 turns the connection off and keeps it.
  */
 async function refuseApp<Account extends CustomSignInAccount>(
   account: Account,
   stored: StoredCustomClient,
   failure: 'client_rejected' | 'grant_refused',
+  forget: boolean,
   onAppRefused: NonNullable<ResolveCustomTokenInput<Account>['onAppRefused']>,
   settings: SettingsStore,
 ): Promise<void> {
   const keys = customOAuthKeys(account.id);
-  const forgotten = failure !== 'client_rejected' || await settings.applySettingsPatch({
+  const forgotten = !forget || await settings.applySettingsPatch({
     expected: { key: keys.client, value: stored.raw },
     set: [{
       key: keys.client,

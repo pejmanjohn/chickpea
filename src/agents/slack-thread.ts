@@ -696,7 +696,9 @@ export async function resolveApiConnectionsForTurn(
             return undefined;
           }
           token = (await import('../connections/connection-token.ts')).turnClientCredentialsToken({
-            agentId, connection, ...accountContext, identity: identity!, settings: accountContext.settings ?? getSettingsStore(env),
+            agentId, connection, ...accountContext, settings: accountContext.settings ?? getSettingsStore(env),
+            // The route's authority check, assigned below before any request runs.
+            mounted: async () => authorize !== undefined && await authorize(),
           });
         } else if (connection.authMode === 'oauth') {
           if (

@@ -3340,6 +3340,7 @@ const KEY_FORM_ACTIONS: ReadonlySet<ManagementSetupRecord['action']> = new Set([
   'provider_credential',
   'api_credential',
   'mcp_credentials',
+  'api_oauth_custom',
 ]);
 
 /** Whether what the setup writes changed since the link was made; a failed read counts as unchanged. */
@@ -3897,15 +3898,25 @@ async function setupClientCredentialsPage(
 /** Second-level labels under which a two-letter country code registers names, as example.co.uk does. */
 const COUNTRY_SECOND_LEVELS = new Set(['ac', 'co', 'com', 'edu', 'gov', 'go', 'ne', 'net', 'or', 'org']);
 
+/** Domains whose subdomains belong to different customers: each host under one is its own domain. */
+const SHARED_HOSTING = new Set([
+  'amazonaws.com', 'appspot.com', 'azure-api.net', 'azurewebsites.net', 'cloudfront.net', 'cloudfunctions.net',
+  'firebaseapp.com', 'fly.dev', 'github.io', 'herokuapp.com', 'netlify.app', 'ngrok-free.app', 'ngrok.io',
+  'onrender.com', 'pages.dev', 'run.app', 'vercel.app', 'web.app', 'windows.net', 'workers.dev',
+]);
+
 /**
  * Whether two hosts share a registrable domain, read without a public
  * suffix list: the last two labels, or three under a country code's usual
- * second level. When unsure it answers false, so the page warns.
+ * second level. A host on a shared hosting domain is its own domain, so two
+ * customers there never read as one service.
  */
 function sameRegistrableDomain(left: string, right: string): boolean {
   const registrable = (host: string) => {
-    const labels = host.toLowerCase().replace(/:\d+$/, '').split('.');
-    if (labels.length < 2 || /^\d+$/.test(labels.at(-1)!) || host.startsWith('[')) return host.toLowerCase();
+    const lower = host.toLowerCase().replace(/:\d+$/, '');
+    const labels = lower.split('.');
+    if (labels.length < 2 || /^\d+$/.test(labels.at(-1)!) || host.startsWith('[')) return lower;
+    if ([...SHARED_HOSTING].some((suffix) => lower.endsWith(`.${suffix}`))) return lower;
     const tld = labels.at(-1)!;
     const keep = tld.length === 2 && labels.length >= 3 && COUNTRY_SECOND_LEVELS.has(labels.at(-2)!) ? 3 : 2;
     return labels.slice(-keep).join('.');
@@ -4101,7 +4112,9 @@ async function completeClientCredentialsSetup(
     return hold(check.reason, token, minted.method);
   }
   if (ready) {
-    // The swap: the new attempt first, so the old token is never used after it, then the app and its token.
+    // The swap: the new attempt first, so the old token is never used after it, then the app and its token. A turn
+    // that mints between the two uses the old secret under the new attempt; if that secret was revoked, the turn
+    // turns the connection off, this save loses its compare-and-set, and the same link works on the next try.
     const swapped = await markConnectionAccountReady(dependencies, entry, {
       policy: { ...policy, oauthAttemptId: attempt, ...checkRequest },
     }, setup.origin.kind);
@@ -4115,13 +4128,14 @@ async function completeClientCredentialsSetup(
   return { connector: label, check: 'ok' };
 }
 
-/** A check takes the connection's hosts, paths, methods and header, and never its sign-in. */
+/** A check takes the connection's hosts, paths, methods and header, with the token's prefix, and never its sign-in. */
 function checkScopeOf(policy: ConnectionAccountApiPolicy): ApiConnectionScope {
   return {
     allowedHosts: policy.allowedHosts,
     pathPrefixes: policy.pathPrefixes,
     headerName: policy.headerName,
-    ...(policy.headerValuePrefix !== undefined ? { headerValuePrefix: policy.headerValuePrefix } : {}),
+    // As a turn sends it (connections/connection-token.ts): "Bearer " when the connection names no prefix.
+    headerValuePrefix: policy.headerValuePrefix || 'Bearer ',
     allowedMethods: policy.allowedMethods,
     ...(policy.checkRequest ? { checkRequest: policy.checkRequest } : {}),
   };

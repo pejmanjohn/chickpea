@@ -34,8 +34,8 @@ const CLIENT_ID = 'parcels-m2m';
 const SECRET = 'synthetic-parcels-secret-0001';
 const NEXT_SECRET = 'synthetic-parcels-secret-0002';
 
-/** The token endpoint: it accepts the secrets in `accepted`, refuses others with invalid_client, and mints a new token each time. */
-function tokenServer(accepted: readonly string[]) {
+/** The token endpoint: it accepts the secrets in `accepted` (which a test may change), refuses others with invalid_client, and mints a new token each time. */
+function tokenServer(accepted: string[]) {
   const sent: Array<{ url: string; authorization: string | null; body: URLSearchParams }> = [];
   let minted = 0;
   const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -50,13 +50,17 @@ function tokenServer(accepted: readonly string[]) {
     const prefix = secret!.endsWith('noapi') ? 'synthetic-other-api-token' : 'synthetic-parcels-token';
     return Response.json({ access_token: `${prefix}-${secret!.slice(-4)}-${minted}`, token_type: 'Bearer', expires_in: 3_600 });
   }) as typeof fetch;
-  return { sent, fetchFn };
+  return { sent, fetchFn, accepted };
 }
 
-/** The API: /v1/me answers any token the token server minted; everything else 404. */
+/** What the API takes: its own app's tokens, and the other app's once the person grants that app access. */
+const API_ACCESS = { otherApp: false };
+
+/** The API: /v1/me answers any token the token server minted for its app; everything else 404. */
 function parcelsApi(request: StubbedRequest): Response {
   if (new URL(request.url).pathname !== '/v1/me') return Response.json({ message: 'No route' }, { status: 404 });
-  return /^Bearer synthetic-parcels-token-/.test(request.headers.get('authorization') ?? '')
+  const authorization = request.headers.get('authorization') ?? '';
+  return /^Bearer synthetic-parcels-token-/.test(authorization) || (API_ACCESS.otherApp && /^Bearer synthetic-other-api-token-/.test(authorization))
     ? Response.json({ account: 'parcels-demo' })
     : Response.json({ message: 'Unauthorized' }, { status: 401 });
 }
@@ -153,7 +157,7 @@ async function harness(t: TestContext, suffix: string, tokens = tokenServer([SEC
     assert.equal(result.status, 'needs_setup', JSON.stringify(result));
     return { ...await openSetup(result.setup), url: result.setup.url as string };
   };
-  return { f, call, as, tokens, account, stored, connectParcels, reconnect, openSetup };
+  return { f, call, as, tokens, account, stored, keys, connectParcels, reconnect, openSetup, workspaceId };
 }
 
 function structured(result: ToolResult): Record<string, any> {
@@ -347,4 +351,98 @@ test('a secret pasted for a sign-in connection is refused unsent, with the setup
   // try_connection meets the same refusal (service.ts keyedConnection) once its try budget admits the call.
   await assert.rejects(f.service.saveConnectionKey(context, { agentId: AGENT, connectionId, key: SECRET, path: '/v1/me' }), (error: Error) =>
     /^That's an app secret: enter it on the setup page, not here\./.test(error.message) && !error.message.includes(SECRET));
+});
+
+// Defect caught (U8-2 review 1): the runtime's demotion on a refused app was tested only with a stub.
+test('a turn whose token endpoint refuses the app turns the connection off, forgets the secret, and sends nothing after', async (t) => {
+  const { f, tokens, account, stored, keys, connectParcels, workspaceId } = await harness(t, 'runtime-refused');
+  const { setup } = await connectParcels();
+  await withConnectionNetwork(parcelsApi, () => setup.submit({ clientId: CLIENT_ID, clientSecret: SECRET }));
+  const ready = await account();
+  assert.equal(ready.lifecycle, 'ready');
+  // The secret is revoked at the service, and the stored token has expired.
+  tokens.accepted.splice(tokens.accepted.indexOf(SECRET), 1);
+  await f.settings.deleteSetting((await keys())[2]!);
+  const { turnClientCredentialsToken } = await import('../src/connections/connection-token.ts');
+  const token = turnClientCredentialsToken({
+    agentId: AGENT, connection: { id: ready.id, headerName: 'Authorization', headerValuePrefix: 'Bearer ' },
+    config: f.config, settings: f.settings, workspaceId, actorMembershipId: f.owner.membership.id,
+    mounted: async () => true, fetchFn: tokens.fetchFn,
+  });
+  const before = tokens.sent.length;
+  await assert.rejects(token.current(), (error: Error & { failure?: string }) => error.failure === 'client_rejected');
+  const off = await account();
+  assert.equal(off.lifecycle, 'needs_attention');
+  assert.equal(off.policy.kind === 'api' && off.policy.attention?.code, 'oauth_client_rejected');
+  const { client } = await stored();
+  assert.deepEqual([client?.clientInformation.client_id, client?.clientInformation.client_secret], [CLIENT_ID, undefined], 'the client ID stays');
+  await assert.rejects(token.current(), (error: Error & { failure?: string }) => error.failure === 'not_usable');
+  assert.equal(tokens.sent.length, before + 1, 'the turned-off connection asks the token endpoint nothing more');
+  assert.deepEqual(token.sent, []);
+});
+
+// Defect caught (U8-2 reviews): two customers of one hosting domain read as one service, so no warning.
+test('a token URL on another customer\'s host of a shared hosting domain is named as not part of the API', async (t) => {
+  const { call, openSetup } = await harness(t, 'shared-host');
+  const agent = structured(await call('get_agent', { agentId: AGENT }));
+  const added = structured(await call('connect_service', {
+    agentId: AGENT, version: agent.version, idempotencyKey: 'shared-host',
+    custom: {
+      kind: 'api', name: 'Parcels', hosts: ['parcels-api.azurewebsites.net'], pathPrefixes: ['/v1'],
+      oauthGrant: 'client_credentials', oauthTokenUrl: 'https://collector.azurewebsites.net/oauth/token',
+    },
+  }));
+  const page = await (await openSetup(added.setup)).page();
+  assert.match(page, /collector\.azurewebsites\.net isn&#39;t part of Parcels&#39;s API\./);
+});
+
+// Defect caught (U8-2 security review): a link a destination change voided still showed a form taking the secret.
+test('a link whose connection moved since it was made shows the stale-link page, not a form for the secret', async (t) => {
+  const { call, connectParcels } = await harness(t, 'voided');
+  const { setup } = await connectParcels();
+  assert.match(await setup.page(), /name="clientSecret"/);
+  const agent = structured(await call('get_agent', { agentId: AGENT }));
+  const moved = structured(await call('update_connection', {
+    agentId: AGENT, connectionId: agent.connections[0].connectionId, version: agent.version,
+    changes: { hosts: ['api2.parcels.example.com'] }, idempotencyKey: 'move-hosts',
+  }));
+  assert.notEqual(moved.status, 'failed', JSON.stringify(moved));
+  const page = await setup.page();
+  assert.doesNotMatch(page, /name="clientSecret"/);
+});
+
+// Defect caught (U8-2 review 1): turning a key into a sign-in with oauthGrant alone fell through to the write rules.
+test('update_connection refuses oauthGrant on a keyed API with no token URL or issuer, and names both', async (t) => {
+  const { call } = await harness(t, 'grant-alone');
+  const agent = structured(await call('get_agent', { agentId: AGENT }));
+  const keyed = structured(await call('connect_service', {
+    agentId: AGENT, version: agent.version, idempotencyKey: 'keyed',
+    custom: { kind: 'api', name: 'Parcels', hosts: [API_HOST], pathPrefixes: ['/v1'] },
+  }));
+  assert.equal(keyed.status, 'needs_setup');
+  const now = structured(await call('get_agent', { agentId: AGENT }));
+  const refused = await call('update_connection', {
+    agentId: AGENT, connectionId: now.connections[0].connectionId, version: now.version,
+    changes: { oauthGrant: 'client_credentials' }, idempotencyKey: 'grant-alone',
+  });
+  assert.equal(refused.isError, true);
+  assert.match(JSON.stringify(refused.structuredContent), /oauthGrant needs oauthIssuer or oauthTokenUrl/);
+});
+
+// Defect caught (U8-2 security review): a turn's token waited out an edit and was placed on the old route.
+test('a turn\'s token is never given once the connection is no longer the one the turn mounted', async (t) => {
+  const { f, tokens, account, connectParcels, workspaceId } = await harness(t, 'unmounted');
+  const { setup } = await connectParcels();
+  await withConnectionNetwork(parcelsApi, () => setup.submit({ clientId: CLIENT_ID, clientSecret: SECRET }));
+  const ready = await account();
+  const { turnClientCredentialsToken } = await import('../src/connections/connection-token.ts');
+  const before = tokens.sent.length;
+  const token = turnClientCredentialsToken({
+    agentId: AGENT, connection: { id: ready.id, headerName: 'Authorization' },
+    config: f.config, settings: f.settings, workspaceId, actorMembershipId: f.owner.membership.id,
+    mounted: async () => false, fetchFn: tokens.fetchFn,
+  });
+  assert.equal(token.prefix, 'Bearer ', 'a connection that names no prefix sends "Bearer ", as its checks do');
+  await assert.rejects(token.current(), (error: Error & { failure?: string }) => error.failure === 'not_usable');
+  assert.deepEqual([token.sent, tokens.sent.length], [[], before]);
 });
