@@ -288,7 +288,7 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
   const requested = connectionCheckUrl(connection, request.path);
   if (!placement) {
     const detail = 'The key doesn\'t fill every field this connection sends, so nothing was sent.';
-    return { kind: 'inconclusive', url: '', detail, reason: (await reasons()).apiNotCheckedReason(connectionCheckHost(connection), detail, 'Ask for the key again with request_setup.'), ...sent };
+    return { kind: 'inconclusive', url: '', detail, reason: (await reasons()).apiNotCheckedReason(connectionCheckHost(connection), detail, 'Enter each value this connection sends, then check it again.'), ...sent };
   }
   if (requested === undefined) {
     const detail = 'This connection has no host, so nothing was sent.';

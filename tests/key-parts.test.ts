@@ -277,6 +277,8 @@ test('a check given a value for fewer parts than the connection sends sends noth
     );
     assert.equal(check.kind, 'inconclusive');
     assert.deepEqual(sent, []);
+    // Every door's result carries this reason, so its next step names no one door's tool.
+    assert.doesNotMatch(JSON.stringify(check), /request_setup|reconnect_service/);
     assertNoPart(check, 'the check');
   });
 });
@@ -535,6 +537,12 @@ test('Replace key over both parts replaces both, or neither when the check fails
       expectedRevision: rotated.revision, keyParts: [GAUNTLET.appId, GAUNTLET.appSecret, 'extra'],
     });
     assert.equal(short.status, 400, 'a count the connection doesn\'t send is refused unsent');
+    // One value for a connection that sends two, as a page loaded before the connection took key parts sends.
+    const single = await f.admin('PUT', `/admin/api/agents/${AGENT_ID}/connections/${rotated.id}/credential`, {
+      expectedRevision: rotated.revision, credential: GAUNTLET.appSecret,
+    });
+    assert.equal(single.status, 422, JSON.stringify(single.body));
+    assert.deepEqual(await slots(f, rotated.secretRefId), [undefined, ...ROTATED, undefined, undefined], 'one value replaces neither part');
     const back = await f.admin('PUT', `/admin/api/agents/${AGENT_ID}/connections/${rotated.id}/credential`, {
       expectedRevision: rotated.revision, keyParts: [GAUNTLET.appId, GAUNTLET.appSecret],
     });
