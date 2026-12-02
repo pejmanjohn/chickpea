@@ -11,7 +11,6 @@
  */
 import { CREDENTIAL_REPLACEMENT } from '../security/content-validation.ts';
 import { canonicalMcpServerUrl, validateMcpUrl } from '../config/mcp-url.ts';
-import { credentialLikeSegment, keyLikeParameter } from './credential-url.ts';
 import { MIN_REDACTED_SECRET_LENGTH, secretForms } from './response.ts';
 
 export type ServerUrlAdmission = { ok: true; url: string } | { ok: false; message: string };
@@ -32,29 +31,41 @@ export function admitServerUrl(raw: string, publicUrl: string): ServerUrlAdmissi
 }
 
 /**
- * Every form of the secret URL a server, a client or an error may echo: its
- * whole href and its path and query, and each path segment, query value or
- * bare query name beyond the public URL's that may be the key, each raw,
- * percent- or form-encoded and as a JSON string holds it. A part may be the
- * key unless it reads as a plain name (plainName), and the value of a
- * parameter named for a key always may. A plain name such as google_sheets
- * stays, so a tool named after it keeps its name. Longest first, so a longer
- * form goes before a part of it.
+ * Every form of the secret URL a server, a client or an error may echo,
+ * whatever its shape, since a key can look like a word: its whole href, its
+ * path and query, each path segment and query value the public URL doesn't
+ * show, a query name that stands alone (`?<secret>`), and each piece of those
+ * between other punctuation, cut both with and without `-` and `_`, so a key
+ * joined to more (`/s/<key>.json`, `prefix_<key>`, `<key>-v2`) is found alone
+ * too. A segment, value or name counts as typed and as decoded, since a server
+ * may read `+` or an escape either way.
+ * Each raw, percent- or form-encoded and as a JSON string holds it, and at
+ * least MIN_REDACTED_SECRET_LENGTH long. Longest first.
+ *
+ * A part the public URL shows stays, as does the name of a query parameter
+ * with a value. A plain word of 8 characters or more that only the pasted URL
+ * holds, such as a tool set's name or a word of the key itself, is cleaned
+ * too, even inside a tool's name: the secret wins.
  */
 export function serverUrlSecrets(serverUrl: string, publicUrl: string): string[] {
   const secret = new URL(serverUrl);
   const shown = new URL(canonicalMcpServerUrl(publicUrl));
-  const shownSegments = new Set(shown.pathname.split('/'));
+  const shownSegments = new Set(shown.pathname.split('/').map(decoded));
   const shownValues = new Set(shown.searchParams.values());
+  const hidden = [
+    ...secret.pathname.split('/').filter((segment) => !shownSegments.has(decoded(segment))).flatMap((segment) => [segment, decoded(segment)]),
+    ...typedQuery(secret).flatMap(([name, value]) => {
+      // A value is hidden unless the public URL shows it; a name is only when it stands alone (`?<secret>`).
+      if (value !== '') return shownValues.has(formDecoded(value)) ? [] : [value, decoded(value), formDecoded(value)];
+      return shown.searchParams.has(formDecoded(name.replace(/=+$/, ''))) ? [] : [name, decoded(name), formDecoded(name)];
+    }),
+  ];
   const parts = [
     secret.href,
     secret.pathname + secret.search,
-    ...secret.pathname.split('/').filter((segment) => !shownSegments.has(segment)).map(decoded).filter(mayBeKey),
-    ...[...secret.searchParams].filter(([name, value]) => value !== '' && !shownValues.has(value) &&
-      (namedForKey(name) || mayBeKey(value))).map(([, value]) => value),
-    // A query with no `=`, such as `?<secret>`, holds the secret as a parameter's name.
-    ...[...secret.searchParams].filter(([name, value]) => value === '' && !shown.searchParams.has(name) && mayBeKey(name))
-      .map(([name]) => name),
+    ...hidden,
+    // Both splits: `-` and `_` join a key's own characters (base64url) as often as a name's words.
+    ...hidden.flatMap((part) => [...part.split(/[^A-Za-z0-9_-]+/), ...part.split(/[^A-Za-z0-9]+/)]),
   ];
   return [...new Set(parts.flatMap(secretForms))]
     .filter((form) => form.length >= MIN_REDACTED_SECRET_LENGTH)
@@ -62,49 +73,52 @@ export function serverUrlSecrets(serverUrl: string, publicUrl: string): string[]
 }
 
 /**
- * A word, a short acronym, a version or a short number, as the pieces of a
- * name people read are: sheets, Sheets, addRow, API, oauth2, v2. A random run
- * fails it: it mixes digits into letters, changes case every character or
- * two, runs long, or is a long number.
+ * The query's names and values as typed, which URLSearchParams would decode
+ * (`+` to a space). A pair with nothing after its `=` signs, as a padded
+ * base64 key has (`?<secret>==`), is a name that stands alone, `=` and all.
  */
-const PLAIN_PIECE = /^(?:[A-Za-z]?[a-z]+(?:[A-Z][a-z]{2,})*\d{0,2}|[A-Z]{1,5}\d{0,2}|v?\d{1,3})$/;
-const MAX_PLAIN_PIECE = 24;
-const MAX_PLAIN_PIECES = 3;
-const MAX_PLAIN_NAME = 64;
-/** A date such as MCP's protocol versions, 2025-06-18. */
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-
-/**
- * Whether a part reads as a name and not a key: one to three plain pieces
- * joined by `-`, `_`, `.` or `~`, such as google_sheets, slack_v2 or
- * us-east-1, or a date. Any other character, a long passphrase of words, or a
- * long part may be a key.
- */
-function plainName(part: string): boolean {
-  if (DATE.test(part)) return true;
-  if (part.length > MAX_PLAIN_NAME || /[^A-Za-z0-9._~-]/.test(part)) return false;
-  const pieces = part.split(/[-_.~]+/).filter(Boolean);
-  return pieces.length > 0 && pieces.length <= MAX_PLAIN_PIECES &&
-    pieces.every((piece) => piece.length <= MAX_PLAIN_PIECE && PLAIN_PIECE.test(piece));
+function typedQuery(url: URL): [name: string, value: string][] {
+  return url.search.slice(1).split('&').filter(Boolean).map((pair) => {
+    const equals = pair.indexOf('=');
+    if (equals < 0 || /^=*$/.test(pair.slice(equals + 1))) return [pair, ''];
+    return [pair.slice(0, equals), pair.slice(equals + 1)];
+  });
 }
 
 /**
- * Whether a part of the pasted URL may be its key. Cleaning a name costs a
- * tool its name; missing a key shows it to the model. So only a plain name is
- * spared, which is wider than what inspect_connection refuses a URL for.
+ * Which characters of `text` a form of the secret covers: 1 for each. Every
+ * place a form is found counts, so the answer for a character depends only on
+ * the text around it, never on the order the forms are tried in or on how a
+ * body was cut into chunks.
  */
-function mayBeKey(part: string): boolean {
-  return credentialLikeSegment(part) || !plainName(part);
+function coveredIn(text: string, secrets: readonly string[]): Uint8Array {
+  const covered = new Uint8Array(text.length);
+  for (const secret of secrets) {
+    let filled = 0;
+    for (let at = text.indexOf(secret); at >= 0; at = text.indexOf(secret, at + 1)) {
+      covered.fill(1, Math.max(at, filled), at + secret.length);
+      filled = at + secret.length;
+    }
+  }
+  return covered;
 }
 
-/** A parameter named for a key, in one word too: authtoken, secretkey, apitoken. */
-function namedForKey(name: string): boolean {
-  return keyLikeParameter(name) || /key|token|secret|passw|pwd|cred/i.test(name);
+/** `text` up to `end`, each covered run as one replacement. `open` says a run was already replaced just before the text. */
+function replaced(text: string, covered: Uint8Array, end: number, open: boolean): string {
+  let out = '';
+  let start = 0;
+  for (let index = 0; index < end; index += 1) {
+    if (!covered[index]) continue;
+    out += text.slice(start, index);
+    if (index === 0 ? !open : !covered[index - 1]) out += CREDENTIAL_REPLACEMENT;
+    start = index + 1;
+  }
+  return out + text.slice(start, end);
 }
 
-/** What takes each of `secrets`, longest first, out of text. */
+/** What takes every form in `secrets` out of text. */
 function cleanerOf(secrets: readonly string[]): (text: string) => string {
-  return (text) => secrets.reduce((cleaned, secret) => cleaned.split(secret).join(CREDENTIAL_REPLACEMENT), text);
+  return (text) => replaced(text, coveredIn(text, secrets), text.length, false);
 }
 
 /** Where a legacy SSE server said to send messages, kept for the connection's later requests. */
@@ -138,7 +152,6 @@ const TEXT_TYPE = /json|text\/|xml|javascript|x-www-form-urlencoded/i;
 export function fetchWithServerUrl(fetch: typeof globalThis.fetch, options: ServerUrlFetchOptions): typeof globalThis.fetch {
   const secrets = serverUrlSecrets(options.serverUrl, options.publicUrl);
   const clean = cleanerOf(secrets);
-  const longest = secrets[0]?.length ?? 0;
   const shown = withoutFragment(new URL(canonicalMcpServerUrl(options.publicUrl)));
   return async (input, init) => {
     const request = new Request(input, init);
@@ -177,7 +190,7 @@ export function fetchWithServerUrl(fetch: typeof globalThis.fetch, options: Serv
         ? { serverUrl: options.serverUrl, shown, session: options.session } : undefined));
     } else if (stream && (!response.ok || !type || TEXT_TYPE.test(type))) {
       // A refusal is read as text whatever type it names: a client quotes its body in the error it throws.
-      stream = stream.pipeThrough(cleanedText(clean, longest));
+      stream = stream.pipeThrough(cleanedText(secrets));
     }
     if (stream !== response.body) headers.delete('content-length');
     // A new answer: the URL the request went to and whether it was redirected stay behind.
@@ -187,25 +200,39 @@ export function fetchWithServerUrl(fetch: typeof globalThis.fetch, options: Serv
 
 /**
  * Text with every form of the secret cleaned out as it streams. The last
- * characters wait for the next chunk, so a form split across two chunks is
- * still found whole.
+ * characters wait for the next chunk, uncleaned, so a form split across two
+ * chunks is found whole, and a short form is never taken out of a longer one
+ * that hasn't all arrived. What a form reaching back out of them covers is
+ * kept with them.
  */
-function cleanedText(clean: (text: string) => string, longest: number): TransformStream<Uint8Array, Uint8Array> {
+function cleanedText(secrets: readonly string[]): TransformStream<Uint8Array, Uint8Array> {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
+  const longest = secrets[0]?.length ?? 0;
   let tail = '';
+  let tailCovered = new Uint8Array(0);
+  let open = false;
+  const pass = (more: string, final: boolean): string => {
+    const text = tail + more;
+    const covered = coveredIn(text, secrets);
+    tailCovered.forEach((mark, index) => { if (mark) covered[index] = 1; });
+    let cut = final ? text.length : Math.max(0, text.length - Math.max(0, longest - 1));
+    // Never between the halves of a surrogate pair.
+    if (!final && cut > 0 && /[\uD800-\uDBFF]/.test(text[cut - 1]!)) cut -= 1;
+    const out = replaced(text, covered, cut, open);
+    if (cut > 0) open = covered[cut - 1] === 1;
+    tail = text.slice(cut);
+    tailCovered = covered.slice(cut);
+    return out;
+  };
   return new TransformStream({
     transform(chunk, controller) {
-      const text = clean(tail + decoder.decode(chunk, { stream: true }));
-      let cut = Math.max(0, text.length - Math.max(0, longest - 1));
-      // Never between the halves of a surrogate pair.
-      if (cut > 0 && /[\uD800-\uDBFF]/.test(text[cut - 1]!)) cut -= 1;
-      tail = text.slice(cut);
-      if (cut > 0) controller.enqueue(encoder.encode(text.slice(0, cut)));
+      const out = pass(decoder.decode(chunk, { stream: true }), false);
+      if (out) controller.enqueue(encoder.encode(out));
     },
     flush(controller) {
-      const text = clean(tail + decoder.decode());
-      if (text) controller.enqueue(encoder.encode(text));
+      const out = pass(decoder.decode(), true);
+      if (out) controller.enqueue(encoder.encode(out));
     },
   });
 }
@@ -333,4 +360,9 @@ function decoded(segment: string): string {
   } catch {
     return segment;
   }
+}
+
+/** As a form reader decodes it: `+` is a space. */
+function formDecoded(part: string): string {
+  return decoded(part.replaceAll('+', ' '));
 }
