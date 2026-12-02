@@ -423,6 +423,25 @@ test('a result never replies under a notice, and a notice replies under the day\
   assert.equal(h.slack.posts()[3]?.thread_ts, undefined, 'a notice that the schedule stopped stays at the top level');
 });
 
+test('a run that failed after its result settled, before posting it, leaves only a notice, never the day\'s post', async () => {
+  for (const notice of ['delivered', 'uncertain'] as const) {
+    const h = await harness();
+    const failed = await h.run();
+    await h.complete(failed);
+    await h.settle(failed, 'failed', 'tool_failed');
+    if (notice === 'uncertain') h.slack.failNextPost('landed');
+    await h.notice(failed).catch(() => undefined);
+    assert.equal(h.slack.posts()[0]?.thread_ts, undefined);
+
+    h.at(MORNING + HOUR);
+    const rerun = await h.run('run_now');
+    assert.equal((await h.prepare(rerun)).instruction, undefined, `${notice}: a notice is no brief to correct`);
+    await h.deliver(rerun, 'Daily brief', 'k1');
+    assert.equal(h.slack.posts()[1]?.thread_ts, undefined, `${notice}: the brief is not hidden under the notice`);
+    assert.equal(h.slack.reads().length, 0, `${notice}: a notice is not read back`);
+  }
+});
+
 test('a resumed run\'s prompt keeps the line its dispatched prompt carried', async () => {
   const h = await harness();
   const first = await h.run();
@@ -513,7 +532,7 @@ test('the delivery claim is busy only while another run of the same report date 
   const first = await h.run();
   await h.complete(first);
   assert.equal(await h.store.claimDelivery({ occurrenceId: first.id, ...lease, reportDay: day(MORNING) }), 'claimed');
-  await h.settle(first, 'failed', 'tool_failed');
+  await h.settle(first, 'failed', 'delivery_unknown');
 
   h.at(MORNING + HOUR);
   const sameDay = await h.run('run_now');

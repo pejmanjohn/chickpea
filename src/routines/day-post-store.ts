@@ -31,7 +31,8 @@ export function executeDayPostRequest(store: DayPostStore, request: RoutineDayPo
 /**
  * The results posted to `channelId` on the report day, and result attempts
  * whose outcome is unknown, in run order. A result comes from a completed
- * settlement; a failed run's notice never does.
+ * settlement, and a failed run's only when it failed over that result's
+ * post: one that failed before posting it posted only its notice.
  */
 export function listReportDateDeliveries(
   store: DayPostStore,
@@ -46,6 +47,7 @@ export function listReportDateDeliveries(
      WHERE routine_id = ? AND scheduled_for >= ? AND scheduled_for < ?
        AND ((delivery_status = 'delivered' AND delivery_channel_id = ?) OR delivery_status = 'unknown')
        AND json_extract(flue_agent_settlement_json, '$.outcome') = 'completed'
+       AND (status != 'failed' OR failure_class IN ('delivery_unknown', 'unknown_external_outcome'))
      ORDER BY queued_at, id`,
     input.routineId, input.day.from, input.day.to, input.channelId,
   ).map((row) => ({
