@@ -27,8 +27,13 @@ export const GAUNTLET = {
   accessToken: 'gauntlet_fake_access_token_6b5a4f3e',
   /** The code every authorize endpoint returns. */
   authorizationCode: 'gauntlet_fake_code_0c9b8a7f',
-  /** The secret a secret-bearing MCP URL carries in its path. */
-  urlSecret: 'gauntlet_fake_url_secret_2f1e0d9c',
+  /**
+   * The secret a secret-bearing MCP URL carries in its path. Chickpea cleans
+   * each run of letters and digits in it from what the server answers, so it
+   * holds no word of 8 characters or more, such as the gauntlet_ of the
+   * target's tool names.
+   */
+  urlSecret: 'fake_url_secret_2f1e0d9c',
   /** Guards the target's drift and revoke switches so a stray request cannot flip them. */
   controlToken: 'gauntlet_fake_control_8a7b6c5d',
 } as const;
