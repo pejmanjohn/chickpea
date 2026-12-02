@@ -20222,6 +20222,49 @@ test("Meta tool review describes the account-wide reads in Chickpea's words, as 
   assert.match(harness.app.innerHTML, /0 of 3 selected/);
 });
 
+test("Meta tool review offers the server's budget history view beside the activity log, and saves it", async () => {
+  const activityLog = 'ads_account_get_activity_logs';
+  const budgetView = 'chickpea_ads_budget_history';
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    connectionAccounts: { attached: [{
+      ...ownedConnection({
+        id: 'connection_meta', workspaceId: 'T_DESIGN', revision: 5,
+        ownerKind: 'member', providerId: 'meta-ads', label: 'Meta Ads',
+        lifecycle: 'ready', credentialConfigured: true,
+        policy: {
+          kind: 'mcp', url: 'https://mcp.facebook.com/ads', transport: 'streamable-http',
+          authMode: 'oauth', headerNames: [], presetId: 'meta-ads', toolAccessMode: 'review',
+          discoveredTools: [{ name: activityLog, description: 'Synthetic provider description.' }],
+          allowedTools: [activityLog],
+          toolPolicies: { [activityLog]: { effect: 'read', argumentConstraints: { ad_account_id: ['1234567890'] } } },
+        },
+      }),
+      // Meta never lists the view; the server offers it from the activity log.
+      mcpToolAccess: [
+        { name: activityLog, available: true, effect: 'read' },
+        { name: budgetView, title: 'Budget history', available: true, effect: 'read' },
+      ],
+    }] },
+  });
+  await flushAsync();
+  const { click, change } = harness.listeners;
+  assert.ok(click && change);
+  click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': 'agent_conn' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-open', 'data-connection-id': 'connection_meta' }) });
+  assert.match(harness.app.innerHTML, /Budget history · Reporting<\/span><span class="tool-desc">View campaign and ad set budget changes, without billing or other activity\.</);
+  assert.match(harness.app.innerHTML, /1 of 2 selected/);
+  change({ target: checkboxTarget({ 'data-action': 'custom-mcp-tool', 'data-tool': budgetView }, true) });
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionToolsPuts[0]?.body, {
+    expectedRevision: 5, allowedTools: [activityLog, budgetView], approvedAccountIds: ['1234567890'],
+  });
+});
+
 test('background connection refresh keeps a same-Agent tool editor visible and in place', async () => {
   let resolveRefresh!: (response: FakeResponse) => void;
   const reports = ownedConnection({

@@ -1250,6 +1250,15 @@ test('Meta Ads management setup uses the canonical callback and requires explici
             propertyNames: ['ad_account_id'],
           },
         }, {
+          name: 'ads_account_get_activity_logs',
+          description: 'Read the activity log for an ad account.',
+          inputSchema: {
+            accountFields: [{ name: 'ad_account_id', type: 'string', required: true }],
+            ambiguous: false,
+            fingerprint: 'd'.repeat(64),
+            propertyNames: ['ad_account_id', 'end_time', 'event_category', 'limit', 'start_time'],
+          },
+        }, {
           name: 'ambiguous_tool',
           inputSchema: {
             accountFields: [],
@@ -1373,6 +1382,10 @@ test('Meta Ads management setup uses the canonical callback and requires explici
     assert.match(reviewHtml, /May change ads/);
     assert.match(reviewHtml, /Create a paused campaign/);
     assert.doesNotMatch(reviewHtml, /name="tool:ads_create_campaign" checked/);
+    // Chickpea's budget view of the activity log is offered beside it.
+    assert.match(reviewHtml, /name="tool:chickpea_ads_budget_history"/);
+    assert.match(reviewHtml, /<strong>Budget history<\/strong>/);
+    assert.match(reviewHtml, /View campaign and ad set budget changes, without billing or other activity\./);
     assert.equal((await management.getSetup(setupId))?.status, 'authorizing');
 
     const [editingAccount] = await config.listConnectionAccounts(owner.user.slackTeamId);
@@ -1411,13 +1424,20 @@ test('Meta Ads management setup uses the canonical callback and requires explici
         cookie,
         'content-type': 'application/x-www-form-urlencoded',
       },
-      body: 'tool%3Aads_get_ad_entities=on&tool%3Aads_create_campaign=on&adAccountIds=act_123456789',
+      body: 'tool%3Aads_get_ad_entities=on&tool%3Aads_create_campaign=on&tool%3Achickpea_ads_budget_history=on' +
+        '&adAccountIds=act_123456789',
     });
     assert.equal(saved.status, 303, await saved.clone().text());
     assert.equal((await management.getSetup(setupId))?.status, 'completed');
     const [ready] = await config.listConnectionAccounts(owner.user.slackTeamId);
     assert.deepEqual(ready?.policy.kind === 'mcp' ? ready.policy.allowedTools : undefined,
-      ['ads_get_ad_entities', 'ads_create_campaign']);
+      ['ads_get_ad_entities', 'ads_create_campaign', 'chickpea_ads_budget_history']);
+    assert.deepEqual(
+      ready?.policy.kind === 'mcp'
+        ? ready.policy.toolPolicies?.chickpea_ads_budget_history
+        : undefined,
+      { effect: 'read', argumentConstraints: { ad_account_id: ['act_123456789'] } },
+    );
     assert.deepEqual(
       ready?.policy.kind === 'mcp'
         ? ready.policy.toolPolicies?.ads_get_ad_entities?.argumentConstraints

@@ -1,4 +1,11 @@
-import { META_ADS_ACCOUNT_HELPER, canonicalMetaAdsAccountId, metaAdsRuntimePropertyNames } from './meta-ads-policy.ts';
+import {
+  META_ADS_ACCOUNT_HELPER,
+  META_ADS_VIEWS,
+  canonicalMetaAdsAccountId,
+  isMetaAdsView,
+  metaAdsRuntimePropertyNames,
+  type MetaAdsViewName,
+} from './meta-ads-policy.ts';
 import { readToolsListAnswer, type ToolsRewrite } from './mcp-tools-list.ts';
 import type { McpConnectionConfig } from './types.ts';
 
@@ -10,6 +17,23 @@ const META_ADS_HELPER_RESPONSE_DEADLINE_MS = 30_000;
 export const META_ADS_ACCOUNT_HELPER_DESCRIPTION =
   'Verify which owner-approved Meta ad accounts are enabled and queryable. ' +
   'Returns only approved account records in ad_accounts. Do not send ad-account IDs, cursors, or pagination arguments.';
+
+/** What the model reads about each view, and the arguments whose descriptions the view replaces. */
+const META_ADS_VIEW_LISTINGS: Readonly<Record<MetaAdsViewName, {
+  description: string;
+  arguments: Readonly<Record<string, string>>;
+}>> = {
+  chickpea_ads_budget_history: {
+    description: 'Read campaign and ad set budget changes for one approved ad account, oldest first: old and new ' +
+      "amounts in the currency's smallest unit, currency, budget period, who made each change, and the time in the " +
+      "account's time zone. Billing and other activity are left out and counted. Meta gives no paging, so when " +
+      'coverage.complete is false there may be more changes in the window: narrow start_time and end_time, or raise ' +
+      'limit (up to 200).',
+    arguments: {
+      limit: 'How many activity entries to read, newest first, billing included. Defaults to 100; at most 200.',
+    },
+  },
+};
 
 /**
  * Hints appended to a reviewed argument's description. An activity-log call
@@ -73,42 +97,56 @@ export async function sanitizeMetaAdsAccountHelperResponse(
   approvedAccountIds: readonly string[],
   options: { deadlineMs?: number; connectionId?: string } = {},
 ): Promise<Response> {
-  if (!response.ok) throw unsupportedResponse(response, 'upstream-status');
+  const refuse = (reason: string, value?: unknown) => unsupportedResponse(response, reason, value);
+  if (!response.ok) throw refuse('upstream-status');
   const approved = new Map<string, string>();
   for (const stored of approvedAccountIds) {
     const canonical = canonicalMetaAdsAccountId(stored);
     if (canonical && !approved.has(canonical)) approved.set(canonical, stored);
   }
   if (approved.size === 0) throw new Error('Meta Ads account verification has no approved account scope.');
+  return rebuiltMetaAdsAnswer(response, options.deadlineMs, refuse,
+    (payload) => sanitizeJsonRpcPayload(payload, approved, response, options.connectionId));
+}
 
+/** One bounded answer, read whole, its JSON-RPC payload rebuilt on the wire it came on. */
+export async function rebuiltMetaAdsAnswer(
+  response: Response,
+  deadlineMs: number | undefined,
+  refuse: Refuse,
+  rebuild: (payload: unknown) => Record<string, unknown>,
+): Promise<Response> {
   const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
-  const body = await readBoundedText(response, options.deadlineMs ?? META_ADS_HELPER_RESPONSE_DEADLINE_MS);
+  const body = await readBoundedText(response, deadlineMs ?? META_ADS_HELPER_RESPONSE_DEADLINE_MS, refuse);
   if (contentType.includes('text/event-stream')) {
-    const payload = parseSingleSsePayload(body, response);
-    const sanitized = sanitizeJsonRpcPayload(payload, approved, response, options.connectionId);
-    return rebuiltResponse(response, `event: message\ndata: ${JSON.stringify(sanitized)}\n\n`, 'text/event-stream');
+    const rebuilt = rebuild(parseSingleSsePayload(body, refuse));
+    return rebuiltResponse(response, `event: message\ndata: ${JSON.stringify(rebuilt)}\n\n`, 'text/event-stream');
   }
-  if (!contentType.includes('application/json')) {
-    throw unsupportedResponse(response, 'content-type');
-  }
-  const payload = parseJson(body, response);
-  const sanitized = sanitizeJsonRpcPayload(payload, approved, response, options.connectionId);
-  return rebuiltResponse(response, JSON.stringify(sanitized), 'application/json');
+  if (!contentType.includes('application/json')) throw refuse('content-type');
+  return rebuiltResponse(response, JSON.stringify(rebuild(parseJson(body, refuse))), 'application/json');
 }
 
 /**
  * Show the model each Meta tool's reviewed arguments only, the ones the
  * call-time key check permits. A tool whose live schema requires another
  * argument, or that has no reviewed schema, is withheld: no call to it can
- * pass both Meta and that check.
+ * pass both Meta and that check. Each view the connection offers is listed
+ * beside its source when the source is shown. A tool Meta lists under a
+ * view's name is withheld, and so is that view.
  */
 export function reviewedMetaAdsTools(
   tools: unknown[],
   connection: Pick<McpConnectionConfig, 'discoveredTools'>,
 ): ReturnType<ToolsRewrite> {
   const withheld = new Map<string, string[]>();
+  const sources = new Map<string, Record<string, unknown>>();
   const shown = tools.flatMap((tool) => {
     if (!isRecord(tool) || typeof tool.name !== 'string') return [tool];
+    if (isMetaAdsView(tool.name)) {
+      console.info({ event: 'chickpea.meta_ads.view_name_listed', tool: tool.name });
+      withheld.set(tool.name, []);
+      return [];
+    }
     const reviewed = metaAdsRuntimePropertyNames(connection, tool.name);
     const schema = isRecord(tool.inputSchema) ? tool.inputSchema : {};
     const required: unknown[] = Array.isArray(schema.required) ? schema.required : [];
@@ -117,13 +155,44 @@ export function reviewedMetaAdsTools(
       withheld.set(tool.name, reviewed ? loggedNames(unreviewed) : []);
       return [];
     }
-    const hints = META_ADS_ARGUMENT_HINTS[tool.name];
-    const properties = Object.entries(isRecord(schema.properties) ? schema.properties : {})
-      .filter(([name]) => reviewed.includes(name))
-      .map(([name, definition]) => [name, withHint(definition, hints?.[name])]);
-    return [{ ...tool, inputSchema: { ...schema, properties: Object.fromEntries(properties) } }];
+    if (!sources.has(tool.name)) sources.set(tool.name, tool);
+    return [{ ...tool, inputSchema: reviewedSchema(schema, reviewed, META_ADS_ARGUMENT_HINTS[tool.name], {}) }];
   });
+  for (const name of Object.keys(META_ADS_VIEWS) as MetaAdsViewName[]) {
+    const view = META_ADS_VIEWS[name];
+    const source = sources.get(view.source);
+    const reviewed = metaAdsRuntimePropertyNames(connection, name);
+    if (!source || !reviewed || withheld.has(name)) continue;
+    const listing = META_ADS_VIEW_LISTINGS[name];
+    shown.push({
+      name,
+      title: view.title,
+      description: listing.description,
+      inputSchema: reviewedSchema(isRecord(source.inputSchema) ? source.inputSchema : {}, reviewed, undefined, listing.arguments),
+      annotations: { title: view.title, readOnlyHint: true },
+    });
+  }
   return { tools: shown, withheld };
+}
+
+/** A live input schema narrowed to the reviewed arguments, with hints appended and descriptions replaced. */
+function reviewedSchema(
+  schema: Record<string, unknown>,
+  reviewed: readonly string[],
+  hints: Readonly<Record<string, string>> | undefined,
+  descriptions: Readonly<Record<string, string>>,
+): Record<string, unknown> {
+  const properties = Object.entries(isRecord(schema.properties) ? schema.properties : {})
+    .filter(([name]) => reviewed.includes(name))
+    .map(([name, definition]) => [name, descriptions[name] && isRecord(definition)
+      ? { ...definition, description: descriptions[name] }
+      : withHint(definition, hints?.[name])]);
+  return {
+    ...schema,
+    properties: Object.fromEntries(properties),
+    ...(Array.isArray(schema.required)
+      ? { required: schema.required.filter((name) => typeof name === 'string' && reviewed.includes(name)) } : {}),
+  };
 }
 
 /**
@@ -170,13 +239,15 @@ async function toolsListRequest(request: Request): Promise<Record<string, unknow
   }
 }
 
-async function readBoundedText(response: Response, deadlineMs: number): Promise<string> {
+export type Refuse = (reason: string, value?: unknown) => Error;
+
+async function readBoundedText(response: Response, deadlineMs: number, refuse: Refuse): Promise<string> {
   if (!Number.isFinite(deadlineMs) || deadlineMs <= 0 || deadlineMs > META_ADS_HELPER_RESPONSE_DEADLINE_MS) {
     throw new RangeError('Meta Ads helper response deadline is invalid.');
   }
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > MAX_META_ADS_HELPER_RESPONSE_BYTES) {
-    throw unsupportedResponse(response, 'response-size');
+    throw refuse('response-size');
   }
   if (!response.body) return '';
   const reader = response.body.getReader();
@@ -190,7 +261,7 @@ async function readBoundedText(response: Response, deadlineMs: number): Promise<
       bytes += chunk.value.byteLength;
       if (bytes > MAX_META_ADS_HELPER_RESPONSE_BYTES) {
         await reader.cancel();
-        throw unsupportedResponse(response, 'response-size');
+        throw refuse('response-size');
       }
       value += decoder.decode(chunk.value, { stream: true });
     }
@@ -201,7 +272,7 @@ async function readBoundedText(response: Response, deadlineMs: number): Promise<
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       void reader.cancel();
-      reject(unsupportedResponse(response, 'response-deadline'));
+      reject(refuse('response-deadline'));
     }, deadlineMs);
   });
   try {
@@ -212,7 +283,7 @@ async function readBoundedText(response: Response, deadlineMs: number): Promise<
   }
 }
 
-function parseSingleSsePayload(body: string, response: Response): unknown {
+function parseSingleSsePayload(body: string, refuse: Refuse): unknown {
   const events = body.replace(/\r\n/g, '\n').split('\n\n').filter((block) => block.trim());
   const data: string[] = [];
   for (const event of events) {
@@ -220,20 +291,20 @@ function parseSingleSsePayload(body: string, response: Response): unknown {
     const payloadLines: string[] = [];
     for (const line of lines) {
       if (!line || line.startsWith(':') || line.startsWith('event:') || line.startsWith('id:') || line.startsWith('retry:')) continue;
-      if (!line.startsWith('data:')) throw unsupportedResponse(response, 'sse-field');
+      if (!line.startsWith('data:')) throw refuse('sse-field');
       payloadLines.push(line.slice(5).replace(/^ /, ''));
     }
     if (payloadLines.length > 0) data.push(payloadLines.join('\n'));
   }
-  if (data.length !== 1) throw unsupportedResponse(response, 'sse-event-count');
-  return parseJson(data[0]!, response);
+  if (data.length !== 1) throw refuse('sse-event-count');
+  return parseJson(data[0]!, refuse);
 }
 
-function parseJson(value: string, response: Response): unknown {
+export function parseJson(value: string, refuse: Refuse): unknown {
   try {
     return JSON.parse(value) as unknown;
   } catch {
-    throw unsupportedResponse(response, 'invalid-json');
+    throw refuse('invalid-json');
   }
 }
 
@@ -265,7 +336,7 @@ function sanitizeJsonRpcPayload(
       if (!isRecord(block) || block.type !== 'text' || typeof block.text !== 'string') {
         throw unsupportedResponse(response, 'content-block', value);
       }
-      candidates.push(parseJson(block.text, response));
+      candidates.push(parseJson(block.text, (reason) => unsupportedResponse(response, reason)));
     }
   }
   if (candidates.length === 0) throw unsupportedResponse(response, 'account-payload', value);
@@ -387,14 +458,19 @@ function rebuiltResponse(response: Response, body: string, contentType: string):
   return new Response(body, { status: response.status, statusText: response.statusText, headers });
 }
 
-function unsupportedResponse(response: Response, reason: string, value?: unknown): Error {
+export function unsupportedResponse(
+  response: Response,
+  reason: string,
+  value?: unknown,
+  call: 'account verification' | 'budget history' = 'account verification',
+): Error {
   const topLevel = Array.isArray(value) ? 'array' : isRecord(value) ? 'object' : typeof value;
   const declaredType = response.headers.get('content-type')?.toLowerCase() ?? '';
   const responseKind = declaredType.includes('application/json')
     ? 'json'
     : declaredType.includes('text/event-stream') ? 'sse' : declaredType ? 'other' : 'none';
   return new Error(
-    `Meta Ads account verification returned an unsupported response (${reason}; response-kind=${responseKind}; top-level=${topLevel}).`,
+    `Meta Ads ${call} returned an unsupported response (${reason}; response-kind=${responseKind}; top-level=${topLevel}).`,
   );
 }
 

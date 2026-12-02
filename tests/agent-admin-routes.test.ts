@@ -9473,6 +9473,12 @@ test("Admin offers Meta's helpers after a fresh discovery shows Meta's added opt
       { name: 'ads_get_ad_accounts', available: true, effect: 'read' },
       { name: 'ads_get_field_context', available: true, effect: 'read' },
     ]);
+    // Without the activity log in discovery, its budget view is neither offered nor grantable.
+    const unoffered = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
+      expectedRevision: ready.revision, allowedTools: ['chickpea_ads_budget_history'], approvedAccountIds: ['123'],
+    });
+    assert.equal(unoffered.status, 400);
+    assert.equal(((await unoffered.json()) as Record<string, any>).error, 'invalid_tool_selection');
     const saved = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
       expectedRevision: ready.revision,
       allowedTools: ['ads_get_ad_accounts', 'ads_get_field_context'],
@@ -9510,6 +9516,7 @@ test("Admin offers Meta's account-wide reads, the activity log among them, as av
     if (pending.policy.kind !== 'mcp') throw new Error('expected MCP');
     // The activity log was granted while #775 reviewed it, as on Amber during that probe, and stays granted.
     const activityLog = 'ads_account_get_activity_logs';
+    const budgetView = 'chickpea_ads_budget_history';
     const ready = await fixture.store.putConnectionAccount({
       ...pending, lifecycle: 'ready', policy: {
         ...pending.policy, discoveredTools, allowedTools: [activityLog],
@@ -9522,7 +9529,14 @@ test("Admin offers Meta's account-wide reads, the activity log among them, as av
       ...META_ACCOUNT_READ_NAMES.map((name) => ({ name, available: true, effect: 'read' })),
       // Unreviewed tools are treated as writes, and these stay unavailable.
       ...refusedReads.map((name) => ({ name, available: false, effect: 'write' })),
+      // Chickpea's budget view of the activity log is offered beside it.
+      { name: budgetView, title: 'Budget history', available: true, effect: 'read' },
     ]);
+    const noAccount = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
+      expectedRevision: ready.revision, allowedTools: [budgetView],
+    });
+    assert.equal(noAccount.status, 400);
+    assert.match(((await noAccount.json()) as Record<string, any>).message, /Select at least one Meta ad account/);
     for (const name of refusedReads) {
       const refused = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
         expectedRevision: ready.revision, allowedTools: [...META_ACCOUNT_READ_NAMES, name], approvedAccountIds: ['123'],
@@ -9531,12 +9545,12 @@ test("Admin offers Meta's account-wide reads, the activity log among them, as av
       assert.match(((await refused.json()) as Record<string, any>).message, /not in the reviewed access contract/, name);
     }
     const saved = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
-      expectedRevision: ready.revision, allowedTools: META_ACCOUNT_READ_NAMES, approvedAccountIds: ['123'],
+      expectedRevision: ready.revision, allowedTools: [...META_ACCOUNT_READ_NAMES, budgetView], approvedAccountIds: ['123'],
     });
     assert.equal(saved.status, 200, await saved.clone().text());
     const policy = (await saved.json() as Record<string, any>).account.policy;
-    assert.deepEqual(policy.allowedTools, META_ACCOUNT_READ_NAMES);
-    assert.deepEqual(policy.toolPolicies, Object.fromEntries(META_ACCOUNT_READ_NAMES.map((name) =>
+    assert.deepEqual(policy.allowedTools, [...META_ACCOUNT_READ_NAMES, budgetView]);
+    assert.deepEqual(policy.toolPolicies, Object.fromEntries([...META_ACCOUNT_READ_NAMES, budgetView].map((name) =>
       [name, { effect: 'read', argumentConstraints: { ad_account_id: ['123'] } }])));
   } finally { fixture.store.close(); fixture.settings.close(); }
 });

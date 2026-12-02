@@ -10420,6 +10420,7 @@
       (tools.length ? toolSelectionControlsHtml("custom-mcp-tools", tools.filter(function (tool) { return selected.indexOf(tool.name) >= 0; }).length, tools.length, busy) : '');
     var descriptions = {
       ads_account_get_activity_logs: "View the account's change history, including who made each change.",
+      chickpea_ads_budget_history: "View campaign and ad set budget changes, without billing or other activity.",
       ads_get_ad_account_custom_audiences: "View the account's custom and lookalike audiences.",
       ads_get_ad_accounts: "Verify which approved ad accounts are available.",
       ads_get_ad_entities: "View campaigns, ad sets, ads, and their performance.",
@@ -10489,7 +10490,7 @@
     var accountIds = [];
     Object.values(entry.account.policy.toolPolicies || {}).forEach(function (policy) { Object.values(policy.argumentConstraints || {}).forEach(function (ids) { ids.forEach(function (id) { if (accountIds.indexOf(id) < 0) accountIds.push(id); }); }); });
     state.customMcpToolEditor = { accountId: accountId, revision: entry.account.revision, metaAds: metaAds, bugsnag: bugsnag, accountIds: accountIds.join(', '),
-      tools: (entry.account.policy.discoveredTools || []).filter(function (tool) { return !ceiling.length || ceiling.indexOf(tool.name) >= 0; }).map(function (tool) { return Object.assign({}, tool, (entry.mcpToolAccess || []).find(function (access) { return access.name === tool.name; }) || {}); }),
+      tools: customMcpOfferedTools(entry, metaAds).filter(function (tool) { return !ceiling.length || ceiling.indexOf(tool.name) >= 0; }),
       selectedTools: entry.account.policy.allowedTools.slice(), busy: false, error: '' };
     if (metaAds) {
       // A grant can name a tool the picker hides; Save must not send it back.
@@ -10500,6 +10501,16 @@
       state.customMcpToolEditor.selectedTools = state.customMcpToolEditor.tools.filter(function (tool) { return !bugsnag || bugsnagReadTool(tool); }).map(function (tool) { return tool.name; });
     }
     render();
+  }
+
+  // Meta's tools come from the server's access list, which adds Chickpea's own views of Meta's tools.
+  function customMcpOfferedTools(entry, metaAds) {
+    var discovered = entry.account.policy.discoveredTools || [];
+    var access = entry.mcpToolAccess || [];
+    var named = function (list, name) { return list.find(function (tool) { return tool.name === name; }); };
+    return metaAds && entry.mcpToolAccess
+      ? access.map(function (tool) { return Object.assign({}, named(discovered, tool.name) || {}, tool); })
+      : discovered.map(function (tool) { return Object.assign({}, tool, named(access, tool.name) || {}); });
   }
 
   function bugsnagReadTool(tool) {
