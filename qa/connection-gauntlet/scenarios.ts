@@ -313,7 +313,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'rest-oauth-client-credentials', title: 'REST, OAuth2 client credentials', kind: 'api', prefix: '/rest/client-credentials/v1', checkPath: '/rest/client-credentials/v1/me', methods: [...READ],
     auth: { kind: 'client_credentials', tokenPath: '/rest/client-credentials/oauth/token', clientId: GAUNTLET.clientId, clientSecret: GAUNTLET.clientSecret },
     expected: connected('Chickpea exchanges the client ID and secret for a token and a read succeeds.'),
-    today: { admin: 'unsupported', slack: 'unsupported', mcp: 'unsupported' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'rest-oauth-authcode', title: 'REST, OAuth2 authorization code with a pre-registered client', kind: 'api', prefix: '/rest/authcode/v1', checkPath: '/rest/authcode/v1/me', methods: [...READ],

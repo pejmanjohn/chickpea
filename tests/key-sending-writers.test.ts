@@ -70,6 +70,11 @@ const CLASSES: ReadonlyArray<{ why: string; matches: (site: Site) => boolean }> 
     matches: ({ file, args }) => file === 'src/management/typed-key.ts' && args.startsWith('{ ...account, policy }'),
   },
   {
+    why: 'a client-credentials setup\'s attempt and pending reason: the policy spreads the stored one, and a custom sign-in holds neither field',
+    matches: ({ file, args }) => file === 'src/management/setup-routes.ts' &&
+      /^\{ \.\.\.(?:account|working\.account), policy: \{ \.\.\.policy, oauthAttemptId: /.test(args),
+  },
+  {
     why: 'a managed account\'s resource choice: managed policies hold neither field',
     matches: ({ file, args }) => file === 'src/connections/store.ts' && args.startsWith('{ ...account, policy, lifecycle }'),
   },

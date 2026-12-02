@@ -2477,7 +2477,11 @@
                  "type": "string"
                 },
                 "oauthProvider": {
-                 "const": "google"
+                 "enum": [
+                  "google",
+                  "custom"
+                 ],
+                 "type": "string"
                 },
                 "oauthScopes": {
                  "type": "array",
@@ -2504,6 +2508,41 @@
                  "type": "string",
                  "maxLength": 8000,
                  "description": "Plain-text notes the Agent that owns this connection reads as a skill: endpoints, request quirks, draft versus live writes, and the scope each action needs. Never a key or token. Omit to remove."
+                },
+                "oauthGrant": {
+                 "enum": [
+                  "client_credentials"
+                 ],
+                 "type": "string",
+                 "description": "client_credentials for an API that takes a token its own OAuth app gets with a client ID and secret (machine to machine), in place of a key: set authMode oauth, oauthProvider custom, oauthServer, and oauthScopes when the docs name any, with headerName Authorization and headerValuePrefix \"Bearer \". The person enters the app on the setup link; never ask for its secret in chat."
+                },
+                "oauthServer": {
+                 "type": "object",
+                 "properties": {
+                  "issuer": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 2048
+                  },
+                  "tokenEndpoint": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 2048
+                  },
+                  "audience": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 512
+                  },
+                  "resource": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 2048
+                  }
+                 },
+                 "required": [],
+                 "additionalProperties": false,
+                 "description": "With oauthGrant: where the app gets its token, the tokenEndpoint from the docs, or the issuer when it publishes its OAuth details, not both; and the audience or resource the token request names when the docs ask for one. Never a key."
                 },
                 "keyQueryParam": {
                  "type": "string",
@@ -3959,7 +3998,11 @@
                  "type": "string"
                 },
                 "oauthProvider": {
-                 "const": "google"
+                 "enum": [
+                  "google",
+                  "custom"
+                 ],
+                 "type": "string"
                 },
                 "oauthScopes": {
                  "type": "array",
@@ -3986,6 +4029,41 @@
                  "type": "string",
                  "maxLength": 8000,
                  "description": "Plain-text notes the Agent that owns this connection reads as a skill: endpoints, request quirks, draft versus live writes, and the scope each action needs. Never a key or token. Omit to remove."
+                },
+                "oauthGrant": {
+                 "enum": [
+                  "client_credentials"
+                 ],
+                 "type": "string",
+                 "description": "client_credentials for an API that takes a token its own OAuth app gets with a client ID and secret (machine to machine), in place of a key: set authMode oauth, oauthProvider custom, oauthServer, and oauthScopes when the docs name any, with headerName Authorization and headerValuePrefix \"Bearer \". The person enters the app on the setup link; never ask for its secret in chat."
+                },
+                "oauthServer": {
+                 "type": "object",
+                 "properties": {
+                  "issuer": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 2048
+                  },
+                  "tokenEndpoint": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 2048
+                  },
+                  "audience": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 512
+                  },
+                  "resource": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 2048
+                  }
+                 },
+                 "required": [],
+                 "additionalProperties": false,
+                 "description": "With oauthGrant: where the app gets its token, the tokenEndpoint from the docs, or the issuer when it publishes its OAuth details, not both; and the audience or resource the token request names when the docs ask for one. Never a key."
                 },
                 "keyQueryParam": {
                  "type": "string",
@@ -4437,7 +4515,11 @@
                  "type": "string"
                 },
                 "oauthProvider": {
-                 "const": "google"
+                 "enum": [
+                  "google",
+                  "custom"
+                 ],
+                 "type": "string"
                 },
                 "oauthScopes": {
                  "type": "array",
@@ -4464,6 +4546,41 @@
                  "type": "string",
                  "maxLength": 8000,
                  "description": "Plain-text notes the Agent that owns this connection reads as a skill: endpoints, request quirks, draft versus live writes, and the scope each action needs. Never a key or token. Omit to remove."
+                },
+                "oauthGrant": {
+                 "enum": [
+                  "client_credentials"
+                 ],
+                 "type": "string",
+                 "description": "client_credentials for an API that takes a token its own OAuth app gets with a client ID and secret (machine to machine), in place of a key: set authMode oauth, oauthProvider custom, oauthServer, and oauthScopes when the docs name any, with headerName Authorization and headerValuePrefix \"Bearer \". The person enters the app on the setup link; never ask for its secret in chat."
+                },
+                "oauthServer": {
+                 "type": "object",
+                 "properties": {
+                  "issuer": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 2048
+                  },
+                  "tokenEndpoint": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 2048
+                  },
+                  "audience": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 512
+                  },
+                  "resource": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 2048
+                  }
+                 },
+                 "required": [],
+                 "additionalProperties": false,
+                 "description": "With oauthGrant: where the app gets its token, the tokenEndpoint from the docs, or the issuer when it publishes its OAuth details, not both; and the audience or resource the token request names when the docs ask for one. Never a key."
                 },
                 "keyQueryParam": {
                  "type": "string",

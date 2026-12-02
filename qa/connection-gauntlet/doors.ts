@@ -124,6 +124,7 @@ async function adminDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
     }
   }
   if (scenario.auth.kind === 'basic') return adminBasicKeyEditor(f, scenario, scenario.auth);
+  if (scenario.auth.kind === 'client_credentials') return adminClientCredentials(f, scenario, scenario.auth);
   const shape = adminApiShape(scenario);
   if ('unsupported' in shape) return unsupported(shape.unsupported);
   // The form takes one URL, which becomes the host and path prefix, and the read the person names to check the key at.
@@ -173,6 +174,36 @@ async function adminBasicKeyEditor(f: DoorFixture, scenario: ApiScenario, auth: 
     };
   }
   return { outcome: 'connected', code: 'ok', sentence: '(Admin\'s Set up takes the username and password: the key works.)' };
+}
+
+/**
+ * A custom API that gets its token by client credentials, created through
+ * Admin's create route with its token URL and the read to check. Admin's
+ * Sign in then hands off to the setup page, where the person enters the app,
+ * as U7d does for an MCP app. Admin's form has no fields for it yet.
+ */
+async function adminClientCredentials(
+  f: DoorFixture,
+  scenario: ApiScenario,
+  auth: Extract<ApiScenario['auth'], { kind: 'client_credentials' }>,
+): Promise<Cell> {
+  const tokenEndpoint = TARGET_ORIGIN + auth.tokenPath;
+  const created = await f.admin('POST', `/admin/api/agents/${AGENT_ID}/connections`, adminCreateBody(f, {
+    checkPath: scenario.checkPath,
+    api: {
+      id: CONNECTION_ID, displayName: NAME, allowedHosts: [TARGET_HOST], pathPrefixes: [scenario.prefix],
+      headerName: 'Authorization', headerValuePrefix: 'Bearer ', allowedMethods: ['GET', 'HEAD'], enabled: true,
+      authMode: 'oauth', oauthProvider: 'custom', oauthGrant: 'client_credentials', oauthServer: { tokenEndpoint }, oauthScopes: [],
+    },
+  }));
+  const account = created.body.account as { id?: string } | undefined;
+  if (created.status !== 201 || !account?.id) return fromAdminCreate(created);
+  const started = await f.admin('POST', `/admin/api/agents/${AGENT_ID}/connections/${account.id}/oauth/api/start`, {});
+  if (started.body.error !== 'oauth_client_required' || typeof started.body.setupUrl !== 'string') {
+    return { outcome: 'refused', code: String(started.body.error ?? started.status), sentence: firstSentences(JSON.stringify(started.body)) };
+  }
+  const cell = fromSetupPage(await useSetupLink(f, started.body.setupUrl, { clientId: auth.clientId, clientSecret: auth.clientSecret, tokenEndpoint }));
+  return { ...cell, sentence: `(Admin's Sign in sends the person to the setup page for their OAuth app; Admin's form has no fields for it yet.) ${cell.sentence}` };
 }
 
 /** The create body Admin's custom connection form sends (assets/admin-ui/admin.js). */
@@ -262,7 +293,7 @@ function adminApiShape(scenario: ApiScenario):
     case 'basic_key': return { headerName: 'Authorization', headerValuePrefix: 'Basic ', credential: auth.key };
     case 'query': return { unsupported: 'Admin\'s custom connection form sends a key only in a header (assets/admin-ui/admin.js); its key editor takes a query key once another door adds the connection.' };
     case 'headers': return { unsupported: 'Admin sends one token in one header.' };
-    case 'client_credentials': return { unsupported: 'No OAuth client-credentials grant for REST.' };
+    case 'client_credentials': return { unsupported: 'Admin hands client credentials to the setup page (adminClientCredentials).' };
     case 'authorization_code': return { unsupported: 'REST OAuth is Google only (src/config/api-oauth.ts).' };
   }
 }
@@ -301,6 +332,7 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
 
   const { auth } = scenario;
   if (auth.kind === 'basic') return slackBasicForm(f, scenario, auth);
+  if (auth.kind === 'client_credentials') return slackClientCredentials(f, scenario, auth);
   if (auth.kind === 'query') return slackQueryKey(f, scenario, auth);
   let headerName = 'Authorization';
   let headerValuePrefix = 'Bearer ';
@@ -311,8 +343,7 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
     case 'header': headerName = auth.header; headerValuePrefix = ''; key = auth.key; break;
     case 'basic_key': headerValuePrefix = 'Basic '; key = auth.key; authShape = 'basic_username'; break;
     case 'headers': return unsupported('An API connection has one headerName.');
-    case 'client_credentials': return unsupported('No OAuth client-credentials grant for REST.');
-    case 'authorization_code': return unsupported('REST OAuth is Google only (authMode oauth requires oauthProvider google).');
+    case 'authorization_code': return unsupported('REST OAuth with a person\'s sign-in is Google only until U8-3.');
   }
   const connection: ManagementApiConnection = {
     id: CONNECTION_ID,
@@ -414,6 +445,31 @@ async function slackBasicForm(
 }
 
 /** Adds the connection from Slack; approves the card if one is held. Returns a cell only when it stops there. */
+/**
+ * Slack's custom API that gets its token by client credentials: the Agent
+ * adds it with its token URL from the docs, and request_setup's link takes
+ * the app's client ID and secret on Chickpea's page, never in chat.
+ */
+async function slackClientCredentials(
+  f: DoorFixture,
+  scenario: ApiScenario,
+  auth: Extract<ApiScenario['auth'], { kind: 'client_credentials' }>,
+): Promise<Cell> {
+  const tokenEndpoint = TARGET_ORIGIN + auth.tokenPath;
+  const connection: ManagementApiConnection = {
+    id: CONNECTION_ID, displayName: NAME, allowedHosts: [TARGET_HOST], pathPrefixes: [scenario.prefix],
+    headerName: 'Authorization', headerValuePrefix: 'Bearer ', allowedMethods: scenario.methods, enabled: true,
+    authMode: 'oauth', oauthProvider: 'custom', oauthGrant: 'client_credentials', oauthServer: { tokenEndpoint }, oauthScopes: [],
+  };
+  const added = await slackApply(f, { apiConnections: [connection] },
+    `connect the ${NAME} API at ${TARGET_ORIGIN}${scenario.prefix}; it uses OAuth client credentials with the token URL ${tokenEndpoint}`);
+  if (added) return added;
+  const setup = await slackRequestSetup(f, { kind: 'api_connection', agentId: AGENT_ID, connectionId: CONNECTION_ID, path: scenario.checkPath });
+  if ('outcome' in setup) return setup;
+  if (!setup.url) return { outcome: 'refused', code: 'no_setup_link', sentence: 'request_setup gave no setup link.' };
+  return fromSetupPage(await useSetupLink(f, setup.url, { clientId: auth.clientId, clientSecret: auth.clientSecret, tokenEndpoint }));
+}
+
 async function slackApply(f: DoorFixture, patch: Record<string, unknown>, message: string): Promise<Cell | undefined> {
   const agent = await f.config.getAgent(AGENT_ID);
   const result = await f.slackTool('apply_workspace_changes', {
@@ -512,8 +568,14 @@ async function mcpDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext):
     // Next's keyQueryParam: the setup page takes the key, and Chickpea adds it as that parameter to each request.
     case 'query': custom.keyQueryParam = auth.param; fields = { credential: auth.key }; break;
     case 'headers': return unsupported('connect_service takes one headerName.');
-    case 'client_credentials': return unsupported('connect_service has no OAuth for a custom API.');
-    case 'authorization_code': return unsupported('connect_service has no OAuth for a custom API.');
+    // Next's oauthGrant: the coding agent passes the app's client ID the person gave it; the secret goes only on the page.
+    case 'client_credentials':
+      custom.oauthGrant = 'client_credentials';
+      custom.oauthTokenUrl = TARGET_ORIGIN + auth.tokenPath;
+      custom.oauthClientId = auth.clientId;
+      fields = { clientId: auth.clientId, clientSecret: auth.clientSecret, tokenEndpoint: TARGET_ORIGIN + auth.tokenPath };
+      break;
+    case 'authorization_code': return unsupported('connect_service takes a custom API\'s sign-in by client credentials only until U8-3.');
   }
   return connectAtMcpDoor(f, { custom, checkPath: scenario.checkPath }, async () => fields);
 }

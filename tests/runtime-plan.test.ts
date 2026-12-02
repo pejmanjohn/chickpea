@@ -244,17 +244,29 @@ test('a connection whose one key goes in the query enters a plan', () => {
   assert.deepEqual(compile({ effectiveConnections }).apiConnections.map(({ id }) => id), ['crm']);
 });
 
-test('a custom sign-in never enters a plan, and a plan a later build compiled with one parses without it', () => {
-  const effectiveConnections = structuredClone(EFFECTIVE_CONNECTIONS);
-  const api = effectiveConnections[1]!;
-  for (const policy of [api.account.policy, api.policy]) {
-    if (policy.kind !== 'api') throw new Error('API fixture expected');
-    Object.assign(policy, {
-      authMode: 'oauth', oauthProvider: 'custom', oauthGrant: 'client_credentials',
-      oauthServer: { tokenEndpoint: 'https://auth.example.com/oauth/token' }, oauthScopes: ['accounts.read'],
-    });
-  }
-  assert.deepEqual(compile({ effectiveConnections }).apiConnections, []);
+// U8-2 sends client credentials, so it enters a plan with its grant; a person's sign-in (authorization code) waits for U8-3.
+test('a custom sign-in enters a plan by client credentials only, and a plan a later build compiled with another parses without it', () => {
+  const withSignIn = (grant: 'client_credentials' | 'authorization_code') => {
+    const effectiveConnections = structuredClone(EFFECTIVE_CONNECTIONS);
+    const api = effectiveConnections[1]!;
+    for (const policy of [api.account.policy, api.policy]) {
+      if (policy.kind !== 'api') throw new Error('API fixture expected');
+      Object.assign(policy, {
+        authMode: 'oauth', oauthProvider: 'custom', oauthGrant: grant, oauthScopes: ['accounts.read'],
+        oauthServer: grant === 'client_credentials'
+          ? { tokenEndpoint: 'https://auth.example.com/oauth/token' }
+          : { authorizationEndpoint: 'https://auth.example.com/authorize', tokenEndpoint: 'https://auth.example.com/oauth/token' },
+      });
+    }
+    return compile({ effectiveConnections });
+  };
+  const machinePlan = withSignIn('client_credentials');
+  const machine = machinePlan.apiConnections.find(({ oauthProvider }) => oauthProvider === 'custom');
+  assert.deepEqual([machine?.authMode, machine?.oauthProvider, machine?.oauthGrant, machine?.oauthScopes],
+    ['oauth', 'custom', 'client_credentials', ['accounts.read']], 'its grant goes with it; its server stays on the account');
+  assert.equal('oauthServer' in (machine ?? {}), false);
+  assert.deepEqual(parseRuntimePlanV2(structuredClone(machinePlan)).apiConnections, machinePlan.apiConnections, 'and parses back');
+  assert.deepEqual(withSignIn('authorization_code').apiConnections.filter(({ oauthProvider }) => oauthProvider === 'custom'), []);
 
   const plan = compile();
   const [crm] = plan.apiConnections;

@@ -128,7 +128,7 @@ export function colonSafeClientAuthentication(
 }
 
 /** application/x-www-form-urlencoded, as RFC 6749 Appendix B encodes a client's ID and secret. */
-function formEncoded(value: string): string {
+export function formEncoded(value: string): string {
   return new URLSearchParams([['', value]]).toString().slice(1);
 }
 

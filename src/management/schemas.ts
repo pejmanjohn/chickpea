@@ -39,6 +39,8 @@ const workspaceModelRevisionDescription = 'The role\'s revision from inspect_wor
 const agentImageModelDescription = 'An image model from inspect_workspace modelCatalog.image. null follows the Workspace image model.';
 const agentAllowedToolsDescription = 'Leave out. An Agent has no tool list of its own: tool access goes in each mcpServers entry\'s allowedTools.';
 const connectionGuideDescription = 'Plain-text notes the Agent that owns this connection reads as a skill: endpoints, request quirks, draft versus live writes, and the scope each action needs. Never a key or token. Omit to remove.';
+const oauthGrantDescription = 'client_credentials for an API that takes a token its own OAuth app gets with a client ID and secret (machine to machine), in place of a key: set authMode oauth, oauthProvider custom, oauthServer, and oauthScopes when the docs name any, with headerName Authorization and headerValuePrefix "Bearer ". The person enters the app on the setup link; never ask for its secret in chat.';
+const oauthServerDescription = 'With oauthGrant: where the app gets its token, the tokenEndpoint from the docs, or the issuer when it publishes its OAuth details, not both; and the audience or resource the token request names when the docs ask for one. Never a key.';
 
 /** The skill shapes recipes.ts checks a portable recipe's skills against. */
 export const zSkillName = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64);
@@ -106,11 +108,18 @@ export const vApiConnection = v.strictObject({
   allowedMethods: va(vt(20), 20),
   enabled: v.boolean(),
   authMode: v.optional(v.picklist(['credential', 'oauth'])),
-  oauthProvider: v.optional(v.literal('google')),
+  oauthProvider: v.optional(v.picklist(['google', 'custom'])),
   oauthScopes: v.optional(va(vt(500), 100)),
   oauthAppType: v.optional(v.picklist(['workspace-internal', 'external'])),
   presetId: v.optional(vid),
   guide: v.pipe(v.optional(vot(CONNECTION_GUIDE_MAX_LENGTH)), v.description(connectionGuideDescription)),
+  oauthGrant: v.pipe(v.optional(v.picklist(['client_credentials'])), v.description(oauthGrantDescription)),
+  oauthServer: v.pipe(v.optional(v.strictObject({
+    issuer: v.exactOptional(vt(2_048)),
+    tokenEndpoint: v.exactOptional(vt(2_048)),
+    audience: v.exactOptional(vt(512)),
+    resource: v.exactOptional(vt(2_048)),
+  })), v.description(oauthServerDescription)),
   keyQueryParam: v.pipe(v.optional(vKeyQueryParam), v.description('A key in the URL query, such as api_key: its parameter name, with headerName Authorization and no headerValuePrefix.')),
 });
 const vRepository = v.pipe(

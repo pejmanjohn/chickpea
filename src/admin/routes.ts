@@ -274,6 +274,7 @@ import {
   type ApiOAuthRef,
 } from '../config/api-oauth.ts';
 import { isValidApiOAuthConnectionPolicy } from '../config/api-oauth-policy.ts';
+import { isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
 import { finishAgentSecretCleanup, stageAgentSecretCleanup } from '../config/agent-secret-cleanup.ts';
 import {
   apiConnectionsShapeProblem,
@@ -1305,14 +1306,23 @@ const apiConnectionFieldsSchema = v.object({
   ),
   enabled: v.boolean(),
   authMode: v.optional(v.picklist(['credential', 'oauth'])),
-  oauthProvider: v.optional(v.literal('google')),
+  // A custom sign-in (U8) round-trips through an Agent save; its server and grant stay with it (agent-connections.ts).
+  oauthProvider: v.optional(v.picklist(['google', 'custom'])),
   oauthScopes: v.optional(
-    v.pipe(v.array(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256))), v.maxLength(12)),
+    v.pipe(v.array(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256))), v.maxLength(20)),
   ),
   oauthAppType: v.optional(v.picklist(['workspace-internal', 'external'])),
   identity: v.optional(mcpIdentitySchema),
   presetId: v.optional(v.pipe(v.string(), v.regex(/^[a-z0-9][a-z0-9-]{0,63}$/), v.maxLength(64))),
   guide: connectionGuideSchema,
+  // A custom sign-in's server and grant; the write rules check them (config/api-oauth-custom-policy.ts).
+  oauthServer: v.optional(v.strictObject({
+    issuer: v.exactOptional(v.pipe(v.string(), v.maxLength(2_048))),
+    tokenEndpoint: v.exactOptional(v.pipe(v.string(), v.maxLength(2_048))),
+    audience: v.exactOptional(v.pipe(v.string(), v.maxLength(512))),
+    resource: v.exactOptional(v.pipe(v.string(), v.maxLength(2_048))),
+  })),
+  oauthGrant: v.optional(v.picklist(['client_credentials'])),
 });
 
 const apiConnectionSchema = v.pipe(
@@ -3050,12 +3060,13 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (organization?.slackTeamId !== account.workspaceId) throw new AuthorizationError();
     return { principal, account, ...(binding ? { binding } : {}) };
   };
-  /** A setup link for one of the Agent's MCP connections, as request_setup makes one; undefined when none was made. */
+  /** A setup link for one of the Agent's MCP or API connections, as request_setup makes one; undefined when none was made. */
   const connectionSetupUrl = async (
     c: Context,
     principal: AuthPrincipal,
     agentId: string,
     connectionAccountId: string,
+    lane: 'mcp' | 'api' = 'mcp',
   ): Promise<string | undefined> => {
     const applied = await managementService(c).applyWorkspaceChanges({
       context: {
@@ -3069,7 +3080,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       operations: [{
         itemId: 'setup',
         kind: 'request_setup',
-        target: { kind: 'mcp_connection', agentId, connectionId: connectionAccountId },
+        target: { kind: lane === 'mcp' ? 'mcp_connection' : 'api_connection', agentId, connectionId: connectionAccountId },
       }],
     });
     const outcome = 'outcomes' in applied ? applied.outcomes[0] : undefined;
@@ -6786,6 +6797,13 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (!parsed.success) return invalidRequest(c);
     try {
       const { principal, account } = await managedConnectionAccount(c, agentId, connectionAccountId);
+      // A custom API's own sign-in takes the person's OAuth app on the setup page, as an MCP app does (U7d).
+      if (account.policy.kind === 'api' && isCustomSignIn(account.policy)) {
+        const setupUrl = await connectionSetupUrl(c, principal, agentId, account.id, 'api');
+        return setupUrl
+          ? c.json({ error: 'oauth_client_required', setupUrl }, 409)
+          : c.json({ error: 'oauth_unavailable' }, 502);
+      }
       if (!isApiOAuthAccount(account, 'google') || account.policy.kind !== 'api') {
         return c.json({ error: 'oauth_not_enabled' }, 409);
       }
@@ -9568,6 +9586,18 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
               : {}),
             ...(parsed.output.api.presetId ? { presetId: parsed.output.api.presetId } : {}),
             ...(parsed.output.api.guide ? { guide: parsed.output.api.guide } : {}),
+            // A custom sign-in's app is entered on the setup page its Sign in hands off to, which checks at this read.
+            // This build sets up client credentials only; any other custom sign-in has no server here, which the store refuses.
+            ...(parsed.output.api.oauthProvider === 'custom' && parsed.output.api.oauthServer &&
+                parsed.output.api.oauthGrant === 'client_credentials'
+              ? {
+                  oauthServer: { ...parsed.output.api.oauthServer },
+                  oauthGrant: parsed.output.api.oauthGrant,
+                  ...(parsed.output.checkPath !== undefined
+                    ? { checkRequest: { method: 'GET' as const, path: parsed.output.checkPath } }
+                    : {}),
+                }
+              : {}),
           }
         : {
             kind: 'mcp' as const,

@@ -11,6 +11,7 @@ import type { ManagementSetupRecord } from './types.ts';
 const WAKING_ACTIONS: ReadonlySet<ManagementSetupRecord['action']> = new Set([
   'api_credential',
   'api_oauth',
+  'api_oauth_custom',
   'mcp_credentials',
   'mcp_oauth',
   'catalog_connection',

@@ -254,6 +254,80 @@ function withKeyFormat<Fields extends { keyFormat?: 'basic' | undefined; headerN
   return keyFormat === 'basic' ? { ...rest, headerName: 'Authorization', headerValuePrefix: BASIC_PREFIX } : rest;
 }
 
+type ApiEntry = SnapshotAgent['apiConnections'][number];
+type SignInFields = Pick<Custom, 'oauthGrant' | 'oauthIssuer' | 'oauthTokenUrl' | 'oauthAudience' | 'oauthResource'>;
+
+/** Next's oauthGrant, as the stored fields say it: the token goes in Authorization after "Bearer ". */
+function signInEntry(given: SignInFields, scope: string | null | undefined): Partial<ApiEntry> {
+  return {
+    headerName: 'Authorization',
+    headerValuePrefix: 'Bearer ',
+    authMode: 'oauth',
+    oauthProvider: 'custom',
+    ...(given.oauthGrant ? { oauthGrant: given.oauthGrant } : {}),
+    ...(signInServerNamed(given) ? { oauthServer: signInServer(given) } : {}),
+    ...(scope !== undefined ? { oauthScopes: scope?.split(' ').filter(Boolean) ?? [] } : {}),
+  };
+}
+
+function signInServerNamed(given: SignInFields): boolean {
+  return [given.oauthIssuer, given.oauthTokenUrl, given.oauthAudience, given.oauthResource].some((value) => value !== undefined);
+}
+
+function signInServer(given: SignInFields): NonNullable<ApiEntry['oauthServer']> {
+  return {
+    ...(given.oauthIssuer !== undefined ? { issuer: given.oauthIssuer } : {}),
+    ...(given.oauthTokenUrl !== undefined ? { tokenEndpoint: given.oauthTokenUrl } : {}),
+    ...(given.oauthAudience !== undefined ? { audience: given.oauthAudience } : {}),
+    ...(given.oauthResource !== undefined ? { resource: given.oauthResource } : {}),
+  };
+}
+
+/** A custom API that gets its token from its own OAuth server (U8). */
+function signsInWithOwnServer(entry: Pick<ApiEntry, 'authMode' | 'oauthProvider'>): boolean {
+  return entry.authMode === 'oauth' && entry.oauthProvider === 'custom';
+}
+
+/**
+ * update_connection's sign-in changes on a custom API. oauthGrant turns a
+ * key into a sign-in; a server field sends the whole server, so the ones left
+ * out are removed; oauthScope changes only the scopes. Any of them moves
+ * where the token goes, so the saved app and token are deleted and the result
+ * links to enter the app again.
+ */
+function apiChanged(entry: ApiEntry, changes: CustomChanges): ApiEntry {
+  const { oauthGrant, oauthIssuer, oauthTokenUrl, oauthAudience, oauthResource, oauthScope, keyQueryParam, ...rest } = changes;
+  const server = { oauthGrant, oauthIssuer, oauthTokenUrl, oauthAudience, oauthResource };
+  const signsIn = signsInWithOwnServer(entry) || oauthGrant !== undefined;
+  if (!signsIn && (signInServerNamed(server) || oauthScope !== undefined)) {
+    fail('invalid_input', `${entry.displayName} takes a key, so it has no OAuth server or scope to change.`, {
+      nextStep: 'Send oauthGrant with them to have it get a token from its OAuth server instead.',
+    });
+  }
+  const keyed = [
+    ...['headerName', 'headerValuePrefix', 'keyFormat'].filter((field) => rest[field as keyof typeof rest] !== undefined),
+    ...(keyQueryParam !== undefined ? ['keyQueryParam'] : []),
+  ];
+  if (signsIn && keyed.length > 0) {
+    fail('invalid_input', `${entry.displayName} gets a token from its OAuth server and sends it in Authorization after "Bearer ", so it has no ${keyed.join(' or ')} to change.`);
+  }
+  if (!signsInWithOwnServer(entry) && oauthGrant !== undefined && oauthIssuer === undefined && oauthTokenUrl === undefined) {
+    fail('invalid_input', 'oauthGrant needs oauthIssuer or oauthTokenUrl: where the app gets its token.', {
+      nextStep: 'Send the token URL from the service\'s docs as oauthTokenUrl, or its issuer as oauthIssuer, beside oauthGrant.',
+    });
+  }
+  if (signInServerNamed(server) && oauthIssuer === undefined && oauthTokenUrl === undefined) {
+    fail('invalid_input', 'Send the whole OAuth server: oauthIssuer or oauthTokenUrl, with oauthAudience and oauthResource when it needs them.', {
+      nextStep: 'The fields left out are removed, so name the issuer or token URL again beside the change.',
+    });
+  }
+  const changed = changedEntry(entry, withKeyFormat(rest), API_CHANGES, 'API');
+  if (!signsIn) return changed;
+  // A sign-in sends its token in Authorization, so a key's query parameter goes.
+  const { keyQueryParam: _query, ...unqueried } = changed;
+  return { ...unqueried, ...signInEntry(server, oauthScope) };
+}
+
 /**
  * Next's keyQueryParam on an update: the key goes in that query parameter,
  * which Authorization with no prefix stands for. A change to the key's header,
@@ -272,6 +346,13 @@ function withKeyQueryParamChange<Entry extends { keyQueryParam?: string }>(
 }
 
 function apiEntry(id: string, given: Custom): SnapshotAgent['apiConnections'][number] {
+  if (given.oauthGrant !== undefined) {
+    const { oauthGrant, oauthIssuer, oauthTokenUrl, oauthAudience, oauthResource, oauthScope, ...keyless } = given;
+    return {
+      ...apiEntry(id, keyless),
+      ...signInEntry({ oauthGrant, oauthIssuer, oauthTokenUrl, oauthAudience, oauthResource }, oauthScope ?? null),
+    } as ApiEntry;
+  }
   const custom = withKeyFormat(given);
   // A key in the query: Authorization with no prefix stands for it (management/agent-connections.ts).
   if (custom.keyQueryParam !== undefined) {
@@ -452,7 +533,16 @@ async function saveOAuthApp(
   saved: ChangeResult,
   isAdded: (row: ConnectionRow) => boolean,
 ): Promise<'client_id' | 'needs_client_id' | undefined> {
-  if (custom.kind !== 'mcp' || custom.auth !== 'sign_in' || saved.status !== 'done') return undefined;
+  if (custom.kind === 'api') {
+    if (custom.oauthGrant === undefined || saved.status !== 'done') return undefined;
+    const { agent } = await readAgent(deps, context, agentId);
+    const row = connectionRows(agent).find(isAdded);
+    if (!row) return undefined;
+    if (custom.oauthClientId === undefined) return 'needs_client_id';
+    await deps.service.saveApiOAuthAppClientId(context, { agentId, connectionId: row.connectionId, clientId: custom.oauthClientId });
+    return 'client_id';
+  }
+  if (custom.auth !== 'sign_in' || saved.status !== 'done') return undefined;
   if (custom.oauthClientId === undefined && inspected?.auth.plan !== 'sign_in_needs_client') return undefined;
   const { agent } = await readAgent(deps, context, agentId);
   const row = connectionRows(agent).find(isAdded);
@@ -555,7 +645,9 @@ async function withSetup(
     };
   }
   const api = agent.apiConnections.find(({ id }) => id === row.connectionId);
-  const finish = oauthApp === 'client_id' ? 'sign it in with the person\'s OAuth app: the page takes the app\'s client secret, if it has one'
+  const finish = api && signsInWithOwnServer(api)
+    ? `add its OAuth app: the page takes the app's ${oauthApp === 'client_id' ? 'client secret' : 'client ID and client secret'}, and Chickpea gets its token`
+    : oauthApp === 'client_id' ? 'sign it in with the person\'s OAuth app: the page takes the app\'s client secret, if it has one'
     : oauthApp === 'needs_client_id' ? 'sign it in with an OAuth app the person registers with the service: the page takes the app\'s client ID, and its client secret if it has one'
       : mcp?.authMode === 'oauth' ? 'sign it in'
         : api && keySendingOf(api).kind === 'basic' ? 'add its username and password or token' : 'add its key';
@@ -924,13 +1016,12 @@ export async function updateConnection(
       if (mcp) refuseKeyPrefix(mcp.displayName, input.changes.mcpKeyPrefix);
       const status = mcp && agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === mcp.id);
       const tools = mcp && toolListing(mcp, input.changes, status, surface);
-      const { keyQueryParam: _query, ...apiChanges } = input.changes;
       const patch = api
         ? {
             apiConnections: agent.apiConnections.map((entry) => entry === api
-              ? changedEntry(withKeyQueryParamChange(entry, input.changes, ['headerName', 'headerValuePrefix', 'keyFormat'],
+              ? apiChanged(withKeyQueryParamChange(entry, input.changes, ['headerName', 'headerValuePrefix', 'keyFormat'],
                 ({ headerValuePrefix: _prefix, ...unprefixed }) => ({ ...unprefixed, headerName: 'Authorization' })),
-              withKeyFormat(apiChanges), API_CHANGES, 'API')
+              input.changes)
               : entry),
           }
         : {
