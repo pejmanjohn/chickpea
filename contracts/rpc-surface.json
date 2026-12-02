@@ -22264,12 +22264,41 @@
           "array": "string"
         },
         "partial?": "true",
+        "previewGaps?": {
+          "array": "string"
+        },
+        "previewRan?": {
+          "object": {
+            "agentVersion": "string",
+            "effort?": "string",
+            "memory": "boolean",
+            "model": "string",
+            "place": {
+              "union": [
+                "\"channel\"",
+                "\"dm\""
+              ]
+            }
+          }
+        },
         "ran?": "#PracticeRan",
         "read?": {
           "array": "string"
         },
         "reply?": "string",
         "replyTruncated?": "true",
+        "routineResult?": {
+          "object": {
+            "changeKey?": "string",
+            "message": "string",
+            "outcome": {
+              "union": [
+                "\"no_op\"",
+                "\"succeeded\""
+              ]
+            }
+          }
+        },
         "skills?": {
           "array": "string"
         },
@@ -22286,6 +22315,7 @@
           },
           "index": "unknown"
         },
+        "message?": "string",
         "run": {
           "object": {
             "actorMembershipId": "string",
@@ -22311,6 +22341,23 @@
                   "array": "string"
                 },
                 "partial?": "true",
+                "previewGaps?": {
+                  "array": "string"
+                },
+                "previewRan?": {
+                  "object": {
+                    "agentVersion": "string",
+                    "effort?": "string",
+                    "memory": "boolean",
+                    "model": "string",
+                    "place": {
+                      "union": [
+                        "\"channel\"",
+                        "\"dm\""
+                      ]
+                    }
+                  }
+                },
                 "ran?": "#PracticeRan"
               }
             },

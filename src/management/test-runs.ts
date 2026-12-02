@@ -43,6 +43,12 @@ export const PRACTICE_STEP_READ_CHARS = 20_000;
 export const PRACTICE_TURNS = 10;
 /** A listing's runs, newest first, at most. */
 export const PRACTICE_LISTED_RUNS = 20;
+/**
+ * A schedule preview's practice conversation (mcp-v5/schedule-preview.ts) is
+ * its one turn: it takes no follow-up, so no client is given its practiceId
+ * and no listing holds it.
+ */
+export const PREVIEW_PRACTICE_ID_PREFIX = 'pv_';
 /** How often the state store's alarm looks at a run whose instance is not erased yet. */
 export const TEST_RUN_WAKE_MS = 10_000;
 
@@ -53,6 +59,8 @@ const SETTLED = "status NOT IN ('admitted', 'running')";
 const LIVE = "status IN ('admitted', 'running')";
 /** When a run's hour starts: its settlement, or for a row from before practice runs, its admission. */
 const HOUR_FROM = 'COALESCE(settled_at, created_at)';
+/** Left out before the listing's limit, so a preview never takes a practice run's place in it. */
+const NOT_A_PREVIEW = `substr(practice_id, 1, ${PREVIEW_PRACTICE_ID_PREFIX.length}) <> '${PREVIEW_PRACTICE_ID_PREFIX}'`;
 
 /**
  * The question's digest, so a key or a repeat can match an ask after the
@@ -312,13 +320,13 @@ export class TestRunStoreLogic {
   /**
    * The caller's practice runs of one Agent they can still read, newest
    * first: each going, or settled within its hour, as `read` reads them.
-   * Another person's never.
+   * Another person's never, and never a schedule's preview.
    */
   list(query: PracticeRunsQuery, at: number): PracticeRunListing[] {
     return this.db.all(
       `SELECT * FROM management_test_runs
        WHERE organization_id = ? AND actor_membership_id = ? AND agent_id = ? AND (${LIVE} OR ${HOUR_FROM} > ?)
-         AND practice_id IS NOT NULL AND turn IS NOT NULL AND question IS NOT NULL
+         AND practice_id IS NOT NULL AND turn IS NOT NULL AND question IS NOT NULL AND ${NOT_A_PREVIEW}
        ORDER BY created_at DESC, turn DESC
        LIMIT ?`,
       query.organizationId,

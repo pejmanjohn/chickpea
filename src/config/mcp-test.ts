@@ -529,7 +529,7 @@ function supportedMetaAdsWriteProperty(
       ? runtimeCheckedStringOrNullableString(definition)
       : required && simpleString(definition));
   }
-  if (contract.blockedRuntimeFields.includes(name)) {
+  if (contract.blockedRuntimeFields.includes(name) || contract.publishSelectorFields?.includes(name)) {
     // A blocked optional route can be omitted safely only when the provider
     // declares no active default that would restore it after key filtering.
     return !required && safelyOmittedMetaAdsWriteProperty(definition);

@@ -6,6 +6,7 @@ import { assertMcpToolArgumentKeys } from '../src/config/mcp-tool-policy.ts';
 import {
   META_ADS_ACCOUNT_HELPER,
   META_ADS_FIELD_HELPER,
+  META_ADS_NEVER_SENT_ACTIVATION_FIELDS,
   META_ADS_REVIEWED_TOOL_EFFECTS,
   META_ADS_VIEWS,
   compileMetaAdsToolAccess,
@@ -42,7 +43,6 @@ const NEVER_SENT: Readonly<Record<string, readonly string[]>> = {
   ads_insights_performance_trend: ['entity_ids'],
   ads_create_campaign: ['source_campaign_id', 'topline_id'],
   ads_create_ad: ['adset_spec'],
-  ads_activate_entity: ['object_ids'],
   ads_create_creative: ['product_set_id'],
   // Its blocked routes, and four ID routes its contract never classified.
   ads_create_ad_set: [
@@ -104,10 +104,13 @@ test('no sendable list names a hidden filter, a blocked route, or an unclassifie
     assert.ok(sendable.length > 0, name);
     assert.equal(new Set(sendable).size, sendable.length, name);
     const contract = metaAdsWriteSchemaContract(name);
-    const routes = new Set(['client_conversation_id', ...(contract?.ownershipFields ?? []), ...(contract?.referenceFields ?? [])]);
+    // A publish selector is a classified route: the runtime sends it only as the campaign it publishes.
+    const routes = new Set(['client_conversation_id', ...(contract?.ownershipFields ?? []), ...(contract?.referenceFields ?? []),
+      ...(contract?.publishSelectorFields ?? [])]);
     for (const value of sendable) {
       assert.equal((NEVER_SENT[name] ?? []).includes(value), false, `${name}: ${value}`);
       assert.equal(contract?.blockedRuntimeFields.includes(value) ?? false, false, `${name}: ${value}`);
+      assert.equal(Object.hasOwn(META_ADS_NEVER_SENT_ACTIVATION_FIELDS, value), false, `${name}: ${value}`);
       if (value === 'ad_account_id') {
         assert.equal(isMetaAdsAccountScopeTool(name), false, `${name}: ${value}`);
       } else if (/account/i.test(value) || /(?:^|_)ids?$/i.test(value)) {
@@ -120,6 +123,32 @@ test('no sendable list names a hidden filter, a blocked route, or an unclassifie
   }
   assert.deepEqual(metaAdsSendableArgumentNames('ads_account_get_activity_logs'),
     ['ad_account_id', 'end_time', 'event_category', 'limit', 'start_time']);
+  const selectors = reviewed.filter((name) => metaAdsWriteSchemaContract(name)?.publishSelectorFields?.length);
+  assert.deepEqual(selectors.map((name) => [name, metaAdsWriteSchemaContract(name)!.publishSelectorFields]),
+    [['ads_activate_entity', ['object_ids']]]);
+});
+
+test('object_ids is sendable and shown on activation only, and stays hidden on the entity read', () => {
+  const read = 'ads_get_ad_entities';
+  const activate = 'ads_activate_entity';
+  const tools = [metaDiscoveredTool(read), metaDiscoveredTool(activate)];
+  assert.equal(metaAdsRuntimePropertyNames(connectionOf(...tools), activate)!.includes('object_ids'), true);
+  assert.equal(metaAdsRuntimePropertyNames(connectionOf(...tools), read)!.includes('object_ids'), false);
+  assert.throws(() => assertMcpToolArgumentKeys(read, { ad_account_id: '123', object_ids: ['1'] },
+    metaAdsRuntimePropertyNames(connectionOf(...tools), read)!), /does not permit the argument object_ids/);
+  const { tools: shown } = reviewedMetaAdsTools([listed(read, metaToolSchema(read)), listed(activate, metaToolSchema(activate))],
+    connectionOf(...tools));
+  const properties = (name: string) => Object.keys((shown.find((tool) => (tool as { name: string }).name === name) as {
+    inputSchema: { properties: Record<string, unknown> };
+  }).inputSchema.properties);
+  assert.equal(properties(activate).includes('object_ids'), true);
+  assert.equal(properties(read).includes('object_ids'), false);
+  for (const field of Object.keys(META_ADS_NEVER_SENT_ACTIVATION_FIELDS)) {
+    assert.equal(properties(activate).includes(field), false, field);
+  }
+  for (const name of Object.keys(META_ADS_REVIEWED_TOOL_EFFECTS)) {
+    if (name !== activate) assert.equal(metaAdsSendableArgumentNames(name).includes('object_ids'), false, name);
+  }
 });
 
 test("no reviewed tool sends Meta's November correlation fields", () => {

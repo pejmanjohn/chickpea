@@ -1,6 +1,6 @@
-import * as v from 'valibot';
 import type { WebClient } from '@slack/web-api';
 
+import type { RoutineModelResult } from '../agents/routine-result.ts';
 import { getConfigStore, getSlackStateStore, type PlatformEnv } from '../config/state-backend.ts';
 import { assembleRetainedSlackContext } from '../slack/public-context.ts';
 import { resolvedAssignmentFromEffectiveConfig } from '../config/effective-config.ts';
@@ -20,14 +20,6 @@ import { ROUTINE_LIMITS } from './limits.ts';
 import { RoutineRuntimeError, type RoutineRuntimeAccess } from './runtime.ts';
 import { scheduleSignalMessageTs } from './schedule-signal.ts';
 import type { RoutineDefinition, RoutineRun } from './types.ts';
-
-export const RoutineModelResultSchema = v.strictObject({
-  outcome: v.picklist(['succeeded', 'no_op']),
-  message: v.string(),
-  changeKey: v.optional(v.string()),
-});
-
-type RoutineModelResult = v.InferOutput<typeof RoutineModelResultSchema>;
 
 export interface PreparedRoutinePrompt {
   prompt: string;
