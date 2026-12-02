@@ -64,6 +64,7 @@ const LAZY_MODULES: Record<string, string> = {
   'src/connections/service-error-text.ts': "a Composio-reported failure's reason (connections/providers/composio.ts)",
   'src/connections/providers/composio/google-file-gate.ts': "a Google file tool call by an Agent limited to chosen files (connections/providers/composio.ts)",
   'src/connections/google-file-choice.ts': "a file a limited Agent created (connections/managed.ts) or the Google file gate (connections/providers/composio/google-file-gate.ts)",
+  'src/connections/google-file-picker.ts': "Admin's Google file picker (connections/store.ts, admin/routes.ts)",
   'src/connections/providers/composio/google-file-finder.ts': "Admin's Google file picker asking Google (connections/providers/composio.ts)",
   'src/admin/usage-report.ts': "a hosted Usage report or activity page (admin/usage-api.ts)",
   'src/admin/routes.ts': "Admin's first request (app.ts)",
