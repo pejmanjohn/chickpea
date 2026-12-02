@@ -810,3 +810,29 @@ test('a refused secret at one tab\'s return never forgets the secret a newer Con
   assert.equal((await stored()).client?.clientInformation.client_secret, SECRET, 'the newer app record keeps its secret');
   assert.ok((await stored()).pending, 'and its sign-in can still finish');
 });
+
+test('a sign-in superseded by an edit the link doesn\'t pin shows the form again, and the same link signs in', async (t) => {
+  const { call, server, account, connectLedger } = await harness(t, 'superseded');
+  const { added, setup } = await connectLedger();
+  assert.match(added.summary, /sign it in with the person's OAuth app: the page takes the app's client ID, and its client secret if it has one, then the person signs in at the service/);
+  const { callback } = await setup.signIn({ clientId: CLIENT_ID, clientSecret: SECRET });
+  server.control.duringExchange = async () => {
+    server.control.duringExchange = undefined;
+    const agent = structured(await call('get_agent', { agentId: AGENT }));
+    const narrowed = structured(await call('update_connection', {
+      agentId: AGENT, connectionId: agent.connections[0].connectionId, version: agent.version, idempotencyKey: 'methods-mid-exchange',
+      changes: { methods: ['GET'] },
+    }));
+    assert.notEqual(narrowed.status, 'failed', JSON.stringify(narrowed));
+  };
+  const refused = await setup.returnTo(callback);
+  assert.equal(refused.response.status, 422);
+  const html = await refused.response.text();
+  assert.equal(errorLine(html), 'The connection changed while you signed in, so Chickpea didn\'t use that sign-in. Sign in again.');
+  assert.match(html, /name="clientSecret"/, 'the form is still there');
+  assert.notEqual((await account()).lifecycle, 'ready');
+  const again = await setup.signIn({ clientId: CLIENT_ID, clientSecret: SECRET });
+  const done = await setup.returnTo(again.callback);
+  assert.equal(done.response.status, 303, await done.response.clone().text());
+  assert.equal((await account()).lifecycle, 'ready');
+});

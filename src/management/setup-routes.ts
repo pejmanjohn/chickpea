@@ -4461,8 +4461,9 @@ async function completeAuthorizationCodeCallback(
     let failure: SetupFailureCode = safeFailureCode(error);
     let text: string | undefined = error instanceof SetupCheckFailedError ? error.message : undefined;
     if (error instanceof custom.CustomSignInReturnError) {
-      // A superseded attempt needs a new link only when the connection now sends its token somewhere the link didn't
-      // show; after any other edit, such as a rename, the same link signs in again.
+      // A superseded attempt needs a new link only when the link's target changed (setupTargetChanged: the connection's
+      // destination, or anything else the link pins, such as its name); after any other edit, such as its methods, a
+      // second Continue or another link finishing first, the same link signs in again.
       failure = error.code === 'oauth_issuer_mismatch' ? 'oauth_issuer_mismatch'
         : await setupTargetChanged(setup, dependencies) ? 'target_changed' : 'oauth_attempt_superseded';
       text = SIGN_IN_FAILURE_TEXT[failure];

@@ -701,7 +701,9 @@ async function withSetup(
   }
   const api = agent.apiConnections.find(({ id }) => id === row.connectionId);
   const finish = api && signsInWithOwnServer(api)
-    ? `add its OAuth app: the page takes the app's ${oauthApp === 'client_id' ? 'client secret' : 'client ID and client secret'}, and Chickpea gets its token`
+    ? api.oauthGrant === 'client_credentials'
+      ? `add its OAuth app: the page takes the app's ${oauthApp === 'client_id' ? 'client secret' : 'client ID and client secret'}, and Chickpea gets its token`
+      : `sign it in with the person's OAuth app: the page takes the app's ${oauthApp === 'client_id' ? 'client secret, if it has one' : 'client ID, and its client secret if it has one'}, then the person signs in at the service`
     : oauthApp === 'client_id' ? 'sign it in with the person\'s OAuth app: the page takes the app\'s client secret, if it has one'
     : oauthApp === 'needs_client_id' ? 'sign it in with an OAuth app the person registers with the service: the page takes the app\'s client ID, and its client secret if it has one'
       : mcp?.authMode === 'oauth' ? 'sign it in'
