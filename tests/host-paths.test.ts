@@ -54,7 +54,16 @@ async function run(body: (f: DoorFixture, sent: string[]) => Promise<void>): Pro
   const sent: string[] = [];
   const recording = {
     ...target,
-    app: { fetch: async (request: Request) => { sent.push(request.url); return target.app.fetch(request); } },
+    app: {
+      fetch: async (request: Request) => {
+        sent.push(request.url);
+        // After rotation, the service also takes the rotated key on the scoped routes.
+        if (new URL(request.url).pathname.startsWith('/rest/scoped/') && request.headers.get('authorization') === `Bearer ${GAUNTLET.rotatedKey}`) {
+          return Response.json({ id: 'gauntlet-user-1', shape: 'scoped', rotated: true });
+        }
+        return target.app.fetch(request);
+      },
+    },
   } as unknown as typeof target;
   const f = await createDoorFixture(`host-paths-${fixtures += 1}`);
   try {
@@ -297,6 +306,28 @@ test('MCP door: a hostPaths change, or a frozen hosts change, drops the key; a r
     const legacy = await account(f, `${NAME} renamed`);
     assert.equal(legacy.policy.hostPaths, undefined, 'a frozen hosts change takes every host back to every prefix');
     assert.deepEqual([legacy.policy.allowedHosts, legacy.policy.pathPrefixes], [[TARGET_HOST], [API_PREFIX, `${FILES_PREFIX}/uploads`]]);
+  });
+});
+
+// Defect caught: Admin's Replace key refusing a connection whose hosts take their own paths, or saving a key its
+// check never read.
+test('Admin: Replace key checks the new key at the first host, and keeps the working key when it fails', async () => {
+  await run(async (f, sent) => {
+    await readyScoped(f);
+    const replace = async (credential: string) => {
+      const current = await account(f);
+      return f.admin('PUT', `/admin/api/agents/${AGENT_ID}/connections/${current.id}/credential`, { expectedRevision: current.revision, credential });
+    };
+    const refused = await replace('gauntlet_fake_wrong_0000000000');
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.deepEqual(await slots(f, (await account(f)).secretRefId), [undefined, GAUNTLET.key, undefined, undefined, undefined], 'the working key stays');
+    const before = sent.length;
+    const replaced = await replace(GAUNTLET.rotatedKey);
+    assert.equal(replaced.status, 200, JSON.stringify(replaced.body));
+    assert.ok(sent.slice(before).includes(`${TARGET_ORIGIN}${CHECK}`), 'checked at the first host');
+    const after = await account(f);
+    assert.deepEqual([after.lifecycle, after.policy.hostPaths], ['ready', HOST_PATHS]);
+    assert.deepEqual(await slots(f, after.secretRefId), [undefined, GAUNTLET.rotatedKey, undefined, undefined, undefined]);
   });
 });
 
