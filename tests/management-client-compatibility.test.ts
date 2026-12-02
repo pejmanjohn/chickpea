@@ -47,6 +47,7 @@ const MCP_TOOL_ANNOTATIONS = {
   list_slack_channels: READ_5,
   get_agent_memory: READ_5,
   list_schedules: READ_5,
+  list_schedule_runs: READ_5,
   get_setup_status: READ_5,
   export_agents: READ_5,
   list_connected_apps: READ_5,

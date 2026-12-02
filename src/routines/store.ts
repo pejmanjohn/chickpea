@@ -1671,6 +1671,10 @@ export class RoutineStoreLogic {
       clauses.push(`status IN (${filter.statuses.map(() => '?').join(',')})`);
       params.push(...filter.statuses);
     }
+    if (filter.before) {
+      clauses.push('scheduled_for < ?');
+      params.push(filter.before);
+    }
     const limit = Math.min(Math.max(filter.limit ?? 100, 1), 500);
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     return this.db

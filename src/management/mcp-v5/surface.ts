@@ -137,6 +137,18 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'admin_only',
   'addTools',
   'refreshTools',
+  // P6: a schedule's runs, their report dates, triggers, outcomes and posts. `trigger`, `uncertain`
+  // and `link` aren't listed: they are plain words.
+  'list_schedule_runs',
+  'reportDate',
+  'scheduledFor',
+  'run_now',
+  'replied_in_thread',
+  'posted_nothing',
+  'same_as_todays_post',
+  'no_op',
+  'messageTs',
+  'threadTs',
 ];
 
 /** The first next-only name `text` mentions, if any. */

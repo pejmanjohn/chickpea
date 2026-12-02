@@ -26,6 +26,8 @@ import * as guide from './guide.ts';
 import * as reads from './reads.ts';
 import type { FiveZeroDeps } from './reads.ts';
 import * as runHistory from './run-history-schemas.ts';
+import { listScheduleRuns } from './schedule-runs.ts';
+import * as scheduleRuns from './schedule-runs-schemas.ts';
 import * as schemas from './schemas.ts';
 import * as services from './services.ts';
 import type { McpSurface } from './surface.ts';
@@ -210,6 +212,14 @@ export const FIVE_ZERO_TOOLS = {
     input: schemas.listSchedulesInput,
     output: schemas.listSchedulesOutput,
     run: (deps, args) => reads.listSchedules(deps, args),
+  }),
+  list_schedule_runs: tool({
+    title: 'List schedule runs',
+    description: 'The runs of one schedule, newest first, each with its report date (the local date it reported on, in the schedule\'s time zone), whether it posted, replied in that day\'s thread, posted nothing and why, is uncertain or failed, and the Slack link of each post. A preview never appears here. A person sees their own direct-message schedules, never anyone else\'s. Reads only; changes nothing.',
+    input: scheduleRuns.listScheduleRunsInput,
+    output: scheduleRuns.listScheduleRunsOutput,
+    frozen: 'absent',
+    run: (deps, args) => listScheduleRuns(deps, args),
   }),
   get_setup_status: tool({
     title: 'Get setup status',
