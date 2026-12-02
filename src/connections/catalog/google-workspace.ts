@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 
+import type { GoogleFileCapabilityId } from './google-files.ts';
 import type { ManagedConnectorDefinition } from './types.ts';
 
 const EmptySchema = v.strictObject({});
@@ -221,28 +222,29 @@ export const MANAGED_GOOGLE_WORKSPACE_CONNECTORS: readonly ManagedConnectorDefin
     providerId: 'google',
     label: 'Google Drive',
     description: 'Search, read, and create Drive files.',
+    reach: 'googleFiles',
     securityDescription: 'Google sign-in opens through Composio. Chickpea stores only the connected-account reference and this Agent\'s capability ceiling, not Google refresh tokens or a Google OAuth client secret.',
     capabilities: [
       {
-        id: 'drive.files.search', connectorToolkit: 'googledrive', accessLane: 'read',
+        id: 'drive.files.search' satisfies GoogleFileCapabilityId, connectorToolkit: 'googledrive', accessLane: 'read',
         effect: 'read', toolName: 'google_drive_search_files',
         description: 'Search files and folders in My Drive and accessible shared drives.',
         input: DriveSearchSchema, maxResultBytes: DEFAULT_RESULT_LIMIT,
       },
       {
-        id: 'drive.files.metadata', connectorToolkit: 'googledrive', accessLane: 'read',
+        id: 'drive.files.metadata' satisfies GoogleFileCapabilityId, connectorToolkit: 'googledrive', accessLane: 'read',
         effect: 'read', toolName: 'google_drive_get_file_metadata',
         description: 'Read bounded metadata for one Google Drive file by its opaque file ID.',
         input: DriveFileSchema, maxResultBytes: DEFAULT_RESULT_LIMIT,
       },
       {
-        id: 'drive.files.read', connectorToolkit: 'googledrive', accessLane: 'read',
+        id: 'drive.files.read' satisfies GoogleFileCapabilityId, connectorToolkit: 'googledrive', accessLane: 'read',
         effect: 'read', toolName: 'google_drive_read_file',
         description: 'Read or export one Google Drive file by ID. Results above Chickpea\'s managed-result limit are rejected.',
         input: DriveReadSchema, maxResultBytes: DEFAULT_RESULT_LIMIT,
       },
       {
-        id: 'drive.files.create', connectorToolkit: 'googledrive', accessLane: 'write',
+        id: 'drive.files.create' satisfies GoogleFileCapabilityId, connectorToolkit: 'googledrive', accessLane: 'write',
         effect: 'reversible_write', toolName: 'google_drive_create_text_file',
         description: 'Create a private text-backed file in the connected account\'s Google Drive root.',
         input: DriveCreateSchema, maxResultBytes: DEFAULT_RESULT_LIMIT,

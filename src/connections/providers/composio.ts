@@ -33,6 +33,7 @@ import {
   ManagedAuthorityDeniedError,
   ManagedProviderRequestError,
 } from '../managed-errors.ts';
+import { decideGoogleFileCall, GoogleFileRefusal } from './composio/google-file-gate.ts';
 import { manifestComposioCapabilities } from './composio/manifest-capabilities.ts';
 import type { ComposioManifest } from '../catalog/composio-manifests.ts';
 import {
@@ -2078,6 +2079,19 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         input.policy,
         input.arguments,
       );
+      if (input.policy.reach?.kind === 'googleFiles') {
+        const decision = decideGoogleFileCall(input.capability, input.policy.reach, executionArguments);
+        if (decision.kind === 'answer') {
+          return {
+            data: capability.sanitize(decision.data, executionArguments),
+            providerTool: capability.tool,
+            providerVersion: requireToolkitVersion(capability.toolkit),
+            remoteCallCount: 0,
+            providerToolCallCount: 0,
+          };
+        }
+        executionArguments = decision.arguments;
+      }
       validateManagedResourceMetadata(input.policy, input.capability, executionArguments);
       toolArguments = input.capability === 'youtube.videos.upload'
         ? undefined
@@ -2094,6 +2108,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
           remoteCallCount: 0,
           providerToolCallCount: 0,
           capabilityToolDispatched: false,
+          ...(error instanceof GoogleFileRefusal ? { definiteFailure: true } : {}),
         },
       );
     }

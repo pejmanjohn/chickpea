@@ -37,6 +37,16 @@ export function parseGoogleFileId(raw: unknown): GoogleFileId | undefined {
   return link !== undefined && GOOGLE_FILE_ID.test(link) ? link as GoogleFileId : undefined;
 }
 
+/** The link a person opens for a file, from its kind. */
+export function googleFileLink(id: GoogleFileId, mimeType: string | undefined): string {
+  switch (mimeType) {
+    case 'application/vnd.google-apps.spreadsheet': return `https://docs.google.com/spreadsheets/d/${id}/edit`;
+    case 'application/vnd.google-apps.document': return `https://docs.google.com/document/d/${id}/edit`;
+    case 'application/vnd.google-apps.presentation': return `https://docs.google.com/presentation/d/${id}/edit`;
+    default: return `https://drive.google.com/file/d/${id}/view`;
+  }
+}
+
 function fileIdFromLink(value: string): string | undefined {
   let url: URL;
   try {
