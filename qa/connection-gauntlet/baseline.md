@@ -5,9 +5,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
 | admin | 27 | 4 | 4 | 26 | 0 | 6 |
-| slack | 54 | 2 | 7 | 1 | 0 | 3 |
-| mcp | 57 | 2 | 4 | 1 | 0 | 3 |
-| all | 138 | 8 | 15 | 28 | 0 | 12 |
+| slack | 56 | 2 | 5 | 1 | 0 | 3 |
+| mcp | 59 | 2 | 2 | 1 | 0 | 3 |
+| all | 142 | 8 | 11 | 28 | 0 | 12 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -48,11 +48,11 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-drift-returns | slack | pass | connected | granted_tool_returns | Back on v1, a conversation calls drift_alpha, drift_beta, drift_gamma: drift_beta works again with no step from a person. |
 | mcp-drift-returns | mcp | pass | connected | granted_tool_returns | Back on v1, a conversation calls drift_alpha, drift_beta, drift_gamma: drift_beta works again with no step from a person. |
 | mcp-url-secret | admin | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
-| mcp-url-secret | slack | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
-| mcp-url-secret | mcp | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
+| mcp-url-secret | slack | pass | connected | secret_kept_as_credential | Saved; the URL's secret is kept out of the connection settings. |
+| mcp-url-secret | mcp | pass | connected | secret_kept_as_credential | Saved; the URL's secret is kept out of the connection settings. |
 | mcp-url-secret-query | admin | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
-| mcp-url-secret-query | slack | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
-| mcp-url-secret-query | mcp | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
+| mcp-url-secret-query | slack | pass | connected | secret_kept_as_credential | Saved; the URL's secret is kept out of the connection settings. |
+| mcp-url-secret-query | mcp | pass | connected | secret_kept_as_credential | Saved; the URL's secret is kept out of the connection settings. |
 | mcp-injected-descriptions | admin | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
 | mcp-injected-descriptions | slack | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
 | mcp-injected-descriptions | mcp | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |

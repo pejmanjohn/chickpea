@@ -248,7 +248,7 @@ function sameName(left: string, right: string): boolean {
 }
 
 /** Next's keyFormat basic, as the header and prefix it stands for: HTTP Basic auth goes in Authorization after "Basic ". */
-function withKeyFormat<Fields extends { keyFormat?: 'basic' | undefined; headerName?: string | undefined; headerValuePrefix?: string | undefined }>(
+function withKeyFormat<Fields extends { keyFormat?: 'basic' | 'server_url' | undefined; headerName?: string | undefined; headerValuePrefix?: string | undefined }>(
   fields: Fields,
 ): Omit<Fields, 'keyFormat'> {
   const { keyFormat, ...rest } = fields;
@@ -345,6 +345,25 @@ function withKeyQueryParamChange<Entry extends { keyQueryParam?: string }>(
   if (entry.keyQueryParam === undefined || !sendsElsewhere.some((field) => changes[field] !== undefined)) return entry;
   const { keyQueryParam: _moved, ...unqueried } = entry;
   return unqueried as Entry;
+}
+
+/**
+ * Next's keyFormat server_url on an MCP update: the URL the person pastes
+ * holds the secret. A change to its key's header, prefix, auth or query
+ * parameter takes it back to a key of its own.
+ */
+function withServerUrlChange(
+  entry: SnapshotAgent['mcpServers'][number],
+  changes: CustomChanges,
+): SnapshotAgent['mcpServers'][number] {
+  if (changes.keyFormat === 'server_url') {
+    const { credentialValuePrefix: _prefix, keyQueryParam: _query, ...unkeyed } = entry;
+    return { ...unkeyed, authMode: 'bearer', headerNames: [], keyFormat: 'server_url' };
+  }
+  if (entry.keyFormat !== 'server_url' ||
+      !(['mcpKeyHeader', 'mcpKeyPrefix', 'mcpAuth', 'keyQueryParam'] as const).some((field) => changes[field] !== undefined)) return entry;
+  const { keyFormat: _moved, ...keyed } = entry;
+  return keyed;
 }
 
 /**
@@ -494,12 +513,27 @@ function mcpEntry(id: string, custom: Custom): SnapshotAgent['mcpServers'][numbe
     authMode: shape?.authMode ?? (auth === 'sign_in' ? 'oauth' : auth === 'key' && !header ? 'bearer' : 'none'),
     headerNames: shape?.headerNames ?? (header ? [header] : []),
     ...(custom.keyQueryParam !== undefined ? { keyQueryParam: custom.keyQueryParam } : {}),
+    // A URL that holds the secret is a keyed server with no header; the person pastes the URL on the setup page.
+    ...(custom.keyFormat === 'server_url' ? { keyFormat: 'server_url' as const } : {}),
     ...(shape?.credentialValuePrefix !== undefined ? { credentialValuePrefix: shape.credentialValuePrefix } : {}),
     enabled: true,
     allowedTools: custom.allowedTools ?? [],
     ...(auth === 'sign_in' && custom.oauthScope ? { oauthScope: custom.oauthScope } : {}),
     ...(custom.guide ? { guide: custom.guide } : {}),
   };
+}
+
+/**
+ * keyFormat server_url's url is the server's address without its secret, which
+ * the person pastes only on the setup page; a url that looks like it holds one
+ * is refused rather than stored in the clear.
+ */
+async function refuseSecretInServerUrl(name: string, url: string): Promise<void> {
+  const { credentialLikeUrl } = await import('../../connections/inspect.ts');
+  if (!URL.canParse(url) || !credentialLikeUrl(url)) return;
+  fail('invalid_input', `${name}'s url looks like it holds the secret part of its server URL, and with keyFormat server_url, url is only the server's address.`, {
+    nextStep: 'Send url as the address before the secret part, such as https://mcp.example.com. The person pastes the whole URL on Chickpea\'s setup page; never ask for it yourself.',
+  });
 }
 
 /** The setup target a custom connection's key or sign-in takes. */
@@ -528,6 +562,7 @@ async function connectCustom(
 ): Promise<ChangeResult> {
   refuseMcpPrefix(custom, surface);
   refuseKeyPrefix(custom.name, custom.mcpKeyPrefix);
+  if (custom.keyFormat === 'server_url') await refuseSecretInServerUrl(custom.name, custom.url!);
   const context = await deps.context();
   let addedId: string | undefined;
   let inspected: ConnectionInspection | undefined;
@@ -535,8 +570,11 @@ async function connectCustom(
     tool: 'connect_service',
     args: input,
     operations: async () => {
-      // Here, so a retry of a call that already added the server replays it unchecked.
-      if (surface === 'next' && custom.kind === 'mcp') inspected = await refuseContradictedServer(deps, context, input, custom);
+      // Here, so a retry of a call that already added the server replays it unchecked. A server whose URL is its
+      // secret answers only at that URL, so its address alone isn't checked.
+      if (surface === 'next' && custom.kind === 'mcp' && custom.keyFormat !== 'server_url') {
+        inspected = await refuseContradictedServer(deps, context, input, custom);
+      }
       const { agent } = await readAgent(deps, context, input.agentId, input.version);
       const rows = connectionRows(agent);
       const existing = rows.find(({ name }) => sameName(name, custom.name));
@@ -694,6 +732,7 @@ async function withSetup(
     : oauthApp === 'client_id' ? 'sign it in with the person\'s OAuth app: the page takes the app\'s client secret, if it has one'
     : oauthApp === 'needs_client_id' ? 'sign it in with an OAuth app the person registers with the service: the page takes the app\'s client ID, and its client secret if it has one'
       : mcp?.authMode === 'oauth' ? 'sign it in'
+      : mcp?.keyFormat === 'server_url' ? 'paste the whole server URL the service gave the person'
         : api && keySendingOf(api).kind === 'basic' ? 'add its username and password or token' : 'add its key';
   return { ...saved, status: 'needs_setup', summary: `${saved.summary} Open the link to ${finish}.${replaced}`, nextStep: setupNextStep([setup], surface), setup };
 }
@@ -791,11 +830,11 @@ const MCP_CHANGES = { name: 'displayName', url: 'url', allowedTools: 'allowedToo
 /** An MCP connection's marks, which markedTools applies after the fields above. */
 const MCP_MARKS: readonly string[] = ['readTools', 'writeTools'] satisfies Array<keyof CustomChanges>;
 /** How an MCP connection reaches its server and sends its key, which mcpShapeChanged applies. */
-const MCP_SHAPE: readonly string[] = ['mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth', 'keyQueryParam'] satisfies Array<keyof CustomChanges>;
+const MCP_SHAPE: readonly string[] = ['mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth', 'keyQueryParam', 'keyFormat'] satisfies Array<keyof CustomChanges>;
 /** Next's tool changes, which toolListing and the service's listing apply. */
 const MCP_TOOLS: readonly string[] = ['addTools', 'refreshTools'] satisfies Array<keyof CustomChanges>;
 /** Changes to where an MCP server is or how it signs in; a listing uses the key or sign-in as it is, so it goes alone. */
-const MCP_DESTINATION: readonly string[] = ['url', 'oauthScope', 'mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth', 'keyQueryParam'] satisfies Array<keyof CustomChanges>;
+const MCP_DESTINATION: readonly string[] = ['url', 'oauthScope', 'mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth', 'keyQueryParam', 'keyFormat'] satisfies Array<keyof CustomChanges>;
 
 /**
  * Next's addTools and refreshTools on a custom MCP server: the tools the
@@ -1058,6 +1097,15 @@ export async function updateConnection(
         ? (api && input.checkPath ? { savedKeyCheckPath: { connectionId: api.id, path: input.checkPath } } : {})
         : { credentialFence: 'policy' as const };
       if (mcp) refuseKeyPrefix(mcp.displayName, input.changes.mcpKeyPrefix);
+      if (api && input.changes.keyFormat === 'server_url') {
+        fail('invalid_input', `${api.displayName} is an API connection, and keyFormat server_url is for an MCP server whose URL holds its secret.`);
+      }
+      if (mcp && input.changes.keyFormat === 'basic') {
+        fail('invalid_input', `${mcp.displayName} is an MCP server, and keyFormat basic is for an API connection.`);
+      }
+      if (mcp && (input.changes.keyFormat === 'server_url' || (mcp.keyFormat === 'server_url' && input.changes.url !== undefined))) {
+        await refuseSecretInServerUrl(mcp.displayName, input.changes.url ?? mcp.url);
+      }
       const status = mcp && agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === mcp.id);
       const tools = mcp && toolListing(mcp, input.changes, status, surface);
       const patch = api
@@ -1072,8 +1120,8 @@ export async function updateConnection(
             mcpServers: agent.mcpServers.map((entry) => entry === mcp
               ? markedTools(entry, mcpShapeChanged(
                 scopeCleared({
-                  ...changedEntry(withKeyQueryParamChange(entry, input.changes, ['mcpKeyHeader', 'mcpKeyPrefix', 'mcpAuth'],
-                    ({ credentialValuePrefix: _prefix, ...unprefixed }) => ({ ...unprefixed, authMode: 'bearer', headerNames: [] })),
+                  ...changedEntry(withServerUrlChange(withKeyQueryParamChange(entry, input.changes, ['mcpKeyHeader', 'mcpKeyPrefix', 'mcpAuth', 'keyFormat'],
+                    ({ credentialValuePrefix: _prefix, ...unprefixed }) => ({ ...unprefixed, authMode: 'bearer', headerNames: [] })), input.changes),
                   input.changes, MCP_CHANGES, 'MCP', [...MCP_MARKS, ...MCP_SHAPE, ...MCP_TOOLS]),
                   ...tools?.allowedTools ? { allowedTools: tools.allowedTools } : {},
                 }), input.changes,
