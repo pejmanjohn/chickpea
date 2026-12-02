@@ -2316,13 +2316,12 @@ export async function replaceCatalogConnection(input: {
   const { account, binding, prepared } = input;
   if (resourceConstraintsUnreadable(binding)) throw new Error(UNREADABLE_RESOURCE_CONSTRAINTS);
   const previousAccount = account;
-  const previousBinding = binding;
   const credentialKey = connectionAccountSecretSettingKey(account.secretRefId);
   const previousCredential = prepared.credential
     ? await input.settings.getSetting(credentialKey)
     : undefined;
   let updatedAccount: ConnectionAccount | undefined;
-  let updatedBinding: AgentConnectionBinding | undefined;
+  let bindingWrite: { before: AgentConnectionBinding; after: AgentConnectionBinding } | undefined;
   try {
     const preserveReviewedAccess = account.policy.kind === 'mcp' &&
       prepared.policy.kind === 'mcp' && isMcpToolReviewRequired(prepared.policy);
@@ -2365,15 +2364,21 @@ export async function replaceCatalogConnection(input: {
         ? 'ready'
         : account.lifecycle,
     }, account.revision);
-    updatedBinding = await input.config.putAgentConnectionBinding({
-      ...binding,
-      allowedCapabilities: preserveReviewedAccess
-        ? binding.allowedCapabilities
-        : prepared.allowedCapabilities,
-    });
+    // Only the tools change, on the binding as it is now, so a file or page limit changed since the caller read it stays.
+    for (let attempt = 1; !bindingWrite; attempt += 1) {
+      if (attempt > 3) throw new Error('Connection binding kept changing during the replacement');
+      const before = await input.config.getAgentConnectionBindingForAccount(account.id);
+      if (!before || before.agentId !== binding.agentId) throw new Error('target_changed');
+      if (resourceConstraintsUnreadable(before)) throw new Error(UNREADABLE_RESOURCE_CONSTRAINTS);
+      const after = await input.config.putAgentConnectionBindingIfUnchanged(before, {
+        ...before,
+        ...(preserveReviewedAccess ? {} : { allowedCapabilities: prepared.allowedCapabilities }),
+      });
+      if (after) bindingWrite = { before, after };
+    }
     if (prepared.credential) {
       const { saveReplacedCatalogKey } = await import('./checked-key-write.ts');
-      await saveReplacedCatalogKey(input, updatedAccount, updatedBinding, prepared.credential);
+      await saveReplacedCatalogKey(input, updatedAccount, bindingWrite.after, prepared.credential);
     }
   } catch (error) {
     const rollbackErrors: unknown[] = [];
@@ -2387,10 +2392,10 @@ export async function replaceCatalogConnection(input: {
         rollbackErrors.push(rollbackError);
       }
     }
-    if (updatedBinding) {
+    if (bindingWrite) {
       try {
-        // Only the binding this replacement wrote is restored; a change made since then stays.
-        if (!await input.config.putAgentConnectionBindingIfUnchanged(updatedBinding, previousBinding)) {
+        // Only the binding this replacement wrote is restored, to what it replaced; a change made since then stays.
+        if (!await input.config.putAgentConnectionBindingIfUnchanged(bindingWrite.after, bindingWrite.before)) {
           throw new Error('Connection binding changed before it could be restored');
         }
       } catch (rollbackError) {

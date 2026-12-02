@@ -28,6 +28,7 @@ import {
 } from '../src/connections/managed.ts';
 import { managedPrincipalRef } from '../src/connections/managed-principal.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../src/connections/catalog/index.ts';
+import { googleFileEntry, type GoogleFileId } from '../src/connections/google-files.ts';
 import { notionPageHandle, readAgentPageChoice, type NotionId } from '../src/connections/notion-pages.ts';
 import { signInMixRefusal, signInOtherKindNotice } from '../src/connections/sign-in-mix.ts';
 import { escapeHtml } from '../src/security/html-escape.ts';
@@ -777,6 +778,12 @@ test('catalog replacement requires management authority and rolls back failed wr
             return config.putAgentConnectionBinding(...args);
           };
         }
+        if (property === 'putAgentConnectionBindingIfUnchanged') {
+          return async (...args: Parameters<ConfigStore['putAgentConnectionBindingIfUnchanged']>) => {
+            deniedBindingWrites += 1;
+            return config.putAgentConnectionBindingIfUnchanged(...args);
+          };
+        }
         const value = Reflect.get(target, property, receiver) as unknown;
         return typeof value === 'function' ? value.bind(target) : value;
       },
@@ -868,13 +875,13 @@ test('catalog replacement requires management authority and rolls back failed wr
               return config.putConnectionAccount(...args);
             };
           }
-          if (property === 'putAgentConnectionBinding') {
-            return async (...args: Parameters<ConfigStore['putAgentConnectionBinding']>) => {
+          if (property === 'putAgentConnectionBindingIfUnchanged') {
+            return async (...args: Parameters<ConfigStore['putAgentConnectionBindingIfUnchanged']>) => {
               if (failurePoint === 'binding' && !failed) {
                 failed = true;
                 throw new Error('injected_binding_write_failure');
               }
-              return config.putAgentConnectionBinding(...args);
+              return config.putAgentConnectionBindingIfUnchanged(...args);
             };
           }
           const value = Reflect.get(target, property, receiver) as unknown;
@@ -1207,6 +1214,113 @@ test('a failed catalog replacement restores only the binding it wrote, so a late
   } finally {
     config.close();
     settings.close();
+  }
+});
+
+test('a catalog replacement, saved or rolled back, keeps a file or page limit narrowed since the binding was read', async () => {
+  const file = (id: string) => googleFileEntry(id as GoogleFileId);
+  const limits = [
+    { key: 'googleFiles', entries: [file('1BudgetSheet_kept_0001'), file('1PayrollSheet_early_01'), file('1SalarySheet_late_001')] },
+    {
+      key: 'notionPages',
+      entries: [
+        '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333',
+      ],
+    },
+  ];
+  for (const { key, entries } of limits) {
+    const [kept, removedEarly, removedLate] = entries as [string, string, string];
+    for (const outcome of ['saved', 'rolled back'] as const) {
+      const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+      const settings = new SqliteSettingsStore(':memory:');
+      try {
+        await config.createAgent({
+          id: 'agent_billing', name: 'Billing Guide', creatorMembershipId: 'membership_owner',
+          editPolicy: 'all_workspace_members', lifecycle: 'active', configurationGeneration: 1,
+          instructions: 'Help the team manage billing.', enabled: true,
+          skills: [], mcpServers: [], apiConnections: [], repositories: [],
+        });
+        await config.ensureWorkspaceInstallation({
+          workspaceId: 'T_REPLACE', transportMode: 'direct', defaultAgentId: 'agent_billing',
+        });
+        const policy = {
+          kind: 'mcp' as const, url: 'https://mcp.stripe.com/', transport: 'streamable-http' as const,
+          authMode: 'bearer' as const, headerNames: [], discoveredTools: [{ name: 'original_tool' }],
+          allowedTools: ['original_tool'], presetId: 'stripe',
+        };
+        const { account, binding: created } = await config.createAgentOwnedConnection({
+          account: {
+            id: 'connection_stripe', workspaceId: 'T_REPLACE', ownerKind: 'team',
+            createdByMembershipId: 'membership_owner', providerId: 'stripe', label: 'Stripe', policy,
+            secretRefId: 'secret_stripe', lifecycle: 'ready',
+          },
+          binding: {
+            agentId: 'agent_billing', connectionAccountId: 'connection_stripe', providerId: 'stripe',
+            allowedCapabilities: ['original_tool'], enabled: true,
+          },
+        });
+        const binding = await config.putAgentConnectionBinding({
+          ...created,
+          resourceConstraints: { [key]: [kept, removedEarly, removedLate] },
+          ...(key === 'googleFiles'
+            ? { resourceLabels: { [key]: { [kept]: { name: 'Budget' }, [removedEarly]: { name: 'Payroll' }, [removedLate]: { name: 'Salaries' } } } }
+            : {}),
+        });
+        const remove = async (entry: string) => {
+          const current = (await config.getAgentConnectionBindingForAccount(account.id))!;
+          await config.putAgentConnectionBinding({
+            ...current,
+            resourceConstraints: { [key]: current.resourceConstraints![key]!.filter((value) => value !== entry) },
+          });
+        };
+        // An Admin narrows the limit after the caller read the binding, and again just before the replacement writes it.
+        await remove(removedEarly);
+        let writeAttempts = 0;
+        const racingConfig = new Proxy<ConfigStore>(config, {
+          get(target, property, receiver) {
+            if (property === 'putAgentConnectionBindingIfUnchanged') {
+              return async (...args: Parameters<ConfigStore['putAgentConnectionBindingIfUnchanged']>) => {
+                writeAttempts += 1;
+                if (writeAttempts === 1) await remove(removedLate);
+                return config.putAgentConnectionBindingIfUnchanged(...args);
+              };
+            }
+            const value = Reflect.get(target, property, receiver) as unknown;
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        const failingSettings = new Proxy(settings, {
+          get(target, property, receiver) {
+            if (property === 'setSetting' && outcome === 'rolled back') {
+              return async () => {
+                throw new Error('injected_secret_write_failure');
+              };
+            }
+            const value = Reflect.get(target, property, receiver) as unknown;
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        const replacing = replaceCatalogConnection({
+          config: racingConfig, settings: failingSettings, account, binding,
+          prepared: {
+            policy: { ...policy, discoveredTools: [{ name: 'replacement_tool' }], allowedTools: ['replacement_tool'] },
+            credential: 'replacement-token',
+            allowedCapabilities: ['replacement_tool'],
+          },
+        });
+        if (outcome === 'saved') await replacing;
+        else await assert.rejects(replacing, /injected_secret_write_failure/);
+
+        const stored = await config.getAgentConnectionBindingForAccount(account.id);
+        assert.deepEqual(stored?.resourceConstraints, { [key]: [kept] }, `${key} ${outcome}`);
+        assert.deepEqual(Object.keys(stored?.resourceLabels?.[key] ?? {}), key === 'googleFiles' ? [kept] : [], `${key} ${outcome}`);
+        assert.deepEqual(stored?.allowedCapabilities, outcome === 'saved' ? ['replacement_tool'] : ['original_tool'],
+          `${key} ${outcome}`);
+      } finally {
+        config.close();
+        settings.close();
+      }
+    }
   }
 });
 
