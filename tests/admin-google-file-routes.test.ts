@@ -70,6 +70,8 @@ async function workspace() {
   const described: GoogleFileId[] = [];
   /** Files Google gives no clear answer about. */
   const failing = new Set<GoogleFileId>();
+  /** Files Google never answers about. */
+  const hanging = new Set<GoogleFileId>();
   const provider: ManagedConnectionProvider = {
     id: 'composio',
     availability: () => ({ status: 'ready', missingConfiguration: [] }),
@@ -89,6 +91,7 @@ async function workspace() {
       async describe({ policy, file }): Promise<ManagedGoogleFileDescription> {
         described.push(file);
         if (failing.has(file)) throw new Error('Google timed out');
+        if (hanging.has(file)) return new Promise<never>(() => {});
         const found = files.get(file);
         if (!found?.shared) return { kind: 'unavailable' };
         if (found.mimeType === FOLDER) return { kind: 'not_a_file' };
@@ -183,7 +186,7 @@ async function workspace() {
     };
   };
   return {
-    store, accounts, described, failing, files, owner: appFor(OWNER), member: appFor(MEMBER),
+    store, accounts, described, failing, hanging, files, owner: appFor(OWNER), member: appFor(MEMBER),
     binding: async (accountId: string) => (await store.getAgentConnectionBindingForAccount(accountId))!,
     choose: async (accountId: string, chosen: Array<[GoogleFileId, GoogleFileLabel | undefined]>) =>
       store.putAgentConnectionBinding({
@@ -425,6 +428,62 @@ test('opening the picker asks Google about at most ten files unchecked for a day
     assert.deepEqual(stored.files.get(BUDGET.id), { name: 'Budget 2026', mimeType: SHEET }, 'no answer marks nothing');
     assert.equal(stored.files.get(PRIVATE.id)?.unavailable, true);
     assertNoIds(answered.body);
+  } finally {
+    google.close();
+  }
+});
+
+test('a file marked unavailable is asked about on every open, so one that came back clears, and none starves the rest', async () => {
+  const google = await workspace();
+  try {
+    await google.choose(google.accounts.sheets, [[PRIVATE.id, { name: 'Salaries', mimeType: SHEET, unavailable: true, checkedAt: Date.now() }]]);
+    assert.equal((await google.owner.list(google.accounts.sheets)).body.files[0].unavailable, true);
+    google.files.set(PRIVATE.id, { ...PRIVATE, shared: true });
+    const back = await google.owner.list(google.accounts.sheets);
+    assert.deepEqual(back.body.files.map(({ name, unavailable }: { name: string; unavailable?: true }) => [name, unavailable]),
+      [['Salaries', undefined]]);
+    const stored = readGoogleFileChoice(await google.binding(google.accounts.sheets));
+    assert.equal(stored.mode === 'only' && stored.files.get(PRIVATE.id)?.unavailable, undefined, 'the mark is cleared where it is kept');
+
+    const day = 24 * 60 * 60 * 1000;
+    const gone = Array.from({ length: 12 }, (_, index) => fileId(`gone${index}`));
+    await google.choose(google.accounts.sheets, [
+      ...gone.map((id): [GoogleFileId, GoogleFileLabel | undefined] => [id, undefined]),
+      [BUDGET.id, { name: 'Budget 2026', mimeType: SHEET, checkedAt: Date.now() - 2 * day }],
+    ]);
+    google.described.length = 0;
+    const first = await google.owner.list(google.accounts.sheets);
+    assert.deepEqual(new Set(google.described), new Set(gone.slice(0, 10)), 'files never named go first');
+    assert.deepEqual(first.body.files.filter(({ unavailable }: { unavailable?: true }) => unavailable).length, 10);
+    const kept = readGoogleFileChoice(await google.binding(google.accounts.sheets));
+    assert.ok(kept.mode === 'only');
+    assert.deepEqual({ ...kept.files.get(gone[0]!), checkedAt: 0 }, { name: 'Untitled', unavailable: true, checkedAt: 0 },
+      'a file Google cannot open is kept under the name the picker shows, with when it was checked');
+    google.described.length = 0;
+    await google.owner.list(google.accounts.sheets);
+    assert.ok(google.described.includes(BUDGET.id), 'the oldest check comes next, not the same unnamed files again');
+  } finally {
+    google.close();
+  }
+});
+
+test('a describe that never answers holds the picker at most three seconds and marks nothing', async () => {
+  const google = await workspace();
+  try {
+    const label = { name: 'Budget 2026', mimeType: SHEET, checkedAt: Date.now() - 2 * 24 * 60 * 60 * 1000 };
+    await google.choose(google.accounts.sheets, [[BUDGET.id, label], [PRIVATE.id, { name: 'Salaries', mimeType: SHEET }]]);
+    google.hanging.add(BUDGET.id);
+    const started = performance.now();
+    const opened = await google.owner.list(google.accounts.sheets);
+    const elapsed = performance.now() - started;
+    assert.equal(opened.status, 200);
+    assert.ok(elapsed >= 2_900 && elapsed < 4_500, `answered after ${Math.round(elapsed)} ms`);
+    assert.deepEqual(opened.body.files.map(({ name, unavailable }: { name: string; unavailable?: true }) => [name, unavailable]),
+      [['Budget 2026', undefined], ['Salaries', true]]);
+    const stored = readGoogleFileChoice(await google.binding(google.accounts.sheets));
+    assert.ok(stored.mode === 'only');
+    assert.deepEqual(stored.files.get(BUDGET.id), label, 'no answer marks nothing');
+    assert.equal(stored.files.get(PRIVATE.id)?.unavailable, true, 'an answer that came in time is kept');
   } finally {
     google.close();
   }

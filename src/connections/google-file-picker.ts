@@ -49,6 +49,9 @@ const DESCRIBE_AT_ONCE = 5;
 
 const GOOGLE_UNREACHABLE = "Chickpea couldn't reach Google. Try again.";
 
+/** What the picker calls a file Google never named for it. */
+const UNNAMED = 'Untitled';
+
 export type GoogleFileKind = 'spreadsheet' | 'document' | 'presentation' | 'file';
 
 /** A file as the browser sees it: named by its Google link, never by its id. */
@@ -222,7 +225,10 @@ async function describe(
   return described.kind === 'found' && opens && described.mimeType !== opens ? { kind: 'not_a_file' } : described;
 }
 
-/** A file is marked unavailable only when Google said so; no answer in time changes nothing. */
+/**
+ * A file is marked unavailable only when Google said so; no answer in time changes nothing.
+ * A file marked unavailable is asked about on every open, so one that came back clears.
+ */
 async function refreshed(
   connection: GoogleFileConnection,
   choice: Extract<GoogleFileChoice, { mode: 'only' }>,
@@ -230,7 +236,8 @@ async function refreshed(
 ): Promise<GoogleFileChoice> {
   const now = Date.now();
   const due = [...choice.files]
-    .filter(([, previous]) => previous?.checkedAt === undefined || now - previous.checkedAt >= REFRESH_AFTER_MS)
+    .filter(([, previous]) => previous?.checkedAt === undefined || previous.unavailable ||
+      now - previous.checkedAt >= REFRESH_AFTER_MS)
     .sort(([, left], [, right]) => (left?.checkedAt ?? -1) - (right?.checkedAt ?? -1))
     .slice(0, REFRESH_AT_MOST);
   const finder = connection.finder;
@@ -242,12 +249,10 @@ async function refreshed(
   await Promise.all(due.map(async ([id, previous]) => {
     const described = await Promise.race([describe(connection, finder, { id }, bounded).catch(() => undefined), expired]);
     if (described?.kind === 'found') learned.set(id, label(described, now));
-    else if (described) learned.set(id, { ...previous, name: previous?.name ?? '', unavailable: true, checkedAt: now });
+    else if (described) learned.set(id, { ...previous, name: previous?.name ?? UNNAMED, unavailable: true, checkedAt: now });
   }));
-  // A file with no name yet shows as unavailable now, but a stored label needs a name.
-  const named = new Map([...learned].filter(([, known]) => known.name));
-  if (named.size > 0) {
-    await updateGoogleFileChoice(connection.config, connection.account.id, { kind: 'refresh', labels: named })
+  if (learned.size > 0) {
+    await updateGoogleFileChoice(connection.config, connection.account.id, { kind: 'refresh', labels: learned })
       .catch(() => undefined);
   }
   return applyGoogleFileChange(choice, { kind: 'refresh', labels: learned });
@@ -259,7 +264,7 @@ async function view(connection: GoogleFileConnection, choice: GoogleFileChoice):
     const mimeType = known?.mimeType ?? opens;
     return {
       link: googleFileLink(id, mimeType),
-      name: known?.name ?? '',
+      name: known?.name ?? UNNAMED,
       kind: kindOf(mimeType),
       byAgent: known?.byAgent === true,
       ...(known?.unavailable ? { unavailable: true as const } : {}),
