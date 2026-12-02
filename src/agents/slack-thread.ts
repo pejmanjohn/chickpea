@@ -123,13 +123,7 @@ import {
   isActiveConnectionActor,
 } from '../connections/runtime.ts';
 import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import {
-  apiKeyPlacement,
-  apiScopesOf,
-  canonicalKeySending,
-  sendableByThisBuild,
-  type TypedKey,
-} from '../connections/key-sending.ts';
+import { apiScopesOf, canonicalKeySending, sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
 import type { RejectedCredential } from '../connections/connection-health.ts';
 import {
   useManagedConnectionTools,
@@ -687,6 +681,7 @@ export async function resolveApiConnectionsForTurn(
     workspaceId: accountContext.workspaceId,
     actorMembershipId: accountContext.actorMembershipId,
   }))) return [];
+  const { apiKeyPlacement } = await import('../connections/key-parts.ts');
   const resolved = await Promise.all(
     connections
       // A key stored in a shape this build doesn't send never mounts.

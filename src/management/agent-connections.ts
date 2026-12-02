@@ -120,17 +120,8 @@ export type ManagementApiConnection = Pick<ApiConnectionConfig, typeof API_CLIEN
 /** Shown by snapshots; a write stores it as keySending. */
 type KeyQueryParamField = { keyQueryParam?: string };
 
-/**
- * One of the two to four keys an API takes together, as snapshots show it and
- * a write gives it: its label, and the header (after an optional prefix) or
- * the query parameter it goes in. A write stores them as keySending parts.
- */
-export interface ManagementKeyPart {
-  label: string;
-  header?: string;
-  prefix?: string;
-  queryParam?: string;
-}
+/** A key part as snapshots show it and a write gives it; stored as keySending parts. */
+export type ManagementKeyPart = { label: string; header?: string; prefix?: string; queryParam?: string };
 
 /** Read-only server state of one Agent connection, reported beside the writable policy. */
 export interface ManagementConnectionStatus {
@@ -181,24 +172,16 @@ export function snapshotApiConnection(connection: ApiConnectionConfig): Manageme
   };
 }
 
-/** A stored key part as a snapshot shows it: its label and where it goes, never a value. */
-export function managementKeyPart(part: KeyPart): ManagementKeyPart {
+function managementKeyPart(part: KeyPart): ManagementKeyPart {
   return isHeaderPart(part)
     ? { label: part.label, header: part.header, ...(part.prefix ? { prefix: part.prefix } : {}) }
     : { label: part.label, queryParam: part.query };
 }
 
-/**
- * keyQueryParam or keyParts as the keySending they stand for. Key parts set
- * the header fields their legacy projection says: the first header part's
- * name and prefix, or Authorization with none when every part is a query
- * parameter (connections/key-sending.ts).
- */
+/** keyQueryParam or keyParts as the keySending they stand for, with the header fields it projects to. */
 function namedApiKeySending({ keyQueryParam, keyParts, ...rest }: ManagementApiConnection): ManagementApiConnection {
   if (keyParts !== undefined) {
-    if (keyQueryParam !== undefined || rest.keySending) {
-      throw new AgentWriteRuleError(`Connection ${rest.id} sends its keys as keyParts, so it takes no keyQueryParam.`);
-    }
+    if (keyQueryParam !== undefined || rest.keySending) throw new AgentWriteRuleError(`Connection ${rest.id} takes keyParts or keyQueryParam, not both.`);
     const keySending: KeySending = { kind: 'parts', parts: keyParts.map((part) => storedKeyPart(rest.id, part)) };
     const { headerValuePrefix: _prefix, ...unprefixed } = rest;
     return { ...unprefixed, ...apiLegacyKeyFields(keySending), keySending };
@@ -219,12 +202,9 @@ function namedMcpKeySending({ keyQueryParam, ...rest }: ManagementMcpConnection)
   return { ...rest, keySending: queryKeySending(keyQueryParam) };
 }
 
-/** A key part as a write gives it, stored as it goes: in exactly one of a header and a query parameter. */
 function storedKeyPart(id: string, { label, header, prefix, queryParam }: ManagementKeyPart): KeyPart {
   if ((header === undefined) === (queryParam === undefined) || (prefix !== undefined && header === undefined)) {
-    throw new AgentWriteRuleError(
-      `Connection ${id} key part ${label} goes in one header, with an optional prefix, or in one query parameter: set header or queryParam.`,
-    );
+    throw new AgentWriteRuleError(`Connection ${id} key part ${label} goes in a header, with an optional prefix, or a queryParam.`);
   }
   return header !== undefined ? { label, header, ...(prefix ? { prefix } : {}) } : { label, query: queryParam! };
 }

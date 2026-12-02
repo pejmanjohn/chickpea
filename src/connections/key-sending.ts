@@ -14,7 +14,6 @@ import type {
   ApiHostPaths, ApiOAuthGrant, ApiOAuthProviderKind, ConnectionAccountPolicy, KeyPart, KeySending,
 } from '../config/types.ts';
 import { base64ToBytes, bytesToBase64 } from '../security/base64url.ts';
-import { ConnectionKeyShapeUnsupportedError } from './errors.ts';
 import { MIN_REDACTED_SECRET_LENGTH, secretForms } from './response.ts';
 
 /** The fields of an API policy, stored or projected, that decide how and where its key goes. */
@@ -57,11 +56,7 @@ export type KeySendingView =
 /** The slots a key lives in: `.credential`, or `.key.1` to `.key.4`. */
 export type KeySlotFamily = 'legacy' | 'v2';
 
-/**
- * A shape only the new fields describe; a custom sign-in is one per grant.
- * Each writer PR makes one sendable. `parts` is two or more keys to an API;
- * `mcp_parts`, two or more to an MCP server, which no writer stores yet.
- */
+/** A shape only the new fields describe; a custom sign-in is one per grant. Each writer PR makes one sendable. */
 export type KeyShape =
   | 'query_key' | 'parts' | 'mcp_parts' | 'server_url' | 'host_paths'
   | 'sign_in_client_credentials' | 'sign_in_authorization_code';
@@ -221,72 +216,14 @@ export function keyQueryParamOf(policy: KeyPolicy): string | undefined {
   return part && !isHeaderPart(part) ? part.query : undefined;
 }
 
-/** The parts of a connection that sends two or more keys together, each to its own header or query parameter. */
+/** The parts of a connection that sends two or more keys together. */
 export function keyPartsOf(policy: KeyPolicy): readonly KeyPart[] | undefined {
   const { keySending } = policy;
   return policy.authMode !== 'oauth' && keySending?.kind === 'parts' && keySending.parts.length > 1 ? keySending.parts : undefined;
 }
 
-/**
- * A key as a person typed it: one value, or one per key part in part order,
- * where part N goes in slot `.key.N` (keyPartsOf).
- */
+/** A key as typed: one value, or one per key part in part order (part N for slot `.key.N`). */
 export type TypedKey = string | readonly string[];
-
-/** A key's values, each its own secret, in part order. */
-export function typedKeyValues(key: TypedKey): readonly string[] {
-  return typeof key === 'string' ? [key] : key;
-}
-
-/**
- * The one key of a connection that sends one. A connection that sends key
- * parts has no one key, so a reader that can send only one sends nothing.
- */
-export function singleKey(key: TypedKey): string {
-  if (typeof key === 'string') return key;
-  if (key.length === 1) return key[0]!;
-  throw new ConnectionKeyShapeUnsupportedError();
-}
-
-/**
- * The values a key fills its policy's slots with, in slot order: one for the
- * legacy slot or a one-key v2 policy, one per part for key parts. Undefined
- * when the key doesn't fit: a value missing or blank, or too many.
- */
-export function keySlotValues(policy: KeyPolicy, key: TypedKey): string[] | undefined {
-  const values = typedKeyValues(key).map((value) => value.trim());
-  const count = keySlotFamily(policy) === 'v2' ? keySlotCount(policy) : 1;
-  return values.length === count && values.every(Boolean) ? values : undefined;
-}
-
-/**
- * Where an API request carries a connection's key: the header its legacy
- * fields name, after their prefix; or each key part in its own header, after
- * its prefix, or query parameter. Undefined when the key doesn't fit the
- * connection (keySlotValues), so nothing is sent.
- */
-export function apiKeyPlacement(
-  policy: Pick<ApiKeyPolicy, 'headerName' | 'headerValuePrefix' | 'authMode' | 'keySending'>,
-  key: TypedKey,
-): { headerValue?: string; keyHeaders?: Record<string, string>; query?: KeyQueryParam[] } | undefined {
-  const { keySending } = policy;
-  if (policy.authMode === 'oauth' || keySending?.kind !== 'parts') {
-    const values = typedKeyValues(key);
-    return values.length === 1 && values[0] ? { headerValue: (policy.headerValuePrefix ?? '') + values[0] } : undefined;
-  }
-  const values = typedKeyValues(key);
-  if (values.length !== keySending.parts.length || !values.every(Boolean)) return undefined;
-  const keyHeaders: Record<string, string> = {};
-  const query: KeyQueryParam[] = [];
-  keySending.parts.forEach((part, index) => {
-    if (isHeaderPart(part)) keyHeaders[part.header] = (part.prefix ?? '') + values[index]!;
-    else query.push({ name: part.query, value: values[index]! });
-  });
-  return {
-    ...(Object.keys(keyHeaders).length ? { keyHeaders } : {}),
-    ...(query.length ? { query } : {}),
-  };
-}
 
 /** Whether an edit only moves the one key between slot families. */
 export function movesOneKeyBetweenFamilies<Policy extends KeyPolicy>(
@@ -330,9 +267,8 @@ export function keyShapesOf(policy: KeyPolicy): KeyShape[] {
   const shapes: KeyShape[] = [];
   const { keySending } = policy;
   if (keySending?.kind === 'server_url') shapes.push('server_url');
-  if (keySending?.kind === 'parts') {
-    shapes.push(keySending.parts.length === 1 ? 'query_key' : isApi(policy) ? 'parts' : 'mcp_parts');
-  }
+  // Two or more keys to an MCP server wait for a writer.
+  if (keySending?.kind === 'parts') shapes.push(keySending.parts.length === 1 ? 'query_key' : isApi(policy) ? 'parts' : 'mcp_parts');
   if (isApi(policy) && policy.hostPaths !== undefined) shapes.push('host_paths');
   if (isApi(policy) && isCustomSignIn(policy)) {
     shapes.push(customSignInGrant(policy) === 'client_credentials' ? 'sign_in_client_credentials' : 'sign_in_authorization_code');

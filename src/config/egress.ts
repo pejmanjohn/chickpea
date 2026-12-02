@@ -18,7 +18,7 @@ export interface ResolvedApiConnection {
   headerValue?: string;
   /** Query parameters a key goes in: only a connection fetch sends them, never the shell. */
   query?: readonly KeyQueryParam[];
-  /** The headers a connection's key parts go in, each with its value: only a connection fetch sends them, never the shell. */
+  /** Key parts' headers with their values: only a connection fetch sends them, never the shell. */
   keyHeaders?: Readonly<Record<string, string>>;
   allowedMethods: string[];
   /** Optional credential-free routing guard for scopes that share a URL path. */
@@ -80,7 +80,7 @@ interface ConnectorScopeSpec {
   entries: PrefixEntry[];
   methods: string[];
   query?: readonly KeyQueryParam[];
-  /** The values of key parts sent in headers, which come off what the caller sees as a query key does. */
+  /** Header key parts' values, cleaned off what comes back as a query key is. */
   headerKeyValues?: readonly string[];
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
@@ -97,7 +97,6 @@ interface EgressScope {
   methods: Set<string>;
   network: NetworkConfig;
   query?: readonly KeyQueryParam[];
-  /** The values of key parts sent in headers, which come off what the caller sees as a query key does. */
   headerKeyValues?: readonly string[];
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
@@ -117,7 +116,6 @@ export interface ScopedDelegate {
   methods: Set<string>;
   delegate: SecureFetch;
   query?: readonly KeyQueryParam[];
-  /** The values of key parts sent in headers, which come off what the caller sees as a query key does. */
   headerKeyValues?: readonly string[];
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
@@ -302,7 +300,7 @@ export function createScopedFetch(params: {
     }
     const query = route?.query;
     const headerKeyValues = route?.headerKeyValues;
-    // A query key goes on the URL only now, after every check, and every key part comes off everything the caller sees.
+    // A query key goes on the URL only now, after every check, and every part comes off everything the caller sees.
     const send: SecureFetch = query?.length || headerKeyValues?.length
       ? async (target, sendOptions) => (await import('../connections/query-key.ts'))
         .sendWithQueryKey(query ?? [], route!.delegate, target, sendOptions, headerKeyValues ?? [])
@@ -441,7 +439,7 @@ export function createConnectorScopedBash(
 ): SandboxFactory {
   // The interpreter is a 1 MB bundle that only a running turn needs; loading
   // it inside the factory keeps it out of the Worker's startup graph.
-  // curl would print a query key in its own URL: the shell never mounts one, nor a connection's key parts.
+  // curl would print a query key in its own URL: the shell never mounts one, nor key parts.
   connectors = connectors.filter((connector) => !connector.query?.length && !hasKeyHeaders(connector));
   return bash(async () => {
     const { Bash, InMemoryFs } = await import('just-bash');

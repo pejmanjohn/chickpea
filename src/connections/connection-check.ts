@@ -6,14 +6,7 @@ import { isCloudflareTarget } from '../config/runtime-target.ts';
 import type { ApiConnectionCheckRequest, ConnectionAccountApiPolicy, McpConnectionToolInfo } from '../config/types.ts';
 import { bytesToBase64 } from '../security/base64url.ts';
 import type { ConnectionReason, McpReasonContext } from './connection-reason.ts';
-import {
-  apiKeyPlacement,
-  apiScopesOf,
-  basicHeaderSecrets,
-  sendableByThisBuild,
-  typedKeyValues,
-  type TypedKey,
-} from './key-sending.ts';
+import { apiScopesOf, basicHeaderSecrets, sendableByThisBuild, type TypedKey } from './key-sending.ts';
 import { connectionFetchFailureReason, redactConnectionText, secretForms } from './response.ts';
 
 export type ConnectionCheckFailure =
@@ -69,7 +62,6 @@ export type ApiConnectionScope = Pick<
 export interface ApiCheckTarget {
   kind: 'api';
   connection: ApiConnectionScope;
-  /** The key: one value, or one per key part in part order. */
   credential: TypedKey;
   /** `basic_username` sends `credential` as an HTTP Basic username with an empty password. */
   authShape?: ConnectionAuthShape;
@@ -164,7 +156,6 @@ export async function checkReplacementKey(
 ): Promise<CheckedApiConnection> {
   const check = await checkConnection(target, options);
   if (check.kind !== 'ok') return check;
-  // Every part is one no service issued, so a service that checks any of them refuses.
   const unusable = typeof target.credential === 'string' ? unusableKey() : target.credential.map(unusableKey);
   const probe = await checkConnection({ ...target, credential: unusable }, options);
   if (probe.kind !== 'ok') return check;
@@ -251,7 +242,7 @@ export function pathInsideConnection(connection: ScopeFields, path: string): boo
   return url !== undefined && connectionUrlPrefixes(connection).some((prefix) => matchesEgressPrefix(url, prefix));
 }
 
-/** Whether a path carries the key, or any of its parts, as typed, percent-encoded or as Basic credentials. */
+/** Whether a path carries the key or a part of it, as typed, percent-encoded or as Basic credentials. */
 export function keyInPath(path: string, key: TypedKey): boolean {
   let decoded = path;
   try {
@@ -259,7 +250,7 @@ export function keyInPath(path: string, key: TypedKey): boolean {
   } catch {
     // A malformed escape leaves the raw path to check.
   }
-  return typedKeyValues(key).filter((value) => value !== '').some((value) =>
+  return [key].flat().filter((value) => value !== '').some((value) =>
     [value, connectionHeaderCredential(value, 'basic_username')].some((form) => path.includes(form) || decoded.includes(form)));
 }
 
@@ -279,19 +270,17 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
       reason: (await reasons()).keyShapeUnsupportedReason(connectionCheckHost(connection)),
     };
   }
-  // Basic with the key as the username encodes the one key; every other shape sends each value as typed.
   const credential = typeof target.credential === 'string'
     ? connectionHeaderCredential(target.credential, target.authShape)
     : target.credential;
-  const placement = apiKeyPlacement(connection, credential);
+  const placement = (await import('./key-parts.ts')).apiKeyPlacement(connection, credential);
   const headers = {
     ...(placement?.headerValue === undefined ? {} : { [connection.headerName]: placement.headerValue }),
     ...placement?.keyHeaders,
   };
   const secrets = [...new Set([
     ...Object.entries(headers).flatMap(([name, value]) => [value, ...basicHeaderSecrets(name, value)]),
-    ...typedKeyValues(credential).flatMap(secretForms),
-    ...typedKeyValues(target.credential).flatMap(secretForms),
+    ...[credential, target.credential].flat().flatMap(secretForms),
   ])].filter(Boolean).sort((left, right) => right.length - left.length);
   const request = apiCheckRequest(connection, target.credential, target.path);
   const { method } = request;
@@ -299,17 +288,7 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
   const requested = connectionCheckUrl(connection, request.path);
   if (!placement) {
     const detail = 'The key doesn\'t fill every field this connection sends, so nothing was sent.';
-    return {
-      kind: 'inconclusive',
-      url: requested === undefined ? '' : redactConnectionText(requested, secrets),
-      detail,
-      reason: (await reasons()).apiNotCheckedReason(
-        connectionCheckHost(connection),
-        'Chickpea didn\'t get a value for every field this connection sends, so it didn\'t check the key.',
-        'Ask for the key again with request_setup, so the person enters every value.',
-      ),
-      ...sent,
-    };
+    return { kind: 'inconclusive', url: '', detail, reason: (await reasons()).apiNotCheckedReason(connectionCheckHost(connection), detail, 'Ask for the key again with request_setup.'), ...sent };
   }
   if (requested === undefined) {
     const detail = 'This connection has no host, so nothing was sent.';

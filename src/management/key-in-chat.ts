@@ -23,7 +23,7 @@ import {
 } from '../connections/connection-check.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
 import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { sendableByThisBuild, typedKeyValues, type TypedKey } from '../connections/key-sending.ts';
+import { sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import {
   agentConnections,
@@ -87,7 +87,7 @@ export async function saveKeyFromChat(
   }
   const key = input.key === undefined ? await savedUnusedKey(input, entry) : typedKey(input, policy, input.key);
   if (input.key !== undefined && input.surface === 'slack' &&
-      await keySavedOnAnotherConnection(input, [input.key, ...typedKeyValues(key.saved)], entry.account.id)) {
+      await keySavedOnAnotherConnection(input, [input.key].concat(key.saved), entry.account.id)) {
     throw new ManagementError(
       'invalid_request',
       'Nothing was saved: this key is already saved on another of this Agent\'s connections, and a key pasted in chat fills one connection. Ask for its key with request_setup instead.',
@@ -320,7 +320,7 @@ async function keySavedOnAnotherConnection(
   for (const { account } of [...connections.api.values(), ...connections.mcp.values()]) {
     if (account.id === connectionId) continue;
     const saved = await resolveConnectionAccountSecret(account, input.env, input.settings);
-    if (saved !== undefined && typedKeyValues(saved).some((value) => values.includes(value))) return true;
+    if (saved !== undefined && [saved].flat().some((value) => values.includes(value))) return true;
   }
   return false;
 }

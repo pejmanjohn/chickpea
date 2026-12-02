@@ -10901,10 +10901,7 @@ function apiKeyScope(policy: ConnectionAccountApiPolicy): string {
   return queryParam === undefined ? `header:${policy.headerName}` : `query:${queryParam}`;
 }
 
-/**
- * A connection that sends key parts takes them on Chickpea's form or page,
- * which asks for each: a key pasted in chat is one value.
- */
+/** A key pasted in chat is one value, so a connection with key parts takes them on Chickpea's form, which asks for each. */
 function refusePastedKeyForParts(policy: KeyedConnection['policy'], key: string | undefined, verb: 'saved' | 'sent'): void {
   const parts = key === undefined ? undefined : keyPartsOf(policy);
   if (!parts) return;

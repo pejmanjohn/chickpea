@@ -6,7 +6,8 @@
 import { saveConnectionAccountSecret, tombstoneConnectionAccountSecret } from '../config/connector-secrets.ts';
 import { ConnectionAccountRevisionConflictError } from '../config/errors.ts';
 import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { keySlotValues, sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
+import { keySlotValues } from '../connections/key-parts.ts';
+import { sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
 import type { AgentConnectionBinding, ConnectionAccount } from '../config/types.ts';
 import { connectionSetupBinding, isNativeAccount } from './agent-connections.ts';
 import type { ConnectionCredentialStores } from './connection-credential.ts';

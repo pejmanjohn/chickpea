@@ -19,7 +19,7 @@ export interface ConnectionDeclaration {
   headerName: string;
   /** The query parameters that carry a key; a request may not name them. */
   queryParams: string[];
-  /** The headers a connection's key parts go in; a request may not set them. */
+  /** The headers key parts go in; a request may not set them. */
   keyHeaderNames: string[];
 }
 

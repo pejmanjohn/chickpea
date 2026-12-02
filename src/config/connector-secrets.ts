@@ -1,12 +1,4 @@
-import {
-  keySlotCount,
-  keySlotFamily,
-  keySlotValues,
-  MAX_KEY_PARTS,
-  sendableByThisBuild,
-  typedKeyValues,
-  type TypedKey,
-} from '../connections/key-sending.ts';
+import { keySlotCount, keySlotFamily, MAX_KEY_PARTS, sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
 import { nonEmpty } from '../security/content-validation.ts';
 import { validConnectionCredentialRef } from './connection-credential-binding.ts';
 import {
@@ -73,12 +65,7 @@ export function connectionAccountSecretEnvVar(secretRefId: string): string {
   return connectionAccountSecretEnvVarName(validatedSecretRefId(secretRefId));
 }
 
-/**
- * Save a key in its policy's slot family, deleting every other slot in the
- * same write: the legacy slot's one key, or a v2 policy's keys in `.key.1`
- * onward, one per part. A key that doesn't fill the policy's slots is never
- * written.
- */
+/** Save a key in its policy's slot family, a part per v2 slot, deleting every other slot in the same write. */
 export async function saveConnectionAccountSecret(
   ref: string | ConnectionAccountSecretRef,
   value: TypedKey,
@@ -87,10 +74,9 @@ export async function saveConnectionAccountSecret(
 ): Promise<void> {
   const { secretRefId, policy } = typeof ref === 'string' ? { secretRefId: ref, policy: undefined } : ref;
   const v2 = v2Policy(policy);
-  const values = v2 && policy && isNativePolicy(policy) ? keySlotValues(policy, value) : typedKeyValues(value).map((one) => one.trim());
-  if (!values || values.length === 0 || !values.every(Boolean) || (!v2 && values.length !== 1)) {
-    throw new Error('Connection account credential is empty');
-  }
+  const values = v2 ? (await import('../connections/key-parts.ts')).keySlotValues(policy, value)
+    : typeof value === 'string' && value.trim() ? [value.trim()] : undefined;
+  if (!values) throw new Error('Connection account credential is empty');
   const set = values.map((one, index) => ({
     key: v2 ? connectionAccountKeySlotSettingKey(secretRefId, index + 1) : connectionAccountSecretSettingKey(secretRefId),
     value: one,
@@ -104,14 +90,14 @@ export async function saveConnectionAccountSecret(
 }
 
 /** Whether the policy keeps its keys in the v2 slots. */
-export function v2Policy(policy: ConnectionAccountPolicy | undefined): boolean {
+export function v2Policy(policy: ConnectionAccountPolicy | undefined): policy is ConnectionAccountApiPolicy | ConnectionAccountMcpPolicy {
   return policy !== undefined && isNativePolicy(policy) && keySlotFamily(policy) === 'v2';
 }
 
 /**
- * An account's key: the legacy slot or its environment override, or a v2
- * policy's `.key.N` slots, which nothing overrides: one key, or every part's
- * in part order. A v2 shape this build doesn't send, or a part missing, has none.
+ * An account's key: the legacy slot or its environment override, or `.key.1`
+ * for a v2 policy, which nothing overrides, onward for each key part. A v2
+ * shape this build doesn't send, or a part missing, has none.
  */
 export async function resolveConnectionAccountSecret(
   ref: ConnectionAccountSecretRef,

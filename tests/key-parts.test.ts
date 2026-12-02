@@ -28,7 +28,9 @@ import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import type { ConnectionAccount, ConnectionAccountApiPolicy, KeySending } from '../src/config/types.ts';
 import { buildConnectionAccess } from '../src/connections/access.ts';
 import { checkConnection, checkReplacementKey } from '../src/connections/connection-check.ts';
-import { apiKeyPlacement, keySlotValues, sendableByThisBuild, singleKey } from '../src/connections/key-sending.ts';
+import { apiKeyPlacement, keySlotValues } from '../src/connections/key-parts.ts';
+import { sendableByThisBuild } from '../src/connections/key-sending.ts';
+import { resolveConnectionAccountMcpSecrets } from '../src/config/profile-mcp.ts';
 import { ConnectionKeyShapeUnsupportedError } from '../src/connections/errors.ts';
 import { createConnectionRequestTool } from '../src/connections/request-tool.ts';
 import { secretForms } from '../src/connections/response.ts';
@@ -134,7 +136,7 @@ function requestTool(connectors: ResolvedApiConnection[] = [METRICS]) {
 
 const encoded = (value: string) => encodeURIComponent(value);
 
-test('a key fills its slots only part for part, and is placed where each part says', () => {
+test('a key fills its slots only part for part, and is placed where each part says', async () => {
   const policy = metricsPolicy();
   assert.equal(sendableByThisBuild(policy), true, 'an API\'s key parts are sendable since U6b-4');
   assert.deepEqual(keySlotValues(policy, [` ${APP_ID} `, SECRET, SIGNATURE]), [...VALUES], 'each value trimmed');
@@ -150,8 +152,13 @@ test('a key fills its slots only part for part, and is placed where each part sa
   const legacy = { ...unparted, headerName: 'Authorization', headerValuePrefix: 'Bearer ' };
   assert.deepEqual(apiKeyPlacement(legacy, SECRET), { headerValue: `Bearer ${SECRET}` });
   assert.equal(apiKeyPlacement(legacy, [APP_ID, SECRET]), undefined, 'one header takes one key');
-  assert.equal(singleKey([SECRET]), SECRET);
-  assert.throws(() => singleKey([APP_ID, SECRET]), ConnectionKeyShapeUnsupportedError, 'a reader that sends one key sends none of two');
+  const server = {
+    id: 'mcp_one', displayName: 'One', url: 'https://mcp.example.com/', transport: 'streamable-http' as const, authMode: 'bearer' as const,
+    headerNames: [], enabled: true, lifecycleStatus: 'ready' as const, statusText: '', discoveredTools: [], allowedTools: [],
+  };
+  await assert.rejects(resolveConnectionAccountMcpSecrets(server, async () => [APP_ID, SECRET]), ConnectionKeyShapeUnsupportedError,
+    'an MCP server takes one key, so a reader that sends one sends none of two');
+  assert.equal((await resolveConnectionAccountMcpSecrets(server, async () => SECRET)).bearer, SECRET);
 });
 
 // Defect caught: parts written to the legacy slot, a stale part left in a slot the count no longer uses, or a key

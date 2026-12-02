@@ -2509,6 +2509,38 @@
                  "type": "string",
                  "pattern": "^[A-Za-z0-9_.-]{1,64}$",
                  "description": "A key in the URL query, such as api_key: its parameter name, with headerName Authorization and no headerValuePrefix."
+                },
+                "keyParts": {
+                 "type": "array",
+                 "items": {
+                  "type": "object",
+                  "properties": {
+                   "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                   },
+                   "header": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9-]{1,128}$"
+                   },
+                   "prefix": {
+                    "type": "string",
+                    "maxLength": 120
+                   },
+                   "queryParam": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+                   }
+                  },
+                  "required": [
+                   "label"
+                  ],
+                  "additionalProperties": false
+                 },
+                 "minItems": 2,
+                 "maxItems": 4,
+                 "description": "2 to 4 values the API takes together, such as an app ID and a secret: each a label people see and the header it goes in (with an optional prefix) or its queryParam. Replaces headerName, headerValuePrefix and keyQueryParam."
                 }
                },
                "required": [
@@ -3991,6 +4023,38 @@
                  "type": "string",
                  "pattern": "^[A-Za-z0-9_.-]{1,64}$",
                  "description": "A key in the URL query, such as api_key: its parameter name, with headerName Authorization and no headerValuePrefix."
+                },
+                "keyParts": {
+                 "type": "array",
+                 "items": {
+                  "type": "object",
+                  "properties": {
+                   "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                   },
+                   "header": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9-]{1,128}$"
+                   },
+                   "prefix": {
+                    "type": "string",
+                    "maxLength": 120
+                   },
+                   "queryParam": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+                   }
+                  },
+                  "required": [
+                   "label"
+                  ],
+                  "additionalProperties": false
+                 },
+                 "minItems": 2,
+                 "maxItems": 4,
+                 "description": "2 to 4 values the API takes together, such as an app ID and a secret: each a label people see and the header it goes in (with an optional prefix) or its queryParam. Replaces headerName, headerValuePrefix and keyQueryParam."
                 }
                },
                "required": [
@@ -4469,6 +4533,38 @@
                  "type": "string",
                  "pattern": "^[A-Za-z0-9_.-]{1,64}$",
                  "description": "A key in the URL query, such as api_key: its parameter name, with headerName Authorization and no headerValuePrefix."
+                },
+                "keyParts": {
+                 "type": "array",
+                 "items": {
+                  "type": "object",
+                  "properties": {
+                   "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                   },
+                   "header": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9-]{1,128}$"
+                   },
+                   "prefix": {
+                    "type": "string",
+                    "maxLength": 120
+                   },
+                   "queryParam": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+                   }
+                  },
+                  "required": [
+                   "label"
+                  ],
+                  "additionalProperties": false
+                 },
+                 "minItems": 2,
+                 "maxItems": 4,
+                 "description": "2 to 4 values the API takes together, such as an app ID and a secret: each a label people see and the header it goes in (with an optional prefix) or its queryParam. Replaces headerName, headerValuePrefix and keyQueryParam."
                 }
                },
                "required": [

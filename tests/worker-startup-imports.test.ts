@@ -23,6 +23,7 @@ const LAZY_MODULES: Record<string, string> = {
   'src/agents/shared-prefix-tools.json': "the Anthropic platform-funded payload hook (config/model-access.ts)",
   '@composio/core': 'the Composio client (config/composio-settings.ts)',
   'src/management/mcp-listing-record.ts': "a conversation's MCP listing record (config/profile-mcp.ts)",
+  'src/connections/key-parts.ts': "a key's placement on a request or in its slots (connections/connection-check.ts, agents/slack-thread.ts, config/connector-secrets.ts)",
   'src/management/reviewed-tools.ts': "a person's change to a reviewed connector's tools (management/service.ts, admin/routes.ts)",
   'src/connections/catalog/manifests':
     "a connector's detail (connections/catalog/index.ts): turn staging, an Agent object's start, the Composio provider, Admin",
