@@ -75,6 +75,12 @@ export function isOAuthAttemptId(value: unknown): value is string {
   return typeof value === 'string' && OAUTH_ATTEMPT_ID_PATTERN.test(value);
 }
 
+/** The management setup a sign-in resumes after the provider returns, as a pending record names it. */
+export function isSetupOperationId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 &&
+    !/[\u0000-\u001f\u007f]/.test(value);
+}
+
 export function validateOAuthAttemptId(
   value: string | undefined,
   invalid: () => Error,

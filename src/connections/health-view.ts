@@ -12,6 +12,11 @@ const ATTENTION: Readonly<Record<ConnectionAttentionCode, readonly [(name: strin
   sign_in_failed: [(name) => `The last sign-in to ${name} didn't finish.`, SIGN_IN],
   switched_to_sign_in: [(name) => `${name} now signs in instead of using a key, and nobody has signed in yet.`, SIGN_IN],
   key_missing: [(name) => `${name} has no saved key.`, KEY],
+  oauth_client_rejected: [(name) => `The service refused ${name}'s OAuth app.`, 'They check the app with the service, then enter it again with Reconnect'],
+  sign_in_not_renewable: [
+    (name) => `${name}'s sign-in ended, and the service gave Chickpea no way to renew it. Sign in again; to stay signed in, the app usually needs offline access.`,
+    SIGN_IN,
+  ],
 };
 
 /** Why Chickpea turned the account off: only while it needs attention, and only a code this build knows. */

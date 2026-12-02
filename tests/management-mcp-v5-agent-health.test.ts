@@ -897,7 +897,7 @@ test('after Chickpea turns a connection off, check_agent, get_agent and list_sch
 
 const ATTENTION_CODES = Object.keys({
   key_rejected: true, needs_sign_in: true, sign_in_expired: true, sign_in_app_changed: true, sign_in_failed: true,
-  switched_to_sign_in: true, key_missing: true,
+  switched_to_sign_in: true, key_missing: true, oauth_client_rejected: true, sign_in_not_renewable: true,
 } satisfies Record<ConnectionAttentionCode, true>) as ConnectionAttentionCode[];
 
 // Defect caught: a frozen client's check_agent telling the reviewer's model to call update_connection's mcpAuth, which it lacks.

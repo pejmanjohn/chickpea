@@ -350,8 +350,12 @@ export class ConnectionAccountService {
         : !input.resetCredential ? account.lifecycle
         : nativeCredentialRequired(input.policy) ? 'pending' : 'ready',
     }, account.revision);
-    // Again: a key checked for the old destination may have landed meanwhile (checked-key-write.ts).
-    if (input.resetCredential) await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings);
+    // Again: a key checked for the old destination may have landed meanwhile (checked-key-write.ts), and so
+    // may an OAuth app's secret, which carries no attempt for the rotation to void.
+    if (input.resetCredential) {
+      await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings);
+      await deleteRevokedConnectionOAuthSettings(updated, undefined, this.dependencies.settings);
+    }
     if (promote && account.lifecycle !== 'ready') {
       this.captureConnectionReady(account.lifecycle, updated, binding);
       await resumeSchedulesForReadyAccount(this.dependencies.config, updated.id);

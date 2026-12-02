@@ -239,3 +239,30 @@ test('an unexpected renewal error is counted as failed, not skipped', async (t) 
     assert.match(String(warn.mock.calls[0]?.arguments[0]), /could not renew a credential \(oauth_storage_invalid\)/);
   } finally { f.close(); }
 });
+
+test('a custom sign-in is never renewed while this build sends none', async () => {
+  const f = await fixture();
+  try {
+    await f.config.putConnectionAccount({
+      id: 'connection_ledger', workspaceId: WORKSPACE, ownerKind: 'team', createdByMembershipId: 'member_owner',
+      providerId: 'ledger', label: 'Ledger', lifecycle: 'ready', secretRefId: 'secret_ledger',
+      policy: {
+        kind: 'api', allowedHosts: ['api.ledger.example.test'], pathPrefixes: ['/v2/'], headerName: 'Authorization',
+        headerValuePrefix: 'Bearer ', allowedMethods: ['GET'], authMode: 'oauth', oauthProvider: 'custom',
+        oauthServer: { issuer: 'https://login.ledger.example.test/' }, oauthScopes: ['ledger.read'],
+        oauthAttemptId: '3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c',
+      },
+    }, 0);
+    const tokens = apiOAuthSettingKeys(connectionAccountOAuthRef('connection_ledger'))[2];
+    const bundle = JSON.stringify({
+      provider: 'custom', grant: 'authorization_code', clientKind: 'registered', clientBinding: 'b'.repeat(43),
+      oauthAttemptId: '3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c', accessToken: 'ledger-old', refreshToken: 'ledger-refresh',
+      tokenType: 'Bearer', expiresIn: 3_600, obtainedAt: f.stale, tokenEndpoint: 'https://login.ledger.example.test/token',
+    });
+    await f.settings.setSetting(tokens, bundle);
+    const summary = await f.sweep();
+    assert.equal(summary.credentials, 5, 'the custom sign-in is not among the credentials to renew');
+    assert.equal(await f.settings.getSetting(tokens), bundle);
+    assert.equal(f.requests.some((url) => url.includes('ledger')), false);
+  } finally { f.close(); }
+});

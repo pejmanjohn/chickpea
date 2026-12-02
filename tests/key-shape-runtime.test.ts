@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { resolveApiConnectionsForTurn } from '../src/agents/slack-thread.ts';
+import { apiOAuthSettingKeys, connectionAccountOAuthRef } from '../src/config/api-oauth.ts';
 import type { AuthPrincipal } from '../src/auth/types.ts';
 import {
   connectionAccountKeySlotSettingKey,
@@ -38,6 +39,7 @@ import {
   type ManagementApiConnection,
 } from '../src/management/agent-connections.ts';
 import { saveKeyWhereChecked } from '../src/management/checked-key-write.ts';
+import { testManagedConnection } from '../src/management/discovery.ts';
 import { tryMcpKey } from '../src/management/key-in-chat.ts';
 import { checkKey } from '../src/management/saved-key-check.ts';
 import { saveTypedKey } from '../src/management/typed-key.ts';
@@ -152,6 +154,52 @@ test('one API connection\'s empty slot drops only that connection, reported as k
     });
     assert.deepEqual(midTurn.map(({ policy }) => policy.id), [tickets.id], 'the shape change drops that connection only');
     assert.equal(missing.length, 1, 'and it is not missing a key');
+  } finally { f.close(); }
+});
+
+test('a stored custom sign-in is never mounted, returned or checked, for either grant', async () => {
+  const f = await fixture();
+  try {
+    const signIn = (host: string, grant: 'authorization_code' | 'client_credentials'): ConnectionAccountApiPolicy => ({
+      ...keyed(host), authMode: 'oauth', oauthProvider: 'custom', oauthGrant: grant, oauthScopes: ['read'],
+      oauthServer: grant === 'client_credentials' ? { tokenEndpoint: `https://${host}/oauth/token` } : { issuer: `https://${host}/` },
+      oauthAttemptId: '3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c',
+    });
+    const tickets = await f.add('tickets', keyed('tickets.example.com'));
+    await saveConnectionAccountSecret(tickets.secretRefId, 'synthetic-tickets-key', undefined, f.settings);
+    const ledger = await f.add('ledger', signIn('ledger.example.com', 'authorization_code'));
+    const shipping = await f.add('shipping', signIn('shipping.example.com', 'client_credentials'));
+    for (const account of [ledger, shipping]) {
+      // A token a later build stored: this build never sends it.
+      await f.settings.setSetting(apiOAuthSettingKeys(connectionAccountOAuthRef(account.id))[2], JSON.stringify({
+        provider: 'custom', grant: account.policy.kind === 'api' ? account.policy.oauthGrant : undefined, clientKind: 'registered',
+        clientBinding: 'b'.repeat(43), oauthAttemptId: '3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c', accessToken: 'synthetic-access',
+        tokenType: 'Bearer', obtainedAt: Date.now(), tokenEndpoint: 'https://ledger.example.com/oauth/token',
+      }));
+    }
+
+    const effective = await resolveEffectiveConnectionAccounts({ config: f.config, workspaceId: WORKSPACE, agentId: AGENT, actorMembershipId: CREATOR });
+    const connections = projectEffectiveApiConnections(effective);
+    assert.deepEqual(connections.find(({ id }) => id === ledger.id)?.oauthServer, { issuer: 'https://ledger.example.com/' }, 'projected as stored');
+    assert.equal(connections.find(({ id }) => id === shipping.id)?.oauthGrant, 'client_credentials', 'and its grant');
+    const missing: RejectedCredential[] = [];
+    const resolved = await resolveApiConnectionsForTurn(AGENT, connections, undefined, {
+      accountContext: { config: f.config, settings: f.settings, workspaceId: WORKSPACE, actorMembershipId: CREATOR, identity: activeIdentity() },
+      reportMissingKey: (report) => missing.push(report),
+      resolveOAuthToken: async () => { throw new Error('no token is resolved'); },
+    });
+    assert.deepEqual(resolved.map(({ policy }) => policy.id), [tickets.id]);
+    assert.deepEqual(missing, []);
+    for (const account of [ledger, shipping]) {
+      await assert.rejects(f.secretFor(account.id), ConnectionKeyShapeUnsupportedError, account.id);
+      const checked = await testManagedConnection({
+        agentId: AGENT, connectionId: account.id, actor: { workspaceId: WORKSPACE, actorMembershipId: CREATOR },
+        failedRenewal: 'report', config: f.config, identity: activeIdentity(), settings: f.settings,
+      });
+      assert.deepEqual(checked, {
+        kind: 'inconclusive', detail: 'This version of Chickpea can\'t sign in with this connection yet, so nothing was sent.',
+      }, account.id);
+    }
   } finally { f.close(); }
 });
 
