@@ -1,4 +1,5 @@
 import { IdentityStoreLogic } from '../identity/store.ts';
+import { isRecord } from '../security/content-validation.ts';
 import { SettingsStoreLogic } from './settings-store.ts';
 import type { GatewayWorkspaceBinding } from '../slack/gateway/protocol.ts';
 import { GATEWAY_CLAIM_SETTING, GATEWAY_BINDING_SETTING } from '../slack/gateway/settings.ts';
@@ -4779,21 +4780,16 @@ function parseBindingResourceConstraints(
   }
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/** Labels for entries the constraints keep, in one key order; a label whose entry is gone is dropped. */
 function normalizeBindingResourceLabels(
   value: AgentConnectionBinding['resourceLabels'],
   constraints: ManagedBindingResourceConstraints,
 ): ManagedBindingResourceLabels {
   if (value === undefined) return {};
   const invalid = () => new Error('Connection binding resource labels are invalid');
-  if (!isPlainObject(value) || Object.keys(value).length > 32) throw invalid();
+  if (!isRecord(value) || Object.keys(value).length > 32) throw invalid();
   const normalized: ManagedBindingResourceLabels = {};
   for (const [key, labels] of Object.entries(value)) {
-    if (!/^[a-z][A-Za-z0-9]{0,127}$/.test(key) || !isPlainObject(labels) ||
+    if (!/^[a-z][A-Za-z0-9]{0,127}$/.test(key) || !isRecord(labels) ||
         Object.keys(labels).length > MAX_MANAGED_RESOURCE_SELECTIONS_PER_KEY) {
       throw invalid();
     }
@@ -4810,7 +4806,7 @@ function normalizeBindingResourceLabels(
 }
 
 function parseBindingResourceLabel(value: unknown): ManagedBindingResourceLabel | undefined {
-  if (!isPlainObject(value) || Object.keys(value).some((key) =>
+  if (!isRecord(value) || Object.keys(value).some((key) =>
     !['name', 'mimeType', 'byAgent', 'checkedAt', 'unavailable'].includes(key))) {
     return undefined;
   }

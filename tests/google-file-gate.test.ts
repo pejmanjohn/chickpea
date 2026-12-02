@@ -42,7 +42,6 @@ test('the Sheets, Docs, Slides and Drive connectors, and no other, limit an Agen
   assert.deepEqual(Object.keys(GOOGLE_FILE_RULES).sort(), [...GOOGLE_FILE_CAPABILITY_IDS].sort());
 });
 
-/** Every input key a schema can carry, at any depth. */
 function inputKeys(schema: unknown, keys = new Set<string>()): Set<string> {
   if (!schema || typeof schema !== 'object') return keys;
   const node = schema as Record<string, unknown>;

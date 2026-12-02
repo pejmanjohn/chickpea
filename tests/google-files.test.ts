@@ -250,7 +250,9 @@ test('names that cannot be read leave the choice as it is', async (t) => {
 test('an Admin edit and a file the Agent created in between both survive', async () => {
   const { config } = await sheetsBinding({ googleFiles: [googleFileEntry(BUDGET)] });
   let interleave: (() => Promise<unknown>) | undefined = () =>
-    keepCreatedFile(config, 'connection_sheets', { recognized: true, id: DRAFT, label: label('Draft', { byAgent: true }) });
+    keepCreatedFile(config, 'connection_sheets', {
+      recognized: true, id: DRAFT, label: label('Draft', { byAgent: true }),
+    });
   const racing = {
     getAgentConnectionBindingForAccount: (id: string) => config.getAgentConnectionBindingForAccount(id),
     async putAgentConnectionBindingIfUnchanged(expected: AgentConnectionBinding, next: AgentConnectionBindingInput) {

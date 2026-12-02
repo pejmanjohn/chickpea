@@ -89,7 +89,6 @@ export function googleFileEntry(id: GoogleFileId): string {
   return bits > 0 ? entry + BASE32[(buffer << (5 - bits)) & 31] : entry;
 }
 
-/** The id an entry encodes, when it encodes exactly one. */
 function googleFileIdFromEntry(entry: unknown): GoogleFileId | undefined {
   if (typeof entry !== 'string' || !/^[a-z2-7]{16,128}$/.test(entry)) return undefined;
   let id = '';
@@ -157,7 +156,6 @@ export class GoogleFileChoiceError extends Error {
   }
 }
 
-/** A new label for a listed file keeps the record that the Agent created it. */
 function relabel(previous: GoogleFileLabel | undefined, label: GoogleFileLabel): GoogleFileLabel {
   return previous?.byAgent ? { ...label, byAgent: true } : label;
 }
@@ -232,16 +230,10 @@ export async function keepCreatedFile(
   connectionAccountId: string,
   creation: FileCreation,
 ): Promise<boolean> {
-  if (creation.recognized) {
-    try {
-      await updateGoogleFileChoice(config, connectionAccountId, {
-        kind: 'keep_created', id: creation.id, label: creation.label,
-      });
-      return true;
-    } catch {
-      // Reported below; the tool result still succeeds.
-    }
-  }
+  const kept = creation.recognized && await updateGoogleFileChoice(config, connectionAccountId, {
+    kind: 'keep_created', id: creation.id, label: creation.label,
+  }).then(() => true, () => false);
+  if (kept) return true;
   console.warn(JSON.stringify({
     event: 'chickpea.managed_connection.created_file_keep_deferred',
     connectionAccountId,

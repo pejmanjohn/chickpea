@@ -144,7 +144,6 @@ const CREATED_FILE_ID_KEYS = [
   'spreadsheetId', 'spreadsheet_id', 'documentId', 'document_id', 'presentationId', 'presentation_id', 'id',
 ] as const;
 
-/** The new file a create's result names, at its top level or one `data` or `response_data` envelope down. */
 function createdFile(rule: CreateRule, data: Record<string, unknown>, input: Record<string, unknown>): FileCreation {
   const template = rule.from ? input[rule.from] : undefined;
   for (const record of [data, data.data, data.response_data]) {

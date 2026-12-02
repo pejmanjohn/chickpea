@@ -222,8 +222,8 @@ export const MANAGED_GOOGLE_WORKSPACE_CONNECTORS: readonly ManagedConnectorDefin
     providerId: 'google',
     label: 'Google Drive',
     description: 'Search, read, and create Drive files.',
-    reach: 'googleFiles',
     securityDescription: 'Google sign-in opens through Composio. Chickpea stores only the connected-account reference and this Agent\'s capability ceiling, not Google refresh tokens or a Google OAuth client secret.',
+    reach: 'googleFiles',
     capabilities: [
       {
         id: 'drive.files.search' satisfies GoogleFileCapabilityId, connectorToolkit: 'googledrive', accessLane: 'read',
