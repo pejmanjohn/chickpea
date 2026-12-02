@@ -12582,6 +12582,30 @@ test('the Google file picker lists chosen files by name, stages files found by n
   assert.match(harness.app.innerHTML, /File access saved\. Conn Profile can use 3 files from Google Sheets\./);
 });
 
+test('a file added from a pasted link shows once, in the chosen list, and the search box empties', async () => {
+  const sheets = googleFileRow('connection_sheets', 'googlesheets', 'Google Sheets', { fileMode: 'only', fileCount: 0 });
+  const routes = googleFilesRoutes({
+    files: { mode: 'only', files: [], limit: 256, canSearch: true, alsoReachedThrough: [] },
+    search: (q) => q === SHEET_LINK('dates')
+      ? { results: [{ link: SHEET_LINK('dates'), name: 'Sales dates', kind: 'spreadsheet', chosen: false }] }
+      : { results: [] },
+  });
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: googleFileConnections([sheets]), googleFilesFetch: routes.fetch,
+  });
+  const click = await openConnections(harness);
+  const picker = () => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', 'data-connection-id="connection_sheets"');
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-open', 'data-connection-id': sheets.account.id }) });
+  await flushAsync();
+  typeFileSearch(harness, SHEET_LINK('dates'));
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-add', 'data-file-link': SHEET_LINK('dates') }) });
+  assert.equal(picker().match(/Sales dates/g)?.length, 1, 'the file shows once');
+  assert.match(picker(), new RegExp(`data-action="connection-account-files-remove" data-file-link="${SHEET_LINK('dates')}"`));
+  assert.doesNotMatch(picker(), /data-action="connection-account-files-add"/);
+  assert.match(picker(), /id="google-files-search-input"[^>]* value=""/);
+});
+
 test('an empty Only choice keeps files the Agent creates, the hint waits for Only, and Slides takes a link', async () => {
   const slides = googleFileRow('connection_slides', 'googleslides', 'Google Slides', { fileMode: 'all' });
   const routes = googleFilesRoutes({
