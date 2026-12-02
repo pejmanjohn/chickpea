@@ -31,7 +31,7 @@ import {
 import { MAX_MCP_TOOLS } from '../config/mcp-limits.ts';
 import { discoverOriginAuthorizationServer } from '../config/oauth-registered-client.ts';
 import { mcpClientSdk, mcpOAuthSdk } from '../config/mcp-sdk.ts';
-import { createMcpGuardedFetch, validateMcpUrl, type McpGuardedFetchOptions } from '../config/mcp-url.ts';
+import { createMcpGuardedFetch, validateMcpUrl, withoutStandaloneMcpStream, type McpGuardedFetchOptions } from '../config/mcp-url.ts';
 import { credentialLikeUrl } from './credential-url.ts';
 import { BASIC_PREFIX } from './key-sending.ts';
 import type { OpenApiDigest } from './openapi-digest.ts';
@@ -290,7 +290,7 @@ class Probe {
     const controller = new AbortController();
     const guarded = this.fetch(controller.signal, true);
     // The SDK's errors keep the status but drop the headers that say why. Only
-    // requests count: the stream the SDK opens with a GET may refuse first.
+    // requests count.
     const seen: { failed: McpHttpAnswer | undefined } = { failed: undefined };
     const fetch: typeof globalThis.fetch = async (request, init) => {
       const response = await guarded(request, init);
@@ -302,7 +302,7 @@ class Probe {
       }
       return byteLimited(response, MAX_MCP_ANSWER_BYTES);
     };
-    const transport = new sdk.StreamableHTTPClientTransport(new URL(this.url), { fetch });
+    const transport = new sdk.StreamableHTTPClientTransport(new URL(this.url), { fetch: withoutStandaloneMcpStream(fetch) });
     const client = new sdk.Client({ name: 'chickpea', version: '1' }, {
       jsonSchemaValidator: new sdk.CfWorkerJsonSchemaValidator(),
     });

@@ -734,3 +734,24 @@ test('a skill import source counts toward what must fit in one preview', () => {
   assert.equal(changeSetAccessFits(preview, SLACK_PRESENTATION_DIALECT), true);
   assert.equal(changeSetAccessFits(preview, SLACK_PRESENTATION_DIALECT, source), false);
 });
+
+// Defect caught (U6b-5): the card said "Authentication: Bearer token" for an MCP server whose key is its URL or one
+// query parameter, so the approver didn't see where the key goes.
+test('an MCP key in the server URL or a query parameter is named where it goes', () => {
+  const secretUrl = { ...knowledge, id: 'mcp_secret_url', displayName: 'Secret URL', authMode: 'bearer', keySending: { kind: 'server_url' } };
+  const queryKey = {
+    ...knowledge, id: 'mcp_query', displayName: 'Query', authMode: 'bearer',
+    keySending: { kind: 'parts', parts: [{ label: 'API key', query: 'k' }] },
+  };
+  const added = formatSlackChangeSetProposal(agentChange({ mcpServers: [] }, { mcpServers: [secretUrl, queryKey] }));
+  assert.match(added, /^Authentication: Secret server URL\.$/m);
+  assert.match(added, /^Authentication: Key in the `k` query parameter\.$/m);
+  assert.doesNotMatch(added, /Bearer token/);
+
+  const changed = agentChange({ mcpServers: [knowledge] }, { mcpServers: [{ ...knowledge, authMode: 'bearer', keySending: queryKey.keySending }] });
+  assert.match(formatSlackChangeSetProposal(changed), /^Authentication changes from None to Key in the `k` query parameter\.$/m);
+  assert.match(formatMarkdownChangeSetProposal(changed), /^Authentication changes from None to Key in the `k` query parameter\.$/m);
+
+  const header = formatSlackChangeSetProposal(agentChange({ mcpServers: [] }, { mcpServers: [{ ...knowledge, authMode: 'bearer' }] }));
+  assert.match(header, /^Authentication: Bearer token\.$/m, 'a key in a header is still a Bearer token');
+});

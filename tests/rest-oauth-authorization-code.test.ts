@@ -793,7 +793,9 @@ test('a refresh token refused with 200, as GitHub does, turns the connection off
   const off = await account();
   assert.equal(off.policy.kind === 'api' && off.policy.attention?.code, 'sign_in_expired');
   assert.equal((await stored()).tokens, undefined);
-  await assert.rejects(token.current(), (error: Error & { failure?: string }) => error.failure === 'not_usable');
+  // The account is gone from the turn now, and the error still says a person signs in (U8-3 follow-up).
+  await assert.rejects(token.current(), (error: Error & { failure?: string; signsIn?: boolean }) =>
+    error.failure === 'not_usable' && error.signsIn === true);
   assert.deepEqual(server.grants(), ['authorization_code', 'refresh_token'], 'the token endpoint is asked once, not on every request');
 });
 

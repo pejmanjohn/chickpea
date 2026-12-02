@@ -2,7 +2,7 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 
 import { isRecord } from '../security/content-validation.ts';
 import { mcpClientSdk } from './mcp-sdk.ts';
-import { createMcpGuardedFetch } from './mcp-url.ts';
+import { createMcpGuardedFetch, withoutStandaloneMcpStream } from './mcp-url.ts';
 import type { McpConnectionIdentity } from './types.ts';
 
 const CONNECT_TIMEOUT_MS = 8_000;
@@ -67,10 +67,10 @@ async function loadIdentityPayload(
   });
   const transport = new sdk.StreamableHTTPClientTransport(new URL(input.url), {
     requestInit: { headers: input.headers },
-    fetch: createMcpGuardedFetch({
+    fetch: withoutStandaloneMcpStream(createMcpGuardedFetch({
       allowedOrigin: new URL(input.url).origin,
       ...(input.authorizeRequest ? { authorizeRequest: input.authorizeRequest } : {}),
-    }),
+    })),
   });
   try {
     // The SDK currently exposes structurally equivalent transport types from
