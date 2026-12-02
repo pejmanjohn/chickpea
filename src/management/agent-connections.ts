@@ -25,6 +25,7 @@ import { keptToolPolicies, withoutMarks } from '../config/mcp-tool-policy.ts';
 import { canonicalMcpServerUrl } from '../config/mcp-url.ts';
 import { connectionReason } from '../connections/health-view.ts';
 import { carriedKeyFields, copyHostPaths, copyKeySending } from '../connections/key-sending.ts';
+import { toolStatesOf, type McpToolStates } from '../connections/tool-states.ts';
 import { canonicalJson } from './contracts.ts';
 import { AgentWriteRuleError, type ManagementSetupRecord } from './types.ts';
 
@@ -110,6 +111,10 @@ export interface ManagementConnectionStatus {
   lifecycleStatus: 'pending' | 'ready' | 'failed';
   statusText: string;
   discoveredTools?: Array<Omit<McpConnectionToolInfo, 'inputSchema'>>;
+  /** MCP: granted tools the Agent can't call now, and why (connections/tool-states.ts). */
+  blockedTools?: McpToolStates['blocked'];
+  /** MCP: listed tools no management door grants, and why. */
+  unavailableTools?: McpToolStates['unavailable'];
   identity?: McpConnectionIdentity;
   lastCheckedAt?: number;
 }
@@ -237,7 +242,7 @@ export function apiConnectionStateKept(
 }
 
 export function managementConnectionStatus(
-  agent: Pick<CustomAgentConfig, 'mcpServers' | 'apiConnections'>,
+  agent: Pick<CustomAgentConfig, 'mcpServers' | 'apiConnections'> & { mcp?: AgentConnections['mcp'] },
 ): ManagementConnectionStatus[] {
   return [
     ...agent.mcpServers.map((connection): ManagementConnectionStatus => ({
@@ -246,6 +251,7 @@ export function managementConnectionStatus(
       lifecycleStatus: connection.lifecycleStatus,
       statusText: connection.statusText,
       discoveredTools: connection.discoveredTools.map(({ inputSchema: _inputSchema, ...tool }) => tool),
+      ...toolStateLists(agent.mcp?.get(connection.id)),
       ...(connection.identity ? { identity: connection.identity } : {}),
       ...(connection.lastCheckedAt !== undefined ? { lastCheckedAt: connection.lastCheckedAt } : {}),
     })),
@@ -258,6 +264,15 @@ export function managementConnectionStatus(
       ...(connection.identity ? { identity: connection.identity } : {}),
     })),
   ];
+}
+
+/** A connection's blocked and unavailable tools, each list only when it names one. */
+function toolStateLists(entry: AgentConnectionEntry | undefined): Pick<ManagementConnectionStatus, 'blockedTools' | 'unavailableTools'> {
+  const states = entry && toolStatesOf(entry.account, entry.binding);
+  return {
+    ...(states?.blocked.length ? { blockedTools: states.blocked } : {}),
+    ...(states?.unavailable.length ? { unavailableTools: states.unavailable } : {}),
+  };
 }
 
 export type ConnectionLane = 'mcp' | 'api';

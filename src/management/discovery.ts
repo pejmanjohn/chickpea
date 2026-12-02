@@ -39,6 +39,7 @@ import {
 import type { IdentityStore } from '../identity/types.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import { agentConnections, type AgentConnectionEntry } from './agent-connections.ts';
+import { checkMcpListing } from './mcp-listing.ts';
 import { ManagementError, type ManagementOrigin, type McpKeyCheck, type SavedConnectionKeyCheck } from './types.ts';
 
 /** The member testing a connection, in the workspace that owns its accounts. */
@@ -70,6 +71,8 @@ interface TestManagedConnectionInput {
   createGuardedFetch?: typeof createMcpGuardedFetch;
   /** Test seam; production checks an API connection on the running target. */
   connectionCheck?: ConnectionCheckOptions;
+  /** MCP: the tools the listing keeps wherever they appear; absent, the ones the connection grants. */
+  grantedTools?: readonly string[];
 }
 
 export type McpConnectionTestResult =
@@ -81,6 +84,8 @@ export interface OpenMcpServer {
   id: string;
   url: string;
   transport: 'streamable-http' | 'sse';
+  /** The tools the connection grants, which its listing keeps wherever they appear. */
+  grantedTools?: readonly string[];
 }
 
 const NOT_FOUND = 'The connection was not found.';
@@ -93,6 +98,35 @@ const NOT_FOUND = 'The connection was not found.';
 export async function testManagedConnection(
   input: TestManagedConnectionInput,
 ): Promise<ConnectionCheckOutcome> {
+  const checked = await checkManagedConnection(input);
+  return 'listing' in checked ? { kind: 'ok', tools: checked.listing.tools } : checked;
+}
+
+/** A listing of one MCP connection's tools with its saved key or sign-in, or why there is none. */
+export type ManagedMcpListing =
+  | { ok: true; listing: McpDiscoveryResult }
+  | { ok: false; message: string };
+
+/**
+ * Lists one MCP connection's tools with its saved key or sign-in, the way
+ * testManagedConnection checks it: a sign-in that can't be renewed fails the
+ * listing and is kept, so a listing never demotes a connection. Every request
+ * stops once the account changes from the revision it read. It keeps
+ * `grantedTools` wherever the server lists them.
+ */
+export async function listManagedMcpTools(
+  input: Omit<TestManagedConnectionInput, 'path' | 'failedRenewal' | 'grantedTools'> & { grantedTools: readonly string[] },
+): Promise<ManagedMcpListing> {
+  const checked = await checkManagedConnection({ ...input, failedRenewal: 'report' });
+  if ('listing' in checked) return { ok: true, listing: checked.listing };
+  if (checked.kind === 'ok') throw new ManagementError('invalid_request', 'Only an MCP connection lists tools.');
+  const reason = 'reason' in checked ? checked.reason : undefined;
+  return { ok: false, message: reason ? `${reason.summary} ${reason.nextStep}` : checked.detail };
+}
+
+async function checkManagedConnection(
+  input: TestManagedConnectionInput,
+): Promise<ApiConnectionCheck | Exclude<CheckedMcpConnection, { kind: 'ok' }> | { kind: 'inconclusive'; detail: string } | { kind: 'ok'; listing: McpDiscoveryResult }> {
   const { actor } = input;
   const [accounts, bindings] = await Promise.all([
     input.config.listConnectionAccounts(actor.workspaceId),
@@ -196,11 +230,12 @@ export async function testManagedConnection(
   } catch (error) {
     return mcpCheckFailure(error);
   }
-  const checked = await checkConnection({
-    kind: 'mcp',
-    server: { id: server.id, url: server.url, transport: server.transport, headers, authorizeRequest },
+  const checked = await checkMcpListing({
+    id: server.id, url: server.url, transport: server.transport, headers, authorizeRequest,
+    grantedTools: input.grantedTools ?? server.allowedTools,
   }, { discoverMcp: (target) => discoverMcpTools(target, undefined, input.createGuardedFetch) });
-  if (checked.kind === 'ok' || server.authMode !== 'oauth' || checked.reason.code !== 'not_permitted') return checked;
+  if (checked.kind === 'ok') return { kind: 'ok', listing: checked.listing };
+  if (server.authMode !== 'oauth' || checked.reason.code !== 'not_permitted') return checked;
   // A sign-in, not a key, lacks the permission, and signing in again can add it.
   const { signInCheckReason } = await import('../connections/connection-reason.ts');
   return { ...checked, reason: signInCheckReason(checked.reason) };
@@ -501,6 +536,7 @@ export async function discoverOpenMcpServer(input: {
       url: validated.url,
       transport: input.server.transport,
       headers: {},
+      ...(input.server.grantedTools ? { grantedTools: input.server.grantedTools } : {}),
     }, undefined, input.createGuardedFetch);
     return { ok: true, ...result };
   } catch (error) {

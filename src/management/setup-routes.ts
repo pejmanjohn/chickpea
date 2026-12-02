@@ -2846,6 +2846,7 @@ export async function completeFormAction(
       transport: policy.transport,
       headers,
       authorizeRequest,
+      grantedTools: policy.allowedTools,
     };
     const check = await checkMcpListing(discoveryInput, {
       ...options.connectionCheck,
@@ -3143,6 +3144,7 @@ async function verifyMcpConnection(
     transport: account.policy.transport,
     headers,
     authorizeRequest,
+    grantedTools: account.policy.allowedTools,
   };
   await authorizeRequest();
   const discovery = await (options.discoverMcp ?? discoverMcpTools)(discoveryInput);

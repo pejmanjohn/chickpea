@@ -138,6 +138,7 @@ export async function checkKey(
     url: validated.url,
     transport: policy.transport,
     headers,
+    grantedTools: policy.allowedTools,
     authorizeRequest: async () => {
       if (!await input.unchanged()) throw new Error('connection_changed');
     },

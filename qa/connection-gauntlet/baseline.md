@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 24 | 5 | 4 | 27 | 0 | 6 |
-| slack | 49 | 3 | 7 | 4 | 0 | 3 |
-| mcp | 52 | 3 | 4 | 4 | 0 | 3 |
-| all | 125 | 11 | 15 | 35 | 0 | 12 |
+| admin | 26 | 4 | 4 | 27 | 0 | 6 |
+| slack | 51 | 2 | 7 | 4 | 0 | 3 |
+| mcp | 54 | 2 | 4 | 4 | 0 | 3 |
+| all | 131 | 8 | 15 | 35 | 0 | 12 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -41,9 +41,12 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-oauth-scope-step-up | admin | unsupported | unsupported | - | Admin's Sign in asks for the connection's own scope; the link that adds one comes from the Agent that was refused. |
 | mcp-oauth-scope-step-up | slack | pass | connected | stepped_up | "Gauntlet" needs one more permission for scoped_write: notes:write. Wake: Chickpea note, not typed by Owner: Owner signed in to Gauntlet again, and it now allows notes:read, notes:write. |
 | mcp-oauth-scope-step-up | mcp | pass | connected | stepped_up | "Gauntlet" needs one more permission for scoped_write: notes:write. |
-| mcp-drift | admin | partial | connected | no_relist | No admin action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
-| mcp-drift | slack | partial | connected | no_relist | No slack action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
-| mcp-drift | mcp | partial | connected | no_relist | No mcp action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
+| mcp-drift | admin | pass | connected | added_tool_pending | Admin's tool picker: offered drift_delta; allowed drift_alpha, drift_beta, drift_gamma; not listed now drift_beta. |
+| mcp-drift | slack | pass | connected | added_tool_pending | inspect_workspace: offered drift_delta; allowed drift_alpha, drift_beta, drift_gamma; not listed now drift_beta. |
+| mcp-drift | mcp | pass | connected | added_tool_pending | get_agent: offered drift_delta; allowed drift_alpha, drift_beta, drift_gamma; not listed now drift_beta. |
+| mcp-drift-returns | admin | pass | connected | granted_tool_returns | Back on v1, a conversation calls drift_alpha, drift_beta, drift_gamma: drift_beta works again with no step from a person. |
+| mcp-drift-returns | slack | pass | connected | granted_tool_returns | Back on v1, a conversation calls drift_alpha, drift_beta, drift_gamma: drift_beta works again with no step from a person. |
+| mcp-drift-returns | mcp | pass | connected | granted_tool_returns | Back on v1, a conversation calls drift_alpha, drift_beta, drift_gamma: drift_beta works again with no step from a person. |
 | mcp-url-secret | admin | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
 | mcp-url-secret | slack | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
 | mcp-url-secret | mcp | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |

@@ -11343,6 +11343,11 @@
             "expectedRevision": "number",
             "itemId": "string",
             "kind": "\"update_agent\"",
+            "listMcpTools?": {
+              "object": {
+                "connectionId": "string"
+              }
+            },
             "patch": "#ManagementAgentPatch",
             "savedKeyCheckPath?": {
               "object": {
@@ -11744,6 +11749,11 @@
                 "expectedRevision": "number",
                 "itemId": "string",
                 "kind": "\"update_agent\"",
+                "listMcpTools?": {
+                  "object": {
+                    "connectionId": "string"
+                  }
+                },
                 "patch": "#ManagementAgentPatch",
                 "savedKeyCheckPath?": {
                   "object": {
