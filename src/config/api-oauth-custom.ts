@@ -315,6 +315,8 @@ export class CustomApiTokenError extends Error {
   constructor(
     readonly failure: CustomTokenFailure,
     readonly evidence: { host?: string; status?: number; error?: string; retryAfterSeconds?: number } = {},
+    /** The connection signs a person in (authorization code), so what it lacks is a sign-in, not an app. */
+    readonly signsIn = false,
   ) {
     super(`The token request${evidence.host ? ` to ${evidence.host}` : ''} failed (${failure}).`);
   }

@@ -114,6 +114,11 @@ export function customSignInToken(input: {
   account: () => Promise<ConnectionAccount | undefined>;
   settings: SettingsStore;
   onRenewalRefused?: (account: ConnectionAccount, refusal: CustomRenewalRefusal) => Promise<void>;
+  /**
+   * The connection signs a person in (authorization code). Its token errors say
+   * so even once the account is gone from `account`, as after a demotion.
+   */
+  signsIn?: boolean;
   /** Test seam; production asks the token endpoint through the guarded fetch on the running target. */
   fetchFn?: typeof fetch;
 }): ConnectorToken {
@@ -123,12 +128,16 @@ export function customSignInToken(input: {
     prefix: input.prefix,
     sent,
     async current(rejected) {
-      const { resolveCustomApiAccessToken } = await import('../config/api-oauth-custom.ts');
+      const { CustomApiTokenError, resolveCustomApiAccessToken } = await import('../config/api-oauth-custom.ts');
       const value = await resolveCustomApiAccessToken({
         account: input.account,
         ...(rejected !== undefined ? { rejectedToken: rejected } : {}),
         ...(input.onRenewalRefused ? { onRenewalRefused: input.onRenewalRefused } : {}),
-      }, { settings: input.settings, ...(input.fetchFn ? { fetchFn: input.fetchFn } : {}) });
+      }, { settings: input.settings, ...(input.fetchFn ? { fetchFn: input.fetchFn } : {}) }).catch((error: unknown) => {
+        throw input.signsIn && error instanceof CustomApiTokenError && !error.signsIn
+          ? new CustomApiTokenError(error.failure, error.evidence, true)
+          : error;
+      });
       if (!sent.includes(value)) sent.push(value);
       return value;
     },
@@ -154,7 +163,7 @@ export function renewalRefusalAttention(refusal: CustomRenewalRefusal): Connecti
  */
 export function turnCustomSignInToken(input: {
   agentId: string;
-  connection: Pick<ApiConnectionConfig, 'id' | 'headerName' | 'headerValuePrefix'>;
+  connection: Pick<ApiConnectionConfig, 'id' | 'headerName' | 'headerValuePrefix' | 'oauthGrant'>;
   config: ConfigStore;
   settings: SettingsStore;
   workspaceId: string;
@@ -173,6 +182,8 @@ export function turnCustomSignInToken(input: {
   return customSignInToken({
     header: connection.headerName,
     prefix: signInTokenPrefix(connection),
+    // A custom sign-in without a grant signs a person in (customSignInGrant).
+    signsIn: connection.oauthGrant !== 'client_credentials',
     settings: input.settings,
     ...(input.fetchFn ? { fetchFn: input.fetchFn } : {}),
     account: async () => {
