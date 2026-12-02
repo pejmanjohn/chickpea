@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 32 | 4 | 4 | 27 | 0 | 6 |
+| admin | 33 | 3 | 4 | 27 | 0 | 6 |
 | slack | 63 | 2 | 5 | 0 | 0 | 3 |
 | mcp | 66 | 2 | 2 | 0 | 0 | 3 |
-| all | 161 | 8 | 11 | 27 | 0 | 12 |
+| all | 162 | 7 | 11 | 27 | 0 | 12 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -35,7 +35,7 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-oauth-as-key | admin | partial | refused | unauthorized | The MCP server rejected the connection. Check the token or headers. |
 | mcp-oauth-as-key | slack | partial | saved_pending | needs_sign_in | gauntlet.chickpea-qa.example asked for a sign-in and didn't accept this key. Chickpea saved the key for Gauntlet, but it isn't in use until it works. |
 | mcp-oauth-as-key | mcp | pass | refused | needs_sign_in | gauntlet.chickpea-qa.example asks for a sign-in, so a key won't work. Gauntlet wasn't added. |
-| mcp-insufficient-scope | admin | partial | refused | unauthorized | The MCP server rejected the connection. Check the token or headers. |
+| mcp-insufficient-scope | admin | pass | refused | not_permitted | gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. |
 | mcp-insufficient-scope | slack | partial | saved_pending | not_permitted | gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Chickpea saved the key for Gauntlet, but it isn't in use until it works. |
 | mcp-insufficient-scope | mcp | partial | saved_pending | not_permitted | Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again. [get_setup_status: status="failed", reason={"code":"not_permitted","summary":"Gauntlet refused the key's request. The key may be missing a permission. Chickpea saved the key, but it isn't in use yet.","evidence":{"host":"gauntlet.chickpea-qa.example"},"nextStep":"Tell the person which permission or role the key needs, from the service's docs. The person can try again on the setup page they have open with a key that has it."}] |
 | mcp-oauth-scope-step-up | admin | unsupported | unsupported | - | Admin's Sign in asks for the connection's own scope; the link that adds one comes from the Agent that was refused. |
