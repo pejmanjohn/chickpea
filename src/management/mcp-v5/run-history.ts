@@ -683,7 +683,7 @@ function usageDollars(micros: number): string {
 }
 
 /** Slack's link for a message, from its coordinates; a reply's link opens its thread. */
-function slackUrl(channelId: string | null, messageTs: string | null, threadTs: string | null): string | undefined {
+export function slackUrl(channelId: string | null, messageTs: string | null, threadTs: string | null): string | undefined {
   if (!channelId || !messageTs || !/^\d{1,12}\.\d{1,9}$/.test(messageTs)) return undefined;
   const channel = encodeURIComponent(channelId);
   const link = `https://slack.com/archives/${channel}/p${messageTs.replace('.', '')}`;

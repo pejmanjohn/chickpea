@@ -45,7 +45,7 @@ export async function deliverRoutinePauseNotice(
     `It didn't run at ${at} because ${why} Until then I'll skip runs without posting again.`,
   ].join('\n');
   return deliverRoutineSlackMessage(
-    { ...input, changeKeyHash: null, approvedOutput: canonicalSlackReplyText(text, 'markdown') },
+    { ...input, changeKeyHash: null, approvedOutput: canonicalSlackReplyText(text, 'markdown'), notice: 'stopped' },
     routineNotice(text, input.routine, input.run, input.access),
     routineSlackClient(input.access),
   );

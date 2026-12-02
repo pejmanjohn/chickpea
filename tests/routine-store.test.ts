@@ -1595,6 +1595,9 @@ test('attributable failures auto-pause at three while unknown outcomes pause imm
       occurrenceId: unknownRun.id, flueRunId: 'run_channel_unknown_notice',
       startedAt: CREATED_AT + 42,
     });
+    // Its post went out and its outcome is unknown; a run that posted nothing does not pause.
+    await store.claimDelivery({ occurrenceId: unknownRun.id, at: CREATED_AT + 42, leaseUntil: CREATED_AT + 60_000 });
+    await store.recordDelivery({ occurrenceId: unknownRun.id, outcome: 'unknown', at: CREATED_AT + 43 });
     await store.transitionRun({
       occurrenceId: unknownRun.id, from: ['running'], to: 'failed', at: CREATED_AT + 43,
       failureClass: 'delivery_unknown',
@@ -1727,6 +1730,9 @@ test('a recurring private routine reserves one content-free root notice when fai
       occurrenceId: unknownRun.id, flueRunId: 'run_private_unknown_notice',
       startedAt: CREATED_AT + 42,
     });
+    // Its post went out and its outcome is unknown; a run that posted nothing does not pause.
+    await store.claimDelivery({ occurrenceId: unknownRun.id, at: CREATED_AT + 42, leaseUntil: CREATED_AT + 60_000 });
+    await store.recordDelivery({ occurrenceId: unknownRun.id, outcome: 'unknown', at: CREATED_AT + 43 });
     await store.transitionRun({
       occurrenceId: unknownRun.id, from: ['running'], to: 'failed', at: CREATED_AT + 43,
       failureClass: 'delivery_unknown',

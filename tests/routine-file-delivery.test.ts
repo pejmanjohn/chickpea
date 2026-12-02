@@ -56,6 +56,7 @@ function setup(kind: 'root' | 'thread' | 'direct' = 'root') {
   let approved: string | undefined;
   const store = {
     async claimDelivery() { events.push('claim'); if (claimed) return 'already_claimed'; claimed = true; return 'claimed'; },
+    async listReportDateDeliveries() { return []; },
     async recordDelivery(value: Payload) { events.push('record'); if (options.receiptError) throw new Error('receipt interrupted'); records.push(value); },
   } as unknown as RoutineStore;
   const workLifecycle = {

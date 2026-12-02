@@ -405,6 +405,7 @@ function postingClient(posts: Array<Record<string, unknown>>, appToken: boolean)
 function deliveryStore(): RoutineStore {
   return {
     claimDelivery: async () => 'claimed',
+    listReportDateDeliveries: async () => [],
     recordDelivery: async () => ({}),
     claimRecoveryDelivery: async () => 'claimed',
     getRecoveryDelivery: async () => ({ failureClass: 'consecutive_failures' }),
