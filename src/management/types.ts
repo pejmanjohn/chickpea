@@ -538,6 +538,8 @@ export interface ManagementItemOutcome {
 
 type ManagementSetupAction =
   | 'api_oauth'
+  /** A custom API's own sign-in, with the person's OAuth app; never Google's page. */
+  | 'api_oauth_custom'
   | 'api_credential'
   | 'mcp_oauth'
   | 'mcp_credentials'

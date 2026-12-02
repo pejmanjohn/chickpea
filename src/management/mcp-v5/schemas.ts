@@ -284,13 +284,13 @@ const zConnectionId = zText(128).describe('A connectionId from get_agent.');
 const zCheckPath = z.string().max(2_048).regex(/^\/(?!\/)\S*$/)
   .describe('API only: a read endpoint the setup page checks the key against, such as /v1/me; never the bare prefix.');
 /** The fields only one kind of custom connection has; the other kind refuses them. */
-const API_ONLY_FIELDS = ['hosts', 'pathPrefixes', 'methods', 'keyFormat'] as const;
-const MCP_ONLY_FIELDS = ['url', 'allowedTools', 'auth', 'mcpTransport', 'oauthScope', 'mcpKeyHeader', 'mcpKeyPrefix', 'oauthClientId'] as const;
+const API_ONLY_FIELDS = ['hosts', 'pathPrefixes', 'methods', 'keyFormat', 'oauthGrant', 'oauthIssuer', 'oauthTokenUrl', 'oauthAudience', 'oauthResource'] as const;
+const MCP_ONLY_FIELDS = ['url', 'allowedTools', 'auth', 'mcpTransport', 'mcpKeyHeader', 'mcpKeyPrefix'] as const;
 /** RFC 6749 §3.3: scope tokens separated by single spaces. Checked in code, so the listed schema carries no pattern. */
 const OAUTH_SCOPE = /^[\x21\x23-\x5B\x5D-\x7E]+(?: [\x21\x23-\x5B\x5D-\x7E]+)*$/;
 const zOAuthScope = z.string().min(1).max(MAX_MCP_OAUTH_SCOPE_LENGTH)
   .refine((scope) => OAUTH_SCOPE.test(scope), 'Scopes are names separated by single spaces, such as "read write".')
-  .describe('MCP with sign_in only: the OAuth scopes the sign-in asks for, separated by spaces, such as "read write". Omit for the server\'s default.');
+  .describe('MCP with sign_in, or an API with oauthGrant: the OAuth scopes the sign-in or token asks for, separated by spaces, such as "read write". Omit for the server\'s default.');
 /** A header name, as an MCP server's key header is stored. Checked in code, so the listed schema carries no pattern. */
 const MCP_KEY_HEADER = /^[A-Za-z0-9-]{1,128}$/;
 const zMcpKeyHeader = z.string().min(1).max(128)
@@ -302,7 +302,35 @@ const zMcpKeyPrefix = z.string().max(HEADER_VALUE_PREFIX_MAX_LENGTH)
 /** Checked in code, so the listed schema carries no pattern. */
 const zOAuthClientId = z.string().min(1).max(MAX_OAUTH_CLIENT_ID_LENGTH)
   .refine((clientId) => OAUTH_CLIENT_CREDENTIAL_PATTERN.test(clientId), 'A client ID is printable text, as the service shows it.')
-  .describe('MCP with sign_in only: the client ID of an OAuth app the person registered with the service, as inspect_connection\'s requires oauth_client asks, or to sign in with their own app. Never the app\'s client secret: the person types that on the setup page.');
+  .describe('MCP with sign_in, or an API with oauthGrant: the client ID of an OAuth app the person registered with the service, as inspect_connection\'s requires oauth_client asks, or to sign in with their own app. Never the app\'s client secret: the person types that on the setup page.');
+/**
+ * Next only (U8): a custom API that gets its token from its own OAuth
+ * server, in place of a key. Client credentials for now. The URLs are
+ * checked in code (config/api-oauth-custom-policy.ts), so the listed schema
+ * carries no pattern.
+ */
+const zOAuthGrant = z.enum(['client_credentials'])
+  .describe('API: client_credentials when the API takes a token that an OAuth app gets with its client ID and secret (machine to machine), in place of a key. Chickpea gets and renews the token and sends it in Authorization after "Bearer "; the person enters the app\'s client secret on Chickpea\'s page, never in chat.');
+const zOAuthIssuer = z.url().max(2_048)
+  .describe('API with oauthGrant: the authorization server\'s issuer, when it publishes its OAuth details, such as https://login.example.com/. Leave out with oauthTokenUrl.');
+const zOAuthTokenUrl = z.url().max(2_048)
+  .describe('API with oauthGrant: the token URL from the service\'s docs, such as https://auth.example.com/oauth/token, when there is no issuer. The app\'s secret goes only there.');
+const zOAuthAudience = z.string().min(1).max(512)
+  .describe('API with oauthGrant: the audience its token request names, when the service asks for one, such as an Auth0 API identifier. Never a key.');
+const zOAuthResource = z.url().max(2_048)
+  .describe('API with oauthGrant: the resource its token request names (RFC 8707), when the service asks for one.');
+const SIGN_IN_SERVER_FIELDS = ['oauthIssuer', 'oauthTokenUrl', 'oauthAudience', 'oauthResource'] as const;
+const signInFieldsNeedGrant = (fields: Record<string, unknown>) => fields.oauthGrant !== undefined ||
+  SIGN_IN_SERVER_FIELDS.every((field) => fields[field] === undefined);
+const SIGN_IN_FIELDS_NEED_GRANT = 'oauthIssuer, oauthTokenUrl, oauthAudience and oauthResource go with oauthGrant.';
+/** A sign-in's token always goes in Authorization after "Bearer ", so no other way to send a key goes beside it. */
+const KEY_FIELDS_BESIDE_GRANT = ['headerName', 'headerValuePrefix', 'keyFormat', 'auth'] as const;
+const grantSendsItsToken = (fields: Record<string, unknown>) => fields.oauthGrant === undefined ||
+  KEY_FIELDS_BESIDE_GRANT.every((field) => fields[field] === undefined);
+const GRANT_SENDS_ITS_TOKEN = 'oauthGrant sends the token in Authorization after "Bearer " itself, so leave out headerName, headerValuePrefix, keyFormat and auth.';
+const grantNamesOneServer = (fields: Record<string, unknown>) =>
+  fields.oauthIssuer === undefined || fields.oauthTokenUrl === undefined;
+const GRANT_NAMES_ONE_SERVER = 'Send oauthIssuer or oauthTokenUrl, not both: an issuer names its own token URL.';
 /** Next only: how a custom API sends its key, in place of a header and prefix. */
 const zKeyFormat = z.enum(['basic'])
   .describe('API: basic for HTTP Basic auth, in place of headerName and headerValuePrefix. Chickpea\'s page asks the person for a username and a password or token and encodes them; a key the service takes as the username goes there, with no password.');
@@ -346,10 +374,22 @@ export const zCustomConnection = z.strictObject({
   mcpKeyPrefix: zMcpKeyPrefix.optional(),
   oauthClientId: zOAuthClientId.optional(),
   keyFormat: zKeyFormat.optional(),
+  oauthGrant: zOAuthGrant.optional(),
+  oauthIssuer: zOAuthIssuer.optional(),
+  oauthTokenUrl: zOAuthTokenUrl.optional(),
+  oauthAudience: zOAuthAudience.optional(),
+  oauthResource: zOAuthResource.optional(),
 }).refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE).superRefine(customKindFields)
   .refine(keyFormatAlone, KEY_FORMAT_ALONE)
-  .refine((custom) => custom.oauthScope === undefined || custom.auth === 'sign_in', 'oauthScope goes with auth sign_in.')
-  .refine((custom) => custom.oauthClientId === undefined || custom.auth === 'sign_in', 'oauthClientId goes with auth sign_in.')
+  .refine(signInFieldsNeedGrant, SIGN_IN_FIELDS_NEED_GRANT)
+  .refine(grantSendsItsToken, GRANT_SENDS_ITS_TOKEN)
+  .refine(grantNamesOneServer, GRANT_NAMES_ONE_SERVER)
+  .refine((custom) => custom.oauthGrant === undefined || custom.oauthIssuer !== undefined || custom.oauthTokenUrl !== undefined,
+    'oauthGrant needs oauthIssuer or oauthTokenUrl: where the app gets its token.')
+  .refine((custom) => custom.oauthScope === undefined || (custom.kind === 'api' ? custom.oauthGrant !== undefined : custom.auth === 'sign_in'),
+    'oauthScope goes with auth sign_in, or with oauthGrant for an API.')
+  .refine((custom) => custom.oauthClientId === undefined || (custom.kind === 'api' ? custom.oauthGrant !== undefined : custom.auth === 'sign_in'),
+    'oauthClientId goes with auth sign_in, or with oauthGrant for an API.')
   .refine((custom) => (custom.mcpKeyHeader === undefined && custom.mcpKeyPrefix === undefined) ||
     ((custom.auth ?? 'key') === 'key' && custom.headerName === undefined && custom.headerValuePrefix === undefined),
   'mcpKeyHeader and mcpKeyPrefix go with auth key, in place of headerName and headerValuePrefix.');
@@ -510,7 +550,7 @@ export const updateConnectionInput = z.strictObject({
   changes: z.strictObject({
     ...zConnectionChanges,
     oauthScope: zOAuthScope.nullable().optional()
-      .describe('MCP that signs in only: the OAuth scopes its sign-in asks for, separated by spaces; null for the server\'s default. A change signs it out; the result links to sign in again.'),
+      .describe('MCP that signs in, or an API with oauthGrant: the OAuth scopes its sign-in or token asks for, separated by spaces; null for the server\'s default. A change signs it out; the result links to sign in again.'),
     mcpKeyHeader: zMcpKeyHeader.optional(),
     mcpKeyPrefix: zMcpKeyPrefix.optional(),
     mcpTransport: z.enum(['streamable-http', 'sse']).optional()
@@ -518,11 +558,17 @@ export const updateConnectionInput = z.strictObject({
     mcpAuth: z.enum(['key', 'sign_in', 'none']).optional()
       .describe('MCP: key for a key in a header, sign_in for an OAuth sign-in, none for an open server. A change to sign_in or none deletes a saved key.'),
     keyFormat: zKeyFormat.optional(),
+    oauthGrant: zOAuthGrant.optional(),
+    oauthIssuer: zOAuthIssuer.optional(),
+    oauthTokenUrl: zOAuthTokenUrl.optional(),
+    oauthAudience: zOAuthAudience.optional(),
+    oauthResource: zOAuthResource.optional(),
     addTools: z.array(zText(120)).min(1).max(20).optional()
       .describe('MCP: tools to add to allowedTools, once the person agrees. A tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them. On Meta Ads: read tools from reviewedTools only, limited to its ad accounts; it never removes a tool, and refuses instead.'),
     refreshTools: z.literal(true).optional()
       .describe('MCP: list the server\'s tools again with its saved key or sign-in. allowedTools stays, except on a server Chickpea never listed before, where tools it no longer lists are dropped and warnings name them. On Meta Ads it removes tools Meta no longer lists or whose inputs Chickpea\'s review no longer accepts; tell the person first. A listing that fails changes nothing.'),
-  }).refine(keyFormatAlone, KEY_FORMAT_ALONE),
+  }).refine(keyFormatAlone, KEY_FORMAT_ALONE).refine(grantSendsItsToken, GRANT_SENDS_ITS_TOKEN)
+    .refine(grantNamesOneServer, GRANT_NAMES_ONE_SERVER),
   checkPath: zCheckPath.optional()
     .describe('API only: a read endpoint to check the key against, such as /v1/me; never the bare prefix. A saved key is checked there now, and a key that works is in use at once.'),
   idempotencyKey: zIdempotencyKey,

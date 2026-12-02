@@ -1,5 +1,6 @@
 import { describeSkillPaths } from '../config/skill-package.ts';
 import { sameMcpServerUrl } from '../config/mcp-url.ts';
+import { customSignInGrant, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import {
@@ -2726,6 +2727,48 @@ export class WorkspaceManagementService {
     }
   }
 
+  /**
+   * Next only: the client ID of the OAuth app a custom API gets its token
+   * with, saved before its first token so the setup page asks only for the
+   * secret. It is not a secret. It is bound to the token URL the policy names,
+   * or its issuer, as the page will show them; an app already saved stays.
+   */
+  async saveApiOAuthAppClientId(
+    context: ApplyWorkspaceChangesInput['context'],
+    input: { agentId: string; connectionId: string; clientId: string },
+  ): Promise<void> {
+    const actor = await this.requireLiveActor(context);
+    const { connections } = await this.agentWithConnections(actor, await this.requireEditableAgent(actor, input.agentId));
+    const connectionId = resolveAgentConnectionId(connections, 'api', input.connectionId);
+    const account = connectionId === undefined ? undefined : connections.api.get(connectionId)?.account;
+    if (account?.policy.kind !== 'api' || !isCustomSignIn(account.policy)) {
+      throw new ManagementError('invalid_request', 'Only a custom API that gets its token from its own OAuth server takes an OAuth app.');
+    }
+    if (!canManageOwnedResource(managementActorPrincipal(actor), account)) {
+      throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
+    }
+    if (!this.stores.settings) throw new ManagementError('invalid_request', 'Saving an OAuth app is unavailable.');
+    const [{ OAUTH_CLIENT_CREDENTIAL_PATTERN, MAX_OAUTH_CLIENT_ID_LENGTH }, custom, { apiOAuthSettingKeys, connectionAccountOAuthRef }] = await Promise.all([
+      import('../config/mcp-oauth-clients.ts'),
+      import('../config/api-oauth-custom.ts'),
+      import('../config/api-oauth.ts'),
+    ]);
+    if (input.clientId.length > MAX_OAUTH_CLIENT_ID_LENGTH || !OAUTH_CLIENT_CREDENTIAL_PATTERN.test(input.clientId)) {
+      throw new ManagementError('invalid_request', 'That OAuth client ID is not one Chickpea can send.');
+    }
+    const server = account.policy.oauthServer;
+    const record = {
+      kind: 'registered' as const,
+      ...(server?.issuer !== undefined ? { authorizationServerUrl: server.issuer } : {}),
+      ...(server?.tokenEndpoint !== undefined ? { tokenEndpointHost: new URL(server.tokenEndpoint).host } : {}),
+      clientInformation: { client_id: input.clientId },
+    };
+    await this.stores.settings.applySettingsPatch({
+      expected: { key: apiOAuthSettingKeys(connectionAccountOAuthRef(account.id))[0], value: null },
+      set: [{ key: apiOAuthSettingKeys(connectionAccountOAuthRef(account.id))[0], value: custom.customApiOAuthClientRaw(record) }],
+    });
+  }
+
   /** Slack's turn budget arrives from its tools; any other door takes from the member's window. */
   private async takeConnectionTry(actor: LiveManagementActor, turnTriesLeft: number | undefined): Promise<number> {
     if (actor.origin.kind === 'slack') {
@@ -4913,6 +4956,11 @@ export class WorkspaceManagementService {
         connectionId: account.id,
         replacement: account.lifecycle === 'ready',
       };
+      if (account.policy.kind === 'api' && isCustomSignIn(account.policy)) {
+        const checkPath = request.kind === 'api_connection' ? request.path : undefined;
+        if (checkPath !== undefined) assertPathInsideConnection(account.policy, checkPath);
+        return customSignInSetupTarget(account, target, checkPath);
+      }
       if (account.policy.kind === 'api') {
         const oauth = account.policy.authMode === 'oauth';
         // Only a key is checked on the setup page, so a sign-in keeps no path.
@@ -10160,10 +10208,39 @@ function linkSetupTarget({ form: _form, ...target }: ManagementSetupTarget): Man
 
 /**
  * A connection's key page and Add key form check a new key before it replaces
- * a working one, and save nothing when it fails (completeFormAction).
+ * a working one, and save nothing when it fails (completeFormAction). So does
+ * a client-credentials app's page: a new secret replaces the working one only
+ * once its token reads the API.
  */
 function checksKeyBeforeReplacing(action: ManagementSetupRecord['action']): boolean {
-  return action === 'api_credential' || action === 'mcp_credentials';
+  return action === 'api_credential' || action === 'mcp_credentials' || action === 'api_oauth_custom';
+}
+
+/**
+ * A custom API sign-in's setup: its own action, so Google's page never
+ * writes a Google app over its record (U8-1 follow-up 1). Its page takes the
+ * person's app. This build gets a token by client credentials only; a
+ * sign-in by authorization code waits for the build that does.
+ */
+function customSignInSetupTarget(
+  account: ConnectionAccount,
+  target: Omit<ManagementSetupTarget, 'provider'>,
+  checkPath: string | undefined,
+): { action: 'api_oauth_custom'; target: ManagementSetupTarget; scopes: string[] } {
+  const { policy } = account;
+  if (policy.kind !== 'api' || customSignInGrant(policy) !== 'client_credentials') {
+    throw new ManagementError('invalid_request', 'This version of Chickpea can\'t sign in with this connection yet, so no link was made.');
+  }
+  return {
+    action: 'api_oauth_custom',
+    target: {
+      ...target,
+      provider: policy.presetId ?? account.label,
+      formFields: ['clientId', 'clientSecret'],
+      ...(checkPath === undefined ? {} : { checkPath }),
+    },
+    scopes: [...policy.oauthScopes ?? []],
+  };
 }
 
 /**

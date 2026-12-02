@@ -160,7 +160,8 @@ test('a bundle or an account with no attempt is never used or renewed (R8)', asy
   const settings = await settingsWith({ [CLIENT_KEY]: CLIENT_RAW, [TOKENS_KEY]: JSON.stringify(withoutAttempt) });
   const endpoint = tokenEndpoint(token('synthetic-access-new'));
   assert.equal(parseCustomApiOAuthTokens(JSON.stringify(withoutAttempt)), undefined, 'a bundle without an attempt doesn\'t parse');
-  const noAttempt = account({}, { oauthAttemptId: undefined });
+  const { oauthAttemptId: _accountAttempt, ...policyWithoutAttempt } = POLICY;
+  const noAttempt = { ...account(), policy: policyWithoutAttempt };
   await assert.rejects(
     resolveCustomApiAccessToken({ account: async () => noAttempt }, { settings, fetchFn: endpoint.fetchFn, now: () => 1_100_000 }),
     (error) => error instanceof CustomApiTokenError && error.failure === 'not_usable',
