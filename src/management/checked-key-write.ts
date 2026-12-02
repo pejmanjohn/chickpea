@@ -6,7 +6,8 @@
 import { saveConnectionAccountSecret, tombstoneConnectionAccountSecret } from '../config/connector-secrets.ts';
 import { ConnectionAccountRevisionConflictError } from '../config/errors.ts';
 import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { sendableByThisBuild } from '../connections/key-sending.ts';
+import { keySlotValues } from '../connections/key-parts.ts';
+import { sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
 import type { AgentConnectionBinding, ConnectionAccount } from '../config/types.ts';
 import { connectionSetupBinding, isNativeAccount } from './agent-connections.ts';
 import type { ConnectionCredentialStores } from './connection-credential.ts';
@@ -26,16 +27,20 @@ export class ConnectionDestinationChangedError extends ConnectionAccountRevision
  * nothing is written. An edit that moves the destination as the key lands
  * removes it (ConnectionAccountService.updateForAgent), and so does the read
  * after the write here, so a late key never stays where it wasn't checked.
- * The key goes in the slot family the account's policy names; a key for a
- * shape this build doesn't send is never written.
+ * The key goes in the slot family the account's policy names, a part in each
+ * of its slots; a key for a shape this build doesn't send, or one that doesn't
+ * fill its slots, is never written.
  */
 export async function saveKeyWhereChecked(
   stores: Pick<ConnectionCredentialStores, 'settings' | 'platformEnv'>,
   account: Pick<ConnectionAccount, 'id' | 'revision' | 'secretRefId' | 'policy'>,
-  credential: string,
+  credential: TypedKey,
   retired: () => Promise<boolean | undefined>,
 ): Promise<void> {
-  if (account.policy.kind !== 'managed' && !sendableByThisBuild(account.policy)) throw new ConnectionKeyShapeUnsupportedError();
+  if (account.policy.kind !== 'managed' &&
+      (!sendableByThisBuild(account.policy) || !keySlotValues(account.policy, credential))) {
+    throw new ConnectionKeyShapeUnsupportedError();
+  }
   if (await retired() !== false) throw new ConnectionDestinationChangedError(account);
   await saveConnectionAccountSecret(account, credential, stores.platformEnv, stores.settings);
   if (await retired() === true) {

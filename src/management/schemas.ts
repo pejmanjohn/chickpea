@@ -80,6 +80,13 @@ const vSkill = v.strictObject({
 });
 /** A query parameter a key goes in, as the write rules take it (config/agent-write-rules.ts). */
 const vKeyQueryParam = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_.-]{1,64}$/));
+/** One of the keys an API takes together: its label, and its header or query parameter. Never the key. */
+const vKeyPart = v.strictObject({
+  label: vt(40),
+  header: v.optional(v.pipe(v.string(), v.regex(/^[A-Za-z0-9-]{1,128}$/))),
+  prefix: v.optional(vot(120)),
+  queryParam: v.optional(vKeyQueryParam),
+});
 export const vMcpConnection = v.strictObject({
   id: vid,
   displayName: vt(240),
@@ -121,6 +128,10 @@ export const vApiConnection = v.strictObject({
     resource: v.exactOptional(vt(2_048)),
   })), v.description(oauthServerDescription)),
   keyQueryParam: v.pipe(v.optional(vKeyQueryParam), v.description('A key in the URL query, such as api_key: its parameter name, with headerName Authorization and no headerValuePrefix.')),
+  keyParts: v.pipe(
+    v.optional(v.pipe(v.array(vKeyPart), v.minLength(2), v.maxLength(4))),
+    v.description('2 to 4 values the API takes together, such as an app ID and a secret: each a label people see and the header it goes in (with an optional prefix) or its queryParam. Replaces headerName, headerValuePrefix and keyQueryParam.'),
+  ),
 });
 const vRepository = v.pipe(
   v.strictObject({

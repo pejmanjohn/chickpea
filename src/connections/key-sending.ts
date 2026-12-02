@@ -58,11 +58,11 @@ export type KeySlotFamily = 'legacy' | 'v2';
 
 /** A shape only the new fields describe; a custom sign-in is one per grant. Each writer PR makes one sendable. */
 export type KeyShape =
-  | 'query_key' | 'parts' | 'server_url' | 'host_paths'
+  | 'query_key' | 'parts' | 'mcp_parts' | 'server_url' | 'host_paths'
   | 'sign_in_client_credentials' | 'sign_in_authorization_code';
 
 /** The shapes this build sends. A stored shape outside it is never mounted, checked or sent. */
-const SENDABLE_SHAPES: ReadonlySet<KeyShape> = new Set<KeyShape>(['query_key', 'sign_in_client_credentials']);
+const SENDABLE_SHAPES: ReadonlySet<KeyShape> = new Set<KeyShape>(['query_key', 'parts', 'sign_in_client_credentials']);
 
 export const MAX_KEY_PARTS = 4;
 
@@ -216,6 +216,15 @@ export function keyQueryParamOf(policy: KeyPolicy): string | undefined {
   return part && !isHeaderPart(part) ? part.query : undefined;
 }
 
+/** The parts of a connection that sends two or more keys together. */
+export function keyPartsOf(policy: KeyPolicy): readonly KeyPart[] | undefined {
+  const { keySending } = policy;
+  return policy.authMode !== 'oauth' && keySending?.kind === 'parts' && keySending.parts.length > 1 ? keySending.parts : undefined;
+}
+
+/** A key as typed: one value, or one per key part in part order (part N for slot `.key.N`). */
+export type TypedKey = string | readonly string[];
+
 /** Whether an edit only moves the one key between slot families. */
 export function movesOneKeyBetweenFamilies<Policy extends KeyPolicy>(
   before: Policy,
@@ -258,7 +267,8 @@ export function keyShapesOf(policy: KeyPolicy): KeyShape[] {
   const shapes: KeyShape[] = [];
   const { keySending } = policy;
   if (keySending?.kind === 'server_url') shapes.push('server_url');
-  if (keySending?.kind === 'parts') shapes.push(keySending.parts.length === 1 ? 'query_key' : 'parts');
+  // Two or more keys to an MCP server wait for a writer.
+  if (keySending?.kind === 'parts') shapes.push(keySending.parts.length === 1 ? 'query_key' : isApi(policy) ? 'parts' : 'mcp_parts');
   if (isApi(policy) && policy.hostPaths !== undefined) shapes.push('host_paths');
   if (isApi(policy) && isCustomSignIn(policy)) {
     shapes.push(customSignInGrant(policy) === 'client_credentials' ? 'sign_in_client_credentials' : 'sign_in_authorization_code');

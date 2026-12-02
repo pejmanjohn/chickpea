@@ -243,7 +243,14 @@ import {
   type ConnectionAuthShape,
   type ConnectionCheckOutcome,
 } from '../connections/connection-check.ts';
-import { copyHostPaths, copyKeySending, keyQueryParamOf, queryKeySending } from '../connections/key-sending.ts';
+import {
+  copyHostPaths,
+  copyKeySending,
+  isHeaderPart,
+  keyPartsOf,
+  keyQueryParamOf,
+  queryKeySending,
+} from '../connections/key-sending.ts';
 import type { SlackMessageQuery, SlackTypedMessage } from '../slack/turn-jobs.ts';
 import type { SlackMember } from '../slack/transport/types.ts';
 import { approvedNewKeyedApiConnections, CONNECTION_APPROVAL_WINDOW_MS } from './connection-approval.ts';
@@ -2572,6 +2579,7 @@ export class WorkspaceManagementService {
       throw new ManagementError('invalid_request', BASIC_USERNAME_COLON_REFUSAL.save);
     }
     refuseQueryAuthShapeFor(policy, input.authShape);
+    refusePastedKeyForParts(policy, key, 'saved');
     if (key !== undefined && actor.origin.kind === 'slack') {
       const refusal = await this.pastedKeyRefusal(actor, agent.id, keyed, keyDestinations(policy), key);
       if (refusal) throw new ManagementError('invalid_request', SAVE_KEY_REFUSALS[refusal.reason](refusal.untyped, policy.kind));
@@ -2829,6 +2837,7 @@ export class WorkspaceManagementService {
       }
       return { kind: 'mcp', credential: { kind: 'key', key, within } };
     }
+    refusePastedKeyForParts(policy, key, 'sent');
     const scope = input.draft ? draftScope(input.draft) : {
       allowedHosts: [...policy.allowedHosts],
       pathPrefixes: [...policy.pathPrefixes],
@@ -10951,10 +10960,22 @@ function queryDraftScope({ authShape, queryParam, ...draft }: ConnectionDraft): 
   return { ...draftScope({ ...unprefixed, headerName: 'Authorization' }, keySending), keySending };
 }
 
-/** Where a setup's key goes, as its page names it: the header, or the query parameter. */
+/** Where a setup's key goes, as its page names it: the header, the query parameter, or each key part's. */
 function apiKeyScope(policy: ConnectionAccountApiPolicy): string {
+  const parts = keyPartsOf(policy);
+  if (parts) return parts.map((part) => isHeaderPart(part) ? `header:${part.header}` : `query:${part.query}`).join(', ');
   const queryParam = keyQueryParamOf(policy);
   return queryParam === undefined ? `header:${policy.headerName}` : `query:${queryParam}`;
+}
+
+/** A key pasted in chat is one value, so a connection with key parts takes them on Chickpea's form, which asks for each. */
+function refusePastedKeyForParts(policy: KeyedConnection['policy'], key: string | undefined, verb: 'saved' | 'sent'): void {
+  const parts = key === undefined ? undefined : keyPartsOf(policy);
+  if (!parts) return;
+  throw new ManagementError(
+    'invalid_request',
+    `Nothing was ${verb}: this connection sends ${parts.length} values together (${parts.map(({ label }) => label).join(', ')}), and a key in chat is one value. Ask for them with request_setup: its form asks for each.`,
+  );
 }
 
 /** authShape query fits only a connection whose key goes in its query. */

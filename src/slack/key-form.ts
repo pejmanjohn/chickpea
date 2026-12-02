@@ -10,7 +10,8 @@ import type {
   ResolvedAssignment,
 } from '../config/types.ts';
 import { connectionUrlPrefixes, type ConnectionCheckOptions } from '../connections/connection-check.ts';
-import { keyFieldsOf, keySendingOf } from '../connections/key-sending.ts';
+import { keyPartsLayout } from '../connections/key-parts.ts';
+import { keyFieldsOf, keyPartsOf, keySendingOf } from '../connections/key-sending.ts';
 import { connectionSetupBinding, setupConnectionTarget } from '../management/agent-connections.ts';
 import type { SetupWakeRequest } from '../management/receipts.ts';
 import type { ManagementStore } from '../management/store.ts';
@@ -126,6 +127,7 @@ export function keyTargetOf(
       ownerKind,
       destinations: connectionUrlPrefixes(policy),
       ...(keySendingOf(policy).kind === 'basic' ? { basic: keyFieldsOf(policy) } : {}),
+      ...(keyPartsOf(policy) ? { parts: keyFieldsOf(policy), layout: keyPartsLayout(policy)! } : {}),
     };
   }
   if (policy.kind !== 'mcp') return undefined;

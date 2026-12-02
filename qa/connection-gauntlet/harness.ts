@@ -32,6 +32,7 @@ import { createWorkspaceManagementMcpServer } from '../../src/management/mcp.ts'
 import { checkSavedKey } from '../../src/management/saved-key-check.ts';
 import { createManagementSetupRoutes } from '../../src/management/setup-routes.ts';
 import { executeHostSlackManagementApproval } from '../../src/management/slack-approval.ts';
+import { keyPartsLayout } from '../../src/connections/key-parts.ts';
 import type { BasicFields } from '../../src/connections/key-sending.ts';
 import { saveSlackFormKey, type SlackFormKeyOutcome } from '../../src/management/slack-key-save.ts';
 import { invokeSlackWorkspaceManagementTool, type SlackManagementSignal } from '../../src/management/slack-tools.ts';
@@ -247,12 +248,17 @@ export async function createDoorFixture(suffix: string) {
   };
 
   /** The owner enters a key in Slack's Add key form for a setup. */
-  const slackFormKey = async (setupOperationId: string, key: string | BasicFields): Promise<SlackFormKeyOutcome> => {
+  const slackFormKey = async (setupOperationId: string, key: string | BasicFields | readonly string[]): Promise<SlackFormKeyOutcome> => {
     const setup = await f.management.getSetup(setupOperationId);
+    // Values for key parts: the form opens now, so it shows the connection's parts as they are.
+    const account = Array.isArray(key)
+      ? (await f.config.listConnectionAccounts(workspaceId)).find(({ id }) => id === setup?.target.connectionId)
+      : undefined;
+    const layout = account && account.policy.kind !== 'managed' ? keyPartsLayout(account.policy) ?? '' : '';
     return saveSlackFormKey({
       setupOperationId,
       slackUserId: f.owner.binding.slackUserId,
-      key,
+      key: isKeyParts(key) ? { values: key, layout } : key,
       stores: { management: f.management, config: f.config, settings: f.settings, identity: f.identity, usage: undefined as never },
       options: { connectionCheck: { cloudflare: true }, discoverMcp: discoverOnWorkers, identifyMcp: async () => undefined as never },
       now: () => setup?.createdAt ?? Date.now(),
@@ -349,7 +355,10 @@ export async function useSetupLink(
   });
   if (claimed.status !== 200) throw new Error(`gauntlet: setup claim ${claimed.status}: ${await claimed.text()}`);
   const cookie = claimed.headers.get('set-cookie') ?? '';
-  const form = fields === 'sign_in' ? {} : fields;
+  // A browser posts the page's hidden fields too, such as the key parts' layout.
+  const page = fields === 'sign_in' ? '' : await (await app.request(`${CHICKPEA_ORIGIN}/setup/${setupId}`, { headers: { cookie } })).text();
+  const hidden = Object.fromEntries([...page.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map(([, name, value]) => [name!, value!]));
+  const form = fields === 'sign_in' ? {} : { ...hidden, ...fields };
   const posted = await app.request(`${CHICKPEA_ORIGIN}/setup/${setupId}/${fields === 'sign_in' ? 'authorize' : 'complete'}`, {
     method: 'POST',
     headers: { origin: CHICKPEA_ORIGIN, cookie, 'content-type': 'application/x-www-form-urlencoded' },
@@ -509,4 +518,8 @@ export function pageSentence(html: string): string {
   if (heading?.[1] && heading[2]) return `${text(heading[1])}. ${text(heading[2])}`;
   const title = /<title>([\s\S]*?)<\/title>/.exec(html);
   return text(title?.[1] ?? html.slice(0, 200));
+}
+
+function isKeyParts(key: string | BasicFields | readonly string[]): key is readonly string[] {
+  return Array.isArray(key);
 }

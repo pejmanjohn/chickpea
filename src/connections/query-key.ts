@@ -27,13 +27,16 @@ export function withQueryKey(url: string, query: readonly KeyQueryParam[]): stri
 /**
  * What takes the keys out of text that came back: each key parameter comes
  * off any URL in it by name, whatever its value, so a link still works when
- * followed, and each key's value comes out in every form a service may echo
- * it.
+ * followed, and each key's value, and each of `headerValues` (the values of
+ * key parts sent in headers), comes out in every form a service may echo it.
  */
-export function queryKeyCleaner(query: readonly KeyQueryParam[]): (text: string) => string {
+export function queryKeyCleaner(
+  query: readonly KeyQueryParam[],
+  headerValues: readonly string[] = [],
+): (text: string) => string {
   const names = query.map(({ name }) => name);
   // A value too short to tell from ordinary text comes out only by its parameter's name.
-  const values = query.flatMap(({ value }) => secretForms(value))
+  const values = [...query.map(({ value }) => value), ...headerValues].flatMap(secretForms)
     .filter((form) => form.length >= MIN_REDACTED_SECRET_LENGTH)
     .sort((left, right) => right.length - left.length);
   // Values first, as a mark the name pass reads through: a key holding a character that ends a value in a URL,
@@ -67,19 +70,21 @@ export function cleanedError(error: unknown, clean: (text: string) => string): u
 /**
  * Sends a connection fetch's request with its key in the query, and takes the
  * key out of the URL, every header (a redirect's `Location`, a page's `Link`)
- * and the error that come back. The body is the caller's to redact with the
- * same values (connections/access.ts).
+ * and the error that come back, with the values of its key parts sent in
+ * headers (`headerValues`), which the request's own transform added. The body
+ * is the caller's to redact with the same values (connections/access.ts).
  */
 export async function sendWithQueryKey(
   query: readonly KeyQueryParam[],
   delegate: SecureFetch,
   url: string,
   options: Parameters<SecureFetch>[1],
+  headerValues: readonly string[] = [],
 ): ReturnType<SecureFetch> {
-  const clean = queryKeyCleaner(query);
+  const clean = queryKeyCleaner(query, headerValues);
   let result: Awaited<ReturnType<SecureFetch>>;
   try {
-    result = await delegate(withQueryKey(url, query), options);
+    result = await delegate(query.length ? withQueryKey(url, query) : url, options);
   } catch (error) {
     throw cleanedError(error, clean);
   }

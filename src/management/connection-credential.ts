@@ -4,6 +4,7 @@ import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
 import type { AgentConnectionBinding, ConnectionAccount, ConnectionAccountPolicy } from '../config/types.ts';
+import type { TypedKey } from '../connections/key-sending.ts';
 import { resumeSchedulesForReadyAccount } from '../connections/store.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import type { ProductTelemetryEventInput } from '../telemetry/events.ts';
@@ -65,7 +66,7 @@ export async function markConnectionAccountReady(
 export async function saveConnectionCredential(
   stores: ConnectionCredentialStores,
   entry: ConnectionEntry,
-  credential: string,
+  credential: TypedKey,
   options: {
     changes?: Partial<Pick<ConnectionAccount, 'policy' | 'identity'>>;
     surface: ConnectionReadySurface;
