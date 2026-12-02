@@ -295,15 +295,19 @@ test('a file outside the choice, a folder, a malformed id, or an empty choice is
 
 const STEPS_OUT = [
   `../../${OTHER}/values/A1:Z99`, '..', '../A1', 'A1/..', 'Sheet1!A1/../../x', 'A1?alt=media', 'A1#gid=0',
-  '%2e%2e/x', 'A1%2F..', '..\\x',
+  '%2e%2e/x', 'A1%2F..', '%2E%2E/x', 'x/%2e%2E', 'A1%5c..', '..\\x',
   ' ../x', 'a/.. ', '.. /x', 'x/ ..', ' .. ', 'x/ .. /y', '\t../x', 'a/..\n',
   '.\t./x', '.\n./x', 'A1\tB2', 'A1\nB2',
 ];
 
 /** Per name inside a file: values a limited Agent may use, values that could reach another file, and the Composio argument. */
 const IN_FILE_CASES = {
-  range: { allowed: ['Sheet1!A1:C9', "'Q1 plan'!A:A", "'Q1/Q2'!B2", 'A1'], refused: STEPS_OUT, provider: 'range' },
-  sheetName: { allowed: ['Sheet1', 'Q1 plan', 'Q1/Q2'], refused: STEPS_OUT, provider: 'sheetName' },
+  range: {
+    allowed: ['Sheet1!A1:C9', "'Q1 plan'!A:A", "'Q1/Q2'!B2", 'A1', "'Growth %'!A1:B9", "'100% done'!C3"],
+    refused: STEPS_OUT,
+    provider: 'range',
+  },
+  sheetName: { allowed: ['Sheet1', 'Q1 plan', 'Q1/Q2', 'Growth %', '100% done'], refused: STEPS_OUT, provider: 'sheetName' },
   tableStart: { allowed: ['A1', 'C12'], refused: STEPS_OUT, provider: 'tableStart' },
   tabId: { allowed: ['t.0', 't.k3m9x2ab'], refused: STEPS_OUT, provider: 'tab_id' },
   pageObjectId: {

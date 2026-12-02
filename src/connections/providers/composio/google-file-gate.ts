@@ -43,7 +43,8 @@ interface SearchRule {
  * the file id, so it must not step out of that file to another one.
  */
 function staysInFile(value: string): boolean {
-  return !/[?#%\\\u0000-\u001f\u007f]/.test(value) && value.split('/').every((segment) => segment.trim() !== '..');
+  return !/[?#\\\u0000-\u001f\u007f]|%[0-9A-Fa-f]{2}/.test(value) &&
+    value.split('/').every((segment) => segment.trim() !== '..');
 }
 
 const IN_FILE_NAMES = {
