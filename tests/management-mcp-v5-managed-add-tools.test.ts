@@ -540,6 +540,41 @@ test('a sign-in from before its lane was recorded gets no write from addTools, e
   assert.deepEqual(await notion(f, teamId, NOTION_SIBLING), sibling);
 });
 
+test('addTools never turns back on a write the account allows, and takes no capability ID or other casing for a tool name', async (t) => {
+  const { f, call, teamId } = await harness(t, 'add-write-off');
+  // A write sign-in whose account allows every write, with this Agent narrowed to reads, as Admin's tool editor leaves it.
+  await resignIn(f, teamId, { signIn: { accessLane: 'write', signedBy: f.owner.membership.id } });
+  const writes = MANAGED_CONNECTOR_CATALOG.connector('googleads')!.capabilities.filter(({ accessLane }) => accessLane === 'write');
+  const account = (await stored(f, teamId)).ads;
+  await f.config.putConnectionAccount({
+    ...account,
+    policy: { ...(account.policy as ConnectionAccountManagedPolicy), allowedCapabilities: [...READS, ...writes.map(({ id }) => id)] },
+  }, account.revision);
+  const before = await stored(f, teamId);
+  assert.deepEqual(before.adsBinding.allowedCapabilities, READS);
+  assert.deepEqual((await adsRow(call)).availableTools, [{ name: REPORT }], 'a write the account allows is still not offered');
+
+  const logged = addsLogged(t);
+  const readsOnly = /changes? things in Google Ads, and addTools adds only tools that read, so nothing changed\.$/;
+  for (const [addTools, message] of [
+    [['google_ads_update_budget'], readsOnly],
+    [writes.map(({ toolName }) => toolName), readsOnly],
+    [[REPORT, REPORT, 'google_ads_update_budget', 'google_ads_update_budget'], readsOnly],
+    [['ads.budgets.update_amount'], /^Google Ads has no tool called ads\.budgets\.update_amount,/],
+    [[REPORT, 'GOOGLE_ADS_UPDATE_BUDGET'], /^Google Ads has no tool called GOOGLE_ADS_UPDATE_BUDGET,/],
+  ] as const) {
+    const refused = errorOf(await call('update_connection', {
+      agentId: AGENT, connectionId: ADS, version: await version(call),
+      changes: { addTools }, idempotencyKey: `write-off-${addTools.join()}`.slice(0, 60),
+    }), 'invalid_input');
+    assert.match(refused.message, message);
+    const after = await stored(f, teamId);
+    assert.deepEqual(after.ads, before.ads, addTools.join());
+    assert.deepEqual(after.adsBinding, before.adsBinding, addTools.join());
+  }
+  assert.deepEqual(logged, []);
+});
+
 test('get_agent lists the connections as they are when reading the tools they could add fails', async (t) => {
   const { f, call } = await harness(t, 'available-fails');
   assert.deepEqual((await adsRow(call)).availableTools, [{ name: REPORT }]);
