@@ -36,9 +36,10 @@ export function admitServerUrl(raw: string, publicUrl: string): ServerUrlAdmissi
  * path and query, each path segment and query value the public URL doesn't
  * show, a query name that stands alone (`?<secret>`), and each piece of
  * those between other punctuation, so a key inside a longer part
- * (`/s/<key>.json`) is found alone too. Each raw, percent- or form-encoded and as a JSON string
- * holds it, and at least MIN_REDACTED_SECRET_LENGTH long. Longest first, so a
- * longer form goes before a part of it.
+ * (`/s/<key>.json`) is found alone too. A segment, value or name counts as
+ * typed and as decoded, since a server may read `+` or an escape either way.
+ * Each raw, percent- or form-encoded and as a JSON string holds it, and at
+ * least MIN_REDACTED_SECRET_LENGTH long. Longest first.
  *
  * A part the public URL shows stays, as does the name of a query parameter
  * with a value. A long plain word only the pasted URL holds, such as a tool
@@ -50,9 +51,12 @@ export function serverUrlSecrets(serverUrl: string, publicUrl: string): string[]
   const shownSegments = new Set(shown.pathname.split('/').map(decoded));
   const shownValues = new Set(shown.searchParams.values());
   const hidden = [
-    ...secret.pathname.split('/').map(decoded).filter((segment) => !shownSegments.has(segment)),
-    ...[...secret.searchParams].filter(([, value]) => value !== '' && !shownValues.has(value)).map(([, value]) => value),
-    ...[...secret.searchParams].filter(([name, value]) => value === '' && !shown.searchParams.has(name)).map(([name]) => name),
+    ...secret.pathname.split('/').filter((segment) => !shownSegments.has(decoded(segment))).flatMap((segment) => [segment, decoded(segment)]),
+    ...typedQuery(secret).flatMap(([name, value]) => {
+      // A value is hidden unless the public URL shows it; a name is only when it stands alone (`?<secret>`).
+      if (value !== '') return shownValues.has(formDecoded(value)) ? [] : [value, decoded(value), formDecoded(value)];
+      return shown.searchParams.has(formDecoded(name.replace(/=+$/, ''))) ? [] : [name, decoded(name), formDecoded(name)];
+    }),
   ];
   const parts = [
     secret.href,
@@ -66,9 +70,53 @@ export function serverUrlSecrets(serverUrl: string, publicUrl: string): string[]
     .sort((left, right) => right.length - left.length);
 }
 
-/** What takes each of `secrets`, longest first, out of text. */
+/**
+ * The query's names and values as typed, which URLSearchParams would decode
+ * (`+` to a space). A pair with nothing after its `=` signs, as a padded
+ * base64 key has (`?<secret>==`), is a name that stands alone, `=` and all.
+ */
+function typedQuery(url: URL): [name: string, value: string][] {
+  return url.search.slice(1).split('&').filter(Boolean).map((pair) => {
+    const equals = pair.indexOf('=');
+    if (equals < 0 || /^=*$/.test(pair.slice(equals + 1))) return [pair, ''];
+    return [pair.slice(0, equals), pair.slice(equals + 1)];
+  });
+}
+
+/**
+ * Which characters of `text` a form of the secret covers: 1 for each. Every
+ * place a form is found counts, so the answer for a character depends only on
+ * the text around it, never on the order the forms are tried in or on how a
+ * body was cut into chunks.
+ */
+function coveredIn(text: string, secrets: readonly string[]): Uint8Array {
+  const covered = new Uint8Array(text.length);
+  for (const secret of secrets) {
+    let filled = 0;
+    for (let at = text.indexOf(secret); at >= 0; at = text.indexOf(secret, at + 1)) {
+      covered.fill(1, Math.max(at, filled), at + secret.length);
+      filled = at + secret.length;
+    }
+  }
+  return covered;
+}
+
+/** `text` up to `end`, each covered run as one replacement. `open` says a run was already replaced just before the text. */
+function replaced(text: string, covered: Uint8Array, end: number, open: boolean): string {
+  let out = '';
+  let start = 0;
+  for (let index = 0; index < end; index += 1) {
+    if (!covered[index]) continue;
+    out += text.slice(start, index);
+    if (index === 0 ? !open : !covered[index - 1]) out += CREDENTIAL_REPLACEMENT;
+    start = index + 1;
+  }
+  return out + text.slice(start, end);
+}
+
+/** What takes every form in `secrets` out of text. */
 function cleanerOf(secrets: readonly string[]): (text: string) => string {
-  return (text) => secrets.reduce((cleaned, secret) => cleaned.split(secret).join(CREDENTIAL_REPLACEMENT), text);
+  return (text) => replaced(text, coveredIn(text, secrets), text.length, false);
 }
 
 /** Where a legacy SSE server said to send messages, kept for the connection's later requests. */
@@ -102,7 +150,6 @@ const TEXT_TYPE = /json|text\/|xml|javascript|x-www-form-urlencoded/i;
 export function fetchWithServerUrl(fetch: typeof globalThis.fetch, options: ServerUrlFetchOptions): typeof globalThis.fetch {
   const secrets = serverUrlSecrets(options.serverUrl, options.publicUrl);
   const clean = cleanerOf(secrets);
-  const longest = secrets[0]?.length ?? 0;
   const shown = withoutFragment(new URL(canonicalMcpServerUrl(options.publicUrl)));
   return async (input, init) => {
     const request = new Request(input, init);
@@ -141,7 +188,7 @@ export function fetchWithServerUrl(fetch: typeof globalThis.fetch, options: Serv
         ? { serverUrl: options.serverUrl, shown, session: options.session } : undefined));
     } else if (stream && (!response.ok || !type || TEXT_TYPE.test(type))) {
       // A refusal is read as text whatever type it names: a client quotes its body in the error it throws.
-      stream = stream.pipeThrough(cleanedText(clean, longest));
+      stream = stream.pipeThrough(cleanedText(secrets));
     }
     if (stream !== response.body) headers.delete('content-length');
     // A new answer: the URL the request went to and whether it was redirected stay behind.
@@ -151,25 +198,39 @@ export function fetchWithServerUrl(fetch: typeof globalThis.fetch, options: Serv
 
 /**
  * Text with every form of the secret cleaned out as it streams. The last
- * characters wait for the next chunk, so a form split across two chunks is
- * still found whole.
+ * characters wait for the next chunk, uncleaned, so a form split across two
+ * chunks is found whole, and a short form is never taken out of a longer one
+ * that hasn't all arrived. What a form reaching back out of them covers is
+ * kept with them.
  */
-function cleanedText(clean: (text: string) => string, longest: number): TransformStream<Uint8Array, Uint8Array> {
+function cleanedText(secrets: readonly string[]): TransformStream<Uint8Array, Uint8Array> {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
+  const longest = secrets[0]?.length ?? 0;
   let tail = '';
+  let tailCovered = new Uint8Array(0);
+  let open = false;
+  const pass = (more: string, final: boolean): string => {
+    const text = tail + more;
+    const covered = coveredIn(text, secrets);
+    tailCovered.forEach((mark, index) => { if (mark) covered[index] = 1; });
+    let cut = final ? text.length : Math.max(0, text.length - Math.max(0, longest - 1));
+    // Never between the halves of a surrogate pair.
+    if (!final && cut > 0 && /[\uD800-\uDBFF]/.test(text[cut - 1]!)) cut -= 1;
+    const out = replaced(text, covered, cut, open);
+    if (cut > 0) open = covered[cut - 1] === 1;
+    tail = text.slice(cut);
+    tailCovered = covered.slice(cut);
+    return out;
+  };
   return new TransformStream({
     transform(chunk, controller) {
-      const text = clean(tail + decoder.decode(chunk, { stream: true }));
-      let cut = Math.max(0, text.length - Math.max(0, longest - 1));
-      // Never between the halves of a surrogate pair.
-      if (cut > 0 && /[\uD800-\uDBFF]/.test(text[cut - 1]!)) cut -= 1;
-      tail = text.slice(cut);
-      if (cut > 0) controller.enqueue(encoder.encode(text.slice(0, cut)));
+      const out = pass(decoder.decode(chunk, { stream: true }), false);
+      if (out) controller.enqueue(encoder.encode(out));
     },
     flush(controller) {
-      const text = clean(tail + decoder.decode());
-      if (text) controller.enqueue(encoder.encode(text));
+      const out = pass(decoder.decode(), true);
+      if (out) controller.enqueue(encoder.encode(out));
     },
   });
 }
@@ -297,4 +358,9 @@ function decoded(segment: string): string {
   } catch {
     return segment;
   }
+}
+
+/** As a form reader decodes it: `+` is a space. */
+function formDecoded(part: string): string {
+  return decoded(part.replaceAll('+', ' '));
 }

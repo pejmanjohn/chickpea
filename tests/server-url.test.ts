@@ -25,7 +25,7 @@ import { getConfigStore, getIdentityStore, getSettingsStore } from '../src/confi
 import type { ConnectionAccountMcpPolicy } from '../src/config/types.ts';
 import { checkConnection } from '../src/connections/connection-check.ts';
 import { keyFieldsOf, keySlotFamily, secretKindOf, sendableByThisBuild } from '../src/connections/key-sending.ts';
-import { admitServerUrl, fetchWithServerUrl } from '../src/connections/server-url.ts';
+import { admitServerUrl, fetchWithServerUrl, serverUrlSecrets } from '../src/connections/server-url.ts';
 import { vMcpConnection } from '../src/management/schemas.ts';
 import type { ManagementMcpConnection } from '../src/management/agent-connections.ts';
 import type { WorkspaceManagementToolResult } from '../src/management/tool-adapter.ts';
@@ -718,4 +718,53 @@ test('a key inside a longer segment is cleaned alone, and the segments the publi
     publicUrl: PUBLIC, serverUrl: `https://mcp.example.com/mcp/url-secret/${GAUNTLET.urlSecret}`, transport: 'streamable-http', session: {},
   })(PUBLIC, { method: 'POST', body: '{}' })).text();
   assert.equal(joined, 'tools gauntlet_read, gauntlet_write');
+});
+
+// ---------------------------------------------------------------------------
+// Security review (X7)
+
+// Defect caught: a key with `+` typed in the query, which a form reader takes as a space, or with an escape the URL didn't
+// need, echoed as typed and shown to the model.
+test('a key is cleaned as it was typed and as it decodes, whichever the server echoes', async () => {
+  const echo = async (serverUrl: string, body: string) => (await fetchWithServerUrl(
+    async () => new Response(body, { headers: { 'content-type': 'text/plain' } }),
+    { publicUrl: PUBLIC, serverUrl, transport: 'streamable-http', session: {} },
+  )(PUBLIC, { method: 'POST', body: '{}' })).text();
+  const base64 = 'abcdE+Gh1/Jk2+mnopQ/RsT==';
+  assert.equal(await echo(`https://mcp.example.com/mcp?key=${base64}`, `bad key ${base64}, read as ${base64.replaceAll('+', ' ')}`),
+    'bad key [credential redacted], read as [credential redacted]', 'a + typed in a query value');
+  assert.equal(await echo(`https://mcp.example.com/mcp?${base64}`, `bad key ${base64}`), 'bad key [credential redacted]', 'a + typed in a bare name');
+  assert.equal(await echo('https://mcp.example.com/s/%5Ak9QxWm3pLt7/mcp', 'bad key %5Ak9QxWm3pLt7 or Zk9QxWm3pLt7'),
+    'bad key [credential redacted] or [credential redacted]', 'an escape the URL did not need');
+  // A value the public URL shows still stays.
+  assert.equal(await (await fetchWithServerUrl(async () => new Response('profile read+only'), {
+    publicUrl: 'https://mcp.example.com/?profile=read+only', serverUrl: 'https://mcp.example.com/s/k9QxWm3pLt7Z?profile=read+only', transport: 'streamable-http', session: {},
+  })('https://mcp.example.com/?profile=read+only', { method: 'POST', body: '{}' })).text(), 'profile read+only');
+});
+
+// Defect caught: a body cut into chunks cleaned differently from the same body whole. A piece of a key that arrived
+// before the rest was taken out alone, so the short pieces beside it (`+ijkl/`) stayed; and a part of the URL that is a
+// word of the replacement (`credential`) was cleaned again inside it.
+test('a chunked body is cleaned exactly as the whole body is, wherever the chunks fall', async () => {
+  const cases: [serverUrl: string, body: string][] = [
+    ['https://mcp.example.com/mcp?key=abcdEFGH12%2Bijkl%2FmnopQRST%3D%3D', '{"error":"bad key abcdEFGH12+ijkl/mnopQRST== for /mcp?key=abcdEFGH12%2Bijkl%2FmnopQRST%3D%3D"}'],
+    ['https://mcp.example.com/credential/k9QxWm3pLt7Z/ab12/mcp', 'see https://mcp.example.com/credential/k9QxWm3pLt7Z/ab12/mcp, k9QxWm3pLt7Zk9QxWm3pLt7Z and a credential 😀k9QxWm3pLt7Z😀'],
+    ['https://mcp.example.com/s/aaaaaaaa/mcp', `${'a'.repeat(21)} b ${'a'.repeat(7)} /s/aaaaaaaa/mcp`],
+  ];
+  for (const [serverUrl, body] of cases) {
+    const bytes = new TextEncoder().encode(body);
+    const read = async (size: number) => (await fetchWithServerUrl(async () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let at = 0; at < bytes.length; at += size) controller.enqueue(bytes.slice(at, at + size));
+        controller.close();
+      },
+    }), { headers: { 'content-type': 'application/json' } }), { publicUrl: PUBLIC, serverUrl, transport: 'streamable-http', session: {} })(PUBLIC, { method: 'POST', body: '{}' })).text();
+    const whole = await read(bytes.length);
+    for (const form of serverUrlSecrets(serverUrl, PUBLIC)) assert.ok(!whole.replaceAll('[credential redacted]', '').includes(form), `${form} in ${whole}`);
+    assert.doesNotMatch(whole, /\[\[|redacted\]\[credential|redacted\] redacted/, `one replacement for each run: ${whole}`);
+    for (let size = 1; size <= bytes.length; size += 1) assert.equal(await read(size), whole, `${serverUrl} in chunks of ${size}`);
+  }
+  assert.equal(await (await fetchWithServerUrl(async () => new Response(cases[1]![1], { headers: { 'content-type': 'text/plain' } }), {
+    publicUrl: PUBLIC, serverUrl: cases[1]![0], transport: 'streamable-http', session: {},
+  })(PUBLIC, { method: 'POST', body: '{}' })).text(), 'see [credential redacted], [credential redacted] and a [credential redacted] 😀[credential redacted]😀');
 });
