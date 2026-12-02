@@ -11,7 +11,8 @@
  */
 import { customSignInGrant, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
 import { resolveConnectionAccountSecret } from '../config/connector-secrets.ts';
-import { allowedToolsAfterMcpDiscovery } from '../config/mcp-access.ts';
+import { allowedToolsAfterMcpDiscovery, toolsPastFirstListing } from '../config/mcp-access.ts';
+import { addToolsNote } from './tools-not-found.ts';
 import { McpBlockedUrlError } from '../config/mcp-errors.ts';
 import type { McpConnectInput, McpDiscoveryResult } from '../config/mcp-test.ts';
 import { validateMcpUrl } from '../config/mcp-url.ts';
@@ -187,7 +188,7 @@ export async function checkKey(
     kind: 'works',
     policy: {
       ...withListing(policy, check.listing, Date.now()),
-      allowedTools: allowedToolsAfterMcpDiscovery(policy, check.listing),
+      allowedTools: allowedToolsAfterMcpDiscovery(policy, check.listing.tools),
     },
   };
 }
@@ -262,6 +263,9 @@ export async function checkedKeyShapes(input: {
       notes.push(replacement
         ? `Chickpea checked ${write.label}'s saved key with these settings, and it works.`
         : `${write.label}'s saved key works with these settings, so it is ready now.`);
+      const notFound = write.policy.kind === 'mcp' && result.policy.kind === 'mcp'
+        ? toolsPastFirstListing(write.policy.allowedTools, result.policy) : [];
+      if (notFound.length > 0) notes.push(addToolsNote(write.label, notFound));
       return { ...write, policy: withoutPendingKey(result.policy), ...(replacement ? {} : { promote: true as const }) };
     }
     if (replacement) {

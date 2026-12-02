@@ -333,6 +333,8 @@ export interface SetupPageResult {
   /** Where the sign-in went. */
   authorizationUrl?: URL;
   sentence: string;
+  /** The page's warnings after a save, such as tools the first listing didn't reach. */
+  warnings?: string[];
 }
 
 /** An OAuth app the person registered with the service: what they type on the setup page. */
@@ -375,9 +377,10 @@ export async function useSetupLink(
   const failureCode = (await f.management.getSetup(setupId))?.failureCode ?? undefined;
   if (posted.status === 303) {
     const location = new URL(posted.headers.get('location') ?? '', CHICKPEA_ORIGIN);
-    const page = await app.request(location.href, { headers: { cookie } });
+    const page = await (await app.request(location.href, { headers: { cookie } })).text();
     const check = location.searchParams.get('check') ?? 'ok';
-    return { kind: 'saved', check, sentence: pageSentence(await page.text()) };
+    const warnings = [...page.matchAll(/<p class="warning">([\s\S]*?)<\/p>/g)].map(([, text]) => pageText(text!));
+    return { kind: 'saved', check, sentence: pageSentence(page), ...warnings.length ? { warnings } : {} };
   }
   const html = await posted.text();
   const departure = /href="(https:[^"]+)"/.exec(html.replaceAll('&amp;', '&'));

@@ -1037,8 +1037,10 @@ export const getSetupStatusOutput = z.strictObject({
     .describe('failed: why the setup failed and what to do next. The person can try again on the same link while it lasts.'),
   signInNotice: z.string().optional()
     .describe('done: the service gave the sign-in no way to renew, so it ends soon. Tell the person, and suggest the scope that renews it (often offline_access) with update_connection.'),
+  toolsNotFound: z.strictObject({ tools: z.array(z.string()), nextStep: z.string() }).optional()
+    .describe('done: tools the link asked for that the server\'s first listing didn\'t reach, so the Agent can\'t use them yet. Do nextStep now: update_connection addTools reads further to find them.'),
 });
-/** As the frozen surface lists it: no reason or signInNotice. */
+/** As the frozen surface lists it: no reason, signInNotice or toolsNotFound. */
 export const getSetupStatusOutputFrozen = z.strictObject(getSetupStatusOutputShape);
 
 /** The recipe document as the service exports it: version 2, or 3 when a connection names hostPaths (recipes.ts). */

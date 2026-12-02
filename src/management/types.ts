@@ -491,7 +491,13 @@ export interface TryConnectionResult {
  * or why it failed.
  */
 export type McpKeyCheck =
-  | { kind: 'ok'; tools: string[]; toolsTotal: number }
+  | {
+      kind: 'ok';
+      tools: string[];
+      toolsTotal: number;
+      /** A save's chosen tools its listing stopped before reaching, so they aren't chosen now (toolsPastFirstListing). */
+      toolsNotFound?: string[];
+    }
   | Exclude<CheckedMcpConnection, { kind: 'ok' }>;
 
 /** What the check of a saved key found: one GET for an API, the tools listed for an MCP server. Only ok saves a key from chat. */

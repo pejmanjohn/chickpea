@@ -213,3 +213,13 @@ test('a queued wake posts no notice and is never queued again; a refused or fail
     management.close();
   }
 });
+
+// Defect caught (X8): a setup whose first listing dropped chosen tools woke the Agent without saying so.
+test('the setup wake note names the chosen tools the first listing did not reach, and how to add them in Slack', () => {
+  const note = setupWakeNote({
+    person: 'Nicole', connector: 'Many', completion: { kind: 'key', check: 'ok', via: 'slack_form' }, connectorTools: true,
+    toolsNotFound: ['many_080'],
+  });
+  assert.match(note.split('\n\n').at(-1)!, /^many_080 was chosen, but Many lists more tools than Chickpea read, and it wasn't among them, so you can't use it yet\. Tell the person, and offer to add it again: put it in the server's allowedTools with update_agent, and Chickpea looks further/);
+  assert.equal(setupWakeNote({ person: 'Nicole', connector: 'Many', completion: { kind: 'key', check: 'ok' }, connectorTools: true }).split('\n\n').length, 2);
+});

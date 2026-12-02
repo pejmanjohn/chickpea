@@ -56,7 +56,7 @@ import {
   resolveProviderRuntimeImpacts,
 } from '../config/provider-impact.ts';
 import { isMetaAdsMcpConnection } from '../config/meta-ads-policy.ts';
-import { allowedToolsAfterMcpDiscovery, isMcpToolReviewRequired } from '../config/mcp-access.ts';
+import { allowedToolsAfterMcpDiscovery, isMcpToolReviewRequired, toolsPastFirstListing } from '../config/mcp-access.ts';
 import type { McpDiscoveryResult } from '../config/mcp-test.ts';
 import {
   apiConnectionsWriteProblem,
@@ -255,6 +255,7 @@ import type { SlackMember } from '../slack/transport/types.ts';
 import { approvedNewKeyedApiConnections, CONNECTION_APPROVAL_WINDOW_MS } from './connection-approval.ts';
 import type { IssuedSetup, SetupDelivery } from './slack-key-setup.ts';
 import { isConnectionSetup, setupWakeAgent } from './setup-wake.ts';
+import { askAgainInstruction } from './tools-not-found.ts';
 import type { SavedKeyCheckInput, SavedKeyCheckResult } from './saved-key-check.ts';
 import type { ConnectionReasonCode } from '../connections/connection-reason.ts';
 import {
@@ -2631,7 +2632,8 @@ export class WorkspaceManagementService {
         ...(policy.kind === 'api' ? { allowedMethods: [...policy.allowedMethods] } : {}),
       },
       check,
-      instruction: `${policy.kind === 'api' ? SAVED_KEY_INSTRUCTION : SAVED_MCP_KEY_INSTRUCTION}${rotate}`,
+      instruction: `${policy.kind === 'api' ? SAVED_KEY_INSTRUCTION : SAVED_MCP_KEY_INSTRUCTION}${
+        'toolsNotFound' in check && check.toolsNotFound ? ` ${askAgainInstruction(account.label, check.toolsNotFound)}` : ''}${rotate}`,
     };
   }
 
@@ -2792,6 +2794,28 @@ export class WorkspaceManagementService {
     const { readCustomApiOAuthTokens } = await import('../config/api-oauth-custom.ts');
     const tokens = await readCustomApiOAuthTokens(this.stores.settings, connectionId);
     return tokens?.grant === 'authorization_code' && tokens.refreshToken === undefined ? tokens.expiresIn : undefined;
+  }
+
+  /**
+   * Next only: the tools a requester's finished MCP setup link asked for
+   * that the key or sign-in's first listing didn't reach, so the grant
+   * dropped them (toolsPastFirstListing). Empty for any other link.
+   */
+  async setupToolsNotFound(
+    context: ApplyWorkspaceChangesInput['context'],
+    setupToken: string,
+  ): Promise<string[]> {
+    // The requester's own link only: getOperation refuses anyone else's.
+    const result = await this.getOperation(context, setupToken);
+    if (!result || !('setupOperationId' in result)) return [];
+    const setup = await this.stores.management.getSetup(setupToken, this.now());
+    const connectionId = setup?.target.connectionId;
+    if (setup?.status !== 'completed' || setup.target.kind !== 'mcp_connection' || !connectionId) return [];
+    const actor = await this.requireLiveActor(context);
+    const workspaceIds = connectionWorkspaceIds(actor, await this.stores.identity.getOrganization());
+    const account = (await Promise.all(workspaceIds.map((id) => this.stores.config.listConnectionAccounts(id))))
+      .flat().find(({ id }) => id === connectionId);
+    return account?.policy.kind === 'mcp' ? toolsPastFirstListing(setup.scopes, account.policy) : [];
   }
 
   /** Slack's turn budget arrives from its tools; any other door takes from the member's window. */
@@ -5713,7 +5737,7 @@ export class WorkspaceManagementService {
           ...write,
           policy: {
             ...withListing(policy, listing, this.now()),
-            allowedTools: allowedToolsAfterMcpDiscovery(policy, listing),
+            allowedTools: allowedToolsAfterMcpDiscovery(policy, listing.tools),
           },
         };
       }
@@ -5764,7 +5788,7 @@ export class WorkspaceManagementService {
     }
     const { policy } = write;
     const listing = await this.listedToolChoice(actor, agentId, account, write.label, policy);
-    const allowedTools = allowedToolsAfterMcpDiscovery(policy, listing);
+    const allowedTools = allowedToolsAfterMcpDiscovery(policy, listing.tools);
     const listed: AgentConnectionWrite = {
       ...write,
       policy: { ...withListing(policy, listing, this.now()), allowedTools },

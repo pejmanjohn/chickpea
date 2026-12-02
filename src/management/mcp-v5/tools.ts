@@ -231,7 +231,7 @@ export const FIVE_ZERO_TOOLS = {
     frozen: {
       description: 'Where one setup link stands, by the setupToken it came with: waiting, opened, signing in, done, failed, cancelled or expired, what it sets up, when it expires, and the Agent\'s connection it sets up, as it is now. Only the person\'s own links. Reads only; changes nothing.',
       input: schemas.getSetupStatusInputFrozen,
-      output: { schema: schemas.getSetupStatusOutputFrozen, from: ({ reason: _reason, signInNotice: _notice, ...frozen }) => frozen },
+      output: { schema: schemas.getSetupStatusOutputFrozen, from: ({ reason: _reason, signInNotice: _notice, toolsNotFound: _notFound, ...frozen }) => frozen },
     },
     run: (deps, args, call) => reads.getSetupStatus(deps, args, undefined, call.surface),
   }),

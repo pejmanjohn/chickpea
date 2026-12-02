@@ -179,11 +179,12 @@ test('a key saved again (a reconnect) reads no extra page and keeps the granted 
 });
 
 // Defect caught (X8): a first key save kept only the granted tools in the 64 it read, so a grant of tool 80 was lost unsaid.
-test('a first key save reads no extra page and keeps a granted tool past the pages it read as chosen', async (t) => {
+// X8 fix round 1: a row no listing recorded can't say whether its grant was made on this server, so nothing unlisted is kept.
+test('a first key save in Slack chat reads no extra page, keeps only the granted tools it read, and names the rest', async (t) => {
   const first = { authMode: 'bearer' as const, discoveredTools: [], toolsListed: undefined };
   const { f, account, actor, stored } = await writerFixture(t, 'first-key', first, 'pending');
   const server = recordedServer({ bearer: KEY });
-  await saveManagedConnectionKey({
+  const check = await saveManagedConnectionKey({
     agentId: AGENT, connectionId: account.id, actor, key: KEY, expectedRevision: account.revision, surface: 'mcp',
     config: f.config, settings: f.settings,
     connectionCheck: { discoverMcp: (input) => discoverMcpTools(input, undefined, () => server.fetch) },
@@ -193,19 +194,21 @@ test('a first key save reads no extra page and keeps a granted tool past the pag
   assert.equal(saved.lifecycle, 'ready');
   assert.equal(saved.policy.kind, 'mcp');
   if (saved.policy.kind !== 'mcp') return;
-  assert.deepEqual(saved.policy.allowedTools, [manyToolName(3), TOOL_80], 'tool 80 stays chosen; the conversation\'s listing reads on');
+  assert.deepEqual(saved.policy.allowedTools, [manyToolName(3)]);
   assert.deepEqual(saved.policy.toolsListed && { total: saved.policy.toolsListed.total, more: saved.policy.toolsListed.more }, { total: 75, more: true });
+  assert.deepEqual('toolsNotFound' in check && check.toolsNotFound, [TOOL_80], 'the save names the tool it dropped');
 
   // A server read to its end that has no tool 80 says so: the grant keeps only what it lists.
   const small = await writerFixture(t, 'first-key-small', first, 'pending');
   const whole = recordedServer({ bearer: KEY, count: 30, pageSize: 30 });
-  await saveManagedConnectionKey({
+  const wholeCheck = await saveManagedConnectionKey({
     agentId: AGENT, connectionId: small.account.id, actor: small.actor, key: KEY, expectedRevision: small.account.revision, surface: 'mcp',
     config: small.f.config, settings: small.f.settings,
     connectionCheck: { discoverMcp: (input) => discoverMcpTools(input, undefined, () => whole.fetch) },
   });
   const narrowed = await small.stored();
   assert.deepEqual(narrowed.policy.kind === 'mcp' && narrowed.policy.allowedTools, [manyToolName(3)]);
+  assert.equal('toolsNotFound' in wholeCheck ? wholeCheck.toolsNotFound : undefined, undefined, 'a listing read to its end names none');
 });
 
 test('checks read no extra page; a search reads on and reports what it matched and how many tools it read', async (t) => {

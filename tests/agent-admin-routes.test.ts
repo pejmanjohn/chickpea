@@ -5492,7 +5492,6 @@ test('signing in again to a custom MCP server from Admin keeps its grant, and a 
   let accountId = '';
   let startedInput: StartMcpOAuthInput | undefined;
   let serving = [{ name: 'drift_alpha' }, { name: 'drift_beta' }];
-  let more = false;
   const granted: Array<readonly string[] | undefined> = [];
   const fixture = harness(new FakeTransport(), {
     startMcpOAuth: async (input) => {
@@ -5509,7 +5508,7 @@ test('signing in again to a custom MCP server from Admin keeps its grant, and a 
     resolveMcpOAuthToken: async () => 'oauth-access-token',
     discoverMcp: async (input) => {
       granted.push(input.grantedTools);
-      return more ? listedWithMore(serving) : listedTools(serving);
+      return listedTools(serving);
     },
     identifyMcp: async () => undefined,
   });
@@ -5558,20 +5557,6 @@ test('signing in again to a custom MCP server from Admin keeps its grant, and a 
     const v1 = await signIn();
     assert.deepEqual(v1.allowedTools, ['drift_alpha', 'drift_beta', 'drift_delta']);
     assert.deepEqual(v1.discoveredTools.map(({ name }) => name), ['drift_alpha', 'drift_beta']);
-
-    // X8: a row no listing recorded keeps its grant through a listing that stopped with pages unread, and only then.
-    const unlisted = async () => {
-      const { policy, ...account } = await storedAccount(fixture, accountId);
-      assert.ok(policy.kind === 'mcp');
-      const { toolsListed: _listed, ...rest } = policy;
-      await fixture.store.putConnectionAccount({ ...account, policy: { ...rest, allowedTools: ['drift_alpha', 'drift_far'] } });
-    };
-    await unlisted();
-    more = true;
-    assert.deepEqual((await signIn()).allowedTools, ['drift_alpha', 'drift_far'], 'drift_far may be on a page the listing never read');
-    await unlisted();
-    more = false;
-    assert.deepEqual((await signIn()).allowedTools, ['drift_alpha'], 'a listing read to its end says the server has no drift_far');
   } finally {
     fixture.store.close();
     fixture.settings.close();

@@ -19,7 +19,7 @@ test('BugSnag uses public-client OAuth and never grants discovered tools before 
   for (const identity of [{ presetId: 'bugsnag' }, { url: BUGSNAG_MCP_SERVER_URL }]) {
     assert.equal(isMcpToolReviewRequired(identity), true);
     assert.deepEqual(allowedToolsAfterMcpDiscovery({ ...identity, allowedTools: [], discoveredTools: [] },
-      { tools: [tool('bugsnag_get_error', true), tool('bugsnag_update_error', false)] }), []);
+      [tool('bugsnag_get_error', true), tool('bugsnag_update_error', false)]), []);
   }
 });
 
@@ -44,5 +44,5 @@ test('BugSnag reconnect preserves selected schemas and leaves new tools unselect
   const changed = tool('bugsnag_update_error', false);
   assert.deepEqual(allowedToolsAfterMcpDiscovery({ presetId: 'bugsnag',
     allowedTools: [stable.name, changed.name], discoveredTools: [stable, changed] },
-  { tools: [stable, { ...changed, inputSchema: { ...changed.inputSchema!, fingerprint: 'b'.repeat(64) } }, tool('new_tool', true)] }), [stable.name]);
+  [stable, { ...changed, inputSchema: { ...changed.inputSchema!, fingerprint: 'b'.repeat(64) } }, tool('new_tool', true)]), [stable.name]);
 });

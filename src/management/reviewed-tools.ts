@@ -137,7 +137,7 @@ export function reviewedGrantAfterListing(
   policy: ConnectionAccountMcpPolicy,
   discoveredTools: McpConnectionToolInfo[],
 ): Pick<ConnectionAccountMcpPolicy, 'allowedTools' | 'toolPolicies'> & { removed: Array<{ name: string; reason: BlockedToolReason }> } {
-  const kept = [...new Set(allowedToolsAfterMcpDiscovery(policy, { tools: discoveredTools }))];
+  const kept = [...new Set(allowedToolsAfterMcpDiscovery(policy, discoveredTools))];
   // A name Meta lists twice has no grant its review admits, so it goes like any other tool the review refuses.
   const allowedTools = isMetaAdsMcpConnection(policy) ? kept.filter((name) => metaAdsToolGrantable(discoveredTools, name)) : kept;
   const offered = new Set(listedTools({ ...policy, discoveredTools }).map(({ name }) => name));
