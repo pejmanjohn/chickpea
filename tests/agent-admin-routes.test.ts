@@ -9668,8 +9668,7 @@ test("Admin's Refresh tools lists Meta again with its sign-in and keeps the gran
     const rejected = await request(path, 'POST', { expectedRevision: stored.revision });
     assert.equal(rejected.status, 400);
     const message = ((await rejected.json()) as Record<string, any>).message as string;
-    assert.match(message, /^Nothing changed: Chickpea couldn't list Meta Ads' tools\. /);
-    assert.doesNotMatch(message, /Send the person|update_connection|reconnect_service/);
+    assert.equal(message, 'Nothing changed: Chickpea couldn\'t list Meta Ads\' tools. mcp.facebook.com rejected this key.');
     assert.equal((await fixture.store.listConnectionAccounts('T_TEST')).find((account) => account.id === id)!.revision, stored.revision);
 
     // A custom server has no Refresh tools.
