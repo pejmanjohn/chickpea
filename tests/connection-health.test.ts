@@ -609,7 +609,7 @@ test('a turn that finds a ready account\'s slot empty is recorded, or turns the 
     const { headerValuePrefix: _prefix, ...unprefixed } = POLICIES.api;
     await shaped.config.putConnectionAccount({
       ...account,
-      policy: { ...unprefixed, keySending: { kind: 'parts', parts: [{ label: 'Key', query: 'key' }] } },
+      policy: { ...unprefixed, keySending: { kind: 'parts', parts: [{ label: 'Key', query: 'key' }, { label: 'Signature', query: 'sig' }] } },
     }, account.revision);
     assert.equal(sendsStaticKey((await shaped.current()).policy), false, 'a shape this build does not send');
     assert.deepEqual(await confirmMissingCredential(missing, missingKey(shaped, 'act').dependencies), { kind: 'ignored' });

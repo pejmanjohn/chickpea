@@ -24,7 +24,14 @@ import { carriedSignInFields, copyOAuthServer, customSignInProblem, isCustomSign
 import { keptToolPolicies, withoutMarks } from '../config/mcp-tool-policy.ts';
 import { canonicalMcpServerUrl } from '../config/mcp-url.ts';
 import { connectionReason } from '../connections/health-view.ts';
-import { carriedKeyFields, copyHostPaths, copyKeySending } from '../connections/key-sending.ts';
+import {
+  carriedKeyFields,
+  copyHostPaths,
+  copyKeySending,
+  keyQueryParamOf,
+  movesOneKeyBetweenFamilies,
+  queryKeySending,
+} from '../connections/key-sending.ts';
 import { toolStatesOf, type McpToolStates } from '../connections/tool-states.ts';
 import { canonicalJson } from './contracts.ts';
 import { AgentWriteRuleError, type ManagementSetupRecord } from './types.ts';
@@ -99,10 +106,13 @@ const API_OBSERVED_FIELDS = [
  * legacy fields still say what it stands for (connections/key-sending.ts).
  */
 export type ManagementMcpConnection = Pick<McpConnectionConfig, typeof MCP_CLIENT_FIELDS[number]> &
-  Partial<Pick<McpConnectionConfig, 'credentialValuePrefix' | 'keySending'>>;
+  Partial<Pick<McpConnectionConfig, 'credentialValuePrefix' | 'keySending'>> & KeyQueryParamField;
 /** An API connection as a management write gives it; `keySending`, `hostPaths`, `oauthServer` and `oauthGrant` as for MCP. */
 export type ManagementApiConnection = Pick<ApiConnectionConfig, typeof API_CLIENT_FIELDS[number]> &
-  Partial<Pick<ApiConnectionConfig, 'keySending' | 'hostPaths' | 'oauthServer' | 'oauthGrant'>>;
+  Partial<Pick<ApiConnectionConfig, 'keySending' | 'hostPaths' | 'oauthServer' | 'oauthGrant'>> & KeyQueryParamField;
+
+/** Shown by snapshots; a write stores it as keySending. */
+type KeyQueryParamField = { keyQueryParam?: string };
 
 /** Read-only server state of one Agent connection, reported beside the writable policy. */
 export interface ManagementConnectionStatus {
@@ -136,6 +146,40 @@ export function managementApiConnection(connection: ManagementApiConnection): Ma
   return withTrimmedGuide(pickDefined(connection, API_CLIENT_FIELDS));
 }
 
+/** As a snapshot shows it, with its key's query parameter. */
+export function snapshotMcpConnection(connection: McpConnectionConfig): ManagementMcpConnection {
+  const keyQueryParam = keyQueryParamOf(connection);
+  return { ...managementMcpConnection(connection), ...(keyQueryParam === undefined ? {} : { keyQueryParam }) };
+}
+
+/** As a snapshot shows it, with its key's query parameter. */
+export function snapshotApiConnection(connection: ApiConnectionConfig): ManagementApiConnection {
+  const keyQueryParam = keyQueryParamOf(connection);
+  return { ...managementApiConnection(connection), ...(keyQueryParam === undefined ? {} : { keyQueryParam }) };
+}
+
+/** keyQueryParam as the keySending it stands for. */
+function namedApiKeySending({ keyQueryParam, ...rest }: ManagementApiConnection): ManagementApiConnection {
+  if (keyQueryParam === undefined) return rest;
+  if (rest.headerName.toLowerCase() !== 'authorization' || rest.headerValuePrefix || rest.keySending) {
+    throw queryKeyRefusal(rest.id, keyQueryParam, 'headerName is Authorization with no headerValuePrefix');
+  }
+  return { ...rest, headerName: 'Authorization', keySending: queryKeySending(keyQueryParam) };
+}
+
+/** namedApiKeySending for an MCP server. */
+function namedMcpKeySending({ keyQueryParam, ...rest }: ManagementMcpConnection): ManagementMcpConnection {
+  if (keyQueryParam === undefined) return rest;
+  if (rest.authMode !== 'bearer' || rest.headerNames.length > 0 || rest.credentialValuePrefix || rest.keySending) {
+    throw queryKeyRefusal(rest.id, keyQueryParam, 'authMode is bearer with no headerNames');
+  }
+  return { ...rest, keySending: queryKeySending(keyQueryParam) };
+}
+
+function queryKeyRefusal(id: string, param: string, fields: string): AgentWriteRuleError {
+  return new AgentWriteRuleError(`Connection ${id} sends its key as the ${param} query parameter, so its ${fields}.`);
+}
+
 /** Trims the guide of a picked copy in place, dropping a blank one. */
 function withTrimmedGuide<T extends { guide?: string }>(picked: T): T {
   const guide = picked.guide?.trim();
@@ -158,7 +202,8 @@ export function mcpConnectionsAfterWrite(
   fence: CredentialFence = 'destination',
 ): McpConnectionConfig[] {
   const storedById = new Map(stored.map((connection) => [connection.id, connection]));
-  return written.map((input) => {
+  return written.map((given) => {
+    const input = namedMcpKeySending(given);
     const policy = managementMcpConnection(input);
     const previous = storedById.get(policy.id);
     // A mark goes with its tool's allowance and a limit stays with its tool, as on Admin's tool editor and update_connection.
@@ -209,7 +254,8 @@ export function apiConnectionsAfterWrite(
   fence: CredentialFence = 'destination',
 ): ApiConnectionConfig[] {
   const storedById = new Map(stored.map((connection) => [connection.id, connection]));
-  return written.map((input) => {
+  return written.map((given) => {
+    const input = namedApiKeySending(given);
     const picked = managementApiConnection(input);
     const previous = storedById.get(picked.id);
     const policy = { ...picked, ...carriedKeyFields(picked, input, previous), ...carriedSignInFields(picked, input, previous) };
@@ -424,10 +470,19 @@ export function agentConnectionWrites(
 ): AgentConnectionWrite[] {
   const mcpKeyStays = fence === 'destination' ? sameMcpCredentialDestination : sameMcpCredentialPolicy;
   const apiKeyStays = fence === 'destination' ? sameApiCredentialDestination : sameApiCredentialPolicy;
+  const mcpKeyMoves = (left: McpConnectionConfig, right: McpConnectionConfig) =>
+    fence === 'destination' && movesOneKeyBetweenFamilies(left, right, sameMcpCredentialDestination);
+  const apiKeyMoves = (left: ApiConnectionConfig, right: ApiConnectionConfig) =>
+    fence === 'destination' && movesOneKeyBetweenFamilies(left, right, sameApiCredentialDestination);
   return [
-    ...laneWrites(current, 'mcp', current.mcpServers, desired.mcpServers, mcpAccountPolicy, mcpKeyStays, sameMcpCredentialPolicy),
-    ...laneWrites(current, 'api', current.apiConnections, desired.apiConnections, apiAccountPolicy, apiKeyStays, sameApiKeySending),
+    ...laneWrites(current, 'mcp', current.mcpServers, desired.mcpServers, mcpAccountPolicy, mcpKeyStays, sameMcpCredentialPolicy, mcpKeyMoves),
+    ...laneWrites(current, 'api', current.apiConnections, desired.apiConnections, apiAccountPolicy, apiKeyStays, sameApiKeySending, apiKeyMoves),
   ];
+}
+
+/** A saved, unused key survives a wrong guess of how it is sent (U4c). */
+function holdsPendingKey({ account }: AgentConnectionEntry): boolean {
+  return account.lifecycle === 'pending' && account.policy.pendingKey !== undefined;
 }
 
 /** Whether an API key is sent the same way: methods change what it may do, not how it is sent. */
@@ -443,6 +498,7 @@ function laneWrites<T extends McpConnectionConfig | ApiConnectionConfig>(
   accountPolicy: (connection: T, stored?: AgentConnectionEntry, resetCredential?: boolean) => NativeConnectionPolicy,
   keyStays: (left: T, right: T) => boolean,
   sameKeySending: (left: T, right: T) => boolean,
+  keyMoves: (left: T, right: T) => boolean,
 ): AgentConnectionWrite[] {
   if (!next) return [];
   const storedById = new Map(stored.map((connection) => [connection.id, connection]));
@@ -457,7 +513,9 @@ function laneWrites<T extends McpConnectionConfig | ApiConnectionConfig>(
         policy: accountPolicy(connection),
       }];
     }
-    const resetCredential = !keyStays(previous, connection);
+    const stays = keyStays(previous, connection);
+    const movesKey = !stays && holdsPendingKey(entry) && keyMoves(previous, connection);
+    const resetCredential = !stays && !movesKey;
     const policy = accountPolicy(connection, entry, resetCredential);
     if (!resetCredential && entry.account.label === connection.displayName &&
         canonicalJson(entry.account.policy) === canonicalJson(policy)) return [];
@@ -468,7 +526,7 @@ function laneWrites<T extends McpConnectionConfig | ApiConnectionConfig>(
       policy,
       ...(connection.identity ? { identity: connection.identity } : {}),
       resetCredential,
-      keyShapeChanged: !resetCredential && !sameKeySending(previous, connection),
+      keyShapeChanged: movesKey || (!resetCredential && !sameKeySending(previous, connection)),
     }];
   });
   const kept = new Set(next.map(({ id }) => id));

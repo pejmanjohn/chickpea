@@ -14,7 +14,7 @@ import type {
   ApiHostPaths, ApiOAuthGrant, ApiOAuthProviderKind, ConnectionAccountPolicy, KeyPart, KeySending,
 } from '../config/types.ts';
 import { base64ToBytes, bytesToBase64 } from '../security/base64url.ts';
-import { MIN_REDACTED_SECRET_LENGTH } from './response.ts';
+import { MIN_REDACTED_SECRET_LENGTH, secretForms } from './response.ts';
 
 /** The fields of an API policy, stored or projected, that decide how and where its key goes. */
 export interface ApiKeyPolicy {
@@ -62,7 +62,7 @@ export type KeyShape =
   | 'sign_in_client_credentials' | 'sign_in_authorization_code';
 
 /** The shapes this build sends. A stored shape outside it is never mounted, checked or sent. */
-const SENDABLE_SHAPES: ReadonlySet<KeyShape> = new Set<KeyShape>();
+const SENDABLE_SHAPES: ReadonlySet<KeyShape> = new Set<KeyShape>(['query_key']);
 
 export const MAX_KEY_PARTS = 4;
 
@@ -189,18 +189,49 @@ export function basicCredentialSecrets(credential: string): string[] {
   const username = decoded.slice(0, colon);
   const password = decoded.slice(colon + 1);
   const secrets = password.length >= MIN_REDACTED_SECRET_LENGTH ? [password] : [username, password];
-  return unique(secrets.filter(Boolean).flatMap((secret) => [
-    secret,
-    encodeURIComponent(secret),
-    new URLSearchParams({ v: secret }).toString().slice(2),
-    JSON.stringify(secret).slice(1, -1),
-  ]));
+  return unique(secrets.filter(Boolean).flatMap(secretForms));
 }
 
 /** basicCredentialSecrets for a header a connection sends, when it is `Authorization: Basic`; else none. */
 export function basicHeaderSecrets(headerName: string, headerValue: string): string[] {
   const basic = /^basic\s+(\S+)$/i.exec(headerValue);
   return headerName.toLowerCase() === 'authorization' && basic ? basicCredentialSecrets(basic[1]!) : [];
+}
+
+export interface KeyQueryParam {
+  name: string;
+  value: string;
+}
+
+/** One key sent as the query parameter `name`. */
+export function queryKeySending(name: string): KeySending {
+  return { kind: 'parts', parts: [{ label: 'API key', query: name }] };
+}
+
+/** The query parameter a connection's one key goes in, if any. */
+export function keyQueryParamOf(policy: KeyPolicy): string | undefined {
+  const { keySending } = policy;
+  if (policy.authMode === 'oauth' || keySending?.kind !== 'parts' || keySending.parts.length !== 1) return undefined;
+  const [part] = keySending.parts;
+  return part && !isHeaderPart(part) ? part.query : undefined;
+}
+
+/** Whether an edit only moves the one key between slot families. */
+export function movesOneKeyBetweenFamilies<Policy extends KeyPolicy>(
+  before: Policy,
+  after: Policy,
+  sameDestination: (left: Policy, right: Policy) => boolean,
+): boolean {
+  const kinds = [secretKindOf(before), secretKindOf(after)].sort();
+  if (kinds[0] !== 'key' || kinds[1] !== 'keys:1') return false;
+  // Composed Basic credentials are no query key, nor the reverse.
+  if (keySendingOf(before).kind === 'basic' || keySendingOf(after).kind === 'basic') return false;
+  if ((isApi(before) && before.hostPaths) || (isApi(after) && after.hostPaths)) return false;
+  const legacy = (policy: Policy): Policy => {
+    const { keySending: _keySending, ...rest } = policy;
+    return rest as Policy;
+  };
+  return sameDestination(legacy(before), legacy(after));
 }
 
 export function keySlotFamily(policy: KeyPolicy): KeySlotFamily {

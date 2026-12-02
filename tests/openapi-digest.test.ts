@@ -44,16 +44,23 @@ test('a large spec stays within the bound: at most 60 operations, reads first, a
 
 test('the bound holds with every server and scheme at its limit', () => {
   const long = 'segment-'.repeat(18);
-  const { digest, suggested } = digestOpenApi(spec({
-    servers: Array.from({ length: 8 }, (_, index) => ({ url: `https://api${index}-${'a'.repeat(50)}.digest.example/${long.slice(0, 150)}` })),
-    components: {
-      securitySchemes: Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`scheme_${index}_${'n'.repeat(60)}`, { type: 'apiKey', in: 'query', name: 'key' }])),
-    },
-    paths: Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`/${long}/${index}`, { get: { summary: 'S'.repeat(70), tags: [`T${index}`.repeat(10)] } }])),
-  }), SPEC_URL);
-  assert.ok(JSON.stringify(digest).length <= MAX_DIGEST_BYTES, `${JSON.stringify(digest).length} bytes`);
-  assert.ok(digest.serverUrls.length >= 1 && digest.securitySchemes.length >= 1, 'the first server and scheme stay');
-  assert.equal(suggested, undefined, 'a query-string key only: nothing to suggest');
+  // A supported query key (its parameter name as long as one may be) and an unsupported one carry the longest reasons.
+  for (const [scheme, suggests] of [
+    [{ type: 'apiKey', in: 'query', name: 'key' }, true],
+    [{ type: 'apiKey', in: 'query', name: 'k'.repeat(64) }, true],
+    [{ type: 'apiKey', in: 'cookie', name: 'session' }, false],
+  ] as const) {
+    const { digest, suggested } = digestOpenApi(spec({
+      servers: Array.from({ length: 8 }, (_, index) => ({ url: `https://api${index}-${'a'.repeat(50)}.digest.example/${long.slice(0, 150)}` })),
+      components: {
+        securitySchemes: Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`scheme_${index}_${'n'.repeat(60)}`, scheme])),
+      },
+      paths: Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`/${long}/${index}`, { get: { summary: 'S'.repeat(70), tags: [`T${index}`.repeat(10)] } }])),
+    }), SPEC_URL);
+    assert.ok(JSON.stringify(digest).length <= MAX_DIGEST_BYTES, `${scheme.in} ${scheme.name}: ${JSON.stringify(digest).length} bytes`);
+    assert.ok(digest.serverUrls.length >= 1 && digest.securitySchemes.length >= 1, 'the first server and scheme stay');
+    assert.equal(suggested !== undefined, suggests, `${scheme.in} ${scheme.name}: suggested only for a scheme Chickpea can send`);
+  }
 });
 
 test('the check: who the key belongs to, else the first list that needs no parameter, never a keyless read', () => {
@@ -85,6 +92,7 @@ test('each scheme as Chickpea would send it, or why it can\'t yet', () => {
         digest: { type: 'http', scheme: 'digest' },
         header: { type: 'apiKey', in: 'header', name: 'X-Api-Key' },
         query: { type: 'apiKey', in: 'query', name: 'api_key' },
+        oddQuery: { type: 'apiKey', in: 'query', name: 'api key' },
         cookie: { type: 'apiKey', in: 'cookie', name: 'session' },
         oauth: { type: 'oauth2', flows: {} },
         oidc: { type: 'openIdConnect', openIdConnectUrl: 'https://id.digest.example/.well-known/openid-configuration' },
@@ -103,7 +111,11 @@ test('each scheme as Chickpea would send it, or why it can\'t yet', () => {
   assert.equal(by.digest!.supported, false);
   assert.deepEqual([by.header!.supported, by.header!.headerName], [true, 'X-Api-Key']);
   assert.deepEqual([by.shared!.supported, by.shared!.headerName], [true, 'X-Api-Key'], 'a scheme by $ref');
-  assert.match(by.query!.reason, /query string isn't supported yet/);
+  // A key in the query is sent as its parameter (U6b-3); a name Chickpea can't send, and a cookie, still aren't.
+  assert.deepEqual([by.query!.supported, by.query!.queryParam, by.query!.headerName], [true, 'api_key', undefined]);
+  assert.equal(by.query!.reason, 'Chickpea sends the key as the api_key query parameter and keeps it out of every URL it shows.');
+  assert.deepEqual([by.oddQuery!.supported, by.oddQuery!.queryParam], [false, undefined]);
+  assert.equal(by.oddQuery!.reason, 'Its query parameter name isn\'t one Chickpea can send.');
   assert.equal(by.cookie!.supported, false);
   for (const name of ['oauth', 'oidc']) assert.match(by[name]!.reason, /sign-in for an API isn't supported yet/);
   assert.equal(by.mtls!.supported, false);
@@ -116,6 +128,7 @@ test('requirements decide the scheme: the first single one Chickpea supports; on
       appId: { type: 'apiKey', in: 'header', name: 'X-App-Id' },
       appSecret: { type: 'apiKey', in: 'header', name: 'X-App-Secret' },
       query: { type: 'apiKey', in: 'query', name: 'key' },
+      cookie: { type: 'apiKey', in: 'cookie', name: 'session' },
       bearer: { type: 'http', scheme: 'bearer' },
     },
   };
@@ -123,8 +136,12 @@ test('requirements decide the scheme: the first single one Chickpea supports; on
   assert.equal(together.suggested, undefined);
   assert.equal(together.keyScheme, false);
   assert.match(together.evidence.join(' '), /more than one credential together/);
-  const ordered = digestOpenApi(spec({ components: schemes, security: [{ query: [] }, { bearer: [] }] }), SPEC_URL);
+  const ordered = digestOpenApi(spec({ components: schemes, security: [{ cookie: [] }, { bearer: [] }] }), SPEC_URL);
   assert.equal(ordered.suggested?.custom.headerValuePrefix, 'Bearer ', 'an unsupported first requirement is passed over');
+  // A key in the query is supported (U6b-3), so as the first requirement it wins over a later Bearer.
+  const queryFirst = digestOpenApi(spec({ components: schemes, security: [{ query: [] }, { bearer: [] }] }), SPEC_URL);
+  assert.equal(queryFirst.suggested?.custom.keyQueryParam, 'key');
+  assert.equal(queryFirst.suggested?.custom.headerValuePrefix, undefined, 'and no header stands for it');
   const open = digestOpenApi(spec({ components: schemes, security: [] }), SPEC_URL);
   assert.equal(open.keyScheme, false);
   assert.equal(open.suggested?.custom.headerName, undefined, 'an open API gets no key header');

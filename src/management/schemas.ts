@@ -76,6 +76,8 @@ const vSkill = v.strictObject({
   suggestedSkillId: v.optional(vSkillName),
   importSource: v.optional(skillImportSourceSchema),
 });
+/** A query parameter a key goes in, as the write rules take it (config/agent-write-rules.ts). */
+const vKeyQueryParam = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_.-]{1,64}$/));
 export const vMcpConnection = v.strictObject({
   id: vid,
   displayName: vt(240),
@@ -92,6 +94,7 @@ export const vMcpConnection = v.strictObject({
   oauthScope: v.optional(vot(MAX_MCP_OAUTH_SCOPE_LENGTH)),
   presetId: v.optional(vid),
   guide: v.pipe(v.optional(vot(CONNECTION_GUIDE_MAX_LENGTH)), v.description(connectionGuideDescription)),
+  keyQueryParam: v.pipe(v.optional(vKeyQueryParam), v.description('A key in the URL query, such as key: its parameter name, with authMode bearer and no headerNames.')),
 });
 export const vApiConnection = v.strictObject({
   id: vid,
@@ -108,6 +111,7 @@ export const vApiConnection = v.strictObject({
   oauthAppType: v.optional(v.picklist(['workspace-internal', 'external'])),
   presetId: v.optional(vid),
   guide: v.pipe(v.optional(vot(CONNECTION_GUIDE_MAX_LENGTH)), v.description(connectionGuideDescription)),
+  keyQueryParam: v.pipe(v.optional(vKeyQueryParam), v.description('A key in the URL query, such as api_key: its parameter name, with headerName Authorization and no headerValuePrefix.')),
 });
 const vRepository = v.pipe(
   v.strictObject({
@@ -474,7 +478,7 @@ export const saveConnectionKeyValibotSchema = v.strictObject({
     v.regex(CONNECTION_CHECK_PATH_PATTERN),
     v.description('API connections only: a read endpoint inside the connection. Omit it for an MCP server.'),
   )),
-  authShape: v.optional(v.picklist(['header', 'basic_username'])),
+  authShape: v.optional(v.picklist(['header', 'basic_username', 'query'])),
 });
 export const tryConnectionValibotSchema = v.strictObject({
   agentId: v.optional(vAgentId),
@@ -483,7 +487,8 @@ export const tryConnectionValibotSchema = v.strictObject({
     pathPrefixes: va(vt(512), 10),
     headerName: vt(128),
     headerValuePrefix: v.optional(vot(120)),
-    authShape: v.optional(v.picklist(['header', 'basic_username'])),
+    authShape: v.optional(v.picklist(['header', 'basic_username', 'query'])),
+    queryParam: v.pipe(v.optional(vKeyQueryParam), v.description('With authShape query: the parameter the key goes in, such as api_key.')),
   })),
   connectionId: v.optional(vid),
   key: v.optional(v.pipe(

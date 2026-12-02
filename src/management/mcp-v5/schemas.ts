@@ -309,6 +309,14 @@ const zKeyFormat = z.enum(['basic'])
 const KEY_FORMAT_ALONE = 'keyFormat basic sends Authorization with "Basic " itself, so leave out headerName and headerValuePrefix.';
 const keyFormatAlone = (fields: { keyFormat?: unknown; headerName?: unknown; headerValuePrefix?: unknown }) =>
   fields.keyFormat === undefined || (fields.headerName === undefined && fields.headerValuePrefix === undefined);
+/** Next only: the query parameter a custom connection's one key goes in. Checked in code, so the listed schema carries no pattern. */
+const QUERY_PARAMETER = /^[A-Za-z0-9_.-]{1,64}$/;
+const zKeyQueryParam = z.string().min(1).max(64)
+  .refine((name) => QUERY_PARAMETER.test(name), 'A query parameter name is letters, digits, "_", "." and "-".')
+  .describe('For a service whose docs put the key in the URL: the query parameter it goes in, such as api_key, in place of headerName and headerValuePrefix (MCP: of mcpKeyHeader and mcpKeyPrefix). Chickpea adds the key to each request and keeps it out of every URL it shows. Never the key itself.');
+const KEY_QUERY_PARAM_ALONE = 'keyQueryParam sends the key in the query itself, so leave out headerName, headerValuePrefix, keyFormat, mcpKeyHeader and mcpKeyPrefix.';
+const keyQueryParamAlone = (fields: Record<string, unknown>) => fields.keyQueryParam === undefined ||
+  ['headerName', 'headerValuePrefix', 'keyFormat', 'mcpKeyHeader', 'mcpKeyPrefix'].every((field) => fields[field] === undefined);
 const zCustomFields = {
   name: zText(240).optional().describe('What people call the connection.'),
   hosts: z.array(zText(253)).min(1).max(100).optional().describe('API: the hosts the key is sent to, such as api.example.com.'),
@@ -346,8 +354,11 @@ export const zCustomConnection = z.strictObject({
   mcpKeyPrefix: zMcpKeyPrefix.optional(),
   oauthClientId: zOAuthClientId.optional(),
   keyFormat: zKeyFormat.optional(),
+  keyQueryParam: zKeyQueryParam.optional(),
 }).refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE).superRefine(customKindFields)
   .refine(keyFormatAlone, KEY_FORMAT_ALONE)
+  .refine(keyQueryParamAlone, KEY_QUERY_PARAM_ALONE)
+  .refine((custom) => custom.keyQueryParam === undefined || (custom.auth ?? 'key') === 'key', 'keyQueryParam goes with auth key.')
   .refine((custom) => custom.oauthScope === undefined || custom.auth === 'sign_in', 'oauthScope goes with auth sign_in.')
   .refine((custom) => custom.oauthClientId === undefined || custom.auth === 'sign_in', 'oauthClientId goes with auth sign_in.')
   .refine((custom) => (custom.mcpKeyHeader === undefined && custom.mcpKeyPrefix === undefined) ||
@@ -414,6 +425,7 @@ const zOpenApiDigest = z.strictObject({
     in: z.enum(['header', 'query', 'cookie']).optional(),
     headerName: z.string().optional(),
     headerValuePrefix: z.string().optional(),
+    queryParam: z.string().optional(),
     supported: z.boolean().describe('Whether a Chickpea connection can send this key today; reason says how, or what isn\'t supported yet.'),
     reason: z.string(),
   })).optional(),
@@ -467,6 +479,7 @@ export const inspectConnectionOutput = z.strictObject({
       headerName: z.string().optional(),
       headerValuePrefix: z.string().optional(),
       keyFormat: z.enum(['basic']).optional(),
+      keyQueryParam: z.string().optional(),
     }),
     checkPath: z.string().optional().describe('For an API from an OpenAPI document: a read to check the key against, for connect_service\'s checkPath.'),
     requires: z.array(z.literal('oauth_client')).optional()
@@ -519,11 +532,13 @@ export const updateConnectionInput = z.strictObject({
     mcpAuth: z.enum(['key', 'sign_in', 'none']).optional()
       .describe('MCP: key for a key in a header, sign_in for an OAuth sign-in, none for an open server. A change to sign_in or none deletes a saved key.'),
     keyFormat: zKeyFormat.optional(),
+    keyQueryParam: zKeyQueryParam.optional(),
     addTools: z.array(zText(120)).min(1).max(20).optional()
       .describe('Tools to add, once the person agrees. MCP: added to allowedTools; a tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them. On Meta Ads: read tools from reviewedTools only, limited to its ad accounts; it never removes a tool, and refuses instead. A service Chickpea signs in to: read tools from its availableTools, alone in changes; its other tools and chosen accounts stay.'),
     refreshTools: z.literal(true).optional()
       .describe('MCP: list the server\'s tools again with its saved key or sign-in. allowedTools stays, except on a server Chickpea never listed before, where tools it no longer lists are dropped and warnings name them. On Meta Ads it removes tools Meta no longer lists or whose inputs Chickpea\'s review no longer accepts; tell the person first. A listing that fails changes nothing.'),
-  }).refine(keyFormatAlone, KEY_FORMAT_ALONE),
+  }).refine(keyFormatAlone, KEY_FORMAT_ALONE).refine(keyQueryParamAlone, KEY_QUERY_PARAM_ALONE)
+    .refine((changes) => changes.keyQueryParam === undefined || (changes.mcpAuth ?? 'key') === 'key', 'keyQueryParam goes with mcpAuth key.'),
   checkPath: zCheckPath.optional()
     .describe('API only: a read endpoint to check the key against, such as /v1/me; never the bare prefix. A saved key is checked there now, and a key that works is in use at once.'),
   idempotencyKey: zIdempotencyKey,
@@ -743,6 +758,8 @@ export const getAgentOutput = getAgent({
     .describe('With headerName: the text Chickpea sends before the key, such as "Bearer "; "" for none.'),
   keyFormat: z.enum(['basic']).optional()
     .describe('API: basic when it sends HTTP Basic auth, so its setup page asks for a username and a password or token.'),
+  keyQueryParam: z.string().optional()
+    .describe('The query parameter its key goes in, when the key goes in the URL rather than a header.'),
   oauthScope: z.string().optional().describe('MCP that signs in: the OAuth scopes its sign-in asks for, when it names any.'),
   serverReadTools: zServerReadTools,
   availableTools: z.array(z.strictObject({

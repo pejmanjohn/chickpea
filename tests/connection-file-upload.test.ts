@@ -241,7 +241,7 @@ function uploadTool(
   const tool = createAttachFileToConnectionTool({
     resolveFetch: async () => {
       const fetch = await createConnectionScopedFetch([ASANA], { cloudflare: true, timeoutMs: 60_000 });
-      return fetch ? { fetch, secrets: [ASANA.headerValue, TOKEN] } : undefined;
+      return fetch ? { fetch, secrets: [ASANA.headerValue!, TOKEN] } : undefined;
     },
     resolveFile,
     streamMode: 'stream',

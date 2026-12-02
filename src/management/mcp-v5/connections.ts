@@ -254,8 +254,40 @@ function withKeyFormat<Fields extends { keyFormat?: 'basic' | undefined; headerN
   return keyFormat === 'basic' ? { ...rest, headerName: 'Authorization', headerValuePrefix: BASIC_PREFIX } : rest;
 }
 
+/**
+ * Next's keyQueryParam on an update: the key goes in that query parameter,
+ * which Authorization with no prefix stands for. A change to the key's header,
+ * prefix or format, or for MCP its auth, takes a query key back to a header.
+ */
+function withKeyQueryParamChange<Entry extends { keyQueryParam?: string }>(
+  entry: Entry,
+  changes: CustomChanges,
+  sendsElsewhere: readonly (keyof CustomChanges)[],
+  asQueryKey: (entry: Entry) => Entry,
+): Entry {
+  if (changes.keyQueryParam !== undefined) return { ...asQueryKey(entry), keyQueryParam: changes.keyQueryParam };
+  if (entry.keyQueryParam === undefined || !sendsElsewhere.some((field) => changes[field] !== undefined)) return entry;
+  const { keyQueryParam: _moved, ...unqueried } = entry;
+  return unqueried as Entry;
+}
+
 function apiEntry(id: string, given: Custom): SnapshotAgent['apiConnections'][number] {
   const custom = withKeyFormat(given);
+  // A key in the query: Authorization with no prefix stands for it (management/agent-connections.ts).
+  if (custom.keyQueryParam !== undefined) {
+    return {
+      id,
+      displayName: custom.name,
+      allowedHosts: custom.hosts!,
+      pathPrefixes: custom.pathPrefixes ?? [],
+      headerName: 'Authorization',
+      keyQueryParam: custom.keyQueryParam,
+      allowedMethods: custom.methods ?? ['GET', 'HEAD'],
+      enabled: true,
+      authMode: 'credential',
+      ...(custom.guide ? { guide: custom.guide } : {}),
+    };
+  }
   return {
     id,
     displayName: custom.name,
@@ -332,9 +364,11 @@ function mcpEntry(id: string, custom: Custom): SnapshotAgent['mcpServers'][numbe
     displayName: custom.name,
     url: custom.url!,
     transport: custom.mcpTransport ?? 'streamable-http',
-    // A key in Authorization is a bearer token; in another header, that header carries it.
+    // A key in Authorization is a bearer token; in another header, that header carries it. A key in the query is
+    // a keyed server with no header (management/agent-connections.ts).
     authMode: shape?.authMode ?? (auth === 'sign_in' ? 'oauth' : auth === 'key' && !header ? 'bearer' : 'none'),
     headerNames: shape?.headerNames ?? (header ? [header] : []),
+    ...(custom.keyQueryParam !== undefined ? { keyQueryParam: custom.keyQueryParam } : {}),
     ...(shape?.credentialValuePrefix !== undefined ? { credentialValuePrefix: shape.credentialValuePrefix } : {}),
     enabled: true,
     allowedTools: custom.allowedTools ?? [],
@@ -621,11 +655,11 @@ const MCP_CHANGES = { name: 'displayName', url: 'url', allowedTools: 'allowedToo
 /** An MCP connection's marks, which markedTools applies after the fields above. */
 const MCP_MARKS: readonly string[] = ['readTools', 'writeTools'] satisfies Array<keyof CustomChanges>;
 /** How an MCP connection reaches its server and sends its key, which mcpShapeChanged applies. */
-const MCP_SHAPE: readonly string[] = ['mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth'] satisfies Array<keyof CustomChanges>;
+const MCP_SHAPE: readonly string[] = ['mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth', 'keyQueryParam'] satisfies Array<keyof CustomChanges>;
 /** Next's tool changes, which toolListing and the service's listing apply. */
 const MCP_TOOLS: readonly string[] = ['addTools', 'refreshTools'] satisfies Array<keyof CustomChanges>;
 /** Changes to where an MCP server is or how it signs in; a listing uses the key or sign-in as it is, so it goes alone. */
-const MCP_DESTINATION: readonly string[] = ['url', 'oauthScope', 'mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth'] satisfies Array<keyof CustomChanges>;
+const MCP_DESTINATION: readonly string[] = ['url', 'oauthScope', 'mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth', 'keyQueryParam'] satisfies Array<keyof CustomChanges>;
 
 /**
  * Next's addTools and refreshTools on a custom MCP server: the tools the
@@ -890,13 +924,22 @@ export async function updateConnection(
       if (mcp) refuseKeyPrefix(mcp.displayName, input.changes.mcpKeyPrefix);
       const status = mcp && agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === mcp.id);
       const tools = mcp && toolListing(mcp, input.changes, status, surface);
+      const { keyQueryParam: _query, ...apiChanges } = input.changes;
       const patch = api
-        ? { apiConnections: agent.apiConnections.map((entry) => entry === api ? changedEntry(entry, withKeyFormat(input.changes), API_CHANGES, 'API') : entry) }
+        ? {
+            apiConnections: agent.apiConnections.map((entry) => entry === api
+              ? changedEntry(withKeyQueryParamChange(entry, input.changes, ['headerName', 'headerValuePrefix', 'keyFormat'],
+                ({ headerValuePrefix: _prefix, ...unprefixed }) => ({ ...unprefixed, headerName: 'Authorization' })),
+              withKeyFormat(apiChanges), API_CHANGES, 'API')
+              : entry),
+          }
         : {
             mcpServers: agent.mcpServers.map((entry) => entry === mcp
               ? markedTools(entry, mcpShapeChanged(
                 scopeCleared({
-                  ...changedEntry(entry, input.changes, MCP_CHANGES, 'MCP', [...MCP_MARKS, ...MCP_SHAPE, ...MCP_TOOLS]),
+                  ...changedEntry(withKeyQueryParamChange(entry, input.changes, ['mcpKeyHeader', 'mcpKeyPrefix', 'mcpAuth'],
+                    ({ credentialValuePrefix: _prefix, ...unprefixed }) => ({ ...unprefixed, authMode: 'bearer', headerNames: [] })),
+                  input.changes, MCP_CHANGES, 'MCP', [...MCP_MARKS, ...MCP_SHAPE, ...MCP_TOOLS]),
                   ...tools?.allowedTools ? { allowedTools: tools.allowedTools } : {},
                 }), input.changes,
               ), input.changes, status?.discoveredTools)

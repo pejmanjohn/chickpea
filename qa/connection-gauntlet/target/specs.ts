@@ -122,7 +122,7 @@ export function swagger20Json(origin: string): Json {
   };
 }
 
-/** A key in the query string, which Chickpea can't send yet. */
+/** A key in the query string, which Chickpea sends as its parameter (U6b-3). */
 export function openApiQueryKey(origin: string): Json {
   return {
     openapi: '3.0.3',

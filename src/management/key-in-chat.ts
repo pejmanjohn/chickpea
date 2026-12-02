@@ -9,9 +9,8 @@ import { resolveConnectionAccountSecret } from '../config/connector-secrets.ts';
 import { ConnectionAccountRevisionConflictError } from '../config/errors.ts';
 import { allowedToolsAfterMcpDiscovery } from '../config/mcp-access.ts';
 import { McpBlockedUrlError } from '../config/mcp-errors.ts';
-import { buildMcpRequestHeaders } from '../config/mcp-secrets.ts';
 import { validateMcpUrl } from '../config/mcp-url.ts';
-import { resolveConnectionAccountMcpSecrets } from '../config/profile-mcp.ts';
+import { mcpKeyRequest, resolveConnectionAccountMcpSecrets } from '../config/profile-mcp.ts';
 import type { ConnectionAccountApiPolicy, ConnectionAccountMcpPolicy } from '../config/types.ts';
 import {
   checkConnection,
@@ -243,12 +242,11 @@ async function checkMcpKey(
     account, binding, policy, scope: account.ownerKind === 'team' ? 'team' : 'personal',
   }]);
   if (!server) throw new ManagementError('invalid_request', CONNECTION_CHANGED);
-  const headers = buildMcpRequestHeaders(policy.authMode, await resolveConnectionAccountMcpSecrets(server, async () => key));
   return checkMcpListing({
     id: account.id,
     url: validated.url,
     transport: policy.transport,
-    headers,
+    ...mcpKeyRequest(policy.authMode, await resolveConnectionAccountMcpSecrets(server, async () => key)),
     grantedTools: policy.allowedTools,
     authorizeRequest: async () => {
       if (!await unchanged()) throw new Error('connection_changed');

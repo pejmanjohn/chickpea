@@ -50,7 +50,7 @@ import {
   normalizePrivateKeyPem,
 } from '../config/github-app.ts';
 import { buildMcpRequestHeaders, type McpSecretRef } from '../config/mcp-secrets.ts';
-import { resolveConnectionAccountMcpSecrets } from '../config/profile-mcp.ts';
+import { mcpKeyRequest, resolveConnectionAccountMcpSecrets } from '../config/profile-mcp.ts';
 import {
   cancelMcpOAuthAuthorization,
   completeMcpOAuthAuthorization,
@@ -183,6 +183,7 @@ import {
   basicFieldsProblem,
   composeBasicCredential,
   keyFieldsOf,
+  keyQueryParamOf,
   keySendingOf,
   type KeyField,
   type KeyPolicy,
@@ -2826,10 +2827,7 @@ export async function completeFormAction(
       scope: account.ownerKind === 'team' ? 'team' : 'personal',
     }]);
     if (!server) throw new Error('target_changed');
-    const headers = buildMcpRequestHeaders(
-      policy.authMode,
-      await resolveConnectionAccountMcpSecrets(server, async () => credential),
-    );
+    const keyRequest = mcpKeyRequest(policy.authMode, await resolveConnectionAccountMcpSecrets(server, async () => credential));
     const authorizeRequest = async () => {
       if ((await currentSetupConnection(setup, dependencies)).account.revision !== account.revision) {
         throw new Error('target_changed');
@@ -2839,7 +2837,7 @@ export async function completeFormAction(
       id: account.id,
       url: validated.url,
       transport: policy.transport,
-      headers,
+      ...keyRequest,
       authorizeRequest,
       grantedTools: policy.allowedTools,
     };
@@ -3610,7 +3608,8 @@ async function renderSetupSummary(
     ? '<label>GitHub organization (optional)<input name="organization" autocomplete="organization"></label>'
     : input.destination?.basic
       ? basicSetupFields(input.destination.basic)
-      : (setup.target.formFields ?? []).map((field) => setupField(field)).join('');
+      // A key that goes in the query is a key, whatever header its legacy fields name.
+      : (setup.target.formFields ?? []).map((field) => setupField(field, input.destination?.queryParam === undefined ? undefined : 'Key')).join('');
   const heading = replacesKey(setup)
     ? `Replace the ${setup.target.targetLabel} key`
     : `Connect ${setup.target.targetLabel}`;
@@ -4088,8 +4087,8 @@ const KEY_SAVED_NOT_IN_USE = 'Chickpea saved this key, but it isn\'t in use yet.
  * these fields in place of one key.
  */
 type SetupDestination =
-  | { kind: 'api'; connection: ApiConnectionScope; basic?: readonly KeyField[] }
-  | { kind: 'mcp'; origin: string; basic?: readonly KeyField[] };
+  | { kind: 'api'; connection: ApiConnectionScope; basic?: readonly KeyField[]; queryParam?: string }
+  | { kind: 'mcp'; origin: string; basic?: readonly KeyField[]; queryParam?: string };
 
 /** The connection a key setup's key is for, so the page can show where the key goes. */
 async function setupDestination(
@@ -4099,12 +4098,23 @@ async function setupDestination(
   if (setup.action !== 'api_credential' && setup.action !== 'mcp_credentials') return undefined;
   const policy = (await setupConnectionEntry(setup, dependencies))?.account.policy;
   if (setup.action === 'api_credential') {
-    return policy?.kind === 'api' ? { kind: 'api', connection: policy, ...basicFields(policy) } : undefined;
+    return policy?.kind === 'api' ? { kind: 'api', connection: policy, ...basicFields(policy), ...queryParamField(policy) } : undefined;
   }
   if (policy?.kind !== 'mcp') return undefined;
   // The key goes only to the server's own origin: discovery and every call refuse a cross-origin redirect.
   const validated = validateMcpUrl(policy.url);
-  return validated.ok ? { kind: 'mcp', origin: new URL(validated.url).origin, ...basicFields(policy) } : undefined;
+  return validated.ok ? { kind: 'mcp', origin: new URL(validated.url).origin, ...basicFields(policy), ...queryParamField(policy) } : undefined;
+}
+
+/** The query parameter the key goes in, which the page names so the person knows how it is sent. */
+function queryParamField(policy: KeyPolicy): { queryParam?: string } {
+  const queryParam = keyQueryParamOf(policy);
+  return queryParam === undefined ? {} : { queryParam };
+}
+
+function queryParamRow(destination: SetupDestination): string {
+  return destination.queryParam === undefined ? ''
+    : `<div><dt>Sent as</dt><dd>${escapeHtml(`The ${destination.queryParam} query parameter`)}</dd></div>`;
 }
 
 function basicFields(policy: KeyPolicy): { basic?: readonly KeyField[] } {
@@ -4120,12 +4130,12 @@ function basicSetupFields(fields: readonly KeyField[]): string {
 
 function destinationRows(destination: SetupDestination): string {
   if (destination.kind === 'mcp') {
-    return `<div><dt>Key sent only to</dt><dd>${escapeHtml(destination.origin)}</dd></div>`;
+    return `<div><dt>Key sent only to</dt><dd>${escapeHtml(destination.origin)}</dd></div>${queryParamRow(destination)}`;
   }
   const { connection } = destination;
   const methods = connection.allowedMethods.map((method) => method.toUpperCase());
   const access = methods.every((method) => method === 'GET' || method === 'HEAD') ? 'Read only' : 'Read and write';
-  return `<div><dt>Key sent only to</dt><dd>${connectionUrlPrefixes(connection).map(escapeHtml).join('<br>')}</dd></div>
+  return `<div><dt>Key sent only to</dt><dd>${connectionUrlPrefixes(connection).map(escapeHtml).join('<br>')}</dd></div>${queryParamRow(destination)}
     <div><dt>Allowed requests</dt><dd>${escapeHtml(`${access} (${methods.join(', ')})`)}</dd></div>`;
 }
 
@@ -4137,16 +4147,16 @@ function renderGithubManifestPost(target: string, manifest: unknown): string {
   });
 }
 
-function setupField(field: string): string {
+function setupField(field: string, keyLabel?: string): string {
   const name = field.startsWith('header:') ? field : field;
-  const label = field === 'apiKey' ? 'API key'
+  const label = keyLabel ?? (field === 'apiKey' ? 'API key'
     : field === 'clientId' ? 'OAuth client ID'
       : field === 'clientSecret' ? 'OAuth client secret'
         : field === 'credential' ? 'Credential'
           : field === 'bearerToken' ? 'Bearer token'
             : field === 'botToken' ? 'Slack bot token'
               : field === 'signingSecret' ? 'Slack signing secret'
-            : field.slice('header:'.length);
+            : field.slice('header:'.length));
   const type = secretField(field) ? 'password' : 'text';
   return `<label>${escapeHtml(label)}<input type="${type}" name="${escapeHtml(name)}" required autocomplete="off"></label>`;
 }

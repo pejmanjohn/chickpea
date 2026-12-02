@@ -260,7 +260,7 @@ function adminApiShape(scenario: ApiScenario):
     // A username and password go through the key editor (adminBasicKeyEditor); a key as the username is typed in the form.
     case 'basic': return { unsupported: 'Admin\'s key editor takes the username and password.' };
     case 'basic_key': return { headerName: 'Authorization', headerValuePrefix: 'Basic ', credential: auth.key };
-    case 'query': return { unsupported: 'Admin sends a key only in a header (assets/admin-ui/admin.js; src/config/egress.ts transforms headers only).' };
+    case 'query': return { unsupported: 'Admin\'s custom connection form sends a key only in a header (assets/admin-ui/admin.js); its key editor takes a query key once another door adds the connection.' };
     case 'headers': return { unsupported: 'Admin sends one token in one header.' };
     case 'client_credentials': return { unsupported: 'No OAuth client-credentials grant for REST.' };
     case 'authorization_code': return { unsupported: 'REST OAuth is Google only (src/config/api-oauth.ts).' };
@@ -301,6 +301,7 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
 
   const { auth } = scenario;
   if (auth.kind === 'basic') return slackBasicForm(f, scenario, auth);
+  if (auth.kind === 'query') return slackQueryKey(f, scenario, auth);
   let headerName = 'Authorization';
   let headerValuePrefix = 'Bearer ';
   let key: string;
@@ -309,7 +310,6 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
     case 'bearer': key = auth.key; break;
     case 'header': headerName = auth.header; headerValuePrefix = ''; key = auth.key; break;
     case 'basic_key': headerValuePrefix = 'Basic '; key = auth.key; authShape = 'basic_username'; break;
-    case 'query': return unsupported('A key in a query string is refused: path prefixes take no query, and egress sends keys in headers only.');
     case 'headers': return unsupported('An API connection has one headerName.');
     case 'client_credentials': return unsupported('No OAuth client-credentials grant for REST.');
     case 'authorization_code': return unsupported('REST OAuth is Google only (authMode oauth requires oauthProvider google).');
@@ -343,6 +343,45 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
   }
   const { code, message: refusal } = (saved as { error: { code: string; message: string } }).error;
   return { outcome: 'refused', code: refusalCheck(refusal) ?? code, sentence: refusal };
+}
+
+/**
+ * A key the API takes as a query parameter: the Agent adds the connection
+ * with keyQueryParam, as the Slack guidance says, and saves the key the
+ * person pasted with authShape query. Chickpea adds the key to each request.
+ */
+async function slackQueryKey(
+  f: DoorFixture,
+  scenario: ApiScenario,
+  auth: { param: string; key: string },
+): Promise<Cell> {
+  const connection: ManagementApiConnection = {
+    id: CONNECTION_ID,
+    displayName: NAME,
+    allowedHosts: [TARGET_HOST],
+    pathPrefixes: [scenario.prefix],
+    headerName: 'Authorization',
+    keyQueryParam: auth.param,
+    allowedMethods: scenario.methods,
+    enabled: true,
+    authMode: 'credential',
+  };
+  const message = `connect the ${NAME} API at ${TARGET_ORIGIN}${scenario.prefix}, it takes the key as ?${auth.param}= and the key is ${auth.key}`;
+  const added = await slackApply(f, { apiConnections: [connection] }, message);
+  if (added) return added;
+  const saved = await f.slackTool('save_connection_key', {
+    connectionId: CONNECTION_ID, key: auth.key, path: scenario.checkPath, authShape: 'query',
+  }, message);
+  if (!saved.ok) {
+    const { code, message: refusal } = (saved as { error: { code: string; message: string } }).error;
+    return { outcome: 'refused', code: refusalCheck(refusal) ?? code, sentence: refusal };
+  }
+  const check = (saved.result as { check?: { kind?: string; url?: string } }).check;
+  return {
+    outcome: check?.kind === 'ok' ? 'connected' : 'saved_unverified',
+    code: check?.kind ?? 'unknown',
+    sentence: `(save_connection_key saved it; its check at ${check?.url ?? '?'} found ${check?.kind ?? '?'}.)`,
+  };
 }
 
 /**
@@ -470,7 +509,8 @@ async function mcpDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext):
     // Next's keyFormat basic: the setup page asks for a username and a password, and the key goes in the username.
     case 'basic_key': custom.keyFormat = 'basic'; fields = { username: auth.key, password: '' }; break;
     case 'basic': custom.keyFormat = 'basic'; fields = { username: auth.username, password: auth.password }; break;
-    case 'query': return unsupported('connect_service sends a key only in a header (src/management/mcp-v5/schemas.ts).');
+    // Next's keyQueryParam: the setup page takes the key, and Chickpea adds it as that parameter to each request.
+    case 'query': custom.keyQueryParam = auth.param; fields = { credential: auth.key }; break;
     case 'headers': return unsupported('connect_service takes one headerName.');
     case 'client_credentials': return unsupported('connect_service has no OAuth for a custom API.');
     case 'authorization_code': return unsupported('connect_service has no OAuth for a custom API.');
@@ -570,7 +610,7 @@ async function inspectAt(door: Door, scenario: InspectScenario, { f }: DoorConte
       securitySchemes?: Array<{ name: string; supported: boolean; reason: string }>;
     };
     suggested?: {
-      custom: { hosts?: string[]; pathPrefixes?: string[]; methods?: string[]; headerName?: string; headerValuePrefix?: string; keyFormat?: string };
+      custom: { hosts?: string[]; pathPrefixes?: string[]; methods?: string[]; headerName?: string; headerValuePrefix?: string; keyFormat?: string; keyQueryParam?: string };
       checkPath?: string;
     };
     problems: Array<{ code: string; summary: string }>;
@@ -584,7 +624,7 @@ async function inspectAt(door: Door, scenario: InspectScenario, { f }: DoorConte
   const custom = suggested?.custom;
   // The MCP door suggests keyFormat basic; the Slack door, the header and prefix it stands for.
   const basic = custom?.keyFormat === 'basic' || custom?.headerValuePrefix === 'Basic ';
-  const sends = basic ? 'Basic' : custom?.headerName ?? 'no key header';
+  const sends = basic ? 'Basic' : custom?.keyQueryParam ? `the ${custom.keyQueryParam} query parameter` : custom?.headerName ?? 'no key header';
   const detail = mcp?.toolsTotal !== undefined ? `${mcp.toolsTotal} tools listed without a key.`
     : openapi ? [
       `${openapi.title ?? 'Untitled'}, ${count(openapi.servers, 'server')}, ${count(openapi.operationsTotal ?? 0, 'operation')}.`,

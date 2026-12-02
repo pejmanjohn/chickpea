@@ -343,9 +343,10 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
           hosts: [...api.allowedHosts],
           pathPrefixes: [...api.pathPrefixes],
           methods: [...api.allowedMethods],
-          headerName: api.headerName,
           ...(api.guide ? { guide: api.guide } : {}),
-          headerValuePrefix: api.headerValuePrefix ?? '',
+          // A key in the query goes in no header.
+          ...(api.keyQueryParam !== undefined ? { keyQueryParam: api.keyQueryParam }
+            : { headerName: api.headerName, headerValuePrefix: api.headerValuePrefix ?? '' }),
           ...(keySendingOf(api).kind === 'basic' ? { keyFormat: 'basic' as const } : {}),
         },
       }),
@@ -422,7 +423,9 @@ function toolMarks(
 }
 
 /** Where a custom MCP server's key goes, as its snapshot says; getAgent reads a header's stored prefix. */
-function mcpKeyHeader(mcp: AgentConnectionView['mcpServers'][number]): { headerName?: string; headerValuePrefix?: string } {
+function mcpKeyHeader(mcp: AgentConnectionView['mcpServers'][number]): { headerName?: string; headerValuePrefix?: string; keyQueryParam?: string } {
+  // A key in the query goes in no header.
+  if (mcp.keyQueryParam !== undefined) return { keyQueryParam: mcp.keyQueryParam };
   if (mcp.authMode === 'bearer') return { headerName: 'Authorization', headerValuePrefix: 'Bearer ' };
   const [header] = mcp.headerNames;
   return mcp.authMode === 'none' && header !== undefined ? { headerName: header, headerValuePrefix: '' } : {};

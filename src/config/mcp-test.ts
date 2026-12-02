@@ -16,6 +16,8 @@ import {
   type McpDiscoveryEvidence,
   type McpHttpAnswer,
 } from './mcp-errors.ts';
+import type { KeyQueryParam } from '../connections/key-sending.ts';
+import { secretForms } from '../connections/response.ts';
 import { MAX_MCP_TOOLS } from './mcp-limits.ts';
 import { mcpClientSdk } from './mcp-sdk.ts';
 import {
@@ -85,6 +87,8 @@ export interface McpConnectInput {
   url: string;
   transport: 'streamable-http' | 'sse';
   headers: Record<string, string>;
+  /** Query parameters a key goes in, set on each request as it leaves. */
+  query?: readonly KeyQueryParam[];
   /** Deadline around the initial connect (Flue's timeoutMs does not bound it). */
   connectTimeoutMs?: number;
   /** Per-request timeout passed to `createMcpConnection` (bounds tool calls). */
@@ -140,20 +144,25 @@ async function discoverProtocolTools(
   if (!validated.ok) throw new McpBlockedUrlError(validated.reason);
   const sdk = await mcpClientSdk.load();
   const controller = new AbortController();
-  const guardedFetch = createGuardedFetch({
+  const guardedFetch = await withQueryKeyOf(input, createGuardedFetch({
     allowedOrigin: new URL(validated.url).origin,
     signal: controller.signal,
     ...(input.authorizeRequest ? { authorizeRequest: input.authorizeRequest } : {}),
-  });
+  }));
   // The SDK's errors keep the status but drop the headers and the JSON-RPC code that say why.
   let stage: McpDiscoveryEvidence['stage'] = 'connect';
   let failedAnswer: McpHttpAnswer | undefined;
+  // A challenge that echoes a key, in a header or the query, is never kept.
+  const sent = {
+    ...input.headers,
+    ...Object.fromEntries((input.query ?? []).flatMap(({ value }) => secretForms(value)).map((form, index) => [`q${index}`, form])),
+  };
   const fetch: typeof globalThis.fetch = async (request, init) => {
     const response = await guardedFetch(request, init);
     if (!response.ok) {
       // The headers first, so a body that stalls still leaves them.
-      failedAnswer = mcpHttpAnswer(response, input.headers);
-      failedAnswer = await readMcpHttpAnswer(response, input.headers);
+      failedAnswer = mcpHttpAnswer(response, sent);
+      failedAnswer = await readMcpHttpAnswer(response, sent);
     }
     return response;
   };
@@ -244,11 +253,11 @@ export async function connectMcp(
   const callTimeoutMs = input.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
   const controller = new AbortController();
   let timedOut = false;
-  const guardedFetch = createGuardedFetch({
+  const guardedFetch = await withQueryKeyOf(input, createGuardedFetch({
     allowedOrigin: new URL(validated.url).origin,
     signal: controller.signal,
     ...(input.authorizeRequest ? { authorizeRequest: input.authorizeRequest } : {}),
-  });
+  }));
   const pending = connect(input.id, {
     url: validated.url,
     transport: input.transport,
@@ -268,6 +277,13 @@ export async function connectMcp(
     timedOut = true;
     controller.abort(timeoutError);
   });
+}
+
+/** The guarded fetch, adding a query key to each request. */
+async function withQueryKeyOf(input: Pick<McpConnectInput, 'query'>, guardedFetch: typeof fetch): Promise<typeof fetch> {
+  return input.query?.length
+    ? (await import('../connections/query-key.ts')).fetchWithQueryKey(guardedFetch, input.query)
+    : guardedFetch;
 }
 
 function raceDeadline<T>(

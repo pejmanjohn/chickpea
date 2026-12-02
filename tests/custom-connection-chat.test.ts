@@ -653,9 +653,12 @@ test('a key typed with its URLs is checked, saved and makes the connection ready
       ['the connection account', JSON.stringify(await f.config.listConnectionAccounts(f.workspaceId))],
       ['the Agent', JSON.stringify(await f.config.getAgent(f.agent.id))],
     ] as const) assert.doesNotMatch(text, new RegExp(KEY), `the key is absent from ${where}`);
-    assert.deepEqual(f.settingWrites.filter((call) => call.includes(KEY)),
-      [`setSetting ${JSON.stringify([connectionAccountSecretSettingKey((await f.account()).secretRefId), KEY])}`],
-      'the key is written once, to its secret slot');
+    // One patch writes the key to its slot and clears the other slot family's (config/connector-secrets.ts).
+    const writes = f.settingWrites.filter((call) => call.includes(KEY));
+    assert.equal(writes.length, 1, 'the key is written once');
+    const [patch] = JSON.parse(writes[0]!.replace(/^applySettingsPatch /, '')) as [{ set: unknown }];
+    assert.deepEqual(patch.set, [{ key: connectionAccountSecretSettingKey((await f.account()).secretRefId), value: KEY }],
+      'to its secret slot');
 
     // The working key's URLs were approved with it, so a replacement needs only the key typed.
     const replaced = await withConnectionNetwork(hubspot(OTHER_KEY), async (requests) => {

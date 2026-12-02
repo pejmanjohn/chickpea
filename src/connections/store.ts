@@ -7,6 +7,7 @@ import {
   saveConnectionAccountSecret,
   stageConnectorSettingCleanup,
   tombstoneConnectionAccountSecret,
+  v2Policy,
 } from '../config/connector-secrets.ts';
 import {
   apiOAuthSettingKeys,
@@ -354,21 +355,32 @@ export class ConnectionAccountService {
     if (account.policy.kind !== input.policy.kind || account.lifecycle === 'revoked') {
       throw new Error('Only a connected native account can change its policy');
     }
+    // A kept key that changes slot family moves first, and back if the account write fails (R2, R3).
+    const movesKey = !input.resetCredential && v2Policy(account.policy) !== v2Policy(input.policy);
+    const keyMove = movesKey ? await import('../config/connection-key-move.ts') : undefined;
+    await keyMove?.moveConnectionAccountKey(account.secretRefId, account.policy, input.policy, this.dependencies.settings);
     if (input.resetCredential) {
       await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings);
       await deleteRevokedConnectionOAuthSettings(account, undefined, this.dependencies.settings);
     }
     const { identity: _identity, ...withoutIdentity } = account;
     const promote = input.promote === true && !input.resetCredential;
-    const updated = await this.dependencies.config.putConnectionAccount({
-      ...withoutIdentity,
-      label: input.label,
-      policy: input.policy,
-      ...(input.identity ? { identity: input.identity } : {}),
-      lifecycle: promote ? 'ready'
-        : !input.resetCredential ? account.lifecycle
-        : nativeCredentialRequired(input.policy) ? 'pending' : 'ready',
-    }, account.revision);
+    let updated: ConnectionAccount;
+    try {
+      updated = await this.dependencies.config.putConnectionAccount({
+        ...withoutIdentity,
+        label: input.label,
+        policy: input.policy,
+        ...(input.identity ? { identity: input.identity } : {}),
+        lifecycle: promote ? 'ready'
+          : !input.resetCredential ? account.lifecycle
+          : nativeCredentialRequired(input.policy) ? 'pending' : 'ready',
+      }, account.revision);
+    } catch (error) {
+      await keyMove?.moveConnectionAccountKey(account.secretRefId, input.policy, account.policy, this.dependencies.settings)
+        .catch(() => undefined);
+      throw error;
+    }
     // Again: a key checked for the old destination may have landed meanwhile (checked-key-write.ts), and so
     // may an OAuth app's secret, which carries no attempt for the rotation to void.
     if (input.resetCredential) {
@@ -407,9 +419,9 @@ export class ConnectionAccountService {
     if (account.revision !== input.expectedRevision) {
       throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, account.revision);
     }
-    // This build writes only the legacy slot, so it saves no key for a shape it doesn't send.
+    // A key for a shape this build doesn't send is never saved.
     if (policy.kind !== 'managed' && !sendableByThisBuild(policy)) throw new ConnectionKeyShapeUnsupportedError();
-    await saveConnectionAccountSecret(account.secretRefId, input.credential, undefined, this.dependencies.settings);
+    await saveConnectionAccountSecret(account, input.credential, undefined, this.dependencies.settings);
     let ready: ConnectionAccount;
     try {
       ready = await this.dependencies.config.putConnectionAccount({ ...account, lifecycle: 'ready' }, account.revision);
@@ -510,7 +522,7 @@ export class ConnectionAccountService {
     try {
       if (input.credential) {
         await saveConnectionAccountSecret(
-          accountInput.secretRefId,
+          accountInput,
           input.credential,
           undefined,
           this.dependencies.settings,
