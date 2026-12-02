@@ -9967,13 +9967,20 @@
   }
 
   // Search can name a chosen file by another link than the one it is listed by here.
+  // Once a saved file is removed, that file may be the one search still calls chosen.
   function googleFileAdded(picker, result) {
     return picker.files.some(function (file) { return file.link === result.link; }) ||
-      (!!result.chosen && !picker.saved[result.link]);
+      (!!result.chosen && !picker.saved[result.link] && !googleFileRemovals(picker).length);
   }
 
   function googleFileAdds(picker) {
     return picker.files.filter(function (file) { return !picker.saved[file.link]; });
+  }
+
+  function googleFileRemovals(picker) {
+    return Object.keys(picker.saved).filter(function (link) {
+      return !picker.files.some(function (file) { return file.link === link; });
+    });
   }
 
   function googleFileAddBlocked(picker) {
@@ -9987,9 +9994,6 @@
     if (!result || googleFileAdded(picker, result)) return;
     picker.files.push({ link: result.link, name: result.name, kind: result.kind, byAgent: false });
     if (!googleFileMatches(picker).length) {
-      if (picker.timer && typeof clearTimeout === "function") clearTimeout(picker.timer);
-      picker.timer = null;
-      picker.requestId += 1;
       picker.query = "";
       picker.results = [];
     }
@@ -10011,12 +10015,10 @@
   function saveGoogleFilePicker() {
     var picker = state.googleFilePicker;
     if (!picker || picker.busy || picker.loading || picker.loadFailed) return;
-    var staged = {};
-    picker.files.forEach(function (file) { staged[file.link] = true; });
     var choice = picker.mode === "all" ? { mode: "all" } : {
       mode: "only",
       add: googleFileAdds(picker).map(function (file) { return file.link; }),
-      remove: Object.keys(picker.saved).filter(function (link) { return !staged[link]; })
+      remove: googleFileRemovals(picker)
     };
     var entry = attachedConnectionEntry(picker.accountId);
     var connector = entry ? connectionAccountDisplayName(entry.account) : "Google";
@@ -10075,7 +10077,7 @@
       : picker.linkRefused === "unavailable" ? '<p class="hint">' + esc("This Google account can't open that file.") + '</p>'
       : picker.linkRefused === "not_a_file" ? '<p class="hint">' + esc("That link isn't a " + picker.noun + ".") + '</p>'
       : picker.results.length && !matches.length
-        ? '<p class="hint">' + esc(agentDisplayName() + (picker.results.length === 1 ? " can already use that file." : " can already use every file that matches.")) + '</p>'
+        ? '<p class="hint">' + (picker.results.length === 1 ? "That file is already chosen." : "Every file that matches is already chosen.") + '</p>'
       : picker.query.trim() && !picker.results.length
         ? '<p class="hint">' + esc(picker.canSearch ? "No files match." : "Paste a link to a " + picker.noun + ".") + '</p>'
         : "";
