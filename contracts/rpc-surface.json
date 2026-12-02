@@ -4936,6 +4936,7 @@
         "enabled": "boolean",
         "providerId": "string",
         "resourceConstraints?": "#ManagedBindingResourceConstraints",
+        "resourceLabels?": "#ManagedBindingResourceLabels",
         "updatedAt": "number"
       }
     },
@@ -4948,7 +4949,8 @@
         "connectionAccountId": "string",
         "enabled": "boolean",
         "providerId": "string",
-        "resourceConstraints?": "#ManagedBindingResourceConstraints"
+        "resourceConstraints?": "#ManagedBindingResourceConstraints",
+        "resourceLabels?": "#ManagedBindingResourceLabels"
       }
     },
     "AgentConnectionCredentialRequirements": {
@@ -5469,10 +5471,22 @@
             "\"workspace-internal\""
           ]
         },
-        "oauthProvider?": "\"google\"",
+        "oauthGrant?": {
+          "union": [
+            "\"authorization_code\"",
+            "\"client_credentials\""
+          ]
+        },
+        "oauthProvider?": {
+          "union": [
+            "\"custom\"",
+            "\"google\""
+          ]
+        },
         "oauthScopes?": {
           "array": "string"
         },
+        "oauthServer?": "#ApiOAuthServer",
         "pathPrefixes": {
           "array": "string"
         },
@@ -5494,6 +5508,15 @@
         "pathPrefixes": {
           "array": "string"
         }
+      }
+    },
+    "ApiOAuthServer": {
+      "object": {
+        "audience?": "string",
+        "authorizationEndpoint?": "string",
+        "issuer?": "string",
+        "resource?": "string",
+        "tokenEndpoint?": "string"
       }
     },
     "AskUserOptionSpec": {
@@ -6621,10 +6644,22 @@
           ]
         },
         "oauthAttemptId?": "string",
-        "oauthProvider?": "\"google\"",
+        "oauthGrant?": {
+          "union": [
+            "\"authorization_code\"",
+            "\"client_credentials\""
+          ]
+        },
+        "oauthProvider?": {
+          "union": [
+            "\"custom\"",
+            "\"google\""
+          ]
+        },
         "oauthScopes?": {
           "array": "string"
         },
+        "oauthServer?": "#ApiOAuthServer",
         "pathPrefixes": {
           "array": "string"
         },
@@ -6771,9 +6806,11 @@
         "\"key_missing\"",
         "\"key_rejected\"",
         "\"needs_sign_in\"",
+        "\"oauth_client_rejected\"",
         "\"sign_in_app_changed\"",
         "\"sign_in_expired\"",
         "\"sign_in_failed\"",
+        "\"sign_in_not_renewable\"",
         "\"switched_to_sign_in\""
       ]
     },
@@ -10135,6 +10172,22 @@
         "array": "string"
       }
     },
+    "ManagedBindingResourceLabel": {
+      "object": {
+        "byAgent?": "true",
+        "checkedAt?": "number",
+        "mimeType?": "string",
+        "name": "string",
+        "unavailable?": "true"
+      }
+    },
+    "ManagedBindingResourceLabels": {
+      "object": {},
+      "index": {
+        "object": {},
+        "index": "#ManagedBindingResourceLabel"
+      }
+    },
     "ManagedEffectClass": {
       "union": [
         "\"administrative\"",
@@ -10474,10 +10527,22 @@
             "\"workspace-internal\""
           ]
         },
-        "oauthProvider?": "\"google\"",
+        "oauthGrant?": {
+          "union": [
+            "\"authorization_code\"",
+            "\"client_credentials\""
+          ]
+        },
+        "oauthProvider?": {
+          "union": [
+            "\"custom\"",
+            "\"google\""
+          ]
+        },
         "oauthScopes?": {
           "array": "string"
         },
+        "oauthServer?": "#ApiOAuthServer",
         "pathPrefixes": {
           "array": "string"
         },
@@ -11318,6 +11383,11 @@
             "expectedRevision": "number",
             "itemId": "string",
             "kind": "\"update_agent\"",
+            "listMcpTools?": {
+              "object": {
+                "connectionId": "string"
+              }
+            },
             "patch": "#ManagementAgentPatch",
             "savedKeyCheckPath?": {
               "object": {
@@ -11719,6 +11789,11 @@
                 "expectedRevision": "number",
                 "itemId": "string",
                 "kind": "\"update_agent\"",
+                "listMcpTools?": {
+                  "object": {
+                    "connectionId": "string"
+                  }
+                },
                 "patch": "#ManagementAgentPatch",
                 "savedKeyCheckPath?": {
                   "object": {

@@ -96,11 +96,12 @@ export class ManagedConnectorCatalog {
     return this.capabilitiesByToolName.get(toolName.trim());
   }
 
+  /** The capabilities a connection on this lane gets by default: every one but the opt-in. */
   capabilities(toolkit: string, accessLane: ManagedAccessLane): ManagedCapabilityHeader[] {
     const connector = this.connector(toolkit);
     if (!connector) return [];
     return connector.capabilities.filter(
-      ({ accessLane: lane }) => accessLane === 'write' || lane === 'read',
+      ({ accessLane: lane, optIn }) => !optIn && (accessLane === 'write' || lane === 'read'),
     );
   }
 
@@ -256,7 +257,7 @@ export function intersectManagedResourceConstraints(
 ): ManagedAccountResourceConstraints | undefined {
   const definitions = connector.resources ?? [];
   const account = isRecord(accountConstraints) ? accountConstraints : {};
-  const binding = withoutPageScope(connector, isRecord(bindingConstraints) ? bindingConstraints : {});
+  const binding = withoutReach(connector, isRecord(bindingConstraints) ? bindingConstraints : {});
   const allowedKeys = new Set(definitions.map(({ key }) => key));
   if (
     Object.keys(account).some((key) => !allowedKeys.has(key)) ||
@@ -280,12 +281,13 @@ export function intersectManagedResourceConstraints(
   return effective;
 }
 
-function withoutPageScope(
+/** Only the connector's own reach key leaves, so a key of another kind still refuses every capability. */
+function withoutReach(
   connector: ManagedConnectorHeader,
   constraints: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (!connector.pageScope || !(connector.pageScope.key in constraints)) return constraints;
-  const { [connector.pageScope.key]: _scope, ...rest } = constraints;
+  if (!connector.reach || !(connector.reach in constraints)) return constraints;
+  const { [connector.reach]: _reach, ...rest } = constraints;
   return rest;
 }
 

@@ -104,14 +104,14 @@ test('the Notion page choice is a scope on the effective policy, never an argume
   assert.deepEqual(applyConnectionCapabilityCeiling(NOTION_POLICY, binding()), NOTION_POLICY, 'no choice, no scope');
   const limited = applyConnectionCapabilityCeiling(NOTION_POLICY, binding({ notionPages: [B, C] }));
   assert.equal(limited.kind === 'managed' && limited.resourceConstraints, undefined);
-  assert.deepEqual(limited.kind === 'managed' && limited.pageScope, { allow: new Set([B, C]) });
+  assert.deepEqual(limited.kind === 'managed' && limited.reach, { kind: 'notionPages', allow: new Set([B, C]) });
   assert.deepEqual(
     applyConnectionCapabilityCeiling(NOTION_POLICY, binding({ notionPages: [] })),
-    { ...NOTION_POLICY, pageScope: { allow: new Set() } },
+    { ...NOTION_POLICY, reach: { kind: 'notionPages', allow: new Set() } },
     'an empty choice reaches nothing',
   );
   assert.deepEqual(
     applyConnectionCapabilityCeiling(NOTION_POLICY, binding({ notionPages: [A, 'not a page'] })),
-    { ...NOTION_POLICY, pageScope: { allow: new Set([A]) } },
+    { ...NOTION_POLICY, reach: { kind: 'notionPages', allow: new Set([A]) } },
   );
 });

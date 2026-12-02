@@ -70,7 +70,7 @@ export interface McpScenario extends Base {
   transport: 'streamable-http' | 'sse';
   auth: McpAuth;
   /** What the row inspects beyond the connection itself. */
-  inspect?: 'drift' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated' | 'rotated_in_chat' | 'wrong_header' |
+  inspect?: 'drift' | 'drift_returns' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated' | 'rotated_in_chat' | 'wrong_header' |
     'mounted_schema' | 'pasted' | 'sent_twice' | 'health_after_demotion' | 'scope_step_up';
 }
 
@@ -208,8 +208,14 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'mcp-drift', title: 'MCP, tool list changes from v1 to v2', kind: 'mcp', path: '/mcp/drift', transport: 'streamable-http',
     auth: { kind: 'none' }, inspect: 'drift',
-    expected: { outcome: 'connected', code: 'added_tool_pending', why: 'A re-list shows drift_delta as new and pending, and drift_beta as gone.' },
-    today: { admin: 'partial', slack: 'partial', mcp: 'partial' },
+    expected: { outcome: 'connected', code: 'added_tool_pending', why: 'A re-list shows drift_delta as new and pending, and drift_beta as granted but not listed now.' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'mcp-drift-returns', title: 'MCP, a granted tool the server drops for a while and lists again', kind: 'mcp', path: '/mcp/drift', transport: 'streamable-http',
+    auth: { kind: 'none' }, inspect: 'drift_returns',
+    expected: { outcome: 'connected', code: 'granted_tool_returns', why: 'After a v2 re-list, back on v1, drift_beta works again with no step from a person.' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-url-secret', title: 'MCP, secret in the server URL path', kind: 'mcp', path: `/mcp/url-secret/${GAUNTLET.urlSecret}`, transport: 'streamable-http',
@@ -372,9 +378,9 @@ export const SCENARIOS: Scenario[] = [
     auth: { kind: 'bearer', key }, inspect: 'health_after_demotion',
     expected: {
       outcome: 'connected', code: 'demoted', says: /stopped accepting its saved key/,
-      why: 'Once the health check turns a revoked key off, the person and the agent see why wherever they look: Slack\'s status and the next turn, Admin\'s row, and the management MCP\'s check.',
+      why: 'Once the health check turns a revoked key off, the person and the agent see why wherever they look: Slack\'s status and the next turn, Admin\'s row, and the management MCP\'s check_agent and get_agent.',
     },
-    today: { admin: 'pass', slack: 'pass', mcp: 'partial' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
 
   // A working key replaced in place, from each door.

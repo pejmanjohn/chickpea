@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { canonicalHostPaths, canonicalKeySending, secretKindOf } from '../connections/key-sending.ts';
+import { canonicalOAuthServer, customSignInGrant } from './api-oauth-custom-policy.ts';
 import { canonicalMcpServerUrl } from './mcp-url.ts';
 import type { ApiConnectionConfig, McpConnectionConfig } from './types.ts';
 
@@ -187,7 +188,7 @@ export function connectionAccountCredentialBindingHolds(
 
 type McpDestinationField = 'presetId' | 'url' | 'transport' | 'authMode' | 'oauthScope' | 'credentialHeaderName' | 'keySending';
 type ApiDestinationField = 'presetId' | 'allowedHosts' | 'pathPrefixes' | 'headerName' | 'headerValuePrefix' | 'authMode' |
-  'oauthProvider' | 'oauthScopes' | 'oauthAppType' | 'keySending' | 'hostPaths';
+  'oauthProvider' | 'oauthScopes' | 'oauthAppType' | 'keySending' | 'hostPaths' | 'oauthServer' | 'oauthGrant';
 
 /**
  * The server a key goes to and what kind of secret it is. A key in
@@ -209,7 +210,7 @@ function mcpCredentialDestination(connection: Pick<McpConnectionConfig, McpDesti
   });
 }
 
-/** A connection with `hostPaths` names it too, so a legacy row hashes as it always did. */
+/** `hostPaths`, and a custom sign-in's server and grant, appear only when present, so a legacy row hashes as it did. */
 function apiCredentialDestination(connection: Pick<ApiConnectionConfig, ApiDestinationField>): string {
   const oauth = connection.authMode === 'oauth';
   return JSON.stringify({
@@ -225,9 +226,16 @@ function apiCredentialDestination(connection: Pick<ApiConnectionConfig, ApiDesti
           appType: connection.oauthAppType ?? null,
           headerName: connection.headerName.toLowerCase(),
           headerValuePrefix: connection.headerValuePrefix ?? '',
+          ...customSignInDestination(connection),
         }
       : null,
   });
+}
+
+function customSignInDestination(connection: Pick<ApiConnectionConfig, 'oauthProvider' | 'oauthServer' | 'oauthGrant'>) {
+  return connection.oauthProvider === 'custom'
+    ? { server: canonicalOAuthServer(connection.oauthServer), grant: customSignInGrant(connection) }
+    : {};
 }
 
 /** The policy with its server URL in canonical form, so a row stored raw matches its rewrite. */
@@ -264,6 +272,7 @@ function canonicalApiCredentialPolicy(connection: ApiConnectionConfig): string {
     oauthAppType: connection.oauthAppType ?? null,
     ...(connection.keySending ? { keySending: canonicalKeySending(connection.keySending) } : {}),
     ...(connection.hostPaths ? { hostPaths: canonicalHostPaths(connection.hostPaths) } : {}),
+    ...customSignInDestination(connection),
   });
 }
 

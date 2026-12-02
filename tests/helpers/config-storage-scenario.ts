@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { listWebsiteLogins } from '../../src/browser/logins.ts';
 import { readBrowserSessionUsage } from '../../src/browser/session-lease.ts';
 import type { ConfigStoreLogic } from '../../src/config/store.ts';
@@ -69,7 +71,22 @@ const ACCOUNT_MAPS = 'connection_scenario_maps';
 const ACCOUNT_METRICS = 'connection_scenario_metrics';
 const ACCOUNT_FILES = 'connection_scenario_files';
 const ACCOUNT_AUTOMATIONS = 'connection_scenario_automations';
+const ACCOUNT_LEDGER = 'connection_scenario_ledger';
+const ACCOUNT_SHIPPING = 'connection_scenario_shipping';
+const ACCOUNT_BILLING = 'connection_scenario_billing';
+const ACCOUNT_CRM = 'connection_scenario_crm';
+const SIGN_IN_ATTEMPTS = {
+  ledger: '3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c',
+  shipping: '4d9f3a2b-0c5e-4f8a-9b7d-2e3f4a5b6c7d',
+  billing: '5e0a4b3c-1d6f-4a9b-8c8e-3f4a5b6c7d8e',
+  crm: '6f1b5c4d-2e7a-4b0c-9d9f-4a5b6c7d8e9f',
+} as const;
 const ACCOUNT_NOTES_SHARED = 'connection_scenario_notes_shared';
+const ACCOUNT_SHEETS = 'connection_scenario_sheets';
+/** 1ScenarioBudgetSheet0000000000000000000000Ab */
+const SHEETS_BUDGET_ENTRY = 'gfjwgzlomfzgs32covsgozluknugkzlugaydambqgaydambqgaydambqgaydambqgayecyq';
+/** 1ScenarioWeeklyReport_00000000000000000-Cd */
+const SHEETS_REPORT_ENTRY = 'gfjwgzlomfzgs32xmvsww3dzkjsxa33sorptambqgaydambqgaydambqgaydambninsa';
 
 const MODEL_ROLES: readonly NonChatModelRole[] = ['image', 'coding'];
 
@@ -586,6 +603,48 @@ const CONNECTIONS: readonly AgentOwnedConnectionInput[] = [
       enabled: true,
     },
   },
+  {
+    account: {
+      id: ACCOUNT_SHEETS,
+      workspaceId: WORKSPACE,
+      ownerKind: 'team',
+      createdByMembershipId: OWNER,
+      providerId: 'google',
+      label: 'Google Sheets (team)',
+      policy: {
+        kind: 'managed',
+        adapterId: 'composio',
+        toolkit: 'googlesheets',
+        principalRef: 'principal_scenario',
+        accountRef: 'account_scenario_sheets',
+        allowedCapabilities: ['sheets.values.get', 'sheets.spreadsheets.create'],
+        providerGeneration: 3,
+        providerLineage: 'lineage_scenario',
+      },
+      secretRefId: 'secret_scenario_sheets',
+      lifecycle: 'ready',
+    },
+    // Limited to two spreadsheets: one an Admin chose, one the concierge created.
+    // Each entry is the base32 of a Google file id; the labels name them.
+    binding: {
+      agentId: CONCIERGE,
+      connectionAccountId: ACCOUNT_SHEETS,
+      providerId: 'google',
+      allowedCapabilities: ['sheets.values.get', 'sheets.spreadsheets.create'],
+      resourceConstraints: { googleFiles: [SHEETS_BUDGET_ENTRY, SHEETS_REPORT_ENTRY] },
+      resourceLabels: {
+        googleFiles: {
+          [SHEETS_BUDGET_ENTRY]: {
+            name: 'Scenario Budget', mimeType: 'application/vnd.google-apps.spreadsheet', checkedAt: SCENARIO_NOW - HOUR,
+          },
+          [SHEETS_REPORT_ENTRY]: {
+            name: 'Weekly report', mimeType: 'application/vnd.google-apps.spreadsheet', byAgent: true,
+          },
+        },
+      },
+      enabled: true,
+    },
+  },
   // One account per key shape only keySending or hostPaths describes; each keeps its keys in the v2 slots.
   keyShapeConnection(ACCOUNT_MAPS, 'scenario-maps', 'Maps (query key)', {
     kind: 'api',
@@ -634,6 +693,69 @@ const CONNECTIONS: readonly AgentOwnedConnectionInput[] = [
     discoveredTools: [{ name: 'run_automation' }],
     allowedTools: ['run_automation'],
   }),
+  // Custom sign-ins: one per grant, and one turned off with each reason only they have.
+  keyShapeConnection(ACCOUNT_LEDGER, 'scenario-ledger', 'Ledger (sign-in)', {
+    kind: 'api',
+    allowedHosts: ['api.ledger.example.com'],
+    pathPrefixes: ['/v2/'],
+    headerName: 'Authorization',
+    headerValuePrefix: 'Bearer ',
+    allowedMethods: ['GET', 'POST'],
+    authMode: 'oauth',
+    oauthProvider: 'custom',
+    oauthServer: { issuer: 'https://login.ledger.example.com/', resource: 'https://api.ledger.example.com/' },
+    oauthScopes: ['ledger.read', 'offline_access'],
+    oauthAttemptId: SIGN_IN_ATTEMPTS.ledger,
+  }),
+  keyShapeConnection(ACCOUNT_SHIPPING, 'scenario-shipping', 'Shipping (client credentials)', {
+    kind: 'api',
+    allowedHosts: ['api.shipping.example.com'],
+    pathPrefixes: ['/'],
+    headerName: 'Authorization',
+    headerValuePrefix: 'Bearer ',
+    allowedMethods: ['GET'],
+    authMode: 'oauth',
+    oauthProvider: 'custom',
+    oauthGrant: 'client_credentials',
+    oauthServer: { tokenEndpoint: 'https://auth.shipping-id.example.net/oauth/token', audience: 'https://api.shipping.example.com' },
+    oauthScopes: [],
+    oauthAttemptId: SIGN_IN_ATTEMPTS.shipping,
+  }),
+  keyShapeConnection(ACCOUNT_BILLING, 'scenario-billing', 'Billing (app refused)', {
+    kind: 'api',
+    allowedHosts: ['api.billing.example.com'],
+    pathPrefixes: ['/v1/'],
+    headerName: 'Authorization',
+    headerValuePrefix: 'Bearer ',
+    allowedMethods: ['GET'],
+    authMode: 'oauth',
+    oauthProvider: 'custom',
+    oauthGrant: 'client_credentials',
+    oauthServer: { tokenEndpoint: 'https://api.billing.example.com/oauth2/token' },
+    oauthScopes: ['invoices:read'],
+    oauthAttemptId: SIGN_IN_ATTEMPTS.billing,
+    // The token endpoint answered invalid_client to the saved secret.
+    attention: { code: 'oauth_client_rejected', status: 401, at: 1792083600000 },
+  }, 'needs_attention'),
+  keyShapeConnection(ACCOUNT_CRM, 'scenario-crm', 'CRM (sign-in not renewable)', {
+    kind: 'api',
+    allowedHosts: ['api.crm.example.com'],
+    pathPrefixes: ['/'],
+    headerName: 'Authorization',
+    headerValuePrefix: 'Bearer ',
+    allowedMethods: ['GET', 'PATCH'],
+    authMode: 'oauth',
+    oauthProvider: 'custom',
+    oauthGrant: 'authorization_code',
+    oauthServer: {
+      authorizationEndpoint: 'https://crm.example.com/oauth/authorize',
+      tokenEndpoint: 'https://crm.example.com/oauth/token',
+    },
+    oauthScopes: ['contacts.read', 'contacts.write'],
+    oauthAttemptId: SIGN_IN_ATTEMPTS.crm,
+    // Its sign-in expired and the service had given Chickpea no refresh token.
+    attention: { code: 'sign_in_not_renewable', at: 1792083600000 },
+  }, 'needs_attention'),
 ];
 
 function keyShapeConnection(
@@ -641,6 +763,7 @@ function keyShapeConnection(
   providerId: string,
   label: string,
   policy: ConnectionAccountApiPolicy | ConnectionAccountMcpPolicy,
+  lifecycle: 'ready' | 'needs_attention' = 'ready',
 ): AgentOwnedConnectionInput {
   return {
     account: {
@@ -652,7 +775,7 @@ function keyShapeConnection(
       label,
       policy,
       secretRefId: `secret_${id}`,
-      lifecycle: 'ready',
+      lifecycle,
     },
     binding: {
       agentId: RESEARCHER,
@@ -874,6 +997,81 @@ const CURRENT_SECRET_KEYS = [
   `mcp.${ACCOUNT_DOCS}.account.oauth.tokens`,
   `connector.${ACCOUNT_CALENDAR}.account.oauth.tokens`,
 ];
+
+/**
+ * Each custom sign-in's records under the API lane's keys, shaped as
+ * config/api-oauth-custom.ts reads them: the person's registered app, a token
+ * bundle bound to that app's record and the account's attempt, and a sign-in
+ * in flight. An app the token endpoint refused keeps its client ID and loses
+ * its secret.
+ */
+const CUSTOM_SIGN_IN_RECORDS: ReadonlyArray<readonly [string, string]> = (() => {
+  const key = (account: string, record: string) => `connector.${account}.account.oauth.${record}`;
+  const binding = (raw: string) => createHash('sha256').update(raw).digest('base64url');
+  const ledgerClient = JSON.stringify({
+    kind: 'registered',
+    authorizationServerUrl: 'https://login.ledger.example.com/',
+    callbackUrl: 'https://chickpea.example.com/oauth/api/callback',
+    clientInformation: { client_id: 'ledger-chickpea', client_secret: 'synthetic-ledger-secret', token_endpoint_auth_method: 'client_secret_basic' },
+  });
+  const shippingClient = JSON.stringify({
+    kind: 'registered',
+    tokenEndpointHost: 'auth.shipping-id.example.net',
+    clientInformation: { client_id: 'shipping-m2m', client_secret: 'synthetic-shipping-secret', token_endpoint_auth_method: 'client_secret_post' },
+  });
+  const crmClient = JSON.stringify({
+    kind: 'registered',
+    clientInformation: { client_id: 'crm-chickpea', token_endpoint_auth_method: 'none' },
+  });
+  return [
+    [key(ACCOUNT_LEDGER, 'client'), ledgerClient],
+    [key(ACCOUNT_LEDGER, 'tokens'), JSON.stringify({
+      provider: 'custom',
+      grant: 'authorization_code',
+      clientKind: 'registered',
+      clientBinding: binding(ledgerClient),
+      oauthAttemptId: SIGN_IN_ATTEMPTS.ledger,
+      accessToken: 'synthetic-ledger-access',
+      refreshToken: 'synthetic-ledger-refresh',
+      tokenType: 'Bearer',
+      expiresIn: 3_600,
+      scope: 'ledger.read offline_access',
+      obtainedAt: SCENARIO_NOW - 600_000,
+      issuer: 'https://login.ledger.example.com/',
+      tokenEndpoint: 'https://login.ledger.example.com/oauth/token',
+    })],
+    [key(ACCOUNT_SHIPPING, 'client'), shippingClient],
+    [key(ACCOUNT_SHIPPING, 'tokens'), JSON.stringify({
+      provider: 'custom',
+      grant: 'client_credentials',
+      clientKind: 'registered',
+      clientBinding: binding(shippingClient),
+      oauthAttemptId: SIGN_IN_ATTEMPTS.shipping,
+      accessToken: 'synthetic-shipping-access',
+      tokenType: 'Bearer',
+      expiresIn: 86_400,
+      obtainedAt: SCENARIO_NOW - 600_000,
+      tokenEndpoint: 'https://auth.shipping-id.example.net/oauth/token',
+    })],
+    [key(ACCOUNT_BILLING, 'client'), JSON.stringify({
+      kind: 'registered',
+      clientInformation: { client_id: 'billing-m2m', token_endpoint_auth_method: 'client_secret_basic' },
+    })],
+    [key(ACCOUNT_CRM, 'client'), crmClient],
+    [key(ACCOUNT_CRM, 'pending'), JSON.stringify({
+      provider: 'custom',
+      state: 'synthetic-crm-state',
+      codeVerifier: 'synthetic-crm-verifier',
+      expiresAt: SCENARIO_NOW + 600_000,
+      callbackUrl: 'https://chickpea.example.com/oauth/api/callback',
+      authorizationEndpoint: 'https://crm.example.com/oauth/authorize',
+      tokenEndpoint: 'https://crm.example.com/oauth/token',
+      scopes: ['contacts.read', 'contacts.write'],
+      clientBinding: binding(crmClient),
+      oauthAttemptId: SIGN_IN_ATTEMPTS.crm,
+    })],
+  ];
+})();
 
 const BILLING_LOGIN = `wl_${'5ce4a210'.repeat(4)}`;
 const DESK_LOGIN = `wl_${'d35c0b17'.repeat(4)}`;
@@ -1162,6 +1360,7 @@ export function writeConfigStorageScenario(kit: ConfigStorageKit, db: StateDb): 
   for (const key of [...LEGACY_SECRET_KEYS, ...CURRENT_SECRET_KEYS]) {
     settings.setSetting(key, JSON.stringify({ synthetic: key }));
   }
+  for (const [key, value] of CUSTOM_SIGN_IN_RECORDS) settings.setSetting(key, value);
   writeBrowser(stores);
   // An Owner chose that each new Agent is its own Slack app.
   settings.setSetting('slack.agent_apps.v1', JSON.stringify({ mode: 'own_app', changedBy: 'U0SCENARIOOWN', changedAt: SCENARIO_NOW }));
@@ -1213,6 +1412,7 @@ export async function readConfigStorageScenario(kit: ConfigStorageKit, db: State
     },
     agentSecrets: Object.fromEntries([...LEGACY_SECRET_KEYS, ...CURRENT_SECRET_KEYS].map((key) =>
       [key, settings.getSetting(key) ?? null])),
+    customSignInRecords: Object.fromEntries(CUSTOM_SIGN_IN_RECORDS.map(([key]) => [key, settings.getSetting(key) ?? null])),
     websiteLogins: await listWebsiteLogins({
       getSetting: async (key) => settings.getSetting(key),
       getSettings: async (keys) => settings.getSettings(keys),

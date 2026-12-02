@@ -23,6 +23,7 @@ import { completeMcpOAuthAuthorization, resolveMcpOAuthAccessToken, startMcpOAut
 import { createMcpGuardedFetch, type McpGuardedFetchOptions } from '../../src/config/mcp-url.ts';
 import {
   discoverOpenMcpServer,
+  listManagedMcpTools,
   saveManagedConnectionKey,
   testManagedConnection,
   tryManagedConnection,
@@ -109,6 +110,9 @@ export async function createDoorFixture(suffix: string) {
     }),
     testConnection: (input) => testManagedConnection({
       ...input, failedRenewal: 'report', config, settings, identity: f.identity, createGuardedFetch: workersGuardedFetch, connectionCheck: { cloudflare: true },
+    }),
+    listConnectionTools: (input) => listManagedMcpTools({
+      ...input, config, settings, identity: f.identity, createGuardedFetch: workersGuardedFetch, connectionCheck: { cloudflare: true },
     }),
     inspectConnection: (input) => inspectConnectionUrl(input.url, { ...input, createGuardedFetch: workersGuardedFetch }),
     checkSavedConnectionKey: (input) => checkSavedKey(input, { settings, connectionCheck: { cloudflare: true }, discoverMcp: discoverOnWorkers }),
@@ -282,11 +286,11 @@ export async function createDoorFixture(suffix: string) {
     completeMcpOAuth: completeOAuthOnWorkers,
     resolveMcpOAuthToken: resolveOAuthOnWorkers,
   }));
-  const admin = async (method: 'POST' | 'PUT', path: string, body: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
+  const admin = async (method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
     const response = await adminRoutes.request(`${CHICKPEA_ORIGIN}${path}`, {
       method,
       headers: { 'content-type': 'application/json', origin: CHICKPEA_ORIGIN, 'sec-fetch-site': 'same-origin' },
-      body: JSON.stringify(body),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     return { status: response.status, body: await response.json() as Record<string, unknown> };
   };

@@ -350,11 +350,11 @@ export const FIVE_ZERO_TOOLS = {
     openWorld: true,
     // No card draws it: health is a line of text. A chat that drew the health card before still presses Check again.
     cardCalls: true,
-    run: (deps, args) => checkAgent(deps, args),
+    run: (deps, args, call) => checkAgent(deps, args, call.surface),
   }),
   test_connection: tool({
     title: 'Test a connection',
-    description: 'Test one of an Agent\'s connections once with its saved key or sign-in, by its connectionId from get_agent. An API connection sends one GET to the checkPath its key was last saved with, or to its first path prefix; an MCP server lists its tools. Returns whether it works and, if not, why and what to do next. Changes nothing.',
+    description: 'Test one of an Agent\'s connections once with its saved key or sign-in, by its connectionId from get_agent. An API sends one GET to the checkPath its key was last saved with, or a custom API\'s first path prefix; an MCP server lists its tools; a catalog API with no checkPath is not tested. Returns whether it works and, if not, why and what to do next. Changes nothing.',
     input: schemas.testConnectionInput,
     output: schemas.testConnectionOutput,
     // It reaches the connection's own hosts, which the workspace chose.
@@ -506,7 +506,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   update_connection: tool({
     title: 'Update a connection',
-    description: 'Change a custom connection\'s name, hosts, paths, methods, key header or prefix, server URL, transport, auth, OAuth scope, tools, read marks or guide; a catalog service\'s read marks only. Send get_agent\'s version; it saves at once. New hosts, paths, URL, auth or scope delete the saved key or sign-in; the result links to enter it again. A new header, prefix or transport keeps the key, checked first. Tell the person.',
+    description: 'Change a custom connection: name, hosts, paths, methods, key header or prefix, URL, transport, auth, OAuth scope, tools, addTools, refreshTools, read marks or guide; a catalog service\'s read marks only. Send get_agent\'s version; it saves at once. New hosts, paths, URL, auth or scope delete the saved key or sign-in; the result links to enter it again. A new header, prefix or transport keeps it, checked first. Tell the person.',
     input: schemas.updateConnectionInput,
     output: schemas.changeResultOutput,
     // A new MCP server URL is asked for its tools.
@@ -701,15 +701,20 @@ const FROZEN_OMITS: Readonly<Record<string, readonly string[]>> = {
   keyParts: ['headerName'],
   keyFormat: [],
   hostPaths: ['hosts', 'pathPrefixes'],
+  // A custom sign-in's row names its grant; the header its token goes in would read as a key.
+  oauthGrant: ['headerName', 'oauthIssuer', 'oauthAuthorizationUrl', 'oauthTokenUrl', 'oauthAudience', 'oauthResource', 'oauthClientId'],
 };
 
 function frozenAgent(agent: AgentOutput): Structured {
   return {
     ...agent,
-    connections: agent.connections.map(({ custom, tools, ...connection }) => {
+    connections: agent.connections.map(({ custom, tools, connectionHealth: _health, ...connection }) => {
       const kept = { ...connection } as Structured;
       if (custom) {
-        const { headerValuePrefix: _prefix, oauthScope: _scope, serverReadTools, availableTools: _available, toolsTotal: _total, ...next } = custom;
+        const {
+          headerValuePrefix: _prefix, oauthScope: _scope, serverReadTools, availableTools: _available, toolsTotal: _total,
+          blockedTools: _blocked, unavailableTools: _unavailable, ...next
+        } = custom;
         const frozen: Structured = { ...next };
         for (const [field, untrue] of Object.entries(FROZEN_OMITS)) {
           if (frozen[field] === undefined) continue;
@@ -720,7 +725,7 @@ function frozenAgent(agent: AgentOutput): Structured {
         kept.custom = withPersonReads(frozen, serverReadTools);
       }
       if (tools) {
-        const { serverReadTools, ...frozen } = tools;
+        const { serverReadTools, blockedTools: _blocked, unavailableTools: _unavailable, ...frozen } = tools;
         kept.tools = withPersonReads(frozen, serverReadTools);
       }
       return kept;

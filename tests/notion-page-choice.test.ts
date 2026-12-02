@@ -193,7 +193,7 @@ async function notionWorkspace() {
     if (effective?.policy.kind !== 'managed') throw new Error(`expected ${agentId}'s effective Notion policy`);
     const policy = effective.policy;
     // Without a scope Chickpea asks Notion directly, and Notion refuses what it does not share.
-    const unreachable = (error: unknown) => isRefusal(error) || (!policy.pageScope &&
+    const unreachable = (error: unknown) => isRefusal(error) || (!policy.reach &&
       error instanceof ManagedProviderRequestError && error.code === 'provider_unavailable');
     const reads = await Promise.all(PAGES.map(async (page) => {
       try {
