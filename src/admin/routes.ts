@@ -9587,10 +9587,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
             ...(parsed.output.api.presetId ? { presetId: parsed.output.api.presetId } : {}),
             ...(parsed.output.api.guide ? { guide: parsed.output.api.guide } : {}),
             // A custom sign-in's app is entered on the setup page its Sign in hands off to, which checks at this read.
-            ...(parsed.output.api.oauthProvider === 'custom' && parsed.output.api.oauthServer
+            // This build sets up client credentials only; any other custom sign-in has no server here, which the store refuses.
+            ...(parsed.output.api.oauthProvider === 'custom' && parsed.output.api.oauthServer &&
+                parsed.output.api.oauthGrant === 'client_credentials'
               ? {
                   oauthServer: { ...parsed.output.api.oauthServer },
-                  ...(parsed.output.api.oauthGrant ? { oauthGrant: parsed.output.api.oauthGrant } : {}),
+                  oauthGrant: parsed.output.api.oauthGrant,
                   ...(parsed.output.checkPath !== undefined
                     ? { checkRequest: { method: 'GET' as const, path: parsed.output.checkPath } }
                     : {}),
