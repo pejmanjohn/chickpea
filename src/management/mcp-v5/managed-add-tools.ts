@@ -179,7 +179,8 @@ function refused(
   if (error instanceof ManagedCapabilityChoiceError && error.code === 'admin_only') {
     const writes = asked.filter(({ accessLane }) => accessLane === 'write').map(({ toolName }) => toolName);
     fail('invalid_input', `${writes.join(', ')} ${writes.length === 1 ? 'changes' : 'change'} things in ${connector.label}, and addTools adds only tools that read, so nothing changed.`, {
-      nextStep: 'Tools that change things are chosen on the Agent\'s page in Chickpea Admin: give the person links.admin from get_agent.',
+      nextStep: 'Tools that change things are chosen on the Agent\'s page in Chickpea Admin when the connection was signed in to make changes; ' +
+        'a connection signed in to read only needs a new connection signed in to make changes. Give the person links.admin from get_agent.',
     });
   }
   if (error instanceof ConnectionAccountRevisionConflictError || error instanceof ManagedSignInGroupConflictError ||

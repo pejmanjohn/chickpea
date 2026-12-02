@@ -199,7 +199,8 @@ function addsLogged(t: TestContext): string[] {
   return lines;
 }
 
-const WRITES_IN_ADMIN = 'Tools that change things are chosen on the Agent\'s page in Chickpea Admin: give the person links.admin from get_agent.';
+const WRITES_IN_ADMIN = 'Tools that change things are chosen on the Agent\'s page in Chickpea Admin when the connection was signed in to make changes; ' +
+  'a connection signed in to read only needs a new connection signed in to make changes. Give the person links.admin from get_agent.';
 
 test('addTools grants a managed connection\'s opt-in report on its account and this Agent\'s binding only, and the next run mounts it', async (t) => {
   const { f, call, teamId } = await harness(t, 'add-report');
