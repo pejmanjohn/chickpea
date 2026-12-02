@@ -183,6 +183,7 @@ function googleAdsBudgetChange(
   time: string,
 ): GoogleAdsExaminedChange['event'] {
   const resourceName = googleAdsString(change, 'changeResourceName') ?? '';
+  const operation = googleAdsString(change, 'resourceChangeOperation');
   const mask = googleAdsField(change, 'changedFields');
   const changedFields = googleAdsChangedFields(mask);
   const oldResource = googleAdsRecord(change, 'oldResource');
@@ -193,6 +194,11 @@ function googleAdsBudgetChange(
   if (type === 'CAMPAIGN_BUDGET') {
     const id = /^customers\/\d{1,20}\/campaignBudgets\/(\d{1,20})$/.exec(resourceName)?.[1];
     if (!id) return 'unreadable';
+    if (operation !== 'CREATE' && operation !== 'REMOVE' &&
+        !changedFields.some((field) => field === 'amount_micros' || field === 'total_amount_micros')) {
+      // An edit without a mask in a form the report reads may have changed the amount.
+      return typeof mask === 'string' || Array.isArray(mask) ? 'other' : 'unreadable';
+    }
     const before = googleAdsRecord(oldResource, 'campaignBudget');
     const after = googleAdsRecord(newResource, 'campaignBudget');
     const shared = googleAdsField(after, 'explicitlyShared') ?? googleAdsField(before, 'explicitlyShared');
@@ -230,7 +236,7 @@ function googleAdsBudgetChange(
     eventId,
     time,
     kind: budget ? 'budget_amount' : 'budget_reassignment',
-    ...definedEntries({ operation: googleAdsString(change, 'resourceChangeOperation') }),
+    ...definedEntries({ operation }),
     budget,
     campaign,
     changedFields,

@@ -2480,6 +2480,51 @@ test('Google Ads budget changes never call the window complete when a budget or 
     [[CHANGE_EVENTS[0]], 0, 'v1!|2026-11-20 09:15:00.000001|1763658900000001~0~0']);
 });
 
+test('Google Ads budget changes report a budget whose amount changed, or that was created or removed, and leave out its other edits', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
+  const window = { startDate: '2026-11-20', endDate: '2026-11-30' };
+  const budget = (id: string, time: string, changedFields: string, rest: Partial<Parameters<typeof changeRow>[0]> = {}) =>
+    changeRow({ id, time, budgetId: '777', changedFields, clientType: 'GOOGLE_ADS_WEB_CLIENT', ...rest });
+  const history = [
+    budget('1764061200000000~0~0', '2026-11-25 09:00:00', 'name', {
+      oldResource: { campaignBudget: { name: 'Synthetic budget' } }, newResource: { campaignBudget: { name: 'Synthetic budget 2' } },
+    }),
+    budget('1764061260000000~0~0', '2026-11-25 09:01:00', 'deliveryMethod', {
+      oldResource: { campaignBudget: { deliveryMethod: 'STANDARD' } }, newResource: { campaignBudget: { deliveryMethod: 'ACCELERATED' } },
+    }),
+    budget('1764061320000000~0~0', '2026-11-25 09:02:00', 'totalAmountMicros', {
+      oldResource: { campaignBudget: { totalAmountMicros: '90000000' } }, newResource: { campaignBudget: { totalAmountMicros: '120000000' } },
+    }),
+    budget('1764061380000000~0~0', '2026-11-25 09:03:00', 'name,period', {
+      operation: 'CREATE', newResource: { campaignBudget: { name: 'Synthetic budget 3', period: 'DAILY' } },
+    }),
+    budget('1764061440000000~0~0', '2026-11-25 09:04:00', '', { operation: 'REMOVE' }),
+  ];
+  const result = await googleAdsChangeProvider(history).read(window);
+  assert.deepEqual(result.events, [{
+    eventId: '1764061320000000~0~0', time: '2026-11-25 09:02:00', kind: 'budget_amount', operation: 'UPDATE',
+    budget: { id: '777' }, campaign: null, changedFields: ['total_amount_micros'], actor: { client: 'GOOGLE_ADS_WEB_CLIENT' },
+  }, {
+    eventId: '1764061380000000~0~0', time: '2026-11-25 09:03:00', kind: 'budget_amount', operation: 'CREATE',
+    budget: { id: '777', period: 'DAILY' }, campaign: null, changedFields: ['name', 'period'], actor: { client: 'GOOGLE_ADS_WEB_CLIENT' },
+  }, {
+    eventId: '1764061440000000~0~0', time: '2026-11-25 09:04:00', kind: 'budget_amount', operation: 'REMOVE',
+    budget: { id: '777' }, campaign: null, changedFields: [], actor: { client: 'GOOGLE_ADS_WEB_CLIENT' },
+  }]);
+  assert.deepEqual(
+    [result.coverage.complete, result.coverage.examined, result.coverage.leftOut, result.coverage.unreadable],
+    [true, 5, 2, 0],
+  );
+
+  // A budget edit whose field mask the report cannot read may hide an amount change.
+  for (const changedFields of [{ paths: ['amount_micros'] }, undefined]) {
+    const edit = { ...history[0]!, changeEvent: { ...(history[0]!.changeEvent as object), changedFields } };
+    const unread = await googleAdsChangeProvider([edit]).read(window);
+    assert.deepEqual([unread.events, unread.coverage.complete, unread.coverage.unreadable], [[], false, 1],
+      JSON.stringify(changedFields));
+  }
+});
+
 test('Google Ads budget changes refuse malformed cursors, closed windows, and other customers before dispatch', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
   const { queries, read } = googleAdsChangeProvider(CHANGE_HISTORY);
