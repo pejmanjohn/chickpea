@@ -86,7 +86,6 @@ const LAZY_MODULES: Record<string, string> = {
   'src/management/mcp-v5/test-runs.ts': "a practice tool's first call (management/mcp-v5/tools.ts)",
   'src/management/mcp-v5/schedule-preview.ts': "preview_schedule's first call (management/mcp-v5/tools.ts)",
   'src/management/mcp-v5/schedule-preview-schemas.ts': 'the management MCP server (management/mcp-v5/tools.ts, from management/mcp.ts)',
-  'src/management/practice-question.ts': "a practice tool's or preview_schedule's first call (management/mcp-v5/test-runs.ts, schedule-preview.ts)",
   'src/management/mcp-v5/setup-reason.ts': 'get_setup_status reading a failed setup (management/mcp-v5/reads.ts)',
   'src/browser/approval.ts': "browser_open's or browser_act's first call (browser/tools.ts)",
   'src/slack/turn-plan-reads.ts': "a thread runner's first turn (slack/thread-runner.ts)",

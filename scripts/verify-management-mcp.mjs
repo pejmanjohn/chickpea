@@ -37,6 +37,7 @@ const MANAGEMENT_MCP_TOOL_NAMES = [
   'practice_agent',
   'get_practice_run',
   'list_practice_runs',
+  'preview_schedule',
   'show_test_report',
   'explain_agent',
   'check_agent',

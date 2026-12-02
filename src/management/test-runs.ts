@@ -5,6 +5,8 @@
  * instance. Only the installation's state store writes it; the lifecycle
  * (state/test-run-lifecycle.ts) owns every step that addresses the instance.
  */
+import { createHash } from 'node:crypto';
+
 import { addColumnIfMissing } from '../state/schema-links.ts';
 import type { StateDb } from '../state/state-db.ts';
 import type { UsageStoreLogic } from '../usage/store.ts';
@@ -51,6 +53,15 @@ const SETTLED = "status NOT IN ('admitted', 'running')";
 const LIVE = "status IN ('admitted', 'running')";
 /** When a run's hour starts: its settlement, or for a row from before practice runs, its admission. */
 const HOUR_FROM = 'COALESCE(settled_at, created_at)';
+
+/**
+ * The question's digest, so a key or a repeat can match an ask after the
+ * question itself is gone. Salted with the installation's organization; it is
+ * erased with the question.
+ */
+export function practiceQuestionDigest(organizationId: string, question: string): string {
+  return createHash('sha256').update(`chickpea-practice-question:v1:${organizationId}:${question}`).digest('hex');
+}
 
 /** The table, created with the management store's schema. */
 export function installTestRunSchema(db: StateDb): void {

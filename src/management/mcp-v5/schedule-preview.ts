@@ -6,6 +6,8 @@
  * run, delivery claim, change key, memory or List is written, and nothing is
  * posted. Loaded at a call.
  */
+import { createHash } from 'node:crypto';
+
 import type { z } from 'zod';
 
 import { practiceReply } from '../../agents/practice-steps.ts';
@@ -22,7 +24,6 @@ import { routineReportDate, routineReportDay } from '../../routines/report-date.
 import { resolveRoutineRuntimeAccess, RoutineRuntimeError, type RoutineRuntimeAccess } from '../../routines/runtime.ts';
 import type { RoutineDefinition, RoutineRun, RoutineStore } from '../../routines/types.ts';
 import { TestRunUsageRecorder } from '../../usage/test-run-usage.ts';
-import { schedulePreviewDigest } from '../practice-question.ts';
 import type { TestRunResult, TestRunView } from '../test-run-types.ts';
 import { readAgentInCallerDm, resolveAgentModel, type AgentAdmissionReading } from './agent-run.ts';
 import { modelChecks } from './check.ts';
@@ -102,7 +103,7 @@ export async function previewSchedule(
   const routine = await schedules.getRoutine(schedule.id) ??
     fail('not_found', 'That schedule is gone, or you can\'t see it.', { nextStep: 'Call list_schedules for the current scheduleIds.' });
   const who = { organizationId: actor.organizationId, actorMembershipId: actor.membershipId };
-  const asked = { agentId: agent.id, practiceId: null, questionDigest: schedulePreviewDigest(actor.organizationId, routine.id, routine.version) };
+  const asked = { agentId: agent.id, practiceId: null, questionDigest: previewDigest(actor.organizationId, routine) };
   const idempotencyKey = input.idempotencyKey ?? `minted_${token(20)}`;
   const shown = async (view: TestRunView) =>
     previewOutput(await settle(store, { ...who, runToken: view.runToken }, view, timing, until), {
@@ -216,6 +217,15 @@ export async function previewSchedule(
   return started.kind === 'repeat'
     ? previewOutput(started.run, { scheduleId: schedule.id, idempotencyKey, agentName: agent.name, routine, schedules })
     : shown(started.run);
+}
+
+/**
+ * One ask per schedule version: a second preview while one is going, or
+ * moments after it answered, reads that one, and an edit to the schedule
+ * asks anew. Salted apart from every practice question's digest.
+ */
+function previewDigest(organizationId: string, routine: RoutineDefinition): string {
+  return createHash('sha256').update(`chickpea-schedule-preview:v1:${organizationId}:${routine.id}:${routine.version}`).digest('hex');
 }
 
 /** A member's name as the workspace knows it, which a member's snapshot leaves out of its team. */

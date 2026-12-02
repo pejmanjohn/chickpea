@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { deriveRuntimePlanInstanceId, parseRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
-import { practiceQuestionDigest } from '../src/management/practice-question.ts';
-import { TEST_RUN_WAKE_MS } from '../src/management/test-runs.ts';
+import { practiceQuestionDigest, TEST_RUN_WAKE_MS } from '../src/management/test-runs.ts';
 import {
   TEST_RUN_ABORT_AFTER_MS,
   TEST_RUN_DEADLINE_MS,

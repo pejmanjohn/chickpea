@@ -9,7 +9,7 @@ import { installationOwnershipOf } from '../../src/config/installation-scope.ts'
 import type { PlatformEnv } from '../../src/config/state-backend.ts';
 import type { ResolvedAssignment } from '../../src/config/types.ts';
 import type { TestRunStartRequest } from '../../src/management/test-run-types.ts';
-import { practiceQuestionDigest } from '../../src/management/practice-question.ts';
+import { practiceQuestionDigest } from '../../src/management/test-runs.ts';
 import {
   TestRunLifecycle,
   type TestRunDispatch,
