@@ -9535,6 +9535,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           url: policy.url,
           transport: policy.transport,
           headers: credential !== undefined && header ? { [header]: (policy.credentialValuePrefix ?? '') + credential } : {},
+          grantedTools: policy.allowedTools,
         }, { ...options.connectionCheck, discoverMcp });
         if (listed.kind !== 'ok') {
           return c.json({ error: 'mcp_unavailable', message: listed.reason.summary, reason: listed.reason.code }, 422);
@@ -9890,10 +9891,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (account.policy.kind !== 'mcp' || (account.policy.presetId && !isMcpToolReviewRequired(account.policy)) || account.lifecycle !== 'ready') {
         return c.json({ error: 'connection_not_ready' }, 409);
       }
-      const discovered = new Set(account.policy.discoveredTools.map((tool) => tool.name));
+      // A granted tool the server doesn't list now stays choosable: keeping it never widens the grant.
+      const offered = new Set([...account.policy.discoveredTools.map((tool) => tool.name), ...account.policy.allowedTools]);
       const ceiling = binding?.allowedCapabilities ?? [];
       const allowedTools = [...new Set(parsed.output.allowedTools)];
-      if (allowedTools.some((tool) => !discovered.has(tool) || (ceiling.length > 0 && !ceiling.includes(tool)))) {
+      if (allowedTools.some((tool) => !offered.has(tool) || (ceiling.length > 0 && !ceiling.includes(tool)))) {
         return c.json({ error: 'invalid_tool_selection' }, 400);
       }
       if (parsed.output.toolPolicies && Object.keys(parsed.output.toolPolicies).some((tool) => !allowedTools.includes(tool))) {
@@ -12741,6 +12743,7 @@ async function verifyAndStoreMcpOAuthConnection(
       transport: connection.transport,
       headers,
       authorizeRequest,
+      grantedTools: connection.allowedTools,
     });
     let identity: McpConnectionIdentity | undefined;
     try {
@@ -12828,9 +12831,13 @@ async function replaceVerifiedMcpConnection(
     }
     const policy = account.policy;
     const discoveredTools = result.discovery.tools;
+    // Outside review mode a custom server keeps its grant when it was listed before, as allowedToolsAfterMcpDiscovery
+    // does, but a first sign-in here grants nothing until the person chooses: that function would grant every tool.
     const allowedTools = policy.presetId
       ? allowedToolsAfterMcpDiscovery(policy, discoveredTools)
-      : discoveredTools.map((tool) => tool.name).filter((name) => policy.allowedTools.includes(name));
+      : policy.toolsListed && !isMcpToolReviewRequired(policy)
+        ? [...policy.allowedTools]
+        : discoveredTools.map((tool) => tool.name).filter((name) => policy.allowedTools.includes(name));
     await configStore.putConnectionAccount({
       ...account,
       lifecycle: 'ready',

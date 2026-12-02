@@ -398,6 +398,40 @@ test('on the frozen surface a header change still deletes the saved key, as its 
   assert.equal((await h.account(working.id)).lifecycle, 'pending');
 });
 
+// Defect caught: a tool choice refused for naming a tool the connection already grants, after its server stopped
+// listing it, so ChatGPT's frozen update_connection could no longer add one tool beside the grant.
+test('on the frozen surface a tool choice keeps a granted tool the server no longer lists, asking the server nothing', async (t) => {
+  const h = await harness(t, 'frozen-grant');
+  const frozen = h.as(FROZEN_MCP_SURFACE);
+  const pending = await h.connect('drift', {
+    kind: 'mcp', url: 'https://mcp.drift.example/mcp', transport: 'streamable-http', authMode: 'none', headerNames: [],
+    discoveredTools: [{ name: 'drift_alpha' }, { name: 'drift_delta' }], allowedTools: ['drift_alpha', 'drift_beta'],
+  });
+  await h.f.config.putConnectionAccount({
+    ...pending, lifecycle: 'ready',
+    policy: { ...pending.policy, toolsListed: { at: 1_800_000_000_000, total: 2 } } as ConnectionAccountMcpPolicy,
+  }, pending.revision);
+  const choose = (allowedTools: string[], idempotencyKey: string) => withConnectionNetwork(() => {
+    throw new Error('no request is made');
+  }, async (requests) => {
+    const result = await frozen('update_connection', {
+      agentId: AGENT, connectionId: 'drift', version: await h.version(frozen), changes: { allowedTools }, idempotencyKey,
+    });
+    assert.deepEqual(requests, [], 'the server is not asked');
+    return result;
+  });
+
+  const kept = structured(await choose(['drift_alpha', 'drift_beta', 'drift_delta'], 'keep'));
+  assert.equal(kept.status, 'done', JSON.stringify(kept));
+  const account = await h.account(pending.id);
+  assert.deepEqual(account.policy.kind === 'mcp' && account.policy.allowedTools, ['drift_alpha', 'drift_beta', 'drift_delta']);
+
+  const refused = await choose(['drift_alpha', 'drift_gamma'], 'unknown');
+  assert.equal(refused.isError, true);
+  assert.match(JSON.stringify(refused.structuredContent), /drift does not offer drift_gamma\. Its tools are: drift_alpha, drift_delta\./,
+    'a tool neither listed nor granted is still refused, naming what the server lists');
+});
+
 /** An MCP server that lists its tools for a request carrying `header: value`, and answers 401 otherwise. */
 function trackerServer(header: string, value: string) {
   return async (input: McpConnectInput): Promise<McpDiscoveryResult> => {

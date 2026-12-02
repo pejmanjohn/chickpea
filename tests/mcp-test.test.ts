@@ -219,6 +219,21 @@ test('a 70-tool server listed 32 to a page: discovery keeps 64, counts 64, notes
   assert.deepEqual(cursors, [undefined, 'second']);
 });
 
+// Defect caught: a granted tool past the 64th on a large server dropped from the stored tools, so Admin called a working tool unlisted.
+test('a 70-tool server with a granted tool at 68 keeps it among the 64 stored, in server order', async () => {
+  const names = Array.from({ length: 70 }, (_, index) => `tool_${String(index).padStart(2, '0')}`);
+  const fetch = pagedProtocolFetch({ '': { tools: names.map((name) => protocolTool(name)) } });
+
+  const result = await discoverMcpTools({ ...baseInput, grantedTools: ['tool_03', 'tool_68'] }, undefined, () => fetch);
+
+  assert.equal(result.tools.length, MAX_MCP_TOOLS);
+  assert.deepEqual(result.tools.map((entry) => entry.name), [...names.slice(0, 63), 'tool_68']);
+  assert.equal(result.total, 70);
+  assert.equal(result.more, undefined);
+  const ungranted = await discoverMcpTools(baseInput, undefined, () => pagedProtocolFetch({ '': { tools: names.map((name) => protocolTool(name)) } }));
+  assert.deepEqual(ungranted.tools.map((entry) => entry.name), names.slice(0, 64), 'with no grant, the first 64 as before');
+});
+
 test('generic protocol discovery stops at the tool cap and does not scan later pages', async () => {
   const cursors: Array<string | undefined> = [];
   const fetch = pagedProtocolFetch({

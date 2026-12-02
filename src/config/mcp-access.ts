@@ -4,7 +4,7 @@ import type { McpConnectionConfig } from './types.ts';
 
 type ReviewPolicy = { presetId?: string | undefined; toolAccessMode?: 'auto' | 'review' | undefined; url?: string | undefined };
 
-type DiscoveryPolicy = Pick<McpConnectionConfig, 'allowedTools' | 'discoveredTools'> &
+type DiscoveryPolicy = Pick<McpConnectionConfig, 'allowedTools' | 'discoveredTools' | 'toolsListed'> &
   ReviewPolicy;
 
 export function isMcpToolReviewRequired(connection: ReviewPolicy): boolean {
@@ -12,8 +12,18 @@ export function isMcpToolReviewRequired(connection: ReviewPolicy): boolean {
 }
 
 /**
- * Rediscovery can narrow a reviewed grant, but cannot create or broaden one.
- * A reviewed tool whose schema changed is dropped, except on Meta, whose
+ * The grant after a listing writer stores a fresh listing.
+ *
+ * Outside review mode a listing never narrows a grant on the server that was
+ * listed before (`toolsListed` is present, and every destination change
+ * clears it): a tool the server stops listing stays granted and works again
+ * when the server lists it again. A new destination, or a row no listing has
+ * recorded, keeps only the granted tools the server lists, since a name on
+ * another server is another tool. Only a connection with no tools listed and
+ * none granted takes every tool the server offers.
+ *
+ * Review mode can narrow a grant, but cannot create or broaden one. A
+ * reviewed tool whose schema changed is dropped, except on Meta, whose
  * reviewed contract says what each tool may send: a Meta tool stays while the
  * contract still admits it with the same account field.
  */
@@ -22,7 +32,12 @@ export function allowedToolsAfterMcpDiscovery(
   discoveredTools: McpConnectionConfig['discoveredTools'],
 ): string[] {
   const review = isMcpToolReviewRequired(connection);
-  if (!review && connection.discoveredTools.length === 0) return discoveredTools.map((tool) => tool.name);
+  if (!review) {
+    if (connection.discoveredTools.length === 0 && connection.allowedTools.length === 0) {
+      return discoveredTools.map((tool) => tool.name);
+    }
+    if (connection.toolsListed) return [...connection.allowedTools];
+  }
   const allowed = new Set(connection.allowedTools);
   const metaAds = isMetaAdsMcpConnection(connection);
   const keptThroughChange: string[] = [];

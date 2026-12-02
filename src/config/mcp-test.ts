@@ -91,6 +91,8 @@ export interface McpConnectInput {
   callTimeoutMs?: number;
   /** Live authorization fence run before every transport request. */
   authorizeRequest?: () => Promise<void>;
+  /** The tools the connection grants, which a listing keeps wherever they appear in the pages it reads. */
+  grantedTools?: readonly string[];
 }
 
 export type McpConnector = (
@@ -104,9 +106,11 @@ const connectWithFlueV2: McpConnector = (name, definition) =>
   createMcpConnection({ name, ...definition });
 
 /**
- * Connect + list tools + close. Generic servers retain their first
- * `MAX_MCP_TOOLS` tools; the rest of the page discovery stops in is counted
- * in `total`, and a cursor left over sets `more`.
+ * Connect + list tools + close. Generic servers retain the tools
+ * `mapMcpListing` keeps: every granted tool in the pages read, then the
+ * others up to `MAX_MCP_TOOLS`. Discovery stops paging once it has read that
+ * many usable tools; the rest of the page it stops in is counted in `total`,
+ * and a cursor left over sets `more`.
  * Meta Ads scans a separately bounded complete catalog and retains only the
  * reviewed reporting tools, including schema-incompatible entries that the UI
  * must explain. Throws classifiable errors; callers map via classify/safeText.
@@ -122,7 +126,7 @@ export async function discoverMcpTools(
   if (!connect) return discoverProtocolTools(input, createGuardedFetch);
   const connection = await connectMcp(input, connect);
   try {
-    return mapTools(input.id, connection.tools, isMetaAdsMcpConnection({ url: input.url }));
+    return mapTools(input.id, connection.tools, isMetaAdsMcpConnection({ url: input.url }), input.grantedTools);
   } finally {
     await connection.close().catch(() => undefined);
   }
@@ -170,13 +174,11 @@ async function discoverProtocolTools(
       (error) => controller.abort(error),
     );
     stage = 'list';
-    const tools: McpConnectionToolInfo[] = [];
+    const listed: ListedMcpTool[] = [];
     const cursors = new Set<string>();
     const metaAds = isMetaAdsMcpConnection({ url: validated.url });
-    const reviewedNames = new Set<string>();
-    let rawToolCount = 0;
+    let usable = 0;
     let pageCount = 0;
-    let total = 0;
     let cursor: string | undefined;
     const listTools = async (): Promise<void> => {
       do {
@@ -184,45 +186,18 @@ async function discoverProtocolTools(
         const page = await client.listTools(cursor ? { cursor } : {}, {
           timeout: input.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
         });
-        rawToolCount += page.tools.length;
-        if (metaAds && rawToolCount > MAX_META_DISCOVERY_RAW_TOOLS) {
+        listed.push(...page.tools);
+        if (metaAds && listed.length > MAX_META_DISCOVERY_RAW_TOOLS) {
           throw new Error('Meta Ads MCP discovery exceeded the raw tool limit.');
         }
-        for (const tool of page.tools) {
-          if (metaAds && isReviewedMetaAdsTool(tool.name)) {
-            if (reviewedNames.has(tool.name)) {
-              throw new Error(`Meta Ads MCP discovery returned duplicate reviewed tool ${tool.name}.`);
-            }
-            reviewedNames.add(tool.name);
-          }
-          if (metaAds && !isReviewedMetaAdsTool(tool.name)) continue;
-          if (tool.execution?.taskSupport === 'required') continue;
-          if (!supportedToolName(tool.name)) continue;
-          total += 1;
-          // Past the cap, the rest of this page is counted, not kept.
-          if (!metaAds && tools.length >= MAX_MCP_TOOLS) continue;
-          const description = truncate(tool.description, DESCRIPTION_MAX);
-          const title = truncate(tool.title ?? tool.annotations?.title, 160);
-          const inputSchema = projectMcpToolInputSchema(
-            tool.inputSchema,
-            metaAds ? tool.name : undefined,
-          );
-          tools.push({
-            name: tool.name,
-            ...(title ? { title } : {}),
-            ...(description ? { description } : {}),
-            ...(typeof tool.annotations?.readOnlyHint === 'boolean'
-              ? { readOnlyHint: tool.annotations.readOnlyHint } : {}),
-            inputSchema,
-          });
-        }
+        usable += page.tools.filter((tool) => usableListedTool(tool, metaAds)).length;
         cursor = page.nextCursor;
         if (cursor && cursors.has(cursor)) throw new Error('MCP discovery repeated a cursor.');
         if (cursor) cursors.add(cursor);
         if (metaAds && cursor && pageCount >= MAX_META_DISCOVERY_PAGES) {
           throw new Error('Meta Ads MCP discovery exceeded the page limit.');
         }
-      } while (cursor && (metaAds || tools.length < MAX_MCP_TOOLS));
+      } while (cursor && (metaAds || usable < MAX_MCP_TOOLS));
     };
     if (metaAds) {
       await raceDeadline(
@@ -234,8 +209,9 @@ async function discoverProtocolTools(
     } else {
       await listTools();
     }
+    const mapped = mapMcpListing(listed, { url: validated.url, ...(input.grantedTools ? { grantedTools: input.grantedTools } : {}) });
     // Meta Ads pages to its end, so only a generic server stops with a cursor left.
-    return { tools, total, ...(cursor ? { more: true as const } : {}) };
+    return { ...mapped, ...(cursor ? { more: true as const } : {}) };
   } catch (error) {
     noteMcpDiscoveryEvidence(error, { stage, ...(failedAnswer ? { answer: failedAnswer } : {}) });
     throw error;
@@ -306,28 +282,81 @@ function raceDeadline<T>(
   });
 }
 
-function mapTools(id: string, tools: ToolDefinition[], metaAds = false): McpDiscoveryResult {
+/** A tool as a page of an MCP server's tools/list result gives it. */
+export interface ListedMcpTool {
+  name: string;
+  title?: string | undefined;
+  description?: string | undefined;
+  inputSchema?: unknown;
+  annotations?: { title?: string | undefined; readOnlyHint?: boolean | undefined } | undefined;
+  execution?: { taskSupport?: string | undefined } | undefined;
+}
+
+/**
+ * What a listing writer stores from the tools/list pages it read, in server
+ * order: every tool the connection grants, wherever it appears in them, then
+ * the others until `MAX_MCP_TOOLS`. `total` counts every usable tool in the
+ * pages read. Meta Ads keeps every reviewed tool and refuses a reviewed name
+ * listed twice.
+ */
+export function mapMcpListing(
+  listed: readonly ListedMcpTool[],
+  options: { url: string; grantedTools?: readonly string[] },
+): Omit<McpDiscoveryResult, 'more'> {
+  const metaAds = isMetaAdsMcpConnection({ url: options.url });
+  if (metaAds) refuseDuplicateReviewedTools(listed.map(({ name }) => name));
+  const usable = listed.filter((tool) => usableListedTool(tool, metaAds));
+  const omitted = listed.filter(({ name }) => name.length > NAME_MAX).length;
+  if (omitted > 0) console.warn(`MCP discovery omitted ${omitted} tool(s) whose identifier exceeds the supported length.`);
+  const kept = metaAds ? usable : keptGrantedFirst(usable, options.grantedTools);
+  return {
+    tools: kept.map((tool) => {
+      const description = truncate(tool.description, DESCRIPTION_MAX);
+      const title = truncate(tool.title ?? tool.annotations?.title, 160);
+      return {
+        name: tool.name,
+        ...(title ? { title } : {}),
+        ...(description ? { description } : {}),
+        ...(typeof tool.annotations?.readOnlyHint === 'boolean'
+          ? { readOnlyHint: tool.annotations.readOnlyHint } : {}),
+        inputSchema: projectMcpToolInputSchema(tool.inputSchema, metaAds ? tool.name : undefined),
+      };
+    }),
+    total: usable.length,
+  };
+}
+
+/** A tool a listing can store: a reviewed one for Meta Ads, callable without tasks, with a name Chickpea accepts. */
+function usableListedTool(tool: ListedMcpTool, metaAds: boolean): boolean {
+  return (!metaAds || isReviewedMetaAdsTool(tool.name)) &&
+    tool.execution?.taskSupport !== 'required' && tool.name.length <= NAME_MAX;
+}
+
+/** Every granted tool, then the others in server order until `MAX_MCP_TOOLS`. */
+function keptGrantedFirst<Tool extends { name: string }>(usable: readonly Tool[], grantedTools: readonly string[] = []): Tool[] {
+  const granted = new Set(grantedTools);
+  let room = MAX_MCP_TOOLS - usable.filter(({ name }) => granted.has(name)).length;
+  return usable.filter(({ name }) => granted.has(name) || room-- > 0);
+}
+
+function refuseDuplicateReviewedTools(names: readonly string[]): void {
+  const reviewed = new Set<string>();
+  for (const name of names) {
+    if (!isReviewedMetaAdsTool(name)) continue;
+    if (reviewed.has(name)) throw new Error(`Meta Ads MCP discovery returned duplicate reviewed tool ${name}.`);
+    reviewed.add(name);
+  }
+}
+
+function mapTools(id: string, tools: ToolDefinition[], metaAds = false, grantedTools?: readonly string[]): McpDiscoveryResult {
   if (metaAds && tools.length > MAX_META_DISCOVERY_RAW_TOOLS) {
     throw new Error('Meta Ads MCP discovery exceeded the raw tool limit.');
   }
-  const mapped: McpConnectionToolInfo[] = [];
-  const reviewedNames = new Set<string>();
-  let total = 0;
-  for (const raw of tools) {
-    const name = stripPrefix(id, raw.name);
-    if (metaAds) {
-      if (!isReviewedMetaAdsTool(name)) continue;
-      if (reviewedNames.has(name)) {
-        throw new Error(`Meta Ads MCP discovery returned duplicate reviewed tool ${name}.`);
-      }
-      reviewedNames.add(name);
-    }
-    if (!supportedToolName(name)) continue;
-    total += 1;
-    if (!metaAds && mapped.length >= MAX_MCP_TOOLS) continue;
-    mapped.push(toDiscovered(id, raw));
-  }
-  return { tools: mapped, total };
+  const named = tools.map((raw) => ({ name: stripPrefix(id, raw.name), raw }));
+  if (metaAds) refuseDuplicateReviewedTools(named.map(({ name }) => name));
+  const usable = named.filter(({ name }) => usableListedTool({ name }, metaAds));
+  const kept = metaAds ? usable : keptGrantedFirst(usable, grantedTools);
+  return { tools: kept.map(({ raw }) => toDiscovered(id, raw)), total: usable.length };
 }
 
 function toDiscovered(id: string, raw: ToolDefinition): McpConnectionToolInfo {
@@ -634,12 +663,6 @@ function boundedCanonicalSchema(value: unknown): { value: string; truncated: boo
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function supportedToolName(name: string): boolean {
-  if (name.length <= NAME_MAX) return true;
-  console.warn('MCP discovery omitted a tool whose identifier exceeds the supported length.');
-  return false;
 }
 
 /**
