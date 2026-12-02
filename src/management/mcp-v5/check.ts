@@ -5,10 +5,15 @@ import { browserCapabilityForTurn } from '../../browser/capability.ts';
 import { getGithubConnection, type GithubConnection } from '../../config/github-app.ts';
 import { MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
 import { isProviderKeyId, PROVIDER_DISPLAY_NAMES } from '../../config/provider-key-ids.ts';
+import type { ConnectionAccount, ConnectionAttentionCode } from '../../config/types.ts';
 import type { ConnectionCheckOutcome } from '../../connections/connection-check.ts';
 import type { ConnectionReason } from '../../connections/connection-reason.ts';
+import { attentionOf, connectionReason } from '../../connections/health-view.ts';
+import type { OrganizationRole } from '../../identity/types.ts';
 import { ADMIN_PATH, adminOrigin, adminSettingsLinks, adminTeamLinks } from '../admin-links.ts';
-import { ManagementError } from '../types.ts';
+import { agentConnections } from '../agent-connections.ts';
+import { connectionWorkspaceIds, visibleConnectionAccountsOf } from '../service.ts';
+import { ManagementError, type ManagementActorContext, type ManagementWorkspaceSnapshot } from '../types.ts';
 import {
   readAgentRun,
   readingView,
@@ -16,24 +21,31 @@ import {
   seesChannel,
   type AgentAdmissionReading,
   type AgentRunReading,
+  type AgentRunStores,
 } from './agent-run.ts';
 import { fail, type McpErrorFix } from './conventions.ts';
 import {
   agentAvatar,
+  connectionLabels,
   connectionRows,
   NOT_IN_SLACK,
   notInSlack,
   presenceProblem,
   repositoryProblems,
   requireAgent,
+  scheduleHold,
   type FiveZeroDeps,
 } from './reads.ts';
 import type * as schemas from './schemas.ts';
+import type { McpSurface } from './surface.ts';
 
 type Output = z.infer<typeof schemas.checkAgentOutput>;
 type Check = Output['checks'][number];
 type TestOutput = z.infer<typeof schemas.testConnectionOutput>;
-type ConnectionStatus = ReturnType<typeof connectionRows>[number]['status'];
+type ConnectionRow = ReturnType<typeof connectionRows>[number];
+type ConnectionStatus = ConnectionRow['status'];
+type ConnectionHealth = NonNullable<ConnectionRow['connectionHealth']>;
+type SnapshotConnection = NonNullable<ManagementWorkspaceSnapshot['agents'][number]['connections']>[number];
 
 /**
  * Every part of one Agent, checked the way Admin would, with a fix the
@@ -45,10 +57,11 @@ type ConnectionStatus = ReturnType<typeof connectionRows>[number]['status'];
 export async function checkAgent(
   deps: FiveZeroDeps,
   input: z.infer<typeof schemas.checkAgentInput>,
+  surface: McpSurface = 'next',
 ): Promise<Output> {
   const reading = await readAgentRun(deps, input);
   const groups = await Promise.all([
-    connectionChecks(deps, reading),
+    connectionChecks(deps, reading, surface),
     modelChecks(deps, reading),
     slackChecks(deps, reading),
     channelChecks(deps, reading),
@@ -68,7 +81,7 @@ export async function checkAgent(
   };
 }
 
-export function agentAdminFix(deps: FiveZeroDeps, reading: Pick<AgentAdmissionReading, 'agent'>, label: string): McpErrorFix | undefined {
+export function agentAdminFix(deps: FiveZeroDeps, reading: { agent: { id: string } }, label: string): McpErrorFix | undefined {
   const origin = adminOrigin(deps.baseUrl);
   return origin ? { label, url: `${origin}${ADMIN_PATH}/agents/${encodeURIComponent(reading.agent.id)}` } : undefined;
 }
@@ -93,8 +106,210 @@ function withFix(check: Omit<Check, 'fix'>, fix: McpErrorFix | undefined): Check
 }
 
 /** A connection's reconnect link, through the 5.0 tool that hands it out. */
-function reconnectFix(reading: AgentRunReading, label: string, connectionId: string): McpErrorFix {
-  return { label, tool: 'reconnect_service', arguments: { agentId: reading.agent.id, connectionId } };
+function reconnectFix(agentId: string, label: string, connectionId: string): McpErrorFix {
+  return { label, tool: 'reconnect_service', arguments: { agentId, connectionId } };
+}
+
+/**
+ * The fix for a connection that is off or waiting, as check_agent and
+ * get_agent give it: reconnect_service's link when the caller may manage the
+ * connection, else the Agent's page in Admin. A member's snapshot shows only
+ * their own personal accounts; team ones are an Owner's or Admin's to rekey.
+ */
+function connectionFix(
+  deps: FiveZeroDeps,
+  agentId: string,
+  role: OrganizationRole,
+  row: Pick<ConnectionRow, 'connectionId' | 'name' | 'status'>,
+  account: SnapshotConnection | undefined,
+): McpErrorFix | undefined {
+  const reconnect = account?.reconnect && reconnectFix(agentId, `Reconnect ${account.label}`, row.connectionId);
+  if (row.status === 'needs_attention') return reconnect || agentAdminFix(deps, { agent: { id: agentId } }, 'Reconnect it in Admin');
+  if (row.status !== 'waiting_for_setup') return undefined;
+  // A key or sign-in left unfinished gets reconnect_service's link, as a connection just added does.
+  const mayReplaceKey = account !== undefined && (role !== 'member' || account.ownerKind === 'member');
+  return reconnect || (mayReplaceKey ? reconnectFix(agentId, `Finish setting up ${row.name}`, row.connectionId)
+    : agentAdminFix(deps, { agent: { id: agentId } }, 'Finish its setup in Admin'));
+}
+
+/** What Chickpea stored about one Agent's connections, as the caller may see them. */
+interface HealthRecords {
+  /** Each stored account, by the connectionId its row has and by its own id. */
+  accounts: ReadonlyMap<string, ConnectionAccount>;
+  /** How many of the Agent's schedules each account holds paused, by account id. */
+  paused: ReadonlyMap<string, number>;
+}
+
+const NO_RECORDS: HealthRecords = { accounts: new Map(), paused: new Map() };
+
+async function readHealthRecords(
+  stores: Pick<AgentRunStores, 'config' | 'identity'>,
+  actor: AgentRunReading['actor'],
+  agentId: string,
+): Promise<HealthRecords> {
+  const workspaceIds = connectionWorkspaceIds(actor, await stores.identity.getOrganization());
+  const [accounts, bindings, references] = await Promise.all([
+    Promise.all(workspaceIds.map((id) => stores.config.listConnectionAccounts(id))).then((groups) => groups.flat()),
+    stores.config.listAgentConnectionBindings(agentId),
+    stores.config.listAgentScheduleReferences(agentId),
+  ]);
+  const byId = new Map<string, ConnectionAccount>(visibleConnectionAccountsOf(accounts, actor.membershipId));
+  const lanes = agentConnections(accounts, bindings, actor.membershipId);
+  for (const [connectionId, { account }] of [...lanes.mcp, ...lanes.api]) byId.set(connectionId, account);
+  const paused = new Map<string, number>();
+  for (const { state, connectionPauseAccountIds } of references) {
+    if (state !== 'needs_attention') continue;
+    for (const id of connectionPauseAccountIds ?? []) paused.set(id, (paused.get(id) ?? 0) + 1);
+  }
+  return { accounts: byId, paused };
+}
+
+/** What fixes a connection, by why it is off or its saved key isn't in use. */
+type Remedy = 'new_key' | 'sign_in' | 'switch_to_sign_in' | 'check_path' | 'check_again';
+
+const ATTENTION_REMEDY: Readonly<Record<ConnectionAttentionCode, Remedy>> = {
+  key_rejected: 'new_key',
+  key_missing: 'new_key',
+  needs_sign_in: 'switch_to_sign_in',
+  sign_in_expired: 'sign_in',
+  sign_in_app_changed: 'sign_in',
+  sign_in_failed: 'sign_in',
+  switched_to_sign_in: 'sign_in',
+};
+
+/** A saved key that isn't in use, by its check's reason code. */
+function pendingKeyRemedy(code: string, kind: ConnectionRow['kind']): Remedy {
+  if (code === 'key_rejected' || code === 'not_permitted') return 'new_key';
+  if (code === 'needs_sign_in') return 'switch_to_sign_in';
+  return (code === 'path_not_found' || code === 'inconclusive') && kind === 'custom_api' ? 'check_path' : 'check_again';
+}
+
+const IN_ADMIN = 'on the Agent\'s Connections tab in Admin';
+
+/**
+ * The next step for a remedy, through the fix the caller has: reconnect_service's
+ * link, or Admin. Only next names update_connection's mcpAuth; every other
+ * sentence names only what the frozen surface lists.
+ */
+function remedyStep(remedy: Remedy, link: boolean, kind: ConnectionRow['kind'], surface: McpSurface): string {
+  switch (remedy) {
+    case 'new_key':
+      return link ? 'reconnect_service gives the person a link to save a working key.' : `Whoever manages it saves a working key ${IN_ADMIN}.`;
+    case 'sign_in':
+      return link ? 'reconnect_service gives the person a link to sign in again.' : `Whoever manages it signs in again ${IN_ADMIN}.`;
+    case 'switch_to_sign_in':
+      return link && surface === 'next' && kind === 'custom_mcp'
+        ? 'Call update_connection with mcpAuth sign_in, which switches it to a sign-in in place, and send the person the link its result gives.'
+        : `It needs a sign-in instead of a key: whoever manages it chooses Sign in with OAuth ${IN_ADMIN}.`;
+    case 'check_path':
+      return link
+        ? 'Its saved key was not checked at a read endpoint. update_connection with checkPath set to one, such as a list endpoint, checks it there and puts it in use once it works.'
+        : `Its saved key was not checked at a read endpoint: whoever manages it names one ${IN_ADMIN}.`;
+    case 'check_again':
+      return link
+        ? 'The check that would put its saved key in use got no clear answer. reconnect_service gives the person a link to try again.'
+        : `The check that would put its saved key in use got no clear answer: whoever manages it tries again ${IN_ADMIN}.`;
+  }
+}
+
+/** Why a stored connection isn't working, when Chickpea recorded why, with the step that fixes it. */
+function recordedReason(
+  account: ConnectionAccount,
+  kind: ConnectionRow['kind'],
+  fix: McpErrorFix | undefined,
+  surface: McpSurface,
+): { reason: NonNullable<ConnectionHealth['reason']>; since: number } | undefined {
+  const found = connectionReason(account);
+  const attention = found?.from === 'attention' ? attentionOf(account) : undefined;
+  const code = attention?.code ?? (account.policy.kind === 'managed' ? undefined : account.policy.pendingKey?.code);
+  if (!found || code === undefined) return undefined;
+  return {
+    reason: {
+      code,
+      summary: found.summary,
+      evidence: attention?.status === undefined ? {} : { status: attention.status },
+      nextStep: remedyStep(attention ? ATTENTION_REMEDY[attention.code] : pendingKeyRemedy(code, kind), fix !== undefined && 'tool' in fix, kind, surface),
+    },
+    since: found.since,
+  };
+}
+
+/**
+ * get_agent's connectionHealth for one row: why it is off or its saved key
+ * isn't in use, and since when; the schedules that wait on it; when its MCP
+ * tools were last listed; and its fix. Undefined when there is nothing to say.
+ */
+function connectionHealth(
+  deps: FiveZeroDeps,
+  agentId: string,
+  role: OrganizationRole,
+  row: ConnectionRow,
+  snapshotAccount: SnapshotConnection | undefined,
+  records: HealthRecords,
+): ConnectionHealth | undefined {
+  const stored = records.accounts.get(row.connectionId);
+  const fix = connectionFix(deps, agentId, role, row, snapshotAccount);
+  const recorded = stored && recordedReason(stored, row.kind, fix, 'next');
+  const listed = stored?.policy.kind === 'mcp' ? stored.policy.toolsListed : undefined;
+  const health: ConnectionHealth = {
+    ...recorded ? { reason: recorded.reason, since: new Date(recorded.since).toISOString() } : {},
+    ...stored?.lifecycle === 'needs_attention' ? { pausedSchedules: records.paused.get(stored.id) ?? 0 } : {},
+    ...listed ? {
+      toolsListedAt: new Date(listed.at).toISOString(),
+      toolsOnServer: { total: listed.total, ...listed.more ? { more: true as const } : {} },
+    } : {},
+    ...fix ? { fix } : {},
+  };
+  return Object.keys(health).length > 0 ? health : undefined;
+}
+
+/** get_agent's rows on next, each with its connectionHealth. */
+export async function withConnectionHealth(
+  deps: FiveZeroDeps,
+  context: ManagementActorContext,
+  agent: ManagementWorkspaceSnapshot['agents'][number],
+  rows: ConnectionRow[],
+): Promise<ConnectionRow[]> {
+  if (rows.length === 0) return rows;
+  const reader = await deps.service.agentReader(context, agent.id).catch((error: unknown) => {
+    if (error instanceof ManagementError) return undefined;
+    throw error;
+  });
+  if (!reader) return rows;
+  const records = await readHealthRecords(reader.stores, reader.actor, agent.id);
+  const accounts = agent.connections ?? [];
+  return rows.map((row) => {
+    const account = accounts.find(({ id, providerId }) => id === row.connectionId || providerId === row.connectionId);
+    const health = connectionHealth(deps, agent.id, reader.actor.role, row, account, records);
+    return health ? { ...row, connectionHealth: health } : row;
+  });
+}
+
+/** The schedules a connection holds paused, in a sentence; empty when none. */
+function pausedSentence(count: number): string {
+  if (count === 0) return '';
+  return count === 1
+    ? 'Chickpea paused one of the Agent\'s schedules that uses it; it resumes once the connection works again.'
+    : `Chickpea paused ${count} of the Agent's schedules that use it; they resume once the connection works again.`;
+}
+
+/**
+ * A connection row that is off or waiting, in the words of what Chickpea
+ * recorded about it: why, the schedules it holds, and the next step. A card
+ * shows only why. Without a record it reads as it always has.
+ */
+function storedRowText(
+  row: ConnectionRow,
+  stored: ConnectionAccount | undefined,
+  records: HealthRecords,
+  fix: McpErrorFix | undefined,
+  surface: McpSurface,
+): Pick<Check, 'detail' | 'plain'> {
+  const paused = row.status === 'needs_attention' && stored ? pausedSentence(records.paused.get(stored.id) ?? 0) : '';
+  const recorded = stored && recordedReason(stored, row.kind, fix, surface);
+  const plain = recorded?.reason.summary ??
+    (row.status === 'needs_attention' ? 'It needs to be reconnected.' : 'Its setup has not finished.');
+  return { detail: [plain, paused, recorded?.reason.nextStep].filter(Boolean).join(' '), plain };
 }
 
 const CHECK_DETAIL: Readonly<Record<Exclude<ConnectionCheckOutcome['kind'], 'ok'>, [Check['status'], string]>> = {
@@ -105,25 +320,23 @@ const CHECK_DETAIL: Readonly<Record<Exclude<ConnectionCheckOutcome['kind'], 'ok'
   inconclusive: ['unknown', 'The check could not tell whether it works.'],
 };
 
-async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading): Promise<Check[]> {
+async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading, surface: McpSurface): Promise<Check[]> {
   const accounts = reading.snapshotAgent.connections ?? [];
   const accountFor = (id: string) => accounts.find((account) => account.id === id || account.providerId === id);
-  return Promise.all(connectionRows(reading.snapshotAgent).map(async (row): Promise<Check> => {
+  const rows = connectionRows(reading.snapshotAgent);
+  const unready = (status: ConnectionStatus) => status === 'needs_attention' || status === 'waiting_for_setup';
+  const records = rows.some(({ status }) => unready(status))
+    ? await readHealthRecords(reading.stores, reading.actor, reading.agent.id)
+    : NO_RECORDS;
+  return Promise.all(rows.map(async (row): Promise<Check> => {
     const base = { part: 'connection' as const, name: row.name, connectionId: row.connectionId };
     const account = accountFor(row.connectionId);
-    // A member's snapshot shows only their own personal accounts; team ones are an Owner's or Admin's to rekey.
     const mayReplaceKey = account !== undefined && (reading.actor.role !== 'member' || account.ownerKind === 'member');
     if (row.status === 'off') return { ...base, status: 'ok', detail: 'Turned off for this Agent.' };
-    if (row.status === 'needs_attention') {
-      return withFix({ ...base, status: 'failing', detail: 'It needs to be reconnected.' },
-        account?.reconnect ? reconnectFix(reading, `Reconnect ${account.label}`, row.connectionId) : agentAdminFix(deps, reading, 'Reconnect it in Admin'));
-    }
-    if (row.status === 'waiting_for_setup') {
-      // A key or sign-in left unfinished gets reconnect_service's link, as a connection just added does.
-      const fix = account?.reconnect ? reconnectFix(reading, `Reconnect ${account.label}`, row.connectionId)
-        : mayReplaceKey ? reconnectFix(reading, `Finish setting up ${row.name}`, row.connectionId)
-          : agentAdminFix(deps, reading, 'Finish its setup in Admin');
-      return withFix({ ...base, status: 'warning', detail: 'Its setup has not finished.' }, fix);
+    if (unready(row.status)) {
+      const fix = connectionFix(deps, reading.agent.id, reading.actor.role, row, account);
+      const text = storedRowText(row, records.accounts.get(row.connectionId), records, fix, surface);
+      return withFix({ ...base, status: row.status === 'needs_attention' ? 'failing' : 'warning', ...text }, fix);
     }
     // A catalog service gets its stored state only; no new call goes to it.
     if (row.kind === 'service') return { ...base, status: 'ok', detail: 'Connected.' };
@@ -142,7 +355,7 @@ async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading): P
     }
     const [status, summary] = CHECK_DETAIL[outcome.kind];
     const fix = (outcome.kind === 'key_rejected' || outcome.kind === 'not_permitted') && mayReplaceKey
-      ? reconnectFix(reading, 'Send a link to save a new key', row.connectionId)
+      ? reconnectFix(reading.agent.id, 'Send a link to save a new key', row.connectionId)
       : undefined;
     if (outcome.reason) return withFix({ ...base, status, ...await reasonDetail(outcome.reason) }, fix);
     const detail = [summary, 'status' in outcome && outcome.status ? `HTTP ${outcome.status}.` : '', outcome.detail]
@@ -191,17 +404,28 @@ export async function testConnection(
   const connection = { connectionId: row.connectionId, name: row.name, kind: row.kind };
   const untested = row.status === 'ready' ? undefined : UNTESTED[row.status];
   if (untested) {
+    // Why Chickpea turned it off, or why its saved key isn't in use, when it recorded why.
+    const [recorded] = row.status === 'off' ? [] : await withConnectionHealth(deps, context, agent, [row]);
+    const reason = recorded?.connectionHealth?.reason;
+    const nextStep = reason?.nextStep ?? untested.nextStep;
     return {
       connection,
       works: false,
-      summary: `${row.name} ${untested.why}, so Chickpea sent nothing.`,
-      ...(untested.nextStep ? { nextStep: untested.nextStep } : {}),
+      summary: reason ? `${reason.summary} Chickpea sent nothing.` : `${row.name} ${untested.why}, so Chickpea sent nothing.`,
+      ...(nextStep ? { nextStep } : {}),
     };
   }
   // A turned-off connection is in neither lane, so only a provider's own sign-in reaches here.
   if (![...agent.apiConnections, ...agent.mcpServers].some(({ id }) => id === row.connectionId)) {
     fail('invalid_input', `${row.name} signs in through its provider, so Chickpea has no key of its own to test it with.`, {
-      nextStep: 'check_agent reports whether it is connected; practice_agent tries it with a real question.',
+      nextStep: UNCHECKED_NEXT_STEP,
+    });
+  }
+  // A catalog API names no read endpoint, so a test would GET its bare prefix, where a working key can
+  // answer 404 as well as a wrong one. check_agent reports it from storage, and so does this refusal.
+  if (agent.apiConnections.some(({ id, presetId }) => id === row.connectionId && presetId !== undefined)) {
+    fail('invalid_input', `${row.name} is a catalog service with no read endpoint for Chickpea to check its key at, so Chickpea sent nothing.`, {
+      nextStep: UNCHECKED_NEXT_STEP,
     });
   }
   const outcome = await deps.service.testConnection(context, { agentId: agent.id, connectionId: row.connectionId });
@@ -246,6 +470,8 @@ function mcpAnswered(server: { authMode: 'none' | 'bearer' | 'oauth'; headerName
   if (server?.authMode === 'none' && server.headerNames.length === 0) return 'answered without a key';
   return 'answered';
 }
+
+const UNCHECKED_NEXT_STEP = 'check_agent reports whether it is connected; practice_agent tries it with a real question.';
 
 /** A connection a test does not reach, by its row's status, and why. */
 const UNTESTED = {
@@ -337,13 +563,16 @@ async function scheduleChecks(deps: FiveZeroDeps, reading: AgentRunReading): Pro
   const { routines } = await deps.service.inspectRoutines(reading.context, { workspaceId: reading.workspaceId })
     .catch(() => ({ routines: [] }));
   const own = routines.filter(({ owningAgentId, state }) => owningAgentId === reading.agent.id && state !== 'deleted');
+  const connectionLabel = connectionLabels(reading.snapshot);
   return Promise.all(own.map(async (routine): Promise<Check> => {
     const base = { part: 'schedule' as const, name: routine.name ?? routine.scheduleInput, scheduleId: routine.id };
     const next = routine.nextRunTime ? `Next run ${routine.nextRunTime.display}.` : 'No run is scheduled.';
     const fix = agentAdminFix(deps, reading, 'Open the Agent\'s schedules in Admin');
-    if (routine.state === 'pending_authority') {
+    const hold = scheduleHold(routine, connectionLabel);
+    if (routine.state === 'pending_authority' || hold?.by === 'access') {
       return withFix({ ...base, status: 'failing', detail: 'Waiting for access: the person it runs as can no longer use something it needs.' }, fix);
     }
+    if (hold) return withFix({ ...base, status: hold.by === 'connection' ? 'failing' : 'warning', detail: `Paused. ${hold.why}` }, fix);
     if (routine.state === 'paused' || routine.state === 'disabled') {
       const why = routine.pausedReason ?? routine.disabledReason;
       const state = routine.state === 'paused' ? 'Paused.' : 'Turned off.';

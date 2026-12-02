@@ -3082,6 +3082,10 @@ export class WorkspaceManagementService {
           contentAccess: access,
           owningAgentId: reference.agentId,
           requiredConnectionAccountIds: reference.requiredConnectionAccountIds,
+          authorityState: reference.state,
+          ...(reference.connectionPauseAccountIds?.length
+            ? { connectionPauseAccountIds: reference.connectionPauseAccountIds }
+            : {}),
           lastRun: lastRun
             ? { status: lastRun.status, publicError: lastRun.publicError, finishedAt: lastRun.finishedAt }
             : null,

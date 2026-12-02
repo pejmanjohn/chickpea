@@ -329,11 +329,11 @@ export const FIVE_ZERO_TOOLS = {
     openWorld: true,
     // No card draws it: health is a line of text. A chat that drew the health card before still presses Check again.
     cardCalls: true,
-    run: (deps, args) => checkAgent(deps, args),
+    run: (deps, args, call) => checkAgent(deps, args, call.surface),
   }),
   test_connection: tool({
     title: 'Test a connection',
-    description: 'Test one of an Agent\'s connections once with its saved key or sign-in, by its connectionId from get_agent. An API connection sends one GET to the checkPath its key was last saved with, or to its first path prefix; an MCP server lists its tools. Returns whether it works and, if not, why and what to do next. Changes nothing.',
+    description: 'Test one of an Agent\'s connections once with its saved key or sign-in, by its connectionId from get_agent. A custom API sends one GET to the checkPath its key was last saved with, or to its first path prefix; an MCP server lists its tools; a catalog API is not tested. Returns whether it works and, if not, why and what to do next. Changes nothing.',
     input: schemas.testConnectionInput,
     output: schemas.testConnectionOutput,
     // It reaches the connection's own hosts, which the workspace chose.
@@ -685,7 +685,7 @@ const FROZEN_OMITS: Readonly<Record<string, readonly string[]>> = {
 function frozenAgent(agent: AgentOutput): Structured {
   return {
     ...agent,
-    connections: agent.connections.map(({ custom, tools, ...connection }) => {
+    connections: agent.connections.map(({ custom, tools, connectionHealth: _health, ...connection }) => {
       const kept = { ...connection } as Structured;
       if (custom) {
         const { headerValuePrefix: _prefix, oauthScope: _scope, serverReadTools, availableTools: _available, toolsTotal: _total, ...next } = custom;
