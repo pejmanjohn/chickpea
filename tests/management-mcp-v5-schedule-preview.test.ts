@@ -448,3 +448,34 @@ test('a preview makes the real run\'s Channel check: a runs-as member who left i
   });
   assert.equal(h.instances.dispatched.length, 0);
 });
+
+// Defect caught: runs-as judged by who created the schedule, so its creator still previews it after a take-over and the person it now runs as cannot.
+test('after a take-over, the person it now runs as previews it and its creator is refused by that person\'s name', async (t) => {
+  const h = await harness(t, 'preview-takeover');
+  h.members.add(h.f.member.user.slackUserId);
+  const saved = await h.member('save_schedule', {
+    agentId: AGENT, channelId: CHANNEL, name: 'Daily brief', task: TASK,
+    when: { cron: '0 9 * * *' }, timezone: PACIFIC, post: 'always', requiredConnections: [], idempotencyKey: 'takeover-save',
+  });
+  assert.notEqual(saved.isError, true, JSON.stringify(saved));
+  const [routine] = await h.f.routines.listRoutines(h.f.workspaceId, CHANNEL);
+  assert.ok(routine);
+  assert.equal((await h.f.config.getAgentScheduleReference(routine.id))?.runsAsMembershipId, h.f.member.membership.id);
+  // Before the take-over it runs as the member, so the Owner is refused by the member's name.
+  const before = errorOf(await h.owner('preview_schedule', { scheduleId: routine.id }), 'not_allowed');
+  assert.equal(before.message, 'This schedule runs as Maya Member, so only Maya Member can preview it.');
+
+  const listed = await h.owner('list_schedules', {});
+  const version = listed.structuredContent?.schedules.find((row: { scheduleId: string }) => row.scheduleId === routine.id)?.version;
+  const taken = await h.owner('take_over_schedule', { scheduleId: routine.id, version, requiredConnections: [], idempotencyKey: 'takeover' });
+  assert.notEqual(taken.isError, true, JSON.stringify(taken));
+  assert.equal((await h.f.config.getAgentScheduleReference(routine.id))?.runsAsMembershipId, h.f.owner.membership.id);
+
+  const refused = errorOf(await h.member('preview_schedule', { scheduleId: routine.id }), 'not_allowed');
+  assert.equal(refused.message, 'This schedule runs as Owner, so only Owner can preview it.');
+  h.settles({ outcome: 'succeeded', message: POST });
+  const preview = await h.preview(routine.id, 'key_takeover');
+  assert.deepEqual([preview.status, preview.verdict], ['done', 'would_post']);
+  const data = parseTestTurnInitialData(h.instances.dispatched[0]!.initialData);
+  assert.deepEqual([data.runtimePlan.actorMembershipId, data.slack?.userId], [h.f.owner.membership.id, h.f.owner.user.slackUserId]);
+});
