@@ -675,6 +675,7 @@ function runAdminPageHarness(
       connectionId: string,
       body: Record<string, unknown>,
     ) => Promise<FakeResponse>;
+    connectionToolsRefreshFetch?: (connectionId: string, body: Record<string, unknown>) => Promise<FakeResponse>;
     managedCapabilityPutFetch?: (body: Record<string, unknown>) => Promise<FakeResponse>;
     connectionSettingsPutFetch?: (connectionId: string, body: Record<string, unknown>) => Promise<FakeResponse>;
     connectionAccountKeyNotInUse?: { reason: string; message: string };
@@ -809,6 +810,7 @@ function runAdminPageHarness(
     connectionId: string;
     body: Record<string, unknown>;
   }>;
+  connectionToolsRefreshes: Array<{ connectionId: string; body: Record<string, unknown> }>;
   managedCapabilityPuts: Array<{ agentId: string; connectionId: string; body: Record<string, unknown> }>;
   connectionKeyPuts: Array<{ connectionId: string; body: Record<string, unknown> }>;
   connectionSettingsPuts: Array<{ connectionId: string; body: Record<string, unknown> }>;
@@ -1098,6 +1100,7 @@ function runAdminPageHarness(
     connectionId: string;
     body: Record<string, unknown>;
   }> = [];
+  const connectionToolsRefreshes: Array<{ connectionId: string; body: Record<string, unknown> }> = [];
   const managedCapabilityPuts: Array<{ agentId: string; connectionId: string; body: Record<string, unknown> }> = [];
   const connectionKeyPuts: Array<{ connectionId: string; body: Record<string, unknown> }> = [];
   const connectionSettingsPuts: Array<{ connectionId: string; body: Record<string, unknown> }> = [];
@@ -2039,6 +2042,16 @@ function runAdminPageHarness(
         return harnessOptions.connectionToolsPutFetch(agentId, connectionId, body);
       }
       return Promise.resolve(jsonResponse({ error: 'not_found' }, 404));
+    }
+    const connectionToolsRefreshMatch = path.match(
+      /^\/admin\/api\/agents\/([^/]+)\/connections\/([^/]+)\/mcp\/refresh$/,
+    );
+    if (connectionToolsRefreshMatch && method === 'POST') {
+      const connectionId = decodeURIComponent(connectionToolsRefreshMatch[2] as string);
+      const body = JSON.parse(options?.body ?? '{}') as Record<string, unknown>;
+      connectionToolsRefreshes.push({ connectionId, body });
+      return harnessOptions.connectionToolsRefreshFetch?.(connectionId, body) ??
+        Promise.resolve(jsonResponse({ error: 'not_found' }, 404));
     }
     const managedCapabilityMatch = path.match(
       /^\/admin\/api\/agents\/([^/]+)\/connections\/([^/]+)\/managed\/capabilities$/,
@@ -3418,6 +3431,7 @@ function runAdminPageHarness(
     mcpTestPosts,
     connectionAccountPosts,
     connectionToolsPuts,
+    connectionToolsRefreshes,
     managedCapabilityPuts,
     connectionKeyPuts,
     connectionSettingsPuts,
@@ -20566,6 +20580,85 @@ test('a plain Save in Meta tool review drops a granted tool the picker cannot sh
   assert.deepEqual(harness.connectionToolsPuts[0]?.body, {
     expectedRevision: 4, allowedTools: ['ads_get_ad_entities'], approvedAccountIds: ['123'],
   });
+});
+
+// Defect caught (U7b-4): a reviewed picker could only add what its stored listing held; a tool Meta added took a new sign-in.
+test('Refresh tools on a reviewed picker says what it removes, asks first, and lists the tools again', async () => {
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    connectionAccounts: { attached: [ownedConnection({
+      id: 'connection_meta', workspaceId: 'T_DESIGN', revision: 4,
+      ownerKind: 'member', providerId: 'meta-ads', label: 'Meta Ads',
+      lifecycle: 'ready', credentialConfigured: true,
+      policy: {
+        kind: 'mcp', url: 'https://mcp.facebook.com/ads', transport: 'streamable-http',
+        authMode: 'oauth', headerNames: [], presetId: 'meta-ads', toolAccessMode: 'review',
+        discoveredTools: [
+          { name: 'ads_get_ad_entities', description: 'Synthetic provider description.', available: true, effect: 'read' },
+          { name: 'ads_get_field_context', description: 'Synthetic provider description.', available: true, effect: 'read' },
+        ],
+        allowedTools: ['ads_get_ad_entities', 'ads_get_field_context'],
+        toolPolicies: {
+          ads_get_ad_entities: { effect: 'read', argumentConstraints: { ad_account_id: ['123'] } },
+          ads_get_field_context: { effect: 'read', argumentConstraints: { $meta_ads_approved_account_id: ['123'] } },
+        },
+      },
+    })] },
+    connectionToolsRefreshFetch: async () => jsonResponse({
+      account: { id: 'connection_meta' },
+      notice: 'Refreshing Meta Ads removed ads_get_ad_entities from the tools the Agent may use: Meta Ads doesn\'t list ads_get_ad_entities now.',
+    }),
+  });
+  await flushAsync();
+  const click = harness.listeners.click;
+  assert.ok(click);
+  click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': 'agent_conn' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-open', 'data-connection-id': 'connection_meta' }) });
+  assert.match(harness.app.innerHTML, /data-action="custom-mcp-tools-refresh"[^>]*>Refresh tools</);
+  assert.doesNotMatch(harness.app.innerHTML, /This lists Meta Ads/);
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-refresh' }) });
+  assert.match(harness.app.innerHTML, /This lists Meta Ads\u2019 tools again\. Tools it no longer lists, or whose inputs Chickpea\u2019s review no longer accepts, are removed from this Agent\./);
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-refresh-keep' }) });
+  assert.doesNotMatch(harness.app.innerHTML, /This lists Meta Ads/);
+  assert.deepEqual(harness.connectionToolsRefreshes, [], 'nothing is listed until the person confirms');
+  // Unsaved choices: a tool unchecked and accounts typed before the refresh.
+  harness.listeners.change!({ target: checkboxTarget({ 'data-action': 'custom-mcp-tool', 'data-tool': 'ads_get_field_context' }, false) });
+  harness.listeners.input!({ target: inputTarget({ 'data-action': 'meta-ads-account-ids' }, '123, 456') });
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-refresh' }) });
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-refresh-confirm' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionToolsRefreshes, [{ connectionId: 'connection_meta', body: { expectedRevision: 4 } }]);
+  assert.match(harness.app.innerHTML, /Refreshing Meta Ads removed ads_get_ad_entities/);
+  assert.match(harness.app.innerHTML, /data-tool="ads_get_ad_entities" checked/);
+  assert.doesNotMatch(harness.app.innerHTML, /data-tool="ads_get_field_context" checked/, 'an unsaved uncheck survives the refresh');
+  assert.match(harness.app.innerHTML, /id="meta-ads-account-ids"[^>]*value="123, 456"/, 'typed accounts survive the refresh');
+});
+
+test('a custom MCP picker has no Refresh tools button', async () => {
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    connectionAccounts: { attached: [ownedConnection({
+      id: 'connection_drift', workspaceId: 'T_DESIGN', revision: 2, ownerKind: 'member', providerId: 'drift', label: 'Drift',
+      lifecycle: 'ready', credentialConfigured: true,
+      policy: {
+        kind: 'mcp', url: 'https://mcp.drift.example/mcp', transport: 'streamable-http', authMode: 'none', headerNames: [],
+        discoveredTools: [{ name: 'drift_alpha' }], allowedTools: ['drift_alpha'],
+      },
+    })] },
+  });
+  await flushAsync();
+  const click = harness.listeners.click;
+  assert.ok(click);
+  click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': 'agent_conn' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-open', 'data-connection-id': 'connection_drift' }) });
+  assert.match(harness.app.innerHTML, /data-action="custom-mcp-tools-save"/);
+  assert.doesNotMatch(harness.app.innerHTML, /custom-mcp-tools-refresh/);
 });
 
 test("Meta tool review describes the account-wide reads in Chickpea's words, as reports", async () => {

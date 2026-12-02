@@ -85,6 +85,7 @@ import {
 } from '../config/mcp-access.ts';
 import { keptToolPolicies } from '../config/mcp-tool-policy.ts';
 import {
+  approvedMetaAdsAccountIds,
   compileMetaAdsToolAccess,
   isMetaAdsMcpConnection,
   metaAdsOfferedTools,
@@ -177,6 +178,7 @@ import {
   type ManagedConnectionProviderRegistry,
 } from '../connections/managed.ts';
 import { resolveManagedAuthorizationProviderContext } from '../connections/managed-provider-context.ts';
+import { reviewedToolProblem } from '../connections/tool-states.ts';
 import {
   basicFieldsProblem,
   composeBasicCredential,
@@ -1740,15 +1742,13 @@ async function catalogConnectionPageInput(
         if (!(error instanceof AuthorizationError)) throw error;
       }
       if (account?.policy.kind === 'mcp' && isMcpToolReviewRequired(account.policy)) {
-        const approvedAccountIds = new Set<string>();
-        for (const policy of Object.values(account.policy.toolPolicies ?? {})) {
-          for (const values of Object.values(policy.argumentConstraints ?? {})) {
-            for (const value of values) approvedAccountIds.add(value);
-          }
-        }
-        const allowed = new Set(account.policy.allowedTools);
-        const tools = (isMetaAdsMcpConnection(account.policy) ? metaAdsOfferedTools(account.policy.discoveredTools) : account.policy.discoveredTools).map((tool) => {
-          if (account.policy.kind === 'mcp' && isBugsnagMcpConnection(account.policy)) {
+        // The same review the plugin and Admin read (connections/tool-states.ts), and the accounts of granted tools only.
+        const policy = account.policy;
+        const metaAds = isMetaAdsMcpConnection(policy);
+        const approvedAccountIds = metaAds ? approvedMetaAdsAccountIds(policy).accountIds : [];
+        const allowed = new Set(policy.allowedTools);
+        const tools = (metaAds ? metaAdsOfferedTools(policy.discoveredTools) : policy.discoveredTools).map((tool) => {
+          if (isBugsnagMcpConnection(policy)) {
             const readOnly = tool.readOnlyHint === true &&
               tool.name !== 'bugsnag_update_error' && tool.name !== 'bugsnag_set_network_endpoint_groupings';
             return {
@@ -1760,33 +1760,16 @@ async function catalogConnectionPageInput(
               effect: readOnly ? 'read' as const : 'write' as const,
             };
           }
-          let schemaSupported = true;
-          try {
-            compileMetaAdsToolAccess({
-              discoveredTools: account.policy.kind === 'mcp'
-                ? account.policy.discoveredTools
-                : [],
-              requestedTools: [tool.name],
-              approvedAccountIds: ['act_1'],
-            });
-          } catch (error) {
-            if (!(error instanceof MetaAdsAccessPolicyError)) throw error;
-            schemaSupported = false;
-          }
+          const problem = reviewedToolProblem(policy, tool.name);
           const effect = metaAdsToolEffect(tool.name);
-          const requiresEditingAccess = schemaSupported && effect === 'write' &&
-            account.policy.kind === 'mcp' &&
-            (account.policy.authMode !== 'oauth' ||
-              account.policy.oauthScope !== META_ADS_OAUTH_MANAGEMENT_SCOPE);
-          const available = schemaSupported && !requiresEditingAccess;
           return {
             name: tool.name,
             ...(tool.title ? { title: tool.title } : {}),
             ...(tool.description ? { description: tool.description } : {}),
-            available,
-            selected: available && allowed.has(tool.name),
+            available: problem === undefined,
+            selected: problem === undefined && allowed.has(tool.name),
             ...(effect ? { effect } : {}),
-            ...(requiresEditingAccess ? { requiresEditingAccess: true } : {}),
+            ...(problem === 'needs_editing_access' ? { requiresEditingAccess: true } : {}),
           };
         });
         return {
@@ -1796,7 +1779,7 @@ async function catalogConnectionPageInput(
           ...(failureMessage ? { failureMessage } : {}),
           accessReview: {
             tools,
-            approvedAccountIds: [...approvedAccountIds],
+            approvedAccountIds,
           },
         };
       }

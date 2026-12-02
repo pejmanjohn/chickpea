@@ -266,9 +266,14 @@ export function managementConnectionStatus(
   ];
 }
 
-/** A connection's blocked and unavailable tools, each list only when it names one. */
+/**
+ * A connection's blocked and unavailable tools, each list only when it names
+ * one. Slack reads them, so a reviewed connector's tools read as Slack grants
+ * them: none. The plugin's get_agent gives a reviewed connector its own
+ * reviewedTools instead.
+ */
 function toolStateLists(entry: AgentConnectionEntry | undefined): Pick<ManagementConnectionStatus, 'blockedTools' | 'unavailableTools'> {
-  const states = entry && toolStatesOf(entry.account, entry.binding);
+  const states = entry && toolStatesOf(entry.account, entry.binding, 'slack');
   return {
     ...(states?.blocked.length ? { blockedTools: states.blocked } : {}),
     ...(states?.unavailable.length ? { unavailableTools: states.unavailable } : {}),
