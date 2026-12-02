@@ -74,9 +74,9 @@ const raise = budgetChange('Ad set budget updated', '120000000000001', 'Syntheti
   2000, 3000, { provider_note: 'drop-me' });
 const reversal = budgetChange('Ad set budget updated', '120000000000001', 'Synthetic Ad Set A', '01/12/2026 at 12:00',
   3000, 2000);
-const firstCut = budgetChange('Campaign budget updated', '120000000000002', 'Synthetic Campaign B', '01/12/2026 at 14:15',
+const firstCut = budgetChange('Campaign budget updated', '120000000000002', 'Synthetic Campaign B', '01/12/2026 at 13:40',
   5000, 4500);
-const secondCut = budgetChange('Campaign budget updated', '120000000000002', 'Synthetic Campaign B', '01/12/2026 at 14:15',
+const secondCut = budgetChange('Campaign budget updated', '120000000000002', 'Synthetic Campaign B', '01/12/2026 at 13:40',
   4500, 4000);
 const unreadable = budgetChange('Campaign budget updated', '120000000000003', 'Synthetic Campaign C', '01/12/2026 at 15:30',
   'unknown', 4000);
