@@ -2531,7 +2531,7 @@ async function prepareCatalogConnection(
       presetId: preset.id,
     };
     if (basePolicy.kind !== 'mcp') throw new Error('target_changed');
-    const allowedTools = allowedToolsAfterMcpDiscovery(basePolicy, discovery?.tools ?? []);
+    const allowedTools = allowedToolsAfterMcpDiscovery(basePolicy, discovery ?? { tools: [] });
     return {
       policy: {
         ...(discovery ? withListing(basePolicy, discovery, (options.now ?? Date.now)()) : basePolicy),
@@ -2896,7 +2896,7 @@ export async function completeFormAction(
       changes: {
         policy: {
           ...withListing(policy, check.listing, at),
-          allowedTools: allowedToolsAfterMcpDiscovery(policy, check.listing.tools),
+          allowedTools: allowedToolsAfterMcpDiscovery(policy, check.listing),
         },
         ...(identity ? { identity } : {}),
       },
@@ -3180,7 +3180,7 @@ async function verifyMcpConnection(
     ...discoveryInput,
     ...(account.policy.presetId ? { presetId: account.policy.presetId } : {}),
   }).catch(() => undefined);
-  const allowedTools = allowedToolsAfterMcpDiscovery(account.policy, discovery.tools);
+  const allowedTools = allowedToolsAfterMcpDiscovery(account.policy, discovery);
   const requiresToolReview = isMcpToolReviewRequired(account.policy);
   requireSetupOAuthAccountPermission(setup, principal, account, binding, workspaceId);
   await requireCurrentAccountOAuthAuthorization(dependencies, authorizationAuthority, ref);

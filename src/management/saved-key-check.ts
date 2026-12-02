@@ -187,7 +187,7 @@ export async function checkKey(
     kind: 'works',
     policy: {
       ...withListing(policy, check.listing, Date.now()),
-      allowedTools: allowedToolsAfterMcpDiscovery(policy, check.listing.tools),
+      allowedTools: allowedToolsAfterMcpDiscovery(policy, check.listing),
     },
   };
 }

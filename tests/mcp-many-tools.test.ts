@@ -8,7 +8,7 @@ import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts'
 import { MAX_MCP_TOOLS } from '../src/config/mcp-limits.ts';
 import { discoverMcpTools, type McpConnectInput } from '../src/config/mcp-test.ts';
 import { createMcpGuardedFetch } from '../src/config/mcp-url.ts';
-import type { ConnectionAccount, ConnectionAccountMcpPolicy } from '../src/config/types.ts';
+import type { ConnectionAccount, ConnectionAccountMcpPolicy, McpToolsListed } from '../src/config/types.ts';
 import {
   discoverOpenMcpServer,
   listManagedMcpTools,
@@ -16,6 +16,9 @@ import {
   testManagedConnection,
 } from '../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
+import { executeHostSlackManagementApproval } from '../src/management/slack-approval.ts';
+import { invokeSlackWorkspaceManagementTool } from '../src/management/slack-tools.ts';
+import type { ManagementApplyResult } from '../src/management/types.ts';
 import { explainAgentOutputFrozen } from '../src/management/mcp-v5/schemas.ts';
 import { FROZEN_MCP_SURFACE, nextOnlyNameIn, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import { manyToolName, manyToolsServer, type ManyToolsOptions } from '../qa/connection-gauntlet/target/many.ts';
@@ -130,13 +133,19 @@ test('a tool search reads every page, matches in Chickpea, and sends the server 
 });
 
 /** A ready connection to the server, as its first key save stored it: 64 of at least 75 tools. */
-async function writerFixture(t: TestContext, suffix: string, policy: Partial<ConnectionAccountMcpPolicy> = {}) {
+async function writerFixture(
+  t: TestContext,
+  suffix: string,
+  /** `toolsListed: undefined` is a row no listing recorded. */
+  policy: Partial<Omit<ConnectionAccountMcpPolicy, 'toolsListed'>> & { toolsListed?: McpToolsListed | undefined } = {},
+  lifecycle: ConnectionAccount['lifecycle'] = 'ready',
+) {
   const f = await createManagementAdapterFixture(`many-tools-${suffix}`);
   t.after(() => f.close());
   await createFixtureAgent(f, AGENT);
   const workspaceId = f.owner.binding.slackTeamId!;
   const account = await f.config.putConnectionAccount({
-    id: `connection_${'m'.repeat(32)}`, workspaceId, ownerKind: 'team', providerId: 'many', label: 'Many', lifecycle: 'ready',
+    id: `connection_${'m'.repeat(32)}`, workspaceId, ownerKind: 'team', providerId: 'many', label: 'Many', lifecycle,
     createdByMembershipId: f.owner.membership.id, secretRefId: 'secret_many',
     policy: {
       kind: 'mcp', url: URL_, transport: 'streamable-http', authMode: 'none', headerNames: [],
@@ -167,6 +176,36 @@ test('a key saved again (a reconnect) reads no extra page and keeps the granted 
   if (saved.policy.kind !== 'mcp') return;
   assert.deepEqual(saved.policy.allowedTools, [manyToolName(3), TOOL_80], 'the granted tool at position 80 stays granted');
   assert.deepEqual(saved.policy.toolsListed && { total: saved.policy.toolsListed.total, more: saved.policy.toolsListed.more }, { total: 75, more: true });
+});
+
+// Defect caught (X8): a first key save kept only the granted tools in the 64 it read, so a grant of tool 80 was lost unsaid.
+test('a first key save reads no extra page and keeps a granted tool past the pages it read as chosen', async (t) => {
+  const first = { authMode: 'bearer' as const, discoveredTools: [], toolsListed: undefined };
+  const { f, account, actor, stored } = await writerFixture(t, 'first-key', first, 'pending');
+  const server = recordedServer({ bearer: KEY });
+  await saveManagedConnectionKey({
+    agentId: AGENT, connectionId: account.id, actor, key: KEY, expectedRevision: account.revision, surface: 'mcp',
+    config: f.config, settings: f.settings,
+    connectionCheck: { discoverMcp: (input) => discoverMcpTools(input, undefined, () => server.fetch) },
+  });
+  assert.deepEqual(server.pages, [undefined, '25', '50'], 'a key save reads no extra page');
+  const saved = await stored();
+  assert.equal(saved.lifecycle, 'ready');
+  assert.equal(saved.policy.kind, 'mcp');
+  if (saved.policy.kind !== 'mcp') return;
+  assert.deepEqual(saved.policy.allowedTools, [manyToolName(3), TOOL_80], 'tool 80 stays chosen; the conversation\'s listing reads on');
+  assert.deepEqual(saved.policy.toolsListed && { total: saved.policy.toolsListed.total, more: saved.policy.toolsListed.more }, { total: 75, more: true });
+
+  // A server read to its end that has no tool 80 says so: the grant keeps only what it lists.
+  const small = await writerFixture(t, 'first-key-small', first, 'pending');
+  const whole = recordedServer({ bearer: KEY, count: 30, pageSize: 30 });
+  await saveManagedConnectionKey({
+    agentId: AGENT, connectionId: small.account.id, actor: small.actor, key: KEY, expectedRevision: small.account.revision, surface: 'mcp',
+    config: small.f.config, settings: small.f.settings,
+    connectionCheck: { discoverMcp: (input) => discoverMcpTools(input, undefined, () => whole.fetch) },
+  });
+  const narrowed = await small.stored();
+  assert.deepEqual(narrowed.policy.kind === 'mcp' && narrowed.policy.allowedTools, [manyToolName(3)]);
 });
 
 test('checks read no extra page; a search reads on and reports what it matched and how many tools it read', async (t) => {
@@ -297,6 +336,86 @@ test('update_connection addTools names tool 80: Chickpea reads on to find it, sa
   const refreshed = await stored();
   assert.ok(refreshed.policy.kind === 'mcp' && refreshed.policy.discoveredTools.some(({ name }) => name === TOOL_80));
   assert.deepEqual(refreshed.policy.kind === 'mcp' && refreshed.policy.allowedTools, [manyToolName(3), TOOL_80]);
+});
+
+/** The owner asks the Agent in a Slack DM to choose `tools` on Many, then approves what it proposes. */
+async function slackChoice(h: Awaited<ReturnType<typeof surfaceHarness>>, tools: string[]) {
+  const { f, workspaceId } = h;
+  const account = await h.stored();
+  if (account.policy.kind !== 'mcp') throw new Error('not MCP');
+  const { policy } = account;
+  const turn = (n: number) => ({ eventId: `Ev_MANY_${n}`, messageTs: `800.${n + 1}`, turnJobId: `turn_MANY_${n}` });
+  const agent = await f.config.getAgent(AGENT);
+  const applied = await invokeSlackWorkspaceManagementTool({
+    signal: {
+      agentId: AGENT, workspaceId, channelId: 'D_MANY', threadTs: '800.1', conversationKind: 'im',
+      slackUserId: f.owner.binding.slackUserId!, ...turn(1), requesterText: `let the Agent use ${tools.join(' and ')} from Many`,
+    },
+    identity: f.identity, service: f.service, name: 'apply_workspace_changes',
+    args: {
+      idempotencyKey: `many-${tools.join('-')}`,
+      operations: [{
+        itemId: 'tools', kind: 'update_agent', agentId: AGENT, expectedRevision: agent.revision,
+        patch: { mcpServers: [{
+          id: account.providerId, displayName: account.label, url: policy.url, transport: policy.transport, authMode: policy.authMode,
+          headerNames: policy.headerNames, enabled: true, allowedTools: tools,
+        }] },
+      }],
+    } as never,
+  });
+  assert.equal(applied.ok, true, JSON.stringify(applied));
+  const [outcome] = (applied as { result: ManagementApplyResult }).result.outcomes;
+  const approve = async () => executeHostSlackManagementApproval({
+    turn: {
+      workspaceId, channelId: 'D_MANY', threadTs: '800.1', channelType: 'im', ...turn(2), text: 'Approved.',
+      userId: f.owner.binding.slackUserId!, source: 'dm_message', contextMode: 'dm_history',
+      uiResponse: { surfaceId: 'surface_approval', namespace: 'host', kind: 'approval', choice: 0 },
+    },
+    assignment: { workspaceId, channelId: 'D_MANY', agentId: AGENT, runtimeContract: 'chickpea-v1', agent: await f.config.getAgent(AGENT) },
+    turnJobId: turn(2).turnJobId, proposalId: outcome!.proposalId!,
+    dependencies: { identity: f.identity, config: f.config, management: f.management, service: f.service },
+  });
+  return { outcome: outcome!, approve };
+}
+
+// Defect caught (X8): Slack proposed tool 80, the person approved, and the apply refused it against the 64 Chickpea kept.
+test('a Slack choice of tool 80 lists the server before it proposes, and the approved change reads on and saves it', async (t) => {
+  const h = await surfaceHarness(t, 'slack');
+  const { outcome, approve } = await slackChoice(h, [manyToolName(3), TOOL_80]);
+  assert.equal(outcome.disposition, 'confirmation_required', JSON.stringify(outcome));
+  assert.deepEqual(h.server.pages, [undefined, '25', '50', '75'], 'listed on to find it before the proposal');
+  const proposed = await h.stored();
+  assert.deepEqual(proposed.policy.kind === 'mcp' && proposed.policy.allowedTools, [manyToolName(3)],
+    'nothing is granted before the person approves');
+
+  h.server.pages.length = 0;
+  await approve();
+  assert.deepEqual(h.server.pages, [undefined, '25', '50', '75'], 'the approved change lists it again');
+  const saved = await h.stored();
+  assert.equal(saved.policy.kind, 'mcp');
+  if (saved.policy.kind !== 'mcp') return;
+  assert.deepEqual(saved.policy.allowedTools, [manyToolName(3), TOOL_80]);
+  assert.ok(saved.policy.discoveredTools.some(({ name }) => name === TOOL_80), 'the stored listing names it');
+  assert.equal(saved.policy.toolsListed?.total, 100);
+});
+
+test('a Slack choice of a tool the server lacks is refused before any proposal, with how much Chickpea read', async (t) => {
+  const h = await surfaceHarness(t, 'slack-refused');
+  const before = await h.stored();
+  const { outcome } = await slackChoice(h, [manyToolName(3), 'many_999']);
+  assert.equal(outcome.disposition, 'failed', JSON.stringify(outcome));
+  assert.equal(outcome.proposalId, undefined, 'no approval is asked for');
+  assert.match(outcome.warning ?? '', /^Many does not offer many_999: Chickpea read all 100 of its tools\. Check the name against Many's docs\.$/);
+  assert.equal((await h.stored()).revision, before.revision);
+
+  // The frozen surface never lists: its grant of tool 80 is refused against the stored listing, as before.
+  h.server.pages.length = 0;
+  const agent = structured(await h.frozen('get_agent', { agentId: AGENT }));
+  const frozen = await h.frozen('update_connection', {
+    agentId: AGENT, connectionId: 'many', version: agent.version, changes: { allowedTools: [manyToolName(3), TOOL_80] }, idempotencyKey: 'frozen-80',
+  });
+  assert.equal(frozen.isError, true, JSON.stringify(frozen));
+  assert.deepEqual(h.server.pages, [], 'the frozen surface sent the server nothing');
 });
 
 // Defect caught: a refusal that names 64 tools as all a server has, or says "does not offer" of a list read in part.

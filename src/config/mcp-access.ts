@@ -19,8 +19,10 @@ export function isMcpToolReviewRequired(connection: ReviewPolicy): boolean {
  * clears it): a tool the server stops listing stays granted and works again
  * when the server lists it again. A new destination, or a row no listing has
  * recorded, keeps only the granted tools the server lists, since a name on
- * another server is another tool. Only a connection with no tools listed and
- * none granted takes every tool the server offers.
+ * another server is another tool. A listing that stopped with pages unread
+ * (`more`) can't say a granted tool is missing, so the grant stays as it is
+ * and the conversation's own listing finds the rest. Only a connection with
+ * no tools listed and none granted takes every tool the server offers.
  *
  * Review mode can narrow a grant, but cannot create or broaden one. A
  * reviewed tool whose schema changed is dropped, except on Meta, whose
@@ -30,14 +32,15 @@ export function isMcpToolReviewRequired(connection: ReviewPolicy): boolean {
  */
 export function allowedToolsAfterMcpDiscovery(
   connection: DiscoveryPolicy,
-  discoveredTools: McpConnectionConfig['discoveredTools'],
+  listing: { tools: McpConnectionConfig['discoveredTools']; more?: true | undefined },
 ): string[] {
+  const discoveredTools = listing.tools;
   const review = isMcpToolReviewRequired(connection);
   if (!review) {
     if (connection.discoveredTools.length === 0 && connection.allowedTools.length === 0) {
       return discoveredTools.map((tool) => tool.name);
     }
-    if (connection.toolsListed) return [...connection.allowedTools];
+    if (connection.toolsListed || listing.more) return [...connection.allowedTools];
   }
   const allowed = new Set(connection.allowedTools);
   const metaAds = isMetaAdsMcpConnection(connection);

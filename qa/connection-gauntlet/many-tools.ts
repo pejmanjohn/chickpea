@@ -6,7 +6,8 @@
  *
  * - The plugin: update_connection addTools, which lists the server first and
  *   reads on to find it (next only).
- * - Slack: apply_workspace_changes with the tool added to the server's tools.
+ * - Slack: apply_workspace_changes with the tool added to the server's tools,
+ *   which lists the server before the proposal and again when it applies.
  * - Admin: its tool picker shows the tools Chickpea kept, with a count line,
  *   and has no way to name another.
  *
@@ -85,7 +86,7 @@ async function grant(door: Door, f: DoorFixture, account: ConnectionAccount): Pr
     if (after?.policy.kind === 'mcp' && after.policy.allowedTools.includes(TOOL_80)) return undefined;
     return {
       outcome: 'refused', code: 'not_granted',
-      sentence: `The person approved adding ${TOOL_80}, and it isn't granted: Slack's grant is checked against the tools Chickpea kept, and lists none past them.`,
+      sentence: `The person approved adding ${TOOL_80}, and it isn't granted.`,
     };
   }
   const agent = (await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!;

@@ -368,10 +368,10 @@ test('a granted view survives rediscovery while its source is listed, and drops 
   const granted = { presetId: 'meta-ads', discoveredTools: [source()], allowedTools: [VIEW, SOURCE] };
   // Meta adds an optional argument: both stay.
   const widened = metaDiscoveredTool(SOURCE, [...META_LIVE_NAMES[SOURCE]!, 'reporting_scope']);
-  assert.deepEqual(allowedToolsAfterMcpDiscovery(granted, [widened]), [SOURCE, VIEW]);
-  assert.deepEqual(allowedToolsAfterMcpDiscovery(granted, [metaDiscoveredTool('ads_get_ad_entities')]), []);
+  assert.deepEqual(allowedToolsAfterMcpDiscovery(granted, { tools: [widened] }), [SOURCE, VIEW]);
+  assert.deepEqual(allowedToolsAfterMcpDiscovery(granted, { tools: [metaDiscoveredTool('ads_get_ad_entities')] }), []);
   // A view never joins a grant that didn't name it.
-  assert.deepEqual(allowedToolsAfterMcpDiscovery({ ...granted, allowedTools: [SOURCE] }, [source()]), [SOURCE]);
+  assert.deepEqual(allowedToolsAfterMcpDiscovery({ ...granted, allowedTools: [SOURCE] }, { tools: [source()] }), [SOURCE]);
 });
 
 test('an old row granting the view mounts nothing for it until its discovery lists the source', () => {

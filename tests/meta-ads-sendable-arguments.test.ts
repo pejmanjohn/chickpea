@@ -318,7 +318,7 @@ test('an account-shaped grant from before November keeps working through a recon
     assert.notEqual(live.find((tool) => tool.name === name)?.inputSchema?.fingerprint,
       before.find((tool) => tool.name === name)?.inputSchema?.fingerprint, name);
   }
-  const allowedTools = allowedToolsAfterMcpDiscovery(stored, live);
+  const allowedTools = allowedToolsAfterMcpDiscovery(stored, { tools: live });
   assert.deepEqual(allowedTools, live.map(({ name }) => name).filter((name) => (META_ACCOUNT_GRANT as readonly string[]).includes(name)));
   assert.deepEqual([...allowedTools].sort(), [...META_ACCOUNT_GRANT].sort());
   assert.deepEqual(lines, [{
@@ -336,7 +336,7 @@ test('a reconnect with an unchanged schema keeps the grant and logs nothing', (t
   const lines = captureInfo(t);
   const live = Object.keys(META_LIVE_NAMES).map((name) => metaDiscoveredTool(name));
   const stored = grantOn(live);
-  assert.deepEqual([...allowedToolsAfterMcpDiscovery(stored, live.map((tool) => structuredClone(tool)))].sort(),
+  assert.deepEqual([...allowedToolsAfterMcpDiscovery(stored, { tools: live.map((tool) => structuredClone(tool)) })].sort(),
     [...META_ACCOUNT_GRANT].sort());
   assert.deepEqual(lines, []);
 });
@@ -371,7 +371,7 @@ test('a reconnect that removes the account field or adds a second one drops the 
   ];
   for (const [label, tool] of changed) {
     const next = live.map((entry) => entry.name === tool.name ? tool : entry);
-    const allowed = allowedToolsAfterMcpDiscovery(stored, next);
+    const allowed = allowedToolsAfterMcpDiscovery(stored, { tools: next });
     assert.equal(allowed.includes(tool.name), false, label);
     assert.equal(allowed.length, META_ACCOUNT_GRANT.length - 1, label);
   }
@@ -390,7 +390,7 @@ test('a reconnect drops a granted tool whose stored account field differs from t
     fingerprint: 'c'.repeat(64),
   } };
   const previous = { ...stored, discoveredTools: live.map((tool) => tool.name === name ? legacy : tool) };
-  const allowed = allowedToolsAfterMcpDiscovery(previous, live);
+  const allowed = allowedToolsAfterMcpDiscovery(previous, { tools: live });
   assert.equal(allowed.includes(name), false);
   assert.equal(allowed.length, META_ACCOUNT_GRANT.length - 1);
 });
@@ -403,7 +403,7 @@ test('a reconnect drops a granted tool the reviewed contract no longer admits, e
   ]);
   const stored = { ...grantOn(live), discoveredTools: [...live, held] };
   stored.allowedTools = [...stored.allowedTools, held.name];
-  const allowed = allowedToolsAfterMcpDiscovery(stored, [...live, structuredClone(held)]);
+  const allowed = allowedToolsAfterMcpDiscovery(stored, { tools: [...live, structuredClone(held)] });
   assert.equal(allowed.includes(held.name), false);
   assert.deepEqual([...allowed].sort(), [...META_ACCOUNT_GRANT].sort());
 });
@@ -413,6 +413,6 @@ test('a reconnect never adds a tool the grant did not name', (t) => {
   const before = Object.keys(META_PRE_NOVEMBER_NAMES).map((name) => metaDiscoveredTool(name, META_PRE_NOVEMBER_NAMES[name]));
   const live = Object.keys(META_LIVE_NAMES).map((name) => metaDiscoveredTool(name));
   const stored = { ...grantOn(before), allowedTools: ['ads_get_ad_entities'] };
-  assert.deepEqual(allowedToolsAfterMcpDiscovery(stored, live), ['ads_get_ad_entities']);
-  assert.deepEqual(allowedToolsAfterMcpDiscovery({ ...stored, allowedTools: [] }, live), []);
+  assert.deepEqual(allowedToolsAfterMcpDiscovery(stored, { tools: live }), ['ads_get_ad_entities']);
+  assert.deepEqual(allowedToolsAfterMcpDiscovery({ ...stored, allowedTools: [] }, { tools: live }), []);
 });

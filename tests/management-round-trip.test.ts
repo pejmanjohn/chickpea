@@ -963,8 +963,8 @@ test('a bare-origin server written in either URL form keeps its secret and statu
 test('discovery narrows a non-empty approved tool list, and an empty one counts as never discovered', () => {
   const offered = [{ name: 'search' }, { name: 'delete_everything' }];
   const added = (allowedTools: string[]) => mcpConnectionsAfterWrite([], [{ ...wikiServer, allowedTools }])[0]!;
-  assert.deepEqual(allowedToolsAfterMcpDiscovery(added(['search']), offered), ['search']);
-  assert.deepEqual(allowedToolsAfterMcpDiscovery(added([]), offered), ['search', 'delete_everything'],
+  assert.deepEqual(allowedToolsAfterMcpDiscovery(added(['search']), { tools: offered }), ['search']);
+  assert.deepEqual(allowedToolsAfterMcpDiscovery(added([]), { tools: offered }), ['search', 'delete_everything'],
     'outside review mode, the first discovery grants every tool the server offers');
 });
 

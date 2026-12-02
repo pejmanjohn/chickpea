@@ -852,7 +852,7 @@ test('an edit cannot clear a connection\'s discovered tools on either door', () 
       const { policy } = stored.get(knowledgeClient.id)!;
       assert.ok(policy.kind === 'mcp', door);
       const offered = ['search', 'read_page', 'delete_everything'].map((name) => ({ name }));
-      assert.deepEqual(allowedToolsAfterMcpDiscovery(policy, offered), ['search'],
+      assert.deepEqual(allowedToolsAfterMcpDiscovery(policy, { tools: offered }), ['search'],
         `${door}: the next discovery still grants only the approved tools`);
     }
   }));

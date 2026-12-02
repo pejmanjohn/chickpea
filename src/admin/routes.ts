@@ -9672,7 +9672,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           return c.json({ error: 'mcp_unavailable', message: listed.reason.summary, reason: listed.reason.code }, 422);
         }
         Object.assign(policy, withListing(policy, listed.listing, Date.now()), {
-          allowedTools: allowedToolsAfterMcpDiscovery(policy, listed.listing.tools),
+          allowedTools: allowedToolsAfterMcpDiscovery(policy, listed.listing),
         });
       }
       const check = policy.kind === 'api' && policy.authMode === 'credential' && credential && !typedKey
@@ -13066,14 +13066,15 @@ async function replaceVerifiedMcpConnection(
       return;
     }
     const policy = account.policy;
-    const discoveredTools = result.discovery.tools;
-    // Outside review mode a custom server keeps its grant when it was listed before, as allowedToolsAfterMcpDiscovery
-    // does, but a first sign-in here grants nothing until the person chooses: that function would grant every tool.
+    const { discovery } = result;
+    // Outside review mode a custom server keeps its grant when it was listed before, or when the listing stopped with
+    // pages unread, as allowedToolsAfterMcpDiscovery does, but a first sign-in here grants nothing until the person
+    // chooses: that function would grant every tool.
     const allowedTools = policy.presetId
-      ? allowedToolsAfterMcpDiscovery(policy, discoveredTools)
-      : policy.toolsListed && !isMcpToolReviewRequired(policy)
+      ? allowedToolsAfterMcpDiscovery(policy, discovery)
+      : (policy.toolsListed || discovery.more) && !isMcpToolReviewRequired(policy)
         ? [...policy.allowedTools]
-        : discoveredTools.map((tool) => tool.name).filter((name) => policy.allowedTools.includes(name));
+        : discovery.tools.map((tool) => tool.name).filter((name) => policy.allowedTools.includes(name));
     await configStore.putConnectionAccount({
       ...account,
       lifecycle: 'ready',
@@ -13104,7 +13105,7 @@ async function replaceVerifiedMcpConnection(
       ...policy,
       ...observed,
       discoveredTools: discovery.tools,
-      allowedTools: allowedToolsAfterMcpDiscovery(current, discovery.tools),
+      allowedTools: allowedToolsAfterMcpDiscovery(current, discovery),
     };
   } else {
     mcpServers[index] = { ...policy, ...result };

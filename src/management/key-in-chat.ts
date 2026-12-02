@@ -221,7 +221,7 @@ async function checkMcpKeyToSave(
   }
   const listed = {
     ...withListing(policy, check.listing, Date.now()),
-    allowedTools: allowedToolsAfterMcpDiscovery(policy, check.listing.tools),
+    allowedTools: allowedToolsAfterMcpDiscovery(policy, check.listing),
   };
   return { ok: true, check: listedTools(listed.allowedTools), policy: listed };
 }
