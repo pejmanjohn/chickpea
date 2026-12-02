@@ -90,9 +90,9 @@ export async function withAvailableManagedTools(
 /**
  * update_connection's addTools: the named tools on one of the Agent's managed
  * connections, added to its account and this Agent's binding by
- * ConnectionAccountService.addManagedCapabilities, which checks the authority,
- * readiness and sign-in lane. A tool it already has changes nothing, so a
- * retry needs no stored result.
+ * ConnectionAccountService.addManagedCapabilities, which checks the authority
+ * and readiness and refuses a write. A tool it already has changes nothing,
+ * so a retry needs no stored result.
  */
 export async function addManagedTools(
   deps: FiveZeroDeps,
