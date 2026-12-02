@@ -54,11 +54,13 @@ const REDACTED_MARK = '\u0001credential\u0001';
 export function cleanedError(error: unknown, clean: (text: string) => string): unknown {
   const message = error instanceof Error ? error.message : String(error);
   const cleanedMessage = clean(message);
-  // A cause or an own property, such as a URL, may hold what the message doesn't.
-  const carriesMore = error instanceof Error && (error.cause !== undefined || Object.keys(error).length > 0);
+  if (!(error instanceof Error)) return cleanedMessage === message ? error : new Error(cleanedMessage);
+  // A cause or an own property, such as a URL, may hold what the message doesn't. A class's own name holds nothing.
+  const carriesMore = error.cause !== undefined || Object.keys(error).some((key) => key !== 'name');
   if (cleanedMessage === message && !carriesMore) return error;
-  const cleaned = new Error(cleanedMessage);
-  if (error instanceof Error) cleaned.name = error.name;
+  // fetch's TypeError is how a reader knows no answer arrived (config/mcp-unavailable.ts).
+  const cleaned = error instanceof TypeError ? new TypeError(cleanedMessage) : new Error(cleanedMessage);
+  cleaned.name = error.name;
   return cleaned;
 }
 

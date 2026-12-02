@@ -31,6 +31,8 @@ import type { ConnectionAccountApiPolicy, ConnectionAccountMcpPolicy } from '../
 import { buildConnectionAccess } from '../src/connections/access.ts';
 import { checkConnection } from '../src/connections/connection-check.ts';
 import { queryKeySending } from '../src/connections/key-sending.ts';
+import { cleanedError, queryKeyCleaner } from '../src/connections/query-key.ts';
+import { McpBlockedUrlError } from '../src/config/mcp-errors.ts';
 import { createConnectionRequestTool } from '../src/connections/request-tool.ts';
 import { secretForms } from '../src/connections/response.ts';
 import type { ManagementApiConnection } from '../src/management/agent-connections.ts';
@@ -185,6 +187,21 @@ test('a key holding a quote comes out whole, and a JSON-escaped key is redacted 
     assert.match(JSON.stringify(output.response), /credential redacted/);
     assertNoKey(output, 'the parsed body');
   });
+});
+
+// Defect caught (security delta D2, round 1 N2): an error's class lost where a reader tells blocked from unreachable
+// by it, or a cause or own property that holds the URL kept.
+test('a cleaned error keeps its class and drops a cause or a property that holds the URL', () => {
+  const clean = queryKeyCleaner([{ name: PARAM, value: KEY }]);
+  const blocked = new McpBlockedUrlError('Cross-origin redirects are not allowed.');
+  assert.equal(cleanedError(blocked, clean), blocked, 'a class\'s own name is no reason to replace it');
+  const failed = cleanedError(new TypeError('fetch failed', { cause: new Error(`connect https://${HOST}/v1?${PARAM}=${encoded}`) }), clean);
+  assert.ok(failed instanceof TypeError, 'still reads as no answer arriving');
+  assert.equal((failed as Error).cause, undefined);
+  const withUrl = Object.assign(new Error('request failed'), { url: `https://${HOST}/v1?${PARAM}=${encoded}` });
+  const cleaned = cleanedError(withUrl, clean) as Error & { url?: string };
+  assert.equal(cleaned.url, undefined);
+  assertNoKey(`${cleaned.message} ${JSON.stringify(cleaned)}`, 'the cleaned error');
 });
 
 // Defect caught: a redirect to another host, refused, whose error message carries the URL with the key.
@@ -358,6 +375,11 @@ test('Slack: a pasted key is tried and saved as the query parameter, in the v2 s
       draft: { allowedHosts: [TARGET_HOST], pathPrefixes: [PREFIX], headerName: 'X-Api-Key' },
     } as never, 'try the saved key in a header');
     assert.match(JSON.stringify(inHeader), /a saved key is tried the way its connection sends it/);
+    const renamed = await f.slackTool('try_connection', {
+      connectionId: 'maps', path: `${PREFIX}/me`, turnTriesLeft: 4,
+      draft: { allowedHosts: [TARGET_HOST], pathPrefixes: [PREFIX], headerName: 'Authorization', authShape: 'query', queryParam: 'k' },
+    } as never, 'try the saved key as k');
+    assert.match(JSON.stringify(renamed), /a saved key is tried the way its connection sends it/, 'nor under another parameter name');
     assert.equal(sent.length, before, 'nothing was sent');
 
     // inspect_workspace shows the parameter, so a write that restates the connection keeps it.

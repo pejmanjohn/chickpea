@@ -2813,8 +2813,8 @@ export class WorkspaceManagementService {
     const authShape = input.draft?.authShape ?? 'header';
     if (!key) {
       if (account.lifecycle === 'pending') throw new ManagementError('invalid_request', NO_SAVED_KEY_TO_TRY);
-      // A working key goes only the way its connection sends it: never moved between a header and the query.
-      if ((keyQueryParamOf(scope) === undefined) !== (keyQueryParamOf(policy) === undefined)) {
+      // A working key goes only the way its connection sends it: in its own query parameter, or in a header.
+      if (keyQueryParamOf(scope) !== keyQueryParamOf(policy)) {
         throw new ManagementError('invalid_request', 'Nothing was sent: a saved key is tried the way its connection sends it. To try it in the query, or in a header, change the connection first.');
       }
       return { scope, authShape, credential: { kind: 'saved', within } };
