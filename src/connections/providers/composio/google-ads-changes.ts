@@ -132,7 +132,7 @@ function projectGoogleAdsBudgetChanges(
     examined.push({ id, time, event: googleAdsBudgetChange(row, change, id, time) });
   }
   const full = rows.length >= window.limit;
-  const { page, resume } = googleAdsChangePage(examined, window, full);
+  const { page, resume, stalledAt } = googleAdsChangePage(examined, window, full);
   const events = page.flatMap(({ event }) => typeof event === 'string' ? [] : [event]);
   const unreadable = unreadableRows + page.filter(({ event }) => event === 'unreadable').length;
   const unreadableSoFar = unreadable > 0 || window.after?.unreadableBefore === true;
@@ -151,27 +151,29 @@ function projectGoogleAdsBudgetChanges(
       // zone, any date that is today somewhere (UTC-12 to UTC+14) may be its today.
       recentMinutesMayBeMissing: window.endDate >= utcDate(Date.now() - 12 * 3_600_000),
       next: resume ? `v1${unreadableSoFar ? '!' : ''}|${resume.time}|${resume.ids.join(',')}` : null,
+      stalledAt: stalledAt ?? null,
     },
   };
 }
 
 // The next page reads from the last change's instant again and drops the changes this page already
 // examined there. A cursor names at most 50 of them, so a page ends before a crowded instant, and one
-// with no change it could move past has no next page.
+// with no change it could move past stalls there with no next page.
 function googleAdsChangePage(
   examined: GoogleAdsExaminedChange[],
   window: GoogleAdsChangeWindow,
   full: boolean,
-): { page: GoogleAdsExaminedChange[]; resume?: { time: string; ids: string[] } } {
+): { page: GoogleAdsExaminedChange[]; resume?: { time: string; ids: string[] }; stalledAt?: string } {
   const last = examined.at(-1);
-  if (!full || !last) return { page: examined };
+  if (!full) return { page: examined };
+  if (!last) return { page: examined, ...(window.after ? { stalledAt: window.after.time } : {}) };
   const ids = [
     ...(window.after?.time === last.time ? window.after.ids : []),
     ...examined.filter(({ time }) => time === last.time).map(({ id }) => id),
   ];
   if (ids.length <= GOOGLE_ADS_CHANGE_CURSOR_IDS) return { page: examined, resume: { time: last.time, ids } };
   const earlier = examined.filter(({ time }) => time !== last.time);
-  return earlier.length ? { page: earlier, resume: { time: last.time, ids: [] } } : { page: examined };
+  return earlier.length ? { page: earlier, resume: { time: last.time, ids: [] } } : { page: examined, stalledAt: last.time };
 }
 
 function googleAdsBudgetChange(

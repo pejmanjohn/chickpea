@@ -66,7 +66,9 @@ const BudgetChangesSchema = v.pipe(v.strictObject({
     'First day, in the account\'s time zone. Google keeps 30 days of changes and the report reads the last 28; an earlier start is moved up and coverage.lookbackLimited says so.',
   )),
   endDate: v.pipe(DateString, v.description('Last day, in the account\'s time zone.')),
-  limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(500))),
+  limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(500), v.description(
+    'Changes per page, 1 to 500, default 200. When one instant holds this many changes, paging stops there and coverage.stalledAt names it; a larger limit, up to 500, reads past it.',
+  ))),
   after: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(2_200), v.description(
     'coverage.next from the previous page of the same window, exactly as given.',
   ))),

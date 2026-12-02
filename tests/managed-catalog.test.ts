@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
+import { toJsonSchema } from '@valibot/to-json-schema';
 import * as v from 'valibot';
 
 import { SqliteConfigStore } from '../src/config/store.ts';
@@ -478,6 +479,11 @@ test('the Google Ads budget-change schema takes a dated window, a bounded page, 
   ]) {
     assert.equal(v.safeParse(changes.input, invalid).success, false, JSON.stringify(invalid));
   }
+  const { properties } = toJsonSchema(changes.input, { errorMode: 'ignore' }) as {
+    properties: Record<string, { description?: string }>;
+  };
+  assert.equal(properties.limit?.description,
+    'Changes per page, 1 to 500, default 200. When one instant holds this many changes, paging stops there and coverage.stalledAt names it; a larger limit, up to 500, reads past it.');
 });
 
 test('Gong schemas bound workspaces, date ranges, task filters, and transcript chunks', async () => {

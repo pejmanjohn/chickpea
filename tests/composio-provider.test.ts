@@ -2244,7 +2244,7 @@ test('Google Ads budget changes read amount edits and reassignments oldest first
     events: [CHANGE_EVENTS[0]],
     coverage: {
       complete: false, window, examined: 1, leftOut: 0, unreadable: 0, lookbackLimited: false,
-      recentMinutesMayBeMissing: false, next: 'v1|2026-11-20 09:15:00.000001|1763658900000001~0~0',
+      recentMinutesMayBeMissing: false, next: 'v1|2026-11-20 09:15:00.000001|1763658900000001~0~0', stalledAt: null,
     },
   });
 
@@ -2256,7 +2256,7 @@ test('Google Ads budget changes read amount edits and reassignments oldest first
     events: CHANGE_EVENTS.slice(1),
     coverage: {
       complete: true, window, examined: 6, leftOut: 1, unreadable: 0, lookbackLimited: false,
-      recentMinutesMayBeMissing: false, next: null,
+      recentMinutesMayBeMissing: false, next: null, stalledAt: null,
     },
   });
   assert.deepEqual(queries, [
@@ -2289,7 +2289,7 @@ test('Google Ads budget changes move an old start up to 28 days back and say the
     events: CHANGE_EVENTS,
     coverage: {
       complete: false, window: { startDate: '2026-11-03', endDate: '2026-12-01' },
-      examined: 7, leftOut: 1, unreadable: 0, lookbackLimited: true, recentMinutesMayBeMissing: true, next: null,
+      examined: 7, leftOut: 1, unreadable: 0, lookbackLimited: true, recentMinutesMayBeMissing: true, next: null, stalledAt: null,
     },
   });
 });
@@ -2352,20 +2352,26 @@ test('Google Ads budget changes never carry more than 50 changes of one instant 
   assert.deepEqual(first.events.map(({ eventId }) => eventId), ['1764000000000000~0~0']);
   assert.deepEqual(first.coverage, {
     complete: false, window, examined: 1, leftOut: 0, unreadable: 0, lookbackLimited: false,
-    recentMinutesMayBeMissing: false, next: 'v1|2026-11-26 10:05:03|',
+    recentMinutesMayBeMissing: false, next: 'v1|2026-11-26 10:05:03|', stalledAt: null,
   });
 
-  // A full page inside one instant has no cursor that could move past it.
+  // A full page inside one instant has no cursor that could move past it, and says where it stopped.
   const second = await read({ ...window, limit: 100, after: first.coverage.next });
   assert.equal(second.events.length, 100);
-  assert.deepEqual([second.coverage.complete, second.coverage.next], [false, null]);
+  assert.deepEqual([second.coverage.complete, second.coverage.next, second.coverage.stalledAt],
+    [false, null, '2026-11-26 10:05:03']);
+
+  // A limit larger than the instant's changes reads past it.
+  const past = await read({ ...window, limit: 500, after: first.coverage.next });
+  assert.deepEqual([past.events.length, past.coverage.complete, past.coverage.stalledAt], [120, true, null]);
 
   // Nor does a page that only repeats the changes its cursor already named.
   const small = googleAdsChangeProvider(bulk);
   const page = await small.read({ ...window, limit: 2 });
   assert.equal(page.coverage.next, 'v1|2026-11-26 10:05:03|1764151503000000~0~0,1764151503000000~0~1');
   const repeated = await small.read({ ...window, limit: 2, after: page.coverage.next });
-  assert.deepEqual([repeated.events, repeated.coverage.complete, repeated.coverage.next], [[], false, null]);
+  assert.deepEqual([repeated.events, repeated.coverage.complete, repeated.coverage.next, repeated.coverage.stalledAt],
+    [[], false, null, '2026-11-26 10:05:03']);
 });
 
 test('Google Ads budget changes fail an answer that holds no change they can read, and read an empty list as no changes', async (t) => {
