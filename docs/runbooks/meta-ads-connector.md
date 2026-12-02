@@ -114,10 +114,36 @@ only requested changes, but does not add an automatic confirmation to every
 write call.
 
 Meta's update service has been observed to pause an active campaign during a
-budget decrease even when the request contains only the budget. Chickpea blocks
-budget changes to active entities through `ads_update_entity` before sending the
-write. Change those budgets in Ads Manager. Chickpea does not reactivate an
-entity automatically after an unexpected pause.
+budget decrease even when the request contains only the budget. Meta now stages
+such an edit as an unpublished draft instead, so Chickpea changes an active
+campaign's daily budget in two writes, each checked before it is sent:
+
+1. **Stage.** `ads_update_entity` with only `daily_budget`, in cents, on a
+   campaign. Graph must show the campaign `ACTIVE` with its own daily budget, in
+   a USD ad account, and the new amount must differ from the current one.
+   Chickpea then reads the campaign's pending drafts itself with
+   `ads_get_ad_entities` and refuses if the campaign holds any other unpublished
+   edit. An identical staged budget is not sent again.
+2. **Publish.** `ads_activate_entity` with `object_ids` holding only that
+   campaign's ID. Chickpea publishes only a change the Agent staged in the
+   same conversation, or found already staged there with exactly the same
+   budget. It publishes only while the campaign is still `ACTIVE` with the
+   daily budget it was staged over, and only after a fresh draft read shows
+   exactly that budget. Meta answers `PUBLISHING`; the Agent reads the campaign back.
+
+Both writes need the update, campaign read, and activation tools for the ad
+account; without all three, Chickpea refuses before sending anything. A stage
+or publish on a campaign is refused while another is still being sent.
+Chickpea never sends `publish_as_active` or `allow_partial_publish`, and never
+publishes with `ignore_validation_errors`. A plain activation of an entity that
+is already active is refused, because Meta would publish whatever is staged
+under it.
+
+Budget changes to active ad sets and ads, lifetime budgets, campaigns budgeted
+at the ad set level, edits that combine the budget with other fields, and ad
+accounts in other currencies stay blocked. Change those in Ads Manager. Paused
+entities keep direct budget edits. Chickpea does not reactivate an entity
+automatically after an unexpected pause.
 
 The helpers may request bounded correlation, advertiser-request, or reporting
 field-name inputs. These are provider metadata, not ad-account selectors. The

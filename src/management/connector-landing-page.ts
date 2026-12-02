@@ -280,7 +280,7 @@ export function renderCatalogConnectionAccessReviewPage(
     ads_create_ad_set: 'Create a paused ad set with targeting and budget.',
     ads_create_ad: 'Create a paused ad with a creative.',
     ads_update_entity: 'Update a campaign, ad set, or ad.',
-    ads_activate_entity: 'Activate a paused campaign, ad set, or ad and start spending.',
+    ads_activate_entity: 'Activate a paused campaign, ad set, or ad and start spending, or publish an approved budget change.',
     ads_create_creative: 'Create a single-image link ad creative.',
     ads_boost_ig_post: 'Boost an existing Instagram post as an ad.',
     ads_create_custom_audience: 'Create a custom audience.',
