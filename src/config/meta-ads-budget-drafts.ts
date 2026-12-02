@@ -411,16 +411,19 @@ function campaignDraftsIn(answer: Record<string, unknown>): MetaAdsCampaignDraft
   return first;
 }
 
-/** Meta puts the drafts in `ad_drafts`, a JSON string, and the page's cursor at the top level. */
+/**
+ * Meta puts the drafts in `ad_drafts`, a JSON string. Its tool text puts a draft page's cursor at the top level,
+ * and its live reads answer with `pagination.next_cursor`, so either one means more pages.
+ */
 function draftsPage(payload: unknown): MetaAdsCampaignDrafts | undefined {
   if (!isRecord(payload)) return undefined;
   const records = jsonValue(payload.ad_drafts);
-  const cursor = payload.next_cursor;
+  const cursors = [payload.next_cursor, isRecord(payload.pagination) ? payload.pagination.next_cursor : undefined];
   if (!Array.isArray(records) || records.length > MAX_DRAFT_RECORDS ||
       !records.every((record) => isRecord(record) && typeof record.ad_object_id === 'string' &&
         /^[0-9]{1,32}$/.test(record.ad_object_id)) ||
-      (cursor !== undefined && cursor !== null && typeof cursor !== 'string')) return undefined;
-  return { records: records as MetaAdsDraftRecord[], hasMore: typeof cursor === 'string' && cursor !== '' };
+      cursors.some((cursor) => cursor !== undefined && cursor !== null && typeof cursor !== 'string')) return undefined;
+  return { records: records as MetaAdsDraftRecord[], hasMore: cursors.some((cursor) => typeof cursor === 'string' && cursor !== '') };
 }
 
 /** A tool result's structured content and each text block that holds JSON. */

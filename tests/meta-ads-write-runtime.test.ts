@@ -1295,6 +1295,9 @@ test('the profile path keeps the active-budget refusal and never publishes', asy
 test("a draft read that can't confirm the campaign's edits refuses the stage and the publish", async () => {
   const cases: Array<[string, (meta: FakeMeta) => void]> = [
     ['a further page', (meta) => { meta.drafts = [{ ...campaignDraft(5000), ad_object_id: '111' }]; meta.nextCursor = 'synthetic-cursor'; }],
+    ['a further page, with the cursor where live reads put it', (meta) => meta.answers.set(READ_TOOL, (_args, id) => meta.reply(id, {
+      ad_drafts: JSON.stringify([{ ...campaignDraft(5000), ad_object_id: '111' }]), pagination: { next_cursor: 'synthetic-cursor' },
+    }))],
     ['a tool error', (meta) => meta.answers.set(READ_TOOL, (_args, id) => Response.json({ jsonrpc: '2.0', id, result: {
       content: [{ type: 'text', text: 'not enabled' }], structuredContent: { ad_drafts: '[]' }, isError: true,
     } }))],
