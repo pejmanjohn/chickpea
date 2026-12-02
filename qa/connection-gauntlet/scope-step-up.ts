@@ -3,15 +3,18 @@
  * default grant (notes:read), and scoped_write needs notes:write. The call
  * goes out with the sign-in's own token, and its 403 becomes the note the
  * turn reads (src/connections/scope-step-up.ts, as the runtime's MCP fetch
- * uses it). The Agent's request_setup takes the note's addScopes; the person
- * finishes the link; the row reads what that sign-in asked for, then calls
- * both tools again. The server names only notes:write, so asking for it alone
- * would lose notes:read.
+ * uses it). The runtime records the refusal, which lets Slack's link for
+ * exactly that scope skip the person's approval; one for a scope no refusal
+ * named waits for it. The Agent's request_setup takes the note's addScopes;
+ * the person finishes the link; the row reads what that sign-in asked for,
+ * then calls both tools again. The server names only notes:write, so asking
+ * for it alone would lose notes:read.
  */
 import { connectionAccountOAuthRef } from '../../src/config/api-oauth.ts';
 import { resolveMcpOAuthAccessToken } from '../../src/config/mcp-oauth.ts';
-import { insufficientScopeRefusal, stepUpOffers } from '../../src/connections/scope-step-up.ts';
+import { insufficientScopeRefusal, recordScopeChallenge, stepUpOffers } from '../../src/connections/scope-step-up.ts';
 import type { ManagementApplyResult } from '../../src/management/types.ts';
+import { FIXTURE_NOW } from '../../tests/helpers/management-adapter-fixture.ts';
 import type { Cell, DoorContext } from './doors.ts';
 import { AGENT_ID, TARGET_ORIGIN, declineThrough, signInThrough, type DoorFixture } from './harness.ts';
 import type { Door, McpScenario } from './scenarios.ts';
@@ -43,6 +46,15 @@ export async function scopeStepUp(door: Door, scenario: McpScenario, { f }: Door
   if (!note) return { outcome: 'refused', code: 'no_note', sentence: '(The 403 gave the turn no note.)' };
   const addScopes = /addScopes (\[[^\]]*\])/.exec(note)?.[1];
   if (!addScopes) return { outcome: 'refused', code: 'no_add_scopes', sentence: note };
+  // Before the runtime records the refusal, Slack holds the step-up for the person's approval and makes no link.
+  if (door === 'slack') {
+    const held = await slackOutcome(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId: account.id, addScopes: JSON.parse(addScopes) });
+    if (held?.disposition !== 'confirmation_required' || held.setupUrl) {
+      return { outcome: 'refused', code: `unrecorded_${held?.disposition ?? 'no_outcome'}`, sentence: '(A step-up no refusal named was not held for approval.)' };
+    }
+  }
+  // The runtime records what the server named, on the service's clock.
+  await recordScopeChallenge(f.settings, account.id, refused.wwwAuthenticate, FIXTURE_NOW);
 
   // The Agent asks for the link the note names. Declined at the provider, it leaves the sign-in in use.
   const added = JSON.parse(addScopes) as string[];
@@ -95,18 +107,23 @@ async function pluginLink(
   return { setupOperationId: setup.setupToken, url: setup.url };
 }
 
+/** request_setup from Slack: its outcome. */
+async function slackOutcome(f: DoorFixture, target: Record<string, unknown>) {
+  const result = await f.slackTool('apply_workspace_changes', {
+    idempotencyKey: `gauntlet-step-up-${crypto.randomUUID()}`,
+    operations: [{ itemId: 'setup', kind: 'request_setup', target }],
+  } as never, 'sign in again');
+  return result.ok ? (result as { result: ManagementApplyResult }).result.outcomes[0] : undefined;
+}
+
 /** request_setup from Slack, for the link the person opens. */
 async function slackLink(
   f: DoorFixture,
   target: Record<string, unknown>,
 ): Promise<{ setupOperationId: string; url: string } | Cell> {
-  const result = await f.slackTool('apply_workspace_changes', {
-    idempotencyKey: `gauntlet-step-up-${crypto.randomUUID()}`,
-    operations: [{ itemId: 'setup', kind: 'request_setup', target }],
-  } as never, 'sign in again');
-  const outcome = result.ok ? (result as { result: ManagementApplyResult }).result.outcomes[0] : undefined;
+  const outcome = await slackOutcome(f, target);
   if (!outcome?.setupOperationId || !outcome.setupUrl) {
-    return { outcome: 'refused', code: outcome?.code ?? 'no_setup', sentence: JSON.stringify(result).slice(0, 300) };
+    return { outcome: 'refused', code: outcome?.code ?? 'no_setup', sentence: JSON.stringify(outcome ?? null).slice(0, 300) };
   }
   return { setupOperationId: outcome.setupOperationId, url: outcome.setupUrl };
 }

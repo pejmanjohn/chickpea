@@ -1646,7 +1646,12 @@ export type ManagementChangeStatement =
   | { kind: 'delete_routine' | 'run_routine'; routine?: string }
   | { kind: 'control_routine'; routine?: string; action: 'pause' | 'resume' | 'disable' }
   | { kind: 'reassign_routine_agent'; routine?: string; agent?: ManagementAgentLabel }
-  | { kind: 'request_setup'; setup: string };
+  | {
+      kind: 'request_setup';
+      setup: string;
+      /** A step-up's: the scopes its sign-in link asks for beyond the connection's. */
+      addScopes?: string[];
+    };
 
 export interface ManagementChangeSetPreview {
   summary: string;
