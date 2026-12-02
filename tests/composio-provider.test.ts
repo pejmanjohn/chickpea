@@ -1898,6 +1898,141 @@ test('Google Ads reports and typed mutations pin one selected customer without r
   assert.equal(calls.length, 6);
 });
 
+function googleAdsReportProvider(results: Array<Record<string, unknown>>) {
+  const queries: string[] = [];
+  const policy: ConnectionAccountManagedPolicy = {
+    ...POLICY,
+    toolkit: 'googleads',
+    accountRef: 'ca_google_ads',
+    allowedCapabilities: ['ads.campaigns.report', 'ads.ad_groups.report'],
+    resourceConstraints: {
+      customerIds: [{
+        handle: 'customer_synthetic',
+        providerRef: '1234567890',
+        label: 'Synthetic Ads · 1234567890 · USD · ENABLED',
+        currencyCode: 'USD',
+      }],
+    },
+  };
+  const provider = new ComposioManagedConnectionProvider({
+    apiKey: 'test-key',
+    createClient: async () => ({
+      sessions: { async create() { throw new Error('session execution must not be used'); } },
+      tools: {
+        async execute(tool, input) {
+          if (tool !== 'GOOGLEADS_SEARCH_STREAM_GAQL' || input.arguments.customer_id !== '1234567890') {
+            throw new Error('Synthetic Google Ads refuses this call');
+          }
+          queries.push(String(input.arguments.query));
+          return { data: { results } };
+        },
+      },
+    }),
+  });
+  const report = (capability: string, arguments_: Record<string, unknown>) => provider.execute({
+    policy,
+    capability,
+    arguments: {
+      customerHandle: 'customer_synthetic', startDate: '2026-08-01', endDate: '2026-08-07',
+      ...arguments_,
+    },
+  });
+  return { queries, report };
+}
+
+test('Google Ads campaign report selects exact campaigns and reads each Search loss share', async () => {
+  const campaign = (id: string, name: string) => ({
+    resourceName: `customers/1234567890/campaigns/${id}`, id, name, status: 'ENABLED',
+    advertisingChannelType: 'SEARCH',
+  });
+  const { queries, report } = googleAdsReportProvider([{
+    campaign: campaign('1001', 'Synthetic Search A'),
+    metrics: { impressions: '900', searchBudgetLostImpressionShare: 0, searchRankLostImpressionShare: 0.4123 },
+  }, {
+    campaign: campaign('1002', 'Synthetic Search B'),
+    metrics: { impressions: '15', searchBudgetLostImpressionShare: 0.9001 },
+  }, {
+    campaign: campaign('1003', 'Synthetic Search C'),
+    metrics: { impressions: '4', search_budget_lost_impression_share: null, search_rank_lost_impression_share: 0.9 },
+  }]);
+
+  const result = await report('ads.campaigns.report', {
+    campaignIds: ['1001', '1002', '1003', '1004'],
+    metrics: ['impressions', 'searchBudgetLostImpressionShare', 'searchRankLostImpressionShare'],
+    orderBy: 'searchBudgetLostImpressionShare',
+  });
+
+  assert.deepEqual(queries, ["SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type, campaign.campaign_budget, metrics.impressions, metrics.search_budget_lost_impression_share, metrics.search_rank_lost_impression_share FROM campaign WHERE segments.date BETWEEN '2026-08-01' AND '2026-08-07' AND campaign.status != 'REMOVED' AND campaign.id IN (1001, 1002, 1003, 1004) ORDER BY metrics.search_budget_lost_impression_share DESC LIMIT 100"]);
+  assert.deepEqual(result.data, {
+    results: [{
+      campaign: campaign('1001', 'Synthetic Search A'),
+      metrics: { impressions: '900', searchBudgetLostImpressionShare: 0, searchRankLostImpressionShare: 0.4123 },
+      lossShares: {
+        searchBudgetLostImpressionShare: { reading: 'measured', value: 0 },
+        searchRankLostImpressionShare: { reading: 'measured', value: 0.4123 },
+      },
+    }, {
+      campaign: campaign('1002', 'Synthetic Search B'),
+      metrics: { impressions: '15', searchBudgetLostImpressionShare: 0.9001 },
+      lossShares: {
+        searchBudgetLostImpressionShare: { reading: 'above_90_percent' },
+        searchRankLostImpressionShare: { reading: 'not_reported' },
+      },
+    }, {
+      campaign: campaign('1003', 'Synthetic Search C'),
+      metrics: { impressions: '4', search_budget_lost_impression_share: null, search_rank_lost_impression_share: 0.9 },
+      lossShares: {
+        searchBudgetLostImpressionShare: { reading: 'not_reported' },
+        searchRankLostImpressionShare: { reading: 'measured', value: 0.9 },
+      },
+    }],
+    campaignsWithoutRows: ['1004'],
+  });
+
+  const orderedOnly = await report('ads.campaigns.report', { orderBy: 'searchRankLostImpressionShare', limit: 10 });
+  assert.equal(queries[1], "SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type, campaign.campaign_budget, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.search_rank_lost_impression_share FROM campaign WHERE segments.date BETWEEN '2026-08-01' AND '2026-08-07' AND campaign.status != 'REMOVED' ORDER BY metrics.search_rank_lost_impression_share DESC LIMIT 10");
+  assert.deepEqual((orderedOnly.data.results as Array<Record<string, unknown>>).map((row) => row.lossShares), [
+    { searchRankLostImpressionShare: { reading: 'measured', value: 0.4123 } },
+    { searchRankLostImpressionShare: { reading: 'not_reported' } },
+    { searchRankLostImpressionShare: { reading: 'measured', value: 0.9 } },
+  ]);
+  assert.equal('campaignsWithoutRows' in orderedOnly.data, false);
+});
+
+test('Google Ads campaign report keeps an old-shape call and its result unchanged', async () => {
+  const rows = [{
+    campaign: { id: '1001', name: 'Synthetic Search A', status: 'ENABLED' },
+    metrics: { impressions: '900', clicks: '40', costMicros: '12000000', conversions: 2 },
+  }];
+  const { queries, report } = googleAdsReportProvider(rows);
+
+  const result = await report('ads.campaigns.report', {});
+
+  assert.deepEqual(queries, ["SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type, campaign.campaign_budget, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions FROM campaign WHERE segments.date BETWEEN '2026-08-01' AND '2026-08-07' AND campaign.status != 'REMOVED' LIMIT 100"]);
+  assert.deepEqual(result.data, { results: rows });
+});
+
+test('Google Ads reports refuse invalid campaign IDs and campaign-only fields before dispatch', async () => {
+  const { queries, report } = googleAdsReportProvider([]);
+  const refusals: Array<[string, Record<string, unknown>, RegExp]> = [
+    ['ads.campaigns.report', { campaignIds: ['12a4'] }, /campaignIds is invalid/],
+    ['ads.campaigns.report', { campaignIds: ['1) OR (campaign.id > 0'] }, /campaignIds is invalid/],
+    ['ads.campaigns.report', { campaignIds: ['1'.repeat(21)] }, /campaignIds is invalid/],
+    ['ads.campaigns.report', { campaignIds: ['1001', '1001'] }, /campaignIds is invalid/],
+    ['ads.campaigns.report', { campaignIds: [] }, /campaignIds is invalid/],
+    ['ads.campaigns.report', { campaignIds: Array.from({ length: 51 }, (_, index) => String(1000 + index)) }, /campaignIds is invalid/],
+    ['ads.campaigns.report', { campaignIds: ['1001', '1002'], limit: 1 }, /limit is invalid/],
+    ['ads.campaigns.report', { customerId: '1234567890', campaignIds: ['1001'] }, /customerId is provider-controlled/],
+    ['ads.ad_groups.report', { campaignIds: ['1001'] }, /campaignIds is invalid/],
+    ['ads.ad_groups.report', { metrics: ['searchBudgetLostImpressionShare'] }, /metrics is invalid/],
+    ['ads.ad_groups.report', { orderBy: 'searchRankLostImpressionShare' }, /orderBy is invalid/],
+  ];
+  for (const [capability, arguments_, refusal] of refusals) {
+    await assert.rejects(report(capability, arguments_), refusal, JSON.stringify(arguments_));
+  }
+  assert.deepEqual(queries, []);
+});
+
 test('YouTube discovery, validation, and reads stay on the selected exact channel', async () => {
   const policy: ConnectionAccountManagedPolicy = {
     ...POLICY,

@@ -14,10 +14,13 @@ const ReportMetric = v.picklist([
   'impressions', 'clicks', 'costMicros', 'conversions', 'conversionValue',
   'ctr', 'averageCpc', 'averageCpm',
 ]);
+const CampaignReportMetric = v.picklist([
+  ...ReportMetric.options, 'searchBudgetLostImpressionShare', 'searchRankLostImpressionShare',
+]);
 
 const CustomerSchema = v.strictObject({ customerHandle: ResourceHandle });
 const CampaignSchema = v.strictObject({ customerHandle: ResourceHandle, campaignId: AdsId });
-const ReportSchema = v.pipe(v.strictObject({
+const ReportFields = v.strictObject({
   customerHandle: ResourceHandle,
   startDate: DateString,
   endDate: DateString,
@@ -26,8 +29,26 @@ const ReportSchema = v.pipe(v.strictObject({
   orderBy: v.optional(ReportMetric),
   orderDirection: v.optional(v.picklist(['ASC', 'DESC'])),
   limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(500))),
-}), v.check((input) => boundedDateRange(input.startDate, input.endDate, 366),
-  'Google Ads report range must be valid and no longer than 366 days'));
+});
+const REPORT_RANGE_REFUSAL = 'Google Ads report range must be valid and no longer than 366 days';
+const ReportSchema = v.pipe(ReportFields, v.check(
+  (input) => boundedDateRange(input.startDate, input.endDate, 366), REPORT_RANGE_REFUSAL,
+));
+const CampaignReportSchema = v.pipe(v.strictObject({
+  ...ReportFields.entries,
+  metrics: v.optional(v.pipe(v.array(CampaignReportMetric), v.minLength(1), v.maxLength(8))),
+  orderBy: v.optional(CampaignReportMetric),
+  campaignIds: v.optional(v.pipe(
+    v.array(AdsId), v.minLength(1), v.maxLength(50),
+    v.check((ids) => new Set(ids).size === ids.length, 'Google Ads campaignIds must be unique'),
+  )),
+}), v.check(
+  (input) => boundedDateRange(input.startDate, input.endDate, 366), REPORT_RANGE_REFUSAL,
+), v.check(
+  // A row the limit cut off would read as a campaign with no activity.
+  (input) => !input.campaignIds || input.limit === undefined || input.limit >= input.campaignIds.length,
+  'Google Ads report limit must cover every requested campaign',
+));
 const BudgetReportSchema = v.strictObject({
   customerHandle: ResourceHandle,
   limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(500))),
@@ -114,7 +135,7 @@ export const MANAGED_GOOGLE_ADS_CONNECTORS: readonly ManagedConnectorDefinition[
   capabilities: [
     read('ads.customers.get', 'google_ads_get_customer', 'Read identity, currency, time zone, and status for one selected client account.', CustomerSchema),
     read('ads.campaigns.get', 'google_ads_get_campaign', 'Read one campaign by stable ID in a selected client account.', CampaignSchema),
-    read('ads.campaigns.report', 'google_ads_report_campaigns', 'Run a bounded campaign-performance report with reviewed fields.', ReportSchema),
+    read('ads.campaigns.report', 'google_ads_report_campaigns', 'Run a bounded campaign-performance report with reviewed fields, optionally for exact campaign IDs. Each requested Search budget or rank lost impression share appears in the row\'s lossShares as "measured" with a value, "above_90_percent", or "not_reported", which is not zero. A requested campaign listed in campaignsWithoutRows had no reportable activity in the range or was excluded by status, which is different from a zero.', CampaignReportSchema),
     read('ads.ad_groups.report', 'google_ads_report_ad_groups', 'Run a bounded ad-group performance report with reviewed fields.', ReportSchema),
     read('ads.ads.report', 'google_ads_report_ads', 'Run a bounded ad performance report with reviewed fields.', ReportSchema),
     read('ads.keywords.report', 'google_ads_report_keywords', 'Run a bounded keyword performance report with reviewed fields.', ReportSchema),
