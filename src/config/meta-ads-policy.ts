@@ -179,6 +179,9 @@ const META_ADS_WRITE_SCHEMA_CONTRACTS = {
  * Tools reviewed before Meta's November change keep the names their schemas
  * listed then, minus the entity filters and alternate routes Chickpea never
  * sends (`object_ids`, `entity_ids`, and each write's `blockedRuntimeFields`).
+ * Activation's `object_ids` is its publish selector instead: a call may send
+ * it only as its own campaign, and only to publish a budget change staged in
+ * the same conversation.
  * Custom audiences and custom conversions, reviewed in November, keep their
  * live names minus `dataset_id` and Meta's November correlation fields
  * (`advertiser_job`, `after_answer_offer_report`, `scheduled_task_run`), which
@@ -272,7 +275,7 @@ const META_ADS_SENDABLE_ARGUMENTS = {
   ],
   ads_activate_entity: [
     'ad_account_id', 'advertiser_request', 'client_conversation_id', 'entity_id', 'entity_type',
-    'ignore_validation_errors',
+    'ignore_validation_errors', 'object_ids',
   ],
   ads_create_creative: [
     'ad_account_id', 'advantage_plus_creative', 'advantage_plus_creative_features', 'advertiser_request',

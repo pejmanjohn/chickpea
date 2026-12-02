@@ -717,13 +717,17 @@ test('observed Meta write property sets admit single-entity routes after raw-sch
   const connection = { discoveredTools: projections };
   assert.deepEqual(metaAdsRuntimePropertyNames(connection, 'ads_activate_entity'), [
     'ad_account_id', 'advertiser_request', 'client_conversation_id', 'entity_id',
-    'entity_type', 'ignore_validation_errors',
+    'entity_type', 'ignore_validation_errors', 'object_ids',
   ]);
   const activationNames = metaAdsRuntimePropertyNames(connection, 'ads_activate_entity');
   assert.ok(activationNames);
+  // The key check passes the publish selector; the activation checks and the write guard decide it.
+  assertMcpToolArgumentKeys('ads_activate_entity', {
+    ad_account_id: 'act_123', entity_id: '456', entity_type: 'campaign', object_ids: ['456'],
+  }, activationNames);
   assert.throws(() => assertMcpToolArgumentKeys('ads_activate_entity', {
-    ad_account_id: 'act_123', entity_id: '456', entity_type: 'campaign', object_ids: ['789'],
-  }, activationNames), /does not permit the argument object_ids/);
+    ad_account_id: 'act_123', entity_id: '456', entity_type: 'campaign', publish_as_active: false,
+  }, activationNames), /does not permit the argument publish_as_active/);
   const campaignNames = metaAdsRuntimePropertyNames(connection, 'ads_create_campaign');
   assert.ok(campaignNames);
   assert.equal(campaignNames.includes('source_campaign_id'), false);
