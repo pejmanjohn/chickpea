@@ -140,7 +140,7 @@ function scoped(allow?: NotionId[]): EffectiveManagedPolicy {
     principalRef: 'chickpea:organization:org_1',
     accountRef: 'ca_notion',
     allowedCapabilities: ALL_CAPABILITIES,
-    ...(allow ? { pageScope: { allow: new Set(allow) } } : {}),
+    ...(allow ? { reach: { kind: 'notionPages' as const, allow: new Set(allow) } } : {}),
   };
 }
 

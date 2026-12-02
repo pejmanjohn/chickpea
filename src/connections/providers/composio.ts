@@ -33,6 +33,7 @@ import {
   ManagedAuthorityDeniedError,
   ManagedProviderRequestError,
 } from '../managed-errors.ts';
+import type { FileCreation } from '../google-file-choice.ts';
 import { manifestComposioCapabilities } from './composio/manifest-capabilities.ts';
 import type { ComposioManifest } from '../catalog/composio-manifests.ts';
 import {
@@ -2072,6 +2073,9 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
     let toolArguments: Record<string, unknown> | undefined;
     let providerVersion: string;
     let signal: AbortSignal;
+    let created: ((data: Record<string, unknown>) => FileCreation) | undefined;
+    let googleFileGate: typeof import('./composio/google-file-gate.ts') | undefined;
+    const { reach } = input.policy;
     try {
       await this.validateCapabilities(input.policy);
       // Local shape errors are actionable and must not be disguised as
@@ -2081,6 +2085,29 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         input.policy,
         input.arguments,
       );
+      switch (reach?.kind) {
+        case undefined:
+        case 'notionPages':
+          break;
+        case 'googleFiles': {
+          googleFileGate = await import('./composio/google-file-gate.ts');
+          const decision = googleFileGate.decideGoogleFileCall(input.capability, reach, executionArguments);
+          if (decision.kind === 'answer') {
+            return {
+              data: capability.sanitize(decision.data, executionArguments),
+              providerTool: capability.tool,
+              providerVersion: requireToolkitVersion(capability.toolkit),
+              remoteCallCount: 0,
+              providerToolCallCount: 0,
+            };
+          }
+          executionArguments = decision.arguments;
+          created = decision.created;
+          break;
+        }
+        default:
+          throw unroutedReach(reach);
+      }
       validateManagedResourceMetadata(input.policy, input.capability, executionArguments);
       toolArguments = input.capability === 'youtube.videos.upload'
         ? undefined
@@ -2097,6 +2124,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
           remoteCallCount: 0,
           providerToolCallCount: 0,
           capabilityToolDispatched: false,
+          ...(googleFileGate && error instanceof googleFileGate.GoogleFileRefusal ? { definiteFailure: true } : {}),
         },
       );
     }
@@ -2157,12 +2185,16 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         });
       }
       if (!toolArguments) throw new Error('Composio capability arguments are unavailable');
-      const { pageScope } = input.policy;
-      if (pageScope && !isNotionCapabilityId(input.capability)) throw new NotionPageUnavailableError();
-      const notionGate = pageScope && isNotionCapabilityId(input.capability)
-        ? notionScopeGate({
+      let notionGate: ReturnType<typeof notionScopeGate> | undefined;
+      switch (reach?.kind) {
+        case undefined:
+        case 'googleFiles':
+          break;
+        case 'notionPages':
+          if (!isNotionCapabilityId(input.capability)) throw new NotionPageUnavailableError();
+          notionGate = notionScopeGate({
             capability: input.capability,
-            scope: pageScope,
+            scope: reach,
             accountRef: input.policy.accountRef,
             cache: this.notionEdges,
             lookup: async (tool, arguments_) => {
@@ -2175,9 +2207,12 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
               if (result.error) return undefined;
               return isRecord(result.data.data) ? result.data.data : result.data;
             },
-          })
-        : undefined;
-      if (notionGate) toolArguments = await notionGate.before(toolArguments);
+          });
+          toolArguments = await notionGate.before(toolArguments);
+          break;
+        default:
+          throw unroutedReach(reach);
+      }
       try {
         await capability.beforeDispatch?.(toolArguments, async (tool, arguments_) => {
           const result = await executeComposioTool(client, input.policy, {
@@ -2307,6 +2342,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         remoteCallCount,
         providerToolCallCount,
         ...(quotaRemaining === undefined ? {} : { rateLimitRemaining: quotaRemaining }),
+        ...(created ? { fileCreation: created(result.data) } : {}),
       };
     } catch (error) {
       if (error instanceof NotionPageUnavailableError) {
@@ -2654,6 +2690,13 @@ function ambiguousManagedWriteFailure(
       capabilityToolDispatched: true,
     },
   );
+}
+
+/** A limit of a kind this adapter does not route is refused; adding a kind fails to compile until it is routed. */
+function unroutedReach(_reach: never): ManagedProviderRequestError {
+  return new ManagedProviderRequestError('validation_failed', 'This connection has a limit Chickpea cannot apply', {
+    remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: false, definiteFailure: true,
+  });
 }
 
 async function executeComposioTool(

@@ -5,7 +5,7 @@ import type {
   ConnectionAccountPolicy,
   ManagedBindingResourceConstraints,
 } from '../config/types.ts';
-import type { NotionPageScope } from './notion-pages.ts';
+import type { AgentReach } from './agent-reach.ts';
 
 type ManagedConnectionAccountViewPolicy = Pick<
   ConnectionAccountManagedPolicy,
@@ -23,8 +23,8 @@ export type ConnectionAccountView = Omit<ConnectionAccount, 'secretRefId' | 'pol
   attentionNote?: { summary: string; since: number };
 };
 
-/** A managed policy as one Agent may use it: its binding's ceiling, and the pages it may reach. */
-export type EffectiveManagedPolicy = ConnectionAccountManagedPolicy & { pageScope?: NotionPageScope };
+/** A managed policy as one Agent may use it: its binding's ceiling, and what it may reach. */
+export type EffectiveManagedPolicy = ConnectionAccountManagedPolicy & { reach?: AgentReach };
 
 export type EffectiveConnectionPolicy =
   | Exclude<ConnectionAccountPolicy, ConnectionAccountManagedPolicy>

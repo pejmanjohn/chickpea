@@ -45,8 +45,9 @@ import type {
   ManagedSignIn,
   McpConnectionIdentity,
 } from '../config/types.ts';
-import { MAX_MANAGED_RESOURCE_SELECTIONS_PER_KEY } from '../config/types.ts';
+import { MAX_MANAGED_RESOURCE_SELECTIONS_PER_KEY, resourceConstraintsUnreadable } from '../config/types.ts';
 import type { ConnectionAccountView } from './types.ts';
+import { isReachKey } from './agent-reach.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import { sameMcpServerUrl } from '../config/mcp-url.ts';
 import type {
@@ -70,8 +71,6 @@ import {
 } from './runtime.ts';
 import {
   MAX_NOTION_PAGES,
-  NOTION_PAGES_KEY,
-  agentPageScope,
   pageRoots,
   parseNotionId,
   readAgentPageChoice,
@@ -176,13 +175,14 @@ export function toConnectionAccountView(
   const {
     kind, adapterId, toolkit, allowedCapabilities, grantSummary, oauthAttemptId, resourceConstraints,
   } = policy;
-  const pageScoped = MANAGED_CONNECTOR_CATALOG.connector(toolkit)?.pageScope !== undefined;
-  const scope = binding && agentPageScope(binding.resourceConstraints);
+  const pageScoped = MANAGED_CONNECTOR_CATALOG.connector(toolkit)?.reach === 'notionPages';
+  const choice = binding && readAgentPageChoice(binding.resourceConstraints);
+  const chosen = choice && new Set(choice);
   const shown = (raw: string | undefined): boolean => {
     if (!pageScoped) return true;
     if (!binding) return false;
     const id = parseNotionId(raw);
-    return !scope || (id !== undefined && scope.allow.has(id));
+    return !chosen || (id !== undefined && chosen.has(id));
   };
   return {
     ...safeAccount,
@@ -215,10 +215,16 @@ export function toConnectionAccountView(
   };
 }
 
-/** A binding as the browser sees it, without the Agent's chosen Notion pages. */
+/** A binding as the browser sees it, without what limits the Agent's reach or the names of what it reaches. */
 export function toAgentConnectionBindingView(binding: AgentConnectionBinding): AgentConnectionBinding {
-  if (binding.resourceConstraints?.[NOTION_PAGES_KEY] === undefined) return binding;
-  return { ...binding, resourceConstraints: writeAgentPageChoice(binding.resourceConstraints, undefined) };
+  const { resourceLabels: _labels, ...view } = binding;
+  if (!binding.resourceConstraints) return view;
+  return {
+    ...view,
+    resourceConstraints: Object.fromEntries(
+      Object.entries(binding.resourceConstraints).filter(([key]) => !isReachKey(key)),
+    ),
+  };
 }
 
 export class ManagedConnectionProviderUnavailableError extends Error {
@@ -542,7 +548,7 @@ export class ConnectionAccountService {
   /** One account as the browser sees it, with the grant titles its Agent may reach; see toConnectionAccountView. */
   async view(account: ConnectionAccount): Promise<ConnectionAccountView> {
     const pageScoped = account.policy.kind === 'managed' &&
-      this.catalog().connector(account.policy.toolkit)?.pageScope !== undefined;
+      this.catalog().connector(account.policy.toolkit)?.reach === 'notionPages';
     const binding = pageScoped
       ? await this.dependencies.config.getAgentConnectionBindingForAccount(account.id)
       : undefined;
@@ -560,7 +566,7 @@ export class ConnectionAccountService {
     for (const binding of bindings) {
       const account = byId.get(binding.connectionAccountId);
       if (account?.policy.kind !== 'managed' || account.lifecycle === 'revoked' ||
-          !this.catalog().connector(account.policy.toolkit)?.pageScope) continue;
+          this.catalog().connector(account.policy.toolkit)?.reach !== 'notionPages') continue;
       const key = signInGroupKey(account);
       const siblings = accounts.filter((candidate) => candidate.id !== account.id && signInGroupKey(candidate) === key);
       const siblingBindings = await Promise.all(siblings.map(({ id }) =>
@@ -1424,7 +1430,7 @@ export class ConnectionAccountService {
     if (!replaced) throw new ManagedConnectionConflictError('Managed connection changed during authorization');
     this.captureConnectionReady(account.lifecycle, replaced, binding);
     logSignInRecorded(replaced);
-    const pages = connector.pageScope && validation?.pages && parsePageListing(validation.pages);
+    const pages = connector.reach === 'notionPages' && validation?.pages && parsePageListing(validation.pages);
     if (pages) await this.prunePageChoices(rotated, pages);
     if (previous.accountRef !== policy.accountRef) {
       try {
@@ -1505,17 +1511,22 @@ export class ConnectionAccountService {
     if (chosen.some((capability) => !offered.has(capability))) {
       throw new ManagedCapabilityChoiceError('not_allowed');
     }
+    if (resourceConstraintsUnreadable(binding)) throw new ManagedCapabilityChoiceError('unavailable');
     // As setAgentPages does, the account revision orders this choice against a
     // reconnect or resource change, and the binding is written only as it was read.
+    // A file the Agent creates moves the binding too, so a lost write reads it again.
     const updatedAccount = await this.dependencies.config.putConnectionAccount(account, input.expectedRevision);
-    const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(binding, {
-      ...binding,
-      allowedCapabilities: chosen,
-    });
-    if (!updatedBinding) {
-      throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, updatedAccount.revision);
+    let current: AgentConnectionBinding | undefined = binding;
+    for (let attempt = 1; current?.agentId === binding.agentId && current.enabled && attempt <= 3; attempt += 1) {
+      if (resourceConstraintsUnreadable(current)) throw new ManagedCapabilityChoiceError('unavailable');
+      const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(current, {
+        ...current,
+        allowedCapabilities: chosen,
+      });
+      if (updatedBinding) return { account: updatedAccount, binding: updatedBinding };
+      current = await this.dependencies.config.getAgentConnectionBindingForAccount(account.id);
     }
-    return { account: updatedAccount, binding: updatedBinding };
+    throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, updatedAccount.revision);
   }
 
   /**
@@ -1551,8 +1562,7 @@ export class ConnectionAccountService {
     }
     const current = await this.dependencies.config.getAgentConnectionBindingForAccount(account.id);
     if (!current || current.agentId !== binding.agentId) throw new AuthorizationError();
-    // A stored map that could not be read must not be saved back as if it were a choice.
-    if (current.resourceConstraints && 'unreadable' in current.resourceConstraints) {
+    if (resourceConstraintsUnreadable(current)) {
       throw new ManagedResourceSelectionError('invalid', 'Notion page choice is invalid');
     }
     const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(current, {
@@ -1595,7 +1605,7 @@ export class ConnectionAccountService {
       ? this.catalog().connector(account.policy.toolkit)
       : undefined;
     if (account.policy.kind !== 'managed' || account.lifecycle === 'revoked' ||
-        !connector?.pageScope || connector.providerId !== account.providerId) {
+        connector?.reach !== 'notionPages' || connector.providerId !== account.providerId) {
       throw new ManagedResourceSelectionError('invalid', 'Page choice is unavailable for this connection');
     }
     return account.policy;
@@ -1753,7 +1763,7 @@ export class ConnectionAccountService {
       const provider = await this.managedProvider(policy.adapterId);
       if (!provider) throw new ManagedConnectionProviderUnavailableError(policy.adapterId);
       const validation = await provider.validate({ policy });
-      pages = connector.pageScope && validation?.pages ? parsePageListing(validation.pages) : undefined;
+      pages = connector.reach === 'notionPages' && validation?.pages ? parsePageListing(validation.pages) : undefined;
       policy = {
         ...applyManagedValidation(policy, validation),
         signIn: managedSignIn(connector, accessLane, validation, input.principal.membershipId),

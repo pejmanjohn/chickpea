@@ -32,7 +32,8 @@ import {
   type ManagedProviderFailureMetadata,
 } from './managed-errors.ts';
 import { resolveManagedConnectionForInvocation } from './runtime.ts';
-import { samePageScope } from './notion-pages.ts';
+import { reachNotNarrowed } from './agent-reach.ts';
+import type { FileCreation } from './google-file-choice.ts';
 import type { EffectiveManagedPolicy } from './types.ts';
 import { markManagedAccountExpired } from './store.ts';
 import {
@@ -61,6 +62,8 @@ export interface ManagedConnectionExecutionResult {
   remoteCallCount?: number;
   providerToolCallCount?: number;
   rateLimitRemaining?: number;
+  /** Set when an Agent limited to chosen files created one. */
+  fileCreation?: FileCreation;
 }
 
 export interface ManagedAuthorizationResult {
@@ -495,7 +498,7 @@ export async function invokeManagedConnectionCapability(input: {
           .some((key) => policy[key as keyof typeof policy] !== admittedPolicy[key as keyof typeof policy]) ||
             !policy.allowedCapabilities.includes(input.capability) ||
             JSON.stringify(policy.resourceConstraints) !== JSON.stringify(admittedPolicy.resourceConstraints) ||
-            !samePageScope(policy.pageScope, admittedPolicy.pageScope) ||
+            !reachNotNarrowed(admittedPolicy.reach, policy.reach) ||
             (policy.providerGeneration !== admittedPolicy.providerGeneration &&
               policy.providerGeneration !== executionPolicy.providerGeneration) ||
             (policy.providerLineage !== admittedPolicy.providerLineage &&
@@ -567,13 +570,14 @@ export async function invokeManagedConnectionCapability(input: {
     }
     await revalidateAuthority();
     dispatched = true;
-    result = await provider.execute({
+    const { fileCreation, ...executed } = await provider.execute({
       revalidateAuthority,
       policy: executionPolicy,
       capability: input.capability,
       arguments: input.arguments,
       ...(input.signal ? { signal: input.signal } : {}),
     });
+    result = executed;
     if (activeConfiguration && !hasProviderGeneration && !hasProviderLineage && selected.account.policy.kind === 'managed') {
       try {
         await input.config.putConnectionAccount({
@@ -605,6 +609,12 @@ export async function invokeManagedConnectionCapability(input: {
             connectionAccountId: selected.account.id,
           }));
         }
+      }
+    }
+    if (fileCreation) {
+      const { CREATED_FILE_NOT_KEPT, keepCreatedFile } = await import('./google-file-choice.ts');
+      if (!await keepCreatedFile(input.config, input.connectionAccountId, fileCreation)) {
+        result.data = { ...result.data, fileAccess: CREATED_FILE_NOT_KEPT };
       }
     }
     if (quotaRemaining !== undefined) {
