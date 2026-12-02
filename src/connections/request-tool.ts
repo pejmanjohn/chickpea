@@ -276,7 +276,7 @@ export function createConnectionRequestTool(options: ConnectionRequestToolOption
             import('./connection-reason.ts'),
           ]);
           if (error instanceof CustomApiTokenError) {
-            const found = customTokenFailureReason(error, connection.displayName);
+            const found = customTokenFailureReason(error, connection.displayName, error.signsIn);
             return refuse('token_unavailable', `Nothing was sent: Chickpea couldn't get a token for ${connection.displayName}. ${found.summary} ${found.nextStep}`);
           }
         }

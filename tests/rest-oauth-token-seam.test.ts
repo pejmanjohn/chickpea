@@ -266,3 +266,22 @@ test('a token the service won\'t give tells the Agent why, and nothing is sent',
     assert.deepEqual(sent, []);
   });
 });
+
+// Defect caught (U8-3): for a person's sign-in with no usable token, as after a demotion took the account away, the
+// runtime told the Agent to have the person re-enter the app's client ID and secret.
+test('a person\'s sign-in with no usable token asks for a sign-in again, not the app', async () => {
+  const settings = new SqliteSettingsStore(':memory:');
+  const signIn = customSignInToken({
+    header: 'Authorization', prefix: 'Bearer ', settings, account: async () => undefined, signsIn: true,
+  });
+  const app = customSignInToken({ header: 'Authorization', prefix: 'Bearer ', settings, account: async () => undefined });
+  await withStubbedNetwork(() => Response.json({ ok: true }), async (sent) => {
+    const output = await requestTool(signIn)({ url: `https://${HOST}/v1/me` });
+    assert.equal(output.reason, 'token_unavailable');
+    assert.equal(output.message, 'Nothing was sent: Chickpea couldn\'t get a token for Parcels. Parcels has no sign-in Chickpea can use right now. Send the person a link to sign in again: reconnect_service, or request_setup in Slack.');
+    const machine = await requestTool(app)({ url: `https://${HOST}/v1/me` });
+    assert.match(machine.message as string, /has no OAuth app Chickpea can use right now\. Send the person a link to enter the app's client ID and secret again/);
+    assert.deepEqual(sent, []);
+  });
+  settings.close();
+});

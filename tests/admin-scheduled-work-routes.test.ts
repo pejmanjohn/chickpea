@@ -592,9 +592,22 @@ test('direct schedules are absent from shared list, detail, and mutation surface
       assert.equal(response.status, 404, `${pathName}: ${await response.clone().text()}`);
     }
 
-    const agentSchedules = await app.request(`/admin/api/agents/${agent.id}/schedules`, { headers });
+    // A DM schedule is its person's alone: another Owner's Agent view neither lists nor controls it.
+    const otherOwner = createAdminRoutes({
+      store: config,
+      settings,
+      routines,
+      work,
+      usage,
+      ...testAdminAuthority(TOKEN, undefined, undefined, {
+        userId: 'user_other_owner', membershipId: 'membership_other_owner', organizationId: 'org_oss', role: 'owner',
+        authenticatorKind: 'test_slack_session', credentialId: 'session_other_owner', correlationId: 'request_other_owner', machine: false,
+      }),
+      knownProviders: new Set(['local-stub']),
+    });
+    const agentSchedules = await otherOwner.request(`/admin/api/agents/${agent.id}/schedules`, { headers });
     assert.deepEqual((await agentSchedules.json() as Record<string, any>).schedules, []);
-    const agentControl = await app.request(
+    const agentControl = await otherOwner.request(
       `/admin/api/agents/${agent.id}/schedules/${routine.id}/control`,
       {
         method: 'POST', headers: { ...headers, 'idempotency-key': 'private-agent-control' },
@@ -669,6 +682,75 @@ test('direct schedules are absent from shared list, detail, and mutation surface
     routines.close();
     work.close();
     usage.close();
+    config.close();
+    settings.close();
+  }
+});
+
+// Defect caught (PROMO-11): Admin's Agent schedules hid a DM schedule from the
+// person it belongs to, so pausing or deleting it needed the management tools.
+test('the person a DM schedule belongs to sees it under the Agent and can pause and delete it', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'chickpea-admin-routine-direct-owner-')), 'state.db');
+  const routines = new SqliteRoutineStore(path, () => NOW);
+  const config = new SqliteConfigStore(path, agentRoutineDeletion, { agents: [] });
+  const settings = new SqliteSettingsStore(path);
+  const owner = 'membership_test_owner';
+  const destination = { kind: 'direct_thread' as const, conversationId: 'D_OWNER_DM', threadTs: '1787853827.722390', ownerMembershipId: owner };
+  try {
+    const agent = await config.createAgent({
+      id: 'agent_owner_dm', name: 'Owner DM Agent', instructions: 'Run scheduled work.', enabled: true, lifecycle: 'active',
+      creatorMembershipId: owner, editPolicy: 'creator_and_admins', model: 'local-stub/private-dm',
+      skills: [], mcpServers: [], apiConnections: [], repositories: [],
+    });
+    const pending = await routines.save({
+      actorId: 'U_OWNER', actorClass: 'member', workspaceId: 'T_TEST', channelId: destination.conversationId, destination,
+      draft: {
+        action: 'create', routineId: 'routine_owner_dm',
+        definition: { ...definition(), name: 'Morning digest', authorityMode: 'live_direct_member_v1' },
+        nextRunAt: NOW + 3_600_000, projectedDailyStarts: 5, reservations: [{ windowStart: NOW + 3_600_000, count: 1 }],
+      },
+      idempotencyKey: 'seed-owner-dm', sourceVisibility: 'private',
+    });
+    const digest = routineDestinationBindingDigest(pending.id, pending.workspaceId, destination);
+    const reference = await config.putAgentScheduleReference({
+      boundRoutineVersion: pending.authorityBindingVersion ?? pending.version, scheduleId: pending.id, agentId: agent.id,
+      workspaceId: pending.workspaceId, channelId: destination.conversationId, destinationKind: 'direct_thread',
+      destinationBindingDigest: digest, createdByMembershipId: owner, runsAsMembershipId: owner,
+      authorityReceiptId: 'receipt_owner_dm', requiredConnectionAccountIds: [], state: 'active',
+    });
+    const routine = await routines.activateDirectRoutine({
+      routineId: pending.id, expectedVersion: pending.version, expectedReferenceRevision: reference.revision, destinationBindingDigest: digest,
+    });
+    const app = createAdminRoutes({
+      store: config, settings, routines, ...testAdminAuthority(TOKEN), knownProviders: new Set(['local-stub']),
+    });
+    const headers = testAdminHeaders(TOKEN, { 'content-type': 'application/json' });
+    const list = async () => ((await (await app.request(`/admin/api/agents/${agent.id}/schedules`, { headers })).json()) as Record<string, any>).schedules;
+    const control = (action: string, expectedVersion: number) => app.request(`/admin/api/agents/${agent.id}/schedules/${routine.id}/control`, {
+      method: 'POST', headers: { ...headers, 'idempotency-key': `owner-dm-${action}` },
+      body: JSON.stringify({ action, expectedVersion, ...(action === 'delete' ? { acknowledgeIrreversible: true } : {}) }),
+    });
+
+    const [listed] = await list();
+    assert.equal(listed.id, routine.id);
+    assert.equal(listed.name, 'Morning digest');
+    assert.equal(listed.directMessage, true);
+    assert.equal(listed.channelId, null, 'the DM itself is never named');
+    assert.deepEqual(listed.actions, { pause: true, resume: false, delete: true });
+
+    const paused = await control('pause', routine.version);
+    assert.equal(paused.status, 200, await paused.clone().text());
+    const pausedBody = await paused.json() as Record<string, any>;
+    assert.equal(pausedBody.schedule.status, 'paused');
+    assert.equal((await routines.getRoutine(routine.id))?.state, 'paused');
+
+    const deleted = await control('delete', pausedBody.schedule.version);
+    assert.equal(deleted.status, 200, await deleted.clone().text());
+    assert.equal(((await deleted.json()) as Record<string, any>).schedule.status, 'deleted');
+    assert.notEqual((await routines.getRoutine(routine.id))?.deletedAt, null);
+    assert.deepEqual(await list(), []);
+  } finally {
+    routines.close();
     config.close();
     settings.close();
   }

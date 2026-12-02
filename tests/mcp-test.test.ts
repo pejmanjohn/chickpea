@@ -1196,3 +1196,27 @@ test('one fully allowed MCP server plus the shared-prefix tools stays within the
   // Documented vendor servers (Apollo 52, GitLab about 51) must still fit.
   assert.ok(MAX_MCP_TOOLS >= 56);
 });
+
+// Defect caught (PROMO-14): discovery sent the SDK's optional standalone GET
+// stream, whose normal 405 Workers' fetch span records at error level.
+test('protocol discovery never sends the optional GET stream; a resumption GET goes through', async () => {
+  const methods: string[] = [];
+  const server = pagedProtocolFetch({ '': { tools: [protocolTool('read_notes')] } });
+  const recording: typeof fetch = async (input, init) => {
+    methods.push(new Request(input, init).method);
+    return server(input, init);
+  };
+  const result = await discoverMcpTools(baseInput, undefined, () => recording);
+  assert.deepEqual(result.tools.map(({ name }) => name), ['read_notes']);
+  assert.ok(methods.length > 0 && methods.every((method) => method === 'POST'), `sent ${methods.join(', ')}`);
+
+  const { withoutStandaloneMcpStream } = await import('../src/config/mcp-url.ts');
+  const passed: string[] = [];
+  const guarded = withoutStandaloneMcpStream(async (input, init) => {
+    passed.push(new Request(input, init).headers.get('last-event-id') ?? 'none');
+    return new Response('', { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  });
+  assert.equal((await guarded(baseInput.url, { method: 'GET' })).status, 405);
+  assert.equal((await guarded(baseInput.url, { method: 'GET', headers: { 'last-event-id': 'e1' } })).status, 200);
+  assert.deepEqual(passed, ['e1']);
+});
