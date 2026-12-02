@@ -102,6 +102,8 @@ export interface McpConnectInput {
   headers: Record<string, string>;
   /** Query parameters a key goes in, set on each request as it leaves. */
   query?: readonly KeyQueryParam[];
+  /** For a server whose URL is its secret: where each request for `url` goes as it leaves. */
+  serverUrl?: string;
   /** Deadline around the initial connect (Flue's timeoutMs does not bound it). */
   connectTimeoutMs?: number;
   /** Per-request timeout passed to `createMcpConnection` (bounds tool calls). */
@@ -172,7 +174,7 @@ async function discoverProtocolTools(
   if (!validated.ok) throw new McpBlockedUrlError(validated.reason);
   const sdk = await mcpClientSdk.load();
   const controller = new AbortController();
-  const guardedFetch = await withQueryKeyOf(input, createGuardedFetch({
+  const guardedFetch = await withKeyPlacementOf(input, validated.url, createGuardedFetch({
     allowedOrigin: new URL(validated.url).origin,
     signal: controller.signal,
     ...(input.authorizeRequest ? { authorizeRequest: input.authorizeRequest } : {}),
@@ -180,10 +182,13 @@ async function discoverProtocolTools(
   // The SDK's errors keep the status but drop the headers and the JSON-RPC code that say why.
   let stage: McpDiscoveryEvidence['stage'] = 'connect';
   let failedAnswer: McpHttpAnswer | undefined;
-  // A challenge that echoes a key, in a header or the query, is never kept.
+  // A challenge that echoes a key, in a header, the query or the URL, is never kept.
   const sent = {
     ...input.headers,
-    ...Object.fromEntries((input.query ?? []).flatMap(({ value }) => secretForms(value)).map((form, index) => [`q${index}`, form])),
+    ...Object.fromEntries([
+      ...(input.query ?? []).flatMap(({ value }) => secretForms(value)),
+      ...input.serverUrl ? (await import('../connections/server-url.ts')).serverUrlSecrets(input.serverUrl, validated.url) : [],
+    ].map((form, index) => [`q${index}`, form])),
   };
   const fetch: typeof globalThis.fetch = async (request, init) => {
     const response = await guardedFetch(request, init);
@@ -308,7 +313,7 @@ export async function connectMcp(
   const callTimeoutMs = input.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
   const controller = new AbortController();
   let timedOut = false;
-  const guardedFetch = await withQueryKeyOf(input, createGuardedFetch({
+  const guardedFetch = await withKeyPlacementOf(input, validated.url, createGuardedFetch({
     allowedOrigin: new URL(validated.url).origin,
     signal: controller.signal,
     ...(input.authorizeRequest ? { authorizeRequest: input.authorizeRequest } : {}),
@@ -334,8 +339,17 @@ export async function connectMcp(
   });
 }
 
-/** The guarded fetch, adding a query key to each request. */
-async function withQueryKeyOf(input: Pick<McpConnectInput, 'query'>, guardedFetch: typeof fetch): Promise<typeof fetch> {
+/** The guarded fetch, adding a query key to each request, or sending it to the secret server URL. */
+async function withKeyPlacementOf(
+  input: Pick<McpConnectInput, 'query' | 'serverUrl' | 'transport'>,
+  publicUrl: string,
+  guardedFetch: typeof fetch,
+): Promise<typeof fetch> {
+  if (input.serverUrl) {
+    return (await import('../connections/server-url.ts')).fetchWithServerUrl(guardedFetch, {
+      publicUrl, serverUrl: input.serverUrl, transport: input.transport, session: {},
+    });
+  }
   return input.query?.length
     ? (await import('../connections/query-key.ts')).fetchWithQueryKey(guardedFetch, input.query)
     : guardedFetch;

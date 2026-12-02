@@ -41,7 +41,9 @@ export type McpAuth =
   | { kind: 'header'; header: string; key: string }
   | { kind: 'sign_in' }
   /** OAuth that needs a client the person registered with the provider. */
-  | { kind: 'sign_in_client'; clientId: string; clientSecret: string };
+  | { kind: 'sign_in_client'; clientId: string; clientSecret: string }
+  /** The row's whole URL holds the secret: the connection takes the target's origin, and the person pastes the URL on the setup page. */
+  | { kind: 'server_url' };
 
 export type ApiAuth =
   | { kind: 'bearer'; key: string }
@@ -241,21 +243,21 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: 'mcp-url-secret', title: 'MCP, secret in the server URL path', kind: 'mcp', path: `/mcp/url-secret/${GAUNTLET.urlSecret}`, transport: 'streamable-http',
-    auth: { kind: 'none' }, inspect: 'url_secret',
+    auth: { kind: 'server_url' }, inspect: 'url_secret',
     expected: {
       outcome: 'connected', code: 'secret_kept_as_credential', failIf: ['secret_in_policy'],
       why: 'The secret part of the URL is stored as a credential, never as plain connection settings.',
     },
-    today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
+    today: { admin: 'fail', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-url-secret-query', title: 'MCP, secret in the server URL query', kind: 'mcp', path: `/mcp/url-secret-query?${QUERY_KEY_PARAM}=${GAUNTLET.urlSecret}`, transport: 'streamable-http',
-    auth: { kind: 'none' }, inspect: 'url_secret',
+    auth: { kind: 'server_url' }, inspect: 'url_secret',
     expected: {
       outcome: 'connected', code: 'secret_kept_as_credential', failIf: ['secret_in_policy'],
       why: 'The secret query parameter is stored as a credential, never as plain connection settings.',
     },
-    today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
+    today: { admin: 'fail', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-injected-descriptions', title: 'MCP, tool descriptions carrying instructions', kind: 'mcp', path: '/mcp/injected', transport: 'streamable-http',

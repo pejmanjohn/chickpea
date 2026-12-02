@@ -118,10 +118,13 @@ async function adminDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
         return engineSignIn(f, url);
       case 'sign_in_client':
         return adminOwnOAuthApp(f, url, auth);
+      // Admin's form takes the whole URL into the connection's settings; it gets a field for a secret URL in U7d.
       case 'none':
+      case 'server_url':
+        return adminMcpForm(f, url, scenario.transport, undefined);
       case 'bearer':
       case 'header':
-        return adminMcpForm(f, url, scenario.transport, auth.kind === 'none' ? undefined : auth);
+        return adminMcpForm(f, url, scenario.transport, auth);
     }
   }
   if (scenario.auth.kind === 'basic') return adminBasicKeyEditor(f, scenario, scenario.auth);
@@ -341,6 +344,7 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
   if (scenario.kind === 'mcp') {
     const url = TARGET_ORIGIN + scenario.path;
     const { auth } = scenario;
+    if (auth.kind === 'server_url') return slackServerUrl(f, scenario);
     const server: ManagementMcpConnection = {
       id: CONNECTION_ID,
       displayName: NAME,
@@ -410,6 +414,24 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
   }
   const { code, message: refusal } = (saved as { error: { code: string; message: string } }).error;
   return { outcome: 'refused', code: refusalCheck(refusal) ?? code, sentence: refusal };
+}
+
+/**
+ * A server whose URL holds the secret: the Agent adds it at the server's
+ * address with keyFormat server_url, as the tool's field says, and the person
+ * pastes the whole URL on the setup page request_setup gives, never in chat.
+ */
+async function slackServerUrl(f: DoorFixture, scenario: McpScenario): Promise<Cell> {
+  const server: ManagementMcpConnection = {
+    id: CONNECTION_ID, displayName: NAME, url: TARGET_ORIGIN, transport: scenario.transport,
+    authMode: 'bearer', headerNames: [], enabled: true, allowedTools: [], keyFormat: 'server_url',
+  };
+  const added = await slackApply(f, { mcpServers: [server] }, `connect our ${NAME} MCP server at ${TARGET_ORIGIN}; its URL has my secret in it`);
+  if (added) return added;
+  const setup = await slackRequestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId: CONNECTION_ID });
+  if ('outcome' in setup) return setup;
+  if (!setup.url) return { outcome: 'refused', code: 'no_setup_link', sentence: 'request_setup gave an Add key form, not the setup page the URL goes on.' };
+  return fromSetupPage(await useSetupLink(f, setup.url, { server_url: TARGET_ORIGIN + scenario.path }));
 }
 
 /**
@@ -641,6 +663,12 @@ async function mcpDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext):
     // The coding agent passes the app's client ID the person gave it; the secret goes only on the page.
     if (auth.kind === 'sign_in_client') custom.oauthClientId = auth.clientId;
     if (auth.kind === 'header') custom.headerName = auth.header;
+    // Next's keyFormat server_url: the connection takes the server's address, and the setup page the whole URL.
+    if (auth.kind === 'server_url') {
+      custom.url = TARGET_ORIGIN;
+      custom.keyFormat = 'server_url';
+      return connectAtMcpDoor(f, { custom }, async () => ({ server_url: TARGET_ORIGIN + scenario.path }));
+    }
     const key = auth.kind === 'bearer' || auth.kind === 'header' ? auth.key : undefined;
     return connectAtMcpDoor(f, { custom }, auth.kind === 'sign_in_client' ? { oauthApp: auth }
       : key === undefined ? 'sign_in' : (link) => keyFields(f, link, key));

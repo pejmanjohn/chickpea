@@ -468,6 +468,31 @@ test('a personal connection the caller has signed in to is no reason to refuse',
   assert.deepEqual([run.status, run.read], ['answered', ['Linear']]);
 });
 
+// Defect caught: a client handed the Agent its figures, the Agent read nothing, and the wording "passed" (2026-12-02).
+test('a first answer that called no tool, from an Agent with a connection, asks whether the question supplied the data', async (t) => {
+  const { f, teamId, call, instances } = await harness(t, 'read_nothing');
+  await seedAgent(f);
+  const NOTHING_READ = 'The Agent called no tools for this answer, though it has connections. If the test needs data, check that the question didn\'t supply it: ask as the person would, and judge whether the Agent reads what it needs.';
+  const nextStep = async (question: string, practiceId?: unknown) =>
+    String(structured(await call('practice_agent', { agentId: 'agent_tested', question, ...practiceId ? { practiceId } : {} })).nextStep);
+  instances.settleEvery = { kind: 'answered', reply: 'Spend is up.', read: [], steps: [{ kind: 'skill', tool: 'triage', outcome: 'ok' }] };
+  assert.ok(!(await nextStep('How is spend today?')).includes(NOTHING_READ), 'the web and Slack alone are no connection');
+
+  await connect(f, teamId, 'agent_tested', { id: 'connection_billing', providerId: 'billing', label: 'Billing API', policy: api('api.billing.example') });
+  const first = structured(await call('practice_agent', { agentId: 'agent_tested', question: 'How is spend this week?' }));
+  assert.ok((first.available as Array<{ service: string }>).some(({ service }) => service === 'Billing API'));
+  assert.ok(String(first.nextStep).includes(NOTHING_READ), 'a skill load reads no service');
+  assert.ok(!(await nextStep('Why that number?', first.practiceId)).includes(NOTHING_READ), 'a follow-up asks why; it is no test question');
+
+  instances.settleEvery = {
+    kind: 'answered', reply: 'Spend is up.', read: ['Billing API'],
+    steps: [{ kind: 'tool', service: 'Billing API', tool: 'connection_request', method: 'GET', outcome: 'ok' }],
+  };
+  assert.ok(!(await nextStep('How is spend this month?')).includes(NOTHING_READ), 'it read the connection');
+  instances.settleEvery = { kind: 'answered', reply: 'Spend is up.', read: [], steps: [], moreSteps: 3 };
+  assert.ok(!(await nextStep('How was spend last month?')).includes(NOTHING_READ), 'calls past the listed steps are calls');
+});
+
 test('a caller who can no longer change the Agent no longer reads its run', async (t) => {
   const { f, teamId, deps, instances, clock } = await harness(t, 'lost_edit', {
     slackChannels: { C_SUPPORT: { name: 'support', private: false } },

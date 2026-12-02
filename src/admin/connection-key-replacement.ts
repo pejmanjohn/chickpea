@@ -38,7 +38,7 @@ import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import { connectionSetupBinding, type AgentConnectionEntry } from '../management/agent-connections.ts';
 import { saveConnectionCredential, type ConnectionCredentialStores } from '../management/connection-credential.ts';
 import { checkKey } from '../management/saved-key-check.ts';
-import { saveTypedKey, type TypedKeySave } from '../management/typed-key.ts';
+import { keyAsSaved, saveTypedKey, type TypedKeySave } from '../management/typed-key.ts';
 
 export type ConnectionKeyReplacement =
   | { replaced: true; account: ConnectionAccount }
@@ -116,7 +116,8 @@ export async function replaceConnectionKey(input: KeyFormInput): Promise<Connect
   }
   const entry = { account, binding } as AgentConnectionEntry;
   const identity = check.policy.kind === 'mcp' ? await mcpAccountIdentity(input, check.policy) : undefined;
-  const replaced = await saveConnectionCredential(stores, entry, credential, {
+  // A server URL that holds the secret is saved in the one form it is sent in, as every other save keeps it.
+  const replaced = await saveConnectionCredential(stores, entry, await keyAsSaved(check.policy, credential), {
     changes: { policy: check.policy, ...(identity ? { identity } : {}) },
     surface: 'admin',
     retired: fence.retired,

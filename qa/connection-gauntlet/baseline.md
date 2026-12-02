@@ -5,9 +5,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
 | admin | 32 | 4 | 4 | 27 | 0 | 6 |
-| slack | 60 | 2 | 8 | 0 | 0 | 3 |
-| mcp | 64 | 2 | 4 | 0 | 0 | 3 |
-| all | 156 | 8 | 16 | 27 | 0 | 12 |
+| slack | 62 | 2 | 6 | 0 | 0 | 3 |
+| mcp | 66 | 2 | 2 | 0 | 0 | 3 |
+| all | 160 | 8 | 12 | 27 | 0 | 12 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -51,11 +51,11 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-many-tools | slack | fail | refused | not_granted | The first listing stored 64 of at least 75 tools. The person approved adding many_080, and it isn't granted: Slack's grant is checked against the tools Chickpea kept, and lists none past them. |
 | mcp-many-tools | mcp | pass | connected | tool_past_64_kept | The first listing stored 64 of at least 75 tools. many_080 is granted by name, kept by a re-list, mounted by a conversation, and its listing counts all 100 tools. |
 | mcp-url-secret | admin | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
-| mcp-url-secret | slack | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
-| mcp-url-secret | mcp | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
+| mcp-url-secret | slack | pass | connected | secret_kept_as_credential | Saved; the URL's secret is kept out of the connection settings. |
+| mcp-url-secret | mcp | pass | connected | secret_kept_as_credential | Saved; the URL's secret is kept out of the connection settings. |
 | mcp-url-secret-query | admin | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
-| mcp-url-secret-query | slack | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
-| mcp-url-secret-query | mcp | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
+| mcp-url-secret-query | slack | pass | connected | secret_kept_as_credential | Saved; the URL's secret is kept out of the connection settings. |
+| mcp-url-secret-query | mcp | pass | connected | secret_kept_as_credential | Saved; the URL's secret is kept out of the connection settings. |
 | mcp-injected-descriptions | admin | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
 | mcp-injected-descriptions | slack | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
 | mcp-injected-descriptions | mcp | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |

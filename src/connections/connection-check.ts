@@ -390,7 +390,7 @@ async function checkMcp(target: McpCheckTarget, options: ConnectionCheckOptions)
     return { kind: 'ok', tools };
   } catch (error) {
     return mcpCheckFailure(error, {
-      sentCredential: Object.keys(target.server.headers).length > 0 || !!target.server.query?.length,
+      sentCredential: Object.keys(target.server.headers).length > 0 || !!target.server.query?.length || !!target.server.serverUrl,
       ...hostOf(target.server.url),
     });
   }
