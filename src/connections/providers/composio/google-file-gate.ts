@@ -33,6 +33,8 @@ interface SearchRule {
   refused: readonly string[];
   collection: 'spreadsheets' | 'documents' | 'files';
   nextPageToken: 'next_page_token' | 'nextPageToken';
+  /** Its query is in Drive's query language, not plain text. */
+  driveQuery?: true;
   /** Every file this connector lists is of this kind. */
   mimeType?: string;
   idKey?: 'spreadsheetId' | 'documentId';
@@ -68,6 +70,8 @@ interface FileRule {
   argument: 'spreadsheetId' | 'documentId' | 'presentationId' | 'fileId';
   /** Names inside that file. */
   inFile?: ReadonlyArray<keyof typeof IN_FILE_NAMES>;
+  /** Admin names a file with this capability's tool, asking Google only for these fields. */
+  describe?: { fields?: string };
 }
 
 /** Makes a new file, which joins the Agent's choice. */
@@ -95,7 +99,9 @@ const DECK_CREATED = ['presentationId', 'presentation_id'] as const;
 /** One rule per Google file capability; a capability without one does not compile. */
 export const GOOGLE_FILE_RULES = {
   'sheets.spreadsheets.search': { ...PRODUCTIVITY_SEARCH, collection: 'spreadsheets', mimeType: SHEET, idKey: 'spreadsheetId' },
-  'sheets.spreadsheets.metadata': { phase: 'file', argument: 'spreadsheetId' },
+  'sheets.spreadsheets.metadata': {
+    phase: 'file', argument: 'spreadsheetId', describe: { fields: 'spreadsheetId,properties(title)' },
+  },
   'sheets.values.get': { phase: 'file', argument: 'spreadsheetId', inFile: ['range'] },
   'sheets.tables.query': { phase: 'file', argument: 'spreadsheetId', inFile: ['range'] },
   'sheets.spreadsheets.create': { phase: 'create', idKeys: SHEET_CREATED, name: 'title', folder: 'folderId', mimeType: SHEET },
@@ -104,7 +110,7 @@ export const GOOGLE_FILE_RULES = {
   'sheets.rows.upsert': { phase: 'file', argument: 'spreadsheetId', inFile: ['sheetName', 'tableStart'] },
   'sheets.sheets.add': { phase: 'file', argument: 'spreadsheetId' },
   'docs.documents.search': { ...PRODUCTIVITY_SEARCH, collection: 'documents', mimeType: DOC, idKey: 'documentId' },
-  'docs.documents.get': { phase: 'file', argument: 'documentId' },
+  'docs.documents.get': { phase: 'file', argument: 'documentId', describe: {} },
   'docs.documents.text': { phase: 'file', argument: 'documentId' },
   'docs.documents.export_pdf': { phase: 'file', argument: 'documentId' },
   'docs.documents.create': { phase: 'create', idKeys: DOC_CREATED, name: 'title', mimeType: DOC },
@@ -112,7 +118,7 @@ export const GOOGLE_FILE_RULES = {
   'docs.documents.insert_text': { phase: 'file', argument: 'documentId', inFile: ['tabId'] },
   'docs.documents.update_markdown': { phase: 'file', argument: 'documentId', inFile: ['tabId'] },
   'docs.documents.update_section_markdown': { phase: 'file', argument: 'documentId', inFile: ['tabId'] },
-  'slides.presentations.get': { phase: 'file', argument: 'presentationId' },
+  'slides.presentations.get': { phase: 'file', argument: 'presentationId', describe: { fields: 'presentationId,title' } },
   'slides.pages.get': { phase: 'file', argument: 'presentationId', inFile: ['pageObjectId'] },
   'slides.pages.thumbnail': { phase: 'file', argument: 'presentationId', inFile: ['pageObjectId'] },
   'slides.presentations.create': { phase: 'create', idKeys: DECK_CREATED, name: 'title', mimeType: DECK },
@@ -125,9 +131,9 @@ export const GOOGLE_FILE_RULES = {
   'slides.presentations.batch_update': { phase: 'file', argument: 'presentationId' },
   'drive.files.search': {
     phase: 'search', size: { argument: 'pageSize', default: 25 }, refused: ['folderId', 'driveId'],
-    collection: 'files', nextPageToken: 'nextPageToken',
+    collection: 'files', nextPageToken: 'nextPageToken', driveQuery: true,
   },
-  'drive.files.metadata': { phase: 'file', argument: 'fileId' },
+  'drive.files.metadata': { phase: 'file', argument: 'fileId', describe: { fields: 'id,name,mimeType,trashed' } },
   'drive.files.read': { phase: 'file', argument: 'fileId' },
   'drive.files.create': { phase: 'create', idKeys: ['id'], name: 'fileName' },
 } as const satisfies Record<GoogleFileCapabilityId, GoogleFileRule>;

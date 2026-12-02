@@ -88,6 +88,12 @@ import {
   signInSigner,
 } from './sign-in-mix.ts';
 import { ConnectionKeyShapeUnsupportedError } from './errors.ts';
+import type {
+  AgentFileChoice,
+  AgentFileSearch,
+  AgentFiles,
+  GoogleFileConnection,
+} from './google-file-picker.ts';
 import { connectionReason } from './health-view.ts';
 import { sendableByThisBuild } from './key-sending.ts';
 import { managedPrincipalRef } from './managed-principal.ts';
@@ -114,6 +120,13 @@ export interface ChoosablePage {
 
 /** "All pages", or only the pages a choice names by handle. */
 export type AgentPageChoice = { mode: 'all' } | { mode: 'only'; pages: readonly string[] };
+
+interface AgentFileInput {
+  principal: AuthPrincipal;
+  agentId: string;
+  connectionAccountId: string;
+  signal?: AbortSignal;
+}
 
 /** A sign-in another Agent may use without signing in again. */
 export interface ReusableSignIn {
@@ -1473,7 +1486,7 @@ export class ConnectionAccountService {
     complete: boolean;
   }> {
     const { account, binding } = await this.requireAgentOwnedAccount(input);
-    this.requirePagesOwner(input.principal, account);
+    this.requireChoiceOwner(input.principal, account);
     const { pages, complete } = await this.choosablePages(this.pageScopedPolicy(account), input.signal);
     const choice = readAgentPageChoice(binding.resourceConstraints);
     const chosen = choice && new Set(choice);
@@ -1543,7 +1556,7 @@ export class ConnectionAccountService {
   }): Promise<{ account: ConnectionAccount; binding: AgentConnectionBinding }> {
     const requested = requestedPages(input.choice);
     const { account, binding } = await this.requireAgentOwnedAccount(input);
-    this.requirePagesOwner(input.principal, account);
+    this.requireChoiceOwner(input.principal, account);
     if (account.revision !== input.expectedRevision) {
       throw new ManagedResourceSelectionError('stale', 'Managed connection changed');
     }
@@ -1609,6 +1622,42 @@ export class ConnectionAccountService {
       throw new ManagedResourceSelectionError('invalid', 'Page choice is unavailable for this connection');
     }
     return account.policy;
+  }
+
+  /** The Google files one Agent may use on a connection, and what Google says now about up to ten of them. */
+  async agentFiles(input: AgentFileInput): Promise<AgentFiles> {
+    const { agentFiles } = await import('./google-file-picker.ts');
+    return agentFiles(await this.googleFileConnection(input), input.signal);
+  }
+
+  async searchAgentFiles(input: AgentFileInput & { query: string }): Promise<AgentFileSearch> {
+    const { searchAgentFiles } = await import('./google-file-picker.ts');
+    return searchAgentFiles(await this.googleFileConnection(input), input.query, input.signal);
+  }
+
+  async setAgentFiles(input: AgentFileInput & { choice: AgentFileChoice }): Promise<AgentFiles> {
+    const { setAgentFiles } = await import('./google-file-picker.ts');
+    return setAgentFiles(await this.googleFileConnection(input), input.choice, input.signal);
+  }
+
+  /** Refuses any connection whose connector has no Google file limit, before its choice is read or written. */
+  private async googleFileConnection(input: AgentFileInput): Promise<GoogleFileConnection> {
+    const { account, binding } = await this.requireAgentOwnedAccount(input);
+    this.requireChoiceOwner(input.principal, account);
+    const policy = account.policy;
+    const connector = policy.kind === 'managed' ? this.catalog().connector(policy.toolkit) : undefined;
+    if (policy.kind !== 'managed' || account.lifecycle === 'revoked' ||
+        connector?.reach !== 'googleFiles' || connector.providerId !== account.providerId) {
+      throw new ManagedResourceSelectionError('invalid', 'File choice is unavailable for this connection');
+    }
+    return {
+      config: this.dependencies.config,
+      catalog: this.catalog(),
+      account,
+      policy,
+      binding,
+      finder: (await this.managedProvider(policy.adapterId))?.googleFiles,
+    };
   }
 
   private async listPages(
@@ -1951,8 +2000,8 @@ export class ConnectionAccountService {
     if (!canManageOwnedResource(principal, account)) throw new AuthorizationError();
   }
 
-  /** A personal connection's pages are its owner's to see and choose, whatever the actor's role. */
-  private requirePagesOwner(principal: AuthPrincipal, account: ConnectionAccount): void {
+  /** A personal connection's pages and files are its owner's to see and choose, whatever the actor's role. */
+  private requireChoiceOwner(principal: AuthPrincipal, account: ConnectionAccount): void {
     if (account.ownerKind === 'member' && account.ownerMembershipId !== principal.membershipId) {
       throw new AuthorizationError();
     }
