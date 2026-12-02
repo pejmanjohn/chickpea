@@ -60,6 +60,28 @@ test('Cloudflare routine proxy carries the drain count across the RPC seam', asy
   assert.deepEqual(requests, [{ kind: 'count_admitting_or_running_occurrences' }]);
 });
 
+test('Cloudflare routine proxy claims for a report date under its own kind, which an older store answers without claiming', async () => {
+  const requests: RoutineRpcRequest[] = [];
+  const current = new CfRoutineStore({
+    async routinesExecute(request: RoutineRpcRequest): Promise<StateRpcResult<RoutineRpcResponse>> {
+      requests.push(request);
+      return { ok: true, value: { kind: 'delivery_claim', outcome: 'busy' } };
+    },
+  } as unknown as TagStateRpc);
+  const claim = { occurrenceId: 'rrun_rpc', at: 1, leaseUntil: 2 };
+  assert.equal(await current.claimDelivery(claim), 'busy');
+  assert.deepEqual(requests, [{ kind: 'claim_report_date_delivery', input: claim }]);
+
+  // A store still on the build before report dates has no case for these kinds and answers nothing.
+  const older = new CfRoutineStore({
+    async routinesExecute(): Promise<StateRpcResult<RoutineRpcResponse>> {
+      return { ok: true, value: undefined as unknown as RoutineRpcResponse };
+    },
+  } as unknown as TagStateRpc);
+  await assert.rejects(older.claimDelivery(claim));
+  await assert.rejects(older.listReportDateDeliveries({ routineId: routine.id, channelId: 'C_TEST', scheduledFor: 1 }));
+});
+
 test('Cloudflare routine proxy carries one-message saves across the RPC seam', async () => {
   const requests: RoutineRpcRequest[] = [];
   const stub = {

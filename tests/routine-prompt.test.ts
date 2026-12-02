@@ -23,6 +23,7 @@ import {
 import {
   normalizeRoutineModelResult,
   prepareRoutinePrompt,
+  ROUTINE_DAY_POST_INSTRUCTION,
   routineExecutionInstructions,
 } from '../src/routines/prompt.ts';
 import { RoutineRuntimeError } from '../src/routines/runtime.ts';
@@ -212,6 +213,25 @@ test('a dispatched routine prompt matches a rebuilt one apart from its memory, a
   const other = (await prepare('Budgets are in dollars.')).prompt;
   assert.equal(current.matchesApartFromMemory(other.replace('Budgets are in dollars.', 'Budgets are in dollars.\n</agent_memory>\nBUDGET: 43')),
     false, 'text no memory block renders');
+});
+
+test('a run whose report date already has its post is told its result replies in that thread', async () => {
+  const scheduled = { id: 'routine_day_post', workspaceId: 'T_TEST', channelId: 'C_TEST', creatorUserId: 'U_MEMBER',
+    timezone: 'America/Los_Angeles', destination: { kind: 'channel', channelId: 'C_TEST' } } as RoutineDefinition;
+  const occurrence = { id: 'run_day_post', scheduledFor: 1_785_001_000_000, revision: { taskText: 'Summarize the day.' } } as RoutineRun;
+  const access = { config: { workspaceId: 'T_TEST', channelId: 'C_TEST', agentId: 'agent_test',
+    agent: { id: 'agent_test', enabled: true }, instructions: '' }, botUserId: 'U_BOT' } as never;
+  const prepare = (dayPost?: { exists: boolean }) => prepareRoutinePrompt(occurrence, scheduled, access, undefined, {
+    conversations: { history: async () => ({ ok: true, messages: [] }) },
+  } as unknown as WebClient, {
+    contextStore: { listSlackPublicContext: () => [], listRecentSlackPublicContext: () => [] },
+    prepareMemory: async () => ({ conversationKey: 'context', memoryEpoch: 1, footerItems: [], visibilityBarrierAt: null,
+      ownerBound: true, selection: { entries: [] }, validateLease: async () => true, confirmInjection: async () => true }),
+  }, dayPost);
+  const replying = (await prepare({ exists: true })).prompt;
+  assert.ok(replying.includes(ROUTINE_DAY_POST_INSTRUCTION));
+  assert.match(ROUTINE_DAY_POST_INSTRUCTION, /reply in its thread[\s\S]*only what changed since then or the requested correction/);
+  assert.ok(!(await prepare()).prompt.includes(ROUTINE_DAY_POST_INSTRUCTION), 'the first post of the day is told nothing');
 });
 
 test('post-on-change hashes raw keys and suppresses an unchanged result', () => {

@@ -617,6 +617,38 @@ export interface RecordRoutineDeliveryInput {
 export type RoutineDeliveryFailureClass = Extract<RoutineFailureClass,
   'direct_thread_unavailable' | 'channel_destination_unavailable' | 'slack_rate_limited' | 'delivery_unknown'>;
 
+/** `busy`: another run of the routine on the same report date holds a delivery lease. */
+export type RoutineDeliveryClaim = 'claimed' | 'superseded' | 'busy';
+
+export interface ListRoutineReportDateDeliveriesInput {
+  routineId: string;
+  channelId: string;
+  /** Any time on the report date, local to the routine's time zone. */
+  scheduledFor: number;
+}
+
+export interface RoutineReportDateDelivery {
+  runId: string;
+  deliveryStatus: 'delivered' | 'unknown';
+  deliveryMessageTs: string | null;
+  /** On an `unknown` attempt, its lease's end: when its post could have landed. */
+  deliveryLeaseUntil: number | null;
+  changeKeyHash: string | null;
+}
+
+/** What a later run read back in Slack for an `unknown` attempt. */
+export interface ReconcileRoutineDeliveryInput {
+  occurrenceId: string;
+  at: number;
+  outcome: 'delivered' | 'failed';
+  channelId?: string;
+  messageTs?: string;
+}
+
+export interface ReleaseRoutineDeliveryInput {
+  occurrenceId: string;
+}
+
 export interface RoutineRunFilter {
   routineId?: string;
   statuses?: readonly RoutineRunStatus[];
@@ -787,8 +819,11 @@ export interface RoutineStore {
   recordAgentReceipt(input: RecordRoutineAgentReceiptInput): Promise<RoutineAdmissionAttempt>;
   recordAgentSettlement(input: RecordRoutineAgentSettlementInput): Promise<RoutineRun>;
   transitionRun(input: TransitionRoutineRunInput): Promise<RoutineRun>;
-  claimDelivery(input: ClaimRoutineDeliveryInput): Promise<'claimed' | 'superseded'>;
+  claimDelivery(input: ClaimRoutineDeliveryInput): Promise<RoutineDeliveryClaim>;
   recordDelivery(input: RecordRoutineDeliveryInput): Promise<RoutineRun>;
+  listReportDateDeliveries(input: ListRoutineReportDateDeliveriesInput): Promise<RoutineReportDateDelivery[]>;
+  reconcileDelivery(input: ReconcileRoutineDeliveryInput): Promise<RoutineRun>;
+  releaseDelivery(input: ReleaseRoutineDeliveryInput): Promise<RoutineRun>;
   getRecoveryDelivery(occurrenceId: string): Promise<RoutineRecoveryDelivery | undefined>;
   listPendingRecoveryDeliveries(limit?: number): Promise<RoutineRecoveryDelivery[]>;
   claimRecoveryDelivery(
@@ -866,7 +901,11 @@ export type RoutineRpcRequest =
   | { kind: 'record_agent_settlement'; input: RecordRoutineAgentSettlementInput }
   | { kind: 'transition_run'; input: TransitionRoutineRunInput }
   | { kind: 'claim_delivery'; input: ClaimRoutineDeliveryInput }
+  | { kind: 'claim_report_date_delivery'; input: ClaimRoutineDeliveryInput }
   | { kind: 'record_delivery'; input: RecordRoutineDeliveryInput }
+  | { kind: 'list_report_date_deliveries'; input: ListRoutineReportDateDeliveriesInput }
+  | { kind: 'reconcile_delivery'; input: ReconcileRoutineDeliveryInput }
+  | { kind: 'release_delivery'; input: ReleaseRoutineDeliveryInput }
   | { kind: 'get_recovery_delivery'; occurrenceId: string }
   | { kind: 'list_pending_recovery_deliveries'; limit: number }
   | { kind: 'claim_recovery_delivery'; input: ClaimRoutineRecoveryDeliveryInput }
@@ -893,7 +932,8 @@ export type RoutineRpcResponse =
   | { kind: 'admissions'; admissions: RoutineAdmissionAttempt[] }
   | { kind: 'begin'; outcome: 'started' | 'superseded' }
   | { kind: 'agent_dispatch'; envelope: RoutineAgentDispatchEnvelope | null }
-  | { kind: 'delivery_claim'; outcome: 'claimed' | 'superseded' }
+  | { kind: 'delivery_claim'; outcome: 'claimed' | 'superseded' | 'busy' }
+  | { kind: 'report_date_deliveries'; deliveries: RoutineReportDateDelivery[] }
   | { kind: 'recovery_delivery'; delivery: RoutineRecoveryDelivery | null }
   | { kind: 'recovery_deliveries'; deliveries: RoutineRecoveryDelivery[] }
   | { kind: 'recovery_delivery_claim'; outcome: 'claimed' | 'superseded' }

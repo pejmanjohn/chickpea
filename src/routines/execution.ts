@@ -85,8 +85,10 @@ import {
   deliverRoutineRecoveryNotice,
   deliverRoutineResult,
   routineDeliveryFailure,
+  RoutineDeliveryBusyError,
   type RoutineThreadRecord,
 } from './delivery.ts';
+import { createSlackReadGate, sharesSlackAppReadBudget, type SlackReadGate } from '../slack/read-budget.ts';
 import {
   CREDITS_EXHAUSTED_TEXT,
   dailyLimitText,
@@ -316,6 +318,7 @@ export async function executeRoutineOccurrence(
         const freshAccess = await resolveAccess(terminalRun, routine, input.env).catch(() => undefined);
         if (freshAccess) {
           await deliverFailureNoticeBestEffort({
+            env: input.env,
             store: input.store,
             runId: current.id,
             access: freshAccess,
@@ -567,6 +570,8 @@ async function prepareExecution(
     access,
     input.env,
     access.client,
+    undefined,
+    { exists: await (await import('./day-post.ts')).reportDatePostExists(input.store, input.run, input.routine) },
   );
   const attemptId = input.admission.attemptId;
   if (!attemptId) throw new Error('Routine attempt identity is unavailable.');
@@ -945,6 +950,8 @@ async function finalizeSettlement(
   if (settlement.outcome === 'completed') {
     prepared.run = await prepared.store.getRun(prepared.run.id) ?? prepared.run;
     let failure: RoutineRuntimeError | undefined;
+    // The report date's latest post already says this: nothing is posted, as for post_on_change.
+    let unchanged = false;
     if (settlement.result.status === 'succeeded') {
       if (prepared.run.deliveryStatus === 'leased') {
         // A concurrent post may still be in flight. Keep its lease intact.
@@ -954,9 +961,8 @@ async function finalizeSettlement(
         });
       }
       if (prepared.run.deliveryStatus === 'none') {
-        await postDeliveryTaskFee(prepared, submissionId);
         try {
-          await deliverRoutineResult({
+          unchanged = await deliverRoutineResult({
             store: prepared.store, run: prepared.run, routine: prepared.routine,
             access: prepared.access, message: settlement.result.message,
             changeKeyHash: settlement.result.changeKeyHash,
@@ -967,14 +973,20 @@ async function finalizeSettlement(
             ...(prepared.workLifecycle ? { workLifecycle: prepared.workLifecycle } : {}),
             threadRecord: prepared.threadRecord,
             respeak: prepared.resolveAccess,
-          }, prepared.access.client);
+            beforePost: () => postDeliveryTaskFee(prepared, submissionId),
+            readGate: () => routineReadGate(prepared.env, prepared.routine, prepared.access),
+          }, prepared.access.client) === undefined;
         } catch (error) {
+          // A run of this routine on the same report date is posting: post after it, in its thread.
+          if (error instanceof RoutineDeliveryBusyError) return 'resumable';
           if (!(error instanceof RoutineRuntimeError)) throw error;
           failure = error;
         }
         prepared.run = await prepared.store.getRun(prepared.run.id) ?? prepared.run;
       }
-      if (prepared.run.deliveryStatus === 'delivered') {
+      if (unchanged) {
+        await prepared.workLifecycle?.settleWithoutDelivery({ terminalDisposition: 'no_op' });
+      } else if (prepared.run.deliveryStatus === 'delivered') {
         // The receipt is authoritative even if a later bookkeeping callback failed.
         failure = undefined;
       } else if (!failure) {
@@ -997,10 +1009,11 @@ async function finalizeSettlement(
       );
     }
     const usage = settlement.result.usage;
+    const status = failure ? 'failed' : unchanged ? 'no_op' : settlement.result.status;
     prepared.run = await prepared.store.transitionRun({
       occurrenceId: prepared.run.id,
       from: ['running'],
-      to: failure ? 'failed' : settlement.result.status,
+      to: status,
       at,
       ...(failure ? { failureClass: failure.failureClass, publicError: failure.publicError } : {}),
       model: routineModelLabel(usage.returnedModel, usage.requestedModel),
@@ -1014,9 +1027,9 @@ async function finalizeSettlement(
       usageCompleteness: usage.completeness,
       toolCallCount: settlement.result.toolCallCount,
       changeKeyHash: settlement.result.changeKeyHash,
-      suppressedAsNoOp: settlement.result.suppressedAsNoOp,
+      suppressedAsNoOp: unchanged || settlement.result.suppressedAsNoOp,
     });
-    captureScheduledRun(prepared, failure ? 'failed' : settlement.result.status);
+    captureScheduledRun(prepared, status);
     if (failure) await deliverPauseNoticeBestEffort(prepared);
     else await closePauseNoticeBestEffort(prepared);
     return 'completed';
@@ -1050,6 +1063,7 @@ async function finalizeSettlement(
   });
   captureScheduledRun(prepared, 'failed');
   await deliverFailureNoticeBestEffort({
+    env: prepared.env,
     store: prepared.store,
     runId: prepared.run.id,
     access: prepared.access,
@@ -1597,6 +1611,7 @@ async function skipWithoutResult(
 
 async function deliverFailureNoticeBestEffort(
   input: {
+    env: PlatformEnv;
     store: RoutineStore;
     runId: string;
     access: RoutineRuntimeAccess;
@@ -1617,6 +1632,7 @@ async function deliverFailureNoticeBestEffort(
       access: input.access,
       ...(input.workLifecycle ? { workLifecycle: input.workLifecycle } : {}),
       threadRecord: input.threadRecord,
+      readGate: () => routineReadGate(input.env, routine, input.access),
     };
     await (run.failureClass === 'spend_limited'
       ? (await import('./pause-notice.ts')).deliverRoutinePauseNotice(notice)
@@ -1639,6 +1655,15 @@ async function deliverFailureNoticeBestEffort(
     }
     // The failed occurrence remains available through its authorized management surface.
   }
+}
+
+/** The workspace's Slack history budget, which a read-back of an earlier post draws on as a turn's reads do. */
+function routineReadGate(env: PlatformEnv, routine: RoutineDefinition, access: RoutineRuntimeAccess): SlackReadGate {
+  return createSlackReadGate({
+    state: getSlackStateStore(env),
+    workspaceId: routine.workspaceId,
+    gated: sharesSlackAppReadBudget({ env, client: access.client }),
+  });
 }
 
 /** A run that succeeds after an out-of-usage pause edits the pause's notice. */

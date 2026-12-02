@@ -288,6 +288,11 @@ import {
   type RecordRoutineAgentSettlementInput,
   type RecordRoutineDeliveryInput,
   type RecordRoutineRecoveryDeliveryInput,
+  type ListRoutineReportDateDeliveriesInput,
+  type ReconcileRoutineDeliveryInput,
+  type ReleaseRoutineDeliveryInput,
+  type RoutineDeliveryClaim,
+  type RoutineReportDateDelivery,
   type RoutineAdmissionAttempt,
   type RoutineAgentDispatchEnvelope,
   type RoutineAdminPage,
@@ -3034,13 +3039,26 @@ export class CfRoutineStore implements RoutineStore {
   async transitionRun(input: TransitionRoutineRunInput): Promise<RoutineRun> {
     return this.requiredRun(await this.execute({ kind: 'transition_run', input }));
   }
-  async claimDelivery(input: ClaimRoutineDeliveryInput): Promise<'claimed' | 'superseded'> {
-    const response = await this.execute({ kind: 'claim_delivery', input });
-    if (response.kind !== 'delivery_claim') throw unexpectedRoutineResponse();
+  async claimDelivery(input: ClaimRoutineDeliveryInput): Promise<RoutineDeliveryClaim> {
+    // Its own kind, so a store still on a build without report dates answers
+    // nothing and claims nothing, rather than claiming without the same-day check.
+    const response = await this.execute({ kind: 'claim_report_date_delivery', input });
+    if (response?.kind !== 'delivery_claim') throw unexpectedRoutineResponse();
     return response.outcome;
   }
   async recordDelivery(input: RecordRoutineDeliveryInput): Promise<RoutineRun> {
     return this.requiredRun(await this.execute({ kind: 'record_delivery', input }));
+  }
+  async listReportDateDeliveries(input: ListRoutineReportDateDeliveriesInput): Promise<RoutineReportDateDelivery[]> {
+    const response = await this.execute({ kind: 'list_report_date_deliveries', input });
+    if (response?.kind !== 'report_date_deliveries') throw unexpectedRoutineResponse();
+    return response.deliveries;
+  }
+  async reconcileDelivery(input: ReconcileRoutineDeliveryInput): Promise<RoutineRun> {
+    return this.requiredRun(await this.execute({ kind: 'reconcile_delivery', input }));
+  }
+  async releaseDelivery(input: ReleaseRoutineDeliveryInput): Promise<RoutineRun> {
+    return this.requiredRun(await this.execute({ kind: 'release_delivery', input }));
   }
   async getRecoveryDelivery(
     occurrenceId: string,

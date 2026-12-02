@@ -12,6 +12,7 @@ import {
   type RoutineDeliveryReceipt,
   type RoutineThreadRecord,
 } from './delivery.ts';
+import type { SlackReadGate } from '../slack/read-budget.ts';
 import type { RoutineRuntimeAccess } from './runtime.ts';
 import type { RoutineDefinition, RoutineRun, RoutineStore } from './types.ts';
 
@@ -29,6 +30,7 @@ export async function deliverRoutinePauseNotice(
     access: RoutineRuntimeAccess;
     workLifecycle?: ShadowWorkLifecycle;
     threadRecord?: RoutineThreadRecord;
+    readGate?: () => SlackReadGate;
     now?: () => number;
     sleep?: (delayMs: number) => Promise<void>;
   },

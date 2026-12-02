@@ -99,6 +99,10 @@ export function routineExecutionInstructions(
   ];
 }
 
+/** Said when the run's report date already has its top-level post, so this result replies in its thread. */
+export const ROUTINE_DAY_POST_INSTRUCTION =
+  "Today's post from this schedule already exists in this channel. Chickpea posts this result as a reply in its thread, so write only what changed since then or the requested correction.";
+
 interface RoutinePromptDependencies {
   hydrateContext?: typeof hydrateSlackContextViaWebClient;
   prepareMemory?: typeof prepareMemoryTurn;
@@ -113,6 +117,8 @@ export async function prepareRoutinePrompt(
   env: PlatformEnv | undefined,
   client: WebClient = access.client ?? createSlackWebClient(requiredRoutineBotToken(access)),
   dependencies: RoutinePromptDependencies = {},
+  /** The report date already has its top-level post (deliverRoutineSlackMessage). */
+  dayPost: { exists: boolean } = { exists: false },
 ): Promise<PreparedRoutinePrompt> {
   const revision = run.revision;
   if (!revision) {
@@ -177,6 +183,7 @@ export async function prepareRoutinePrompt(
     ...routineExecutionInstructions(
       routine.destination.kind, Boolean(routine.destination.threadTs), Boolean(access.actorMembershipId),
     ),
+    ...(dayPost.exists ? [ROUTINE_DAY_POST_INSTRUCTION] : []),
     '',
     assembleSlackPrompt(turn, context, memoryBlock ? { memoryBlock, memorySelected: true } : {}),
   ].join('\n');
