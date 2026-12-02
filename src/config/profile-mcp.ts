@@ -33,7 +33,12 @@ import {
 } from './meta-ads-response.ts';
 import { McpConnectionChangedError, McpCredentialRejectedError, McpInsufficientScopeError } from './mcp-errors.ts';
 import { createMcpToolsListFilter, type ToolsRewrite } from './mcp-tools-list.ts';
-import { assertMetaAdsWriteAccountOwnership, META_ADS_OWNERSHIP_ORIGIN } from './meta-ads-write-guard.ts';
+import {
+  assertMetaAdsWriteAccountOwnership,
+  META_ADS_OWNERSHIP_ORIGIN,
+  type MetaAdsWritePlan,
+} from './meta-ads-write-guard.ts';
+import type { MetaAdsBudgetDrafts, MetaAdsBudgetEditCall } from './meta-ads-budget-drafts.ts';
 import { META_ADS_OAUTH_MANAGEMENT_SCOPE } from './mcp-oauth-clients.ts';
 import {
   isCurrentMcpOAuthConnection,
@@ -149,14 +154,11 @@ export function resolveProfileMcpConnections(
         }
         const outbound = new Request(request, { headers });
         if (liveMetaServer && invocation && isMetaAdsWriteTool(invocation.name)) {
-          await assertMetaWriteOwnership(
-            liveMetaServer,
-            invocation,
-            headers,
-            opts.createGuardedFetch,
-            request.signal,
+          await assertMetaWriteOwnership(liveMetaServer, invocation, headers, {
+            createGuardedFetch: opts.createGuardedFetch,
+            signal: request.signal,
             authorizeRequest,
-          );
+          });
           const current = await requireCurrentProfileMcpServer(server, opts);
           assertServerMcpToolInvocation(current, allowedTools, invocation);
         }
@@ -322,19 +324,14 @@ export function resolveRuntimePlanMcpConnections(
       connectionId: declaration.id, grant: allowedTools, transport: declaration.transport,
       ...(recordsListing ? { observeListing } : {}),
     });
-    const fetchWithLiveHeaders = withMcpHttpTelemetry(async (input, init) => {
-      const request = new Request(input, init);
-      const rpc = await mcpRpcRequest(request);
-      const invocation = mcpToolInvocationIn(rpc);
-      if (invocation) {
-        if (!effectiveDeclaration.allowedTools.includes(invocation.name)) {
-          throw new Error('MCP tool is not selected for this Agent.');
-        }
-        if (effectiveDeclaration.toolArgumentConstraints &&
-            !(isMetaAdsMcpConnection(effectiveDeclaration) && isMetaAdsAccountScopeTool(invocation.name))) {
-          assertMcpToolArguments(invocation.name, invocation.arguments, effectiveDeclaration.toolArgumentConstraints);
-        }
-      }
+    // The conversation's staged Meta budget edits, kept from its first Meta write on.
+    let budgetDrafts: MetaAdsBudgetDrafts | undefined;
+    const sendToServer = async (
+      request: Request,
+      rpc: McpRpcRequest | undefined,
+      invocation: McpToolInvocation | undefined,
+      budgetEdit: MetaAdsBudgetEditCall | undefined,
+    ): Promise<Response> => {
       const authorized = await requireCurrentServer();
       const { server, env } = authorized;
       if (invocation && isMetaAdsMcpConnection(server)) {
@@ -360,17 +357,19 @@ export function resolveRuntimePlanMcpConnections(
         headers.set(name, value);
       }
       if (invocation && isMetaAdsMcpConnection(server) && isMetaAdsWriteTool(invocation.name)) {
-        await assertMetaWriteOwnership(
-          server,
-          invocation,
-          headers,
-          options.createGuardedFetch,
-          request.signal,
-          async () => { await requireCurrentServer(); },
-        );
+        const plan = await assertMetaWriteOwnership(server, invocation, headers, {
+          createGuardedFetch: options.createGuardedFetch,
+          signal: budgetEdit?.deadline ?? request.signal,
+          authorizeRequest: async () => { await requireCurrentServer(); },
+          budgetDrafts: budgetEdit !== undefined,
+        });
         const current = (await requireCurrentServer()).server;
         assertUnchangedMetaInvocationSchema(server, current, invocation.name);
         assertServerMcpToolInvocation(current, effectiveDeclaration.allowedTools, invocation);
+        await budgetEdit?.prepare(plan, {
+          server: current, grant: effectiveDeclaration.allowedTools, transport: declaration.transport,
+          fetch: guardedFetch, url: request.url, headers,
+        });
       }
       await requireCurrentServer();
       if (recordsListing && rpc?.method === 'tools/list' && rpc.params?.cursor === undefined) {
@@ -379,7 +378,8 @@ export function resolveRuntimePlanMcpConnections(
       }
       const readAnswer = toolsList.request(rpc, server.displayName, metaAdsToolsRewrite(server));
       if (viewCall) headers.delete('content-length');
-      const response = await guardedFetch(new Request(request, { headers, ...(viewCall ? { body: viewCall.body } : {}) }));
+      const outbound = new Request(request, { headers, ...(viewCall ? { body: viewCall.body } : {}) });
+      const response = await (budgetEdit ? budgetEdit.send(() => guardedFetch(outbound)) : guardedFetch(outbound));
       if (response.status === 403 && invocation) {
         // A missing scope: the turn reads what to do instead of the server's answer, and nothing is turned off.
         // A new token, after a step-up or a renewal, may hold the scope, so its repeats start over; the cap doesn't.
@@ -421,9 +421,35 @@ export function resolveRuntimePlanMcpConnections(
         ? await sanitizeAccountHelperResponse(server, advertised)
         : viewCall
           ? await (await import('./meta-ads-budget-history.ts')).sanitizeMetaAdsBudgetHistoryResponse(advertised, viewCall.window)
-          : advertised;
+          : budgetEdit ? await budgetEdit.answered(advertised, rpc?.id) : advertised;
       await requireCurrentServer();
       return sanitized;
+    };
+    const fetchWithLiveHeaders = withMcpHttpTelemetry(async (input, init) => {
+      const request = new Request(input, init);
+      const rpc = await mcpRpcRequest(request);
+      const invocation = mcpToolInvocationIn(rpc);
+      if (invocation) {
+        if (!effectiveDeclaration.allowedTools.includes(invocation.name)) {
+          throw new Error('MCP tool is not selected for this Agent.');
+        }
+        if (effectiveDeclaration.toolArgumentConstraints &&
+            !(isMetaAdsMcpConnection(effectiveDeclaration) && isMetaAdsAccountScopeTool(invocation.name))) {
+          assertMcpToolArguments(invocation.name, invocation.arguments, effectiveDeclaration.toolArgumentConstraints);
+        }
+      }
+      let budgetEdit: MetaAdsBudgetEditCall | undefined;
+      if (invocation && isMetaAdsMcpConnection(effectiveDeclaration) && isMetaAdsWriteTool(invocation.name)) {
+        const { MetaAdsBudgetDrafts } = await import('./meta-ads-budget-drafts.ts');
+        budgetDrafts ??= new MetaAdsBudgetDrafts(declaration.id);
+        // Synchronous from here to the claim, so two calls on one campaign can't both pass it.
+        budgetEdit = budgetDrafts.claim(invocation.name, invocation.arguments, request.signal);
+      }
+      try {
+        return await sendToServer(request, rpc, invocation, budgetEdit);
+      } finally {
+        budgetEdit?.release();
+      }
     }, { connectionId: declaration.id, authMode: declaration.authMode });
     return {
       name: declaration.id,
@@ -764,25 +790,29 @@ async function assertMetaWriteOwnership(
   server: McpConnectionConfig,
   invocation: McpToolInvocation,
   headers: Headers,
-  createGuardedFetchOverride?: typeof createMcpGuardedFetch,
-  signal?: AbortSignal,
-  authorizeRequest?: () => Promise<void>,
-): Promise<void> {
+  options: {
+    createGuardedFetch?: typeof createMcpGuardedFetch | undefined;
+    signal?: AbortSignal;
+    authorizeRequest?: () => Promise<void>;
+    budgetDrafts?: boolean;
+  },
+): Promise<MetaAdsWritePlan> {
   // Never send a custom MCP server's credential to Graph based on a forged preset ID.
   if (!usesMetaAdsOutputAdapter(server)) throw new Error('Meta Ads writes require the official Meta Ads endpoint.');
   const constraints = metaAdsRuntimeConstraint(server, invocation.name);
   const approved = constraints ? Object.values(constraints).flat() : [];
-  await assertMetaAdsWriteAccountOwnership({
+  return assertMetaAdsWriteAccountOwnership({
     name: invocation.name,
     argumentsValue: invocation.arguments,
     approvedAccountIds: approved,
     authorization: headers.get('authorization'),
-    fetch: (createGuardedFetchOverride ?? createMcpGuardedFetch)({
+    fetch: (options.createGuardedFetch ?? createMcpGuardedFetch)({
       allowedOrigin: META_ADS_OWNERSHIP_ORIGIN,
       maxRedirects: 0,
-      ...(authorizeRequest ? { authorizeRequest } : {}),
+      ...(options.authorizeRequest ? { authorizeRequest: options.authorizeRequest } : {}),
     }),
-    ...(signal ? { signal } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.budgetDrafts ? { budgetDrafts: true } : {}),
   });
 }
 
