@@ -10,5 +10,8 @@
  */
 export const MAX_MCP_TOOLS = 64;
 
+/** The most tools a search of one MCP server's listing returns. */
+export const MAX_MCP_TOOL_MATCHES = 50;
+
 /** Stored MCP OAuth scopes and every sign-in start share this bound. */
 export const MAX_MCP_OAUTH_SCOPE_LENGTH = 4_096;

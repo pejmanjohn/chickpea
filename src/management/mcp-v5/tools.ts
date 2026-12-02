@@ -340,6 +340,7 @@ export const FIVE_ZERO_TOOLS = {
     description: 'One Agent as it would run for a person in a place, by default their direct messages with it: each part of its prompt, its tools by connection and why any are missing, its model and whether it can run now, and the tokens it starts with and their three biggest sources. Reads only; changes nothing.',
     input: schemas.explainAgentInput,
     output: schemas.explainAgentOutput,
+    frozen: { output: { schema: schemas.explainAgentOutputFrozen, from: frozenExplain } },
     run: (deps, args) => explainAgent(deps, args),
   }),
   check_agent: tool({
@@ -733,6 +734,11 @@ function frozenAgent(agent: AgentOutput): Structured {
       return kept;
     }),
   };
+}
+
+/** explain_agent as it froze: without the count of the Agent's tools or of each MCP server's. */
+function frozenExplain({ functionCount: _count, tools, ...explained }: z.output<typeof schemas.explainAgentOutput>): Structured {
+  return { ...explained, tools: tools.map(({ toolsOnServer: _onServer, ...group }) => group) };
 }
 
 /** The marks, in their order, with the reads only a server's hint made left out of readTools. */

@@ -72,10 +72,13 @@ export async function explainAgent(
   const memory = await memoryPart(reading);
   if (memory) prompt.push(memory);
   const tools: ToolGroup[] = [];
+  let functionCount = 0;
   if (run.plan) {
     prompt.push(...skillParts(run.plan, hiddenGuides(run.parts?.connections ?? [], reading)));
-    tools.push(...chickpeaTools(run.plan, Boolean(run.parts?.sandboxUnavailableFallback), reading));
-    tools.push(...await connectionTools(run.plan, run.parts?.connections ?? [], reading));
+    const own = chickpeaTools(run.plan, Boolean(run.parts?.sandboxUnavailableFallback), reading);
+    const connected = await connectionTools(run.plan, run.parts?.connections ?? [], reading);
+    tools.push(...own, ...connected.groups);
+    functionCount = own.reduce((sum, group) => sum + group.tools.length, 0) + connected.functions;
   }
   const contributors = [
     ...prompt.map(({ title, tokens: count }) => ({ what: title, tokens: count })),
@@ -98,6 +101,7 @@ export async function explainAgent(
         .sort((left, right) => right.tokens - left.tokens).slice(0, 3),
       estimate: TOKEN_ESTIMATE,
     },
+    functionCount,
   };
 }
 
@@ -239,12 +243,14 @@ function chickpeaTools(plan: RuntimePlanV2, sandboxFallback: boolean, reading: A
  * its owner, as in Admin: looking as another person, theirs appears by
  * service name and connected or not, with no label, connectionId or tools.
  * Another member's own accounts never mount for this person and are not listed.
+ * `functions` counts the tools they mount; API connections share
+ * connection_request, which the Chickpea group counts.
  */
 async function connectionTools(
   plan: RuntimePlanV2,
   effective: readonly EffectiveConnectionAccount[],
   reading: AgentRunReading,
-): Promise<ToolGroup[]> {
+): Promise<{ groups: ToolGroup[]; functions: number }> {
   const { stores, workspaceId, agent, person } = reading;
   const [accounts, bindings] = await Promise.all([
     stores.config.listConnectionAccounts(workspaceId),
@@ -255,17 +261,20 @@ async function connectionTools(
   const own = (providerId: string, policy?: ConnectionAccountPolicy) =>
     `${person.you ? 'Your' : 'Their'} own ${serviceName(providerId, policy)}`;
   const groups: ToolGroup[] = [];
+  let functions = 0;
   for (const binding of bindings) {
     const account = accounts.find(({ id, providerId }) => id === binding.connectionAccountId && providerId === binding.providerId);
     if (!account || account.lifecycle === 'revoked') continue;
     if (account.ownerKind === 'member' && account.ownerMembershipId !== person.membershipId) continue;
     const connection = mounted.get(account.id);
     if (account.ownerKind === 'member' && !person.you) {
-      // Connected: its tools mount, unnamed (`*`), and the budget counts them.
+      // Connected: its tools mount, unnamed (`*`), and the budget and the count take them in.
+      const mounted = connection ? await mountedGroup(plan, connection, account.id) : undefined;
+      if (connection && mounted) functions += mountedFunctions(connection, mounted);
       groups.push({
         group: own(account.providerId, account.policy),
         tools: connection ? ['*'] : [],
-        tokens: connection ? (await mountedGroup(plan, connection, account.id)).tokens : 0,
+        tokens: mounted?.tokens ?? 0,
         missing: connection ? [] : allMissing([], {
           why: 'not_connected',
           detail: `${person.name ? `${person.name}'s` : 'Their'} own account is not connected.`,
@@ -273,9 +282,11 @@ async function connectionTools(
       });
       continue;
     }
-    groups.push(connection
+    const group = connection
       ? await mountedGroup(plan, connection, handle(account))
-      : unmountedGroup(account, binding, handle(account)));
+      : unmountedGroup(account, binding, handle(account));
+    if (connection) functions += mountedFunctions(connection, group);
+    groups.push(group);
   }
   // A service each member connects for themselves, which this person has not;
   // one they have is listed above. Its template is someone else's account.
@@ -295,7 +306,12 @@ async function connectionTools(
       }),
     });
   }
-  return groups;
+  return { groups, functions };
+}
+
+/** The tools a mounted connection's group adds to each request: none for an API, whose connection_request is Chickpea's. */
+function mountedFunctions(connection: EffectiveConnectionAccount, group: ToolGroup): number {
+  return connection.policy.kind === 'api' ? 0 : group.tools.length;
 }
 
 /** A service by its catalog or preset name, else its provider ID; never an account's own label. */
@@ -319,7 +335,10 @@ async function mountedGroup(plan: RuntimePlanV2, connection: EffectiveConnection
   if (policy.kind === 'mcp') {
     const discovered = new Map(policy.discoveredTools.map((tool) => [tool.name, tool]));
     const allowed = new Set(policy.allowedTools);
-    const tools = policy.allowedTools.filter((name) => discovered.size === 0 || discovered.has(name));
+    const listed = account.policy.kind === 'mcp' ? account.policy.toolsListed : undefined;
+    // A listing that stopped early, or kept fewer tools than it counted, may not name a granted tool the server lists.
+    const complete = !(listed && (listed.more || listed.total > discovered.size));
+    const tools = policy.allowedTools.filter((name) => discovered.size === 0 || discovered.has(name) || !complete);
     return {
       ...base,
       tools,
@@ -328,7 +347,7 @@ async function mountedGroup(plan: RuntimePlanV2, connection: EffectiveConnection
         return sum + toolTokens({ name, ...(tool?.description ? { description: tool.description } : {}) });
       }, 0),
       missing: [
-        ...missingTools(discovered.size === 0 ? [] : policy.allowedTools.filter((name) => !discovered.has(name)), {
+        ...missingTools(discovered.size === 0 || !complete ? [] : policy.allowedTools.filter((name) => !discovered.has(name)), {
           why: 'not_discovered',
           detail: 'Chosen, but the server did not list it the last time Chickpea checked.',
         }),
@@ -337,6 +356,7 @@ async function mountedGroup(plan: RuntimePlanV2, connection: EffectiveConnection
           detail: 'The server offers it, but it is not chosen for this Agent.',
         }),
       ].slice(0, MISSING_LIMIT),
+      ...(listed ? { toolsOnServer: { total: listed.total, ...(listed.more ? { more: true as const } : {}) } } : {}),
     };
   }
   const declaration = plan.managedConnections?.find(({ id }) => id === account.id);

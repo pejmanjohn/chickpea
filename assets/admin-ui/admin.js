@@ -10822,8 +10822,10 @@
     var unlistedTools = metaAds || bugsnag || entry.account.policy.toolAccessMode === 'review' ? [] : entry.account.policy.allowedTools.filter(function (name) {
       return (!ceiling.length || ceiling.indexOf(name) >= 0) && !offeredTools.some(function (tool) { return tool.name === name; });
     }).map(function (name) { return { name: name, notListed: listingComplete }; });
+    // A server with more tools than the picker shows says how many it has, or at least has.
+    var listedCount = !metaAds && !bugsnag && !ceiling.length && !listingComplete ? { shown: offeredTools.length, total: toolsListed.total, more: !!toolsListed.more } : null;
     state.customMcpToolEditor = { accountId: accountId, revision: entry.account.revision, metaAds: metaAds, bugsnag: bugsnag, accountIds: accountIds.join(', '),
-      tools: offeredTools.concat(unlistedTools),
+      tools: offeredTools.concat(unlistedTools), listedCount: listedCount,
       selectedTools: entry.account.policy.allowedTools.slice(), busy: false, error: '' };
     if (metaAds) {
       // A grant can name a tool the picker hides; Save must not send it back.
@@ -10867,9 +10869,14 @@
     var editor = state.customMcpToolEditor;
     if (!editor || editor.accountId !== entry.account.id) return '';
     return '<div class="skill-form"><h3>Choose access</h3>' + customMcpToolRefreshHtml(entry, editor) +
-      (editor.notice ? '<div class="callout" role="status"><span>' + esc(editor.notice) + '</span></div>' : '') + (editor.metaAds ? '<div class="field"><label class="field-label" for="meta-ads-account-ids">Ad account IDs</label><input id="meta-ads-account-ids" class="input mono" data-action="meta-ads-account-ids" value="' + esc(editor.accountIds) + '"><p class="hint">Copy the ad account IDs from Ads Manager, separated by commas. Tools are restricted to these accounts.</p></div>' : '') + (editor.bugsnag ? '<p class="hint">Investigation tools are suggested first; editing tools are optional. Selected tools can access every project available to your BugSnag account. Error severity changes are not supported.</p>' : '') + customMcpToolChoices(editor) +
+      (editor.notice ? '<div class="callout" role="status"><span>' + esc(editor.notice) + '</span></div>' : '') + (editor.metaAds ? '<div class="field"><label class="field-label" for="meta-ads-account-ids">Ad account IDs</label><input id="meta-ads-account-ids" class="input mono" data-action="meta-ads-account-ids" value="' + esc(editor.accountIds) + '"><p class="hint">Copy the ad account IDs from Ads Manager, separated by commas. Tools are restricted to these accounts.</p></div>' : '') + (editor.bugsnag ? '<p class="hint">Investigation tools are suggested first; editing tools are optional. Selected tools can access every project available to your BugSnag account. Error severity changes are not supported.</p>' : '') + customMcpListedCountHtml(editor.listedCount) + customMcpToolChoices(editor) +
       (editor.error ? '<div class="err" role="alert">' + esc(editor.error) + '</div>' : '') +
       '<div class="skill-form-actions"><button class="btn btn-ghost btn-sm" data-action="custom-mcp-tools-cancel"' + (editor.busy ? ' disabled' : '') + '>Cancel</button><button class="btn btn-primary btn-sm" data-action="custom-mcp-tools-save"' + (editor.busy ? ' disabled' : '') + '>Save tool access</button></div></div>';
+  }
+
+  function customMcpListedCountHtml(count) {
+    if (!count) return '';
+    return '<p class="hint">Showing ' + count.shown + ' of ' + (count.more ? 'at least ' : '') + count.total + ' tools.</p>';
   }
 
   function refreshCustomMcpTools() {

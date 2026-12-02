@@ -20463,6 +20463,7 @@ test('a custom server\'s picker keeps a granted tool the server no longer lists,
 
   const { harness, click, change } = await open({ at: 1_800_000_000_000, total: 2 });
   assert.match(harness.app.innerHTML, /2 of 3 selected/);
+  assert.doesNotMatch(harness.app.innerHTML, /Showing \d+ of/, 'a complete listing needs no count');
   assert.match(harness.app.innerHTML, /data-tool="drift_beta" checked/);
   assert.match(harness.app.innerHTML, /drift_beta<\/span><span class="tool-desc">Not listed by the server now</);
   assert.doesNotMatch(harness.app.innerHTML, /data-tool="drift_delta" checked/);
@@ -20484,6 +20485,8 @@ test('a custom server\'s picker keeps a granted tool the server no longer lists,
     assert.match(incomplete.harness.app.innerHTML, /data-tool="drift_beta" checked/);
     assert.doesNotMatch(incomplete.harness.app.innerHTML, /Not listed by the server now/,
       'a listing that stopped early, or kept fewer tools than it counted, may have missed the tool');
+    // U11-2: the person sees that the server has more tools than the picker shows.
+    assert.match(incomplete.harness.app.innerHTML, toolsListed.more ? /Showing 2 of at least 70 tools\./ : /Showing 2 of 70 tools\./);
   }
 });
 

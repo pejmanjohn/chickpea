@@ -206,7 +206,7 @@ test('test_connection is listed on next only, reads only, reaches outside Chickp
   const json = body.trimStart().startsWith('{') ? body : body.split('\n').find((line) => line.startsWith('data: '))!.slice(6);
   const tool = (JSON.parse(json).result.tools as Array<Record<string, any>>).find(({ name }) => name === 'test_connection')!;
   assert.deepEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, openWorldHint: true });
-  assert.deepEqual(Object.keys(tool.inputSchema.properties), ['agentId', 'connectionId']);
+  assert.deepEqual(Object.keys(tool.inputSchema.properties), ['agentId', 'connectionId', 'toolSearch']);
   assert.deepEqual(tool.inputSchema.required, ['agentId', 'connectionId']);
   assert.equal(tool.inputSchema.additionalProperties, false);
   assert.doesNotMatch(tool.description, /\b(?:key|token|password) (?:argument|field)\b/i);
@@ -214,13 +214,16 @@ test('test_connection is listed on next only, reads only, reaches outside Chickp
 });
 
 // Defect caught: a test that takes the request to send makes test_connection a generic executor (OpenAI 6.2b).
-test('test_connection takes only an agentId and a connectionId: no path, URL, method, header or body', async (t) => {
+test('test_connection takes an agentId, a connectionId and words to match in Chickpea: no path, URL, method, header, body or key', async (t) => {
   const { call } = await harness(t, 'schema');
   const base = { agentId: AGENT, connectionId: 'reports' };
   assert.equal(testConnectionInput.safeParse(base).success, true);
+  assert.equal(testConnectionInput.safeParse({ ...base, toolSearch: 'create issue' }).success, true);
   for (const extra of [
     { path: '/v1/reports' }, { url: 'https://reports.example.com/v1/reports' }, { method: 'POST' },
     { headers: { authorization: 'Bearer x' } }, { body: '{}' }, { checkRequest: { method: 'GET', path: '/v1' } },
+    { toolSearch: 'https://reports.example.com/v1/reports' }, { toolSearch: KEY }, { toolSearch: 'a'.repeat(65) },
+    { toolSearch: '0123456789abcdef0123' }, { toolSearch: ' - ' },
   ]) {
     assert.equal(testConnectionInput.safeParse({ ...base, ...extra }).success, false, JSON.stringify(extra));
     const refused = await call('test_connection', { ...base, ...extra });

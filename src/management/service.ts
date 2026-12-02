@@ -241,7 +241,6 @@ import {
   type ApiConnectionCheck,
   type ApiConnectionScope,
   type ConnectionAuthShape,
-  type ConnectionCheckOutcome,
 } from '../connections/connection-check.ts';
 import {
   copyHostPaths,
@@ -273,6 +272,7 @@ import {
   type ManagedMcpListing,
   type McpConnectionTestResult,
   type OpenMcpServer,
+  type TestedConnection,
 } from './discovery.ts';
 import { withListing } from './mcp-listing.ts';
 import type { ManagementStore } from './store.ts';
@@ -563,7 +563,9 @@ export interface WorkspaceManagementServiceInput {
     connectionId: string;
     actor: ConnectionTestActor;
     path?: string;
-  }) => Promise<ConnectionCheckOutcome>;
+    /** MCP: words matched against the listed tools, never sent. */
+    toolSearch?: string;
+  }) => Promise<TestedConnection>;
   /**
    * Lists one MCP connection's tools with its saved key or sign-in, as
    * testConnection checks it, keeping the named tools wherever they appear.
@@ -575,6 +577,8 @@ export interface WorkspaceManagementServiceInput {
     connectionId: string;
     actor: ConnectionTestActor;
     grantedTools: readonly string[];
+    /** Tools the edit names, which the listing pages on to find. */
+    findTools?: readonly string[];
   }) => Promise<ManagedMcpListing>;
   /**
    * Checks a key against one API connection with one GET to `path`, or one
@@ -2505,8 +2509,8 @@ export class WorkspaceManagementService {
 
   async testConnection(
     context: ApplyWorkspaceChangesInput['context'],
-    input: { agentId: string; connectionId: string; path?: string | undefined },
-  ): Promise<ConnectionCheckOutcome> {
+    input: { agentId: string; connectionId: string; path?: string | undefined; toolSearch?: string | undefined },
+  ): Promise<TestedConnection> {
     const { agentId, connectionId } = input;
     const actor = await this.requireLiveActor(context);
     this.assertActingAgentScope(actor, {
@@ -2539,6 +2543,7 @@ export class WorkspaceManagementService {
       connectionId: [...accountIds][0] ?? connectionId,
       actor: { workspaceId, actorMembershipId: actor.membershipId },
       ...(input.path === undefined ? {} : { path: input.path }),
+      ...(input.toolSearch === undefined ? {} : { toolSearch: input.toolSearch }),
     });
   }
 
@@ -5683,11 +5688,12 @@ export class WorkspaceManagementService {
           url: policy.url,
           transport: policy.transport,
           grantedTools: policy.allowedTools,
+          findTools: policy.allowedTools,
         });
         // toolsListed survives only a write that keeps the server, so the stored grant names its tools.
         const granted = write.kind !== 'create' && policy.toolsListed && write.entry.account.policy.kind === 'mcp'
           ? write.entry.account.policy.allowedTools : [];
-        requireOfferedTools(write.label, policy.allowedTools, listing.tools.map(({ name }) => name), granted);
+        requireOfferedTools(write.label, policy.allowedTools, listing.tools.map(({ name }) => name), granted, listing);
         return {
           ...write,
           policy: {
@@ -5751,12 +5757,13 @@ export class WorkspaceManagementService {
       connectionId: account.id,
       actor: { workspaceId, actorMembershipId: actor.membershipId },
       grantedTools: [...new Set([...account.policy.allowedTools, ...policy.allowedTools])],
+      findTools: policy.allowedTools,
     });
     if (!result.ok) {
       throw new AgentWriteRuleError(`Nothing changed: Chickpea couldn't list ${account.label}'s tools. ${result.message}`);
     }
     requireOfferedTools(write.label, policy.allowedTools, result.listing.tools.map(({ name }) => name),
-      account.policy.allowedTools);
+      account.policy.allowedTools, result.listing);
     const allowedTools = allowedToolsAfterMcpDiscovery(policy, result.listing.tools);
     const listed: AgentConnectionWrite = {
       ...write,
@@ -9452,16 +9459,21 @@ function connectionReconnect(
 /**
  * Refuses a tool choice naming a tool the server does not offer, and names
  * the ones it does. A tool the connection already grants stays choosable
- * while the server doesn't list it, so keeping a grant never widens it.
+ * while the server doesn't list it, so keeping a grant never widens it. A
+ * fresh listing that stopped at its bounds (`more`) says so instead.
  */
 function requireOfferedTools(
   label: string,
   chosen: readonly string[],
   offered: readonly string[],
   granted: readonly string[] = [],
+  listing?: Pick<McpDiscoveryResult, 'total' | 'more'>,
 ): void {
   const missing = chosen.filter((name) => !offered.includes(name) && !granted.includes(name));
   if (missing.length === 0) return;
+  if (listing?.more) {
+    throw new AgentWriteRuleError(`${label} lists more tools than Chickpea reads at once, and ${missing.join(', ')} ${missing.length === 1 ? 'isn\'t' : 'aren\'t'} among the ${listing.total} it read. Check the ${missing.length === 1 ? 'name' : 'names'} against ${label}'s docs.`);
+  }
   throw new AgentWriteRuleError(offered.length > 0
     ? `${label} does not offer ${missing.join(', ')}. Its tools are: ${offered.join(', ')}.`
     : `${label} does not offer ${missing.join(', ')}. It offers no tools.`);

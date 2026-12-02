@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 32 | 4 | 4 | 26 | 0 | 6 |
-| slack | 60 | 2 | 7 | 0 | 0 | 3 |
-| mcp | 63 | 2 | 4 | 0 | 0 | 3 |
-| all | 155 | 8 | 15 | 26 | 0 | 12 |
+| admin | 32 | 4 | 4 | 27 | 0 | 6 |
+| slack | 60 | 2 | 8 | 0 | 0 | 3 |
+| mcp | 64 | 2 | 4 | 0 | 0 | 3 |
+| all | 156 | 8 | 16 | 27 | 0 | 12 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -47,6 +47,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-drift-returns | admin | pass | connected | granted_tool_returns | Back on v1, a conversation calls drift_alpha, drift_beta, drift_gamma: drift_beta works again with no step from a person. |
 | mcp-drift-returns | slack | pass | connected | granted_tool_returns | Back on v1, a conversation calls drift_alpha, drift_beta, drift_gamma: drift_beta works again with no step from a person. |
 | mcp-drift-returns | mcp | pass | connected | granted_tool_returns | Back on v1, a conversation calls drift_alpha, drift_beta, drift_gamma: drift_beta works again with no step from a person. |
+| mcp-many-tools | admin | unsupported | unsupported | - | The first listing stored 64 of at least 75 tools. Admin's tool picker shows the tools Chickpea kept and how many the server has; it has no way to name a tool past them. |
+| mcp-many-tools | slack | fail | refused | not_granted | The first listing stored 64 of at least 75 tools. The person approved adding many_080, and it isn't granted: Slack's grant is checked against the tools Chickpea kept, and lists none past them. |
+| mcp-many-tools | mcp | pass | connected | tool_past_64_kept | The first listing stored 64 of at least 75 tools. many_080 is granted by name, kept by a re-list, mounted by a conversation, and its listing counts all 100 tools. |
 | mcp-url-secret | admin | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
 | mcp-url-secret | slack | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
 | mcp-url-secret | mcp | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
