@@ -5488,7 +5488,8 @@ export class WorkspaceManagementService {
         checked.some((write) => write.kind !== 'create' && !mayManage(write.entry.account))) {
       throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
     }
-    const planned = listed ? await this.withListedTools(actor, operation.agentId, listed, checked) : checked;
+    const relisted = listed ? await this.withListedTools(actor, operation.agentId, listed, checked) : undefined;
+    const planned = relisted?.writes ?? checked;
     const checkSavedKey = this.stores.checkSavedConnectionKey;
     const { writes, notes } = checkSavedKey &&
         (operation.savedKeyCheckPath || planned.some((write) => write.kind === 'update' && write.keyShapeChanged))
@@ -5517,7 +5518,8 @@ export class WorkspaceManagementService {
       withAgentCredentialRequirement(agentPatch, credentialIncarnation),
       operation.expectedRevision,
     );
-    const warning = notes.length ? notes.join(' ') : undefined;
+    const allNotes = [...(relisted?.note ? [relisted.note] : []), ...notes];
+    const warning = allNotes.length ? allNotes.join(' ') : undefined;
     if (writes.length === 0 || !accounts || !workspaceId) return { agent, ...(warning ? { warning } : {}) };
     const ownerKind = permissionForRole(actor.role).has('connection.create_team') ? 'team' : 'member';
     try {
@@ -5629,15 +5631,17 @@ export class WorkspaceManagementService {
    * a listing writer stores them, with the edit's tool choice checked against
    * that listing: a tool the server doesn't list is refused unless the
    * connection grants it already. Its grant follows the one rule
-   * (allowedToolsAfterMcpDiscovery). A listing that fails changes nothing,
-   * and the write is fenced on the account revision the listing read.
+   * (allowedToolsAfterMcpDiscovery), which keeps only the listed tools on a
+   * connection no listing recorded; `note` names any tool that removes. A
+   * listing that fails changes nothing, and the write is fenced on the
+   * account revision the edit read.
    */
   private async withListedTools(
     actor: LiveManagementActor,
     agentId: string,
     entry: AgentConnectionEntry,
     writes: AgentConnectionWrite[],
-  ): Promise<AgentConnectionWrite[]> {
+  ): Promise<{ writes: AgentConnectionWrite[]; note?: string }> {
     const { account } = entry;
     const edited = writes.find((write) => write.kind === 'update' && write.entry.account.id === account.id);
     const write: AgentConnectionWrite = edited ??
@@ -5665,14 +5669,22 @@ export class WorkspaceManagementService {
     }
     requireOfferedTools(write.label, policy.allowedTools, result.listing.tools.map(({ name }) => name),
       account.policy.allowedTools);
+    const allowedTools = allowedToolsAfterMcpDiscovery(policy, result.listing.tools);
     const listed: AgentConnectionWrite = {
       ...write,
-      policy: {
-        ...withListing(policy, result.listing, this.now()),
-        allowedTools: allowedToolsAfterMcpDiscovery(policy, result.listing.tools),
-      },
+      policy: { ...withListing(policy, result.listing, this.now()), allowedTools },
     };
-    return edited ? writes.map((other) => other === edited ? listed : other) : [...writes, listed];
+    const removed = policy.allowedTools.filter((name) => !allowedTools.includes(name));
+    const taken = allowedTools.filter((name) => !policy.allowedTools.includes(name));
+    const note = removed.length
+      ? `${account.label} doesn't list ${removed.join(', ')} now, and Chickpea had no earlier listing of its tools to keep ${removed.length === 1 ? 'it' : 'them'} by, so the Agent may no longer use ${removed.length === 1 ? 'it' : 'them'}.`
+      : taken.length
+        ? `${account.label} had no tools listed or chosen, so the Agent may now use every tool it lists: ${taken.join(', ')}.`
+        : undefined;
+    return {
+      writes: edited ? writes.map((other) => other === edited ? listed : other) : [...writes, listed],
+      ...(note ? { note } : {}),
+    };
   }
 
   private async openMcpServerTools(

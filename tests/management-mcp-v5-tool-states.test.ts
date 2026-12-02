@@ -33,7 +33,11 @@ const listedAt = Date.now() - 60 * 60_000;
 
 /** A drift server whose tool list a test moves, and every listing Chickpea asked of it. */
 function driftServer() {
-  const server = { tools: V2, fails: undefined as string | undefined, listings: [] as Array<readonly string[]> };
+  const server = {
+    tools: V2, fails: undefined as string | undefined, listings: [] as Array<readonly string[]>,
+    /** Runs while Chickpea lists the server, before the listing answers. */
+    whileListing: undefined as (() => Promise<void>) | undefined,
+  };
   const listing = (grantedTools: readonly string[]): ManagedMcpListing => {
     server.listings.push(grantedTools);
     if (server.fails) return { ok: false, message: server.fails };
@@ -42,14 +46,17 @@ function driftServer() {
   return { server, listing };
 }
 
-async function harness(t: TestContext, suffix: string, policy: Partial<ConnectionAccountMcpPolicy> = {}) {
+async function harness(t: TestContext, suffix: string, policy: Partial<ConnectionAccountMcpPolicy> = {}, memberCreatedAgent = false) {
   const drift = driftServer();
   const f = await createManagementAdapterFixture(`tool-states-${suffix}`, {
-    listConnectionTools: async ({ grantedTools }) => drift.listing(grantedTools),
+    listConnectionTools: async ({ grantedTools }) => {
+      await drift.server.whileListing?.();
+      return drift.listing(grantedTools);
+    },
     testConnection: async () => ({ kind: 'ok', tools: drift.server.tools.map((name) => ({ name })) }),
   });
   t.after(() => f.close());
-  await createFixtureAgent(f, AGENT);
+  await createFixtureAgent(f, AGENT, memberCreatedAgent ? { creatorMembershipId: f.admin.membership.id } : {});
   const workspaceId = f.owner.binding.slackTeamId!;
   await f.config.ensureWorkspaceInstallation({ workspaceId, transportMode: 'direct', defaultAgentId: AGENT });
   const account = await f.config.putConnectionAccount({
@@ -65,10 +72,11 @@ async function harness(t: TestContext, suffix: string, policy: Partial<Connectio
   await f.config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: account.id, providerId: 'drift', allowedCapabilities: [], enabled: true,
   });
-  const as = (surface: McpSurface): Call => {
+  const as = (surface: McpSurface, member = false): Call => {
+    const person = member ? f.admin : f.owner;
     const principal: McpAuthenticatedPrincipal = {
-      betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner', userId: f.owner.user.id, membershipId: f.owner.membership.id,
-      organizationId: f.owner.membership.organizationId, role: 'owner', clientId: `client_${suffix}`,
+      betterAuthUserId: person.binding.betterAuthUserId ?? 'ba_owner', userId: person.user.id, membershipId: person.membership.id,
+      organizationId: person.membership.organizationId, role: member ? 'member' : 'owner', clientId: `client_${suffix}`,
     };
     const handler = createMcpHandler(
       () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: 'https://chickpea.example.test', surface }),
@@ -91,7 +99,7 @@ async function harness(t: TestContext, suffix: string, policy: Partial<Connectio
   const update = async (changes: Record<string, unknown>, caller: Call = call) => caller('update_connection', {
     agentId: AGENT, connectionId: 'drift', version: await version(caller), changes, idempotencyKey: `key-${Math.random()}`,
   });
-  return { f, drift: drift.server, call, frozen: as(FROZEN_MCP_SURFACE), stored, update, version, workspaceId };
+  return { f, drift: drift.server, call, frozen: as(FROZEN_MCP_SURFACE), member: as('next', true), stored, update, version, workspaceId };
 }
 
 function structured(result: ToolResult): Record<string, any> {
@@ -237,6 +245,10 @@ test('a catalog service and a reviewed server take no addTools or refreshTools, 
   const reviewed = await harness(t, 'reviewed', { url: 'https://mcp.facebook.com/ads' });
   assert.match(errorOf(await reviewed.update({ refreshTools: true }), 'invalid_input').message, /^Chickpea's review chooses Drift's tools/);
   assert.deepEqual(reviewed.drift.listings, []);
+  // No door here adds a reviewed server's tools, so get_agent offers none of them.
+  const custom = await customRow(reviewed.call);
+  assert.deepEqual(custom.availableTools, []);
+  assert.deepEqual(custom.unavailableTools, [{ name: 'drift_delta', reason: 'admin_only' }]);
 });
 
 // Defect caught: check_agent called a tool the server dropped working, or wrote the listing it made.
@@ -280,4 +292,70 @@ test('get_setup_status tells a catalog link that failed apart from the service, 
   assert.equal(status.connection.status, 'ready');
   assert.equal(status.reason.summary, 'The sign-in to Linear took too long and expired.');
   assert.equal(status.reason.nextStep, 'This link didn\'t finish, but Drift is connected now. Check its tools in get_agent before asking for another link.');
+
+  // A service that isn't connected keeps the failure's own next step.
+  const ready = await stored();
+  await f.config.putConnectionAccount({ ...ready, lifecycle: 'needs_attention' }, ready.revision);
+  const broken = structured(await call('get_setup_status', { setupToken: 'setup_failed_link' }));
+  assert.doesNotMatch(broken.reason.nextStep, /is connected now/);
+});
+
+// Defect caught: a member listed a team connection's server with its saved key before being refused the change.
+test('a member who can edit the Agent but not its team connection is refused before the server is listed', async (t) => {
+  const { f, drift, member, stored, update } = await harness(t, 'member', {}, true);
+  await f.identity.updateMembershipAuthority({
+    membershipId: f.admin.membership.id, role: 'member', actorMembershipId: f.owner.membership.id,
+    correlationId: 'member-demotion', authenticationSurface: 'better_auth', reasonCode: 'mcp_v5_test',
+  });
+  const before = await stored();
+  for (const changes of [{ refreshTools: true }, { addTools: ['drift_epsilon'] }]) {
+    assert.equal(errorOf(await update(changes, member), 'not_allowed').message, 'Only a Chickpea Admin can change or remove a team connection.');
+  }
+  assert.deepEqual(drift.listings, [], 'nothing was asked of the server');
+  assert.equal((await stored()).revision, before.revision);
+});
+
+// Defect caught: a listing stored over a connection that changed while its server was being listed.
+test('a connection that changes while its server is listed keeps what it has: the listing and the grant are not written', async (t) => {
+  const { f, drift, stored, update } = await harness(t, 'fence');
+  drift.tools = [...V2, 'drift_epsilon'];
+  drift.whileListing = async () => {
+    const account = await stored();
+    await f.config.putConnectionAccount({ ...account, label: 'Drift, renamed' }, account.revision);
+  };
+  errorOf(await update({ addTools: ['drift_epsilon'] }), 'changed_since_read');
+  const after = await stored();
+  assert.equal(after.label, 'Drift, renamed');
+  assert.ok(after.policy.kind === 'mcp');
+  if (after.policy.kind !== 'mcp') return;
+  assert.deepEqual(after.policy.allowedTools, V1);
+  assert.deepEqual(after.policy.discoveredTools.map(({ name }) => name), V2);
+});
+
+// Defect caught: on a connection no listing recorded, a refresh dropped the granted tool its server doesn't list and
+// said the tools the Agent may use were unchanged.
+test('a listing that removes a tool says so: a connection no listing recorded keeps only the tools its server lists', async (t) => {
+  const { f, stored, update } = await harness(t, 'unrecorded');
+  const account = await stored();
+  assert.ok(account.policy.kind === 'mcp');
+  if (account.policy.kind !== 'mcp') return;
+  const { toolsListed: _recorded, ...policy } = account.policy;
+  await f.config.putConnectionAccount({ ...account, policy }, account.revision);
+  const result = structured(await update({ refreshTools: true }));
+  const after = await stored();
+  assert.deepEqual(after.policy.kind === 'mcp' && after.policy.allowedTools, ['drift_alpha', 'drift_gamma'], 'the one grant rule, as any listing writer');
+  assert.equal(result.summary, 'Listed the server\'s tools again.');
+  assert.deepEqual(result.warnings, [
+    'Drift doesn\'t list drift_beta now, and Chickpea had no earlier listing of its tools to keep it by, so the Agent may no longer use it.',
+  ]);
+});
+
+// Defect caught: a refresh of a connection with no tools listed or chosen granted every tool and called the grant unchanged.
+test('a listing that gives a connection its first tools names them', async (t) => {
+  const { stored, update } = await harness(t, 'first', { discoveredTools: [], allowedTools: [] });
+  const result = structured(await update({ refreshTools: true }));
+  const after = await stored();
+  assert.deepEqual(after.policy.kind === 'mcp' && after.policy.allowedTools, V2);
+  assert.equal(result.summary, 'Listed the server\'s tools again.');
+  assert.deepEqual(result.warnings, ['Drift had no tools listed or chosen, so the Agent may now use every tool it lists: drift_alpha, drift_gamma, drift_delta.']);
 });
