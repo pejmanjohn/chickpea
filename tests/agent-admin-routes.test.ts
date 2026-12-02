@@ -8420,10 +8420,10 @@ test('Admin saves no key for a connection whose key shape this build does not se
   const fixture = harness();
   try {
     await seedKeyAgent(fixture);
-    const { headerValuePrefix: _prefix, ...unprefixed } = keyedApiPolicy as Extract<ConnectionAccountPolicy, { kind: 'api' }>;
-    // Two keys in the query: a shape this build doesn't send yet (U6b-4).
+    const keyed = keyedApiPolicy as Extract<ConnectionAccountPolicy, { kind: 'api' }>;
+    // Each host with its own paths: a shape this build doesn't send yet (U6b-6).
     const pending = await createKeyAccount(fixture, {
-      ...unprefixed, keySending: { kind: 'parts', parts: [{ label: 'API key', query: 'key' }, { label: 'Signature', query: 'sig' }] },
+      ...keyed, hostPaths: keyed.allowedHosts.map((host) => ({ host, pathPrefixes: [...keyed.pathPrefixes] })),
     });
     let sent = false;
     const answer = await withConnectionNetwork(() => { sent = true; return Response.json({}); },

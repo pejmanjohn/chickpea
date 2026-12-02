@@ -80,6 +80,8 @@ interface ConnectorScopeSpec {
   entries: PrefixEntry[];
   methods: string[];
   query?: readonly KeyQueryParam[];
+  /** The values of key parts sent in headers, which come off what the caller sees as a query key does. */
+  headerKeyValues?: readonly string[];
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
   forward?: ConnectorForward;
@@ -95,6 +97,8 @@ interface EgressScope {
   methods: Set<string>;
   network: NetworkConfig;
   query?: readonly KeyQueryParam[];
+  /** The values of key parts sent in headers, which come off what the caller sees as a query key does. */
+  headerKeyValues?: readonly string[];
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
   forward?: ConnectorForward;
@@ -113,6 +117,8 @@ export interface ScopedDelegate {
   methods: Set<string>;
   delegate: SecureFetch;
   query?: readonly KeyQueryParam[];
+  /** The values of key parts sent in headers, which come off what the caller sees as a query key does. */
+  headerKeyValues?: readonly string[];
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
   forward?: ConnectorForward;
@@ -189,6 +195,7 @@ export function buildEgressPlan(
     prefixes: spec.entries.map((entry) => entry.url),
     methods: new Set(spec.methods),
     ...(spec.query ? { query: spec.query } : {}),
+    ...(spec.headerKeyValues ? { headerKeyValues: spec.headerKeyValues } : {}),
     ...(spec.matchesRequest ? { matchesRequest: spec.matchesRequest } : {}),
     ...(spec.authorize ? { authorize: spec.authorize } : {}),
     ...(spec.forward ? { forward: spec.forward } : {}),
@@ -259,6 +266,7 @@ export function createScopedFetch(params: {
         authorize: scope.authorize,
         forward: scope.forward,
         query: scope.query,
+        headerKeyValues: scope.headerKeyValues,
       })),
     )
     .sort((left, right) => right.prefix.length - left.prefix.length);
@@ -293,10 +301,11 @@ export function createScopedFetch(params: {
       throw error;
     }
     const query = route?.query;
-    // The key goes on the URL only now, after every check, and comes off everything the caller sees.
-    const send: SecureFetch = query?.length
-      ? async (target, sendOptions) =>
-        (await import('../connections/query-key.ts')).sendWithQueryKey(query, route!.delegate, target, sendOptions)
+    const headerKeyValues = route?.headerKeyValues;
+    // A query key goes on the URL only now, after every check, and every key part comes off everything the caller sees.
+    const send: SecureFetch = query?.length || headerKeyValues?.length
+      ? async (target, sendOptions) => (await import('../connections/query-key.ts'))
+        .sendWithQueryKey(query ?? [], route!.delegate, target, sendOptions, headerKeyValues ?? [])
       : route ? route.delegate : params.baseDelegate;
     if (route?.forward) {
       return route.forward(
@@ -344,6 +353,9 @@ function buildConnectorScopeSpecs(connectors: ResolvedApiConnection[]): Connecto
         entries,
         methods: connector.allowedMethods,
         ...(connector.query?.length ? { query: connector.query } : {}),
+        ...(hasKeyHeaders(connector)
+          ? { headerKeyValues: Object.values(connector.keyHeaders!).flatMap((value) => [value, value.replace(/^\S+\s+/, '')]) }
+          : {}),
         ...(connector.matchesRequest ? { matchesRequest: connector.matchesRequest } : {}),
         ...(connector.authorize ? { authorize: connector.authorize } : {}),
         ...(connector.forward ? { forward: connector.forward } : {}),
