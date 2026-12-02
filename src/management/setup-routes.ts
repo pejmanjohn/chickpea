@@ -3997,7 +3997,8 @@ async function completeClientCredentialsSetup(
   const tokenFailure = (error: unknown): never => {
     if (!(error instanceof custom.CustomApiTokenError)) throw error;
     if (error.failure === 'client_rejected') throw new SetupOAuthClientRejectedError(ready);
-    throw new SetupCheckFailedError(customTokenFailureReason(error, label), ready);
+    const reason = customTokenFailureReason(error, label);
+    throw new SetupAppCheckFailedError(reason, ready, appFailureText(reason, label, 'token', ready));
   };
   const endpoint = await custom.clientCredentialsTokenEndpoint(policy.oauthServer, dependencies.tokenFetch).catch(tokenFailure);
   // The secret goes only where the page showed it would.
@@ -4055,7 +4056,7 @@ async function completeClientCredentialsSetup(
       ...working.account,
       policy: { ...policy, oauthAttemptId: (working.account.policy as ConnectionAccountApiPolicy).oauthAttemptId!, pendingKey: (await import('./typed-key.ts')).pendingConnectionKey(reason, Date.now()) },
     }, working.account.revision);
-    throw new SetupAppPendingError(reason);
+    throw new SetupAppPendingError(reason, appFailureText(reason, label, token ? 'api' : 'token', false));
   };
 
   let minted: Awaited<ReturnType<typeof custom.requestClientCredentialsToken>>;
@@ -4096,7 +4097,7 @@ async function completeClientCredentialsSetup(
     : await checkConnection(target, options.connectionCheck);
   // A connection that allows no read can't be checked; the token itself shows the app works.
   if (check.kind !== 'ok' && !checkSendsNothing(policy)) {
-    if (ready) throw new SetupCheckFailedError(check.reason, true);
+    if (ready) throw new SetupAppCheckFailedError(check.reason, true, appFailureText(check.reason, label, 'api', true));
     return hold(check.reason, token, minted.method);
   }
   if (ready) {
@@ -4376,10 +4377,31 @@ export class SetupKeyPendingError extends SetupCheckFailedError {
 
 /** An app saved for a connection with no working token, whose token didn't read the API: it waits unused beside its reason. */
 class SetupAppPendingError extends SetupCheckFailedError {
-  constructor(reason: ConnectionReason) {
+  constructor(reason: ConnectionReason, text: string) {
     super(reason);
-    this.message = `Chickpea saved this app, but it isn't in use yet. ${this.message}`;
+    this.message = `Chickpea saved this app, but it isn't in use yet. ${text}`;
   }
+}
+
+/** A client-credentials page's failed check, said about the app and its secret rather than a key. */
+class SetupAppCheckFailedError extends SetupCheckFailedError {
+  constructor(reason: ConnectionReason, kept: boolean, text: string) {
+    super(reason, kept);
+    this.message = text;
+  }
+}
+
+/**
+ * What a client-credentials page says when the app's token didn't work:
+ * `token`, the token request failed, which its reason says; `api`, the
+ * service gave a token and the API refused it, which usually means the app
+ * lacks access.
+ */
+function appFailureText(reason: ConnectionReason, label: string, where: 'token' | 'api', kept: boolean): string {
+  const finding = where === 'token' ? reason.summary
+    : reason.code === 'rate_limited' || reason.code === 'server_error' || reason.code === 'unreachable' ? setupFailureText(reason, false)
+      : `The service gave the app a token, but ${label}'s API didn't accept it. Check the app's access, such as its scopes or audience, where you registered it, then try again.`;
+  return [finding, kept ? 'Your current secret is still in use.' : undefined].filter(Boolean).join(' ');
 }
 
 /** What a key page says first when it saved a key that isn't working yet. */

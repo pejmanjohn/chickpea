@@ -202,6 +202,23 @@ test('a mint that races a hosts edit leaves no usable token', async () => {
   settings.close();
 });
 
+// Defect caught: a token minted while the attempt rotated, with the app record unchanged, handed to the request that
+// asked for it: that request's route was admitted before the edit.
+test('a mint whose attempt rotated meanwhile returns no token, even with the app record unchanged', async () => {
+  const settings = await settingsWith({ [CLIENT_KEY]: CLIENT_RAW });
+  let current = account();
+  const endpoint = tokenEndpoint(async () => {
+    current = account({ revision: 5 }, { oauthAttemptId: OTHER_ATTEMPT });
+    return token('synthetic-access-rotated')();
+  });
+  await assert.rejects(
+    resolveCustomApiAccessToken({ account: async () => current }, { settings, fetchFn: endpoint.fetchFn, now: () => 1_100_000 }),
+    (error) => error instanceof CustomApiTokenError && error.failure === 'not_usable',
+  );
+  assert.equal(await settings.getSetting(TOKENS_KEY), undefined, 'and stores none');
+  settings.close();
+});
+
 test('invalid_client forgets the secret and unauthorized_client keeps it, on the runtime path only', async () => {
   for (const [error, forgets] of [['invalid_client', true], ['unauthorized_client', false]] as const) {
     const settings = await settingsWith({ [CLIENT_KEY]: CLIENT_RAW, [TOKENS_KEY]: JSON.stringify(bundle()) });

@@ -169,6 +169,15 @@ test('no token appears in a result, a location, a link or an error', async () =>
     assert.equal(output.ok, true, JSON.stringify(output));
     assertNoToken(output, 'the result', old, fresh);
   });
+  // The connection fetch itself, which the upload tool reads: its URL and every header come back without the token.
+  const direct = stubToken('synthetic-parcels-token-direct');
+  await withStubbedNetwork(() => Response.json({}, {
+    headers: { location: `https://${HOST}/v1/x?t=synthetic-parcels-token-direct`, link: '<https://x/?synthetic-parcels-token-direct>' },
+  }), async () => {
+    const fetch = (await createConnectionScopedFetch([connector(direct)], { cloudflare: true, timeoutMs: 5_000 }))!;
+    const answered = await fetch(`https://${HOST}/v1/me`);
+    assertNoToken({ url: answered.url, headers: answered.headers }, 'the fetch\'s answer', 'synthetic-parcels-token-direct');
+  });
   const failing = stubToken('synthetic-parcels-token-err');
   await withStubbedNetwork(() => { throw new TypeError(`connect failed with Bearer synthetic-parcels-token-err`); }, async () => {
     const fetch = (await createConnectionScopedFetch([connector(failing)], { cloudflare: true, timeoutMs: 5_000 }))!;

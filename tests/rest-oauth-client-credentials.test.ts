@@ -46,7 +46,9 @@ function tokenServer(accepted: readonly string[]) {
     const [id, secret] = basic ? atob(basic).split(':').map(decodeURIComponent) : [body.get('client_id'), body.get('client_secret')];
     if (id !== CLIENT_ID || !accepted.includes(secret ?? '')) return Response.json({ error: 'invalid_client' }, { status: 401 });
     minted += 1;
-    return Response.json({ access_token: `synthetic-parcels-token-${secret!.slice(-4)}-${minted}`, token_type: 'Bearer', expires_in: 3_600 });
+    // A secret for another of the service's apps: it gets a token, which this API refuses.
+    const prefix = secret!.endsWith('noapi') ? 'synthetic-other-api-token' : 'synthetic-parcels-token';
+    return Response.json({ access_token: `${prefix}-${secret!.slice(-4)}-${minted}`, token_type: 'Bearer', expires_in: 3_600 });
   }) as typeof fetch;
   return { sent, fetchFn };
 }
@@ -59,7 +61,9 @@ function parcelsApi(request: StubbedRequest): Response {
     : Response.json({ message: 'Unauthorized' }, { status: 401 });
 }
 
-async function harness(t: TestContext, suffix: string, tokens = tokenServer([SECRET, NEXT_SECRET])) {
+const OTHER_APP_SECRET = 'synthetic-parcels-secret-noapi';
+
+async function harness(t: TestContext, suffix: string, tokens = tokenServer([SECRET, NEXT_SECRET, OTHER_APP_SECRET])) {
   const f = await createManagementAdapterFixture(suffix);
   t.after(() => f.close());
   await createFixtureAgent(f, AGENT, { editPolicy: 'all_workspace_members' });
@@ -220,6 +224,14 @@ test('reconnect checks a new secret before the swap: a wrong one keeps the worki
   assert.equal(errorLine(await refused.text()),
     'The service rejected the OAuth app\'s client ID or secret. Check both where you registered the app, then try again. Your current secret is still in use.');
   assert.deepEqual(await stored(), before, 'the working app and token are kept');
+  assert.equal((await account()).lifecycle, 'ready');
+
+  // A secret the token endpoint takes, whose token the API refuses: the working secret stays too.
+  const unread = await withConnectionNetwork(parcelsApi, () => replace.submit({ clientId: CLIENT_ID, clientSecret: OTHER_APP_SECRET }));
+  assert.equal(unread.status, 422);
+  assert.equal(errorLine(await unread.text()),
+    'The service gave the app a token, but Parcels\'s API didn\'t accept it. Check the app\'s access, such as its scopes or audience, where you registered it, then try again. Your current secret is still in use.');
+  assert.deepEqual(await stored(), before, 'a token the API refuses replaces nothing');
   assert.equal((await account()).lifecycle, 'ready');
 
   await withConnectionNetwork(parcelsApi, async () => {
