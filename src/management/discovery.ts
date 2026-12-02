@@ -48,7 +48,7 @@ export interface ConnectionTestActor {
   actorMembershipId: string;
 }
 
-interface TestManagedConnectionInput {
+export interface TestManagedConnectionInput {
   agentId: string;
   connectionId: string;
   actor: ConnectionTestActor;
@@ -146,7 +146,7 @@ async function checkManagedConnection(
     throw new ManagementError('invalid_request', NOT_FOUND);
   }
   if (account.policy.kind === 'api' && isCustomSignIn(account.policy)) {
-    return { kind: 'inconclusive', detail: 'This version of Chickpea can\'t sign in with this connection yet, so nothing was sent.' };
+    return (await import('./custom-sign-in-check.ts')).checkCustomSignIn(input, account);
   }
   if (account.policy.kind === 'api' && account.policy.authMode !== 'credential') {
     throw new ManagementError('invalid_request', 'Only API connections with a key and MCP connections can be tested. This one signs in with Google.');

@@ -12692,6 +12692,7 @@
       "union": [
         "\"api_credential\"",
         "\"api_oauth\"",
+        "\"api_oauth_custom\"",
         "\"catalog_connection\"",
         "\"managed_connection\"",
         "\"mcp_credentials\"",
@@ -17853,7 +17854,13 @@
         "headerName": "string",
         "headerValuePrefix?": "string",
         "id": "string",
-        "oauthProvider?": "\"google\"",
+        "oauthGrant?": "\"client_credentials\"",
+        "oauthProvider?": {
+          "union": [
+            "\"custom\"",
+            "\"google\""
+          ]
+        },
         "oauthScopes?": {
           "array": "string"
         },

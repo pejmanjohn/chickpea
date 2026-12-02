@@ -34,12 +34,14 @@ import {
   completeApiOAuthAuthorization,
   apiOAuthClientBindingMatches,
   connectionAccountIdFromOAuthRef,
+  apiOAuthSettingKeys,
   connectionAccountOAuthRef,
   replaceApiOAuthClient,
   startApiOAuthAuthorization,
   type ApiOAuthDependencies,
 } from '../config/api-oauth.ts';
 import { isValidApiOAuthConnectionPolicy } from '../config/api-oauth-policy.ts';
+import { customSignInGrant, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
 import { connectionAccountSecretSettingKey } from '../config/connector-secrets.ts';
 import {
   exchangeGithubAppManifest,
@@ -134,6 +136,7 @@ import {
   resourceConstraintsUnreadable,
   type AgentConnectionBinding,
   type ConnectionAccount,
+  type ConnectionAccountApiPolicy,
   type ConnectionAccountPolicy,
   type CustomAgentConfig,
 } from '../config/types.ts';
@@ -287,6 +290,8 @@ export interface ManagementSetupRoutesOptions {
   identifyMcp?: typeof discoverMcpConnectionIdentity;
   /** Test seam; production checks a key on the running target with the default timeout. */
   connectionCheck?: ConnectionCheckOptions;
+  /** Test seam; production asks a custom API's token endpoint with the platform fetch. */
+  tokenFetch?: typeof fetch;
   /** Test seam; production resolves the current Better Auth browser session. */
   authenticatePrincipal?: (request: Request) => Promise<AuthPrincipal | undefined>;
   /** Test seam; production reads Better Auth's MCP clients to name the app a link came from. */
@@ -450,6 +455,7 @@ export function createManagementSetupRoutes(
       kept: await workingKeyKept(setup, dependencies),
       pending: await savedKeyNotInUse(setup, dependencies),
       oauthApp: await setupOAuthApp(c, setup, dependencies),
+      clientCredentials: await setupClientCredentialsPage(setup, dependencies),
     }));
   });
 
@@ -549,7 +555,8 @@ export function createManagementSetupRoutes(
       if (code === 'target_changed') return staleLinkPage(c, setup, 422);
       return formFailure(
         c, setup, dependencies,
-        error instanceof SetupCheckFailedError || error instanceof SetupFieldsError ? error.message : undefined,
+        error instanceof SetupCheckFailedError || error instanceof SetupFieldsError ||
+          error instanceof SetupOAuthClientRejectedError ? error.message : undefined,
       );
     }
   });
@@ -766,6 +773,11 @@ export function createManagementSetupRoutes(
         const clientSecret = requiredField(fields, 'clientSecret', 2_048);
         const { account } = await currentSetupConnection(activeSetup, dependencies);
         if (account.lifecycle === 'ready') throw new Error('target_changed');
+        // Google's page writes a Google app: never over a custom sign-in's app and tokens, as a link made before
+        // custom sign-ins had their own page would (U8-1 follow-up 1).
+        if (account.policy.kind !== 'api' || account.policy.authMode !== 'oauth' || isCustomSignIn(account.policy)) {
+          throw new Error('target_changed');
+        }
         const ref = connectionAccountOAuthRef(account.id);
         await replaceApiOAuthClient(
           ref,
@@ -1472,6 +1484,7 @@ export interface SetupDependencies {
   catalog: ManagedConnectorCatalog;
   platformEnv?: PlatformEnv;
   productTelemetry?: ProductTelemetryCapture;
+  tokenFetch?: typeof fetch;
 }
 
 function setupDependencies(c: Context, options: ManagementSetupRoutesOptions): SetupDependencies {
@@ -1485,6 +1498,7 @@ function setupDependencies(c: Context, options: ManagementSetupRoutesOptions): S
     catalog: options.managedConnectorCatalog ?? MANAGED_CONNECTOR_CATALOG,
     ...(options.productTelemetry ? { productTelemetry: options.productTelemetry(c) } : {}),
     ...(platformEnv ? { platformEnv } : {}),
+    ...(options.tokenFetch ? { tokenFetch: options.tokenFetch } : {}),
   };
 }
 
@@ -2764,6 +2778,7 @@ export async function completeFormAction(
     }
     return { connector: PROVIDER_DISPLAY_NAMES[providerId] };
   }
+  if (setup.action === 'api_oauth_custom') return completeClientCredentialsSetup(setup, fields, dependencies, options);
   if (setup.action === 'api_credential') {
     const entry = await currentSetupConnection(setup, dependencies);
     const { policy } = entry.account;
@@ -3329,6 +3344,7 @@ const KEY_FORM_ACTIONS: ReadonlySet<ManagementSetupRecord['action']> = new Set([
   'provider_credential',
   'api_credential',
   'mcp_credentials',
+  'api_oauth_custom',
 ]);
 
 /** Whether what the setup writes changed since the link was made; a failed read counts as unchanged. */
@@ -3598,12 +3614,14 @@ async function renderSetupSummary(
     kept?: boolean;
     pending?: boolean;
     oauthApp?: OAuthAppPage | undefined;
+    clientCredentials?: ClientCredentialsPage | undefined;
   } = {},
 ): Promise<string> {
   const failure = input.failure ?? (setup.status === 'failed'
     ? storedFailureText(setup, input.kept === true, input.pending === true)
     : undefined);
   if (input.oauthApp) return renderOAuthAppPage(setup, input.oauthApp, failure);
+  if (input.clientCredentials) return renderClientCredentialsPage(setup, input.clientCredentials, failure);
   const action = setup.action === 'api_oauth' || setup.action === 'mcp_oauth' ||
       setup.action === 'repository_access'
     ? 'authorize'
@@ -3837,6 +3855,300 @@ function renderOAuthAppPage(setup: ManagementSetupRecord, app: OAuthAppPage, fai
   });
 }
 
+/**
+ * What a custom API's client-credentials page shows before any secret is
+ * typed: where the token goes, where the secret goes, and, when the token
+ * URL is on none of the API's domains, that it isn't part of the API.
+ */
+interface ClientCredentialsPage {
+  /** Every URL prefix the token is sent to. */
+  tokenSentTo: string[];
+  methods: string[];
+  /** Where the secret goes; absent when the issuer's details couldn't be read. */
+  tokenEndpoint?: string;
+  issuer?: string;
+  /** The token URL's host, when it is on none of the API's domains. */
+  foreignHost?: string;
+  clientId?: string;
+  audience?: string;
+  replacing: boolean;
+}
+
+async function setupClientCredentialsPage(
+  setup: ManagementSetupRecord,
+  dependencies: SetupDependencies,
+): Promise<ClientCredentialsPage | undefined> {
+  if (setup.action !== 'api_oauth_custom') return undefined;
+  const account = (await setupConnectionEntry(setup, dependencies).catch(() => undefined))?.account;
+  if (account?.policy.kind !== 'api' || !isCustomSignIn(account.policy) ||
+      customSignInGrant(account.policy) !== 'client_credentials') return undefined;
+  const { policy } = account;
+  const custom = await import('../config/api-oauth-custom.ts');
+  const saved = await custom.readCustomApiOAuthClient(dependencies.settings, account.id).catch(() => undefined);
+  const endpoint = await custom.clientCredentialsTokenEndpoint(policy.oauthServer, dependencies.tokenFetch).catch(() => undefined);
+  const tokenHost = endpoint ? new URL(endpoint.tokenEndpoint).host : undefined;
+  const apiHosts = connectionUrlPrefixes(policy).map((prefix) => new URL(prefix).host);
+  const clientId = saved?.clientInformation.client_id;
+  return {
+    tokenSentTo: connectionUrlPrefixes(policy),
+    methods: policy.allowedMethods.map((method) => method.toUpperCase()),
+    ...(endpoint ? { tokenEndpoint: endpoint.tokenEndpoint } : {}),
+    ...(policy.oauthServer?.issuer ? { issuer: policy.oauthServer.issuer } : {}),
+    ...(tokenHost && !apiHosts.some((host) => sameRegistrableDomain(host, tokenHost)) ? { foreignHost: tokenHost } : {}),
+    ...(clientId ? { clientId } : {}),
+    ...(policy.oauthServer?.audience ? { audience: policy.oauthServer.audience } : {}),
+    replacing: account.lifecycle === 'ready',
+  };
+}
+
+/** Second-level labels under which a two-letter country code registers names, as example.co.uk does. */
+const COUNTRY_SECOND_LEVELS = new Set(['ac', 'co', 'com', 'edu', 'gov', 'go', 'ne', 'net', 'or', 'org']);
+
+/** Domains whose subdomains belong to different customers: each host under one is its own domain. */
+const SHARED_HOSTING = new Set([
+  'amazonaws.com', 'appspot.com', 'azure-api.net', 'azurecontainerapps.io', 'azurestaticapps.net', 'azurewebsites.net',
+  'cloudapp.azure.com', 'cloudfront.net', 'cloudfunctions.net', 'deno.dev', 'elasticbeanstalk.com', 'firebaseapp.com',
+  'fly.dev', 'github.io', 'glitch.me', 'herokuapp.com', 'hf.space', 'netlify.app', 'ngrok-free.app', 'ngrok.io', 'on.aws',
+  'ondigitalocean.app', 'onrender.com', 'pages.dev', 'r2.dev', 'railway.app', 'replit.app', 'run.app', 'supabase.co',
+  'vercel.app', 'web.app', 'windows.net', 'workers.dev',
+]);
+
+/**
+ * Whether two hosts share a registrable domain, read without a public
+ * suffix list: the last two labels, or three under a country code's usual
+ * second level. A host on a shared hosting domain is its own domain, so two
+ * customers there never read as one service.
+ */
+function sameRegistrableDomain(left: string, right: string): boolean {
+  const registrable = (host: string) => {
+    const lower = host.toLowerCase().replace(/:\d+$/, '');
+    const labels = lower.split('.');
+    if (labels.length < 2 || /^\d+$/.test(labels.at(-1)!) || host.startsWith('[')) return lower;
+    if ([...SHARED_HOSTING].some((suffix) => lower.endsWith(`.${suffix}`))) return lower;
+    const tld = labels.at(-1)!;
+    const keep = tld.length === 2 && labels.length >= 3 && COUNTRY_SECOND_LEVELS.has(labels.at(-2)!) ? 3 : 2;
+    return labels.slice(-keep).join('.');
+  };
+  return registrable(left) === registrable(right);
+}
+
+function renderClientCredentialsPage(setup: ManagementSetupRecord, page: ClientCredentialsPage, failure: string | undefined): string {
+  const label = setup.target.targetLabel;
+  const heading = page.replacing ? `Replace ${label}'s client secret` : `Connect ${label}`;
+  const access = page.methods.every((method) => method === 'GET' || method === 'HEAD') ? 'Read only' : 'Read and write';
+  const secretTo = page.tokenEndpoint ? new URL(page.tokenEndpoint) : undefined;
+  const form = page.tokenEndpoint
+    ? `<form method="post" action="/setup/${encodeURIComponent(setup.setupOperationId)}/complete" autocomplete="off">
+      <input type="hidden" name="tokenEndpoint" value="${escapeHtml(page.tokenEndpoint)}">
+      <label>Client ID<input type="text" name="clientId" value="${escapeHtml(page.clientId ?? '')}" required autocomplete="off" spellcheck="false"></label>
+      <label>Client secret<input type="password" name="clientSecret" required autocomplete="off" spellcheck="false"></label>
+      <button type="submit">Continue</button>
+    </form>`
+    : `<p class="error">${escapeHtml(`Chickpea couldn't read where ${label} gets its token, so it can't take the secret now. Try again in a few minutes.`)}</p>`;
+  return renderSetupPanelPage({
+    title: heading,
+    surface: 'setup-oauth-app',
+    content: `<p class="eyebrow">Chickpea delegated setup</p>
+    <h1>${escapeHtml(heading)}</h1>
+    <p>${escapeHtml(`${label} gets its token with the app's client ID and secret; no one signs in.`)}</p>
+    <dl><div><dt>The sign-in's token is sent only to</dt><dd>${page.tokenSentTo.map(escapeHtml).join('<br>')}</dd></div>
+    <div><dt>Allowed requests</dt><dd>${escapeHtml(`${access} (${page.methods.join(', ')})`)}</dd></div>
+    ${page.issuer ? `<div><dt>Authorization server</dt><dd>${escapeHtml(issuerDisplay(page.issuer) ?? page.issuer)}</dd></div>` : ''}
+    ${secretTo ? `<div><dt>Client secret goes to</dt><dd>${escapeHtml(secretTo.host + secretTo.pathname)}</dd></div>` : ''}
+    <div><dt>Target</dt><dd>${escapeHtml(setup.target.agentName ?? label)}</dd></div>
+    <div><dt>Requested access</dt><dd>${escapeHtml(setup.scopes.join(', ') || 'Provider default')}</dd></div>
+    ${page.audience ? `<div><dt>Audience</dt><dd>${escapeHtml(page.audience)}</dd></div>` : ''}</dl>
+    ${page.foreignHost ? `<p class="warning">${escapeHtml(`${page.foreignHost} isn't part of ${label}'s API. Check that it belongs to the service before you enter the secret.`)}</p>` : ''}
+    ${page.replacing ? '<p class="warning">Chickpea checks the new secret before it replaces the current one. If the check fails, nothing changes.</p>' : ''}
+    ${failure ? `<p class="error">${escapeHtml(failure)}</p>` : ''}
+    ${form}`,
+  });
+}
+
+/** What a failed client-credentials page says when it kept the working secret. */
+const CURRENT_SECRET_KEPT = 'Your current secret is still in use.';
+
+/** The token endpoint refused the app's client ID or secret (`invalid_client`). */
+class SetupOAuthClientRejectedError extends Error {
+  constructor(readonly kept: boolean) {
+    super([SIGN_IN_FAILURE_TEXT.oauth_client_rejected, kept ? CURRENT_SECRET_KEPT : undefined].filter(Boolean).join(' '));
+  }
+}
+
+/**
+ * The client-credentials page's submit. The person's app gets a token at the
+ * token endpoint the page showed, and the token reads the API by the
+ * connection's stored check; then the one save rule (U4c):
+ *
+ * | Result         | Not ready (no working token)        | Ready                       |
+ * |----------------|-------------------------------------|-----------------------------|
+ * | 2xx            | ready                               | the new secret replaces it  |
+ * | Anything else  | saved pending, with the reason      | the old secret stays        |
+ *
+ * A secret the token endpoint refused (`invalid_client`) is never saved; the
+ * client ID is, so the page asks only for the secret. A connection with no
+ * working token gets a new attempt before the mint, so its token is bound to
+ * this setup (R8); a ready one's working token stays in use until the new
+ * secret's token passes, and its rotation writes the new attempt with it.
+ */
+async function completeClientCredentialsSetup(
+  setup: ManagementSetupRecord,
+  fields: Record<string, string>,
+  dependencies: SetupDependencies,
+  options: ManagementSetupRoutesOptions,
+): Promise<{ connector: string; check: SavedKeyCheck }> {
+  const entry = await currentSetupConnection(setup, dependencies);
+  const { account } = entry;
+  const { policy } = account;
+  if (policy.kind !== 'api' || !isCustomSignIn(policy) || customSignInGrant(policy) !== 'client_credentials') {
+    throw new Error('target_changed');
+  }
+  const label = setup.target.targetLabel;
+  const clientId = fields.clientId?.trim() ?? '';
+  const clientSecret = fields.clientSecret?.trim() ?? '';
+  if (!validOAuthClientCredential(clientId, MAX_OAUTH_CLIENT_ID_LENGTH) ||
+      !validOAuthClientCredential(clientSecret, MAX_OAUTH_CLIENT_SECRET_LENGTH)) {
+    throw new SetupFieldsError('Enter the app\'s client ID and client secret exactly as the service shows them.');
+  }
+  const custom = await import('../config/api-oauth-custom.ts');
+  const { customTokenFailureReason } = await import('../connections/connection-reason.ts');
+  const ready = account.lifecycle === 'ready';
+  const tokenFailure = (error: unknown): never => {
+    if (!(error instanceof custom.CustomApiTokenError)) throw error;
+    if (error.failure === 'client_rejected') throw new SetupOAuthClientRejectedError(ready);
+    const reason = customTokenFailureReason(error, label);
+    throw new SetupAppCheckFailedError(reason, ready, appFailureText(reason, label, 'token', ready));
+  };
+  const endpoint = await custom.clientCredentialsTokenEndpoint(policy.oauthServer, dependencies.tokenFetch).catch(tokenFailure);
+  // The secret goes only where the page showed it would.
+  if (fields.tokenEndpoint === undefined || !sameUrl(fields.tokenEndpoint, endpoint.tokenEndpoint)) throw new Error('target_changed');
+  const clientKey = apiOAuthSettingKeys(connectionAccountOAuthRef(account.id))[0];
+  const expectedClientRaw = await dependencies.settings.getSetting(clientKey) ?? null;
+  const app = (secret: boolean, method?: 'client_secret_basic' | 'client_secret_post') => custom.clientCredentialsClient({
+    clientId,
+    ...(secret ? { clientSecret } : {}),
+    tokenEndpoint: endpoint.tokenEndpoint,
+    issuer: endpoint.issuer,
+    method,
+  });
+  // R8: a connection with no working token gets the attempt its token is bound to now, before the mint.
+  const working = ready ? entry : {
+    ...entry,
+    account: await dependencies.config.putConnectionAccount(
+      { ...account, policy: { ...policy, oauthAttemptId: randomUUID() } },
+      account.revision,
+    ),
+  };
+  const retiredAt = (revision: number) => async () => {
+    try {
+      const current = await setupConnectionEntry(setup, dependencies);
+      return !current || current.account.revision !== revision ||
+        !connectionSetupBindingHolds(current, setup.target.credentialBinding);
+    } catch {
+      return undefined;
+    }
+  };
+  const save = async (input: Parameters<typeof custom.storeClientCredentialsApp>[0]['client'], token?: {
+    minted: import('../config/api-oauth-custom.ts').MintedToken;
+    oauthAttemptId: string;
+  }, revision = working.account.revision) => {
+    try {
+      await custom.storeClientCredentialsApp({
+        settings: dependencies.settings,
+        accountId: account.id,
+        expectedClientRaw,
+        client: input,
+        ...(token ? { token: { ...token, tokenEndpoint: endpoint.tokenEndpoint, issuer: endpoint.issuer, obtainedAt: Date.now() } } : {}),
+        retired: retiredAt(revision),
+      });
+    } catch (error) {
+      if (error instanceof custom.CustomSignInWriteRaceError || error instanceof custom.CustomSignInDestinationChangedError) {
+        if (await setupTargetChanged(setup, dependencies)) throw new Error('target_changed');
+        throw new SetupSaveRaceError();
+      }
+      throw error;
+    }
+  };
+  const hold = async (reason: ConnectionReason, token?: Parameters<typeof save>[1], method?: 'client_secret_basic' | 'client_secret_post'): Promise<never> => {
+    await save(app(true, method), token);
+    await dependencies.config.putConnectionAccount({
+      ...working.account,
+      policy: { ...policy, oauthAttemptId: (working.account.policy as ConnectionAccountApiPolicy).oauthAttemptId!, pendingKey: (await import('./typed-key.ts')).pendingConnectionKey(reason, Date.now()) },
+    }, working.account.revision);
+    throw new SetupAppPendingError(reason, appFailureText(reason, label, token ? 'api' : 'token', false));
+  };
+
+  let minted: Awaited<ReturnType<typeof custom.requestClientCredentialsToken>>;
+  try {
+    minted = await custom.requestClientCredentialsToken({
+      tokenEndpoint: endpoint.tokenEndpoint,
+      clientId,
+      clientSecret,
+      scopes: policy.oauthScopes ?? [],
+      audience: policy.oauthServer?.audience,
+      resource: policy.oauthServer?.resource,
+    }, { fetchFn: dependencies.tokenFetch });
+  } catch (error) {
+    if (ready || !(error instanceof custom.CustomApiTokenError)) return tokenFailure(error);
+    // The client ID stays so the page asks only for the secret; a refused secret is never saved.
+    if (error.failure === 'client_rejected') {
+      await save(app(false));
+      return tokenFailure(error);
+    }
+    return hold(customTokenFailureReason(error, label));
+  }
+  const attempt = ready ? randomUUID() : (working.account.policy as ConnectionAccountApiPolicy).oauthAttemptId!;
+  const token = { minted: minted.token, oauthAttemptId: attempt };
+  // A path stored with the link, inside the connection as it is now, is what this check reads and every later one.
+  const { checkPath } = setup.target;
+  const path = checkPath !== undefined && pathInsideConnection(policy, checkPath) ? checkPath : undefined;
+  const checkRequest = path === undefined ? {} : { checkRequest: { method: 'GET' as const, path } };
+  const target = {
+    kind: 'api' as const,
+    connection: checkScopeOf(policy),
+    credential: minted.token.accessToken,
+    ...(path === undefined ? {} : { path }),
+    authorize: async () => (await currentSetupConnection(setup, dependencies)
+      .catch(() => undefined))?.account.revision === working.account.revision,
+  };
+  const check = ready
+    ? await checkReplacementKey(target, options.connectionCheck)
+    : await checkConnection(target, options.connectionCheck);
+  // A connection that allows no read can't be checked; the token itself shows the app works.
+  if (check.kind !== 'ok' && !checkSendsNothing(policy)) {
+    if (ready) throw new SetupAppCheckFailedError(check.reason, true, appFailureText(check.reason, label, 'api', true));
+    return hold(check.reason, token, minted.method);
+  }
+  if (ready) {
+    // The swap: the new attempt first, so the old token is never used after it, then the app and its token. A turn
+    // that mints between the two uses the old secret under the new attempt; if that secret was revoked, the turn
+    // turns the connection off, this save loses its compare-and-set, and the same link works on the next try.
+    const swapped = await markConnectionAccountReady(dependencies, entry, {
+      policy: { ...policy, oauthAttemptId: attempt, ...checkRequest },
+    }, setup.origin.kind);
+    await save(app(true, minted.method), token, swapped.revision);
+  } else {
+    await save(app(true, minted.method), token);
+    await markConnectionAccountReady(dependencies, working, {
+      policy: { ...working.account.policy as ConnectionAccountApiPolicy, ...checkRequest },
+    }, setup.origin.kind);
+  }
+  return { connector: label, check: 'ok' };
+}
+
+/** A check takes the connection's hosts, paths, methods and header, with the token's prefix, and never its sign-in. */
+function checkScopeOf(policy: ConnectionAccountApiPolicy): ApiConnectionScope {
+  return {
+    allowedHosts: policy.allowedHosts,
+    pathPrefixes: policy.pathPrefixes,
+    headerName: policy.headerName,
+    // As a turn sends it (connections/connection-token.ts): "Bearer " when the connection names no prefix.
+    headerValuePrefix: policy.headerValuePrefix || 'Bearer ',
+    allowedMethods: policy.allowedMethods,
+    ...(policy.checkRequest ? { checkRequest: policy.checkRequest } : {}),
+  };
+}
+
 async function terminalPage(
   c: Context,
   setup: ManagementSetupRecord,
@@ -3917,6 +4229,7 @@ async function formFailure(
     failure,
     destination: await setupDestination(setup, dependencies),
     oauthApp: await setupOAuthApp(c, setup, dependencies),
+    clientCredentials: await setupClientCredentialsPage(setup, dependencies),
   }), 422);
 }
 
@@ -4082,6 +4395,35 @@ export class SetupKeyPendingError extends SetupCheckFailedError {
     super(reason);
     this.message = `${KEY_SAVED_NOT_IN_USE} ${this.message}`;
   }
+}
+
+/** An app saved for a connection with no working token, whose token didn't read the API: it waits unused beside its reason. */
+class SetupAppPendingError extends SetupCheckFailedError {
+  constructor(reason: ConnectionReason, text: string) {
+    super(reason);
+    this.message = `Chickpea saved this app, but it isn't in use yet. ${text}`;
+  }
+}
+
+/** A client-credentials page's failed check, said about the app and its secret rather than a key. */
+class SetupAppCheckFailedError extends SetupCheckFailedError {
+  constructor(reason: ConnectionReason, kept: boolean, text: string) {
+    super(reason, kept);
+    this.message = text;
+  }
+}
+
+/**
+ * What a client-credentials page says when the app's token didn't work:
+ * `token`, the token request failed, which its reason says; `api`, the
+ * service gave a token and the API refused it, which usually means the app
+ * lacks access.
+ */
+function appFailureText(reason: ConnectionReason, label: string, where: 'token' | 'api', kept: boolean): string {
+  const finding = where === 'token' ? reason.summary
+    : reason.code === 'rate_limited' || reason.code === 'server_error' || reason.code === 'unreachable' ? setupFailureText(reason, false)
+      : `The service gave the app a token, but ${label}'s API didn't accept it. Check the app's access, such as its scopes or audience, where you registered it, then try again.`;
+  return [finding, kept ? 'Your current secret is still in use.' : undefined].filter(Boolean).join(' ');
 }
 
 /** What a key page says first when it saved a key that isn't working yet. */
@@ -4349,6 +4691,7 @@ function digest(value: string): string {
 }
 
 export function safeFailureCode(error: unknown): SetupFailureCode {
+  if (error instanceof SetupOAuthClientRejectedError) return 'oauth_client_rejected';
   if (error instanceof SetupCheckFailedError) return error.reason.code;
   if (error instanceof SetupFieldsError) return 'validation_failed';
   if (error instanceof SetupSaveRaceError) return 'setup_failed';

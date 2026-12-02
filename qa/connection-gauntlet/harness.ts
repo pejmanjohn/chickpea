@@ -220,6 +220,7 @@ export async function createDoorFixture(suffix: string) {
     authenticatePrincipal: async () => ownerPrincipal,
     deliverReceipt: async () => ({ deliveryRef: 'slack:receipt' }),
     connectionCheck: { cloudflare: true },
+    tokenFetch: (request, init) => globalThis.fetch(request, init),
     discoverMcp: discoverOnWorkers,
     identifyMcp: async () => undefined as never,
     startMcpOAuth: startOAuthOnWorkers,

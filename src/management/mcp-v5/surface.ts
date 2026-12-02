@@ -170,6 +170,15 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'changeKey',
   'toolsUsed',
   'gaps',
+  // U8-2: a custom API's OAuth sign-in by client credentials, and why one was turned off.
+  'oauthGrant',
+  'oauthIssuer',
+  'oauthTokenUrl',
+  'oauthAudience',
+  'oauthResource',
+  'client_credentials',
+  'oauth_client_rejected',
+  'sign_in_not_renewable',
 ];
 
 /** The first next-only name `text` mentions, if any. */

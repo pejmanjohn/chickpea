@@ -9,6 +9,7 @@
  * Callers load this module only for such a check, so Worker startup never
  * pays for it.
  */
+import { customSignInGrant, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
 import { resolveConnectionAccountSecret } from '../config/connector-secrets.ts';
 import { allowedToolsAfterMcpDiscovery } from '../config/mcp-access.ts';
 import { McpBlockedUrlError } from '../config/mcp-errors.ts';
@@ -89,8 +90,49 @@ export async function checkSavedKey(
   input: SavedKeyCheckInput,
   dependencies: SavedKeyCheckDependencies,
 ): Promise<SavedKeyCheckResult> {
+  if (input.policy.kind === 'api' && isCustomSignIn(input.policy)) return checkSavedApp(input, input.policy, dependencies);
   const credential = await resolveConnectionAccountSecret(input.account, dependencies.env, dependencies.settings);
   return credential === undefined ? { kind: 'no_key' } : checkKey({ ...input, credential }, dependencies);
+}
+
+/**
+ * A client-credentials connection's app that its setup page saved while the
+ * token didn't read the API yet: a token from that app, under the attempt the
+ * setup wrote (the setup page's own exception, R10), then the same check a
+ * key gets. `no_key` when there is no app with a secret to use.
+ */
+async function checkSavedApp(
+  input: SavedKeyCheckInput,
+  policy: ConnectionAccountApiPolicy,
+  dependencies: SavedKeyCheckDependencies,
+): Promise<SavedKeyCheckResult> {
+  if (customSignInGrant(policy) !== 'client_credentials' || input.replacement || input.account.lifecycle !== 'pending') {
+    return { kind: 'no_key' };
+  }
+  const [custom, { customTokenFailureReason }] = await Promise.all([
+    import('../config/api-oauth-custom.ts'),
+    import('../connections/connection-reason.ts'),
+  ]);
+  let token: string;
+  try {
+    token = await custom.resolveCustomApiAccessToken({
+      account: async () => (await input.unchanged()) ? input.account : undefined,
+      settingUp: true,
+    }, {
+      settings: dependencies.settings,
+      // A check that runs as on Workers sends through the platform fetch, as every other request of it does.
+      ...(dependencies.connectionCheck?.cloudflare ? { fetchFn: (request, init) => globalThis.fetch(request, init) } : {}),
+    });
+  } catch (error) {
+    if (!(error instanceof custom.CustomApiTokenError)) throw error;
+    if (error.failure === 'not_usable') return { kind: 'no_key' };
+    return { kind: 'fails', reason: customTokenFailureReason(error, input.account.label) };
+  }
+  // As a turn sends it: "Bearer " when the connection names no prefix.
+  const result = await checkKey({ ...input, policy: { ...policy, headerValuePrefix: policy.headerValuePrefix || 'Bearer ' }, credential: token });
+  if (result.kind !== 'works' || result.policy.kind !== 'api') return result;
+  const { headerValuePrefix: _sent, ...checked } = result.policy;
+  return { kind: 'works', policy: { ...checked, ...(policy.headerValuePrefix !== undefined ? { headerValuePrefix: policy.headerValuePrefix } : {}) } };
 }
 
 export async function checkKey(
@@ -198,7 +240,10 @@ export async function checkedKeyShapes(input: {
     const { account, binding } = write.entry;
     const path = pathFor && pathFor.account.id === account.id ? checkPath.path : undefined;
     const hasKey = account.lifecycle !== 'revoked' && (account.lifecycle !== 'pending' || account.policy.pendingKey !== undefined);
-    if ((!write.keyShapeChanged && path === undefined) || !hasKey || write.policy.authMode === 'oauth' ||
+    // A custom client-credentials app the setup page saved pending is checked as a saved key is (checkSavedApp).
+    const pendingApp = write.policy.kind === 'api' && isCustomSignIn(write.policy) && account.lifecycle === 'pending' &&
+      account.policy.pendingKey !== undefined;
+    if ((!write.keyShapeChanged && path === undefined) || !hasKey || (write.policy.authMode === 'oauth' && !pendingApp) ||
         !nativeCredentialRequired(write.policy)) return write;
     const replacement = account.lifecycle === 'ready';
     const result = await check({
@@ -211,6 +256,7 @@ export async function checkedKeyShapes(input: {
     });
     // No key to carry to settings that need one: the connection waits for setup, as after a destination change.
     if (result.kind === 'no_key') {
+      if (pendingApp) notes.push(`${write.label} has no saved app secret to check, so it waits for setup again. Send the person its setup link.`);
       return { ...write, policy: withoutPendingKey(write.policy), resetCredential: true, keyShapeChanged: false };
     }
     if (result.kind === 'works') {

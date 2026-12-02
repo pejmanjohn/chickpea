@@ -475,3 +475,79 @@ export function retryWait(seconds: number | undefined): string {
   if (minutes < 90) return `about ${minutes} minutes`;
   return `about ${Math.round(minutes / 60)} hours`;
 }
+
+/** What a custom sign-in's token request found, as config/api-oauth-custom.ts reports it, without importing it. */
+export interface CustomTokenFailureFound {
+  failure: 'client_rejected' | 'grant_refused' | 'request_refused' | 'redirected' | 'unsupported_token' | 'unavailable' | 'not_usable';
+  evidence: { host?: string; status?: number; error?: string; retryAfterSeconds?: number };
+}
+
+/**
+ * Why a client-credentials connection's token request failed, for the setup
+ * page, a check and the Agent. Never the service's own words: only an OAuth
+ * error code, which is a registered name.
+ */
+export function customTokenFailureReason({ failure, evidence }: CustomTokenFailureFound, label: string): ConnectionReason {
+  const { host, status, error } = evidence;
+  const kept: ConnectionReasonEvidence = {
+    ...(host ? { host } : {}),
+    ...(status !== undefined ? { status } : {}),
+    ...(evidence.retryAfterSeconds !== undefined ? { retryAfterSeconds: evidence.retryAfterSeconds } : {}),
+  };
+  switch (failure) {
+    case 'client_rejected':
+      return {
+        code: 'key_rejected',
+        summary: `The service refused ${label}'s OAuth app.`,
+        evidence: kept,
+        nextStep: `The token endpoint answered ${error === 'invalid_client' ? 'invalid_client' : `HTTP ${status ?? 401} without saying why`}: the client ID or secret is most likely wrong. Ask the person to check both where they registered the app and enter them again on the setup page; never ask for the secret in chat.`,
+      };
+    case 'grant_refused':
+      return {
+        code: 'not_permitted',
+        summary: `The service refused ${label}'s OAuth app: the app isn't allowed to get a token with its client ID and secret.`,
+        evidence: kept,
+        nextStep: 'The token endpoint answered unauthorized_client. Tell the person to allow the client credentials grant (some services call it machine-to-machine) for the app where they registered it, then enter it again on the setup page.',
+      };
+    case 'request_refused':
+      return {
+        code: 'inconclusive',
+        summary: `${host ?? 'The service'} refused ${label}'s token request.`,
+        evidence: kept,
+        nextStep: `The token endpoint answered ${error ?? `HTTP ${status ?? 'error'}`}. Check the scopes, audience and resource the connection asks for against the service's docs, and fix them with update_connection.`,
+      };
+    case 'redirected':
+      return {
+        code: 'inconclusive',
+        summary: `${label}'s token URL answered with a redirect, which Chickpea doesn't follow, so no token came back.`,
+        evidence: kept,
+        nextStep: 'Find the exact token URL in the service\'s docs and set it with update_connection.',
+      };
+    case 'unsupported_token':
+      return {
+        code: 'inconclusive',
+        summary: `The service gave ${label} a token that isn't a Bearer token, the only kind Chickpea sends.`,
+        evidence: kept,
+        nextStep: 'Tell the person Chickpea can\'t use this service\'s tokens yet.',
+      };
+    case 'unavailable':
+      if (status === 429 || (status !== undefined && status >= 500)) {
+        return { ...apiAnswerReason({ status, ...(host ? { host } : {}) }), evidence: kept };
+      }
+      return error === 'invalid_metadata'
+        ? {
+          code: 'inconclusive',
+          summary: `Chickpea couldn't read where ${label} gets its token from its authorization server's details.`,
+          evidence: kept,
+          nextStep: 'Check the issuer the connection names against the service\'s docs, or name its token URL instead with update_connection.',
+        }
+        : apiUnreachableReason(host);
+    case 'not_usable':
+      return {
+        code: 'needs_sign_in',
+        summary: `${label} has no OAuth app Chickpea can use right now.`,
+        evidence: kept,
+        nextStep: 'Send the person a link to enter the app\'s client ID and secret again: reconnect_service, or request_setup in Slack.',
+      };
+  }
+}

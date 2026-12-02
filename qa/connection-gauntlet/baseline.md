@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 26 | 4 | 4 | 27 | 0 | 6 |
-| slack | 53 | 2 | 7 | 2 | 0 | 3 |
-| mcp | 56 | 2 | 4 | 2 | 0 | 3 |
-| all | 135 | 8 | 15 | 31 | 0 | 12 |
+| admin | 27 | 4 | 4 | 26 | 0 | 6 |
+| slack | 54 | 2 | 7 | 1 | 0 | 3 |
+| mcp | 57 | 2 | 4 | 1 | 0 | 3 |
+| all | 138 | 8 | 15 | 28 | 0 | 12 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -83,12 +83,12 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | rest-two-headers | admin | unsupported | unsupported | - | Admin's custom connection form sends one key in one header (assets/admin-ui/admin.js); its key editor takes each value once another door adds the connection. |
 | rest-two-headers | slack | pass | connected | ok | (Add key form: added.) |
 | rest-two-headers | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
-| rest-oauth-client-credentials | admin | unsupported | unsupported | - | No OAuth client-credentials grant for REST. |
-| rest-oauth-client-credentials | slack | unsupported | unsupported | - | No OAuth client-credentials grant for REST. |
-| rest-oauth-client-credentials | mcp | unsupported | unsupported | - | connect_service has no OAuth for a custom API. |
+| rest-oauth-client-credentials | admin | pass | connected | ok | (Admin's Sign in sends the person to the setup page for their OAuth app; Admin's form has no fields for it yet.) Connected. This setup is complete. You can close this window. |
+| rest-oauth-client-credentials | slack | pass | connected | ok | Connected. This setup is complete. You can close this window. |
+| rest-oauth-client-credentials | mcp | pass | connected | ok | Connected. This setup is complete. You can close this window. [check_agent: ok, "It answered."] |
 | rest-oauth-authcode | admin | unsupported | unsupported | - | REST OAuth is Google only (src/config/api-oauth.ts). |
-| rest-oauth-authcode | slack | unsupported | unsupported | - | REST OAuth is Google only (authMode oauth requires oauthProvider google). |
-| rest-oauth-authcode | mcp | unsupported | unsupported | - | connect_service has no OAuth for a custom API. |
+| rest-oauth-authcode | slack | unsupported | unsupported | - | REST OAuth with a person's sign-in is Google only until U8-3. |
+| rest-oauth-authcode | mcp | unsupported | unsupported | - | connect_service takes a custom API's sign-in by client credentials only until U8-3. |
 | rest-graphql-post-only | admin | partial | saved_pending | inconclusive | Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example's answer didn't show whether the key works. |
 | rest-graphql-post-only | slack | fail | refused | key_unconfirmed | Nothing was saved, because Chickpea could not confirm the key. This connection does not allow GET requests, so nothing was sent. Tell the person Chickpea could not confirm the key works, suggest they rotate the key at the service because they pasted it in chat, and point them to the Add key button Chickpea posts under your reply, where they add the key in a private Slack form. Never repeat the key, and never ask them to paste a key in chat. |
 | rest-graphql-post-only | mcp | partial | saved_unverified | unchecked | Key saved. This connection allows no reads, so Chickpea couldn't check the key. Your Agent will use it on its next request. You can close this window. [check_agent: unknown, "This connection doesn't allow reads, so Chickpea couldn't check the key."] |
@@ -180,8 +180,8 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | inspect-openapi-31-yaml | slack | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet YAML API, 1 server, 4 operations. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/bearer/v1 with Authorization, check /rest/bearer/v1/me.) |
 | inspect-openapi-31-yaml | mcp | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet YAML API, 1 server, 4 operations. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/bearer/v1 with Authorization, check /rest/bearer/v1/me.) |
 | inspect-swagger-20 | admin | unsupported | unsupported | - | Admin's custom connection form doesn't inspect a URL before it connects. |
-| inspect-swagger-20 | slack | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Swagger API, 1 server, 3 operations. oauth: A sign-in for an API isn't supported yet; ask whether the service also offers an API key or token. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/x-api-key/v1 with x-api-key, check /rest/x-api-key/v1/me.) |
-| inspect-swagger-20 | mcp | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Swagger API, 1 server, 3 operations. oauth: A sign-in for an API isn't supported yet; ask whether the service also offers an API key or token. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/x-api-key/v1 with x-api-key, check /rest/x-api-key/v1/me.) |
+| inspect-swagger-20 | slack | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Swagger API, 1 server, 3 operations. oauth: A person's sign-in for an API isn't supported yet; ask whether the service also offers client credentials, an API key or a token. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/x-api-key/v1 with x-api-key, check /rest/x-api-key/v1/me.) |
+| inspect-swagger-20 | mcp | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Swagger API, 1 server, 3 operations. oauth: A person's sign-in for an API isn't supported yet; ask whether the service also offers client credentials, an API key or a token. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/x-api-key/v1 with x-api-key, check /rest/x-api-key/v1/me.) |
 | inspect-openapi-query-key | admin | unsupported | unsupported | - | Admin's custom connection form doesn't inspect a URL before it connects. |
 | inspect-openapi-query-key | slack | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Query Key API, 1 server, 1 operation. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/query-key/v1 with the api_key query parameter, check /rest/query-key/v1/me.) |
 | inspect-openapi-query-key | mcp | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Query Key API, 1 server, 1 operation. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/query-key/v1 with the api_key query parameter, check /rest/query-key/v1/me.) |

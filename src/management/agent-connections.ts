@@ -169,6 +169,9 @@ export function snapshotApiConnection(connection: ApiConnectionConfig): Manageme
     ...managementApiConnection(connection),
     ...(keyQueryParam === undefined ? {} : { keyQueryParam }),
     ...(keyParts ? { keyParts } : {}),
+    // A custom sign-in's server and grant, which get_agent names; a write that resends them keeps them.
+    ...(isCustomSignIn(connection) && connection.oauthServer ? { oauthServer: copyOAuthServer(connection.oauthServer) } : {}),
+    ...(isCustomSignIn(connection) && connection.oauthGrant ? { oauthGrant: connection.oauthGrant } : {}),
   };
 }
 

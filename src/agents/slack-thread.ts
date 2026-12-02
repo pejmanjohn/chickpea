@@ -62,6 +62,7 @@ import {
   DEFAULT_EGRESS_POLICY,
   matchesEgressPrefix,
   type ConnectorForward,
+  type ConnectorToken,
   type ResolvedApiConnection,
 } from '../config/egress.ts';
 import {
@@ -688,8 +689,19 @@ export async function resolveApiConnectionsForTurn(
       .filter((connection) => connection.enabled && sendableByThisBuild(connection))
       .map(async (connection): Promise<ResolvedApiConnectionForTurn | undefined> => {
         let credential: TypedKey | undefined;
+        let token: ConnectorToken | undefined;
         let authorize: (() => Promise<boolean>) | undefined;
-        if (connection.authMode === 'oauth') {
+        if (connection.authMode === 'oauth' && connection.oauthProvider === 'custom') {
+          // A custom sign-in exists only as an account; its token is resolved at each request, after every check.
+          if (!accountContext || connection.lifecycleStatus !== 'ready' || connection.oauthGrant !== 'client_credentials') {
+            return undefined;
+          }
+          token = (await import('../connections/connection-token.ts')).turnClientCredentialsToken({
+            agentId, connection, ...accountContext, settings: accountContext.settings ?? getSettingsStore(env),
+            // The route's authority check, assigned below before any request runs.
+            mounted: async () => authorize !== undefined && await authorize(),
+          });
+        } else if (connection.authMode === 'oauth') {
           if (
             connection.lifecycleStatus !== 'ready' ||
             connection.oauthProvider !== 'google' ||
@@ -765,7 +777,7 @@ export async function resolveApiConnectionsForTurn(
         } else if (connection.credentialRef) {
           credential = await resolveCredential(boundApiCredentialRef(agentId, connection), env);
         }
-        if (!credential) return undefined;
+        if (!credential && !token) return undefined;
 
         if (accountContext) {
           authorize = async () => {
@@ -795,13 +807,13 @@ export async function resolveApiConnectionsForTurn(
           };
         }
 
-        const policies = connection.authMode === 'oauth'
+        const policies = connection.authMode === 'oauth' && !token
           ? googleWorkspaceServicePolicies(connection.oauthScopes ?? [])
           : [connection];
         return {
           connectors: policies.flatMap((policy) => {
             // A key that doesn't fill the connection's fields is never sent.
-            const key = apiKeyPlacement(policy, credential!);
+            const key = token ? { token } : apiKeyPlacement(policy, credential!);
             if (!key) return [];
             return apiScopesOf(policy).map((scope) => ({
               allowedHosts: scope.hosts,
@@ -841,6 +853,7 @@ export function runtimeApiDeclarationStillAllowed(
     live.headerName.toLowerCase() === frozen.headerName.toLowerCase() &&
     (live.headerValuePrefix ?? '') === (frozen.headerValuePrefix ?? '') &&
     live.oauthProvider === frozen.oauthProvider &&
+    live.oauthGrant === frozen.oauthGrant &&
     subset(live.oauthScopes, frozen.oauthScopes) &&
     subset(live.allowedHosts.map((host) => host.toLowerCase()), frozen.allowedHosts.map((host) => host.toLowerCase())) &&
     subset(live.allowedMethods.map((method) => method.toUpperCase()), frozen.allowedMethods.map((method) => method.toUpperCase())) &&
