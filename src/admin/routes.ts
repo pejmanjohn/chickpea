@@ -9852,6 +9852,16 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         credential = composeBasicCredential(basic);
       }
       if (credential === undefined || (typeof credential === 'string' && credential.length > 32_768)) return invalidRequest(c);
+      if (account.policy.kind === 'mcp' && typeof credential === 'string') {
+        // A server URL that holds the secret is taken only on the connection's own server, and says why when it isn't.
+        const { keySendingOf } = await import('../connections/key-sending.ts');
+        if (keySendingOf(account.policy).kind === 'server_url') {
+          const { admitServerUrl } = await import('../connections/server-url.ts');
+          const admitted = admitServerUrl(credential, account.policy.url);
+          if (!admitted.ok) return invalidRequest(c, admitted.message);
+          credential = admitted.url;
+        }
+      }
       const telemetry = productTelemetry(c);
       const form = {
         stores: {

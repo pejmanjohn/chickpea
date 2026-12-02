@@ -5652,7 +5652,7 @@ export class WorkspaceManagementService {
       const { policy } = write;
       // A server whose URL is its secret stores only its address in the clear; the person pastes the URL on the setup page.
       if (policy.keySending?.kind === 'server_url' && (write.kind === 'create' || write.resetCredential)) {
-        const { credentialLikeUrl } = await import('../connections/inspect.ts');
+        const { credentialLikeUrl } = await import('../connections/credential-url.ts');
         if (credentialLikeUrl(policy.url)) {
           throw new AgentWriteRuleError(`${write.label}'s url looks like it holds the secret part of its server URL. With keyFormat server_url, url is only the server's address, such as https://mcp.example.com, and the person pastes the whole URL on the setup page.`);
         }

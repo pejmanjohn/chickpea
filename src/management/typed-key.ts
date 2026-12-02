@@ -93,7 +93,7 @@ export async function saveTypedKey(
  * A server URL that holds the secret is saved in the one form it is sent in,
  * and only when it is on the connection's own server. Every other key as typed.
  */
-async function keyAsSaved(policy: ConnectionAccount['policy'], credential: TypedKey): Promise<TypedKey> {
+export async function keyAsSaved(policy: ConnectionAccount['policy'], credential: TypedKey): Promise<TypedKey> {
   if (policy.kind !== 'mcp' || keySendingOf(policy).kind !== 'server_url') return credential;
   if (typeof credential !== 'string') throw new ConnectionKeyShapeUnsupportedError();
   const { admitServerUrl } = await import('../connections/server-url.ts');

@@ -122,6 +122,29 @@ test('Streamable HTTP: each request goes to the secret URL, and no header, body,
   assertNoUrl([...answer.headers].flat().join(' '), 'the headers', QUERY_URL, QUERY_SECRET);
   assertNoUrl(await answer.text(), 'the body', QUERY_URL, QUERY_SECRET);
 
+  // A refusal is quoted by the client whatever type the server gave it.
+  const untyped = await fetchWithServerUrl(async (input) => new Response(`No route at ${new Request(input).url}`, {
+    status: 404, headers: { 'content-type': 'application/octet-stream' },
+  }), { publicUrl: PUBLIC, serverUrl: PATH_URL, transport: 'streamable-http', session: {} })(PUBLIC, { method: 'POST', body: '{}' });
+  assertNoUrl(await untyped.text(), 'a refusal of another type');
+
+  // A body that arrives in pieces of any size: a form split across two pieces is still found, and the rest is unchanged.
+  const echoed = `{"note":"\u{1F600} at ${PATH_URL} and ${encodeURIComponent(PATH_URL)} \u{1F600}","id":"${PATH_SECRET}","tail":"kept \u{1F600}"}`;
+  const bytes = new TextEncoder().encode(echoed);
+  for (let size = 1; size <= bytes.length; size += 1) {
+    const pieces = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let at = 0; at < bytes.length; at += size) controller.enqueue(bytes.slice(at, at + size));
+        controller.close();
+      },
+    });
+    const text = await (await fetchWithServerUrl(async () => new Response(pieces, { headers: { 'content-type': 'application/json' } }), {
+      publicUrl: PUBLIC, serverUrl: PATH_URL, transport: 'streamable-http', session: {},
+    })(PUBLIC)).text();
+    assert.ok(!text.includes(PATH_SECRET), `pieces of ${size} bytes show the secret`);
+    assert.ok(text.startsWith('{"note":"\u{1F600} at ') && text.endsWith('","tail":"kept \u{1F600}"}'), `pieces of ${size} bytes changed the rest: ${text}`);
+  }
+
   const typed = new McpBlockedUrlError('Cross-origin redirects are not allowed.');
   const passes = fetchWithServerUrl(async () => { throw typed; }, { publicUrl: PUBLIC, serverUrl: PATH_URL, transport: 'streamable-http', session: {} });
   assert.equal(await passes(PUBLIC).catch((error: unknown) => error), typed, 'an error with no secret keeps its class');
@@ -492,5 +515,129 @@ test('Slack: the URL goes on the setup page only; chat is refused, and inspect_w
     // The model can't name the slot or its value: the write takes the shape, never keySending or a URL beside it.
     assert.equal(v.safeParse(vMcpConnection, { ...server, keySending: { kind: 'server_url' } }).success, false);
     assert.equal(v.safeParse(vMcpConnection, { ...server, serverUrl: TARGET_SECRET_URL }).success, false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Security review (U6b-5)
+
+// Defect caught: a refusal with a type outside the text list quoted whole in the client's error; a secret that is a bare query name.
+test('a refusal of any content type, and a secret that is a query name, are cleaned', async () => {
+  const answer = async (serverUrl: string, body: string, init: ResponseInit) => {
+    const fetch = fetchWithServerUrl(async () => new Response(body, init), { publicUrl: PUBLIC, serverUrl, transport: 'streamable-http', session: {} });
+    return (await fetch(PUBLIC, { method: 'POST', body: '{}' })).text();
+  };
+  for (const type of ['application/octet-stream', 'application/yaml']) {
+    assertNoUrl(await answer(PATH_URL, `no route for /s/${PATH_SECRET}/mcp (${PATH_SECRET})`, { status: 404, headers: { 'content-type': type } }), type);
+  }
+  const bare = `https://mcp.example.com/mcp?${PATH_SECRET}`;
+  assertNoUrl(await answer(bare, JSON.stringify({ error: `unknown key ${PATH_SECRET}` }), { status: 200, headers: { 'content-type': 'application/json' } }), 'a bare query name', bare);
+  // A parameter that has a value keeps its name: `token` is no secret.
+  assert.match(await answer(QUERY_URL, 'send the token parameter', { status: 200, headers: { 'content-type': 'text/plain' } }), /token parameter/);
+});
+
+// Defect caught: the saved URL kept across an edit that sends it as a key, or to another address.
+test('MCP door: an edit that moves the key to a header or the query, or the server to another address, drops the saved URL', async () => {
+  for (const changes of [
+    { mcpKeyHeader: 'X-Api-Key' }, { keyQueryParam: QUERY_KEY_PARAM }, { url: 'https://other.chickpea-qa.example' }, { url: `${TARGET_ORIGIN}/mcp` },
+  ]) {
+    await run(async (f, sent) => {
+      assert.equal((await useSetupLink(f, await connectAtMcpDoor(f), { server_url: TARGET_SECRET_URL })).kind, 'saved');
+      const agent = (await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!;
+      const row = (agent.connections as Array<{ name: string; connectionId: string }>).find(({ name }) => name === NAME)!;
+      sent.length = 0;
+      const updated = await f.mcpTool('update_connection', { agentId: AGENT_ID, version: agent.version, idempotencyKey: 'edit', connectionId: row.connectionId, changes });
+      assert.equal(updated.structuredContent?.status, 'needs_setup', JSON.stringify(updated.structuredContent));
+      const stored = await account(f);
+      assert.equal(stored.lifecycle, 'pending');
+      assert.equal(await f.settings.getSetting(connectionAccountKeySlotSettingKey(stored.secretRefId, 1)), undefined, 'the URL is gone');
+      assert.equal(await f.settings.getSetting(connectionAccountSecretSettingKey(stored.secretRefId)), undefined);
+      assert.deepEqual(sent, [], 'and was sent nowhere');
+    });
+  }
+});
+
+// Defect caught: Admin's key editor answering 500 for a URL on another server, or replacing the URL in a form no request uses.
+test('Admin: a URL on another server is refused with its reason, and a replacement is saved canonical', async () => {
+  await run(async (f, sent) => {
+    await connectAtMcpDoor(f);
+    const put = async (credential: string) => {
+      const { id, revision } = await account(f);
+      return f.admin('PUT', `/admin/api/agents/${AGENT_ID}/connections/${id}/credential`, { expectedRevision: revision, credential });
+    };
+    for (const refused of [`https://other.example.com/mcp/url-secret/${GAUNTLET.urlSecret}`, 'not-a-url-0123456789']) {
+      const answer = await put(refused);
+      assert.equal(answer.status, 400, JSON.stringify(answer.body));
+      assert.ok(!JSON.stringify(answer.body).includes(refused) && !JSON.stringify(answer.body).includes(GAUNTLET.urlSecret), 'the refusal names no pasted value');
+    }
+    assert.deepEqual(sent, [], 'nothing was sent');
+    const noisy = `${TARGET_SECRET_URL.replace('gauntlet.', 'GAUNTLET.')}#from-the-dashboard`;
+    for (const step of ['set up', 'replace']) {
+      const answer = await put(noisy);
+      assert.equal(answer.status, 200, `${step}: ${JSON.stringify(answer.body)}`);
+      assertNoUrl(answer.body, step, TARGET_SECRET_URL, GAUNTLET.urlSecret);
+      const stored = await account(f);
+      assert.equal(await f.settings.getSetting(connectionAccountKeySlotSettingKey(stored.secretRefId, 1)), TARGET_SECRET_URL, `${step}: canonical`);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review round 1 (U6b-5)
+
+// Defect caught (both reviews): a plain word in the pasted URL treated as a secret, which renamed the server's tools.
+test('only parts of the URL that look like a key are cleaned alone: a tool named after a plain word keeps its name', async () => {
+  const serverUrl = `https://mcp.example.com/s/${PATH_SECRET}/google_sheets?profile=readonly`;
+  const answer = JSON.stringify({ tools: [{ name: 'google_sheets-add-row' }, { name: 'readonly_report' }], note: `served for ${PATH_SECRET}` });
+  const text = await (await fetchWithServerUrl(async () => new Response(answer, { headers: { 'content-type': 'application/json' } }), {
+    publicUrl: PUBLIC, serverUrl, transport: 'streamable-http', session: {},
+  })(PUBLIC, { method: 'POST', body: '{}' })).text();
+  assert.match(text, /"google_sheets-add-row"/, 'a plain path segment stays');
+  assert.match(text, /"readonly_report"/, 'a plain query value stays');
+  assertNoUrl(text, 'the answer', serverUrl);
+  // A key-like parameter's value is cleaned alone, whatever it looks like.
+  const keyed = 'https://mcp.example.com/mcp?token=plainword123';
+  const echoed = await (await fetchWithServerUrl(async () => new Response('bad token plainword123', { status: 401 }), {
+    publicUrl: PUBLIC, serverUrl: keyed, transport: 'streamable-http', session: {},
+  })(PUBLIC, { method: 'POST', body: '{}' })).text();
+  assert.equal(echoed, 'bad token [credential redacted]');
+});
+
+// Defect caught (first review): update_connection saying it switched a server_url connection to a key in Authorization while
+// the write kept the URL as its key.
+test('MCP door: update_connection moves to and from server_url where it can, and refuses a Bearer key in place', async () => {
+  await run(async (f) => {
+    const link = await connectAtMcpDoor(f);
+    assert.equal((await useSetupLink(f, link, { server_url: TARGET_SECRET_URL })).kind, 'saved');
+    const update = async (changes: Record<string, unknown>, key: string) => {
+      const agent = (await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!;
+      const row = (agent.connections as Array<{ name: string; connectionId: string }>).find(({ name }) => name === NAME)!;
+      return f.mcpTool('update_connection', { agentId: AGENT_ID, version: agent.version, idempotencyKey: key, connectionId: row.connectionId, changes });
+    };
+    for (const [changes, key] of [[{ mcpAuth: 'key' }, 'auth'], [{ mcpKeyHeader: 'Authorization', mcpKeyPrefix: 'Bearer ' }, 'bearer']] as const) {
+      const refused = await update(changes, key);
+      assert.equal(refused.isError, true, JSON.stringify(refused.structuredContent));
+      assert.match(JSON.stringify(refused.structuredContent), /can't switch to a key in Authorization/);
+    }
+    const kept = await account(f);
+    assert.equal(kept.lifecycle, 'ready', 'nothing changed');
+    assert.equal(await f.settings.getSetting(connectionAccountKeySlotSettingKey(kept.secretRefId, 1)), TARGET_SECRET_URL);
+    // A key in another header changes in place, and the URL is dropped with the old shape.
+    const header = await update({ mcpKeyHeader: 'X-Api-Key' }, 'header');
+    assert.equal(header.structuredContent?.status, 'needs_setup', JSON.stringify(header.structuredContent));
+    const moved = await account(f);
+    assert.equal(moved.policy.kind === 'mcp' && moved.policy.keySending, undefined);
+    assert.equal(moved.policy.kind === 'mcp' && moved.policy.credentialHeaderName, 'X-Api-Key');
+    assert.equal(await f.settings.getSetting(connectionAccountKeySlotSettingKey(moved.secretRefId, 1)), undefined);
+    // And back: keyFormat server_url on a keyed server asks for the URL again.
+    const back = await update({ keyFormat: 'server_url' }, 'back');
+    assert.equal(back.structuredContent?.status, 'needs_setup', JSON.stringify(back.structuredContent));
+    assert.match(String(back.structuredContent?.summary), /paste the whole server URL/);
+    const again = await account(f);
+    assert.deepEqual(again.policy.kind === 'mcp' && { keySending: again.policy.keySending, authMode: again.policy.authMode, headers: again.policy.headerNames },
+      { keySending: { kind: 'server_url' }, authMode: 'bearer', headers: [] });
+    // keyFormat basic is an API's.
+    const basic = await update({ keyFormat: 'basic' }, 'basic');
+    assert.equal(basic.isError, true);
   });
 });

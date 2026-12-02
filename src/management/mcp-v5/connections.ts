@@ -367,6 +367,23 @@ function withServerUrlChange(
 }
 
 /**
+ * A server whose URL is its secret can't become one that takes a key in
+ * Authorization after "Bearer " in place: both are stored the same way beside
+ * the same address, so the write would keep the URL as the key. Refused, with
+ * the ways that do work, rather than saved as if it changed.
+ */
+function refuseBearerInPlaceOfServerUrl(
+  stored: SnapshotAgent['mcpServers'][number],
+  written: SnapshotAgent['mcpServers'][number] | undefined,
+): void {
+  if (stored.keyFormat !== 'server_url' || !written || written.keyFormat !== undefined) return;
+  if (written.authMode !== 'bearer' || written.headerNames.length > 0 || written.keyQueryParam !== undefined) return;
+  fail('invalid_input', `${stored.displayName}'s URL is its secret, and it can't switch to a key in Authorization after "Bearer " in place.`, {
+    nextStep: 'To send a key that way, remove the connection and connect it again with auth key. A key in another header (mcpKeyHeader), a query key, a sign-in or no key can change in place.',
+  });
+}
+
+/**
  * Next's keyParts on an update: the values go where the parts say, in place
  * of a header key or a query key. A change to the key's header, prefix,
  * format or query parameter takes key parts back to one key.
@@ -529,7 +546,7 @@ function mcpEntry(id: string, custom: Custom): SnapshotAgent['mcpServers'][numbe
  * is refused rather than stored in the clear.
  */
 async function refuseSecretInServerUrl(name: string, url: string): Promise<void> {
-  const { credentialLikeUrl } = await import('../../connections/inspect.ts');
+  const { credentialLikeUrl } = await import('../../connections/credential-url.ts');
   if (!URL.canParse(url) || !credentialLikeUrl(url)) return;
   fail('invalid_input', `${name}'s url looks like it holds the secret part of its server URL, and with keyFormat server_url, url is only the server's address.`, {
     nextStep: 'Send url as the address before the secret part, such as https://mcp.example.com. The person pastes the whole URL on Chickpea\'s setup page; never ask for it yourself.',
@@ -1128,6 +1145,7 @@ export async function updateConnection(
               ), input.changes, status?.discoveredTools)
               : entry),
           };
+      if (mcp) refuseBearerInPlaceOfServerUrl(mcp, patch.mcpServers?.find(({ id }) => id === mcp.id));
       return [{
         itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch, ...fence,
         ...mcp && tools?.lists ? { listMcpTools: { connectionId: mcp.id } } : {},

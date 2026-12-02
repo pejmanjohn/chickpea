@@ -11,6 +11,7 @@
  */
 import { CREDENTIAL_REPLACEMENT } from '../security/content-validation.ts';
 import { canonicalMcpServerUrl, validateMcpUrl } from '../config/mcp-url.ts';
+import { credentialLikeSegment, keyLikeParameter } from './credential-url.ts';
 import { MIN_REDACTED_SECRET_LENGTH, secretForms } from './response.ts';
 
 export type ServerUrlAdmission = { ok: true; url: string } | { ok: false; message: string };
@@ -32,9 +33,12 @@ export function admitServerUrl(raw: string, publicUrl: string): ServerUrlAdmissi
 
 /**
  * Every form of the secret URL a server, a client or an error may echo: its
- * whole href and its path and query, and each path segment or query value it
- * holds beyond the public URL's, each raw, percent- or form-encoded and as a
- * JSON string holds it. Longest first, so a longer form goes before a part of it.
+ * whole href and its path and query, and each path segment, query value or
+ * bare query name beyond the public URL's that looks like a key (an opaque
+ * run, a credential signature, or the value of a key-like parameter such as
+ * token), each raw, percent- or form-encoded and as a JSON string holds it. A
+ * plain word such as google_sheets stays, so a tool named after it keeps its
+ * name. Longest first, so a longer form goes before a part of it.
  */
 export function serverUrlSecrets(serverUrl: string, publicUrl: string): string[] {
   const secret = new URL(serverUrl);
@@ -44,8 +48,12 @@ export function serverUrlSecrets(serverUrl: string, publicUrl: string): string[]
   const parts = [
     secret.href,
     secret.pathname + secret.search,
-    ...secret.pathname.split('/').filter((segment) => !shownSegments.has(segment)).map(decoded),
-    ...[...secret.searchParams.values()].filter((value) => !shownValues.has(value)),
+    ...secret.pathname.split('/').filter((segment) => !shownSegments.has(segment)).map(decoded).filter(credentialLikeSegment),
+    ...[...secret.searchParams].filter(([name, value]) => value !== '' && !shownValues.has(value) &&
+      (keyLikeParameter(name) || credentialLikeSegment(value))).map(([, value]) => value),
+    // A query with no `=`, such as `?<secret>`, holds the secret as a parameter's name.
+    ...[...secret.searchParams].filter(([name, value]) => value === '' && !shown.searchParams.has(name) && credentialLikeSegment(name))
+      .map(([name]) => name),
   ];
   return [...new Set(parts.flatMap(secretForms))]
     .filter((form) => form.length >= MIN_REDACTED_SECRET_LENGTH)
@@ -73,7 +81,7 @@ export interface ServerUrlFetchOptions {
 }
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
-/** Bodies read as text, which MCP's JSON and event streams are, and an error page or one with no type. */
+/** Bodies read as text, which MCP's JSON and event streams are, and one with no type. Every answer that isn't 2xx is too. */
 const TEXT_TYPE = /json|text\/|xml|javascript|x-www-form-urlencoded/i;
 
 /**
@@ -125,7 +133,8 @@ export function fetchWithServerUrl(fetch: typeof globalThis.fetch, options: Serv
     if (stream && /^text\/event-stream/i.test(type)) {
       stream = stream.pipeThrough(eventStreamRewriter(clean, opensStream && response.ok
         ? { serverUrl: options.serverUrl, shown, session: options.session } : undefined));
-    } else if (stream && (!type || TEXT_TYPE.test(type))) {
+    } else if (stream && (!response.ok || !type || TEXT_TYPE.test(type))) {
+      // A refusal is read as text whatever type it names: a client quotes its body in the error it throws.
       stream = stream.pipeThrough(cleanedText(clean, longest));
     }
     if (stream !== response.body) headers.delete('content-length');
