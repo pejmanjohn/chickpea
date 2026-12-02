@@ -799,7 +799,6 @@ export async function resolveApiConnectionsForTurn(
           : [connection];
         return {
           connectors: policies.flatMap((policy) => {
-            // A key in the query goes on the URL only at the fetch boundary (config/egress.ts).
             const queryParam = keyQueryParamOf(policy);
             const key = queryParam === undefined
               ? { headerValue: (policy.headerValuePrefix ?? '') + credential }

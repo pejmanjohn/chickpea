@@ -48,7 +48,7 @@ export function readConnectionResponse(
   const truncated = body.byteLength > options.maxChars * 4 || text.length > options.maxChars;
   if (!truncated && /json/i.test(contentType ?? '')) {
     try {
-      // A parse decodes JSON escapes (`\u002b` for `+`), so the values are redacted again as the model reads them.
+      // The parse decodes JSON escapes, so redact again.
       return { response: redactJson(JSON.parse(text) as JsonValue, (value) => redactConnectionText(options.clean ? options.clean(value) : value, secrets)) };
     } catch {
       // Fall through to text.

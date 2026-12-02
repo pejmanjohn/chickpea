@@ -87,7 +87,7 @@ export interface McpConnectInput {
   url: string;
   transport: 'streamable-http' | 'sse';
   headers: Record<string, string>;
-  /** Query parameters a key goes in, set on each request as it leaves, so the transport never holds the key. */
+  /** Query parameters a key goes in, set on each request as it leaves. */
   query?: readonly KeyQueryParam[];
   /** Deadline around the initial connect (Flue's timeoutMs does not bound it). */
   connectTimeoutMs?: number;

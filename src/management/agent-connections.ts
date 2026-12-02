@@ -158,7 +158,7 @@ export function snapshotApiConnection(connection: ApiConnectionConfig): Manageme
   return { ...managementApiConnection(connection), ...(keyQueryParam === undefined ? {} : { keyQueryParam }) };
 }
 
-/** keyQueryParam as the keySending and legacy fields it stands for; another way to send the key beside it is refused. */
+/** keyQueryParam as the keySending it stands for. */
 function namedApiKeySending({ keyQueryParam, ...rest }: ManagementApiConnection): ManagementApiConnection {
   if (keyQueryParam === undefined) return rest;
   if (rest.headerName.toLowerCase() !== 'authorization' || rest.headerValuePrefix || rest.keySending) {
@@ -167,7 +167,7 @@ function namedApiKeySending({ keyQueryParam, ...rest }: ManagementApiConnection)
   return { ...rest, headerName: 'Authorization', keySending: queryKeySending(keyQueryParam) };
 }
 
-/** namedApiKeySending for an MCP server: a keyed server with no header. */
+/** namedApiKeySending for an MCP server. */
 function namedMcpKeySending({ keyQueryParam, ...rest }: ManagementMcpConnection): ManagementMcpConnection {
   if (keyQueryParam === undefined) return rest;
   if (rest.authMode !== 'bearer' || rest.headerNames.length > 0 || rest.credentialValuePrefix || rest.keySending) {
@@ -470,7 +470,6 @@ export function agentConnectionWrites(
 ): AgentConnectionWrite[] {
   const mcpKeyStays = fence === 'destination' ? sameMcpCredentialDestination : sameMcpCredentialPolicy;
   const apiKeyStays = fence === 'destination' ? sameApiCredentialDestination : sameApiCredentialPolicy;
-  // The policy fence drops a key on any change, so only the destination fence moves one.
   const mcpKeyMoves = (left: McpConnectionConfig, right: McpConnectionConfig) =>
     fence === 'destination' && movesOneKeyBetweenFamilies(left, right, sameMcpCredentialDestination);
   const apiKeyMoves = (left: ApiConnectionConfig, right: ApiConnectionConfig) =>
@@ -481,7 +480,7 @@ export function agentConnectionWrites(
   ];
 }
 
-/** A key saved but not in use survives a wrong guess of how it is sent (U4c); a working key is asked for again. */
+/** A saved, unused key survives a wrong guess of how it is sent (U4c). */
 function holdsPendingKey({ account }: AgentConnectionEntry): boolean {
   return account.lifecycle === 'pending' && account.policy.pendingKey !== undefined;
 }

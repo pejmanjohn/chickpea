@@ -419,7 +419,7 @@ export class ConnectionAccountService {
     if (account.revision !== input.expectedRevision) {
       throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, account.revision);
     }
-    // A key for a shape this build doesn't send is never saved: its slots belong to the build that sends it.
+    // A key for a shape this build doesn't send is never saved.
     if (policy.kind !== 'managed' && !sendableByThisBuild(policy)) throw new ConnectionKeyShapeUnsupportedError();
     await saveConnectionAccountSecret(account, input.credential, undefined, this.dependencies.settings);
     let ready: ConnectionAccount;

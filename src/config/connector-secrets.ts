@@ -65,7 +65,7 @@ export function connectionAccountSecretEnvVar(secretRefId: string): string {
   return connectionAccountSecretEnvVarName(validatedSecretRefId(secretRefId));
 }
 
-/** Save a key in the slot family its policy names (none: legacy), deleting every other slot in the same write. */
+/** Save a key in its policy's slot family, deleting every other slot in the same write. */
 export async function saveConnectionAccountSecret(
   ref: string | ConnectionAccountSecretRef,
   value: string,

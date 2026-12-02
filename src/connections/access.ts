@@ -95,11 +95,7 @@ export function buildConnectionAccess(
   };
 }
 
-/**
- * Each credential value in every form a service may echo it: a header's
- * value, its tail after a scheme prefix such as `Bearer `, the secret half of
- * Basic credentials, and each key a query parameter carries.
- */
+/** Each credential value, header or query, in every form a service may echo it. */
 function connectionSecrets(connectors: readonly ResolvedApiConnection[]): string[] {
   return unique(connectors.flatMap(({ headerName, headerValue, query }) => [
     ...(headerValue

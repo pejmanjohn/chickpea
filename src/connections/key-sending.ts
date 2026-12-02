@@ -203,12 +203,12 @@ export interface KeyQueryParam {
   value: string;
 }
 
-/** One key sent as the query parameter `name`: the shape a door writes for keyQueryParam. */
+/** One key sent as the query parameter `name`. */
 export function queryKeySending(name: string): KeySending {
   return { kind: 'parts', parts: [{ label: 'API key', query: name }] };
 }
 
-/** The query parameter a connection sends its one key in, if any; only a request's last step adds it (query-key.ts). */
+/** The query parameter a connection's one key goes in, if any. */
 export function keyQueryParamOf(policy: KeyPolicy): string | undefined {
   const { keySending } = policy;
   if (policy.authMode === 'oauth' || keySending?.kind !== 'parts' || keySending.parts.length !== 1) return undefined;
@@ -216,7 +216,7 @@ export function keyQueryParamOf(policy: KeyPolicy): string | undefined {
   return part && !isHeaderPart(part) ? part.query : undefined;
 }
 
-/** Whether an edit only moves the one key between slot families (header to query or back), all else the same. */
+/** Whether an edit only moves the one key between slot families. */
 export function movesOneKeyBetweenFamilies<Policy extends KeyPolicy>(
   before: Policy,
   after: Policy,
