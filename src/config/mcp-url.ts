@@ -244,6 +244,24 @@ async function guardMcpDestination(
   return { url: normalized, addresses };
 }
 
+/**
+ * For a Streamable HTTP client that only connects, lists or calls: answers
+ * the optional standalone GET stream locally, with the 405 the MCP client
+ * reads as "no stream", as a turn does (mcp-tools-list.ts guardGets). Nothing
+ * these clients use arrives on it, and a server's own 405 would be one more
+ * request, which Workers' automatic fetch span records at error level. A GET
+ * with `Last-Event-ID` resumes a request's own stream and goes through.
+ */
+export function withoutStandaloneMcpStream(fetchFn: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    if (method.toUpperCase() === 'GET' && !new Request(input, init).headers.has('last-event-id')) {
+      return new Response(null, { status: 405, statusText: 'Method Not Allowed' });
+    }
+    return fetchFn(input, init);
+  };
+}
+
 async function resolveNodeAddresses(hostname: string): Promise<readonly McpResolvedAddress[]> {
   const { lookup } = await import('node:dns/promises');
   return lookup(hostname, { all: true, verbatim: true });

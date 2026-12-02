@@ -33,6 +33,7 @@ import {
 import {
   createMcpGuardedFetch,
   validateMcpUrl,
+  withoutStandaloneMcpStream,
   type McpGuardedFetchOptions,
 } from './mcp-url.ts';
 import type {
@@ -171,10 +172,10 @@ async function discoverProtocolTools(
     }
     return response;
   };
-  const options = { requestInit: { headers: input.headers }, fetch };
+  const requestInit = { headers: input.headers };
   const transport = input.transport === 'sse'
-    ? new sdk.SSEClientTransport(new URL(validated.url), options)
-    : new sdk.StreamableHTTPClientTransport(new URL(validated.url), options);
+    ? new sdk.SSEClientTransport(new URL(validated.url), { requestInit, fetch })
+    : new sdk.StreamableHTTPClientTransport(new URL(validated.url), { requestInit, fetch: withoutStandaloneMcpStream(fetch) });
   // Tool output schemas are compiled during listTools. Use the SDK's
   // interpreter so discovery also works where dynamic code is prohibited.
   const client = new sdk.Client({ name: 'chickpea', version: '1' }, {
