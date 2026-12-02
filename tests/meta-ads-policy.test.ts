@@ -5,7 +5,9 @@ import {
   META_ADS_ACCOUNT_HELPER,
   META_ADS_APPROVED_ACCOUNT_SCOPE,
   META_ADS_FIELD_HELPER,
+  META_ADS_NEVER_SENT_ACTIVATION_FIELDS,
   META_ADS_WRITE_TOOL_EFFECTS,
+  assertMetaAdsActivationArguments,
   compileMetaAdsToolAccess,
   isMetaAdsAccountScopeTool,
   isMetaAdsMcpConnection,
@@ -494,6 +496,75 @@ test('write ownership targets validate accounts, routes, paused creation, and up
   assert.throws(() => metaAdsWriteOwnershipTargets('ads_update_entity', {
     ad_account_id: 'act_123', entity_id: '456', entity_type: 'campaign', fields: '{bad',
   }), /valid JSON/);
+});
+
+test('an activation publishes only its own campaign, only a validated change, and never sends the fields that could turn it on', () => {
+  const publish = (extra: Record<string, unknown>) => metaAdsWriteOwnershipTargets('ads_activate_entity', {
+    ad_account_id: 'act_123', entity_id: '567', entity_type: 'campaign', ...extra,
+  });
+  assert.deepEqual(publish({ object_ids: ['567'] }), ['567']);
+  assert.deepEqual(publish({ object_ids: ['567'], ignore_validation_errors: false }), ['567']);
+  // A plain activation keeps its own validation choice.
+  assert.deepEqual(publish({ ignore_validation_errors: true }), ['567']);
+
+  const oneCampaign = "Meta Ads publication here covers one campaign: object_ids must hold only this campaign's ID. Nothing was published.";
+  for (const [label, extra] of [
+    ['another ID', { object_ids: ['568'] }],
+    ['a batch', { object_ids: ['567', '568'] }],
+    ['no ID', { object_ids: [] }],
+    ['a number', { object_ids: [567] }],
+    ['a string', { object_ids: '567' }],
+    ['an ad set', { entity_type: 'ad_set', object_ids: ['567'] }],
+    ['an ad', { entity_type: 'ad', object_ids: ['567'] }],
+  ] as const) {
+    assert.throws(() => publish(extra), (error: unknown) =>
+      error instanceof MetaAdsAccessPolicyError && error.message === oneCampaign, label);
+  }
+  for (const value of [true, null, 'false']) {
+    assert.throws(() => publish({ object_ids: ['567'], ignore_validation_errors: value }), (error: unknown) =>
+      error instanceof MetaAdsAccessPolicyError &&
+        error.message === 'Chickpea publishes only a validated change. Nothing was published.', String(value));
+  }
+
+  assert.deepEqual(Object.keys(META_ADS_NEVER_SENT_ACTIVATION_FIELDS).sort(), ['allow_partial_publish', 'publish_as_active']);
+  const expected: Record<string, string> = {
+    publish_as_active: 'Chickpea never sends publish_as_active: publishing a staged change must not turn a campaign on.',
+    allow_partial_publish: 'Chickpea never sends allow_partial_publish: publishing a staged change must publish only the one campaign.',
+  };
+  for (const field of Object.keys(META_ADS_NEVER_SENT_ACTIVATION_FIELDS)) {
+    // Refused by name with or without a publish selector, even when false.
+    for (const extra of [{ [field]: true }, { [field]: false }, { [field]: false, object_ids: ['567'] }]) {
+      assert.throws(() => publish(extra), (error: unknown) =>
+        error instanceof MetaAdsAccessPolicyError && error.message === expected[field], `${field} ${JSON.stringify(extra)}`);
+      assert.throws(() => assertMetaAdsActivationArguments({
+        ad_account_id: 'act_123', entity_id: '567', entity_type: 'campaign', ...extra,
+      }), (error: unknown) => error instanceof Error && error.message === expected[field], field);
+    }
+  }
+});
+
+test('the publish selector is admitted exactly as a blocked field was: optional, with no default that would select', () => {
+  const activation = (objectIds: unknown, required: string[] = []) => projectMcpToolInputSchema({
+    type: 'object',
+    properties: {
+      ad_account_id: { type: 'string' }, entity_id: { type: 'string' }, entity_type: { type: 'string' },
+      object_ids: objectIds,
+    },
+    required: ['ad_account_id', 'entity_id', 'entity_type', ...required],
+  }, 'ads_activate_entity');
+  const array = { type: 'array', items: { type: 'string' } };
+  assert.deepEqual(metaAdsWriteSchemaContract('ads_activate_entity')?.publishSelectorFields, ['object_ids']);
+  assert.deepEqual(metaAdsWriteSchemaContract('ads_activate_entity')?.blockedRuntimeFields, []);
+  for (const [label, definition, required, ambiguous] of [
+    ['optional', array, [], false],
+    ['empty default', { ...array, default: [] }, [], false],
+    ['null default', { ...array, default: null }, [], false],
+    ['a default that selects', { ...array, default: ['111'] }, [], true],
+    ['required', array, ['object_ids'], true],
+    ['not an object', true, [], true],
+  ] as const) {
+    assert.equal(activation(definition, [...required]).ambiguous, ambiguous, label);
+  }
 });
 
 test('entity updates isolate requested status changes from ordinary field edits', () => {

@@ -8,6 +8,7 @@ import { assertMcpToolArgumentKeys, assertMcpToolArguments, mcpToolDeclaredRead 
 import {
   META_ADS_ACCOUNT_HELPER,
   META_ADS_VIEWS,
+  assertMetaAdsActivationArguments,
   assertMetaAdsHelperArguments,
   isMetaAdsMcpConnection,
   isMetaAdsHelperTool,
@@ -735,6 +736,7 @@ function assertServerMcpToolInvocation(
     if (!propertyNames) {
       throw new Error('Meta Ads tool schema changed; review the connection before using it.');
     }
+    if (invocation.name === 'ads_activate_entity') assertMetaAdsActivationArguments(invocation.arguments);
     assertMcpToolArgumentKeys(invocation.name, invocation.arguments, propertyNames);
     if (isMetaAdsHelperTool(invocation.name)) {
       assertMetaAdsHelperArguments(invocation.name, invocation.arguments);
