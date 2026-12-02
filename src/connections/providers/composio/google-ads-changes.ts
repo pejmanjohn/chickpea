@@ -1,4 +1,5 @@
 import { isRecord } from '../../../security/content-validation.ts';
+import { ManagedProviderRequestError } from '../../managed-errors.ts';
 import {
   boundedInteger,
   requiredGoogleAdsDate,
@@ -103,6 +104,14 @@ function projectGoogleAdsBudgetChanges(
 ): Record<string, unknown> {
   const window = googleAdsChangeWindow(input);
   const rows = googleAdsChangeRows(data, 0);
+  const lists = googleAdsResultLists(data, 0);
+  if (!rows.length && !(lists.length && lists.every((list) => list.length === 0))) {
+    throw new ManagedProviderRequestError(
+      'validation_failed',
+      'Google Ads answered in a form the change report cannot read, so no change in this window was read',
+      { providerTool: 'GOOGLEADS_SEARCH_STREAM_GAQL', remoteCallCount: 1, providerToolCallCount: 1, capabilityToolDispatched: true },
+    );
+  }
   const seen = new Set(window.after?.ids);
   const examined: GoogleAdsExaminedChange[] = [];
   let unreadable = 0;
@@ -230,6 +239,16 @@ function googleAdsChangeRows(value: unknown, depth: number): Record<string, unkn
   if (!isRecord(value)) return [];
   if (googleAdsRecord(value, 'changeEvent')) return [value];
   return Object.values(value).flatMap((entry) => googleAdsChangeRows(entry, depth + 1));
+}
+
+// Google's answer holds its rows in `results` lists. With no change row found, only empty lists mean no changes.
+function googleAdsResultLists(value: unknown, depth: number): unknown[][] {
+  if (depth > 6) return [];
+  if (Array.isArray(value)) return value.flatMap((entry) => googleAdsResultLists(entry, depth + 1));
+  if (!isRecord(value)) return [];
+  return Object.entries(value).flatMap(([key, entry]) => key === 'results' && Array.isArray(entry)
+    ? [entry]
+    : googleAdsResultLists(entry, depth + 1));
 }
 
 /** A field in Google's JSON (camelCase) or in a snake_case rendering of the same answer. */

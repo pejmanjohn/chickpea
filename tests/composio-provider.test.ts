@@ -2368,6 +2368,37 @@ test('Google Ads budget changes never carry more than 50 changes of one instant 
   assert.deepEqual([repeated.events, repeated.coverage.complete, repeated.coverage.next], [[], false, null]);
 });
 
+test('Google Ads budget changes fail an answer that holds no change they can read, and read an empty list as no changes', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
+  const window = { startDate: '2026-11-20', endDate: '2026-11-30' };
+  const flattened = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).flatMap(([group, fields]) =>
+    Object.entries(fields as Record<string, unknown>).map(([field, value]) => [`${group}.${field}`, value])));
+  const unreadable: Array<[string, (rows: Array<Record<string, unknown>>) => Record<string, unknown>]> = [
+    ['flattened keys', (rows) => ({ results: rows.map(flattened) })],
+    ['a text-only answer', () => ({ text: 'Synthetic summary: seven budget changes.' })],
+    ['a truncation notice', () => ({ message: 'Output truncated', truncated: true })],
+    ['an empty answer that names no result list', () => ({})],
+  ];
+  for (const [label, answer] of unreadable) {
+    const { queries, read } = googleAdsChangeProvider(CHANGE_HISTORY, answer);
+    await assert.rejects(read(window), (error: unknown) => error instanceof ManagedProviderRequestError &&
+      error.code === 'validation_failed' &&
+      error.message === 'Google Ads answered in a form the change report cannot read, so no change in this window was read',
+    label);
+    assert.equal(queries.length, 1, label);
+  }
+
+  const empty: Array<(rows: Array<Record<string, unknown>>) => Record<string, unknown>> = [
+    (rows) => ({ results: rows }),
+    (rows) => ({ data: [{ results: rows }, { results: [] }] }),
+  ];
+  for (const answer of empty) {
+    const quiet = await googleAdsChangeProvider([], answer).read(window);
+    assert.deepEqual([quiet.events, quiet.coverage.complete, quiet.coverage.examined, quiet.coverage.leftOut],
+      [[], true, 0, 0]);
+  }
+});
+
 test('Google Ads budget changes count a change they cannot read and never call the window complete', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
   const unreadable = [
