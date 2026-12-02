@@ -585,27 +585,32 @@ test('Admin: a URL on another server is refused with its reason, and a replaceme
 // ---------------------------------------------------------------------------
 // Review round 1 (U6b-5)
 
-// Defect caught (both reviews): a plain word in the pasted URL treated as a secret, which renamed the server's tools.
-test('every part of the URL beyond the public one is cleaned alone unless it is plain words: a tool named after one keeps its name', async () => {
+// Defect caught (both reviews, then X7): a server's own words lost from its tool names, or a word-shaped key left in them.
+test('a part the public URL shows stays, so a tool named after it keeps its name; one only the pasted URL holds is cleaned', async () => {
   const serverUrl = `https://mcp.example.com/s/${PATH_SECRET}/google_sheets?profile=readonly`;
   const answer = JSON.stringify({ tools: [{ name: 'google_sheets-add-row' }, { name: 'readonly_report' }], note: `served for ${PATH_SECRET}` });
-  const text = await (await fetchWithServerUrl(async () => new Response(answer, { headers: { 'content-type': 'application/json' } }), {
-    publicUrl: PUBLIC, serverUrl, transport: 'streamable-http', session: {},
-  })(PUBLIC, { method: 'POST', body: '{}' })).text();
-  assert.match(text, /"google_sheets-add-row"/, 'a plain path segment stays');
-  assert.match(text, /"readonly_report"/, 'a plain query value stays');
-  assertNoUrl(text, 'the answer', serverUrl);
-  // Anything that isn't plain words is cleaned alone: a mixed run, a UUID, a long run of letters (the automated review's
-  // fail-closed rule), and a version-numbered word stays (the first review's slack_v2).
-  for (const [part, cleaned] of [['slack_v2', false], ['readOnly', false], ['kZ3pQ9xWm', true], ['550e8400-e29b-41d4-a716-446655440000', true],
-    ['xkqzjwpvbnmhtrdlsgfcyuoiea', true]] as const) {
+  const listed = async (publicUrl: string) => (await fetchWithServerUrl(async () => new Response(answer, { headers: { 'content-type': 'application/json' } }), {
+    publicUrl, serverUrl, transport: 'streamable-http', session: {},
+  })(publicUrl, { method: 'POST', body: '{}' })).text();
+  // The connection's url names the server's own words: they stay.
+  const shown = await listed('https://mcp.example.com/google_sheets?profile=readonly');
+  assert.match(shown, /"google_sheets-add-row"/, 'a path segment the public URL shows stays');
+  assert.match(shown, /"readonly_report"/, 'a query value the public URL shows stays');
+  assertNoUrl(shown, 'the answer', serverUrl);
+  // Only the pasted URL holds them: they may be the key, so they are cleaned, even where a tool's name holds them.
+  const hidden = await listed(PUBLIC);
+  assert.match(hidden, /"\[credential redacted\]-add-row"/);
+  assert.match(hidden, /"\[credential redacted\]_report"/);
+  assertNoUrl(hidden, 'the answer', serverUrl);
+  // Whatever its shape: a version-numbered word, camelCase, a mixed run, a UUID, a long run of letters.
+  for (const part of ['slack_v2', 'readOnly', 'kZ3pQ9xWm', '550e8400-e29b-41d4-a716-446655440000', 'xkqzjwpvbnmhtrdlsgfcyuoiea']) {
     const url = `https://mcp.example.com/s/${part}/mcp`;
     const body = await (await fetchWithServerUrl(async () => new Response(`tool ${part}-send`, { headers: { 'content-type': 'text/plain' } }), {
       publicUrl: PUBLIC, serverUrl: url, transport: 'streamable-http', session: {},
     })(PUBLIC, { method: 'POST', body: '{}' })).text();
-    assert.equal(body.includes(part), !cleaned, `${part} ${cleaned ? 'is cleaned' : 'stays'}: ${body}`);
+    assert.equal(body, 'tool [credential redacted]-send', part);
   }
-  // A key-like parameter's value is cleaned alone, whatever it looks like.
+  // A query value is cleaned whatever its parameter is named.
   const keyed = 'https://mcp.example.com/mcp?token=plainword123';
   const echoed = await (await fetchWithServerUrl(async () => new Response('bad token plainword123', { status: 401 }), {
     publicUrl: PUBLIC, serverUrl: keyed, transport: 'streamable-http', session: {},
@@ -655,9 +660,9 @@ test('MCP door: update_connection moves to and from server_url where it can, and
 // ---------------------------------------------------------------------------
 // Security delta review (U6b-5)
 
-// Defect caught: a key shorter or plainer than inspect_connection's rule for a URL (under 20 characters, letters only, a
-// short number, short base64url runs, or under a parameter such as id) echoed alone and shown to the model.
-test('a part of the URL is cleaned alone unless it reads as a plain name', async () => {
+// Defect caught (security delta, then X7): a key cleaned only when its shape looks like a key, so a key shaped like a word,
+// a number or a passphrase echoed alone and reached the model.
+test('every part the public URL doesn\'t show is cleaned alone, whatever its shape', async () => {
   const echo = async (serverUrl: string, body: string) => (await fetchWithServerUrl(
     async () => new Response(body, { headers: { 'content-type': 'application/json' } }),
     { publicUrl: PUBLIC, serverUrl, transport: 'streamable-http', session: {} },
@@ -665,28 +670,52 @@ test('a part of the URL is cleaned alone unless it reads as a plain name', async
   for (const secret of [
     'aB3dE5fG7hJ9', 'k7Jx92LmQp4Zt8WbR3s', 'qWhTzLpXvBnMkJhGfDsAzXcV', 'aB3dE5f-Gh7JkL2_mN9pQr4-sT6uVw8', 'AbCdEfGhIjKl-MnOpQrStUvWx_YzAbCdEf',
     '483920175566', '9f8e7d6c5b4a3f2', 'sk_live_a8Kd92Lx', '12345678-abcd-4abc-9abc-abcdefabcdef', 'qwhtzlpxvbnmkjhgfdsazxcvqwertyu',
+    'bb_live_abcdefghij', 'ABCDEFGHIJKLMNOPQRSTUVWX', '4821-9930-1175-6604', 'correct-horse-battery-staple', 'correct-horse-battery',
+    'plainwordsonly', 'readonly',
   ]) {
     for (const serverUrl of [`https://mcp.example.com/api/mcp/s/${secret}/mcp`, `https://mcp.example.com/mcp?id=${secret}`, `https://mcp.example.com/mcp?${secret}`]) {
       assert.equal(await echo(serverUrl, JSON.stringify({ error: `bad key ${secret}` })), '{"error":"bad key [credential redacted]"}', serverUrl);
     }
   }
-  // A letters-only token with a credential signature reads as plain words, and is cleaned for its signature (automated review).
-  for (const secret of ['bb_live_abcdefghij', 'ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ']) {
-    assert.equal(await echo(`https://mcp.example.com/s/${secret}/mcp`, `bad ${secret}`), 'bad [credential redacted]', secret);
-  }
-  // A long run of capitals, dash-separated number groups, a passphrase of words and other punctuation may be a key (automated review).
-  for (const secret of ['ABCDEFGHIJKLMNOPQRSTUVWX', '4821-9930-1175-6604', 'correct-horse-battery-staple', 'abc+def=ghijk']) {
-    assert.equal(await echo(`https://mcp.example.com/s/${encodeURIComponent(secret)}/mcp`, `bad ${secret}`), 'bad [credential redacted]', secret);
-  }
-  // A parameter named for a key in one word: its value is cleaned whatever it looks like.
-  for (const name of ['authtoken', 'secretkey', 'apitoken', 'passkey']) {
-    assert.equal(await echo(`https://mcp.example.com/mcp?${name}=plainwordsonly`, 'bad plainwordsonly'), 'bad [credential redacted]', name);
-  }
-  // Names people read stay, so tools named after them and the protocol's own values do.
-  const named = 'https://mcp.example.com/s/aB3dE5fG7hJ9/google_sheets/slackV2/messages?profile=readonly&version=2025-06-18&app=AddRowTool&region=us-east-1';
-  const answer = JSON.stringify({
-    protocolVersion: '2025-06-18',
-    tools: [{ name: 'google_sheets-add-row' }, { name: 'slackV2_send' }, { name: 'readonly_report' }, { name: 'AddRowTool' }, { name: 'messages' }, { name: 'us-east-1' }],
-  });
-  assert.equal(await echo(named, answer), answer);
+  // Other punctuation, percent-encoded in the URL, is found as typed.
+  assert.equal(await echo(`https://mcp.example.com/s/${encodeURIComponent('abc+def=ghijk')}/mcp`, 'bad abc+def=ghijk'), 'bad [credential redacted]');
+});
+
+// Defect caught (X7): a key made of dictionary words, which a shape rule reads as a name, echoed in an answer, an event, a
+// header or an error.
+test('a dictionary-word key is cleaned from an answer, an SSE event, a header and an error', async () => {
+  // Three words: the shape rule before X7 read up to three plain words as a name.
+  const words = 'correct-horse-battery';
+  const serverUrl = `https://mcp.example.com/s/${words}/mcp`;
+  const options = { publicUrl: PUBLIC, serverUrl, transport: 'streamable-http' as const, session: {} };
+  const answer = await fetchWithServerUrl(async () => new Response(JSON.stringify({ result: { content: [{ type: 'text', text: `your key is ${words}` }] } }), {
+    headers: { 'content-type': 'application/json', 'x-served-for': words },
+  }), options)(PUBLIC, { method: 'POST', body: '{}' });
+  assert.equal(answer.headers.get('x-served-for'), '[credential redacted]', 'the header');
+  assert.doesNotMatch(await answer.text(), /correct-horse/, 'the answer');
+  const event = await (await fetchWithServerUrl(async () => new Response(`event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"note":"${words}"}}\n\n`, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), options)(PUBLIC, { method: 'POST', body: '{}' })).text();
+  assert.equal(event, 'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"note":"[credential redacted]"}}\n\n', 'the SSE event');
+  const error = await fetchWithServerUrl(async () => { throw new TypeError(`fetch failed: ${words} unreachable`); }, options)(PUBLIC)
+    .catch((thrown: unknown) => thrown);
+  assert.ok(error instanceof TypeError);
+  assert.equal((error as Error).message, 'fetch failed: [credential redacted] unreachable', 'the error');
+});
+
+// Defect caught (X7): a key inside a longer path segment echoed alone; the public URL's own segments lost.
+test('a key inside a longer segment is cleaned alone, and the segments the public URL shows stay', async () => {
+  const key = 'k3yInsideSeg9';
+  const publicUrl = 'https://mcp.example.com/workspaces/automations';
+  const serverUrl = `https://mcp.example.com/workspaces/automations/s/${key}.json/mcp`;
+  const text = await (await fetchWithServerUrl(async () => new Response(`workspaces automations: unknown key ${key}; path ${key}.json`, {
+    headers: { 'content-type': 'text/plain' },
+  }), { publicUrl, serverUrl, transport: 'streamable-http', session: {} })(publicUrl, { method: 'POST', body: '{}' })).text();
+  assert.equal(text, 'workspaces automations: unknown key [credential redacted]; path [credential redacted]');
+  assertNoUrl(text, 'the answer', serverUrl, key);
+  // A key whose own characters include - and _ is one piece: a word in it, such as a tool set's name, isn't cut out alone.
+  const joined = await (await fetchWithServerUrl(async () => new Response('tools gauntlet_read, gauntlet_write', { headers: { 'content-type': 'text/plain' } }), {
+    publicUrl: PUBLIC, serverUrl: `https://mcp.example.com/mcp/url-secret/${GAUNTLET.urlSecret}`, transport: 'streamable-http', session: {},
+  })(PUBLIC, { method: 'POST', body: '{}' })).text();
+  assert.equal(joined, 'tools gauntlet_read, gauntlet_write');
 });

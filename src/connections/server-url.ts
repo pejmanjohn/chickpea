@@ -11,7 +11,6 @@
  */
 import { CREDENTIAL_REPLACEMENT } from '../security/content-validation.ts';
 import { canonicalMcpServerUrl, validateMcpUrl } from '../config/mcp-url.ts';
-import { credentialLikeSegment, keyLikeParameter } from './credential-url.ts';
 import { MIN_REDACTED_SECRET_LENGTH, secretForms } from './response.ts';
 
 export type ServerUrlAdmission = { ok: true; url: string } | { ok: false; message: string };
@@ -32,74 +31,39 @@ export function admitServerUrl(raw: string, publicUrl: string): ServerUrlAdmissi
 }
 
 /**
- * Every form of the secret URL a server, a client or an error may echo: its
- * whole href and its path and query, and each path segment, query value or
- * bare query name beyond the public URL's that may be the key, each raw,
- * percent- or form-encoded and as a JSON string holds it. A part may be the
- * key unless it reads as a plain name (plainName), and the value of a
- * parameter named for a key always may. A plain name such as google_sheets
- * stays, so a tool named after it keeps its name. Longest first, so a longer
- * form goes before a part of it.
+ * Every form of the secret URL a server, a client or an error may echo,
+ * whatever its shape, since a key can look like a word: its whole href, its
+ * path and query, each path segment and query value the public URL doesn't
+ * show, a query name that stands alone (`?<secret>`), and each piece of
+ * those between other punctuation, so a key inside a longer part
+ * (`/s/<key>.json`) is found alone too. Each raw, percent- or form-encoded and as a JSON string
+ * holds it, and at least MIN_REDACTED_SECRET_LENGTH long. Longest first, so a
+ * longer form goes before a part of it.
+ *
+ * A part the public URL shows stays, as does the name of a query parameter
+ * with a value. A long plain word only the pasted URL holds, such as a tool
+ * set's name, is cleaned too: the secret wins.
  */
 export function serverUrlSecrets(serverUrl: string, publicUrl: string): string[] {
   const secret = new URL(serverUrl);
   const shown = new URL(canonicalMcpServerUrl(publicUrl));
-  const shownSegments = new Set(shown.pathname.split('/'));
+  const shownSegments = new Set(shown.pathname.split('/').map(decoded));
   const shownValues = new Set(shown.searchParams.values());
+  const hidden = [
+    ...secret.pathname.split('/').map(decoded).filter((segment) => !shownSegments.has(segment)),
+    ...[...secret.searchParams].filter(([, value]) => value !== '' && !shownValues.has(value)).map(([, value]) => value),
+    ...[...secret.searchParams].filter(([name, value]) => value === '' && !shown.searchParams.has(name)).map(([name]) => name),
+  ];
   const parts = [
     secret.href,
     secret.pathname + secret.search,
-    ...secret.pathname.split('/').filter((segment) => !shownSegments.has(segment)).map(decoded).filter(mayBeKey),
-    ...[...secret.searchParams].filter(([name, value]) => value !== '' && !shownValues.has(value) &&
-      (namedForKey(name) || mayBeKey(value))).map(([, value]) => value),
-    // A query with no `=`, such as `?<secret>`, holds the secret as a parameter's name.
-    ...[...secret.searchParams].filter(([name, value]) => value === '' && !shown.searchParams.has(name) && mayBeKey(name))
-      .map(([name]) => name),
+    ...hidden,
+    // `-` and `_` join a key's own characters (base64url) as often as a name's words, so only other punctuation splits.
+    ...hidden.flatMap((part) => part.split(/[^A-Za-z0-9_-]+/)),
   ];
   return [...new Set(parts.flatMap(secretForms))]
     .filter((form) => form.length >= MIN_REDACTED_SECRET_LENGTH)
     .sort((left, right) => right.length - left.length);
-}
-
-/**
- * A word, a short acronym, a version or a short number, as the pieces of a
- * name people read are: sheets, Sheets, addRow, API, oauth2, v2. A random run
- * fails it: it mixes digits into letters, changes case every character or
- * two, runs long, or is a long number.
- */
-const PLAIN_PIECE = /^(?:[A-Za-z]?[a-z]+(?:[A-Z][a-z]{2,})*\d{0,2}|[A-Z]{1,5}\d{0,2}|v?\d{1,3})$/;
-const MAX_PLAIN_PIECE = 24;
-const MAX_PLAIN_PIECES = 3;
-const MAX_PLAIN_NAME = 64;
-/** A date such as MCP's protocol versions, 2025-06-18. */
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-
-/**
- * Whether a part reads as a name and not a key: one to three plain pieces
- * joined by `-`, `_`, `.` or `~`, such as google_sheets, slack_v2 or
- * us-east-1, or a date. Any other character, a long passphrase of words, or a
- * long part may be a key.
- */
-function plainName(part: string): boolean {
-  if (DATE.test(part)) return true;
-  if (part.length > MAX_PLAIN_NAME || /[^A-Za-z0-9._~-]/.test(part)) return false;
-  const pieces = part.split(/[-_.~]+/).filter(Boolean);
-  return pieces.length > 0 && pieces.length <= MAX_PLAIN_PIECES &&
-    pieces.every((piece) => piece.length <= MAX_PLAIN_PIECE && PLAIN_PIECE.test(piece));
-}
-
-/**
- * Whether a part of the pasted URL may be its key. Cleaning a name costs a
- * tool its name; missing a key shows it to the model. So only a plain name is
- * spared, which is wider than what inspect_connection refuses a URL for.
- */
-function mayBeKey(part: string): boolean {
-  return credentialLikeSegment(part) || !plainName(part);
-}
-
-/** A parameter named for a key, in one word too: authtoken, secretkey, apitoken. */
-function namedForKey(name: string): boolean {
-  return keyLikeParameter(name) || /key|token|secret|passw|pwd|cred/i.test(name);
 }
 
 /** What takes each of `secrets`, longest first, out of text. */
