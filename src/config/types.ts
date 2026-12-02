@@ -131,6 +131,20 @@ export interface McpConnectionConfig {
   guide?: string;
 }
 
+/** Absent or `google`: Google's fixed sign-in. `custom`: the server `oauthServer` names. */
+export type ApiOAuthProviderKind = 'google' | 'custom';
+
+export type ApiOAuthGrant = 'authorization_code' | 'client_credentials';
+
+/** A custom sign-in's server: an issuer or its endpoints, never both. Audience and resource are token-request extras. */
+export interface ApiOAuthServer {
+  issuer?: string;
+  authorizationEndpoint?: string;
+  tokenEndpoint?: string;
+  audience?: string;
+  resource?: string;
+}
+
 /**
  * An Agent-attached API credential-connection policy. This record contains
  * allowlisted request metadata only — the credential value lives in the
@@ -153,10 +167,12 @@ export interface ApiConnectionConfig {
   enabled: boolean;
   /** Missing on legacy rows; credential means a static write-only secret. */
   authMode?: 'credential' | 'oauth';
-  oauthProvider?: 'google';
+  oauthProvider?: ApiOAuthProviderKind;
   /** Exact provider scopes are policy and safe to expose; tokens are not. */
   oauthScopes?: string[];
   oauthAppType?: 'workspace-internal' | 'external';
+  oauthServer?: ApiOAuthServer;
+  oauthGrant?: ApiOAuthGrant;
   lifecycleStatus?: 'pending' | 'ready' | 'failed';
   statusText?: string;
   /**
@@ -870,7 +886,7 @@ export interface PendingConnectionKey {
 /** Why Chickpea turned a connection off; the sentences are in connections/health-view.ts. */
 export type ConnectionAttentionCode =
   | 'key_rejected' | 'needs_sign_in' | 'sign_in_expired' | 'sign_in_app_changed' | 'sign_in_failed'
-  | 'switched_to_sign_in' | 'key_missing';
+  | 'switched_to_sign_in' | 'key_missing' | 'oauth_client_rejected' | 'sign_in_not_renewable';
 
 /** Server-owned: why an account is `needs_attention`; the store drops it with any other lifecycle. */
 export interface ConnectionAttention {
@@ -907,10 +923,13 @@ export interface ConnectionAccountApiPolicy {
   hostPaths?: ApiHostPaths[];
   allowedMethods: string[];
   authMode: 'credential' | 'oauth';
-  oauthProvider?: 'google';
+  oauthProvider?: ApiOAuthProviderKind;
   oauthScopes?: string[];
   oauthAppType?: 'workspace-internal' | 'external';
-  /** Internal generation token for the currently authorized OAuth attempt. */
+  /** Custom sign-ins only. Absent grant: authorization_code. */
+  oauthServer?: ApiOAuthServer;
+  oauthGrant?: ApiOAuthGrant;
+  /** Internal generation token for the currently authorized OAuth attempt; a custom sign-in's token needs it to match. */
   oauthAttemptId?: string;
   presetId?: string;
   /** Plain-text notes on using this connection, which the Agent that owns it reads as a skill. */

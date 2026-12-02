@@ -372,9 +372,9 @@ export const SCENARIOS: Scenario[] = [
     auth: { kind: 'bearer', key }, inspect: 'health_after_demotion',
     expected: {
       outcome: 'connected', code: 'demoted', says: /stopped accepting its saved key/,
-      why: 'Once the health check turns a revoked key off, the person and the agent see why wherever they look: Slack\'s status and the next turn, Admin\'s row, and the management MCP\'s check.',
+      why: 'Once the health check turns a revoked key off, the person and the agent see why wherever they look: Slack\'s status and the next turn, Admin\'s row, and the management MCP\'s check_agent and get_agent.',
     },
-    today: { admin: 'pass', slack: 'pass', mcp: 'partial' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
 
   // A working key replaced in place, from each door.

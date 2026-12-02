@@ -469,7 +469,8 @@ function exportAgent(agent: CustomAgentConfig, symbol: string): WorkspaceRecipeA
       allowedMethods: [...connection.allowedMethods],
       enabled: connection.enabled,
       ...(connection.authMode ? { authMode: connection.authMode } : {}),
-      ...(connection.oauthProvider ? { oauthProvider: connection.oauthProvider } : {}),
+      // Recipes v2 can't describe a custom sign-in's server; one exported without it fails an import's write rules.
+      ...(connection.oauthProvider === 'google' ? { oauthProvider: connection.oauthProvider } : {}),
       ...(connection.oauthScopes ? { oauthScopes: [...connection.oauthScopes] } : {}),
       ...(connection.oauthAppType ? { oauthAppType: connection.oauthAppType } : {}),
       ...(connection.presetId ? { presetId: connection.presetId } : {}),

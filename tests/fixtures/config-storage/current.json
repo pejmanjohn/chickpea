@@ -1,5 +1,5 @@
 {
-  "scenario": "7913cc190c5223ac29573000668f51df5e7d9811d059b2e989f9346bc1fa6d38",
+  "scenario": "1a82f30af43d346d22923dac6cdbb7c2cad0b07391e419d42cc4787ec8699565",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -45,14 +45,14 @@
       "config_agents.slack_presence_json": 5,
       "config_agents.website_logins_json": 1,
       "config_connection_accounts.identity_json": 1,
-      "config_connection_accounts.policy_json": 10,
+      "config_connection_accounts.policy_json": 11,
       "config_slack_public_context.file_refs_json": 1,
       "config_slack_public_context.files_json": 1,
       "config_slack_public_context.images_json": 1
     },
     "settings": {
       "browser.*": 2,
-      "connector.*": 2,
+      "connector.*": 3,
       "mcp.*": 4,
       "slack.agent_apps.v1": 1,
       "slack.gateway.binding.v1": 1,
@@ -461,6 +461,23 @@
             "created_at": "1792083600000",
             "updated_at": "1792083600000"
           },
+          "[\"\\\"connection_scenario_billing\\\"\"]": {
+            "id": "\"connection_scenario_billing\"",
+            "workspace_id": "\"T0SCENARIO\"",
+            "revision": "1",
+            "owner_kind": "\"team\"",
+            "owner_membership_id": "null",
+            "created_by_membership_id": "\"membership_scenario_owner\"",
+            "provider_id": "\"scenario-billing\"",
+            "label": "\"Billing (app refused)\"",
+            "purpose": "null",
+            "identity_json": "null",
+            "policy_json": "{\"allowedHosts\":[\"api.billing.example.com\"],\"allowedMethods\":[\"GET\"],\"attention\":{\"at\":1792083600000,\"code\":\"oauth_client_rejected\",\"status\":401},\"authMode\":\"oauth\",\"headerName\":\"Authorization\",\"headerValuePrefix\":\"Bearer \",\"kind\":\"api\",\"oauthAttemptId\":\"5e0a4b3c-1d6f-4a9b-8c8e-3f4a5b6c7d8e\",\"oauthGrant\":\"client_credentials\",\"oauthProvider\":\"custom\",\"oauthScopes\":[\"invoices:read\"],\"oauthServer\":{\"tokenEndpoint\":\"https://api.billing.example.com/oauth2/token\"},\"pathPrefixes\":[\"/v1/\"]}",
+            "secret_ref_id": "\"secret_connection_scenario_billing\"",
+            "lifecycle": "\"needs_attention\"",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
           "[\"\\\"connection_scenario_calendar\\\"\"]": {
             "id": "\"connection_scenario_calendar\"",
             "workspace_id": "\"T0SCENARIO\"",
@@ -474,6 +491,23 @@
             "identity_json": "{\"accountName\":\"member@example.com\",\"workspaceName\":\"Example Workspace\"}",
             "policy_json": "{\"allowedHosts\":[\"calendar.example.com\"],\"allowedMethods\":[\"GET\",\"POST\"],\"attention\":{\"at\":1792083600000,\"code\":\"sign_in_expired\"},\"authMode\":\"oauth\",\"headerName\":\"Authorization\",\"kind\":\"api\",\"oauthAppType\":\"workspace-internal\",\"oauthAttemptId\":\"0a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d\",\"oauthProvider\":\"google\",\"oauthScopes\":[\"https://calendar.example.com/auth/calendar.events\"],\"pathPrefixes\":[\"/calendar/v3/\"]}",
             "secret_ref_id": "\"secret_scenario_calendar\"",
+            "lifecycle": "\"needs_attention\"",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
+          "[\"\\\"connection_scenario_crm\\\"\"]": {
+            "id": "\"connection_scenario_crm\"",
+            "workspace_id": "\"T0SCENARIO\"",
+            "revision": "1",
+            "owner_kind": "\"team\"",
+            "owner_membership_id": "null",
+            "created_by_membership_id": "\"membership_scenario_owner\"",
+            "provider_id": "\"scenario-crm\"",
+            "label": "\"CRM (sign-in not renewable)\"",
+            "purpose": "null",
+            "identity_json": "null",
+            "policy_json": "{\"allowedHosts\":[\"api.crm.example.com\"],\"allowedMethods\":[\"GET\",\"PATCH\"],\"attention\":{\"at\":1792083600000,\"code\":\"sign_in_not_renewable\"},\"authMode\":\"oauth\",\"headerName\":\"Authorization\",\"headerValuePrefix\":\"Bearer \",\"kind\":\"api\",\"oauthAttemptId\":\"6f1b5c4d-2e7a-4b0c-9d9f-4a5b6c7d8e9f\",\"oauthGrant\":\"authorization_code\",\"oauthProvider\":\"custom\",\"oauthScopes\":[\"contacts.read\",\"contacts.write\"],\"oauthServer\":{\"authorizationEndpoint\":\"https://crm.example.com/oauth/authorize\",\"tokenEndpoint\":\"https://crm.example.com/oauth/token\"},\"pathPrefixes\":[\"/\"]}",
+            "secret_ref_id": "\"secret_connection_scenario_crm\"",
             "lifecycle": "\"needs_attention\"",
             "created_at": "1792083600000",
             "updated_at": "1792083600000"
@@ -508,6 +542,23 @@
             "identity_json": "null",
             "policy_json": "{\"allowedHosts\":[\"files.example.com\",\"upload.files.example.com\"],\"allowedMethods\":[\"GET\",\"POST\"],\"authMode\":\"credential\",\"headerName\":\"Authorization\",\"headerValuePrefix\":\"Bearer \",\"hostPaths\":[{\"host\":\"files.example.com\",\"pathPrefixes\":[\"/2.0/\"]},{\"host\":\"upload.files.example.com\",\"pathPrefixes\":[\"/api/2.0/\"]}],\"kind\":\"api\",\"pathPrefixes\":[\"/2.0/\",\"/api/2.0/\"]}",
             "secret_ref_id": "\"secret_connection_scenario_files\"",
+            "lifecycle": "\"ready\"",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
+          "[\"\\\"connection_scenario_ledger\\\"\"]": {
+            "id": "\"connection_scenario_ledger\"",
+            "workspace_id": "\"T0SCENARIO\"",
+            "revision": "1",
+            "owner_kind": "\"team\"",
+            "owner_membership_id": "null",
+            "created_by_membership_id": "\"membership_scenario_owner\"",
+            "provider_id": "\"scenario-ledger\"",
+            "label": "\"Ledger (sign-in)\"",
+            "purpose": "null",
+            "identity_json": "null",
+            "policy_json": "{\"allowedHosts\":[\"api.ledger.example.com\"],\"allowedMethods\":[\"GET\",\"POST\"],\"authMode\":\"oauth\",\"headerName\":\"Authorization\",\"headerValuePrefix\":\"Bearer \",\"kind\":\"api\",\"oauthAttemptId\":\"3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c\",\"oauthProvider\":\"custom\",\"oauthScopes\":[\"ledger.read\",\"offline_access\"],\"oauthServer\":{\"issuer\":\"https://login.ledger.example.com/\",\"resource\":\"https://api.ledger.example.com/\"},\"pathPrefixes\":[\"/v2/\"]}",
+            "secret_ref_id": "\"secret_connection_scenario_ledger\"",
             "lifecycle": "\"ready\"",
             "created_at": "1792083600000",
             "updated_at": "1792083600000"
@@ -610,6 +661,23 @@
             "identity_json": "null",
             "policy_json": "{\"accountRef\":\"account_scenario_sheets\",\"adapterId\":\"composio\",\"allowedCapabilities\":[\"sheets.values.get\",\"sheets.spreadsheets.create\"],\"kind\":\"managed\",\"principalRef\":\"principal_scenario\",\"providerGeneration\":3,\"providerLineage\":\"lineage_scenario\",\"toolkit\":\"googlesheets\"}",
             "secret_ref_id": "\"secret_scenario_sheets\"",
+            "lifecycle": "\"ready\"",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
+          "[\"\\\"connection_scenario_shipping\\\"\"]": {
+            "id": "\"connection_scenario_shipping\"",
+            "workspace_id": "\"T0SCENARIO\"",
+            "revision": "1",
+            "owner_kind": "\"team\"",
+            "owner_membership_id": "null",
+            "created_by_membership_id": "\"membership_scenario_owner\"",
+            "provider_id": "\"scenario-shipping\"",
+            "label": "\"Shipping (client credentials)\"",
+            "purpose": "null",
+            "identity_json": "null",
+            "policy_json": "{\"allowedHosts\":[\"api.shipping.example.com\"],\"allowedMethods\":[\"GET\"],\"authMode\":\"oauth\",\"headerName\":\"Authorization\",\"headerValuePrefix\":\"Bearer \",\"kind\":\"api\",\"oauthAttemptId\":\"4d9f3a2b-0c5e-4f8a-9b7d-2e3f4a5b6c7d\",\"oauthGrant\":\"client_credentials\",\"oauthProvider\":\"custom\",\"oauthScopes\":[],\"oauthServer\":{\"audience\":\"https://api.shipping.example.com\",\"tokenEndpoint\":\"https://auth.shipping-id.example.net/oauth/token\"},\"pathPrefixes\":[\"/\"]}",
+            "secret_ref_id": "\"secret_connection_scenario_shipping\"",
             "lifecycle": "\"ready\"",
             "created_at": "1792083600000",
             "updated_at": "1792083600000"
@@ -740,10 +808,43 @@
             "updated_at": "1792083600000",
             "resource_labels_json": "null"
           },
+          "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_billing\\\"\"]": {
+            "agent_id": "\"agent_scenario_researcher\"",
+            "connection_account_id": "\"connection_scenario_billing\"",
+            "provider_id": "\"scenario-billing\"",
+            "allowed_capabilities_json": "[\"GET\"]",
+            "resource_constraints_json": "{}",
+            "enabled": "1",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
+          },
+          "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_crm\\\"\"]": {
+            "agent_id": "\"agent_scenario_researcher\"",
+            "connection_account_id": "\"connection_scenario_crm\"",
+            "provider_id": "\"scenario-crm\"",
+            "allowed_capabilities_json": "[\"GET\",\"PATCH\"]",
+            "resource_constraints_json": "{}",
+            "enabled": "1",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
+          },
           "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_files\\\"\"]": {
             "agent_id": "\"agent_scenario_researcher\"",
             "connection_account_id": "\"connection_scenario_files\"",
             "provider_id": "\"scenario-files\"",
+            "allowed_capabilities_json": "[\"GET\",\"POST\"]",
+            "resource_constraints_json": "{}",
+            "enabled": "1",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
+          },
+          "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_ledger\\\"\"]": {
+            "agent_id": "\"agent_scenario_researcher\"",
+            "connection_account_id": "\"connection_scenario_ledger\"",
+            "provider_id": "\"scenario-ledger\"",
             "allowed_capabilities_json": "[\"GET\",\"POST\"]",
             "resource_constraints_json": "{}",
             "enabled": "1",
@@ -789,6 +890,17 @@
             "connection_account_id": "\"connection_scenario_notes\"",
             "provider_id": "\"notion\"",
             "allowed_capabilities_json": "[\"notion.content.search\",\"notion.pages.create\"]",
+            "resource_constraints_json": "{}",
+            "enabled": "1",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
+          },
+          "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_shipping\\\"\"]": {
+            "agent_id": "\"agent_scenario_researcher\"",
+            "connection_account_id": "\"connection_scenario_shipping\"",
+            "provider_id": "\"scenario-shipping\"",
+            "allowed_capabilities_json": "[\"GET\"]",
             "resource_constraints_json": "{}",
             "enabled": "1",
             "created_at": "1792083600000",
@@ -1247,7 +1359,14 @@
       },
       "connector.*": {
         "\"connector.agent_scenario_researcher.credential.connection_<generated>.credential\"": "{\"synthetic\":\"connector.agent_scenario_researcher.credential.connection_<generated>.credential\"}",
-        "\"connector.connection_scenario_calendar.account.oauth.tokens\"": "{\"synthetic\":\"connector.connection_scenario_calendar.account.oauth.tokens\"}"
+        "\"connector.connection_scenario_billing.account.oauth.client\"": "{\"clientInformation\":{\"client_id\":\"billing-m2m\",\"token_endpoint_auth_method\":\"client_secret_basic\"},\"kind\":\"registered\"}",
+        "\"connector.connection_scenario_calendar.account.oauth.tokens\"": "{\"synthetic\":\"connector.connection_scenario_calendar.account.oauth.tokens\"}",
+        "\"connector.connection_scenario_crm.account.oauth.client\"": "{\"clientInformation\":{\"client_id\":\"crm-chickpea\",\"token_endpoint_auth_method\":\"none\"},\"kind\":\"registered\"}",
+        "\"connector.connection_scenario_crm.account.oauth.pending\"": "{\"authorizationEndpoint\":\"https://crm.example.com/oauth/authorize\",\"callbackUrl\":\"https://chickpea.example.com/oauth/api/callback\",\"clientBinding\":\"Ti9jTX2VV6Lkr9CQg2aDYBX-leDvHrFrleedpgX2zgQ\",\"codeVerifier\":\"synthetic-crm-verifier\",\"expiresAt\":1792084200000,\"oauthAttemptId\":\"6f1b5c4d-2e7a-4b0c-9d9f-4a5b6c7d8e9f\",\"provider\":\"custom\",\"scopes\":[\"contacts.read\",\"contacts.write\"],\"state\":\"synthetic-crm-state\",\"tokenEndpoint\":\"https://crm.example.com/oauth/token\"}",
+        "\"connector.connection_scenario_ledger.account.oauth.client\"": "{\"authorizationServerUrl\":\"https://login.ledger.example.com/\",\"callbackUrl\":\"https://chickpea.example.com/oauth/api/callback\",\"clientInformation\":{\"client_id\":\"ledger-chickpea\",\"client_secret\":\"synthetic-ledger-secret\",\"token_endpoint_auth_method\":\"client_secret_basic\"},\"kind\":\"registered\"}",
+        "\"connector.connection_scenario_ledger.account.oauth.tokens\"": "{\"accessToken\":\"synthetic-ledger-access\",\"clientBinding\":\"kqB-3zy9BcSnnulzjgAN-QTXQKeg4qf7r0MGGc8KMok\",\"clientKind\":\"registered\",\"expiresIn\":3600,\"grant\":\"authorization_code\",\"issuer\":\"https://login.ledger.example.com/\",\"oauthAttemptId\":\"3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c\",\"obtainedAt\":1792083000000,\"provider\":\"custom\",\"refreshToken\":\"synthetic-ledger-refresh\",\"scope\":\"ledger.read offline_access\",\"tokenEndpoint\":\"https://login.ledger.example.com/oauth/token\",\"tokenType\":\"Bearer\"}",
+        "\"connector.connection_scenario_shipping.account.oauth.client\"": "{\"clientInformation\":{\"client_id\":\"shipping-m2m\",\"client_secret\":\"synthetic-shipping-secret\",\"token_endpoint_auth_method\":\"client_secret_post\"},\"kind\":\"registered\",\"tokenEndpointHost\":\"auth.shipping-id.example.net\"}",
+        "\"connector.connection_scenario_shipping.account.oauth.tokens\"": "{\"accessToken\":\"synthetic-shipping-access\",\"clientBinding\":\"pEagJdruqOaeRb_wPIJn0AkHQb33oDEiCdCgnRF92ao\",\"clientKind\":\"registered\",\"expiresIn\":86400,\"grant\":\"client_credentials\",\"oauthAttemptId\":\"4d9f3a2b-0c5e-4f8a-9b7d-2e3f4a5b6c7d\",\"obtainedAt\":1792083000000,\"provider\":\"custom\",\"tokenEndpoint\":\"https://auth.shipping-id.example.net/oauth/token\",\"tokenType\":\"Bearer\"}"
       },
       "mcp.*": {
         "\"mcp.agent_scenario_researcher.credential.connection_<generated>.bearer\"": "{\"synthetic\":\"mcp.agent_scenario_researcher.credential.connection_<generated>.bearer\"}",

@@ -14,10 +14,13 @@ const ReportMetric = v.picklist([
   'impressions', 'clicks', 'costMicros', 'conversions', 'conversionValue',
   'ctr', 'averageCpc', 'averageCpm',
 ]);
+const CampaignReportMetric = v.picklist([
+  ...ReportMetric.options, 'searchBudgetLostImpressionShare', 'searchRankLostImpressionShare',
+]);
 
 const CustomerSchema = v.strictObject({ customerHandle: ResourceHandle });
 const CampaignSchema = v.strictObject({ customerHandle: ResourceHandle, campaignId: AdsId });
-const ReportSchema = v.pipe(v.strictObject({
+const ReportFields = v.strictObject({
   customerHandle: ResourceHandle,
   startDate: DateString,
   endDate: DateString,
@@ -26,12 +29,53 @@ const ReportSchema = v.pipe(v.strictObject({
   orderBy: v.optional(ReportMetric),
   orderDirection: v.optional(v.picklist(['ASC', 'DESC'])),
   limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(500))),
-}), v.check((input) => boundedDateRange(input.startDate, input.endDate, 366),
-  'Google Ads report range must be valid and no longer than 366 days'));
+});
+const REPORT_RANGE_REFUSAL = 'Google Ads report range must be valid and no longer than 366 days';
+const ReportSchema = v.pipe(ReportFields, v.check(
+  (input) => boundedDateRange(input.startDate, input.endDate, 366), REPORT_RANGE_REFUSAL,
+));
+const CampaignId = v.pipe(v.string(), v.regex(/^[1-9]\d{0,19}$/));
+const CampaignReportSchema = v.pipe(v.strictObject({
+  ...ReportFields.entries,
+  metrics: v.optional(v.pipe(
+    v.array(CampaignReportMetric), v.minLength(1), v.maxLength(8),
+    v.description('Up to 8. searchBudgetLostImpressionShare and searchRankLostImpressionShare add lossShares to each row: ' +
+      '"measured" with a value from 0 to 0.9, "above_90_percent", or "not_reported", which is not zero.'),
+  )),
+  orderBy: v.optional(CampaignReportMetric),
+  campaignIds: v.optional(v.pipe(
+    v.array(CampaignId), v.minLength(1), v.maxLength(50),
+    v.check((ids) => new Set(ids).size === ids.length, 'Google Ads campaignIds must be unique'),
+    v.description('Exact campaign IDs, up to 50. A requested ID with no row is listed in campaignsWithoutRows: ' +
+      'it had no reportable activity in the range, was excluded by status, or is not in this account. That is not a zero.'),
+  )),
+}), v.check(
+  (input) => boundedDateRange(input.startDate, input.endDate, 366), REPORT_RANGE_REFUSAL,
+), v.check(
+  // A row the limit cut off would read as a campaign with no activity.
+  (input) => !input.campaignIds || input.limit === undefined || input.limit >= input.campaignIds.length,
+  'Google Ads report limit must cover every requested campaign',
+));
 const BudgetReportSchema = v.strictObject({
   customerHandle: ResourceHandle,
   limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(500))),
 });
+const BudgetChangesSchema = v.pipe(v.strictObject({
+  customerHandle: ResourceHandle,
+  startDate: v.pipe(DateString, v.description(
+    'First day, in the account\'s time zone. Google keeps 30 days of changes and the report reads the last 28; an earlier start is moved up and coverage.lookbackLimited says so.',
+  )),
+  endDate: v.pipe(DateString, v.description('Last day, in the account\'s time zone.')),
+  limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(500), v.description(
+    'Changes per page, 1 to 500, default 200. When one instant holds this many changes, paging stops there and coverage.stalledAt names it; a larger limit, up to 500, reads past it.',
+  ))),
+  after: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(2_200), v.description(
+    'coverage.next from the previous page of the same window, exactly as given.',
+  ))),
+}), v.check(
+  (input) => boundedDateRange(input.startDate, input.endDate, Number.POSITIVE_INFINITY),
+  'Google Ads change window must be valid dates, with endDate not before startDate',
+));
 const CampaignCreateSchema = v.pipe(v.strictObject({
   customerHandle: ResourceHandle,
   name: Name,
@@ -114,11 +158,13 @@ export const MANAGED_GOOGLE_ADS_CONNECTORS: readonly ManagedConnectorDefinition[
   capabilities: [
     read('ads.customers.get', 'google_ads_get_customer', 'Read identity, currency, time zone, and status for one selected client account.', CustomerSchema),
     read('ads.campaigns.get', 'google_ads_get_campaign', 'Read one campaign by stable ID in a selected client account.', CampaignSchema),
-    read('ads.campaigns.report', 'google_ads_report_campaigns', 'Run a bounded campaign-performance report with reviewed fields.', ReportSchema),
+    read('ads.campaigns.report', 'google_ads_report_campaigns', 'Run a bounded campaign-performance report with reviewed fields, optionally for exact campaign IDs.', CampaignReportSchema),
     read('ads.ad_groups.report', 'google_ads_report_ad_groups', 'Run a bounded ad-group performance report with reviewed fields.', ReportSchema),
     read('ads.ads.report', 'google_ads_report_ads', 'Run a bounded ad performance report with reviewed fields.', ReportSchema),
     read('ads.keywords.report', 'google_ads_report_keywords', 'Run a bounded keyword performance report with reviewed fields.', ReportSchema),
     read('ads.budgets.report', 'google_ads_report_budgets', 'List bounded campaign-budget state for a selected client account.', BudgetReportSchema),
+    // It names the people who changed the account, so a connection holds it only when asked.
+    { ...read('ads.budgets.changes', 'google_ads_report_budget_changes', 'List budget amount changes and campaign budget reassignments in a selected client account from the last 28 days, oldest first, with old and new values and who made each change; other budget and campaign edits, such as a rename, are only counted in coverage.leftOut.', BudgetChangesSchema), optIn: true },
     write('ads.campaigns.create_paused', 'google_ads_create_paused_campaign', 'Create one paused Search campaign using an existing selected-account budget.', CampaignCreateSchema, 'reversible_write', 'create a paused Google Ads campaign'),
     write('ads.campaigns.rename', 'google_ads_rename_campaign', 'Rename one campaign in a selected client account.', CampaignRenameSchema, 'reversible_write', 'rename a Google Ads campaign'),
     write('ads.campaigns.pause', 'google_ads_pause_campaign', 'Pause one campaign in a selected client account.', CampaignSchema, 'reversible_write', 'pause a Google Ads campaign'),

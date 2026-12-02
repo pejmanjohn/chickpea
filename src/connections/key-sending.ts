@@ -9,7 +9,10 @@
  * live in the account's `.key.N` slots, which a build that predates them never
  * reads, so it has nothing to send in a shape it doesn't understand.
  */
-import type { ApiHostPaths, ConnectionAccountPolicy, KeyPart, KeySending } from '../config/types.ts';
+import { customSignInGrant, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
+import type {
+  ApiHostPaths, ApiOAuthGrant, ApiOAuthProviderKind, ConnectionAccountPolicy, KeyPart, KeySending,
+} from '../config/types.ts';
 import { base64ToBytes, bytesToBase64 } from '../security/base64url.ts';
 import { MIN_REDACTED_SECRET_LENGTH } from './response.ts';
 
@@ -22,6 +25,8 @@ export interface ApiKeyPolicy {
   authMode?: 'credential' | 'oauth' | undefined;
   keySending?: KeySending | undefined;
   hostPaths?: readonly ApiHostPaths[] | undefined;
+  oauthProvider?: ApiOAuthProviderKind | undefined;
+  oauthGrant?: ApiOAuthGrant | undefined;
 }
 
 /** The fields of an MCP policy, stored or projected, that decide how its key goes. */
@@ -51,8 +56,10 @@ export type KeySendingView =
 /** The slots a key lives in: `.credential`, or `.key.1` to `.key.4`. */
 export type KeySlotFamily = 'legacy' | 'v2';
 
-/** A shape only the new fields describe. Each writer PR makes one sendable. */
-export type KeyShape = 'query_key' | 'parts' | 'server_url' | 'host_paths';
+/** A shape only the new fields describe; a custom sign-in is one per grant. Each writer PR makes one sendable. */
+export type KeyShape =
+  | 'query_key' | 'parts' | 'server_url' | 'host_paths'
+  | 'sign_in_client_credentials' | 'sign_in_authorization_code';
 
 /** The shapes this build sends. A stored shape outside it is never mounted, checked or sent. */
 const SENDABLE_SHAPES: ReadonlySet<KeyShape> = new Set<KeyShape>();
@@ -222,10 +229,13 @@ export function keyShapesOf(policy: KeyPolicy): KeyShape[] {
   if (keySending?.kind === 'server_url') shapes.push('server_url');
   if (keySending?.kind === 'parts') shapes.push(keySending.parts.length === 1 ? 'query_key' : 'parts');
   if (isApi(policy) && policy.hostPaths !== undefined) shapes.push('host_paths');
+  if (isApi(policy) && isCustomSignIn(policy)) {
+    shapes.push(customSignInGrant(policy) === 'client_credentials' ? 'sign_in_client_credentials' : 'sign_in_authorization_code');
+  }
   return shapes;
 }
 
-/** Whether this build sends the policy's key as it says. A legacy shape always; a new one once its writer ships. */
+/** Whether this build sends the policy's key or token as it says. A legacy shape always; a new one once its writer ships. */
 export function sendableByThisBuild(policy: KeyPolicy): boolean {
   return keyShapesOf(policy).every((shape) => SENDABLE_SHAPES.has(shape));
 }

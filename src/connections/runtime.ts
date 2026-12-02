@@ -27,6 +27,7 @@ import type {
 } from './types.ts';
 import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from './errors.ts';
 import { apiScopesOf, copyHostPaths, copyKeySending, sendableByThisBuild } from './key-sending.ts';
+import { copyOAuthServer, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
 import { attentionOf, attentionSummary, ownConnectionNote } from './health-view.ts';
 import {
   MANAGED_CONNECTOR_CATALOG,
@@ -417,6 +418,8 @@ export function projectEffectiveApiConnections(
     ...(policy.oauthProvider ? { oauthProvider: policy.oauthProvider } : {}),
     ...(policy.oauthScopes ? { oauthScopes: [...policy.oauthScopes] } : {}),
     ...(policy.oauthAppType ? { oauthAppType: policy.oauthAppType } : {}),
+    ...(policy.oauthServer ? { oauthServer: copyOAuthServer(policy.oauthServer) } : {}),
+    ...(policy.oauthGrant ? { oauthGrant: policy.oauthGrant } : {}),
     lifecycleStatus: 'ready' as const,
     statusText: account.purpose ?? `${account.label} is connected.`,
     ...(account.identity ? { identity: account.identity } : {}),
@@ -642,7 +645,8 @@ export function applyConnectionCapabilityCeiling(
   if (policy.kind === 'mcp') {
     return { ...policy, allowedTools: policy.allowedTools.filter((tool) => allowed.has(tool)) };
   }
-  if (policy.authMode === 'oauth') {
+  // A custom sign-in's capabilities are methods; its scopes are policy.
+  if (policy.authMode === 'oauth' && !isCustomSignIn(policy)) {
     const oauthScopes = (policy.oauthScopes ?? []).filter((scope) => allowed.has(scope));
     if (policy.oauthProvider !== 'google') return { ...policy, oauthScopes };
     try {

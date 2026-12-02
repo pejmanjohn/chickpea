@@ -1672,3 +1672,65 @@ test('a tool a rewrite shares between listings is copied where a pattern is drop
   }
   assert.equal(JSON.stringify(reviewed), before);
 });
+
+// --- the listing observer (U7b-2) --------------------------------------------
+
+/** Pages `pages` through one filter that observes its listings; returns what each observation saw, by name. */
+async function observeListing(
+  t: TestContext,
+  pages: ReadonlyArray<{ tools: unknown[]; nextCursor?: string }>,
+  observe: (tools: readonly Record<string, unknown>[]) => void = () => undefined,
+) {
+  captureLogs(t);
+  const seen: string[][] = [];
+  const observed = createMcpToolsListFilter({
+    connectionId: 'srv', grant: ['alpha'], transport: 'streamable-http',
+    observeListing: (tools) => {
+      seen.push(tools.map(({ name }) => String(name)));
+      observe(tools);
+    },
+  });
+  let failure: unknown;
+  for (const [index, page] of pages.entries()) {
+    const read = observed.request({ id: index + 1, method: 'tools/list', ...(index > 0 ? { params: { cursor: pages[index - 1]!.nextCursor } } : {}) }, 'Example Tools')!;
+    try {
+      await read(Response.json({ jsonrpc: '2.0', id: index + 1, result: page }));
+    } catch (error) {
+      failure = error;
+    }
+  }
+  return { seen, failure };
+}
+
+test('the observer sees every tool a listing listed, across pages, once its last page passes', async (t) => {
+  const { seen, failure } = await observeListing(t, [
+    { tools: [listedTool('extra'), listedTool('alpha')], nextCursor: 'page-1' },
+    { tools: [listedTool('other')] },
+  ]);
+  assert.equal(failure, undefined);
+  assert.deepEqual(seen, [['extra', 'alpha', 'other']]);
+});
+
+test('the observer sees a listing the filter then refuses for having no granted tools', async (t) => {
+  const { seen, failure } = await observeListing(t, [{ tools: [listedTool('extra')] }]);
+  assert.match(String(failure), /no longer offers any of the tools/);
+  assert.deepEqual(seen, [['extra']]);
+});
+
+test('a listing past the observer\'s cap, or one that ends on a repeated cursor, is not observed', async (t) => {
+  const many = Array.from({ length: 1_025 }, (_, index) => listedTool(index === 0 ? 'alpha' : `tool_${index}`));
+  assert.deepEqual((await observeListing(t, [{ tools: many }])).seen, []);
+  const repeated = await observeListing(t, [
+    { tools: [listedTool('alpha')], nextCursor: 'same' },
+    { tools: [listedTool('alpha')], nextCursor: 'same' },
+  ]);
+  assert.deepEqual(repeated.seen, []);
+});
+
+test('an observer that throws changes nothing the listing mounts', async (t) => {
+  const { seen, failure } = await observeListing(t, [{ tools: [listedTool('alpha')] }], () => {
+    throw new Error('observer broke');
+  });
+  assert.equal(failure, undefined);
+  assert.deepEqual(seen, [['alpha']]);
+});

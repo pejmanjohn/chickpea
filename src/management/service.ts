@@ -3082,6 +3082,10 @@ export class WorkspaceManagementService {
           contentAccess: access,
           owningAgentId: reference.agentId,
           requiredConnectionAccountIds: reference.requiredConnectionAccountIds,
+          authorityState: reference.state,
+          ...(reference.connectionPauseAccountIds?.length
+            ? { connectionPauseAccountIds: reference.connectionPauseAccountIds }
+            : {}),
           lastRun: lastRun
             ? { status: lastRun.status, publicError: lastRun.publicError, finishedAt: lastRun.finishedAt }
             : null,
@@ -5550,21 +5554,26 @@ export class WorkspaceManagementService {
   /**
    * Admin's checks on the MCP servers an edit writes. A new or re-pointed
    * server that needs no credential is discovered first and saves the tools
-   * it offers; a tool choice names only tools the server offers.
+   * it offers; a tool choice names only tools the server offers, or tools the
+   * connection already grants on the same server.
    */
   private async checkedMcpWrites(writes: AgentConnectionWrite[]): Promise<AgentConnectionWrite[]> {
     return Promise.all(writes.map(async (write) => {
       if (write.kind === 'revoke' || write.policy.kind !== 'mcp') return write;
       const { policy } = write;
       // A server that takes no key is asked for its tools again whenever where or how Chickpea reaches it changes.
-      if (write.kind === 'create' || write.resetCredential || write.keyShapeChanged) {
-        if (nativeCredentialRequired(policy) || isMcpToolReviewRequired(policy)) return write;
+      const listsNow = (write.kind === 'create' || write.resetCredential || write.keyShapeChanged) &&
+        !nativeCredentialRequired(policy) && !isMcpToolReviewRequired(policy);
+      if (listsNow) {
         const listing = await this.openMcpServerTools(write.label, {
           id: write.kind === 'create' ? write.providerId : write.entry.account.id,
           url: policy.url,
           transport: policy.transport,
         });
-        requireOfferedTools(write.label, policy.allowedTools, listing.tools.map(({ name }) => name));
+        // toolsListed survives only a write that keeps the server, so the stored grant names its tools.
+        const granted = write.kind !== 'create' && policy.toolsListed && write.entry.account.policy.kind === 'mcp'
+          ? write.entry.account.policy.allowedTools : [];
+        requireOfferedTools(write.label, policy.allowedTools, listing.tools.map(({ name }) => name), granted);
         return {
           ...write,
           policy: {
@@ -5573,13 +5582,20 @@ export class WorkspaceManagementService {
           },
         };
       }
+      // A new connection, or one whose next listing will narrow its grant, takes the choice as it is. One listed
+      // before keeps its grant through every later listing, so its choice is checked now, ready or not.
+      if (write.kind === 'create' || (!policy.toolsListed &&
+          (write.resetCredential || write.keyShapeChanged || write.entry.account.lifecycle !== 'ready'))) {
+        return write;
+      }
       const { account, binding } = write.entry;
-      if (account.lifecycle !== 'ready' || account.policy.kind !== 'mcp' ||
+      if (account.policy.kind !== 'mcp' ||
           canonicalJson(account.policy.allowedTools) === canonicalJson(policy.allowedTools)) return write;
       const ceiling = binding.allowedCapabilities;
-      requireOfferedTools(write.label, policy.allowedTools, account.policy.discoveredTools
-        .map(({ name }) => name)
-        .filter((name) => ceiling.length === 0 || ceiling.includes(name)));
+      const withinCeiling = (name: string) => ceiling.length === 0 || ceiling.includes(name);
+      requireOfferedTools(write.label, policy.allowedTools,
+        account.policy.discoveredTools.map(({ name }) => name).filter(withinCeiling),
+        account.policy.allowedTools.filter(withinCeiling));
       return write;
     }));
   }
@@ -9216,9 +9232,18 @@ function connectionReconnect(
   };
 }
 
-/** Refuses a tool choice naming a tool the server does not offer, and names the ones it does. */
-function requireOfferedTools(label: string, chosen: readonly string[], offered: readonly string[]): void {
-  const missing = chosen.filter((name) => !offered.includes(name));
+/**
+ * Refuses a tool choice naming a tool the server does not offer, and names
+ * the ones it does. A tool the connection already grants stays choosable
+ * while the server doesn't list it, so keeping a grant never widens it.
+ */
+function requireOfferedTools(
+  label: string,
+  chosen: readonly string[],
+  offered: readonly string[],
+  granted: readonly string[] = [],
+): void {
+  const missing = chosen.filter((name) => !offered.includes(name) && !granted.includes(name));
   if (missing.length === 0) return;
   throw new AgentWriteRuleError(offered.length > 0
     ? `${label} does not offer ${missing.join(', ')}. Its tools are: ${offered.join(', ')}.`

@@ -9,6 +9,8 @@ const MAX_TOOLS_LIST_BYTES = 8_000_000;
 /** Flue's per-request MCP timeout; reading an answer during the listing never takes longer. */
 const TOOLS_LIST_DEADLINE_MS = 30_000;
 const JSON_RPC_INTERNAL_ERROR = -32603;
+/** Past this many listed tools a listing is not observed, so a server can't make the filter hold its whole list. */
+const MAX_OBSERVED_TOOLS = 1_024;
 
 export type ToolsListResult = Record<string, unknown> & { tools: unknown[] };
 
@@ -46,6 +48,14 @@ interface McpToolsListFilterOptions {
   grant: readonly string[];
   /** Streamable HTTP answers a request on its own POST; legacy SSE answers every request on the GET stream. */
   transport: 'streamable-http' | 'sse';
+  /**
+   * Sees each listing that reached its last page, before the filter refuses
+   * one with no granted tools: every tool the server listed, each a record
+   * with a string name, in server order. A listing past MAX_OBSERVED_TOOLS
+   * tools or one that ended on a repeated cursor isn't observed. What it
+   * throws never reaches the listing.
+   */
+  observeListing?: (tools: readonly Record<string, unknown>[]) => void;
 }
 
 /**
@@ -96,6 +106,10 @@ export function createMcpToolsListFilter(options: McpToolsListFilterOptions) {
       if (!listed.has(tool.name)) listed.set(tool.name, tool);
     }
     listing.listedCount += result.tools.length;
+    if (options.observeListing && listing.observed) {
+      if (listing.observed.length + page.tools.length > MAX_OBSERVED_TOOLS) listing.observed = undefined;
+      else listing.observed.push(...page.tools as Record<string, unknown>[]);
+    }
     // A name with a withheld copy stays unmounted, unless an earlier page mounted it.
     for (const [name, required] of page.withheld ?? []) {
       if (options.grant.includes(name) && !listing.granted.has(name)) listing.withheld.set(name, required);
@@ -113,8 +127,15 @@ export function createMcpToolsListFilter(options: McpToolsListFilterOptions) {
     // until two pages match, and pages this filter trims never match.
     const repeated = result.nextCursor !== undefined && listing.cursors.has(result.nextCursor);
     if (result.nextCursor === undefined || repeated) {
-      const { granted, taskOnly, listedCount, withheld } = listing;
+      const { granted, taskOnly, listedCount, withheld, observed } = listing;
       listing = newListing();
+      if (!repeated && observed) {
+        try {
+          options.observeListing?.(observed);
+        } catch {
+          // Observing a listing never changes what it mounts.
+        }
+      }
       const missing = options.grant.filter((name) => !granted.has(name) && !withheld.has(name));
       if (missing.length > 0 || taskOnly.length > 0 || withheld.size > 0) {
         console.info({
@@ -608,7 +629,7 @@ function eventStreamParser(): (text: string) => StreamEvent[] {
 function newListing() {
   return {
     granted: new Set<string>(), withheld: new Map<string, string[]>(), taskOnly: [] as string[], listedCount: 0,
-    cursors: new Set<unknown>(),
+    cursors: new Set<unknown>(), observed: [] as Record<string, unknown>[] | undefined,
   };
 }
 
