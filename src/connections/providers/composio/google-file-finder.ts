@@ -8,12 +8,16 @@ import { GOOGLE_FILE_RULES, type GoogleFileRule } from './google-file-gate.ts';
 const FOLDER = 'application/vnd.google-apps.folder';
 const MAX_RESULTS = 25;
 
+/** A 403 that says nothing about the file: a rate limit, a quota, or a sign-in that lacks a scope. */
+const NOT_ABOUT_THE_FILE =
+  /rate\s*limit|limit\s*exceeded|quota|insufficient\s*(?:authentication\s*)?(?:permissions?|scopes?)\b|scope_insufficient/i;
+
 /** Runs a capability's own tool and argument mapping, with `overrides` in place of what it maps. */
 export type GoogleFileToolRunner = (
   capability: GoogleFileCapabilityId,
   input: Record<string, unknown>,
   overrides?: Record<string, unknown>,
-) => Promise<{ data: Record<string, unknown>; failed: boolean; providerStatus?: number }>;
+) => Promise<{ data: Record<string, unknown>; failed: boolean; providerStatus?: number; error?: string }>;
 
 type SearchRule = Extract<GoogleFileRule, { phase: 'search' }>;
 type DescribeRule = Extract<GoogleFileRule, { phase: 'file' }> & { describe: { fields?: string } };
@@ -74,7 +78,8 @@ export async function describeGoogleFile(
   const [capability, rule] = found;
   const result = await run(capability, { [rule.argument]: file }, rule.describe.fields ? { fields: rule.describe.fields } : {});
   if (result.failed) {
-    if (result.providerStatus === 403 || result.providerStatus === 404) return { kind: 'unavailable' };
+    if (result.providerStatus === 404 ||
+        (result.providerStatus === 403 && !NOT_ABOUT_THE_FILE.test(result.error ?? ''))) return { kind: 'unavailable' };
     throw new Error('Google did not describe the file');
   }
   const metadata = [result.data, result.data.data, result.data.response_data]

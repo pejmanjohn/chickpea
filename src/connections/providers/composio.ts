@@ -2067,8 +2067,9 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         arguments: { ...capability.arguments(input), ...overrides },
         signal: bounded,
       });
+      if (!result.error) return { data: result.data, failed: false };
       const providerStatus = reportedProviderStatus(result.data);
-      return { data: result.data, failed: !!result.error, ...(providerStatus ? { providerStatus } : {}) };
+      return { data: result.data, failed: true, error: result.error, ...(providerStatus ? { providerStatus } : {}) };
     };
   }
 

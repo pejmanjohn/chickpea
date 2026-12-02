@@ -21,7 +21,7 @@ const SLIDES = policy('googleslides', 'slides.presentations.get');
 
 type Answer = { data: Record<string, unknown>; successful: boolean; error: string | null };
 const ok = (data: Record<string, unknown>): Answer => ({ data, successful: true, error: null });
-const failed = (status: number): Answer => ({ data: { status_code: status }, successful: false, error: `HTTP ${status}` });
+const failed = (status: number, error = `HTTP ${status}`): Answer => ({ data: { status_code: status }, successful: false, error });
 
 function google(answer: (tool: string, arguments_: Record<string, unknown>) => Answer) {
   const calls: Array<{ tool: string; arguments: Record<string, unknown> }> = [];
@@ -116,4 +116,23 @@ test('a file is unavailable only when Google says 403, 404 or trashed, and anyth
     tool: 'GOOGLEDRIVE_GET_FILE_METADATA',
     arguments: { fileId: id('gone'), fields: 'id,name,mimeType,trashed', supportsAllDrives: true },
   });
+});
+
+test('a 403 for a rate limit, a quota or a missing scope is no answer, and only a refusal of the file is unavailable', async () => {
+  const refusals: Record<string, string> = {
+    rate: `<HttpError 403 when requesting https://www.example.test/drive/v3/files/x returned "User Rate Limit Exceeded". Details: "[{'domain': 'usageLimits', 'reason': 'userRateLimitExceeded'}]">`,
+    project: `{"error": {"code": 403, "errors": [{"domain": "usageLimits", "reason": "rateLimitExceeded"}], "message": "Rate Limit Exceeded"}}`,
+    quota: "Quota exceeded for quota metric 'Read requests' and limit 'Read requests per minute per user' of service 'sheets.googleapis.com'.",
+    scope: '{"error": {"code": 403, "message": "Request had insufficient authentication scopes.", "errors": [{"message": "Insufficient Permission", "domain": "global", "reason": "insufficientPermissions"}], "status": "PERMISSION_DENIED", "details": [{"reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}',
+    caller: '{"error": {"code": 403, "message": "The caller does not have permission", "status": "PERMISSION_DENIED"}}',
+    unshared: `{"error": {"code": 403, "errors": [{"domain": "global", "reason": "insufficientFilePermissions", "message": "The user does not have sufficient permissions for this file."}]}}`,
+  };
+  const bySheet = new Map(Object.entries(refusals).map(([reason, text]) => [id(reason), text]));
+  const { finder } = google((_tool, arguments_) => failed(403, bySheet.get(arguments_.spreadsheet_id as GoogleFileId)!));
+  const describe = (reason: string) => finder.describe({ policy: SHEETS, file: id(reason) });
+  for (const reason of ['rate', 'project', 'quota', 'scope']) {
+    await assert.rejects(describe(reason), undefined, `${reason} marks nothing`);
+  }
+  assert.deepEqual(await describe('caller'), { kind: 'unavailable' });
+  assert.deepEqual(await describe('unshared'), { kind: 'unavailable' });
 });
