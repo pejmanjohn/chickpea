@@ -203,6 +203,9 @@ test('redaction removes the password of Basic credentials in each form, or the k
   assert.deepEqual(basicCredentialSecrets('not base64!'), []);
   // Freshdesk takes the key as the username and "X" as the password: a placeholder too short to redact leaves the key.
   assert.deepEqual(basicCredentialSecrets(composeBasicCredential({ username: 'fd_0123456789abcdef', password: 'X' })), ['fd_0123456789abcdef', 'X']);
+  // The floor's two sides: 7 characters is a placeholder and brings the username; 8 is a password and stands alone.
+  assert.ok(basicCredentialSecrets(composeBasicCredential({ username: USER, password: '1234567' })).includes(USER));
+  assert.deepEqual(basicCredentialSecrets(composeBasicCredential({ username: USER, password: '12345678' })), ['12345678']);
   // A JSON answer holds a quote or a backslash escaped, and answers are redacted as text before they are parsed.
   assert.deepEqual(basicCredentialSecrets(composeBasicCredential({ username: USER, password: 'pa"ss\\word-long' })),
     ['pa"ss\\word-long', 'pa%22ss%5Cword-long', 'pa\\"ss\\\\word-long']);
