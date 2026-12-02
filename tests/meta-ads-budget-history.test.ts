@@ -260,6 +260,23 @@ test("an answer the parser doesn't recognize fails with a reason code and never 
   }
 });
 
+test('each refused answer logs its reason code and HTTP status once, and nothing of what Meta sent', async (t) => {
+  const secret = 'Synthetic Campaign Secret';
+  const info = t.mock.method(console, 'info', () => undefined);
+  const answers: Array<[Response, string, number]> = [
+    [new Response(secret, { status: 502, headers: { 'content-type': 'text/plain' } }), 'upstream-status', 502],
+    [metaAnswer(JSON.stringify({ entries: secret })), 'activity-entries', 200],
+    [Response.json({ jsonrpc: '2.0', id: 9, result: { isError: true, content: [{ type: 'text', text: secret }] } }),
+      'tool-error', 200],
+  ];
+  for (const [response, reason, status] of answers) {
+    info.mock.resetCalls();
+    await sanitizeMetaAdsBudgetHistoryResponse(response, WINDOW).catch(() => undefined);
+    assert.deepEqual(info.mock.calls.map(({ arguments: [entry] }) => entry),
+      [{ event: 'chickpea.meta_ads.budget_history_refused', reason, status }], reason);
+  }
+});
+
 test('a 401 goes back as its status alone, for the MCP transport to renew the token and retry', async () => {
   const rejected = await sanitizeMetaAdsBudgetHistoryResponse(new Response('Synthetic Meta session detail', {
     status: 401, headers: { 'content-type': 'text/plain', 'www-authenticate': 'Bearer error="Synthetic"' },

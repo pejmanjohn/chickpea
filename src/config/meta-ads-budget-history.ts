@@ -59,7 +59,13 @@ export async function sanitizeMetaAdsBudgetHistoryResponse(
   sent: MetaAdsBudgetHistoryWindow,
   options: { deadlineMs?: number } = {},
 ): Promise<Response> {
-  const refuse = (reason: string, value?: unknown) => unsupportedResponse(response, reason, value, 'budget history');
+  // Operators read why a call failed here; the model reads it in the error.
+  const logRefusal = (reason: string) =>
+    console.info({ event: 'chickpea.meta_ads.budget_history_refused', reason, status: response.status });
+  const refuse = (reason: string, value?: unknown) => {
+    logRefusal(reason);
+    return unsupportedResponse(response, reason, value, 'budget history');
+  };
   if (response.status === 401) {
     void response.body?.cancel().catch(() => undefined);
     return new Response(null, { status: 401 });
@@ -71,11 +77,14 @@ export async function sanitizeMetaAdsBudgetHistoryResponse(
       throw refuse('json-rpc', value);
     }
     const answer = (result: Record<string, unknown>) => ({ jsonrpc: '2.0', id: value.id, result });
-    const providerError = (reason: string) => answer({
-      content: [{ type: 'text', text: `Meta returned an error to Budget history (${reason}), and Chickpea does not ` +
-        'pass on its text. Check the ad account ID and the time window, then try again.' }],
-      isError: true,
-    });
+    const providerError = (reason: string) => {
+      logRefusal(reason);
+      return answer({
+        content: [{ type: 'text', text: `Meta returned an error to Budget history (${reason}), and Chickpea does not ` +
+          'pass on its text. Check the ad account ID and the time window, then try again.' }],
+        isError: true,
+      });
+    };
     if ('error' in value) return providerError('provider-error');
     if (!isRecord(value.result)) throw refuse('result', value);
     const result = value.result;
