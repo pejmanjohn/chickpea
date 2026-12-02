@@ -10466,7 +10466,7 @@
     };
     var choices = tools.map(function (tool) {
       var checked = selected.indexOf(tool.name) >= 0;
-      var description = review ? descriptions[tool.name] : tool.description;
+      var description = review ? descriptions[tool.name] : tool.notListed ? "Not listed by the server now" : tool.description;
       return '<label class="conn-tool"><span class="import-check' + (checked ? ' on' : '') + '"><input type="checkbox" data-action="custom-mcp-tool" data-tool="' + esc(tool.name) + '"' + (checked ? ' checked' : '') + (busy ? ' disabled' : '') + '></span><span class="tool-body"><span class="tool-name">' + esc(tool.title || tool.name) + (review ? (tool.effect === 'read' ? ' · Reporting' : ' · May change ads') : bugsnag ? (bugsnagReadTool(tool) ? ' · Read only' : ' · May change data') : '') + '</span>' + (description ? '<span class="tool-desc">' + esc(description) + '</span>' : '') + '</span></label>';
     }).join("");
     return controls + (choices ? '<div class="conn-tools custom-mcp-tool-list">' + choices + '</div>' : '<p class="hint">This server returned no tools.</p>');
@@ -10509,8 +10509,16 @@
     var bugsnag = entry.account.policy.presetId === 'bugsnag' || entry.account.policy.url === 'https://bugsnag.mcp.smartbear.com/mcp';
     var accountIds = [];
     Object.values(entry.account.policy.toolPolicies || {}).forEach(function (policy) { Object.values(policy.argumentConstraints || {}).forEach(function (ids) { ids.forEach(function (id) { if (accountIds.indexOf(id) < 0) accountIds.push(id); }); }); });
+    var listedTools = (entry.account.policy.discoveredTools || []).filter(function (tool) { return !ceiling.length || ceiling.indexOf(tool.name) >= 0; });
+    // A granted tool the server doesn't list now stays granted until the person unchecks it. Past a listing that
+    // stopped early, or one that kept fewer tools than it counted, the server may still list it.
+    var toolsListed = entry.account.policy.toolsListed;
+    var listingComplete = !(toolsListed && (toolsListed.more || toolsListed.total > listedTools.length));
+    var unlistedTools = metaAds || bugsnag || entry.account.policy.toolAccessMode === 'review' ? [] : entry.account.policy.allowedTools.filter(function (name) {
+      return (!ceiling.length || ceiling.indexOf(name) >= 0) && !listedTools.some(function (tool) { return tool.name === name; });
+    }).map(function (name) { return { name: name, notListed: listingComplete }; });
     state.customMcpToolEditor = { accountId: accountId, revision: entry.account.revision, metaAds: metaAds, bugsnag: bugsnag, accountIds: accountIds.join(', '),
-      tools: (entry.account.policy.discoveredTools || []).filter(function (tool) { return !ceiling.length || ceiling.indexOf(tool.name) >= 0; }).map(function (tool) { return Object.assign({}, tool, (entry.mcpToolAccess || []).find(function (access) { return access.name === tool.name; }) || {}); }),
+      tools: listedTools.map(function (tool) { return Object.assign({}, tool, (entry.mcpToolAccess || []).find(function (access) { return access.name === tool.name; }) || {}); }).concat(unlistedTools),
       selectedTools: entry.account.policy.allowedTools.slice(), busy: false, error: '' };
     if (metaAds) {
       // A grant can name a tool the picker hides; Save must not send it back.

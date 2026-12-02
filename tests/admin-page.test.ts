@@ -20008,6 +20008,51 @@ test('custom OAuth callback opens account tool review and keeps creation and edi
   assert.match(harness.app.innerHTML, /data-tool="legacy_reports"/);
 });
 
+test('a custom server\'s picker keeps a granted tool the server no longer lists, until the person unchecks it', async () => {
+  const attached = (toolsListed: Record<string, unknown>) => ({ attached: [{
+    account: { id: 'connection_drift', workspaceId: 'T_DESIGN', ownerKind: 'team', providerId: 'drift', label: 'Drift', revision: 4, lifecycle: 'ready',
+      policy: { kind: 'mcp', authMode: 'none', url: 'https://drift.example.test/mcp', transport: 'streamable-http', headerNames: [],
+        discoveredTools: [{ name: 'drift_alpha', description: 'Alpha.' }, { name: 'drift_delta', description: 'Delta.' }],
+        allowedTools: ['drift_alpha', 'drift_beta'], toolsListed } },
+    binding: { agentId: 'agent_conn', connectionAccountId: 'connection_drift', providerId: 'drift', allowedCapabilities: [], enabled: true },
+  }] });
+  const open = async (toolsListed: Record<string, unknown>) => {
+    const harness = runAdminPageHarness({ agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn', connectionAccounts: attached(toolsListed) });
+    await flushAsync();
+    const { click, change } = harness.listeners;
+    assert.ok(click && change);
+    click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+    await flushAsync();
+    click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-open', 'data-connection-id': 'connection_drift' }) });
+    return { harness, click, change };
+  };
+
+  const { harness, click, change } = await open({ at: 1_800_000_000_000, total: 2 });
+  assert.match(harness.app.innerHTML, /2 of 3 selected/);
+  assert.match(harness.app.innerHTML, /data-tool="drift_beta" checked/);
+  assert.match(harness.app.innerHTML, /drift_beta<\/span><span class="tool-desc">Not listed by the server now</);
+  assert.doesNotMatch(harness.app.innerHTML, /data-tool="drift_delta" checked/);
+  change({ target: checkboxTarget({ 'data-action': 'custom-mcp-tool', 'data-tool': 'drift_delta' }, true) });
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionToolsPuts[0]?.body, {
+    expectedRevision: 4, allowedTools: ['drift_alpha', 'drift_beta', 'drift_delta'],
+  }, 'saving another choice keeps the unlisted grant');
+
+  const unchecked = await open({ at: 1_800_000_000_000, total: 2 });
+  unchecked.change({ target: checkboxTarget({ 'data-action': 'custom-mcp-tool', 'data-tool': 'drift_beta' }, false) });
+  unchecked.click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(unchecked.harness.connectionToolsPuts[0]?.body, { expectedRevision: 4, allowedTools: ['drift_alpha'] });
+
+  for (const toolsListed of [{ at: 1_800_000_000_000, total: 70, more: true }, { at: 1_800_000_000_000, total: 70 }]) {
+    const incomplete = await open(toolsListed);
+    assert.match(incomplete.harness.app.innerHTML, /data-tool="drift_beta" checked/);
+    assert.doesNotMatch(incomplete.harness.app.innerHTML, /Not listed by the server now/,
+      'a listing that stopped early, or kept fewer tools than it counted, may have missed the tool');
+  }
+});
+
 test('BugSnag OAuth review suggests reads, labels writes, and saves without ad-account controls', async () => {
   const harness = runAdminPageHarness({
     agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn',

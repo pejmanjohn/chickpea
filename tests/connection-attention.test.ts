@@ -186,6 +186,40 @@ test('Agent writes keep the reason and the tool listing while the key stays, and
   }
 });
 
+// U7b-1 keeps a grant across any listing while toolsListed stands, so a write that moves the connection to another
+// server or secret must clear it, on either fence, or a grant would survive onto a server nobody chose its tools on.
+test('every Agent write that changes where an MCP connection goes clears its tool listing, and no other write does', () => {
+  const listed = { at: AT, total: 70, more: true as const };
+  const tracker = account('connection_tracker', { ...TRACKER, toolsListed: listed });
+  const current = agentConnections([tracker], [binding(tracker)], OWNER);
+  const write = (change: Record<string, unknown>, fence: 'destination' | 'policy') => {
+    const [written] = agentConnectionWrites(current, {
+      mcpServers: mcpConnectionsAfterWrite(current.mcpServers,
+        current.mcpServers.map((each) => ({ ...managementMcpConnection(each), ...change })), fence),
+      apiConnections: current.apiConnections,
+    }, fence);
+    assert.ok(written?.kind === 'update' && written.policy.kind === 'mcp');
+    return written.policy.toolsListed;
+  };
+  const moves: Array<[string, Record<string, unknown>]> = [
+    ['another URL', { url: 'https://mcp.elsewhere.example/mcp' }],
+    ['another path on the host', { url: 'https://mcp.tracker.example/v2/mcp' }],
+    ['a sign-in', { authMode: 'oauth', headerNames: [] }],
+    ['no key at all', { authMode: 'none', headerNames: [] }],
+    ['a preset', { presetId: 'linear' }],
+  ];
+  for (const fence of ['destination', 'policy'] as const) {
+    for (const [what, change] of moves) assert.equal(write(change, fence), undefined, `${what} (${fence})`);
+  }
+  const stays: Array<[string, Record<string, unknown>]> = [
+    ['a guide', { guide: 'Search by key.' }],
+    ['a tool choice', { allowedTools: [] }],
+    ['a name', { displayName: 'Issues' }],
+  ];
+  for (const [what, change] of stays) assert.deepEqual(write(change, 'destination'), listed, what);
+  assert.deepEqual(write({ transport: 'sse' }, 'destination'), listed, 'a key\'s new transport is the same server');
+});
+
 test('Slack and Admin say why a connection was turned off, or why its saved key is not in use, whichever is newer', () => {
   const attention = { code: 'key_rejected' as const, status: 401, at: AT };
   const turnedOff = account('connection_zendesk', { ...ZENDESK, attention }, { lifecycle: 'needs_attention' });

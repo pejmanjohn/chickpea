@@ -5426,6 +5426,83 @@ test('Agent-owned MCP OAuth accounts start and complete against the account refe
   }
 });
 
+// R1: Admin's sign-in completion for a custom server had its own filter, so signing in again while the server
+// briefly dropped a granted tool removed it from the grant for good.
+test('signing in again to a custom MCP server from Admin keeps its grant, and a tool it drops comes back with no new choice', async () => {
+  let accountId = '';
+  let startedInput: StartMcpOAuthInput | undefined;
+  let serving = [{ name: 'drift_alpha' }, { name: 'drift_beta' }];
+  const granted: Array<readonly string[] | undefined> = [];
+  const fixture = harness(new FakeTransport(), {
+    startMcpOAuth: async (input) => {
+      startedInput = input;
+      return { authorizationUrl: new URL('https://drift.example.test/oauth?state=opaque'), state: 'opaque' };
+    },
+    completeMcpOAuth: async () => ({
+      ref: { agentId: accountId, connectionId: 'account' },
+      ...(startedInput?.accountRevision !== undefined ? { accountRevision: startedInput.accountRevision } : {}),
+      ...(startedInput?.oauthAttemptId ? { oauthAttemptId: startedInput.oauthAttemptId } : {}),
+      ...(startedInput?.authorizationAuthority ? { authorizationAuthority: startedInput.authorizationAuthority } : {}),
+      returnAgentId: 'agent_support',
+    }),
+    resolveMcpOAuthToken: async () => 'oauth-access-token',
+    discoverMcp: async (input) => {
+      granted.push(input.grantedTools);
+      return listedTools(serving);
+    },
+    identifyMcp: async () => undefined,
+  });
+  try {
+    await createAgent(fixture.app);
+    await fixture.store.ensureWorkspaceInstallation({
+      workspaceId: 'T_TEST', teamId: 'T_TEST', transportMode: 'direct', defaultAgentId: 'agent_support',
+    });
+    const created = await postConnection(fixture.app, {
+      providerId: 'drift', label: 'Drift',
+      mcp: customMcpServer({ id: 'drift', displayName: 'Drift', url: 'https://mcp.drift.example/mcp', authMode: 'oauth', discoveredTools: [], allowedTools: [] }),
+    });
+    assert.equal(created.status, 201, await created.clone().text());
+    accountId = (await created.json() as { account: ConnectionAccount }).account.id;
+    const signIn = async () => {
+      const started = await fixture.app.request(
+        `http://localhost/admin/api/agents/agent_support/connections/${accountId}/oauth/mcp/start`,
+        { method: 'POST', headers: auth(), body: '{}' },
+      );
+      assert.equal(started.status, 200, await started.clone().text());
+      const callback = await fixture.app.request('http://localhost/oauth/callback?state=opaque&code=accepted');
+      assert.equal(callback.status, 303, await callback.clone().text());
+      const stored = await storedAccount(fixture, accountId);
+      assert.equal(stored.lifecycle, 'ready');
+      assert.ok(stored.policy.kind === 'mcp');
+      return stored.policy;
+    };
+    const choose = async (allowedTools: string[]) => fixture.app.request(
+      `http://localhost/admin/api/agents/agent_support/connections/${accountId}/mcp/tools`,
+      { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: (await storedAccount(fixture, accountId)).revision, allowedTools }) },
+    );
+
+    assert.deepEqual((await signIn()).allowedTools, [], 'a first sign-in grants nothing until the person chooses');
+    assert.equal((await choose(['drift_alpha', 'drift_beta'])).status, 200);
+
+    serving = [{ name: 'drift_alpha' }, { name: 'drift_delta' }];
+    const v2 = await signIn();
+    assert.deepEqual(v2.allowedTools, ['drift_alpha', 'drift_beta'], 'signing in while drift_beta is gone keeps it');
+    assert.deepEqual(v2.discoveredTools.map(({ name }) => name), ['drift_alpha', 'drift_delta']);
+    assert.deepEqual(granted.at(-1), ['drift_alpha', 'drift_beta'], 'the listing is told what is granted');
+    const kept = await choose(['drift_alpha', 'drift_beta', 'drift_delta']);
+    assert.equal(kept.status, 200, await kept.clone().text());
+    assert.equal((await choose(['drift_alpha', 'drift_gamma'])).status, 400, 'a tool neither listed nor granted is refused');
+
+    serving = [{ name: 'drift_alpha' }, { name: 'drift_beta' }];
+    const v1 = await signIn();
+    assert.deepEqual(v1.allowedTools, ['drift_alpha', 'drift_beta', 'drift_delta']);
+    assert.deepEqual(v1.discoveredTools.map(({ name }) => name), ['drift_alpha', 'drift_beta']);
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 test('an MCP OAuth account whose server URL is a bare origin signs in and resolves its token', async () => {
   const issuer = 'https://auth.example.test';
   const oauthFetch: typeof fetch = async (input, init) => {

@@ -19,3 +19,44 @@ test('legacy automatic presets retain first-discovery behavior', () => {
   assert.deepEqual(allowedToolsAfterMcpDiscovery({ allowedTools: [], discoveredTools: [] }, [tool('report')]), ['report']);
   assert.deepEqual(allowedToolsAfterMcpDiscovery({ allowedTools: [], discoveredTools: [tool('report')] }, [tool('report')]), []);
 });
+
+const listed = { at: 1_800_000_000_000, total: 2 };
+const named = (...names: string[]): McpConnectionToolInfo[] => names.map((name) => ({ name }));
+
+// Defect caught: a re-key or sign-in while the server briefly dropped a granted tool made the loss permanent.
+test('outside review mode a listing of the server listed before never narrows the grant, and a later listing brings the tool back', () => {
+  const v1 = named('drift_alpha', 'drift_beta');
+  const v2 = named('drift_alpha', 'drift_delta');
+  const granted = ['drift_alpha', 'drift_beta'];
+  const afterV2 = allowedToolsAfterMcpDiscovery({ allowedTools: granted, discoveredTools: v1, toolsListed: listed }, v2);
+  assert.deepEqual(afterV2, granted, 'v1 to v2 keeps the grant as it is, and adds nothing the server now offers');
+  // A re-key is another listing writer on the same server: toolsListed stays, so the grant does too.
+  const afterRekey = allowedToolsAfterMcpDiscovery({ allowedTools: afterV2, discoveredTools: v2, toolsListed: listed }, v2);
+  assert.deepEqual(afterRekey, granted);
+  const backToV1 = allowedToolsAfterMcpDiscovery({ allowedTools: afterRekey, discoveredTools: v2, toolsListed: listed }, v1);
+  assert.deepEqual(backToV1, granted, 'drift_beta needs no consent step when the server lists it again');
+  assert.deepEqual(allowedToolsAfterMcpDiscovery({ allowedTools: granted, discoveredTools: v1, toolsListed: listed }, []), granted,
+    'a listing with no tools keeps the grant too');
+});
+
+test('a new destination, or a row no listing recorded, keeps only the granted tools the server lists', () => {
+  const v2 = named('drift_alpha', 'drift_delta');
+  assert.deepEqual(allowedToolsAfterMcpDiscovery({ allowedTools: ['drift_alpha', 'drift_beta'], discoveredTools: named('drift_alpha', 'drift_beta') }, v2),
+    ['drift_alpha']);
+});
+
+// Defect caught: an empty catalog beside a non-empty grant granted every tool the next listing found.
+test('an empty catalog grants every tool only while nothing is granted either', () => {
+  const forty = named(...Array.from({ length: 40 }, (_, index) => `tool_${index}`));
+  assert.deepEqual(allowedToolsAfterMcpDiscovery({ allowedTools: ['tool_3'], discoveredTools: [] }, forty), ['tool_3']);
+  assert.deepEqual(allowedToolsAfterMcpDiscovery({ allowedTools: ['tool_3'], discoveredTools: [], toolsListed: listed }, forty), ['tool_3']);
+  assert.equal(allowedToolsAfterMcpDiscovery({ allowedTools: [], discoveredTools: [] }, forty).length, 40, 'first discovery');
+});
+
+test('review mode keeps its own rule with a listing recorded, by the predicate as well as the stored mode', () => {
+  const prior = [tool('stable'), tool('removed')];
+  for (const policy of [{ toolAccessMode: 'review' as const }, { url: 'https://bugsnag.mcp.smartbear.com/mcp' }]) {
+    assert.deepEqual(allowedToolsAfterMcpDiscovery({ ...policy, allowedTools: ['stable', 'removed'], discoveredTools: prior, toolsListed: listed },
+      [tool('stable')]), ['stable'], JSON.stringify(policy));
+  }
+});
