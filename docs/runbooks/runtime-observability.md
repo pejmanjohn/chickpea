@@ -1084,6 +1084,7 @@ or in Slack makes the account ready and resumes those schedules.
 | `chickpea.connection_health.unconfirmed` | Once per confirming check that did not get 401; nothing changes | `workspaceId`, `agentId`, `connectionAccountId`, `connection`, `code` (the check's reason code, or `ok`), `status` and `checkedAt` when the check got an HTTP answer, `mode` |
 | `chickpea.connection_health.failed` | When the confirming check could not run; nothing changes | `connectionAccountId`, `error` (the error's name) |
 | `chickpea.connection.schedule_resume_deferred` | When a key or sign-in made an account ready but its paused schedules could not be resumed; the next ready transition resumes them | `connectionAccountId` |
+| `chickpea.connection_health.key_missing` | When a turn finds a ready API connection's key slot empty; no request is sent | `workspaceId`, `agentId`, `connectionAccountId`, `connection`, `code` (`key_missing`), `mode`, `action` (`would_demote`, `demoted`, `superseded`), `schedules`, and `schedulePause: failed` |
 
 In record mode, compare `key_rejected` with `unconfirmed` lines to see how
 often a turn's 401 is a dead key rather than one endpoint refusing it. Some
