@@ -747,6 +747,20 @@ test('a key joined to a word by - or _ is cleaned alone from an answer, an SSE e
   }
 });
 
+// Defect caught (X7 round 2 delta review): cutting at - and _ only, a base64url key inside a longer part
+// (`<key>.json`, `acct:<key>`) was no longer a form, so a server echoing it alone showed all or some of it.
+test('a key whose own characters include - and _ is still cleaned whole from inside a longer part', async () => {
+  const key = 'ab12-Cd34_eF56';
+  for (const serverUrl of [`https://mcp.example.com/s/${key}.json/mcp`, `https://mcp.example.com/mcp?k=acct:${key}`]) {
+    const options = { publicUrl: PUBLIC, serverUrl, transport: 'streamable-http' as const, session: {} };
+    const answer = await fetchWithServerUrl(async () => new Response(`unknown key ${key}`, {
+      headers: { 'content-type': 'text/plain', 'x-key': key },
+    }), options)(PUBLIC, { method: 'POST', body: '{}' });
+    assert.equal(answer.headers.get('x-key'), '[credential redacted]', `${serverUrl}: the header`);
+    assert.equal(await answer.text(), 'unknown key [credential redacted]', `${serverUrl}: the answer`);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Security review (X7)
 
