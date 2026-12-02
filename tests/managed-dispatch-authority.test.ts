@@ -198,7 +198,7 @@ test('a Notion page choice that changes during a request denies the rest of it',
     async validate() {},
     async revoke() {},
     async execute(input: Parameters<ComposioManagedConnectionProvider['execute']>[0]) {
-      admitted.push(input.policy.pageScope?.allow);
+      admitted.push(input.policy.reach?.kind === 'notionPages' ? input.policy.reach.allow : undefined);
       choice = [after];
       await input.revalidateAuthority?.();
       return { data: {} };

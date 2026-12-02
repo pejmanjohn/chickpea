@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 
+import type { GoogleFileCapabilityId } from './google-files.ts';
 import type { ManagedConnectorDefinition } from './types.ts';
 
 const DEFAULT_RESULT_LIMIT = 256 * 1024;
@@ -187,6 +188,7 @@ export const MANAGED_GOOGLE_PRODUCTIVITY_CONNECTORS: readonly ManagedConnectorDe
     id: 'google-sheets', toolkit: 'googlesheets', providerId: 'google', label: 'Google Sheets',
     description: 'Find spreadsheets, read ranges, and make bounded table updates.',
     securityDescription: 'Google sign-in opens through Composio. Chickpea exposes explicit spreadsheet/range tools and never arbitrary Sheets API requests.',
+    reach: 'googleFiles',
     capabilities: [
       capability('sheets.spreadsheets.search', 'read', 'read', 'google_sheets_search', 'Search accessible Google spreadsheets.', SearchSchema),
       capability('sheets.spreadsheets.metadata', 'read', 'read', 'google_sheets_get_metadata', 'Read bounded spreadsheet and sheet metadata.', SpreadsheetIdSchema),
@@ -203,6 +205,7 @@ export const MANAGED_GOOGLE_PRODUCTIVITY_CONNECTORS: readonly ManagedConnectorDe
     id: 'google-docs', toolkit: 'googledocs', providerId: 'google', label: 'Google Docs',
     description: 'Find, read, export, create, and update Google documents.',
     securityDescription: 'Google sign-in opens through Composio. Chickpea exposes bounded document operations and excludes sharing, delete, and arbitrary batch requests.',
+    reach: 'googleFiles',
     capabilities: [
       capability('docs.documents.search', 'read', 'read', 'google_docs_search', 'Search accessible Google documents.', SearchSchema),
       capability('docs.documents.get', 'read', 'read', 'google_docs_get', 'Read the structured content of one Google document.', DocumentStructureSchema),
@@ -219,6 +222,7 @@ export const MANAGED_GOOGLE_PRODUCTIVITY_CONNECTORS: readonly ManagedConnectorDe
     id: 'google-slides', toolkit: 'googleslides', providerId: 'google', label: 'Google Slides',
     description: 'Read presentations and create or update slides through bounded operations.',
     securityDescription: 'Google sign-in opens through Composio. Chickpea excludes delete, sharing, and arbitrary Slides request arrays.',
+    reach: 'googleFiles',
     capabilities: [
       capability('slides.presentations.get', 'read', 'read', 'google_slides_get_presentation', 'Read bounded presentation and slide metadata.', PresentationIdSchema),
       capability('slides.pages.get', 'read', 'read', 'google_slides_get_page', 'Read one page from a presentation.', PresentationPageSchema),
@@ -232,7 +236,7 @@ export const MANAGED_GOOGLE_PRODUCTIVITY_CONNECTORS: readonly ManagedConnectorDe
 ] as const;
 
 function capability(
-  id: string,
+  id: GoogleFileCapabilityId,
   accessLane: 'read' | 'write',
   effect: 'read' | 'reversible_write',
   toolName: string,

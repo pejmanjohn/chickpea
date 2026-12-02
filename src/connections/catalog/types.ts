@@ -1,6 +1,7 @@
 import type { ToolInputSchema } from '@flue/runtime';
 import type { ManagedCapabilitySemanticOverride } from '../../activity/semantic.ts';
 import type { ComposioManifest } from './composio-manifests.ts';
+import type { ReachKey } from '../agent-reach.ts';
 export type ManagedAccessLane = 'read' | 'write';
 
 export type ManagedEffectClass =
@@ -69,10 +70,10 @@ export interface ManagedConnectorDefinition {
   /** Several Agents' accounts may share one connected account. Its rows then change together. */
   sharedSignIn?: boolean;
   /**
-   * Chickpea limits which provider pages an Agent reaches: the binding's
-   * choice under this key. It is a scope, never an argument.
+   * Chickpea limits what an Agent reaches on this connector: the binding's
+   * choice under this key. It is a limit, never an argument.
    */
-  pageScope?: { key: 'notionPages' };
+  reach?: ReachKey;
   resources?: readonly ManagedResourceDefinition[];
   capabilities: readonly ManagedCapabilityDefinition[];
 }

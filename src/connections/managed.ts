@@ -32,7 +32,9 @@ import {
   type ManagedProviderFailureMetadata,
 } from './managed-errors.ts';
 import { resolveManagedConnectionForInvocation } from './runtime.ts';
-import { samePageScope } from './notion-pages.ts';
+import { reachNotNarrowed } from './agent-reach.ts';
+import type { FileCreation } from './google-file-choice.ts';
+import type { GoogleFileId } from './google-files.ts';
 import type { EffectiveManagedPolicy } from './types.ts';
 import { markManagedAccountExpired } from './store.ts';
 import {
@@ -61,6 +63,8 @@ export interface ManagedConnectionExecutionResult {
   remoteCallCount?: number;
   providerToolCallCount?: number;
   rateLimitRemaining?: number;
+  /** Set when an Agent limited to chosen files created one. */
+  fileCreation?: FileCreation;
 }
 
 export interface ManagedAuthorizationResult {
@@ -79,6 +83,34 @@ export interface ManagedPageListing {
   pages: Array<{ id: string; kind: 'page' | 'database'; label: string; parent?: string }>;
   /** False when the provider had more to list than was read. */
   complete: boolean;
+}
+
+export interface ManagedGoogleFile {
+  id: GoogleFileId;
+  name: string;
+  mimeType: string;
+}
+
+/** What one Google account says about a file: `unavailable` only when Google said so. */
+export type ManagedGoogleFileDescription =
+  | { kind: 'found'; name: string; mimeType: string }
+  | { kind: 'unavailable' }
+  | { kind: 'not_a_file' };
+
+export interface ManagedGoogleFileFinder {
+  canSearch(toolkit: string): Promise<boolean>;
+  /** Files whose names match, folders and trash left out. */
+  search(input: {
+    policy: ConnectionAccountManagedPolicy;
+    query: string;
+    signal?: AbortSignal;
+  }): Promise<ManagedGoogleFile[]>;
+  /** Throws when Google gives no clear answer. */
+  describe(input: {
+    policy: ConnectionAccountManagedPolicy;
+    file: GoogleFileId;
+    signal?: AbortSignal;
+  }): Promise<ManagedGoogleFileDescription>;
 }
 
 export interface ManagedConnectionValidationResult {
@@ -140,6 +172,8 @@ export interface ManagedConnectionProvider {
     policy: ConnectionAccountManagedPolicy;
     signal?: AbortSignal;
   }): Promise<ManagedPageListing>;
+  /** For a Google file connector: find and name files with the account's own sign-in, whatever tools an Agent chose. */
+  googleFiles?: ManagedGoogleFileFinder;
   execute(input: ManagedConnectionExecutionInput): Promise<ManagedConnectionExecutionResult>;
   quotaBudget?(input: {
     toolkit: string;
@@ -495,7 +529,7 @@ export async function invokeManagedConnectionCapability(input: {
           .some((key) => policy[key as keyof typeof policy] !== admittedPolicy[key as keyof typeof policy]) ||
             !policy.allowedCapabilities.includes(input.capability) ||
             JSON.stringify(policy.resourceConstraints) !== JSON.stringify(admittedPolicy.resourceConstraints) ||
-            !samePageScope(policy.pageScope, admittedPolicy.pageScope) ||
+            !reachNotNarrowed(admittedPolicy.reach, policy.reach) ||
             (policy.providerGeneration !== admittedPolicy.providerGeneration &&
               policy.providerGeneration !== executionPolicy.providerGeneration) ||
             (policy.providerLineage !== admittedPolicy.providerLineage &&
@@ -567,13 +601,14 @@ export async function invokeManagedConnectionCapability(input: {
     }
     await revalidateAuthority();
     dispatched = true;
-    result = await provider.execute({
+    const { fileCreation, ...executed } = await provider.execute({
       revalidateAuthority,
       policy: executionPolicy,
       capability: input.capability,
       arguments: input.arguments,
       ...(input.signal ? { signal: input.signal } : {}),
     });
+    result = executed;
     if (activeConfiguration && !hasProviderGeneration && !hasProviderLineage && selected.account.policy.kind === 'managed') {
       try {
         await input.config.putConnectionAccount({
@@ -605,6 +640,12 @@ export async function invokeManagedConnectionCapability(input: {
             connectionAccountId: selected.account.id,
           }));
         }
+      }
+    }
+    if (fileCreation) {
+      const { CREATED_FILE_NOT_KEPT, keepCreatedFile } = await import('./google-file-choice.ts');
+      if (!await keepCreatedFile(input.config, input.connectionAccountId, fileCreation)) {
+        result.data = { ...result.data, fileAccess: CREATED_FILE_NOT_KEPT };
       }
     }
     if (quotaRemaining !== undefined) {

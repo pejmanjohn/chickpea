@@ -2756,6 +2756,23 @@ button.capability-pill { cursor: pointer; }
 .notion-page-grid-all .notion-page-option { opacity: .72; }
 .notion-pages-warning { align-items: center; justify-content: space-between; }
 .notion-pages-warning-actions { display: flex; flex-shrink: 0; gap: 8px; }
+.google-file-finder { display: grid; gap: 8px; }
+.google-file-list { display: flex; flex-direction: column; gap: 6px; }
+.google-file-row {
+  align-items: center;
+  background: var(--bg);
+  border-radius: 13px;
+  box-shadow: 0 1.5px 0 rgba(59, 50, 32, 0.08);
+  display: flex;
+  gap: 11px;
+  padding: 8px 13px;
+}
+.google-file-copy { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.google-file-name { color: var(--text); font-size: .8125rem; font-weight: 600; overflow-wrap: anywhere; }
+a.google-file-name { text-decoration: none; }
+a.google-file-name:hover { color: var(--ember-press); text-decoration: underline; }
+.google-file-tag { color: var(--text-3); font-size: .6875rem; font-weight: 600; }
+.google-file-note { color: var(--ember-deep); font-size: .75rem; }
 @media (max-width: 720px) {
   .connection-account-owner-options { grid-template-columns: 1fr; }
   .connection-account-owner-option { min-height: 80px; }
