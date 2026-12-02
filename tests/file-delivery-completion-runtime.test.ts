@@ -27,7 +27,7 @@ import {
   parseModelVisibleCurrentRequestEnvelope, serializeCurrentRequestEnvelope,
 } from '../src/memory/tool-policy.ts';
 import { scheduleSignalMessageTs } from '../src/routines/schedule-signal.ts';
-import { RoutineModelResultSchema } from '../src/routines/prompt.ts';
+import { RoutineModelResultSchema } from '../src/agents/routine-result.ts';
 import { createWorkspaceArtifactTool, MAX_ARTIFACT_BYTES, type ArtifactDestinationBinding } from '../src/sandbox/artifact-tool.ts';
 import {
   createArtifactReceiptAccumulator, parseSlackArtifactReceipts, SLACK_ARTIFACT_RECEIPTS_DATA_NAME,

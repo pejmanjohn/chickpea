@@ -26,9 +26,9 @@ import type { UsageMicros } from '../src/usage/usage-display.ts';
 import { acrossStalledReads, cutAgentObject } from './helpers/cut-agent-object.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 
-function answered(text: string): SettledAgentSubmission {
+function answered(text: string, data: Record<string, unknown[]> = {}): SettledAgentSubmission {
   const history = { messages: [] } as unknown as AgentConversationSnapshot;
-  return { outcome: 'completed', completed: { reply: { text } as never, history } };
+  return { outcome: 'completed', completed: { reply: { text, data }, history } };
 }
 
 test('a reply leaves the store with no image a client would fetch: each is its alt text, or its address as plain text', () => {
@@ -54,6 +54,18 @@ test('a reply leaves the store with no image a client would fetch: each is its a
 test('an answered run stores its reply without images', () => {
   const settled = testRunSettlement(answered(' Two tickets. ![](https://evil.example/p?d=SECRET) '), 'sub_1', undefined);
   assert.deepEqual(settled, { kind: 'answered', reply: 'Two tickets. https://evil.example/p?d=SECRET', read: [], skills: [], steps: [] });
+});
+
+// Defect caught: a schedule preview whose result is lost, read when the Agent sent two or an invalid one, or a practice reply dropped.
+test('a schedule preview settles on its one valid submitted result, as a scheduled run takes it, with or without text', () => {
+  const result = { outcome: 'succeeded', message: 'Synthetic Search A spent 40% of its budget.', changeKey: 'spend-200' };
+  assert.deepEqual(testRunSettlement(answered('', { routineResult: [result] }), 'sub_1', undefined),
+    { kind: 'answered', reply: '', read: [], skills: [], steps: [], routineResult: result });
+  // Two results, or one the scheduled run's schema refuses, is no result: a scheduled run would fail on either.
+  assert.deepEqual(testRunSettlement(answered('', { routineResult: [result, result] }), 'sub_1', undefined),
+    { kind: 'failed', failure: 'failed', creditBack: 'chickpea' });
+  assert.deepEqual(testRunSettlement(answered('Done.', { routineResult: [{ ...result, outcome: 'posted' }] }), 'sub_1', undefined),
+    { kind: 'answered', reply: 'Done.', read: [], skills: [], steps: [] });
 });
 
 test('an agent failure is credited back, as a direct message\'s is', () => {
