@@ -10844,6 +10844,12 @@
     var agentId = state.agentConnections.agentId;
     var workspaceId = state.agentConnections.workspaceId;
     if (!editor || editor.busy) return;
+    // The person's unsaved choices survive the reload: what they checked or unchecked, and the accounts they typed.
+    var before = (state.agentConnections.attached || []).find(function (entry) { return entry.account.id === editor.accountId; });
+    var granted = before && before.account.policy.allowedTools || [];
+    var checked = editor.selectedTools.filter(function (name) { return granted.indexOf(name) < 0; });
+    var unchecked = granted.filter(function (name) { return editor.selectedTools.indexOf(name) < 0; });
+    var typedAccounts = editor.accountIds;
     editor.busy = true;
     editor.error = '';
     invalidateAgentConnections(agentId, workspaceId);
@@ -10858,7 +10864,14 @@
       return loadAgentConnections(agentId).then(function () {
         if (state.customMcpToolEditor !== editor) return;
         openCustomMcpTools(editor.accountId);
-        if (state.customMcpToolEditor) state.customMcpToolEditor.notice = notice || 'Listed its tools again.';
+        var reopened = state.customMcpToolEditor;
+        if (reopened) {
+          var selectable = customMcpSelectableTools(reopened).map(function (tool) { return tool.name; });
+          reopened.selectedTools = reopened.selectedTools.filter(function (name) { return unchecked.indexOf(name) < 0; })
+            .concat(checked.filter(function (name) { return selectable.indexOf(name) >= 0 && reopened.selectedTools.indexOf(name) < 0; }));
+          reopened.accountIds = typedAccounts;
+          reopened.notice = notice || 'Listed its tools again.';
+        }
         render();
       });
     }).catch(function (error) {

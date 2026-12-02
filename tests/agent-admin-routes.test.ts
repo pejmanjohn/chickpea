@@ -42,6 +42,7 @@ import {
 } from '../src/config/mcp-oauth-clients.ts';
 import { createMcpGuardedFetch } from '../src/config/mcp-url.ts';
 import { compileMetaAdsToolAccess } from '../src/config/meta-ads-policy.ts';
+import { BUGSNAG_MCP_SERVER_URL } from '../src/config/bugsnag-policy.ts';
 import { metaDiscoveredTool, metaToolSchema } from './helpers/meta-ads-live-tools.ts';
 import {
   mcpBearerSettingKey,
@@ -9592,10 +9593,11 @@ test('Meta Ads installation config and account review reject forged grants', asy
 test("Admin's Refresh tools lists Meta again with its sign-in and keeps the grant by its review, naming what it removes", async () => {
   const listed = ['ads_get_ad_entities', 'ads_account_get_activity_logs'];
   let listings = 0;
+  let accepted = 'synthetic-meta-token';
   const mcpGuardedFetch: typeof createMcpGuardedFetch = (options) => createMcpGuardedFetch({
     ...options, cloudflare: false, resolveAddresses: async () => [{ address: '157.240.0.35', family: 4 }],
     pinnedFetch: async (request) => {
-      if (request.headers.get('authorization') !== 'Bearer synthetic-meta-token') return new Response('unauthorized', { status: 401 });
+      if (request.headers.get('authorization') !== `Bearer ${accepted}`) return new Response('unauthorized', { status: 401 });
       if (request.method !== 'POST') return new Response(null, { status: 405 });
       const rpc = await request.json() as { id?: number; method: string; params?: Record<string, any> };
       if (rpc.id === undefined) return new Response(null, { status: 202 });
@@ -9661,6 +9663,15 @@ test("Admin's Refresh tools lists Meta again with its sign-in and keeps the gran
     assert.equal(stored.policy.kind === 'mcp' ? stored.policy.oauthAttemptId : undefined, pending.policy.oauthAttemptId,
       'the sign-in and its attempt are kept');
 
+    // Meta refuses the sign-in: Admin says why in a person's words, not the plugin's next step, and changes nothing.
+    accepted = 'another-token';
+    const rejected = await request(path, 'POST', { expectedRevision: stored.revision });
+    assert.equal(rejected.status, 400);
+    const message = ((await rejected.json()) as Record<string, any>).message as string;
+    assert.match(message, /^Nothing changed: Chickpea couldn't list Meta Ads' tools\. /);
+    assert.doesNotMatch(message, /Send the person|update_connection|reconnect_service/);
+    assert.equal((await fixture.store.listConnectionAccounts('T_TEST')).find((account) => account.id === id)!.revision, stored.revision);
+
     // A custom server has no Refresh tools.
     const custom = await request('/admin/api/agents/agent_support/connections', 'POST', {
       workspaceId: 'T_TEST', ownerKind: 'team', providerId: 'drift', label: 'Drift', allowedCapabilities: [],
@@ -9677,6 +9688,71 @@ test("Admin's Refresh tools lists Meta again with its sign-in and keeps the gran
     assert.equal(refused.status, 409);
     assert.equal(((await refused.json()) as Record<string, any>).error, 'connection_not_ready');
     assert.equal(listings, 1, 'a ready custom server is not listed by Refresh tools');
+  } finally { fixture.store.close(); fixture.settings.close(); }
+});
+
+// Defect caught: Refresh tools tested on Meta alone; BugSnag's review keeps a tool only while its inputs are unchanged.
+test("Admin's Refresh tools on BugSnag drops a granted tool whose inputs changed, and keeps the rest", async () => {
+  const schemas: Record<string, Record<string, unknown>> = {
+    bugsnag_list_errors: { type: 'object', properties: { project_id: { type: 'string' } } },
+    bugsnag_get_error: { type: 'object', properties: { error_id: { type: 'string' } } },
+  };
+  const mcpGuardedFetch: typeof createMcpGuardedFetch = (options) => createMcpGuardedFetch({
+    ...options, cloudflare: false, resolveAddresses: async () => [{ address: '93.184.216.34', family: 4 }],
+    pinnedFetch: async (request) => {
+      if (request.headers.get('authorization') !== 'Bearer synthetic-bugsnag-token') return new Response('unauthorized', { status: 401 });
+      if (request.method !== 'POST') return new Response(null, { status: 405 });
+      const rpc = await request.json() as { id?: number; method: string; params?: Record<string, any> };
+      if (rpc.id === undefined) return new Response(null, { status: 202 });
+      if (rpc.method === 'initialize') {
+        return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: rpc.params?.protocolVersion,
+          capabilities: { tools: {} }, serverInfo: { name: 'synthetic-bugsnag', version: '1' } } });
+      }
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { tools: Object.entries(schemas).map(([name, inputSchema]) => ({
+        name, inputSchema, annotations: { readOnlyHint: true },
+      })) } });
+    },
+  });
+  const fixture = harness(new FakeTransport(), { mcpGuardedFetch });
+  try {
+    await createAgent(fixture.app);
+    await fixture.store.ensureWorkspaceInstallation({
+      workspaceId: 'T_TEST', teamId: 'T_TEST', transportMode: 'direct', defaultAgentId: 'agent_support',
+    });
+    const discoveredTools = Object.entries(schemas).map(([name, schema]) => ({
+      name, readOnlyHint: true, inputSchema: projectMcpToolInputSchema(schema),
+    }));
+    const account = await fixture.store.putConnectionAccount({
+      id: `connection_${'b'.repeat(32)}`, workspaceId: 'T_TEST', ownerKind: 'team', providerId: 'bugsnag', label: 'BugSnag',
+      lifecycle: 'ready', createdByMembershipId: 'membership_test_owner', secretRefId: 'secret_bugsnag',
+      policy: {
+        kind: 'mcp', url: BUGSNAG_MCP_SERVER_URL, transport: 'streamable-http', authMode: 'oauth', headerNames: [],
+        presetId: 'bugsnag', toolAccessMode: 'review', discoveredTools,
+        allowedTools: ['bugsnag_list_errors', 'bugsnag_get_error'],
+        toolPolicies: { bugsnag_list_errors: { effect: 'read' }, bugsnag_get_error: { effect: 'read' } },
+      },
+    } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+    await fixture.store.putAgentConnectionBinding({
+      agentId: 'agent_support', connectionAccountId: account.id, providerId: 'bugsnag', allowedCapabilities: [], enabled: true,
+    });
+    await fixture.settings.setSetting(mcpOAuthSettingKeys(connectionAccountOAuthRef(account.id))[2], JSON.stringify({
+      serverUrl: BUGSNAG_MCP_SERVER_URL, authorizationServerUrl: 'https://auth.example.com',
+      metadata: { issuer: 'https://auth.example.com', authorization_endpoint: 'https://auth.example.com/authorize',
+        token_endpoint: 'https://auth.example.com/token', response_types_supported: ['code'] },
+      resource: BUGSNAG_MCP_SERVER_URL, clientInformation: { client_id: 'synthetic-client' },
+      tokens: { access_token: 'synthetic-bugsnag-token', token_type: 'Bearer', expires_in: 3_600 },
+      obtainedAt: Date.now(),
+    }));
+    schemas.bugsnag_get_error = { type: 'object', properties: { error_id: { type: 'string' }, include_events: { type: 'boolean' } } };
+    const refreshed = await fixture.app.request(`http://localhost/admin/api/agents/agent_support/connections/${account.id}/mcp/refresh`, {
+      method: 'POST', headers: auth(), body: JSON.stringify({ expectedRevision: account.revision }),
+    });
+    assert.equal(refreshed.status, 200, await refreshed.clone().text());
+    const body = await refreshed.json() as Record<string, any>;
+    assert.equal(body.notice,
+      'Refreshing BugSnag removed bugsnag_get_error from the tools the Agent may use: Chickpea\'s review doesn\'t accept bugsnag_get_error\'s inputs now.');
+    assert.deepEqual(body.account.policy.allowedTools, ['bugsnag_list_errors']);
+    assert.deepEqual(body.account.policy.toolPolicies, { bugsnag_list_errors: { effect: 'read' } });
   } finally { fixture.store.close(); fixture.settings.close(); }
 });
 

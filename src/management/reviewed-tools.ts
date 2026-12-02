@@ -10,7 +10,9 @@ import {
   approvedMetaAdsAccountIds,
   compileMetaAdsToolAccess,
   isMetaAdsMcpConnection,
+  isMetaAdsView,
   isReviewedMetaAdsTool,
+  META_ADS_VIEWS,
   metaAdsOfferedTools,
   metaAdsToolEffect,
   metaAdsToolGrantable,
@@ -135,7 +137,9 @@ export function reviewedGrantAfterListing(
   policy: ConnectionAccountMcpPolicy,
   discoveredTools: McpConnectionToolInfo[],
 ): Pick<ConnectionAccountMcpPolicy, 'allowedTools' | 'toolPolicies'> & { removed: Array<{ name: string; reason: BlockedToolReason }> } {
-  const allowedTools = allowedToolsAfterMcpDiscovery(policy, discoveredTools);
+  const kept = [...new Set(allowedToolsAfterMcpDiscovery(policy, discoveredTools))];
+  // A name Meta lists twice has no grant its review admits, so it goes like any other tool the review refuses.
+  const allowedTools = isMetaAdsMcpConnection(policy) ? kept.filter((name) => metaAdsToolGrantable(discoveredTools, name)) : kept;
   const offered = new Set(listedTools({ ...policy, discoveredTools }).map(({ name }) => name));
   const removed = policy.allowedTools.filter((name) => !allowedTools.includes(name))
     .map((name) => ({ name, reason: offered.has(name) ? 'incompatible' as const : 'not_listed' as const }));
@@ -272,8 +276,9 @@ function metaAdsGrant(
 }
 
 function removalReasons(label: string, removed: ReadonlyArray<{ name: string; reason: BlockedToolReason }>): string {
-  return removed.map(({ name, reason }) => reason === 'not_listed'
-    ? `${label} doesn't list ${name} now`
-    : `Chickpea's review doesn't accept ${name}'s inputs now`).join('; ');
+  // Meta never lists a view: it goes when Meta stops listing the tool it reads.
+  return removed.map(({ name, reason }) => reason !== 'not_listed' ? `Chickpea's review doesn't accept ${name}'s inputs now`
+    : isMetaAdsView(name) ? `${label} doesn't list ${META_ADS_VIEWS[name].source}, which ${name} reads, now`
+      : `${label} doesn't list ${name} now`).join('; ');
 }
 

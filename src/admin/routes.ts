@@ -76,7 +76,7 @@ import {
   type ManagementMcpConnection,
 } from '../management/agent-connections.ts';
 import type { SavedKeyCheckResult } from '../management/saved-key-check.ts';
-import { AgentWriteRuleError } from '../management/types.ts';
+import { AgentWriteRuleError, ManagementError } from '../management/types.ts';
 import { mcpClientsPayload } from '../management/mcp-client-config.ts';
 import { checkMcpListing, withListing } from '../management/mcp-listing.ts';
 import { channelLabelKey, createUsageAdminApi } from './usage-api.ts';
@@ -10074,22 +10074,28 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         entry: { account: { ...account, policy: account.policy }, binding },
         change: { refresh: true },
         now: Date.now(),
-        list: (grantedTools) => listManagedMcpTools({
-          agentId,
-          connectionId: account.id,
-          grantedTools,
-          actor: { workspaceId: account.workspaceId, actorMembershipId: principal.membershipId },
-          config: store(c),
-          identity: identity(c),
-          settings: settings(c),
-          ...(c.env ? { env: c.env as PlatformEnv } : {}),
-          ...(options.mcpGuardedFetch ? { createGuardedFetch: options.mcpGuardedFetch } : {}),
-        }),
+        list: async (grantedTools) => {
+          const listed = await listManagedMcpTools({
+            agentId,
+            connectionId: account.id,
+            grantedTools,
+            actor: { workspaceId: account.workspaceId, actorMembershipId: principal.membershipId },
+            config: store(c),
+            identity: identity(c),
+            settings: settings(c),
+            ...(c.env ? { env: c.env as PlatformEnv } : {}),
+            ...(options.mcpGuardedFetch ? { createGuardedFetch: options.mcpGuardedFetch } : {}),
+          });
+          // Admin shows the reason alone; the next step in `message` is written for the plugin's model.
+          return listed.ok || !listed.summary ? listed : { ok: false, message: listed.summary };
+        },
       });
       const updated = await store(c).putConnectionAccount({ ...account, policy }, account.revision);
       return c.json({ account: toConnectionAccountView(updated), ...(note ? { notice: note } : {}) });
     } catch (error) {
-      if (error instanceof AgentWriteRuleError) return c.json({ error: 'tools_not_refreshed', message: error.message }, 400);
+      if (error instanceof AgentWriteRuleError || error instanceof ManagementError) {
+        return c.json({ error: 'tools_not_refreshed', message: error.message }, 400);
+      }
       if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
       if (error instanceof UnknownAgentError) return c.json({ error: 'not_found' }, 404);
       if (error instanceof ConnectionAccountRevisionConflictError) return c.json({ error: 'revision_conflict', message: 'This connection changed. Reload it before refreshing its tools.' }, 409);

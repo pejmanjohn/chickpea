@@ -63,7 +63,10 @@ export interface McpToolStates {
   ready: boolean;
   /**
    * Granted tools the Agent calls now. A granted tool past what an
-   * incomplete listing read counts here: the server may still list it.
+   * incomplete listing read counts here: the server may still list it. A
+   * Meta write granted on a Reporting sign-in would count here too, though
+   * the runtime refuses it; no writer leaves that grant (a reconnect to
+   * Reporting drops granted writes).
    */
   callable: string[];
   blocked: Array<{ name: string; reason: BlockedToolReason }>;

@@ -90,3 +90,23 @@ test('every BugSnag tool is Admin\'s, refused by name before any listing', async
   assert.equal(await refusal(reviewedToolsPolicy({ entry: bugsnag, change: { addTools: ['bugsnag_list_errors'] }, now: NOW, list: never })),
     'Chickpea\'s review chooses BugSnag\'s tools on the Agent\'s page in Admin, so update_connection doesn\'t add or list them.');
 });
+
+// Defect caught: a tool Meta listed twice was granted twice, and the runtime then withheld it with nothing said.
+test('a refresh drops a granted tool Meta lists twice and names it; a removed view names the tool it reads', async () => {
+  const stored = entry();
+  const twice = async (): Promise<ManagedMcpListing> => ({ ok: true, listing: {
+    tools: [...READS, 'ads_get_ad_entities', ACTIVITY].map((name) => metaDiscoveredTool(name)), total: 5,
+  } });
+  const { policy, note } = await reviewedToolsPolicy({ entry: stored, change: { refresh: true }, now: NOW, list: twice });
+  assert.deepEqual(policy.allowedTools, ['ads_get_ad_accounts', 'ads_get_opportunity_score']);
+  assert.match(note!, /removed ads_get_ad_entities .*: Chickpea's review doesn't accept ads_get_ad_entities's inputs now\.$/);
+
+  const view = 'chickpea_ads_budget_history';
+  const discoveredTools = [...READS, ACTIVITY].map((name) => metaDiscoveredTool(name));
+  const withView = entry(compileMetaAdsToolAccess({ discoveredTools, requestedTools: [...READS, view], approvedAccountIds: ACCOUNTS }));
+  const sourceGone = async (): Promise<ManagedMcpListing> => ({ ok: true, listing: { tools: READS.map((name) => metaDiscoveredTool(name)), total: 3 } });
+  const removed = await reviewedToolsPolicy({ entry: withView, change: { refresh: true }, now: NOW, list: sourceGone });
+  assert.deepEqual(removed.policy.allowedTools, READS);
+  assert.equal(removed.note,
+    `Refreshing Meta Ads removed ${view} from the tools the Agent may use: Meta Ads doesn't list ${ACTIVITY}, which ${view} reads, now.`);
+});

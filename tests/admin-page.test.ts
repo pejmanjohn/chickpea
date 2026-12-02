@@ -20593,9 +20593,15 @@ test('Refresh tools on a reviewed picker says what it removes, asks first, and l
       policy: {
         kind: 'mcp', url: 'https://mcp.facebook.com/ads', transport: 'streamable-http',
         authMode: 'oauth', headerNames: [], presetId: 'meta-ads', toolAccessMode: 'review',
-        discoveredTools: [{ name: 'ads_get_ad_entities', description: 'Synthetic provider description.', available: true, effect: 'read' }],
-        allowedTools: ['ads_get_ad_entities'],
-        toolPolicies: { ads_get_ad_entities: { effect: 'read', argumentConstraints: { ad_account_id: ['123'] } } },
+        discoveredTools: [
+          { name: 'ads_get_ad_entities', description: 'Synthetic provider description.', available: true, effect: 'read' },
+          { name: 'ads_get_field_context', description: 'Synthetic provider description.', available: true, effect: 'read' },
+        ],
+        allowedTools: ['ads_get_ad_entities', 'ads_get_field_context'],
+        toolPolicies: {
+          ads_get_ad_entities: { effect: 'read', argumentConstraints: { ad_account_id: ['123'] } },
+          ads_get_field_context: { effect: 'read', argumentConstraints: { $meta_ads_approved_account_id: ['123'] } },
+        },
       },
     })] },
     connectionToolsRefreshFetch: async () => jsonResponse({
@@ -20618,11 +20624,17 @@ test('Refresh tools on a reviewed picker says what it removes, asks first, and l
   click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-refresh-keep' }) });
   assert.doesNotMatch(harness.app.innerHTML, /This lists Meta Ads/);
   assert.deepEqual(harness.connectionToolsRefreshes, [], 'nothing is listed until the person confirms');
+  // Unsaved choices: a tool unchecked and accounts typed before the refresh.
+  harness.listeners.change!({ target: checkboxTarget({ 'data-action': 'custom-mcp-tool', 'data-tool': 'ads_get_field_context' }, false) });
+  harness.listeners.input!({ target: inputTarget({ 'data-action': 'meta-ads-account-ids' }, '123, 456') });
   click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-refresh' }) });
   click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-refresh-confirm' }) });
   await flushAsync();
   assert.deepEqual(harness.connectionToolsRefreshes, [{ connectionId: 'connection_meta', body: { expectedRevision: 4 } }]);
   assert.match(harness.app.innerHTML, /Refreshing Meta Ads removed ads_get_ad_entities/);
+  assert.match(harness.app.innerHTML, /data-tool="ads_get_ad_entities" checked/);
+  assert.doesNotMatch(harness.app.innerHTML, /data-tool="ads_get_field_context" checked/, 'an unsaved uncheck survives the refresh');
+  assert.match(harness.app.innerHTML, /id="meta-ads-account-ids"[^>]*value="123, 456"/, 'typed accounts survive the refresh');
 });
 
 test('a custom MCP picker has no Refresh tools button', async () => {

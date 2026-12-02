@@ -5709,6 +5709,10 @@ export class WorkspaceManagementService {
     writes: AgentConnectionWrite[],
   ): Promise<{ writes: AgentConnectionWrite[]; note?: string }> {
     const { account } = entry;
+    // The plugin's door is Meta Ads only (B4, R3); Admin's Refresh tools calls the review itself.
+    if (account.policy.kind !== 'mcp' || !isMetaAdsMcpConnection(account.policy)) {
+      throw new AgentWriteRuleError(`${account.label}'s tools are chosen, and listed again, on the Agent's page in Admin.`);
+    }
     if (writes.some((write) => write.kind !== 'create' && write.entry.account.id === account.id)) {
       throw new AgentWriteRuleError(`${account.label}'s tools change through its review in a change of their own.`);
     }

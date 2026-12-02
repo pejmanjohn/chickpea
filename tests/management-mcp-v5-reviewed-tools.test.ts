@@ -21,6 +21,7 @@ import { canonicalJson } from '../src/management/contracts.ts';
 import { listManagedMcpTools, testManagedConnection } from '../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { FROZEN_MCP_SURFACE, type McpSurface } from '../src/management/mcp-v5/surface.ts';
+import { reviewedToolsView } from '../src/management/reviewed-tools.ts';
 import type { ManagementSetupPublicStatus } from '../src/management/types.ts';
 import { createFixtureAgent, createManagementAdapterFixture, FIXTURE_NOW, ownerMcpContext } from './helpers/management-adapter-fixture.ts';
 import { META_LIVE_NAMES, metaDiscoveredTool, metaToolSchema } from './helpers/meta-ads-live-tools.ts';
@@ -67,6 +68,8 @@ function fakeMeta() {
     schemas: {} as Record<string, ReturnType<typeof metaToolSchema>>,
     listings: 0,
     calls: [] as Array<{ name: string; arguments: Record<string, unknown> }>,
+    /** Runs while Meta answers tools/list, before the answer. */
+    whileListing: undefined as (() => Promise<void>) | undefined,
   };
   const respond = async (request: Request): Promise<Response> => {
     if (new URL(request.url).origin !== 'https://mcp.facebook.com') return new Response('not found', { status: 404 });
@@ -80,6 +83,7 @@ function fakeMeta() {
     }
     if (rpc.method === 'tools/list') {
       meta.listings += 1;
+      await meta.whileListing?.();
       return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { tools: meta.tools.map((name) => ({
         name, inputSchema: meta.schemas[name] ?? metaToolSchema(name),
       })) } });
@@ -269,7 +273,9 @@ test('addTools lists Meta again and adds the activity reader, keeping every gran
   const slack = (await h.f.service.inspectWorkspace(ownerMcpContext(h.f))).agents.find(({ id }) => id === AGENT)!
     .connectionStatus.find(({ kind }) => kind === 'mcp')!;
   assert.deepEqual(slack.unavailableTools?.find(({ name }) => name === VIEW), { name: VIEW, reason: 'admin_only' });
-  assert.equal(reviewed.nextStep, undefined, 'the listing is fresh');
+  // get_agent reads the wall clock and the fixture's clock stored the listing, so freshness is read at the fixture's.
+  const [binding] = await h.f.config.listAgentConnectionBindings(AGENT);
+  assert.equal(reviewedToolsView(await h.stored(), binding!, FIXTURE_NOW)?.nextStep, undefined, 'the listing is fresh');
 
   // A second addTools on a fresh listing lists nothing: the view is already listed by its source.
   structured(await h.update({ addTools: [VIEW] }));
@@ -367,6 +373,9 @@ test('addTools refuses and writes nothing when listing again would remove a gran
   const unchanged = await h.stored();
   assert.equal(unchanged.revision, before.revision, 'nothing was written');
   assert.equal(h.meta.listings, 1);
+  // Sent together, the refresh doesn't make room for the add: the call refuses the same way.
+  assert.equal(errorOf(await h.update({ refreshTools: true, addTools: [ACTIVITY] }), 'invalid_input').message, refused.message);
+  assert.equal((await h.stored()).revision, before.revision);
 
   const refreshed = structured(await h.update({ refreshTools: true }));
   assert.equal(refreshed.summary, 'Listed the server\'s tools again.');
@@ -469,4 +478,42 @@ test('check_agent on a custom row at Meta\'s URL counts a granted view as listed
   assert.equal(custom.availableTools, undefined);
   assert.equal(custom.blockedTools, undefined);
   assert.deepEqual((await h.row()).reviewedTools.allowedTools, [VIEW, 'ads_get_ad_entities']);
+});
+
+// Defect caught: a grant written over a connection that changed while Meta was listed.
+test('a Meta connection that changes while Meta is listed keeps what it has: the grant and the listing are not written', async (t) => {
+  const h = await harness(t, 'fence');
+  h.meta.whileListing = async () => {
+    h.meta.whileListing = undefined;
+    const account = await h.stored();
+    await h.f.config.putConnectionAccount({ ...account, label: 'Meta Ads' }, account.revision);
+  };
+  const result = await h.update({ addTools: [ACTIVITY] });
+  assert.equal(result.isError, true, JSON.stringify(result));
+  const after = policyOf(await h.stored());
+  assert.ok(!after.allowedTools.includes(ACTIVITY), 'nothing was granted');
+  assert.equal(after.toolsListed, undefined, 'the listing was not stored');
+});
+
+// Defect caught (security review L2): only the plugin's layer kept a reviewed refresh to Meta Ads; the service took it for BugSnag.
+test('the service refuses a reviewed change on a connector other than Meta Ads, whatever builds the operation', async (t) => {
+  const h = await harness(t, 'service-lock', {
+    presetId: 'bugsnag', stored: [{ name: 'bugsnag_list_errors', readOnlyHint: true }], granted: [],
+    policy: { url: BUGSNAG_MCP_SERVER_URL, allowedTools: ['bugsnag_list_errors'], toolPolicies: { bugsnag_list_errors: { effect: 'read' } } },
+  });
+  const context = ownerMcpContext(h.f);
+  const agent = (await h.f.service.inspectWorkspace(context)).agents.find(({ id }) => id === AGENT)!;
+  const before = await h.stored();
+  const applied = await h.f.service.applyWorkspaceChanges({
+    context, idempotencyKey: 'service-lock',
+    operations: [{
+      itemId: 'refresh', kind: 'update_agent', agentId: AGENT, expectedRevision: agent.revision,
+      patch: { mcpServers: agent.mcpServers }, reviewedTools: { connectionId: agent.mcpServers[0]!.id, refresh: true },
+    }],
+  });
+  const outcome = 'outcomes' in applied ? applied.outcomes[0] : undefined;
+  assert.equal(outcome?.disposition, 'failed', JSON.stringify(applied));
+  assert.equal(outcome?.warning, 'BugSnag\'s tools are chosen, and listed again, on the Agent\'s page in Admin.');
+  assert.equal(h.meta.listings, 0);
+  assert.equal((await h.stored()).revision, before.revision);
 });
