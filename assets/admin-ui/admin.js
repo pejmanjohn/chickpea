@@ -9287,7 +9287,7 @@
     return useful ? useful.charAt(0).toUpperCase() + useful.slice(1) : "Available action";
   }
 
-  function connectionAccountCapabilityItems(account) {
+  function connectionAccountCapabilityItems(account, toolAccess) {
     var policy = account && account.policy || {};
     if (policy.kind === "managed") {
       var descriptor = managedConnectorDescriptorByToolkit(policy.toolkit);
@@ -9307,7 +9307,9 @@
       var discovered = policy.discoveredTools || [];
       return (policy.allowedTools || []).map(function (name) {
         var tool = discovered.find(function (candidate) { return candidate.name === name; });
-        return { id: name, label: tool && tool.description || humanizeCapabilityId(name), lane: null };
+        // A Meta view is never discovered; the server's access list holds its title.
+        var offered = !tool && (toolAccess || []).find(function (candidate) { return candidate.name === name; });
+        return { id: name, label: tool && tool.description || offered && offered.title || humanizeCapabilityId(name), lane: null };
       });
     }
     return (policy.allowedMethods || []).map(function (method) {
@@ -9321,14 +9323,14 @@
     });
   }
 
-  function connectionAccountCapabilitiesHtml(account, capabilityOverride) {
+  function connectionAccountCapabilitiesHtml(account, capabilityOverride, toolAccess) {
     var capabilityAccount = account;
     if (account.policy && account.policy.kind === "managed" && Array.isArray(capabilityOverride)) {
       capabilityAccount = Object.assign({}, account, {
         policy: Object.assign({}, account.policy, { allowedCapabilities: capabilityOverride.slice() })
       });
     }
-    var items = connectionAccountCapabilityItems(capabilityAccount);
+    var items = connectionAccountCapabilityItems(capabilityAccount, toolAccess);
     if (!items.length) return '<span class="connection-capability-placeholder" aria-hidden="true"></span>';
     var name = connectionAccountDisplayName(account);
     var rows = items.map(function (item) {
@@ -9914,7 +9916,7 @@
       '<span class="connection-account-copy"><span class="connection-account-name">' + esc(displayName) + '</span>' +
       '<span class="connection-account-identity">' + (identity ? esc(identity) + ' &middot; ' : '') + owner + (pagesSummary ? ' &middot; ' + esc(pagesSummary) : '') + '</span>' +
       connectionAccountNoteHtml(account) + '</span>' +
-      status + connectionAccountCapabilitiesHtml(account, entry.binding ? entry.binding.allowedCapabilities : null) + action + menu +
+      status + connectionAccountCapabilitiesHtml(account, entry.binding ? entry.binding.allowedCapabilities : null, entry.mcpToolAccess) + action + menu +
       (customMcpEditor ? '<div class="connection-row-editor">' + customMcpEditor + '</div>' : '') +
       (resourceEditor ? '<div class="connection-row-editor">' + resourceEditor + '</div>' : '') +
       (keyEditor ? '<div class="connection-row-editor">' + keyEditor + '</div>' : '') + '</div>';

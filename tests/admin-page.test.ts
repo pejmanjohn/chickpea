@@ -20265,6 +20265,44 @@ test("Meta tool review offers the server's budget history view beside the activi
   });
 });
 
+test("an Agent's Meta capability summary names a granted Budget history by its title", async () => {
+  const activityLog = 'ads_account_get_activity_logs';
+  const budgetView = 'chickpea_ads_budget_history';
+  const read = { effect: 'read', argumentConstraints: { ad_account_id: ['1234567890'] } };
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    connectionAccounts: { attached: [{
+      ...ownedConnection({
+        id: 'connection_meta', workspaceId: 'T_DESIGN', revision: 5,
+        ownerKind: 'member', providerId: 'meta-ads', label: 'Meta Ads',
+        lifecycle: 'ready', credentialConfigured: true,
+        policy: {
+          kind: 'mcp', url: 'https://mcp.facebook.com/ads', transport: 'streamable-http',
+          authMode: 'oauth', headerNames: [], presetId: 'meta-ads', toolAccessMode: 'review',
+          discoveredTools: [{ name: activityLog, description: 'Synthetic provider description.' }],
+          allowedTools: [activityLog, budgetView],
+          toolPolicies: { [activityLog]: read, [budgetView]: read },
+        },
+      }),
+      // Meta never lists the view, so only the server's access list holds its title.
+      mcpToolAccess: [
+        { name: activityLog, available: true, effect: 'read' },
+        { name: budgetView, title: 'Budget history', available: true, effect: 'read' },
+      ],
+    }] },
+  });
+  await flushAsync();
+  const { click } = harness.listeners;
+  assert.ok(click);
+  click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': 'agent_conn' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+  await flushAsync();
+  const html = harness.app.innerHTML;
+  assert.match(html, /Meta Ads capabilities[\s\S]*?<li><span class="connection-capability-description">Synthetic provider description\.<\/span><\/li><li><span class="connection-capability-description">Budget history<\/span><\/li>/);
+  assert.doesNotMatch(html, /Chickpea ads budget history/i);
+});
+
 test('background connection refresh keeps a same-Agent tool editor visible and in place', async () => {
   let resolveRefresh!: (response: FakeResponse) => void;
   const reports = ownedConnection({
