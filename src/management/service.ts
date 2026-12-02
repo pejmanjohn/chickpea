@@ -9481,6 +9481,10 @@ function requireOfferedTools(
   if (listing?.more) {
     throw new AgentWriteRuleError(`${label} lists more tools than Chickpea reads at once, and ${missing.join(', ')} ${missing.length === 1 ? 'isn\'t' : 'aren\'t'} among the ${listing.total} it read. Check the ${missing.length === 1 ? 'name' : 'names'} against ${label}'s docs.`);
   }
+  // A listing read to its end counted more tools than it names, so the names it has aren't all of them.
+  if (listing && listing.total > offered.length) {
+    throw new AgentWriteRuleError(`${label} does not offer ${missing.join(', ')}: Chickpea read all ${listing.total} of its tools. Check the ${missing.length === 1 ? 'name' : 'names'} against ${label}'s docs.`);
+  }
   throw new AgentWriteRuleError(offered.length > 0
     ? `${label} does not offer ${missing.join(', ')}. Its tools are: ${offered.join(', ')}.`
     : `${label} does not offer ${missing.join(', ')}. It offers no tools.`);

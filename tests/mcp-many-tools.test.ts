@@ -104,6 +104,17 @@ test('the extra pages stop at their deadline: what was read is kept, a slow page
   assert.ok(!result.tools.some(({ name }) => name === TOOL_80));
 });
 
+// Defect caught: the deadline helper swallowing a refused request, so a listing made past a changed account is stored.
+test('a request refused on an extra page fails the listing; the deadline does not turn it into a short list', async () => {
+  const server = recordedServer();
+  const refused = new Error('the account changed');
+  await assert.rejects(discoverMcpTools({
+    ...base, findTools: [TOOL_80],
+    authorizeRequest: async () => { if (server.pages.length >= 3) throw refused; },
+  }, undefined, server.createGuardedFetch), (error) => error === refused || (error as Error).cause === refused || /account changed/.test(String((error as Error).message)));
+  assert.deepEqual(server.pages, [undefined, '25', '50'], 'the fourth page was never sent');
+});
+
 // Defect caught: a search sent to the server, or one that stopped at the 64 Chickpea keeps.
 test('a tool search reads every page, matches in Chickpea, and sends the server none of its words', async () => {
   const server = recordedServer();
@@ -199,8 +210,13 @@ type ToolResult = {
 };
 
 /** The management MCP on next and frozen, with the service's real listing, test and open-server discovery. */
-async function surfaceHarness(t: TestContext, suffix: string, policy: Partial<ConnectionAccountMcpPolicy> = {}) {
-  const server = recordedServer();
+async function surfaceHarness(
+  t: TestContext,
+  suffix: string,
+  policy: Partial<ConnectionAccountMcpPolicy> = {},
+  serverOptions: ManyToolsOptions = {},
+) {
+  const server = recordedServer(serverOptions);
   const f = await createManagementAdapterFixture(`many-surface-${suffix}`, ({ config, settings }) => ({
     settings,
     testConnection: (input) => testManagedConnection({
@@ -283,13 +299,23 @@ test('update_connection addTools names tool 80: Chickpea reads on to find it, sa
   assert.deepEqual(refreshed.policy.kind === 'mcp' && refreshed.policy.allowedTools, [manyToolName(3), TOOL_80]);
 });
 
-test('a grant naming a tool the server lacks says Chickpea read only part of a long list, and saves nothing', async (t) => {
-  const { stored, update } = await surfaceHarness(t, 'refused');
-  const before = await stored();
-  const refused = await update({ addTools: ['many_999'] });
+// Defect caught: a refusal that names 64 tools as all a server has, or says "does not offer" of a list read in part.
+test('a grant naming a tool the server lacks is refused with nothing saved, and says how much of the list Chickpea read', async (t) => {
+  const whole = await surfaceHarness(t, 'refused');
+  const before = await whole.stored();
+  const refused = await whole.update({ addTools: ['many_999'] });
   assert.equal(refused.isError, true, JSON.stringify(refused));
-  assert.match(refused.structuredContent?.error?.message, /^Nothing changed|many_999/);
-  assert.equal((await stored()).revision, before.revision);
+  assert.deepEqual(whole.server.pages, [undefined, '25', '50', '75'], 'it read the whole server');
+  assert.match(refused.structuredContent?.error?.message, /Many does not offer many_999: Chickpea read all 100 of its tools\. Check the name against Many's docs\./);
+  assert.equal((await whole.stored()).revision, before.revision);
+
+  const part = await surfaceHarness(t, 'refused-bound', {}, { count: 250, pageSize: 10 });
+  const stopped = await part.update({ addTools: ['many_999'] });
+  assert.equal(stopped.isError, true, JSON.stringify(stopped));
+  assert.equal(part.server.pages.length, 20, 'it stopped at the page bound');
+  assert.match(stopped.structuredContent?.error?.message, /Many lists more tools than Chickpea reads at once, and many_999 isn't among the 200 it read\. Check the name against Many's docs\./);
+  assert.doesNotMatch(stopped.structuredContent?.error?.message, /does not offer/);
+  assert.equal((await part.stored()).revision, before.revision);
 });
 
 test('test_connection with toolSearch matches in Chickpea, sends the server none of its words, and writes nothing', async (t) => {
