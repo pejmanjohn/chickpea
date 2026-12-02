@@ -112,6 +112,21 @@ test('a schedule that runs several times a day posts each slot at the top level,
     'another slot posts at the top level, even with an unchanged change key');
 });
 
+test('a run now before the day\'s scheduled run posts at the top level, and so does the scheduled run', async () => {
+  const h = await harness();
+  h.at(MORNING - HOUR);
+  const trial = await h.run('run_now');
+  await h.deliver(trial, 'Daily brief, a trial', 'k1');
+  await h.settle(trial, 'succeeded');
+
+  h.at(MORNING);
+  const scheduled = await h.run();
+  assert.equal((await h.prepare(scheduled)).instruction, undefined, 'its prompt is the one it always had');
+  await h.deliver(scheduled, 'Daily brief', 'k1');
+  assert.deepEqual(h.slack.posts().map((post) => post.thread_ts), [undefined, undefined],
+    'the scheduled brief is not hidden under the trial, as before');
+});
+
 test('a post made under an Agent\'s name that reached Slack becomes the day\'s post, and the next run replies under it', async () => {
   const h = await harness();
   const first = await h.run();
