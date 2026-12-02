@@ -3693,14 +3693,20 @@ export class CfBoardStore implements BoardStore {
   }
 
   private async execute(request: BoardExecuteRequest): Promise<BoardExecuteResponse> {
-    return rpcVia(this.stub, 'boardExecute', (stub) => withStoreFallback(
-      'boardExecute',
-      () => stub.boardExecute(request),
-      async (reason) => {
-        if (reason === 'method_missing') throw new BoardStoreUpdatingError();
-        throw new StateStoreDisconnectedError(reason);
-      },
-    ), request.kind);
+    try {
+      return await rpcVia(this.stub, 'boardExecute', (stub) => withStoreFallback(
+        'boardExecute',
+        () => stub.boardExecute(request),
+        async (reason) => {
+          if (reason === 'method_missing') throw new BoardStoreUpdatingError();
+          throw new StateStoreDisconnectedError(reason);
+        },
+      ), request.kind);
+    } catch (error) {
+      // A store on older board code ran nothing for a kind it does not know.
+      if (error instanceof BoardError && error.code === 'board_unknown_operation') throw new BoardStoreUpdatingError();
+      throw error;
+    }
   }
 }
 

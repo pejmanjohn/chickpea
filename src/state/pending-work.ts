@@ -73,13 +73,15 @@ export async function cancelStatePendingWork(
   readonly agentsUnaddressable: number;
   readonly occurrences: readonly CancelledOccurrence[];
 }> {
+  // First: a board that fails to load stops the restore before any turn
+  // loses the Flue submission it would abort.
+  const boardPosts = (await stores.board()).cancelPendingOutbox(at);
   const turns = stores.turnJobs.cancelPendingWork();
   // Skipped exactly as a refused installation's occurrences are: the host
   // cancels only while it keeps the installation suspended, and a member's
   // run history reads the same as for any refusal.
   const routines = stores.routines.cancelPendingWork(at, REFUSED_SKIP);
   const managementReceipts = stores.management.cancelPendingReceipts(at);
-  const boardPosts = (await stores.board()).cancelPendingOutbox(at);
   if (turns.unreadable > 0) {
     console.warn('[chickpea] a cancelled turn\'s dispatch could not be read to stop it; its installation\'s admission refuses its model calls');
   }

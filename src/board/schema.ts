@@ -80,6 +80,8 @@ export const BOARD_SCHEMA: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_board_events_org_seq
     ON board_events (organization_id, seq ASC)`,
+  `CREATE INDEX IF NOT EXISTS idx_board_events_created_at
+    ON board_events (created_at)`,
   `CREATE TABLE IF NOT EXISTS board_outbox (
     id TEXT PRIMARY KEY,
     organization_id TEXT NOT NULL,

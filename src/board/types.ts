@@ -298,6 +298,8 @@ export interface BoardTaskPage {
 
 export interface ListBoardEventsInput {
   readonly organizationId: string;
+  /** Required: a caller names exactly the scopes it may see. */
+  readonly scopes: readonly BoardScopeFilter[];
   readonly taskId?: BoardTaskId;
   readonly afterSeq?: number;
   readonly limit?: number;

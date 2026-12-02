@@ -14,7 +14,9 @@ export type BoardErrorCode =
   | 'board_idempotency_conflict'
   | 'board_question_mismatch'
   | 'board_outbox_not_found'
-  | 'board_state_error';
+  | 'board_state_error'
+  /** The store runs code that predates the request's kind; the proxy reports it as updating. */
+  | 'board_unknown_operation';
 
 export class BoardError extends Error {
   constructor(

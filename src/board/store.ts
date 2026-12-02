@@ -81,6 +81,7 @@ const VISIBILITIES: readonly BoardSourceVisibility[] = ['public', 'private', 'un
 const MODES: readonly BoardTaskMode[] = ['live', 'practice'];
 const SYSTEM_ACTOR: BoardActor = { kind: 'system', label: 'Work board' };
 const ASK_FAILED_TEXT = 'Slack could not deliver the question, so the task is back with its holder.';
+const ASK_CANCELLED_TEXT = 'The question was never posted to Slack, so the task is back with its holder.';
 
 export interface BoardStoreOptions {
   /** Days of inactivity before a task's bodies are purged; the run-body rule's 30 by default. */
@@ -95,6 +96,7 @@ interface MutationStep {
   readonly data?: Record<string, unknown>;
   readonly event: BoardEventType;
   readonly summary: string;
+  readonly detail?: Record<string, unknown>;
   /** The task's Slack card shows the state change. */
   readonly card: boolean;
   readonly outbox?: { readonly kind: BoardOutboxKind; readonly key: string; readonly payload: Record<string, unknown> };
@@ -155,6 +157,10 @@ export class BoardStoreLogic {
         return { kind: 'count', count: this.cancelPendingOutbox(request.at) };
       case 'purge_expired_bodies':
         return { kind: 'purge', result: this.purgeExpiredBodies(request.at, request.retentionDays) };
+      default:
+        throw new BoardError('board_unknown_operation', 'The work board does not know that operation yet.', {
+          kind: String((request as { kind?: unknown }).kind),
+        });
     }
   }
 
@@ -168,19 +174,15 @@ export class BoardStoreLogic {
   listTasks(input: ListBoardTasksInput): BoardTaskPage {
     requireId(input.organizationId, 'organizationId');
     requireTime(input.at);
-    if (!Array.isArray(input.scopes) || input.scopes.length === 0 || input.scopes.length > MAX_SCOPES) {
-      throw invalid(`List names 1 to ${MAX_SCOPES} scopes.`);
-    }
     const limit = boundedLimit(input.limit, TASKS_DEFAULT_LIMIT, TASKS_MAX_LIMIT);
-    const where: string[] = ['organization_id = ?'];
-    const params: SqlParam[] = [input.organizationId];
-    where.push(`(${input.scopes.map((scope) => scopeClause(scope, params)).join(' OR ')})`);
+    const where: string[] = ['organization_id = ?', SCOPE_MATCH_SQL];
+    const params: SqlParam[] = [input.organizationId, scopesParam(input.scopes)];
     if (input.states !== undefined) {
       if (!Array.isArray(input.states) || input.states.length === 0 || input.states.some((state) => !STATES.includes(state))) {
         throw invalid('States are open, claimed, needs_input, done, cancelled or failed.');
       }
-      where.push(`${EFFECTIVE_STATE_SQL} IN (${input.states.map(() => '?').join(', ')})`);
-      params.push(input.at, input.at, ...input.states);
+      where.push(`${EFFECTIVE_STATE_SQL} IN (SELECT value FROM json_each(?))`);
+      params.push(input.at, input.at, JSON.stringify(input.states));
     }
     if (input.cursor !== undefined) {
       const cursor = parseCursor(input.cursor);
@@ -218,7 +220,7 @@ export class BoardStoreLogic {
     requireId(input.organizationId, 'organizationId');
     const afterSeq = input.afterSeq ?? 0;
     if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw invalid('afterSeq is a sequence number.');
-    const params: SqlParam[] = [input.organizationId, afterSeq];
+    const params: SqlParam[] = [input.organizationId, afterSeq, scopesParam(input.scopes)];
     let taskClause = '';
     if (input.taskId !== undefined) {
       requireId(input.taskId, 'taskId');
@@ -226,7 +228,7 @@ export class BoardStoreLogic {
       params.push(input.taskId);
     }
     const rows = this.db.all(
-      `SELECT * FROM board_events WHERE organization_id = ? AND seq > ?${taskClause} ORDER BY seq ASC LIMIT ?`,
+      `SELECT * FROM board_events WHERE organization_id = ? AND seq > ? AND ${SCOPE_MATCH_SQL}${taskClause} ORDER BY seq ASC LIMIT ?`,
       ...params,
       boundedLimit(input.limit, EVENTS_DEFAULT_LIMIT, EVENTS_MAX_LIMIT),
     );
@@ -242,17 +244,14 @@ export class BoardStoreLogic {
 
   createTask(input: CreateBoardTaskInput): BoardMutationResult {
     const fields = validateCreate(input);
+    const idempotencyKey = callerKey(input.actor, input.idempotencyKey);
     return this.db.transaction(() => {
       const existing = this.db.get(
         'SELECT * FROM board_tasks WHERE organization_id = ? AND idempotency_key = ?',
         input.organizationId,
-        input.idempotencyKey,
+        idempotencyKey,
       );
-      if (existing) {
-        const task = taskFromRow(existing);
-        if (!sameActor(task.createdBy, input.actor)) throw idempotencyConflict();
-        return { task: this.views([task], input.at)[0]!, replayed: true };
-      }
+      if (existing) return { task: this.views([taskFromRow(existing)], input.at)[0]!, replayed: true };
       const missing = this.missingTasks(input.organizationId, fields.dependsOn);
       if (missing.length > 0) {
         throw new BoardError('board_dependency_invalid', 'A dependency is not a task in this organization.', {
@@ -283,7 +282,7 @@ export class BoardStoreLogic {
         assigneeId(fields.assignee),
         JSON.stringify(fields.dependsOn),
         input.slackBinding ? JSON.stringify(pickBinding(input.slackBinding)) : null,
-        input.idempotencyKey,
+        idempotencyKey,
         JSON.stringify(input.actor),
         input.at,
         input.at,
@@ -355,6 +354,7 @@ export class BoardStoreLogic {
             ...(text === undefined ? {} : { text }),
             event: input.action === 'cancel' ? 'task.cancelled' : 'task.failed',
             summary: input.action === 'cancel' ? 'Task cancelled' : 'Task failed',
+            ...(input.override === true ? { detail: { override: true } } : {}),
             card: true,
           };
         default:
@@ -415,7 +415,7 @@ export class BoardStoreLogic {
    * An ask the outbox could not post, after its last try: the row settles
    * `failed` and a task still waiting on that question goes back to its
    * holder with a fresh lease, with a system message saying why. Safe to
-   * repeat.
+   * repeat, and a no-op on a row already cancelled.
    */
   failAskPost(input: FailBoardAskPostInput): BoardMutationResult {
     requireId(input.outboxId, 'outboxId');
@@ -427,7 +427,7 @@ export class BoardStoreLogic {
         throw new BoardError('board_outbox_not_found', 'No ask post has that ID.');
       }
       const task = this.requireTask(String(row.organization_id), String(row.task_id) as BoardTaskId);
-      if (row.status === 'failed') return { task: this.views([task], input.at)[0]!, replayed: true };
+      if (row.status === 'failed' || row.status === 'cancelled') return { task: this.views([task], input.at)[0]!, replayed: true };
       if (row.status !== 'pending') {
         throw new BoardError('board_state_error', 'The ask post already settled.', { status: String(row.status) });
       }
@@ -437,33 +437,38 @@ export class BoardStoreLogic {
         input.at,
         input.outboxId,
       );
-      const questionId = String(row.idempotency_key).slice('ask:'.length);
-      const lifecycle = task.lifecycle;
-      if (lifecycle.state !== 'needs_input' || lifecycle.question.id !== questionId || effectiveState(lifecycle, input.at) !== 'needs_input') {
-        return { task: this.views([task], input.at)[0]!, replayed: false };
+      if (this.returnUnpostedAsk(task, askQuestionId(row), input.failureCode, ASK_FAILED_TEXT, input.at)) {
+        this.armCard(task, input.at);
       }
-      const next = applyTransition(lifecycle, { kind: 'ask_failed', questionId, leaseMs: leaseMs(undefined) }, input.at);
-      this.writeLifecycle(task, next.lifecycle, input.at, false);
-      this.appendMessage(task.id, SYSTEM_ACTOR, 'system', ASK_FAILED_TEXT, { questionId, failureCode: input.failureCode }, null, input.at);
-      this.appendEvent(task, 'task.ask_failed', SYSTEM_ACTOR, 'Question could not be posted', input.at, {
-        questionId,
-        failureCode: input.failureCode,
-      });
-      this.armCard(task, input.at);
       return { task: this.view(task.organizationId, task.id, input.at), replayed: false };
     });
   }
 
   // ── Restore and retention ──────────────────────────────────────────────
 
-  /** Close every undelivered Slack post unsent: what a restore runs before it resumes. Safe to repeat. */
+  /**
+   * Close every undelivered Slack post unsent: what a restore runs before it
+   * resumes. A task left waiting on a question that never reached Slack goes
+   * back to its holder, as a failed ask post does. Safe to repeat.
+   */
   cancelPendingOutbox(at: number): number {
     requireTime(at);
-    return this.db.run(
-      `UPDATE board_outbox SET status = 'cancelled', settled_at = ?, updated_at = ? WHERE status = 'pending'`,
-      at,
-      at,
-    ).changes;
+    return this.db.transaction(() => {
+      const asks = this.db.all(
+        `SELECT organization_id, task_id, idempotency_key FROM board_outbox WHERE status = 'pending' AND kind = 'ask_post'`,
+      );
+      const cancelled = this.db.run(
+        `UPDATE board_outbox SET status = 'cancelled', settled_at = ?, updated_at = ? WHERE status = 'pending'`,
+        at,
+        at,
+      ).changes;
+      for (const ask of asks) {
+        const task = this.findTask(String(ask.organization_id), String(ask.task_id) as BoardTaskId);
+        // No card is armed: the restore just closed every pending post.
+        if (task) this.returnUnpostedAsk(task, askQuestionId(ask), 'restore_cancelled', ASK_CANCELLED_TEXT, at);
+      }
+      return cancelled;
+    });
   }
 
   /**
@@ -476,9 +481,10 @@ export class BoardStoreLogic {
     requireTime(at);
     const cutoff = at - retentionDaysOf(retentionDays) * DAY_MS;
     return this.db.transaction(() => {
+      // A task's every write clears body_purged_at, so the unpurged are exactly the NULLs.
       const ids = this.db.all(
         `SELECT id FROM board_tasks
-         WHERE last_activity_at <= ? AND (body_purged_at IS NULL OR body_purged_at < last_activity_at)
+         WHERE body_purged_at IS NULL AND last_activity_at <= ?
          ORDER BY last_activity_at ASC LIMIT ?`,
         cutoff,
         PURGE_TASK_BATCH,
@@ -488,17 +494,20 @@ export class BoardStoreLogic {
         this.db.run(
           `UPDATE board_tasks SET body = NULL, outcome = NULL, reason = NULL, progress_json = NULL,
              question_json = CASE WHEN question_json IS NULL THEN NULL ELSE json_set(question_json, '$.text', '') END,
-             body_purged_at = ?
+             labels_json = '{}', idempotency_key = NULL, body_purged_at = ?
            WHERE id IN (${marks})`,
           at,
           ...chunk,
         );
-        this.db.run(`UPDATE board_messages SET text = NULL, data_json = NULL WHERE task_id IN (${marks})`, ...chunk);
+        this.db.run(
+          `UPDATE board_messages SET text = NULL, data_json = NULL, idempotency_key = NULL WHERE task_id IN (${marks})`,
+          ...chunk,
+        );
         this.db.run(`UPDATE board_outbox SET payload_json = NULL WHERE task_id IN (${marks})`, ...chunk);
       }
       const eventsPruned = this.db.run(
         `DELETE FROM board_events WHERE seq IN (
-           SELECT seq FROM board_events WHERE created_at <= ? ORDER BY seq ASC LIMIT ?
+           SELECT seq FROM board_events WHERE created_at <= ? ORDER BY created_at ASC LIMIT ?
          )`,
         cutoff,
         PRUNE_EVENT_BATCH,
@@ -512,31 +521,37 @@ export class BoardStoreLogic {
   private mutate(input: TaskMutationInput, plan: () => MutationStep): BoardMutationResult {
     validateMutationBase(input);
     requireId(input.taskId, 'taskId');
+    const idempotencyKey = callerKey(input.actor, input.idempotencyKey);
     return this.db.transaction(() => {
       const task = this.requireTask(input.organizationId, input.taskId);
       const replay = this.db.get(
-        'SELECT kind, author_json FROM board_messages WHERE task_id = ? AND idempotency_key = ?',
+        'SELECT kind FROM board_messages WHERE task_id = ? AND idempotency_key = ?',
         task.id,
-        input.idempotencyKey,
+        idempotencyKey,
       );
       const step = plan();
       if (replay) {
-        if (replay.kind !== step.kind || !sameActor(parseJson<BoardActor>(replay.author_json), input.actor)) {
-          throw idempotencyConflict();
+        if (replay.kind !== step.kind) throw idempotencyConflict();
+        // A claim replays only while it still holds: a caller never reads a hold it lost as its own.
+        if (step.kind === 'claim' && !holds(task.lifecycle, input.actor, input.at)) {
+          throw new BoardError('board_task_not_held', 'That claim no longer holds the task. Claim it again with a new key.');
         }
         return { task: this.views([task], input.at)[0]!, replayed: true };
       }
       if (step.transition.kind === 'claim') this.requireReady(task);
       const next = applyTransition(task.lifecycle, step.transition, input.at);
       this.writeLifecycle(task, next.lifecycle, input.at, step.transition.kind === 'claim');
+      if (task.lifecycle.state === 'needs_input' && next.lifecycle.state !== 'needs_input') {
+        this.cancelPendingAsks(task.id, input.at);
+      }
       if (next.superseded) {
         this.appendEvent(task, 'task.released', SYSTEM_ACTOR, 'Hold lapsed', input.at, {
           reason: next.superseded.reason,
           holder: actorPrincipal(next.superseded.holder),
         });
       }
-      this.appendMessage(task.id, input.actor, step.kind, step.text ?? null, step.data ?? null, input.idempotencyKey, input.at);
-      this.appendEvent(task, step.event, input.actor, step.summary, input.at);
+      this.appendMessage(task.id, input.actor, step.kind, step.text ?? null, step.data ?? null, idempotencyKey, input.at);
+      this.appendEvent(task, step.event, input.actor, step.summary, input.at, step.detail);
       if (step.card) this.armCard(task, input.at);
       if (step.outbox) this.enqueueOutbox(task, step.outbox.kind, step.outbox.key, step.outbox.payload, input.at);
       return { task: this.view(task.organizationId, task.id, input.at), replayed: false };
@@ -557,7 +572,7 @@ export class BoardStoreLogic {
       `UPDATE board_tasks SET
          state = ?, claimed_by_json = ?, claimed_at = ?, lease_expires_at = ?, input_expires_at = ?,
          progress_json = ?, question_json = ?, closed_by_json = ?, closed_at = ?, outcome = ?, reason = ?,
-         updated_at = ?, last_activity_at = ?
+         updated_at = ?, last_activity_at = ?, body_purged_at = NULL
        WHERE id = ? AND ${guard}`,
       next.state,
       columns.claimedBy,
@@ -580,6 +595,39 @@ export class BoardStoreLogic {
         ? new BoardError('board_task_held', 'The task is already held.')
         : new BoardError('board_state_error', 'The task changed while it was being updated.');
     }
+  }
+
+  /**
+   * A task waiting on `questionId` whose question never reached Slack goes
+   * back to its holder with a fresh lease and a system message. Whether it
+   * went back.
+   */
+  private returnUnpostedAsk(task: BoardTask, questionId: string, failureCode: string, text: string, at: number): boolean {
+    const lifecycle = task.lifecycle;
+    if (
+      lifecycle.state !== 'needs_input' ||
+      lifecycle.question.id !== questionId ||
+      lifecycle.question.askMessageTs !== undefined ||
+      effectiveState(lifecycle, at) !== 'needs_input'
+    ) {
+      return false;
+    }
+    const next = applyTransition(lifecycle, { kind: 'ask_failed', questionId, leaseMs: leaseMs(undefined) }, at);
+    this.writeLifecycle(task, next.lifecycle, at, false);
+    this.appendMessage(task.id, SYSTEM_ACTOR, 'system', text, { questionId, failureCode }, null, at);
+    this.appendEvent(task, 'task.ask_failed', SYSTEM_ACTOR, 'Question could not be posted', at, { questionId, failureCode });
+    return true;
+  }
+
+  /** A task that stops waiting on its question never posts it. */
+  private cancelPendingAsks(taskId: BoardTaskId, at: number): void {
+    this.db.run(
+      `UPDATE board_outbox SET status = 'cancelled', settled_at = ?, updated_at = ?
+       WHERE task_id = ? AND kind = 'ask_post' AND status = 'pending'`,
+      at,
+      at,
+      taskId,
+    );
   }
 
   private requireReady(task: BoardTask): void {
@@ -790,19 +838,52 @@ const EFFECTIVE_STATE_SQL = `(CASE
   WHEN state = 'needs_input' AND input_expires_at <= ? THEN 'open'
   ELSE state END)`;
 
-function scopeClause(scope: BoardScopeFilter, params: SqlParam[]): string {
-  if (scope?.kind === 'channel') {
-    requireId(scope.workspaceId, 'workspaceId');
-    requireId(scope.channelId, 'channelId');
-    params.push(scope.workspaceId, scope.channelId);
-    return `(scope_kind = 'channel' AND workspace_id = ? AND channel_id = ?)`;
+/**
+ * A row in any of the scopes one JSON parameter names, so a list binds the
+ * same few parameters however many scopes it asks for (Durable Object
+ * SQLite binds at most 100).
+ */
+const SCOPE_MATCH_SQL = `EXISTS (SELECT 1 FROM json_each(?) AS s WHERE
+  (scope_kind = 'channel' AND json_extract(s.value, '$.kind') = 'channel'
+    AND workspace_id = json_extract(s.value, '$.workspaceId') AND channel_id = json_extract(s.value, '$.channelId'))
+  OR (scope_kind = 'personal' AND json_extract(s.value, '$.kind') = 'personal'
+    AND owner_membership_id = json_extract(s.value, '$.ownerMembershipId')))`;
+
+function scopesParam(scopes: readonly BoardScopeFilter[]): string {
+  if (!Array.isArray(scopes) || scopes.length === 0 || scopes.length > MAX_SCOPES) {
+    throw invalid(`List names 1 to ${MAX_SCOPES} scopes.`);
   }
-  if (scope?.kind === 'personal') {
-    requireId(scope.ownerMembershipId, 'ownerMembershipId');
-    params.push(scope.ownerMembershipId);
-    return `(scope_kind = 'personal' AND owner_membership_id = ?)`;
-  }
-  throw invalid('A scope is a channel or personal.');
+  return JSON.stringify(scopes.map((scope): BoardScopeFilter => {
+    if (scope?.kind === 'channel') {
+      requireId(scope.workspaceId, 'workspaceId');
+      requireId(scope.channelId, 'channelId');
+      return { kind: 'channel', workspaceId: scope.workspaceId, channelId: scope.channelId };
+    }
+    if (scope?.kind === 'personal') {
+      requireId(scope.ownerMembershipId, 'ownerMembershipId');
+      return { kind: 'personal', ownerMembershipId: scope.ownerMembershipId };
+    }
+    throw invalid('A scope is a channel or personal.');
+  }));
+}
+
+/**
+ * A caller's idempotency key as stored: qualified by its principal, length
+ * first, so two callers never share a key and none can probe another's.
+ */
+function callerKey(actor: BoardActor, key: string): string {
+  const principal = actorPrincipal(actor);
+  return `${principal.length}:${principal}:${key}`;
+}
+
+function holds(lifecycle: BoardTaskLifecycle, actor: BoardActor, at: number): boolean {
+  return (lifecycle.state === 'claimed' || lifecycle.state === 'needs_input') &&
+    effectiveState(lifecycle, at) === lifecycle.state &&
+    sameActor(lifecycle.claimedBy, actor);
+}
+
+function askQuestionId(row: Record<string, unknown>): string {
+  return String(row.idempotency_key).slice('ask:'.length);
 }
 
 function scopeFromRow(row: Record<string, unknown>): BoardScope {

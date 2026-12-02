@@ -2264,7 +2264,13 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   ): Promise<StateRpcResult<BoardExecuteResponse>> {
     const loader = this.call((stores) => stores.board);
     if (!loader.ok) return loader;
-    const board = await loader.value();
+    let board: Awaited<ReturnType<typeof loader.value>>;
+    try {
+      board = await loader.value();
+    } catch (error) {
+      console.error('[chickpea] Work Board store failed to load', error instanceof Error ? error.name : typeof error);
+      return { ok: false, error: { code: 'internal', message: 'The work board could not load.' } };
+    }
     return this.call(() => board.execute(request));
   }
 

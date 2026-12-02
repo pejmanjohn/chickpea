@@ -8,7 +8,7 @@ import { BOARD_ASK_TTL_MS, BOARD_LEASE_DEFAULT_SECONDS } from '../src/board/life
 import { BOARD_SCHEMA } from '../src/board/schema.ts';
 import { BoardError, BoardStoreUpdatingError, type BoardErrorCode } from '../src/board/errors.ts';
 import { BoardStoreLogic, SqliteBoardStore } from '../src/board/store.ts';
-import type { BoardActor, BoardExecuteRequest, BoardTaskId, CreateBoardTaskInput } from '../src/board/types.ts';
+import type { BoardActor, BoardExecuteRequest, BoardTaskId, BoardTaskView, CreateBoardTaskInput } from '../src/board/types.ts';
 import {
   CfBoardStore,
   FreshTagStateStubs,
@@ -137,7 +137,7 @@ test('a lapsed lease reads as open without a write, and the next claim supersede
 
   const claimed = logic.claimTask({ organizationId: ORG, taskId: task.id, actor: BOB, idempotencyKey: key(), at: later }).task;
   assert.deepEqual(claimed.lifecycle.state === 'claimed' && claimed.lifecycle.claimedBy, BOB);
-  const after = logic.listEvents({ organizationId: ORG, taskId: task.id, afterSeq: Number(events.at(-1)!.seq) });
+  const after = logic.listEvents({ organizationId: ORG, scopes: [CHANNEL], taskId: task.id, afterSeq: Number(events.at(-1)!.seq) });
   assert.deepEqual(after.map(({ type, detail }) => [type, detail?.reason]), [
     ['task.released', 'lease_expired'],
     ['task.claimed', undefined],
@@ -169,7 +169,7 @@ test('an unanswered ask lapses after seven days on read only, and a claim then s
   const claimed = logic.claimTask({ organizationId: ORG, taskId: task.id, actor: BOB, idempotencyKey: key(), at: expired }).task;
   assert.equal(claimed.lifecycle.state, 'claimed');
   assert.ok(!('question' in claimed.lifecycle));
-  const types = logic.listEvents({ organizationId: ORG, taskId: task.id }).map(({ type, detail }) => `${type}${detail?.reason ? `:${detail.reason}` : ''}`);
+  const types = logic.listEvents({ organizationId: ORG, scopes: [CHANNEL], taskId: task.id }).map(({ type, detail }) => `${type}${detail?.reason ? `:${detail.reason}` : ''}`);
   assert.deepEqual(types.slice(-2), ['task.released:input_expired', 'task.claimed']);
 });
 
@@ -262,7 +262,6 @@ test('every mutation replays by its idempotency key without writing again', () =
   assert.equal(createdAgain.replayed, true);
   assert.deepEqual(createdAgain.task, created.task);
   assert.deepEqual(counts(), before);
-  rejectsWith('board_idempotency_conflict', () => logic.createTask({ ...createInput, actor: ALICE }));
 
   const taskId = created.task.id;
   const steps: Array<[string, () => { replayed: boolean }]> = [
@@ -291,7 +290,7 @@ test('every mutation replays by its idempotency key without writing again', () =
   rejectsWith('board_idempotency_conflict', () => logic.updateTask({
     organizationId: ORG, taskId, actor: ALICE, idempotencyKey: 'claim-1', at: T0, action: 'note', text: 'reused key',
   }));
-  rejectsWith('board_idempotency_conflict', () => logic.claimTask({ organizationId: ORG, taskId, actor: BOB, idempotencyKey: 'claim-1', at: T0 }));
+  rejectsWith('board_task_closed', () => logic.claimTask({ organizationId: ORG, taskId, actor: BOB, idempotencyKey: 'claim-1', at: T0 }));
   assert.deepEqual(
     rows(db, 'SELECT kind, idempotency_key FROM board_outbox ORDER BY created_at, rowid').map(({ kind, idempotency_key }) => [kind, String(idempotency_key).replace(/^ask:bq_.*/, 'ask:<question>')]),
     [['card', 'card'], ['ask_post', 'ask:<question>'], ['complete_post', 'complete']],
@@ -341,7 +340,7 @@ test('an ask that Slack never posts returns the task to its holder with a fresh 
   assert.deepEqual(rows(db, `SELECT status, settled_at FROM board_outbox WHERE id = ?`, String(ask.id)), [{ status: 'failed', settled_at: at }]);
   const last = logic.listMessages(ORG, task.id).at(-1)!;
   assert.deepEqual([last.kind, last.author.kind, last.data?.failureCode], ['system', 'system', 'channel_not_found']);
-  assert.equal(logic.listEvents({ organizationId: ORG, taskId: task.id }).at(-1)!.type, 'task.ask_failed');
+  assert.equal(logic.listEvents({ organizationId: ORG, scopes: [CHANNEL], taskId: task.id }).at(-1)!.type, 'task.ask_failed');
 
   const messages = rows(db, 'SELECT id FROM board_messages').length;
   const again = logic.failAskPost({ outboxId: String(ask.id) as never, at: at + 1, failureCode: 'channel_not_found' });
@@ -374,7 +373,7 @@ test('retention purges bodies after 30 idle days, prunes old events, and purges 
   assert.ok(logic.listMessages(ORG, old.id).every((message) => message.text === undefined && message.data === undefined));
   assert.ok(rows(db, 'SELECT payload_json FROM board_outbox WHERE task_id = ?', old.id).every(({ payload_json }) => payload_json === null));
   assert.equal(logic.getTask(ORG, recent.id, at)!.body, 'recent body');
-  assert.deepEqual(logic.listEvents({ organizationId: ORG }).map(({ taskId }) => taskId), [recent.id]);
+  assert.deepEqual(logic.listEvents({ organizationId: ORG, scopes: [CHANNEL] }).map(({ taskId }) => taskId), [recent.id]);
   assert.deepEqual(logic.purgeExpiredBodies(at), { tasksPurged: 0, eventsPruned: 0 }, 'safe to repeat');
 
   // Back in use later: its new content is purged after its own idle window.
@@ -406,6 +405,18 @@ test('a restore cancels pending board posts through the state store, idempotentl
   } finally {
     db.close();
   }
+});
+
+test('a restore whose board fails to load cancels nothing else', async () => {
+  const touched: string[] = [];
+  const stores = {
+    board: () => Promise.reject(new Error('board module failed to load')),
+    turnJobs: { cancelPendingWork: () => { touched.push('turns'); return { turns: 0, dispatched: [], unreadable: 0 }; } },
+    routines: { cancelPendingWork: () => { touched.push('routines'); return { runs: 0, notices: 0, dispatched: [], occurrences: [] }; } },
+    management: { cancelPendingReceipts: () => { touched.push('management'); return 0; } },
+  } as unknown as Parameters<typeof cancelStatePendingWork>[0];
+  await assert.rejects(cancelStatePendingWork(stores, T0), /board module failed to load/);
+  assert.deepEqual(touched, []);
 });
 
 test('the state store\'s own app stores carry a working board port', async () => {
@@ -452,6 +463,171 @@ test('the Node store answers through its async facade', async () => {
   } finally {
     store.close();
   }
+});
+
+test('idempotency keys belong to their caller: the same key from two principals never collides', () => {
+  const { logic, db } = board();
+  const shared = 'k';
+  const alices = logic.createTask({
+    organizationId: ORG, actor: ALICE, idempotencyKey: shared, at: T0, scope: CHANNEL, sourceVisibility: 'public', title: 'Alice\'s',
+  });
+  const bobs = logic.createTask({
+    organizationId: ORG, actor: BOB, idempotencyKey: shared, at: T0,
+    scope: { kind: 'personal', organizationId: ORG, ownerMembershipId: 'mem_bob' }, sourceVisibility: 'private', title: 'Bob\'s',
+  });
+  assert.deepEqual([alices.replayed, bobs.replayed], [false, false]);
+  assert.notEqual(alices.task.id, bobs.task.id);
+  const again = logic.createTask({
+    organizationId: ORG, actor: ALICE_CODE, idempotencyKey: shared, at: T0 + 1, scope: CHANNEL, sourceVisibility: 'public', title: 'Alice\'s',
+  });
+  assert.deepEqual([again.replayed, again.task.id], [true, alices.task.id], 'one member across clients');
+
+  const taskId = alices.task.id;
+  logic.claimTask({ organizationId: ORG, taskId, actor: ALICE, idempotencyKey: shared, at: T0 });
+  rejectsWith('board_idempotency_conflict', () => logic.updateTask({
+    organizationId: ORG, taskId, actor: ALICE, idempotencyKey: shared, at: T0, action: 'release',
+  }));
+  logic.updateTask({ organizationId: ORG, taskId, actor: ALICE, idempotencyKey: 'release', at: T0, action: 'release' });
+  const bobClaim = logic.claimTask({ organizationId: ORG, taskId, actor: BOB, idempotencyKey: shared, at: T0 + 1 });
+  assert.equal(bobClaim.replayed, false);
+  assert.deepEqual(bobClaim.task.lifecycle.state === 'claimed' && bobClaim.task.lifecycle.claimedBy, BOB);
+  const stored = rows(db, 'SELECT idempotency_key FROM board_messages WHERE task_id = ? AND kind = ?', taskId, 'claim').map(({ idempotency_key }) => idempotency_key);
+  assert.equal(new Set(stored).size, 2);
+  assert.ok(stored.every((value) => String(value).endsWith(':k') && String(value) !== 'k'));
+});
+
+test('a replayed claim refuses once the caller no longer holds the task', () => {
+  const { logic } = board();
+  const task = create(logic);
+  const claim = { organizationId: ORG, taskId: task.id, actor: ALICE, idempotencyKey: 'claim-k', at: T0, leaseSeconds: 60 };
+  logic.claimTask(claim);
+  assert.equal(logic.claimTask({ ...claim, at: T0 + 1 }).replayed, true, 'still held: a plain replay');
+  rejectsWith('board_task_not_held', () => logic.claimTask({ ...claim, at: T0 + 61_000 }));
+
+  logic.claimTask({ ...claim, idempotencyKey: 'claim-k2', at: T0 + 61_000 });
+  logic.updateTask({ organizationId: ORG, taskId: task.id, actor: ALICE, idempotencyKey: key(), at: T0 + 62_000, action: 'release' });
+  rejectsWith('board_task_not_held', () => logic.claimTask({ ...claim, idempotencyKey: 'claim-k2', at: T0 + 62_000 }));
+  logic.claimTask({ organizationId: ORG, taskId: task.id, actor: BOB, idempotencyKey: key(), at: T0 + 63_000 });
+  rejectsWith('board_task_not_held', () => logic.claimTask({ ...claim, idempotencyKey: 'claim-k2', at: T0 + 64_000 }));
+  assert.equal(logic.getTask(ORG, task.id, T0 + 64_000)!.effectiveState, 'claimed');
+});
+
+test('every way out of needs_input cancels the pending ask post in the same write', () => {
+  const exits: Array<[string, (logic: BoardStoreLogic, taskId: BoardTaskId, questionId: string, at: number) => unknown]> = [
+    ['release', (logic, taskId, _, at) => logic.updateTask({ organizationId: ORG, taskId, actor: ALICE, idempotencyKey: key(), at, action: 'release' })],
+    ['complete', (logic, taskId, _, at) => logic.completeTask({ organizationId: ORG, taskId, actor: ALICE, idempotencyKey: key(), at, outcome: 'Resolved it myself' })],
+    ['cancel', (logic, taskId, _, at) => logic.updateTask({ organizationId: ORG, taskId, actor: BOB, idempotencyKey: key(), at, action: 'cancel', override: true })],
+    ['fail', (logic, taskId, _, at) => logic.updateTask({ organizationId: ORG, taskId, actor: BOB, idempotencyKey: key(), at, action: 'fail', override: true })],
+    ['answer', (logic, taskId, questionId, at) => logic.answerTask({ organizationId: ORG, taskId, actor: BOB, idempotencyKey: key(), at, questionId, answer: 'eu-west' })],
+    ['superseding claim', (logic, taskId, _, at) => logic.claimTask({ organizationId: ORG, taskId, actor: BOB, idempotencyKey: key(), at: at + BOARD_ASK_TTL_MS })],
+  ];
+  for (const [name, exit] of exits) {
+    const { logic, db } = board();
+    const task = create(logic, { slackBinding: THREAD });
+    logic.claimTask({ organizationId: ORG, taskId: task.id, actor: ALICE, idempotencyKey: key(), at: T0 });
+    const asked: BoardTaskView = logic.askTask({ organizationId: ORG, taskId: task.id, actor: ALICE, idempotencyKey: key(), at: T0, question: 'Which region?' }).task;
+    assert.ok(asked.lifecycle.state === 'needs_input');
+    exit(logic, task.id, asked.lifecycle.question.id, T0 + MINUTE);
+    assert.deepEqual(rows(db, `SELECT status FROM board_outbox WHERE kind = 'ask_post'`), [{ status: 'cancelled' }], name);
+    assert.notEqual(logic.getTask(ORG, task.id, T0 + MINUTE + BOARD_ASK_TTL_MS)!.lifecycle.state, 'needs_input', name);
+  }
+});
+
+test('override cancel and fail say so in their event; a holder\'s own do not', () => {
+  const { logic } = board();
+  for (const action of ['cancel', 'fail'] as const) {
+    const overridden = create(logic);
+    logic.updateTask({ organizationId: ORG, taskId: overridden.id, actor: ALICE, idempotencyKey: key(), at: T0, action, override: true });
+    assert.deepEqual(logic.listEvents({ organizationId: ORG, scopes: [CHANNEL], taskId: overridden.id }).at(-1)!.detail, { override: true }, action);
+    const held = create(logic);
+    logic.claimTask({ organizationId: ORG, taskId: held.id, actor: ALICE, idempotencyKey: key(), at: T0 });
+    logic.updateTask({ organizationId: ORG, taskId: held.id, actor: ALICE, idempotencyKey: key(), at: T0, action });
+    assert.equal(logic.listEvents({ organizationId: ORG, scopes: [CHANNEL], taskId: held.id }).at(-1)!.detail, undefined, action);
+  }
+});
+
+test('a restore returns a task whose question never reached Slack to its holder, and a late failure is a no-op', () => {
+  const { logic, db } = board();
+  const task = create(logic, { slackBinding: THREAD });
+  logic.claimTask({ organizationId: ORG, taskId: task.id, actor: ALICE_CODE, idempotencyKey: key(), at: T0 });
+  logic.askTask({ organizationId: ORG, taskId: task.id, actor: ALICE_CODE, idempotencyKey: key(), at: T0, question: 'Which region?' });
+  const ask = rows(db, `SELECT id FROM board_outbox WHERE kind = 'ask_post'`)[0]!;
+  const at = T0 + DAY;
+
+  assert.equal(logic.cancelPendingOutbox(at), 2, 'the card and the ask');
+  const back = logic.getTask(ORG, task.id, at)!;
+  assert.ok(back.lifecycle.state === 'claimed');
+  assert.deepEqual(back.lifecycle.claimedBy, ALICE_CODE);
+  assert.equal(back.lifecycle.leaseExpiresAt, at + BOARD_LEASE_DEFAULT_SECONDS * 1_000);
+  const last = logic.listMessages(ORG, task.id).at(-1)!;
+  assert.deepEqual([last.kind, last.data?.failureCode], ['system', 'restore_cancelled']);
+  assert.equal(logic.listEvents({ organizationId: ORG, scopes: [CHANNEL], taskId: task.id }).at(-1)!.type, 'task.ask_failed');
+  assert.equal(logic.nextOutboxDueAt(), undefined, 'nothing re-armed after the restore');
+
+  const before = rows(db, 'SELECT * FROM board_tasks');
+  assert.equal(logic.failAskPost({ outboxId: String(ask.id) as never, at: at + 1, failureCode: 'channel_not_found' }).replayed, true);
+  assert.deepEqual(rows(db, 'SELECT * FROM board_tasks'), before);
+  assert.equal(logic.cancelPendingOutbox(at + 2), 0);
+});
+
+test('retention clears labels and idempotency keys, and purges content written in the purge\'s own millisecond', () => {
+  const { logic, db } = board();
+  const task = create(logic, { labels: { customer: 'Acme' }, slackBinding: THREAD });
+  logic.claimTask({ organizationId: ORG, taskId: task.id, actor: ALICE, idempotencyKey: key(), at: T0, leaseSeconds: 60 });
+  const at = T0 + 31 * DAY;
+  assert.equal(logic.purgeExpiredBodies(at).tasksPurged, 1);
+  assert.deepEqual(rows(db, 'SELECT labels_json, idempotency_key FROM board_tasks'), [{ labels_json: '{}', idempotency_key: null }]);
+  assert.deepEqual(rows(db, 'SELECT DISTINCT idempotency_key FROM board_messages'), [{ idempotency_key: null }]);
+  assert.deepEqual(logic.getTask(ORG, task.id, at)!.labels, {});
+
+  logic.claimTask({ organizationId: ORG, taskId: task.id, actor: BOB, idempotencyKey: key(), at });
+  logic.updateTask({ organizationId: ORG, taskId: task.id, actor: BOB, idempotencyKey: key(), at, action: 'note', text: 'Written in the purge millisecond' });
+  assert.equal(logic.getTask(ORG, task.id, at)!.bodyPurgedAt, null, 'a write clears the mark');
+  assert.equal(logic.purgeExpiredBodies(at + 30 * DAY).tasksPurged, 1);
+  assert.equal(logic.listMessages(ORG, task.id).at(-1)!.text, undefined);
+});
+
+test('the retention sweep reads by index, with no full scan or sort', () => {
+  const { logic, db } = board();
+  create(logic);
+  const trace = recordingDb(db);
+  new BoardStoreLogic(attachStateDb(trace.db)).purgeExpiredBodies(T0 + 31 * DAY);
+  const sweeps = trace.statements.filter(({ sql }) => /FROM board_tasks\s+WHERE body_purged_at|DELETE FROM board_events/.test(sql));
+  assert.equal(sweeps.length, 2);
+  for (const { sql, params } of sweeps) {
+    const plan = db.all(`EXPLAIN QUERY PLAN ${sql}`, ...params).map((row) => String(row.detail));
+    assert.ok(plan.length > 0);
+    for (const step of plan) {
+      assert.doesNotMatch(step, /^SCAN board_|TEMP B-TREE/, `${step} in ${sql}`);
+    }
+  }
+});
+
+test('lists bind a few parameters at the 40-scope limit and never show another member\'s personal events', () => {
+  const { logic } = board();
+  const mine = create(logic, { actor: ALICE, scope: { kind: 'personal', organizationId: ORG, ownerMembershipId: 'mem_alice' }, sourceVisibility: 'private' });
+  const theirs = create(logic, { actor: BOB, scope: { kind: 'personal', organizationId: ORG, ownerMembershipId: 'mem_bob' }, sourceVisibility: 'private' });
+  const shared = create(logic, { at: T0 + 1 });
+  const alice = [{ kind: 'personal', ownerMembershipId: 'mem_alice' }, CHANNEL] as const;
+  assert.deepEqual(new Set(logic.listEvents({ organizationId: ORG, scopes: alice }).map(({ taskId }) => taskId)), new Set([mine.id, shared.id]));
+  assert.deepEqual(logic.listEvents({ organizationId: ORG, scopes: [{ kind: 'personal', ownerMembershipId: 'mem_bob' }] }).map(({ taskId }) => taskId), [theirs.id]);
+  assert.deepEqual(logic.listEvents({ organizationId: ORG, scopes: [CHANNEL], taskId: theirs.id }), []);
+  rejectsWith('board_invalid_input', () => logic.listEvents({ organizationId: ORG, scopes: [] }));
+
+  const decoys = Array.from({ length: 38 }, (_, index) => ({ kind: 'channel', workspaceId: 'T_BOARD', channelId: `C_${index}` }) as const);
+  const scopes = [...decoys, ...alice];
+  assert.equal(scopes.length, 40);
+  rejectsWith('board_invalid_input', () => logic.listTasks({ organizationId: ORG, scopes: [...scopes, CHANNEL], at: T0 }));
+  const trace = recordingDb(logicDb(logic));
+  const reader = new BoardStoreLogic(attachStateDb(trace.db));
+  const first = reader.listTasks({ organizationId: ORG, scopes, states: ['open', 'claimed', 'needs_input', 'done', 'cancelled', 'failed'], limit: 1, at: T0 + 1 });
+  assert.deepEqual(first.tasks.map(({ id }) => id), [shared.id]);
+  const second = reader.listTasks({ organizationId: ORG, scopes, states: ['open', 'claimed', 'needs_input', 'done', 'cancelled', 'failed'], limit: 5, cursor: first.nextCursor!, at: T0 + 1 });
+  assert.deepEqual(new Set(second.tasks.map(({ id }) => id)), new Set([mine.id]));
+  assert.equal(reader.listEvents({ organizationId: ORG, scopes, taskId: shared.id, afterSeq: 0, limit: 10 }).length, 1);
+  const lists = trace.statements.filter(({ sql }) => /FROM board_(tasks|events) WHERE organization_id/.test(sql));
+  assert.equal(lists.length, 3);
+  for (const { params } of lists) assert.ok(params.length <= 10, `${params.length} parameters`);
 });
 
 // ── The Cloudflare proxy ──────────────────────────────────────────────────
@@ -524,6 +700,15 @@ test('a store on older code refuses as updating; a dropped or rejected call fail
   await assert.rejects(store.createTask(input), StateStoreDisconnectedError);
   assert.deepEqual(sent.slice(2), ['create_task']);
   assert.equal(rows(logicDb(logic), 'SELECT id FROM board_tasks').length, 0);
+});
+
+test('a kind the store does not know refuses as updating through the proxy, having run nothing', async () => {
+  const { logic, db } = board();
+  rejectsWith('board_unknown_operation', () => logic.execute({ kind: 'claim_next_task' } as unknown as BoardExecuteRequest));
+  const store = new CfBoardStore(envelopeStub(logic));
+  const execute = (store as unknown as { execute(request: unknown): Promise<unknown> }).execute.bind(store);
+  await assert.rejects(execute({ kind: 'claim_next_task', organizationId: ORG }), BoardStoreUpdatingError);
+  assert.deepEqual(rows(db, 'SELECT id FROM board_tasks'), []);
 });
 
 function logicDb(logic: BoardStoreLogic): StateDb {
