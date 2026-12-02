@@ -257,11 +257,11 @@ export class ManagedResourceSelectionError extends Error {
   }
 }
 
-/** Why an Agent's choice of managed capabilities was refused. */
+/** Why an Agent's choice of managed capabilities was refused. `needs_write`: a write on a sign-in issued to read. */
 export class ManagedCapabilityChoiceError extends Error {
   readonly name = 'ManagedCapabilityChoiceError';
 
-  constructor(readonly code: 'unavailable' | 'empty' | 'not_allowed') {
+  constructor(readonly code: 'unavailable' | 'empty' | 'not_allowed' | 'needs_write') {
     super(`Managed capability choice refused: ${code}`);
   }
 }
@@ -1515,6 +1515,58 @@ export class ConnectionAccountService {
   }
 
   /**
+   * Add catalog capabilities, opt-in ones included, to one Agent's ready
+   * managed connection: to the account's ceiling and to this Agent's binding.
+   * The actor needs the authority Admin's tool editor needs, and for a
+   * personal connection must be its owner, since this widens what its sign-in
+   * is used for. A write needs a sign-in issued for writing. Its chosen
+   * resources and every other account and binding stay as they are. Returns
+   * the ones added; one both already list is left as it is.
+   */
+  async addManagedCapabilities(input: {
+    principal: AuthPrincipal;
+    agentId: string;
+    connectionAccountId: string;
+    capabilities: readonly string[];
+  }): Promise<string[]> {
+    const { account, binding } = await this.requireAgentOwnedAccount(input);
+    if (account.ownerKind === 'member' && account.ownerMembershipId !== input.principal.membershipId) {
+      throw new AuthorizationError();
+    }
+    const policy = account.policy;
+    const connector = policy.kind === 'managed' ? this.catalog().connector(policy.toolkit) : undefined;
+    if (policy.kind !== 'managed' || account.lifecycle !== 'ready' || !binding.enabled ||
+        !connector || connector.providerId !== account.providerId) {
+      throw new ManagedCapabilityChoiceError('unavailable');
+    }
+    const asked = [...new Set(input.capabilities)];
+    const catalogued = new Map(connector.capabilities.map((capability) => [capability.id, capability]));
+    if (asked.length === 0) throw new ManagedCapabilityChoiceError('empty');
+    if (asked.some((id) => !catalogued.has(id))) throw new ManagedCapabilityChoiceError('not_allowed');
+    if (asked.some((id) => catalogued.get(id)!.accessLane === 'write') &&
+        issuedAccessLane(connector, account, await this.signInGroup(account)) !== 'write') {
+      throw new ManagedCapabilityChoiceError('needs_write');
+    }
+    const added = asked.filter((id) => !policy.allowedCapabilities.includes(id) || !binding.allowedCapabilities.includes(id));
+    if (added.length === 0) return added;
+    // As setManagedCapabilities does, the account revision orders this against a reconnect or
+    // resource change. The ceiling widens first: an Agent uses only what its binding lists too,
+    // so a binding write refused after it grants nothing.
+    const updatedAccount = await this.dependencies.config.putConnectionAccount({
+      ...account,
+      policy: { ...policy, allowedCapabilities: [...new Set([...policy.allowedCapabilities, ...asked])] },
+    }, account.revision);
+    const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(binding, {
+      ...binding,
+      allowedCapabilities: [...new Set([...binding.allowedCapabilities, ...asked])],
+    });
+    if (!updatedBinding) {
+      throw new ConnectionAccountRevisionConflictError(account.id, account.revision, updatedAccount.revision);
+    }
+    return added;
+  }
+
+  /**
    * Limit one Agent to chosen pages, named by their handles, or give it all of
    * them again. Every chosen page must be one agentPages lists for this Agent now.
    */
@@ -2004,6 +2056,20 @@ function signInGroupAccessLane(
 ): ManagedAccessLane {
   return members.some(({ policy }) => policy.kind === 'managed' &&
     managedAccessLane(connector, policy.allowedCapabilities) === 'write') ? 'write' : 'read';
+}
+
+/**
+ * The lane a managed account's credential was issued on: its recorded
+ * sign-in's, or for one signed in before that was recorded, the widest its
+ * sign-in group uses.
+ */
+export function issuedAccessLane(
+  connector: ManagedConnectorHeader,
+  account: ConnectionAccount,
+  group: readonly ConnectionAccount[],
+): ManagedAccessLane {
+  return (account.policy.kind === 'managed' ? account.policy.signIn?.accessLane : undefined) ??
+    signInGroupAccessLane(connector, group);
 }
 
 function laneCovers(issued: ManagedAccessLane, needed: ManagedAccessLane): boolean {

@@ -484,8 +484,12 @@ export async function getAgent(
       enabled: skill.enabled,
       from: skill.importSource ? 'github' as const : skill.suggestedSkillId ? 'suggested' as const : 'custom' as const,
     })),
-    // The frozen surface names no MCP key header, so it never pays for the read.
-    connections: surface === 'next' ? await withKeyHeaders(deps, context, agent, connectionRows(agent)) : connectionRows(agent),
+    // The frozen surface names no MCP key header or managed tool to add, so it never pays for their reads.
+    connections: surface === 'next'
+      ? await (await import('./managed-add-tools.ts')).withAvailableManagedTools(
+        deps, context, agent, await withKeyHeaders(deps, context, agent, connectionRows(agent)),
+      )
+      : connectionRows(agent),
     websiteLogins: (agent.websiteLogins ?? []).map(({ loginId, host }) => ({ loginId, site: host })),
     repositories: agent.repositories.map((grant) => ({
       repository: grant.allRepos ? `${grant.accountLogin}/*` : grant.fullName,

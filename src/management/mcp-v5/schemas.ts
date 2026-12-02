@@ -496,8 +496,11 @@ const updateConnectionIds = {
 /** Next: checkPath alone checks a saved key, so changes may be empty beside it. */
 export const updateConnectionInput = z.strictObject({
   ...updateConnectionIds,
+  connectionId: zConnectionId.describe('A custom_api or custom_mcp connectionId from get_agent, or a service\'s: one with tools for readTools and writeTools, one with availableTools for addTools.'),
   changes: z.strictObject({
     ...zConnectionChanges,
+    addTools: z.array(zText(120)).min(1).max(20).optional()
+      .describe('A service Chickpea signs in to: tools from its availableTools in get_agent to add, once the person agrees. Send it alone; its other tools and chosen accounts stay.'),
     oauthScope: zOAuthScope.nullable().optional()
       .describe('MCP that signs in only: the OAuth scopes its sign-in asks for, separated by spaces; null for the server\'s default. A change signs it out; the result links to sign in again.'),
     mcpKeyHeader: zMcpKeyHeader.optional(),
@@ -615,7 +618,11 @@ const zCatalogTools = {
 const zServerReadTools = z.array(z.string()).optional()
   .describe('The readTools that only the server marks, by its readOnlyHint: no one marked them. A mark in update_connection replaces the server\'s.');
 
-function getAgent<Custom extends z.ZodRawShape, Tools extends z.ZodRawShape>(custom: Custom, tools: Tools) {
+function getAgent<Custom extends z.ZodRawShape, Tools extends z.ZodRawShape, Row extends z.ZodRawShape>(
+  custom: Custom,
+  tools: Tools,
+  row: Row,
+) {
   return z.strictObject({
     agentId: z.string(),
     name: z.string(),
@@ -659,6 +666,7 @@ function getAgent<Custom extends z.ZodRawShape, Tools extends z.ZodRawShape>(cus
       custom: z.strictObject(custom).optional(),
       tools: z.strictObject(tools).optional()
         .describe('A catalog MCP service: its tools and their marks, as custom has them. update_connection marks them.'),
+      ...row,
     })),
     websiteLogins: z.array(z.strictObject({ loginId: z.string(), site: z.string() })),
     repositories: z.array(z.strictObject({ repository: z.string() })),
@@ -685,9 +693,16 @@ export const getAgentOutput = getAgent({
     .describe('MCP, once ready: the tools its server lists that the Agent does not use yet, with the server\'s title and readOnlyHint where it gave them. Its other hints are not kept. update_connection allowedTools adds one, once the person agrees.'),
   toolsTotal: z.number().int().nonnegative().optional()
     .describe(`MCP, once ready: how many tools Chickpea kept from its server, used or not. It keeps at most ${MAX_MCP_TOOLS}.`),
-}, { ...zCatalogTools, serverReadTools: zServerReadTools });
+}, { ...zCatalogTools, serverReadTools: zServerReadTools }, {
+  availableTools: z.array(z.strictObject({
+    name: z.string(),
+    does: z.enum(['read', 'write']),
+    changes: z.string().optional().describe('What a write changes.'),
+  })).optional()
+    .describe('A ready service Chickpea signs in to: tools it offers that this Agent does not have yet, optional ones included, within the access its sign-in has. update_connection addTools adds one, once the person agrees.'),
+});
 /** As the frozen surface lists it. */
-export const getAgentOutputFrozen = getAgent(zAgentConnectionCustom, zCatalogTools);
+export const getAgentOutputFrozen = getAgent(zAgentConnectionCustom, zCatalogTools, {});
 
 export const listServicesOutput = z.strictObject({
   services: z.array(z.strictObject({ service: z.string(), name: z.string(), description: z.string() })),

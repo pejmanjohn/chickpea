@@ -34,7 +34,7 @@ Name only real places: the setup link, the Agent's Connections tab in Chickpea A
 
 For a custom connection, call `test_connection` with `agentId` and the `connectionId`: an API sends its one stored read, and an MCP server lists its tools. If `works` is false, its `reason` says why: go back to step 4. A catalog service that signs in through its provider is proven by its `ready` status, and `test_connection` refuses it.
 
-For an MCP server, `get_agent` lists the tools the Agent may use (`allowedTools`) and the ones its server offers that it doesn't use (`availableTools`). Keep only what the job needs: tell the person which tools, then send the new `allowedTools` in `update_connection` `changes`.
+`get_agent` lists tools a connection could add, optional ones included, in `availableTools`. Keep only what the job needs: tell the person which tools, then send an MCP server's new `allowedTools` in `update_connection` `changes`, or once they agree, a service's as `addTools` alone.
 
 A practice run calls only the tools marked as reads. The server's own hints mark them (`readTools`; `serverReadTools` are the ones only the server marked), and a person's mark wins. Leave those marks unless the person says a tool does more than read, or a read the job needs is unmarked. Then ask them which tools only look things up and change or send nothing, never deciding from a tool's name, and send their answer as `readTools` or `writeTools` in `update_connection` `changes`.
 

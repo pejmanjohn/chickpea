@@ -24,6 +24,7 @@ import {
   type ChangeResult,
 } from './changes.ts';
 import { fail } from './conventions.ts';
+import { addManagedTools } from './managed-add-tools.ts';
 import { agentVersion, catalogConnection, connectionRows, forManagedAgent, isSetupStatus, requireAgent, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
 import type { McpSurface } from './surface.ts';
@@ -727,6 +728,7 @@ export async function updateConnection(
   input: In<typeof schemas.updateConnectionInput>,
   surface: McpSurface = 'next',
 ): Promise<ChangeResult> {
+  if (input.changes.addTools) return addManagedTools(deps, input);
   const context = await deps.context();
   const saved = await applyChange(deps, context, {
     tool: 'update_connection',

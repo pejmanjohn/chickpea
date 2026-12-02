@@ -122,6 +122,8 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'mcp_protocol_too_new',
   // U7c: reconnect_service's scopes for a sign-in a tool call was refused for.
   'addScopes',
+  // update_connection's tools to add to a service Chickpea signs in to; get_agent lists them in availableTools, above.
+  'addTools',
 ];
 
 /** The first next-only name `text` mentions, if any. */
