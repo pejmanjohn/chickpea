@@ -62,7 +62,7 @@ export type KeyShape =
   | 'sign_in_client_credentials' | 'sign_in_authorization_code';
 
 /** The shapes this build sends. A stored shape outside it is never mounted, checked or sent. */
-const SENDABLE_SHAPES: ReadonlySet<KeyShape> = new Set<KeyShape>(['query_key']);
+const SENDABLE_SHAPES: ReadonlySet<KeyShape> = new Set<KeyShape>(['query_key', 'sign_in_client_credentials']);
 
 export const MAX_KEY_PARTS = 4;
 

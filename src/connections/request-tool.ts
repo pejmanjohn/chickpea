@@ -143,6 +143,7 @@ type RefusalReason =
   | 'body_too_large'
   | 'body_not_allowed'
   | 'write_not_allowed'
+  | 'token_unavailable'
   | 'failed';
 
 export function createConnectionRequestTool(options: ConnectionRequestToolOptions) {
@@ -267,6 +268,12 @@ export function createConnectionRequestTool(options: ConnectionRequestToolOption
           followRedirects: READ_METHODS.has(method),
         });
       } catch (error) {
+        // A connection whose token Chickpea gets (connections/connection-token.ts) had none to send: nothing was sent.
+        if (error instanceof Error && error.name === 'CustomApiTokenError') {
+          const { customTokenFailureReason } = await import('./connection-reason.ts');
+          const found = customTokenFailureReason(error as unknown as Parameters<typeof customTokenFailureReason>[0], connection.displayName);
+          return refuse('token_unavailable', `Nothing was sent: Chickpea couldn't get a token for ${connection.displayName}. ${found.summary} ${found.nextStep}`);
+        }
         const reason = connectionFetchFailureReason(error);
         if (reason === 'method_not_allowed') {
           return refuse(reason, `The ${connection.displayName} connection does not allow ${method} requests to that URL.`);

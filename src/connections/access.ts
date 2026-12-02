@@ -23,8 +23,8 @@ export interface ConnectionDeclaration {
 
 export interface ConnectionFetch {
   fetch: ConnectionScopedFetch;
-  /** The credential values in play, removed from anything the model reads. */
-  secrets: readonly string[];
+  /** The credential values in play, removed from anything the model reads; a renewed token joins them as it is sent. */
+  readonly secrets: readonly string[];
   /** Takes query keys out of a body by parameter name (query-key.ts). */
   clean?: (text: string) => string;
 }
@@ -71,7 +71,18 @@ export function buildConnectionAccess(
     if (!fetch) return undefined;
     const query = connectors.flatMap((connector) => connector.query ?? []);
     const clean = query.length ? (await import('./query-key.ts')).queryKeyCleaner(query) : undefined;
-    return { fetch, secrets: connectionSecrets(connectors), ...(clean ? { clean } : {}) };
+    const fixed = connectionSecrets(connectors);
+    const tokens = connectors.flatMap(({ token }) => token ? [token] : []);
+    return {
+      fetch,
+      // Read after the request, so every token a request sent, renewed or not, is in it.
+      get secrets() {
+        return tokens.length
+          ? unique([...fixed, ...tokens.flatMap(({ prefix, sent }) => sent.flatMap((value) => [prefix + value, ...secretForms(value)]))])
+          : fixed;
+      },
+      ...(clean ? { clean } : {}),
+    };
   };
   return {
     connections: entries.map(({ policy, connectors }) => ({

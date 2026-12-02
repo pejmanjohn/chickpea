@@ -311,6 +311,21 @@ export function presenceProblem(errorCode: string | undefined): string {
 
 type ConnectionRow = Out<typeof schemas.getAgentOutput>['connections'][number];
 
+/** Next only: a custom API's own sign-in, as connect_service takes it: its grant, server and scopes. Never its app's secret. */
+function customSignInFields(api: AgentConnectionView['apiConnections'][number]): Partial<NonNullable<ConnectionRow['custom']>> {
+  // This build names only client credentials; a person's sign-in (U8-3) shows as it did.
+  if (api.authMode !== 'oauth' || api.oauthProvider !== 'custom' || api.oauthGrant !== 'client_credentials') return {};
+  const server = api.oauthServer;
+  return {
+    oauthGrant: api.oauthGrant,
+    ...(server?.issuer ? { oauthIssuer: server.issuer } : {}),
+    ...(server?.tokenEndpoint ? { oauthTokenUrl: server.tokenEndpoint } : {}),
+    ...(server?.audience ? { oauthAudience: server.audience } : {}),
+    ...(server?.resource ? { oauthResource: server.resource } : {}),
+    ...(api.oauthScopes?.length ? { oauthScope: api.oauthScopes.join(' ') } : {}),
+  };
+}
+
 /**
  * One row per connection. A custom API or MCP connection comes from the
  * Agent's lanes, under the ID its tools take; a catalog sign-in comes from the
@@ -348,6 +363,7 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
           ...(api.keyQueryParam !== undefined ? { keyQueryParam: api.keyQueryParam }
             : { headerName: api.headerName, headerValuePrefix: api.headerValuePrefix ?? '' }),
           ...(keySendingOf(api).kind === 'basic' ? { keyFormat: 'basic' as const } : {}),
+          ...customSignInFields(api),
         },
       }),
     })),

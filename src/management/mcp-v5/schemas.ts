@@ -810,7 +810,13 @@ export const getAgentOutput = getAgent({
     .describe('API: basic when it sends HTTP Basic auth, so its setup page asks for a username and a password or token.'),
   keyQueryParam: z.string().optional()
     .describe('The query parameter its key goes in, when the key goes in the URL rather than a header.'),
-  oauthScope: z.string().optional().describe('MCP that signs in: the OAuth scopes its sign-in asks for, when it names any.'),
+  oauthScope: z.string().optional().describe('MCP that signs in, or an API with oauthGrant: the OAuth scopes its sign-in or token asks for, when it names any.'),
+  oauthGrant: z.literal('client_credentials').optional()
+    .describe('API: client_credentials when Chickpea gets its token with an OAuth app\'s client ID and secret, in place of a key; reconnect_service makes a link to enter the app again.'),
+  oauthIssuer: z.string().optional().describe('With oauthGrant: the authorization server\'s issuer.'),
+  oauthTokenUrl: z.string().optional().describe('With oauthGrant: the URL its token comes from, where the app\'s secret goes.'),
+  oauthAudience: z.string().optional().describe('With oauthGrant: the audience its token request names.'),
+  oauthResource: z.string().optional().describe('With oauthGrant: the resource its token request names.'),
   serverReadTools: zServerReadTools,
   availableTools: z.array(z.strictObject({
     name: z.string(),

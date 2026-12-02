@@ -62,6 +62,7 @@ import {
   DEFAULT_EGRESS_POLICY,
   matchesEgressPrefix,
   type ConnectorForward,
+  type ConnectorToken,
   type ResolvedApiConnection,
 } from '../config/egress.ts';
 import {
@@ -687,8 +688,15 @@ export async function resolveApiConnectionsForTurn(
       .filter((connection) => connection.enabled && sendableByThisBuild(connection))
       .map(async (connection): Promise<ResolvedApiConnectionForTurn | undefined> => {
         let credential: string | undefined;
+        let token: ConnectorToken | undefined;
         let authorize: (() => Promise<boolean>) | undefined;
-        if (connection.authMode === 'oauth') {
+        if (connection.authMode === 'oauth' && connection.oauthProvider === 'custom') {
+          // A custom sign-in exists only as an account; its token is resolved at each request, after every check.
+          if (!accountContext || connection.lifecycleStatus !== 'ready' || connection.oauthGrant !== 'client_credentials') {
+            return undefined;
+          }
+          token = await customSignInToken(agentId, connection, accountContext, identity!);
+        } else if (connection.authMode === 'oauth') {
           if (
             connection.lifecycleStatus !== 'ready' ||
             connection.oauthProvider !== 'google' ||
@@ -764,7 +772,7 @@ export async function resolveApiConnectionsForTurn(
         } else if (connection.credentialRef) {
           credential = await resolveCredential(boundApiCredentialRef(agentId, connection), env);
         }
-        if (!credential) return undefined;
+        if (!credential && !token) return undefined;
 
         if (accountContext) {
           authorize = async () => {
@@ -794,15 +802,16 @@ export async function resolveApiConnectionsForTurn(
           };
         }
 
-        const policies = connection.authMode === 'oauth'
+        const policies = connection.authMode === 'oauth' && !token
           ? googleWorkspaceServicePolicies(connection.oauthScopes ?? [])
           : [connection];
         return {
           connectors: policies.flatMap((policy) => {
             const queryParam = keyQueryParamOf(policy);
-            const key = queryParam === undefined
-              ? { headerValue: (policy.headerValuePrefix ?? '') + credential }
-              : { query: [{ name: queryParam, value: credential! }] };
+            const key = token ? { token }
+              : queryParam === undefined
+                ? { headerValue: (policy.headerValuePrefix ?? '') + credential }
+                : { query: [{ name: queryParam, value: credential! }] };
             return apiScopesOf(policy).map((scope) => ({
               allowedHosts: scope.hosts,
               pathPrefixes: scope.pathPrefixes,
@@ -820,6 +829,41 @@ export async function resolveApiConnectionsForTurn(
   return resolved.filter(
     (connection): connection is ResolvedApiConnectionForTurn => connection !== undefined,
   );
+}
+
+/**
+ * A custom API's client-credentials token for this turn's actor: resolved at
+ * each request from the account as the actor may use it then, and on a
+ * refusal of the app by the token endpoint, the account the refusal answered
+ * is turned off with why (D2 N18: invalid_client has already forgotten the
+ * secret; unauthorized_client keeps it).
+ */
+async function customSignInToken(
+  agentId: string,
+  connection: ApiConnectionConfig,
+  accountContext: NonNullable<ApiConnectionResolutionDependencies['accountContext']>,
+  identity: Parameters<typeof isActiveConnectionActor>[0]['identity'],
+): Promise<ConnectorToken> {
+  const settings = accountContext.settings ?? getSettingsStore();
+  const [{ clientCredentialsToken }, { attentionNow, markConnectionAccountNeedsAttention }] = await Promise.all([
+    import('../connections/connection-token.ts'),
+    import('../connections/store.ts'),
+  ]);
+  return clientCredentialsToken({
+    header: connection.headerName,
+    prefix: connection.headerValuePrefix ?? 'Bearer ',
+    settings,
+    account: async () => {
+      if (!(await isActiveConnectionActor({ identity, workspaceId: accountContext.workspaceId, actorMembershipId: accountContext.actorMembershipId }))) {
+        return undefined;
+      }
+      return (await resolveEffectiveConnectionAccounts({ ...accountContext, agentId }))
+        .find(({ account }) => account.id === connection.id)?.account;
+    },
+    onAppRefused: async (account) => {
+      await markConnectionAccountNeedsAttention(accountContext.config, account, attentionNow('oauth_client_rejected'));
+    },
+  });
 }
 
 /** Whether a connection sends its key as it did when this turn mounted it. */
@@ -841,6 +885,7 @@ export function runtimeApiDeclarationStillAllowed(
     live.headerName.toLowerCase() === frozen.headerName.toLowerCase() &&
     (live.headerValuePrefix ?? '') === (frozen.headerValuePrefix ?? '') &&
     live.oauthProvider === frozen.oauthProvider &&
+    live.oauthGrant === frozen.oauthGrant &&
     subset(live.oauthScopes, frozen.oauthScopes) &&
     subset(live.allowedHosts.map((host) => host.toLowerCase()), frozen.allowedHosts.map((host) => host.toLowerCase())) &&
     subset(live.allowedMethods.map((method) => method.toUpperCase()), frozen.allowedMethods.map((method) => method.toUpperCase())) &&

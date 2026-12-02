@@ -1,0 +1,128 @@
+/**
+ * A connection whose token Chickpea gets and renews (a custom API's OAuth
+ * client credentials, U8) sends it at the last step before a request leaves,
+ * after every route, method and authority check (config/egress.ts), never as
+ * a static header and never in the shell. A 401 renews it once and sends the
+ * request again when its body can be sent again. Every token it sends comes
+ * off the URL, headers and error that come back; the body is the caller's to
+ * redact with the same values (connections/access.ts). Callers load this
+ * module on first use, so Worker startup never pays for it.
+ */
+import type { SecureFetch } from 'just-bash';
+
+import type { ConnectionFetchResult, ConnectorToken } from '../config/egress.ts';
+import type { SettingsStore } from '../config/settings-store.ts';
+import type { ConnectionAccount } from '../config/types.ts';
+import { CREDENTIAL_REPLACEMENT } from '../security/content-validation.ts';
+import { cleanedError } from './query-key.ts';
+import { MIN_REDACTED_SECRET_LENGTH, secretForms } from './response.ts';
+
+type SendOptions = Parameters<SecureFetch>[1];
+
+/** Every form of every token `token` has sent, longest first, as redaction needs them. */
+export function tokenSecrets(token: Pick<ConnectorToken, 'prefix' | 'sent'>): string[] {
+  return [...new Set(token.sent.flatMap((value) => [token.prefix + value, ...secretForms(value)]))]
+    .filter((form) => form.length >= MIN_REDACTED_SECRET_LENGTH)
+    .sort((left, right) => right.length - left.length);
+}
+
+/** Text with every token `token` has sent taken out. */
+export function tokenCleaner(token: Pick<ConnectorToken, 'prefix' | 'sent'>): (text: string) => string {
+  return (text) => tokenSecrets(token).reduce((value, secret) => value.split(secret).join(CREDENTIAL_REPLACEMENT), text);
+}
+
+/**
+ * Sends a connection fetch's request with the connection's current token in
+ * its header. A 401 renews the token, which the token limits to once a minute,
+ * and sends the request once more with the new one when its body can be sent
+ * again; a streamed body can't, so that answer says the token was renewed and
+ * the request not sent again.
+ */
+export async function sendWithToken(
+  token: ConnectorToken,
+  delegate: SecureFetch,
+  url: string,
+  options: SendOptions,
+): Promise<ConnectionFetchResult> {
+  const clean = tokenCleaner(token);
+  const send = async (value: string) => {
+    try {
+      return await delegate(url, { ...options, headers: withHeader(options?.headers, token.header, token.prefix + value) });
+    } catch (error) {
+      throw cleanedError(error, clean);
+    }
+  };
+  const first = await currentToken(token, clean);
+  const answered = await send(first);
+  if (answered.status !== 401) return cleaned(answered, clean);
+  let renewed: string;
+  try {
+    renewed = await token.current(first);
+  } catch {
+    // No new token: the service's refusal stands, and the connection's state is the renewal's to decide.
+    return cleaned(answered, clean);
+  }
+  if (renewed === first) return cleaned(answered, clean);
+  if (!resendable(options)) return { ...cleaned(answered, clean), tokenRenewedNotResent: true };
+  return cleaned(await send(renewed), clean);
+}
+
+async function currentToken(token: ConnectorToken, clean: (text: string) => string): Promise<string> {
+  try {
+    return await token.current();
+  } catch (error) {
+    throw cleanedError(error, clean);
+  }
+}
+
+/** A body that can be sent a second time: none, text or bytes, or a Blob. A stream is read once. */
+function resendable(options: SendOptions): boolean {
+  const body = (options as { body?: unknown } | undefined)?.body;
+  return body === undefined || typeof body === 'string' || body instanceof Uint8Array || body instanceof ArrayBuffer ||
+    (typeof Blob !== 'undefined' && body instanceof Blob);
+}
+
+/** The request's headers with `name` set to `value`, in place of any header of that name in any case. */
+function withHeader(headers: NonNullable<SendOptions>['headers'], name: string, value: string): Headers {
+  const result = new Headers(headers);
+  result.set(name, value);
+  return result;
+}
+
+function cleaned(result: Awaited<ReturnType<SecureFetch>>, clean: (text: string) => string): ConnectionFetchResult {
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(result.headers)) headers[name] = clean(value);
+  return { ...result, url: clean(result.url), headers };
+}
+
+/**
+ * A custom API's client-credentials token for one connection, resolved at each
+ * request by the renewal the API lane keeps (config/api-oauth-custom.ts). On
+ * the runtime path, a token endpoint that refuses the app turns the
+ * connection off by `onAppRefused`; a check passes none.
+ */
+export function clientCredentialsToken(input: {
+  header: string;
+  prefix: string;
+  /** The connection's account as the actor may use it now; undefined once it can't. */
+  account: () => Promise<ConnectionAccount | undefined>;
+  settings: SettingsStore;
+  onAppRefused?: (account: ConnectionAccount, failure: 'client_rejected' | 'grant_refused') => Promise<void>;
+}): ConnectorToken {
+  const sent: string[] = [];
+  return {
+    header: input.header,
+    prefix: input.prefix,
+    sent,
+    async current(rejected) {
+      const { resolveCustomApiAccessToken } = await import('../config/api-oauth-custom.ts');
+      const value = await resolveCustomApiAccessToken({
+        account: input.account,
+        ...(rejected !== undefined ? { rejectedToken: rejected } : {}),
+        ...(input.onAppRefused ? { onAppRefused: input.onAppRefused } : {}),
+      }, { settings: input.settings });
+      if (!sent.includes(value)) sent.push(value);
+      return value;
+    },
+  };
+}

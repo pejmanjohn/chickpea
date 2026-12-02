@@ -155,7 +155,13 @@ export function snapshotMcpConnection(connection: McpConnectionConfig): Manageme
 /** As a snapshot shows it, with its key's query parameter. */
 export function snapshotApiConnection(connection: ApiConnectionConfig): ManagementApiConnection {
   const keyQueryParam = keyQueryParamOf(connection);
-  return { ...managementApiConnection(connection), ...(keyQueryParam === undefined ? {} : { keyQueryParam }) };
+  return {
+    ...managementApiConnection(connection),
+    ...(keyQueryParam === undefined ? {} : { keyQueryParam }),
+    // A custom sign-in's server and grant, which get_agent names; a write that resends them keeps them.
+    ...(isCustomSignIn(connection) && connection.oauthServer ? { oauthServer: copyOAuthServer(connection.oauthServer) } : {}),
+    ...(isCustomSignIn(connection) && connection.oauthGrant ? { oauthGrant: connection.oauthGrant } : {}),
+  };
 }
 
 /** keyQueryParam as the keySending it stands for. */

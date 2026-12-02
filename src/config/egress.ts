@@ -18,6 +18,8 @@ export interface ResolvedApiConnection {
   headerValue?: string;
   /** Query parameters a key goes in: only a connection fetch sends them, never the shell. */
   query?: readonly KeyQueryParam[];
+  /** A token Chickpea gets and renews, sent in its header at each request: only a connection fetch, never the shell. */
+  token?: ConnectorToken;
   allowedMethods: string[];
   /** Optional credential-free routing guard for scopes that share a URL path. */
   matchesRequest?: (url: string) => boolean;
@@ -27,6 +29,24 @@ export interface ResolvedApiConnection {
 
 /** What a connector scope's fetch answers: GitHub's, a provider's, or a forward hook's own. */
 export type ConnectorFetchResult = Awaited<ReturnType<SecureFetch>>;
+
+/**
+ * A connection's token that Chickpea resolves at each request (U8): a custom
+ * API's OAuth client credentials. It holds no token itself until a request
+ * asks (connections/connection-token.ts sends it).
+ */
+export interface ConnectorToken {
+  /** The header the token goes in, and the text before it, such as "Bearer ". */
+  header: string;
+  prefix: string;
+  /** The token to send now. `rejected`: one a 401 answered, which it replaces when it may. */
+  current(rejected?: string): Promise<string>;
+  /** Every token it has returned, which the caller takes out of anything it reads. */
+  readonly sent: readonly string[];
+}
+
+/** A connection fetch's answer; a 401 whose token was renewed but whose streamed body couldn't be sent again says so. */
+export type ConnectionFetchResult = ConnectorFetchResult & { tokenRenewedNotResent?: true };
 
 /** One request a connector scope admitted by host, path, method and authority, before it leaves. */
 export interface ConnectorRequest {
@@ -78,6 +98,7 @@ interface ConnectorScopeSpec {
   entries: PrefixEntry[];
   methods: string[];
   query?: readonly KeyQueryParam[];
+  token?: ConnectorToken;
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
   forward?: ConnectorForward;
@@ -93,6 +114,7 @@ interface EgressScope {
   methods: Set<string>;
   network: NetworkConfig;
   query?: readonly KeyQueryParam[];
+  token?: ConnectorToken;
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
   forward?: ConnectorForward;
@@ -111,6 +133,7 @@ export interface ScopedDelegate {
   methods: Set<string>;
   delegate: SecureFetch;
   query?: readonly KeyQueryParam[];
+  token?: ConnectorToken;
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
   forward?: ConnectorForward;
@@ -187,6 +210,7 @@ export function buildEgressPlan(
     prefixes: spec.entries.map((entry) => entry.url),
     methods: new Set(spec.methods),
     ...(spec.query ? { query: spec.query } : {}),
+    ...(spec.token ? { token: spec.token } : {}),
     ...(spec.matchesRequest ? { matchesRequest: spec.matchesRequest } : {}),
     ...(spec.authorize ? { authorize: spec.authorize } : {}),
     ...(spec.forward ? { forward: spec.forward } : {}),
@@ -257,6 +281,7 @@ export function createScopedFetch(params: {
         authorize: scope.authorize,
         forward: scope.forward,
         query: scope.query,
+        token: scope.token,
       })),
     )
     .sort((left, right) => right.prefix.length - left.prefix.length);
@@ -291,11 +316,16 @@ export function createScopedFetch(params: {
       throw error;
     }
     const query = route?.query;
-    // The key goes on the URL only now, after every check, and comes off everything the caller sees.
+    const token = route?.token;
+    // The key goes on the URL, or the token in its header, only now, after every check, and comes off everything the
+    // caller sees.
     const send: SecureFetch = query?.length
       ? async (target, sendOptions) =>
         (await import('../connections/query-key.ts')).sendWithQueryKey(query, route!.delegate, target, sendOptions)
-      : route ? route.delegate : params.baseDelegate;
+      : token
+        ? async (target, sendOptions) =>
+          (await import('../connections/connection-token.ts')).sendWithToken(token, route!.delegate, target, sendOptions)
+        : route ? route.delegate : params.baseDelegate;
     if (route?.forward) {
       return route.forward(
         { url, method, headers: new Headers(options?.headers) },
@@ -319,7 +349,7 @@ function buildDomainEntries(policy: EgressPolicy): PrefixEntry[] {
 
 function buildConnectorScopeSpecs(connectors: ResolvedApiConnection[]): ConnectorScopeSpec[] {
   return connectors
-    .filter((connector) => connector.headerValue || connector.query?.length)
+    .filter((connector) => connector.headerValue || connector.query?.length || connector.token)
     .map((connector) => {
       const prefixes = connector.pathPrefixes.length > 0 ? connector.pathPrefixes : [''];
       const { headerValue } = connector;
@@ -339,6 +369,7 @@ function buildConnectorScopeSpecs(connectors: ResolvedApiConnection[]): Connecto
         entries,
         methods: connector.allowedMethods,
         ...(connector.query?.length ? { query: connector.query } : {}),
+        ...(connector.token ? { token: connector.token } : {}),
         ...(connector.matchesRequest ? { matchesRequest: connector.matchesRequest } : {}),
         ...(connector.authorize ? { authorize: connector.authorize } : {}),
         ...(connector.forward ? { forward: connector.forward } : {}),
@@ -420,8 +451,8 @@ export function createConnectorScopedBash(
 ): SandboxFactory {
   // The interpreter is a 1 MB bundle that only a running turn needs; loading
   // it inside the factory keeps it out of the Worker's startup graph.
-  // curl would print a query key in its own URL: the shell never mounts one.
-  connectors = connectors.filter((connector) => !connector.query?.length);
+  // curl would print a query key in its own URL, and a renewed token can't reach a shell: the shell mounts neither.
+  connectors = connectors.filter((connector) => !connector.query?.length && !connector.token);
   return bash(async () => {
     const { Bash, InMemoryFs } = await import('just-bash');
     if (connectors.length === 0 && policy.mode !== 'open' && policy.domains.length === 0) {
@@ -461,7 +492,7 @@ export type ConnectionFetchOptions = Omit<NonNullable<Parameters<SecureFetch>[1]
 export type ConnectionScopedFetch = (
   url: string,
   options?: ConnectionFetchOptions,
-) => ReturnType<SecureFetch>;
+) => Promise<ConnectionFetchResult>;
 
 const ALL_HTTP_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS']);
 

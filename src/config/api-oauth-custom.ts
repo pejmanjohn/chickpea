@@ -628,9 +628,9 @@ export async function storeClientCredentialsApp(input: {
   }
 }
 
-export interface ResolveCustomTokenInput {
+export interface ResolveCustomTokenInput<Account extends CustomSignInAccount = CustomSignInAccount> {
   /** The account as it is now. Read again before a token is used and before a renewal's write. */
-  account: () => Promise<CustomSignInAccount | undefined>;
+  account: () => Promise<Account | undefined>;
   /** The setup page's own check of the pending account it sets up (R10). */
   settingUp?: boolean;
   /** A 401 answered this token: renew it, unless it changed meanwhile or was minted in the last minute. */
@@ -641,7 +641,7 @@ export interface ResolveCustomTokenInput {
    * runs, `invalid_client` has forgotten the app's secret, keeping its
    * client ID, and `unauthorized_client` has kept it (D2 N18).
    */
-  onAppRefused?: ((account: CustomSignInAccount, failure: 'client_rejected' | 'grant_refused') => Promise<void>) | undefined;
+  onAppRefused?: ((account: Account, failure: 'client_rejected' | 'grant_refused') => Promise<void>) | undefined;
 }
 
 /**
@@ -652,8 +652,8 @@ export interface ResolveCustomTokenInput {
  * concurrent requests share one renewal. A 5xx, a 429 or a network failure
  * never demotes.
  */
-export async function resolveCustomApiAccessToken(
-  input: ResolveCustomTokenInput,
+export async function resolveCustomApiAccessToken<Account extends CustomSignInAccount>(
+  input: ResolveCustomTokenInput<Account>,
   dependencies: CustomTokenDependencies,
 ): Promise<string> {
   const owner = oauthRandomId(dependencies);
@@ -710,11 +710,11 @@ function accountMayMint(account: CustomSignInAccount, settingUp: boolean | undef
  * record and the token it read. Undefined when another write won, so the
  * caller reads again.
  */
-async function mintAndStore(
-  account: CustomSignInAccount,
+async function mintAndStore<Account extends CustomSignInAccount>(
+  account: Account,
   stored: StoredCustomClient,
   expectedTokensRaw: string | null,
-  input: ResolveCustomTokenInput,
+  input: ResolveCustomTokenInput<Account>,
   dependencies: CustomTokenDependencies,
 ): Promise<string | undefined> {
   const policy = account.policy as ConnectionAccountApiPolicy;
@@ -776,11 +776,11 @@ async function mintAndStore(
  * `invalid_client` says the secret is wrong, so only it forgets the secret,
  * keeping the client ID for the page that asks for the secret again.
  */
-async function refuseApp(
-  account: CustomSignInAccount,
+async function refuseApp<Account extends CustomSignInAccount>(
+  account: Account,
   stored: StoredCustomClient,
   failure: 'client_rejected' | 'grant_refused',
-  onAppRefused: NonNullable<ResolveCustomTokenInput['onAppRefused']>,
+  onAppRefused: NonNullable<ResolveCustomTokenInput<Account>['onAppRefused']>,
   settings: SettingsStore,
 ): Promise<void> {
   const keys = customOAuthKeys(account.id);

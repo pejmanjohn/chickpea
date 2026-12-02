@@ -186,7 +186,9 @@ export function createAttachFileToConnectionTool(options: AttachFileToConnection
           byteLength: source.content.byteLength,
           ...(result.status >= 300 && result.status < 400
             ? { note: 'The service redirected the upload; Chickpea does not follow redirects for uploads, so the file was not stored.' }
-            : {}),
+            : result.tokenRenewedNotResent
+              ? { note: 'The service refused the connection\'s token. Chickpea got a new one, but an upload is sent only once, so the file was not stored. Try the upload again.' }
+              : {}),
           ...response,
         } as JsonValue,
       };
