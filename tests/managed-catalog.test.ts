@@ -403,6 +403,42 @@ test('Google Ads schemas reject free-form queries, raw customer IDs, excessive r
   }).success, false);
 });
 
+test('Google Ads campaign report alone takes exact campaign IDs and the Search loss shares', async () => {
+  const campaigns = await loadManagedCapability('ads.campaigns.report');
+  const adGroups = await loadManagedCapability('ads.ad_groups.report');
+  const ads = await loadManagedCapability('ads.ads.report');
+  const keywords = await loadManagedCapability('ads.keywords.report');
+  assert.ok(campaigns && adGroups && ads && keywords);
+  const base = { customerHandle: 'customer_synthetic', startDate: '2026-08-01', endDate: '2026-08-07' };
+  const ids = (count: number) => Array.from({ length: count }, (_, index) => String(1000 + index));
+
+  assert.equal(v.safeParse(campaigns.input, {
+    ...base,
+    campaignIds: ['1001', '12345678901234567890'],
+    metrics: ['costMicros', 'searchBudgetLostImpressionShare', 'searchRankLostImpressionShare'],
+    orderBy: 'searchRankLostImpressionShare',
+  }).success, true);
+  assert.equal(v.safeParse(campaigns.input, { ...base, campaignIds: ids(50), limit: 50 }).success, true);
+  for (const campaignIds of [
+    ['12a4'], ['0123'], ['1'.repeat(21)], ['1001', '1001'], [], ids(51),
+  ]) {
+    assert.equal(v.safeParse(campaigns.input, { ...base, campaignIds }).success, false,
+      JSON.stringify(campaignIds));
+  }
+  assert.equal(v.safeParse(campaigns.input, { ...base, campaignIds: ids(3), limit: 2 }).success, false);
+
+  for (const report of [adGroups, ads, keywords]) {
+    assert.equal(v.safeParse(report.input, base).success, true);
+    assert.equal(v.safeParse(report.input, { ...base, campaignIds: ['1001'] }).success, false);
+    assert.equal(v.safeParse(report.input, {
+      ...base, metrics: ['searchBudgetLostImpressionShare'],
+    }).success, false);
+    assert.equal(v.safeParse(report.input, {
+      ...base, orderBy: 'searchRankLostImpressionShare',
+    }).success, false);
+  }
+});
+
 test('Gong schemas bound workspaces, date ranges, task filters, and transcript chunks', async () => {
   const calls = await loadManagedCapability('gong.calls.list');
   const transcript = await loadManagedCapability('gong.transcripts.get');
