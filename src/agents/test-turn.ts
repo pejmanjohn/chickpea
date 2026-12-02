@@ -7,7 +7,7 @@ import { parseRuntimePlanV2, type RuntimePlanV2 } from './runtime-plan.ts';
 import { PART_SEPARATOR, slackAgentKind, slackSystemBaseParts, type SlackSystemPart } from './shared-prefix-layout.ts';
 import { resolveAgentPlatformEnv, useRuntimePlanAgent } from './slack-thread.ts';
 import { slackRunListToolNames, useSlackRunCapabilities } from './slack-run-capabilities.ts';
-import { useRoutineResult } from './routine-execution.ts';
+import { useRoutineResult } from './routine-result.ts';
 import { creationPlanAgentExtension } from './cloudflare-extension.ts';
 import { CHICKPEA_SUBMISSION_DURABILITY } from './submission-durability.ts';
 import { MAX_MEMORY_BLOCK_BYTES } from './turn-input.ts';

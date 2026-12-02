@@ -5,7 +5,6 @@ import {
   useDelivery,
   useInitialData,
   useInstruction,
-  useTool,
   type DeliveredMessage,
 } from '@flue/runtime';
 import * as v from 'valibot';
@@ -28,7 +27,7 @@ import { SLACK_TABLE_PRESENTATION_DATA_NAME, SlackTablePresentationSchema } from
 import { SLACK_DISPLAY_COMPONENTS_DATA_NAME, SlackDisplayComponentsSchema } from '../slack/ui/display-tools.ts';
 import { SLACK_SCHEDULED_SURFACE_DATA_NAME, SlackScheduledSurfaceSchema } from '../slack/ui/interactive-tools.ts';
 import { creationPlanAgentExtension } from './cloudflare-extension.ts';
-import { RoutineModelResultSchema } from '../routines/prompt.ts';
+import { useRoutineResult } from './routine-result.ts';
 import { useChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import { requestTokens } from '../web/page.ts';
 import { useWebTurn } from '../web/turn.ts';
@@ -39,7 +38,6 @@ export {
   type RoutineExecutionInitialData,
 } from './routine-execution-data.ts';
 import {
-  ROUTINE_RESULT_DATA_NAME,
   parseRoutineExecutionInitialData,
   type RoutineExecutionInitialData,
 } from './routine-execution-data.ts';
@@ -98,31 +96,6 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
   useRoutineResult();
   return data.runtimePlan.instructions;
 }
-
-/** A scheduled run's end, which a schedule's preview (test-turn.ts) shares. */
-export function useRoutineResult(): void {
-  useInstruction(ROUTINE_UNREAD_SOURCE_INSTRUCTION);
-  useInstruction(
-    'Finish by calling submit_routine_result. If an internal file-delivery check continues this response, check the files and submit the complete corrected result again. Only the latest submitted result is delivered. Ordinary assistant text and JSON are not a result.',
-  );
-  const writeResultData = useDataWriter(ROUTINE_RESULT_DATA_NAME, {
-    schema: RoutineModelResultSchema,
-  });
-  useTool({
-    name: 'submit_routine_result',
-    description: 'Submit the one final result for this routine occurrence.',
-    input: RoutineModelResultSchema,
-    output: v.string(),
-    run: ({ data: result }) => {
-      writeResultData(result);
-      return { output: 'Routine result submitted.', terminate: true };
-    },
-  });
-}
-
-/** A scheduled report is read without anyone checking it first, so a gap must read as a gap. */
-export const ROUTINE_UNREAD_SOURCE_INSTRUCTION =
-  'When the saved task names a source, such as a Slack List, channel, canvas, document or connected service, and you could not read it or did not read it, report that source as unknown and say why. Never report an unread source as empty, as having nothing due, or as having nothing to report.';
 
 /** Recover the saved destination from the durable host signal, including old plans. */
 export function routineArtifactPlan(

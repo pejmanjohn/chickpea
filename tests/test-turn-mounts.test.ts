@@ -73,7 +73,7 @@ import {
 } from './helpers/test-run-lane.ts';
 import { practiceMessage } from '../src/agents/practice-history.ts';
 import { ROUTINE_RESULT_DATA_NAME } from '../src/agents/routine-execution-data.ts';
-import { ROUTINE_UNREAD_SOURCE_INSTRUCTION } from '../src/agents/routine-execution.ts';
+import { ROUTINE_UNREAD_SOURCE_INSTRUCTION } from '../src/agents/routine-result.ts';
 import { previewFraming } from '../src/management/mcp-v5/schedule-preview.ts';
 import { createSlackTurnInput, parseSlackTurnInput } from '../src/agents/turn-input.ts';
 

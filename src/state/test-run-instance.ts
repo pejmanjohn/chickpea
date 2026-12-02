@@ -9,6 +9,7 @@ import * as v from 'valibot';
 
 import { CHICKPEA_TEST_TURN_AGENT_NAME } from '../agents/names.ts';
 import { ROUTINE_RESULT_DATA_NAME } from '../agents/routine-execution-data.ts';
+import { RoutineModelResultSchema } from '../agents/routine-result.ts';
 import { parseRuntimePlanV2, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { practiceReply, practiceSteps, type PracticeToolCall } from '../agents/practice-steps.ts';
 import { installationRefusesWork } from '../config/installation-admission.ts';
@@ -21,7 +22,6 @@ import {
 } from '../config/installation-scope.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { TestRunResult } from '../management/test-run-types.ts';
-import { RoutineModelResultSchema } from '../routines/prompt.ts';
 import {
   agentObjectBindingName,
   readAgentSubmissionBounded,
