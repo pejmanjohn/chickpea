@@ -2759,6 +2759,32 @@ export class WorkspaceManagementService {
     }
   }
 
+  /**
+   * Next only: how long the sign-in a requester's finished setup link made
+   * lasts, in seconds, when the service gave it no refresh token, so it can't
+   * renew (D2 B8). Undefined for any other link, or a sign-in that renews.
+   */
+  async setupSignInLastsSeconds(
+    context: ApplyWorkspaceChangesInput['context'],
+    setupToken: string,
+  ): Promise<number | undefined> {
+    // The requester's own link only: getOperation refuses anyone else's.
+    const result = await this.getOperation(context, setupToken);
+    if (!result || !('setupOperationId' in result)) return undefined;
+    const setup = await this.stores.management.getSetup(setupToken, this.now());
+    const connectionId = setup?.target.connectionId;
+    if (setup?.action !== 'api_oauth_custom' || setup.status !== 'completed' || !connectionId || !this.stores.settings) {
+      return undefined;
+    }
+    const [{ apiOAuthSettingKeys, connectionAccountOAuthRef }, { parseCustomApiOAuthTokens }] = await Promise.all([
+      import('../config/api-oauth.ts'),
+      import('../config/api-oauth-custom.ts'),
+    ]);
+    const raw = await this.stores.settings.getSetting(apiOAuthSettingKeys(connectionAccountOAuthRef(connectionId))[2]);
+    const tokens = raw === undefined ? undefined : parseCustomApiOAuthTokens(raw);
+    return tokens?.grant === 'authorization_code' && tokens.refreshToken === undefined ? tokens.expiresIn : undefined;
+  }
+
   /** Slack's turn budget arrives from its tools; any other door takes from the member's window. */
   private async takeConnectionTry(actor: LiveManagementActor, turnTriesLeft: number | undefined): Promise<number> {
     if (actor.origin.kind === 'slack') {
@@ -4895,6 +4921,8 @@ export class WorkspaceManagementService {
     scopes: string[];
     /** A step-up's: whether a refusal the server sent named every scope it adds (stepUpScopes). */
     stepUp?: 'challenged' | 'unchallenged';
+    /** A custom API's sign-in by a person: its page starts a new sign-in, which replaces a working one outright. */
+    signsIn?: true;
   }> {
     if (request.kind === 'provider_credential') {
       const source = await this.stores.providerCredentialSource?.(request.providerId) ?? 'missing';
@@ -10208,7 +10236,8 @@ function linkSetupTarget({ form: _form, ...target }: ManagementSetupTarget): Man
  * A connection's key page and Add key form check a new key before it replaces
  * a working one, and save nothing when it fails (completeFormAction). So does
  * a client-credentials app's page: a new secret replaces the working one only
- * once its token reads the API.
+ * once its token reads the API. A person's sign-in on the same action
+ * replaces its working sign-in when it starts (replacementKind's `signsIn`).
  */
 function checksKeyBeforeReplacing(action: ManagementSetupRecord['action']): boolean {
   return action === 'api_credential' || action === 'mcp_credentials' || action === 'api_oauth_custom';
@@ -10217,18 +10246,16 @@ function checksKeyBeforeReplacing(action: ManagementSetupRecord['action']): bool
 /**
  * A custom API sign-in's setup: its own action, so Google's page never
  * writes a Google app over its record (U8-1 follow-up 1). Its page takes the
- * person's app. This build gets a token by client credentials only; a
- * sign-in by authorization code waits for the build that does.
+ * person's app: for client credentials, Chickpea gets the token with it; for
+ * an authorization code, the person then signs in with it.
  */
 function customSignInSetupTarget(
   account: ConnectionAccount,
   target: Omit<ManagementSetupTarget, 'provider'>,
   checkPath: string | undefined,
-): { action: 'api_oauth_custom'; target: ManagementSetupTarget; scopes: string[] } {
+): { action: 'api_oauth_custom'; target: ManagementSetupTarget; scopes: string[]; signsIn?: true } {
   const { policy } = account;
-  if (policy.kind !== 'api' || customSignInGrant(policy) !== 'client_credentials') {
-    throw new ManagementError('invalid_request', 'This version of Chickpea can\'t sign in with this connection yet, so no link was made.');
-  }
+  if (policy.kind !== 'api') throw new ManagementError('invalid_request', 'Only a custom API signs in with its own OAuth server.');
   return {
     action: 'api_oauth_custom',
     target: {
@@ -10238,6 +10265,7 @@ function customSignInSetupTarget(
       ...(checkPath === undefined ? {} : { checkPath }),
     },
     scopes: [...policy.oauthScopes ?? []],
+    ...(customSignInGrant(policy) === 'authorization_code' ? { signsIn: true as const } : {}),
   };
 }
 
@@ -10248,8 +10276,9 @@ function customSignInSetupTarget(
  * the server sent named what it adds; anything else replaces it outright.
  */
 function replacementKind(
-  { action, stepUp }: { action: ManagementSetupRecord['action']; stepUp?: 'challenged' | 'unchallenged' },
+  { action, stepUp, signsIn }: { action: ManagementSetupRecord['action']; stepUp?: 'challenged' | 'unchallenged'; signsIn?: true },
 ): 'checked_key' | 'scope_step_up' | 'unchallenged_scope_step_up' | 'credential' {
+  if (signsIn) return 'credential';
   if (checksKeyBeforeReplacing(action)) return 'checked_key';
   if (action !== 'mcp_oauth' || stepUp === undefined) return 'credential';
   return stepUp === 'challenged' ? 'scope_step_up' : 'unchallenged_scope_step_up';

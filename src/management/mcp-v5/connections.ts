@@ -255,7 +255,7 @@ function withKeyFormat<Fields extends { keyFormat?: 'basic' | undefined; headerN
 }
 
 type ApiEntry = SnapshotAgent['apiConnections'][number];
-type SignInFields = Pick<Custom, 'oauthGrant' | 'oauthIssuer' | 'oauthTokenUrl' | 'oauthAudience' | 'oauthResource'>;
+type SignInFields = Pick<Custom, 'oauthGrant' | 'oauthIssuer' | 'oauthAuthorizationUrl' | 'oauthTokenUrl' | 'oauthAudience' | 'oauthResource'>;
 
 /** Next's oauthGrant, as the stored fields say it: the token goes in Authorization after "Bearer ". */
 function signInEntry(given: SignInFields, scope: string | null | undefined): Partial<ApiEntry> {
@@ -271,12 +271,14 @@ function signInEntry(given: SignInFields, scope: string | null | undefined): Par
 }
 
 function signInServerNamed(given: SignInFields): boolean {
-  return [given.oauthIssuer, given.oauthTokenUrl, given.oauthAudience, given.oauthResource].some((value) => value !== undefined);
+  return [given.oauthIssuer, given.oauthAuthorizationUrl, given.oauthTokenUrl, given.oauthAudience, given.oauthResource]
+    .some((value) => value !== undefined);
 }
 
 function signInServer(given: SignInFields): NonNullable<ApiEntry['oauthServer']> {
   return {
     ...(given.oauthIssuer !== undefined ? { issuer: given.oauthIssuer } : {}),
+    ...(given.oauthAuthorizationUrl !== undefined ? { authorizationEndpoint: given.oauthAuthorizationUrl } : {}),
     ...(given.oauthTokenUrl !== undefined ? { tokenEndpoint: given.oauthTokenUrl } : {}),
     ...(given.oauthAudience !== undefined ? { audience: given.oauthAudience } : {}),
     ...(given.oauthResource !== undefined ? { resource: given.oauthResource } : {}),
@@ -296,8 +298,8 @@ function signsInWithOwnServer(entry: Pick<ApiEntry, 'authMode' | 'oauthProvider'
  * links to enter the app again.
  */
 function apiChanged(entry: ApiEntry, changes: CustomChanges): ApiEntry {
-  const { oauthGrant, oauthIssuer, oauthTokenUrl, oauthAudience, oauthResource, oauthScope, keyQueryParam, ...rest } = changes;
-  const server = { oauthGrant, oauthIssuer, oauthTokenUrl, oauthAudience, oauthResource };
+  const { oauthGrant, oauthIssuer, oauthAuthorizationUrl, oauthTokenUrl, oauthAudience, oauthResource, oauthScope, keyQueryParam, ...rest } = changes;
+  const server = { oauthGrant, oauthIssuer, oauthAuthorizationUrl, oauthTokenUrl, oauthAudience, oauthResource };
   const signsIn = signsInWithOwnServer(entry) || oauthGrant !== undefined;
   if (!signsIn && (signInServerNamed(server) || oauthScope !== undefined)) {
     fail('invalid_input', `${entry.displayName} takes a key, so it has no OAuth server or scope to change.`, {
@@ -317,8 +319,15 @@ function apiChanged(entry: ApiEntry, changes: CustomChanges): ApiEntry {
     });
   }
   if (signInServerNamed(server) && oauthIssuer === undefined && oauthTokenUrl === undefined) {
-    fail('invalid_input', 'Send the whole OAuth server: oauthIssuer or oauthTokenUrl, with oauthAudience and oauthResource when it needs them.', {
+    fail('invalid_input', 'Send the whole OAuth server: oauthIssuer or oauthTokenUrl, with oauthAuthorizationUrl, oauthAudience and oauthResource when it needs them.', {
       nextStep: 'The fields left out are removed, so name the issuer or token URL again beside the change.',
+    });
+  }
+  const grant = oauthGrant ?? entry.oauthGrant ?? 'authorization_code';
+  if (signsIn && grant === 'authorization_code' && oauthIssuer === undefined && oauthTokenUrl !== undefined &&
+      oauthAuthorizationUrl === undefined) {
+    fail('invalid_input', `${entry.displayName} signs a person in, so its server needs oauthAuthorizationUrl beside oauthTokenUrl.`, {
+      nextStep: 'Send the sign-in (authorize) URL from the service\'s docs as oauthAuthorizationUrl with the token URL, or its issuer as oauthIssuer.',
     });
   }
   const changed = changedEntry(entry, withKeyFormat(rest), API_CHANGES, 'API');
@@ -347,10 +356,10 @@ function withKeyQueryParamChange<Entry extends { keyQueryParam?: string }>(
 
 function apiEntry(id: string, given: Custom): SnapshotAgent['apiConnections'][number] {
   if (given.oauthGrant !== undefined) {
-    const { oauthGrant, oauthIssuer, oauthTokenUrl, oauthAudience, oauthResource, oauthScope, ...keyless } = given;
+    const { oauthGrant, oauthIssuer, oauthAuthorizationUrl, oauthTokenUrl, oauthAudience, oauthResource, oauthScope, ...keyless } = given;
     return {
       ...apiEntry(id, keyless),
-      ...signInEntry({ oauthGrant, oauthIssuer, oauthTokenUrl, oauthAudience, oauthResource }, oauthScope ?? null),
+      ...signInEntry({ oauthGrant, oauthIssuer, oauthAuthorizationUrl, oauthTokenUrl, oauthAudience, oauthResource }, oauthScope ?? null),
     } as ApiEntry;
   }
   const custom = withKeyFormat(given);

@@ -2,8 +2,8 @@
  * A custom API sign-in's check (management/discovery.ts loads this on first
  * use, so Worker startup never pays for it): a token by the same renewal a
  * turn uses, then one read with it. A check passes no demotion, so a refusal
- * from the token endpoint changes nothing; a token it gets is stored, as a
- * sign-in needs. Only client credentials gets a token in this build.
+ * from the token endpoint, or an expired sign-in, changes nothing; a token it
+ * gets is stored, as a sign-in needs.
  */
 import { customSignInGrant } from '../config/api-oauth-custom-policy.ts';
 import type { ConnectionAccount } from '../config/types.ts';
@@ -16,7 +16,7 @@ export async function checkCustomSignIn(
   account: ConnectionAccount,
 ): Promise<ApiConnectionCheck | { kind: 'inconclusive'; detail: string }> {
   const { policy } = account;
-  if (policy.kind !== 'api' || customSignInGrant(policy) !== 'client_credentials') {
+  if (policy.kind !== 'api') {
     return { kind: 'inconclusive', detail: 'This version of Chickpea can\'t sign in with this connection yet, so nothing was sent.' };
   }
   if (account.lifecycle !== 'ready') {
@@ -39,8 +39,9 @@ export async function checkCustomSignIn(
     });
   } catch (error) {
     if (!(error instanceof custom.CustomApiTokenError)) throw error;
-    const reason = reasons.customTokenFailureReason(error, account.label);
-    const kind = error.failure === 'client_rejected' ? 'key_rejected' as const
+    const reason = reasons.customTokenFailureReason(error, account.label, customSignInGrant(policy) === 'authorization_code');
+    const kind = error.failure === 'client_rejected' || error.failure === 'sign_in_expired' || error.failure === 'not_renewable'
+      ? 'key_rejected' as const
       : error.failure === 'grant_refused' ? 'not_permitted' as const
       : error.failure === 'unavailable' && error.evidence.error === undefined ? 'unreachable' as const
       : 'inconclusive' as const;

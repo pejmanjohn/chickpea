@@ -51,7 +51,20 @@ export type ApiAuth =
   | { kind: 'basic_key'; key: string }
   | { kind: 'headers'; headers: Record<string, string> }
   | { kind: 'client_credentials'; tokenPath: string; clientId: string; clientSecret: string }
-  | { kind: 'authorization_code'; authorizePath: string; tokenPath: string; clientId: string; clientSecret: string };
+  /**
+   * A person's sign-in with their app: named sign-in and token paths, or an
+   * issuer whose metadata names them. `until: 'provider'`: the row is about
+   * the page, so the person stops where the service's sign-in starts.
+   */
+  | {
+    kind: 'authorization_code';
+    authorizePath?: string;
+    tokenPath?: string;
+    issuerPath?: string;
+    clientId: string;
+    clientSecret: string;
+    until?: 'provider';
+  };
 
 interface Base {
   id: string;
@@ -318,8 +331,32 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'rest-oauth-authcode', title: 'REST, OAuth2 authorization code with a pre-registered client', kind: 'api', prefix: '/rest/authcode/v1', checkPath: '/rest/authcode/v1/me', methods: [...READ],
     auth: { kind: 'authorization_code', authorizePath: '/rest/authcode/oauth/authorize', tokenPath: '/rest/authcode/oauth/token', clientId: GAUNTLET.clientId, clientSecret: GAUNTLET.clientSecret },
-    expected: { outcome: 'sign_in_ready', code: 'preregistered', why: 'The person enters their app\'s client ID and secret, then signs in.' },
-    today: { admin: 'unsupported', slack: 'unsupported', mcp: 'unsupported' },
+    expected: { outcome: 'connected', code: 'preregistered', why: 'The person enters their app\'s client ID and secret, signs in, comes back to Chickpea\'s fixed callback, and a read succeeds.' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'rest-oauth-token-host-elsewhere', title: 'REST, OAuth2 sign-in whose issuer names a token URL on another domain', kind: 'api', prefix: '/rest/authcode/v1', checkPath: '/rest/authcode/v1/me', methods: [...READ],
+    auth: { kind: 'authorization_code', issuerPath: '/rest/token-elsewhere/oauth', clientId: GAUNTLET.clientId, clientSecret: GAUNTLET.clientSecret, until: 'provider' },
+    expected: { outcome: 'sign_in_ready', code: 'preregistered', says: /isn't part of .*'s API/, why: 'Before the secret is typed, the page names the token URL\'s host and says it is on none of the API\'s domains.' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'rest-oauth-client-rejected', title: 'REST, OAuth2 sign-in whose token endpoint refuses the app\'s secret', kind: 'api', prefix: '/rest/authcode/v1', checkPath: '/rest/authcode/v1/me', methods: [...READ],
+    auth: { kind: 'authorization_code', authorizePath: '/rest/authcode/oauth/authorize', tokenPath: '/rest/authcode/oauth/token', clientId: GAUNTLET.clientId, clientSecret: GAUNTLET.wrongClientSecret },
+    expected: { outcome: 'refused', code: 'oauth_client_rejected', says: /rejected the OAuth app/, why: 'A wrong secret is refused at the token endpoint; the same link keeps the client ID and asks only for the secret.' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'rest-oauth-iss-mismatch', title: 'REST, OAuth2 sign-in answered in another issuer\'s name', kind: 'api', prefix: '/rest/authcode/v1', checkPath: '/rest/authcode/v1/me', methods: [...READ],
+    auth: { kind: 'authorization_code', issuerPath: '/rest/iss-mismatch/oauth', clientId: GAUNTLET.clientId, clientSecret: GAUNTLET.clientSecret },
+    expected: { outcome: 'refused', code: 'oauth_issuer_mismatch', says: /didn't come from the service/, why: 'An authorization response that names another issuer is refused before its code is used.' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'rest-oauth-no-refresh-token', title: 'REST, OAuth2 sign-in whose token response has no refresh token', kind: 'api', prefix: '/rest/authcode/v1', checkPath: '/rest/authcode/v1/me', methods: [...READ],
+    auth: { kind: 'authorization_code', authorizePath: '/rest/authcode-short/oauth/authorize', tokenPath: '/rest/authcode-short/oauth/token', clientId: GAUNTLET.clientId, clientSecret: GAUNTLET.clientSecret },
+    expected: { outcome: 'connected', code: 'preregistered', says: /lasts about 1 hour.*offline access/, why: 'The sign-in works, and the person is told how long it lasts and that staying signed in needs offline access.' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'rest-graphql-post-only', title: 'REST, GraphQL that accepts only POST', kind: 'api', prefix: '/rest/graphql', checkPath: '/rest/graphql', methods: ['POST'],
@@ -523,12 +560,17 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: 'inspect-swagger-20', title: 'Inspect: a Swagger 2.0 document', kind: 'inspect', path: '/docs/swagger.json',
-    expected: { ...inspected('openapi/key', 'host, basePath and schemes make the server; OAuth beside a header key is reported as not supported yet, and the key is used.'), says: /sign-in for an API isn't supported yet.*check \/rest\/x-api-key\/v1\/me\b/ },
+    expected: { ...inspected('openapi/key', 'host, basePath and schemes make the server; with a person\'s sign-in beside a header key, the key the document lists first is used.'), says: /Suggests GET and HEAD at \S+\/rest\/x-api-key\/v1 with x-api-key, check \/rest\/x-api-key\/v1\/me\b/ },
     today: INSPECT_TODAY,
   },
   {
     id: 'inspect-openapi-query-key', title: 'Inspect: an OpenAPI document whose key goes in the query', kind: 'inspect', path: '/docs/openapi-query-key.json',
     expected: { ...inspected('openapi/key', 'A query-string key is supported: a read-only connection that sends it as the api_key parameter, with its identity read as the check.'), says: /Suggests GET and HEAD at .* with the api_key query parameter, check \/rest\/query-key\/v1\/me\b/ },
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-openapi-authcode', title: 'Inspect: an OpenAPI document whose API signs a person in', kind: 'inspect', path: '/docs/openapi-authcode.json',
+    expected: { ...inspected('openapi/sign_in_needs_client', 'A person\'s sign-in with their own app is supported: a read-only connection by authorization code, asking for offline_access so it renews, and the redirect URI the app lists.'), says: /Suggests GET and HEAD at .* with a person's sign-in and offline_access, the app listing \S+\/oauth\/api\/callback, check \/rest\/authcode\/v1\/me\b/ },
     today: INSPECT_TODAY,
   },
   {

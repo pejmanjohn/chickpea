@@ -42,6 +42,7 @@ import {
 } from '../config/api-oauth.ts';
 import { isValidApiOAuthConnectionPolicy } from '../config/api-oauth-policy.ts';
 import { customSignInGrant, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
+import type { AuthorizationCodeServer } from '../config/api-oauth-custom.ts';
 import { connectionAccountSecretSettingKey } from '../config/connector-secrets.ts';
 import {
   exchangeGithubAppManifest,
@@ -162,6 +163,7 @@ import {
   apiAnswerReason,
   mcpFailureReason,
   retryWait,
+  signInLastsText,
   type ConnectionReason,
   type ConnectionReasonCode,
 } from '../connections/connection-reason.ts';
@@ -319,6 +321,15 @@ export function createManagementSetupRoutes(
     return completeManagementMcpOAuthCallback(c, setupId, options, now());
   });
 
+  // A custom API's sign-in returns to the fixed callback the person registered with their app (U8 C3). Only its
+  // state is handled here, under the setup that started it; Google's and Slack's go on to Admin's handler.
+  app.get('/oauth/api/callback', async (c, next) => {
+    const { customApiOAuthStateAccount } = await import('../config/api-oauth-custom.ts');
+    if (customApiOAuthStateAccount(c.req.query('state') ?? '') === undefined) return next();
+    setupResponseHeaders(c);
+    return completeAuthorizationCodeCallback(c, options, now());
+  });
+
   app.use('/setup/*', async (c, next) => {
     setupResponseHeaders(c);
     await next();
@@ -452,6 +463,7 @@ export function createManagementSetupRoutes(
       pending: await savedKeyNotInUse(setup, dependencies),
       oauthApp: await setupOAuthApp(c, setup, dependencies),
       clientCredentials: await setupClientCredentialsPage(setup, dependencies),
+      authorizationCode: await setupAuthorizationCodePage(c, setup, dependencies),
     }));
   });
 
@@ -872,6 +884,9 @@ export function createManagementSetupRoutes(
         }
         return providerDeparture(c, activeSetup, started.authorizationUrl);
       }
+      if (activeSetup.action === 'api_oauth_custom') {
+        return await startAuthorizationCodeSignIn(c, activeSetup, fields, dependencies, now());
+      }
       if (activeSetup.action === 'repository_access') {
         return beginRepositorySetup(c, activeSetup, fields, principal, dependencies);
       }
@@ -922,7 +937,7 @@ export function createManagementSetupRoutes(
           : unavailablePage(c);
       }
       if (code === 'target_changed') return staleLinkPage(c, activeSetup, 422);
-      return formFailure(c, activeSetup, dependencies);
+      return formFailure(c, activeSetup, dependencies, error instanceof SetupFieldsError ? error.message : undefined);
     }
   });
 
@@ -3611,8 +3626,13 @@ async function renderSetupSummary(
     pending?: boolean;
     oauthApp?: OAuthAppPage | undefined;
     clientCredentials?: ClientCredentialsPage | undefined;
+    authorizationCode?: AuthorizationCodePage | undefined;
   } = {},
 ): Promise<string> {
+  if (input.authorizationCode) {
+    return renderAuthorizationCodePage(setup, input.authorizationCode,
+      input.failure ?? (setup.status === 'failed' ? authorizationCodeFailureText(setup) : undefined));
+  }
   const failure = input.failure ?? (setup.status === 'failed'
     ? storedFailureText(setup, input.kept === true, input.pending === true)
     : undefined);
@@ -3845,7 +3865,7 @@ function renderOAuthAppPage(setup: ManagementSetupRecord, app: OAuthAppPage, fai
       <p id="oauth-secret-hint">${escapeHtml(secretHint)}</p>
       <button type="submit">Continue</button>
     </form>
-    <script nonce="setup">(function(){var input=document.getElementById("oauth-redirect-uri"),button=document.getElementById("oauth-redirect-copy");if(!input||!button)return;button.addEventListener("click",function(){var done=function(){button.textContent="Copied"};if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(input.value).then(done,function(){input.select()})}else{input.select()}})})();</script>`,
+    ${REDIRECT_COPY_SCRIPT}`,
   });
 }
 
@@ -4130,6 +4150,327 @@ async function completeClientCredentialsSetup(
   return { connector: label, check: 'ok' };
 }
 
+/**
+ * What a custom API's authorization-code page shows before any secret is
+ * typed: where the token goes, where the person signs in, where the secret
+ * goes, the fixed redirect URI their app must list, and, when the token URL
+ * is on none of the API's domains, that it isn't part of the API.
+ */
+interface AuthorizationCodePage {
+  /** Every URL prefix the token is sent to. */
+  tokenSentTo: string[];
+  methods: string[];
+  /** Absent when the issuer's details couldn't be read. */
+  server?: AuthorizationCodeServer;
+  /** The token URL's host, when it is on none of the API's domains. */
+  foreignHost?: string;
+  redirectUri: string;
+  clientId?: string;
+  /** A secret is saved for this app at this server: a blank secret keeps it. */
+  secretSaved: boolean;
+  audience?: string;
+  replacing: boolean;
+}
+
+/** The one callback every custom API sign-in returns to, on the origin the page was opened at (U8 C3). */
+function apiOAuthCallbackUrl(c: Context): string {
+  return `${requestOrigin(c)}/oauth/api/callback`;
+}
+
+async function setupAuthorizationCodePage(
+  c: Context,
+  setup: ManagementSetupRecord,
+  dependencies: SetupDependencies,
+): Promise<AuthorizationCodePage | undefined> {
+  if (setup.action !== 'api_oauth_custom') return undefined;
+  const account = (await setupConnectionEntry(setup, dependencies).catch(() => undefined))?.account;
+  if (account?.policy.kind !== 'api' || !isCustomSignIn(account.policy) ||
+      customSignInGrant(account.policy) !== 'authorization_code') return undefined;
+  const { policy } = account;
+  const custom = await import('../config/api-oauth-custom.ts');
+  const [saved, server] = await Promise.all([
+    custom.readCustomApiOAuthClient(dependencies.settings, account.id).catch(() => undefined),
+    custom.authorizationCodeServer(policy.oauthServer, dependencies.tokenFetch).catch(() => undefined),
+  ]);
+  const tokenHost = server ? new URL(server.tokenEndpoint).host : undefined;
+  const apiHosts = connectionUrlPrefixes(policy).map((prefix) => new URL(prefix).host);
+  const clientId = saved?.clientInformation.client_id || undefined;
+  return {
+    tokenSentTo: connectionUrlPrefixes(policy),
+    methods: policy.allowedMethods.map((method) => method.toUpperCase()),
+    ...(server ? { server } : {}),
+    ...(tokenHost && !apiHosts.some((host) => sameRegistrableDomain(host, tokenHost)) ? { foreignHost: tokenHost } : {}),
+    redirectUri: apiOAuthCallbackUrl(c),
+    ...(clientId ? { clientId } : {}),
+    secretSaved: Boolean(saved?.clientInformation.client_secret && server &&
+      custom.clientBoundTo(saved, server.tokenEndpoint, policy.oauthServer)),
+    ...(policy.oauthServer?.audience ? { audience: policy.oauthServer.audience } : {}),
+    replacing: account.lifecycle === 'ready',
+  };
+}
+
+/** A URL as a page names a place to sign in: its host and path. */
+function hostAndPath(url: string): string {
+  const parsed = new URL(url);
+  return parsed.host + (parsed.pathname === '/' ? '' : parsed.pathname);
+}
+
+const REDIRECT_COPY_SCRIPT = '<script nonce="setup">(function(){var input=document.getElementById("oauth-redirect-uri"),button=document.getElementById("oauth-redirect-copy");if(!input||!button)return;button.addEventListener("click",function(){var done=function(){button.textContent="Copied"};if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(input.value).then(done,function(){input.select()})}else{input.select()}})})();</script>';
+
+function renderAuthorizationCodePage(setup: ManagementSetupRecord, page: AuthorizationCodePage, failure: string | undefined): string {
+  const label = setup.target.targetLabel;
+  const heading = `Connect ${label}`;
+  const access = page.methods.every((method) => method === 'GET' || method === 'HEAD') ? 'Read only' : 'Read and write';
+  const { server } = page;
+  const signsInAt = server ? (server.issuer ? issuerDisplay(server.issuer) ?? server.issuer : hostAndPath(server.authorizationEndpoint)) : undefined;
+  const secretHint = page.secretSaved
+    ? 'A secret is saved for this app. Leave this blank to keep it.'
+    : 'Leave this blank if the app has no secret.';
+  const form = server
+    ? `<form method="post" action="/setup/${encodeURIComponent(setup.setupOperationId)}/authorize" autocomplete="off">
+      <label>Redirect URI<input id="oauth-redirect-uri" type="text" value="${escapeHtml(page.redirectUri)}" readonly spellcheck="false"></label>
+      <button type="button" id="oauth-redirect-copy">Copy redirect URI</button>
+      <input type="hidden" name="authorizationEndpoint" value="${escapeHtml(server.authorizationEndpoint)}">
+      <input type="hidden" name="tokenEndpoint" value="${escapeHtml(server.tokenEndpoint)}">
+      <label>Client ID<input type="text" name="clientId" value="${escapeHtml(page.clientId ?? '')}" required autocomplete="off" spellcheck="false"></label>
+      <label>Client secret<input type="password" name="clientSecret" autocomplete="off" spellcheck="false" aria-describedby="oauth-secret-hint"></label>
+      <p id="oauth-secret-hint">${escapeHtml(secretHint)}</p>
+      <button type="submit">Continue</button>
+    </form>
+    ${REDIRECT_COPY_SCRIPT}`
+    : `<p class="error">${escapeHtml(`Chickpea couldn't read where ${label} signs in, so it can't start the sign-in now. Try again in a few minutes.`)}</p>`;
+  return renderSetupPanelPage({
+    title: heading,
+    surface: 'setup-oauth-app',
+    content: `<p class="eyebrow">Chickpea delegated setup</p>
+    <h1>${escapeHtml(heading)}</h1>
+    <p>${escapeHtml(`${label} signs in with an OAuth app you register with the service. Give the app the redirect URI below, then enter its client ID, and its client secret if it has one.`)}</p>
+    <dl><div><dt>The sign-in's token is sent only to</dt><dd>${page.tokenSentTo.map(escapeHtml).join('<br>')}</dd></div>
+    <div><dt>Allowed requests</dt><dd>${escapeHtml(`${access} (${page.methods.join(', ')})`)}</dd></div>
+    ${signsInAt ? `<div><dt>Signs in at</dt><dd>${escapeHtml(signsInAt)}</dd></div>` : ''}
+    ${server ? `<div><dt>Client secret goes to</dt><dd>${escapeHtml(hostAndPath(server.tokenEndpoint))}</dd></div>` : ''}
+    <div><dt>Target</dt><dd>${escapeHtml(setup.target.agentName ?? label)}</dd></div>
+    <div><dt>Requested access</dt><dd>${escapeHtml(setup.scopes.join(', ') || 'Provider default')}</dd></div>
+    ${page.audience ? `<div><dt>Audience</dt><dd>${escapeHtml(page.audience)}</dd></div>` : ''}</dl>
+    ${page.foreignHost ? `<p class="warning">${escapeHtml(`${page.foreignHost} isn't part of ${label}'s API. Check that it belongs to the service before you enter the secret.`)}</p>` : ''}
+    ${page.replacing ? '<p class="warning">Signing in again replaces the current sign-in.</p>' : ''}
+    ${failure ? `<p class="error">${escapeHtml(failure)}</p>` : ''}
+    ${form}`,
+  });
+}
+
+/** What an authorization-code page says when it loads again after its sign-in failed. Never the service's own text. */
+function authorizationCodeFailureText(setup: ManagementSetupRecord): string {
+  const code = setup.failureCode;
+  const label = setup.target.targetLabel;
+  if (code !== undefined && Object.hasOwn(SIGN_IN_FAILURE_TEXT, code)) return SIGN_IN_FAILURE_TEXT[code]!;
+  if (code === 'rate_limited' || code === 'server_error' || code === 'unreachable') {
+    return `${STORED_FAILURE_FINDING[code](label)} ${code === 'rate_limited' ? `Wait ${retryWait(undefined)}, then try again.` : SETUP_FIX[code]}`;
+  }
+  if (code !== undefined && Object.hasOwn(STORED_FAILURE_FINDING, code)) {
+    return `The sign-in didn't give Chickpea a token ${label}'s API accepts. Check the app's access, such as its scopes, where you registered it, then sign in again.`;
+  }
+  return setupFailedText(setup);
+}
+
+/**
+ * The authorization-code page's Continue: the app the person entered, bound
+ * to the server the page showed, and a new attempt on the connection (R8),
+ * which takes it out of use until this sign-in lands. Then the provider.
+ */
+async function startAuthorizationCodeSignIn(
+  c: Context,
+  setup: ManagementSetupRecord,
+  fields: Record<string, string>,
+  dependencies: SetupDependencies,
+  at: number,
+): Promise<Response> {
+  const { account } = await currentSetupConnection(setup, dependencies);
+  const { policy } = account;
+  if (policy.kind !== 'api' || !isCustomSignIn(policy)) throw new Error('target_changed');
+  if (customSignInGrant(policy) !== 'authorization_code') throw new Error('wrong_action');
+  const label = setup.target.targetLabel;
+  const custom = await import('../config/api-oauth-custom.ts');
+  const server = await custom.authorizationCodeServer(policy.oauthServer, dependencies.tokenFetch).catch((error: unknown) => {
+    if (!(error instanceof custom.CustomApiTokenError)) throw error;
+    throw new SetupFieldsError(`Chickpea couldn't read where ${label} signs in, so it can't start the sign-in now. Try again in a few minutes.`);
+  });
+  // The person signs in, and the secret goes, only where the page showed.
+  if (fields.tokenEndpoint === undefined || !sameUrl(fields.tokenEndpoint, server.tokenEndpoint) ||
+      fields.authorizationEndpoint === undefined || !sameUrl(fields.authorizationEndpoint, server.authorizationEndpoint)) {
+    throw new Error('target_changed');
+  }
+  const clientId = fields.clientId?.trim() ?? '';
+  const typedSecret = fields.clientSecret?.trim() || undefined;
+  if (!validOAuthClientCredential(clientId, MAX_OAUTH_CLIENT_ID_LENGTH) ||
+      (typedSecret !== undefined && !validOAuthClientCredential(typedSecret, MAX_OAUTH_CLIENT_SECRET_LENGTH))) {
+    throw new SetupFieldsError('Enter the app\'s client ID exactly as the service shows it, and its client secret only if it has one.');
+  }
+  const clientKey = apiOAuthSettingKeys(connectionAccountOAuthRef(account.id))[0];
+  const expectedClientRaw = await dependencies.settings.getSetting(clientKey) ?? null;
+  const saved = expectedClientRaw === null ? undefined : custom.parseCustomApiOAuthClient(expectedClientRaw);
+  // A blank secret keeps the saved one, for the same app at the same server only.
+  const keptSecret = typedSecret === undefined && saved?.clientInformation.client_id === clientId &&
+      custom.clientBoundTo(saved, server.tokenEndpoint, policy.oauthServer)
+    ? saved.clientInformation.client_secret
+    : undefined;
+  const client = custom.authorizationCodeClient({
+    clientId, clientSecret: typedSecret ?? keptSecret, server, callbackUrl: apiOAuthCallbackUrl(c),
+  });
+  const { identity: _identity, ...withoutIdentity } = account;
+  const pending = await dependencies.config.putConnectionAccount({
+    ...withoutIdentity,
+    lifecycle: 'pending',
+    policy: { ...policy, oauthAttemptId: randomUUID() },
+  }, account.revision);
+  try {
+    return providerDeparture(c, setup, await custom.startCustomApiOAuthAuthorization({
+      settings: dependencies.settings,
+      account: pending,
+      expectedClientRaw,
+      client,
+      server,
+      setupOperationId: setup.setupOperationId,
+      returnAgentId: setup.target.agentId,
+      retired: async () => {
+        try {
+          const current = await setupConnectionEntry(setup, dependencies);
+          return !current || current.account.revision !== pending.revision ||
+            !connectionSetupBindingHolds(current, setup.target.credentialBinding);
+        } catch {
+          return undefined;
+        }
+      },
+    // The attempt expires on the clock its return is read with (completeAuthorizationCodeCallback).
+    }, { now: () => at }));
+  } catch (error) {
+    if (error instanceof custom.CustomSignInWriteRaceError || error instanceof custom.CustomSignInDestinationChangedError) {
+      if (await setupTargetChanged(setup, dependencies)) throw new Error('target_changed');
+      throw new SetupSaveRaceError();
+    }
+    throw error;
+  }
+}
+
+/**
+ * A custom API sign-in's return to the fixed callback (R10). Before anything
+ * is used, the browser must hold the setup's own cookie and be its person,
+ * whose authority is checked again, and the response must come from the
+ * attempt's issuer. Only then is the code exchanged, for the connection the
+ * setup froze. The stored check then reads the API with the token (the one
+ * save rule), and a sign-in the service gave no way to renew says how long
+ * it lasts.
+ */
+async function completeAuthorizationCodeCallback(
+  c: Context,
+  options: ManagementSetupRoutesOptions,
+  at: number,
+): Promise<Response> {
+  const state = c.req.query('state') ?? '';
+  const code = c.req.query('code') ?? '';
+  const providerError = c.req.query('error') ?? '';
+  const iss = c.req.query('iss');
+  if (state.length > 2_048 || code.length > 16_384 || providerError.length > 512 || (iss?.length ?? 0) > 2_048 ||
+      Boolean(code) === Boolean(providerError)) return genericDenied(c);
+  const dependencies = setupDependencies(c, options);
+  const custom = await import('../config/api-oauth-custom.ts');
+  const live = await custom.readCustomApiOAuthReturn(state, { settings: dependencies.settings, now: () => at });
+  if (live.kind !== 'live') return oauthReturnWantsPage(c) ? oauthReturnEndedPage(c) : genericDenied(c);
+  const setupId = live.pending.setupOperationId;
+  const principal = await authenticateSetupPrincipal(c, options);
+  const setup = principal && setupId !== undefined && SETUP_ID_PATTERN.test(setupId)
+    ? await requireBrowserSetup(c, dependencies.management, setupId, principal, at)
+    : undefined;
+  if (!setup || !principal || setup.action !== 'api_oauth_custom' || setup.target.connectionId !== live.accountId) {
+    return genericDenied(c);
+  }
+  try {
+    await requireCurrentLegacySetupAuthority(principal, setup, dependencies);
+    await dependencies.management.authorizeSetup({
+      setupOperationId: setup.setupOperationId,
+      browserSessionDigest: digest(setupSession(c, setup.setupOperationId)!),
+      at,
+    });
+  } catch {
+    return genericDenied(c);
+  }
+  const label = setup.target.targetLabel;
+  const tokenDependencies = { settings: dependencies.settings, ...(dependencies.tokenFetch ? { fetchFn: dependencies.tokenFetch } : {}) };
+  try {
+    await assertExactTarget(setup, dependencies);
+    if (providerError) {
+      await custom.cancelCustomApiOAuthAuthorization(state, iss ?? null, tokenDependencies);
+      await markSetupFailure(setup, c, dependencies.management, 'authorization_cancelled', at);
+      return c.redirect(`/setup/${encodeURIComponent(setup.setupOperationId)}?status=cancelled`, 303);
+    }
+    const completed = await custom.completeCustomApiOAuthAuthorization({
+      state,
+      code,
+      iss: iss ?? null,
+      at,
+      account: async () => (await setupConnectionEntry(setup, dependencies))?.account,
+    }, tokenDependencies);
+    const entry = await currentSetupConnection(setup, dependencies);
+    if (entry.account.revision !== completed.account.revision || entry.account.policy.kind !== 'api') {
+      throw new Error('target_changed');
+    }
+    const policy = entry.account.policy;
+    // A path stored with the link, inside the connection as it is now, is what this check reads and every later one.
+    const { checkPath } = setup.target;
+    const path = checkPath !== undefined && pathInsideConnection(policy, checkPath) ? checkPath : undefined;
+    const check = await checkConnection({
+      kind: 'api',
+      connection: checkScopeOf(policy),
+      credential: completed.tokens.accessToken,
+      ...(path === undefined ? {} : { path }),
+      authorize: async () => (await currentSetupConnection(setup, dependencies)
+        .catch(() => undefined))?.account.revision === entry.account.revision,
+    }, options.connectionCheck);
+    // A connection that allows no read can't be checked; the token itself shows the sign-in works.
+    if (check.kind !== 'ok' && !checkSendsNothing(policy)) {
+      await dependencies.config.putConnectionAccount({
+        ...entry.account,
+        policy: { ...policy, pendingKey: (await import('./typed-key.ts')).pendingConnectionKey(check.reason, Date.now()) },
+      }, entry.account.revision);
+      throw new SetupAppPendingError(check.reason, appFailureText(check.reason, label, 'api', false));
+    }
+    await markConnectionAccountReady(dependencies, entry, {
+      policy: { ...policy, ...(path === undefined ? {} : { checkRequest: { method: 'GET' as const, path } }) },
+    }, setup.origin.kind);
+    await finishSetup(c, setup, { connector: label, check: 'ok' }, dependencies, options, at);
+    clearSetupCookie(c, setup.setupOperationId);
+    const lasts = completed.tokens.refreshToken === undefined ? completed.tokens.expiresIn : undefined;
+    return c.redirect(`/setup/${encodeURIComponent(setup.setupOperationId)}${
+      lasts === undefined ? '' : `?lasts=${Math.round(lasts)}`}`, 303);
+  } catch (error) {
+    if (error instanceof AuthorizationError) return genericDenied(c);
+    if (error instanceof custom.CustomSignInReturnError && error.code === 'invalid_state') {
+      return oauthReturnWantsPage(c) ? oauthReturnEndedPage(c, setup.setupOperationId) : genericDenied(c);
+    }
+    let failure: SetupFailureCode = safeFailureCode(error);
+    let text: string | undefined = error instanceof SetupCheckFailedError ? error.message : undefined;
+    if (error instanceof custom.CustomSignInReturnError) {
+      failure = error.code === 'oauth_issuer_mismatch' ? 'oauth_issuer_mismatch' : 'target_changed';
+      text = SIGN_IN_FAILURE_TEXT.oauth_issuer_mismatch;
+    } else if (error instanceof custom.CustomApiTokenError) {
+      if (error.failure === 'client_rejected') {
+        // The app keeps its client ID, so the page asks only for the secret.
+        await custom.forgetCustomApiOAuthClientSecret(dependencies.settings, live.accountId).catch(() => undefined);
+        failure = 'oauth_client_rejected';
+        text = SIGN_IN_FAILURE_TEXT.oauth_client_rejected;
+      } else {
+        const { customTokenFailureReason } = await import('../connections/connection-reason.ts');
+        const reason = customTokenFailureReason(error, label, true);
+        failure = reason.code;
+        text = appFailureText(reason, label, 'token', false);
+      }
+    }
+    await markSetupFailure(setup, c, dependencies.management, failure, at);
+    if (failure === 'target_changed') return staleLinkPage(c, setup, 422);
+    return formFailure(c, setup, dependencies, text);
+  }
+}
+
 /** A check takes the connection's hosts, paths, methods and header, with the token's prefix, and never its sign-in. */
 function checkScopeOf(policy: ConnectionAccountApiPolicy): ApiConnectionScope {
   return {
@@ -4158,12 +4499,17 @@ async function terminalPage(
     const next = agent
       ? `${escapeHtml(agent)} is ${unchecked ? 'trying' : 'testing'} it in Slack now.`
       : unchecked ? 'Your Agent will use it on its next request.' : 'Chickpea checked it, and it works.';
+    // A custom sign-in the service gave no way to renew says how long it lasts (completeAuthorizationCodeCallback).
+    const lasts = setup.action === 'api_oauth_custom' ? Number(c.req.query('lasts')) : Number.NaN;
+    const lastsNotice = Number.isSafeInteger(lasts) && lasts > 0
+      ? `<p class="warning">${escapeHtml(signInLastsText(setup.target.targetLabel, lasts))}</p>`
+      : '';
     return c.html(renderSetupPanelPage({
       title: 'Setup complete',
       surface: 'setup-complete',
       content: setup.action === 'api_credential' || setup.action === 'mcp_credentials'
         ? `<h1>Key saved</h1><p>${unchecked ? 'This connection allows no reads, so Chickpea couldn&#39;t check the key. ' : ''}${next} You can close this window.</p>`
-        : `<h1>Connected</h1><p>${agent ? `${escapeHtml(agent)} is continuing in Slack.` : 'This setup is complete.'} You can close this window.</p>`,
+        : `<h1>Connected</h1><p>${agent ? `${escapeHtml(agent)} is continuing in Slack.` : 'This setup is complete.'} You can close this window.</p>${lastsNotice}`,
     }));
   }
   return unavailablePage(c);
@@ -4224,6 +4570,7 @@ async function formFailure(
     destination: await setupDestination(setup, dependencies),
     oauthApp: await setupOAuthApp(c, setup, dependencies),
     clientCredentials: await setupClientCredentialsPage(setup, dependencies),
+    authorizationCode: await setupAuthorizationCodePage(c, setup, dependencies),
   }), 422);
 }
 

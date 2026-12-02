@@ -35,8 +35,10 @@ export interface DigestSecurityScheme {
   /** For a scheme Chickpea can send: the header, and the text before the key, or the query parameter the key goes in. */
   headerName?: string;
   headerValuePrefix?: string;
-  /** OAuth client credentials: where the app gets its token, and the scopes the document lists for it. */
+  /** OAuth: where the app gets its token, and the scopes the document lists for it. */
   tokenUrl?: string;
+  /** OAuth authorization code: where the person signs in. */
+  authorizationUrl?: string;
   scopes?: string[];
   queryParam?: string;
   /** Whether a Chickpea connection can hold this shape today. */
@@ -76,17 +78,25 @@ export interface SuggestedApi {
   methods: Array<'GET' | 'HEAD'>;
   headerName?: string;
   headerValuePrefix?: string;
-  /** An API that gets its token by OAuth client credentials, in place of a key. */
-  oauthGrant?: 'client_credentials';
+  /** An API that gets its token from its own OAuth server, in place of a key. */
+  oauthGrant?: 'client_credentials' | 'authorization_code';
   oauthTokenUrl?: string;
+  /** authorization_code: where the person signs in. */
+  oauthAuthorizationUrl?: string;
+  /** authorization_code: offline_access when the document lists it, so the sign-in can renew itself (D2 B8). */
+  oauthScope?: string;
   /** In place of a header: the query parameter the key goes in. */
   keyQueryParam?: string;
 }
 
 export interface DigestResult {
   digest: OpenApiDigest;
-  /** Absent when no setup Chickpea offers today would work. */
-  suggested?: { custom: SuggestedApi; checkPath?: string };
+  /**
+   * Absent when no setup Chickpea offers today would work. `signIn`: the
+   * connection signs a person in with an app they register, which lists
+   * these scopes.
+   */
+  suggested?: { custom: SuggestedApi; checkPath?: string; signIn?: { scopes: string[] } };
   /** Whether a scheme Chickpea can send was chosen. */
   keyScheme: boolean;
   evidence: string[];
@@ -207,11 +217,20 @@ export function digestOpenApi(document: Json, specUrl: string, inspectedUrl: str
       ...(chosen.kind === 'key' && chosen.scheme.queryParam ? { keyQueryParam: chosen.scheme.queryParam } : {}),
       ...(chosen.kind === 'key' && chosen.scheme.headerName ? { headerName: chosen.scheme.headerName } : {}),
       ...(chosen.kind === 'key' && chosen.scheme.headerValuePrefix ? { headerValuePrefix: chosen.scheme.headerValuePrefix } : {}),
-      ...(chosen.kind === 'key' && chosen.scheme.tokenUrl
+      ...(chosen.kind === 'key' && chosen.scheme.tokenUrl && !chosen.scheme.authorizationUrl
         ? { oauthGrant: 'client_credentials' as const, oauthTokenUrl: chosen.scheme.tokenUrl }
+        : {}),
+      ...(chosen.kind === 'key' && chosen.scheme.tokenUrl && chosen.scheme.authorizationUrl
+        ? {
+            oauthGrant: 'authorization_code' as const,
+            oauthAuthorizationUrl: chosen.scheme.authorizationUrl,
+            oauthTokenUrl: chosen.scheme.tokenUrl,
+            ...(chosen.scheme.scopes?.includes('offline_access') ? { oauthScope: 'offline_access' } : {}),
+          }
         : {}),
     },
     ...(checkPath ? { checkPath } : {}),
+    ...(chosen.kind === 'key' && chosen.scheme.authorizationUrl ? { signIn: { scopes: chosen.scheme.scopes ?? [] } } : {}),
   } : undefined;
   return { digest, ...(suggested ? { suggested } : {}), keyScheme: chosen.kind === 'key', evidence, problems };
 }
@@ -305,8 +324,8 @@ function mapScheme(scheme: Json): Omit<DigestSecurityScheme, 'name'> {
       return { type, supported: false, reason: `HTTP ${raw || 'auth'} signs or negotiates each request, which Chickpea can't do.` };
     }
     case 'oauth2':
-      return clientCredentialsScheme(type, scheme) ??
-        { type, supported: false, reason: 'A person\'s sign-in for an API isn\'t supported yet; ask whether the service also offers client credentials, an API key or a token.' };
+      return clientCredentialsScheme(type, scheme) ?? authorizationCodeScheme(type, scheme) ??
+        { type, supported: false, reason: 'Its OAuth flows are ones Chickpea can\'t use; ask whether the service also offers the authorization code or client credentials flow, an API key or a token.' };
     case 'openIdConnect':
       return { type, supported: false, reason: 'A sign-in for an API isn\'t supported yet; ask whether the service also offers an API key or token.' };
     case 'mutualTLS':
@@ -339,6 +358,41 @@ function clientCredentialsScheme(type: string, scheme: Json): Omit<DigestSecurit
     ...(scopes.length > 0 ? { scopes } : {}),
     supported: true,
     reason: `Chickpea gets a token with the app's client ID and secret (client credentials) at ${new URL(validated.url).host}; the person enters them on Chickpea's page.`,
+  };
+}
+
+/**
+ * An OAuth scheme's authorization-code flow (OpenAPI 3's `authorizationCode`,
+ * Swagger 2's `accessCode`): a person signs in with an app they register with
+ * the service, at a sign-in URL and a token URL Chickpea would send the
+ * person and the secret to.
+ */
+function authorizationCodeScheme(type: string, scheme: Json): Omit<DigestSecurityScheme, 'name'> | undefined {
+  const flow = isRecord(scheme.flows) && isRecord(scheme.flows.authorizationCode) ? scheme.flows.authorizationCode
+    : scheme.flow === 'accessCode' ? scheme : undefined;
+  if (!flow) return undefined;
+  const url = (value: unknown) => {
+    const raw = line(value, MAX_URL);
+    const validated = raw && /^https:\/\//i.test(raw) && !raw.includes('?') && !raw.includes('#') && !hasCredentialLikeContent(raw)
+      ? validateMcpUrl(raw)
+      : undefined;
+    return validated?.ok ? validated.url : undefined;
+  };
+  const tokenUrl = url(flow.tokenUrl);
+  const authorizationUrl = url(flow.authorizationUrl);
+  if (!tokenUrl || !authorizationUrl) {
+    return { type, supported: false, reason: 'Its sign-in or token URL isn\'t a public https address Chickpea would send a person or a secret to.' };
+  }
+  const scopes = isRecord(flow.scopes)
+    ? Object.keys(flow.scopes).map((scope) => line(scope, 64)).filter((scope): scope is string => scope !== undefined && /^[\x21\x23-\x5B\x5D-\x7E]+$/.test(scope)).slice(0, 20)
+    : [];
+  return {
+    type,
+    authorizationUrl,
+    tokenUrl,
+    ...(scopes.length > 0 ? { scopes } : {}),
+    supported: true,
+    reason: `A person signs in at ${new URL(authorizationUrl).host} with an OAuth app they register with the service; they enter the app on Chickpea's page.`,
   };
 }
 

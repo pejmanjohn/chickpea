@@ -10,7 +10,9 @@ import { Hono, type Context } from 'hono';
 import {
   APP_ID_HEADER,
   APP_SECRET_HEADER,
+  FOREIGN_TOKEN_URL,
   GAUNTLET,
+  OTHER_ISSUER,
   QUERY_KEY_PARAM,
   REQUIRED_SCOPE,
   SCOPED_BROKEN,
@@ -20,6 +22,7 @@ import {
 } from './credentials.ts';
 import {
   DOCS_PAGE_WITH_SPEC,
+  openApiAuthCode,
   openApiBasic,
   openApi30Json,
   openApi31Json,
@@ -170,12 +173,13 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     rest: [
       '/rest/bearer/v1/me', '/rest/x-api-key/v1/me', '/rest/query-key/v1/me', '/rest/basic/v1/me',
       '/rest/basic-key/v1/me', '/rest/two-headers/v1/me', '/rest/client-credentials/v1/me', '/rest/authcode/v1/me',
+      '/rest/authcode-short/oauth/authorize', '/rest/token-elsewhere/oauth/authorize', '/rest/iss-mismatch/oauth/authorize',
       '/rest/graphql', '/rest/rate-limited/v1/me', '/rest/server-error/v1/me', '/rest/error-200/v1/me',
       '/rest/login-page/v1/me', '/rest/revocable/v1/me',
     ],
     docs: [
       '/docs/openapi.json', '/docs/openapi.yaml', '/docs/api', '/docs/api-reference', '/docs/openapi-30.json', '/docs/openapi-31.yaml',
-      '/docs/swagger.json', '/docs/openapi-query-key.json', '/docs/openapi-basic.json', '/docs/openapi-private-servers.json',
+      '/docs/swagger.json', '/docs/openapi-query-key.json', '/docs/openapi-basic.json', '/docs/openapi-authcode.json', '/docs/openapi-private-servers.json',
       '/docs/openapi-oversized.json',
     ],
   }));
@@ -191,6 +195,7 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
   app.get('/docs/swagger.json', (c) => c.json(swagger20Json(origin(c))));
   app.get('/docs/openapi-query-key.json', (c) => c.json(openApiQueryKey(origin(c))));
   app.get('/docs/openapi-basic.json', (c) => c.json(openApiBasic(origin(c))));
+  app.get('/docs/openapi-authcode.json', (c) => c.json(openApiAuthCode(origin(c))));
   app.get('/docs/openapi-private-servers.json', (c) => c.json(openApiPrivateServers()));
   app.get('/docs/openapi-oversized.json', () => new Response(oversizedSpecStream(), { headers: { 'content-type': 'application/json' } }));
   app.get('/docs/api', (c) => c.html('<!doctype html><html><head><title>Gauntlet API docs</title></head><body><h1>Gauntlet API</h1><p>Send your key as a Bearer token to <code>/rest/bearer/v1/me</code>.</p></body></html>'));
@@ -417,6 +422,16 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
   rest('/rest/client-credentials/v1', 'client-credentials', (c) => bearer(c, GAUNTLET.accessToken));
   oauthEndpoints(app, '/rest/authcode/oauth', { publicClient: false, registration: false });
   rest('/rest/authcode/v1', 'authcode', (c) => bearer(c, GAUNTLET.accessToken));
+  // A sign-in whose token response has an expiry and no refresh token, so it can't renew (U8 B8). Its tokens read /rest/authcode/v1.
+  oauthEndpoints(app, '/rest/authcode-short/oauth', { publicClient: false, registration: false, refreshToken: false });
+  // An issuer whose metadata names a token URL on a domain that is none of the API's.
+  app.get('/.well-known/oauth-authorization-server/rest/token-elsewhere/oauth', (c) =>
+    c.json(restIssuerMetadata(`${origin(c)}/rest/token-elsewhere/oauth`, { tokenEndpoint: FOREIGN_TOKEN_URL })));
+  oauthEndpoints(app, '/rest/token-elsewhere/oauth', { publicClient: false, registration: false });
+  // An issuer that promises to name itself on every authorization response (RFC 9207), whose authorize answers with another's.
+  app.get('/.well-known/oauth-authorization-server/rest/iss-mismatch/oauth', (c) =>
+    c.json(restIssuerMetadata(`${origin(c)}/rest/iss-mismatch/oauth`, { issParameterSupported: true })));
+  oauthEndpoints(app, '/rest/iss-mismatch/oauth', { publicClient: false, registration: false, answerIss: OTHER_ISSUER });
   app.post('/rest/graphql', async (c) => bearer(c, GAUNTLET.key) ??
     c.json({ data: { viewer: { id: 'gauntlet-user-1', name: 'Gauntlet Fake User' } } }));
   app.all('/rest/graphql', (c) =>
@@ -582,6 +597,20 @@ function authorizationServerMetadata(origin: string, variant: OAuthVariant): Rec
   };
 }
 
+/** A REST API's authorization server metadata, at its issuer's RFC 8414 location. */
+function restIssuerMetadata(issuer: string, options: { tokenEndpoint?: string; issParameterSupported?: true }): Record<string, unknown> {
+  return {
+    issuer,
+    authorization_endpoint: `${issuer}/authorize`,
+    token_endpoint: options.tokenEndpoint ?? `${issuer}/token`,
+    response_types_supported: ['code'],
+    grant_types_supported: ['authorization_code', 'refresh_token'],
+    code_challenge_methods_supported: ['S256'],
+    token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post'],
+    ...(options.issParameterSupported ? { authorization_response_iss_parameter_supported: true } : {}),
+  };
+}
+
 /**
  * authorize, token and, when offered, register. Stateless: any registered
  * or document client is accepted, the code and token are fixed, and PKCE is
@@ -592,6 +621,10 @@ function oauthEndpoints(app: Hono, base: string, options: {
   registration: boolean;
   /** Token lifetime, and whether a renewal is refused for now. */
   renewal?: { expiresIn: number; revoked(): Promise<boolean> };
+  /** false: a token response carries no refresh token. */
+  refreshToken?: false;
+  /** The issuer every authorization response names (RFC 9207's iss). */
+  answerIss?: string;
 }): void {
   app.get(`${base}/authorize`, (c) => {
     const clientId = c.req.query('client_id');
@@ -602,6 +635,7 @@ function oauthEndpoints(app: Hono, base: string, options: {
     target.searchParams.set('code', GAUNTLET.authorizationCode);
     const state = c.req.query('state');
     if (state) target.searchParams.set('state', state);
+    if (options.answerIss) target.searchParams.set('iss', options.answerIss);
     return c.redirect(target.href, 302);
   });
   app.post(`${base}/token`, async (c) => {
@@ -626,7 +660,7 @@ function oauthEndpoints(app: Hono, base: string, options: {
       access_token: GAUNTLET.accessToken,
       token_type: 'Bearer',
       expires_in: options.renewal?.expiresIn ?? 3600,
-      ...(grant === 'client_credentials' ? {} : { refresh_token: `${GAUNTLET.accessToken}_refresh` }),
+      ...(grant === 'client_credentials' || options.refreshToken === false ? {} : { refresh_token: `${GAUNTLET.accessToken}_refresh` }),
     });
   });
   if (options.registration) {

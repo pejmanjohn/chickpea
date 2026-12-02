@@ -78,6 +78,11 @@ export interface SuggestedCustom {
   keyFormat?: 'basic';
   /** In place of a header: the query parameter the key goes in, from an OpenAPI document. */
   keyQueryParam?: string;
+  /** An API from an OpenAPI document that gets its token from its own OAuth server, in place of a key. */
+  oauthGrant?: 'client_credentials' | 'authorization_code';
+  oauthTokenUrl?: string;
+  oauthAuthorizationUrl?: string;
+  oauthScope?: string;
 }
 
 export interface ConnectionInspection {
@@ -600,10 +605,29 @@ class Probe {
       kind,
       url: this.url,
       openapi: digested.digest,
-      auth: { plan: digested.keyScheme ? 'key' : 'unknown', evidence: [...evidence, ...digested.evidence] },
+      // A person's sign-in needs the app they register with the service, as an MCP server that registers no client does.
+      auth: {
+        plan: digested.suggested?.signIn ? 'sign_in_needs_client' : digested.keyScheme ? 'key' : 'unknown',
+        evidence: [...evidence, ...digested.evidence],
+      },
       problems: digested.problems,
-      ...(digested.suggested ? { fromSpec: digested.suggested } : {}),
+      ...(digested.suggested ? { fromSpec: this.specSuggestion(digested.suggested) } : {}),
     };
+  }
+
+  /**
+   * A spec's suggestion as connect_service takes it. An API whose person
+   * signs in needs their own OAuth app, which lists Chickpea's fixed API
+   * callback, beside the MCP one (U8 C3).
+   */
+  private specSuggestion(
+    { signIn, ...suggested }: NonNullable<Awaited<ReturnType<typeof import('./openapi-digest.ts').digestOpenApi>>['suggested']>,
+  ): NonNullable<ConnectionInspection['suggested']> {
+    if (!signIn) return suggested;
+    const redirectUri = this.redirectUri && URL.canParse(this.redirectUri)
+      ? new URL('/oauth/api/callback', this.redirectUri).href
+      : undefined;
+    return { ...suggested, requires: ['oauth_client'], oauthApp: { ...(redirectUri ? { redirectUri } : {}), scopes: signIn.scopes } };
   }
 
   /**

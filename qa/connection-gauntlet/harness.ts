@@ -379,7 +379,13 @@ export async function useSetupLink(
  * keep the authorization server the page shows, and continue. The provider
  * sends them back to Chickpea's callback with a code.
  */
-export async function signInWithOAuthApp(f: DoorFixture, link: string, app: OAuthAppEntry): Promise<SetupPageResult> {
+export async function signInWithOAuthApp(
+  f: DoorFixture,
+  link: string,
+  app: OAuthAppEntry,
+  /** `provider`: stop where the service's sign-in starts, with what the page said before the secret was typed. */
+  until?: 'provider',
+): Promise<SetupPageResult> {
   const url = new URL(link);
   const setupId = decodeURIComponent(url.pathname.split('/')[2] ?? '');
   const setup = await f.management.getSetup(setupId);
@@ -405,7 +411,17 @@ export async function signInWithOAuthApp(f: DoorFixture, link: string, app: OAut
   if (!html.includes('name="clientId"')) html = await (await post({})).text();
   if (!html.includes('name="clientId"')) return refused(html);
   const issuer = /name="issuer" value="([^"]*)"/.exec(html)?.[1]?.replaceAll('&amp;', '&');
-  const posted = await post({ clientId: app.clientId, clientSecret: app.clientSecret, ...(issuer ? { issuer } : {}) });
+  // A custom API's page confirms where the person signs in and where the secret goes, as hidden fields its form sends.
+  const confirmed = Object.fromEntries([...html.matchAll(/<input type="hidden" name="(authorizationEndpoint|tokenEndpoint)" value="([^"]*)">/g)]
+    .map(([, name, value]) => [name!, value!.replaceAll('&amp;', '&')]));
+  const posted = await post({ clientId: app.clientId, clientSecret: app.clientSecret, ...(issuer ? { issuer } : {}), ...confirmed });
+  if (until === 'provider') {
+    const departure = await posted.text();
+    const authorization = /href="(https:[^"]+)"/.exec(departure.replaceAll('&amp;', '&'))?.[1];
+    if (posted.status !== 200 || !authorization) return refused(departure);
+    const warning = /<p class="warning">([\s\S]*?)<\/p>/.exec(html)?.[1];
+    return { kind: 'sign_in', authorizationUrl: new URL(authorization), sentence: warning ? pageText(warning) : pageSentence(departure) };
+  }
   return throughProvider(pageApp, cookie, posted, refused);
 }
 
@@ -489,20 +505,29 @@ async function throughProvider(
     return { kind: 'refused', authorizationUrl, sentence: `(The provider answered ${signedIn.status}: ${firstLine(await signedIn.text())})` };
   }
   const returned = await pageApp.request(callback, { headers: { cookie } });
+  // A custom API's callback answers a refused sign-in with the page itself, as a form submit does.
+  if (returned.status === 422) return { ...await refused(await returned.text()), authorizationUrl };
   const landing = new URL(returned.headers.get('location') ?? '', CHICKPEA_ORIGIN);
   const page = await (await pageApp.request(landing.href, { headers: { cookie } })).text();
   if (returned.status !== 303 || landing.searchParams.has('status')) return { ...await refused(page), authorizationUrl };
-  return { kind: 'connected', authorizationUrl, sentence: pageSentence(page) };
+  // What the finished page adds below its heading, such as how long a sign-in that can't renew lasts.
+  const notice = /<p class="warning">([\s\S]*?)<\/p>/.exec(page)?.[1];
+  return { kind: 'connected', authorizationUrl, sentence: [pageSentence(page), notice ? pageText(notice) : undefined].filter(Boolean).join(' ') };
 }
 
 function firstLine(text: string): string {
   return text.split('\n')[0]?.slice(0, 200) ?? '';
 }
 
+/** An HTML fragment's text, as a person reads it. */
+function pageText(fragment: string): string {
+  return fragment.replace(/<[^>]+>/g, ' ').replaceAll('&#39;', '\'').replaceAll('&quot;', '"')
+    .replaceAll('&amp;', '&').replace(/\s+/g, ' ').trim();
+}
+
 /** The sentence a page shows: its error line, or its heading and first paragraph. */
 export function pageSentence(html: string): string {
-  const text = (fragment: string) => fragment.replace(/<[^>]+>/g, ' ').replaceAll('&#39;', '\'').replaceAll('&quot;', '"')
-    .replaceAll('&amp;', '&').replace(/\s+/g, ' ').trim();
+  const text = pageText;
   const error = /<p class="error">([\s\S]*?)<\/p>/.exec(html);
   if (error?.[1]) return text(error[1]);
   const heading = /<h1[^>]*>([\s\S]*?)<\/h1>\s*<p[^>]*>([\s\S]*?)<\/p>/.exec(html);

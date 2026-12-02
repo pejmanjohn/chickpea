@@ -478,16 +478,22 @@ export function retryWait(seconds: number | undefined): string {
 
 /** What a custom sign-in's token request found, as config/api-oauth-custom.ts reports it, without importing it. */
 export interface CustomTokenFailureFound {
-  failure: 'client_rejected' | 'grant_refused' | 'request_refused' | 'redirected' | 'unsupported_token' | 'unavailable' | 'not_usable';
+  failure: 'client_rejected' | 'grant_refused' | 'request_refused' | 'redirected' | 'unsupported_token' | 'unavailable' | 'not_usable' |
+    'sign_in_expired' | 'not_renewable';
   evidence: { host?: string; status?: number; error?: string; retryAfterSeconds?: number };
 }
 
 /**
- * Why a client-credentials connection's token request failed, for the setup
- * page, a check and the Agent. Never the service's own words: only an OAuth
- * error code, which is a registered name.
+ * Why a custom sign-in's token request failed, for the setup page, a check
+ * and the Agent. Never the service's own words: only an OAuth error code,
+ * which is a registered name. `signsIn`: the connection signs a person in
+ * (authorization code), so what it lacks is a sign-in, not an app secret.
  */
-export function customTokenFailureReason({ failure, evidence }: CustomTokenFailureFound, label: string): ConnectionReason {
+export function customTokenFailureReason(
+  { failure, evidence }: CustomTokenFailureFound,
+  label: string,
+  signsIn = false,
+): ConnectionReason {
   const { host, status, error } = evidence;
   const kept: ConnectionReasonEvidence = {
     ...(host ? { host } : {}),
@@ -507,7 +513,9 @@ export function customTokenFailureReason({ failure, evidence }: CustomTokenFailu
         code: 'not_permitted',
         summary: `The service refused ${label}'s OAuth app: the app isn't allowed to get a token with its client ID and secret.`,
         evidence: kept,
-        nextStep: 'The token endpoint answered unauthorized_client. Tell the person to allow the client credentials grant (some services call it machine-to-machine) for the app where they registered it, then enter it again on the setup page.',
+        nextStep: signsIn
+          ? 'The token endpoint answered unauthorized_client. Tell the person to allow the authorization code grant and refresh tokens for the app where they registered it, then sign in again from the setup page.'
+          : 'The token endpoint answered unauthorized_client. Tell the person to allow the client credentials grant (some services call it machine-to-machine) for the app where they registered it, then enter it again on the setup page.',
       };
     case 'request_refused':
       return {
@@ -543,11 +551,45 @@ export function customTokenFailureReason({ failure, evidence }: CustomTokenFailu
         }
         : apiUnreachableReason(host);
     case 'not_usable':
+      return signsIn
+        ? {
+          code: 'needs_sign_in',
+          summary: `${label} has no sign-in Chickpea can use right now.`,
+          evidence: kept,
+          nextStep: 'Send the person a link to sign in again: reconnect_service, or request_setup in Slack.',
+        }
+        : {
+          code: 'needs_sign_in',
+          summary: `${label} has no OAuth app Chickpea can use right now.`,
+          evidence: kept,
+          nextStep: 'Send the person a link to enter the app\'s client ID and secret again: reconnect_service, or request_setup in Slack.',
+        };
+    case 'sign_in_expired':
       return {
         code: 'needs_sign_in',
-        summary: `${label} has no OAuth app Chickpea can use right now.`,
+        summary: `The sign-in to ${label} expired and couldn't be renewed.`,
         evidence: kept,
-        nextStep: 'Send the person a link to enter the app\'s client ID and secret again: reconnect_service, or request_setup in Slack.',
+        nextStep: 'The token endpoint refused the sign-in\'s refresh token (invalid_grant). Send the person a link to sign in again: reconnect_service, or request_setup in Slack.',
+      };
+    case 'not_renewable':
+      return {
+        code: 'needs_sign_in',
+        summary: `${label}'s sign-in ended, and the service gave Chickpea no way to renew it. Sign in again; to stay signed in, the app usually needs offline access.`,
+        evidence: kept,
+        nextStep: 'The service gave no refresh token, so the sign-in lasts only as long as its first token. Suggest adding the scope the service\'s docs name for refresh tokens (often offline_access) with update_connection, then send the person a link to sign in again.',
       };
   }
+}
+
+/** What the setup page and get_setup_status say of a sign-in the service gave no way to renew (D2 B8). */
+export function signInLastsText(label: string, seconds: number): string {
+  return `Signed in. ${label}'s sign-in lasts about ${durationText(seconds)}, because the service gave Chickpea no way to renew it. To stay signed in, the app usually needs offline access (often the offline_access scope).`;
+}
+
+function durationText(seconds: number): string {
+  if (seconds < 90) return `${seconds} seconds`;
+  if (seconds < 3_600) return `${Math.round(seconds / 60)} minutes`;
+  const hours = Math.round(seconds / 3_600);
+  if (hours < 48) return hours === 1 ? '1 hour' : `${hours} hours`;
+  return `${Math.round(hours / 24)} days`;
 }
