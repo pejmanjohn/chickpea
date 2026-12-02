@@ -343,11 +343,11 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
           hosts: [...api.allowedHosts],
           pathPrefixes: [...api.pathPrefixes],
           methods: [...api.allowedMethods],
-          headerName: api.headerName,
           ...(api.guide ? { guide: api.guide } : {}),
-          headerValuePrefix: api.headerValuePrefix ?? '',
+          // A key in the query goes in no header.
+          ...(api.keyQueryParam !== undefined ? { keyQueryParam: api.keyQueryParam }
+            : { headerName: api.headerName, headerValuePrefix: api.headerValuePrefix ?? '' }),
           ...(keySendingOf(api).kind === 'basic' ? { keyFormat: 'basic' as const } : {}),
-          ...(api.keyQueryParam !== undefined ? { keyQueryParam: api.keyQueryParam } : {}),
         },
       }),
     })),

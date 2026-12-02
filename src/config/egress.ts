@@ -295,7 +295,8 @@ export function createScopedFetch(params: {
     const query = route?.query;
     // The key goes on the URL only now, after every check, and comes off everything the caller sees.
     const send: SecureFetch = query?.length
-      ? (target, sendOptions) => withoutQueryKey(query, route!.delegate, target, sendOptions)
+      ? async (target, sendOptions) =>
+        (await import('../connections/query-key.ts')).sendWithQueryKey(query, route!.delegate, target, sendOptions)
       : route ? route.delegate : params.baseDelegate;
     if (route?.forward) {
       return route.forward(
@@ -305,26 +306,6 @@ export function createScopedFetch(params: {
     }
     return send(url, options);
   };
-}
-
-/** Sends a request with its key in the query, and takes the key out of the URL, headers and error that come back. */
-async function withoutQueryKey(
-  query: readonly KeyQueryParam[],
-  delegate: SecureFetch,
-  url: string,
-  options: Parameters<SecureFetch>[1],
-): ReturnType<SecureFetch> {
-  const { cleanedError, queryKeyCleaner, withQueryKey } = await import('../connections/query-key.ts');
-  const clean = queryKeyCleaner(query);
-  let result: Awaited<ReturnType<SecureFetch>>;
-  try {
-    result = await delegate(withQueryKey(url, query), options);
-  } catch (error) {
-    throw cleanedError(error, clean);
-  }
-  const headers: Record<string, string> = {};
-  for (const [name, value] of Object.entries(result.headers)) headers[name] = clean(value);
-  return { ...result, url: clean(result.url), headers };
 }
 
 function buildDomainEntries(policy: EgressPolicy): PrefixEntry[] {

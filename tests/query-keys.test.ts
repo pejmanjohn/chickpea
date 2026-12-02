@@ -424,6 +424,9 @@ test('MCP door: connect_service takes keyQueryParam next-only, and get_agent nam
     const after = (await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!;
     const row = (after.connections as Array<{ name: string; custom?: Record<string, unknown> }>).find(({ name }) => name === NAME);
     assert.equal(row?.custom?.keyQueryParam, QUERY_KEY_PARAM);
+    assert.equal(row?.custom?.headerName, undefined, 'a key in the query goes in no header');
+    const setupId = decodeURIComponent(new URL(String((added.setup as { url: string }).url)).pathname.split('/')[2]!);
+    assert.deepEqual((await f.management.getSetup(setupId))?.scopes, [`query:${QUERY_KEY_PARAM}`], 'the page names the parameter');
     assertNoKey(after, 'get_agent', GAUNTLET.key);
     const contradicted = await f.mcpTool('connect_service', {
       agentId: AGENT_ID, version: after.version, idempotencyKey: 'contradiction',

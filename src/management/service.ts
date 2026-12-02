@@ -4932,7 +4932,7 @@ export class WorkspaceManagementService {
             formFields: oauth ? ['clientId', 'clientSecret'] : ['credential'],
             ...(checkPath === undefined ? {} : { checkPath }),
           },
-          scopes: oauth ? [...account.policy.oauthScopes ?? []] : [`header:${account.policy.headerName}`],
+          scopes: oauth ? [...account.policy.oauthScopes ?? []] : [apiKeyScope(account.policy)],
         };
       }
       const policy = account.policy;
@@ -10875,6 +10875,12 @@ function queryDraftScope({ authShape, queryParam, ...draft }: ConnectionDraft): 
   }
   const { headerValuePrefix: _prefix, ...scope } = draftScope({ ...draft, headerName: 'Authorization' });
   return { ...scope, keySending: queryKeySending(queryParam) };
+}
+
+/** Where a setup's key goes, as its page names it: the header, or the query parameter. */
+function apiKeyScope(policy: ConnectionAccountApiPolicy): string {
+  const queryParam = keyQueryParamOf(policy);
+  return queryParam === undefined ? `header:${policy.headerName}` : `query:${queryParam}`;
 }
 
 /** authShape query fits only a connection whose key goes in its query. */

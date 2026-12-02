@@ -5,6 +5,8 @@
  * (config/mcp-test.ts, config/profile-mcp.ts) both use these, so no URL
  * anyone stores, logs or reads holds the key.
  */
+import type { SecureFetch } from 'just-bash';
+
 import type { KeyQueryParam } from './key-sending.ts';
 import { secretForms } from './response.ts';
 
@@ -49,6 +51,30 @@ export function cleanedError(error: unknown, clean: (text: string) => string): u
   const cleaned = new Error(cleanedMessage);
   if (error instanceof Error) cleaned.name = error.name;
   return cleaned;
+}
+
+/**
+ * Sends a connection fetch's request with its key in the query, and takes the
+ * key out of the URL, every header (a redirect's `Location`, a page's `Link`)
+ * and the error that come back. The body is the caller's to redact with the
+ * same values (connections/access.ts).
+ */
+export async function sendWithQueryKey(
+  query: readonly KeyQueryParam[],
+  delegate: SecureFetch,
+  url: string,
+  options: Parameters<SecureFetch>[1],
+): ReturnType<SecureFetch> {
+  const clean = queryKeyCleaner(query);
+  let result: Awaited<ReturnType<SecureFetch>>;
+  try {
+    result = await delegate(withQueryKey(url, query), options);
+  } catch (error) {
+    throw cleanedError(error, clean);
+  }
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(result.headers)) headers[name] = clean(value);
+  return { ...result, url: clean(result.url), headers };
 }
 
 /**
