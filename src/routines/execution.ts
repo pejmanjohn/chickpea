@@ -88,7 +88,7 @@ import {
   RoutineDeliveryBusyError,
   type RoutineThreadRecord,
 } from './delivery.ts';
-import { createSlackReadGate, sharesSlackAppReadBudget, type SlackReadGate } from '../slack/read-budget.ts';
+import type { RoutineReadBack } from './day-post.ts';
 import {
   CREDITS_EXHAUSTED_TEXT,
   dailyLimitText,
@@ -191,6 +191,7 @@ interface PreparedExecution {
   sandboxUnavailableFallback: boolean;
   productTelemetry?: ProductTelemetryCapture;
   threadRecord: RoutineThreadRecord;
+  dayPost: RoutineReadBack;
   resolveAccess(): Promise<RoutineRuntimeAccess>;
 }
 
@@ -318,7 +319,6 @@ export async function executeRoutineOccurrence(
         const freshAccess = await resolveAccess(terminalRun, routine, input.env).catch(() => undefined);
         if (freshAccess) {
           await deliverFailureNoticeBestEffort({
-            env: input.env,
             store: input.store,
             runId: current.id,
             access: freshAccess,
@@ -564,6 +564,11 @@ async function prepareExecution(
     settingsStore,
     usageStore,
   ).catch(() => null);
+  const dayPost = await (await import('./day-post.ts')).prepareRoutineDayPost({
+    ...input,
+    ...(input.run.flueAgentEnvelope ? { dispatchedPrompt: executionPrompt(input.run.flueAgentEnvelope) } : {}),
+    now,
+  });
   const prompt = await (dependencies.preparePrompt ?? prepareRoutinePrompt)(
     input.run,
     input.routine,
@@ -571,7 +576,7 @@ async function prepareExecution(
     input.env,
     access.client,
     undefined,
-    { exists: await (await import('./day-post.ts')).reportDatePostExists(input.store, input.run, input.routine) },
+    dayPost,
   );
   const attemptId = input.admission.attemptId;
   if (!attemptId) throw new Error('Routine attempt identity is unavailable.');
@@ -714,6 +719,7 @@ async function prepareExecution(
     sandboxUnavailableFallback,
     ...(dependencies.productTelemetry ? { productTelemetry: dependencies.productTelemetry } : {}),
     threadRecord: dependencies.threadRecord ?? getConfigStore(input.env),
+    dayPost,
     resolveAccess: () => (dependencies.resolveAccess ?? resolveRoutineRuntimeAccess)(run, input.routine, input.env),
   };
 }
@@ -950,7 +956,7 @@ async function finalizeSettlement(
   if (settlement.outcome === 'completed') {
     prepared.run = await prepared.store.getRun(prepared.run.id) ?? prepared.run;
     let failure: RoutineRuntimeError | undefined;
-    // The report date's latest post already says this: nothing is posted, as for post_on_change.
+    // Today's post already says this: nothing is posted, as for post_on_change.
     let unchanged = false;
     if (settlement.result.status === 'succeeded') {
       if (prepared.run.deliveryStatus === 'leased') {
@@ -974,10 +980,10 @@ async function finalizeSettlement(
             threadRecord: prepared.threadRecord,
             respeak: prepared.resolveAccess,
             beforePost: () => postDeliveryTaskFee(prepared, submissionId),
-            readGate: () => routineReadGate(prepared.env, prepared.routine, prepared.access),
+            readBack: prepared.dayPost,
           }, prepared.access.client) === undefined;
         } catch (error) {
-          // A run of this routine on the same report date is posting: post after it, in its thread.
+          // Another run of the report date is posting: post after it.
           if (error instanceof RoutineDeliveryBusyError) return 'resumable';
           if (!(error instanceof RoutineRuntimeError)) throw error;
           failure = error;
@@ -1063,7 +1069,6 @@ async function finalizeSettlement(
   });
   captureScheduledRun(prepared, 'failed');
   await deliverFailureNoticeBestEffort({
-    env: prepared.env,
     store: prepared.store,
     runId: prepared.run.id,
     access: prepared.access,
@@ -1611,7 +1616,6 @@ async function skipWithoutResult(
 
 async function deliverFailureNoticeBestEffort(
   input: {
-    env: PlatformEnv;
     store: RoutineStore;
     runId: string;
     access: RoutineRuntimeAccess;
@@ -1632,7 +1636,6 @@ async function deliverFailureNoticeBestEffort(
       access: input.access,
       ...(input.workLifecycle ? { workLifecycle: input.workLifecycle } : {}),
       threadRecord: input.threadRecord,
-      readGate: () => routineReadGate(input.env, routine, input.access),
     };
     await (run.failureClass === 'spend_limited'
       ? (await import('./pause-notice.ts')).deliverRoutinePauseNotice(notice)
@@ -1655,15 +1658,6 @@ async function deliverFailureNoticeBestEffort(
     }
     // The failed occurrence remains available through its authorized management surface.
   }
-}
-
-/** The workspace's Slack history budget, which a read-back of an earlier post draws on as a turn's reads do. */
-function routineReadGate(env: PlatformEnv, routine: RoutineDefinition, access: RoutineRuntimeAccess): SlackReadGate {
-  return createSlackReadGate({
-    state: getSlackStateStore(env),
-    workspaceId: routine.workspaceId,
-    gated: sharesSlackAppReadBudget({ env, client: access.client }),
-  });
 }
 
 /** A run that succeeds after an out-of-usage pause edits the pause's notice. */

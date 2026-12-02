@@ -17,7 +17,14 @@ import {
 } from './ids.ts';
 import { splitInstallationObjectName } from '../config/installation-scope.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
-import { routineReportDay } from './report-date.ts';
+import type {
+  ListRoutineReportDateDeliveriesInput,
+  ReconcileRoutineDeliveryInput,
+  ReleaseRoutineDeliveryInput,
+  RoutineDeliveryClaim,
+  RoutineReportDateDelivery,
+  RoutineReportDay,
+} from './day-post-types.ts';
 import {
   ROUTINE_SCHEDULE_SIGNAL_ATTRIBUTE_MAX_LENGTH,
   ROUTINE_SPEAKER_SETTING_PREFIX,
@@ -44,11 +51,6 @@ import {
   type ClaimRoutineScheduleActionResult,
   type ClaimRoutineDeliveryInput,
   type ClaimDueRoutinesInput,
-  type ListRoutineReportDateDeliveriesInput,
-  type ReconcileRoutineDeliveryInput,
-  type ReleaseRoutineDeliveryInput,
-  type RoutineDeliveryClaim,
-  type RoutineReportDateDelivery,
   type ConfirmRoutineInput,
   type ControlRoutineInput,
   type CreateRoutineOccurrenceInput,
@@ -332,7 +334,7 @@ export class RoutineStoreLogic {
   private readonly config: ConfigStoreLogic;
 
   constructor(
-    private readonly db: StateDb,
+    readonly db: StateDb,
     private readonly now: () => number = Date.now,
     /** Records each attempt's Flue instance on a store serving one installation of many. */
     private readonly objects?: InstallationObjectRecorder,
@@ -440,18 +442,10 @@ export class RoutineStoreLogic {
       case 'transition_run':
         return { kind: 'run', run: this.transitionRun(request.input) };
       case 'claim_delivery':
-        // A Worker on a build before report dates posts at the top level, as it always did.
-        return { kind: 'delivery_claim', outcome: this.claimDelivery(request.input, false) };
       case 'claim_report_date_delivery':
         return { kind: 'delivery_claim', outcome: this.claimDelivery(request.input) };
       case 'record_delivery':
         return { kind: 'run', run: this.recordDelivery(request.input) };
-      case 'list_report_date_deliveries':
-        return { kind: 'report_date_deliveries', deliveries: this.listReportDateDeliveries(request.input) };
-      case 'reconcile_delivery':
-        return { kind: 'run', run: this.reconcileDelivery(request.input) };
-      case 'release_delivery':
-        return { kind: 'run', run: this.releaseDelivery(request.input) };
       case 'get_recovery_delivery':
         return {
           kind: 'recovery_delivery',
@@ -2348,34 +2342,28 @@ export class RoutineStoreLogic {
     });
   }
 
-  /**
-   * With `sameReportDate`, `busy` while another run of the routine on the
-   * same report date holds a lease: a failed run's notice, or a result still
-   * posting after its run hit the deadline, can overlap the next run's post.
-   */
-  claimDelivery(input: ClaimRoutineDeliveryInput, sameReportDate = true): RoutineDeliveryClaim {
+  /** `busy` while another run of the routine holds a lease within `reportDay`. */
+  claimDelivery(input: ClaimRoutineDeliveryInput): RoutineDeliveryClaim {
     if (
       !isOpaqueRoutineId(input.occurrenceId) ||
       !Number.isSafeInteger(input.at) ||
       !Number.isSafeInteger(input.leaseUntil) ||
       input.leaseUntil <= input.at ||
-      input.leaseUntil > input.at + ROUTINE_LIMITS.deliveryLeaseMs
+      input.leaseUntil > input.at + ROUTINE_LIMITS.deliveryLeaseMs ||
+      (input.reportDay !== undefined && !isReportDay(input.reportDay))
     ) {
       throw routineError('routine_delivery_invalid', 'Routine delivery claim is invalid.');
     }
     return this.db.transaction(() => {
       const run = required(this.getRun(input.occurrenceId), 'Routine occurrence was not found.');
       if (!['running', 'failed'].includes(run.status) || run.deliveryStatus !== 'none') return 'superseded';
-      const routine = sameReportDate ? this.getRoutine(run.routineId) : undefined;
-      if (routine) {
-        const day = routineReportDay(routine.timezone, run.scheduledFor);
-        if (this.db.get(
-          `SELECT 1 AS leased FROM routine_runs
-           WHERE routine_id = ? AND scheduled_for >= ? AND scheduled_for < ? AND id != ?
-             AND delivery_status = 'leased' LIMIT 1`,
-          run.routineId, day.from, day.to, run.id,
-        )) return 'busy';
-      }
+      const day = input.reportDay;
+      if (day && this.db.get(
+        `SELECT 1 AS leased FROM routine_runs
+         WHERE routine_id = ? AND scheduled_for >= ? AND scheduled_for < ? AND id != ?
+           AND delivery_status = 'leased' LIMIT 1`,
+        run.routineId, day.from, day.to, run.id,
+      )) return 'busy';
       this.db.run(
         `UPDATE routine_runs SET delivery_status = 'leased', delivery_lease_until = ?
          WHERE id = ? AND status IN ('running', 'failed') AND delivery_status = 'none'`,
@@ -2450,101 +2438,17 @@ export class RoutineStoreLogic {
     });
   }
 
-  /** The report date's posts to `channelId`, results and notices, and attempts with unknown outcomes, in run order. */
-  listReportDateDeliveries(input: ListRoutineReportDateDeliveriesInput): RoutineReportDateDelivery[] {
-    if (
-      !isOpaqueRoutineId(input.routineId) ||
-      !isOpaqueRoutineId(input.channelId) ||
-      !Number.isSafeInteger(input.scheduledFor)
-    ) {
-      throw routineError('routine_delivery_invalid', 'Routine delivery query is invalid.');
-    }
-    const routine = this.getRoutine(input.routineId);
-    if (!routine) return [];
-    const day = routineReportDay(routine.timezone, input.scheduledFor);
-    return this.db.all(
-      `SELECT id, delivery_status, delivery_message_ts, delivery_lease_until, change_key_hash
-       FROM routine_runs
-       WHERE routine_id = ? AND scheduled_for >= ? AND scheduled_for < ?
-         AND ((delivery_status = 'delivered' AND delivery_channel_id = ?) OR delivery_status = 'unknown')
-       ORDER BY queued_at, id`,
-      routine.id, day.from, day.to, input.channelId,
-    ).map((row) => ({
-      runId: String(row.id),
-      deliveryStatus: row.delivery_status === 'delivered' ? 'delivered' : 'unknown',
-      deliveryMessageTs: row.delivery_message_ts === null ? null : String(row.delivery_message_ts),
-      deliveryLeaseUntil: row.delivery_lease_until === null ? null : Number(row.delivery_lease_until),
-      changeKeyHash: row.change_key_hash === null ? null : String(row.change_key_hash),
-    }));
+  /** Loaded on first use (day-post-store.ts). */
+  async listReportDateDeliveries(input: ListRoutineReportDateDeliveriesInput): Promise<RoutineReportDateDelivery[]> {
+    return (await import('./day-post-store.ts')).listReportDateDeliveries(this, input);
   }
 
-  /** Settle an `unknown` attempt from what a later run read back in Slack. */
-  reconcileDelivery(input: ReconcileRoutineDeliveryInput): RoutineRun {
-    if (
-      !isOpaqueRoutineId(input.occurrenceId) ||
-      !Number.isSafeInteger(input.at) ||
-      !['delivered', 'failed'].includes(input.outcome) ||
-      (input.outcome === 'delivered') !== Boolean(input.channelId && input.messageTs) ||
-      (input.channelId !== undefined && !isOpaqueRoutineId(input.channelId)) ||
-      (input.messageTs !== undefined && !/^\d{1,20}\.\d{1,12}$/.test(input.messageTs))
-    ) {
-      throw routineError('routine_delivery_invalid', 'Routine delivery result is invalid.');
-    }
-    return this.db.transaction(() => {
-      const run = required(this.getRun(input.occurrenceId), 'Routine occurrence was not found.');
-      if (run.deliveryStatus === input.outcome && run.deliveryMessageTs === (input.messageTs ?? null)) return run;
-      if (run.deliveryStatus !== 'unknown') {
-        throw routineError('routine_delivery_superseded', 'Routine delivery was superseded.');
-      }
-      this.db.run(
-        `UPDATE routine_runs SET delivery_status = ?, delivery_lease_until = NULL,
-           delivery_channel_id = COALESCE(?, delivery_channel_id), delivery_message_ts = ?
-         WHERE id = ? AND delivery_status = 'unknown'`,
-        input.outcome,
-        input.channelId ?? null,
-        input.messageTs ?? null,
-        run.id,
-      );
-      // As a delivery does, unless a run after it has delivered since.
-      if (input.outcome === 'delivered' && run.changeKeyHash) {
-        this.db.run(
-          `UPDATE routines SET last_change_key_hash = ? WHERE id = ? AND deleted_at IS NULL
-             AND NOT EXISTS (
-               SELECT 1 FROM routine_runs WHERE routine_id = ? AND scheduled_for >= ?
-                 AND queued_at > ? AND delivery_status = 'delivered')`,
-          run.changeKeyHash, run.routineId, run.routineId, run.scheduledFor, run.queuedAt,
-        );
-      }
-      const updated = required(this.getRun(run.id), 'Routine occurrence was not readable after delivery.');
-      this.appendRunAudit(
-        'routine.delivery_reconciled',
-        updated,
-        `routine:delivery:${run.id}:reconciled`,
-        input.at,
-        input.outcome,
-      );
-      return updated;
-    });
+  async reconcileDelivery(input: ReconcileRoutineDeliveryInput): Promise<RoutineRun> {
+    return (await import('./day-post-store.ts')).reconcileDelivery(this, input);
   }
 
-  /** End a claim with nothing posted, as for a same-day result that changed nothing. */
-  releaseDelivery(input: ReleaseRoutineDeliveryInput): RoutineRun {
-    if (!isOpaqueRoutineId(input.occurrenceId)) {
-      throw routineError('routine_delivery_invalid', 'Routine delivery release is invalid.');
-    }
-    return this.db.transaction(() => {
-      const run = required(this.getRun(input.occurrenceId), 'Routine occurrence was not found.');
-      if (run.deliveryStatus === 'none') return run;
-      if (run.deliveryStatus !== 'leased') {
-        throw routineError('routine_delivery_superseded', 'Routine delivery was superseded.');
-      }
-      this.db.run(
-        `UPDATE routine_runs SET delivery_status = 'none', delivery_lease_until = NULL
-         WHERE id = ? AND delivery_status = 'leased'`,
-        run.id,
-      );
-      return required(this.getRun(run.id), 'Routine occurrence was not readable after release.');
-    });
+  async releaseDelivery(input: ReleaseRoutineDeliveryInput): Promise<RoutineRun> {
+    return (await import('./day-post-store.ts')).releaseDelivery(this, input);
   }
 
   getRecoveryDelivery(occurrenceId: string): RoutineRecoveryDelivery | undefined {
@@ -3733,7 +3637,7 @@ export class RoutineStoreLogic {
     });
   }
 
-  private appendRunAudit(
+  appendRunAudit(
     eventType: string,
     run: RoutineRun,
     idempotencyKey: string,
@@ -3833,7 +3737,8 @@ export class RoutineStoreLogic {
       );
       return;
     }
-    if (failureClass === 'unknown_external_outcome' || failureClass === 'delivery_unknown') {
+    // A run whose claim was released posted nothing.
+    if (failureClass === 'unknown_external_outcome' || (failureClass === 'delivery_unknown' && run.deliveryStatus !== 'none')) {
       this.pauseRoutineForUnknownOutcome(run, failureClass, at);
       return;
     }
@@ -4084,6 +3989,10 @@ export class SqliteRoutineStore {
     });
     return _conforms as unknown as SqliteRoutineStore;
   }
+}
+
+export function isReportDay(day: RoutineReportDay): boolean {
+  return Number.isSafeInteger(day?.from) && Number.isSafeInteger(day?.to) && day.from < day.to;
 }
 
 function validateConfirmationInput(input: PutRoutineConfirmationInput): void {

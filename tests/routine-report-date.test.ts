@@ -3,10 +3,12 @@ import { test } from 'node:test';
 
 import { WebClient } from '@slack/web-api';
 
+import { prepareRoutineDayPost, ROUTINE_DAY_POST_INSTRUCTION, type RoutineReadBack } from '../src/routines/day-post.ts';
 import {
   deliverRoutineFailureNotice,
   deliverRoutineResult,
   RoutineDeliveryBusyError,
+  type RoutineThreadRecord,
 } from '../src/routines/delivery.ts';
 import { hashRoutineValue } from '../src/routines/ids.ts';
 import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
@@ -14,6 +16,7 @@ import { routineReportDate, routineReportDay } from '../src/routines/report-date
 import { RoutineRuntimeError, type RoutineRuntimeAccess } from '../src/routines/runtime.ts';
 import { SqliteRoutineStore } from '../src/routines/store.ts';
 import type {
+  RoutineAgentSettlementV1,
   RoutineDefinition,
   RoutineDestination,
   RoutineRpcRequest,
@@ -29,6 +32,8 @@ const MORNING = Date.UTC(2026, 11, 1, 17, 0);
 const HOUR = 60 * 60 * 1_000;
 const CHANNEL = 'C_TEST';
 const BOT = 'UBOT';
+/** Chickpea's app: a post it makes under an Agent's name comes back from Slack with no user. */
+const APP = 'A_CHICKPEA';
 
 test('a report date is the local date of the due time in the schedule\'s time zone', () => {
   const lateEvening = Date.UTC(2026, 11, 2, 7, 30);
@@ -80,6 +85,7 @@ test('a same-day run now replies in the day\'s thread, and posts nothing when it
 
   h.at(MORNING + 2 * HOUR);
   const correction = await h.run('run_now');
+  assert.equal((await h.prepare(correction)).instruction, ROUTINE_DAY_POST_INSTRUCTION, 'its prompt says it replies under the day\'s post');
   await h.deliver(correction, 'Corrected summary', 'k2');
   await h.settle(correction, 'succeeded');
   assert.equal(h.slack.posts()[1]?.thread_ts, top?.messageTs, 'the correction stays in the day\'s thread');
@@ -92,13 +98,29 @@ test('a same-day run now replies in the day\'s thread, and posts nothing when it
   assert.equal(h.slack.messages().filter((message) => !message.thread_ts).length, 1);
 });
 
-test('an uncertain post that reached Slack becomes the day\'s post, and the next run replies under it', async () => {
+test('a schedule that runs several times a day posts each slot at the top level, as before', async () => {
+  const h = await harness();
+  const morning = await h.run();
+  await h.deliver(morning, 'Morning digest', 'k1');
+  await h.settle(morning, 'succeeded');
+
+  h.at(MORNING + 7 * HOUR);
+  const afternoon = await h.run();
+  assert.equal((await h.prepare(afternoon)).instruction, undefined, 'its prompt is the one it always had');
+  await h.deliver(afternoon, 'Afternoon digest', 'k1');
+  assert.deepEqual(h.slack.posts().map((post) => post.thread_ts), [undefined, undefined],
+    'another slot posts at the top level, even with an unchanged change key');
+});
+
+test('a post made under an Agent\'s name that reached Slack becomes the day\'s post, and the next run replies under it', async () => {
   const h = await harness();
   const first = await h.run();
   h.slack.failNextPost('landed');
   await assert.rejects(h.deliver(first, 'Daily brief', 'k1'), isDeliveryUnknown);
   await h.settle(first, 'failed', 'delivery_unknown');
   const landed = h.slack.messages()[0]!;
+  assert.deepEqual([landed.user, landed.subtype, landed.app_id], [undefined, 'bot_message', APP],
+    'Slack keeps a post under the Agent\'s name without its user');
 
   h.at(MORNING + HOUR);
   const retry = await h.run('run_now');
@@ -113,6 +135,22 @@ test('an uncertain post that reached Slack becomes the day\'s post, and the next
   assert.equal(read?.args.include_all_metadata, 'true');
   assert.equal(Number(read?.args.oldest), (MORNING - 60_000) / 1_000, 'from a minute before the claim');
   assert.equal(Number(read?.args.latest), (MORNING + ROUTINE_LIMITS.deliveryLeaseMs + 60_000) / 1_000, 'to a minute after its lease');
+});
+
+test('a post the Agent\'s own bot made is matched by its user', async () => {
+  const h = await harness();
+  const own: RoutineRuntimeAccess = { ...ACCESS, speaker: { kind: 'own_bot', botUserId: BOT } };
+  const first = await h.run();
+  h.slack.failNextPost('landed');
+  await assert.rejects(h.deliver(first, 'Daily brief', 'k1', { access: own }), isDeliveryUnknown);
+  await h.settle(first, 'failed', 'delivery_unknown');
+  const landed = h.slack.messages()[0]!;
+  assert.equal(landed.user, BOT);
+
+  h.at(MORNING + HOUR);
+  const retry = await h.run('run_now');
+  await h.deliver(retry, 'Daily brief, rerun', 'k2', { access: own });
+  assert.equal(h.slack.posts()[1]?.thread_ts, landed.ts);
 });
 
 test('an adopted post with the same change key leaves the rerun nothing to post', async () => {
@@ -152,28 +190,43 @@ test('an uncertain post that never reached Slack leaves the day to the next run\
   assert.equal(h.slack.reads().length, 1, 'a settled attempt is not read back again');
 });
 
-test('a read-back adopts only a post from the bot that posts for the schedule', async () => {
+test('a read-back adopts only a post this installation made', async () => {
   const h = await harness();
   const first = await h.run();
   h.slack.failNextPost('lost');
   await assert.rejects(h.deliver(first, 'Daily brief', 'k1'), isDeliveryUnknown);
   await h.settle(first, 'failed', 'delivery_unknown');
-  h.slack.seed({
-    user: 'U_OTHER', text: 'Looks like the brief',
-    metadata: {
-      event_type: 'chickpea_scheduled_post',
-      event_payload: { schedule_id: h.routine.id, run_id: first.id, report_date: '2026-12-01' },
-    },
-  });
+  const metadata = {
+    event_type: 'chickpea_scheduled_post',
+    event_payload: { schedule_id: h.routine.id, run_id: first.id, report_date: '2026-12-01' },
+  };
+  h.slack.seed({ subtype: 'bot_message', bot_id: 'B_OTHER', app_id: 'A_OTHER', text: 'Another app', metadata });
+  h.slack.seed({ user: 'U_OTHER', app_id: APP, text: 'A person, whatever its app says', metadata });
+  h.slack.seed({ subtype: 'bot_message', app_id: APP, bot_profile: { app_id: 'A_OTHER' }, text: 'Two apps', metadata });
 
   h.at(MORNING + HOUR);
   const retry = await h.run('run_now');
   await h.deliver(retry, 'Daily brief, rerun', 'k1');
-  assert.equal(h.slack.posts()[0]?.thread_ts, undefined, 'another user\'s message is not the day\'s post');
+  assert.equal(h.slack.posts()[0]?.thread_ts, undefined, 'no other author\'s message is the day\'s post');
   assert.equal((await h.store.getRun(first.id))?.deliveryStatus, 'failed');
 });
 
-test('a read-back that fails, or cannot cover the attempt, posts nothing and records unknown again', async () => {
+test('without its app known, a post under an Agent\'s name cannot be told apart, so the rerun posts nothing', async () => {
+  const h = await harness();
+  const first = await h.run();
+  h.slack.failNextPost('landed');
+  await assert.rejects(h.deliver(first, 'Daily brief', 'k1'), isDeliveryUnknown);
+  await h.settle(first, 'failed', 'delivery_unknown');
+
+  h.at(MORNING + HOUR);
+  const retry = await h.run('run_now');
+  const unnamed = { ...THREAD_RECORD, getWorkspaceInstallation: async () => ({ runtimeContract: 'legacy' }) } as unknown as RoutineThreadRecord;
+  await assert.rejects(h.deliver(retry, 'Daily brief, rerun', 'k2', { threadRecord: unnamed }), isReadBackUnavailable);
+  assert.equal(h.slack.posts().length, 1);
+  assert.equal((await h.store.getRun(first.id))?.deliveryStatus, 'unknown');
+});
+
+test('a read-back that fails, or cannot cover the attempt, posts nothing and leaves later runs nothing to settle', async () => {
   for (const failure of ['error', 'uncovered'] as const) {
     const h = await harness();
     const first = await h.run();
@@ -185,20 +238,19 @@ test('a read-back that fails, or cannot cover the attempt, posts nothing and rec
 
     h.at(MORNING + HOUR);
     const retry = await h.run('run_now');
-    const outcomes: Array<{ outcome: string; safeFailureCode?: string }> = [];
+    const settled: unknown[] = [];
     const workLifecycle = {
-      beforeDelivery: async () => 'delivery_attempt',
-      afterDelivery: async (input: { outcome: string; safeFailureCode?: string }) => { outcomes.push(input); },
+      beforeDelivery: async () => assert.fail('nothing is attempted'),
+      settleWithoutDelivery: async (input: unknown) => { settled.push(input); },
     } as unknown as ShadowWorkLifecycle;
     if (failure === 'error') h.slack.failReads();
     await assert.rejects(
-      h.deliver(retry, 'Daily brief, rerun', 'k2', failure === 'uncovered' ? { workLifecycle, readGate: () => PACED } : { workLifecycle }),
-      (error: unknown) => error instanceof RoutineRuntimeError && error.failureClass === 'delivery_unknown' &&
-        error.publicError === "Chickpea could not confirm whether today's earlier post from this schedule reached Slack, so it did not post this result.",
+      h.deliver(retry, 'Daily brief, rerun', 'k2', failure === 'uncovered' ? { workLifecycle, readBack: readBack(PACED) } : { workLifecycle }),
+      isReadBackUnavailable,
     );
     assert.equal(h.slack.posts().length, 1, `${failure}: nothing more is posted`);
-    assert.deepEqual(outcomes, [{ attemptId: 'delivery_attempt', outcome: 'unknown', safeFailureCode: 'delivery_readback_unavailable' }]);
-    assert.equal((await h.store.getRun(retry.id))?.deliveryStatus, 'unknown');
+    assert.deepEqual(settled, [{ terminalDisposition: 'failed', safeFailureCode: 'delivery_readback_unavailable' }]);
+    assert.equal((await h.store.getRun(retry.id))?.deliveryStatus, 'none', 'it posted nothing, so its claim is released');
     assert.equal((await h.store.getRun(first.id))?.deliveryStatus, 'unknown', 'the earlier attempt stays uncertain');
     if (failure === 'uncovered') {
       assert.deepEqual(h.slack.reads().map((read) => read.args.limit), ['15', '15'], 'two paced pages, no more');
@@ -206,19 +258,180 @@ test('a read-back that fails, or cannot cover the attempt, posts nothing and rec
   }
 });
 
-test('the first run after local midnight starts a new top-level post', async () => {
+test('runs that could not read back owe later runs nothing, so the first with a read to spare posts', async () => {
   const h = await harness();
-  h.at(Date.UTC(2026, 11, 2, 7, 30));
-  const lateEvening = await h.run();
-  await h.deliver(lateEvening, 'Evening brief', 'k1');
-  await h.settle(lateEvening, 'succeeded');
+  const first = await h.run();
+  h.slack.failNextPost('landed');
+  await assert.rejects(h.deliver(first, 'Daily brief', 'k1'), isDeliveryUnknown);
+  await h.settle(first, 'failed', 'delivery_unknown');
+  const landed = h.slack.messages()[0]!;
 
-  h.at(Date.UTC(2026, 11, 2, 8, 30));
-  const nextDay = await h.run();
-  await h.deliver(nextDay, 'Morning brief', 'k1');
-  const posts = h.slack.posts();
-  assert.deepEqual(posts.map((post) => post.thread_ts), [undefined, undefined]);
-  assert.deepEqual(posts.map((post) => JSON.parse(post.metadata ?? '{}').event_payload.report_date), ['2026-12-01', '2026-12-02']);
+  const spent: SlackReadGate = { gated: true, reserve: async () => ({ ok: false, retryAt: 0 }), rateLimited: async () => {} };
+  for (const hours of [1, 2]) {
+    h.at(MORNING + hours * HOUR);
+    const refused = await h.run('run_now');
+    await assert.rejects(h.deliver(refused, 'Daily brief, rerun', 'k2', { readBack: readBack(spent) }), isReadBackUnavailable);
+    await h.settle(refused, 'failed', 'delivery_unknown');
+  }
+
+  h.at(MORNING + 3 * HOUR);
+  let left = 1;
+  const oneRead: SlackReadGate = {
+    gated: true, reserve: async () => (left-- > 0 ? { ok: true } : { ok: false, retryAt: 0 }), rateLimited: async () => {},
+  };
+  const third = await h.run('run_now');
+  await h.deliver(third, 'Daily brief, rerun', 'k2', { readBack: readBack(oneRead) });
+  assert.equal(h.slack.posts().at(-1)?.thread_ts, landed.ts, 'it settles the one attempt that may have posted, and replies under it');
+  assert.equal(h.slack.reads().length, 1);
+});
+
+test('a run that posted nothing fails without pausing its schedule', async () => {
+  const h = await harness();
+  const refused = await h.run('run_now');
+  await h.settle(refused, 'failed', 'delivery_unknown');
+  assert.equal((await h.store.getRoutine(h.routine.id))?.state, 'active');
+  assert.equal(await h.store.getRecoveryDelivery(refused.id), undefined, 'and no paused notice is queued');
+
+  h.at(MORNING + HOUR);
+  const uncertain = await h.run('run_now');
+  h.slack.failNextPost('lost');
+  await assert.rejects(h.deliver(uncertain, 'Daily brief', 'k1'), isDeliveryUnknown);
+  await h.settle(uncertain, 'failed', 'delivery_unknown');
+  assert.equal((await h.store.getRoutine(h.routine.id))?.state, 'paused', 'a post that may have landed still pauses it');
+});
+
+test('an earlier attempt is not proven absent while its post could still land', async () => {
+  const h = await harness();
+  const first = await h.run();
+  h.slack.failNextPost('lost');
+  await assert.rejects(h.deliver(first, 'Daily brief', 'k1'), isDeliveryUnknown);
+  await h.settle(first, 'failed', 'delivery_unknown');
+
+  h.at(MORNING + 20_000);
+  const early = await h.run('run_now');
+  await assert.rejects(h.deliver(early, 'Daily brief, rerun', 'k1'), isReadBackUnavailable);
+  assert.deepEqual([h.slack.posts().length, h.slack.reads().length], [0, 0], 'nothing is read or posted yet');
+  await h.settle(early, 'failed', 'delivery_unknown');
+
+  h.at(MORNING + 2 * 60_000);
+  const later = await h.run('run_now');
+  await h.deliver(later, 'Daily brief, rerun', 'k1');
+  assert.deepEqual(h.slack.posts().map((post) => post.thread_ts), [undefined]);
+  assert.equal(h.slack.reads().length, 1);
+});
+
+test('the run\'s own context read settles an earlier attempt when it covers it, with no second read', async () => {
+  for (const outcome of ['landed', 'lost'] as const) {
+    const h = await harness();
+    const first = await h.run();
+    h.slack.failNextPost(outcome);
+    await assert.rejects(h.deliver(first, 'Daily brief', 'k1'), isDeliveryUnknown);
+    await h.settle(first, 'failed', 'delivery_unknown');
+
+    h.at(MORNING + HOUR);
+    const rerun = await h.run('run_now');
+    const dayPost = await h.prepare(rerun);
+    assert.ok(dayPost.contextClient, `${outcome}: the context read records what it sees`);
+    // The context read: the destination's last day, up to this run's due time, through the recording client.
+    await dayPost.contextClient.conversations.history({
+      channel: CHANNEL, latest: slackTs(MORNING + HOUR), oldest: slackTs(MORNING + HOUR - 24 * HOUR), inclusive: true, limit: 16,
+    });
+    assert.equal(h.slack.reads()[0]?.args.include_all_metadata, 'true');
+
+    await h.deliver(rerun, 'Daily brief, rerun', 'k2', { readBack: dayPost });
+    assert.equal(h.slack.reads().length, 1, `${outcome}: only the context read`);
+    assert.equal((await h.store.getRun(first.id))?.deliveryStatus, outcome === 'landed' ? 'delivered' : 'failed');
+    assert.equal(h.slack.posts().at(-1)?.thread_ts, outcome === 'landed' ? h.slack.messages()[0]?.ts : undefined);
+  }
+});
+
+test('a context read that does not cover the attempt leaves it to one bounded read', async () => {
+  for (const shortfall of ['ends too early', 'stops too late'] as const) {
+    const h = await harness();
+    const first = await h.run();
+    h.slack.failNextPost('lost');
+    await assert.rejects(h.deliver(first, 'Daily brief', 'k1'), isDeliveryUnknown);
+    await h.settle(first, 'failed', 'delivery_unknown');
+    for (const minutes of [30, 31]) {
+      h.at(MORNING + minutes * 60_000);
+      h.slack.seed({ user: 'U_OTHER', text: `Chatter at ${minutes}` });
+    }
+
+    h.at(MORNING + HOUR);
+    const rerun = await h.run('run_now');
+    const dayPost = await h.prepare(rerun);
+    await dayPost.contextClient!.conversations.history(shortfall === 'ends too early'
+      ? { channel: CHANNEL, latest: slackTs(MORNING + 60_000), oldest: slackTs(MORNING - HOUR), limit: 16 }
+      : { channel: CHANNEL, latest: slackTs(MORNING + HOUR), oldest: slackTs(MORNING - HOUR), limit: 1 });
+    await h.deliver(rerun, 'Daily brief, rerun', 'k2', { readBack: dayPost });
+    assert.equal(h.slack.reads().length, 2, `${shortfall}: one more read`);
+    assert.equal((await h.store.getRun(first.id))?.deliveryStatus, 'failed');
+  }
+});
+
+test('a run now after today\'s post was deleted replies under the next post of the day, or posts at the top level', async () => {
+  const h = await harness();
+  const first = await h.run();
+  const top = await h.deliver(first, 'Daily brief', 'k1');
+  await h.settle(first, 'succeeded');
+  h.slack.remove(top!.messageTs);
+
+  h.at(MORNING + HOUR);
+  const rerun = await h.run('run_now');
+  const receipt = await h.deliver(rerun, 'Corrected brief', 'k2');
+  assert.deepEqual(h.slack.attempts().map((post) => post.thread_ts), [undefined, top!.messageTs, undefined],
+    'Slack refuses the reply, so the same claim posts at the top level');
+  assert.equal((await h.store.getRun(rerun.id))?.deliveryStatus, 'delivered');
+  assert.equal(receipt?.messageTs, h.slack.messages().at(-1)?.ts);
+  await h.settle(rerun, 'succeeded');
+  assert.equal((await h.store.getRoutine(h.routine.id))?.state, 'active');
+
+  h.at(MORNING + 2 * HOUR);
+  const again = await h.run('run_now');
+  await h.deliver(again, 'Second correction', 'k3');
+  assert.equal(h.slack.posts().at(-1)?.thread_ts, receipt?.messageTs, 'the next post of the day takes the reply');
+});
+
+test('a result never replies under a notice, and a notice replies under the day\'s result unless the schedule stopped', async () => {
+  const h = await harness();
+  const failed = await h.run();
+  await h.settle(failed, 'failed', 'tool_failed');
+  await h.notice(failed);
+  assert.equal(h.slack.posts()[0]?.thread_ts, undefined, 'with no result today, the notice posts at the top level');
+
+  h.at(MORNING + HOUR);
+  const rerun = await h.run('run_now');
+  assert.equal((await h.prepare(rerun)).instruction, undefined, 'a notice is no brief to correct');
+  const brief = await h.deliver(rerun, 'Daily brief', 'k1');
+  assert.equal(h.slack.posts()[1]?.thread_ts, undefined, 'the brief is not hidden under the notice');
+  await h.settle(rerun, 'succeeded');
+
+  h.at(MORNING + 2 * HOUR);
+  const second = await h.run('run_now');
+  await h.settle(second, 'failed', 'tool_failed');
+  await h.notice(second);
+  assert.equal(h.slack.posts()[2]?.thread_ts, brief?.messageTs, 'a later run\'s failure replies under the brief');
+
+  h.at(MORNING + 3 * HOUR);
+  const third = await h.run('run_now');
+  await h.settle(third, 'failed', 'tool_failed');
+  await h.notice(third, { ...h.routine, state: 'paused' });
+  assert.equal(h.slack.posts()[3]?.thread_ts, undefined, 'a notice that the schedule stopped stays at the top level');
+});
+
+test('a resumed run\'s prompt keeps the line its dispatched prompt carried', async () => {
+  const h = await harness();
+  const first = await h.run();
+  await h.deliver(first, 'Daily brief', 'k1');
+  await h.settle(first, 'succeeded');
+
+  h.at(MORNING + HOUR);
+  const rerun = await h.run('run_now');
+  assert.equal((await h.prepare(rerun)).instruction, ROUTINE_DAY_POST_INSTRUCTION);
+  assert.equal((await h.prepare(rerun, `Instructions.\n\nContext.\n${ROUTINE_DAY_POST_INSTRUCTION}`)).instruction, undefined,
+    'dispatched without it, before the day had its post: a resume still says nothing');
+  assert.equal((await h.prepare(rerun, `Instructions.\n${ROUTINE_DAY_POST_INSTRUCTION}\n\nContext.`)).instruction,
+    ROUTINE_DAY_POST_INSTRUCTION);
 });
 
 test('a schedule whose channel changes posts at the top level of the new channel', async () => {
@@ -235,15 +448,27 @@ test('a schedule whose channel changes posts at the top level of the new channel
   assert.deepEqual([post?.channel, post?.thread_ts], ['C_OTHER', undefined]);
 });
 
-test('overlapping runs of one report date make one top-level post', async () => {
+test('the first run after local midnight starts a new top-level post', async () => {
+  const h = await harness();
+  h.at(Date.UTC(2026, 11, 2, 7, 30));
+  const lateEvening = await h.run();
+  await h.deliver(lateEvening, 'Evening brief', 'k1');
+  await h.settle(lateEvening, 'succeeded');
+
+  h.at(Date.UTC(2026, 11, 2, 8, 30));
+  const nextDay = await h.run('run_now');
+  await h.deliver(nextDay, 'Morning brief', 'k1');
+  const posts = h.slack.posts();
+  assert.deepEqual(posts.map((post) => post.thread_ts), [undefined, undefined]);
+  assert.deepEqual(posts.map((post) => JSON.parse(post.metadata ?? '{}').event_payload.report_date), ['2026-12-01', '2026-12-02']);
+});
+
+test('overlapping runs of one report date take turns, and the result does not reply under the notice', async () => {
   const h = await harness();
   const failed = await h.run();
   await h.settle(failed, 'failed', 'tool_failed');
   const release = h.slack.holdNextPost();
-  const notice = deliverRoutineFailureNotice({
-    store: h.store, run: (await h.store.getRun(failed.id))!, routine: h.routine, access: ACCESS,
-    publicError: 'A tool failed.', now: () => h.now(),
-  }, h.slack.client);
+  const notice = h.notice(failed);
   await h.slack.posting();
 
   h.at(MORNING + 1_000);
@@ -252,10 +477,9 @@ test('overlapping runs of one report date make one top-level post', async () => 
   assert.equal((await h.store.getRun(rerun.id))?.deliveryStatus, 'none', 'the refused run claims nothing');
 
   release();
-  const top = await notice;
+  await notice;
   await h.deliver(rerun, 'Daily brief', 'k1');
-  assert.equal(h.slack.posts().at(-1)?.thread_ts, top?.messageTs);
-  assert.equal(h.slack.messages().filter((message) => !message.thread_ts).length, 1);
+  assert.deepEqual(h.slack.posts().map((post) => post.thread_ts), [undefined, undefined]);
 });
 
 test('a saved thread takes every post of the day as before', async () => {
@@ -263,29 +487,38 @@ test('a saved thread takes every post of the day as before', async () => {
   const h = await harness({ kind: 'channel', channelId: CHANNEL, threadTs: saved });
   h.slack.seed({ user: 'U_MEMBER', text: 'Post the brief here', ts: saved });
   const first = await h.run();
-  await h.deliver(first, 'Daily brief', 'k1');
-  await h.settle(first, 'succeeded');
+  h.slack.failNextPost('lost');
+  await assert.rejects(h.deliver(first, 'Daily brief', 'k1'), isDeliveryUnknown);
+  await h.settle(first, 'failed', 'delivery_unknown');
   h.at(MORNING + HOUR);
   const second = await h.run('run_now');
   await h.deliver(second, 'Daily brief', 'k1');
+  await h.settle(second, 'succeeded');
+  h.at(MORNING + 2 * HOUR);
+  const third = await h.run('run_now');
+  assert.equal((await h.prepare(third)).instruction, undefined);
+  await h.deliver(third, 'Daily brief', 'k1');
   assert.deepEqual(h.slack.posts().map((post) => post.thread_ts), [saved, saved], 'same change key, still posted');
+  assert.equal(h.slack.reads().length, 0, 'a saved thread reads nothing back');
 });
 
 test('the delivery claim is busy only while another run of the same report date holds a lease', async () => {
   const h = await harness();
-  const first = await h.run();
-  await h.settle(first, 'failed', 'tool_failed');
+  const day = (at: number) => { const { from, to } = routineReportDay(PACIFIC, at); return { from, to }; };
   const lease = { at: MORNING, leaseUntil: MORNING + ROUTINE_LIMITS.deliveryLeaseMs };
-  assert.equal(await h.store.claimDelivery({ occurrenceId: first.id, ...lease }), 'claimed');
+  const first = await h.run();
+  await h.complete(first);
+  assert.equal(await h.store.claimDelivery({ occurrenceId: first.id, ...lease, reportDay: day(MORNING) }), 'claimed');
+  await h.settle(first, 'failed', 'tool_failed');
 
   h.at(MORNING + HOUR);
   const sameDay = await h.run('run_now');
-  assert.equal(await h.store.claimDelivery({ occurrenceId: sameDay.id, ...lease }), 'busy');
+  assert.equal(await h.store.claimDelivery({ occurrenceId: sameDay.id, ...lease, reportDay: day(MORNING + HOUR) }), 'busy');
   await h.settle(sameDay, 'failed', 'tool_failed');
 
   h.at(Date.UTC(2026, 11, 2, 9));
   const nextDay = await h.run('run_now');
-  assert.equal(await h.store.claimDelivery({ occurrenceId: nextDay.id, ...lease }), 'claimed');
+  assert.equal(await h.store.claimDelivery({ occurrenceId: nextDay.id, ...lease, reportDay: day(Date.UTC(2026, 11, 2, 9)) }), 'claimed');
 
   const legacy = await (h.store as unknown as { execute(request: RoutineRpcRequest): Promise<RoutineRpcResponse> })
     .execute({ kind: 'claim_delivery', input: { occurrenceId: sameDay.id, ...lease } });
@@ -293,9 +526,9 @@ test('the delivery claim is busy only while another run of the same report date 
   await h.store.recordDelivery({ occurrenceId: first.id, outcome: 'unknown', at: MORNING + 1 });
   assert.equal((await h.store.getRun(first.id))?.deliveryLeaseUntil, lease.leaseUntil, 'an unknown outcome keeps its window');
   assert.deepEqual(
-    (await h.store.listReportDateDeliveries({ routineId: h.routine.id, channelId: CHANNEL, scheduledFor: MORNING }))
-      .map((entry) => [entry.runId, entry.deliveryStatus, entry.deliveryLeaseUntil]),
-    [[first.id, 'unknown', lease.leaseUntil]],
+    (await h.store.listReportDateDeliveries({ routineId: h.routine.id, channelId: CHANNEL, day: day(MORNING) }))
+      .map((entry) => [entry.runId, entry.deliveryStatus, entry.deliveryLeaseUntil, entry.triggerSource]),
+    [[first.id, 'unknown', lease.leaseUntil, 'schedule']],
   );
   await assert.rejects(
     h.store.reconcileDelivery({ occurrenceId: nextDay.id, at: MORNING, outcome: 'failed' }),
@@ -315,10 +548,43 @@ const ACCESS: RoutineRuntimeAccess = {
   botUserId: BOT,
 };
 
+/** The installation's record, which names its app. */
+const THREAD_RECORD = {
+  getWorkspaceInstallation: async () => ({ appId: APP, runtimeContract: 'legacy' }),
+  putSlackPublicContext: async () => {},
+  putAgentThreadRoute: async () => {},
+} as unknown as RoutineThreadRecord;
+
 const PACED: SlackReadGate = { gated: true, reserve: async () => ({ ok: true }), rateLimited: async () => {} };
+
+function readBack(gate: SlackReadGate): RoutineReadBack {
+  return { contextReads: [], gate: () => gate };
+}
+
+function slackTs(ms: number): string {
+  return (ms / 1_000).toFixed(6);
+}
 
 function isDeliveryUnknown(error: unknown): boolean {
   return error instanceof RoutineRuntimeError && error.failureClass === 'delivery_unknown';
+}
+
+function isReadBackUnavailable(error: unknown): boolean {
+  return isDeliveryUnknown(error) && (error as RoutineRuntimeError).publicError ===
+    "Chickpea could not confirm whether today's earlier post from this schedule reached Slack, so it did not post this result.";
+}
+
+function completedSettlement(at: number): RoutineAgentSettlementV1 {
+  return {
+    schemaVersion: 1, outcome: 'completed', settledAt: at,
+    result: {
+      status: 'succeeded', message: 'Daily brief', changeKeyHash: null, suppressedAsNoOp: false, toolCallCount: 0,
+      usage: {
+        requestedModel: 'openai/test', returnedModel: null, inputTokens: 1, outputTokens: 1, totalTokens: 2,
+        cacheReadTokens: 0, cacheWriteTokens: 0, completeness: 'complete',
+      },
+    },
+  } as RoutineAgentSettlementV1;
 }
 
 /** One daily schedule in Los Angeles over the real store, posting to a Slack fake. */
@@ -342,8 +608,13 @@ async function harness(destination?: RoutineDestination) {
   });
   const slack = fakeSlack(() => clock);
   let runs = 0;
+  /** A result run's settlement, which delivery finds it by, as the run's execution records before it posts. */
+  const complete = async (run: RoutineRun) => {
+    if ((await store.getRun(run.id))?.flueAgentSettlement) return;
+    await store.recordAgentSettlement({ occurrenceId: run.id, settlement: completedSettlement(clock) });
+  };
   return {
-    store, routine, slack,
+    store, routine, slack, complete,
     now: () => clock,
     at(ms: number) { clock = ms; },
     async run(triggerSource: 'schedule' | 'run_now' = 'schedule'): Promise<RoutineRun> {
@@ -354,14 +625,37 @@ async function harness(destination?: RoutineDestination) {
         scheduledFor: clock, triggerSource, queuedAt: clock, deadlineAt: clock + ROUTINE_LIMITS.occurrenceDeadlineMs,
         ...(triggerSource === 'run_now' ? { requestedBy: 'U_MEMBER' } : {}),
       });
-      await store.startAdmissionAttempt({ occurrenceId: runId, owner: 'test', invokeStartedAt: clock, leaseUntil: clock + 30_000 });
-      await store.beginOccurrence({ occurrenceId: runId, flueRunId: `flue_${runId}`, startedAt: clock });
+      const admission = await store.startAdmissionAttempt({
+        occurrenceId: runId, owner: 'test', invokeStartedAt: clock, leaseUntil: clock + 30_000,
+      });
+      await store.prepareAgentDispatch({
+        occurrenceId: runId, attempt: admission.attempt, startedAt: clock,
+        envelope: { schemaVersion: 1, attemptId: admission.attemptId, instanceId: `inst_${runId}`,
+          idempotencyKey: admission.attemptId, message: 'Run the saved task.', initialData: null },
+        resolvedAccessHash: 'a'.repeat(64), resolvedAgentId: 'agent_default',
+        resolvedAuthorityReceiptId: 'receipt_brief', resolvedRunsAsMembershipId: 'membership_member',
+        model: 'openai/test', traceId: runId,
+      });
       return (await store.getRun(runId))!;
     },
-    deliver(run: RoutineRun, message: string, changeKey: string, extra: Partial<Parameters<typeof deliverRoutineResult>[0]> = {}) {
+    async deliver(run: RoutineRun, message: string, changeKey: string, extra: Partial<Parameters<typeof deliverRoutineResult>[0]> = {}) {
+      await complete(run);
       return deliverRoutineResult({
-        store, run, routine, access: ACCESS, message, changeKeyHash: hashRoutineValue(changeKey), now: () => clock, ...extra,
+        store, run, routine, access: ACCESS, message, changeKeyHash: hashRoutineValue(changeKey), now: () => clock,
+        threadRecord: THREAD_RECORD, ...extra,
       }, slack.client);
+    },
+    async notice(run: RoutineRun, at: RoutineDefinition = routine) {
+      return deliverRoutineFailureNotice({
+        store, run: (await store.getRun(run.id))!, routine: at, access: ACCESS, publicError: 'A tool failed.',
+        threadRecord: THREAD_RECORD, now: () => clock,
+      }, slack.client);
+    },
+    prepare(run: RoutineRun, dispatchedPrompt?: string) {
+      return prepareRoutineDayPost({
+        env: {}, store, run, routine, access: { ...ACCESS, client: slack.client }, now: () => clock,
+        ...(dispatchedPrompt === undefined ? {} : { dispatchedPrompt }),
+      });
     },
     async settle(run: RoutineRun, to: 'succeeded' | 'failed', failureClass?: RoutineRun['failureClass'], changeKey?: string) {
       await store.transitionRun({
@@ -376,18 +670,24 @@ async function harness(destination?: RoutineDestination) {
 interface FakeMessage {
   channel: string;
   ts: string;
-  user: string;
   text: string;
+  user?: string;
+  subtype?: string;
+  bot_id?: string;
+  app_id?: string;
+  bot_profile?: { app_id: string };
+  username?: string;
   thread_ts?: string;
   metadata?: unknown;
 }
 
 /**
- * Slack as a scheduled post meets it: a reply needs a thread that exists, and
- * history returns message metadata only when asked to include it.
+ * Slack as a scheduled post meets it: a post under an Agent's name comes
+ * back as a `bot_message` with no user, a reply needs a top-level message
+ * that still exists, and history returns message metadata only when asked.
  */
 function fakeSlack(clock: () => number) {
-  const messages: FakeMessage[] = [];
+  let messages: FakeMessage[] = [];
   const calls: Array<{ method: string; args: Record<string, string> }> = [];
   /** The arguments of each post that made a message, whatever Slack answered. */
   const posts: Array<Record<string, string>> = [];
@@ -422,7 +722,10 @@ function fakeSlack(clock: () => number) {
         nextPost = undefined;
         if (outcome === 'lost') throw new Error('socket closed before send');
         const message: FakeMessage = {
-          channel: args.channel!, ts: nextTs(), user: BOT, text: args.text ?? '',
+          channel: args.channel!, ts: nextTs(), text: args.text ?? '',
+          ...(args.username
+            ? { subtype: 'bot_message', bot_id: 'B_CHICKPEA', app_id: APP, username: args.username }
+            : { user: BOT, bot_id: 'B_CHICKPEA', app_id: APP }),
           ...(args.thread_ts ? { thread_ts: args.thread_ts } : {}),
           ...(args.metadata ? { metadata: JSON.parse(args.metadata) } : {}),
         };
@@ -431,20 +734,12 @@ function fakeSlack(clock: () => number) {
         if (outcome === 'landed') throw new Error('socket closed after send');
         return json({ ok: true, channel: message.channel, ts: message.ts });
       }
-      if (method === 'conversations.history' || method === 'conversations.replies') {
+      if (method === 'conversations.history') {
         if (readsFail) return json({ ok: false, error: 'internal_error' });
         const oldest = Number(args.oldest ?? 0);
         const latest = Number(args.latest ?? Number.POSITIVE_INFINITY);
-        const inWindow = (message: FakeMessage) => Number(message.ts) >= oldest && Number(message.ts) <= latest;
-        const inChannel = messages.filter((message) => message.channel === args.channel);
-        let rows: FakeMessage[];
-        if (method === 'conversations.history') {
-          rows = inChannel.filter((message) => !message.thread_ts && inWindow(message)).reverse();
-        } else {
-          const parent = inChannel.find((message) => message.ts === args.ts && !message.thread_ts);
-          if (!parent) return json({ ok: false, error: 'thread_not_found' });
-          rows = [parent, ...inChannel.filter((message) => message.thread_ts === args.ts && inWindow(message))];
-        }
+        const rows = messages.filter((message) => message.channel === args.channel && !message.thread_ts &&
+          Number(message.ts) >= oldest && Number(message.ts) <= latest).reverse();
         const start = Number(args.cursor ?? 0);
         const limit = Number(args.limit ?? 100);
         const more = start + limit < rows.length;
@@ -463,14 +758,15 @@ function fakeSlack(clock: () => number) {
     client,
     messages: () => messages,
     posts: () => posts,
+    /** Every post the routine attempted, in order. */
+    attempts: () => calls.filter((call) => call.method === 'chat.postMessage').map((call) => call.args),
     reads: () => calls.filter((call) => call.method.startsWith('conversations.')),
     failNextPost(outcome: 'landed' | 'lost') { nextPost = outcome; },
     failReads() { readsFail = true; },
-    seed(message: { user: string; text: string; ts?: string; metadata?: unknown }) {
-      messages.push({
-        channel: CHANNEL, ts: message.ts ?? nextTs(), user: message.user, text: message.text,
-        ...(message.metadata ? { metadata: message.metadata } : {}),
-      });
+    /** Someone deleted the message: a reply to it is refused. */
+    remove(ts: string) { messages = messages.filter((message) => message.ts !== ts); },
+    seed(message: Omit<FakeMessage, 'channel' | 'ts'> & { ts?: string }) {
+      messages.push({ ...message, channel: CHANNEL, ts: message.ts ?? nextTs() });
     },
     /** The next post waits for the returned release; `posting()` settles once it has started. */
     holdNextPost(): () => void {

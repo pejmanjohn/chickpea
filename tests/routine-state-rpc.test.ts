@@ -79,7 +79,7 @@ test('Cloudflare routine proxy claims for a report date under its own kind, whic
     },
   } as unknown as TagStateRpc);
   await assert.rejects(older.claimDelivery(claim));
-  await assert.rejects(older.listReportDateDeliveries({ routineId: routine.id, channelId: 'C_TEST', scheduledFor: 1 }));
+  await assert.rejects(older.listReportDateDeliveries({ routineId: routine.id, channelId: 'C_TEST', day: { from: 0, to: 1 } }));
 });
 
 test('Cloudflare routine proxy carries one-message saves across the RPC seam', async () => {

@@ -23,11 +23,11 @@ import {
 import {
   normalizeRoutineModelResult,
   prepareRoutinePrompt,
-  ROUTINE_DAY_POST_INSTRUCTION,
   routineExecutionInstructions,
 } from '../src/routines/prompt.ts';
 import { RoutineRuntimeError } from '../src/routines/runtime.ts';
-import type { RoutineDefinition, RoutineRun } from '../src/routines/types.ts';
+import { prepareRoutineDayPost, ROUTINE_DAY_POST_INSTRUCTION } from '../src/routines/day-post.ts';
+import type { RoutineDefinition, RoutineRun, RoutineStore } from '../src/routines/types.ts';
 
 const routine = { outputPolicy: 'post_on_change' } as RoutineDefinition;
 const run = { baselineChangeKeyHash: hashRoutineValue('same') } as RoutineRun;
@@ -215,23 +215,50 @@ test('a dispatched routine prompt matches a rebuilt one apart from its memory, a
     false, 'text no memory block renders');
 });
 
-test('a run whose report date already has its post is told its result replies in that thread', async () => {
+test('a run whose result replies under today\'s post is told so, and recording its context read leaves the prompt unchanged', async () => {
   const scheduled = { id: 'routine_day_post', workspaceId: 'T_TEST', channelId: 'C_TEST', creatorUserId: 'U_MEMBER',
     timezone: 'America/Los_Angeles', destination: { kind: 'channel', channelId: 'C_TEST' } } as RoutineDefinition;
-  const occurrence = { id: 'run_day_post', scheduledFor: 1_785_001_000_000, revision: { taskText: 'Summarize the day.' } } as RoutineRun;
+  const occurrence = { id: 'run_day_post', triggerSource: 'run_now', scheduledFor: 1_785_001_000_000,
+    revision: { taskText: 'Summarize the day.' } } as RoutineRun;
   const access = { config: { workspaceId: 'T_TEST', channelId: 'C_TEST', agentId: 'agent_test',
     agent: { id: 'agent_test', enabled: true }, instructions: '' }, botUserId: 'U_BOT' } as never;
-  const prepare = (dayPost?: { exists: boolean }) => prepareRoutinePrompt(occurrence, scheduled, access, undefined, {
-    conversations: { history: async () => ({ ok: true, messages: [] }) },
-  } as unknown as WebClient, {
-    contextStore: { listSlackPublicContext: () => [], listRecentSlackPublicContext: () => [] },
-    prepareMemory: async () => ({ conversationKey: 'context', memoryEpoch: 1, footerItems: [], visibilityBarrierAt: null,
-      ownerBound: true, selection: { entries: [] }, validateLease: async () => true, confirmInjection: async () => true }),
-  }, dayPost);
-  const replying = (await prepare({ exists: true })).prompt;
-  assert.ok(replying.includes(ROUTINE_DAY_POST_INSTRUCTION));
+  const histories: Array<Record<string, unknown>> = [];
+  const client = {
+    conversations: {
+      history: async (args: Record<string, unknown>) => {
+        histories.push(args);
+        return { ok: true, messages: [{
+          ts: '1785000900.000100', subtype: 'bot_message', app_id: 'A_CHICKPEA', username: 'Default', text: 'Daily brief',
+          ...(args.include_all_metadata ? { metadata: { event_type: 'chickpea_scheduled_post', event_payload: { run_id: 'run_earlier' } } } : {}),
+        }] };
+      },
+    },
+  } as unknown as WebClient;
+  const prepare = (dayPost?: { instruction?: string; contextClient?: WebClient }) => prepareRoutinePrompt(occurrence, scheduled, access, undefined,
+    client, {
+      contextStore: { listSlackPublicContext: () => [], listRecentSlackPublicContext: () => [] },
+      prepareMemory: async () => ({ conversationKey: 'context', memoryEpoch: 1, footerItems: [], visibilityBarrierAt: null,
+        ownerBound: true, selection: { entries: [] }, validateLease: async () => true, confirmInjection: async () => true }),
+    }, dayPost);
+  const plain = (await prepare()).prompt;
+  assert.ok(!plain.includes(ROUTINE_DAY_POST_INSTRUCTION), 'the first post of the day is told nothing');
+  assert.ok((await prepare({ instruction: ROUTINE_DAY_POST_INSTRUCTION })).prompt.includes(ROUTINE_DAY_POST_INSTRUCTION));
   assert.match(ROUTINE_DAY_POST_INSTRUCTION, /reply in its thread[\s\S]*only what changed since then or the requested correction/);
-  assert.ok(!(await prepare()).prompt.includes(ROUTINE_DAY_POST_INSTRUCTION), 'the first post of the day is told nothing');
+
+  // An earlier attempt today may have posted, so the context read records what it sees.
+  const store = { listReportDateDeliveries: async () => [{
+    runId: 'run_earlier', triggerSource: 'schedule', scheduledFor: 1_785_000_000_000, deliveryStatus: 'unknown',
+    deliveryMessageTs: null, deliveryLeaseUntil: 1_785_000_120_000, changeKeyHash: null,
+  }] } as unknown as RoutineStore;
+  const dayPost = await prepareRoutineDayPost({
+    env: {}, store, run: occurrence, routine: scheduled, access: { ...(access as object), client } as never, now: () => 1_785_001_000_000,
+  });
+  assert.equal(dayPost.instruction, undefined);
+  assert.equal((await prepare(dayPost)).prompt, plain, 'the metadata it asks for never reaches the prompt');
+  assert.equal(histories.at(-1)?.include_all_metadata, true);
+  assert.equal(dayPost.contextReads.length, 1);
+  assert.deepEqual((dayPost.contextReads[0]?.messages[0] as { metadata?: unknown }).metadata,
+    { event_type: 'chickpea_scheduled_post', event_payload: { run_id: 'run_earlier' } });
 });
 
 test('post-on-change hashes raw keys and suppresses an unchanged result', () => {

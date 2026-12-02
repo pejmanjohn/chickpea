@@ -88,6 +88,7 @@ import {
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import { ANTHROPIC_COMPAT_PROVIDER_ID } from '../src/model-catalog/provider-alias.ts';
 import { prepareRoutinePrompt, RoutineModelResultSchema } from '../src/routines/prompt.ts';
+import { ROUTINE_DAY_POST_INSTRUCTION } from '../src/routines/day-post.ts';
 
 const NOW = Date.UTC(2026, 6, 27, 12);
 const offlineSlackClient = {
@@ -671,7 +672,7 @@ test('a same-day result the day\'s latest post already says is recorded suppress
   assert.deepEqual(posts.map((post) => post.thread_ts), [undefined, '1785153601.000000'], 'a change replies in the day\'s thread');
 });
 
-test('a result waits while another run of its report date is posting, then replies under that post', async () => {
+test('a result waits while another run of its report date posts its notice, then posts at the top level', async () => {
   const store = new SqliteRoutineStore(':memory:', () => NOW);
   const posts: Array<{ thread_ts?: string }> = [];
   const client = {
@@ -707,7 +708,7 @@ test('a result waits while another run of its report date is posting, then repli
     });
     assert.equal(await executeRoutineOccurrence(input, deps), 'completed');
     assert.equal((await store.getRun(next.run.id))?.status, 'succeeded');
-    assert.deepEqual(posts.map((post) => post.thread_ts), ['1785153600.000000']);
+    assert.deepEqual(posts.map((post) => post.thread_ts), [undefined], 'a result never replies under a notice');
   } finally { store.close(); }
 });
 
@@ -716,19 +717,19 @@ test('a run whose report date already has its post is prepared to reply in that 
   try {
     const fixture = await admittedFixture(store, 'same_day_hint');
     const base = dependencies();
-    const told: Array<{ exists: boolean } | undefined> = [];
+    const told: Array<string | undefined> = [];
     const deps = { ...base,
       handle: fakeHandle({ reply: successfulReply() }),
       resolveAccess: async (...args: Parameters<typeof base.resolveAccess>) => ({ ...await base.resolveAccess(...args), client: offlineSlackClient }),
       preparePrompt: async (...args: Parameters<typeof prepareRoutinePrompt>) => {
-        told.push(args[6]);
+        told.push(args[6]?.instruction);
         return base.preparePrompt(args[0], args[1]);
       },
     };
     await executeRoutineOccurrence({ env: {}, store, occurrenceId: fixture.run.id, attempt: fixture.attempt.attempt }, deps);
     const next = await sameDayRun(store, fixture.routine, 1);
     await executeRoutineOccurrence({ env: {}, store, occurrenceId: next.run.id, attempt: next.attempt.attempt }, deps);
-    assert.deepEqual(told, [{ exists: false }, { exists: true }]);
+    assert.deepEqual(told, [undefined, ROUTINE_DAY_POST_INSTRUCTION]);
   } finally { store.close(); }
 });
 
@@ -1236,12 +1237,12 @@ test('a routine out of usage posts one notice for the pause, edits it at its nex
   await occurrence(3, fakeHandle({ reply: successfulReply() }));
   assert.equal(posts.length, 2);
   assert.match(posts[1]!.text ?? '', /Routine result/);
-  assert.equal(posts[1]!.thread_ts, '1785153601.000000', 'the notice is the report date\'s post, so the result replies under it');
+  assert.equal(posts[1]!.thread_ts, undefined, 'a result never replies under the pause\'s notice');
   assert.equal(updates.length, 1);
   assert.deepEqual([updates[0]!.channel, updates[0]!.ts], ['C_TEST', '1785153601.000000'], 'the pause\'s notice is edited');
   assert.match(updates[0]!.text, /^▶️ Execution fixture is back on\n/);
   assert.match(updates[0]!.text, /It skipped 3 runs and ran again /);
-  const edited = (await noticeRows()).filter(({ messageTs }) => messageTs === '1785153601.000000');
+  const edited = await noticeRows();
   assert.equal(edited.length, 1, 'the edit replaces the notice\'s row');
   assert.deepEqual([edited[0]?.role, edited[0]?.agentId], ['agent', 'agent_default']);
   assert.match(edited[0]?.text ?? '', /^▶️ \*\*Execution fixture is back on\*\*\n\nIt skipped 3 runs and ran again /);

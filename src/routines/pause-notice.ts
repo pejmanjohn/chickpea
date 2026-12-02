@@ -12,7 +12,6 @@ import {
   type RoutineDeliveryReceipt,
   type RoutineThreadRecord,
 } from './delivery.ts';
-import type { SlackReadGate } from '../slack/read-budget.ts';
 import type { RoutineRuntimeAccess } from './runtime.ts';
 import type { RoutineDefinition, RoutineRun, RoutineStore } from './types.ts';
 
@@ -30,7 +29,6 @@ export async function deliverRoutinePauseNotice(
     access: RoutineRuntimeAccess;
     workLifecycle?: ShadowWorkLifecycle;
     threadRecord?: RoutineThreadRecord;
-    readGate?: () => SlackReadGate;
     now?: () => number;
     sleep?: (delayMs: number) => Promise<void>;
   },
@@ -47,7 +45,7 @@ export async function deliverRoutinePauseNotice(
     `It didn't run at ${at} because ${why} Until then I'll skip runs without posting again.`,
   ].join('\n');
   return deliverRoutineSlackMessage(
-    { ...input, changeKeyHash: null, approvedOutput: canonicalSlackReplyText(text, 'markdown') },
+    { ...input, changeKeyHash: null, approvedOutput: canonicalSlackReplyText(text, 'markdown'), notice: 'stopped' },
     routineNotice(text, input.routine, input.run, input.access),
     routineSlackClient(input.access),
   );

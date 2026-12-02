@@ -84,6 +84,7 @@ const LAZY_MODULES: Record<string, string> = {
   'src/config/turn-read-batch.ts': "a thread runner's first turn, or a state store's first read batch (cloudflare.ts)",
   'src/routines/principal-attributes.ts': "a scheduled occurrence's first dispatch as its runs-as member (routines/execution.ts)",
   'src/routines/day-post.ts': "a scheduled occurrence's first prompt or post (routines/execution.ts, routines/delivery.ts)",
+  'src/routines/day-post-store.ts': "a report date's first listing or settlement (cloudflare.ts routinesDayPost, routines/store.ts)",
   'src/management/typed-key.ts': 'the save rule for a typed key (management/setup-routes.ts, admin/connection-key-replacement.ts, management/key-in-chat.ts)',
   'src/management/key-in-chat.ts': "save_connection_key, or try_connection on an MCP connection (management/discovery.ts)",
   'src/management/saved-key-check.ts': 'a saved key checked under new settings (management/service.ts, management/live-service.ts)',

@@ -2761,6 +2761,20 @@
             ]
           }
         },
+        "routinesDayPost": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#RoutineDayPostRpcRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#RoutineDayPostRpcResponse"
+            ]
+          }
+        },
         "routinesExecute": {
           "params": [
             {
@@ -6306,7 +6320,8 @@
       "object": {
         "at": "number",
         "leaseUntil": "number",
-        "occurrenceId": "string"
+        "occurrenceId": "string",
+        "reportDay?": "#RoutineReportDay"
       }
     },
     "ClaimRoutineRecoveryDeliveryInput": {
@@ -10053,8 +10068,8 @@
     "ListRoutineReportDateDeliveriesInput": {
       "object": {
         "channelId": "string",
-        "routineId": "string",
-        "scheduledFor": "number"
+        "day": "#RoutineReportDay",
+        "routineId": "string"
       }
     },
     "ListWorkRunsInput": {
@@ -15677,6 +15692,46 @@
         "\"resume\""
       ]
     },
+    "RoutineDayPostRpcRequest": {
+      "union": [
+        {
+          "object": {
+            "input": "#ListRoutineReportDateDeliveriesInput",
+            "kind": "\"list_report_date_deliveries\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ReconcileRoutineDeliveryInput",
+            "kind": "\"reconcile_delivery\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ReleaseRoutineDeliveryInput",
+            "kind": "\"release_delivery\""
+          }
+        }
+      ]
+    },
+    "RoutineDayPostRpcResponse": {
+      "union": [
+        {
+          "object": {
+            "deliveries": {
+              "array": "#RoutineReportDateDelivery"
+            },
+            "kind": "\"report_date_deliveries\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"run\"",
+            "run": "#RoutineRun"
+          }
+        }
+      ]
+    },
     "RoutineDefinition": {
       "object": {
         "authorityBindingVersion?": "number",
@@ -15945,7 +16000,21 @@
             "\"unknown\""
           ]
         },
-        "runId": "string"
+        "runId": "string",
+        "scheduledFor": "number",
+        "triggerSource": {
+          "union": [
+            "\"once\"",
+            "\"run_now\"",
+            "\"schedule\""
+          ]
+        }
+      }
+    },
+    "RoutineReportDay": {
+      "object": {
+        "from": "number",
+        "to": "number"
       }
     },
     "RoutineRequestProvenance": {
@@ -16285,24 +16354,6 @@
         },
         {
           "object": {
-            "input": "#ListRoutineReportDateDeliveriesInput",
-            "kind": "\"list_report_date_deliveries\""
-          }
-        },
-        {
-          "object": {
-            "input": "#ReconcileRoutineDeliveryInput",
-            "kind": "\"reconcile_delivery\""
-          }
-        },
-        {
-          "object": {
-            "input": "#ReleaseRoutineDeliveryInput",
-            "kind": "\"release_delivery\""
-          }
-        },
-        {
-          "object": {
             "input": "#ClaimRoutineRecoveryDeliveryInput",
             "kind": "\"claim_recovery_delivery\""
           }
@@ -16489,14 +16540,6 @@
           "object": {
             "count": "number",
             "kind": "\"purged\""
-          }
-        },
-        {
-          "object": {
-            "deliveries": {
-              "array": "#RoutineReportDateDelivery"
-            },
-            "kind": "\"report_date_deliveries\""
           }
         },
         {
