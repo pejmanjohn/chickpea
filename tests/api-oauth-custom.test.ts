@@ -126,10 +126,12 @@ test('only a custom sign-in carries a server or a grant', () => {
 });
 
 // U8-2 sends client credentials; a person's sign-in by authorization code waits for U8-3.
-test('this build sends a custom sign-in by client credentials, never one by authorization code, and still sends Google\'s', () => {
-  assert.equal(sendableByThisBuild(signIn()), false);
+test('this build sends a custom sign-in by either grant, still sends Google\'s, and never one beside a shape it doesn\'t send', () => {
+  assert.equal(sendableByThisBuild(signIn()), true, 'a person\'s sign-in by authorization code (U8-3)');
   assert.equal(sendableByThisBuild(clientCredentials()), true);
   assert.equal(sendableByThisBuild({ ...without(signIn(), 'oauthServer'), oauthProvider: 'google' }), true);
+  assert.equal(sendableByThisBuild(signIn({ hostPaths: [{ host: 'api.ledger.example.com', pathPrefixes: ['/v2/'] }] })), false,
+    'per-host paths (U6b-6) aren\'t sent yet, sign-in or not');
 });
 
 const LEDGER_CLIENT = JSON.stringify({

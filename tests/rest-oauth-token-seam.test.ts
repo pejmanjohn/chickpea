@@ -20,7 +20,7 @@ import { apiOAuthSettingKeys, connectionAccountOAuthRef } from '../src/config/ap
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import type { ConnectionAccount } from '../src/config/types.ts';
 import { buildConnectionAccess } from '../src/connections/access.ts';
-import { clientCredentialsToken } from '../src/connections/connection-token.ts';
+import { customSignInToken } from '../src/connections/connection-token.ts';
 import { createConnectionRequestTool } from '../src/connections/request-tool.ts';
 import { secretForms } from '../src/connections/response.ts';
 
@@ -222,7 +222,7 @@ test('concurrent requests through the turn\'s token share one renewal at expiry,
     createdAt: 1, updatedAt: 1,
   } as ConnectionAccount;
   let mints = 0;
-  const token = clientCredentialsToken({
+  const token = customSignInToken({
     header: 'Authorization', prefix: 'Bearer ', settings, account: async () => account,
     fetchFn: (input, init) => globalThis.fetch(input, init),
   });

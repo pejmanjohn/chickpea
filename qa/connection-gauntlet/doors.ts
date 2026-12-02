@@ -125,6 +125,7 @@ async function adminDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
   }
   if (scenario.auth.kind === 'basic') return adminBasicKeyEditor(f, scenario, scenario.auth);
   if (scenario.auth.kind === 'client_credentials') return adminClientCredentials(f, scenario, scenario.auth);
+  if (scenario.auth.kind === 'authorization_code') return adminAuthorizationCode(f, scenario, scenario.auth);
   const shape = adminApiShape(scenario);
   if ('unsupported' in shape) return unsupported(shape.unsupported);
   // The form takes one URL, which becomes the host and path prefix, and the read the person names to check the key at.
@@ -204,6 +205,40 @@ async function adminClientCredentials(
   }
   const cell = fromSetupPage(await useSetupLink(f, started.body.setupUrl, { clientId: auth.clientId, clientSecret: auth.clientSecret, tokenEndpoint }));
   return { ...cell, sentence: `(Admin's Sign in sends the person to the setup page for their OAuth app; Admin's form has no fields for it yet.) ${cell.sentence}` };
+}
+
+type AuthorizationCodeAuth = Extract<ApiScenario['auth'], { kind: 'authorization_code' }>;
+
+/** A sign-in's server as a door names it: the issuer, or the sign-in and token URLs from the docs. */
+function authorizationCodeServer(auth: AuthorizationCodeAuth): { issuer: string } | { authorizationEndpoint: string; tokenEndpoint: string } {
+  return auth.issuerPath
+    ? { issuer: TARGET_ORIGIN + auth.issuerPath }
+    : { authorizationEndpoint: TARGET_ORIGIN + auth.authorizePath!, tokenEndpoint: TARGET_ORIGIN + auth.tokenPath! };
+}
+
+/**
+ * A custom API a person signs in to with their own OAuth app, created
+ * through Admin's create route with its server and the read to check.
+ * Admin's Sign in hands off to the setup page, where the person enters the
+ * app and signs in; the service returns to Chickpea's fixed callback.
+ */
+async function adminAuthorizationCode(f: DoorFixture, scenario: ApiScenario, auth: AuthorizationCodeAuth): Promise<Cell> {
+  const created = await f.admin('POST', `/admin/api/agents/${AGENT_ID}/connections`, adminCreateBody(f, {
+    checkPath: scenario.checkPath,
+    api: {
+      id: CONNECTION_ID, displayName: NAME, allowedHosts: [TARGET_HOST], pathPrefixes: [scenario.prefix],
+      headerName: 'Authorization', headerValuePrefix: 'Bearer ', allowedMethods: ['GET', 'HEAD'], enabled: true,
+      authMode: 'oauth', oauthProvider: 'custom', oauthGrant: 'authorization_code', oauthServer: authorizationCodeServer(auth), oauthScopes: [],
+    },
+  }));
+  const account = created.body.account as { id?: string } | undefined;
+  if (created.status !== 201 || !account?.id) return fromAdminCreate(created);
+  const started = await f.admin('POST', `/admin/api/agents/${AGENT_ID}/connections/${account.id}/oauth/api/start`, {});
+  if (started.body.error !== 'oauth_client_required' || typeof started.body.setupUrl !== 'string') {
+    return { outcome: 'refused', code: String(started.body.error ?? started.status), sentence: firstSentences(JSON.stringify(started.body)) };
+  }
+  const cell = fromSetupPage(await signInWithOAuthApp(f, started.body.setupUrl, auth, auth.until));
+  return { ...cell, sentence: `(Admin's Sign in sends the person to the setup page for their OAuth app.) ${cell.sentence}` };
 }
 
 /** The create body Admin's custom connection form sends (assets/admin-ui/admin.js). */
@@ -294,7 +329,7 @@ function adminApiShape(scenario: ApiScenario):
     case 'query': return { unsupported: 'Admin\'s custom connection form sends a key only in a header (assets/admin-ui/admin.js); its key editor takes a query key once another door adds the connection.' };
     case 'headers': return { unsupported: 'Admin\'s custom connection form sends one key in one header (assets/admin-ui/admin.js); its key editor takes each value once another door adds the connection.' };
     case 'client_credentials': return { unsupported: 'Admin hands client credentials to the setup page (adminClientCredentials).' };
-    case 'authorization_code': return { unsupported: 'REST OAuth is Google only (src/config/api-oauth.ts).' };
+    case 'authorization_code': return { unsupported: 'Admin hands a person\'s sign-in to the setup page (adminAuthorizationCode).' };
   }
 }
 
@@ -333,6 +368,7 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
   const { auth } = scenario;
   if (auth.kind === 'basic') return slackBasicForm(f, scenario, auth);
   if (auth.kind === 'client_credentials') return slackClientCredentials(f, scenario, auth);
+  if (auth.kind === 'authorization_code') return slackAuthorizationCode(f, scenario, auth);
   if (auth.kind === 'query') return slackQueryKey(f, scenario, auth);
   if (auth.kind === 'headers') return slackKeyParts(f, scenario, auth);
   let headerName = 'Authorization';
@@ -343,7 +379,6 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
     case 'bearer': key = auth.key; break;
     case 'header': headerName = auth.header; headerValuePrefix = ''; key = auth.key; break;
     case 'basic_key': headerValuePrefix = 'Basic '; key = auth.key; authShape = 'basic_username'; break;
-    case 'authorization_code': return unsupported('REST OAuth with a person\'s sign-in is Google only until U8-3.');
   }
   const connection: ManagementApiConnection = {
     id: CONNECTION_ID,
@@ -504,6 +539,27 @@ async function slackClientCredentials(
   return fromSetupPage(await useSetupLink(f, setup.url, { clientId: auth.clientId, clientSecret: auth.clientSecret, tokenEndpoint }));
 }
 
+/**
+ * Slack's custom API a person signs in to: the Agent adds it with the sign-in
+ * and token URLs (or the issuer) from the docs, and request_setup's link
+ * takes the app on Chickpea's page; the person then signs in.
+ */
+async function slackAuthorizationCode(f: DoorFixture, scenario: ApiScenario, auth: AuthorizationCodeAuth): Promise<Cell> {
+  const server = authorizationCodeServer(auth);
+  const connection: ManagementApiConnection = {
+    id: CONNECTION_ID, displayName: NAME, allowedHosts: [TARGET_HOST], pathPrefixes: [scenario.prefix],
+    headerName: 'Authorization', headerValuePrefix: 'Bearer ', allowedMethods: scenario.methods, enabled: true,
+    authMode: 'oauth', oauthProvider: 'custom', oauthGrant: 'authorization_code', oauthServer: server, oauthScopes: [],
+  };
+  const added = await slackApply(f, { apiConnections: [connection] },
+    `connect the ${NAME} API at ${TARGET_ORIGIN}${scenario.prefix}; people sign in to it with OAuth at ${'issuer' in server ? server.issuer : server.authorizationEndpoint}`);
+  if (added) return added;
+  const setup = await slackRequestSetup(f, { kind: 'api_connection', agentId: AGENT_ID, connectionId: CONNECTION_ID, path: scenario.checkPath });
+  if ('outcome' in setup) return setup;
+  if (!setup.url) return { outcome: 'refused', code: 'no_setup_link', sentence: 'request_setup gave no setup link.' };
+  return fromSetupPage(await signInWithOAuthApp(f, setup.url, auth, auth.until));
+}
+
 async function slackApply(f: DoorFixture, patch: Record<string, unknown>, message: string): Promise<Cell | undefined> {
   const agent = await f.config.getAgent(AGENT_ID);
   const result = await f.slackTool('apply_workspace_changes', {
@@ -613,7 +669,18 @@ async function mcpDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext):
       custom.oauthClientId = auth.clientId;
       fields = { clientId: auth.clientId, clientSecret: auth.clientSecret, tokenEndpoint: TARGET_ORIGIN + auth.tokenPath };
       break;
-    case 'authorization_code': return unsupported('connect_service takes a custom API\'s sign-in by client credentials only until U8-3.');
+    // Next's oauthGrant: the coding agent passes the URLs (or the issuer) and the client ID; the person signs in from the page.
+    case 'authorization_code': {
+      const server = authorizationCodeServer(auth);
+      custom.oauthGrant = 'authorization_code';
+      if ('issuer' in server) custom.oauthIssuer = server.issuer;
+      else {
+        custom.oauthAuthorizationUrl = server.authorizationEndpoint;
+        custom.oauthTokenUrl = server.tokenEndpoint;
+      }
+      custom.oauthClientId = auth.clientId;
+      return connectAtMcpDoor(f, { custom, checkPath: scenario.checkPath }, { oauthApp: auth, ...(auth.until ? { until: auth.until } : {}) });
+    }
   }
   return connectAtMcpDoor(f, { custom, checkPath: scenario.checkPath }, async () => fields);
 }
@@ -625,7 +692,7 @@ async function compatAtMcpDoor(scenario: CompatScenario, { f }: DoorContext): Pr
 async function connectAtMcpDoor(
   f: DoorFixture,
   args: Record<string, unknown>,
-  finish: 'sign_in' | { oauthApp: OAuthAppEntry } | ((link: string) => Promise<Record<string, string>>),
+  finish: 'sign_in' | { oauthApp: OAuthAppEntry; until?: 'provider' } | ((link: string) => Promise<Record<string, string>>),
 ): Promise<Cell> {
   const agent = await mcpStructured(await f.mcpTool('get_agent', { agentId: AGENT_ID }));
   const result = await f.mcpTool('connect_service', {
@@ -640,7 +707,7 @@ async function connectAtMcpDoor(
   if (added.status !== 'needs_setup' || !link) {
     return { outcome: 'refused', code: String(added.status), sentence: String(added.summary ?? '') };
   }
-  const page = typeof finish === 'object' ? await signInWithOAuthApp(f, link, finish.oauthApp)
+  const page = typeof finish === 'object' ? await signInWithOAuthApp(f, link, finish.oauthApp, finish.until)
     : await useSetupLink(f, link, finish === 'sign_in' ? 'sign_in' : await finish(link));
   const cell = fromSetupPage(page);
   if (cell.outcome === 'connected' || cell.outcome === 'saved_unverified') {
@@ -710,8 +777,12 @@ async function inspectAt(door: Door, scenario: InspectScenario, { f }: DoorConte
       securitySchemes?: Array<{ name: string; supported: boolean; reason: string }>;
     };
     suggested?: {
-      custom: { hosts?: string[]; pathPrefixes?: string[]; methods?: string[]; headerName?: string; headerValuePrefix?: string; keyFormat?: string; keyQueryParam?: string };
+      custom: {
+        hosts?: string[]; pathPrefixes?: string[]; methods?: string[]; headerName?: string; headerValuePrefix?: string; keyFormat?: string;
+        keyQueryParam?: string; oauthGrant?: string; oauthScope?: string;
+      };
       checkPath?: string;
+      oauthApp?: { redirectUri?: string };
     };
     problems: Array<{ code: string; summary: string }>;
   };
@@ -724,7 +795,10 @@ async function inspectAt(door: Door, scenario: InspectScenario, { f }: DoorConte
   const custom = suggested?.custom;
   // The MCP door suggests keyFormat basic; the Slack door, the header and prefix it stands for.
   const basic = custom?.keyFormat === 'basic' || custom?.headerValuePrefix === 'Basic ';
-  const sends = basic ? 'Basic' : custom?.keyQueryParam ? `the ${custom.keyQueryParam} query parameter` : custom?.headerName ?? 'no key header';
+  const signIn = custom?.oauthGrant === 'authorization_code'
+    ? `a person's sign-in${custom.oauthScope ? ` and ${custom.oauthScope}` : ''}${suggested?.oauthApp?.redirectUri ? `, the app listing ${suggested.oauthApp.redirectUri}` : ''}`
+    : undefined;
+  const sends = signIn ?? (basic ? 'Basic' : custom?.keyQueryParam ? `the ${custom.keyQueryParam} query parameter` : custom?.headerName ?? 'no key header');
   const detail = mcp?.toolsTotal !== undefined ? `${mcp.toolsTotal} tools listed without a key.`
     : openapi ? [
       `${openapi.title ?? 'Untitled'}, ${count(openapi.servers, 'server')}, ${count(openapi.operationsTotal ?? 0, 'operation')}.`,

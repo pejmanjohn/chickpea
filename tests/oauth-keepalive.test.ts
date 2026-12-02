@@ -240,29 +240,41 @@ test('an unexpected renewal error is counted as failed, not skipped', async (t) 
   } finally { f.close(); }
 });
 
-test('a custom sign-in is never renewed while this build sends none', async () => {
+test('a custom sign-in is renewed only by authorization code, and never with a token no stored app minted', async () => {
   const f = await fixture();
   try {
-    await f.config.putConnectionAccount({
-      id: 'connection_ledger', workspaceId: WORKSPACE, ownerKind: 'team', createdByMembershipId: 'member_owner',
-      providerId: 'ledger', label: 'Ledger', lifecycle: 'ready', secretRefId: 'secret_ledger',
+    const account = (id: string, grant: 'authorization_code' | 'client_credentials') => f.config.putConnectionAccount({
+      id, workspaceId: WORKSPACE, ownerKind: 'team', createdByMembershipId: 'member_owner',
+      providerId: id.slice('connection_'.length), label: id, lifecycle: 'ready', secretRefId: `secret_${id}`,
       policy: {
         kind: 'api', allowedHosts: ['api.ledger.example.test'], pathPrefixes: ['/v2/'], headerName: 'Authorization',
-        headerValuePrefix: 'Bearer ', allowedMethods: ['GET'], authMode: 'oauth', oauthProvider: 'custom',
-        oauthServer: { issuer: 'https://login.ledger.example.test/' }, oauthScopes: ['ledger.read'],
-        oauthAttemptId: '3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c',
+        headerValuePrefix: 'Bearer ', allowedMethods: ['GET'], authMode: 'oauth', oauthProvider: 'custom', oauthGrant: grant,
+        oauthServer: grant === 'client_credentials'
+          ? { tokenEndpoint: 'https://login.ledger.example.test/token' }
+          : { issuer: 'https://login.ledger.example.test/' },
+        oauthScopes: ['ledger.read'], oauthAttemptId: '3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c',
       },
     }, 0);
-    const tokens = apiOAuthSettingKeys(connectionAccountOAuthRef('connection_ledger'))[2];
-    const bundle = JSON.stringify({
-      provider: 'custom', grant: 'authorization_code', clientKind: 'registered', clientBinding: 'b'.repeat(43),
-      oauthAttemptId: '3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c', accessToken: 'ledger-old', refreshToken: 'ledger-refresh',
-      tokenType: 'Bearer', expiresIn: 3_600, obtainedAt: f.stale, tokenEndpoint: 'https://login.ledger.example.test/token',
-    });
-    await f.settings.setSetting(tokens, bundle);
+    await account('connection_ledger', 'authorization_code');
+    await account('connection_machine', 'client_credentials');
+    const stored = async (id: string, grant: string) => {
+      const key = apiOAuthSettingKeys(connectionAccountOAuthRef(id))[2];
+      const bundle = JSON.stringify({
+        provider: 'custom', grant, clientKind: 'registered', clientBinding: 'b'.repeat(43),
+        oauthAttemptId: '3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c', accessToken: `${id}-old`, refreshToken: `${id}-refresh`,
+        tokenType: 'Bearer', expiresIn: 3_600, obtainedAt: f.stale, tokenEndpoint: 'https://login.ledger.example.test/token',
+      });
+      await f.settings.setSetting(key, bundle);
+      return { key, bundle };
+    };
+    const ledger = await stored('connection_ledger', 'authorization_code');
+    const machine = await stored('connection_machine', 'client_credentials');
     const summary = await f.sweep();
-    assert.equal(summary.credentials, 5, 'the custom sign-in is not among the credentials to renew');
-    assert.equal(await f.settings.getSetting(tokens), bundle);
-    assert.equal(f.requests.some((url) => url.includes('ledger')), false);
+    // U8-3: a person's sign-in is renewed; client credentials gets a new token when a request needs one, never by refresh.
+    assert.equal(summary.credentials, 6, 'the authorization-code sign-in is a credential to renew; client credentials is not');
+    assert.equal(summary.skipped, 1, 'its token no stored app minted is not renewed');
+    assert.equal(await f.settings.getSetting(ledger.key), ledger.bundle);
+    assert.equal(await f.settings.getSetting(machine.key), machine.bundle);
+    assert.equal(f.requests.some((url) => url.includes('ledger')), false, 'nothing is sent anywhere');
   } finally { f.close(); }
 });

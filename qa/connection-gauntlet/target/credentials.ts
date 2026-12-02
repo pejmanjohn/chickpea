@@ -21,6 +21,8 @@ export const GAUNTLET = {
   /** A pre-registered OAuth client, for the shapes that need one. */
   clientId: 'gauntlet-fake-client',
   clientSecret: 'gauntlet_fake_client_secret_1a2b3c4d',
+  /** A client secret the pre-registered client's token endpoints refuse with invalid_client. */
+  wrongClientSecret: 'gauntlet_fake_wrong_client_secret_7e6d5c4b',
   /** The access token every OAuth shape issues and accepts. */
   accessToken: 'gauntlet_fake_access_token_6b5a4f3e',
   /** The code every authorize endpoint returns. */
@@ -45,3 +47,7 @@ export const SCOPED_EXPIRED = 'notes:expired';
 /** The two headers of the two-header shape. */
 export const APP_ID_HEADER = 'X-App-Id';
 export const APP_SECRET_HEADER = 'X-App-Secret';
+/** Where the token-elsewhere issuer's metadata says its tokens come from: a domain that is none of the API's, and serves nothing. */
+export const FOREIGN_TOKEN_URL = 'https://tokens.gauntlet-elsewhere.example/oauth/token';
+/** The issuer the iss-mismatch sign-in's authorization response names, which is not the one the sign-in started at. */
+export const OTHER_ISSUER = 'https://issuer.gauntlet-other.example';

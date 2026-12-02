@@ -75,6 +75,12 @@ const CLASSES: ReadonlyArray<{ why: string; matches: (site: Site) => boolean }> 
       /^\{ \.\.\.(?:account|working\.account), policy: \{ \.\.\.policy, oauthAttemptId: /.test(args),
   },
   {
+    why: 'an authorization-code setup\'s new attempt and pending reason: the policy spreads the stored one, and a custom sign-in holds neither field',
+    matches: ({ file, args }) => file === 'src/management/setup-routes.ts' &&
+      (/^\{ \.\.\.withoutIdentity, lifecycle: 'pending', policy: \{ \.\.\.policy, oauthAttemptId: /.test(args) ||
+        /^\{ \.\.\.entry\.account, policy: \{ \.\.\.policy, pendingKey: /.test(args)),
+  },
+  {
     why: 'a managed account\'s resource choice: managed policies hold neither field',
     matches: ({ file, args }) => file === 'src/connections/store.ts' && args.startsWith('{ ...account, policy, lifecycle }'),
   },

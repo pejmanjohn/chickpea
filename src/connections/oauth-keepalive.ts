@@ -18,7 +18,9 @@ import type { OAuthRefreshTelemetryEvent } from '../config/oauth-refresh-telemet
 import { OAUTH_KEEPALIVE_AGE_MS } from '../config/oauth-shared.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { ConfigStore } from '../config/store.ts';
+import { customSignInGrant, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
 import { apiOAuthLifecycleDependencies } from './api-oauth-lifecycle.ts';
+import { sendableByThisBuild } from './key-sending.ts';
 import { mcpOAuthLifecycleDependencies } from './mcp-oauth-lifecycle.ts';
 
 /**
@@ -50,7 +52,9 @@ export function isOAuthKeepAliveDue(obtainedAt: number, now: number): boolean {
 
 type KeepAliveCredential =
   | { lane: 'mcp'; ref: McpSecretRef; workspaceId?: string; serverUrl: string }
-  | { lane: 'api'; ref: ApiOAuthRef; workspaceId?: string; provider: ApiOAuthProvider };
+  | { lane: 'api'; ref: ApiOAuthRef; workspaceId?: string; provider: ApiOAuthProvider }
+  /** A custom API's authorization-code sign-in (config/api-oauth-custom.ts); client credentials never refresh. */
+  | { lane: 'custom'; ref: ApiOAuthRef; workspaceId: string; accountId: string };
 
 export interface OAuthKeepAliveSummary {
   event: 'chickpea.oauth.keepalive';
@@ -82,9 +86,11 @@ export async function runOAuthKeepAliveSweep(input: {
   // Oldest first, so a backlog of failing renewals cannot starve the rest.
   const due = credentials.flatMap((credential, index) => {
     const renewal = renewalState(credential.lane, tokens[index]);
-    return renewal !== undefined && isOAuthKeepAliveDue(renewal.obtainedAt, startedAt)
-      ? [{ credential, obtainedAt: renewal.obtainedAt }]
-      : [];
+    // A sign-in with no refresh token is due once its token expires, when it is turned off as not renewable.
+    const isDue = renewal !== undefined && (renewal.expiresAt !== undefined
+      ? renewal.expiresAt <= startedAt
+      : isOAuthKeepAliveDue(renewal.obtainedAt, startedAt));
+    return isDue ? [{ credential, obtainedAt: renewal.obtainedAt }] : [];
   }).sort((a, b) => a.obtainedAt - b.obtainedAt);
   const limit = input.maxRenewals ?? MAX_RENEWALS_PER_SWEEP;
   const summary: OAuthKeepAliveSummary = {
@@ -132,6 +138,7 @@ async function renew(
     },
   };
   const refreshIfObtainedBefore = now() - OAUTH_KEEPALIVE_AGE_MS;
+  if (credential.lane === 'custom') return renewCustomSignIn(credential, input, now, refreshIfObtainedBefore);
   try {
     if (credential.lane === 'mcp') {
       await resolveMcpOAuthAccessToken({ ref: credential.ref, serverUrl: credential.serverUrl, refreshIfObtainedBefore }, {
@@ -173,8 +180,11 @@ async function listOAuthCredentials(config: ConfigStore): Promise<KeepAliveCrede
         const validated = validateMcpUrl(account.policy.url);
         if (validated.ok) credentials.push({ lane: 'mcp', ref, workspaceId, serverUrl: validated.url });
       } else if (account.policy.oauthProvider === 'google') {
-        // A custom sign-in isn't renewed yet, and client credentials never refresh.
         credentials.push({ lane: 'api', ref, workspaceId, provider: account.policy.oauthProvider });
+      } else if (isCustomSignIn(account.policy) && customSignInGrant(account.policy) === 'authorization_code' &&
+          sendableByThisBuild(account.policy)) {
+        // Client credentials gets a new token when a request needs one, never by a refresh token.
+        credentials.push({ lane: 'custom', ref, workspaceId, accountId: account.id });
       }
     }
   }
@@ -254,13 +264,14 @@ function tokenKey(credential: KeepAliveCredential): string {
 
 /**
  * Issue time of a credential worth keeping alive: one with a refresh token and
- * an expiring access token. Unreadable records are left to the turn path,
- * which reports them.
+ * an expiring access token. A custom sign-in with an expiring token and no
+ * refresh token also gets its expiry, when it is turned off as not renewable.
+ * Unreadable records are left to the turn path, which reports them.
  */
 function renewalState(
   lane: KeepAliveCredential['lane'],
   raw: string | undefined,
-): { obtainedAt: number } | undefined {
+): { obtainedAt: number; expiresAt?: number } | undefined {
   if (!raw) return undefined;
   try {
     const bundle: unknown = JSON.parse(raw);
@@ -269,10 +280,58 @@ function renewalState(
     const tokens = (lane === 'mcp' ? record.tokens : record) as Record<string, unknown> | undefined;
     const refreshToken = lane === 'mcp' ? tokens?.refresh_token : tokens?.refreshToken;
     const expiresIn = lane === 'mcp' ? tokens?.expires_in : tokens?.expiresIn;
-    if (typeof refreshToken !== 'string' || typeof expiresIn !== 'number' ||
-        typeof record.obtainedAt !== 'number') return undefined;
-    return { obtainedAt: record.obtainedAt };
+    if (typeof expiresIn !== 'number' || typeof record.obtainedAt !== 'number') return undefined;
+    if (typeof refreshToken === 'string') return { obtainedAt: record.obtainedAt };
+    return lane === 'custom' && refreshToken === undefined
+      ? { obtainedAt: record.obtainedAt, expiresAt: record.obtainedAt + expiresIn * 1_000 }
+      : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * A custom authorization-code sign-in's renewal, through the same leased,
+ * compare-and-set refresh a turn uses. A refused refresh token, a refused app
+ * or an expiry with no way to renew turns the connection off with why and
+ * pauses its schedules, as on a turn; a 5xx, a 429 or a network failure
+ * changes nothing.
+ */
+async function renewCustomSignIn(
+  credential: Extract<KeepAliveCredential, { lane: 'custom' }>,
+  input: Parameters<typeof runOAuthKeepAliveSweep>[0],
+  now: () => number,
+  renewIfObtainedBefore: number,
+): Promise<'renewed' | 'unavailable' | 'rejected' | 'skipped' | 'failed'> {
+  const [custom, { renewalRefusalAttention }, { attentionNow, markConnectionAccountNeedsAttention }] = await Promise.all([
+    import('../config/api-oauth-custom.ts'),
+    import('./connection-token.ts'),
+    import('./store.ts'),
+  ]);
+  const before = await input.settings.getSetting(tokenKey(credential));
+  try {
+    const token = await custom.resolveCustomApiAccessToken({
+      account: async () => (await input.config.listConnectionAccounts(credential.workspaceId))
+        .find(({ id, lifecycle }) => id === credential.accountId && lifecycle === 'ready'),
+      renewIfObtainedBefore,
+      onRenewalRefused: async (account, refusal) => {
+        await markConnectionAccountNeedsAttention(input.config, account, attentionNow(renewalRefusalAttention(refusal)));
+      },
+    }, { settings: input.settings, now, ...(input.fetchFn ? { fetchFn: input.fetchFn } : {}) });
+    const was = before === undefined ? undefined : custom.parseCustomApiOAuthTokens(before)?.accessToken;
+    return token !== was ? 'renewed' : 'skipped';
+  } catch (error) {
+    if (!(error instanceof custom.CustomApiTokenError)) {
+      console.warn('[chickpea] OAuth keep-alive could not renew a credential (unexpected_error)');
+      return 'failed';
+    }
+    switch (error.failure) {
+      case 'unavailable': return 'unavailable';
+      case 'sign_in_expired': case 'not_renewable': case 'client_rejected': case 'grant_refused': return 'rejected';
+      case 'not_usable': return 'skipped';
+      default:
+        console.warn(`[chickpea] OAuth keep-alive could not renew a credential (${error.failure})`);
+        return 'failed';
+    }
   }
 }

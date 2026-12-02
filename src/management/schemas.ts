@@ -39,8 +39,8 @@ const workspaceModelRevisionDescription = 'The role\'s revision from inspect_wor
 const agentImageModelDescription = 'An image model from inspect_workspace modelCatalog.image. null follows the Workspace image model.';
 const agentAllowedToolsDescription = 'Leave out. An Agent has no tool list of its own: tool access goes in each mcpServers entry\'s allowedTools.';
 const connectionGuideDescription = 'Plain-text notes the Agent that owns this connection reads as a skill: endpoints, request quirks, draft versus live writes, and the scope each action needs. Never a key or token. Omit to remove.';
-const oauthGrantDescription = 'client_credentials for an API that takes a token its own OAuth app gets with a client ID and secret (machine to machine), in place of a key: set authMode oauth, oauthProvider custom, oauthServer, and oauthScopes when the docs name any, with headerName Authorization and headerValuePrefix "Bearer ". The person enters the app on the setup link; never ask for its secret in chat.';
-const oauthServerDescription = 'With oauthGrant: where the app gets its token, the tokenEndpoint from the docs, or the issuer when it publishes its OAuth details, not both; and the audience or resource the token request names when the docs ask for one. Never a key.';
+const oauthGrantDescription = 'In place of a key, for an API with its own OAuth server: authorization_code when a person signs in with an OAuth app they register there, client_credentials when the app gets the token with its client ID and secret (machine to machine). Set authMode oauth, oauthProvider custom, oauthServer, and oauthScopes when the docs name any, with headerName Authorization and headerValuePrefix "Bearer ". The person enters the app on the setup link; never ask for its secret in chat.';
+const oauthServerDescription = 'With oauthGrant: the tokenEndpoint from the docs, with the authorizationEndpoint (sign-in URL) for authorization_code, or the issuer when it publishes its OAuth details, not both; and the audience or resource the token request names when the docs ask for one. Never a key.';
 
 /** The skill shapes recipes.ts checks a portable recipe's skills against. */
 export const zSkillName = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64);
@@ -120,9 +120,10 @@ export const vApiConnection = v.strictObject({
   oauthAppType: v.optional(v.picklist(['workspace-internal', 'external'])),
   presetId: v.optional(vid),
   guide: v.pipe(v.optional(vot(CONNECTION_GUIDE_MAX_LENGTH)), v.description(connectionGuideDescription)),
-  oauthGrant: v.pipe(v.optional(v.picklist(['client_credentials'])), v.description(oauthGrantDescription)),
+  oauthGrant: v.pipe(v.optional(v.picklist(['client_credentials', 'authorization_code'])), v.description(oauthGrantDescription)),
   oauthServer: v.pipe(v.optional(v.strictObject({
     issuer: v.exactOptional(vt(2_048)),
+    authorizationEndpoint: v.exactOptional(vt(2_048)),
     tokenEndpoint: v.exactOptional(vt(2_048)),
     audience: v.exactOptional(vt(512)),
     resource: v.exactOptional(vt(2_048)),
