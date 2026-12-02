@@ -125,9 +125,10 @@ test('only a custom sign-in carries a server or a grant', () => {
   assert.equal(problem({ ...without(key, 'oauthServer'), oauthProvider: 'custom' }), 'OAuth connection policy is invalid');
 });
 
-test('this build sends no custom sign-in, by either grant, and still sends Google\'s', () => {
+// U8-2 sends client credentials; a person's sign-in by authorization code waits for U8-3.
+test('this build sends a custom sign-in by client credentials, never one by authorization code, and still sends Google\'s', () => {
   assert.equal(sendableByThisBuild(signIn()), false);
-  assert.equal(sendableByThisBuild(clientCredentials()), false);
+  assert.equal(sendableByThisBuild(clientCredentials()), true);
   assert.equal(sendableByThisBuild({ ...without(signIn(), 'oauthServer'), oauthProvider: 'google' }), true);
 });
 
