@@ -2634,6 +2634,8 @@ test('an MCP header setup stores one credential and records the tools the server
       deliverReceipt: async () => ({ deliveryRef: 'mcp:receipt' }),
       discoverMcp: async (input) => {
         requestHeaders.push(input.headers ?? {});
+        // A listing writer: discovery keeps the granted tools wherever a large server lists them (listing-writers-keep-grant.test.ts).
+        assert.deepEqual(input.grantedTools, ['search']);
         return listedWithMore([{ name: 'search' }, { name: 'delete_everything' }]);
       },
       identifyMcp: async () => ({ workspaceName: 'Tracker team' }),
@@ -3028,6 +3030,8 @@ test('an MCP OAuth setup signs in to its connection account and marks it ready',
         completeMcpOAuthAuthorization(input, { ...dependencies, fetchFn: provider.fetchFn }),
       discoverMcp: async (input) => {
         assert.equal(input.headers?.Authorization, 'Bearer linear-access');
+        // A listing writer passes the grant, here none yet (listing-writers-keep-grant.test.ts).
+        assert.deepEqual(input.grantedTools, []);
         return listedWithMore([{ name: 'list_issues' }]);
       },
       identifyMcp: async () => ({ workspaceName: 'Acme' }),
