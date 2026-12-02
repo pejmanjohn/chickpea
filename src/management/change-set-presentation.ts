@@ -443,7 +443,11 @@ function formatStatement(
     case 'reassign_routine_agent':
       return `Run ${routine(statement.routine)} with ${agent(statement.agent)} from now on.`;
     case 'request_setup':
-      return `Set up ${named(statement.setup, 'a connection')}.`;
+      return statement.addScopes
+        ? `Ask ${named(statement.setup, 'this connection')} for more permissions: ${
+          statement.addScopes.map((scope) => formatCode(scope, dialect)).join(', ')
+        }. You get a link to sign in to it again; until you finish, it keeps the permissions it has.`
+        : `Set up ${named(statement.setup, 'a connection')}.`;
   }
 }
 

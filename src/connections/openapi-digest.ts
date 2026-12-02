@@ -298,9 +298,8 @@ function basicScheme(type: string): Omit<DigestSecurityScheme, 'name'> {
     type,
     headerName: 'Authorization',
     headerValuePrefix: 'Basic ',
-    // Not suggested: a key saved through the setup page or Slack's Add key form is sent as typed, never encoded.
-    supported: false,
-    reason: 'HTTP Basic isn\'t supported yet through Chickpea\'s setup page. In Slack, a key pasted in chat can be saved as the Basic username with authShape basic_username; a username and password pair isn\'t supported yet.',
+    supported: true,
+    reason: 'Chickpea sends HTTP Basic auth: its setup page and Slack\'s Add key form ask the person for a username and a password or token, and Chickpea encodes them.',
   };
 }
 

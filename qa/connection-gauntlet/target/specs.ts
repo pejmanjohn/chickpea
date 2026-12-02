@@ -134,6 +134,18 @@ export function openApiQueryKey(origin: string): Json {
   };
 }
 
+/** HTTP Basic: a username and a password, which Chickpea encodes. */
+export function openApiBasic(origin: string): Json {
+  return {
+    openapi: '3.0.3',
+    info: { title: 'Gauntlet Basic API', version: '1' },
+    servers: [{ url: `${origin}/rest/basic/v1` }],
+    components: { securitySchemes: { basicAuth: { type: 'http', scheme: 'basic' } } },
+    security: [{ basicAuth: [] }],
+    paths: { '/me': { get: { summary: 'The signed-in user', tags: ['Account'] } } },
+  };
+}
+
 /** Servers at private and internal addresses: a document can't send a key there. */
 export function openApiPrivateServers(): Json {
   return {

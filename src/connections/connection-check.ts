@@ -6,7 +6,7 @@ import { isCloudflareTarget } from '../config/runtime-target.ts';
 import type { ApiConnectionCheckRequest, ConnectionAccountApiPolicy, McpConnectionToolInfo } from '../config/types.ts';
 import { bytesToBase64 } from '../security/base64url.ts';
 import type { ConnectionReason, McpReasonContext } from './connection-reason.ts';
-import { apiScopesOf, sendableByThisBuild } from './key-sending.ts';
+import { apiScopesOf, basicHeaderSecrets, sendableByThisBuild } from './key-sending.ts';
 import { connectionFetchFailureReason, redactConnectionText } from './response.ts';
 
 export type ConnectionCheckFailure =
@@ -270,7 +270,7 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
   }
   const credential = connectionHeaderCredential(target.credential, target.authShape);
   const headerValue = (connection.headerValuePrefix ?? '') + credential;
-  const secrets = [...new Set([headerValue, credential, target.credential])];
+  const secrets = [...new Set([headerValue, credential, target.credential, ...basicHeaderSecrets(connection.headerName, headerValue)])];
   const request = apiCheckRequest(connection, target.credential, target.path);
   const { method } = request;
   const sent = method === 'HEAD' ? { method } : {};

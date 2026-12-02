@@ -13,12 +13,18 @@ import { resolveRuntimePlanMcpConnections } from '../src/config/profile-mcp.ts';
 import { closeNodeStateStores, getConfigStore, getSettingsStore } from '../src/config/state-backend.ts';
 import { insufficientScopeChallenge, showableScopes, signInCheckReason, type ConnectionReason } from '../src/connections/connection-reason.ts';
 import {
+  SCOPE_CHALLENGE_TTL_MS,
   STEP_UP_OFFERS_PER_WINDOW,
   STEP_UP_OFFER_WINDOW_MS,
   claimStepUpOffer,
   insufficientScopeRefusal,
+  recordScopeChallenge,
+  scopeChallengeKey,
+  stepUpChallenged,
   stepUpOffers,
 } from '../src/connections/scope-step-up.ts';
+import { isConnectionSecretSettingKey } from '../src/config/connection-secret-keys.ts';
+import type { SettingsStore } from '../src/config/settings-store.ts';
 import { classifyManagementOperation } from '../src/management/policy.ts';
 import { mcpSignInScope } from '../src/management/setup-routes.ts';
 import { setupWakeNote } from '../src/management/setup-wake.ts';
@@ -127,7 +133,7 @@ test('the sign-in asks for the connection\'s own scope exactly, plus what a step
   assert.equal(mcpSignInScope(undefined, { scopes: ['notes:read', 'notes:write'] }), 'notes:read notes:write');
 });
 
-test('a step-up link is immediate on every door; another sign-in replacement still waits for review in Slack', () => {
+test('a step-up the server\'s refusal named is immediate on every door; one it didn\'t name waits for approval in Slack', () => {
   const setup: ManagementOperation = {
     itemId: 'setup',
     kind: 'request_setup',
@@ -139,8 +145,98 @@ test('a step-up link is immediate on every door; another sign-in replacement sti
     assert.deepEqual(classifyManagementOperation({ actor, operation: setup, credentialReplacement: 'scope_step_up' }),
       { allowed: true, posture: 'immediate', reason: 'scope_step_up' });
   }
+  assert.deepEqual(classifyManagementOperation({ actor: slack, operation: setup, credentialReplacement: 'unchallenged_scope_step_up' }),
+    { allowed: true, posture: 'confirmation', reason: 'unchallenged_scope_step_up' });
+  // The plugin's person asks with their own authority, as for every reviewed-in-Slack change.
+  assert.deepEqual(classifyManagementOperation({ actor: mcp, operation: setup, credentialReplacement: 'unchallenged_scope_step_up' }),
+    { allowed: true, posture: 'immediate', reason: 'unchallenged_scope_step_up' });
   assert.deepEqual(classifyManagementOperation({ actor: slack, operation: setup, credentialReplacement: 'credential' }),
     { allowed: true, posture: 'confirmation', reason: 'credential_replacement' });
+});
+
+/** A settings store in memory, with the fenced patch the record writes through. */
+function memorySettings(): Pick<SettingsStore, 'getSetting' | 'applySettingsPatch'> & { values: Map<string, string> } {
+  const values = new Map<string, string>();
+  return {
+    values,
+    getSetting: async (key) => values.get(key),
+    applySettingsPatch: async ({ expected, set = [] }) => {
+      if (expected && (values.get(expected.key) ?? null) !== expected.value) return false;
+      for (const { key, value } of set) values.set(key, value);
+      return true;
+    },
+  };
+}
+
+const TRACKLY = 'connection_trackly';
+const refusal = (scopes: string) => `Bearer error="insufficient_scope", scope="${scopes}"`;
+
+test('a recorded refusal binds a step-up to the scopes it named, on its own connection, for 30 minutes', async () => {
+  const settings = memorySettings();
+  await recordScopeChallenge(settings, TRACKLY, refusal('issues:write issues:read'), 1_000);
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['issues:write'], 2_000), true);
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['issues:read', 'issues:write'], 2_000), true);
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['issues:write', 'admin'], 2_000), false, 'a superset');
+  assert.equal(await stepUpChallenged(settings, 'connection_other', ['issues:write'], 2_000), false, 'another connection');
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['issues:write'], 1_000 + SCOPE_CHALLENGE_TTL_MS), false, 'expired');
+  // Adding nothing new needs no refusal.
+  assert.equal(await stepUpChallenged(settings, 'connection_other', [], 2_000), true);
+});
+
+test('scopes named by two refusals count only together within one of them', async () => {
+  const settings = memorySettings();
+  await recordScopeChallenge(settings, TRACKLY, refusal('a:1'), 1_000);
+  await recordScopeChallenge(settings, TRACKLY, refusal('a:2'), 1_000);
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:1'], 2_000), true);
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:2'], 2_000), true);
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:1', 'a:2'], 2_000), false);
+});
+
+test('a connection keeps its five newest refusals, a repeat moves to the front, and a refusal naming nothing records nothing', async () => {
+  const settings = memorySettings();
+  for (const [at, scope] of ['a:1', 'a:2', 'a:3', 'a:4', 'a:5', 'a:6'].entries()) {
+    await recordScopeChallenge(settings, TRACKLY, refusal(scope), 1_000 + at);
+  }
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:1'], 2_000), false, 'the oldest dropped');
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:2'], 2_000), true);
+  // A repeat within a minute leaves the record as it is; a later one renews it.
+  const before = settings.values.get(scopeChallengeKey(TRACKLY));
+  await recordScopeChallenge(settings, TRACKLY, refusal('a:2'), 1_500);
+  assert.equal(settings.values.get(scopeChallengeKey(TRACKLY)), before);
+  await recordScopeChallenge(settings, TRACKLY, refusal('a:2'), 62_000);
+  await recordScopeChallenge(settings, TRACKLY, refusal('a:7'), 62_001);
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:2'], 62_500), true, 'renewed, so kept');
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:3'], 62_500), false);
+  // Renewed, it counts for 30 minutes from the renewal.
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:2'], 1_002 + SCOPE_CHALLENGE_TTL_MS), true);
+  const raw = settings.values.get(scopeChallengeKey(TRACKLY))!;
+  assert.equal((JSON.parse(raw) as { challenges: unknown[] }).challenges.length, 5);
+  for (const header of ['Bearer error="insufficient_scope"', 'Bearer error="invalid_token"', undefined]) {
+    await recordScopeChallenge(settings, 'connection_quiet', header, 1_000);
+  }
+  assert.equal(settings.values.has(scopeChallengeKey('connection_quiet')), false);
+});
+
+test('an unreadable or future-dated record binds nothing', async () => {
+  const settings = memorySettings();
+  const key = scopeChallengeKey(TRACKLY);
+  for (const raw of ['not json', 'null', '{"challenges":{}}', '{"challenges":[{"scopes":["a b"],"at":1000}]}', '{"challenges":[{"scopes":"a","at":1000}]}']) {
+    settings.values.set(key, raw);
+    assert.equal(await stepUpChallenged(settings, TRACKLY, ['a'], 2_000), false, raw);
+  }
+  settings.values.set(key, JSON.stringify({ challenges: [{ scopes: ['a'], at: 2_000 + 10 * 60_000 }] }));
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a'], 2_000), false);
+  // A record is rewritten whole, so a bad one is replaced by the next refusal.
+  await recordScopeChallenge(settings, TRACKLY, refusal('a'), 2_000);
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a'], 2_000), true);
+});
+
+test('the record sits beside the sign-in\'s records and holds no secret', () => {
+  const key = scopeChallengeKey(TRACKLY);
+  const [clientKey] = mcpOAuthSettingKeys(connectionAccountOAuthRef(TRACKLY));
+  assert.equal(key, clientKey.replace(/\.client$/, '.scope-challenge'));
+  assert.equal(isConnectionSecretSettingKey(key), false);
+  assert.throws(() => scopeChallengeKey('agent_not_a_connection'));
 });
 
 test('the wake after a step-up names the added scopes and carries on with the refused call', () => {
@@ -198,7 +294,7 @@ async function refusedToolCall(
   refusal: { status: number; wwwAuthenticate?: string },
   calls = 1,
   between?: (call: number) => Promise<void>,
-): Promise<{ errors: unknown[]; reported: string[] }> {
+): Promise<{ errors: unknown[]; reported: string[]; challenged: { named: boolean; other: boolean } }> {
   const directory = mkdtempSync(join(tmpdir(), 'chickpea-scope-step-up-'));
   try {
     return await withEnv({ SLACK_STATE_DB_PATH: join(directory, 'state.db'), CHICKPEA_AUTH_DB_PATH: join(directory, 'auth.db') }, async () => {
@@ -263,7 +359,11 @@ async function refusedToolCall(
       } finally {
         await connection.close();
       }
-      return { errors, reported };
+      const challenged = {
+        named: await stepUpChallenged(getSettingsStore(), account.id, ['issues:write']),
+        other: await stepUpChallenged(getSettingsStore(), account.id, ['issues:admin']),
+      };
+      return { errors, reported, challenged };
     });
   } finally {
     t.mock.restoreAll();
@@ -273,7 +373,8 @@ async function refusedToolCall(
 }
 
 test('a tool call refused for a scope turns nothing off: the turn reads the step-up note, then that it was offered', async (t) => {
-  const { errors, reported } = await refusedToolCall(t, { status: 403, wwwAuthenticate: CHALLENGE }, 2);
+  const { errors, reported, challenged } = await refusedToolCall(t, { status: 403, wwwAuthenticate: CHALLENGE }, 2);
+  assert.deepEqual(challenged, { named: true, other: false }, 'the refusal is recorded for the connection, for what it named');
   assert.ok(errors[0] instanceof McpInsufficientScopeError, String(errors[0]));
   assert.match((errors[0] as Error).message, /"Trackly" needs one more permission for create_issue: issues:write/);
   assert.match((errors[0] as Error).message, /addScopes \["issues:write"\]/);
@@ -291,10 +392,11 @@ test('after the sign-in\'s token changes, the same refusal offers a link again',
 });
 
 test('any other 403 to a tool call keeps its usual path', async (t) => {
-  const { errors, reported } = await refusedToolCall(t, { status: 403, wwwAuthenticate: 'Bearer error="invalid_token"' });
+  const { errors, reported, challenged } = await refusedToolCall(t, { status: 403, wwwAuthenticate: 'Bearer error="invalid_token"' });
   assert.ok(errors[0] instanceof Error);
   assert.ok(!(errors[0] instanceof McpInsufficientScopeError));
   assert.deepEqual(reported, []);
+  assert.deepEqual(challenged, { named: false, other: false }, 'nothing is recorded');
 });
 
 test('reconnect_service takes addScopes on next only; the frozen surface keeps its 1.0.0 input', async () => {

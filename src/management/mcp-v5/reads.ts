@@ -4,6 +4,7 @@ import { AGENT_ID_PATTERN, CHICKPEA_AGENT_ID } from '../../config/agent-id.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
 import { mcpToolDeclaredRead } from '../../config/mcp-tool-policy.ts';
 import { resolveConnectorCatalogPreset } from '../../config/presets.ts';
+import { keySendingOf } from '../../connections/key-sending.ts';
 import type { PlatformEnv } from '../../config/state-backend.ts';
 import type { GithubConnection } from '../../config/github-app.ts';
 import type { CustomAgentConfig, McpConnectionConfig, RepositoryGrant } from '../../config/types.ts';
@@ -338,6 +339,7 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
           headerName: api.headerName,
           ...(api.guide ? { guide: api.guide } : {}),
           headerValuePrefix: api.headerValuePrefix ?? '',
+          ...(keySendingOf(api).kind === 'basic' ? { keyFormat: 'basic' as const } : {}),
         },
       }),
     })),
@@ -484,8 +486,10 @@ export async function getAgent(
       enabled: skill.enabled,
       from: skill.importSource ? 'github' as const : skill.suggestedSkillId ? 'suggested' as const : 'custom' as const,
     })),
-    // The frozen surface names no MCP key header, so it never pays for the read.
-    connections: surface === 'next' ? await withKeyHeaders(deps, context, agent, connectionRows(agent)) : connectionRows(agent),
+    // The frozen surface names no MCP key header or connection health, so it never pays for their reads.
+    connections: surface === 'next'
+      ? await (await import('./check.ts')).withConnectionHealth(deps, context, agent, await withKeyHeaders(deps, context, agent, connectionRows(agent)))
+      : connectionRows(agent),
     websiteLogins: (agent.websiteLogins ?? []).map(({ loginId, host }) => ({ loginId, site: host })),
     repositories: agent.repositories.map((grant) => ({
       repository: grant.allRepos ? `${grant.accountLogin}/*` : grant.fullName,
@@ -717,6 +721,7 @@ export async function listSchedules(
   const people = new Map((snapshot.team?.members ?? []).map(({ userId, displayName }) => [userId, displayName]));
   const callerName = snapshot.caller.displayName ?? undefined;
   const labels = new Map(snapshot.channels.map(({ channelId, label }) => [channelId, label]));
+  const connectionLabel = connectionLabels(snapshot);
   return {
     schedules: routines
       .filter(({ owningAgentId }) => !input.agentId || owningAgentId === input.agentId)
@@ -727,8 +732,46 @@ export async function listSchedules(
           ? { you: true, name: callerName }
           : { you: false, name: people.get(routine.creatorUserId) ?? undefined },
         channelLabel: routine.channelId ? labels.get(routine.channelId) : undefined,
+        hold: scheduleHold(routine, connectionLabel),
       })),
   };
+}
+
+/** Each connection account the caller sees, by id, under its name. */
+export function connectionLabels(snapshot: Pick<ManagementWorkspaceSnapshot, 'agents'>): (accountId: string) => string | undefined {
+  const labels = new Map(snapshot.agents.flatMap(({ connections }) => (connections ?? []).map(({ id, label }) => [id, label] as const)));
+  return (accountId) => labels.get(accountId);
+}
+
+/** Why a schedule whose own state is on does not run, as list_schedules and check_agent say it. */
+export interface ScheduleHold {
+  by: 'connection' | 'access' | 'archived_agent';
+  state: Extract<ScheduleRow['state'], 'paused' | 'waiting_for_access'>;
+  why: string;
+}
+
+/**
+ * A schedule that is on but held, as Admin shows it: a connection it uses
+ * needs attention, so Chickpea paused it until the connection works; the
+ * person it runs as can no longer use something it needs; or its Agent is
+ * archived. Held schedules don't run, whatever their own state says.
+ */
+export function scheduleHold(
+  routine: Pick<Schedule, 'state' | 'authorityState' | 'connectionPauseAccountIds'>,
+  label: (accountId: string) => string | undefined,
+): ScheduleHold | undefined {
+  if (routine.state !== 'active') return undefined;
+  if (routine.authorityState === 'paused') return { by: 'archived_agent', state: 'paused', why: 'Its Agent is archived.' };
+  if (routine.authorityState !== 'needs_attention') return undefined;
+  const ids = routine.connectionPauseAccountIds ?? [];
+  if (ids.length === 0) {
+    return { by: 'access', state: 'waiting_for_access', why: 'The person it runs as can no longer use something it needs.' };
+  }
+  const names = ids.map(label);
+  const what = names.every((name) => name !== undefined)
+    ? `${new Intl.ListFormat('en', { type: 'conjunction' }).format(names)} ${names.length === 1 ? 'needs' : 'need'} attention`
+    : ids.length === 1 ? 'A connection it uses needs attention' : 'Connections it uses need attention';
+  return { by: 'connection', state: 'paused', why: `${what}, so Chickpea paused it until ${ids.length === 1 ? 'that connection works' : 'they work'} again.` };
 }
 
 function scheduleRow(routine: Schedule, facts: {
@@ -736,9 +779,11 @@ function scheduleRow(routine: Schedule, facts: {
   agentName: string | undefined;
   runsAs: { you: boolean; name: string | undefined };
   channelLabel: string | undefined;
+  hold: ScheduleHold | undefined;
 }): ScheduleRow {
-  const why = routine.state === 'paused' ? routine.pausedReason
-    : routine.state === 'disabled' ? routine.disabledReason : null;
+  const { hold } = facts;
+  const why = hold?.why ?? (routine.state === 'paused' ? routine.pausedReason
+    : routine.state === 'disabled' ? routine.disabledReason : null);
   return {
     scheduleId: routine.id,
     ...(routine.name ? { name: routine.name } : {}),
@@ -748,14 +793,14 @@ function scheduleRow(routine: Schedule, facts: {
       : { kind: 'dm', label: routine.destination.label },
     cadence: routine.scheduleInput,
     timezone: routine.timezone,
-    nextRun: routine.nextRunTime ? { display: routine.nextRunTime.display, isoUtc: routine.nextRunTime.isoUtc } : null,
+    nextRun: routine.nextRunTime && !hold ? { display: routine.nextRunTime.display, isoUtc: routine.nextRunTime.isoUtc } : null,
     ...(routine.lastRun ? {
       lastRun: {
         outcome: runOutcome(routine.lastRun.status),
         ...(routine.lastRun.publicError ? { problem: routine.lastRun.publicError } : {}),
       },
     } : {}),
-    state: SCHEDULE_STATE[routine.state],
+    state: hold?.state ?? SCHEDULE_STATE[routine.state],
     ...(why ? { why } : {}),
     runsAs: { you: facts.runsAs.you, ...(facts.runsAs.name ? { name: facts.runsAs.name } : {}) },
     post: routine.outputPolicy === 'post_on_change' ? 'when_changed' : 'always',

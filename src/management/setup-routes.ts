@@ -176,6 +176,14 @@ import {
   type ManagedConnectionProviderRegistry,
 } from '../connections/managed.ts';
 import { resolveManagedAuthorizationProviderContext } from '../connections/managed-provider-context.ts';
+import {
+  basicFieldsProblem,
+  composeBasicCredential,
+  keyFieldsOf,
+  keySendingOf,
+  type KeyField,
+  type KeyPolicy,
+} from '../connections/key-sending.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import {
   ConnectionAccountService,
@@ -532,7 +540,8 @@ export function createManagementSetupRoutes(
       if (error instanceof SetupKeyPendingError) await wakeOnPendingKey(setup, error, dependencies, options).catch(() => undefined);
       if (code === 'target_changed') return staleLinkPage(c, setup, 422);
       return formFailure(
-        c, setup, dependencies, error instanceof SetupCheckFailedError ? error.message : undefined,
+        c, setup, dependencies,
+        error instanceof SetupCheckFailedError || error instanceof SetupFieldsError ? error.message : undefined,
       );
     }
   });
@@ -2761,7 +2770,7 @@ export async function completeFormAction(
     if (policy.kind !== 'api' || policy.authMode !== 'credential') {
       throw new Error('target_changed');
     }
-    const credential = requiredField(fields, 'credential', 16_384);
+    const credential = setupCredential(policy, fields, 'credential');
     const { checkPath } = setup.target;
     // A stored path outside the connection as it is now, or one holding the key, is never sent.
     const path = checkPath !== undefined && pathInsideConnection(policy, checkPath) &&
@@ -2812,7 +2821,7 @@ export async function completeFormAction(
       throw new Error('target_changed');
     }
     const policy = account.policy;
-    const credential = requiredField(fields, mcpCredentialField(policy), 16_384);
+    const credential = setupCredential(policy, fields, mcpCredentialField(policy));
     const validated = validateMcpUrl(policy.url);
     if (!validated.ok) throw new SetupCheckFailedError(mcpFailureReason(new McpBlockedUrlError(validated.reason)));
     const [server] = projectEffectiveMcpConnections([{
@@ -3602,7 +3611,9 @@ async function renderSetupSummary(
     : 'complete';
   const fields = setup.action === 'repository_access'
     ? '<label>GitHub organization (optional)<input name="organization" autocomplete="organization"></label>'
-    : (setup.target.formFields ?? []).map((field) => setupField(field)).join('');
+    : input.destination?.basic
+      ? basicSetupFields(input.destination.basic)
+      : (setup.target.formFields ?? []).map((field) => setupField(field)).join('');
   const heading = replacesKey(setup)
     ? `Replace the ${setup.target.targetLabel} key`
     : `Connect ${setup.target.targetLabel}`;
@@ -4074,10 +4085,14 @@ export class SetupKeyPendingError extends SetupCheckFailedError {
 /** What a key page says first when it saved a key that isn't working yet. */
 const KEY_SAVED_NOT_IN_USE = 'Chickpea saved this key, but it isn\'t in use yet.';
 
-/** Where a key setup's key goes: an API's URL prefixes, or an MCP server's origin. */
+/**
+ * Where a key setup's key goes: an API's URL prefixes, or an MCP server's
+ * origin. `basic`: the connection sends HTTP Basic, so the page asks for
+ * these fields in place of one key.
+ */
 type SetupDestination =
-  | { kind: 'api'; connection: ApiConnectionScope }
-  | { kind: 'mcp'; origin: string };
+  | { kind: 'api'; connection: ApiConnectionScope; basic?: readonly KeyField[] }
+  | { kind: 'mcp'; origin: string; basic?: readonly KeyField[] };
 
 /** The connection a key setup's key is for, so the page can show where the key goes. */
 async function setupDestination(
@@ -4086,11 +4101,24 @@ async function setupDestination(
 ): Promise<SetupDestination | undefined> {
   if (setup.action !== 'api_credential' && setup.action !== 'mcp_credentials') return undefined;
   const policy = (await setupConnectionEntry(setup, dependencies))?.account.policy;
-  if (setup.action === 'api_credential') return policy?.kind === 'api' ? { kind: 'api', connection: policy } : undefined;
+  if (setup.action === 'api_credential') {
+    return policy?.kind === 'api' ? { kind: 'api', connection: policy, ...basicFields(policy) } : undefined;
+  }
   if (policy?.kind !== 'mcp') return undefined;
   // The key goes only to the server's own origin: discovery and every call refuse a cross-origin redirect.
   const validated = validateMcpUrl(policy.url);
-  return validated.ok ? { kind: 'mcp', origin: new URL(validated.url).origin } : undefined;
+  return validated.ok ? { kind: 'mcp', origin: new URL(validated.url).origin, ...basicFields(policy) } : undefined;
+}
+
+function basicFields(policy: KeyPolicy): { basic?: readonly KeyField[] } {
+  return keySendingOf(policy).kind === 'basic' ? { basic: keyFieldsOf(policy) } : {};
+}
+
+/** Basic's username and password inputs, as keyFieldsOf names them, and what Chickpea does with them. */
+function basicSetupFields(fields: readonly KeyField[]): string {
+  const inputs = fields.map(({ id, label, optional }) =>
+    `<label>${escapeHtml(label)}<input type="${id === 'password' ? 'password' : 'text'}" name="${escapeHtml(id)}"${optional ? '' : ' required'} autocomplete="off"></label>`);
+  return `${inputs.join('')}<p>Chickpea sends them to the service as HTTP Basic credentials. If the service takes only a key, enter it as the username and leave the password empty.</p>`;
 }
 
 function destinationRows(destination: SetupDestination): string {
@@ -4218,6 +4246,24 @@ function withinBodyLimit(c: Context): boolean {
   return Number.isSafeInteger(length) && length >= 0 && length <= MAX_FORM_BYTES;
 }
 
+/**
+ * The key a key page's form gives: its one field, or, for a connection that
+ * sends HTTP Basic, the username and password composed as the header sends
+ * them. Nothing stores the two apart.
+ */
+function setupCredential(policy: KeyPolicy, fields: Record<string, string>, field: string): string {
+  if (keySendingOf(policy).kind !== 'basic') return requiredField(fields, field, 16_384);
+  const basic = { username: fields.username?.trim() ?? '', password: fields.password?.trim() ?? '' };
+  const problem = basicFieldsProblem(basic);
+  if (problem) throw new SetupFieldsError(problem.message);
+  const credential = composeBasicCredential(basic);
+  if (credential.length > 16_384) throw new Error('invalid_form');
+  return credential;
+}
+
+/** A key page's fields that can't be sent as typed: the page says why beside the form, and nothing is sent. */
+class SetupFieldsError extends Error {}
+
 function requiredField(fields: Record<string, string>, name: string, max: number): string {
   const value = fields[name]?.trim() ?? '';
   if (!value || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) {
@@ -4240,6 +4286,7 @@ function digest(value: string): string {
 
 export function safeFailureCode(error: unknown): SetupFailureCode {
   if (error instanceof SetupCheckFailedError) return error.reason.code;
+  if (error instanceof SetupFieldsError) return 'validation_failed';
   if (error instanceof SetupSaveRaceError) return 'setup_failed';
   if (error instanceof SetupMcpDiscoveryError) return error.code;
   if (error instanceof ManagementError) return error.code;

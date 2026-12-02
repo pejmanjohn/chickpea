@@ -96,9 +96,9 @@ test('each scheme as Chickpea would send it, or why it can\'t yet', () => {
   }), SPEC_URL);
   const by = Object.fromEntries(digest.securitySchemes.map((scheme) => [scheme.name, scheme]));
   assert.deepEqual([by.bearer!.supported, by.bearer!.headerValuePrefix], [true, 'Bearer ']);
-  // Defect caught: a Basic suggestion the setup page saves unencoded, so the key check always fails.
-  assert.deepEqual([by.basic!.supported, by.basic!.headerValuePrefix], [false, 'Basic ']);
-  assert.match(by.basic!.reason, /isn't supported yet through Chickpea's setup page.*basic_username.*username and password pair isn't supported yet/);
+  // The setup page and Slack's form compose Basic from a username and a password, so Basic is suggested.
+  assert.deepEqual([by.basic!.supported, by.basic!.headerName, by.basic!.headerValuePrefix], [true, 'Authorization', 'Basic ']);
+  assert.match(by.basic!.reason, /ask the person for a username and a password or token, and Chickpea encodes them/);
   assert.deepEqual([by.token!.supported, by.token!.headerValuePrefix], [true, 'Token ']);
   assert.equal(by.digest!.supported, false);
   assert.deepEqual([by.header!.supported, by.header!.headerName], [true, 'X-Api-Key']);

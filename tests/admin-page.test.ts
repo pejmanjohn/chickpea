@@ -20008,6 +20008,51 @@ test('custom OAuth callback opens account tool review and keeps creation and edi
   assert.match(harness.app.innerHTML, /data-tool="legacy_reports"/);
 });
 
+test('a custom server\'s picker keeps a granted tool the server no longer lists, until the person unchecks it', async () => {
+  const attached = (toolsListed: Record<string, unknown>) => ({ attached: [{
+    account: { id: 'connection_drift', workspaceId: 'T_DESIGN', ownerKind: 'team', providerId: 'drift', label: 'Drift', revision: 4, lifecycle: 'ready',
+      policy: { kind: 'mcp', authMode: 'none', url: 'https://drift.example.test/mcp', transport: 'streamable-http', headerNames: [],
+        discoveredTools: [{ name: 'drift_alpha', description: 'Alpha.' }, { name: 'drift_delta', description: 'Delta.' }],
+        allowedTools: ['drift_alpha', 'drift_beta'], toolsListed } },
+    binding: { agentId: 'agent_conn', connectionAccountId: 'connection_drift', providerId: 'drift', allowedCapabilities: [], enabled: true },
+  }] });
+  const open = async (toolsListed: Record<string, unknown>) => {
+    const harness = runAdminPageHarness({ agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn', connectionAccounts: attached(toolsListed) });
+    await flushAsync();
+    const { click, change } = harness.listeners;
+    assert.ok(click && change);
+    click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+    await flushAsync();
+    click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-open', 'data-connection-id': 'connection_drift' }) });
+    return { harness, click, change };
+  };
+
+  const { harness, click, change } = await open({ at: 1_800_000_000_000, total: 2 });
+  assert.match(harness.app.innerHTML, /2 of 3 selected/);
+  assert.match(harness.app.innerHTML, /data-tool="drift_beta" checked/);
+  assert.match(harness.app.innerHTML, /drift_beta<\/span><span class="tool-desc">Not listed by the server now</);
+  assert.doesNotMatch(harness.app.innerHTML, /data-tool="drift_delta" checked/);
+  change({ target: checkboxTarget({ 'data-action': 'custom-mcp-tool', 'data-tool': 'drift_delta' }, true) });
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionToolsPuts[0]?.body, {
+    expectedRevision: 4, allowedTools: ['drift_alpha', 'drift_beta', 'drift_delta'],
+  }, 'saving another choice keeps the unlisted grant');
+
+  const unchecked = await open({ at: 1_800_000_000_000, total: 2 });
+  unchecked.change({ target: checkboxTarget({ 'data-action': 'custom-mcp-tool', 'data-tool': 'drift_beta' }, false) });
+  unchecked.click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(unchecked.harness.connectionToolsPuts[0]?.body, { expectedRevision: 4, allowedTools: ['drift_alpha'] });
+
+  for (const toolsListed of [{ at: 1_800_000_000_000, total: 70, more: true }, { at: 1_800_000_000_000, total: 70 }]) {
+    const incomplete = await open(toolsListed);
+    assert.match(incomplete.harness.app.innerHTML, /data-tool="drift_beta" checked/);
+    assert.doesNotMatch(incomplete.harness.app.innerHTML, /Not listed by the server now/,
+      'a listing that stopped early, or kept fewer tools than it counted, may have missed the tool');
+  }
+});
+
 test('BugSnag OAuth review suggests reads, labels writes, and saves without ad-account controls', async () => {
   const harness = runAdminPageHarness({
     agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn',
@@ -20265,6 +20310,49 @@ test("Meta tool review offers the server's budget history view beside the activi
   });
 });
 
+test('a plain Save in Meta tool review drops a granted Budget history whose activity log Meta no longer lists', async () => {
+  const activityLog = 'ads_account_get_activity_logs';
+  const budgetView = 'chickpea_ads_budget_history';
+  const read = { effect: 'read', argumentConstraints: { ad_account_id: ['1234567890'] } };
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    connectionAccounts: { attached: [{
+      ...ownedConnection({
+        id: 'connection_meta', workspaceId: 'T_DESIGN', revision: 6,
+        ownerKind: 'member', providerId: 'meta-ads', label: 'Meta Ads',
+        lifecycle: 'ready', credentialConfigured: true,
+        policy: {
+          kind: 'mcp', url: 'https://mcp.facebook.com/ads', transport: 'streamable-http',
+          authMode: 'oauth', headerNames: [], presetId: 'meta-ads', toolAccessMode: 'review',
+          discoveredTools: [{ name: 'ads_get_ad_entities', description: 'Synthetic provider description.' }],
+          allowedTools: ['ads_get_ad_entities', activityLog, budgetView],
+          toolPolicies: { ads_get_ad_entities: read, [activityLog]: read, [budgetView]: read },
+          toolsListed: { at: 1_800_000_000_000, total: 1 },
+        },
+      }),
+      // Without its source the server offers no view.
+      mcpToolAccess: [{ name: 'ads_get_ad_entities', available: true, effect: 'read' }],
+    }] },
+  });
+  await flushAsync();
+  const { click } = harness.listeners;
+  assert.ok(click);
+  click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': 'agent_conn' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-open', 'data-connection-id': 'connection_meta' }) });
+  assert.match(harness.app.innerHTML, /1 of 1 selected/);
+  assert.doesNotMatch(harness.app.innerHTML, /Budget history|chickpea_ads_budget_history|ads_account_get_activity_logs/);
+  assert.doesNotMatch(harness.app.innerHTML, /Not listed by the server now/,
+    'a reviewed connector keeps no unlisted row, so the view goes with its source like any other unlisted Meta tool');
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionToolsPuts[0]?.body, {
+    expectedRevision: 6, allowedTools: ['ads_get_ad_entities'], approvedAccountIds: ['1234567890'],
+  });
+});
+
 test("an Agent's Meta capability summary names a granted Budget history by its title", async () => {
   const activityLog = 'ads_account_get_activity_logs';
   const budgetView = 'chickpea_ads_budget_history';
@@ -20489,6 +20577,43 @@ test('key entry saves the credential at the account revision and shows a refusal
   ]);
   assert.doesNotMatch(harness.app.innerHTML, /data-action="connection-account-key-(open|save)"/);
   assert.doesNotMatch(harness.app.innerHTML, /Setup required/);
+});
+
+// U6b-2. Defect caught: a Basic connection's key editor with one field, so the person encodes user:pass by hand.
+test('a connection that sends HTTP Basic opens its key editor on a username and a password, and saves both', async () => {
+  const basicPolicy = { ...keyApiPolicy, headerName: 'authorization', headerValuePrefix: 'Basic ' };
+  let attached = [keyConnection('jira', 'pending', basicPolicy)];
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    initialPath: '/admin/agents/agent_conn',
+    initialSearch: '?tab=connections',
+    connectionAccountsFetch: () => Promise.resolve(jsonResponse({ attached })),
+    connectionKeyPutFetch() {
+      attached = [keyConnection('jira', 'ready', basicPolicy)];
+      return Promise.resolve(jsonResponse({ account: (attached[0] as { account: unknown }).account }));
+    },
+  });
+  await flushAsync();
+  const { click, input } = harness.listeners;
+  assert.ok(click && input);
+  click({ target: actionTarget({ 'data-action': 'connection-account-key-open', 'data-connection-id': 'jira' }) });
+  const html = harness.app.innerHTML;
+  assert.match(html, />Username<\/label><input id="connection-account-username" class="input mono" type="text"[^>]*data-action="connection-account-username-input"/);
+  assert.match(html, />Password or token<\/label><input id="connection-account-password" class="input mono" type="password"[^>]*data-action="connection-account-password-input"/);
+  assert.match(html, /If the service takes only a key, enter it as the username and leave the password empty\./);
+  assert.doesNotMatch(html, /data-action="connection-account-key-input"/);
+
+  click({ target: actionTarget({ 'data-action': 'connection-account-key-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionKeyPuts, [], 'nothing is sent without a username');
+  input({ target: inputTarget({ 'data-action': 'connection-account-username-input' }, 'ana@example.com') });
+  input({ target: inputTarget({ 'data-action': 'connection-account-password-input' }, 'token-0123') });
+  click({ target: actionTarget({ 'data-action': 'connection-account-key-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionKeyPuts.map(({ connectionId, body }) => [connectionId, body]), [
+    ['jira', { expectedRevision: 4, username: 'ana@example.com', password: 'token-0123' }],
+  ]);
+  assert.doesNotMatch(harness.app.innerHTML, /data-action="connection-account-key-(open|save)"/);
 });
 
 test('Meta tool save applies its response before refresh and ignores the older in-flight snapshot', async () => {

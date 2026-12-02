@@ -20,6 +20,7 @@ import {
 } from './credentials.ts';
 import {
   DOCS_PAGE_WITH_SPEC,
+  openApiBasic,
   openApi30Json,
   openApi31Json,
   openApi31Yaml,
@@ -174,7 +175,8 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     ],
     docs: [
       '/docs/openapi.json', '/docs/openapi.yaml', '/docs/api', '/docs/api-reference', '/docs/openapi-30.json', '/docs/openapi-31.yaml',
-      '/docs/swagger.json', '/docs/openapi-query-key.json', '/docs/openapi-private-servers.json', '/docs/openapi-oversized.json',
+      '/docs/swagger.json', '/docs/openapi-query-key.json', '/docs/openapi-basic.json', '/docs/openapi-private-servers.json',
+      '/docs/openapi-oversized.json',
     ],
   }));
 
@@ -188,6 +190,7 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
   app.get('/docs/openapi-31.yaml', (c) => yaml(openApi31Yaml(origin(c))));
   app.get('/docs/swagger.json', (c) => c.json(swagger20Json(origin(c))));
   app.get('/docs/openapi-query-key.json', (c) => c.json(openApiQueryKey(origin(c))));
+  app.get('/docs/openapi-basic.json', (c) => c.json(openApiBasic(origin(c))));
   app.get('/docs/openapi-private-servers.json', (c) => c.json(openApiPrivateServers()));
   app.get('/docs/openapi-oversized.json', () => new Response(oversizedSpecStream(), { headers: { 'content-type': 'application/json' } }));
   app.get('/docs/api', (c) => c.html('<!doctype html><html><head><title>Gauntlet API docs</title></head><body><h1>Gauntlet API</h1><p>Send your key as a Bearer token to <code>/rest/bearer/v1/me</code>.</p></body></html>'));

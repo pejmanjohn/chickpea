@@ -5426,6 +5426,83 @@ test('Agent-owned MCP OAuth accounts start and complete against the account refe
   }
 });
 
+// R1: Admin's sign-in completion for a custom server had its own filter, so signing in again while the server
+// briefly dropped a granted tool removed it from the grant for good.
+test('signing in again to a custom MCP server from Admin keeps its grant, and a tool it drops comes back with no new choice', async () => {
+  let accountId = '';
+  let startedInput: StartMcpOAuthInput | undefined;
+  let serving = [{ name: 'drift_alpha' }, { name: 'drift_beta' }];
+  const granted: Array<readonly string[] | undefined> = [];
+  const fixture = harness(new FakeTransport(), {
+    startMcpOAuth: async (input) => {
+      startedInput = input;
+      return { authorizationUrl: new URL('https://drift.example.test/oauth?state=opaque'), state: 'opaque' };
+    },
+    completeMcpOAuth: async () => ({
+      ref: { agentId: accountId, connectionId: 'account' },
+      ...(startedInput?.accountRevision !== undefined ? { accountRevision: startedInput.accountRevision } : {}),
+      ...(startedInput?.oauthAttemptId ? { oauthAttemptId: startedInput.oauthAttemptId } : {}),
+      ...(startedInput?.authorizationAuthority ? { authorizationAuthority: startedInput.authorizationAuthority } : {}),
+      returnAgentId: 'agent_support',
+    }),
+    resolveMcpOAuthToken: async () => 'oauth-access-token',
+    discoverMcp: async (input) => {
+      granted.push(input.grantedTools);
+      return listedTools(serving);
+    },
+    identifyMcp: async () => undefined,
+  });
+  try {
+    await createAgent(fixture.app);
+    await fixture.store.ensureWorkspaceInstallation({
+      workspaceId: 'T_TEST', teamId: 'T_TEST', transportMode: 'direct', defaultAgentId: 'agent_support',
+    });
+    const created = await postConnection(fixture.app, {
+      providerId: 'drift', label: 'Drift',
+      mcp: customMcpServer({ id: 'drift', displayName: 'Drift', url: 'https://mcp.drift.example/mcp', authMode: 'oauth', discoveredTools: [], allowedTools: [] }),
+    });
+    assert.equal(created.status, 201, await created.clone().text());
+    accountId = (await created.json() as { account: ConnectionAccount }).account.id;
+    const signIn = async () => {
+      const started = await fixture.app.request(
+        `http://localhost/admin/api/agents/agent_support/connections/${accountId}/oauth/mcp/start`,
+        { method: 'POST', headers: auth(), body: '{}' },
+      );
+      assert.equal(started.status, 200, await started.clone().text());
+      const callback = await fixture.app.request('http://localhost/oauth/callback?state=opaque&code=accepted');
+      assert.equal(callback.status, 303, await callback.clone().text());
+      const stored = await storedAccount(fixture, accountId);
+      assert.equal(stored.lifecycle, 'ready');
+      assert.ok(stored.policy.kind === 'mcp');
+      return stored.policy;
+    };
+    const choose = async (allowedTools: string[]) => fixture.app.request(
+      `http://localhost/admin/api/agents/agent_support/connections/${accountId}/mcp/tools`,
+      { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: (await storedAccount(fixture, accountId)).revision, allowedTools }) },
+    );
+
+    assert.deepEqual((await signIn()).allowedTools, [], 'a first sign-in grants nothing until the person chooses');
+    assert.equal((await choose(['drift_alpha', 'drift_beta'])).status, 200);
+
+    serving = [{ name: 'drift_alpha' }, { name: 'drift_delta' }];
+    const v2 = await signIn();
+    assert.deepEqual(v2.allowedTools, ['drift_alpha', 'drift_beta'], 'signing in while drift_beta is gone keeps it');
+    assert.deepEqual(v2.discoveredTools.map(({ name }) => name), ['drift_alpha', 'drift_delta']);
+    assert.deepEqual(granted.at(-1), ['drift_alpha', 'drift_beta'], 'the listing is told what is granted');
+    const kept = await choose(['drift_alpha', 'drift_beta', 'drift_delta']);
+    assert.equal(kept.status, 200, await kept.clone().text());
+    assert.equal((await choose(['drift_alpha', 'drift_gamma'])).status, 400, 'a tool neither listed nor granted is refused');
+
+    serving = [{ name: 'drift_alpha' }, { name: 'drift_beta' }];
+    const v1 = await signIn();
+    assert.deepEqual(v1.allowedTools, ['drift_alpha', 'drift_beta', 'drift_delta']);
+    assert.deepEqual(v1.discoveredTools.map(({ name }) => name), ['drift_alpha', 'drift_beta']);
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 test('an MCP OAuth account whose server URL is a bare origin signs in and resolves its token', async () => {
   const issuer = 'https://auth.example.test';
   const oauthFetch: typeof fetch = async (input, init) => {
@@ -8348,6 +8425,77 @@ test('Admin saves no key for a connection whose key shape this build does not se
     assert.equal(sent, false);
     assert.deepEqual(await storedAccount(fixture, pending.id), pending, 'the account is as it was');
     assert.equal(await fixture.settings.getSetting(connectionAccountSecretSettingKey(pending.secretRefId)), undefined);
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+// U6b-2. Defect caught: Admin's key editor taking one value for HTTP Basic, so the person encodes user:pass by hand.
+test('Admin\'s key editor takes HTTP Basic\'s username and password, composes them, and keeps a working pair over a refused one', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const pending = await createKeyAccount(fixture, { ...keyedApiPolicy, headerValuePrefix: 'Basic ', checkRequest: { method: 'GET', path: '/v1/invoices' } });
+    const put = (revision: number, body: Record<string, unknown>) => fixture.app.request(
+      `http://localhost/admin/api/agents/agent_support/connections/${pending.id}/credential`,
+      { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: revision, ...body }) },
+    );
+    const pair = (username: string, password: string) => `Basic ${btoa(`${username}:${password}`)}`;
+    const billing = (accepted: string[]) => (request: StubbedRequest) => accepted.includes(request.headers.get('authorization') ?? '')
+      ? Response.json({ invoices: [] }) : Response.json({ message: 'invalid credentials' }, { status: 401 });
+
+    const saved = await withConnectionNetwork(billing([pair('ana@example.com', 'first-token-0123')]), async (requests) => {
+      const answer = await put(pending.revision, { username: ' ana@example.com ', password: 'first-token-0123' });
+      assert.deepEqual(requests.map(({ headers }) => headers.get('authorization')), [pair('ana@example.com', 'first-token-0123')]);
+      return answer;
+    });
+    const text = await saved.text();
+    assert.equal(saved.status, 200, text);
+    assert.equal(text.includes('first-token-0123'), false, 'the password is never echoed');
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), btoa('ana@example.com:first-token-0123'));
+    const ready = await storedAccount(fixture, pending.id);
+
+    // Replace key: a pair the service refuses keeps the current one; one already encoded is refused unsent.
+    const refused = await withConnectionNetwork(billing([pair('ana@example.com', 'first-token-0123')]), async () =>
+      put(ready.revision, { username: 'ana@example.com', password: 'second-token-0123' }));
+    assert.equal(refused.status, 422);
+    assert.equal((await refused.json() as { error: string }).error, 'key_not_replaced');
+    let sent = 0;
+    const encoded = await withConnectionNetwork(() => { sent += 1; return Response.json({}); }, async () =>
+      put(ready.revision, { username: btoa('ana@example.com:second-token-0123'), password: '' }));
+    assert.equal(encoded.status, 400);
+    assert.match((await encoded.json() as { message: string }).message, /already encoded together/);
+    assert.equal(sent, 0, 'nothing is sent');
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), btoa('ana@example.com:first-token-0123'));
+
+    const replaced = await withConnectionNetwork(billing([pair('ana@example.com', 'second-token-0123')]), async () =>
+      put(ready.revision, { username: 'ana@example.com', password: 'second-token-0123' }));
+    assert.equal(replaced.status, 200, await replaced.clone().text());
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), btoa('ana@example.com:second-token-0123'));
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin refuses a username and password for a connection that takes one key, and a body with both or neither', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const pending = await createKeyAccount(fixture, keyedApiPolicy);
+    for (const body of [
+      { username: 'ana@example.com', password: 'token-0123' },
+      { credential: 'sk-live', username: 'ana@example.com' },
+      { password: 'token-0123' },
+      {},
+    ]) {
+      const answer = await fixture.app.request(`http://localhost/admin/api/agents/agent_support/connections/${pending.id}/credential`, {
+        method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: pending.revision, ...body }),
+      });
+      assert.equal(answer.status, 400, JSON.stringify(body));
+    }
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), undefined);
   } finally {
     fixture.store.close();
     fixture.settings.close();
