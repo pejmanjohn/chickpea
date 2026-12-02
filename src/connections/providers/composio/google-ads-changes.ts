@@ -43,7 +43,8 @@ interface GoogleAdsChangeWindow {
 interface GoogleAdsExaminedChange {
   id: string;
   time: string;
-  event: Record<string, unknown> | undefined;
+  /** The reported event; `other` for a campaign change that moved no budget; `unreadable` for a change in a form the report does not read. */
+  event: Record<string, unknown> | 'other' | 'unreadable';
 }
 
 function utcDate(epochMs: number): string {
@@ -121,13 +122,14 @@ function projectGoogleAdsBudgetChanges(
   }
   const full = rows.length >= window.limit;
   const { page, next } = googleAdsChangePage(examined, window, full);
-  const events = page.flatMap(({ event }) => event ? [event] : []);
+  const events = page.flatMap(({ event }) => typeof event === 'string' ? [] : [event]);
+  const readEvery = unreadable === 0 && examined.every(({ event }) => event !== 'unreadable');
   return {
     customerTimeZone: googleAdsString(customer, 'timeZone') ?? null,
     currencyCode: googleAdsString(customer, 'currencyCode') ?? null,
     events,
     coverage: {
-      complete: !full && !window.lookbackLimited && unreadable === 0,
+      complete: !full && !window.lookbackLimited && readEvery,
       window: { startDate: window.startDate, endDate: window.endDate },
       examined: page.length + unreadable,
       leftOut: page.length - events.length + unreadable,
@@ -164,9 +166,10 @@ function googleAdsBudgetChange(
   change: Record<string, unknown>,
   eventId: string,
   time: string,
-): Record<string, unknown> | undefined {
+): GoogleAdsExaminedChange['event'] {
   const resourceName = googleAdsString(change, 'changeResourceName') ?? '';
-  const changedFields = googleAdsChangedFields(googleAdsField(change, 'changedFields'));
+  const mask = googleAdsField(change, 'changedFields');
+  const changedFields = googleAdsChangedFields(mask);
   const oldResource = googleAdsRecord(change, 'oldResource');
   const newResource = googleAdsRecord(change, 'newResource');
   let budget: Record<string, unknown> | null = null;
@@ -174,7 +177,7 @@ function googleAdsBudgetChange(
   const type = googleAdsString(change, 'changeResourceType');
   if (type === 'CAMPAIGN_BUDGET') {
     const id = /^customers\/\d{1,20}\/campaignBudgets\/(\d{1,20})$/.exec(resourceName)?.[1];
-    if (!id) return undefined;
+    if (!id) return 'unreadable';
     const before = googleAdsRecord(oldResource, 'campaignBudget');
     const after = googleAdsRecord(newResource, 'campaignBudget');
     const shared = googleAdsField(after, 'explicitlyShared') ?? googleAdsField(before, 'explicitlyShared');
@@ -185,9 +188,15 @@ function googleAdsBudgetChange(
       period: googleAdsString(after, 'period') ?? googleAdsString(before, 'period'),
       explicitlyShared: typeof shared === 'boolean' ? shared : undefined,
     });
-  } else if (type === 'CAMPAIGN' && changedFields.includes('campaign_budget')) {
+  } else if (type === 'CAMPAIGN') {
+    if (!changedFields.includes('campaign_budget')) {
+      // A mask that is present but is neither form the report reads may hide a moved budget.
+      return mask === undefined || mask === null || typeof mask === 'string' || Array.isArray(mask)
+        ? 'other'
+        : 'unreadable';
+    }
     const id = /^customers\/\d{1,20}\/campaigns\/(\d{1,20})$/.exec(resourceName)?.[1];
-    if (!id) return undefined;
+    if (!id) return 'unreadable';
     const attributed = googleAdsRecord(row, 'campaign');
     campaign = definedEntries({
       id,
@@ -197,7 +206,8 @@ function googleAdsBudgetChange(
       newBudgetId: googleAdsBudgetId(googleAdsRecord(newResource, 'campaign')),
     });
   } else {
-    return undefined;
+    // The query asks for these two types only, so any other answer is not in the form the report reads.
+    return 'unreadable';
   }
   const email = googleAdsString(change, 'userEmail');
   const client = googleAdsString(change, 'clientType');

@@ -2365,6 +2365,51 @@ test('Google Ads budget changes count a change they cannot read and never call t
   );
 });
 
+test('Google Ads budget changes never call the window complete when a budget or campaign change is in a form they cannot read', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
+  const window = { startDate: '2026-11-20', endDate: '2026-11-30' };
+  const withChange = (row: Record<string, unknown>, change: Record<string, unknown>) =>
+    ({ ...row, changeEvent: { ...(row.changeEvent as object), ...change } });
+  const budgetEdit = CHANGE_HISTORY[1]!;
+  const reassignment = CHANGE_HISTORY[5]!;
+  const cases: Array<[string, Array<Record<string, unknown>>]> = [
+    ['a budget whose resource name carries no ID',
+      [withChange(budgetEdit, { changeResourceName: 'customers/1234567890/campaignBudgets/unknown' }), CHANGE_HISTORY[3]!]],
+    ['a resource type the query never asked for',
+      [withChange(budgetEdit, { changeResourceType: 4 }), CHANGE_HISTORY[3]!]],
+    ['a campaign whose field mask is neither a string nor a list',
+      [CHANGE_HISTORY[3]!, withChange(reassignment, { changedFields: { paths: ['campaign_budget'] } })]],
+    ['a reassigned campaign whose resource name carries no ID',
+      [CHANGE_HISTORY[3]!, withChange(reassignment, { changeResourceName: 'customers/1234567890/campaigns/unknown' })]],
+  ];
+  for (const [label, history] of cases) {
+    const result = await googleAdsChangeProvider(history).read(window);
+    assert.deepEqual(result.events, [CHANGE_EVENTS[3]], label);
+    assert.deepEqual(
+      [result.coverage.complete, result.coverage.examined, result.coverage.leftOut, result.coverage.next],
+      [false, 2, 1, null],
+      label,
+    );
+  }
+
+  // A campaign change that moved no budget is left out too, and the window is still complete.
+  const renamed = await googleAdsChangeProvider([CHANGE_HISTORY[3]!, CHANGE_HISTORY[6]!]).read(window);
+  assert.deepEqual(renamed.events, [CHANGE_EVENTS[3]]);
+  assert.deepEqual([renamed.coverage.complete, renamed.coverage.leftOut], [true, 1]);
+
+  // An unreadable change on a full page is still named in the cursor, so the next page drops it.
+  const paged = googleAdsChangeProvider([
+    withChange(budgetEdit, { changeResourceName: 'customers/1234567890/campaignBudgets/unknown' }),
+    CHANGE_HISTORY[3]!,
+  ]);
+  const first = await paged.read({ ...window, limit: 1 });
+  assert.deepEqual([first.events, first.coverage.complete, first.coverage.leftOut, first.coverage.next],
+    [[], false, 1, 'v1|2026-11-20 09:15:00.000001|1763658900000001~0~1']);
+  const second = await paged.read({ ...window, after: first.coverage.next });
+  assert.deepEqual([second.events, second.coverage.examined, second.coverage.leftOut],
+    [[CHANGE_EVENTS[3]], 1, 0]);
+});
+
 test('Google Ads budget changes refuse malformed cursors, closed windows, and other customers before dispatch', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
   const { queries, read } = googleAdsChangeProvider(CHANGE_HISTORY);
