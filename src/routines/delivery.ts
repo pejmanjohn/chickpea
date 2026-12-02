@@ -51,6 +51,7 @@ import { surfaceMessenger, type UiSurfaceMessenger } from '../slack/ui/host-surf
 import { isDisplaySurface } from '../slack/ui/surface.ts';
 import { definiteContentRejection } from '../slack/agent-view-presentation.ts';
 import type { RoutinePostComponents } from './post-components.ts';
+import type { RoutinePostPlace, RoutineReadBack } from './day-post.ts';
 
 const ROUTINE_SLACK_TIMEOUT_MS = 10_000;
 const DEFINITIVE_DIRECT_THREAD_ERRORS = new Set([
@@ -152,6 +153,7 @@ export async function drainRoutinePauseNotices(
  * failures are never retried; a post whose components Slack refuses for good
  * posts once more as its text alone. Privately completed files for this destination
  * appear through labeled permalinks in the same customized result message.
+ * Undefined when it repeats today's post, so nothing is posted.
  */
 export async function deliverRoutineResult(
   input: {
@@ -170,9 +172,11 @@ export async function deliverRoutineResult(
     fileTransport?: SlackFileTransport;
     /** The run's cards, chart, details, table and buttons, and the store their surfaces are kept in. */
     components?: { value: RoutineResultComponentsV1; state: () => SlackStateStore };
+    beforePost?: () => Promise<void>;
+    readBack?: RoutineReadBack;
   },
   client: WebClient = input.access.client ?? createRoutineSlackClient(requiredRoutineBotToken(input.access)),
-): Promise<RoutineDeliveryReceipt> {
+): Promise<RoutineDeliveryReceipt | undefined> {
   const files = selectDeliverableArtifacts(input.artifacts, {
     workspaceId: input.routine.workspaceId,
     agentId: input.access.config.agentId,
@@ -223,6 +227,7 @@ export async function deliverRoutineResult(
               agent: posted.access.config.agent,
               surfaces,
               messageTs: posted.messageTs,
+              ...(posted.dayThreadTs ? { threadTs: posted.dayThreadTs } : {}),
               messenger: (threadTs) => routineSurfaceMessenger(posted, input.routine.channelId, threadTs),
               answerText: message,
             });
@@ -293,7 +298,7 @@ export async function deliverRoutineFailureNotice(
     sleep?: (delayMs: number) => Promise<void>;
   },
   client: WebClient = input.access.client ?? createRoutineSlackClient(requiredRoutineBotToken(input.access)),
-): Promise<RoutineDeliveryReceipt> {
+): Promise<RoutineDeliveryReceipt | undefined> {
   const direct = input.routine.destination.kind === 'direct_thread';
   const text = [
     `⚠️ **Routine needs attention**`,
@@ -310,8 +315,12 @@ export async function deliverRoutineFailureNotice(
             : 'This routine was disabled because its current channel authority is no longer eligible.']
         : []),
   ].join('\n');
+  const stopped = input.routine.state === 'paused' || input.routine.state === 'disabled';
   return deliverRoutineSlackMessage(
-    { ...input, changeKeyHash: null, approvedOutput: canonicalSlackReplyText(text, 'markdown') },
+    {
+      ...input, changeKeyHash: null, approvedOutput: canonicalSlackReplyText(text, 'markdown'),
+      notice: stopped ? 'stopped' : 'failure',
+    },
     routineNotice(text, input.routine, input.run, input.access),
     client,
   );
@@ -352,6 +361,11 @@ export interface ClaimedRoutineMessageInput {
   textOnly?: RenderedSlackMessage;
   /** Once Slack confirmed the post and its receipt is kept. It must not throw: the post stands. */
   afterDelivered?: (posted: RoutinePosted) => Promise<void>;
+  /** Just before it posts; never when nothing is posted. */
+  beforePost?: () => Promise<void>;
+  /** A notice, not the run's result (day-post.ts). */
+  notice?: 'failure' | 'stopped';
+  readBack?: RoutineReadBack;
   now?: () => number;
   sleep?: (delayMs: number) => Promise<void>;
 }
@@ -363,6 +377,8 @@ export interface RoutinePosted {
   access: RoutineRuntimeAccess;
   /** Slack refused the post's content, so its text alone was posted in its place. */
   textOnly: boolean;
+  /** Today's post this one replied under. */
+  dayThreadTs?: string;
 }
 
 /** The client a routine posts with: its access's own, or one for its bot token. */
@@ -370,54 +386,47 @@ export function routineSlackClient(access: RoutineRuntimeAccess): WebClient {
   return access.client ?? createRoutineSlackClient(requiredRoutineBotToken(access));
 }
 
+/** Another run of the routine is posting for the same report date: try again after it. */
+export class RoutineDeliveryBusyError extends Error {
+  constructor() {
+    super('Another run of this routine is posting for the same report date.');
+    this.name = 'RoutineDeliveryBusyError';
+  }
+}
+
+/** Claimed and placed for its report date (day-post.ts). */
 export async function deliverRoutineSlackMessage(
   input: ClaimedRoutineMessageInput,
   message: string | RenderedSlackMessage,
   client: WebClient,
-): Promise<RoutineDeliveryReceipt> {
-  const now = input.now ?? Date.now;
-  const claimedAt = await claimRoutineDelivery(input.store, input.run.id, now);
-  return postClaimedRoutineMessage(input, message, client, claimedAt);
-}
-
-async function claimRoutineDelivery(
-  store: RoutineStore,
-  occurrenceId: string,
-  now: () => number,
-): Promise<number> {
-  const claimedAt = now();
-  const claimed = await store.claimDelivery({
-    occurrenceId,
-    at: claimedAt,
-    leaseUntil: claimedAt + ROUTINE_LIMITS.deliveryLeaseMs,
-  });
-  if (claimed !== 'claimed') {
-    throw new RoutineRuntimeError(
-      'delivery_unknown',
-      'The routine result already has a delivery attempt that requires inspection.',
-    );
-  }
-  return claimedAt;
+): Promise<RoutineDeliveryReceipt | undefined> {
+  const place = await (await import('./day-post.ts')).claimRoutinePost(input, client);
+  return place && postClaimedRoutineMessage(input, message, client, place);
 }
 
 async function postClaimedRoutineMessage(
   input: ClaimedRoutineMessageInput,
   message: string | RenderedSlackMessage,
   client: WebClient,
-  claimedAt: number,
+  place: RoutinePostPlace,
 ): Promise<RoutineDeliveryReceipt> {
+  const { claimedAt } = place;
   const now = input.now ?? Date.now;
   let content = message;
   let textOnly = input.textOnly;
+  const dayThreads = [...place.dayThreads];
+  const threadTs = () => dayThreads[0] ?? input.routine.destination.threadTs;
   const payloadFor = (access: RoutineRuntimeAccess) => ({
     channel: input.routine.channelId,
-    ...(input.routine.destination.threadTs ? { thread_ts: input.routine.destination.threadTs } : {}),
+    ...(threadTs() ? { thread_ts: threadTs() } : {}),
     ...(typeof content === 'string' ? { text: content } : content),
     ...routinePersona(access),
     unfurl_links: input.unfurlArtifacts === true,
     unfurl_media: input.unfurlArtifacts === true,
+    metadata: place.metadata,
   });
   let payload = payloadFor(input.access);
+  await input.beforePost?.();
   const workAttemptId = await input.workLifecycle?.beforeDelivery({
     method: 'slack_chat_post_message',
     approvedOutput: input.approvedOutput,
@@ -446,6 +455,12 @@ async function postClaimedRoutineMessage(
       response = await poster.chat.postMessage(payload);
       break;
     } catch (error) {
+      // Today's post is gone and nothing was posted: try the next, then the top level.
+      if (dayThreads.length && slackPlatformErrorCode(error) === 'thread_not_found') {
+        dayThreads.shift();
+        payload = payloadFor(postedAs);
+        continue;
+      }
       if (respeak && BOT_NOT_THERE_ERRORS.has(slackPlatformErrorCode(error) ?? '')) {
         const fresh = await respeak().catch(() => undefined);
         respeak = undefined;
@@ -503,11 +518,14 @@ async function postClaimedRoutineMessage(
   try {
     receipt = await recordRoutineDelivered(input, workAttemptId, channelId, messageTs, now);
   } finally {
-    await recordRoutinePost(input.threadRecord, input.routine, input.access.config.agentId, {
+    await recordRoutinePost(input.threadRecord, { workspaceId: input.routine.workspaceId, destination: { threadTs: threadTs() } }, input.access.config.agentId, {
       channelId, messageTs, text: input.approvedOutput, ...input.recordedPost,
     });
   }
-  await input.afterDelivered?.({ messageTs, client: poster, access: postedAs, textOnly: content !== message });
+  await input.afterDelivered?.({
+    messageTs, client: poster, access: postedAs, textOnly: content !== message,
+    ...(dayThreads[0] ? { dayThreadTs: dayThreads[0] } : {}),
+  });
   return receipt;
 }
 
@@ -529,7 +547,7 @@ function routinePersona(access: RoutineRuntimeAccess): { username?: string; icon
  */
 export async function recordRoutinePost(
   record: RoutineThreadRecord | undefined,
-  routine: Pick<RoutineDefinition, 'workspaceId' | 'destination'>,
+  routine: { workspaceId: string; destination: { threadTs?: string | undefined } },
   agentId: string,
   post: SlackPublicDelivery & { channelId: string },
 ): Promise<void> {

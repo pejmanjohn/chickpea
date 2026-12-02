@@ -5,6 +5,7 @@ import type { DisplaySurfaceSpec } from '../slack/ui/surface.ts';
 import type { AuditEvent, AuditEventFilter } from '../audit/types.ts';
 import type { ProviderAuthRoute } from '../config/runtime-model.ts';
 import type { SourceVisibility } from '../work/types.ts';
+import type { RoutineDayPostStore, RoutineDeliveryClaim, RoutineReportDay } from './day-post-types.ts';
 
 export type RoutineState = 'pending_authority' | 'active' | 'paused' | 'disabled' | 'completed';
 type RoutineTriggerKind = 'schedule' | 'once';
@@ -602,6 +603,8 @@ export interface ClaimRoutineDeliveryInput {
   occurrenceId: string;
   at: number;
   leaseUntil: number;
+  /** `busy` while another run of the routine holds a lease within this day. */
+  reportDay?: RoutineReportDay;
 }
 
 export interface RecordRoutineDeliveryInput {
@@ -734,7 +737,7 @@ export interface MarkRoutineScheduleActionReceiptQueuedInput {
   at: number;
 }
 
-export interface RoutineStore {
+export interface RoutineStore extends RoutineDayPostStore {
   reserveScheduleAction(input: ReserveRoutineScheduleActionInput): Promise<RoutineScheduleAction>;
   getScheduleAction(actionId: string): Promise<RoutineScheduleAction | undefined>;
   claimScheduleAction(input: ClaimRoutineScheduleActionInput): Promise<ClaimRoutineScheduleActionResult>;
@@ -787,7 +790,7 @@ export interface RoutineStore {
   recordAgentReceipt(input: RecordRoutineAgentReceiptInput): Promise<RoutineAdmissionAttempt>;
   recordAgentSettlement(input: RecordRoutineAgentSettlementInput): Promise<RoutineRun>;
   transitionRun(input: TransitionRoutineRunInput): Promise<RoutineRun>;
-  claimDelivery(input: ClaimRoutineDeliveryInput): Promise<'claimed' | 'superseded'>;
+  claimDelivery(input: ClaimRoutineDeliveryInput): Promise<RoutineDeliveryClaim>;
   recordDelivery(input: RecordRoutineDeliveryInput): Promise<RoutineRun>;
   getRecoveryDelivery(occurrenceId: string): Promise<RoutineRecoveryDelivery | undefined>;
   listPendingRecoveryDeliveries(limit?: number): Promise<RoutineRecoveryDelivery[]>;
@@ -866,6 +869,7 @@ export type RoutineRpcRequest =
   | { kind: 'record_agent_settlement'; input: RecordRoutineAgentSettlementInput }
   | { kind: 'transition_run'; input: TransitionRoutineRunInput }
   | { kind: 'claim_delivery'; input: ClaimRoutineDeliveryInput }
+  | { kind: 'claim_report_date_delivery'; input: ClaimRoutineDeliveryInput }
   | { kind: 'record_delivery'; input: RecordRoutineDeliveryInput }
   | { kind: 'get_recovery_delivery'; occurrenceId: string }
   | { kind: 'list_pending_recovery_deliveries'; limit: number }
@@ -893,7 +897,7 @@ export type RoutineRpcResponse =
   | { kind: 'admissions'; admissions: RoutineAdmissionAttempt[] }
   | { kind: 'begin'; outcome: 'started' | 'superseded' }
   | { kind: 'agent_dispatch'; envelope: RoutineAgentDispatchEnvelope | null }
-  | { kind: 'delivery_claim'; outcome: 'claimed' | 'superseded' }
+  | { kind: 'delivery_claim'; outcome: 'claimed' | 'superseded' | 'busy' }
   | { kind: 'recovery_delivery'; delivery: RoutineRecoveryDelivery | null }
   | { kind: 'recovery_deliveries'; deliveries: RoutineRecoveryDelivery[] }
   | { kind: 'recovery_delivery_claim'; outcome: 'claimed' | 'superseded' }

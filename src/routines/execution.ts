@@ -85,8 +85,10 @@ import {
   deliverRoutineRecoveryNotice,
   deliverRoutineResult,
   routineDeliveryFailure,
+  RoutineDeliveryBusyError,
   type RoutineThreadRecord,
 } from './delivery.ts';
+import type { RoutineReadBack } from './day-post.ts';
 import {
   CREDITS_EXHAUSTED_TEXT,
   dailyLimitText,
@@ -189,6 +191,7 @@ interface PreparedExecution {
   sandboxUnavailableFallback: boolean;
   productTelemetry?: ProductTelemetryCapture;
   threadRecord: RoutineThreadRecord;
+  dayPost: RoutineReadBack;
   resolveAccess(): Promise<RoutineRuntimeAccess>;
 }
 
@@ -561,12 +564,19 @@ async function prepareExecution(
     settingsStore,
     usageStore,
   ).catch(() => null);
+  const dayPost = await (await import('./day-post.ts')).prepareRoutineDayPost({
+    ...input,
+    ...(input.run.flueAgentEnvelope ? { dispatchedPrompt: executionPrompt(input.run.flueAgentEnvelope) } : {}),
+    now,
+  });
   const prompt = await (dependencies.preparePrompt ?? prepareRoutinePrompt)(
     input.run,
     input.routine,
     access,
     input.env,
     access.client,
+    undefined,
+    dayPost,
   );
   const attemptId = input.admission.attemptId;
   if (!attemptId) throw new Error('Routine attempt identity is unavailable.');
@@ -709,6 +719,7 @@ async function prepareExecution(
     sandboxUnavailableFallback,
     ...(dependencies.productTelemetry ? { productTelemetry: dependencies.productTelemetry } : {}),
     threadRecord: dependencies.threadRecord ?? getConfigStore(input.env),
+    dayPost,
     resolveAccess: () => (dependencies.resolveAccess ?? resolveRoutineRuntimeAccess)(run, input.routine, input.env),
   };
 }
@@ -945,6 +956,8 @@ async function finalizeSettlement(
   if (settlement.outcome === 'completed') {
     prepared.run = await prepared.store.getRun(prepared.run.id) ?? prepared.run;
     let failure: RoutineRuntimeError | undefined;
+    // Today's post already says this: nothing is posted, as for post_on_change.
+    let unchanged = false;
     if (settlement.result.status === 'succeeded') {
       if (prepared.run.deliveryStatus === 'leased') {
         // A concurrent post may still be in flight. Keep its lease intact.
@@ -954,9 +967,8 @@ async function finalizeSettlement(
         });
       }
       if (prepared.run.deliveryStatus === 'none') {
-        await postDeliveryTaskFee(prepared, submissionId);
         try {
-          await deliverRoutineResult({
+          unchanged = await deliverRoutineResult({
             store: prepared.store, run: prepared.run, routine: prepared.routine,
             access: prepared.access, message: settlement.result.message,
             changeKeyHash: settlement.result.changeKeyHash,
@@ -967,14 +979,20 @@ async function finalizeSettlement(
             ...(prepared.workLifecycle ? { workLifecycle: prepared.workLifecycle } : {}),
             threadRecord: prepared.threadRecord,
             respeak: prepared.resolveAccess,
-          }, prepared.access.client);
+            beforePost: () => postDeliveryTaskFee(prepared, submissionId),
+            readBack: prepared.dayPost,
+          }, prepared.access.client) === undefined;
         } catch (error) {
+          // Another run of the report date is posting: post after it.
+          if (error instanceof RoutineDeliveryBusyError) return 'resumable';
           if (!(error instanceof RoutineRuntimeError)) throw error;
           failure = error;
         }
         prepared.run = await prepared.store.getRun(prepared.run.id) ?? prepared.run;
       }
-      if (prepared.run.deliveryStatus === 'delivered') {
+      if (unchanged) {
+        await prepared.workLifecycle?.settleWithoutDelivery({ terminalDisposition: 'no_op' });
+      } else if (prepared.run.deliveryStatus === 'delivered') {
         // The receipt is authoritative even if a later bookkeeping callback failed.
         failure = undefined;
       } else if (!failure) {
@@ -997,10 +1015,11 @@ async function finalizeSettlement(
       );
     }
     const usage = settlement.result.usage;
+    const status = failure ? 'failed' : unchanged ? 'no_op' : settlement.result.status;
     prepared.run = await prepared.store.transitionRun({
       occurrenceId: prepared.run.id,
       from: ['running'],
-      to: failure ? 'failed' : settlement.result.status,
+      to: status,
       at,
       ...(failure ? { failureClass: failure.failureClass, publicError: failure.publicError } : {}),
       model: routineModelLabel(usage.returnedModel, usage.requestedModel),
@@ -1014,9 +1033,9 @@ async function finalizeSettlement(
       usageCompleteness: usage.completeness,
       toolCallCount: settlement.result.toolCallCount,
       changeKeyHash: settlement.result.changeKeyHash,
-      suppressedAsNoOp: settlement.result.suppressedAsNoOp,
+      suppressedAsNoOp: unchanged || settlement.result.suppressedAsNoOp,
     });
-    captureScheduledRun(prepared, failure ? 'failed' : settlement.result.status);
+    captureScheduledRun(prepared, status);
     if (failure) await deliverPauseNoticeBestEffort(prepared);
     else await closePauseNoticeBestEffort(prepared);
     return 'completed';

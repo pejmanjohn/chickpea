@@ -2761,6 +2761,20 @@
             ]
           }
         },
+        "routinesDayPost": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#RoutineDayPostRpcRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#RoutineDayPostRpcResponse"
+            ]
+          }
+        },
         "routinesExecute": {
           "params": [
             {
@@ -6329,7 +6343,8 @@
       "object": {
         "at": "number",
         "leaseUntil": "number",
-        "occurrenceId": "string"
+        "occurrenceId": "string",
+        "reportDay?": "#RoutineReportDay"
       }
     },
     "ClaimRoutineRecoveryDeliveryInput": {
@@ -10085,6 +10100,13 @@
             "string"
           ]
         }
+      }
+    },
+    "ListRoutineReportDateDeliveriesInput": {
+      "object": {
+        "channelId": "string",
+        "day": "#RoutineReportDay",
+        "routineId": "string"
       }
     },
     "ListWorkRunsInput": {
@@ -14604,6 +14626,20 @@
         "proposalId": "string"
       }
     },
+    "ReconcileRoutineDeliveryInput": {
+      "object": {
+        "at": "number",
+        "channelId?": "string",
+        "messageTs?": "string",
+        "occurrenceId": "string",
+        "outcome": {
+          "union": [
+            "\"delivered\"",
+            "\"failed\""
+          ]
+        }
+      }
+    },
     "RecordConnectorUsageInput": {
       "object": {
         "adapterId": "string",
@@ -15058,6 +15094,11 @@
         "now": "number",
         "setupId": "string",
         "setupRevision": "number"
+      }
+    },
+    "ReleaseRoutineDeliveryInput": {
+      "object": {
+        "occurrenceId": "string"
       }
     },
     "ReleaseRunLeaseInput": {
@@ -15726,6 +15767,46 @@
         "\"resume\""
       ]
     },
+    "RoutineDayPostRpcRequest": {
+      "union": [
+        {
+          "object": {
+            "input": "#ListRoutineReportDateDeliveriesInput",
+            "kind": "\"list_report_date_deliveries\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ReconcileRoutineDeliveryInput",
+            "kind": "\"reconcile_delivery\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ReleaseRoutineDeliveryInput",
+            "kind": "\"release_delivery\""
+          }
+        }
+      ]
+    },
+    "RoutineDayPostRpcResponse": {
+      "union": [
+        {
+          "object": {
+            "deliveries": {
+              "array": "#RoutineReportDateDelivery"
+            },
+            "kind": "\"report_date_deliveries\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"run\"",
+            "run": "#RoutineRun"
+          }
+        }
+      ]
+    },
     "RoutineDefinition": {
       "object": {
         "authorityBindingVersion?": "number",
@@ -15967,6 +16048,49 @@
         "\"pending\"",
         "\"unknown\""
       ]
+    },
+    "RoutineReportDateDelivery": {
+      "object": {
+        "changeKeyHash": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "deliveryLeaseUntil": {
+          "union": [
+            "null",
+            "number"
+          ]
+        },
+        "deliveryMessageTs": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "deliveryStatus": {
+          "union": [
+            "\"delivered\"",
+            "\"unknown\""
+          ]
+        },
+        "runId": "string",
+        "scheduledFor": "number",
+        "triggerSource": {
+          "union": [
+            "\"once\"",
+            "\"run_now\"",
+            "\"schedule\""
+          ]
+        }
+      }
+    },
+    "RoutineReportDay": {
+      "object": {
+        "from": "number",
+        "to": "number"
+      }
     },
     "RoutineRequestProvenance": {
       "object": {
@@ -16293,6 +16417,12 @@
         },
         {
           "object": {
+            "input": "#ClaimRoutineDeliveryInput",
+            "kind": "\"claim_report_date_delivery\""
+          }
+        },
+        {
+          "object": {
             "input": "#RecordRoutineDeliveryInput",
             "kind": "\"record_delivery\""
           }
@@ -16565,6 +16695,7 @@
             "kind": "\"delivery_claim\"",
             "outcome": {
               "union": [
+                "\"busy\"",
                 "\"claimed\"",
                 "\"superseded\""
               ]

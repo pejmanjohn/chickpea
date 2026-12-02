@@ -337,6 +337,7 @@ import {
   type RoutineRpcRequest,
   type RoutineRpcResponse,
 } from './routines/types.ts';
+import type { RoutineDayPostRpcRequest, RoutineDayPostRpcResponse } from './routines/day-post-types.ts';
 import {
   createRoutineScheduledHandler,
   runWithGuaranteedFinalizer,
@@ -2233,6 +2234,14 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     request: RoutineRpcRequest,
   ): Promise<StateRpcResult<RoutineRpcResponse>> {
     return this.call((stores) => stores.routines.execute(request));
+  }
+
+  /** Loaded on first use, as stateReadBatch is. */
+  async routinesDayPost(
+    request: RoutineDayPostRpcRequest,
+  ): Promise<StateRpcResult<RoutineDayPostRpcResponse>> {
+    const { executeDayPostRequest } = await import('./routines/day-post-store.ts');
+    return this.call((stores) => executeDayPostRequest(stores.routines, request));
   }
 
   async usageExecute(

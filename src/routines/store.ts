@@ -17,6 +17,14 @@ import {
 } from './ids.ts';
 import { splitInstallationObjectName } from '../config/installation-scope.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
+import type {
+  ListRoutineReportDateDeliveriesInput,
+  ReconcileRoutineDeliveryInput,
+  ReleaseRoutineDeliveryInput,
+  RoutineDeliveryClaim,
+  RoutineReportDateDelivery,
+  RoutineReportDay,
+} from './day-post-types.ts';
 import {
   ROUTINE_SCHEDULE_SIGNAL_ATTRIBUTE_MAX_LENGTH,
   ROUTINE_SPEAKER_SETTING_PREFIX,
@@ -326,7 +334,7 @@ export class RoutineStoreLogic {
   private readonly config: ConfigStoreLogic;
 
   constructor(
-    private readonly db: StateDb,
+    readonly db: StateDb,
     private readonly now: () => number = Date.now,
     /** Records each attempt's Flue instance on a store serving one installation of many. */
     private readonly objects?: InstallationObjectRecorder,
@@ -434,6 +442,7 @@ export class RoutineStoreLogic {
       case 'transition_run':
         return { kind: 'run', run: this.transitionRun(request.input) };
       case 'claim_delivery':
+      case 'claim_report_date_delivery':
         return { kind: 'delivery_claim', outcome: this.claimDelivery(request.input) };
       case 'record_delivery':
         return { kind: 'run', run: this.recordDelivery(request.input) };
@@ -2333,19 +2342,28 @@ export class RoutineStoreLogic {
     });
   }
 
-  claimDelivery(input: ClaimRoutineDeliveryInput): 'claimed' | 'superseded' {
+  /** `busy` while another run of the routine holds a lease within `reportDay`. */
+  claimDelivery(input: ClaimRoutineDeliveryInput): RoutineDeliveryClaim {
     if (
       !isOpaqueRoutineId(input.occurrenceId) ||
       !Number.isSafeInteger(input.at) ||
       !Number.isSafeInteger(input.leaseUntil) ||
       input.leaseUntil <= input.at ||
-      input.leaseUntil > input.at + ROUTINE_LIMITS.deliveryLeaseMs
+      input.leaseUntil > input.at + ROUTINE_LIMITS.deliveryLeaseMs ||
+      (input.reportDay !== undefined && !isReportDay(input.reportDay))
     ) {
       throw routineError('routine_delivery_invalid', 'Routine delivery claim is invalid.');
     }
     return this.db.transaction(() => {
       const run = required(this.getRun(input.occurrenceId), 'Routine occurrence was not found.');
       if (!['running', 'failed'].includes(run.status) || run.deliveryStatus !== 'none') return 'superseded';
+      const day = input.reportDay;
+      if (day && this.db.get(
+        `SELECT 1 AS leased FROM routine_runs
+         WHERE routine_id = ? AND scheduled_for >= ? AND scheduled_for < ? AND id != ?
+           AND delivery_status = 'leased' LIMIT 1`,
+        run.routineId, day.from, day.to, run.id,
+      )) return 'busy';
       this.db.run(
         `UPDATE routine_runs SET delivery_status = 'leased', delivery_lease_until = ?
          WHERE id = ? AND status IN ('running', 'failed') AND delivery_status = 'none'`,
@@ -2384,11 +2402,14 @@ export class RoutineStoreLogic {
           throw routineError('routine_delivery_invalid', 'Routine delivery result is invalid.');
         }
       }
+      // An unknown outcome keeps its lease's end, the window a later run reads Slack back over.
       this.db.run(
-        `UPDATE routine_runs SET delivery_status = ?, delivery_lease_until = NULL,
+        `UPDATE routine_runs SET delivery_status = ?,
+           delivery_lease_until = CASE WHEN ? = 'unknown' THEN delivery_lease_until END,
            delivery_channel_id = ?, delivery_message_ts = ?,
            failure_class = CASE WHEN status = 'running' THEN ? ELSE failure_class END,
            change_key_hash = COALESCE(?, change_key_hash) WHERE id = ?`,
+        input.outcome,
         input.outcome,
         input.channelId ?? null,
         input.messageTs ?? null,
@@ -2415,6 +2436,19 @@ export class RoutineStoreLogic {
       );
       return updated;
     });
+  }
+
+  /** Loaded on first use (day-post-store.ts). */
+  async listReportDateDeliveries(input: ListRoutineReportDateDeliveriesInput): Promise<RoutineReportDateDelivery[]> {
+    return (await import('./day-post-store.ts')).listReportDateDeliveries(this, input);
+  }
+
+  async reconcileDelivery(input: ReconcileRoutineDeliveryInput): Promise<RoutineRun> {
+    return (await import('./day-post-store.ts')).reconcileDelivery(this, input);
+  }
+
+  async releaseDelivery(input: ReleaseRoutineDeliveryInput): Promise<RoutineRun> {
+    return (await import('./day-post-store.ts')).releaseDelivery(this, input);
   }
 
   getRecoveryDelivery(occurrenceId: string): RoutineRecoveryDelivery | undefined {
@@ -3603,7 +3637,7 @@ export class RoutineStoreLogic {
     });
   }
 
-  private appendRunAudit(
+  appendRunAudit(
     eventType: string,
     run: RoutineRun,
     idempotencyKey: string,
@@ -3703,7 +3737,8 @@ export class RoutineStoreLogic {
       );
       return;
     }
-    if (failureClass === 'unknown_external_outcome' || failureClass === 'delivery_unknown') {
+    // A run whose claim was released posted nothing.
+    if (failureClass === 'unknown_external_outcome' || (failureClass === 'delivery_unknown' && run.deliveryStatus !== 'none')) {
       this.pauseRoutineForUnknownOutcome(run, failureClass, at);
       return;
     }
@@ -3954,6 +3989,10 @@ export class SqliteRoutineStore {
     });
     return _conforms as unknown as SqliteRoutineStore;
   }
+}
+
+export function isReportDay(day: RoutineReportDay): boolean {
+  return Number.isSafeInteger(day?.from) && Number.isSafeInteger(day?.to) && day.from < day.to;
 }
 
 function validateConfirmationInput(input: PutRoutineConfirmationInput): void {

@@ -2395,12 +2395,15 @@ test("a click under the app Agent's scheduled post comes in through the app's ow
   const question = routineResultComponents({
     [SLACK_SCHEDULED_SURFACE_DATA_NAME]: [{ kind: 'question', question: { question: 'Escalate the oldest refund?', options: [{ label: 'Escalate' }, { label: 'Wait a day' }] } }],
   })!;
-  const store = { claimDelivery: async () => 'claimed', recordDelivery: async () => run } as unknown as RoutineStore;
+  const store = {
+    claimDelivery: async () => 'claimed', recordDelivery: async () => run, listReportDateDeliveries: async () => [],
+  } as unknown as RoutineStore;
   const before = h.calls.length;
   const posted = await deliverRoutineResult({
     store, run, routine, access, message: 'Refund queue: 14 open.', changeKeyHash: null,
     threadRecord: h.stores.config, components: { value: question, state: () => h.stores.slackState },
   });
+  assert.ok(posted);
   const posts = h.calls.slice(before).filter((call) => call.method === 'chat.postMessage');
   assert.deepEqual(posts.map((call) => [call.token, call.body.get('thread_ts') ?? undefined]), [[AGENT_BOT, undefined], [AGENT_BOT, posted.messageTs]],
     "the app's bot posts the result, then the question in its thread");
