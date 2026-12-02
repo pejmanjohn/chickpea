@@ -417,7 +417,7 @@ import {
 } from '../config/mcp-secrets.ts';
 import { discoverMcpTools, type McpConnectInput, type McpDiscoveryResult } from '../config/mcp-test.ts';
 import { MAX_MCP_OAUTH_SCOPE_LENGTH, MAX_MCP_TOOLS } from '../config/mcp-limits.ts';
-import { sameMcpServerUrl, validateMcpUrl } from '../config/mcp-url.ts';
+import { sameMcpServerUrl, validateMcpUrl, type createMcpGuardedFetch } from '../config/mcp-url.ts';
 import {
   modelEffortChoiceError,
   resolveModelEfforts,
@@ -1055,6 +1055,8 @@ interface AdminRoutesOptions {
   discoverMcp?: ((input: McpConnectInput) => Promise<McpDiscoveryResult>) | undefined;
   /** Test seam; production checks a new API connection's key on the running target. */
   connectionCheck?: ConnectionCheckOptions | undefined;
+  /** Test seam for Refresh tools; production lists a reviewed connector through the SSRF-guarded fetch. */
+  mcpGuardedFetch?: typeof createMcpGuardedFetch | undefined;
   startMcpOAuth?: ((
     input: StartMcpOAuthInput,
     dependencies: McpOAuthDependencies,
@@ -9948,6 +9950,51 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
       if (error instanceof UnknownAgentError) return c.json({ error: 'not_found' }, 404);
       if (error instanceof ConnectionAccountRevisionConflictError) return c.json({ error: 'revision_conflict', message: 'This connection changed. Reload it before saving tool access.' }, 409);
+      return internalError(c, error);
+    }
+  });
+
+  // Refresh tools on a reviewed connector's picker: its tools listed again with its saved sign-in or key, and its
+  // grant kept by its review's rule (management/reviewed-tools.ts). The picker says what that removes before it runs.
+  app.post('/admin/api/agents/:agentId/connections/:connectionAccountId/mcp/refresh', async (c) => {
+    const parsed = v.safeParse(v.object({ expectedRevision: v.pipe(v.number(), v.integer(), v.minValue(1)) }), await readJson(c.req));
+    if (!parsed.success) return invalidRequest(c);
+    try {
+      const agentId = c.req.param('agentId');
+      const { principal, account, binding } = await managedConnectionAccount(c, agentId, c.req.param('connectionAccountId'));
+      if (account.policy.kind !== 'mcp' || !isMcpToolReviewRequired(account.policy) || account.lifecycle !== 'ready' || !binding) {
+        return c.json({ error: 'connection_not_ready' }, 409);
+      }
+      if (account.revision !== parsed.output.expectedRevision) {
+        return c.json({ error: 'revision_conflict', message: 'This connection changed. Reload it before refreshing its tools.' }, 409);
+      }
+      const [{ listManagedMcpTools }, { reviewedToolsPolicy }] = await Promise.all([
+        import('../management/discovery.ts'),
+        import('../management/reviewed-tools.ts'),
+      ]);
+      const { policy, note } = await reviewedToolsPolicy({
+        entry: { account: { ...account, policy: account.policy }, binding },
+        change: { refresh: true },
+        now: Date.now(),
+        list: (grantedTools) => listManagedMcpTools({
+          agentId,
+          connectionId: account.id,
+          grantedTools,
+          actor: { workspaceId: account.workspaceId, actorMembershipId: principal.membershipId },
+          config: store(c),
+          identity: identity(c),
+          settings: settings(c),
+          ...(c.env ? { env: c.env as PlatformEnv } : {}),
+          ...(options.mcpGuardedFetch ? { createGuardedFetch: options.mcpGuardedFetch } : {}),
+        }),
+      });
+      const updated = await store(c).putConnectionAccount({ ...account, policy }, account.revision);
+      return c.json({ account: toConnectionAccountView(updated), ...(note ? { notice: note } : {}) });
+    } catch (error) {
+      if (error instanceof AgentWriteRuleError) return c.json({ error: 'tools_not_refreshed', message: error.message }, 400);
+      if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
+      if (error instanceof UnknownAgentError) return c.json({ error: 'not_found' }, 404);
+      if (error instanceof ConnectionAccountRevisionConflictError) return c.json({ error: 'revision_conflict', message: 'This connection changed. Reload it before refreshing its tools.' }, 409);
       return internalError(c, error);
     }
   });

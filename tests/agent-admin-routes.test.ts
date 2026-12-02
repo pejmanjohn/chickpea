@@ -34,11 +34,15 @@ import {
   type StartMcpOAuthInput,
 } from '../src/config/mcp-oauth.ts';
 import {
+  getConfiguredMcpOAuthClient,
   META_ADS_MCP_SERVER_URL,
   META_ADS_OAUTH_DEFAULT_SCOPE,
   META_ADS_OAUTH_ISSUER,
   META_ADS_OAUTH_MANAGEMENT_SCOPE,
 } from '../src/config/mcp-oauth-clients.ts';
+import { createMcpGuardedFetch } from '../src/config/mcp-url.ts';
+import { compileMetaAdsToolAccess } from '../src/config/meta-ads-policy.ts';
+import { metaDiscoveredTool, metaToolSchema } from './helpers/meta-ads-live-tools.ts';
 import {
   mcpBearerSettingKey,
   mcpHeaderSettingKey,
@@ -163,6 +167,10 @@ function identity(): IdentityStore {
         }
       : undefined,
     getMembershipAccessOverlay: async () => undefined,
+    // The owner's Slack identity, which a listing with a saved sign-in checks is still theirs.
+    resolveSlackIdentity: async (_teamId: string, slackUserId: string) => slackUserId === 'U_OWNER'
+      ? { user: { id: 'user_test_owner' }, membership: { id: 'membership_test_owner' }, binding: { membershipId: 'membership_test_owner' } }
+      : undefined,
     recordAuthAudit: async () => undefined,
   } as unknown as IdentityStore;
 }
@@ -9577,6 +9585,95 @@ test('Meta Ads installation config and account review reject forged grants', asy
     assert.deepEqual(paused?.connectionPauseAccountIds, [id]);
     assert.equal((await request(configPath, 'DELETE', {})).status, 200);
     assert.equal((await (await request(configPath, 'GET')).json() as Record<string, any>).configured, false);
+  } finally { fixture.store.close(); fixture.settings.close(); }
+});
+
+// Defect caught (U7b-4): a reviewed connector's picker could add only what its setup-day listing held.
+test("Admin's Refresh tools lists Meta again with its sign-in and keeps the grant by its review, naming what it removes", async () => {
+  const listed = ['ads_get_ad_entities', 'ads_account_get_activity_logs'];
+  let listings = 0;
+  const mcpGuardedFetch: typeof createMcpGuardedFetch = (options) => createMcpGuardedFetch({
+    ...options, cloudflare: false, resolveAddresses: async () => [{ address: '157.240.0.35', family: 4 }],
+    pinnedFetch: async (request) => {
+      if (request.headers.get('authorization') !== 'Bearer synthetic-meta-token') return new Response('unauthorized', { status: 401 });
+      if (request.method !== 'POST') return new Response(null, { status: 405 });
+      const rpc = await request.json() as { id?: number; method: string; params?: Record<string, any> };
+      if (rpc.id === undefined) return new Response(null, { status: 202 });
+      if (rpc.method === 'initialize') {
+        return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: rpc.params?.protocolVersion,
+          capabilities: { tools: {} }, serverInfo: { name: 'synthetic-meta', version: '1' } } });
+      }
+      listings += 1;
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { tools: listed.map((name) => ({ name, inputSchema: metaToolSchema(name) })) } });
+    },
+  });
+  const fixture = harness(new FakeTransport(), { mcpGuardedFetch });
+  const request = (path: string, method: string, body?: unknown) => fixture.app.request(`http://localhost${path}`, {
+    method, headers: auth(), ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  try {
+    await createAgent(fixture.app);
+    await fixture.store.ensureWorkspaceInstallation({
+      workspaceId: 'T_TEST', teamId: 'T_TEST', transportMode: 'direct', defaultAgentId: 'agent_support',
+    });
+    assert.equal((await request('/admin/api/settings/connectors/meta-ads', 'PUT', { clientId: '123456' })).status, 200);
+    const created = await request('/admin/api/agents/agent_support/connections', 'POST', {
+      workspaceId: 'T_TEST', ownerKind: 'team', providerId: 'meta-ads', label: 'Meta Ads', allowedCapabilities: [],
+      mcp: { id: 'meta-ads', displayName: 'Meta Ads', url: META_ADS_MCP_SERVER_URL,
+        transport: 'streamable-http', authMode: 'oauth', headerNames: [], enabled: true,
+        lifecycleStatus: 'pending', statusText: '', discoveredTools: [], allowedTools: [], presetId: 'meta-ads' },
+    });
+    assert.equal(created.status, 201, await created.clone().text());
+    const id = ((await created.json()) as Record<string, any>).account.id as string;
+    const discoveredTools = ['ads_get_ad_entities', 'ads_get_customconversions'].map((name) => metaDiscoveredTool(name));
+    const granted = compileMetaAdsToolAccess({ discoveredTools, requestedTools: ['ads_get_ad_entities', 'ads_get_customconversions'], approvedAccountIds: ['123'] });
+    const pending = (await fixture.store.listConnectionAccounts('T_TEST')).find((account) => account.id === id)!;
+    if (pending.policy.kind !== 'mcp') throw new Error('expected MCP');
+    const ready = await fixture.store.putConnectionAccount({
+      ...pending, lifecycle: 'ready', policy: { ...pending.policy, discoveredTools, ...granted },
+    }, pending.revision);
+    const client = await getConfiguredMcpOAuthClient(META_ADS_MCP_SERVER_URL, fixture.settings);
+    await fixture.settings.setSetting(mcpOAuthSettingKeys(connectionAccountOAuthRef(id))[2], JSON.stringify({
+      serverUrl: META_ADS_MCP_SERVER_URL, authorizationServerUrl: 'https://auth.example.com',
+      metadata: { issuer: 'https://auth.example.com', authorization_endpoint: 'https://auth.example.com/authorize',
+        token_endpoint: 'https://auth.example.com/token', response_types_supported: ['code'] },
+      resource: META_ADS_MCP_SERVER_URL, clientInformation: { client_id: '123456' },
+      tokens: { access_token: 'synthetic-meta-token', token_type: 'Bearer', expires_in: 3_600 },
+      obtainedAt: Date.now(), configurationGeneration: client?.generation,
+    }));
+    const path = `/admin/api/agents/agent_support/connections/${id}/mcp/refresh`;
+
+    const stale = await request(path, 'POST', { expectedRevision: ready.revision - 1 });
+    assert.equal(stale.status, 409);
+    assert.equal(listings, 0, 'a stale confirmation lists nothing');
+
+    const refreshed = await request(path, 'POST', { expectedRevision: ready.revision });
+    assert.equal(refreshed.status, 200, await refreshed.clone().text());
+    const body = await refreshed.json() as Record<string, any>;
+    assert.equal(body.notice,
+      'Refreshing Meta Ads removed ads_get_customconversions from the tools the Agent may use: Meta Ads doesn\'t list ads_get_customconversions now.');
+    assert.deepEqual(body.account.policy.allowedTools, ['ads_get_ad_entities']);
+    assert.deepEqual(body.account.policy.toolPolicies, { ads_get_ad_entities: granted.toolPolicies.ads_get_ad_entities });
+    assert.deepEqual(body.account.policy.discoveredTools.map(({ name }: { name: string }) => name), listed);
+    assert.equal(listings, 1);
+    const stored = (await fixture.store.listConnectionAccounts('T_TEST')).find((account) => account.id === id)!;
+    assert.equal(stored.lifecycle, 'ready');
+    assert.equal(stored.policy.kind === 'mcp' ? stored.policy.oauthAttemptId : undefined, pending.policy.oauthAttemptId,
+      'the sign-in and its attempt are kept');
+
+    // A custom server has no Refresh tools.
+    const custom = await request('/admin/api/agents/agent_support/connections', 'POST', {
+      workspaceId: 'T_TEST', ownerKind: 'team', providerId: 'drift', label: 'Drift', allowedCapabilities: [],
+      mcp: { id: 'drift', displayName: 'Drift', url: 'https://mcp.drift.example/mcp', transport: 'streamable-http',
+        authMode: 'oauth', headerNames: [], enabled: true, lifecycleStatus: 'pending', statusText: '',
+        discoveredTools: [], allowedTools: [] },
+    });
+    const customId = ((await custom.json()) as Record<string, any>).account.id as string;
+    const customAccount = (await fixture.store.listConnectionAccounts('T_TEST')).find((account) => account.id === customId)!;
+    const refused = await request(`/admin/api/agents/agent_support/connections/${customId}/mcp/refresh`, 'POST', {
+      expectedRevision: customAccount.revision,
+    });
+    assert.equal(refused.status, 409);
   } finally { fixture.store.close(); fixture.settings.close(); }
 });
 
