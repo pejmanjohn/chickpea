@@ -7,7 +7,7 @@
  * ceiling.
  */
 import { isMcpToolReviewRequired } from '../config/mcp-access.ts';
-import { isMetaAdsMcpConnection, metaAdsRuntimeAllowedTools } from '../config/meta-ads-policy.ts';
+import { isMetaAdsMcpConnection, metaAdsOfferedTools, metaAdsRuntimeAllowedTools } from '../config/meta-ads-policy.ts';
 import type { AgentConnectionBinding, ConnectionAccount, ConnectionAccountMcpPolicy } from '../config/types.ts';
 
 /**
@@ -68,10 +68,12 @@ export function toolStatesOf(
   if (policy.kind !== 'mcp') return undefined;
   const ceiling = binding.allowedCapabilities;
   const withinCeiling = (name: string) => ceiling.length === 0 || ceiling.includes(name);
-  const listed = new Set(policy.discoveredTools.map(({ name }) => name));
+  const metaAds = isMetaAdsMcpConnection(policy);
+  // Meta never lists a view: it is offered wherever Meta lists its source.
+  const listed = new Set((metaAds ? metaAdsOfferedTools(policy.discoveredTools) : policy.discoveredTools).map(({ name }) => name));
   const complete = listingComplete(policy);
   const review = isMcpToolReviewRequired(policy);
-  const admitted = isMetaAdsMcpConnection(policy) ? new Set(metaAdsRuntimeAllowedTools(policy)) : undefined;
+  const admitted = metaAds ? new Set(metaAdsRuntimeAllowedTools(policy)) : undefined;
   const ready = account.lifecycle === 'ready' && binding.enabled;
   const states: McpToolStates = { ready, callable: [], blocked: [], offered: [], unavailable: [] };
   for (const name of policy.allowedTools) {

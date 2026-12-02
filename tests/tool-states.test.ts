@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { ConnectionAccount, ConnectionAccountMcpPolicy } from '../src/config/types.ts';
+import { compileMetaAdsToolAccess } from '../src/config/meta-ads-policy.ts';
 import { toolStatesOf } from '../src/connections/tool-states.ts';
+import { metaDiscoveredTool } from './helpers/meta-ads-live-tools.ts';
 
 const named = (...names: string[]) => names.map((name) => ({ name }));
 const listedAt = 1_800_000_000_000;
@@ -94,6 +96,23 @@ test('review mode, by preset or by URL alone, offers nothing through the plugin,
   }), bound)!;
   assert.deepEqual(meta.blocked, [{ name: 'ads_get_ad_accounts', reason: 'incompatible' }], 'no stored account limit: the runtime withholds it');
   assert.deepEqual(meta.callable, []);
+});
+
+// Defect caught: Meta never lists a view, so a granted Budget history read as not listed, though the Agent calls it.
+test('a Meta view is listed wherever Meta lists its source: granted it is callable, ungranted it is chosen in Admin', () => {
+  const view = 'chickpea_ads_budget_history';
+  const discoveredTools = [metaDiscoveredTool('ads_account_get_activity_logs')];
+  const meta = { url: 'https://mcp.facebook.com/ads', discoveredTools, toolsListed: { at: listedAt, total: 1 } };
+  const { toolPolicies } = compileMetaAdsToolAccess({ discoveredTools, requestedTools: [view], approvedAccountIds: ['1234567890'] });
+  const granted = toolStatesOf(account({ ...meta, allowedTools: [view], toolPolicies }), bound)!;
+  assert.deepEqual(granted.callable, [view]);
+  assert.deepEqual(granted.blocked, []);
+  assert.deepEqual(granted.unavailable, [{ name: 'ads_account_get_activity_logs', reason: 'admin_only' }]);
+  const ungranted = toolStatesOf(account({ ...meta, allowedTools: [] }), bound)!;
+  assert.deepEqual(ungranted.unavailable.map(({ name }) => name), ['ads_account_get_activity_logs', view]);
+  // Without its source, the view is not listed.
+  const sourceGone = toolStatesOf(account({ ...meta, discoveredTools: [], toolsListed: { at: listedAt, total: 0 }, allowedTools: [view], toolPolicies }), bound)!;
+  assert.deepEqual(sourceGone.blocked, [{ name: view, reason: 'not_listed' }]);
 });
 
 test('an account that is not an MCP server has no tool states', () => {
