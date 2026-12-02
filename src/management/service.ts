@@ -2784,12 +2784,8 @@ export class WorkspaceManagementService {
     if (setup?.action !== 'api_oauth_custom' || setup.status !== 'completed' || !connectionId || !this.stores.settings) {
       return undefined;
     }
-    const [{ apiOAuthSettingKeys, connectionAccountOAuthRef }, { parseCustomApiOAuthTokens }] = await Promise.all([
-      import('../config/api-oauth.ts'),
-      import('../config/api-oauth-custom.ts'),
-    ]);
-    const raw = await this.stores.settings.getSetting(apiOAuthSettingKeys(connectionAccountOAuthRef(connectionId))[2]);
-    const tokens = raw === undefined ? undefined : parseCustomApiOAuthTokens(raw);
+    const { readCustomApiOAuthTokens } = await import('../config/api-oauth-custom.ts');
+    const tokens = await readCustomApiOAuthTokens(this.stores.settings, connectionId);
     return tokens?.grant === 'authorization_code' && tokens.refreshToken === undefined ? tokens.expiresIn : undefined;
   }
 

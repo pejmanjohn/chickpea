@@ -279,6 +279,13 @@ const TOKEN_RESPONSE_MAX_BYTES = 64 * 1024;
 export const REJECTED_TOKEN_RENEWAL_MS = 60_000;
 const OAUTH_USER_AGENT = `Chickpea/${applicationIdentity.version}`;
 const OAUTH_ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+/** Error codes that say the app's client ID or secret is wrong: RFC 6749's, and GitHub's, which it answers with 200. */
+const CLIENT_REFUSED_ERRORS: ReadonlySet<string> = new Set(['invalid_client', 'incorrect_client_credentials']);
+
+/** Whether a refusal of the app said its secret is wrong, which is what forgets the secret; a bare 401 doesn't. */
+export function secretRefused(error: CustomApiTokenError): boolean {
+  return error.failure === 'client_rejected' && error.evidence.error !== undefined && CLIENT_REFUSED_ERRORS.has(error.evidence.error);
+}
 
 /** How the app's secret reaches the token endpoint: HTTP Basic first (RFC 6749 §2.3.1), or in the form body. */
 export type TokenSecretMethod = 'client_secret_basic' | 'client_secret_post';
@@ -420,7 +427,10 @@ async function tokenRequest(
     throw new CustomApiTokenError('unavailable', { host, status: response.status });
   }
   const answer = jsonRecord(text);
-  if (!response.ok) throw tokenErrorFor(response, answer, host);
+  // Some services, GitHub among them, answer a refusal with 200 and an OAuth error in place of a token.
+  if (!response.ok || (typeof answer?.error === 'string' && answer.access_token === undefined)) {
+    throw tokenErrorFor(response, answer, host);
+  }
   const accessToken = answer?.access_token;
   const tokenType = answer?.token_type;
   if (typeof accessToken !== 'string' || accessToken.length === 0 || accessToken.length > 16_384 ||
@@ -452,9 +462,9 @@ function tokenErrorFor(response: Response, answer: Record<string, unknown> | und
     });
   }
   const error = typeof answer?.error === 'string' && OAUTH_ERROR_CODE.test(answer.error) ? answer.error : undefined;
-  // A 401 that names no OAuth error, such as a gateway's, refuses the app too; only invalid_client says the secret is
-  // wrong, which is what forgets it (refuseApp).
-  if (error === 'invalid_client' || (error === undefined && status === 401)) {
+  // A 401 that names no OAuth error, such as a gateway's, refuses the app too; only an error that says the secret is
+  // wrong forgets it (secretRefused).
+  if ((error !== undefined && CLIENT_REFUSED_ERRORS.has(error)) || (error === undefined && status === 401)) {
     return new CustomApiTokenError('client_rejected', { host, status, ...(error ? { error } : {}) });
   }
   if (error === 'unauthorized_client') return new CustomApiTokenError('grant_refused', { host, status, error });
@@ -500,6 +510,15 @@ export async function readCustomApiOAuthClient(
 ): Promise<CustomApiOAuthClient | undefined> {
   const raw = await settings.getSetting(customOAuthKeys(accountId).client);
   return raw === undefined ? undefined : parseCustomApiOAuthClient(raw);
+}
+
+/** A custom sign-in's stored token bundle, or undefined when there is none this build can read. Never sent anywhere. */
+export async function readCustomApiOAuthTokens(
+  settings: SettingsStore,
+  accountId: string,
+): Promise<CustomApiOAuthTokens | undefined> {
+  const raw = await settings.getSetting(customOAuthKeys(accountId).tokens);
+  return raw === undefined ? undefined : parseCustomApiOAuthTokens(raw);
 }
 
 /** A client record's raw value, as stored: keys in one order, so its binding is the same each time. */
@@ -561,6 +580,8 @@ export interface AuthorizationCodeServer {
   issuer?: string;
   /** The issuer's metadata says every authorization response names it (RFC 9207). */
   issParameterSupported?: true;
+  /** How the issuer's metadata says its token endpoint takes the app's secret, when it says. */
+  tokenAuthMethods?: string[];
 }
 
 /**
@@ -587,6 +608,7 @@ export async function authorizationCodeServer(
     // RFC 9207 compares a response's `iss` with the issuer exactly as its metadata names it.
     issuer: metadata.issuer,
     ...(metadata.issParameterSupported ? { issParameterSupported: true as const } : {}),
+    ...(metadata.tokenAuthMethods ? { tokenAuthMethods: metadata.tokenAuthMethods } : {}),
   };
 }
 
@@ -598,7 +620,9 @@ export async function authorizationCodeServer(
 async function issuerMetadata(
   issuer: string,
   fetchFn: typeof fetch | undefined,
-): Promise<{ issuer: string; tokenEndpoint: string; authorizationEndpoint?: string; issParameterSupported: boolean }> {
+): Promise<{
+  issuer: string; tokenEndpoint: string; authorizationEndpoint?: string; issParameterSupported: boolean; tokenAuthMethods?: string[];
+}> {
   const host = URL.canParse(issuer) ? new URL(issuer).host : undefined;
   const { mcpOAuthSdk } = await import('./mcp-sdk.ts');
   const { guardedOAuthFetch } = await import('./oauth-registered-client.ts');
@@ -622,6 +646,9 @@ async function issuerMetadata(
     ...(authorization?.ok ? { authorizationEndpoint: authorization.url } : {}),
     issParameterSupported: (metadata as { authorization_response_iss_parameter_supported?: unknown })
       .authorization_response_iss_parameter_supported === true,
+    ...(Array.isArray(metadata.token_endpoint_auth_methods_supported)
+      ? { tokenAuthMethods: metadata.token_endpoint_auth_methods_supported.filter((method): method is string => typeof method === 'string') }
+      : {}),
   };
 }
 
@@ -855,7 +882,7 @@ async function mintAndStore<Account extends CustomSignInAccount>(
   } catch (error) {
     if (error instanceof CustomApiTokenError && input.onRenewalRefused &&
         (error.failure === 'client_rejected' || error.failure === 'grant_refused')) {
-      await refuseApp(account, stored, error.failure, error.evidence.error === 'invalid_client', input.onRenewalRefused, dependencies.settings);
+      await refuseApp(account, stored, error.failure, secretRefused(error), input.onRenewalRefused, dependencies.settings);
     }
     throw error;
   }
@@ -931,7 +958,7 @@ async function refreshAndStore<Account extends CustomSignInAccount>(
       throw expired;
     }
     if (input.onRenewalRefused && (error.failure === 'client_rejected' || error.failure === 'grant_refused')) {
-      await refuseApp(account, stored, error.failure, error.evidence.error === 'invalid_client', input.onRenewalRefused, dependencies.settings);
+      await refuseApp(account, stored, error.failure, secretRefused(error), input.onRenewalRefused, dependencies.settings);
     }
     throw error;
   }
@@ -1108,12 +1135,20 @@ export function authorizationCodeClient(input: {
     ...(input.server.issuer !== undefined ? { authorizationServerUrl: input.server.issuer } : {}),
     callbackUrl: input.callbackUrl,
     tokenEndpointHost: new URL(input.server.tokenEndpoint).host,
-    // With a secret, the first token request finds the method (Basic, then the form body) and the record keeps it.
+    // With a secret, the first token request finds the method (Basic, then the form body) and the record keeps it,
+    // unless the issuer's metadata says its token endpoint takes the secret only in the form body.
     clientInformation: {
       client_id: input.clientId,
-      ...(input.clientSecret !== undefined ? { client_secret: input.clientSecret } : { token_endpoint_auth_method: 'none' }),
+      ...(input.clientSecret === undefined ? { token_endpoint_auth_method: 'none' } : {
+        client_secret: input.clientSecret,
+        ...(postOnly(input.server.tokenAuthMethods) ? { token_endpoint_auth_method: 'client_secret_post' } : {}),
+      }),
     },
   };
+}
+
+function postOnly(methods: readonly string[] | undefined): boolean {
+  return methods !== undefined && !methods.includes('client_secret_basic') && methods.includes('client_secret_post');
 }
 
 /** A sign-in's return that can't finish: its state isn't live, its issuer is another, or an edit moved the connection. */

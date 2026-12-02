@@ -50,6 +50,10 @@ interface ServerOptions {
   publicClient?: boolean;
   /** false: a refresh answers without a new refresh token (RFC 6749 §6), so the old one stays good. */
   rotatesRefreshToken?: boolean;
+  /** Refuses a wrong secret as GitHub does: 200 with an OAuth error in place of a token. */
+  refusesWith200?: boolean;
+  /** The issuer's metadata says its token endpoint takes the secret only in the form body, and it answers Basic with invalid_request. */
+  postOnly?: boolean;
 }
 
 /**
@@ -59,9 +63,17 @@ interface ServerOptions {
  * request is in flight.
  */
 function authServer(options: ServerOptions = {}) {
-  const { refresh = true, expiresIn = 3_600, publicClient = false, rotatesRefreshToken = true } = options;
+  const { refresh = true, expiresIn = 3_600, publicClient = false, rotatesRefreshToken = true, refusesWith200 = false, postOnly = false } = options;
   const sent: Array<{ url: string; authorization: string | null; body: URLSearchParams }> = [];
-  const control = { refreshRefused: false, duringRefresh: undefined as undefined | (() => Promise<void>) };
+  const control = {
+    refreshRefused: false,
+    /** A 401 with no body to every token request, as a gateway in front of the endpoint might send. */
+    bare401: false,
+    duringRefresh: undefined as undefined | (() => Promise<void>),
+    duringExchange: undefined as undefined | (() => Promise<void>),
+    /** Where the issuer's metadata says tokens come from, when a test moves it. */
+    metadataTokenEndpoint: `${ISSUER}/token`,
+  };
   let minted = 0;
   const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -69,20 +81,26 @@ function authServer(options: ServerOptions = {}) {
     if (request.method === 'GET') {
       if (url.host !== new URL(ISSUER).host || !url.pathname.startsWith('/.well-known/')) return Response.json({}, { status: 404 });
       return Response.json({
-        issuer: ISSUER, authorization_endpoint: `${ISSUER}/authorize`, token_endpoint: `${ISSUER}/token`,
+        issuer: ISSUER, authorization_endpoint: `${ISSUER}/authorize`, token_endpoint: control.metadataTokenEndpoint,
         response_types_supported: ['code'], code_challenge_methods_supported: ['S256'],
         authorization_response_iss_parameter_supported: true,
+        ...(postOnly ? { token_endpoint_auth_methods_supported: ['client_secret_post'] } : {}),
       });
     }
     const body = new URLSearchParams(await request.text());
     sent.push({ url: request.url, authorization: request.headers.get('authorization'), body });
+    if (control.bare401) return new Response(null, { status: 401 });
+    if (postOnly && request.headers.has('authorization')) return Response.json({ error: 'invalid_request' }, { status: 400 });
     const basic = request.headers.get('authorization')?.replace(/^Basic /, '');
     const [id, secret] = basic ? atob(basic).split(':').map(decodeURIComponent) : [body.get('client_id'), body.get('client_secret')];
     if (id !== CLIENT_ID || (publicClient ? secret !== null && secret !== undefined : secret !== SECRET)) {
-      return Response.json({ error: 'invalid_client' }, { status: 401 });
+      return refusesWith200
+        ? Response.json({ error: 'incorrect_client_credentials', error_description: 'The client_id and/or client_secret passed are incorrect.' })
+        : Response.json({ error: 'invalid_client' }, { status: 401 });
     }
     const grant = body.get('grant_type');
     if (grant === 'authorization_code') {
+      await control.duringExchange?.();
       if (body.get('code') !== CODE || !body.get('code_verifier') || body.get('redirect_uri') !== CALLBACK) {
         return Response.json({ error: 'invalid_grant' }, { status: 400 });
       }
@@ -416,7 +434,7 @@ test('a sign-in with no refresh token says how long it lasts, then turns off as 
   const server = authServer({ refresh: false, expiresIn: 3_600 });
   const { call, account, connectedLedger, turnToken, expireToken } = await harness(t, 'no-refresh', server);
   const { added, setup, location } = await connectedLedger();
-  assert.equal(location, `/setup/${setup.issued.setupOperationId}?lasts=3600`);
+  assert.equal(location, `/setup/${setup.issued.setupOperationId}`, 'the page reads the lifetime from the stored token');
   const notice = 'Signed in. Ledger\'s sign-in lasts about 1 hour, because the service gave Chickpea no way to renew it. To stay signed in, the app usually needs offline access (often the offline_access scope).';
   assert.match((await setup.landing(location)).replaceAll('&#39;', '\''), new RegExp(notice.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   const status = structured(await call('get_setup_status', { setupToken: added.setup.setupToken }));
@@ -436,8 +454,8 @@ test('a sign-in with no refresh token says how long it lasts, then turns off as 
 test('a 401 on a token with no expiry and no refresh token never turns the connection off (R9)', async (t) => {
   const server = authServer({ refresh: false, expiresIn: null });
   const { account, connectedLedger, turnToken, expireToken } = await harness(t, 'r9', server);
-  const { location } = await connectedLedger();
-  assert.doesNotMatch(location, /lasts=/, 'a token with no expiry gets no notice');
+  const { setup, location } = await connectedLedger();
+  assert.doesNotMatch(await setup.landing(`${location}?lasts=60`), /sign-in lasts about/, 'a token with no expiry gets no notice, whatever the URL says');
   // Older than the minute a 401 waits before it renews a token, so the 401 does try to renew it.
   await expireToken(5 * 60_000);
   const token = await turnToken();
@@ -612,4 +630,144 @@ test('a sign-in whose app record was replaced while the person signed in exchang
   assert.equal(refused.response.status, 422);
   assert.deepEqual(server.grants(), [], 'the other app\'s secret never went anywhere');
   assert.equal((await stored()).tokens, undefined);
+});
+
+/** The platform fetch a check runs through: DoH, the authorization server (which reads bodies), and the API. */
+async function withLedgerNetwork<T>(server: ReturnType<typeof authServer>, run: () => Promise<T>): Promise<T> {
+  const previous = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin === 'https://cloudflare-dns.com') {
+      return Response.json({ Status: 0, Answer: url.searchParams.get('type') === 'A' ? [{ type: 1, data: '93.184.216.34' }] : [] });
+    }
+    if (url.host === API_HOST) {
+      const request = new Request(input, init);
+      return ledgerApi({ url: request.url, method: request.method, headers: request.headers });
+    }
+    return server.fetchFn(input, init);
+  }) as typeof fetch;
+  try {
+    return await run();
+  } finally {
+    globalThis.fetch = previous;
+  }
+}
+
+for (const [ending, options, expected] of [
+  ['a refused refresh token', {}, 'refused'],
+  ['an expiry with no refresh token', { refresh: false }, 'not_renewable'],
+] as const) {
+  test(`test_connection reports ${ending} and changes nothing, as check_agent does`, async (t) => {
+    const server = authServer(options);
+    const { f, account, stored, connectedLedger, expireToken, workspaceId } = await harness(t, `check-${expected}`, server);
+    await connectedLedger();
+    await expireToken();
+    server.control.refreshRefused = true;
+    const before = await account();
+    const tokensBefore = (await stored()).tokensRaw;
+    const { testManagedConnection } = await import('../src/management/discovery.ts');
+    const check = await withLedgerNetwork(server, () => testManagedConnection({
+      agentId: AGENT, connectionId: before.id, actor: { workspaceId, actorMembershipId: f.owner.membership.id },
+      failedRenewal: 'report', config: f.config, identity: f.identity, settings: f.settings, connectionCheck: { cloudflare: true },
+    }));
+    assert.equal(check.kind, 'key_rejected', JSON.stringify(check));
+    assert.match('reason' in check ? check.reason?.summary ?? '' : '',
+      expected === 'refused' ? /expired and couldn't be renewed/ : /gave Chickpea no way to renew it/);
+    const after = await account();
+    assert.deepEqual([after.revision, after.lifecycle], [before.revision, 'ready'], 'a check never turns the connection off');
+    assert.equal((await stored()).tokensRaw, tokensBefore, 'and keeps its token');
+  });
+}
+
+test('an edit that lands while the code is exchanged stores no token', async (t) => {
+  const { call, server, f, connectLedger, workspaceId } = await harness(t, 'edit-during-exchange');
+  const { setup } = await connectLedger();
+  const { callback } = await setup.signIn({ clientId: CLIENT_ID, clientSecret: SECRET });
+  server.control.duringExchange = async () => {
+    server.control.duringExchange = undefined;
+    const agent = structured(await call('get_agent', { agentId: AGENT }));
+    const renamed = structured(await call('update_connection', {
+      agentId: AGENT, connectionId: agent.connections[0].connectionId, version: agent.version, idempotencyKey: 'rename-mid-exchange',
+      changes: { name: 'Ledger Books' },
+    }));
+    assert.notEqual(renamed.status, 'failed', JSON.stringify(renamed));
+  };
+  const refused = await setup.returnTo(callback);
+  assert.equal(refused.response.status, 422);
+  assert.deepEqual(server.grants(), ['authorization_code'], 'the exchange ran while the edit landed');
+  const account = (await f.config.listConnectionAccounts(workspaceId)).find(({ label }) => label === 'Ledger Books')!;
+  assert.equal(account.lifecycle, 'pending');
+  const [, , tokensKey] = apiOAuthSettingKeys(connectionAccountOAuthRef(account.id));
+  assert.equal(await f.settings.getSetting(tokensKey!), undefined, 'the token is never stored');
+});
+
+test('the setup router leaves every state but a custom sign-in\'s to Admin\'s handler behind it', async (t) => {
+  const { f } = await harness(t, 'router-order');
+  const { Hono } = await import('hono');
+  const app = new Hono()
+    .route('/', createManagementSetupRoutes({ management: f.management, config: f.config, settings: f.settings, identity: f.identity }))
+    .get('/oauth/api/callback', (c) => c.text('admin handler'));
+  const state = (provider: string) => Buffer.from(JSON.stringify({ a: 'connection_00000000000000000000000000000001', c: 'account', p: provider, n: 'nonce' }))
+    .toString('base64url');
+  const google = await app.request(`http://localhost/oauth/api/callback?state=${state('google')}&code=x`);
+  assert.equal(await google.text(), 'admin handler', 'a Google state goes on to Admin');
+  const custom = await app.request(`http://localhost/oauth/api/callback?state=${state('custom')}&code=x`, { headers: { accept: 'text/html' } });
+  assert.notEqual(await custom.clone().text(), 'admin handler', 'a custom state never reaches Admin');
+  assert.match(await custom.text(), /This sign-in has ended/);
+});
+
+test('a token endpoint that refuses the secret with 200 and an OAuth error, as GitHub does, is a refused app', async (t) => {
+  const { stored, connectLedger } = await harness(t, 'github-style', authServer({ refusesWith200: true }));
+  const { setup } = await connectLedger();
+  const { callback } = await setup.signIn({ clientId: CLIENT_ID, clientSecret: 'synthetic-wrong-secret' });
+  const refused = await setup.returnTo(callback);
+  assert.equal(refused.response.status, 422);
+  assert.equal(errorLine(await refused.response.text()),
+    'The service rejected the OAuth app\'s client ID or secret. Check both where you registered the app, then try again.');
+  const { client, tokens } = await stored();
+  assert.deepEqual([client?.clientInformation.client_id, client?.clientInformation.client_secret, tokens], [CLIENT_ID, undefined, undefined]);
+});
+
+test('a bare 401 from the token endpoint at the return keeps the secret, as a turn does', async (t) => {
+  const { server, stored, connectLedger } = await harness(t, 'bare-401');
+  const { setup } = await connectLedger();
+  const { callback } = await setup.signIn({ clientId: CLIENT_ID, clientSecret: SECRET });
+  server.control.bare401 = true;
+  const refused = await setup.returnTo(callback);
+  assert.equal(refused.response.status, 422);
+  assert.equal((await stored()).client?.clientInformation.client_secret, SECRET, 'a 401 that names no error never forgets the secret');
+  assert.match(await setup.page(), /A secret is saved for this app\. Leave this blank to keep it\./);
+});
+
+test('an issuer whose token endpoint takes the secret only in the form body gets it there first', async (t) => {
+  const server = authServer({ postOnly: true });
+  const { account, connectLedger } = await harness(t, 'post-only', server);
+  const { setup } = await connectLedger({ oauthIssuer: ISSUER });
+  const { callback } = await setup.signIn({ clientId: CLIENT_ID, clientSecret: SECRET }, () => ({ code: CODE, iss: ISSUER }));
+  const done = await setup.returnTo(callback);
+  assert.equal(done.response.status, 303, await done.response.clone().text());
+  assert.deepEqual(server.sent.map(({ authorization, body }) => [authorization, body.get('client_secret')]), [[null, SECRET]],
+    'one exchange, with the secret in the body and no Basic try that would spend the code');
+  assert.equal((await account()).lifecycle, 'ready');
+});
+
+test('issuer metadata that moved since the page loaded shows the page again with the new places, and starts nothing', async (t) => {
+  const { f, owner, server, stored, connectLedger } = await harness(t, 'metadata-moved');
+  const { setup } = await connectLedger({ oauthIssuer: ISSUER });
+  const form = hiddenFields(await setup.page());
+  server.control.metadataTokenEndpoint = 'https://tokens.ledger-elsewhere.example.net/token';
+  const app = createManagementSetupRoutes({
+    management: f.management, config: f.config, settings: f.settings, identity: f.identity,
+    now: () => setup.issued.createdAt, authenticatePrincipal: async () => owner, tokenFetch: server.fetchFn,
+  });
+  const again = await withConnectionNetwork(ledgerApi, async () => app.request(`http://localhost/setup/${setup.issued.setupOperationId}/authorize`, {
+    method: 'POST',
+    headers: { origin: 'http://localhost', cookie: setup.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ ...form, clientId: CLIENT_ID, clientSecret: SECRET }).toString(),
+  }));
+  assert.equal(again.status, 422);
+  const html = await again.text();
+  assert.equal(errorLine(html), 'Where Ledger signs in, or where its secret goes, changed since this page loaded. Check them below, then continue.');
+  assert.match(html, /<dt>Client secret goes to<\/dt><dd>tokens\.ledger-elsewhere\.example\.net\/token<\/dd>/);
+  assert.equal((await stored()).pending, undefined, 'no sign-in started');
 });

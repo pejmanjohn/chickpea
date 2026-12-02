@@ -16,9 +16,7 @@ export async function checkCustomSignIn(
   account: ConnectionAccount,
 ): Promise<ApiConnectionCheck | { kind: 'inconclusive'; detail: string }> {
   const { policy } = account;
-  if (policy.kind !== 'api') {
-    return { kind: 'inconclusive', detail: 'This version of Chickpea can\'t sign in with this connection yet, so nothing was sent.' };
-  }
+  if (policy.kind !== 'api') return { kind: 'inconclusive', detail: 'Only an API connection signs in with its own OAuth server.' };
   if (account.lifecycle !== 'ready') {
     return { kind: 'inconclusive', detail: 'This connection is not ready for this Agent. Finish its setup, then test it again.' };
   }

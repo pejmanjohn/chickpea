@@ -419,7 +419,7 @@ export function createManagementSetupRoutes(
         return c.html(renderSetupClaimPage({ setupId, reusable: false }));
       }
       if (!['claimed', 'failed', 'authorizing'].includes(setup.status)) {
-        return terminalPage(c, setup, dependencies.management);
+        return terminalPage(c, setup, dependencies);
       }
       if (setup.status === 'failed' && setup.failureCode === 'target_changed') return staleLinkPage(c, setup, 410);
       // Cancel on an app's link whose sign-in was already being finished: the link stays as it was.
@@ -446,7 +446,7 @@ export function createManagementSetupRoutes(
       ? principalMatchesSetup(principal, setup) && sessionMatches(setup, session)
       : false;
     if (setup?.status === 'completed' && principalMatchesSetup(principal, setup)) {
-      return terminalPage(c, setup, dependencies.management);
+      return terminalPage(c, setup, dependencies);
     }
     if (setup && principal && !principalMatchesSetup(principal, setup)) {
       return unavailablePage(c);
@@ -455,7 +455,7 @@ export function createManagementSetupRoutes(
       return c.html(renderSetupClaimPage({ setupId, reusable: false }));
     }
     if (!['claimed', 'failed', 'authorizing'].includes(setup.status)) {
-      return terminalPage(c, setup, dependencies.management);
+      return terminalPage(c, setup, dependencies);
     }
     if (setup.status === 'failed' && setup.failureCode === 'target_changed') return staleLinkPage(c, setup, 410);
     if (KEY_FORM_ACTIONS.has(setup.action) && await setupTargetChanged(setup, dependencies)) {
@@ -4270,13 +4270,16 @@ function authorizationCodeFailureText(setup: ManagementSetupRecord): string {
   const code = setup.failureCode;
   const label = setup.target.targetLabel;
   if (code !== undefined && Object.hasOwn(SIGN_IN_FAILURE_TEXT, code)) return SIGN_IN_FAILURE_TEXT[code]!;
-  if (code === 'rate_limited' || code === 'server_error' || code === 'unreachable') {
-    return `${STORED_FAILURE_FINDING[code](label)} ${code === 'rate_limited' ? `Wait ${retryWait(undefined)}, then try again.` : SETUP_FIX[code]}`;
-  }
-  if (code !== undefined && Object.hasOwn(STORED_FAILURE_FINDING, code)) {
-    return `The sign-in didn't give Chickpea a token ${label}'s API accepts. Check the app's access, such as its scopes, where you registered it, then sign in again.`;
-  }
+  if (code !== undefined && Object.hasOwn(STORED_FAILURE_FINDING, code)) return signInCheckFailureText(code as ConnectionReasonCode, label);
   return setupFailedText(setup);
+}
+
+/** What the page says when a sign-in worked and the stored check of its token didn't, as it happens and on reload. */
+function signInCheckFailureText(code: ConnectionReasonCode, label: string, retryAfterSeconds?: number): string {
+  if (code === 'rate_limited' || code === 'server_error' || code === 'unreachable') {
+    return `${STORED_FAILURE_FINDING[code](label)} ${code === 'rate_limited' ? `Wait ${retryWait(retryAfterSeconds)}, then try again.` : SETUP_FIX[code]}`;
+  }
+  return `The sign-in didn't give Chickpea a token ${label}'s API accepts. Check the app's access, such as its scopes, where you registered it, then sign in again.`;
 }
 
 /**
@@ -4301,9 +4304,13 @@ async function startAuthorizationCodeSignIn(
     if (!(error instanceof custom.CustomApiTokenError)) throw error;
     throw new SetupFieldsError(`Chickpea couldn't read where ${label} signs in, so it can't start the sign-in now. Try again in a few minutes.`);
   });
-  // The person signs in, and the secret goes, only where the page showed.
+  // The person signs in, and the secret goes, only where the page showed. Issuer metadata that changed since the page
+  // loaded shows the page again with the new places, which the person checks before continuing.
   if (fields.tokenEndpoint === undefined || !sameUrl(fields.tokenEndpoint, server.tokenEndpoint) ||
       fields.authorizationEndpoint === undefined || !sameUrl(fields.authorizationEndpoint, server.authorizationEndpoint)) {
+    if (policy.oauthServer?.issuer !== undefined) {
+      throw new SetupFieldsError(`Where ${label} signs in, or where its secret goes, changed since this page loaded. Check them below, then continue.`);
+    }
     throw new Error('target_changed');
   }
   const clientId = fields.clientId?.trim() ?? '';
@@ -4438,16 +4445,14 @@ async function completeAuthorizationCodeCallback(
         ...entry.account,
         policy: { ...policy, pendingKey: (await import('./typed-key.ts')).pendingConnectionKey(check.reason, Date.now()) },
       }, entry.account.revision);
-      throw new SetupAppPendingError(check.reason, appFailureText(check.reason, label, 'api', false));
+      throw new SetupAppCheckFailedError(check.reason, false, signInCheckFailureText(check.reason.code, label, check.reason.evidence.retryAfterSeconds));
     }
     await markConnectionAccountReady(dependencies, entry, {
       policy: { ...policy, ...(path === undefined ? {} : { checkRequest: { method: 'GET' as const, path } }) },
     }, setup.origin.kind);
     await finishSetup(c, setup, { connector: label, check: 'ok' }, dependencies, options, at);
     clearSetupCookie(c, setup.setupOperationId);
-    const lasts = completed.tokens.refreshToken === undefined ? completed.tokens.expiresIn : undefined;
-    return c.redirect(`/setup/${encodeURIComponent(setup.setupOperationId)}${
-      lasts === undefined ? '' : `?lasts=${Math.round(lasts)}`}`, 303);
+    return c.redirect(`/setup/${encodeURIComponent(setup.setupOperationId)}`, 303);
   } catch (error) {
     if (error instanceof AuthorizationError) return genericDenied(c);
     if (error instanceof custom.CustomSignInReturnError && error.code === 'invalid_state') {
@@ -4461,8 +4466,11 @@ async function completeAuthorizationCodeCallback(
       text = SIGN_IN_FAILURE_TEXT[failure];
     } else if (error instanceof custom.CustomApiTokenError) {
       if (error.failure === 'client_rejected') {
-        // The app keeps its client ID, so the page asks only for the secret.
-        await custom.forgetCustomApiOAuthClientSecret(dependencies.settings, live.accountId).catch(() => undefined);
+        // The app keeps its client ID, so the page asks only for the secret. A bare 401, such as a gateway's, keeps the
+        // secret too, as a turn does.
+        if (custom.secretRefused(error)) {
+          await custom.forgetCustomApiOAuthClientSecret(dependencies.settings, live.accountId).catch(() => undefined);
+        }
         failure = 'oauth_client_rejected';
         text = SIGN_IN_FAILURE_TEXT.oauth_client_rejected;
       } else {
@@ -4494,8 +4502,9 @@ function checkScopeOf(policy: ConnectionAccountApiPolicy): ApiConnectionScope {
 async function terminalPage(
   c: Context,
   setup: ManagementSetupRecord,
-  management: ManagementStore,
+  dependencies: Pick<SetupDependencies, 'management' | 'settings'>,
 ): Promise<Response> {
+  const { management } = dependencies;
   if (setup.action === 'managed_connection') {
     return managedUnavailablePage(c, setup);
   }
@@ -4506,11 +4515,11 @@ async function terminalPage(
     const next = agent
       ? `${escapeHtml(agent)} is ${unchecked ? 'trying' : 'testing'} it in Slack now.`
       : unchecked ? 'Your Agent will use it on its next request.' : 'Chickpea checked it, and it works.';
-    // A custom sign-in the service gave no way to renew says how long it lasts (completeAuthorizationCodeCallback).
-    const lasts = setup.action === 'api_oauth_custom' ? Number(c.req.query('lasts')) : Number.NaN;
-    const lastsNotice = Number.isSafeInteger(lasts) && lasts > 0
-      ? `<p class="warning">${escapeHtml(signInLastsText(setup.target.targetLabel, lasts))}</p>`
-      : '';
+    // A custom sign-in the service gave no way to renew says how long it lasts, as get_setup_status does.
+    const lasts = await customSignInLastsSeconds(setup, dependencies.settings);
+    const lastsNotice = lasts === undefined
+      ? ''
+      : `<p class="warning">${escapeHtml(signInLastsText(setup.target.targetLabel, lasts))}</p>`;
     return c.html(renderSetupPanelPage({
       title: 'Setup complete',
       surface: 'setup-complete',
@@ -4520,6 +4529,18 @@ async function terminalPage(
     }));
   }
   return unavailablePage(c);
+}
+
+/**
+ * How long the sign-in a finished custom setup made lasts, in seconds, when
+ * the service gave it no refresh token; read from the stored token, never
+ * the request. Undefined for any other setup.
+ */
+async function customSignInLastsSeconds(setup: ManagementSetupRecord, settings: SettingsStore): Promise<number | undefined> {
+  if (setup.action !== 'api_oauth_custom' || !setup.target.connectionId) return undefined;
+  const { readCustomApiOAuthTokens } = await import('../config/api-oauth-custom.ts');
+  const tokens = await readCustomApiOAuthTokens(settings, setup.target.connectionId).catch(() => undefined);
+  return tokens?.grant === 'authorization_code' && tokens.refreshToken === undefined ? tokens.expiresIn : undefined;
 }
 
 /**

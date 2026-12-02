@@ -506,7 +506,7 @@ export function customTokenFailureReason(
         code: 'key_rejected',
         summary: `The service refused ${label}'s OAuth app.`,
         evidence: kept,
-        nextStep: `The token endpoint answered ${error === 'invalid_client' ? 'invalid_client' : `HTTP ${status ?? 401} without saying why`}: the client ID or secret is most likely wrong. Ask the person to check both where they registered the app and enter them again on the setup page; never ask for the secret in chat.`,
+        nextStep: `The token endpoint answered ${error ?? `HTTP ${status ?? 401} without saying why`}: the client ID or secret is most likely wrong. Ask the person to check both where they registered the app and enter them again on the setup page; never ask for the secret in chat.`,
       };
     case 'grant_refused':
       return {
