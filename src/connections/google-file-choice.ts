@@ -1,5 +1,9 @@
 import type { ConfigStore } from '../config/store.ts';
-import type { AgentConnectionBinding, AgentConnectionBindingInput } from '../config/types.ts';
+import {
+  resourceConstraintsUnreadable,
+  type AgentConnectionBinding,
+  type AgentConnectionBindingInput,
+} from '../config/types.ts';
 import {
   GOOGLE_FILES_KEY,
   GOOGLE_FILE_ID_PATTERN,
@@ -129,10 +133,7 @@ export async function updateGoogleFileChoice(
   for (let attempt = 1; ; attempt += 1) {
     const binding = await config.getAgentConnectionBindingForAccount(connectionAccountId);
     if (!binding) throw new GoogleFileChoiceError('changed');
-    // A stored map that could not be read must not be saved back as if it were a choice.
-    if (binding.resourceConstraints && 'unreadable' in binding.resourceConstraints) {
-      throw new GoogleFileChoiceError('unreadable');
-    }
+    if (resourceConstraintsUnreadable(binding)) throw new GoogleFileChoiceError('unreadable');
     const current = readGoogleFileChoice(binding);
     const next = applyGoogleFileChange(current, change);
     if (next === current) return current;

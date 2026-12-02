@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
@@ -936,6 +940,67 @@ test('replacing a catalog connection in place keeps its guide', async () => {
       ...policy, discoveredTools: [{ name: 'replacement_tool' }], allowedTools: ['replacement_tool'],
       guide: 'Refunds need the refunds tool.',
     });
+  } finally {
+    config.close();
+    settings.close();
+  }
+});
+
+test('replacing a catalog connection refuses a binding whose stored limits cannot be read, and writes nothing', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const directory = mkdtempSync(join(tmpdir(), 'chickpea-unreadable-replace-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, 'state.sqlite');
+  const config = new SqliteConfigStore(databasePath, agentRoutineDeletion, { agents: [] });
+  const settings = new SqliteSettingsStore(':memory:');
+  try {
+    await config.createAgent({
+      id: 'agent_billing', name: 'Billing Guide', creatorMembershipId: 'membership_owner',
+      editPolicy: 'all_workspace_members', lifecycle: 'active', configurationGeneration: 1,
+      instructions: 'Help the team manage billing.', enabled: true,
+      skills: [], mcpServers: [], apiConnections: [], repositories: [],
+    });
+    const policy = {
+      kind: 'mcp' as const, url: 'https://mcp.stripe.com/', transport: 'streamable-http' as const,
+      authMode: 'bearer' as const, headerNames: [], discoveredTools: [{ name: 'original_tool' }],
+      allowedTools: ['original_tool'], presetId: 'stripe',
+    };
+    const { account } = await config.createAgentOwnedConnection({
+      account: {
+        id: 'connection_stripe', workspaceId: 'T_REPLACE', ownerKind: 'team',
+        createdByMembershipId: 'membership_owner', providerId: 'stripe', label: 'Stripe', policy,
+        secretRefId: 'secret_stripe', lifecycle: 'ready',
+      },
+      binding: {
+        agentId: 'agent_billing', connectionAccountId: 'connection_stripe', providerId: 'stripe',
+        allowedCapabilities: ['original_tool'], enabled: true,
+      },
+    });
+    const stored = '{"futureLimit":["Not A Handle"]}';
+    const sql = <T>(run: (database: DatabaseSync) => T): T => {
+      const database = new DatabaseSync(databasePath);
+      try {
+        return run(database);
+      } finally {
+        database.close();
+      }
+    };
+    sql((database) => database.prepare('UPDATE config_agent_connection_bindings SET resource_constraints_json = ?').run(stored));
+    const binding = (await config.getAgentConnectionBindingForAccount(account.id))!;
+    await assert.rejects(replaceCatalogConnection({
+      config, settings, account, binding,
+      prepared: {
+        policy: { ...policy, discoveredTools: [{ name: 'replacement_tool' }], allowedTools: ['replacement_tool'] },
+        credential: 'replacement-token',
+        allowedCapabilities: ['replacement_tool'],
+      },
+    }));
+    assert.equal(sql((database) => database.prepare(
+      'SELECT resource_constraints_json AS stored FROM config_agent_connection_bindings',
+    ).get()?.stored), stored);
+    assert.deepEqual((await config.getAgentConnectionBindingForAccount(account.id))?.allowedCapabilities, ['original_tool']);
+    assert.equal((await config.listConnectionAccounts('T_REPLACE'))[0]?.revision, account.revision);
+    assert.equal(await settings.getSetting(connectionAccountSecretSettingKey(account.secretRefId)), undefined);
   } finally {
     config.close();
     settings.close();

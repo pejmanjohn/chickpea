@@ -45,7 +45,7 @@ import type {
   ManagedSignIn,
   McpConnectionIdentity,
 } from '../config/types.ts';
-import { MAX_MANAGED_RESOURCE_SELECTIONS_PER_KEY } from '../config/types.ts';
+import { MAX_MANAGED_RESOURCE_SELECTIONS_PER_KEY, resourceConstraintsUnreadable } from '../config/types.ts';
 import type { ConnectionAccountView } from './types.ts';
 import { isReachKey } from './agent-reach.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
@@ -1507,12 +1507,14 @@ export class ConnectionAccountService {
     if (chosen.some((capability) => !offered.has(capability))) {
       throw new ManagedCapabilityChoiceError('not_allowed');
     }
+    if (resourceConstraintsUnreadable(binding)) throw new ManagedCapabilityChoiceError('unavailable');
     // As setAgentPages does, the account revision orders this choice against a
     // reconnect or resource change, and the binding is written only as it was read.
     // A file the Agent creates moves the binding too, so a lost write reads it again.
     const updatedAccount = await this.dependencies.config.putConnectionAccount(account, input.expectedRevision);
     let current: AgentConnectionBinding | undefined = binding;
     for (let attempt = 1; current?.agentId === binding.agentId && current.enabled && attempt <= 3; attempt += 1) {
+      if (resourceConstraintsUnreadable(current)) throw new ManagedCapabilityChoiceError('unavailable');
       const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(current, {
         ...current,
         allowedCapabilities: chosen,
@@ -1556,8 +1558,7 @@ export class ConnectionAccountService {
     }
     const current = await this.dependencies.config.getAgentConnectionBindingForAccount(account.id);
     if (!current || current.agentId !== binding.agentId) throw new AuthorizationError();
-    // A stored map that could not be read must not be saved back as if it were a choice.
-    if (current.resourceConstraints && 'unreadable' in current.resourceConstraints) {
+    if (resourceConstraintsUnreadable(current)) {
       throw new ManagedResourceSelectionError('invalid', 'Notion page choice is invalid');
     }
     const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(current, {

@@ -129,6 +129,7 @@ import {
 import type { ConfigStore } from '../config/store.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import {
+  resourceConstraintsUnreadable,
   type AgentConnectionBinding,
   type ConnectionAccount,
   type ConnectionAccountPolicy,
@@ -2308,6 +2309,7 @@ export async function replaceCatalogConnection(input: {
   prepared: Awaited<ReturnType<typeof prepareCatalogConnection>>;
 }): Promise<ConnectionAccount> {
   const { account, binding, prepared } = input;
+  if (resourceConstraintsUnreadable(binding)) throw new Error('Connection binding resource constraints are unreadable');
   const previousAccount = account;
   const previousBinding = binding;
   const credentialKey = connectionAccountSecretSettingKey(account.secretRefId);

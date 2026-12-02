@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
 import type { AuthPrincipal } from '../src/auth/types.ts';
@@ -16,7 +20,7 @@ import {
 } from '../src/connections/managed.ts';
 import type { NotionId } from '../src/connections/notion-pages.ts';
 import { ComposioManagedConnectionProvider } from '../src/connections/providers/composio.ts';
-import { ConnectionAccountService } from '../src/connections/store.ts';
+import { ConnectionAccountService, ManagedCapabilityChoiceError } from '../src/connections/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 
 const SHEET = 'application/vnd.google-apps.spreadsheet';
@@ -88,8 +92,8 @@ test('a Google choice that changes during a request lets growth through and deni
   await assert.rejects(invoke(), ManagedAuthorityDeniedError);
 });
 
-async function sheetsAgent(resourceConstraints?: Record<string, string[]>) {
-  const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+async function sheetsAgent(resourceConstraints?: Record<string, string[]>, databasePath = ':memory:') {
+  const config = new SqliteConfigStore(databasePath, agentRoutineDeletion, { agents: [] });
   await config.createAgent({
     id: 'agent', name: 'Sheets', instructions: 'Use Sheets.', enabled: true,
     creatorMembershipId: 'm', editPolicy: 'creator_and_admins',
@@ -289,6 +293,40 @@ test('signing in again or choosing tools keeps the files, even when the Agent cr
   assert.deepEqual(binding.allowedCapabilities, ['sheets.values.get']);
   const choice = readGoogleFileChoice(binding);
   assert.deepEqual(choice.mode === 'only' && [...choice.files.keys()], [BUDGET, CREATED]);
+  settings.close();
+  config.close();
+});
+
+test('choosing tools refuses a binding whose stored files cannot be read, and leaves them as stored', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const directory = mkdtempSync(join(tmpdir(), 'chickpea-unreadable-choice-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, 'state.sqlite');
+  const config = await sheetsAgent({ googleFiles: [googleFileEntry(BUDGET)] }, databasePath);
+  await config.ensureWorkspaceInstallation({ workspaceId: 'T', transportMode: 'direct', defaultAgentId: 'agent' });
+  const settings = new SqliteSettingsStore(':memory:');
+  const stored = JSON.stringify({ googleFiles: [BUDGET] });
+  const sql = <T>(run: (database: DatabaseSync) => T): T => {
+    const database = new DatabaseSync(databasePath);
+    try {
+      return run(database);
+    } finally {
+      database.close();
+    }
+  };
+  sql((database) => database.prepare('UPDATE config_agent_connection_bindings SET resource_constraints_json = ?').run(stored));
+  const service = new ConnectionAccountService({
+    config, settings, managedProviders: createManagedConnectionProviderRegistry([]),
+  });
+  const account = (await config.listConnectionAccounts('T'))[0]!;
+  await assert.rejects(service.setManagedCapabilities({
+    principal: principal(), agentId: 'agent', connectionAccountId: 'a', expectedRevision: account.revision,
+    allowedCapabilities: ['sheets.values.get'],
+  }), (error) => error instanceof ManagedCapabilityChoiceError && error.code === 'unavailable');
+  assert.equal(sql((database) => database.prepare(
+    'SELECT resource_constraints_json AS stored FROM config_agent_connection_bindings',
+  ).get()?.stored), stored);
+  assert.equal((await config.listConnectionAccounts('T'))[0]?.revision, account.revision);
   settings.close();
   config.close();
 });

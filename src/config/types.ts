@@ -977,6 +977,15 @@ export type ManagedAccountResourceConstraints = Record<
 
 export type ManagedBindingResourceConstraints = Record<string, string[]>;
 
+/**
+ * Whether the store could not read a binding's constraints, which it then
+ * reads as `{ unreadable: [] }`. A writer refuses such a binding: saving it
+ * back would erase the stored map.
+ */
+export function resourceConstraintsUnreadable(binding: Pick<AgentConnectionBinding, 'resourceConstraints'>): boolean {
+  return binding.resourceConstraints !== undefined && 'unreadable' in binding.resourceConstraints;
+}
+
 /** Durable upper bound shared by account ceilings, Agent bindings, and Admin discovery. */
 export const MAX_MANAGED_RESOURCE_SELECTIONS_PER_KEY = 256;
 
