@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { projectMcpPolicyInstructions } from '../src/config/mcp-policy-instructions.ts';
+import {
+  META_ADS_BUDGET_EDIT_INSTRUCTION,
+  metaAdsBudgetEditInstruction,
+  projectMcpPolicyInstructions,
+} from '../src/config/mcp-policy-instructions.ts';
 import {
   META_ADS_ACCOUNT_HELPER,
   META_ADS_APPROVED_ACCOUNT_SCOPE,
@@ -59,4 +63,26 @@ test('accountless audience writes describe ownership scope without inventing pro
   assert.deepEqual(projection.metaWriteScopes, [
     { connection: 'meta', tool: 'ads_delete_custom_audience', approvedAccountIds: ['act_123'] },
   ]);
+});
+
+test('the budget steps reach the model only when a Meta Ads connection may write with ads_update_entity', () => {
+  const meta = (writeTools?: string[]) => connection({
+    id: 'meta', url: 'https://mcp.facebook.com/ads', presetId: 'meta-ads',
+    allowedTools: ['ads_get_ad_entities', ...(writeTools ?? [])], ...(writeTools ? { writeTools } : {}),
+  });
+  assert.equal(metaAdsBudgetEditInstruction([meta(['ads_update_entity'])]), META_ADS_BUDGET_EDIT_INSTRUCTION);
+  assert.equal(metaAdsBudgetEditInstruction([connection({}), meta(['ads_activate_entity', 'ads_update_entity'])]),
+    META_ADS_BUDGET_EDIT_INSTRUCTION);
+  for (const [label, connections] of [
+    ['reads only', [meta()]],
+    ['activation only', [meta(['ads_activate_entity'])]],
+    ['no connection', []],
+    // A custom server whose tool shares Meta's name is not Meta Ads.
+    ['a custom server', [connection({ allowedTools: ['ads_update_entity'], writeTools: ['ads_update_entity'] })]],
+  ] as const) {
+    assert.equal(metaAdsBudgetEditInstruction(connections), undefined, label);
+  }
+  // The approval rule and the publish selector the runtime enforces.
+  assert.match(META_ADS_BUDGET_EDIT_INSTRUCTION, /A recommendation, including one in a scheduled report, authorizes neither/);
+  assert.match(META_ADS_BUDGET_EDIT_INSTRUCTION, /entity_id and object_ids set to that one campaign, and no publish_as_active/);
 });

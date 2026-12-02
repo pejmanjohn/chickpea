@@ -77,6 +77,7 @@ import {
 } from '../config/profile-mcp.ts';
 import { withMcpFailureCause } from '../config/mcp-unavailable.ts';
 import {
+  metaAdsBudgetEditInstruction,
   projectMcpPolicyInstructions,
 } from '../config/mcp-policy-instructions.ts';
 import { isMetaAdsMcpConnection } from '../config/meta-ads-policy.ts';
@@ -1482,6 +1483,8 @@ export function useRuntimePlanAgent(
   if (plan.mcpConnections.some((connection) => isMetaAdsMcpConnection(connection) && connection.writeTools?.length)) {
     useInstruction('Selected Meta Ads write tools can change ads and audiences. Use them only for changes the user requested. Before activating ads or increasing spend, establish the exact ad account, entities, and budget the user authorized; ask for missing authorization. Campaign, ad set, and ad creation leave them paused. Activation starts spending; do not activate merely because creation succeeded. For ads_update_entity, include only fields the user requested and preserve the existing status during budget, name, targeting, or other ordinary edits. Never pause an entity to stage another edit. If the user explicitly requests a pause, make it a separate status-only update. After a successful entity write, read back both the requested values and status before reporting success. If the status changed unexpectedly, report it and do not automatically reactivate. Do not retry an uncertain write blindly: first read back whether it already happened.');
   }
+  const budgetEditInstruction = metaAdsBudgetEditInstruction(plan.mcpConnections);
+  if (budgetEditInstruction) useInstruction(budgetEditInstruction);
   for (const connection of resolveRuntimePlanMcpConnections(
     plan.agentId,
     plan.mcpConnections,
