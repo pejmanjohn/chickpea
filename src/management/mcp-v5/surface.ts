@@ -122,6 +122,8 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'mcp_protocol_too_new',
   // U7c: reconnect_service's scopes for a sign-in a tool call was refused for.
   'addScopes',
+  // U6b-2: connect_service's and update_connection's HTTP Basic, which get_agent and inspect_connection name too.
+  'keyFormat',
 ];
 
 /** The first next-only name `text` mentions, if any. */

@@ -3,6 +3,7 @@ import {
   type ConnectionScopedFetch,
   type ResolvedApiConnection,
 } from '../config/egress.ts';
+import { basicHeaderSecrets } from './key-sending.ts';
 
 /** What the model may know about a connection: never its credential. */
 export interface ConnectionDeclaration {
@@ -86,9 +87,13 @@ export function buildConnectionAccess(
   };
 }
 
-/** Each credential value and its tail after a scheme prefix such as `Bearer `. */
+/** Each credential value, its tail after a scheme prefix such as `Bearer `, and the secret half of Basic credentials. */
 function connectionSecrets(connectors: readonly ResolvedApiConnection[]): string[] {
-  return connectors.flatMap(({ headerValue }) => [headerValue, headerValue.replace(/^\S+\s+/, '')]);
+  return connectors.flatMap(({ headerName, headerValue }) => [
+    headerValue,
+    headerValue.replace(/^\S+\s+/, ''),
+    ...basicHeaderSecrets(headerName, headerValue),
+  ]);
 }
 
 function unique(values: string[]): string[] {

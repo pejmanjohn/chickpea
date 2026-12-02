@@ -20410,6 +20410,43 @@ test('key entry saves the credential at the account revision and shows a refusal
   assert.doesNotMatch(harness.app.innerHTML, /Setup required/);
 });
 
+// U6b-2. Defect caught: a Basic connection's key editor with one field, so the person encodes user:pass by hand.
+test('a connection that sends HTTP Basic opens its key editor on a username and a password, and saves both', async () => {
+  const basicPolicy = { ...keyApiPolicy, headerName: 'authorization', headerValuePrefix: 'Basic ' };
+  let attached = [keyConnection('jira', 'pending', basicPolicy)];
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    initialPath: '/admin/agents/agent_conn',
+    initialSearch: '?tab=connections',
+    connectionAccountsFetch: () => Promise.resolve(jsonResponse({ attached })),
+    connectionKeyPutFetch() {
+      attached = [keyConnection('jira', 'ready', basicPolicy)];
+      return Promise.resolve(jsonResponse({ account: (attached[0] as { account: unknown }).account }));
+    },
+  });
+  await flushAsync();
+  const { click, input } = harness.listeners;
+  assert.ok(click && input);
+  click({ target: actionTarget({ 'data-action': 'connection-account-key-open', 'data-connection-id': 'jira' }) });
+  const html = harness.app.innerHTML;
+  assert.match(html, />Username<\/label><input id="connection-account-username" class="input mono" type="text"[^>]*data-action="connection-account-username-input"/);
+  assert.match(html, />Password or token<\/label><input id="connection-account-password" class="input mono" type="password"[^>]*data-action="connection-account-password-input"/);
+  assert.match(html, /If the service takes only a key, enter it as the username and leave the password empty\./);
+  assert.doesNotMatch(html, /data-action="connection-account-key-input"/);
+
+  click({ target: actionTarget({ 'data-action': 'connection-account-key-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionKeyPuts, [], 'nothing is sent without a username');
+  input({ target: inputTarget({ 'data-action': 'connection-account-username-input' }, 'ana@example.com') });
+  input({ target: inputTarget({ 'data-action': 'connection-account-password-input' }, 'token-0123') });
+  click({ target: actionTarget({ 'data-action': 'connection-account-key-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionKeyPuts.map(({ connectionId, body }) => [connectionId, body]), [
+    ['jira', { expectedRevision: 4, username: 'ana@example.com', password: 'token-0123' }],
+  ]);
+  assert.doesNotMatch(harness.app.innerHTML, /data-action="connection-account-key-(open|save)"/);
+});
+
 test('Meta tool save applies its response before refresh and ignores the older in-flight snapshot', async () => {
   let resolveOldRefresh!: (response: FakeResponse) => void;
   let resolveSavedRefresh!: (response: FakeResponse) => void;
