@@ -1,5 +1,5 @@
 {
-  "scenario": "9a206ca27d4ba8ec4ef9359f361c8253c313375a7e9ce325da2d79692570670c",
+  "scenario": "7913cc190c5223ac29573000668f51df5e7d9811d059b2e989f9346bc1fa6d38",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -14,7 +14,7 @@
       "app_settings": 1,
       "config_agent_archive_snapshots": 1,
       "config_agent_channel_grants": 1,
-      "config_agent_connection_bindings": 1,
+      "config_agent_connection_bindings": 2,
       "config_agent_deletion_receipts": 1,
       "config_agent_model_roles": 1,
       "config_agent_schedule_references": 1,
@@ -33,7 +33,8 @@
       "config_agent_archive_snapshots.channel_grants_json": 1,
       "config_agent_archive_snapshots.paused_schedule_ids_json": 1,
       "config_agent_connection_bindings.allowed_capabilities_json": 1,
-      "config_agent_connection_bindings.resource_constraints_json": 2,
+      "config_agent_connection_bindings.resource_constraints_json": 3,
+      "config_agent_connection_bindings.resource_labels_json": 1,
       "config_agent_schedule_references.connection_pause_account_ids_json": 1,
       "config_agent_schedule_references.required_connection_account_ids_json": 1,
       "config_agent_thread_routes.handoff_context_json": 1,
@@ -596,6 +597,23 @@
             "created_at": "1792083600000",
             "updated_at": "1792083600000"
           },
+          "[\"\\\"connection_scenario_sheets\\\"\"]": {
+            "id": "\"connection_scenario_sheets\"",
+            "workspace_id": "\"T0SCENARIO\"",
+            "revision": "1",
+            "owner_kind": "\"team\"",
+            "owner_membership_id": "null",
+            "created_by_membership_id": "\"membership_scenario_owner\"",
+            "provider_id": "\"google\"",
+            "label": "\"Google Sheets (team)\"",
+            "purpose": "null",
+            "identity_json": "null",
+            "policy_json": "{\"accountRef\":\"account_scenario_sheets\",\"adapterId\":\"composio\",\"allowedCapabilities\":[\"sheets.values.get\",\"sheets.spreadsheets.create\"],\"kind\":\"managed\",\"principalRef\":\"principal_scenario\",\"providerGeneration\":3,\"providerLineage\":\"lineage_scenario\",\"toolkit\":\"googlesheets\"}",
+            "secret_ref_id": "\"secret_scenario_sheets\"",
+            "lifecycle": "\"ready\"",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000"
+          },
           "[\"\\\"connection_scenario_status\\\"\"]": {
             "id": "\"connection_scenario_status\"",
             "workspace_id": "\"T0SCENARIO\"",
@@ -658,13 +676,14 @@
           "resource_constraints_json": "TEXT|1|'{}'|0",
           "enabled": "INTEGER|1|null|0",
           "created_at": "INTEGER|1|null|0",
-          "updated_at": "INTEGER|1|null|0"
+          "updated_at": "INTEGER|1|null|0",
+          "resource_labels_json": "TEXT|0|null|0"
         },
         "indexes": {
           "config_agent_connection_bindings_account_uidx": "1|c|0|connection_account_id",
           "sqlite_autoindex_config_agent_connection_bindings_1": "1|pk|0|agent_id,connection_account_id"
         },
-        "sql": "CREATE TABLE config_agent_connection_bindings ( agent_id TEXT NOT NULL, connection_account_id TEXT NOT NULL, provider_id TEXT NOT NULL, allowed_capabilities_json TEXT NOT NULL, resource_constraints_json TEXT NOT NULL DEFAULT '{}', enabled INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (agent_id, connection_account_id), FOREIGN KEY (agent_id) REFERENCES config_agents(id), FOREIGN KEY (connection_account_id) REFERENCES config_connection_accounts(id) )",
+        "sql": "CREATE TABLE config_agent_connection_bindings ( agent_id TEXT NOT NULL, connection_account_id TEXT NOT NULL, provider_id TEXT NOT NULL, allowed_capabilities_json TEXT NOT NULL, resource_constraints_json TEXT NOT NULL DEFAULT '{}', enabled INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, resource_labels_json TEXT, PRIMARY KEY (agent_id, connection_account_id), FOREIGN KEY (agent_id) REFERENCES config_agents(id), FOREIGN KEY (connection_account_id) REFERENCES config_connection_accounts(id) )",
         "rows": {
           "[\"\\\"agent_scenario_concierge\\\"\",\"\\\"connection_scenario_calendar\\\"\"]": {
             "agent_id": "\"agent_scenario_concierge\"",
@@ -674,7 +693,8 @@
             "resource_constraints_json": "{}",
             "enabled": "1",
             "created_at": "1792083600000",
-            "updated_at": "1792083600000"
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
           },
           "[\"\\\"agent_scenario_concierge\\\"\",\"\\\"connection_scenario_docs\\\"\"]": {
             "agent_id": "\"agent_scenario_concierge\"",
@@ -684,7 +704,8 @@
             "resource_constraints_json": "{}",
             "enabled": "0",
             "created_at": "1792083600000",
-            "updated_at": "1792083600000"
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
           },
           "[\"\\\"agent_scenario_concierge\\\"\",\"\\\"connection_scenario_notes_shared\\\"\"]": {
             "agent_id": "\"agent_scenario_concierge\"",
@@ -694,7 +715,19 @@
             "resource_constraints_json": "{\"notionPages\":[\"6d4f2b3c-8e5a-4f7b-8c9d-1e2f3a4b5c6d\"]}",
             "enabled": "1",
             "created_at": "1792083600000",
-            "updated_at": "1792083600000"
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
+          },
+          "[\"\\\"agent_scenario_concierge\\\"\",\"\\\"connection_scenario_sheets\\\"\"]": {
+            "agent_id": "\"agent_scenario_concierge\"",
+            "connection_account_id": "\"connection_scenario_sheets\"",
+            "provider_id": "\"google\"",
+            "allowed_capabilities_json": "[\"sheets.values.get\",\"sheets.spreadsheets.create\"]",
+            "resource_constraints_json": "{\"googleFiles\":[\"gfjwgzlomfzgs32covsgozluknugkzlugaydambqgaydambqgaydambqgaydambqgayecyq\",\"gfjwgzlomfzgs32xmvsww3dzkjsxa33sorptambqgaydambqgaydambqgaydambninsa\"]}",
+            "enabled": "1",
+            "created_at": "1792083600000",
+            "updated_at": "1792083600000",
+            "resource_labels_json": "{\"googleFiles\":{\"gfjwgzlomfzgs32covsgozluknugkzlugaydambqgaydambqgaydambqgaydambqgayecyq\":{\"checkedAt\":1792080000000,\"mimeType\":\"application/vnd.google-apps.spreadsheet\",\"name\":\"Scenario Budget\"},\"gfjwgzlomfzgs32xmvsww3dzkjsxa33sorptambqgaydambqgaydambqgaydambninsa\":{\"byAgent\":true,\"mimeType\":\"application/vnd.google-apps.spreadsheet\",\"name\":\"Weekly report\"}}}"
           },
           "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_automations\\\"\"]": {
             "agent_id": "\"agent_scenario_researcher\"",
@@ -704,7 +737,8 @@
             "resource_constraints_json": "{}",
             "enabled": "1",
             "created_at": "1792083600000",
-            "updated_at": "1792083600000"
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
           },
           "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_files\\\"\"]": {
             "agent_id": "\"agent_scenario_researcher\"",
@@ -714,7 +748,8 @@
             "resource_constraints_json": "{}",
             "enabled": "1",
             "created_at": "1792083600000",
-            "updated_at": "1792083600000"
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
           },
           "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_mail\\\"\"]": {
             "agent_id": "\"agent_scenario_researcher\"",
@@ -724,7 +759,8 @@
             "resource_constraints_json": "{\"labels\":[\"label_reports\"]}",
             "enabled": "1",
             "created_at": "1792083600000",
-            "updated_at": "1792083600000"
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
           },
           "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_maps\\\"\"]": {
             "agent_id": "\"agent_scenario_researcher\"",
@@ -734,7 +770,8 @@
             "resource_constraints_json": "{}",
             "enabled": "1",
             "created_at": "1792083600000",
-            "updated_at": "1792083600000"
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
           },
           "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_metrics\\\"\"]": {
             "agent_id": "\"agent_scenario_researcher\"",
@@ -744,7 +781,8 @@
             "resource_constraints_json": "{}",
             "enabled": "1",
             "created_at": "1792083600000",
-            "updated_at": "1792083600000"
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
           },
           "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_notes\\\"\"]": {
             "agent_id": "\"agent_scenario_researcher\"",
@@ -754,7 +792,8 @@
             "resource_constraints_json": "{}",
             "enabled": "1",
             "created_at": "1792083600000",
-            "updated_at": "1792083600000"
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
           },
           "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_status\\\"\"]": {
             "agent_id": "\"agent_scenario_researcher\"",
@@ -764,7 +803,8 @@
             "resource_constraints_json": "{}",
             "enabled": "1",
             "created_at": "1792083600000",
-            "updated_at": "1792083600000"
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
           },
           "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_tracker\\\"\"]": {
             "agent_id": "\"agent_scenario_researcher\"",
@@ -774,7 +814,8 @@
             "resource_constraints_json": "{}",
             "enabled": "1",
             "created_at": "1792083600000",
-            "updated_at": "1792083600000"
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
           },
           "[\"\\\"agent_scenario_researcher\\\"\",\"\\\"connection_scenario_weather\\\"\"]": {
             "agent_id": "\"agent_scenario_researcher\"",
@@ -784,7 +825,8 @@
             "resource_constraints_json": "{}",
             "enabled": "1",
             "created_at": "1792083600000",
-            "updated_at": "1792083600000"
+            "updated_at": "1792083600000",
+            "resource_labels_json": "null"
           }
         }
       },

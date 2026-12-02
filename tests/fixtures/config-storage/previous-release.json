@@ -1,6 +1,6 @@
 {
   "release": "0.1.44",
-  "scenario": "9a206ca27d4ba8ec4ef9359f361c8253c313375a7e9ce325da2d79692570670c",
+  "scenario": "7913cc190c5223ac29573000668f51df5e7d9811d059b2e989f9346bc1fa6d38",
   "ddl": [
     "CREATE TABLE app_settings (\n        key TEXT PRIMARY KEY,\n        value TEXT NOT NULL,\n        updated_at INTEGER NOT NULL\n      )",
     "CREATE TABLE config_meta (\n          key TEXT PRIMARY KEY,\n          value TEXT NOT NULL\n        )",
@@ -47,7 +47,7 @@
         "id": "agent_chickpea",
         "agent_kind": "system",
         "revision": 1,
-        "credential_incarnation": "agent_abd7cb6a5d694ce09f1d6e89cc7943e2",
+        "credential_incarnation": "agent_e4ba700a52be40eb98563003022f7bf4",
         "name": "Chickpea",
         "description": "Your workspace assistant and Agent administrator.",
         "instructions": "You are Chickpea, the built-in workspace assistant. Help with general questions, explain how Chickpea works, and administer the workspace only through authorized tools. Suggest a user Agent when work should become specialized, reusable, or recurring. Be direct and concise, and never invent facts or expose secrets.",
@@ -84,8 +84,8 @@
         "archived_at": null,
         "model": "anthropic/claude-sonnet-4-5",
         "skills_json": "[{\"name\":\"weekly-digest\",\"description\":\"Write the weekly digest.\",\"instructions\":\"# Weekly digest\\nList three highlights from the week.\",\"enabled\":true,\"suggestedSkillId\":\"suggested_weekly_digest\"},{\"name\":\"imported-checklist\",\"description\":\"Run the imported checklist.\",\"instructions\":\"# Checklist\\nConfirm each item before replying.\",\"enabled\":false,\"importSource\":{\"repository\":\"example-org/scenario-skills\",\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"path\":\"skills/checklist/SKILL.md\",\"contentSha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}}]",
-        "mcp_servers_json": "[{\"id\":\"mcp_scenario_tracker\",\"displayName\":\"Scenario Tracker\",\"url\":\"https://Tracker.Example.com\",\"transport\":\"streamable-http\",\"authMode\":\"bearer\",\"headerNames\":[\"X-Workspace\"],\"enabled\":true,\"lifecycleStatus\":\"ready\",\"statusText\":\"Connected\",\"discoveredTools\":[{\"name\":\"search_issues\",\"title\":\"Search issues\",\"description\":\"Search synthetic tracker issues.\",\"readOnlyHint\":true,\"inputSchema\":{\"propertyNames\":[\"query\",\"account_id\"],\"accountFields\":[{\"name\":\"account_id\",\"type\":\"string\",\"required\":false}],\"ambiguous\":false,\"fingerprint\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"}},{\"name\":\"create_issue\",\"description\":\"Create a synthetic issue.\"}],\"toolAccessMode\":\"review\",\"toolPolicies\":{\"search_issues\":{\"effect\":\"read\"},\"create_issue\":{\"effect\":\"write\",\"argumentConstraints\":{\"project\":[\"SCN\"]}}},\"allowedTools\":[\"search_issues\",\"create_issue\"],\"lastCheckedAt\":1792080000000,\"identity\":{\"workspaceName\":\"Example Workspace\",\"accountName\":\"scenario-bot\"},\"presetId\":\"preset_scenario_tracker\",\"credentialRef\":\"connection_76c41787f6fb4c84b1d48a96bd1aff5b\"},{\"id\":\"mcp_scenario_docs\",\"displayName\":\"Scenario Docs\",\"url\":\"https://docs.example.com/mcp/\",\"transport\":\"sse\",\"authMode\":\"oauth\",\"headerNames\":[],\"enabled\":true,\"lifecycleStatus\":\"pending\",\"statusText\":\"Reconnect required\",\"discoveredTools\":[{\"name\":\"read_page\"}],\"allowedTools\":[\"read_page\"],\"oauthScope\":\"docs.read\",\"oauthAttemptId\":\"6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b\",\"credentialRef\":\"connection_e5a97cdb7c244b6b82509c4608124a71\"},{\"id\":\"mcp_scenario_feed\",\"displayName\":\"Scenario Feed\",\"url\":\"https://feed.example.com/mcp\",\"transport\":\"streamable-http\",\"authMode\":\"none\",\"headerNames\":[\"X-Feed-Key\"],\"credentialHeaderName\":\"X-Feed-Key\",\"credentialValuePrefix\":\"Key \",\"credentialOptional\":true,\"enabled\":false,\"lifecycleStatus\":\"pending\",\"statusText\":\"Not tested\",\"discoveredTools\":[],\"toolAccessMode\":\"auto\",\"allowedTools\":[],\"credentialRef\":\"connection_0dea0dbb28c242398794ff168fd368df\"}]",
-        "api_connections_json": "[{\"id\":\"api_scenario_weather\",\"displayName\":\"Scenario Weather\",\"allowedHosts\":[\"api.weather.example.com\"],\"pathPrefixes\":[\"/v1/\"],\"headerName\":\"Authorization\",\"headerValuePrefix\":\"Bearer \",\"allowedMethods\":[\"GET\"],\"enabled\":true,\"authMode\":\"credential\",\"lifecycleStatus\":\"ready\",\"statusText\":\"Connected\",\"presetId\":\"preset_scenario_weather\",\"credentialRef\":\"connection_b4db5250ccd74ec289a25ef0f6f45714\",\"readyRevision\":2},{\"id\":\"api_scenario_calendar\",\"displayName\":\"Scenario Calendar\",\"allowedHosts\":[\"calendar.example.com\"],\"pathPrefixes\":[\"/calendar/v3/\"],\"headerName\":\"Authorization\",\"allowedMethods\":[\"GET\",\"POST\"],\"enabled\":true,\"authMode\":\"oauth\",\"oauthProvider\":\"google\",\"oauthScopes\":[\"https://calendar.example.com/auth/calendar.readonly\"],\"oauthAppType\":\"external\",\"lifecycleStatus\":\"ready\",\"statusText\":\"Connected\",\"identity\":{\"accountName\":\"scenario@example.com\"},\"credentialRef\":\"connection_ee6ead76d0f94417a396c50a727e4958\"},{\"id\":\"api_scenario_legacy\",\"displayName\":\"Scenario Legacy\",\"allowedHosts\":[\"legacy.example.com\"],\"pathPrefixes\":[\"/\"],\"headerName\":\"X-Api-Key\",\"allowedMethods\":[\"GET\"],\"enabled\":false,\"credentialRef\":\"connection_2927026ee4114edfbeb1864bb93a2a64\"}]",
+        "mcp_servers_json": "[{\"id\":\"mcp_scenario_tracker\",\"displayName\":\"Scenario Tracker\",\"url\":\"https://Tracker.Example.com\",\"transport\":\"streamable-http\",\"authMode\":\"bearer\",\"headerNames\":[\"X-Workspace\"],\"enabled\":true,\"lifecycleStatus\":\"ready\",\"statusText\":\"Connected\",\"discoveredTools\":[{\"name\":\"search_issues\",\"title\":\"Search issues\",\"description\":\"Search synthetic tracker issues.\",\"readOnlyHint\":true,\"inputSchema\":{\"propertyNames\":[\"query\",\"account_id\"],\"accountFields\":[{\"name\":\"account_id\",\"type\":\"string\",\"required\":false}],\"ambiguous\":false,\"fingerprint\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"}},{\"name\":\"create_issue\",\"description\":\"Create a synthetic issue.\"}],\"toolAccessMode\":\"review\",\"toolPolicies\":{\"search_issues\":{\"effect\":\"read\"},\"create_issue\":{\"effect\":\"write\",\"argumentConstraints\":{\"project\":[\"SCN\"]}}},\"allowedTools\":[\"search_issues\",\"create_issue\"],\"lastCheckedAt\":1792080000000,\"identity\":{\"workspaceName\":\"Example Workspace\",\"accountName\":\"scenario-bot\"},\"presetId\":\"preset_scenario_tracker\",\"credentialRef\":\"connection_0cc223f476574ba3be34b7f4f0299941\"},{\"id\":\"mcp_scenario_docs\",\"displayName\":\"Scenario Docs\",\"url\":\"https://docs.example.com/mcp/\",\"transport\":\"sse\",\"authMode\":\"oauth\",\"headerNames\":[],\"enabled\":true,\"lifecycleStatus\":\"pending\",\"statusText\":\"Reconnect required\",\"discoveredTools\":[{\"name\":\"read_page\"}],\"allowedTools\":[\"read_page\"],\"oauthScope\":\"docs.read\",\"oauthAttemptId\":\"6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b\",\"credentialRef\":\"connection_883eb15566cb49e3a5e70e9297bd8d15\"},{\"id\":\"mcp_scenario_feed\",\"displayName\":\"Scenario Feed\",\"url\":\"https://feed.example.com/mcp\",\"transport\":\"streamable-http\",\"authMode\":\"none\",\"headerNames\":[\"X-Feed-Key\"],\"credentialHeaderName\":\"X-Feed-Key\",\"credentialValuePrefix\":\"Key \",\"credentialOptional\":true,\"enabled\":false,\"lifecycleStatus\":\"pending\",\"statusText\":\"Not tested\",\"discoveredTools\":[],\"toolAccessMode\":\"auto\",\"allowedTools\":[],\"credentialRef\":\"connection_dc23272cfab94a4691fc64c3ab7beb5c\"}]",
+        "api_connections_json": "[{\"id\":\"api_scenario_weather\",\"displayName\":\"Scenario Weather\",\"allowedHosts\":[\"api.weather.example.com\"],\"pathPrefixes\":[\"/v1/\"],\"headerName\":\"Authorization\",\"headerValuePrefix\":\"Bearer \",\"allowedMethods\":[\"GET\"],\"enabled\":true,\"authMode\":\"credential\",\"lifecycleStatus\":\"ready\",\"statusText\":\"Connected\",\"presetId\":\"preset_scenario_weather\",\"credentialRef\":\"connection_905fa6a608924778b17d523abe67d3d8\",\"readyRevision\":2},{\"id\":\"api_scenario_calendar\",\"displayName\":\"Scenario Calendar\",\"allowedHosts\":[\"calendar.example.com\"],\"pathPrefixes\":[\"/calendar/v3/\"],\"headerName\":\"Authorization\",\"allowedMethods\":[\"GET\",\"POST\"],\"enabled\":true,\"authMode\":\"oauth\",\"oauthProvider\":\"google\",\"oauthScopes\":[\"https://calendar.example.com/auth/calendar.readonly\"],\"oauthAppType\":\"external\",\"lifecycleStatus\":\"ready\",\"statusText\":\"Connected\",\"identity\":{\"accountName\":\"scenario@example.com\"},\"credentialRef\":\"connection_88375611fb044a4c92502b5850492490\"},{\"id\":\"api_scenario_legacy\",\"displayName\":\"Scenario Legacy\",\"allowedHosts\":[\"legacy.example.com\"],\"pathPrefixes\":[\"/\"],\"headerName\":\"X-Api-Key\",\"allowedMethods\":[\"GET\"],\"enabled\":false,\"credentialRef\":\"connection_aa47dcd963ab40cba5c276d5a3ade0b1\"}]",
         "repositories_json": "[{\"id\":\"repo_scenario_app\",\"installationId\":4242,\"accountLogin\":\"example-org\",\"fullName\":\"example-org/scenario-app\",\"enabled\":true},{\"id\":\"repo_scenario_all\",\"installationId\":null,\"accountLogin\":\"example-user\",\"fullName\":\"example-user/*\",\"allRepos\":true,\"enabled\":false}]",
         "model_effort": "high",
         "website_logins_json": "[{\"loginId\":\"login_scenario_portal\",\"level\":\"act\",\"enabled\":true},{\"loginId\":\"login_scenario_reports\",\"level\":\"check\",\"enabled\":false}]",
@@ -371,6 +371,23 @@
         "updated_at": 1792083600000
       },
       {
+        "id": "connection_scenario_sheets",
+        "workspace_id": "T0SCENARIO",
+        "revision": 1,
+        "owner_kind": "team",
+        "owner_membership_id": null,
+        "created_by_membership_id": "membership_scenario_owner",
+        "provider_id": "google",
+        "label": "Google Sheets (team)",
+        "purpose": null,
+        "identity_json": null,
+        "policy_json": "{\"kind\":\"managed\",\"adapterId\":\"composio\",\"toolkit\":\"googlesheets\",\"principalRef\":\"principal_scenario\",\"accountRef\":\"account_scenario_sheets\",\"allowedCapabilities\":[\"sheets.values.get\",\"sheets.spreadsheets.create\"],\"providerGeneration\":3,\"providerLineage\":\"lineage_scenario\"}",
+        "secret_ref_id": "secret_scenario_sheets",
+        "lifecycle": "ready",
+        "created_at": 1792083600000,
+        "updated_at": 1792083600000
+      },
+      {
         "id": "connection_scenario_maps",
         "workspace_id": "T0SCENARIO",
         "revision": 1,
@@ -530,6 +547,16 @@
         "provider_id": "scenario-status",
         "allowed_capabilities_json": "[]",
         "resource_constraints_json": "{}",
+        "enabled": 1,
+        "created_at": 1792083600000,
+        "updated_at": 1792083600000
+      },
+      {
+        "agent_id": "agent_scenario_concierge",
+        "connection_account_id": "connection_scenario_sheets",
+        "provider_id": "google",
+        "allowed_capabilities_json": "[\"sheets.values.get\",\"sheets.spreadsheets.create\"]",
+        "resource_constraints_json": "{\"googleFiles\":[\"gfjwgzlomfzgs32covsgozluknugkzlugaydambqgaydambqgaydambqgaydambqgayecyq\",\"gfjwgzlomfzgs32xmvsww3dzkjsxa33sorptambqgaydambqgaydambqgaydambninsa\"]}",
         "enabled": 1,
         "created_at": 1792083600000,
         "updated_at": 1792083600000
@@ -1951,6 +1978,32 @@
       {
         "createdAt": 1792083600000,
         "createdByMembershipId": "membership_scenario_owner",
+        "id": "connection_scenario_sheets",
+        "label": "Google Sheets (team)",
+        "lifecycle": "ready",
+        "ownerKind": "team",
+        "policy": {
+          "accountRef": "account_scenario_sheets",
+          "adapterId": "composio",
+          "allowedCapabilities": [
+            "sheets.values.get",
+            "sheets.spreadsheets.create"
+          ],
+          "kind": "managed",
+          "principalRef": "principal_scenario",
+          "providerGeneration": 3,
+          "providerLineage": "lineage_scenario",
+          "toolkit": "googlesheets"
+        },
+        "providerId": "google",
+        "revision": 1,
+        "secretRefId": "secret_scenario_sheets",
+        "updatedAt": 1792083600000,
+        "workspaceId": "T0SCENARIO"
+      },
+      {
+        "createdAt": 1792083600000,
+        "createdByMembershipId": "membership_scenario_owner",
         "id": "connection_scenario_status",
         "label": "Status (team)",
         "lifecycle": "pending",
@@ -2118,6 +2171,24 @@
         "resourceConstraints": {
           "notionPages": [
             "6d4f2b3c-8e5a-4f7b-8c9d-1e2f3a4b5c6d"
+          ]
+        },
+        "updatedAt": 1792083600000
+      },
+      {
+        "agentId": "agent_scenario_concierge",
+        "allowedCapabilities": [
+          "sheets.values.get",
+          "sheets.spreadsheets.create"
+        ],
+        "connectionAccountId": "connection_scenario_sheets",
+        "createdAt": 1792083600000,
+        "enabled": true,
+        "providerId": "google",
+        "resourceConstraints": {
+          "googleFiles": [
+            "gfjwgzlomfzgs32covsgozluknugkzlugaydambqgaydambqgaydambqgaydambqgayecyq",
+            "gfjwgzlomfzgs32xmvsww3dzkjsxa33sorptambqgaydambqgaydambqgaydambninsa"
           ]
         },
         "updatedAt": 1792083600000

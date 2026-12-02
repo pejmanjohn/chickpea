@@ -70,6 +70,11 @@ const ACCOUNT_METRICS = 'connection_scenario_metrics';
 const ACCOUNT_FILES = 'connection_scenario_files';
 const ACCOUNT_AUTOMATIONS = 'connection_scenario_automations';
 const ACCOUNT_NOTES_SHARED = 'connection_scenario_notes_shared';
+const ACCOUNT_SHEETS = 'connection_scenario_sheets';
+/** 1ScenarioBudgetSheet0000000000000000000000Ab */
+const SHEETS_BUDGET_ENTRY = 'gfjwgzlomfzgs32covsgozluknugkzlugaydambqgaydambqgaydambqgaydambqgayecyq';
+/** 1ScenarioWeeklyReport_00000000000000000-Cd */
+const SHEETS_REPORT_ENTRY = 'gfjwgzlomfzgs32xmvsww3dzkjsxa33sorptambqgaydambqgaydambqgaydambninsa';
 
 const MODEL_ROLES: readonly NonChatModelRole[] = ['image', 'coding'];
 
@@ -583,6 +588,48 @@ const CONNECTIONS: readonly AgentOwnedConnectionInput[] = [
       connectionAccountId: ACCOUNT_STATUS,
       providerId: 'scenario-status',
       allowedCapabilities: [],
+      enabled: true,
+    },
+  },
+  {
+    account: {
+      id: ACCOUNT_SHEETS,
+      workspaceId: WORKSPACE,
+      ownerKind: 'team',
+      createdByMembershipId: OWNER,
+      providerId: 'google',
+      label: 'Google Sheets (team)',
+      policy: {
+        kind: 'managed',
+        adapterId: 'composio',
+        toolkit: 'googlesheets',
+        principalRef: 'principal_scenario',
+        accountRef: 'account_scenario_sheets',
+        allowedCapabilities: ['sheets.values.get', 'sheets.spreadsheets.create'],
+        providerGeneration: 3,
+        providerLineage: 'lineage_scenario',
+      },
+      secretRefId: 'secret_scenario_sheets',
+      lifecycle: 'ready',
+    },
+    // Limited to two spreadsheets: one an Admin chose, one the concierge created.
+    // Each entry is the base32 of a Google file id; the labels name them.
+    binding: {
+      agentId: CONCIERGE,
+      connectionAccountId: ACCOUNT_SHEETS,
+      providerId: 'google',
+      allowedCapabilities: ['sheets.values.get', 'sheets.spreadsheets.create'],
+      resourceConstraints: { googleFiles: [SHEETS_BUDGET_ENTRY, SHEETS_REPORT_ENTRY] },
+      resourceLabels: {
+        googleFiles: {
+          [SHEETS_BUDGET_ENTRY]: {
+            name: 'Scenario Budget', mimeType: 'application/vnd.google-apps.spreadsheet', checkedAt: SCENARIO_NOW - HOUR,
+          },
+          [SHEETS_REPORT_ENTRY]: {
+            name: 'Weekly report', mimeType: 'application/vnd.google-apps.spreadsheet', byAgent: true,
+          },
+        },
+      },
       enabled: true,
     },
   },

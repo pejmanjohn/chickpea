@@ -47,6 +47,7 @@ import type {
 } from '../config/types.ts';
 import { MAX_MANAGED_RESOURCE_SELECTIONS_PER_KEY } from '../config/types.ts';
 import type { ConnectionAccountView } from './types.ts';
+import { isReachKey } from './agent-reach.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import { sameMcpServerUrl } from '../config/mcp-url.ts';
 import type {
@@ -70,7 +71,6 @@ import {
 } from './runtime.ts';
 import {
   MAX_NOTION_PAGES,
-  NOTION_PAGES_KEY,
   pageRoots,
   parseNotionId,
   readAgentPageChoice,
@@ -215,10 +215,16 @@ export function toConnectionAccountView(
   };
 }
 
-/** A binding as the browser sees it, without the Agent's chosen Notion pages. */
+/** A binding as the browser sees it, without what limits the Agent's reach or the names of what it reaches. */
 export function toAgentConnectionBindingView(binding: AgentConnectionBinding): AgentConnectionBinding {
-  if (binding.resourceConstraints?.[NOTION_PAGES_KEY] === undefined) return binding;
-  return { ...binding, resourceConstraints: writeAgentPageChoice(binding.resourceConstraints, undefined) };
+  const { resourceLabels: _labels, ...view } = binding;
+  if (!binding.resourceConstraints) return view;
+  return {
+    ...view,
+    resourceConstraints: Object.fromEntries(
+      Object.entries(binding.resourceConstraints).filter(([key]) => !isReachKey(key)),
+    ),
+  };
 }
 
 export class ManagedConnectionProviderUnavailableError extends Error {

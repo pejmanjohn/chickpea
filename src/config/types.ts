@@ -980,6 +980,22 @@ export type ManagedBindingResourceConstraints = Record<string, string[]>;
 /** Durable upper bound shared by account ceilings, Agent bindings, and Admin discovery. */
 export const MAX_MANAGED_RESOURCE_SELECTIONS_PER_KEY = 256;
 
+/** What Chickpea knows about one entry of a binding's resource constraints. Never authority. */
+export interface ManagedBindingResourceLabel {
+  name: string;
+  mimeType?: string;
+  /** The Agent created it, and it joined the Agent's choice then. */
+  byAgent?: true;
+  checkedAt?: number;
+  /** The connected account could not open it when last checked. */
+  unavailable?: true;
+}
+
+/** Labels by resource-constraint key, then by the entry they describe. */
+export type ManagedBindingResourceLabels = Record<string, Record<string, ManagedBindingResourceLabel>>;
+
+export const MAX_MANAGED_RESOURCE_LABEL_NAME = 240;
+
 export interface ManagedProviderGrantSummary {
   /**
    * Display-only provider-grant evidence; never used as a local authorization
@@ -1064,6 +1080,8 @@ export interface AgentConnectionBinding {
   allowedCapabilities: string[];
   /** Chickpea-local resource handles that may only narrow the account maximum. */
   resourceConstraints?: ManagedBindingResourceConstraints;
+  /** Names for constraint entries; a write keeps only those whose entry it keeps. */
+  resourceLabels?: ManagedBindingResourceLabels;
   enabled: boolean;
   createdAt: number;
   updatedAt: number;

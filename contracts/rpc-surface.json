@@ -4922,6 +4922,7 @@
         "enabled": "boolean",
         "providerId": "string",
         "resourceConstraints?": "#ManagedBindingResourceConstraints",
+        "resourceLabels?": "#ManagedBindingResourceLabels",
         "updatedAt": "number"
       }
     },
@@ -4934,7 +4935,8 @@
         "connectionAccountId": "string",
         "enabled": "boolean",
         "providerId": "string",
-        "resourceConstraints?": "#ManagedBindingResourceConstraints"
+        "resourceConstraints?": "#ManagedBindingResourceConstraints",
+        "resourceLabels?": "#ManagedBindingResourceLabels"
       }
     },
     "AgentConnectionCredentialRequirements": {
@@ -10111,6 +10113,22 @@
       "object": {},
       "index": {
         "array": "string"
+      }
+    },
+    "ManagedBindingResourceLabel": {
+      "object": {
+        "byAgent?": "true",
+        "checkedAt?": "number",
+        "mimeType?": "string",
+        "name": "string",
+        "unavailable?": "true"
+      }
+    },
+    "ManagedBindingResourceLabels": {
+      "object": {},
+      "index": {
+        "object": {},
+        "index": "#ManagedBindingResourceLabel"
       }
     },
     "ManagedEffectClass": {

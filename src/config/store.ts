@@ -78,6 +78,10 @@ import {
   type WorkspaceInstallation,
   type WorkspaceInstallationPatch,
   MAX_MANAGED_RESOURCE_SELECTIONS_PER_KEY,
+  MAX_MANAGED_RESOURCE_LABEL_NAME,
+  type ManagedBindingResourceConstraints,
+  type ManagedBindingResourceLabel,
+  type ManagedBindingResourceLabels,
   type SignInGroupChange,
   type SignInReferenceRelease,
 } from './types.ts';
@@ -348,6 +352,7 @@ interface AgentConnectionBindingRow {
   provider_id: string;
   allowed_capabilities_json: string;
   resource_constraints_json: string;
+  resource_labels_json?: string | null;
   enabled: number;
   created_at: number;
   updated_at: number;
@@ -2307,16 +2312,18 @@ export class ConfigStoreLogic {
     }
     const now = Date.now();
     const resourceConstraints = normalizeBindingResourceConstraints(input.resourceConstraints);
+    const resourceLabels = normalizeBindingResourceLabels(input.resourceLabels, resourceConstraints);
     try {
       this.db.run(
         `INSERT INTO config_agent_connection_bindings (
           agent_id, connection_account_id, provider_id, allowed_capabilities_json,
-          resource_constraints_json, enabled, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          resource_constraints_json, resource_labels_json, enabled, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(agent_id, connection_account_id) DO UPDATE SET
           provider_id = excluded.provider_id,
           allowed_capabilities_json = excluded.allowed_capabilities_json,
           resource_constraints_json = excluded.resource_constraints_json,
+          resource_labels_json = excluded.resource_labels_json,
           enabled = excluded.enabled,
           updated_at = excluded.updated_at`,
         input.agentId,
@@ -2324,6 +2331,7 @@ export class ConfigStoreLogic {
         input.providerId,
         JSON.stringify([...new Set(input.allowedCapabilities)]),
         JSON.stringify(resourceConstraints),
+        Object.keys(resourceLabels).length > 0 ? JSON.stringify(resourceLabels) : null,
         input.enabled ? 1 : 0,
         now,
         now,
@@ -3128,6 +3136,7 @@ export class ConfigStoreLogic {
         enabled INTEGER NOT NULL,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
+        resource_labels_json TEXT,
         PRIMARY KEY (agent_id, connection_account_id),
         FOREIGN KEY (agent_id) REFERENCES config_agents(id),
         FOREIGN KEY (connection_account_id) REFERENCES config_connection_accounts(id)
@@ -3603,6 +3612,9 @@ export class ConfigStoreLogic {
         this.db.exec(
           "ALTER TABLE config_agent_connection_bindings ADD COLUMN resource_constraints_json TEXT NOT NULL DEFAULT '{}'",
         );
+      }
+      if (!bindingColumns.has('resource_labels_json')) {
+        this.db.exec('ALTER TABLE config_agent_connection_bindings ADD COLUMN resource_labels_json TEXT');
       }
       const duplicate = this.db.get(
         `SELECT connection_account_id, GROUP_CONCAT(agent_id) AS agent_ids,
@@ -4699,12 +4711,18 @@ function rowToAgentConnectionBinding(row: AgentConnectionBindingRow): AgentConne
     row.resource_constraints_json,
     row.connection_account_id,
   );
+  const resourceLabels = parseBindingResourceLabels(
+    row.resource_labels_json,
+    resourceConstraints,
+    row.connection_account_id,
+  );
   return {
     agentId: row.agent_id,
     connectionAccountId: row.connection_account_id,
     providerId: row.provider_id,
     allowedCapabilities,
     resourceConstraints,
+    ...(Object.keys(resourceLabels).length > 0 ? { resourceLabels } : {}),
     enabled: Boolean(row.enabled),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -4716,7 +4734,8 @@ function sameAgentConnectionBinding(left: AgentConnectionBinding, right: AgentCo
   return left.agentId === right.agentId && left.providerId === right.providerId &&
     left.enabled === right.enabled &&
     JSON.stringify(left.allowedCapabilities) === JSON.stringify(right.allowedCapabilities) &&
-    JSON.stringify(left.resourceConstraints ?? {}) === JSON.stringify(right.resourceConstraints ?? {});
+    JSON.stringify(left.resourceConstraints ?? {}) === JSON.stringify(right.resourceConstraints ?? {}) &&
+    JSON.stringify(left.resourceLabels ?? {}) === JSON.stringify(right.resourceLabels ?? {});
 }
 
 function normalizeBindingResourceConstraints(
@@ -4757,6 +4776,76 @@ function parseBindingResourceConstraints(
       connectionAccountId,
     }));
     return { unreadable: [] };
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Labels for entries the constraints keep, in one key order; a label whose entry is gone is dropped. */
+function normalizeBindingResourceLabels(
+  value: AgentConnectionBinding['resourceLabels'],
+  constraints: ManagedBindingResourceConstraints,
+): ManagedBindingResourceLabels {
+  if (value === undefined) return {};
+  const invalid = () => new Error('Connection binding resource labels are invalid');
+  if (!isPlainObject(value) || Object.keys(value).length > 32) throw invalid();
+  const normalized: ManagedBindingResourceLabels = {};
+  for (const [key, labels] of Object.entries(value)) {
+    if (!/^[a-z][A-Za-z0-9]{0,127}$/.test(key) || !isPlainObject(labels) ||
+        Object.keys(labels).length > MAX_MANAGED_RESOURCE_SELECTIONS_PER_KEY) {
+      throw invalid();
+    }
+    const entries = new Set(constraints[key] ?? []);
+    const kept: Record<string, ManagedBindingResourceLabel> = {};
+    for (const [entry, label] of Object.entries(labels)) {
+      const parsed = parseBindingResourceLabel(label);
+      if (!parsed) throw invalid();
+      if (entries.has(entry)) kept[entry] = parsed;
+    }
+    if (Object.keys(kept).length > 0) normalized[key] = kept;
+  }
+  return normalized;
+}
+
+function parseBindingResourceLabel(value: unknown): ManagedBindingResourceLabel | undefined {
+  if (!isPlainObject(value) || Object.keys(value).some((key) =>
+    !['name', 'mimeType', 'byAgent', 'checkedAt', 'unavailable'].includes(key))) {
+    return undefined;
+  }
+  const { name, mimeType, byAgent, checkedAt, unavailable } = value;
+  if (typeof name !== 'string' || name.length < 1 || name.length > MAX_MANAGED_RESOURCE_LABEL_NAME ||
+      mimeType !== undefined && (typeof mimeType !== 'string' || mimeType.length < 1 || mimeType.length > 255) ||
+      byAgent !== undefined && byAgent !== true ||
+      checkedAt !== undefined && (!Number.isSafeInteger(checkedAt) || (checkedAt as number) < 0) ||
+      unavailable !== undefined && unavailable !== true) {
+    return undefined;
+  }
+  return {
+    name,
+    ...(mimeType !== undefined ? { mimeType: mimeType as string } : {}),
+    ...(byAgent ? { byAgent: true as const } : {}),
+    ...(checkedAt !== undefined ? { checkedAt: checkedAt as number } : {}),
+    ...(unavailable ? { unavailable: true as const } : {}),
+  };
+}
+
+/** Labels only name things, so ones that cannot be read are dropped rather than refusing the binding. */
+function parseBindingResourceLabels(
+  raw: string | null | undefined,
+  constraints: ManagedBindingResourceConstraints,
+  connectionAccountId: string,
+): ManagedBindingResourceLabels {
+  if (raw === null || raw === undefined) return {};
+  try {
+    return normalizeBindingResourceLabels(JSON.parse(raw) as never, constraints);
+  } catch {
+    console.warn(JSON.stringify({
+      event: 'chickpea.managed_connection.binding_labels_unreadable',
+      connectionAccountId,
+    }));
+    return {};
   }
 }
 
