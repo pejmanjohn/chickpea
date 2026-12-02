@@ -57,7 +57,7 @@ type SnapshotConnection = NonNullable<ManagementWorkspaceSnapshot['agents'][numb
 export async function checkAgent(
   deps: FiveZeroDeps,
   input: z.infer<typeof schemas.checkAgentInput>,
-  surface: McpSurface = 'next',
+  surface: McpSurface,
 ): Promise<Output> {
   const reading = await readAgentRun(deps, input);
   const groups = await Promise.all([
@@ -200,7 +200,7 @@ function remedyStep(remedy: Remedy, link: boolean, kind: ConnectionRow['kind'], 
     case 'switch_to_sign_in':
       return link && surface === 'next' && kind === 'custom_mcp'
         ? 'Call update_connection with mcpAuth sign_in, which switches it to a sign-in in place, and send the person the link its result gives.'
-        : `It needs a sign-in instead of a key: whoever manages it chooses Sign in with OAuth ${IN_ADMIN}.`;
+        : `Whoever manages it chooses Sign in with OAuth ${IN_ADMIN}.`;
     case 'check_path':
       return link
         ? 'Its saved key was not checked at a read endpoint. update_connection with checkPath set to one, such as a list endpoint, checks it there and puts it in use once it works.'
