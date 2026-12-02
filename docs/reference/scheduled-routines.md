@@ -18,6 +18,7 @@ This division deliberately uses Flue for durable Agent tool execution and struct
 - DM destinations, requester identity, acting Agent, and thread coordinates come from the trusted Slack delivery. Model arguments cannot supply or replace them.
 - Scheduled work is not available in group DMs. `!routines` commands do not run there, and `manage_scheduled_work` refuses with `Scheduling in group DMs is not supported.`
 - One-time and recurring results return to the stored origin thread. Repeated recurring failures pause the work and produce one content-free notice at the DM root so failure cannot remain invisible.
+- In a Channel, a run now on a day the schedule already posted replies in that day's thread, and an unchanged result posts nothing. A schedule saved to a thread or a DM posts every result as before.
 
 ## Acknowledgements and recovery
 

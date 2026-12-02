@@ -22,6 +22,8 @@ const LAZY_MODULES: Record<string, string> = {
   'src/agents/shared-prefix.ts': "the Anthropic platform-funded payload hook (config/model-access.ts)",
   'src/agents/shared-prefix-tools.json': "the Anthropic platform-funded payload hook (config/model-access.ts)",
   '@composio/core': 'the Composio client (config/composio-settings.ts)',
+  'src/management/mcp-listing-record.ts': "a conversation's MCP listing record (config/profile-mcp.ts)",
+  'src/management/reviewed-tools.ts': "a person's change to a reviewed connector's tools (management/service.ts, admin/routes.ts)",
   'src/connections/catalog/manifests':
     "a connector's detail (connections/catalog/index.ts): turn staging, an Agent object's start, the Composio provider, Admin",
   'image-in-browser': 'image output preparation (images/prepare-output.ts)',
@@ -62,6 +64,10 @@ const LAZY_MODULES: Record<string, string> = {
   'src/review/website-logins.ts': "a run's Help improve Chickpea copy being built, after its reply (review/record.ts, from review/capture.ts)",
   'src/review/html-references.ts': "a run's Help improve Chickpea copy being built, after its reply (review/website-logins.ts)",
   'src/connections/service-error-text.ts': "a Composio-reported failure's reason (connections/providers/composio.ts)",
+  'src/connections/providers/composio/google-file-gate.ts': "a Google file tool call by an Agent limited to chosen files (connections/providers/composio.ts)",
+  'src/connections/google-file-choice.ts': "a file a limited Agent created (connections/managed.ts) or the Google file gate (connections/providers/composio/google-file-gate.ts)",
+  'src/connections/google-file-picker.ts': "Admin's Google file picker (connections/store.ts, admin/routes.ts)",
+  'src/connections/providers/composio/google-file-finder.ts': "Admin's Google file picker asking Google (connections/providers/composio.ts)",
   'src/connections/providers/composio/google-ads-changes.ts': "a Google Ads budget-change report's first call (connections/providers/composio.ts)",
   'src/admin/usage-report.ts': "a hosted Usage report or activity page (admin/usage-api.ts)",
   'src/admin/routes.ts': "Admin's first request (app.ts)",
@@ -84,6 +90,8 @@ const LAZY_MODULES: Record<string, string> = {
   'src/slack/turn-plan-reads.ts': "a thread runner's first turn (slack/thread-runner.ts)",
   'src/config/turn-read-batch.ts': "a thread runner's first turn, or a state store's first read batch (cloudflare.ts)",
   'src/routines/principal-attributes.ts': "a scheduled occurrence's first dispatch as its runs-as member (routines/execution.ts)",
+  'src/routines/day-post.ts': "a scheduled occurrence's first prompt or post (routines/execution.ts, routines/delivery.ts)",
+  'src/routines/day-post-store.ts': "a report date's first listing or settlement (cloudflare.ts routinesDayPost, routines/store.ts)",
   'src/management/typed-key.ts': 'the save rule for a typed key (management/setup-routes.ts, admin/connection-key-replacement.ts, management/key-in-chat.ts)',
   'src/management/key-in-chat.ts': "save_connection_key, or try_connection on an MCP connection (management/discovery.ts)",
   'src/management/saved-key-check.ts': 'a saved key checked under new settings (management/service.ts, management/live-service.ts)',
@@ -99,7 +107,7 @@ const LAZY_MODULES: Record<string, string> = {
  * down when a change moves modules behind import(). scripts/worker-closure.mjs
  * holds the built artifact to the growth rule alone.
  */
-const STARTUP_SOURCE_CEILING_BYTES = 10_378_830 + 64 * 1024;
+const STARTUP_SOURCE_CEILING_BYTES = 10_498_925 + 64 * 1024;
 
 function isModule(node: string, module: string): boolean {
   return node === module || node.startsWith(module + '/');

@@ -1,7 +1,8 @@
 import { isRecord } from '../../../security/content-validation.ts';
 import type { NotionCapabilityId } from '../../catalog/notion.ts';
 import { ManagedAuthorityDeniedError } from '../../managed-errors.ts';
-import { parseNotionId, type NotionId, type NotionPageScope } from '../../notion-pages.ts';
+import type { NotionReach } from '../../agent-reach.ts';
+import { parseNotionId, type NotionId } from '../../notion-pages.ts';
 
 export type NotionRef = { kind: 'page' | 'database' | 'data_source' | 'block'; id: NotionId };
 
@@ -168,7 +169,7 @@ export interface NotionScopeGate {
  */
 export function notionScopeGate(input: {
   capability: NotionCapabilityId;
-  scope: NotionPageScope;
+  scope: NotionReach;
   accountRef: string;
   cache: NotionEdgeCache;
   lookup: NotionLookup;

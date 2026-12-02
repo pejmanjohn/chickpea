@@ -85,8 +85,10 @@ import {
 } from '../config/mcp-access.ts';
 import { keptToolPolicies } from '../config/mcp-tool-policy.ts';
 import {
+  approvedMetaAdsAccountIds,
   compileMetaAdsToolAccess,
   isMetaAdsMcpConnection,
+  metaAdsOfferedTools,
   metaAdsToolEffect,
   MetaAdsAccessPolicyError,
   normalizeMetaAdsAccountIds,
@@ -129,6 +131,7 @@ import {
 import type { ConfigStore } from '../config/store.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import {
+  resourceConstraintsUnreadable,
   type AgentConnectionBinding,
   type ConnectionAccount,
   type ConnectionAccountPolicy,
@@ -175,6 +178,15 @@ import {
   type ManagedConnectionProviderRegistry,
 } from '../connections/managed.ts';
 import { resolveManagedAuthorizationProviderContext } from '../connections/managed-provider-context.ts';
+import { reviewedToolProblem } from '../connections/tool-states.ts';
+import {
+  basicFieldsProblem,
+  composeBasicCredential,
+  keyFieldsOf,
+  keySendingOf,
+  type KeyField,
+  type KeyPolicy,
+} from '../connections/key-sending.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import {
   ConnectionAccountService,
@@ -531,7 +543,8 @@ export function createManagementSetupRoutes(
       if (error instanceof SetupKeyPendingError) await wakeOnPendingKey(setup, error, dependencies, options).catch(() => undefined);
       if (code === 'target_changed') return staleLinkPage(c, setup, 422);
       return formFailure(
-        c, setup, dependencies, error instanceof SetupCheckFailedError ? error.message : undefined,
+        c, setup, dependencies,
+        error instanceof SetupCheckFailedError || error instanceof SetupFieldsError ? error.message : undefined,
       );
     }
   });
@@ -558,7 +571,7 @@ export function createManagementSetupRoutes(
       if (account.policy.kind !== 'mcp') throw new AuthorizationError();
       const metaAds = isMetaAdsMcpConnection(account.policy);
       const discovered = new Set(account.policy.kind === 'mcp'
-        ? account.policy.discoveredTools.map(({ name }) => name)
+        ? (metaAds ? metaAdsOfferedTools(account.policy.discoveredTools) : account.policy.discoveredTools).map(({ name }) => name)
         : []);
       const requestedTools = Object.entries(fields)
         .filter(([key, value]) => key.startsWith('tool:') && value === 'on')
@@ -1729,15 +1742,13 @@ async function catalogConnectionPageInput(
         if (!(error instanceof AuthorizationError)) throw error;
       }
       if (account?.policy.kind === 'mcp' && isMcpToolReviewRequired(account.policy)) {
-        const approvedAccountIds = new Set<string>();
-        for (const policy of Object.values(account.policy.toolPolicies ?? {})) {
-          for (const values of Object.values(policy.argumentConstraints ?? {})) {
-            for (const value of values) approvedAccountIds.add(value);
-          }
-        }
-        const allowed = new Set(account.policy.allowedTools);
-        const tools = account.policy.discoveredTools.map((tool) => {
-          if (account.policy.kind === 'mcp' && isBugsnagMcpConnection(account.policy)) {
+        // The same review the plugin and Admin read (connections/tool-states.ts), and the accounts of granted tools only.
+        const policy = account.policy;
+        const metaAds = isMetaAdsMcpConnection(policy);
+        const approvedAccountIds = metaAds ? approvedMetaAdsAccountIds(policy).accountIds : [];
+        const allowed = new Set(policy.allowedTools);
+        const tools = (metaAds ? metaAdsOfferedTools(policy.discoveredTools) : policy.discoveredTools).map((tool) => {
+          if (isBugsnagMcpConnection(policy)) {
             const readOnly = tool.readOnlyHint === true &&
               tool.name !== 'bugsnag_update_error' && tool.name !== 'bugsnag_set_network_endpoint_groupings';
             return {
@@ -1749,33 +1760,16 @@ async function catalogConnectionPageInput(
               effect: readOnly ? 'read' as const : 'write' as const,
             };
           }
-          let schemaSupported = true;
-          try {
-            compileMetaAdsToolAccess({
-              discoveredTools: account.policy.kind === 'mcp'
-                ? account.policy.discoveredTools
-                : [],
-              requestedTools: [tool.name],
-              approvedAccountIds: ['act_1'],
-            });
-          } catch (error) {
-            if (!(error instanceof MetaAdsAccessPolicyError)) throw error;
-            schemaSupported = false;
-          }
+          const problem = reviewedToolProblem(policy, tool.name);
           const effect = metaAdsToolEffect(tool.name);
-          const requiresEditingAccess = schemaSupported && effect === 'write' &&
-            account.policy.kind === 'mcp' &&
-            (account.policy.authMode !== 'oauth' ||
-              account.policy.oauthScope !== META_ADS_OAUTH_MANAGEMENT_SCOPE);
-          const available = schemaSupported && !requiresEditingAccess;
           return {
             name: tool.name,
             ...(tool.title ? { title: tool.title } : {}),
             ...(tool.description ? { description: tool.description } : {}),
-            available,
-            selected: available && allowed.has(tool.name),
+            available: problem === undefined,
+            selected: problem === undefined && allowed.has(tool.name),
             ...(effect ? { effect } : {}),
-            ...(requiresEditingAccess ? { requiresEditingAccess: true } : {}),
+            ...(problem === 'needs_editing_access' ? { requiresEditingAccess: true } : {}),
           };
         });
         return {
@@ -1785,7 +1779,7 @@ async function catalogConnectionPageInput(
           ...(failureMessage ? { failureMessage } : {}),
           accessReview: {
             tools,
-            approvedAccountIds: [...approvedAccountIds],
+            approvedAccountIds,
           },
         };
       }
@@ -2024,8 +2018,19 @@ async function beginCatalogConnectionSetup(
     accounts.find(({ id, ownerKind: existingOwner }) =>
       id === setup.target.connectionId && existingOwner === ownerKind
     );
+  let replaced: { account: ConnectionAccount; binding: AgentConnectionBinding } | undefined;
   if (account) {
     account = await service.getForManagement(principal, account.id);
+    // Refused before the loop below disconnects the other owner's connection.
+    const binding = await dependencies.config.getAgentConnectionBindingForAccount(account.id);
+    if (account.workspaceId !== workspaceId || account.providerId !== preset.id ||
+        !binding || binding.agentId !== setup.target.agentId || account.lifecycle === 'revoked' ||
+        account.ownerKind !== ownerKind || account.ownerKind === 'member' &&
+          account.ownerMembershipId !== principal.membershipId) {
+      throw new Error('target_changed');
+    }
+    if (resourceConstraintsUnreadable(binding)) throw new Error(UNREADABLE_RESOURCE_CONSTRAINTS);
+    replaced = { account, binding };
   }
   const otherOwnerKind = ownerKind === 'member' ? 'team' : 'member';
   const supersededIds = new Set([
@@ -2046,20 +2051,12 @@ async function beginCatalogConnectionSetup(
       connectionAccountId: superseded.id,
     });
   }
-  if (account) {
-    const binding = await dependencies.config.getAgentConnectionBindingForAccount(account.id);
-    if (account.workspaceId !== workspaceId || account.providerId !== preset.id ||
-        !binding || binding.agentId !== setup.target.agentId || account.lifecycle === 'revoked' ||
-        account.ownerKind !== ownerKind || account.ownerKind === 'member' &&
-          account.ownerMembershipId !== principal.membershipId) {
-      throw new Error('target_changed');
-    }
+  if (replaced) {
     account = await replaceCatalogConnection({
       config: dependencies.config,
       settings: dependencies.settings,
       ...(dependencies.platformEnv ? { platformEnv: dependencies.platformEnv } : {}),
-      account,
-      binding,
+      ...replaced,
       prepared,
     });
   } else {
@@ -2285,6 +2282,8 @@ async function accountOAuthAuthorizationIsCurrent(
   }
 }
 
+const UNREADABLE_RESOURCE_CONSTRAINTS = 'Connection binding resource constraints are unreadable';
+
 /**
  * Replace a catalog connection's policy and credential in place, restoring the
  * previous account, binding, and stored credential if any step fails. Shared
@@ -2299,14 +2298,14 @@ export async function replaceCatalogConnection(input: {
   prepared: Awaited<ReturnType<typeof prepareCatalogConnection>>;
 }): Promise<ConnectionAccount> {
   const { account, binding, prepared } = input;
+  if (resourceConstraintsUnreadable(binding)) throw new Error(UNREADABLE_RESOURCE_CONSTRAINTS);
   const previousAccount = account;
-  const previousBinding = binding;
   const credentialKey = connectionAccountSecretSettingKey(account.secretRefId);
   const previousCredential = prepared.credential
     ? await input.settings.getSetting(credentialKey)
     : undefined;
   let updatedAccount: ConnectionAccount | undefined;
-  let updatedBinding: AgentConnectionBinding | undefined;
+  let bindingWrite: { before: AgentConnectionBinding; after: AgentConnectionBinding } | undefined;
   try {
     const preserveReviewedAccess = account.policy.kind === 'mcp' &&
       prepared.policy.kind === 'mcp' && isMcpToolReviewRequired(prepared.policy);
@@ -2349,15 +2348,21 @@ export async function replaceCatalogConnection(input: {
         ? 'ready'
         : account.lifecycle,
     }, account.revision);
-    updatedBinding = await input.config.putAgentConnectionBinding({
-      ...binding,
-      allowedCapabilities: preserveReviewedAccess
-        ? binding.allowedCapabilities
-        : prepared.allowedCapabilities,
-    });
+    // Only the tools change, on the binding as it is now, so a file or page limit changed since the caller read it stays.
+    for (let attempt = 1; !bindingWrite; attempt += 1) {
+      if (attempt > 3) throw new Error('Connection binding kept changing during the replacement');
+      const before = await input.config.getAgentConnectionBindingForAccount(account.id);
+      if (!before || before.agentId !== binding.agentId) throw new Error('target_changed');
+      if (resourceConstraintsUnreadable(before)) throw new Error(UNREADABLE_RESOURCE_CONSTRAINTS);
+      const after = await input.config.putAgentConnectionBindingIfUnchanged(before, {
+        ...before,
+        ...(preserveReviewedAccess ? {} : { allowedCapabilities: prepared.allowedCapabilities }),
+      });
+      if (after) bindingWrite = { before, after };
+    }
     if (prepared.credential) {
       const { saveReplacedCatalogKey } = await import('./checked-key-write.ts');
-      await saveReplacedCatalogKey(input, updatedAccount, updatedBinding, prepared.credential);
+      await saveReplacedCatalogKey(input, updatedAccount, bindingWrite.after, prepared.credential);
     }
   } catch (error) {
     const rollbackErrors: unknown[] = [];
@@ -2371,10 +2376,10 @@ export async function replaceCatalogConnection(input: {
         rollbackErrors.push(rollbackError);
       }
     }
-    if (updatedBinding) {
+    if (bindingWrite) {
       try {
-        // Only the binding this replacement wrote is restored; a change made since then stays.
-        if (!await input.config.putAgentConnectionBindingIfUnchanged(updatedBinding, previousBinding)) {
+        // Only the binding this replacement wrote is restored, to what it replaced; a change made since then stays.
+        if (!await input.config.putAgentConnectionBindingIfUnchanged(bindingWrite.after, bindingWrite.before)) {
           throw new Error('Connection binding changed before it could be restored');
         }
       } catch (rollbackError) {
@@ -2760,7 +2765,7 @@ export async function completeFormAction(
     if (policy.kind !== 'api' || policy.authMode !== 'credential') {
       throw new Error('target_changed');
     }
-    const credential = requiredField(fields, 'credential', 16_384);
+    const credential = setupCredential(policy, fields, 'credential');
     const { checkPath } = setup.target;
     // A stored path outside the connection as it is now, or one holding the key, is never sent.
     const path = checkPath !== undefined && pathInsideConnection(policy, checkPath) &&
@@ -2811,7 +2816,7 @@ export async function completeFormAction(
       throw new Error('target_changed');
     }
     const policy = account.policy;
-    const credential = requiredField(fields, mcpCredentialField(policy), 16_384);
+    const credential = setupCredential(policy, fields, mcpCredentialField(policy));
     const validated = validateMcpUrl(policy.url);
     if (!validated.ok) throw new SetupCheckFailedError(mcpFailureReason(new McpBlockedUrlError(validated.reason)));
     const [server] = projectEffectiveMcpConnections([{
@@ -2836,6 +2841,7 @@ export async function completeFormAction(
       transport: policy.transport,
       headers,
       authorizeRequest,
+      grantedTools: policy.allowedTools,
     };
     const check = await checkMcpListing(discoveryInput, {
       ...options.connectionCheck,
@@ -3133,6 +3139,7 @@ async function verifyMcpConnection(
     transport: account.policy.transport,
     headers,
     authorizeRequest,
+    grantedTools: account.policy.allowedTools,
   };
   await authorizeRequest();
   const discovery = await (options.discoverMcp ?? discoverMcpTools)(discoveryInput);
@@ -3601,7 +3608,9 @@ async function renderSetupSummary(
     : 'complete';
   const fields = setup.action === 'repository_access'
     ? '<label>GitHub organization (optional)<input name="organization" autocomplete="organization"></label>'
-    : (setup.target.formFields ?? []).map((field) => setupField(field)).join('');
+    : input.destination?.basic
+      ? basicSetupFields(input.destination.basic)
+      : (setup.target.formFields ?? []).map((field) => setupField(field)).join('');
   const heading = replacesKey(setup)
     ? `Replace the ${setup.target.targetLabel} key`
     : `Connect ${setup.target.targetLabel}`;
@@ -4073,10 +4082,14 @@ export class SetupKeyPendingError extends SetupCheckFailedError {
 /** What a key page says first when it saved a key that isn't working yet. */
 const KEY_SAVED_NOT_IN_USE = 'Chickpea saved this key, but it isn\'t in use yet.';
 
-/** Where a key setup's key goes: an API's URL prefixes, or an MCP server's origin. */
+/**
+ * Where a key setup's key goes: an API's URL prefixes, or an MCP server's
+ * origin. `basic`: the connection sends HTTP Basic, so the page asks for
+ * these fields in place of one key.
+ */
 type SetupDestination =
-  | { kind: 'api'; connection: ApiConnectionScope }
-  | { kind: 'mcp'; origin: string };
+  | { kind: 'api'; connection: ApiConnectionScope; basic?: readonly KeyField[] }
+  | { kind: 'mcp'; origin: string; basic?: readonly KeyField[] };
 
 /** The connection a key setup's key is for, so the page can show where the key goes. */
 async function setupDestination(
@@ -4085,11 +4098,24 @@ async function setupDestination(
 ): Promise<SetupDestination | undefined> {
   if (setup.action !== 'api_credential' && setup.action !== 'mcp_credentials') return undefined;
   const policy = (await setupConnectionEntry(setup, dependencies))?.account.policy;
-  if (setup.action === 'api_credential') return policy?.kind === 'api' ? { kind: 'api', connection: policy } : undefined;
+  if (setup.action === 'api_credential') {
+    return policy?.kind === 'api' ? { kind: 'api', connection: policy, ...basicFields(policy) } : undefined;
+  }
   if (policy?.kind !== 'mcp') return undefined;
   // The key goes only to the server's own origin: discovery and every call refuse a cross-origin redirect.
   const validated = validateMcpUrl(policy.url);
-  return validated.ok ? { kind: 'mcp', origin: new URL(validated.url).origin } : undefined;
+  return validated.ok ? { kind: 'mcp', origin: new URL(validated.url).origin, ...basicFields(policy) } : undefined;
+}
+
+function basicFields(policy: KeyPolicy): { basic?: readonly KeyField[] } {
+  return keySendingOf(policy).kind === 'basic' ? { basic: keyFieldsOf(policy) } : {};
+}
+
+/** Basic's username and password inputs, as keyFieldsOf names them, and what Chickpea does with them. */
+function basicSetupFields(fields: readonly KeyField[]): string {
+  const inputs = fields.map(({ id, label, optional }) =>
+    `<label>${escapeHtml(label)}<input type="${id === 'password' ? 'password' : 'text'}" name="${escapeHtml(id)}"${optional ? '' : ' required'} autocomplete="off"></label>`);
+  return `${inputs.join('')}<p>Chickpea sends them to the service as HTTP Basic credentials. If the service takes only a key, enter it as the username and leave the password empty.</p>`;
 }
 
 function destinationRows(destination: SetupDestination): string {
@@ -4217,6 +4243,24 @@ function withinBodyLimit(c: Context): boolean {
   return Number.isSafeInteger(length) && length >= 0 && length <= MAX_FORM_BYTES;
 }
 
+/**
+ * The key a key page's form gives: its one field, or, for a connection that
+ * sends HTTP Basic, the username and password composed as the header sends
+ * them. Nothing stores the two apart.
+ */
+function setupCredential(policy: KeyPolicy, fields: Record<string, string>, field: string): string {
+  if (keySendingOf(policy).kind !== 'basic') return requiredField(fields, field, 16_384);
+  const basic = { username: fields.username?.trim() ?? '', password: fields.password?.trim() ?? '' };
+  const problem = basicFieldsProblem(basic);
+  if (problem) throw new SetupFieldsError(problem.message);
+  const credential = composeBasicCredential(basic);
+  if (credential.length > 16_384) throw new Error('invalid_form');
+  return credential;
+}
+
+/** A key page's fields that can't be sent as typed: the page says why beside the form, and nothing is sent. */
+class SetupFieldsError extends Error {}
+
 function requiredField(fields: Record<string, string>, name: string, max: number): string {
   const value = fields[name]?.trim() ?? '';
   if (!value || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) {
@@ -4239,6 +4283,7 @@ function digest(value: string): string {
 
 export function safeFailureCode(error: unknown): SetupFailureCode {
   if (error instanceof SetupCheckFailedError) return error.reason.code;
+  if (error instanceof SetupFieldsError) return 'validation_failed';
   if (error instanceof SetupSaveRaceError) return 'setup_failed';
   if (error instanceof SetupMcpDiscoveryError) return error.code;
   if (error instanceof ManagementError) return error.code;

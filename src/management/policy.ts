@@ -33,11 +33,14 @@ interface ManagementPolicyFacts {
    * The setup replaces a saved credential. `checked_key`: a connection's key
    * page, which checks the new key and replaces nothing unless it works, so a
    * failed key leaves the connection as it was. `scope_step_up`: a sign-in
-   * link that adds the scopes a tool call was refused for, which keeps the
-   * current sign-in in use until the new one lands, so a declined or
-   * abandoned one leaves the connection as it was too.
+   * link that adds only scopes the server named when it refused a tool call
+   * (a recorded `insufficient_scope` challenge), which keeps the current
+   * sign-in in use until the new one lands, so a declined or abandoned one
+   * leaves the connection as it was too. `unchallenged_scope_step_up`: the
+   * same link adding a scope no recorded refusal named, which widens what the
+   * sign-in may do, so Slack's approval reviews it.
    */
-  credentialReplacement?: 'checked_key' | 'scope_step_up' | 'credential';
+  credentialReplacement?: 'checked_key' | 'scope_step_up' | 'unchallenged_scope_step_up' | 'credential';
   agentEditable?: boolean;
   adminRequired?: boolean;
   /** The current tool contract represents an exact command from the requester. */
@@ -98,6 +101,7 @@ const POSTURE = {
   credential_replacement: REVIEWED_IN_SLACK,
   checked_key_replacement: IMMEDIATE,
   scope_step_up: IMMEDIATE,
+  unchallenged_scope_step_up: REVIEWED_IN_SLACK,
   recipe_overwrite: REVIEWED_IN_SLACK,
   capability_scope_expansion: REVIEWED_IN_SLACK,
   capability_or_authority_change: REVIEWED_IN_SLACK,
@@ -113,6 +117,13 @@ const POSTURE = {
 } satisfies Record<string, Readonly<Record<ManagementDoor, ManagementPosture>>>;
 
 type ManagementPolicyReason = keyof typeof POSTURE;
+
+const REPLACEMENT_REASONS = {
+  checked_key: 'checked_key_replacement',
+  scope_step_up: 'scope_step_up',
+  unchallenged_scope_step_up: 'unchallenged_scope_step_up',
+  credential: 'credential_replacement',
+} as const satisfies Record<NonNullable<ManagementPolicyFacts['credentialReplacement']>, ManagementPolicyReason>;
 
 type ManagementPolicyDecision =
   | { allowed: false; reason: 'owner_required' | 'operational_access_required' }
@@ -195,11 +206,7 @@ function managementPolicyReason(
     return { allowed: true, reason: 'restore_agent_reach' };
   }
   if (operation.kind === 'request_setup' && facts.credentialReplacement) {
-    return {
-      allowed: true,
-      reason: facts.credentialReplacement === 'checked_key' ? 'checked_key_replacement'
-        : facts.credentialReplacement === 'scope_step_up' ? 'scope_step_up' : 'credential_replacement',
-    };
+    return { allowed: true, reason: REPLACEMENT_REASONS[facts.credentialReplacement] };
   }
   if (operation.kind === 'update_agent') {
     // A destructive edit keeps its confirmation even inside a recipe overwrite.

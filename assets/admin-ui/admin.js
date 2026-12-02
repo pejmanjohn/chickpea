@@ -263,6 +263,7 @@
     managedResourceEditor: null,
     managedToolEditor: null,
     notionPagePicker: null,
+    googleFilePicker: null,
     sharedSignInConfirm: null,
     // Non-null only while the gallery's single Custom connection flow is open.
     // Both lane editors may coexist so tab switches preserve typed values.
@@ -9287,7 +9288,7 @@
     return useful ? useful.charAt(0).toUpperCase() + useful.slice(1) : "Available action";
   }
 
-  function connectionAccountCapabilityItems(account) {
+  function connectionAccountCapabilityItems(account, toolAccess) {
     var policy = account && account.policy || {};
     if (policy.kind === "managed") {
       var descriptor = managedConnectorDescriptorByToolkit(policy.toolkit);
@@ -9307,7 +9308,9 @@
       var discovered = policy.discoveredTools || [];
       return (policy.allowedTools || []).map(function (name) {
         var tool = discovered.find(function (candidate) { return candidate.name === name; });
-        return { id: name, label: tool && tool.description || humanizeCapabilityId(name), lane: null };
+        // A Meta view is never discovered; the server's access list holds its title.
+        var offered = !tool && (toolAccess || []).find(function (candidate) { return candidate.name === name; });
+        return { id: name, label: tool && tool.description || offered && offered.title || humanizeCapabilityId(name), lane: null };
       });
     }
     return (policy.allowedMethods || []).map(function (method) {
@@ -9321,14 +9324,14 @@
     });
   }
 
-  function connectionAccountCapabilitiesHtml(account, capabilityOverride) {
+  function connectionAccountCapabilitiesHtml(account, capabilityOverride, toolAccess) {
     var capabilityAccount = account;
     if (account.policy && account.policy.kind === "managed" && Array.isArray(capabilityOverride)) {
       capabilityAccount = Object.assign({}, account, {
         policy: Object.assign({}, account.policy, { allowedCapabilities: capabilityOverride.slice() })
       });
     }
-    var items = connectionAccountCapabilityItems(capabilityAccount);
+    var items = connectionAccountCapabilityItems(capabilityAccount, toolAccess);
     if (!items.length) return '<span class="connection-capability-placeholder" aria-hidden="true"></span>';
     var name = connectionAccountDisplayName(account);
     var rows = items.map(function (item) {
@@ -9596,14 +9599,33 @@
     else delete choice.selected[handle];
   }
 
-  function notionPageModeHtml(name, mode, disabled) {
-    function option(value, title, detail) {
+  var NOTION_PAGE_MODES = {
+    all: ["All pages shared in Notion (recommended)", "Includes pages shared in Notion later."],
+    only: ["Only these pages", "Pages shared in Notion later are not added."]
+  };
+
+  var GOOGLE_FILE_MODES = {
+    all: ["All files this Google account can open", "Includes files shared with this account later."],
+    only: ["Only files you choose", "Files this Agent creates are added too."]
+  };
+
+  function limitModeHtml(name, mode, disabled, modes) {
+    function option(value) {
       return '<label class="connection-account-owner-option connection-account-owner-option-plain"><input type="radio" name="' + name + '" value="' + value + '" data-action="' + name + '"' + (mode === value ? " checked" : "") + (disabled ? " disabled" : "") + '>' +
-        '<span class="connection-account-owner-radio" aria-hidden="true"></span><span class="connection-account-owner-copy"><strong>' + title + '</strong><span>' + detail + '</span></span></label>';
+        '<span class="connection-account-owner-radio" aria-hidden="true"></span><span class="connection-account-owner-copy"><strong>' + esc(modes[value][0]) + '</strong><span>' + esc(modes[value][1]) + '</span></span></label>';
     }
-    return '<div class="connection-account-owner-options" role="radiogroup">' +
-      option("all", "All pages shared in Notion (recommended)", "Includes pages shared in Notion later.") +
-      option("only", "Only these pages", "Pages shared in Notion later are not added.") + '</div>';
+    return '<div class="connection-account-owner-options" role="radiogroup">' + option("all") + option("only") + '</div>';
+  }
+
+  // A page or file picker's load answer names its choice; anything else, such as a proxy's sign-in page, is a failed load.
+  function holdsChoice(body) {
+    return !!body && typeof body === "object" && (body.mode === "all" || body.mode === "only");
+  }
+
+  // Without the current choice there is nothing to save: a default would lift the Agent's limit.
+  function limitLoadFailedHtml(error, cancelAction) {
+    return '<div class="skill-form"><p class="field-error" role="alert">' + esc(error) + '</p>' +
+      '<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="' + cancelAction + '">Cancel</button></div></div>';
   }
 
   function notionPageGridHtml(pages, choice, action, disabled) {
@@ -9644,7 +9666,7 @@
     var others = (signIn.alsoUsedBy || []).length ? joinNames(signIn.alsoUsedBy) : "every Agent using this sign-in";
     return html + '<div class="connection-account-owner"><div class="connection-account-owner-head"><span class="field-label">Pages ' + esc(agentName) + ' can use</span>' +
       '<p class="hint">' + esc(connector) + ' decides which pages Chickpea can reach. Choose which of them ' + esc(agentName) + ' uses.</p></div>' +
-      notionPageModeHtml("connection-account-reuse-mode", reuse.mode, busy) +
+      limitModeHtml("connection-account-reuse-mode", reuse.mode, busy, NOTION_PAGE_MODES) +
       notionPageGridHtml(signIn.pages || [], reuse, "connection-account-reuse-page", busy) +
       (signIn.complete ? '' : '<p class="hint">Chickpea lists the first 256 pages.</p>') +
       (reuse.warning
@@ -9721,6 +9743,7 @@
       expectedRevision: entry.account.revision,
       signIn: { label: entry.signerName || "", signedByYou: !!entry.signedByYou },
       loading: true,
+      loadFailed: false,
       busy: false,
       error: "",
       mode: "all",
@@ -9730,33 +9753,37 @@
       alsoUsedBy: []
     };
     state.notionPagePicker = picker;
+    state.googleFilePicker = null;
     state.sharedSignInConfirm = null;
     state.managedResourceEditor = null;
     state.managedToolEditor = null;
     render();
+    var failed = function (error) {
+      if (state.notionPagePicker !== picker) return;
+      picker.loading = false;
+      picker.loadFailed = true;
+      picker.error = (error && (error.serverMessage || error.message)) || "Could not load the pages for this Agent.";
+      render();
+    };
     api("/admin/api/agents/" + encodeURIComponent(agentId) + "/connections/" + encodeURIComponent(accountId) +
       "/pages?workspaceId=" + encodeURIComponent(state.agentConnections.workspaceId), { cache: "no-store" }).then(function (body) {
       if (state.notionPagePicker !== picker) return;
+      if (!holdsChoice(body)) return failed(null);
       picker.loading = false;
-      picker.pages = body && Array.isArray(body.pages) ? body.pages : [];
-      picker.complete = !body || body.complete !== false;
-      picker.mode = body && body.mode === "only" ? "only" : "all";
+      picker.pages = Array.isArray(body.pages) ? body.pages : [];
+      picker.complete = body.complete !== false;
+      picker.mode = body.mode;
       picker.selected = {};
       picker.pages.forEach(function (page) { if (page.chosen) picker.selected[page.handle] = true; });
-      picker.alsoUsedBy = body && Array.isArray(body.alsoUsedBy) ? body.alsoUsedBy : [];
+      picker.alsoUsedBy = Array.isArray(body.alsoUsedBy) ? body.alsoUsedBy : [];
       render();
-    }).catch(function (error) {
-      if (state.notionPagePicker !== picker) return;
-      picker.loading = false;
-      picker.error = (error && (error.serverMessage || error.message)) || "Could not load the pages for this Agent.";
-      render();
-    });
+    }).catch(failed);
   }
 
   function saveNotionPagePicker() {
     var picker = state.notionPagePicker;
     var agentId = state.agentConnections.agentId;
-    if (!picker || picker.busy || picker.loading || !agentId) return;
+    if (!picker || picker.busy || picker.loading || picker.loadFailed || !agentId) return;
     var choice = picker.mode === "all" ? { mode: "all" } : { mode: "only", pages: Object.keys(picker.selected) };
     var entry = attachedConnectionEntry(picker.accountId);
     var connector = entry ? connectionAccountDisplayName(entry.account) : "Notion";
@@ -9789,6 +9816,7 @@
     var picker = state.notionPagePicker;
     if (!picker || picker.accountId !== entry.account.id) return "";
     if (picker.loading) return '<div class="skill-form"><p class="hint">Loading pages&hellip;</p></div>';
+    if (picker.loadFailed) return limitLoadFailedHtml(picker.error, "connection-account-pages-cancel");
     var agentName = agentDisplayName();
     var connector = connectionAccountDisplayName(entry.account);
     var busy = picker.busy;
@@ -9796,7 +9824,7 @@
     return '<div class="skill-form notion-pages">' +
       '<div class="connection-account-owner"><div class="connection-account-owner-head"><span class="field-label">Pages ' + esc(agentName) + ' can use</span>' +
       '<p class="hint">' + esc(connector) + ' decides which pages Chickpea can reach. Choose which of them ' + esc(agentName) + ' uses.</p></div>' +
-      notionPageModeHtml("connection-account-pages-mode", picker.mode, busy) +
+      limitModeHtml("connection-account-pages-mode", picker.mode, busy, NOTION_PAGE_MODES) +
       notionPageGridHtml(picker.pages, picker, "connection-account-pages-toggle", busy) +
       (picker.complete ? '' : '<p class="hint">Chickpea lists the first 256 pages.</p>') + '</div>' +
       '<p class="hint"><button type="button" class="link-btn" data-action="connection-account-pages-notion" data-connection-id="' + esc(entry.account.id) + '"' + (busy ? " disabled" : "") + '>Add or remove pages in ' + esc(connector) + '</button>' +
@@ -9812,6 +9840,7 @@
     var entry = attachedConnectionEntry(accountId);
     if (!entry) return;
     state.notionPagePicker = null;
+    state.googleFilePicker = null;
     state.managedToolEditor = null;
     if (!entry.sharedWithOtherAgents) {
       reconnectManagedConnection(accountId);
@@ -9833,10 +9862,247 @@
       '<button type="button" class="btn btn-primary btn-sm" data-action="connection-account-shared-change-continue">Continue to ' + esc(connector) + '</button></span></div>';
   }
 
+  var GOOGLE_FILE_NOUNS = { googlesheets: "spreadsheet", googledocs: "document", googleslides: "presentation", googledrive: "file" };
+  var GOOGLE_FILE_KINDS = { spreadsheet: "Spreadsheet", document: "Document", presentation: "Presentation", file: "File" };
+  // One save adds at most this many files, as the server takes them.
+  var GOOGLE_FILE_ADDS_PER_SAVE = 50;
+
+  function googleRowFilesText(entry) {
+    if (entry.fileMode === "all") return "All files";
+    if (entry.fileMode !== "only") return "";
+    var count = entry.fileCount || 0;
+    return count + (count === 1 ? " file" : " files");
+  }
+
+  function googleFilesPath(picker) {
+    return "/admin/api/agents/" + encodeURIComponent(picker.agentId) + "/connections/" + encodeURIComponent(picker.accountId) + "/files";
+  }
+
+  function openGoogleFilePicker(accountId) {
+    var entry = attachedConnectionEntry(accountId);
+    var agentId = state.agentConnections.agentId;
+    if (!entry || !agentId) return;
+    var picker = {
+      agentId: agentId,
+      accountId: accountId,
+      noun: GOOGLE_FILE_NOUNS[entry.account.policy && entry.account.policy.toolkit] || "file",
+      loading: true,
+      loadFailed: false,
+      busy: false,
+      error: "",
+      mode: "all",
+      // The chosen files as staged here; `saved` holds the links the server has, so Save sends only changes.
+      files: [],
+      saved: {},
+      limit: 256,
+      canSearch: false,
+      alsoReachedThrough: [],
+      query: "",
+      results: [],
+      linkRefused: "",
+      searching: false,
+      searchError: "",
+      requestId: 0,
+      timer: null
+    };
+    state.googleFilePicker = picker;
+    state.notionPagePicker = null;
+    state.sharedSignInConfirm = null;
+    state.managedResourceEditor = null;
+    state.managedToolEditor = null;
+    render();
+    var failed = function (error) {
+      if (state.googleFilePicker !== picker) return;
+      picker.loading = false;
+      picker.loadFailed = true;
+      picker.error = (error && (error.serverMessage || error.message)) || "Could not load the files for this Agent.";
+      render();
+    };
+    api(googleFilesPath(picker) + "?workspaceId=" + encodeURIComponent(state.agentConnections.workspaceId), { cache: "no-store" }).then(function (body) {
+      if (state.googleFilePicker !== picker) return;
+      if (!holdsChoice(body)) return failed(null);
+      picker.loading = false;
+      picker.mode = body.mode;
+      picker.files = Array.isArray(body.files) ? body.files : [];
+      picker.files.forEach(function (file) { picker.saved[file.link] = true; });
+      picker.limit = typeof body.limit === "number" ? body.limit : 256;
+      picker.canSearch = !!body.canSearch;
+      picker.alsoReachedThrough = Array.isArray(body.alsoReachedThrough) ? body.alsoReachedThrough : [];
+      render();
+    }).catch(failed);
+  }
+
+  function searchGoogleFiles(picker, query) {
+    picker.query = query;
+    var requestId = picker.requestId + 1;
+    picker.requestId = requestId;
+    if (picker.timer && typeof clearTimeout === "function") clearTimeout(picker.timer);
+    picker.timer = null;
+    var current = function () { return state.googleFilePicker === picker && picker.requestId === requestId; };
+    var run = function () {
+      picker.timer = null;
+      if (!current()) return;
+      var q = picker.query.trim();
+      picker.results = [];
+      picker.linkRefused = "";
+      picker.searchError = "";
+      picker.searching = !!q;
+      render();
+      if (!q) return;
+      postJson(googleFilesPath(picker) + "/search", "POST", { workspaceId: state.agentConnections.workspaceId, query: q }).then(function (body) {
+        if (!current()) return;
+        picker.searching = false;
+        picker.results = body && Array.isArray(body.results) ? body.results : [];
+        picker.linkRefused = body && body.linkRefused || "";
+        render();
+      }).catch(function (error) {
+        if (!current()) return;
+        picker.searching = false;
+        picker.searchError = (error && (error.serverMessage || error.message)) || "Could not search files.";
+        render();
+      });
+    };
+    if (typeof setTimeout === "function") picker.timer = setTimeout(run, 250);
+    else run();
+  }
+
+  // Search can name a chosen file by another link than the one it is listed by here.
+  function googleFileAdded(picker, result) {
+    return picker.files.some(function (file) { return file.link === result.link; }) ||
+      (!!result.chosen && !picker.saved[result.link]);
+  }
+
+  function googleFileAdds(picker) {
+    return picker.files.filter(function (file) { return !picker.saved[file.link]; });
+  }
+
+  function googleFileAddBlocked(picker) {
+    return picker.busy || picker.files.length >= picker.limit || googleFileAdds(picker).length >= GOOGLE_FILE_ADDS_PER_SAVE;
+  }
+
+  function addGoogleFile(link) {
+    var picker = state.googleFilePicker;
+    if (!picker || googleFileAddBlocked(picker)) return;
+    var result = picker.results.find(function (candidate) { return candidate.link === link; });
+    if (!result || googleFileAdded(picker, result)) return;
+    picker.files.push({ link: result.link, name: result.name, kind: result.kind, byAgent: false });
+    render();
+  }
+
+  function removeGoogleFile(link) {
+    var picker = state.googleFilePicker;
+    if (!picker || picker.busy) return;
+    picker.files = picker.files.filter(function (file) { return file.link !== link; });
+    render();
+  }
+
+  function saveGoogleFilePicker() {
+    var picker = state.googleFilePicker;
+    if (!picker || picker.busy || picker.loading || picker.loadFailed) return;
+    var staged = {};
+    picker.files.forEach(function (file) { staged[file.link] = true; });
+    var choice = picker.mode === "all" ? { mode: "all" } : {
+      mode: "only",
+      add: googleFileAdds(picker).map(function (file) { return file.link; }),
+      remove: Object.keys(picker.saved).filter(function (link) { return !staged[link]; })
+    };
+    var entry = attachedConnectionEntry(picker.accountId);
+    var connector = entry ? connectionAccountDisplayName(entry.account) : "Google";
+    picker.busy = true;
+    picker.error = "";
+    render();
+    postJson(googleFilesPath(picker), "PUT", { workspaceId: state.agentConnections.workspaceId, choice: choice }).then(function (body) {
+      if (state.googleFilePicker === picker) state.googleFilePicker = null;
+      var count = body && body.mode === "only" && Array.isArray(body.files) ? body.files.length : -1;
+      var reach = count < 0 ? "can use all files from " : count === 0 ? "can use only files it creates with " : "can use " + count + (count === 1 ? " file" : " files") + " from ";
+      var notice = "File access saved. " + agentDisplayName() + " " + reach + connector + ".";
+      invalidateAgentConnections(picker.agentId);
+      return loadAgentConnections(picker.agentId).then(function () {
+        if (state.agentConnections.agentId !== picker.agentId) return;
+        setAgentConnectionNotice(notice, picker.accountId);
+        render();
+      });
+    }).catch(function (error) {
+      if (state.googleFilePicker !== picker) return;
+      picker.busy = false;
+      picker.error = googleFileSaveErrorText(picker, error);
+      render();
+    });
+  }
+
+  // The server names a refused file by its link; the person knows it by the name it was added under.
+  function googleFileSaveErrorText(picker, error) {
+    var payload = error && error.payload;
+    var refused = payload && payload.link && picker.files.find(function (file) { return file.link === payload.link; });
+    if (refused && refused.name && payload.error === "google_file_unavailable") {
+      return "This Google account can't open “" + refused.name + "”. Remove it and try again.";
+    }
+    if (refused && refused.name && payload.error === "invalid_google_file") {
+      return "“" + refused.name + "” isn't a " + picker.noun + ". Remove it and try again.";
+    }
+    return (error && (error.serverMessage || error.message)) || "Could not save file access.";
+  }
+
+  function googleFileRowHtml(picker, file, action) {
+    var name = esc(file.name || "Untitled");
+    var opens = action === "remove" && /^https:\/\/(?:docs|drive)\.google\.com\//.test(file.link);
+    var added = action === "add" && googleFileAdded(picker, file);
+    return '<div class="google-file-row"><span class="google-file-copy">' +
+      (opens ? '<a class="google-file-name" href="' + esc(file.link) + '" target="_blank" rel="noopener noreferrer">' + name + '</a>' : '<span class="google-file-name">' + name + '</span>') +
+      (file.byAgent ? '<span class="google-file-tag">Created by this Agent</span>' : '') +
+      (file.unavailable ? '<span class="google-file-note">' + esc("This Google account can't open it anymore") + '</span>' : '') + '</span>' +
+      '<span class="notion-page-kind">' + esc(GOOGLE_FILE_KINDS[file.kind] || "File") + '</span>' +
+      (action === "add"
+        ? '<button type="button" class="btn btn-soft btn-sm" data-action="connection-account-files-add" data-file-link="' + esc(file.link) + '"' + (added || googleFileAddBlocked(picker) ? " disabled" : "") + '>' + (added ? "Added" : "Add") + '</button>'
+        : '<button type="button" class="btn btn-ghost btn-sm" data-action="connection-account-files-remove" data-file-link="' + esc(file.link) + '"' + (picker.busy ? " disabled" : "") + '>Remove</button>') + '</div>';
+  }
+
+  function googleFileFinderHtml(picker) {
+    var status = picker.searching ? '<p class="hint">Searching&hellip;</p>'
+      : picker.searchError ? '<p class="field-error" role="alert">' + esc(picker.searchError) + '</p>'
+      : picker.linkRefused === "unavailable" ? '<p class="hint">' + esc("This Google account can't open that file.") + '</p>'
+      : picker.linkRefused === "not_a_file" ? '<p class="hint">' + esc("That link isn't a " + picker.noun + ".") + '</p>'
+      : picker.query.trim() && !picker.results.length
+        ? '<p class="hint">' + esc(picker.canSearch ? "No files match." : "Paste a link to a " + picker.noun + ".") + '</p>'
+        : "";
+    var batchFull = googleFileAdds(picker).length >= GOOGLE_FILE_ADDS_PER_SAVE
+      ? '<p class="hint">You can add ' + GOOGLE_FILE_ADDS_PER_SAVE + ' files at a time. Save these, then add more.</p>' : "";
+    return '<div class="google-file-finder"><input class="input" id="google-files-search-input" type="text" autocomplete="off" placeholder="' +
+      esc(picker.canSearch ? "Search files or paste a link" : "Paste a link to a " + picker.noun) + '" value="' + esc(picker.query) +
+      '" data-action="connection-account-files-search" aria-label="Find a file"' + (picker.busy ? " disabled" : "") + '>' + batchFull + status +
+      (picker.results.length ? '<div class="google-file-list">' + picker.results.map(function (result) {
+        return googleFileRowHtml(picker, result, "add");
+      }).join("") + '</div>' : '') + '</div>';
+  }
+
+  function googleFilePickerHtml(entry) {
+    var picker = state.googleFilePicker;
+    if (!picker || picker.accountId !== entry.account.id) return "";
+    if (picker.loading) return '<div class="skill-form"><p class="hint">Loading files&hellip;</p></div>';
+    if (picker.loadFailed) return limitLoadFailedHtml(picker.error, "connection-account-files-cancel");
+    var agentName = agentDisplayName();
+    var busy = picker.busy;
+    var only = picker.mode !== "only" ? "" : googleFileFinderHtml(picker) +
+      (picker.files.length
+        ? '<div class="google-file-list">' + picker.files.map(function (file) { return googleFileRowHtml(picker, file, "remove"); }).join("") + '</div>'
+        : '<p class="hint">This Agent can use only files it creates.</p>') +
+      (picker.alsoReachedThrough.length
+        ? '<p class="hint">' + esc(joinNames(picker.alsoReachedThrough) + " on this Agent can still open these files without a limit.") + '</p>'
+        : '');
+    return '<div class="skill-form google-files">' +
+      '<div class="connection-account-owner"><div class="connection-account-owner-head"><span class="field-label">Files ' + esc(agentName) + ' can use</span>' +
+      '<p class="hint">Choose which files ' + esc(agentName) + ' can open with this Google account.</p></div>' +
+      limitModeHtml("connection-account-files-mode", picker.mode, busy, GOOGLE_FILE_MODES) + '</div>' + only +
+      (picker.error ? '<p class="field-error" role="alert">' + esc(picker.error) + '</p>' : '') +
+      '<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="connection-account-files-cancel"' + (busy ? " disabled" : "") + '>Cancel</button>' +
+      '<button type="button" class="btn btn-primary btn-sm" data-action="connection-account-files-save"' + (busy ? " disabled" : "") + '>' + (busy ? "Saving&hellip;" : "Save access") + '</button></div></div>';
+  }
+
   function connectionAccountRowHtml(entry) {
     var account = entry.account;
     var identity = connectionAccountIdentity(account);
     var pagesSummary = notionRowPagesText(entry);
+    var reachSummary = pagesSummary || googleRowFilesText(entry);
     var owner = connectionAccountOwnerLabel(account);
     var displayName = connectionAccountDisplayName(account);
     var oauthAction = account.policy && account.policy.authMode === "oauth" && account.lifecycle !== "ready"
@@ -9894,6 +10160,10 @@
     if (account.lifecycle === "ready" && pagesSummary && (account.ownerKind === "member" ? entry.signedByYou : WORKSPACE_ADMIN_UI)) {
       menuItems.unshift('<button type="button" data-action="connection-account-pages-open" data-connection-id="' + esc(account.id) + '">Choose pages for this Agent</button>');
     }
+    // As with its tools, a Member chooses files only on their own personal connection, the only one listed to them.
+    if (account.lifecycle === "ready" && entry.fileMode && (account.ownerKind === "member" || WORKSPACE_ADMIN_UI)) {
+      menuItems.unshift('<button type="button" data-action="connection-account-files-open" data-connection-id="' + esc(account.id) + '">Choose files for this Agent</button>');
+    }
     if (account.policy && account.policy.kind === "managed" && account.lifecycle === "ready") {
       menuItems.push('<button type="button" data-action="' + (entry.sharedWithOtherAgents ? "connection-account-shared-change" : "connection-account-managed-reconnect") + '" data-connection-id="' + esc(account.id) + '">' + esc(managedReconnectLabel(managedConnectorDescriptorByToolkit(account.policy.toolkit))) + '</button>');
     }
@@ -9907,14 +10177,14 @@
     menuItems.push('<button type="button" class="danger" data-action="connection-account-disconnect" data-connection-id="' + esc(account.id) + '">Disconnect account&hellip;</button>');
     var menu = '<details class="connection-row-menu"><summary aria-label="More actions for ' + esc(displayName) + '">&#8943;</summary>' +
       '<div class="connection-row-menu-panel">' + menuItems.join("") + '</div></details>';
-    var resourceEditor = managedResourceEditorHtml(account) || managedToolEditorHtml(entry) || notionPagePickerHtml(entry) || sharedSignInConfirmHtml(entry);
+    var resourceEditor = managedResourceEditorHtml(account) || managedToolEditorHtml(entry) || notionPagePickerHtml(entry) || googleFilePickerHtml(entry) || sharedSignInConfirmHtml(entry);
     var keyEditor = (awaitsKey || replacesKey ? connectionAccountKeyEditorHtml(account) : "") || connectionSettingsEditorHtml(account);
     return '<div class="connection-account-row connection-account-row-attached">' +
       connectionAccountLogoHtml(account) +
       '<span class="connection-account-copy"><span class="connection-account-name">' + esc(displayName) + '</span>' +
-      '<span class="connection-account-identity">' + (identity ? esc(identity) + ' &middot; ' : '') + owner + (pagesSummary ? ' &middot; ' + esc(pagesSummary) : '') + '</span>' +
+      '<span class="connection-account-identity">' + (identity ? esc(identity) + ' &middot; ' : '') + owner + (reachSummary ? ' &middot; ' + esc(reachSummary) : '') + '</span>' +
       connectionAccountNoteHtml(account) + '</span>' +
-      status + connectionAccountCapabilitiesHtml(account, entry.binding ? entry.binding.allowedCapabilities : null) + action + menu +
+      status + connectionAccountCapabilitiesHtml(account, entry.binding ? entry.binding.allowedCapabilities : null, entry.mcpToolAccess) + action + menu +
       (customMcpEditor ? '<div class="connection-row-editor">' + customMcpEditor + '</div>' : '') +
       (resourceEditor ? '<div class="connection-row-editor">' + resourceEditor + '</div>' : '') +
       (keyEditor ? '<div class="connection-row-editor">' + keyEditor + '</div>' : '') + '</div>';
@@ -10099,12 +10369,30 @@
         '<input id="connection-account-check-path" class="input mono" type="text" autocomplete="off" value="' + esc(editor.checkPath) + '" placeholder="' + esc(prefix.replace(/\/+$/, "") + "/") + '" data-action="connection-account-check-path-input"' + (editor.busy ? ' disabled' : '') + '>' +
         '<p class="hint">A read endpoint this key can read, such as a list. Chickpea checks the new key there, and checks the connection there from now on.</p></div>'
       : '';
-    return '<div class="skill-form"><div class="field"><label class="field-label" for="connection-account-key">' + (replacing ? 'New key' : 'Credential') + '</label>' +
-      '<input id="connection-account-key" class="input mono" type="password" autocomplete="off" value="' + esc(editor.credential) + '" placeholder="' + esc(placeholder) + '" data-action="connection-account-key-input"' + (editor.busy ? ' disabled' : '') + '>' +
+    var disabled = editor.busy ? ' disabled' : '';
+    // HTTP Basic takes a username and a password, which the server composes into the one key it sends.
+    var keyInputs = connectionSendsBasic(account.policy)
+      ? '<label class="field-label" for="connection-account-username">Username</label>' +
+        '<input id="connection-account-username" class="input mono" type="text" autocomplete="off" value="' + esc(editor.username || "") + '" data-action="connection-account-username-input"' + disabled + '>' +
+        '<label class="field-label" for="connection-account-password">Password or token</label>' +
+        '<input id="connection-account-password" class="input mono" type="password" autocomplete="off" value="' + esc(editor.password || "") + '" data-action="connection-account-password-input"' + disabled + '>' +
+        '<p class="hint">Chickpea sends them as HTTP Basic credentials. If the service takes only a key, enter it as the username and leave the password empty.</p>'
+      : '<label class="field-label" for="connection-account-key">' + (replacing ? 'New key' : 'Credential') + '</label>' +
+        '<input id="connection-account-key" class="input mono" type="password" autocomplete="off" value="' + esc(editor.credential) + '" placeholder="' + esc(placeholder) + '" data-action="connection-account-key-input"' + disabled + '>';
+    return '<div class="skill-form"><div class="field">' + keyInputs +
       (replacing ? '<p class="hint">Chickpea checks the new key before it replaces the current one. If the check fails, nothing changes.</p>' : '') +
       '<p class="conn-security">Stored once outside the Agent record and never returned to this browser.</p></div>' + pathField +
       (editor.error ? '<div class="err" role="alert">' + esc(editor.error) + '</div>' : '') +
       '<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="connection-account-key-cancel"' + (editor.busy ? ' disabled' : '') + '>Cancel</button><button type="button" class="btn btn-primary btn-sm" data-action="connection-account-key-save"' + (editor.busy ? ' disabled' : '') + '>' + saveLabel + '</button></div></div>';
+  }
+
+  // Whether a connection sends HTTP Basic: Authorization after "Basic ", as the server's key-sending view reads it.
+  function connectionSendsBasic(policy) {
+    if (!policy || policy.authMode === "oauth" || policy.keySending) return false;
+    var header = policy.kind === "api" ? policy.headerName
+      : policy.kind === "mcp" && policy.authMode !== "bearer" ? policy.credentialHeaderName : "";
+    var prefix = policy.kind === "api" ? policy.headerValuePrefix : policy.credentialValuePrefix;
+    return String(header || "").toLowerCase() === "authorization" && prefix === "Basic ";
   }
 
   function connectionAccountFirstHost(accountId) {
@@ -10133,7 +10421,9 @@
     var editor = state.connectionKeyEditor;
     var agentId = state.agentConnections.agentId;
     var workspaceId = state.agentConnections.workspaceId;
-    if (!editor || editor.busy || !editor.credential.trim()) return;
+    var keyEntry = editor && attachedConnectionEntry(editor.accountId);
+    var basic = !!keyEntry && connectionSendsBasic(keyEntry.account.policy);
+    if (!editor || editor.busy || !(basic ? (editor.username || "") : editor.credential).trim()) return;
     editor.busy = true;
     editor.error = "";
     invalidateAgentConnections(agentId, workspaceId);
@@ -10146,8 +10436,9 @@
       return;
     }
     postJson('/admin/api/agents/' + encodeURIComponent(agentId) + '/connections/' + encodeURIComponent(editor.accountId) + '/credential', 'PUT', Object.assign({
-      expectedRevision: editor.revision, credential: editor.credential
-    }, checkPath ? { checkPath: checkPath } : {})).then(function () {
+      expectedRevision: editor.revision
+    }, basic ? { username: editor.username || "", password: editor.password || "" } : { credential: editor.credential },
+    checkPath ? { checkPath: checkPath } : {})).then(function () {
       if (state.connectionKeyEditor !== editor) return;
       state.connectionKeyEditor = null;
       invalidateAgentConnections(agentId, workspaceId);
@@ -10223,6 +10514,7 @@
     state.customMcpToolEditor = null;
     state.managedResourceEditor = null;
     state.notionPagePicker = null;
+    state.googleFilePicker = null;
     state.sharedSignInConfirm = null;
     state.managedToolEditor = {
       accountId: accountId,
@@ -10420,6 +10712,7 @@
       (tools.length ? toolSelectionControlsHtml("custom-mcp-tools", tools.filter(function (tool) { return selected.indexOf(tool.name) >= 0; }).length, tools.length, busy) : '');
     var descriptions = {
       ads_account_get_activity_logs: "View the account's change history, including who made each change.",
+      chickpea_ads_budget_history: "View campaign and ad set budget changes, without billing or other activity.",
       ads_get_ad_account_custom_audiences: "View the account's custom and lookalike audiences.",
       ads_get_ad_accounts: "Verify which approved ad accounts are available.",
       ads_get_ad_entities: "View campaigns, ad sets, ads, and their performance.",
@@ -10445,7 +10738,7 @@
     };
     var choices = tools.map(function (tool) {
       var checked = selected.indexOf(tool.name) >= 0;
-      var description = review ? descriptions[tool.name] : tool.description;
+      var description = review ? descriptions[tool.name] : tool.notListed ? "Not listed by the server now" : tool.description;
       return '<label class="conn-tool"><span class="import-check' + (checked ? ' on' : '') + '"><input type="checkbox" data-action="custom-mcp-tool" data-tool="' + esc(tool.name) + '"' + (checked ? ' checked' : '') + (busy ? ' disabled' : '') + '></span><span class="tool-body"><span class="tool-name">' + esc(tool.title || tool.name) + (review ? (tool.effect === 'read' ? ' · Reporting' : ' · May change ads') : bugsnag ? (bugsnagReadTool(tool) ? ' · Read only' : ' · May change data') : '') + '</span>' + (description ? '<span class="tool-desc">' + esc(description) + '</span>' : '') + '</span></label>';
     }).join("");
     return controls + (choices ? '<div class="conn-tools custom-mcp-tool-list">' + choices + '</div>' : '<p class="hint">This server returned no tools.</p>');
@@ -10488,8 +10781,16 @@
     var bugsnag = entry.account.policy.presetId === 'bugsnag' || entry.account.policy.url === 'https://bugsnag.mcp.smartbear.com/mcp';
     var accountIds = [];
     Object.values(entry.account.policy.toolPolicies || {}).forEach(function (policy) { Object.values(policy.argumentConstraints || {}).forEach(function (ids) { ids.forEach(function (id) { if (accountIds.indexOf(id) < 0) accountIds.push(id); }); }); });
+    var offeredTools = customMcpOfferedTools(entry, metaAds).filter(function (tool) { return !ceiling.length || ceiling.indexOf(tool.name) >= 0; });
+    // A granted tool the server doesn't list now stays granted until the person unchecks it. Past a listing that
+    // stopped early, or one that kept fewer tools than it counted, the server may still list it.
+    var toolsListed = entry.account.policy.toolsListed;
+    var listingComplete = !(toolsListed && (toolsListed.more || toolsListed.total > offeredTools.length));
+    var unlistedTools = metaAds || bugsnag || entry.account.policy.toolAccessMode === 'review' ? [] : entry.account.policy.allowedTools.filter(function (name) {
+      return (!ceiling.length || ceiling.indexOf(name) >= 0) && !offeredTools.some(function (tool) { return tool.name === name; });
+    }).map(function (name) { return { name: name, notListed: listingComplete }; });
     state.customMcpToolEditor = { accountId: accountId, revision: entry.account.revision, metaAds: metaAds, bugsnag: bugsnag, accountIds: accountIds.join(', '),
-      tools: (entry.account.policy.discoveredTools || []).filter(function (tool) { return !ceiling.length || ceiling.indexOf(tool.name) >= 0; }).map(function (tool) { return Object.assign({}, tool, (entry.mcpToolAccess || []).find(function (access) { return access.name === tool.name; }) || {}); }),
+      tools: offeredTools.concat(unlistedTools),
       selectedTools: entry.account.policy.allowedTools.slice(), busy: false, error: '' };
     if (metaAds) {
       // A grant can name a tool the picker hides; Save must not send it back.
@@ -10502,16 +10803,85 @@
     render();
   }
 
+  // Meta's tools come from the server's access list, which adds Chickpea's own views of Meta's tools.
+  function customMcpOfferedTools(entry, metaAds) {
+    var discovered = entry.account.policy.discoveredTools || [];
+    var access = entry.mcpToolAccess || [];
+    var named = function (list, name) { return list.find(function (tool) { return tool.name === name; }); };
+    return metaAds && entry.mcpToolAccess
+      ? access.map(function (tool) { return Object.assign({}, named(discovered, tool.name) || {}, tool); })
+      : discovered.map(function (tool) { return Object.assign({}, tool, named(access, tool.name) || {}); });
+  }
+
   function bugsnagReadTool(tool) {
     return tool.readOnlyHint === true && tool.name !== 'bugsnag_update_error' && tool.name !== 'bugsnag_set_network_endpoint_groupings';
+  }
+
+  // A reviewed connector's picker lists its tools again on request, after saying what a refresh can remove.
+  function customMcpToolRefreshHtml(entry, editor) {
+    if (!editor.metaAds && !editor.bugsnag) return '';
+    var name = entry.account.label || 'this service';
+    var possessive = /s$/.test(name) ? name + "\u2019" : name + "\u2019s";
+    if (!editor.refreshConfirm) {
+      return '<div class="field"><button type="button" class="btn btn-ghost btn-sm" data-action="custom-mcp-tools-refresh"' + (editor.busy ? ' disabled' : '') + '>Refresh tools</button></div>';
+    }
+    return '<div class="action-well"><div class="danger-copy"><span class="hint">This lists ' + esc(possessive) + ' tools again. Tools it no longer lists, or whose inputs Chickpea\u2019s review no longer accepts, are removed from this Agent.</span></div>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-action="custom-mcp-tools-refresh-keep"' + (editor.busy ? ' disabled' : '') + '>Cancel</button>' +
+      '<button type="button" class="btn btn-primary btn-sm" data-action="custom-mcp-tools-refresh-confirm"' + (editor.busy ? ' disabled' : '') + '>' + (editor.busy ? 'Refreshing&hellip;' : 'Refresh tools') + '</button></div>';
   }
 
   function customMcpToolEditorHtml(entry) {
     var editor = state.customMcpToolEditor;
     if (!editor || editor.accountId !== entry.account.id) return '';
-    return '<div class="skill-form"><h3>Choose access</h3>' + (editor.metaAds ? '<div class="field"><label class="field-label" for="meta-ads-account-ids">Ad account IDs</label><input id="meta-ads-account-ids" class="input mono" data-action="meta-ads-account-ids" value="' + esc(editor.accountIds) + '"><p class="hint">Copy the ad account IDs from Ads Manager, separated by commas. Tools are restricted to these accounts.</p></div>' : '') + (editor.bugsnag ? '<p class="hint">Investigation tools are suggested first; editing tools are optional. Selected tools can access every project available to your BugSnag account. Error severity changes are not supported.</p>' : '') + customMcpToolChoices(editor) +
+    return '<div class="skill-form"><h3>Choose access</h3>' + customMcpToolRefreshHtml(entry, editor) +
+      (editor.notice ? '<div class="callout" role="status"><span>' + esc(editor.notice) + '</span></div>' : '') + (editor.metaAds ? '<div class="field"><label class="field-label" for="meta-ads-account-ids">Ad account IDs</label><input id="meta-ads-account-ids" class="input mono" data-action="meta-ads-account-ids" value="' + esc(editor.accountIds) + '"><p class="hint">Copy the ad account IDs from Ads Manager, separated by commas. Tools are restricted to these accounts.</p></div>' : '') + (editor.bugsnag ? '<p class="hint">Investigation tools are suggested first; editing tools are optional. Selected tools can access every project available to your BugSnag account. Error severity changes are not supported.</p>' : '') + customMcpToolChoices(editor) +
       (editor.error ? '<div class="err" role="alert">' + esc(editor.error) + '</div>' : '') +
       '<div class="skill-form-actions"><button class="btn btn-ghost btn-sm" data-action="custom-mcp-tools-cancel"' + (editor.busy ? ' disabled' : '') + '>Cancel</button><button class="btn btn-primary btn-sm" data-action="custom-mcp-tools-save"' + (editor.busy ? ' disabled' : '') + '>Save tool access</button></div></div>';
+  }
+
+  function refreshCustomMcpTools() {
+    var editor = state.customMcpToolEditor;
+    var agentId = state.agentConnections.agentId;
+    var workspaceId = state.agentConnections.workspaceId;
+    if (!editor || editor.busy) return;
+    // The person's unsaved choices survive the reload: what they checked or unchecked, and the accounts they typed.
+    var before = (state.agentConnections.attached || []).find(function (entry) { return entry.account.id === editor.accountId; });
+    var granted = before && before.account.policy.allowedTools || [];
+    var checked = editor.selectedTools.filter(function (name) { return granted.indexOf(name) < 0; });
+    var unchecked = granted.filter(function (name) { return editor.selectedTools.indexOf(name) < 0; });
+    var typedAccounts = editor.accountIds;
+    editor.busy = true;
+    editor.error = '';
+    invalidateAgentConnections(agentId, workspaceId);
+    render();
+    postJson('/admin/api/agents/' + encodeURIComponent(agentId) + '/connections/' + encodeURIComponent(editor.accountId) + '/mcp/refresh', 'POST', {
+      expectedRevision: editor.revision
+    }).then(function (body) {
+      if (state.customMcpToolEditor !== editor || state.agentConnections.agentId !== agentId ||
+          state.agentConnections.workspaceId !== workspaceId) return;
+      var notice = body && body.notice || '';
+      invalidateAgentConnections(agentId, workspaceId);
+      return loadAgentConnections(agentId).then(function () {
+        if (state.customMcpToolEditor !== editor) return;
+        openCustomMcpTools(editor.accountId);
+        var reopened = state.customMcpToolEditor;
+        if (reopened) {
+          var selectable = customMcpSelectableTools(reopened).map(function (tool) { return tool.name; });
+          reopened.selectedTools = reopened.selectedTools.filter(function (name) { return unchecked.indexOf(name) < 0; })
+            .concat(checked.filter(function (name) { return selectable.indexOf(name) >= 0 && reopened.selectedTools.indexOf(name) < 0; }));
+          reopened.accountIds = typedAccounts;
+          reopened.notice = notice || 'Listed its tools again.';
+        }
+        render();
+      });
+    }).catch(function (error) {
+      if (state.customMcpToolEditor !== editor || state.agentConnections.agentId !== agentId ||
+          state.agentConnections.workspaceId !== workspaceId) return;
+      editor.busy = false;
+      editor.refreshConfirm = false;
+      editor.error = error.serverMessage || error.message || 'Could not refresh tools.';
+      render();
+    });
   }
 
   function saveCustomMcpTools() {
@@ -18155,6 +18525,17 @@
     if (action === "custom-mcp-tools-open") openCustomMcpTools(target.getAttribute("data-connection-id"));
     if (action === "custom-mcp-tools-save") saveCustomMcpTools();
     if (action === "custom-mcp-tools-cancel") { state.customMcpToolEditor = null; render(); }
+    if (action === "custom-mcp-tools-refresh" && state.customMcpToolEditor && !state.customMcpToolEditor.busy) {
+      state.customMcpToolEditor.refreshConfirm = true;
+      render();
+      focusAction("custom-mcp-tools-refresh-keep");
+    }
+    if (action === "custom-mcp-tools-refresh-keep" && state.customMcpToolEditor && !state.customMcpToolEditor.busy) {
+      state.customMcpToolEditor.refreshConfirm = false;
+      render();
+      focusAction("custom-mcp-tools-refresh");
+    }
+    if (action === "custom-mcp-tools-refresh-confirm") refreshCustomMcpTools();
     if (action === "connection-account-key-open" || action === "connection-account-key-replace") {
       var keyEntry = (state.agentConnections.attached || []).find(function (entry) { return entry.account.id === target.getAttribute("data-connection-id"); });
       if (keyEntry) {
@@ -18278,6 +18659,11 @@
     }
     if (action === "connection-account-pages-cancel") { state.notionPagePicker = null; render(); }
     if (action === "connection-account-pages-save") { saveNotionPagePicker(); }
+    if (action === "connection-account-files-open") { openGoogleFilePicker(target.getAttribute("data-connection-id") || ""); }
+    if (action === "connection-account-files-add") { addGoogleFile(target.getAttribute("data-file-link") || ""); }
+    if (action === "connection-account-files-remove") { removeGoogleFile(target.getAttribute("data-file-link") || ""); }
+    if (action === "connection-account-files-cancel") { state.googleFilePicker = null; render(); }
+    if (action === "connection-account-files-save") { saveGoogleFilePicker(); }
     if (action === "connection-account-pages-notion" || action === "connection-account-shared-change") {
       changeSharedSignInPages(target.getAttribute("data-connection-id") || "");
     }
@@ -18967,6 +19353,8 @@
     var action = target.getAttribute && target.getAttribute("data-action");
     if (action === "meta-ads-account-ids" && state.customMcpToolEditor) state.customMcpToolEditor.accountIds = target.value;
     if (action === "connection-account-key-input" && state.connectionKeyEditor) state.connectionKeyEditor.credential = target.value;
+    if (action === "connection-account-username-input" && state.connectionKeyEditor) state.connectionKeyEditor.username = target.value;
+    if (action === "connection-account-password-input" && state.connectionKeyEditor) state.connectionKeyEditor.password = target.value;
     if (action === "connection-account-check-path-input" && state.connectionKeyEditor) state.connectionKeyEditor.checkPath = target.value;
     var settingsEditor = state.connectionSettingsEditor;
     if (settingsEditor && action && action.indexOf("connection-settings-") === 0) {
@@ -19067,6 +19455,7 @@
       if (action === "connection-account-oauth-client-id") { state.connectionAccountForm.oauthClientId = target.value; state.connectionAccountForm.error = ""; }
       if (action === "connection-account-oauth-client-secret") { state.connectionAccountForm.oauthClientSecret = target.value; state.connectionAccountForm.error = ""; }
     }
+    if (action === "connection-account-files-search" && state.googleFilePicker) searchGoogleFiles(state.googleFilePicker, target.value);
     if (action === "conn-gallery-search") {
       var caret = null;
       try { caret = target.selectionStart; } catch (error) { caret = null; }
@@ -19242,6 +19631,11 @@
     if (state.notionPagePicker && !state.notionPagePicker.busy && action === "connection-account-pages-mode" &&
         (target.value === "all" || target.value === "only")) {
       setNotionPageMode(state.notionPagePicker, state.notionPagePicker.pages, target.value);
+      render();
+    }
+    if (state.googleFilePicker && !state.googleFilePicker.busy && action === "connection-account-files-mode" &&
+        (target.value === "all" || target.value === "only")) {
+      state.googleFilePicker.mode = target.value;
       render();
     }
     if (action === "meta-ads-app-id") state.metaAdsSettings.clientId = target.value;

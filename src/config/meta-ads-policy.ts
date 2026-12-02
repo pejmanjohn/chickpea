@@ -1,3 +1,6 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
+
 import type {
   McpConnectionConfig,
   McpConnectionToolInfo,
@@ -34,8 +37,35 @@ export const META_ADS_REVIEWED_TOOL_EFFECTS = {
   ads_insights_auction_ranking_benchmarks: 'read',
   ads_insights_industry_benchmark: 'read',
   ads_insights_performance_trend: 'read',
+  chickpea_ads_budget_history: 'read',
   ...META_ADS_WRITE_TOOL_EFFECTS,
 } as const satisfies Readonly<Record<string, 'read' | 'write'>>;
+
+/**
+ * Chickpea's own reads over one of Meta's tools. Meta never lists a view:
+ * Chickpea offers it wherever Meta lists its source with a schema the contract
+ * admits, and a call to it reaches Meta as a call to the source with the
+ * view's fixed arguments and a capped limit.
+ */
+export const META_ADS_VIEWS = {
+  chickpea_ads_budget_history: {
+    source: 'ads_account_get_activity_logs',
+    title: 'Budget history',
+    description: 'View campaign and ad set budget changes, without billing or other activity.',
+    fixed: { event_category: 'budget' },
+    defaultLimit: 100,
+    maxLimit: 200,
+  },
+} as const satisfies Readonly<Record<string, {
+  source: keyof typeof META_ADS_REVIEWED_TOOL_EFFECTS;
+  title: string;
+  description: string;
+  fixed: Readonly<Record<string, string>>;
+  defaultLimit: number;
+  maxLimit: number;
+}>>;
+
+export type MetaAdsViewName = keyof typeof META_ADS_VIEWS;
 
 export const META_ADS_ACCOUNT_HELPER = 'ads_get_ad_accounts';
 export const META_ADS_FIELD_HELPER = 'ads_get_field_context';
@@ -151,12 +181,16 @@ const META_ADS_WRITE_SCHEMA_CONTRACTS = {
  * live names minus `dataset_id` and Meta's November correlation fields
  * (`advertiser_job`, `after_answer_offer_report`, `scheduled_task_run`), which
  * no tool sends. The activity log sends its time window, category and limit
- * only: no `object_id` or `user_id` filter and no correlation field. The
- * helpers send request metadata only: no pagination.
+ * only: no `object_id` or `user_id` filter and no correlation field. Its
+ * budget view fixes the category. The helpers send request metadata only: no
+ * pagination.
  */
 const META_ADS_SENDABLE_ARGUMENTS = {
   ads_account_get_activity_logs: [
     'ad_account_id', 'end_time', 'event_category', 'limit', 'start_time',
+  ],
+  chickpea_ads_budget_history: [
+    'ad_account_id', 'end_time', 'limit', 'start_time',
   ],
   ads_get_ad_account_custom_audiences: [
     'ad_account_id', 'advertiser_request', 'client_conversation_id', 'cursor', 'limit', 'subtype_filter',
@@ -307,12 +341,13 @@ export function compileMetaAdsToolAccess(
   if (accountIds.length === 0) {
     throw new MetaAdsAccessPolicyError('Select at least one Meta ad account before granting tools.');
   }
+  const offered = metaAdsOfferedTools(input.discoveredTools);
   const policyEntries: Array<[string, McpToolPolicy]> = [];
   for (const name of requestedTools) {
     if (!isReviewedMetaAdsTool(name)) {
       throw new MetaAdsAccessPolicyError(`Meta Ads tool ${name} is not in the reviewed access contract.`);
     }
-    const matches = input.discoveredTools.filter((tool) => tool.name === name);
+    const matches = offered.filter((tool) => tool.name === name);
     if (matches.length !== 1) {
       throw new MetaAdsAccessPolicyError(`Meta Ads tool ${name} is not uniquely present in current discovery.`);
     }
@@ -329,6 +364,34 @@ export function compileMetaAdsToolAccess(
     }]);
   }
   return { allowedTools: requestedTools, toolPolicies: Object.fromEntries(policyEntries) };
+}
+
+/** Whether compileMetaAdsToolAccess grants a tool from this discovery: reviewed, offered once, with a schema the contract admits. */
+export function metaAdsToolGrantable(discovered: readonly McpConnectionToolInfo[], name: string): boolean {
+  if (!isReviewedMetaAdsTool(name)) return false;
+  const matches = metaAdsOfferedTools(discovered).filter((tool) => tool.name === name);
+  return matches.length === 1 && metaAdsToolSchemaSupported(matches[0]!);
+}
+
+/**
+ * The ad accounts a Meta connection's granted tools are limited to, read
+ * from the granted tools' stored limits only, in the order they were
+ * approved. `same` is true when every granted tool is limited to exactly
+ * that list, in that order, so a new grant compiled with it leaves each
+ * granted tool's limit as it is.
+ */
+export function approvedMetaAdsAccountIds(
+  policy: Pick<McpConnectionConfig, 'allowedTools' | 'toolPolicies'>,
+): { accountIds: string[]; same: boolean } {
+  const lists = policy.allowedTools.map((name) => {
+    const constraints = policy.toolPolicies?.[name]?.argumentConstraints;
+    const [values] = constraints && Object.keys(constraints).length === 1 ? Object.values(constraints) : [];
+    return Array.isArray(values) ? values : [];
+  });
+  const accountIds = [...new Set(lists.flat())];
+  const same = accountIds.length > 0 &&
+    lists.every((list) => list.length === accountIds.length && list.every((id, index) => id === accountIds[index]));
+  return { accountIds, same };
 }
 
 export function isMetaAdsMcpConnection(
@@ -363,7 +426,7 @@ export function metaAdsRuntimeConstraint(
   name: string,
 ): Record<string, string[]> | undefined {
   if (!isReviewedMetaAdsTool(name)) return undefined;
-  const matches = connection.discoveredTools.filter((tool) => tool.name === name);
+  const matches = metaAdsOfferedTools(connection.discoveredTools).filter((tool) => tool.name === name);
   if (matches.length !== 1) return undefined;
   if (isMetaAdsAccountScopeTool(name)) {
     if (!metaAdsToolSchemaSupported(matches[0]!)) return undefined;
@@ -447,9 +510,74 @@ export function metaAdsRuntimePropertyNames(
   connection: Pick<McpConnectionConfig, 'discoveredTools'>,
   name: string,
 ): string[] | undefined {
-  const matches = connection.discoveredTools.filter((tool) => tool.name === name);
+  const matches = metaAdsOfferedTools(connection.discoveredTools).filter((tool) => tool.name === name);
   if (matches.length !== 1 || !metaAdsToolSchemaSupported(matches[0]!)) return undefined;
   return [...metaAdsSendableArgumentNames(name)];
+}
+
+/**
+ * The tools a Meta connection offers: the ones Meta listed, plus each view
+ * whose source Meta lists once with a schema the contract admits. A view
+ * takes its source's account field, keeps only its own sendable names, and
+ * has a fingerprint that changes when its source's does. A name Meta lists
+ * that is also a view's is offered as neither, so no grant has to guess which
+ * one it meant.
+ */
+export function metaAdsOfferedTools(discovered: readonly McpConnectionToolInfo[]): McpConnectionToolInfo[] {
+  const offered = discovered.filter((tool) => !isMetaAdsView(tool.name));
+  for (const [name, view] of Object.entries(META_ADS_VIEWS)) {
+    if (discovered.some((tool) => tool.name === name)) continue;
+    const sources = discovered.filter((tool) => tool.name === view.source);
+    const schema = sources[0]?.inputSchema;
+    if (sources.length !== 1 || !schema || !metaAdsToolSchemaSupported(sources[0]!)) continue;
+    const sendable = metaAdsSendableArgumentNames(name);
+    const derived: McpConnectionToolInfo = {
+      name,
+      title: view.title,
+      description: view.description,
+      readOnlyHint: true,
+      inputSchema: {
+        propertyNames: schema.propertyNames.filter((property) => sendable.includes(property)),
+        accountFields: schema.accountFields.map((field) => ({ ...field })),
+        ambiguous: false,
+        fingerprint: bytesToHex(sha256(new TextEncoder().encode(`${schema.fingerprint}\n${name}`))),
+      },
+    };
+    if (metaAdsToolSchemaSupported(derived)) offered.push(derived);
+  }
+  return offered;
+}
+
+export function isMetaAdsView(name: string): name is MetaAdsViewName {
+  return Object.hasOwn(META_ADS_VIEWS, name);
+}
+
+/**
+ * The arguments a view's call sends its source, from arguments every check
+ * has passed: the view's sendable names only, its fixed values, and a limit
+ * that defaults and is capped. An argument sent as null is left out.
+ */
+export function metaAdsViewSourceArguments(
+  name: MetaAdsViewName,
+  argumentsValue: unknown,
+): Record<string, unknown> & { limit: number } {
+  const view = META_ADS_VIEWS[name];
+  if (!argumentsValue || typeof argumentsValue !== 'object' || Array.isArray(argumentsValue)) {
+    throw new MetaAdsAccessPolicyError(`Meta Ads tool ${name} requires an object argument.`);
+  }
+  const args = argumentsValue as Record<string, unknown>;
+  const given = (field: string) => args[field] !== undefined && args[field] !== null;
+  const limit = args.limit ?? view.defaultLimit;
+  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1) {
+    throw new MetaAdsAccessPolicyError(`Meta Ads tool ${name} requires limit to be a whole number of at least 1.`);
+  }
+  for (const field of ['start_time', 'end_time']) {
+    if (given(field) && !boundedFieldName(args[field])) {
+      throw new MetaAdsAccessPolicyError(`Meta Ads tool ${name} requires ${field} to be a date or time.`);
+    }
+  }
+  const checked = metaAdsSendableArgumentNames(name).filter(given).map((field) => [field, args[field]] as const);
+  return { ...Object.fromEntries(checked), ...view.fixed, limit: Math.min(limit, view.maxLimit) };
 }
 
 /**

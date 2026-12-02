@@ -45,8 +45,9 @@ import type {
   ManagedSignIn,
   McpConnectionIdentity,
 } from '../config/types.ts';
-import { MAX_MANAGED_RESOURCE_SELECTIONS_PER_KEY } from '../config/types.ts';
+import { MAX_MANAGED_RESOURCE_SELECTIONS_PER_KEY, resourceConstraintsUnreadable } from '../config/types.ts';
 import type { ConnectionAccountView } from './types.ts';
+import { isReachKey } from './agent-reach.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import { sameMcpServerUrl } from '../config/mcp-url.ts';
 import type {
@@ -70,8 +71,6 @@ import {
 } from './runtime.ts';
 import {
   MAX_NOTION_PAGES,
-  NOTION_PAGES_KEY,
-  agentPageScope,
   pageRoots,
   parseNotionId,
   readAgentPageChoice,
@@ -89,6 +88,12 @@ import {
   signInSigner,
 } from './sign-in-mix.ts';
 import { ConnectionKeyShapeUnsupportedError } from './errors.ts';
+import type {
+  AgentFileChoice,
+  AgentFileSearch,
+  AgentFiles,
+  GoogleFileConnection,
+} from './google-file-picker.ts';
 import { connectionReason } from './health-view.ts';
 import { sendableByThisBuild } from './key-sending.ts';
 import { managedPrincipalRef } from './managed-principal.ts';
@@ -115,6 +120,13 @@ export interface ChoosablePage {
 
 /** "All pages", or only the pages a choice names by handle. */
 export type AgentPageChoice = { mode: 'all' } | { mode: 'only'; pages: readonly string[] };
+
+interface AgentFileInput {
+  principal: AuthPrincipal;
+  agentId: string;
+  connectionAccountId: string;
+  signal?: AbortSignal;
+}
 
 /** A sign-in another Agent may use without signing in again. */
 export interface ReusableSignIn {
@@ -176,13 +188,14 @@ export function toConnectionAccountView(
   const {
     kind, adapterId, toolkit, allowedCapabilities, grantSummary, oauthAttemptId, resourceConstraints,
   } = policy;
-  const pageScoped = MANAGED_CONNECTOR_CATALOG.connector(toolkit)?.pageScope !== undefined;
-  const scope = binding && agentPageScope(binding.resourceConstraints);
+  const pageScoped = MANAGED_CONNECTOR_CATALOG.connector(toolkit)?.reach === 'notionPages';
+  const choice = binding && readAgentPageChoice(binding.resourceConstraints);
+  const chosen = choice && new Set(choice);
   const shown = (raw: string | undefined): boolean => {
     if (!pageScoped) return true;
     if (!binding) return false;
     const id = parseNotionId(raw);
-    return !scope || (id !== undefined && scope.allow.has(id));
+    return !chosen || (id !== undefined && chosen.has(id));
   };
   return {
     ...safeAccount,
@@ -215,10 +228,16 @@ export function toConnectionAccountView(
   };
 }
 
-/** A binding as the browser sees it, without the Agent's chosen Notion pages. */
+/** A binding as the browser sees it, without what limits the Agent's reach or the names of what it reaches. */
 export function toAgentConnectionBindingView(binding: AgentConnectionBinding): AgentConnectionBinding {
-  if (binding.resourceConstraints?.[NOTION_PAGES_KEY] === undefined) return binding;
-  return { ...binding, resourceConstraints: writeAgentPageChoice(binding.resourceConstraints, undefined) };
+  const { resourceLabels: _labels, ...view } = binding;
+  if (!binding.resourceConstraints) return view;
+  return {
+    ...view,
+    resourceConstraints: Object.fromEntries(
+      Object.entries(binding.resourceConstraints).filter(([key]) => !isReachKey(key)),
+    ),
+  };
 }
 
 export class ManagedConnectionProviderUnavailableError extends Error {
@@ -350,8 +369,12 @@ export class ConnectionAccountService {
         : !input.resetCredential ? account.lifecycle
         : nativeCredentialRequired(input.policy) ? 'pending' : 'ready',
     }, account.revision);
-    // Again: a key checked for the old destination may have landed meanwhile (checked-key-write.ts).
-    if (input.resetCredential) await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings);
+    // Again: a key checked for the old destination may have landed meanwhile (checked-key-write.ts), and so
+    // may an OAuth app's secret, which carries no attempt for the rotation to void.
+    if (input.resetCredential) {
+      await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings);
+      await deleteRevokedConnectionOAuthSettings(updated, undefined, this.dependencies.settings);
+    }
     if (promote && account.lifecycle !== 'ready') {
       this.captureConnectionReady(account.lifecycle, updated, binding);
       await resumeSchedulesForReadyAccount(this.dependencies.config, updated.id);
@@ -538,7 +561,7 @@ export class ConnectionAccountService {
   /** One account as the browser sees it, with the grant titles its Agent may reach; see toConnectionAccountView. */
   async view(account: ConnectionAccount): Promise<ConnectionAccountView> {
     const pageScoped = account.policy.kind === 'managed' &&
-      this.catalog().connector(account.policy.toolkit)?.pageScope !== undefined;
+      this.catalog().connector(account.policy.toolkit)?.reach === 'notionPages';
     const binding = pageScoped
       ? await this.dependencies.config.getAgentConnectionBindingForAccount(account.id)
       : undefined;
@@ -556,7 +579,7 @@ export class ConnectionAccountService {
     for (const binding of bindings) {
       const account = byId.get(binding.connectionAccountId);
       if (account?.policy.kind !== 'managed' || account.lifecycle === 'revoked' ||
-          !this.catalog().connector(account.policy.toolkit)?.pageScope) continue;
+          this.catalog().connector(account.policy.toolkit)?.reach !== 'notionPages') continue;
       const key = signInGroupKey(account);
       const siblings = accounts.filter((candidate) => candidate.id !== account.id && signInGroupKey(candidate) === key);
       const siblingBindings = await Promise.all(siblings.map(({ id }) =>
@@ -1420,7 +1443,7 @@ export class ConnectionAccountService {
     if (!replaced) throw new ManagedConnectionConflictError('Managed connection changed during authorization');
     this.captureConnectionReady(account.lifecycle, replaced, binding);
     logSignInRecorded(replaced);
-    const pages = connector.pageScope && validation?.pages && parsePageListing(validation.pages);
+    const pages = connector.reach === 'notionPages' && validation?.pages && parsePageListing(validation.pages);
     if (pages) await this.prunePageChoices(rotated, pages);
     if (previous.accountRef !== policy.accountRef) {
       try {
@@ -1463,7 +1486,7 @@ export class ConnectionAccountService {
     complete: boolean;
   }> {
     const { account, binding } = await this.requireAgentOwnedAccount(input);
-    this.requirePagesOwner(input.principal, account);
+    this.requireChoiceOwner(input.principal, account);
     const { pages, complete } = await this.choosablePages(this.pageScopedPolicy(account), input.signal);
     const choice = readAgentPageChoice(binding.resourceConstraints);
     const chosen = choice && new Set(choice);
@@ -1501,17 +1524,22 @@ export class ConnectionAccountService {
     if (chosen.some((capability) => !offered.has(capability))) {
       throw new ManagedCapabilityChoiceError('not_allowed');
     }
+    if (resourceConstraintsUnreadable(binding)) throw new ManagedCapabilityChoiceError('unavailable');
     // As setAgentPages does, the account revision orders this choice against a
     // reconnect or resource change, and the binding is written only as it was read.
+    // A file the Agent creates moves the binding too, so a lost write reads it again.
     const updatedAccount = await this.dependencies.config.putConnectionAccount(account, input.expectedRevision);
-    const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(binding, {
-      ...binding,
-      allowedCapabilities: chosen,
-    });
-    if (!updatedBinding) {
-      throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, updatedAccount.revision);
+    let current: AgentConnectionBinding | undefined = binding;
+    for (let attempt = 1; current?.agentId === binding.agentId && current.enabled && attempt <= 3; attempt += 1) {
+      if (resourceConstraintsUnreadable(current)) throw new ManagedCapabilityChoiceError('unavailable');
+      const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(current, {
+        ...current,
+        allowedCapabilities: chosen,
+      });
+      if (updatedBinding) return { account: updatedAccount, binding: updatedBinding };
+      current = await this.dependencies.config.getAgentConnectionBindingForAccount(account.id);
     }
-    return { account: updatedAccount, binding: updatedBinding };
+    throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, updatedAccount.revision);
   }
 
   /**
@@ -1584,7 +1612,7 @@ export class ConnectionAccountService {
   }): Promise<{ account: ConnectionAccount; binding: AgentConnectionBinding }> {
     const requested = requestedPages(input.choice);
     const { account, binding } = await this.requireAgentOwnedAccount(input);
-    this.requirePagesOwner(input.principal, account);
+    this.requireChoiceOwner(input.principal, account);
     if (account.revision !== input.expectedRevision) {
       throw new ManagedResourceSelectionError('stale', 'Managed connection changed');
     }
@@ -1603,8 +1631,7 @@ export class ConnectionAccountService {
     }
     const current = await this.dependencies.config.getAgentConnectionBindingForAccount(account.id);
     if (!current || current.agentId !== binding.agentId) throw new AuthorizationError();
-    // A stored map that could not be read must not be saved back as if it were a choice.
-    if (current.resourceConstraints && 'unreadable' in current.resourceConstraints) {
+    if (resourceConstraintsUnreadable(current)) {
       throw new ManagedResourceSelectionError('invalid', 'Notion page choice is invalid');
     }
     const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(current, {
@@ -1647,10 +1674,46 @@ export class ConnectionAccountService {
       ? this.catalog().connector(account.policy.toolkit)
       : undefined;
     if (account.policy.kind !== 'managed' || account.lifecycle === 'revoked' ||
-        !connector?.pageScope || connector.providerId !== account.providerId) {
+        connector?.reach !== 'notionPages' || connector.providerId !== account.providerId) {
       throw new ManagedResourceSelectionError('invalid', 'Page choice is unavailable for this connection');
     }
     return account.policy;
+  }
+
+  /** The Google files one Agent may use on a connection, and what Google says now about up to ten of them. */
+  async agentFiles(input: AgentFileInput): Promise<AgentFiles> {
+    const { agentFiles } = await import('./google-file-picker.ts');
+    return agentFiles(await this.googleFileConnection(input), input.signal);
+  }
+
+  async searchAgentFiles(input: AgentFileInput & { query: string }): Promise<AgentFileSearch> {
+    const { searchAgentFiles } = await import('./google-file-picker.ts');
+    return searchAgentFiles(await this.googleFileConnection(input), input.query, input.signal);
+  }
+
+  async setAgentFiles(input: AgentFileInput & { choice: AgentFileChoice }): Promise<AgentFiles> {
+    const { setAgentFiles } = await import('./google-file-picker.ts');
+    return setAgentFiles(await this.googleFileConnection(input), input.choice, input.signal);
+  }
+
+  /** Refuses any connection whose connector has no Google file limit, before its choice is read or written. */
+  private async googleFileConnection(input: AgentFileInput): Promise<GoogleFileConnection> {
+    const { account, binding } = await this.requireAgentOwnedAccount(input);
+    this.requireChoiceOwner(input.principal, account);
+    const policy = account.policy;
+    const connector = policy.kind === 'managed' ? this.catalog().connector(policy.toolkit) : undefined;
+    if (policy.kind !== 'managed' || account.lifecycle === 'revoked' ||
+        connector?.reach !== 'googleFiles' || connector.providerId !== account.providerId) {
+      throw new ManagedResourceSelectionError('invalid', 'File choice is unavailable for this connection');
+    }
+    return {
+      config: this.dependencies.config,
+      catalog: this.catalog(),
+      account,
+      policy,
+      binding,
+      finder: (await this.managedProvider(policy.adapterId))?.googleFiles,
+    };
   }
 
   private async listPages(
@@ -1805,7 +1868,7 @@ export class ConnectionAccountService {
       const provider = await this.managedProvider(policy.adapterId);
       if (!provider) throw new ManagedConnectionProviderUnavailableError(policy.adapterId);
       const validation = await provider.validate({ policy });
-      pages = connector.pageScope && validation?.pages ? parsePageListing(validation.pages) : undefined;
+      pages = connector.reach === 'notionPages' && validation?.pages ? parsePageListing(validation.pages) : undefined;
       policy = {
         ...applyManagedValidation(policy, validation),
         signIn: managedSignIn(connector, accessLane, validation, input.principal.membershipId),
@@ -1993,8 +2056,8 @@ export class ConnectionAccountService {
     if (!canManageOwnedResource(principal, account)) throw new AuthorizationError();
   }
 
-  /** A personal connection's pages are its owner's to see and choose, whatever the actor's role. */
-  private requirePagesOwner(principal: AuthPrincipal, account: ConnectionAccount): void {
+  /** A personal connection's pages and files are its owner's to see and choose, whatever the actor's role. */
+  private requireChoiceOwner(principal: AuthPrincipal, account: ConnectionAccount): void {
     if (account.ownerKind === 'member' && account.ownerMembershipId !== principal.membershipId) {
       throw new AuthorizationError();
     }
@@ -2177,6 +2240,27 @@ export async function markConnectionAccountNeedsAttention(
 /** Why an account is turned off, as of now. */
 export function attentionNow(code: ConnectionAttentionCode): ConnectionAttention {
   return { code, at: Date.now() };
+}
+
+/**
+ * Store a conversation's tool listing on one exact account revision: its
+ * tools and what the listing learned, and nothing else. The grant, its
+ * limits, the lifecycle and any reason stay as they were. False when another
+ * write changed the account first.
+ */
+export async function recordConnectionAccountListing(
+  config: ConfigStore,
+  account: ConnectionAccount,
+  listing: Pick<ConnectionAccountMcpPolicy, 'discoveredTools' | 'toolsListed'>,
+): Promise<boolean> {
+  if (account.policy.kind !== 'mcp') return false;
+  return putConnectionAccountIfCurrent(config, {
+    ...account,
+    policy: {
+      ...account.policy, discoveredTools: listing.discoveredTools,
+      ...(listing.toolsListed ? { toolsListed: listing.toolsListed } : {}),
+    },
+  }, account.revision);
 }
 
 /**

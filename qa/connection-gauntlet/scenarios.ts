@@ -70,7 +70,7 @@ export interface McpScenario extends Base {
   transport: 'streamable-http' | 'sse';
   auth: McpAuth;
   /** What the row inspects beyond the connection itself. */
-  inspect?: 'drift' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated' | 'rotated_in_chat' | 'wrong_header' |
+  inspect?: 'drift' | 'drift_returns' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated' | 'rotated_in_chat' | 'wrong_header' |
     'mounted_schema' | 'pasted' | 'sent_twice' | 'health_after_demotion' | 'scope_step_up';
 }
 
@@ -208,8 +208,14 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'mcp-drift', title: 'MCP, tool list changes from v1 to v2', kind: 'mcp', path: '/mcp/drift', transport: 'streamable-http',
     auth: { kind: 'none' }, inspect: 'drift',
-    expected: { outcome: 'connected', code: 'added_tool_pending', why: 'A re-list shows drift_delta as new and pending, and drift_beta as gone.' },
-    today: { admin: 'partial', slack: 'partial', mcp: 'partial' },
+    expected: { outcome: 'connected', code: 'added_tool_pending', why: 'A re-list shows drift_delta as new and pending, and drift_beta as granted but not listed now.' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'mcp-drift-returns', title: 'MCP, a granted tool the server drops for a while and lists again', kind: 'mcp', path: '/mcp/drift', transport: 'streamable-http',
+    auth: { kind: 'none' }, inspect: 'drift_returns',
+    expected: { outcome: 'connected', code: 'granted_tool_returns', why: 'After a v2 re-list, back on v1, drift_beta works again with no step from a person.' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-url-secret', title: 'MCP, secret in the server URL path', kind: 'mcp', path: `/mcp/url-secret/${GAUNTLET.urlSecret}`, transport: 'streamable-http',
@@ -289,13 +295,13 @@ export const SCENARIOS: Scenario[] = [
     id: 'rest-basic-userpass', title: 'REST, Basic user:pass', kind: 'api', prefix: '/rest/basic/v1', checkPath: '/rest/basic/v1/me', methods: [...READ],
     auth: { kind: 'basic', username: GAUNTLET.username, password: GAUNTLET.password },
     expected: connected('The person enters a username and password; Chickpea encodes them and a read succeeds.'),
-    today: { admin: 'unsupported', slack: 'unsupported', mcp: 'unsupported' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'rest-basic-key-username', title: 'REST, Basic with the key as the username', kind: 'api', prefix: '/rest/basic-key/v1', checkPath: '/rest/basic-key/v1/me', methods: [...READ],
     auth: { kind: 'basic_key', key },
     expected: connected('The person enters the key; Chickpea sends it as the Basic username and a read succeeds.'),
-    today: { admin: 'partial', slack: 'pass', mcp: 'partial' },
+    today: { admin: 'partial', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'rest-two-headers', title: 'REST, an ID header plus a secret header', kind: 'api', prefix: '/rest/two-headers/v1', checkPath: '/rest/two-headers/v1/me', methods: [...READ],
@@ -372,9 +378,9 @@ export const SCENARIOS: Scenario[] = [
     auth: { kind: 'bearer', key }, inspect: 'health_after_demotion',
     expected: {
       outcome: 'connected', code: 'demoted', says: /stopped accepting its saved key/,
-      why: 'Once the health check turns a revoked key off, the person and the agent see why wherever they look: Slack\'s status and the next turn, Admin\'s row, and the management MCP\'s check.',
+      why: 'Once the health check turns a revoked key off, the person and the agent see why wherever they look: Slack\'s status and the next turn, Admin\'s row, and the management MCP\'s check_agent and get_agent.',
     },
-    today: { admin: 'pass', slack: 'pass', mcp: 'partial' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
 
   // A working key replaced in place, from each door.
@@ -496,6 +502,11 @@ export const SCENARIOS: Scenario[] = [
     today: INSPECT_TODAY,
   },
   {
+    id: 'inspect-rest-basic', title: 'Inspect: a REST API endpoint that asks for HTTP Basic', kind: 'inspect', path: '/rest/basic/v1/me',
+    expected: { ...inspected('api/key', 'Not MCP; a GET answers 401 with a Basic challenge, so Basic auth is suggested: the person types a username and password.'), says: /Suggests Basic/ },
+    today: INSPECT_TODAY,
+  },
+  {
     id: 'inspect-openapi', title: 'Inspect: an OpenAPI 3.1 document (JSON)', kind: 'inspect', path: '/docs/openapi.json',
     expected: { ...inspected('openapi/key', 'A digest: servers, schemes, operations by tag and method, reads first, and a read-only connection with the identity read as its check, never the keyless health read.'), says: /check \/rest\/bearer\/v1\/me\b/ },
     today: INSPECT_TODAY,
@@ -518,6 +529,11 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'inspect-openapi-query-key', title: 'Inspect: an OpenAPI document whose key goes in the query', kind: 'inspect', path: '/docs/openapi-query-key.json',
     expected: { ...inspected('openapi/unknown', 'A query-string key is reported as not supported yet, and no connection that can\'t work is suggested.'), says: /query string isn't supported yet.*Suggests no connection/ },
+    today: INSPECT_TODAY,
+  },
+  {
+    id: 'inspect-openapi-basic', title: 'Inspect: an OpenAPI document whose API takes HTTP Basic', kind: 'inspect', path: '/docs/openapi-basic.json',
+    expected: { ...inspected('openapi/key', 'HTTP Basic is supported: a read-only connection that sends it, with its identity read as the check.'), says: /Suggests GET and HEAD at .* with Basic, check \/rest\/basic\/v1\/me\b/ },
     today: INSPECT_TODAY,
   },
   {

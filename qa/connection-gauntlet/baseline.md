@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 23 | 5 | 4 | 26 | 0 | 6 |
-| slack | 46 | 3 | 7 | 5 | 0 | 3 |
-| mcp | 47 | 5 | 4 | 5 | 0 | 3 |
-| all | 116 | 13 | 15 | 36 | 0 | 12 |
+| admin | 26 | 4 | 4 | 27 | 0 | 6 |
+| slack | 51 | 2 | 7 | 4 | 0 | 3 |
+| mcp | 54 | 2 | 4 | 4 | 0 | 3 |
+| all | 131 | 8 | 15 | 35 | 0 | 12 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -41,9 +41,12 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-oauth-scope-step-up | admin | unsupported | unsupported | - | Admin's Sign in asks for the connection's own scope; the link that adds one comes from the Agent that was refused. |
 | mcp-oauth-scope-step-up | slack | pass | connected | stepped_up | "Gauntlet" needs one more permission for scoped_write: notes:write. Wake: Chickpea note, not typed by Owner: Owner signed in to Gauntlet again, and it now allows notes:read, notes:write. |
 | mcp-oauth-scope-step-up | mcp | pass | connected | stepped_up | "Gauntlet" needs one more permission for scoped_write: notes:write. |
-| mcp-drift | admin | partial | connected | no_relist | No admin action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
-| mcp-drift | slack | partial | connected | no_relist | No slack action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
-| mcp-drift | mcp | partial | connected | no_relist | No mcp action re-lists tools. A re-key would keep drift_alpha, drift_gamma; drift_delta is not offered and drift_beta drops silently. |
+| mcp-drift | admin | pass | connected | added_tool_pending | Admin's tool picker: offered drift_delta; allowed drift_alpha, drift_beta, drift_gamma; not listed now drift_beta. |
+| mcp-drift | slack | pass | connected | added_tool_pending | inspect_workspace: offered drift_delta; allowed drift_alpha, drift_beta, drift_gamma; not listed now drift_beta. |
+| mcp-drift | mcp | pass | connected | added_tool_pending | get_agent: offered drift_delta; allowed drift_alpha, drift_beta, drift_gamma; not listed now drift_beta. |
+| mcp-drift-returns | admin | pass | connected | granted_tool_returns | Back on v1, a conversation calls drift_alpha, drift_beta, drift_gamma: drift_beta works again with no step from a person. |
+| mcp-drift-returns | slack | pass | connected | granted_tool_returns | Back on v1, a conversation calls drift_alpha, drift_beta, drift_gamma: drift_beta works again with no step from a person. |
+| mcp-drift-returns | mcp | pass | connected | granted_tool_returns | Back on v1, a conversation calls drift_alpha, drift_beta, drift_gamma: drift_beta works again with no step from a person. |
 | mcp-url-secret | admin | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
 | mcp-url-secret | slack | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
 | mcp-url-secret | mcp | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
@@ -71,12 +74,12 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | rest-query-key | admin | unsupported | unsupported | - | Admin sends a key only in a header (assets/admin-ui/admin.js; src/config/egress.ts transforms headers only). |
 | rest-query-key | slack | unsupported | unsupported | - | A key in a query string is refused: path prefixes take no query, and egress sends keys in headers only. |
 | rest-query-key | mcp | unsupported | unsupported | - | connect_service sends a key only in a header (src/management/mcp-v5/schemas.ts). |
-| rest-basic-userpass | admin | unsupported | unsupported | - | Admin takes one token: the person would have to base64-encode user:pass and set the prefix "Basic " under Advanced. |
-| rest-basic-userpass | slack | unsupported | unsupported | - | Slack takes one key: basic_username refuses a key with a colon and points to request_setup (src/management/service.ts), whose form saves the typed value as is, so the person would have to base64-encode user:pass. |
-| rest-basic-userpass | mcp | unsupported | unsupported | - | connect_service takes one key: the person would have to base64-encode user:pass themselves, with headerValuePrefix "Basic ". |
+| rest-basic-userpass | admin | pass | connected | ok | (Admin's Set up takes the username and password: the key works.) |
+| rest-basic-userpass | slack | pass | connected | ok | (Add key form: added.) |
+| rest-basic-userpass | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
 | rest-basic-key-username | admin | partial | saved_pending | key_rejected | Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example rejected this key. |
 | rest-basic-key-username | slack | pass | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/basic-key/v1/me found ok.) |
-| rest-basic-key-username | mcp | partial | saved_pending | key_rejected | Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example rejected this key. The key may be incomplete, or Chickpea may be sending it where the service doesn't look for it. Paste the whole key and try again. If it still fails, ask the Agent or coding agent that sent this link to check how the service takes its key. [get_setup_status: status="failed", reason={"code":"key_rejected","summary":"Gauntlet rejected the key. Chickpea saved the key, but it isn't in use yet.","evidence":{"host":"gauntlet.chickpea-qa.example"},"nextStep":"If headerName or headerValuePrefix may be wrong, check them against the service's docs and fix them with update_connection: Chickpea checks the saved key again, and the connection is ready once it works, with nothing typed again. If the key itself is wrong, the person can try another key on the setup page they have open."}] |
+| rest-basic-key-username | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
 | rest-two-headers | admin | unsupported | unsupported | - | Admin sends one token in one header. |
 | rest-two-headers | slack | unsupported | unsupported | - | An API connection has one headerName. |
 | rest-two-headers | mcp | unsupported | unsupported | - | connect_service takes one headerName. |
@@ -112,7 +115,7 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-header-key-revoked-later | mcp | pass | connected | demoted_then_recovered | Record: one check for 3 failing calls, logged would_demote, nothing changed. Act: one DM: "Gauntlet stopped accepting its key, so Research can't use it. Replace the key to turn it back on." The turn read: "Gauntlet rejected its saved key twice (HTTP 401), so Chickpea turned it off and paused 1 schedule that uses it. The person you are talking to got a Slack DM to replace the key. Tell the person it is unavailable until then and who was asked; don't retry." New key: the connection is ready, the schedule active, and its check ok. |
 | health-after-demotion | admin | pass | connected | demoted | Admin's row: "Needs attention. Gauntlet stopped accepting its saved key." |
 | health-after-demotion | slack | pass | connected | demoted | inspect_workspace: "Needs attention. Gauntlet stopped accepting its saved key." The next turn reads: "Gauntlet stopped accepting its saved key." |
-| health-after-demotion | mcp | partial | connected | demoted | check_agent: "It needs to be reconnected." |
+| health-after-demotion | mcp | pass | connected | demoted | check_agent: "Gauntlet stopped accepting its saved key. reconnect_service gives the person a link to save a working key." get_agent: "Gauntlet stopped accepting its saved key." since 2027-01-15T08:00:00.000Z |
 | rest-key-rotated | admin | pass | connected | rotated_in_place | Refused key: "gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Your current key is still in use." The old key still answers and the schedule stayed active. Working key: "(Admin replaced it.)" The connection is ready, the schedule active, and the new key answers. |
 | rest-key-rotated | slack | pass | connected | rotated_in_place | Refused key: "Nothing was saved: the connection keeps its current key. https://gauntlet.chickpea-qa.example/rest/revocable/v1/me answered HTTP 403. gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read." The old key still answers and the schedule stayed active. Working key: "(save_connection_key replaced it.)" The connection is ready, the schedule active, and the new key answers. |
 | rest-key-rotated | mcp | pass | connected | rotated_in_place | Refused key: "gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again. Your current key is still in use." The old key still answers and the schedule stayed active. Working key: "Key saved. Chickpea checked it, and it works. You can close this window." The connection is ready, the schedule active, and the new key answers. |
@@ -164,6 +167,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | inspect-rest-api | admin | unsupported | unsupported | - | Admin's custom connection form doesn't inspect a URL before it connects. |
 | inspect-rest-api | slack | pass | inspected | api/key | (inspect_connection: api/key.) |
 | inspect-rest-api | mcp | pass | inspected | api/key | (inspect_connection: api/key.) |
+| inspect-rest-basic | admin | unsupported | unsupported | - | Admin's custom connection form doesn't inspect a URL before it connects. |
+| inspect-rest-basic | slack | pass | inspected | api/key | (inspect_connection: api/key. Suggests Basic.) |
+| inspect-rest-basic | mcp | pass | inspected | api/key | (inspect_connection: api/key. Suggests Basic.) |
 | inspect-openapi | admin | unsupported | unsupported | - | Admin's custom connection form doesn't inspect a URL before it connects. |
 | inspect-openapi | slack | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet REST API, 2 servers, 7 operations. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/bearer/v1 with Authorization, check /rest/bearer/v1/me.) |
 | inspect-openapi | mcp | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet REST API, 2 servers, 7 operations. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/bearer/v1 with Authorization, check /rest/bearer/v1/me.) |
@@ -179,6 +185,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | inspect-openapi-query-key | admin | unsupported | unsupported | - | Admin's custom connection form doesn't inspect a URL before it connects. |
 | inspect-openapi-query-key | slack | pass | inspected | openapi/unknown | (inspect_connection: openapi/unknown. Gauntlet Query Key API, 1 server, 1 operation. queryKey: A key in the query string isn't supported yet. Suggests no connection.) |
 | inspect-openapi-query-key | mcp | pass | inspected | openapi/unknown | (inspect_connection: openapi/unknown. Gauntlet Query Key API, 1 server, 1 operation. queryKey: A key in the query string isn't supported yet. Suggests no connection.) |
+| inspect-openapi-basic | admin | unsupported | unsupported | - | Admin's custom connection form doesn't inspect a URL before it connects. |
+| inspect-openapi-basic | slack | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Basic API, 1 server, 1 operation. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/basic/v1 with Basic, check /rest/basic/v1/me.) |
+| inspect-openapi-basic | mcp | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Basic API, 1 server, 1 operation. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/basic/v1 with Basic, check /rest/basic/v1/me.) |
 | inspect-openapi-private-servers | admin | unsupported | unsupported | - | Admin's custom connection form doesn't inspect a URL before it connects. |
 | inspect-openapi-private-servers | slack | pass | inspected | openapi/key/blocked_url | (inspect_connection: openapi/key/blocked_url. Gauntlet Internal API, 4 servers, 1 operation. Suggests no connection. Every server the document names is one Chickpea won't send a key to: Private and internal IP addresses are not allowed.) |
 | inspect-openapi-private-servers | mcp | pass | inspected | openapi/key/blocked_url | (inspect_connection: openapi/key/blocked_url. Gauntlet Internal API, 4 servers, 1 operation. Suggests no connection. Every server the document names is one Chickpea won't send a key to: Private and internal IP addresses are not allowed.) |

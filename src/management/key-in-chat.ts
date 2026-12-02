@@ -249,6 +249,7 @@ async function checkMcpKey(
     url: validated.url,
     transport: policy.transport,
     headers,
+    grantedTools: policy.allowedTools,
     authorizeRequest: async () => {
       if (!await unchanged()) throw new Error('connection_changed');
     },

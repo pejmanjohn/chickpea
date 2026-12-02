@@ -23,6 +23,7 @@ import { completeMcpOAuthAuthorization, resolveMcpOAuthAccessToken, startMcpOAut
 import { createMcpGuardedFetch, type McpGuardedFetchOptions } from '../../src/config/mcp-url.ts';
 import {
   discoverOpenMcpServer,
+  listManagedMcpTools,
   saveManagedConnectionKey,
   testManagedConnection,
   tryManagedConnection,
@@ -31,6 +32,7 @@ import { createWorkspaceManagementMcpServer } from '../../src/management/mcp.ts'
 import { checkSavedKey } from '../../src/management/saved-key-check.ts';
 import { createManagementSetupRoutes } from '../../src/management/setup-routes.ts';
 import { executeHostSlackManagementApproval } from '../../src/management/slack-approval.ts';
+import type { BasicFields } from '../../src/connections/key-sending.ts';
 import { saveSlackFormKey, type SlackFormKeyOutcome } from '../../src/management/slack-key-save.ts';
 import { invokeSlackWorkspaceManagementTool, type SlackManagementSignal } from '../../src/management/slack-tools.ts';
 import type { WorkspaceManagementToolArguments, WorkspaceManagementToolName, WorkspaceManagementToolResult } from '../../src/management/tool-adapter.ts';
@@ -108,6 +110,9 @@ export async function createDoorFixture(suffix: string) {
     }),
     testConnection: (input) => testManagedConnection({
       ...input, failedRenewal: 'report', config, settings, identity: f.identity, createGuardedFetch: workersGuardedFetch, connectionCheck: { cloudflare: true },
+    }),
+    listConnectionTools: (input) => listManagedMcpTools({
+      ...input, config, settings, identity: f.identity, createGuardedFetch: workersGuardedFetch, connectionCheck: { cloudflare: true },
     }),
     inspectConnection: (input) => inspectConnectionUrl(input.url, { ...input, createGuardedFetch: workersGuardedFetch }),
     checkSavedConnectionKey: (input) => checkSavedKey(input, { settings, connectionCheck: { cloudflare: true }, discoverMcp: discoverOnWorkers }),
@@ -241,7 +246,7 @@ export async function createDoorFixture(suffix: string) {
   };
 
   /** The owner enters a key in Slack's Add key form for a setup. */
-  const slackFormKey = async (setupOperationId: string, key: string): Promise<SlackFormKeyOutcome> => {
+  const slackFormKey = async (setupOperationId: string, key: string | BasicFields): Promise<SlackFormKeyOutcome> => {
     const setup = await f.management.getSetup(setupOperationId);
     return saveSlackFormKey({
       setupOperationId,
@@ -281,11 +286,11 @@ export async function createDoorFixture(suffix: string) {
     completeMcpOAuth: completeOAuthOnWorkers,
     resolveMcpOAuthToken: resolveOAuthOnWorkers,
   }));
-  const admin = async (method: 'POST' | 'PUT', path: string, body: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
+  const admin = async (method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
     const response = await adminRoutes.request(`${CHICKPEA_ORIGIN}${path}`, {
       method,
       headers: { 'content-type': 'application/json', origin: CHICKPEA_ORIGIN, 'sec-fetch-site': 'same-origin' },
-      body: JSON.stringify(body),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     return { status: response.status, body: await response.json() as Record<string, unknown> };
   };

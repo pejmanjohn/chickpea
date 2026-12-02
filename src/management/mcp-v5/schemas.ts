@@ -9,6 +9,8 @@ import { PROVIDER_KEY_IDS } from '../../config/provider-key-ids.ts';
 import { MAX_UPLOAD_FILES } from '../../config/skill-upload.ts';
 import type { ConnectionReasonCode } from '../../connections/connection-reason.ts';
 import type { DigestMethod } from '../../connections/openapi-digest.ts';
+import { TOOL_STATE_NEXT_STEP } from '../../connections/tool-states.ts';
+import { REVIEWED_NEXT_STEP } from '../reviewed-tools.ts';
 import { DEFAULT_AGENT_AVATAR_NAMES } from '../../slack/agent-presence/default-avatar-pool.ts';
 import { MCP_ERROR_CODES } from './conventions.ts';
 
@@ -282,7 +284,7 @@ const zConnectionId = zText(128).describe('A connectionId from get_agent.');
 const zCheckPath = z.string().max(2_048).regex(/^\/(?!\/)\S*$/)
   .describe('API only: a read endpoint the setup page checks the key against, such as /v1/me; never the bare prefix.');
 /** The fields only one kind of custom connection has; the other kind refuses them. */
-const API_ONLY_FIELDS = ['hosts', 'pathPrefixes', 'methods'] as const;
+const API_ONLY_FIELDS = ['hosts', 'pathPrefixes', 'methods', 'keyFormat'] as const;
 const MCP_ONLY_FIELDS = ['url', 'allowedTools', 'auth', 'mcpTransport', 'oauthScope', 'mcpKeyHeader', 'mcpKeyPrefix', 'oauthClientId'] as const;
 /** RFC 6749 §3.3: scope tokens separated by single spaces. Checked in code, so the listed schema carries no pattern. */
 const OAUTH_SCOPE = /^[\x21\x23-\x5B\x5D-\x7E]+(?: [\x21\x23-\x5B\x5D-\x7E]+)*$/;
@@ -301,6 +303,12 @@ const zMcpKeyPrefix = z.string().max(HEADER_VALUE_PREFIX_MAX_LENGTH)
 const zOAuthClientId = z.string().min(1).max(MAX_OAUTH_CLIENT_ID_LENGTH)
   .refine((clientId) => OAUTH_CLIENT_CREDENTIAL_PATTERN.test(clientId), 'A client ID is printable text, as the service shows it.')
   .describe('MCP with sign_in only: the client ID of an OAuth app the person registered with the service, as inspect_connection\'s requires oauth_client asks, or to sign in with their own app. Never the app\'s client secret: the person types that on the setup page.');
+/** Next only: how a custom API sends its key, in place of a header and prefix. */
+const zKeyFormat = z.enum(['basic'])
+  .describe('API: basic for HTTP Basic auth, in place of headerName and headerValuePrefix. Chickpea\'s page asks the person for a username and a password or token and encodes them; a key the service takes as the username goes there, with no password.');
+const KEY_FORMAT_ALONE = 'keyFormat basic sends Authorization with "Basic " itself, so leave out headerName and headerValuePrefix.';
+const keyFormatAlone = (fields: { keyFormat?: unknown; headerName?: unknown; headerValuePrefix?: unknown }) =>
+  fields.keyFormat === undefined || (fields.headerName === undefined && fields.headerValuePrefix === undefined);
 const zCustomFields = {
   name: zText(240).optional().describe('What people call the connection.'),
   hosts: z.array(zText(253)).min(1).max(100).optional().describe('API: the hosts the key is sent to, such as api.example.com.'),
@@ -337,7 +345,9 @@ export const zCustomConnection = z.strictObject({
   mcpKeyHeader: zMcpKeyHeader.optional(),
   mcpKeyPrefix: zMcpKeyPrefix.optional(),
   oauthClientId: zOAuthClientId.optional(),
+  keyFormat: zKeyFormat.optional(),
 }).refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE).superRefine(customKindFields)
+  .refine(keyFormatAlone, KEY_FORMAT_ALONE)
   .refine((custom) => custom.oauthScope === undefined || custom.auth === 'sign_in', 'oauthScope goes with auth sign_in.')
   .refine((custom) => custom.oauthClientId === undefined || custom.auth === 'sign_in', 'oauthClientId goes with auth sign_in.')
   .refine((custom) => (custom.mcpKeyHeader === undefined && custom.mcpKeyPrefix === undefined) ||
@@ -456,6 +466,7 @@ export const inspectConnectionOutput = z.strictObject({
       methods: z.array(z.enum(['GET', 'HEAD'])).optional(),
       headerName: z.string().optional(),
       headerValuePrefix: z.string().optional(),
+      keyFormat: z.enum(['basic']).optional(),
     }),
     checkPath: z.string().optional().describe('For an API from an OpenAPI document: a read to check the key against, for connect_service\'s checkPath.'),
     requires: z.array(z.literal('oauth_client')).optional()
@@ -496,11 +507,9 @@ const updateConnectionIds = {
 /** Next: checkPath alone checks a saved key, so changes may be empty beside it. */
 export const updateConnectionInput = z.strictObject({
   ...updateConnectionIds,
-  connectionId: zConnectionId.describe('A custom_api or custom_mcp connectionId from get_agent, or a service\'s: one with tools for readTools and writeTools, one with availableTools for addTools.'),
+  connectionId: zConnectionId.describe('A custom_api or custom_mcp connectionId from get_agent, or a service\'s: one with tools for readTools and writeTools, one with availableTools or reviewedTools for addTools.'),
   changes: z.strictObject({
     ...zConnectionChanges,
-    addTools: z.array(zText(120)).min(1).max(20).optional()
-      .describe('A service Chickpea signs in to: tools from its availableTools in get_agent to add, once the person agrees. Send it alone; its other tools and chosen accounts stay.'),
     oauthScope: zOAuthScope.nullable().optional()
       .describe('MCP that signs in only: the OAuth scopes its sign-in asks for, separated by spaces; null for the server\'s default. A change signs it out; the result links to sign in again.'),
     mcpKeyHeader: zMcpKeyHeader.optional(),
@@ -509,7 +518,12 @@ export const updateConnectionInput = z.strictObject({
       .describe('MCP: the transport Chickpea uses to reach the server. A saved key stays, checked first. On a connection that signs in, a change signs it out; the result links to sign in again.'),
     mcpAuth: z.enum(['key', 'sign_in', 'none']).optional()
       .describe('MCP: key for a key in a header, sign_in for an OAuth sign-in, none for an open server. A change to sign_in or none deletes a saved key.'),
-  }),
+    keyFormat: zKeyFormat.optional(),
+    addTools: z.array(zText(120)).min(1).max(20).optional()
+      .describe('Tools to add, once the person agrees. MCP: added to allowedTools; a tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them. On Meta Ads: read tools from reviewedTools only, limited to its ad accounts; it never removes a tool, and refuses instead. A service Chickpea signs in to: read tools from its availableTools, alone in changes; its other tools and chosen accounts stay.'),
+    refreshTools: z.literal(true).optional()
+      .describe('MCP: list the server\'s tools again with its saved key or sign-in. allowedTools stays, except on a server Chickpea never listed before, where tools it no longer lists are dropped and warnings name them. On Meta Ads it removes tools Meta no longer lists or whose inputs Chickpea\'s review no longer accepts; tell the person first. A listing that fails changes nothing.'),
+  }).refine(keyFormatAlone, KEY_FORMAT_ALONE),
   checkPath: zCheckPath.optional()
     .describe('API only: a read endpoint to check the key against, such as /v1/me; never the bare prefix. A saved key is checked there now, and a key that works is in use at once.'),
   idempotencyKey: zIdempotencyKey,
@@ -617,6 +631,50 @@ const zCatalogTools = {
 };
 const zServerReadTools = z.array(z.string()).optional()
   .describe('The readTools that only the server marks, by its readOnlyHint: no one marked them. A mark in update_connection replaces the server\'s.');
+/** Next only: the tools of one MCP connection the Agent can't use now, and why (connections/tool-states.ts). */
+const zToolStates = {
+  blockedTools: z.array(z.strictObject({ name: z.string(), reason: z.enum(['not_listed', 'incompatible']) })).optional()
+    .describe(`MCP, once ready: allowed tools the Agent can't call now. not_listed: the server's last full listing left it out. ${TOOL_STATE_NEXT_STEP.not_listed} incompatible: Chickpea's review no longer accepts its inputs. ${TOOL_STATE_NEXT_STEP.incompatible}`),
+  unavailableTools: z.array(z.strictObject({ name: z.string(), reason: z.enum(['outside_ceiling', 'admin_only']) })).optional()
+    .describe(`MCP, once ready: tools the server lists that update_connection can't add. outside_ceiling: ${TOOL_STATE_NEXT_STEP.outside_ceiling} admin_only: ${TOOL_STATE_NEXT_STEP.admin_only}`),
+};
+
+/** Next only: a reviewed service's tools, as Chickpea's review lets update_connection change them (management/reviewed-tools.ts). */
+const zReviewedTools = z.strictObject({
+  allowedTools: z.array(z.string())
+    .describe('The tools the Agent may use. Once the service is ready, the Agent calls each one not in blockedTools.'),
+  availableTools: z.array(z.strictObject({ name: z.string(), title: z.string().optional() })).optional()
+    .describe(`Read tools the service lists that the Agent doesn't use. ${REVIEWED_NEXT_STEP.offered}`),
+  blockedTools: z.array(z.strictObject({ name: z.string(), reason: z.enum(['not_listed', 'incompatible']) })).optional()
+    .describe(`Allowed tools the Agent can't call now. not_listed: the service's last listing left it out. ${REVIEWED_NEXT_STEP.not_listed} incompatible: ${TOOL_STATE_NEXT_STEP.incompatible}`),
+  unavailableTools: z.array(z.strictObject({
+    name: z.string(),
+    reason: z.enum(['admin_only', 'needs_editing_access', 'incompatible', 'not_reviewed', 'outside_ceiling']),
+  })).optional()
+    .describe(`Tools the service lists that update_connection can't add. admin_only: ${TOOL_STATE_NEXT_STEP.admin_only} needs_editing_access: ${TOOL_STATE_NEXT_STEP.needs_editing_access} incompatible: ${TOOL_STATE_NEXT_STEP.incompatible} not_reviewed: ${TOOL_STATE_NEXT_STEP.not_reviewed} outside_ceiling: ${TOOL_STATE_NEXT_STEP.outside_ceiling}`),
+  approvedAccountIds: z.array(z.string()).optional()
+    .describe('Meta Ads: the ad accounts its allowed tools are limited to. A tool addTools adds is limited to the same ones.'),
+  accessLevel: z.enum(['reporting', 'reporting_and_editing']).optional()
+    .describe('Meta Ads: what its sign-in may do. Tools that change ads need reporting_and_editing and are chosen in Admin.'),
+  nextStep: z.string().optional()
+    .describe('When Chickpea hasn\'t listed its tools in the last day: what to do before relying on availableTools.'),
+});
+
+/** Next only: what Chickpea recorded about one of get_agent's connections. */
+const zConnectionHealth = z.strictObject({
+  reason: zConnectionReason.optional()
+    .describe('Why it is off, or why its saved key is not in use, as Chickpea recorded it, and what to do next.'),
+  since: z.string().optional().describe('When Chickpea recorded the reason, in ISO 8601 UTC.'),
+  pausedSchedules: z.number().int().nonnegative().optional()
+    .describe('While it needs attention: how many of the Agent\'s schedules wait on it. They resume once it works again.'),
+  toolsListedAt: z.string().optional().describe('MCP: when Chickpea last listed the server\'s tools, in ISO 8601 UTC.'),
+  toolsOnServer: z.strictObject({
+    total: z.number().int().nonnegative(),
+    more: z.literal(true).optional(),
+  }).optional()
+    .describe('MCP: how many tools Chickpea could use in that listing. more: the server listed more than Chickpea read, so it has at least total.'),
+  fix: zFix.optional().describe('What fixes it, as check_agent gives it.'),
+});
 
 function getAgent<Custom extends z.ZodRawShape, Tools extends z.ZodRawShape, Row extends z.ZodRawShape>(
   custom: Custom,
@@ -683,6 +741,8 @@ export const getAgentOutput = getAgent({
     .describe('MCP: allowed tools marked as reads, by a person or, where no one marked one, by its server\'s readOnlyHint. A test run calls only these.'),
   headerValuePrefix: z.string().optional()
     .describe('With headerName: the text Chickpea sends before the key, such as "Bearer "; "" for none.'),
+  keyFormat: z.enum(['basic']).optional()
+    .describe('API: basic when it sends HTTP Basic auth, so its setup page asks for a username and a password or token.'),
   oauthScope: z.string().optional().describe('MCP that signs in: the OAuth scopes its sign-in asks for, when it names any.'),
   serverReadTools: zServerReadTools,
   availableTools: z.array(z.strictObject({
@@ -690,12 +750,17 @@ export const getAgentOutput = getAgent({
     title: z.string().optional(),
     readOnlyHint: z.boolean().optional(),
   })).optional()
-    .describe('MCP, once ready: the tools its server lists that the Agent does not use yet, with the server\'s title and readOnlyHint where it gave them. Its other hints are not kept. update_connection allowedTools adds one, once the person agrees.'),
+    .describe(`MCP, once ready: the tools its server lists that the Agent does not use yet, with the server's title and readOnlyHint where it gave them. Its other hints are not kept. ${TOOL_STATE_NEXT_STEP.offered} ${TOOL_STATE_NEXT_STEP.stale}`),
   toolsTotal: z.number().int().nonnegative().optional()
     .describe(`MCP, once ready: how many tools Chickpea kept from its server, used or not. It keeps at most ${MAX_MCP_TOOLS}.`),
-}, { ...zCatalogTools, serverReadTools: zServerReadTools }, {
+  ...zToolStates,
+}, { ...zCatalogTools, serverReadTools: zServerReadTools, ...zToolStates }, {
   availableTools: z.array(z.strictObject({ name: z.string() })).optional()
     .describe('A ready service Chickpea signs in to: its tools that only read and that this Agent lacks, optional ones included. update_connection addTools adds one, once the person agrees.'),
+  connectionHealth: zConnectionHealth.optional()
+    .describe('What Chickpea recorded about it: why it is off or its saved key is not in use, since when, the schedules that wait on it, its MCP tool listing, and its fix. Absent when there is nothing to say.'),
+  reviewedTools: zReviewedTools.optional()
+    .describe('A service whose tools Chickpea\'s review chooses, such as Meta Ads: which tools the Agent may use and can call, and why it can\'t call or add the others. Its tools are not in custom.'),
 });
 /** As the frozen surface lists it. */
 export const getAgentOutputFrozen = getAgent(zAgentConnectionCustom, zCatalogTools, {});

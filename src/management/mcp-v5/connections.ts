@@ -4,6 +4,7 @@ import type { z } from 'zod';
 
 import { headerValuePrefixProblem } from '../../config/agent-write-rules.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
+import { isMetaAdsMcpConnection } from '../../config/meta-ads-policy.ts';
 import { keptToolPolicies } from '../../config/mcp-tool-policy.ts';
 import { CONNECTION_CATALOG_PRESETS, resolveConnectorCatalogPreset } from '../../config/presets.ts';
 import { ADMIN_PATH, adminOrigin } from '../admin-links.ts';
@@ -29,6 +30,9 @@ import { agentVersion, catalogConnection, connectionRows, forManagedAgent, isSet
 import type * as schemas from './schemas.ts';
 import type { McpSurface } from './surface.ts';
 import type { ConnectionInspection } from '../../connections/inspect.ts';
+import { BASIC_PREFIX, keySendingOf } from '../../connections/key-sending.ts';
+import { TOOL_STATE_NEXT_STEP } from '../../connections/tool-states.ts';
+import { possessive, reviewedAddRefusal } from '../reviewed-tools.ts';
 import { editableAgent } from './writes.ts';
 
 /**
@@ -242,7 +246,16 @@ function sameName(left: string, right: string): boolean {
   return left.trim().toLowerCase() === right.trim().toLowerCase();
 }
 
-function apiEntry(id: string, custom: Custom): SnapshotAgent['apiConnections'][number] {
+/** Next's keyFormat basic, as the header and prefix it stands for: HTTP Basic auth goes in Authorization after "Basic ". */
+function withKeyFormat<Fields extends { keyFormat?: 'basic' | undefined; headerName?: string | undefined; headerValuePrefix?: string | undefined }>(
+  fields: Fields,
+): Omit<Fields, 'keyFormat'> {
+  const { keyFormat, ...rest } = fields;
+  return keyFormat === 'basic' ? { ...rest, headerName: 'Authorization', headerValuePrefix: BASIC_PREFIX } : rest;
+}
+
+function apiEntry(id: string, given: Custom): SnapshotAgent['apiConnections'][number] {
+  const custom = withKeyFormat(given);
   return {
     id,
     displayName: custom.name,
@@ -507,9 +520,11 @@ async function withSetup(
       setup,
     };
   }
+  const api = agent.apiConnections.find(({ id }) => id === row.connectionId);
   const finish = oauthApp === 'client_id' ? 'sign it in with the person\'s OAuth app: the page takes the app\'s client secret, if it has one'
     : oauthApp === 'needs_client_id' ? 'sign it in with an OAuth app the person registers with the service: the page takes the app\'s client ID, and its client secret if it has one'
-      : mcp?.authMode === 'oauth' ? 'sign it in' : 'add its key';
+      : mcp?.authMode === 'oauth' ? 'sign it in'
+        : api && keySendingOf(api).kind === 'basic' ? 'add its username and password or token' : 'add its key';
   return { ...saved, status: 'needs_setup', summary: `${saved.summary} Open the link to ${finish}.${replaced}`, nextStep: setupNextStep([setup], surface), setup };
 }
 
@@ -517,7 +532,18 @@ export async function inspectConnection(
   deps: FiveZeroDeps,
   input: In<typeof schemas.inspectConnectionInput>,
 ): Promise<ConnectionInspection> {
-  return deps.service.inspectConnection(await deps.context(), input);
+  return suggestedKeyFormat(await deps.service.inspectConnection(await deps.context(), input));
+}
+
+/** A suggested custom API that sends HTTP Basic, as connect_service takes it here: keyFormat basic, in place of its header and prefix. */
+function suggestedKeyFormat(inspection: ConnectionInspection): ConnectionInspection {
+  const { suggested } = inspection;
+  const custom = suggested?.custom;
+  if (!suggested || custom?.kind !== 'api' || custom.headerName?.toLowerCase() !== 'authorization' || custom.headerValuePrefix !== BASIC_PREFIX) {
+    return inspection;
+  }
+  const { headerName: _header, headerValuePrefix: _prefix, ...rest } = custom;
+  return { ...inspection, suggested: { ...suggested, custom: { ...rest, keyFormat: 'basic' } } };
 }
 
 export async function reconnectService(
@@ -596,6 +622,43 @@ const MCP_CHANGES = { name: 'displayName', url: 'url', allowedTools: 'allowedToo
 const MCP_MARKS: readonly string[] = ['readTools', 'writeTools'] satisfies Array<keyof CustomChanges>;
 /** How an MCP connection reaches its server and sends its key, which mcpShapeChanged applies. */
 const MCP_SHAPE: readonly string[] = ['mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth'] satisfies Array<keyof CustomChanges>;
+/** Next's tool changes, which toolListing and the service's listing apply. */
+const MCP_TOOLS: readonly string[] = ['addTools', 'refreshTools'] satisfies Array<keyof CustomChanges>;
+/** Changes to where an MCP server is or how it signs in; a listing uses the key or sign-in as it is, so it goes alone. */
+const MCP_DESTINATION: readonly string[] = ['url', 'oauthScope', 'mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth'] satisfies Array<keyof CustomChanges>;
+
+/**
+ * Next's addTools and refreshTools on a custom MCP server: the tools the
+ * Agent may use after adding the named ones, and whether the service lists
+ * the server first. It lists for refreshTools, and on a ready connection for
+ * a chosen tool that is neither in its stored listing nor granted, so the
+ * refusal names what the server lists now. The frozen surface never lists.
+ */
+function toolListing(
+  entry: SnapshotAgent['mcpServers'][number],
+  changes: CustomChanges,
+  status: SnapshotAgent['connectionStatus'][number] | undefined,
+  surface: McpSurface,
+): { allowedTools?: string[]; lists: boolean } {
+  const { addTools, refreshTools, allowedTools } = changes;
+  if (addTools && allowedTools) {
+    fail('invalid_input', 'Send addTools or allowedTools, not both.', {
+      nextStep: 'addTools keeps the tools it has; allowedTools replaces them all.',
+    });
+  }
+  const moved = MCP_DESTINATION.filter((field) => changes[field as keyof CustomChanges] !== undefined);
+  if ((addTools || refreshTools) && moved.length > 0) {
+    fail('invalid_input', `addTools and refreshTools list ${entry.displayName}'s tools with its key or sign-in as it is now, so they go without ${moved.join(' or ')}.`, {
+      nextStep: 'Send them in an update_connection call of their own.',
+    });
+  }
+  const chosen = addTools ? [...new Set([...entry.allowedTools, ...addTools])] : allowedTools;
+  const discovered = status?.discoveredTools ?? [];
+  const unknown = (chosen ?? []).filter((name) => !entry.allowedTools.includes(name) && !discovered.some((tool) => tool.name === name));
+  const lists = surface === 'next' && moved.length === 0 &&
+    (refreshTools === true || (unknown.length > 0 && status?.lifecycleStatus === 'ready'));
+  return { ...(chosen ? { allowedTools: chosen } : {}), lists };
+}
 
 /**
  * The MCP connection with next's transport, auth, key header and prefix
@@ -704,6 +767,12 @@ function markedTools(
  * Meta Ads) is not one: Chickpea's review marks its tools.
  */
 function catalogMarks(agent: SnapshotAgent, entry: SnapshotAgent['mcpServers'][number], changes: CustomChanges) {
+  const listing = MCP_TOOLS.filter((field) => changes[field as keyof CustomChanges] !== undefined);
+  if (listing.length) {
+    fail('invalid_input', `${entry.displayName} is a catalog service, so update_connection doesn't add or list its tools.`, {
+      nextStep: TOOL_STATE_NEXT_STEP.outside_ceiling,
+    });
+  }
   const others = Object.keys(changes).filter((field) => !MCP_MARKS.includes(field));
   if (others.length) {
     fail('invalid_input', `${entry.displayName} is a catalog service, so update_connection changes only its readTools and writeTools.`, {
@@ -711,6 +780,48 @@ function catalogMarks(agent: SnapshotAgent, entry: SnapshotAgent['mcpServers'][n
     });
   }
   return markedTools(entry, entry, changes, agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === entry.id)?.discoveredTools);
+}
+
+/**
+ * Next's addTools and refreshTools on a reviewed connector (Meta Ads,
+ * BugSnag, or a custom row at one's URL): one edit that leaves the
+ * connection as it is and names the change for the service, which makes it
+ * through the connector's review. The plugin adds Meta Ads read tools only;
+ * a name alone that can't be one is refused here, before any listing.
+ */
+function reviewedToolsChange(
+  deps: FiveZeroDeps,
+  agent: SnapshotAgent,
+  entry: SnapshotAgent['mcpServers'][number],
+  input: In<typeof schemas.updateConnectionInput>,
+  surface: McpSurface,
+): ManagementOperation[] {
+  const { addTools, refreshTools } = input.changes;
+  const others = Object.keys(input.changes).filter((field) => !MCP_TOOLS.includes(field));
+  if (surface !== 'next' || others.length > 0 || input.checkPath !== undefined) {
+    fail('invalid_input', `Chickpea's review chooses ${possessive(entry.displayName)} tools, so update_connection changes only them, with addTools or refreshTools alone.`, {
+      nextStep: `Leave out ${[...others, ...input.checkPath === undefined ? [] : ['checkPath']].join(' and ') || 'the other changes'}.`,
+    });
+  }
+  // Every reviewed tool but Meta's reads is Admin's, BugSnag's included (R3); so is listing BugSnag again.
+  const refused = reviewedAddRefusal(entry, entry.displayName, addTools ?? []) ?? (isMetaAdsMcpConnection(entry) ? undefined : {
+    reason: 'admin_only' as const,
+    message: `Chickpea's review chooses ${possessive(entry.displayName)} tools on the Agent's page in Admin, so update_connection doesn't list them.`,
+  });
+  if (refused) {
+    const origin = adminOrigin(deps.baseUrl);
+    fail('invalid_input', refused.message, {
+      nextStep: TOOL_STATE_NEXT_STEP[refused.reason],
+      ...(origin && refused.reason !== 'not_reviewed'
+        ? { fix: { label: 'Open the Agent in Admin', url: `${origin}${ADMIN_PATH}/agents/${encodeURIComponent(agent.id)}` } }
+        : {}),
+    });
+  }
+  return [{
+    itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision,
+    patch: { mcpServers: agent.mcpServers },
+    reviewedTools: { connectionId: entry.id, ...addTools ? { addTools } : {}, ...refreshTools ? { refresh: true as const } : {} },
+  }];
 }
 
 /**
@@ -728,8 +839,13 @@ export async function updateConnection(
   input: In<typeof schemas.updateConnectionInput>,
   surface: McpSurface = 'next',
 ): Promise<ChangeResult> {
-  if (input.changes.addTools) return addManagedTools(deps, input);
   const context = await deps.context();
+  // addTools on an API or MCP connection is applied below; on any other, it adds a managed service's catalog reads.
+  if (input.changes.addTools) {
+    const read = await readAgent(deps, context, input.agentId);
+    const lane = [...read.agent.apiConnections, ...read.agent.mcpServers].some(({ id }) => id === input.connectionId);
+    if (!lane) return addManagedTools(deps, context, read, input);
+  }
   const saved = await applyChange(deps, context, {
     tool: 'update_connection',
     args: input,
@@ -740,6 +856,9 @@ export async function updateConnection(
       if (mcp?.presetId && !isMcpToolReviewRequired(mcp)) {
         const patch = { mcpServers: agent.mcpServers.map((entry) => entry === mcp ? catalogMarks(agent, entry, input.changes) : entry) };
         return [{ itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch }];
+      }
+      if (mcp && isMcpToolReviewRequired(mcp) && MCP_TOOLS.some((field) => input.changes[field as keyof CustomChanges] !== undefined)) {
+        return reviewedToolsChange(deps, agent, mcp, input, surface);
       }
       if (mcp?.presetId) {
         const origin = adminOrigin(deps.baseUrl);
@@ -769,19 +888,33 @@ export async function updateConnection(
         ? (api && input.checkPath ? { savedKeyCheckPath: { connectionId: api.id, path: input.checkPath } } : {})
         : { credentialFence: 'policy' as const };
       if (mcp) refuseKeyPrefix(mcp.displayName, input.changes.mcpKeyPrefix);
+      const status = mcp && agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === mcp.id);
+      const tools = mcp && toolListing(mcp, input.changes, status, surface);
       const patch = api
-        ? { apiConnections: agent.apiConnections.map((entry) => entry === api ? changedEntry(entry, input.changes, API_CHANGES, 'API') : entry) }
+        ? { apiConnections: agent.apiConnections.map((entry) => entry === api ? changedEntry(entry, withKeyFormat(input.changes), API_CHANGES, 'API') : entry) }
         : {
             mcpServers: agent.mcpServers.map((entry) => entry === mcp
               ? markedTools(entry, mcpShapeChanged(
-                scopeCleared(changedEntry(entry, input.changes, MCP_CHANGES, 'MCP', [...MCP_MARKS, ...MCP_SHAPE])), input.changes,
-              ), input.changes, agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === entry.id)?.discoveredTools)
+                scopeCleared({
+                  ...changedEntry(entry, input.changes, MCP_CHANGES, 'MCP', [...MCP_MARKS, ...MCP_SHAPE, ...MCP_TOOLS]),
+                  ...tools?.allowedTools ? { allowedTools: tools.allowedTools } : {},
+                }), input.changes,
+              ), input.changes, status?.discoveredTools)
               : entry),
           };
-      return [{ itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch, ...fence }];
+      return [{
+        itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch, ...fence,
+        ...mcp && tools?.lists ? { listMcpTools: { connectionId: mcp.id } } : {},
+      }];
     },
   });
-  const result = await changeResult(deps, context, saved, { agentId: input.agentId, summary: 'Saved the connection.' });
+  const { addTools, refreshTools } = input.changes;
+  const summary = addTools ? `Added ${addTools.join(', ')} to the tools the Agent may use.`
+    : refreshTools ? 'Listed the server\'s tools again; the tools the Agent may use are unchanged.' : 'Saved the connection.';
+  const changed = await changeResult(deps, context, saved, { agentId: input.agentId, summary });
+  // A listing alone warns only when it changed the grant: a tool it dropped, or a first listing's tools.
+  const result = refreshTools && !addTools && changed.warnings?.length
+    ? { ...changed, summary: 'Listed the server\'s tools again.' } : changed;
   // A catalog service's sign-in is reconnect_service's, never a custom key link.
   return withSetup(deps, context, result, input.agentId,
     ({ connectionId, kind }) => connectionId === input.connectionId && kind !== 'service', input.checkPath, surface);

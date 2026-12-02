@@ -199,7 +199,7 @@ test('a frozen output that still carries a next field is refused, never served',
 // Defect caught: a tool next added that the frozen surface lists, or one whose name its logging never watches.
 test('the frozen surface lists every tool but the ones next added, and each of those is a watched name', () => {
   const added = FIVE_ZERO_TOOL_NAMES.filter((name) => FIVE_ZERO_TOOLS[name].frozen === 'absent');
-  assert.deepEqual(added, ['test_connection', 'inspect_connection']);
+  assert.deepEqual(added, ['list_schedule_runs', 'test_connection', 'inspect_connection']);
   assert.deepEqual(servedToolNames(FROZEN_MCP_SURFACE), FIVE_ZERO_TOOL_NAMES.filter((name) => !added.includes(name)));
   for (const name of added) assert.ok(NEXT_ONLY_NAMES.includes(name), `${name} is in NEXT_ONLY_NAMES`);
 });

@@ -87,7 +87,8 @@ import {
 } from '../src/config/model-access.ts';
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import { ANTHROPIC_COMPAT_PROVIDER_ID } from '../src/model-catalog/provider-alias.ts';
-import { RoutineModelResultSchema } from '../src/routines/prompt.ts';
+import { prepareRoutinePrompt, RoutineModelResultSchema } from '../src/routines/prompt.ts';
+import { ROUTINE_DAY_POST_INSTRUCTION } from '../src/routines/day-post.ts';
 
 const NOW = Date.UTC(2026, 6, 27, 12);
 const offlineSlackClient = {
@@ -604,6 +605,134 @@ test('a scheduled run whose task row is refused still delivers its result, since
   assert.deepEqual(messages.map((message) => message.includes('Routine result')), [true], 'the finished output is not thrown away');
 });
 
+/** A same-day run of the fixture's routine, admitted and ready to execute. */
+async function sameDayRun(store: SqliteRoutineStore, routine: RoutineDefinition, index: number) {
+  const run = await store.createOccurrence({
+    runId: `rrun_same_day_${index}`, idempotencyKey: `run:same_day:${index}`, routineId: routine.id,
+    routineVersion: routine.version, scheduledFor: NOW + index * 60_000, triggerSource: 'run_now', requestedBy: 'U_MEMBER',
+    queuedAt: NOW, deadlineAt: NOW + 600_000,
+  });
+  const attempt = await store.startAdmissionAttempt({
+    occurrenceId: run.id, owner: 'heartbeat', invokeStartedAt: NOW, leaseUntil: NOW + 30_000,
+  });
+  return { run, attempt };
+}
+
+function keyedReply(message: string, changeKey: string): AgentReply {
+  return { ...successfulReply(), data: { [ROUTINE_RESULT_DATA_NAME]: [{ outcome: 'succeeded', message, changeKey }] } };
+}
+
+test('a same-day result the day\'s latest post already says is recorded suppressed, with no post and no task row', async (t) => {
+  const store = new SqliteRoutineStore(':memory:', () => NOW);
+  resetInstallationAdmissionForTests();
+  resetPlatformFundingForTests();
+  configureInstallationAdmission(async () => 'admitted');
+  t.after(() => {
+    store.close();
+    resetInstallationAdmissionForTests();
+    resetPlatformFundingForTests();
+  });
+  const events: string[] = [];
+  configurePlatformFunding({
+    ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer', admit: async () => 'admitted', charge: async () => {},
+    postFee: async (post) => { events.push(`fee:${post.tier}`); return { kind: 'posted' }; },
+  });
+  const posts: Array<{ text?: string; thread_ts?: string }> = [];
+  const client = {
+    chat: {
+      postMessage: async (message: { text?: string; thread_ts?: string }) => {
+        events.push('slack-post');
+        posts.push(message);
+        return { ok: true, channel: 'C_TEST', ts: `178515360${posts.length}.000000` };
+      },
+    },
+  } as unknown as WebClient;
+  const fixture = await admittedFixture(store, 'same_day_unchanged');
+  const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'inst_same_day' });
+  const base = dependencies();
+  const execute = (run: RoutineRun, attempt: number, reply: AgentReply) => executeRoutineOccurrence(
+    { env, store, occurrenceId: run.id, attempt },
+    { ...base, handle: fakeHandle({ reply }),
+      resolveAccess: async (...args: Parameters<typeof base.resolveAccess>) => ({ ...await base.resolveAccess(...args), client }) },
+  );
+
+  assert.equal(await execute(fixture.run, fixture.attempt.attempt, keyedReply('Summary: unchanged', 'summary-v1')), 'completed');
+  const unchanged = await sameDayRun(store, fixture.routine, 1);
+  assert.equal(await execute(unchanged.run, unchanged.attempt.attempt, keyedReply('Summary: still unchanged', 'summary-v1')), 'completed');
+  const suppressed = await store.getRun(unchanged.run.id);
+  assert.deepEqual(
+    [suppressed?.status, suppressed?.suppressedAsNoOp, suppressed?.deliveryStatus, suppressed?.changeKeyHash],
+    ['no_op', true, 'none', hashRoutineValue('summary-v1')],
+  );
+  assert.deepEqual(events, ['fee:task', 'slack-post'], 'the unchanged run posts nothing and is no task');
+
+  const changed = await sameDayRun(store, fixture.routine, 2);
+  assert.equal(await execute(changed.run, changed.attempt.attempt, keyedReply('Summary: one item changed', 'summary-v2')), 'completed');
+  assert.equal((await store.getRun(changed.run.id))?.status, 'succeeded');
+  assert.deepEqual(posts.map((post) => post.thread_ts), [undefined, '1785153601.000000'], 'a change replies in the day\'s thread');
+});
+
+test('a result waits while another run of its report date posts its notice, then posts at the top level', async () => {
+  const store = new SqliteRoutineStore(':memory:', () => NOW);
+  const posts: Array<{ thread_ts?: string }> = [];
+  const client = {
+    chat: {
+      postMessage: async (message: { thread_ts?: string }) => {
+        posts.push(message);
+        return { ok: true, channel: 'C_TEST', ts: '1785153609.000000' };
+      },
+    },
+  } as unknown as WebClient;
+  try {
+    const fixture = await admittedFixture(store, 'same_day_busy');
+    // The first run failed; its notice is still being posted.
+    await store.transitionRun({
+      occurrenceId: fixture.run.id, from: ['admitting'], to: 'failed', at: NOW,
+      failureClass: 'internal_error', publicError: 'The run stopped safely.',
+    });
+    assert.equal(await store.claimDelivery({
+      occurrenceId: fixture.run.id, at: NOW, leaseUntil: NOW + 60_000,
+    }), 'claimed');
+    const next = await sameDayRun(store, fixture.routine, 1);
+    const base = dependencies();
+    const deps = { ...base, handle: fakeHandle({ reply: successfulReply() }),
+      resolveAccess: async (...args: Parameters<typeof base.resolveAccess>) => ({ ...await base.resolveAccess(...args), client }) };
+    const input = { env: {}, store, occurrenceId: next.run.id, attempt: next.attempt.attempt };
+
+    assert.equal(await executeRoutineOccurrence(input, deps), 'resumable');
+    assert.deepEqual([(await store.getRun(next.run.id))?.status, (await store.getRun(next.run.id))?.deliveryStatus], ['running', 'none']);
+    assert.equal(posts.length, 0);
+
+    await store.recordDelivery({
+      occurrenceId: fixture.run.id, outcome: 'delivered', at: NOW + 1, channelId: 'C_TEST', messageTs: '1785153600.000000',
+    });
+    assert.equal(await executeRoutineOccurrence(input, deps), 'completed');
+    assert.equal((await store.getRun(next.run.id))?.status, 'succeeded');
+    assert.deepEqual(posts.map((post) => post.thread_ts), [undefined], 'a result never replies under a notice');
+  } finally { store.close(); }
+});
+
+test('a run whose report date already has its post is prepared to reply in that thread', async () => {
+  const store = new SqliteRoutineStore(':memory:', () => NOW);
+  try {
+    const fixture = await admittedFixture(store, 'same_day_hint');
+    const base = dependencies();
+    const told: Array<string | undefined> = [];
+    const deps = { ...base,
+      handle: fakeHandle({ reply: successfulReply() }),
+      resolveAccess: async (...args: Parameters<typeof base.resolveAccess>) => ({ ...await base.resolveAccess(...args), client: offlineSlackClient }),
+      preparePrompt: async (...args: Parameters<typeof prepareRoutinePrompt>) => {
+        told.push(args[6]?.instruction);
+        return base.preparePrompt(args[0], args[1]);
+      },
+    };
+    await executeRoutineOccurrence({ env: {}, store, occurrenceId: fixture.run.id, attempt: fixture.attempt.attempt }, deps);
+    const next = await sameDayRun(store, fixture.routine, 1);
+    await executeRoutineOccurrence({ env: {}, store, occurrenceId: next.run.id, attempt: next.attempt.attempt }, deps);
+    assert.deepEqual(told, [undefined, ROUTINE_DAY_POST_INSTRUCTION]);
+  } finally { store.close(); }
+});
+
 function RoutineFeeProbe() {
   useModel(`${ANTHROPIC_COMPAT_PROVIDER_ID}/${SCRIPTED_MODEL}`);
   const writeResult = useDataWriter(ROUTINE_RESULT_DATA_NAME, { schema: RoutineModelResultSchema });
@@ -1039,12 +1168,12 @@ test('a routine out of usage posts one notice for the pause, edits it at its nex
     resetInstallationAdmissionForTests();
     resetPlatformFundingForTests();
   });
-  const posts: Array<{ text?: string }> = [];
+  const posts: Array<{ text?: string; thread_ts?: string }> = [];
   const updates: Array<{ channel: string; ts: string; text: string }> = [];
   let refuseNextPost = false;
   const client = {
     chat: {
-      postMessage: async (message: { text?: string }) => {
+      postMessage: async (message: { text?: string; thread_ts?: string }) => {
         if (refuseNextPost) {
           refuseNextPost = false;
           throw { data: { ok: false, error: 'not_in_channel' } };
@@ -1108,6 +1237,7 @@ test('a routine out of usage posts one notice for the pause, edits it at its nex
   await occurrence(3, fakeHandle({ reply: successfulReply() }));
   assert.equal(posts.length, 2);
   assert.match(posts[1]!.text ?? '', /Routine result/);
+  assert.equal(posts[1]!.thread_ts, undefined, 'a result never replies under the pause\'s notice');
   assert.equal(updates.length, 1);
   assert.deepEqual([updates[0]!.channel, updates[0]!.ts], ['C_TEST', '1785153601.000000'], 'the pause\'s notice is edited');
   assert.match(updates[0]!.text, /^▶️ Execution fixture is back on\n/);

@@ -5,8 +5,12 @@ import { createMcpHandler } from '@modelcontextprotocol/server';
 
 import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts';
 import { createWebsiteLogin, touchWebsiteLoginUsed } from '../src/browser/logins.ts';
+import type { ConnectionAccount, ConnectionAttentionCode } from '../src/config/types.ts';
 import type { ConnectionCheckOutcome } from '../src/connections/connection-check.ts';
+import { attentionSummary } from '../src/connections/health-view.ts';
+import { demoteConnectionAccount } from '../src/connections/store.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
+import { FROZEN_MCP_SURFACE, nextOnlyNameIn, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import type { WorkspaceManagementServiceInput } from '../src/management/service.ts';
 import type { ManagementActorContext } from '../src/management/types.ts';
 import { generateCredentialKeyring } from '../src/slack/credential-keyring.ts';
@@ -91,12 +95,13 @@ async function harness(t: TestContext, suffix: string, options: HarnessOptions =
     role: options.as ?? 'owner',
     clientId: `client_${suffix}`,
   };
-  const handler = createMcpHandler(
-    () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: BASE_URL }),
+  const handlerOn = (surface: McpSurface) => createMcpHandler(
+    () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: BASE_URL, surface }),
     { legacy: 'stateless' },
   );
-  const call = async (name: string, args: Record<string, unknown>) => {
-    const response = await handler.fetch(new Request('http://localhost/mcp', {
+  const handlers = { next: handlerOn('next'), [FROZEN_MCP_SURFACE]: handlerOn(FROZEN_MCP_SURFACE) };
+  const call = async (name: string, args: Record<string, unknown>, surface: McpSurface = 'next') => {
+    const response = await handlers[surface].fetch(new Request('http://localhost/mcp', {
       method: 'POST',
       headers: {
         accept: 'application/json, text/event-stream',
@@ -798,4 +803,146 @@ test('a member never learns a private Channel Admin hides from them, even one th
   assert.equal(JSON.stringify(refused).includes('exec-secret'), false);
   assert.deepEqual((await explain(call, { agentId: 'agent_mine', place: 'C_OPEN' })).place,
     { kind: 'channel', channelId: 'C_OPEN', name: 'open' });
+});
+
+type HealthRow = {
+  connectionId: string;
+  name: string;
+  connectionHealth?: Record<string, unknown> & { reason?: { summary: string } };
+};
+type ScheduleListed = { scheduleId: string; state: string; why?: string; nextRun: unknown };
+
+/** A stored account rewritten in place, as a later write would leave it. */
+async function rewrite(f: ManagementAdapterFixture, teamId: string, id: string, change: (account: ConnectionAccount) => Partial<ConnectionAccount>) {
+  const account = (await f.config.listConnectionAccounts(teamId)).find((each) => each.id === id)!;
+  return f.config.putConnectionAccount({ ...account, ...change(account) } as never, account.revision);
+}
+
+// U7a-1a lane check: a demotion paused a schedule, Admin showed it paused, and the MCP door still said it was on.
+test('after Chickpea turns a connection off, check_agent, get_agent and list_schedules say why and what waits on it', async (t) => {
+  const { f, teamId, call, tested } = await harness(t, 'health-why');
+  await seedOps(f, teamId);
+  await applyThroughAdapter(f, ownerMcpContext(f), 'save-digest', [{
+    itemId: 'digest', kind: 'save_routine', requiredConnectionAccountIds: ['connection_zendesk'], agentId: 'agent_ops', workspaceId: teamId,
+    channelId: 'C_SUPPORT', name: 'Ticket digest', description: '', taskText: 'Summarize new tickets.',
+    schedule: { kind: 'cron', expression: '0 9 * * 1-5' }, timezone: 'UTC', outputPolicy: 'post',
+  } as never]);
+  const [routine] = await f.routines.listRoutines(teamId, 'C_SUPPORT');
+  const listed = async (surface: McpSurface = 'next') => (structured(await call('list_schedules', { agentId: 'agent_ops' }, surface))
+    .schedules as ScheduleListed[]).find(({ scheduleId }) => scheduleId === routine!.id)!;
+  assert.equal((await listed()).state, 'on');
+
+  const zendesk = (await f.config.listConnectionAccounts(teamId)).find(({ id }) => id === 'connection_zendesk')!;
+  const demoted = await demoteConnectionAccount(f.config as never, zendesk, { code: 'key_rejected', status: 401, at: NOW - 3_600_000 });
+  assert.equal(demoted?.pausedSchedules, 1);
+  await rewrite(f, teamId, 'connection_docs', (account) => ({
+    policy: { ...account.policy, toolsListed: { at: NOW - 60_000, total: 70, more: true } } as ConnectionAccount['policy'],
+  }));
+
+  const why = 'Zendesk needs attention, so Chickpea paused it until that connection works again.';
+  for (const surface of ['next', FROZEN_MCP_SURFACE] as const) {
+    const schedule = await listed(surface);
+    assert.deepEqual([schedule.state, schedule.why, schedule.nextRun], ['paused', why, null], `${surface}: list_schedules agrees with Admin`);
+  }
+
+  // Defect caught: resume_schedule answering "Resumed … The Agent posts on it again." for a schedule Chickpea still holds.
+  const held = structured(await call('list_schedules', { agentId: 'agent_ops' }, FROZEN_MCP_SURFACE)).schedules as Array<{ scheduleId: string; version: string }>;
+  const refused = errorOf(await call('resume_schedule', { scheduleId: routine!.id, version: held[0]!.version, idempotencyKey: 'resume-held' }, FROZEN_MCP_SURFACE));
+  assert.deepEqual(refused, {
+    code: 'invalid_input',
+    message: `This schedule is on, but Chickpea holds it, so there is nothing to resume. ${why}`,
+    retryable: false,
+    nextStep: 'It resumes by itself once the connection works again. check_agent gives the connection\'s fix.',
+  });
+
+  const checked = structured(await call('check_agent', { agentId: 'agent_ops' })) as unknown as Checked;
+  assert.deepEqual(tested, ['connection_docs'], 'a connection Chickpea turned off is not sent a request');
+  const rows = new Map(part(checked, 'connection').map((row) => [row.name, row]));
+  const reconnect = { label: 'Reconnect Zendesk', tool: 'reconnect_service', arguments: { agentId: 'agent_ops', connectionId: 'zendesk' } };
+  assert.deepEqual(rows.get('Zendesk'), {
+    part: 'connection', name: 'Zendesk', connectionId: 'zendesk', status: 'failing',
+    detail: 'Zendesk stopped accepting its saved key. Chickpea paused one of the Agent\'s schedules that uses it; it resumes once the connection works again. reconnect_service gives the person a link to save a working key.',
+    plain: 'Zendesk stopped accepting its saved key.',
+    fix: reconnect,
+  });
+  assert.deepEqual([rows.get('Linear')?.detail, rows.get('Linear')?.plain], ['It needs to be reconnected.', 'It needs to be reconnected.'],
+    'a demotion from before reasons were kept reads as it always did');
+  const [scheduleRow] = part(checked, 'schedule');
+  assert.deepEqual([scheduleRow?.status, scheduleRow?.detail], ['failing', `Paused. ${why}`], 'check_agent\'s schedule row agrees too');
+
+  const health = async (surface: McpSurface) => new Map((structured(await call('get_agent', { agentId: 'agent_ops' }, surface))
+    .connections as HealthRow[]).map((row) => [row.name, row.connectionHealth]));
+  const next = await health('next');
+  assert.deepEqual(next.get('Zendesk'), {
+    reason: {
+      code: 'key_rejected',
+      summary: 'Zendesk stopped accepting its saved key.',
+      evidence: { status: 401 },
+      nextStep: 'reconnect_service gives the person a link to save a working key.',
+    },
+    since: new Date(NOW - 3_600_000).toISOString(),
+    pausedSchedules: 1,
+    fix: reconnect,
+  });
+  assert.deepEqual(next.get('Linear'), {
+    pausedSchedules: 0,
+    fix: { label: 'Reconnect Linear', tool: 'reconnect_service', arguments: { agentId: 'agent_ops', connectionId: 'linear' } },
+  });
+  assert.deepEqual(next.get('Docs MCP'), { toolsListedAt: new Date(NOW - 60_000).toISOString(), toolsOnServer: { total: 70, more: true } });
+  const frozen = structured(await call('get_agent', { agentId: 'agent_ops' }, FROZEN_MCP_SURFACE));
+  assert.deepEqual((frozen.connections as HealthRow[]).filter(({ connectionHealth }) => connectionHealth), [], 'the frozen surface has no connectionHealth');
+  assert.equal(nextOnlyNameIn(JSON.stringify(frozen)), undefined);
+  assertNoInternalIds(JSON.stringify([checked, [...next.values()]]), f);
+});
+
+const ATTENTION_CODES = Object.keys({
+  key_rejected: true, needs_sign_in: true, sign_in_expired: true, sign_in_app_changed: true, sign_in_failed: true,
+  switched_to_sign_in: true, key_missing: true, oauth_client_rejected: true, sign_in_not_renewable: true,
+} satisfies Record<ConnectionAttentionCode, true>) as ConnectionAttentionCode[];
+
+// Defect caught: a frozen client's check_agent telling the reviewer's model to call update_connection's mcpAuth, which it lacks.
+test('check_agent says why in words the frozen surface can act on, for every reason Chickpea records', async (t) => {
+  const { f, teamId, call } = await harness(t, 'health-frozen');
+  await seedOps(f, teamId);
+  const pending = await f.config.putConnectionAccount({
+    id: 'connection_statuspage', workspaceId: teamId, ownerKind: 'team', createdByMembershipId: f.owner.membership.id,
+    providerId: 'statuspage', label: 'Statuspage', lifecycle: 'pending', secretRefId: 'secret_connection_statuspage',
+    policy: { kind: 'api', allowedHosts: ['api.statuspage.example'], pathPrefixes: ['/v1'], headerName: 'Authorization', allowedMethods: ['GET'], authMode: 'credential' },
+  } as never, 0);
+  await f.config.putAgentConnectionBinding({
+    agentId: 'agent_ops', connectionAccountId: pending.id, providerId: pending.providerId, allowedCapabilities: [], enabled: true,
+  });
+  const row = async (name: string, surface: McpSurface) => {
+    const checked = structured(await call('check_agent', { agentId: 'agent_ops' }, surface));
+    if (surface !== 'next') assert.equal(nextOnlyNameIn(JSON.stringify(checked)), undefined, JSON.stringify(checked));
+    return part(checked as unknown as Checked, 'connection').find((entry) => entry.name === name)!;
+  };
+  for (const code of ATTENTION_CODES) {
+    for (const [id, name] of [['connection_linear', 'Linear'], ['connection_docs', 'Docs MCP']] as const) {
+      await rewrite(f, teamId, id, (account) => ({
+        lifecycle: 'needs_attention',
+        policy: { ...account.policy, attention: { code, at: NOW } } as ConnectionAccount['policy'],
+      }));
+      const frozen = await row(name, FROZEN_MCP_SURFACE);
+      assert.equal(frozen.plain, attentionSummary(code, name), `${code} ${name}`);
+      assert.ok(frozen.detail.startsWith(frozen.plain!), `${code} ${name}: ${frozen.detail}`);
+      assert.equal(nextOnlyNameIn(frozen.detail), undefined, `${code} ${name}: ${frozen.detail}`);
+    }
+  }
+  for (const code of ['key_rejected', 'not_permitted', 'needs_sign_in', 'path_not_found', 'inconclusive', 'rate_limited', 'server_error']) {
+    await rewrite(f, teamId, 'connection_statuspage', (account) => ({
+      policy: { ...account.policy, pendingKey: { code, summary: 'Statuspage didn\'t confirm the key.', checkedAt: NOW } } as ConnectionAccount['policy'],
+    }));
+    const frozen = await row('Statuspage', FROZEN_MCP_SURFACE);
+    assert.deepEqual([frozen.status, frozen.plain], ['warning', 'Statuspage didn\'t confirm the key.'], code);
+    assert.equal(nextOnlyNameIn(frozen.detail), undefined, `${code}: ${frozen.detail}`);
+  }
+
+  // Only next names the in-place switch to a sign-in, which only next's update_connection takes.
+  await rewrite(f, teamId, 'connection_docs', (account) => ({
+    lifecycle: 'needs_attention',
+    policy: { ...account.policy, attention: { code: 'needs_sign_in', status: 401, at: NOW } } as ConnectionAccount['policy'],
+  }));
+  assert.match((await row('Docs MCP', 'next')).detail, /update_connection with mcpAuth sign_in/);
+  assert.match((await row('Docs MCP', FROZEN_MCP_SURFACE)).detail, /chooses Sign in with OAuth on the Agent's Connections tab in Admin\.$/);
 });

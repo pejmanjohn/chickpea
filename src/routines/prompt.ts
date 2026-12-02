@@ -113,6 +113,8 @@ export async function prepareRoutinePrompt(
   env: PlatformEnv | undefined,
   client: WebClient = access.client ?? createSlackWebClient(requiredRoutineBotToken(access)),
   dependencies: RoutinePromptDependencies = {},
+  /** See prepareRoutineDayPost. */
+  dayPost: { instruction?: string; contextClient?: WebClient } = {},
 ): Promise<PreparedRoutinePrompt> {
   const revision = run.revision;
   if (!revision) {
@@ -153,7 +155,7 @@ export async function prepareRoutinePrompt(
       }));
   const prepareMemory = dependencies.prepareMemory ?? prepareMemoryTurn;
   const [hydratedContext, memory] = await Promise.all([
-    hydrateContext(client, turn, { maxMessages: 20 }),
+    hydrateContext(dayPost.contextClient ?? client, turn, { maxMessages: 20 }),
     prepareMemory({
       turn,
       assignment: resolvedAssignmentFromEffectiveConfig(access.config),
@@ -177,6 +179,7 @@ export async function prepareRoutinePrompt(
     ...routineExecutionInstructions(
       routine.destination.kind, Boolean(routine.destination.threadTs), Boolean(access.actorMembershipId),
     ),
+    ...(dayPost.instruction ? [dayPost.instruction] : []),
     '',
     assembleSlackPrompt(turn, context, memoryBlock ? { memoryBlock, memorySelected: true } : {}),
   ].join('\n');

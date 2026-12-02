@@ -9,7 +9,12 @@
  * live in the account's `.key.N` slots, which a build that predates them never
  * reads, so it has nothing to send in a shape it doesn't understand.
  */
-import type { ApiHostPaths, ConnectionAccountPolicy, KeyPart, KeySending } from '../config/types.ts';
+import { customSignInGrant, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
+import type {
+  ApiHostPaths, ApiOAuthGrant, ApiOAuthProviderKind, ConnectionAccountPolicy, KeyPart, KeySending,
+} from '../config/types.ts';
+import { base64ToBytes, bytesToBase64 } from '../security/base64url.ts';
+import { MIN_REDACTED_SECRET_LENGTH } from './response.ts';
 
 /** The fields of an API policy, stored or projected, that decide how and where its key goes. */
 export interface ApiKeyPolicy {
@@ -20,6 +25,8 @@ export interface ApiKeyPolicy {
   authMode?: 'credential' | 'oauth' | undefined;
   keySending?: KeySending | undefined;
   hostPaths?: readonly ApiHostPaths[] | undefined;
+  oauthProvider?: ApiOAuthProviderKind | undefined;
+  oauthGrant?: ApiOAuthGrant | undefined;
 }
 
 /** The fields of an MCP policy, stored or projected, that decide how its key goes. */
@@ -49,8 +56,10 @@ export type KeySendingView =
 /** The slots a key lives in: `.credential`, or `.key.1` to `.key.4`. */
 export type KeySlotFamily = 'legacy' | 'v2';
 
-/** A shape only the new fields describe. Each writer PR makes one sendable. */
-export type KeyShape = 'query_key' | 'parts' | 'server_url' | 'host_paths';
+/** A shape only the new fields describe; a custom sign-in is one per grant. Each writer PR makes one sendable. */
+export type KeyShape =
+  | 'query_key' | 'parts' | 'server_url' | 'host_paths'
+  | 'sign_in_client_credentials' | 'sign_in_authorization_code';
 
 /** The shapes this build sends. A stored shape outside it is never mounted, checked or sent. */
 const SENDABLE_SHAPES: ReadonlySet<KeyShape> = new Set<KeyShape>();
@@ -106,6 +115,94 @@ export function keyFieldsOf(policy: KeyPolicy): KeyField[] {
   }
 }
 
+/** Basic's two fields as a person typed them. The password is empty when the service takes a key as the username. */
+export interface BasicFields {
+  username: string;
+  password: string;
+}
+
+/** HTTP Basic credentials as the legacy slot holds them: base64 of the UTF-8 `username:password` (RFC 7617). */
+export function composeBasicCredential({ username, password }: BasicFields): string {
+  return bytesToBase64(new TextEncoder().encode(`${username}:${password}`));
+}
+
+/**
+ * Why Basic's fields can't be sent, for the form to show beside the field, or
+ * undefined. RFC 7617 ends the username at its first colon, so a username
+ * can't hold one. A username that is already a whole encoded `user:pass`
+ * would be encoded twice and rejected, so it is refused before anything is
+ * sent.
+ */
+export function basicFieldsProblem({ username, password }: BasicFields): { field: keyof BasicFields; message: string } | undefined {
+  if (!username) return { field: 'username', message: 'Enter the username.' };
+  if (CONTROL.test(username)) return { field: 'username', message: 'Enter the username on one line.' };
+  if (CONTROL.test(password)) return { field: 'password', message: 'Enter the password or token on one line.' };
+  if (username.includes(':')) {
+    return { field: 'username', message: 'A username can\'t contain a colon. Enter the part before the colon as the username and the part after it as the password.' };
+  }
+  if (!password && encodedBasicCredential(username)) {
+    return { field: 'username', message: 'This looks like a username and password already encoded together. Enter the username and the password or token as you got them; Chickpea encodes them.' };
+  }
+  return undefined;
+}
+
+const CONTROL = /[\u0000-\u001f\u007f]/;
+
+/** Base64 of printable `user:pass`, with or without its "Basic " scheme: what a person who encoded it by hand pastes. */
+function encodedBasicCredential(value: string): boolean {
+  const encoded = value.replace(/^basic\s+/i, '');
+  if (encoded.length < 8 || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return false;
+  let decoded: string;
+  try {
+    decoded = new TextDecoder('utf-8', { fatal: true }).decode(base64ToBytes(encoded));
+  } catch {
+    return false;
+  }
+  return decoded.indexOf(':') > 0 && !/[\u0000-\u001f\u007f-\u009f]/.test(decoded);
+}
+
+/**
+ * The secret half of composed Basic credentials, for redaction: the password,
+ * and the username too when the password is empty or a placeholder too short
+ * to redact (Freshdesk's "X"), because then the username is the key. A
+ * username beside a real password names the account, such as an email or
+ * Twilio's account SID, and services echo it in their answers and links, so it
+ * isn't redacted. Each comes as typed, percent-encoded, form-encoded and as a
+ * JSON string holds it, since an answer is redacted as text before it is parsed.
+ */
+export function basicCredentialSecrets(credential: string): string[] {
+  let bytes: Uint8Array;
+  try {
+    bytes = base64ToBytes(credential.trim());
+  } catch {
+    return [];
+  }
+  let decoded: string;
+  try {
+    decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    // A pair someone encoded by hand may be ISO-8859-1, as curl and older clients encode it.
+    decoded = Array.from(bytes, (byte) => String.fromCharCode(byte)).join('');
+  }
+  const colon = decoded.indexOf(':');
+  if (colon < 0) return [];
+  const username = decoded.slice(0, colon);
+  const password = decoded.slice(colon + 1);
+  const secrets = password.length >= MIN_REDACTED_SECRET_LENGTH ? [password] : [username, password];
+  return unique(secrets.filter(Boolean).flatMap((secret) => [
+    secret,
+    encodeURIComponent(secret),
+    new URLSearchParams({ v: secret }).toString().slice(2),
+    JSON.stringify(secret).slice(1, -1),
+  ]));
+}
+
+/** basicCredentialSecrets for a header a connection sends, when it is `Authorization: Basic`; else none. */
+export function basicHeaderSecrets(headerName: string, headerValue: string): string[] {
+  const basic = /^basic\s+(\S+)$/i.exec(headerValue);
+  return headerName.toLowerCase() === 'authorization' && basic ? basicCredentialSecrets(basic[1]!) : [];
+}
+
 export function keySlotFamily(policy: KeyPolicy): KeySlotFamily {
   return policy.keySending !== undefined || (isApi(policy) && policy.hostPaths !== undefined) ? 'v2' : 'legacy';
 }
@@ -132,10 +229,13 @@ export function keyShapesOf(policy: KeyPolicy): KeyShape[] {
   if (keySending?.kind === 'server_url') shapes.push('server_url');
   if (keySending?.kind === 'parts') shapes.push(keySending.parts.length === 1 ? 'query_key' : 'parts');
   if (isApi(policy) && policy.hostPaths !== undefined) shapes.push('host_paths');
+  if (isApi(policy) && isCustomSignIn(policy)) {
+    shapes.push(customSignInGrant(policy) === 'client_credentials' ? 'sign_in_client_credentials' : 'sign_in_authorization_code');
+  }
   return shapes;
 }
 
-/** Whether this build sends the policy's key as it says. A legacy shape always; a new one once its writer ships. */
+/** Whether this build sends the policy's key or token as it says. A legacy shape always; a new one once its writer ships. */
 export function sendableByThisBuild(policy: KeyPolicy): boolean {
   return keyShapesOf(policy).every((shape) => SENDABLE_SHAPES.has(shape));
 }

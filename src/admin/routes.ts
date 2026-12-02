@@ -76,7 +76,7 @@ import {
   type ManagementMcpConnection,
 } from '../management/agent-connections.ts';
 import type { SavedKeyCheckResult } from '../management/saved-key-check.ts';
-import { AgentWriteRuleError } from '../management/types.ts';
+import { AgentWriteRuleError, ManagementError } from '../management/types.ts';
 import { mcpClientsPayload } from '../management/mcp-client-config.ts';
 import { checkMcpListing, withListing } from '../management/mcp-listing.ts';
 import { channelLabelKey, createUsageAdminApi } from './usage-api.ts';
@@ -145,6 +145,8 @@ import {
   toAgentConnectionBindingView,
   toConnectionAccountView,
 } from '../connections/store.ts';
+import { GoogleFileSaveError } from '../connections/google-file-picker.ts';
+import { readGoogleFileChoice } from '../connections/google-files.ts';
 import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
 import {
   createDefaultManagedConnectionProviderRegistry,
@@ -398,7 +400,7 @@ import {
 import { allowedToolsAfterMcpDiscovery, isMcpToolReviewRequired } from '../config/mcp-access.ts';
 import { keptToolPolicies, withoutMarks } from '../config/mcp-tool-policy.ts';
 import { BUGSNAG_MCP_SERVER_URL, BugsnagAccessPolicyError, compileBugsnagToolAccess, isBugsnagMcpConnection } from '../config/bugsnag-policy.ts';
-import { compileMetaAdsToolAccess, isMetaAdsMcpConnection, metaAdsToolEffect, metaAdsToolSchemaSupported, MetaAdsAccessPolicyError } from '../config/meta-ads-policy.ts';
+import { compileMetaAdsToolAccess, isMetaAdsMcpConnection, metaAdsOfferedTools, metaAdsToolEffect, metaAdsToolSchemaSupported, MetaAdsAccessPolicyError } from '../config/meta-ads-policy.ts';
 import { META_ADS_MCP_SERVER_URL, META_ADS_OAUTH_MANAGEMENT_SCOPE, configuredMcpOAuthCallbackUrl, configuredMcpOAuthClientDescriptor, getConfiguredMcpOAuthClient, saveConfiguredMcpOAuthClient, removeConfiguredMcpOAuthClient, resolveConfiguredMcpOAuthScope, ConfiguredMcpOAuthClientError } from '../config/mcp-oauth-clients.ts';
 import {
   buildMcpRequestHeaders,
@@ -417,7 +419,7 @@ import {
 } from '../config/mcp-secrets.ts';
 import { discoverMcpTools, type McpConnectInput, type McpDiscoveryResult } from '../config/mcp-test.ts';
 import { MAX_MCP_OAUTH_SCOPE_LENGTH, MAX_MCP_TOOLS } from '../config/mcp-limits.ts';
-import { sameMcpServerUrl, validateMcpUrl } from '../config/mcp-url.ts';
+import { sameMcpServerUrl, validateMcpUrl, type createMcpGuardedFetch } from '../config/mcp-url.ts';
 import {
   modelEffortChoiceError,
   resolveModelEfforts,
@@ -625,7 +627,7 @@ import type {
   WorkspaceInstallation,
   WorkspaceModelRole,
 } from '../config/types.ts';
-import { appRecordOf, WORKSPACE_SLACK_INSTALLATION_ID } from '../config/types.ts';
+import { appRecordOf, resourceConstraintsUnreadable, WORKSPACE_SLACK_INSTALLATION_ID } from '../config/types.ts';
 import {
   envManagedSlackBehaviorKeys,
   resolveSlackBehaviorSettings,
@@ -1055,6 +1057,8 @@ interface AdminRoutesOptions {
   discoverMcp?: ((input: McpConnectInput) => Promise<McpDiscoveryResult>) | undefined;
   /** Test seam; production checks a new API connection's key on the running target. */
   connectionCheck?: ConnectionCheckOptions | undefined;
+  /** Test seam for Refresh tools; production lists a reviewed connector through the SSRF-guarded fetch. */
+  mcpGuardedFetch?: typeof createMcpGuardedFetch | undefined;
   startMcpOAuth?: ((
     input: StartMcpOAuthInput,
     dependencies: McpOAuthDependencies,
@@ -1723,6 +1727,32 @@ const agentPagesUpdateSchema = v.strictObject({
   workspaceId: v.pipe(v.string(), v.trim(), v.regex(/^[A-Z0-9_]{2,32}$/)),
   expectedRevision: v.pipe(v.number(), v.integer(), v.minValue(1)),
   choice: agentPageChoiceSchema,
+});
+
+const googleFileLinkSchema = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(2_000));
+
+/** A Google file row's summary. A choice the store cannot read shows no summary, and the picker says why. */
+function googleFileSummary(binding: AgentConnectionBinding): { fileMode: 'all' | 'only' | 'unreadable'; fileCount?: number } {
+  if (resourceConstraintsUnreadable(binding)) return { fileMode: 'unreadable' };
+  const choice = readGoogleFileChoice(binding);
+  return choice.mode === 'only' ? { fileMode: 'only', fileCount: choice.files.size } : { fileMode: 'all' };
+}
+
+const agentFilesSearchSchema = v.strictObject({
+  workspaceId: v.pipe(v.string(), v.trim(), v.regex(/^[A-Z0-9_]{2,32}$/)),
+  query: v.pipe(v.string(), v.maxLength(2_000)),
+});
+
+const agentFilesUpdateSchema = v.strictObject({
+  workspaceId: v.pipe(v.string(), v.trim(), v.regex(/^[A-Z0-9_]{2,32}$/)),
+  choice: v.union([
+    v.strictObject({ mode: v.literal('all') }),
+    v.strictObject({
+      mode: v.literal('only'),
+      add: v.pipe(v.array(googleFileLinkSchema), v.maxLength(50)),
+      remove: v.pipe(v.array(googleFileLinkSchema), v.maxLength(256)),
+    }),
+  ]),
 });
 
 const managedResourceSelectionSchema = v.strictObject({
@@ -6377,6 +6407,73 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
   });
 
+  const googleFilesResponse = async (
+    c: Context,
+    workspaceId: string,
+    run: (
+      service: ConnectionAccountService,
+      input: { principal: AuthPrincipal; agentId: string; connectionAccountId: string },
+    ) => Promise<unknown>,
+  ) => {
+    c.header('Cache-Control', 'no-store');
+    try {
+      const principal = principalByContext.get(c);
+      if (!principal) throw new AuthorizationError('principal_required');
+      const organization = await identity(c).getOrganization();
+      if (organization?.slackTeamId !== workspaceId) throw new AuthorizationError();
+      const service = await resolvedConnectionAccounts(c);
+      const account = await service.getForManagement(principal, c.req.param('connectionAccountId') ?? '');
+      if (account.workspaceId !== workspaceId) throw new AuthorizationError();
+      return c.json(await run(service, {
+        principal, agentId: c.req.param('agentId') ?? '', connectionAccountId: account.id,
+      }));
+    } catch (error) {
+      if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
+      if (error instanceof UnknownAgentError) return c.json({ error: 'not_found' }, 404);
+      if (error instanceof GoogleFileSaveError) {
+        return c.json({
+          error: error.code === 'full' ? 'google_file_limit'
+            : error.code === 'unavailable' ? 'google_file_unavailable' : 'invalid_google_file',
+          message: error.message,
+          ...(error.link ? { link: error.link } : {}),
+        }, error.code === 'full' ? 409 : 400);
+      }
+      if (error instanceof ManagedResourceSelectionError) {
+        const status = error.code === 'stale' ? 409 : error.code === 'unavailable' ? 503 : 400;
+        return c.json({
+          error: error.code === 'stale'
+            ? 'managed_resource_selection_stale'
+            : error.code === 'unavailable' ? 'managed_resources_unavailable' : 'invalid_managed_resource',
+          message: error.code === 'stale'
+            ? 'This connection changed while you were editing it. Reload it and try again.'
+            : error.message,
+        }, status);
+      }
+      return internalError(c, error);
+    }
+  };
+
+  app.get('/admin/api/agents/:agentId/connections/:connectionAccountId/files', async (c) => {
+    const workspaceId = c.req.query('workspaceId')?.trim() ?? '';
+    if (!/^[A-Z0-9_]{2,32}$/.test(workspaceId)) return invalidRequest(c);
+    return googleFilesResponse(c, workspaceId, (service, input) => service.agentFiles(input));
+  });
+
+  // A POST body keeps file names and pasted links out of request URLs and their logs.
+  app.post('/admin/api/agents/:agentId/connections/:connectionAccountId/files/search', async (c) => {
+    const parsed = v.safeParse(agentFilesSearchSchema, await readJson(c.req));
+    if (!parsed.success) return invalidRequest(c);
+    return googleFilesResponse(c, parsed.output.workspaceId,
+      (service, input) => service.searchAgentFiles({ ...input, query: parsed.output.query }));
+  });
+
+  app.put('/admin/api/agents/:agentId/connections/:connectionAccountId/files', async (c) => {
+    const parsed = v.safeParse(agentFilesUpdateSchema, await readJson(c.req));
+    if (!parsed.success) return invalidRequest(c);
+    return googleFilesResponse(c, parsed.output.workspaceId,
+      (service, input) => service.setAgentFiles({ ...input, choice: parsed.output.choice }));
+  });
+
   app.post('/admin/api/agents/:agentId/mcp/oauth/:connectionId/start', async (c) => {
     c.header('Cache-Control', 'no-store');
     const agentId = c.req.param('agentId');
@@ -9397,10 +9494,13 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           if (!binding.enabled || !account || account.lifecycle === 'revoked') return [];
           if (account.ownerKind === 'member' &&
               account.ownerMembershipId !== principal.membershipId) return [];
+          const choosesFiles = account.policy.kind === 'managed' &&
+            managedCatalog.connector(account.policy.toolkit)?.reach === 'googleFiles';
           return [{ account, binding: toAgentConnectionBindingView(binding),
             ...pageViews.get(account.id),
+            ...(choosesFiles ? googleFileSummary(binding) : {}),
             ...(account.policy.kind === 'mcp' && isMetaAdsMcpConnection(account.policy) ? {
-              mcpToolAccess: account.policy.discoveredTools.map((tool) => {
+              mcpToolAccess: metaAdsOfferedTools(account.policy.discoveredTools).map((tool) => {
                 const effect = metaAdsToolEffect(tool.name) ?? 'write';
                 const schemaSupported = metaAdsToolSchemaSupported(tool);
                 const requiresEditingAccess = schemaSupported && effect === 'write' &&
@@ -9409,6 +9509,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
                     account.policy.oauthScope !== META_ADS_OAUTH_MANAGEMENT_SCOPE);
                 return {
                   name: tool.name,
+                  ...(tool.title ? { title: tool.title } : {}),
                   available: schemaSupported && !requiresEditingAccess,
                   effect,
                   ...(requiresEditingAccess ? { requiresEditingAccess: true } : {}),
@@ -9535,6 +9636,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           url: policy.url,
           transport: policy.transport,
           headers: credential !== undefined && header ? { [header]: (policy.credentialValuePrefix ?? '') + credential } : {},
+          grantedTools: policy.allowedTools,
         }, { ...options.connectionCheck, discoverMcp });
         if (listed.kind !== 'ok') {
           return c.json({ error: 'mcp_unavailable', message: listed.reason.summary, reason: listed.reason.code }, 422);
@@ -9663,12 +9765,16 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   });
 
   app.put('/admin/api/agents/:agentId/connections/:connectionAccountId/credential', async (c) => {
-    const parsed = v.safeParse(v.object({
+    const parsed = v.safeParse(v.pipe(v.object({
       expectedRevision: v.pipe(v.number(), v.integer(), v.minValue(1)),
-      credential: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(32_768)),
+      credential: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(32_768))),
+      // HTTP Basic's two fields, which Chickpea composes into the one key; a key taken as the username has no password.
+      username: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(8_192))),
+      password: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(8_192))),
       // The read endpoint to check an API key at, when the stored check can't tell.
       checkPath: v.optional(checkPathSchema),
-    }), await readJson(c.req));
+    }), v.check((input) => (input.credential === undefined) !== (input.username === undefined) &&
+      (input.password === undefined || input.username !== undefined), 'a credential, or a username and password')), await readJson(c.req));
     if (!parsed.success) return invalidRequest(c);
     try {
       const agentId = c.req.param('agentId');
@@ -9682,6 +9788,20 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (account.revision !== parsed.output.expectedRevision) {
         throw new ConnectionAccountRevisionConflictError(account.id, parsed.output.expectedRevision, account.revision);
       }
+      let credential = parsed.output.credential;
+      if (parsed.output.username !== undefined) {
+        // Only a connection that sends HTTP Basic takes them; nothing is sent for a problem the form can fix.
+        const { basicFieldsProblem, composeBasicCredential, keySendingOf } = await import('../connections/key-sending.ts');
+        const { policy } = account;
+        if (policy.kind === 'managed' || keySendingOf(policy).kind !== 'basic') {
+          return invalidRequest(c, 'This connection takes one key, not a username and password.');
+        }
+        const basic = { username: parsed.output.username, password: parsed.output.password ?? '' };
+        const problem = basicFieldsProblem(basic);
+        if (problem) return invalidRequest(c, problem.message);
+        credential = composeBasicCredential(basic);
+      }
+      if (credential === undefined || credential.length > 32_768) return invalidRequest(c);
       const telemetry = productTelemetry(c);
       const form = {
         stores: {
@@ -9692,7 +9812,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         },
         account,
         binding,
-        credential: parsed.output.credential,
+        credential,
         ...(parsed.output.checkPath === undefined ? {} : { checkPath: parsed.output.checkPath }),
         ...(options.connectionCheck ? { connectionCheck: options.connectionCheck } : {}),
         discoverMcp,
@@ -9890,10 +10010,13 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (account.policy.kind !== 'mcp' || (account.policy.presetId && !isMcpToolReviewRequired(account.policy)) || account.lifecycle !== 'ready') {
         return c.json({ error: 'connection_not_ready' }, 409);
       }
-      const discovered = new Set(account.policy.discoveredTools.map((tool) => tool.name));
+      // Outside review mode a granted tool the server doesn't list now stays choosable: keeping it never widens the grant.
+      const offered = new Set([...(isMetaAdsMcpConnection(account.policy)
+        ? metaAdsOfferedTools(account.policy.discoveredTools) : account.policy.discoveredTools).map((tool) => tool.name),
+        ...(isMcpToolReviewRequired(account.policy) ? [] : account.policy.allowedTools)]);
       const ceiling = binding?.allowedCapabilities ?? [];
       const allowedTools = [...new Set(parsed.output.allowedTools)];
-      if (allowedTools.some((tool) => !discovered.has(tool) || (ceiling.length > 0 && !ceiling.includes(tool)))) {
+      if (allowedTools.some((tool) => !offered.has(tool) || (ceiling.length > 0 && !ceiling.includes(tool)))) {
         return c.json({ error: 'invalid_tool_selection' }, 400);
       }
       if (parsed.output.toolPolicies && Object.keys(parsed.output.toolPolicies).some((tool) => !allowedTools.includes(tool))) {
@@ -9925,6 +10048,62 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
       if (error instanceof UnknownAgentError) return c.json({ error: 'not_found' }, 404);
       if (error instanceof ConnectionAccountRevisionConflictError) return c.json({ error: 'revision_conflict', message: 'This connection changed. Reload it before saving tool access.' }, 409);
+      return internalError(c, error);
+    }
+  });
+
+  // Refresh tools on a reviewed connector's picker: its tools listed again with its saved sign-in or key, and its
+  // grant kept by its review's rule (management/reviewed-tools.ts). The picker says what that removes before it runs.
+  app.post('/admin/api/agents/:agentId/connections/:connectionAccountId/mcp/refresh', async (c) => {
+    const parsed = v.safeParse(v.object({ expectedRevision: v.pipe(v.number(), v.integer(), v.minValue(1)) }), await readJson(c.req));
+    if (!parsed.success) return invalidRequest(c);
+    try {
+      const agentId = c.req.param('agentId');
+      const { principal, account, binding } = await managedConnectionAccount(c, agentId, c.req.param('connectionAccountId'));
+      if (account.policy.kind !== 'mcp' || !isMcpToolReviewRequired(account.policy) || account.lifecycle !== 'ready' || !binding) {
+        return c.json({ error: 'connection_not_ready' }, 409);
+      }
+      if (account.revision !== parsed.output.expectedRevision) {
+        return c.json({ error: 'revision_conflict', message: 'This connection changed. Reload it before refreshing its tools.' }, 409);
+      }
+      const [{ listManagedMcpTools }, { reviewedToolsPolicy }] = await Promise.all([
+        import('../management/discovery.ts'),
+        import('../management/reviewed-tools.ts'),
+      ]);
+      const { policy, note } = await reviewedToolsPolicy({
+        entry: { account: { ...account, policy: account.policy }, binding },
+        change: { refresh: true },
+        now: Date.now(),
+        list: async (grantedTools) => {
+          const listed = await listManagedMcpTools({
+            agentId,
+            connectionId: account.id,
+            grantedTools,
+            actor: { workspaceId: account.workspaceId, actorMembershipId: principal.membershipId },
+            config: store(c),
+            identity: identity(c),
+            settings: settings(c),
+            ...(c.env ? { env: c.env as PlatformEnv } : {}),
+            ...(options.mcpGuardedFetch ? { createGuardedFetch: options.mcpGuardedFetch } : {}),
+          });
+          // Admin shows the reason alone; the next step in `message` is written for the plugin's model.
+          return listed.ok || !listed.summary ? listed : { ok: false, message: listed.summary };
+        },
+      });
+      // Only the tool fields change: how the key is sent (keySending, hostPaths and the fields beside them) stays as stored.
+      const { discoveredTools, toolsListed, allowedTools, toolPolicies } = policy;
+      const updated = await store(c).putConnectionAccount({
+        ...account,
+        policy: { ...account.policy, discoveredTools, allowedTools, ...(toolsListed ? { toolsListed } : {}), ...(toolPolicies ? { toolPolicies } : {}) },
+      }, account.revision);
+      return c.json({ account: toConnectionAccountView(updated), ...(note ? { notice: note } : {}) });
+    } catch (error) {
+      if (error instanceof AgentWriteRuleError || error instanceof ManagementError) {
+        return c.json({ error: 'tools_not_refreshed', message: error.message }, 400);
+      }
+      if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
+      if (error instanceof UnknownAgentError) return c.json({ error: 'not_found' }, 404);
+      if (error instanceof ConnectionAccountRevisionConflictError) return c.json({ error: 'revision_conflict', message: 'This connection changed. Reload it before refreshing its tools.' }, 409);
       return internalError(c, error);
     }
   });
@@ -12741,6 +12920,7 @@ async function verifyAndStoreMcpOAuthConnection(
       transport: connection.transport,
       headers,
       authorizeRequest,
+      grantedTools: connection.allowedTools,
     });
     let identity: McpConnectionIdentity | undefined;
     try {
@@ -12828,9 +13008,13 @@ async function replaceVerifiedMcpConnection(
     }
     const policy = account.policy;
     const discoveredTools = result.discovery.tools;
+    // Outside review mode a custom server keeps its grant when it was listed before, as allowedToolsAfterMcpDiscovery
+    // does, but a first sign-in here grants nothing until the person chooses: that function would grant every tool.
     const allowedTools = policy.presetId
       ? allowedToolsAfterMcpDiscovery(policy, discoveredTools)
-      : discoveredTools.map((tool) => tool.name).filter((name) => policy.allowedTools.includes(name));
+      : policy.toolsListed && !isMcpToolReviewRequired(policy)
+        ? [...policy.allowedTools]
+        : discoveredTools.map((tool) => tool.name).filter((name) => policy.allowedTools.includes(name));
     await configStore.putConnectionAccount({
       ...account,
       lifecycle: 'ready',

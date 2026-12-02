@@ -122,8 +122,40 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'mcp_protocol_too_new',
   // U7c: reconnect_service's scopes for a sign-in a tool call was refused for.
   'addScopes',
-  // update_connection's tools to add to a service Chickpea signs in to; get_agent lists them in availableTools, above.
+  // U6b-2: connect_service's and update_connection's HTTP Basic, which get_agent and inspect_connection name too.
+  'keyFormat',
+  // U7a-2: get_agent's connection health. Its reason, since and fix aren't listed: they are plain words.
+  'connectionHealth',
+  'pausedSchedules',
+  'toolsListedAt',
+  'toolsOnServer',
+  // U7b-3: get_agent's tool states and update_connection's tool listing. `incompatible` isn't listed: it is a plain word.
+  'blockedTools',
+  'unavailableTools',
+  'not_listed',
+  'outside_ceiling',
+  'admin_only',
   'addTools',
+  'refreshTools',
+  // U7b-4: a reviewed service's tools on get_agent. `reporting` is a plain word.
+  'reviewedTools',
+  'approvedAccountIds',
+  'accessLevel',
+  'reporting_and_editing',
+  'needs_editing_access',
+  'not_reviewed',
+  // P6: a schedule's runs, their report dates, triggers, outcomes and posts. `trigger`, `uncertain`
+  // and `link` aren't listed: they are plain words.
+  'list_schedule_runs',
+  'reportDate',
+  'scheduledFor',
+  'run_now',
+  'replied_in_thread',
+  'posted_nothing',
+  'same_as_todays_post',
+  'no_op',
+  'messageTs',
+  'threadTs',
 ];
 
 /** The first next-only name `text` mentions, if any. */

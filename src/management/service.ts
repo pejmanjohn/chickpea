@@ -258,6 +258,7 @@ import {
   type ConnectionTrialRequest,
   type McpConnectionTrialRequest,
   type RefusedConnectionKeyCheck,
+  type ManagedMcpListing,
   type McpConnectionTestResult,
   type OpenMcpServer,
 } from './discovery.ts';
@@ -551,6 +552,18 @@ export interface WorkspaceManagementServiceInput {
     actor: ConnectionTestActor;
     path?: string;
   }) => Promise<ConnectionCheckOutcome>;
+  /**
+   * Lists one MCP connection's tools with its saved key or sign-in, as
+   * testConnection checks it, keeping the named tools wherever they appear.
+   * A failure changes nothing about the connection.
+   */
+  listConnectionTools?: (input: {
+    agentId: string;
+    /** The connection account id. */
+    connectionId: string;
+    actor: ConnectionTestActor;
+    grantedTools: readonly string[];
+  }) => Promise<ManagedMcpListing>;
   /**
    * Checks a key against one API connection with one GET to `path`, or one
    * MCP connection by listing its tools, and, only when that works, saves it
@@ -3082,6 +3095,10 @@ export class WorkspaceManagementService {
           contentAccess: access,
           owningAgentId: reference.agentId,
           requiredConnectionAccountIds: reference.requiredConnectionAccountIds,
+          authorityState: reference.state,
+          ...(reference.connectionPauseAccountIds?.length
+            ? { connectionPauseAccountIds: reference.connectionPauseAccountIds }
+            : {}),
           lastRun: lastRun
             ? { status: lastRun.status, publicError: lastRun.publicError, finishedAt: lastRun.finishedAt }
             : null,
@@ -3280,7 +3297,9 @@ export class WorkspaceManagementService {
             ...policyRefusal(operation, policy.reason),
           });
         } else if (actor.origin.kind === 'slack' && operation.kind === 'request_setup' &&
-            policy.posture === 'confirmation') {
+            policy.posture === 'confirmation' && policy.reason !== 'unchallenged_scope_step_up') {
+          // A step-up adding a scope no refusal named is the setup the person approves in Slack: the change set
+          // holds it, and the approval issues its link (approvedSetup).
           progress = appendOutcome(progress, index, {
             itemId: operation.itemId,
             operationKind: operation.kind,
@@ -3437,7 +3456,8 @@ export class WorkspaceManagementService {
         refused.some(({ outcome }) => operation.dependsOn?.includes(outcome.itemId));
       const outcome: ManagementItemOutcome | undefined = dependencyRefused
         ? { itemId: operation.itemId, operationKind: operation.kind, disposition: 'skipped', code: 'dependency_not_applied' }
-        : waitingOnApproval(operation) ?? await this.refusedLaterOperation(actor, operation, proposalAgentIds);
+        : await this.stepUpNeedingOwnApproval(actor, operation) ?? waitingOnApproval(operation) ??
+          await this.refusedLaterOperation(actor, operation, proposalAgentIds);
       if (outcome) refused.push({ index: index + offset, outcome });
       else held.push({ index: index + offset, operation });
     }
@@ -3464,6 +3484,36 @@ export class WorkspaceManagementService {
       changeSet: await freeze([held[0]!.operation]),
       refused: [...refused, ...conflicting].sort((left, right) => left.index - right.index),
     };
+  }
+
+  /**
+   * A later setup that is a step-up adding a scope no refusal named. The
+   * person approves it on its own card, so a change set it would only follow
+   * refuses it now rather than promise its link with that approval
+   * (setupAfterApproval refuses it again if it gets there).
+   */
+  private async stepUpNeedingOwnApproval(
+    actor: LiveManagementActor,
+    operation: ManagementOperation,
+  ): Promise<ManagementItemOutcome | undefined> {
+    if (operation.kind !== 'request_setup' || operation.target.kind !== 'mcp_connection' || !operation.target.addScopes) {
+      return undefined;
+    }
+    try {
+      const policy = classifyManagementOperation(await this.policyFacts(actor, operation, { operationCount: 1 }));
+      return policy.allowed && policy.reason === 'unchallenged_scope_step_up'
+        ? {
+            itemId: operation.itemId,
+            operationKind: operation.kind,
+            disposition: 'failed',
+            code: policy.reason,
+            instruction: STEP_UP_NEEDS_OWN_APPROVAL,
+          }
+        : undefined;
+    } catch (error) {
+      if (!isExpectedMutationError(error)) throw error;
+      return undefined;
+    }
   }
 
   /** The outcome the call would give a later operation the requester can't make, or none. */
@@ -3579,9 +3629,30 @@ export class WorkspaceManagementService {
           ...item,
           disposition: 'failed',
           code: policy.reason,
-          instruction: SLACK_SETUP_APPROVAL_UNAVAILABLE,
+          instruction: policy.reason === 'unchallenged_scope_step_up'
+            ? STEP_UP_NEEDS_OWN_APPROVAL
+            : SLACK_SETUP_APPROVAL_UNAVAILABLE,
         });
       }
+      return await this.approvedSetup(actor, operation);
+    } catch (error) {
+      if (!isExpectedMutationError(error)) throw error;
+      return notIssued({ ...item, disposition: 'failed', ...mutationFailure(error) });
+    }
+  }
+
+  /**
+   * Issues a setup the person's approval let through: a setup the approved
+   * call held until then, or one the change set held itself (a step-up adding
+   * a scope no refusal named). Its outcome is the call's; the receipt carries
+   * its link.
+   */
+  private async approvedSetup(
+    actor: LiveManagementActor,
+    operation: Extract<ManagementOperation, { kind: 'request_setup' }>,
+  ): Promise<{ outcome: ManagementItemOutcome; deferred: ManagementDeferredSetup }> {
+    const item = { itemId: operation.itemId, operationKind: 'request_setup' as const };
+    try {
       const setup = await this.issueSetup(actor, operation);
       return {
         outcome: {
@@ -3594,7 +3665,8 @@ export class WorkspaceManagementService {
       };
     } catch (error) {
       if (!isExpectedMutationError(error)) throw error;
-      return notIssued({ ...item, disposition: 'failed', ...mutationFailure(error) });
+      const outcome: ManagementItemOutcome = { ...item, disposition: 'failed', ...mutationFailure(error) };
+      return { outcome, deferred: { kind: 'not_issued', itemId: operation.itemId, code: outcome.code ?? outcome.disposition } };
     }
   }
 
@@ -3972,6 +4044,7 @@ export class WorkspaceManagementService {
       ? (await this.stores.management.getRequest(proposal.requestOperationId))?.operations ?? []
       : proposal.operations;
     const progressEffectiveRevision = proposal.result?.effectiveRevision ?? await this.effectiveRevision();
+    const approvedSetups: ManagementDeferredSetup[] = [];
     for (let index = outcomes.length; index < proposal.operations.length; index += 1) {
       const operation = proposal.operations[index]!;
       const dependencyFailed = (operation.dependsOn ?? []).some((itemId) =>
@@ -4015,7 +4088,18 @@ export class WorkspaceManagementService {
             recoveryDenied = true;
           }
         }
-        if (!recoveryDenied) {
+        if (!recoveryDenied && operation.kind === 'request_setup') {
+          // A change set holds a setup only for a step-up adding a scope no refusal named: approving it issues the link.
+          // Any other setup in a set was never shown for what it is, so it is not issued.
+          const issued = operation.target.kind === 'mcp_connection' && operation.target.addScopes
+            ? await this.approvedSetup(actor, operation)
+            : {
+                outcome: { itemId: operation.itemId, operationKind: operation.kind, disposition: 'failed' as const, code: 'invalid_state' },
+                deferred: { kind: 'not_issued' as const, itemId: operation.itemId, code: 'invalid_state' },
+              };
+          outcomes.push(issued.outcome);
+          approvedSetups.push(issued.deferred);
+        } else if (!recoveryDenied) {
           try {
             mutation ??= await this.executeChangeSetOperation(
               actor,
@@ -4079,12 +4163,13 @@ export class WorkspaceManagementService {
     const requested = proposal.requestOperationId
       ? await this.settleApprovedRequest(actor, proposal.requestOperationId)
       : [];
-    const deferredSetup = requested.length > 0 || actor.origin.kind !== 'slack'
+    const afterApproval = requested.length > 0 || actor.origin.kind !== 'slack'
       ? requested
       : await (await import('./slack-key-setup.ts')).keySetupsAfterApproval(
         { ...proposal, status: 'completed', result },
         (operation) => this.immediateSetup(actor, operation),
       );
+    const deferredSetup = [...approvedSetups, ...afterApproval];
     return emitOperationOutcomes(
       actor.origin.kind,
       deferredSetup.length > 0 ? { ...result, deferredSetup } : result,
@@ -4276,6 +4361,8 @@ export class WorkspaceManagementService {
     } else if (operation.kind === 'grant_agent_channel' ||
         operation.kind === 'revoke_agent_channel' || operation.kind === 'save_routine') {
       agentId = operation.agentId;
+    } else if (operation.kind === 'request_setup' && operation.target.kind !== 'provider_credential') {
+      agentId = operation.target.agentId;
     } else if (operation.kind === 'control_routine' || operation.kind === 'run_routine' ||
         operation.kind === 'delete_routine') {
       agentId = (await this.stores.config.getAgentScheduleReference(operation.routineId))?.agentId;
@@ -4765,6 +4852,8 @@ export class WorkspaceManagementService {
     action: ManagementSetupRecord['action'];
     target: ManagementSetupTarget;
     scopes: string[];
+    /** A step-up's: whether a refusal the server sent named every scope it adds (stepUpScopes). */
+    stepUp?: 'challenged' | 'unchallenged';
   }> {
     if (request.kind === 'provider_credential') {
       const source = await this.stores.providerCredentialSource?.(request.providerId) ?? 'missing';
@@ -4849,6 +4938,7 @@ export class WorkspaceManagementService {
       }
       const oauth = policy.authMode === 'oauth';
       const addScopes = request.kind === 'mcp_connection' ? request.addScopes : undefined;
+      const stepUp = addScopes ? await this.stepUpScopes(account, policy, addScopes) : undefined;
       return {
         action: oauth ? 'mcp_oauth' : 'mcp_credentials',
         target: {
@@ -4856,8 +4946,8 @@ export class WorkspaceManagementService {
           provider: policy.presetId ?? account.label,
           formFields: oauth ? [] : [mcpCredentialField(policy)],
         },
-        scopes: addScopes ? await this.stepUpScopes(account, policy, addScopes)
-          : oauth ? scopeTokens(policy.oauthScope) : [...policy.allowedTools],
+        scopes: stepUp?.scopes ?? (oauth ? scopeTokens(policy.oauthScope) : [...policy.allowedTools]),
+        ...(stepUp ? { stepUp: stepUp.challenged ? 'challenged' as const : 'unchallenged' as const } : {}),
       };
     }
     const repository = agent.repositories.find(({ id }) => id === request.repositoryId);
@@ -4884,13 +4974,15 @@ export class WorkspaceManagementService {
    * refused for `addScopes`. The policy's scopes and those the sign-in already
    * holds come first, so signing in again never drops one. The connection's
    * policy is not changed: the link carries the union, and its binding still
-   * fences the policy's own scope.
+   * fences the policy's own scope. `challenged`: a refusal the server sent
+   * this connection named every scope the link adds (stepUpChallenged), so
+   * the link needs no approval; otherwise Slack's approval reviews it.
    */
   private async stepUpScopes(
     account: ConnectionAccount,
     policy: ConnectionAccountMcpPolicy,
     addScopes: readonly string[],
-  ): Promise<string[]> {
+  ): Promise<{ scopes: string[]; challenged: boolean }> {
     if (policy.authMode !== 'oauth') {
       throw new ManagementError(
         'invalid_request',
@@ -4936,16 +5028,20 @@ export class WorkspaceManagementService {
         `${account.label}'s sign-in already asks for ${addScopes.join(', ')}, so signing in again would add nothing. Tell the person the service didn't grant it, and that whoever manages the connection can sign it in again from Admin and allow it.`,
       );
     }
-    const held = this.stores.settings
-      ? await (await import('../config/mcp-oauth.ts')).readMcpOAuthSignInScopes(
-          connectionAccountOAuthRef(account.id), this.stores.settings,
-        )
+    const { settings } = this.stores;
+    const held = settings
+      ? (await (await import('../config/mcp-oauth.ts')).readMcpOAuthSignInScopes(
+          connectionAccountOAuthRef(account.id), settings,
+        )).filter(isScopeToken)
       : [];
-    const scopes = [...new Set([...scopeTokens(policy.oauthScope), ...held.filter(isScopeToken), ...addScopes])];
+    const scopes = [...new Set([...own, ...held, ...addScopes])];
     if (scopes.join(' ').length > MAX_MCP_OAUTH_SCOPE_LENGTH) {
       throw new ManagementError('invalid_request', `${account.label}'s sign-in would ask for more scopes than Chickpea sends.`);
     }
-    return scopes;
+    const adds = addScopes.filter((scope) => !own.includes(scope) && !held.includes(scope));
+    const challenged = settings !== undefined &&
+      await (await import('../connections/scope-step-up.ts')).stepUpChallenged(settings, account.id, adds, this.now());
+    return { scopes, challenged };
   }
 
   /** Whether a key-optional MCP connection holds a saved key, which reconnect_service may replace. */
@@ -5375,16 +5471,34 @@ export class WorkspaceManagementService {
     // Without a way to check a saved key under new settings, a change to them drops it, as before destination fences.
     const fence = operation.credentialFence ?? (this.stores.checkSavedConnectionKey ? 'destination' : 'policy');
     const { mcpServers, apiConnections, ...agentPatch } = projectManagementAgentPatch(edit.agent, edit.patch, fence);
-    const planned = await this.checkedMcpWrites(agentConnectionWrites(edit.connections, {
-      ...(mcpServers ? { mcpServers } : {}),
-      ...(apiConnections ? { apiConnections } : {}),
-    }, fence));
+    const listId = operation.listMcpTools &&
+      resolveAgentConnectionId(edit.connections, 'mcp', operation.listMcpTools.connectionId);
+    const listed = listId === undefined ? undefined : edit.connections.mcp.get(listId);
+    if (operation.listMcpTools && !listed) {
+      throw new AgentWriteRuleError(`Connection ${operation.listMcpTools.connectionId} is not an MCP server on this Agent.`);
+    }
+    const reviewedId = operation.reviewedTools &&
+      resolveAgentConnectionId(edit.connections, 'mcp', operation.reviewedTools.connectionId);
+    const reviewed = reviewedId === undefined ? undefined : edit.connections.mcp.get(reviewedId);
+    if (operation.reviewedTools && (!reviewed || listed)) {
+      throw new AgentWriteRuleError(`Connection ${operation.reviewedTools.connectionId} is not a reviewed MCP service on this Agent.`);
+    }
     const principal = managementActorPrincipal(actor);
     const mayManage = (account: ConnectionAccount) => canManageOwnedResource(principal, account);
+    const checked = await this.checkedMcpWrites(agentConnectionWrites(edit.connections, {
+      ...(mcpServers ? { mcpServers } : {}),
+      ...(apiConnections ? { apiConnections } : {}),
+    }, fence), listed?.account.id);
     // Refuse before any check or write what Admin would refuse the member.
-    if (planned.some((write) => write.kind !== 'create' && !mayManage(write.entry.account))) {
+    if ((listed && !mayManage(listed.account)) || (reviewed && !mayManage(reviewed.account)) ||
+        checked.some((write) => write.kind !== 'create' && !mayManage(write.entry.account))) {
       throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
     }
+    const relisted = listed ? await this.withListedTools(actor, operation.agentId, listed, checked)
+      : reviewed && operation.reviewedTools
+        ? await this.withReviewedTools(actor, operation.agentId, reviewed, operation.reviewedTools, checked)
+        : undefined;
+    const planned = relisted?.writes ?? checked;
     const checkSavedKey = this.stores.checkSavedConnectionKey;
     const { writes, notes } = checkSavedKey &&
         (operation.savedKeyCheckPath || planned.some((write) => write.kind === 'update' && write.keyShapeChanged))
@@ -5413,7 +5527,8 @@ export class WorkspaceManagementService {
       withAgentCredentialRequirement(agentPatch, credentialIncarnation),
       operation.expectedRevision,
     );
-    const warning = notes.length ? notes.join(' ') : undefined;
+    const allNotes = [...(relisted?.note ? [relisted.note] : []), ...notes];
+    const warning = allNotes.length ? allNotes.join(' ') : undefined;
     if (writes.length === 0 || !accounts || !workspaceId) return { agent, ...(warning ? { warning } : {}) };
     const ownerKind = permissionForRole(actor.role).has('connection.create_team') ? 'team' : 'member';
     try {
@@ -5471,21 +5586,29 @@ export class WorkspaceManagementService {
   /**
    * Admin's checks on the MCP servers an edit writes. A new or re-pointed
    * server that needs no credential is discovered first and saves the tools
-   * it offers; a tool choice names only tools the server offers.
+   * it offers; a tool choice names only tools the server offers, or tools the
+   * connection already grants on the same server. The account `relisted`
+   * names is checked against the listing withListedTools makes instead.
    */
-  private async checkedMcpWrites(writes: AgentConnectionWrite[]): Promise<AgentConnectionWrite[]> {
+  private async checkedMcpWrites(writes: AgentConnectionWrite[], relisted?: string): Promise<AgentConnectionWrite[]> {
     return Promise.all(writes.map(async (write) => {
       if (write.kind === 'revoke' || write.policy.kind !== 'mcp') return write;
+      if (write.kind === 'update' && write.entry.account.id === relisted) return write;
       const { policy } = write;
       // A server that takes no key is asked for its tools again whenever where or how Chickpea reaches it changes.
-      if (write.kind === 'create' || write.resetCredential || write.keyShapeChanged) {
-        if (nativeCredentialRequired(policy) || isMcpToolReviewRequired(policy)) return write;
+      const listsNow = (write.kind === 'create' || write.resetCredential || write.keyShapeChanged) &&
+        !nativeCredentialRequired(policy) && !isMcpToolReviewRequired(policy);
+      if (listsNow) {
         const listing = await this.openMcpServerTools(write.label, {
           id: write.kind === 'create' ? write.providerId : write.entry.account.id,
           url: policy.url,
           transport: policy.transport,
+          grantedTools: policy.allowedTools,
         });
-        requireOfferedTools(write.label, policy.allowedTools, listing.tools.map(({ name }) => name));
+        // toolsListed survives only a write that keeps the server, so the stored grant names its tools.
+        const granted = write.kind !== 'create' && policy.toolsListed && write.entry.account.policy.kind === 'mcp'
+          ? write.entry.account.policy.allowedTools : [];
+        requireOfferedTools(write.label, policy.allowedTools, listing.tools.map(({ name }) => name), granted);
         return {
           ...write,
           policy: {
@@ -5494,15 +5617,124 @@ export class WorkspaceManagementService {
           },
         };
       }
+      // A new connection, or one whose next listing will narrow its grant, takes the choice as it is. One listed
+      // before keeps its grant through every later listing, so its choice is checked now, ready or not.
+      if (write.kind === 'create' || (!policy.toolsListed &&
+          (write.resetCredential || write.keyShapeChanged || write.entry.account.lifecycle !== 'ready'))) {
+        return write;
+      }
       const { account, binding } = write.entry;
-      if (account.lifecycle !== 'ready' || account.policy.kind !== 'mcp' ||
+      if (account.policy.kind !== 'mcp' ||
           canonicalJson(account.policy.allowedTools) === canonicalJson(policy.allowedTools)) return write;
       const ceiling = binding.allowedCapabilities;
-      requireOfferedTools(write.label, policy.allowedTools, account.policy.discoveredTools
-        .map(({ name }) => name)
-        .filter((name) => ceiling.length === 0 || ceiling.includes(name)));
+      const withinCeiling = (name: string) => ceiling.length === 0 || ceiling.includes(name);
+      requireOfferedTools(write.label, policy.allowedTools,
+        account.policy.discoveredTools.map(({ name }) => name).filter(withinCeiling),
+        account.policy.allowedTools.filter(withinCeiling));
       return write;
     }));
+  }
+
+  /**
+   * One MCP connection's tools listed again with its saved key or sign-in, as
+   * a listing writer stores them, with the edit's tool choice checked against
+   * that listing: a tool the server doesn't list is refused unless the
+   * connection grants it already. Its grant follows the one rule
+   * (allowedToolsAfterMcpDiscovery), which keeps only the listed tools on a
+   * connection no listing recorded; `note` names any tool that removes. A
+   * listing that fails changes nothing, and the write is fenced on the
+   * account revision the edit read.
+   */
+  private async withListedTools(
+    actor: LiveManagementActor,
+    agentId: string,
+    entry: AgentConnectionEntry,
+    writes: AgentConnectionWrite[],
+  ): Promise<{ writes: AgentConnectionWrite[]; note?: string }> {
+    const { account } = entry;
+    const edited = writes.find((write) => write.kind === 'update' && write.entry.account.id === account.id);
+    const write: AgentConnectionWrite = edited ??
+      { kind: 'update', entry, label: account.label, policy: account.policy, resetCredential: false, keyShapeChanged: false };
+    if (write.kind !== 'update' || write.policy.kind !== 'mcp' || account.policy.kind !== 'mcp' ||
+        write.resetCredential || write.keyShapeChanged) {
+      throw new AgentWriteRuleError(`${account.label}'s tools are listed with its key or sign-in as it is now, so list them in a change of their own.`);
+    }
+    if (account.lifecycle !== 'ready') {
+      throw new AgentWriteRuleError(`${account.label} isn't ready, so Chickpea can't list its tools. Finish its setup, then try again.`);
+    }
+    const [workspaceId] = connectionWorkspaceIds(actor, await this.stores.identity.getOrganization());
+    if (!this.stores.listConnectionTools || !workspaceId) {
+      throw new ManagementError('invalid_request', 'Listing a connection\'s tools is unavailable in this workspace.');
+    }
+    const { policy } = write;
+    const result = await this.stores.listConnectionTools({
+      agentId,
+      connectionId: account.id,
+      actor: { workspaceId, actorMembershipId: actor.membershipId },
+      grantedTools: [...new Set([...account.policy.allowedTools, ...policy.allowedTools])],
+    });
+    if (!result.ok) {
+      throw new AgentWriteRuleError(`Nothing changed: Chickpea couldn't list ${account.label}'s tools. ${result.message}`);
+    }
+    requireOfferedTools(write.label, policy.allowedTools, result.listing.tools.map(({ name }) => name),
+      account.policy.allowedTools);
+    const allowedTools = allowedToolsAfterMcpDiscovery(policy, result.listing.tools);
+    const listed: AgentConnectionWrite = {
+      ...write,
+      policy: { ...withListing(policy, result.listing, this.now()), allowedTools },
+    };
+    const removed = policy.allowedTools.filter((name) => !allowedTools.includes(name));
+    const taken = allowedTools.filter((name) => !policy.allowedTools.includes(name));
+    const note = removed.length
+      ? `${account.label} doesn't list ${removed.join(', ')} now, and Chickpea had no earlier listing of its tools to keep ${removed.length === 1 ? 'it' : 'them'} by, so the Agent may no longer use ${removed.length === 1 ? 'it' : 'them'}.`
+      : taken.length
+        ? `${account.label} had no tools listed or chosen, so the Agent may now use every tool it lists: ${taken.join(', ')}.`
+        : undefined;
+    return {
+      writes: edited ? writes.map((other) => other === edited ? listed : other) : [...writes, listed],
+      ...(note ? { note } : {}),
+    };
+  }
+
+  /**
+   * A reviewed connector's tools changed through its review
+   * (reviewed-tools.ts), as one more write fenced on the account revision the
+   * edit read. The edit itself leaves the connection as it is.
+   */
+  private async withReviewedTools(
+    actor: LiveManagementActor,
+    agentId: string,
+    entry: AgentConnectionEntry,
+    change: { addTools?: string[]; refresh?: true },
+    writes: AgentConnectionWrite[],
+  ): Promise<{ writes: AgentConnectionWrite[]; note?: string }> {
+    const { account } = entry;
+    // The plugin's door is Meta Ads only (B4, R3); Admin's Refresh tools calls the review itself.
+    if (account.policy.kind !== 'mcp' || !isMetaAdsMcpConnection(account.policy)) {
+      throw new AgentWriteRuleError(`${account.label}'s tools are chosen, and listed again, on the Agent's page in Admin.`);
+    }
+    if (writes.some((write) => write.kind !== 'create' && write.entry.account.id === account.id)) {
+      throw new AgentWriteRuleError(`${account.label}'s tools change through its review in a change of their own.`);
+    }
+    const [workspaceId] = connectionWorkspaceIds(actor, await this.stores.identity.getOrganization());
+    const listTools = this.stores.listConnectionTools;
+    const { reviewedToolsPolicy } = await import('./reviewed-tools.ts');
+    const { policy, note } = await reviewedToolsPolicy({
+      entry,
+      change,
+      now: this.now(),
+      ...(listTools && workspaceId
+        ? {
+            list: (grantedTools: readonly string[]) => listTools({
+              agentId, connectionId: account.id, actor: { workspaceId, actorMembershipId: actor.membershipId }, grantedTools,
+            }),
+          }
+        : {}),
+    });
+    const write: AgentConnectionWrite = {
+      kind: 'update', entry, label: account.label, policy, resetCredential: false, keyShapeChanged: false,
+    };
+    return { writes: [...writes, write], ...(note ? { note } : {}) };
   }
 
   private async openMcpServerTools(
@@ -6654,7 +6886,7 @@ export class WorkspaceManagementService {
         actor,
         operation,
         ...(setup.target.replacement
-          ? { credentialReplacement: replacementKind(setup.action, operation.target) }
+          ? { credentialReplacement: replacementKind(setup) }
           : {}),
         ...(operation.target.kind === 'provider_credential'
           ? { adminRequired: true }
@@ -6675,7 +6907,8 @@ export class WorkspaceManagementService {
         operation,
         currentAgent,
         ...(agentReferences ? { agentReferences } : {}),
-        capabilityScopeExpanded: capabilityScopeExpanded(currentAgent, patch),
+        // A reviewed grant leaves the patch as it is, and adds its tools through the review.
+        capabilityScopeExpanded: capabilityScopeExpanded(currentAgent, patch) || Boolean(operation.reviewedTools?.addTools?.length),
         connectionRemoved: connectionRemoved(currentAgent, patch),
         requesterTypedNewKeyedConnections: newKeyedConnectionsTypedByRequester(actor, currentAgent, patch),
         addsUntypedInstructionLink: patch.instructions !== undefined &&
@@ -7431,11 +7664,14 @@ export class WorkspaceManagementService {
         }
         return { kind: operation.kind, ...routine };
       }
-      case 'request_setup':
+      case 'request_setup': {
+        const { target } = operation;
         return {
           kind: operation.kind,
-          setup: (await this.resolveSetupTarget(actor, operation.target)).target.targetLabel,
+          setup: (await this.resolveSetupTarget(actor, target)).target.targetLabel,
+          ...(target.kind === 'mcp_connection' && target.addScopes ? { addScopes: [...target.addScopes] } : {}),
         };
+      }
       case 'create_agent':
       case 'update_agent':
       case 'put_channel':
@@ -9134,9 +9370,18 @@ function connectionReconnect(
   };
 }
 
-/** Refuses a tool choice naming a tool the server does not offer, and names the ones it does. */
-function requireOfferedTools(label: string, chosen: readonly string[], offered: readonly string[]): void {
-  const missing = chosen.filter((name) => !offered.includes(name));
+/**
+ * Refuses a tool choice naming a tool the server does not offer, and names
+ * the ones it does. A tool the connection already grants stays choosable
+ * while the server doesn't list it, so keeping a grant never widens it.
+ */
+function requireOfferedTools(
+  label: string,
+  chosen: readonly string[],
+  offered: readonly string[],
+  granted: readonly string[] = [],
+): void {
+  const missing = chosen.filter((name) => !offered.includes(name) && !granted.includes(name));
   if (missing.length === 0) return;
   throw new AgentWriteRuleError(offered.length > 0
     ? `${label} does not offer ${missing.join(', ')}. Its tools are: ${offered.join(', ')}.`
@@ -9924,14 +10169,15 @@ function checksKeyBeforeReplacing(action: ManagementSetupRecord['action']): bool
 /**
  * How a setup replaces a working credential: a key page checks the new key
  * first; a step-up sign-in keeps the current sign-in until the new one lands
- * (setup-routes.ts `keepsSignInUntilDone`); anything else replaces it outright.
+ * (setup-routes.ts `keepsSignInUntilDone`), and is reviewed unless a refusal
+ * the server sent named what it adds; anything else replaces it outright.
  */
 function replacementKind(
-  action: ManagementSetupRecord['action'],
-  target: Extract<ManagementOperation, { kind: 'request_setup' }>['target'],
-): 'checked_key' | 'scope_step_up' | 'credential' {
+  { action, stepUp }: { action: ManagementSetupRecord['action']; stepUp?: 'challenged' | 'unchallenged' },
+): 'checked_key' | 'scope_step_up' | 'unchallenged_scope_step_up' | 'credential' {
   if (checksKeyBeforeReplacing(action)) return 'checked_key';
-  return action === 'mcp_oauth' && target.kind === 'mcp_connection' && target.addScopes ? 'scope_step_up' : 'credential';
+  if (action !== 'mcp_oauth' || stepUp === undefined) return 'credential';
+  return stepUp === 'challenged' ? 'scope_step_up' : 'unchallenged_scope_step_up';
 }
 
 /**
@@ -9988,6 +10234,8 @@ const SAVED_KEY_INSTRUCTION = 'The key is saved and the connection is ready. Tel
 const SAVED_MCP_KEY_INSTRUCTION = 'The key is saved and the connection is ready: Chickpea listed the server\'s tools with it. Tell the person the connection name, where its key goes (sendsKeyTo), and the tools it gave you, from check.tools in a short list (check.toolsTotal counts them all). You can use them from the person\'s next message, not in this turn, so offer to try one then. Never repeat the key.';
 
 const SLACK_SETUP_APPROVAL_UNAVAILABLE = 'Replacing saved credentials needs an approval Slack cannot collect for a setup link. Ask the person to replace them from Admin.';
+
+const STEP_UP_NEEDS_OWN_APPROVAL = 'This sign-in link adds a permission no refusal from the server named, so the person approves it on its own card, apart from other changes. Send this request_setup again, alone in its call, after the other changes are settled.';
 
 /**
  * A later operation a change set can't hold: a setup request, whose link the

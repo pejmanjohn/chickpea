@@ -1,3 +1,4 @@
+import { basicFieldsProblem, type BasicFields, type KeyField } from '../../connections/key-sending.ts';
 import type { SavedKeyCheck } from '../../management/setup-wake.ts';
 import type { SlackUiState } from './interaction-payload.ts';
 import {
@@ -322,6 +323,8 @@ export interface KeyTarget {
   valuePrefix: string;
   ownerKind: 'team' | 'member';
   destinations: string[];
+  /** The connection sends HTTP Basic: the form asks for these fields, a username and a password, in place of one key. */
+  basic?: readonly KeyField[];
 }
 
 export type KeyRowRefusal = 'unavailable' | 'wrong_user' | 'busy' | 'done' | 'expired' | 'superseded';
@@ -414,7 +417,15 @@ export function keyFieldBlockId(cardId: string): string {
   return uiBlockId('host', cardId, 0);
 }
 
+/** Basic's password, the form's second field; its first, the username, takes the key field's place. */
+export function keyPasswordBlockId(cardId: string): string {
+  return uiBlockId('host', cardId, 1);
+}
+
 export const KEY_FIELD_ACTION_ID = 'chickpea.host.v1.key_field';
+/** Basic's username, in the key field's block: its own action ID says the form was opened for Basic. */
+export const KEY_USERNAME_ACTION_ID = 'chickpea.host.v1.key_username';
+export const KEY_PASSWORD_ACTION_ID = 'chickpea.host.v1.key_password';
 
 export function keyModalView(input: {
   card: UiSurfaceRecord & { spec: KeyCardSpec };
@@ -425,6 +436,19 @@ export function keyModalView(input: {
   const name = agent(card.spec);
   const mcp = row.kind === 'mcp_credentials';
   const sentTo = target.destinations.map((destination) => `\`${escapeMrkdwn(clampDisplay(destination, 200))}\``);
+  const unseen = `Only you can see this while you type. It won't be posted in Slack, and ${clampDisplay(card.spec.agentName, 80)} uses it without ever seeing it.`;
+  const inputs = target.basic ? basicInputs(card.id, target.basic, unseen) : [{
+    type: 'input',
+    block_id: keyFieldBlockId(card.id),
+    label: plain(mcp ? 'Access token' : 'API key', 2_000),
+    hint: plain(unseen, 2_000),
+    element: {
+      type: 'plain_text_input',
+      action_id: KEY_FIELD_ACTION_ID,
+      placeholder: plain('Paste the key', 150),
+      max_length: MAX_KEY_LENGTH,
+    },
+  }];
   return {
     type: 'modal',
     callback_id: KEY_FORM_CALLBACK_ID,
@@ -433,8 +457,8 @@ export function keyModalView(input: {
       setupOperationId: row.setupOperationId,
       binding: target.binding,
     }),
-    title: plain(`${row.replaces ? 'Replace' : 'Add'} ${mcp ? 'access token' : 'API key'}`, 24),
-    submit: plain('Save key', 24),
+    title: plain(`${row.replaces ? 'Replace' : 'Add'} ${target.basic ? 'credentials' : mcp ? 'access token' : 'API key'}`, 24),
+    submit: plain(target.basic ? 'Save' : 'Save key', 24),
     close: plain('Cancel', 24),
     blocks: [
       { type: 'section', text: mrkdwn(`${label(row)} for ${name}`) },
@@ -442,21 +466,7 @@ export function keyModalView(input: {
       ...(row.replaces
         ? [{ type: 'context', elements: [mrkdwn('Chickpea checks the new key before it replaces the current one. If the check fails, nothing changes.')] }]
         : []),
-      {
-        type: 'input',
-        block_id: keyFieldBlockId(card.id),
-        label: plain(mcp ? 'Access token' : 'API key', 2_000),
-        hint: plain(
-          `Only you can see this while you type. It won't be posted in Slack, and ${clampDisplay(card.spec.agentName, 80)} uses it without ever seeing it.`,
-          2_000,
-        ),
-        element: {
-          type: 'plain_text_input',
-          action_id: KEY_FIELD_ACTION_ID,
-          placeholder: plain('Paste the key', 150),
-          max_length: MAX_KEY_LENGTH,
-        },
-      },
+      ...inputs,
       {
         type: 'context',
         elements: [mrkdwn(target.ownerKind === 'team'
@@ -467,8 +477,45 @@ export function keyModalView(input: {
   };
 }
 
+/**
+ * Basic's two inputs, labelled as keyFieldsOf names them. Chickpea composes
+ * them into the one value the connection sends, so the username takes the
+ * key field's place.
+ */
+function basicInputs(cardId: string, fields: readonly KeyField[], unseen: string): Block[] {
+  return fields.map(({ id, label: name, optional }) => id === 'password'
+    ? {
+        type: 'input',
+        block_id: keyPasswordBlockId(cardId),
+        label: plain(name, 2_000),
+        ...(optional ? { optional: true } : {}),
+        hint: plain(unseen, 2_000),
+        element: {
+          type: 'plain_text_input',
+          action_id: KEY_PASSWORD_ACTION_ID,
+          placeholder: plain('Paste the password or token', 150),
+          max_length: MAX_KEY_LENGTH,
+        },
+      }
+    : {
+        type: 'input',
+        block_id: keyFieldBlockId(cardId),
+        label: plain(name, 2_000),
+        hint: plain('If the service takes only a key, paste it here and leave the password empty.', 2_000),
+        element: {
+          type: 'plain_text_input',
+          action_id: KEY_USERNAME_ACTION_ID,
+          placeholder: plain('Enter the username', 150),
+          max_length: MAX_KEY_LENGTH,
+        },
+      });
+}
+
+/** What the form gave: one key, or Basic's username and password, which the save composes. */
+export type FormKey = string | BasicFields;
+
 export type KeySubmissionReading =
-  | { ok: true; key: string; row: KeyRow; target: KeyTarget }
+  | { ok: true; key: FormKey; row: KeyRow; target: KeyTarget }
   | {
       ok: false;
       refusal: KeyRowRefusal | 'invalid';
@@ -485,12 +532,17 @@ export function readKeySubmission(input: {
   now: number;
 }): KeySubmissionReading {
   const metadata = parseKeyFormMetadata(input.submission.privateMetadata);
-  const fail = (refusal: KeyRowRefusal | 'invalid', message: string, row?: KeyRow): KeySubmissionReading => ({
+  const fail = (
+    refusal: KeyRowRefusal | 'invalid',
+    message: string,
+    row?: KeyRow,
+    field: (cardId: string) => string = keyFieldBlockId,
+  ): KeySubmissionReading => ({
     ok: false,
     refusal,
     problem: message,
     responseAction: metadata
-      ? { response_action: 'errors', errors: { [keyFieldBlockId(metadata.cardId)]: message } }
+      ? { response_action: 'errors', errors: { [field(metadata.cardId)]: message } }
       : { response_action: 'clear' },
     ...(row ? { row } : {}),
   });
@@ -518,6 +570,27 @@ export function readKeySubmission(input: {
   }
   const { row, target } = available;
   if (metadata.binding !== target.binding) return fail('superseded', changed, row);
+  // A change between one key and Basic keeps the binding, so a form opened before it holds the other shape's fields.
+  const openedForBasic = KEY_USERNAME_ACTION_ID in (input.submission.state[keyFieldBlockId(metadata.cardId)] ?? {});
+  if (openedForBasic !== (target.basic !== undefined)) {
+    return fail('invalid', 'This connection changed after this form opened. Close this window and open the form again.', row);
+  }
+  if (target.basic) {
+    const typed = (blockId: string, actionId: string) => {
+      const value = input.submission.state[blockId]?.[actionId]?.value;
+      return typeof value === 'string' ? value.trim() : '';
+    };
+    const basic = {
+      username: typed(keyFieldBlockId(metadata.cardId), KEY_USERNAME_ACTION_ID),
+      password: typed(keyPasswordBlockId(metadata.cardId), KEY_PASSWORD_ACTION_ID),
+    };
+    const problem = basicFieldsProblem(basic);
+    if (problem) return fail('invalid', problem.message, row, problem.field === 'password' ? keyPasswordBlockId : keyFieldBlockId);
+    const tooLong = basic.username.length > MAX_KEY_LENGTH ? keyFieldBlockId
+      : basic.password.length > MAX_KEY_LENGTH ? keyPasswordBlockId : undefined;
+    if (tooLong) return fail('invalid', `This is too long for Slack. Ask ${name} for a setup link instead.`, row, tooLong);
+    return { ok: true, key: basic, row, target };
+  }
   const value = input.submission.state[keyFieldBlockId(metadata.cardId)]?.[KEY_FIELD_ACTION_ID]?.value;
   const key = withoutRepeatedScheme(typeof value === 'string' ? value.trim() : '', target.valuePrefix);
   if (!key) return fail('invalid', 'Paste the key.', row);

@@ -34,11 +34,16 @@ import {
   type StartMcpOAuthInput,
 } from '../src/config/mcp-oauth.ts';
 import {
+  getConfiguredMcpOAuthClient,
   META_ADS_MCP_SERVER_URL,
   META_ADS_OAUTH_DEFAULT_SCOPE,
   META_ADS_OAUTH_ISSUER,
   META_ADS_OAUTH_MANAGEMENT_SCOPE,
 } from '../src/config/mcp-oauth-clients.ts';
+import { createMcpGuardedFetch } from '../src/config/mcp-url.ts';
+import { compileMetaAdsToolAccess } from '../src/config/meta-ads-policy.ts';
+import { BUGSNAG_MCP_SERVER_URL } from '../src/config/bugsnag-policy.ts';
+import { metaDiscoveredTool, metaToolSchema } from './helpers/meta-ads-live-tools.ts';
 import {
   mcpBearerSettingKey,
   mcpHeaderSettingKey,
@@ -163,6 +168,10 @@ function identity(): IdentityStore {
         }
       : undefined,
     getMembershipAccessOverlay: async () => undefined,
+    // The owner's Slack identity, which a listing with a saved sign-in checks is still theirs.
+    resolveSlackIdentity: async (_teamId: string, slackUserId: string) => slackUserId === 'U_OWNER'
+      ? { user: { id: 'user_test_owner' }, membership: { id: 'membership_test_owner' }, binding: { membershipId: 'membership_test_owner' } }
+      : undefined,
     recordAuthAudit: async () => undefined,
   } as unknown as IdentityStore;
 }
@@ -5426,6 +5435,83 @@ test('Agent-owned MCP OAuth accounts start and complete against the account refe
   }
 });
 
+// R1: Admin's sign-in completion for a custom server had its own filter, so signing in again while the server
+// briefly dropped a granted tool removed it from the grant for good.
+test('signing in again to a custom MCP server from Admin keeps its grant, and a tool it drops comes back with no new choice', async () => {
+  let accountId = '';
+  let startedInput: StartMcpOAuthInput | undefined;
+  let serving = [{ name: 'drift_alpha' }, { name: 'drift_beta' }];
+  const granted: Array<readonly string[] | undefined> = [];
+  const fixture = harness(new FakeTransport(), {
+    startMcpOAuth: async (input) => {
+      startedInput = input;
+      return { authorizationUrl: new URL('https://drift.example.test/oauth?state=opaque'), state: 'opaque' };
+    },
+    completeMcpOAuth: async () => ({
+      ref: { agentId: accountId, connectionId: 'account' },
+      ...(startedInput?.accountRevision !== undefined ? { accountRevision: startedInput.accountRevision } : {}),
+      ...(startedInput?.oauthAttemptId ? { oauthAttemptId: startedInput.oauthAttemptId } : {}),
+      ...(startedInput?.authorizationAuthority ? { authorizationAuthority: startedInput.authorizationAuthority } : {}),
+      returnAgentId: 'agent_support',
+    }),
+    resolveMcpOAuthToken: async () => 'oauth-access-token',
+    discoverMcp: async (input) => {
+      granted.push(input.grantedTools);
+      return listedTools(serving);
+    },
+    identifyMcp: async () => undefined,
+  });
+  try {
+    await createAgent(fixture.app);
+    await fixture.store.ensureWorkspaceInstallation({
+      workspaceId: 'T_TEST', teamId: 'T_TEST', transportMode: 'direct', defaultAgentId: 'agent_support',
+    });
+    const created = await postConnection(fixture.app, {
+      providerId: 'drift', label: 'Drift',
+      mcp: customMcpServer({ id: 'drift', displayName: 'Drift', url: 'https://mcp.drift.example/mcp', authMode: 'oauth', discoveredTools: [], allowedTools: [] }),
+    });
+    assert.equal(created.status, 201, await created.clone().text());
+    accountId = (await created.json() as { account: ConnectionAccount }).account.id;
+    const signIn = async () => {
+      const started = await fixture.app.request(
+        `http://localhost/admin/api/agents/agent_support/connections/${accountId}/oauth/mcp/start`,
+        { method: 'POST', headers: auth(), body: '{}' },
+      );
+      assert.equal(started.status, 200, await started.clone().text());
+      const callback = await fixture.app.request('http://localhost/oauth/callback?state=opaque&code=accepted');
+      assert.equal(callback.status, 303, await callback.clone().text());
+      const stored = await storedAccount(fixture, accountId);
+      assert.equal(stored.lifecycle, 'ready');
+      assert.ok(stored.policy.kind === 'mcp');
+      return stored.policy;
+    };
+    const choose = async (allowedTools: string[]) => fixture.app.request(
+      `http://localhost/admin/api/agents/agent_support/connections/${accountId}/mcp/tools`,
+      { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: (await storedAccount(fixture, accountId)).revision, allowedTools }) },
+    );
+
+    assert.deepEqual((await signIn()).allowedTools, [], 'a first sign-in grants nothing until the person chooses');
+    assert.equal((await choose(['drift_alpha', 'drift_beta'])).status, 200);
+
+    serving = [{ name: 'drift_alpha' }, { name: 'drift_delta' }];
+    const v2 = await signIn();
+    assert.deepEqual(v2.allowedTools, ['drift_alpha', 'drift_beta'], 'signing in while drift_beta is gone keeps it');
+    assert.deepEqual(v2.discoveredTools.map(({ name }) => name), ['drift_alpha', 'drift_delta']);
+    assert.deepEqual(granted.at(-1), ['drift_alpha', 'drift_beta'], 'the listing is told what is granted');
+    const kept = await choose(['drift_alpha', 'drift_beta', 'drift_delta']);
+    assert.equal(kept.status, 200, await kept.clone().text());
+    assert.equal((await choose(['drift_alpha', 'drift_gamma'])).status, 400, 'a tool neither listed nor granted is refused');
+
+    serving = [{ name: 'drift_alpha' }, { name: 'drift_beta' }];
+    const v1 = await signIn();
+    assert.deepEqual(v1.allowedTools, ['drift_alpha', 'drift_beta', 'drift_delta']);
+    assert.deepEqual(v1.discoveredTools.map(({ name }) => name), ['drift_alpha', 'drift_beta']);
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 test('an MCP OAuth account whose server URL is a bare origin signs in and resolves its token', async () => {
   const issuer = 'https://auth.example.test';
   const oauthFetch: typeof fetch = async (input, init) => {
@@ -8354,6 +8440,77 @@ test('Admin saves no key for a connection whose key shape this build does not se
   }
 });
 
+// U6b-2. Defect caught: Admin's key editor taking one value for HTTP Basic, so the person encodes user:pass by hand.
+test('Admin\'s key editor takes HTTP Basic\'s username and password, composes them, and keeps a working pair over a refused one', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const pending = await createKeyAccount(fixture, { ...keyedApiPolicy, headerValuePrefix: 'Basic ', checkRequest: { method: 'GET', path: '/v1/invoices' } });
+    const put = (revision: number, body: Record<string, unknown>) => fixture.app.request(
+      `http://localhost/admin/api/agents/agent_support/connections/${pending.id}/credential`,
+      { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: revision, ...body }) },
+    );
+    const pair = (username: string, password: string) => `Basic ${btoa(`${username}:${password}`)}`;
+    const billing = (accepted: string[]) => (request: StubbedRequest) => accepted.includes(request.headers.get('authorization') ?? '')
+      ? Response.json({ invoices: [] }) : Response.json({ message: 'invalid credentials' }, { status: 401 });
+
+    const saved = await withConnectionNetwork(billing([pair('ana@example.com', 'first-token-0123')]), async (requests) => {
+      const answer = await put(pending.revision, { username: ' ana@example.com ', password: 'first-token-0123' });
+      assert.deepEqual(requests.map(({ headers }) => headers.get('authorization')), [pair('ana@example.com', 'first-token-0123')]);
+      return answer;
+    });
+    const text = await saved.text();
+    assert.equal(saved.status, 200, text);
+    assert.equal(text.includes('first-token-0123'), false, 'the password is never echoed');
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), btoa('ana@example.com:first-token-0123'));
+    const ready = await storedAccount(fixture, pending.id);
+
+    // Replace key: a pair the service refuses keeps the current one; one already encoded is refused unsent.
+    const refused = await withConnectionNetwork(billing([pair('ana@example.com', 'first-token-0123')]), async () =>
+      put(ready.revision, { username: 'ana@example.com', password: 'second-token-0123' }));
+    assert.equal(refused.status, 422);
+    assert.equal((await refused.json() as { error: string }).error, 'key_not_replaced');
+    let sent = 0;
+    const encoded = await withConnectionNetwork(() => { sent += 1; return Response.json({}); }, async () =>
+      put(ready.revision, { username: btoa('ana@example.com:second-token-0123'), password: '' }));
+    assert.equal(encoded.status, 400);
+    assert.match((await encoded.json() as { message: string }).message, /already encoded together/);
+    assert.equal(sent, 0, 'nothing is sent');
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), btoa('ana@example.com:first-token-0123'));
+
+    const replaced = await withConnectionNetwork(billing([pair('ana@example.com', 'second-token-0123')]), async () =>
+      put(ready.revision, { username: 'ana@example.com', password: 'second-token-0123' }));
+    assert.equal(replaced.status, 200, await replaced.clone().text());
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), btoa('ana@example.com:second-token-0123'));
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin refuses a username and password for a connection that takes one key, and a body with both or neither', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const pending = await createKeyAccount(fixture, keyedApiPolicy);
+    for (const body of [
+      { username: 'ana@example.com', password: 'token-0123' },
+      { credential: 'sk-live', username: 'ana@example.com' },
+      { password: 'token-0123' },
+      {},
+    ]) {
+      const answer = await fixture.app.request(`http://localhost/admin/api/agents/agent_support/connections/${pending.id}/credential`, {
+        method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: pending.revision, ...body }),
+      });
+      assert.equal(answer.status, 400, JSON.stringify(body));
+    }
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), undefined);
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 // U4c: one save rule on every door. A key whose check fails is saved unused beside its reason, which the row shows.
 test('Admin keeps a key whose check fails unused beside its reason, and a working key makes the connection ready', async () => {
   const fixture = harness();
@@ -9432,6 +9589,175 @@ test('Meta Ads installation config and account review reject forged grants', asy
   } finally { fixture.store.close(); fixture.settings.close(); }
 });
 
+// Defect caught (U7b-4): a reviewed connector's picker could add only what its setup-day listing held.
+test("Admin's Refresh tools lists Meta again with its sign-in and keeps the grant by its review, naming what it removes", async () => {
+  const listed = ['ads_get_ad_entities', 'ads_account_get_activity_logs'];
+  let listings = 0;
+  let accepted = 'synthetic-meta-token';
+  const mcpGuardedFetch: typeof createMcpGuardedFetch = (options) => createMcpGuardedFetch({
+    ...options, cloudflare: false, resolveAddresses: async () => [{ address: '157.240.0.35', family: 4 }],
+    pinnedFetch: async (request) => {
+      if (request.headers.get('authorization') !== `Bearer ${accepted}`) return new Response('unauthorized', { status: 401 });
+      if (request.method !== 'POST') return new Response(null, { status: 405 });
+      const rpc = await request.json() as { id?: number; method: string; params?: Record<string, any> };
+      if (rpc.id === undefined) return new Response(null, { status: 202 });
+      if (rpc.method === 'initialize') {
+        return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: rpc.params?.protocolVersion,
+          capabilities: { tools: {} }, serverInfo: { name: 'synthetic-meta', version: '1' } } });
+      }
+      listings += 1;
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { tools: listed.map((name) => ({ name, inputSchema: metaToolSchema(name) })) } });
+    },
+  });
+  const fixture = harness(new FakeTransport(), { mcpGuardedFetch });
+  const request = (path: string, method: string, body?: unknown) => fixture.app.request(`http://localhost${path}`, {
+    method, headers: auth(), ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  try {
+    await createAgent(fixture.app);
+    await fixture.store.ensureWorkspaceInstallation({
+      workspaceId: 'T_TEST', teamId: 'T_TEST', transportMode: 'direct', defaultAgentId: 'agent_support',
+    });
+    assert.equal((await request('/admin/api/settings/connectors/meta-ads', 'PUT', { clientId: '123456' })).status, 200);
+    const created = await request('/admin/api/agents/agent_support/connections', 'POST', {
+      workspaceId: 'T_TEST', ownerKind: 'team', providerId: 'meta-ads', label: 'Meta Ads', allowedCapabilities: [],
+      mcp: { id: 'meta-ads', displayName: 'Meta Ads', url: META_ADS_MCP_SERVER_URL,
+        transport: 'streamable-http', authMode: 'oauth', headerNames: [], enabled: true,
+        lifecycleStatus: 'pending', statusText: '', discoveredTools: [], allowedTools: [], presetId: 'meta-ads' },
+    });
+    assert.equal(created.status, 201, await created.clone().text());
+    const id = ((await created.json()) as Record<string, any>).account.id as string;
+    const discoveredTools = ['ads_get_ad_entities', 'ads_get_customconversions'].map((name) => metaDiscoveredTool(name));
+    const granted = compileMetaAdsToolAccess({ discoveredTools, requestedTools: ['ads_get_ad_entities', 'ads_get_customconversions'], approvedAccountIds: ['123'] });
+    const pending = (await fixture.store.listConnectionAccounts('T_TEST')).find((account) => account.id === id)!;
+    if (pending.policy.kind !== 'mcp') throw new Error('expected MCP');
+    const ready = await fixture.store.putConnectionAccount({
+      ...pending, lifecycle: 'ready', policy: { ...pending.policy, discoveredTools, ...granted },
+    }, pending.revision);
+    const client = await getConfiguredMcpOAuthClient(META_ADS_MCP_SERVER_URL, fixture.settings);
+    await fixture.settings.setSetting(mcpOAuthSettingKeys(connectionAccountOAuthRef(id))[2], JSON.stringify({
+      serverUrl: META_ADS_MCP_SERVER_URL, authorizationServerUrl: 'https://auth.example.com',
+      metadata: { issuer: 'https://auth.example.com', authorization_endpoint: 'https://auth.example.com/authorize',
+        token_endpoint: 'https://auth.example.com/token', response_types_supported: ['code'] },
+      resource: META_ADS_MCP_SERVER_URL, clientInformation: { client_id: '123456' },
+      tokens: { access_token: 'synthetic-meta-token', token_type: 'Bearer', expires_in: 3_600 },
+      obtainedAt: Date.now(), configurationGeneration: client?.generation,
+    }));
+    const path = `/admin/api/agents/agent_support/connections/${id}/mcp/refresh`;
+
+    const stale = await request(path, 'POST', { expectedRevision: ready.revision - 1 });
+    assert.equal(stale.status, 409);
+    assert.equal(listings, 0, 'a stale confirmation lists nothing');
+
+    const refreshed = await request(path, 'POST', { expectedRevision: ready.revision });
+    assert.equal(refreshed.status, 200, await refreshed.clone().text());
+    const body = await refreshed.json() as Record<string, any>;
+    assert.equal(body.notice,
+      'Refreshing Meta Ads removed ads_get_customconversions from the tools the Agent may use: Meta Ads doesn\'t list ads_get_customconversions now.');
+    assert.deepEqual(body.account.policy.allowedTools, ['ads_get_ad_entities']);
+    assert.deepEqual(body.account.policy.toolPolicies, { ads_get_ad_entities: granted.toolPolicies.ads_get_ad_entities });
+    assert.deepEqual(body.account.policy.discoveredTools.map(({ name }: { name: string }) => name), listed);
+    assert.equal(listings, 1);
+    const stored = (await fixture.store.listConnectionAccounts('T_TEST')).find((account) => account.id === id)!;
+    assert.equal(stored.lifecycle, 'ready');
+    assert.equal(stored.policy.kind === 'mcp' ? stored.policy.oauthAttemptId : undefined, pending.policy.oauthAttemptId,
+      'the sign-in and its attempt are kept');
+    const toolFields = ['discoveredTools', 'toolsListed', 'allowedTools', 'toolPolicies'];
+    const untouched = (policy: object) => Object.fromEntries(Object.entries(policy).filter(([field]) => !toolFields.includes(field)));
+    assert.deepEqual(untouched(stored.policy), untouched(ready.policy), 'only the tool fields change; how the key is sent stays');
+
+    // Meta refuses the sign-in: Admin says why in a person's words, not the plugin's next step, and changes nothing.
+    accepted = 'another-token';
+    const rejected = await request(path, 'POST', { expectedRevision: stored.revision });
+    assert.equal(rejected.status, 400);
+    const message = ((await rejected.json()) as Record<string, any>).message as string;
+    assert.equal(message, 'Nothing changed: Chickpea couldn\'t list Meta Ads\' tools. mcp.facebook.com rejected this key.');
+    assert.equal((await fixture.store.listConnectionAccounts('T_TEST')).find((account) => account.id === id)!.revision, stored.revision);
+
+    // A custom server has no Refresh tools.
+    const custom = await request('/admin/api/agents/agent_support/connections', 'POST', {
+      workspaceId: 'T_TEST', ownerKind: 'team', providerId: 'drift', label: 'Drift', allowedCapabilities: [],
+      mcp: { id: 'drift', displayName: 'Drift', url: 'https://mcp.drift.example/mcp', transport: 'streamable-http',
+        authMode: 'oauth', headerNames: [], enabled: true, lifecycleStatus: 'pending', statusText: '',
+        discoveredTools: [], allowedTools: [] },
+    });
+    const customId = ((await custom.json()) as Record<string, any>).account.id as string;
+    const pendingCustom = (await fixture.store.listConnectionAccounts('T_TEST')).find((account) => account.id === customId)!;
+    const customAccount = await fixture.store.putConnectionAccount({ ...pendingCustom, lifecycle: 'ready' }, pendingCustom.revision);
+    const refused = await request(`/admin/api/agents/agent_support/connections/${customId}/mcp/refresh`, 'POST', {
+      expectedRevision: customAccount.revision,
+    });
+    assert.equal(refused.status, 409);
+    assert.equal(((await refused.json()) as Record<string, any>).error, 'connection_not_ready');
+    assert.equal(listings, 1, 'a ready custom server is not listed by Refresh tools');
+  } finally { fixture.store.close(); fixture.settings.close(); }
+});
+
+// Defect caught: Refresh tools tested on Meta alone; BugSnag's review keeps a tool only while its inputs are unchanged.
+test("Admin's Refresh tools on BugSnag drops a granted tool whose inputs changed, and keeps the rest", async () => {
+  const schemas: Record<string, Record<string, unknown>> = {
+    bugsnag_list_errors: { type: 'object', properties: { project_id: { type: 'string' } } },
+    bugsnag_get_error: { type: 'object', properties: { error_id: { type: 'string' } } },
+  };
+  const mcpGuardedFetch: typeof createMcpGuardedFetch = (options) => createMcpGuardedFetch({
+    ...options, cloudflare: false, resolveAddresses: async () => [{ address: '93.184.216.34', family: 4 }],
+    pinnedFetch: async (request) => {
+      if (request.headers.get('authorization') !== 'Bearer synthetic-bugsnag-token') return new Response('unauthorized', { status: 401 });
+      if (request.method !== 'POST') return new Response(null, { status: 405 });
+      const rpc = await request.json() as { id?: number; method: string; params?: Record<string, any> };
+      if (rpc.id === undefined) return new Response(null, { status: 202 });
+      if (rpc.method === 'initialize') {
+        return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: rpc.params?.protocolVersion,
+          capabilities: { tools: {} }, serverInfo: { name: 'synthetic-bugsnag', version: '1' } } });
+      }
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { tools: Object.entries(schemas).map(([name, inputSchema]) => ({
+        name, inputSchema, annotations: { readOnlyHint: true },
+      })) } });
+    },
+  });
+  const fixture = harness(new FakeTransport(), { mcpGuardedFetch });
+  try {
+    await createAgent(fixture.app);
+    await fixture.store.ensureWorkspaceInstallation({
+      workspaceId: 'T_TEST', teamId: 'T_TEST', transportMode: 'direct', defaultAgentId: 'agent_support',
+    });
+    const discoveredTools = Object.entries(schemas).map(([name, schema]) => ({
+      name, readOnlyHint: true, inputSchema: projectMcpToolInputSchema(schema),
+    }));
+    const account = await fixture.store.putConnectionAccount({
+      id: `connection_${'b'.repeat(32)}`, workspaceId: 'T_TEST', ownerKind: 'team', providerId: 'bugsnag', label: 'BugSnag',
+      lifecycle: 'ready', createdByMembershipId: 'membership_test_owner', secretRefId: 'secret_bugsnag',
+      policy: {
+        kind: 'mcp', url: BUGSNAG_MCP_SERVER_URL, transport: 'streamable-http', authMode: 'oauth', headerNames: [],
+        presetId: 'bugsnag', toolAccessMode: 'review', discoveredTools,
+        allowedTools: ['bugsnag_list_errors', 'bugsnag_get_error'],
+        toolPolicies: { bugsnag_list_errors: { effect: 'read' }, bugsnag_get_error: { effect: 'read' } },
+      },
+    } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+    await fixture.store.putAgentConnectionBinding({
+      agentId: 'agent_support', connectionAccountId: account.id, providerId: 'bugsnag', allowedCapabilities: [], enabled: true,
+    });
+    await fixture.settings.setSetting(mcpOAuthSettingKeys(connectionAccountOAuthRef(account.id))[2], JSON.stringify({
+      serverUrl: BUGSNAG_MCP_SERVER_URL, authorizationServerUrl: 'https://auth.example.com',
+      metadata: { issuer: 'https://auth.example.com', authorization_endpoint: 'https://auth.example.com/authorize',
+        token_endpoint: 'https://auth.example.com/token', response_types_supported: ['code'] },
+      resource: BUGSNAG_MCP_SERVER_URL, clientInformation: { client_id: 'synthetic-client' },
+      tokens: { access_token: 'synthetic-bugsnag-token', token_type: 'Bearer', expires_in: 3_600 },
+      obtainedAt: Date.now(),
+    }));
+    schemas.bugsnag_get_error = { type: 'object', properties: { error_id: { type: 'string' }, include_events: { type: 'boolean' } } };
+    const refreshed = await fixture.app.request(`http://localhost/admin/api/agents/agent_support/connections/${account.id}/mcp/refresh`, {
+      method: 'POST', headers: auth(), body: JSON.stringify({ expectedRevision: account.revision }),
+    });
+    assert.equal(refreshed.status, 200, await refreshed.clone().text());
+    const body = await refreshed.json() as Record<string, any>;
+    assert.equal(body.notice,
+      'Refreshing BugSnag removed bugsnag_get_error from the tools the Agent may use: Chickpea\'s review doesn\'t accept bugsnag_get_error\'s inputs now.');
+    assert.deepEqual(body.account.policy.allowedTools, ['bugsnag_list_errors']);
+    assert.deepEqual(body.account.policy.toolPolicies, { bugsnag_list_errors: { effect: 'read' } });
+  } finally { fixture.store.close(); fixture.settings.close(); }
+});
+
 test("Admin offers Meta's helpers after a fresh discovery shows Meta's added optional arguments", async () => {
   const fixture = harness();
   const request = (path: string, method: string, body?: unknown) => fixture.app.request(`http://localhost${path}`, {
@@ -9473,6 +9799,12 @@ test("Admin offers Meta's helpers after a fresh discovery shows Meta's added opt
       { name: 'ads_get_ad_accounts', available: true, effect: 'read' },
       { name: 'ads_get_field_context', available: true, effect: 'read' },
     ]);
+    // Without the activity log in discovery, its budget view is neither offered nor grantable.
+    const unoffered = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
+      expectedRevision: ready.revision, allowedTools: ['chickpea_ads_budget_history'], approvedAccountIds: ['123'],
+    });
+    assert.equal(unoffered.status, 400);
+    assert.equal(((await unoffered.json()) as Record<string, any>).error, 'invalid_tool_selection');
     const saved = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
       expectedRevision: ready.revision,
       allowedTools: ['ads_get_ad_accounts', 'ads_get_field_context'],
@@ -9510,6 +9842,7 @@ test("Admin offers Meta's account-wide reads, the activity log among them, as av
     if (pending.policy.kind !== 'mcp') throw new Error('expected MCP');
     // The activity log was granted while #775 reviewed it, as on Amber during that probe, and stays granted.
     const activityLog = 'ads_account_get_activity_logs';
+    const budgetView = 'chickpea_ads_budget_history';
     const ready = await fixture.store.putConnectionAccount({
       ...pending, lifecycle: 'ready', policy: {
         ...pending.policy, discoveredTools, allowedTools: [activityLog],
@@ -9522,7 +9855,14 @@ test("Admin offers Meta's account-wide reads, the activity log among them, as av
       ...META_ACCOUNT_READ_NAMES.map((name) => ({ name, available: true, effect: 'read' })),
       // Unreviewed tools are treated as writes, and these stay unavailable.
       ...refusedReads.map((name) => ({ name, available: false, effect: 'write' })),
+      // Chickpea's budget view of the activity log is offered beside it.
+      { name: budgetView, title: 'Budget history', available: true, effect: 'read' },
     ]);
+    const noAccount = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
+      expectedRevision: ready.revision, allowedTools: [budgetView],
+    });
+    assert.equal(noAccount.status, 400);
+    assert.match(((await noAccount.json()) as Record<string, any>).message, /Select at least one Meta ad account/);
     for (const name of refusedReads) {
       const refused = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
         expectedRevision: ready.revision, allowedTools: [...META_ACCOUNT_READ_NAMES, name], approvedAccountIds: ['123'],
@@ -9531,12 +9871,12 @@ test("Admin offers Meta's account-wide reads, the activity log among them, as av
       assert.match(((await refused.json()) as Record<string, any>).message, /not in the reviewed access contract/, name);
     }
     const saved = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
-      expectedRevision: ready.revision, allowedTools: META_ACCOUNT_READ_NAMES, approvedAccountIds: ['123'],
+      expectedRevision: ready.revision, allowedTools: [...META_ACCOUNT_READ_NAMES, budgetView], approvedAccountIds: ['123'],
     });
     assert.equal(saved.status, 200, await saved.clone().text());
     const policy = (await saved.json() as Record<string, any>).account.policy;
-    assert.deepEqual(policy.allowedTools, META_ACCOUNT_READ_NAMES);
-    assert.deepEqual(policy.toolPolicies, Object.fromEntries(META_ACCOUNT_READ_NAMES.map((name) =>
+    assert.deepEqual(policy.allowedTools, [...META_ACCOUNT_READ_NAMES, budgetView]);
+    assert.deepEqual(policy.toolPolicies, Object.fromEntries([...META_ACCOUNT_READ_NAMES, budgetView].map((name) =>
       [name, { effect: 'read', argumentConstraints: { ad_account_id: ['123'] } }])));
   } finally { fixture.store.close(); fixture.settings.close(); }
 });

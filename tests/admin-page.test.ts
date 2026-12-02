@@ -632,6 +632,7 @@ function runAdminPageHarness(
     connectedAppsFetch?: (path: string, method: string, body: string | undefined) => Promise<FakeResponse> | undefined;
     /** Answers the shared Notion sign-in routes: reusable sign-ins, reuse, and an Agent's pages. */
     notionPagesFetch?: (path: string, method: string, body: string | undefined) => Promise<FakeResponse> | undefined;
+    googleFilesFetch?: (path: string, method: string, body: string | undefined) => Promise<FakeResponse> | undefined;
     githubRepoPages?: Record<string, GithubRepoPageFixture>;
     githubRepoError?: { status: number; error: string; message?: string };
     githubRepoFetch?: (path: string) => Promise<FakeResponse>;
@@ -674,6 +675,7 @@ function runAdminPageHarness(
       connectionId: string,
       body: Record<string, unknown>,
     ) => Promise<FakeResponse>;
+    connectionToolsRefreshFetch?: (connectionId: string, body: Record<string, unknown>) => Promise<FakeResponse>;
     managedCapabilityPutFetch?: (body: Record<string, unknown>) => Promise<FakeResponse>;
     connectionSettingsPutFetch?: (connectionId: string, body: Record<string, unknown>) => Promise<FakeResponse>;
     connectionAccountKeyNotInUse?: { reason: string; message: string };
@@ -808,6 +810,7 @@ function runAdminPageHarness(
     connectionId: string;
     body: Record<string, unknown>;
   }>;
+  connectionToolsRefreshes: Array<{ connectionId: string; body: Record<string, unknown> }>;
   managedCapabilityPuts: Array<{ agentId: string; connectionId: string; body: Record<string, unknown> }>;
   connectionKeyPuts: Array<{ connectionId: string; body: Record<string, unknown> }>;
   connectionSettingsPuts: Array<{ connectionId: string; body: Record<string, unknown> }>;
@@ -1097,6 +1100,7 @@ function runAdminPageHarness(
     connectionId: string;
     body: Record<string, unknown>;
   }> = [];
+  const connectionToolsRefreshes: Array<{ connectionId: string; body: Record<string, unknown> }> = [];
   const managedCapabilityPuts: Array<{ agentId: string; connectionId: string; body: Record<string, unknown> }> = [];
   const connectionKeyPuts: Array<{ connectionId: string; body: Record<string, unknown> }> = [];
   const connectionSettingsPuts: Array<{ connectionId: string; body: Record<string, unknown> }> = [];
@@ -1210,6 +1214,7 @@ function runAdminPageHarness(
   const websiteLoginsFetch = options.websiteLoginsFetch;
   const connectedAppsFetch = options.connectedAppsFetch;
   const notionPagesFetch = options.notionPagesFetch;
+  const googleFilesFetch = options.googleFilesFetch;
   const confirmMessages: string[] = [];
   const githubRepoPages = options.githubRepoPages;
   const githubRepoError = options.githubRepoError;
@@ -1702,6 +1707,10 @@ function runAdminPageHarness(
       const notionPagesResponse = notionPagesFetch(path, method, options?.body);
       if (notionPagesResponse) return notionPagesResponse;
     }
+    if (googleFilesFetch && /^\/admin\/api\/agents\/[^/]+\/connections\/[^/]+\/files(?:\/search)?(?:\?|$)/.test(path)) {
+      const googleFilesResponse = googleFilesFetch(path, method, options?.body);
+      if (googleFilesResponse) return googleFilesResponse;
+    }
     if (connectedAppsFetch && path.startsWith('/admin/api/connected-apps')) {
       const connectedAppsResponse = connectedAppsFetch(path, method, options?.body);
       if (connectedAppsResponse) return connectedAppsResponse;
@@ -2033,6 +2042,16 @@ function runAdminPageHarness(
         return harnessOptions.connectionToolsPutFetch(agentId, connectionId, body);
       }
       return Promise.resolve(jsonResponse({ error: 'not_found' }, 404));
+    }
+    const connectionToolsRefreshMatch = path.match(
+      /^\/admin\/api\/agents\/([^/]+)\/connections\/([^/]+)\/mcp\/refresh$/,
+    );
+    if (connectionToolsRefreshMatch && method === 'POST') {
+      const connectionId = decodeURIComponent(connectionToolsRefreshMatch[2] as string);
+      const body = JSON.parse(options?.body ?? '{}') as Record<string, unknown>;
+      connectionToolsRefreshes.push({ connectionId, body });
+      return harnessOptions.connectionToolsRefreshFetch?.(connectionId, body) ??
+        Promise.resolve(jsonResponse({ error: 'not_found' }, 404));
     }
     const managedCapabilityMatch = path.match(
       /^\/admin\/api\/agents\/([^/]+)\/connections\/([^/]+)\/managed\/capabilities$/,
@@ -3412,6 +3431,7 @@ function runAdminPageHarness(
     mcpTestPosts,
     connectionAccountPosts,
     connectionToolsPuts,
+    connectionToolsRefreshes,
     managedCapabilityPuts,
     connectionKeyPuts,
     connectionSettingsPuts,
@@ -12426,6 +12446,345 @@ test('a Member sees their own Notion sign-in and the shared-change confirm witho
   assert.doesNotMatch(harness.app.innerHTML, /Atlas|Penny/);
 });
 
+const SHEET_LINK = (seed: string) => `https://docs.google.com/spreadsheets/d/1${seed.padEnd(32, 'x')}A/edit`;
+const DRIVE_LINK = (seed: string) => `https://drive.google.com/file/d/1${seed.padEnd(32, 'x')}A/view`;
+
+function googleFileRow(id: string, toolkit: string, label: string, extra: Record<string, unknown>, ownerKind: 'team' | 'member' = 'team') {
+  const capability = toolkit === 'googleslides' ? 'slides.presentations.get' : toolkit === 'gmail' ? 'gmail.messages.search' : 'sheets.values.get';
+  const account = { ...managedTeamAccount(id, toolkit, `${label} · ${ownerKind === 'team' ? 'Team' : 'Personal'}`, 'ready', capability), ownerKind, revision: 2 };
+  return { ...ownedConnection(account), ...extra, account };
+}
+
+function googleFileConnections(attached: Array<Record<string, unknown>>) {
+  return {
+    attached,
+    managedConnectors: {
+      composio: true,
+      catalog: [
+        managedCatalogFixture('google-sheets', 'googlesheets', 'Google Sheets'),
+        managedCatalogFixture('google-slides', 'googleslides', 'Google Slides'),
+        managedCatalogFixture('gmail', 'gmail', 'Gmail'),
+      ],
+    },
+  };
+}
+
+function googleFilesRoutes(answers: {
+  files: Record<string, unknown>;
+  search?: (q: string) => Record<string, unknown>;
+  save?: { status: number; body: Record<string, unknown> };
+}) {
+  const requests: Array<{ path: string; method: string; body?: Record<string, unknown> }> = [];
+  const fetch = (path: string, method: string, body: string | undefined) => {
+    const parsed = body ? JSON.parse(body) as Record<string, unknown> : undefined;
+    requests.push({ path, method, ...(parsed ? { body: parsed } : {}) });
+    if (path.endsWith('/files/search') && method === 'POST') {
+      return Promise.resolve(jsonResponse(answers.search?.(String(parsed?.query ?? '')) ?? { results: [] }));
+    }
+    if (path.includes('/files?')) return Promise.resolve(jsonResponse(answers.files));
+    if (path.endsWith('/files') && method === 'PUT') {
+      return Promise.resolve(jsonResponse(answers.save?.body ?? answers.files, answers.save?.status ?? 200));
+    }
+    return undefined;
+  };
+  return { requests, fetch };
+}
+
+function typeFileSearch(harness: ReturnType<typeof runAdminPageHarness>, value: string) {
+  harness.listeners.input?.({ target: inputTarget({ 'data-action': 'connection-account-files-search' }, value) });
+}
+
+test('a Google file row reads All files or a count, and offers file choice to whoever may limit it', async () => {
+  const all = googleFileRow('connection_sheets_all', 'googlesheets', 'Google Sheets', { fileMode: 'all' });
+  const one = googleFileRow('connection_slides_one', 'googleslides', 'Google Slides', { fileMode: 'only', fileCount: 1 });
+  const mine = googleFileRow('connection_sheets_mine', 'googlesheets', 'Google Sheets', { fileMode: 'only', fileCount: 3 }, 'member');
+  const gmail = googleFileRow('connection_gmail', 'gmail', 'Gmail', {});
+  const unreadable = googleFileRow('connection_sheets_unreadable', 'googlesheets', 'Google Sheets', { fileMode: 'unreadable' });
+  const connectionAccounts = googleFileConnections([all, one, mine, gmail, unreadable]);
+  const harness = runAdminPageHarness({ agents: [connectionsAgent()], connectionAccounts });
+  await openConnections(harness);
+  const row = (id: string) => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', `data-connection-id="${id}"`);
+  assert.match(row(all.account.id), /<span class="connection-account-identity">Team &middot; All files<\/span>/);
+  assert.match(row(one.account.id), /<span class="connection-account-identity">Team &middot; 1 file<\/span>/);
+  assert.match(row(mine.account.id), /<span class="connection-account-identity">Personal &middot; 3 files<\/span>/);
+  assert.match(row(unreadable.account.id), /<span class="connection-account-identity">Team<\/span>/, 'a choice that cannot be read has no summary');
+  for (const id of [all.account.id, one.account.id, mine.account.id, unreadable.account.id]) {
+    assert.match(row(id), new RegExp(`<div class="connection-row-menu-panel"><button type="button" data-action="connection-account-files-open" data-connection-id="${id}">Choose files for this Agent</button>`));
+    assert.doesNotMatch(row(id), /Choose pages for this Agent/);
+  }
+  assert.match(row(gmail.account.id), /<span class="connection-account-identity">Team<\/span>/);
+  assert.doesNotMatch(row(gmail.account.id), /Choose files for this Agent/);
+
+  const member = runAdminPageHarness({
+    workspaceAdminUi: false, agentsWorkspaceId: 'T_DESIGN', agents: [connectionsAgent()],
+    initialPath: '/admin/agents/agent_conn', initialSearch: '?tab=connections', connectionAccounts,
+  });
+  await flushAsync();
+  assert.deepEqual(member.app.innerHTML.match(/data-action="connection-account-files-open" data-connection-id="[^"]+"/g),
+    [`data-action="connection-account-files-open" data-connection-id="${mine.account.id}"`],
+    'a Member limits only their own personal connection');
+});
+
+test('the Google file picker lists chosen files by name, stages files found by name, and saves only what changed', async () => {
+  const sheets = googleFileRow('connection_sheets', 'googlesheets', 'Google Sheets', { fileMode: 'only', fileCount: 3 });
+  const routes = googleFilesRoutes({
+    files: {
+      mode: 'only', limit: 256, canSearch: true, alsoReachedThrough: ['Google Drive'],
+      files: [
+        { link: SHEET_LINK('budget'), name: 'Budget 2026', kind: 'spreadsheet', byAgent: false },
+        { link: SHEET_LINK('weekly'), name: 'Weekly report', kind: 'spreadsheet', byAgent: true },
+        { link: SHEET_LINK('gone'), name: 'Old plan', kind: 'spreadsheet', byAgent: false, unavailable: true },
+      ],
+    },
+    search: (q) => q === 'budget' ? { results: [
+      { link: SHEET_LINK('budget'), name: 'Budget 2026', kind: 'spreadsheet', chosen: true },
+      { link: SHEET_LINK('forecast'), name: 'Budget forecast', kind: 'spreadsheet', chosen: false },
+      // Chosen on the server under a link this picker did not list it by.
+      { link: DRIVE_LINK('budgetcopy'), name: 'Budget copy', kind: 'file', chosen: true },
+    ] } : { results: [] },
+  });
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: googleFileConnections([sheets]), googleFilesFetch: routes.fetch,
+  });
+  const click = await openConnections(harness);
+  const picker = () => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', 'data-connection-id="connection_sheets"');
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-open', 'data-connection-id': sheets.account.id }) });
+  await flushAsync();
+  assert.match(picker(), /Files Conn Profile can use/);
+  assert.match(picker(), /value="only" data-action="connection-account-files-mode" checked>/);
+  assert.match(picker(), /<strong>Only files you choose<\/strong>/);
+  assert.match(picker(), /placeholder="Search files or paste a link"/);
+  assert.match(picker(), new RegExp(`<a class="google-file-name" href="${SHEET_LINK('budget')}" target="_blank" rel="noopener noreferrer">Budget 2026</a>`));
+  assert.match(picker(), /Weekly report<\/a><span class="google-file-tag">Created by this Agent<\/span>/);
+  assert.doesNotMatch(picker(), /Budget 2026<\/a><span class="google-file-tag">/);
+  assert.match(picker(), /Old plan<\/a><span class="google-file-note">This Google account can&#39;t open it anymore<\/span>/);
+  assert.match(picker(), /<p class="hint">Google Drive on this Agent can still open these files without a limit\.<\/p>/);
+
+  typeFileSearch(harness, 'budget');
+  await flushAsync();
+  assert.deepEqual(routes.requests.filter(({ path }) => path.includes('/files/search')), [{
+    path: '/admin/api/agents/agent_conn/connections/connection_sheets/files/search', method: 'POST',
+    body: { workspaceId: 'T_DESIGN', query: 'budget' },
+  }], 'what was typed travels in the body, never the URL');
+  assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${SHEET_LINK('budget')}" disabled>Added</button>`));
+  assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${SHEET_LINK('forecast')}">Add</button>`));
+  assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${DRIVE_LINK('budgetcopy')}" disabled>Added</button>`));
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-add', 'data-file-link': SHEET_LINK('forecast') }) });
+  assert.match(picker(), new RegExp(`href="${SHEET_LINK('forecast')}"[^>]*>Budget forecast</a>`));
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-remove', 'data-file-link': SHEET_LINK('gone') }) });
+  assert.doesNotMatch(picker(), /Old plan/);
+
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-save' }) });
+  await flushAsync();
+  assert.deepEqual(routes.requests.filter(({ method }) => method === 'PUT').map(({ body }) => body), [{
+    workspaceId: 'T_DESIGN', choice: { mode: 'only', add: [SHEET_LINK('forecast')], remove: [SHEET_LINK('gone')] },
+  }]);
+  assert.match(harness.app.innerHTML, /File access saved\. Conn Profile can use 3 files from Google Sheets\./);
+});
+
+test('an empty Only choice keeps files the Agent creates, the hint waits for Only, and Slides takes a link', async () => {
+  const slides = googleFileRow('connection_slides', 'googleslides', 'Google Slides', { fileMode: 'all' });
+  const routes = googleFilesRoutes({
+    files: { mode: 'all', files: [], limit: 256, canSearch: false, alsoReachedThrough: ['Google Drive'] },
+    search: (q) => q.startsWith('https://') ? { results: [], linkRefused: 'not_a_file' } : { results: [] },
+    save: { status: 200, body: { mode: 'only', files: [], limit: 256, canSearch: false, alsoReachedThrough: [] } },
+  });
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: googleFileConnections([slides]), googleFilesFetch: routes.fetch,
+  });
+  const click = await openConnections(harness);
+  const picker = () => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', 'data-connection-id="connection_slides"');
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-open', 'data-connection-id': slides.account.id }) });
+  await flushAsync();
+  assert.match(picker(), /value="all" data-action="connection-account-files-mode" checked>/);
+  assert.match(picker(), /<strong>All files this Google account can open<\/strong>/);
+  assert.doesNotMatch(picker(), /connection-account-files-search|can still open these files/);
+
+  harness.listeners.change?.({ target: inputTarget({ 'data-action': 'connection-account-files-mode' }, 'only') });
+  assert.match(picker(), /<p class="hint">This Agent can use only files it creates\.<\/p>/);
+  assert.match(picker(), /placeholder="Paste a link to a presentation"/);
+  assert.match(picker(), /Google Drive on this Agent can still open these files without a limit\./);
+  typeFileSearch(harness, 'quarterly deck');
+  await flushAsync();
+  assert.match(picker(), /<p class="hint">Paste a link to a presentation\.<\/p>/);
+  typeFileSearch(harness, 'https://drive.google.com/drive/folders/abc');
+  await flushAsync();
+  assert.match(picker(), /<p class="hint">That link isn&#39;t a presentation\.<\/p>/);
+
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-save' }) });
+  await flushAsync();
+  assert.deepEqual(routes.requests.filter(({ method }) => method === 'PUT').map(({ body }) => body), [{
+    workspaceId: 'T_DESIGN', choice: { mode: 'only', add: [], remove: [] },
+  }]);
+  assert.match(harness.app.innerHTML, /File access saved\. Conn Profile can use only files it creates with Google Slides\./);
+});
+
+test('a refused file save names the refused file it was added under, and keeps the picker open', async () => {
+  const sheets = googleFileRow('connection_sheets', 'googlesheets', 'Google Sheets', { fileMode: 'all' });
+  const message = "This Google account can't open a file you added. Remove it and try again.";
+  const routes = googleFilesRoutes({
+    files: { mode: 'all', files: [], limit: 256, canSearch: true, alsoReachedThrough: [] },
+    search: () => ({ results: [{ link: SHEET_LINK('private'), name: 'Salaries', kind: 'spreadsheet', chosen: false }] }),
+    save: { status: 400, body: { error: 'google_file_unavailable', message, link: SHEET_LINK('private') } },
+  });
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: googleFileConnections([sheets]), googleFilesFetch: routes.fetch,
+  });
+  const click = await openConnections(harness);
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-open', 'data-connection-id': sheets.account.id }) });
+  await flushAsync();
+  harness.listeners.change?.({ target: inputTarget({ 'data-action': 'connection-account-files-mode' }, 'only') });
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-save' }) });
+  await flushAsync();
+  const picker = () => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', 'data-connection-id="connection_sheets"');
+  assert.ok(picker().includes(`<p class="field-error" role="alert">${escapeHtml(message)}</p>`), 'a link it never staged reads as the server says');
+  assert.match(picker(), /data-action="connection-account-files-save">Save access<\/button>/);
+
+  typeFileSearch(harness, 'salaries');
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-add', 'data-file-link': SHEET_LINK('private') }) });
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-save' }) });
+  await flushAsync();
+  assert.ok(picker().includes(`<p class="field-error" role="alert">${escapeHtml("This Google account can't open “Salaries”. Remove it and try again.")}</p>`));
+  assert.match(picker(), /Salaries<\/a>/, 'the refused file stays staged to remove');
+});
+
+test('a file name with markup shows as text in the chosen list and in search results', async () => {
+  const sheets = googleFileRow('connection_sheets', 'googlesheets', 'Google Sheets', { fileMode: 'only', fileCount: 1 });
+  const name = '<img src=x onerror="alert(1)">Budget';
+  const routes = googleFilesRoutes({
+    files: {
+      mode: 'only', limit: 256, canSearch: true, alsoReachedThrough: [],
+      files: [{ link: SHEET_LINK('budget'), name, kind: 'spreadsheet', byAgent: false }],
+    },
+    search: () => ({ results: [{ link: SHEET_LINK('forecast'), name: `${name} forecast`, kind: 'spreadsheet', chosen: false }] }),
+  });
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: googleFileConnections([sheets]), googleFilesFetch: routes.fetch,
+  });
+  const click = await openConnections(harness);
+  const picker = () => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', 'data-connection-id="connection_sheets"');
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-open', 'data-connection-id': sheets.account.id }) });
+  await flushAsync();
+  typeFileSearch(harness, 'budget');
+  await flushAsync();
+  assert.ok(picker().includes(`>${escapeHtml(name)}</a>`), 'chosen file');
+  assert.ok(picker().includes(`<span class="google-file-name">${escapeHtml(`${name} forecast`)}</span>`), 'search result');
+  assert.doesNotMatch(picker(), /<img src=x/);
+});
+
+test('one save adds at most 50 files: Add turns off past 50 and says to save first', async () => {
+  const sheets = googleFileRow('connection_sheets', 'googlesheets', 'Google Sheets', { fileMode: 'only', fileCount: 0 });
+  const found = Array.from({ length: 51 }, (_, index) =>
+    ({ link: SHEET_LINK(`found${index}`), name: `Budget ${index}`, kind: 'spreadsheet', chosen: false }));
+  const routes = googleFilesRoutes({
+    files: { mode: 'only', files: [], limit: 256, canSearch: true, alsoReachedThrough: [] },
+    search: () => ({ results: found }),
+  });
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: googleFileConnections([sheets]), googleFilesFetch: routes.fetch,
+  });
+  const click = await openConnections(harness);
+  const picker = () => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', 'data-connection-id="connection_sheets"');
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-open', 'data-connection-id': sheets.account.id }) });
+  await flushAsync();
+  typeFileSearch(harness, 'budget');
+  await flushAsync();
+  for (const { link } of found) click({ target: actionTarget({ 'data-action': 'connection-account-files-add', 'data-file-link': link }) });
+  assert.match(picker(), /<p class="hint">You can add 50 files at a time\. Save these, then add more\.<\/p>/);
+  assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${found[50]!.link}" disabled>Add</button>`));
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-save' }) });
+  await flushAsync();
+  const [put] = routes.requests.filter(({ method }) => method === 'PUT');
+  assert.deepEqual((put?.body?.choice as { add: string[] }).add, found.slice(0, 50).map(({ link }) => link));
+});
+
+test('a file or page picker that cannot load shows why with Cancel alone, and nothing saves over the limit', async () => {
+  const message = "Chickpea couldn't reach Google. Try again.";
+  const sheets = googleFileRow('connection_sheets', 'googlesheets', 'Google Sheets', { fileMode: 'only', fileCount: 2 });
+  const limited = notionRow('connection_notion_limited', {
+    pageMode: 'only', pageCount: 1, sharedPageCount: 3, sharedWithOtherAgents: false, signerName: 'Maya Chen', signedByYou: false,
+  });
+  const requests: Array<{ path: string; method: string }> = [];
+  const refuse = (path: string, method: string) => {
+    requests.push({ path, method });
+    return Promise.resolve(jsonResponse({ error: 'managed_resources_unavailable', message }, 503));
+  };
+  const google = googleFileConnections([sheets, limited]);
+  const connectionAccounts = {
+    ...google,
+    managedConnectors: {
+      ...google.managedConnectors,
+      catalog: [...google.managedConnectors.catalog, ...sharedNotionConnections().managedConnectors.catalog],
+    },
+  };
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts, googleFilesFetch: refuse, notionPagesFetch: refuse,
+  });
+  const click = await openConnections(harness);
+  const row = (id: string) => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', `data-connection-id="${id}"`);
+  for (const [id, open, prefix] of [
+    [sheets.account.id, 'connection-account-files-open', 'connection-account-files'],
+    [limited.account.id, 'connection-account-pages-open', 'connection-account-pages'],
+  ] as const) {
+    click({ target: actionTarget({ 'data-action': open, 'data-connection-id': id }) });
+    await flushAsync();
+    assert.ok(row(id).includes(`<div class="skill-form"><p class="field-error" role="alert">${escapeHtml(message)}</p>` +
+      `<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="${prefix}-cancel">Cancel</button></div></div>`));
+    assert.doesNotMatch(row(id), new RegExp(`${prefix}-(?:mode|save|search|toggle)`), 'no choice to save and no Save');
+    click({ target: actionTarget({ 'data-action': `${prefix}-save` }) });
+    await flushAsync();
+    click({ target: actionTarget({ 'data-action': `${prefix}-cancel` }) });
+    assert.ok(!row(id).includes(escapeHtml(message)), 'Cancel closes it');
+  }
+  assert.deepEqual(requests.map(({ method }) => method), ['GET', 'GET'], 'a failed load sends no PUT');
+});
+
+test('a file or page picker whose load names no choice fails to load, never reads as All, and saves nothing', async () => {
+  const sheets = googleFileRow('connection_sheets', 'googlesheets', 'Google Sheets', { fileMode: 'only', fileCount: 2 });
+  const limited = notionRow('connection_notion_limited', {
+    pageMode: 'only', pageCount: 1, sharedPageCount: 3, sharedWithOtherAgents: false, signerName: 'Maya Chen', signedByYou: false,
+  });
+  const google = googleFileConnections([sheets, limited]);
+  const connectionAccounts = {
+    ...google,
+    managedConnectors: {
+      ...google.managedConnectors,
+      catalog: [...google.managedConnectors.catalog, ...sharedNotionConnections().managedConnectors.catalog],
+    },
+  };
+  for (const [label, answer] of [
+    ['a sign-in page', '<!doctype html><title>Sign in</title><form action="/login"></form>'],
+    ['an empty object', {}],
+  ] as const) {
+    const requests: Array<{ path: string; method: string }> = [];
+    const answerWith = (path: string, method: string) => {
+      requests.push({ path, method });
+      return Promise.resolve(jsonResponse(answer));
+    };
+    const harness = runAdminPageHarness({
+      agents: [connectionsAgent()], connectionAccounts, googleFilesFetch: answerWith, notionPagesFetch: answerWith,
+    });
+    const click = await openConnections(harness);
+    const row = (id: string) => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', `data-connection-id="${id}"`);
+    for (const [id, open, prefix, message] of [
+      [sheets.account.id, 'connection-account-files-open', 'connection-account-files', 'Could not load the files for this Agent.'],
+      [limited.account.id, 'connection-account-pages-open', 'connection-account-pages', 'Could not load the pages for this Agent.'],
+    ] as const) {
+      click({ target: actionTarget({ 'data-action': open, 'data-connection-id': id }) });
+      await flushAsync();
+      assert.ok(row(id).includes(`<div class="skill-form"><p class="field-error" role="alert">${message}</p>` +
+        `<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="${prefix}-cancel">Cancel</button></div></div>`),
+        `${label} is a failed load`);
+      assert.doesNotMatch(row(id), new RegExp(`${prefix}-(?:mode|save|search|toggle)`), `${label} offers no choice to save`);
+      click({ target: actionTarget({ 'data-action': `${prefix}-save` }) });
+      await flushAsync();
+      click({ target: actionTarget({ 'data-action': `${prefix}-cancel` }) });
+    }
+    assert.deepEqual(requests.map(({ method }) => method), ['GET', 'GET'], `${label} sends no PUT`);
+  }
+});
+
 test('a refused Notion sign-in shows its reason above the Agent\'s connections, which stay in reach', async () => {
   const refusal = signInMixRefusal(MANAGED_CONNECTOR_CATALOG.connector('notion')!, 'team', { samePerson: true, manageable: true });
   const harness = runAdminPageHarness({
@@ -20008,6 +20367,51 @@ test('custom OAuth callback opens account tool review and keeps creation and edi
   assert.match(harness.app.innerHTML, /data-tool="legacy_reports"/);
 });
 
+test('a custom server\'s picker keeps a granted tool the server no longer lists, until the person unchecks it', async () => {
+  const attached = (toolsListed: Record<string, unknown>) => ({ attached: [{
+    account: { id: 'connection_drift', workspaceId: 'T_DESIGN', ownerKind: 'team', providerId: 'drift', label: 'Drift', revision: 4, lifecycle: 'ready',
+      policy: { kind: 'mcp', authMode: 'none', url: 'https://drift.example.test/mcp', transport: 'streamable-http', headerNames: [],
+        discoveredTools: [{ name: 'drift_alpha', description: 'Alpha.' }, { name: 'drift_delta', description: 'Delta.' }],
+        allowedTools: ['drift_alpha', 'drift_beta'], toolsListed } },
+    binding: { agentId: 'agent_conn', connectionAccountId: 'connection_drift', providerId: 'drift', allowedCapabilities: [], enabled: true },
+  }] });
+  const open = async (toolsListed: Record<string, unknown>) => {
+    const harness = runAdminPageHarness({ agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn', connectionAccounts: attached(toolsListed) });
+    await flushAsync();
+    const { click, change } = harness.listeners;
+    assert.ok(click && change);
+    click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+    await flushAsync();
+    click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-open', 'data-connection-id': 'connection_drift' }) });
+    return { harness, click, change };
+  };
+
+  const { harness, click, change } = await open({ at: 1_800_000_000_000, total: 2 });
+  assert.match(harness.app.innerHTML, /2 of 3 selected/);
+  assert.match(harness.app.innerHTML, /data-tool="drift_beta" checked/);
+  assert.match(harness.app.innerHTML, /drift_beta<\/span><span class="tool-desc">Not listed by the server now</);
+  assert.doesNotMatch(harness.app.innerHTML, /data-tool="drift_delta" checked/);
+  change({ target: checkboxTarget({ 'data-action': 'custom-mcp-tool', 'data-tool': 'drift_delta' }, true) });
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionToolsPuts[0]?.body, {
+    expectedRevision: 4, allowedTools: ['drift_alpha', 'drift_beta', 'drift_delta'],
+  }, 'saving another choice keeps the unlisted grant');
+
+  const unchecked = await open({ at: 1_800_000_000_000, total: 2 });
+  unchecked.change({ target: checkboxTarget({ 'data-action': 'custom-mcp-tool', 'data-tool': 'drift_beta' }, false) });
+  unchecked.click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(unchecked.harness.connectionToolsPuts[0]?.body, { expectedRevision: 4, allowedTools: ['drift_alpha'] });
+
+  for (const toolsListed of [{ at: 1_800_000_000_000, total: 70, more: true }, { at: 1_800_000_000_000, total: 70 }]) {
+    const incomplete = await open(toolsListed);
+    assert.match(incomplete.harness.app.innerHTML, /data-tool="drift_beta" checked/);
+    assert.doesNotMatch(incomplete.harness.app.innerHTML, /Not listed by the server now/,
+      'a listing that stopped early, or kept fewer tools than it counted, may have missed the tool');
+  }
+});
+
 test('BugSnag OAuth review suggests reads, labels writes, and saves without ad-account controls', async () => {
   const harness = runAdminPageHarness({
     agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn',
@@ -20178,6 +20582,85 @@ test('a plain Save in Meta tool review drops a granted tool the picker cannot sh
   });
 });
 
+// Defect caught (U7b-4): a reviewed picker could only add what its stored listing held; a tool Meta added took a new sign-in.
+test('Refresh tools on a reviewed picker says what it removes, asks first, and lists the tools again', async () => {
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    connectionAccounts: { attached: [ownedConnection({
+      id: 'connection_meta', workspaceId: 'T_DESIGN', revision: 4,
+      ownerKind: 'member', providerId: 'meta-ads', label: 'Meta Ads',
+      lifecycle: 'ready', credentialConfigured: true,
+      policy: {
+        kind: 'mcp', url: 'https://mcp.facebook.com/ads', transport: 'streamable-http',
+        authMode: 'oauth', headerNames: [], presetId: 'meta-ads', toolAccessMode: 'review',
+        discoveredTools: [
+          { name: 'ads_get_ad_entities', description: 'Synthetic provider description.', available: true, effect: 'read' },
+          { name: 'ads_get_field_context', description: 'Synthetic provider description.', available: true, effect: 'read' },
+        ],
+        allowedTools: ['ads_get_ad_entities', 'ads_get_field_context'],
+        toolPolicies: {
+          ads_get_ad_entities: { effect: 'read', argumentConstraints: { ad_account_id: ['123'] } },
+          ads_get_field_context: { effect: 'read', argumentConstraints: { $meta_ads_approved_account_id: ['123'] } },
+        },
+      },
+    })] },
+    connectionToolsRefreshFetch: async () => jsonResponse({
+      account: { id: 'connection_meta' },
+      notice: 'Refreshing Meta Ads removed ads_get_ad_entities from the tools the Agent may use: Meta Ads doesn\'t list ads_get_ad_entities now.',
+    }),
+  });
+  await flushAsync();
+  const click = harness.listeners.click;
+  assert.ok(click);
+  click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': 'agent_conn' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-open', 'data-connection-id': 'connection_meta' }) });
+  assert.match(harness.app.innerHTML, /data-action="custom-mcp-tools-refresh"[^>]*>Refresh tools</);
+  assert.doesNotMatch(harness.app.innerHTML, /This lists Meta Ads/);
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-refresh' }) });
+  assert.match(harness.app.innerHTML, /This lists Meta Ads\u2019 tools again\. Tools it no longer lists, or whose inputs Chickpea\u2019s review no longer accepts, are removed from this Agent\./);
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-refresh-keep' }) });
+  assert.doesNotMatch(harness.app.innerHTML, /This lists Meta Ads/);
+  assert.deepEqual(harness.connectionToolsRefreshes, [], 'nothing is listed until the person confirms');
+  // Unsaved choices: a tool unchecked and accounts typed before the refresh.
+  harness.listeners.change!({ target: checkboxTarget({ 'data-action': 'custom-mcp-tool', 'data-tool': 'ads_get_field_context' }, false) });
+  harness.listeners.input!({ target: inputTarget({ 'data-action': 'meta-ads-account-ids' }, '123, 456') });
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-refresh' }) });
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-refresh-confirm' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionToolsRefreshes, [{ connectionId: 'connection_meta', body: { expectedRevision: 4 } }]);
+  assert.match(harness.app.innerHTML, /Refreshing Meta Ads removed ads_get_ad_entities/);
+  assert.match(harness.app.innerHTML, /data-tool="ads_get_ad_entities" checked/);
+  assert.doesNotMatch(harness.app.innerHTML, /data-tool="ads_get_field_context" checked/, 'an unsaved uncheck survives the refresh');
+  assert.match(harness.app.innerHTML, /id="meta-ads-account-ids"[^>]*value="123, 456"/, 'typed accounts survive the refresh');
+});
+
+test('a custom MCP picker has no Refresh tools button', async () => {
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    connectionAccounts: { attached: [ownedConnection({
+      id: 'connection_drift', workspaceId: 'T_DESIGN', revision: 2, ownerKind: 'member', providerId: 'drift', label: 'Drift',
+      lifecycle: 'ready', credentialConfigured: true,
+      policy: {
+        kind: 'mcp', url: 'https://mcp.drift.example/mcp', transport: 'streamable-http', authMode: 'none', headerNames: [],
+        discoveredTools: [{ name: 'drift_alpha' }], allowedTools: ['drift_alpha'],
+      },
+    })] },
+  });
+  await flushAsync();
+  const click = harness.listeners.click;
+  assert.ok(click);
+  click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': 'agent_conn' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-open', 'data-connection-id': 'connection_drift' }) });
+  assert.match(harness.app.innerHTML, /data-action="custom-mcp-tools-save"/);
+  assert.doesNotMatch(harness.app.innerHTML, /custom-mcp-tools-refresh/);
+});
+
 test("Meta tool review describes the account-wide reads in Chickpea's words, as reports", async () => {
   const reads: Array<[string, string]> = [
     ['ads_account_get_activity_logs', "View the account&#39;s change history, including who made each change."],
@@ -20220,6 +20703,130 @@ test("Meta tool review describes the account-wide reads in Chickpea's words, as 
   for (const name of unavailable) assert.doesNotMatch(harness.app.innerHTML, new RegExp(name));
   assert.doesNotMatch(harness.app.innerHTML, /Synthetic provider description/);
   assert.match(harness.app.innerHTML, /0 of 3 selected/);
+});
+
+test("Meta tool review offers the server's budget history view beside the activity log, and saves it", async () => {
+  const activityLog = 'ads_account_get_activity_logs';
+  const budgetView = 'chickpea_ads_budget_history';
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    connectionAccounts: { attached: [{
+      ...ownedConnection({
+        id: 'connection_meta', workspaceId: 'T_DESIGN', revision: 5,
+        ownerKind: 'member', providerId: 'meta-ads', label: 'Meta Ads',
+        lifecycle: 'ready', credentialConfigured: true,
+        policy: {
+          kind: 'mcp', url: 'https://mcp.facebook.com/ads', transport: 'streamable-http',
+          authMode: 'oauth', headerNames: [], presetId: 'meta-ads', toolAccessMode: 'review',
+          discoveredTools: [{ name: activityLog, description: 'Synthetic provider description.' }],
+          allowedTools: [activityLog],
+          toolPolicies: { [activityLog]: { effect: 'read', argumentConstraints: { ad_account_id: ['1234567890'] } } },
+        },
+      }),
+      // Meta never lists the view; the server offers it from the activity log.
+      mcpToolAccess: [
+        { name: activityLog, available: true, effect: 'read' },
+        { name: budgetView, title: 'Budget history', available: true, effect: 'read' },
+      ],
+    }] },
+  });
+  await flushAsync();
+  const { click, change } = harness.listeners;
+  assert.ok(click && change);
+  click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': 'agent_conn' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-open', 'data-connection-id': 'connection_meta' }) });
+  assert.match(harness.app.innerHTML, /Budget history · Reporting<\/span><span class="tool-desc">View campaign and ad set budget changes, without billing or other activity\.</);
+  assert.match(harness.app.innerHTML, /1 of 2 selected/);
+  change({ target: checkboxTarget({ 'data-action': 'custom-mcp-tool', 'data-tool': budgetView }, true) });
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionToolsPuts[0]?.body, {
+    expectedRevision: 5, allowedTools: [activityLog, budgetView], approvedAccountIds: ['1234567890'],
+  });
+});
+
+test('a plain Save in Meta tool review drops a granted Budget history whose activity log Meta no longer lists', async () => {
+  const activityLog = 'ads_account_get_activity_logs';
+  const budgetView = 'chickpea_ads_budget_history';
+  const read = { effect: 'read', argumentConstraints: { ad_account_id: ['1234567890'] } };
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    connectionAccounts: { attached: [{
+      ...ownedConnection({
+        id: 'connection_meta', workspaceId: 'T_DESIGN', revision: 6,
+        ownerKind: 'member', providerId: 'meta-ads', label: 'Meta Ads',
+        lifecycle: 'ready', credentialConfigured: true,
+        policy: {
+          kind: 'mcp', url: 'https://mcp.facebook.com/ads', transport: 'streamable-http',
+          authMode: 'oauth', headerNames: [], presetId: 'meta-ads', toolAccessMode: 'review',
+          discoveredTools: [{ name: 'ads_get_ad_entities', description: 'Synthetic provider description.' }],
+          allowedTools: ['ads_get_ad_entities', activityLog, budgetView],
+          toolPolicies: { ads_get_ad_entities: read, [activityLog]: read, [budgetView]: read },
+          toolsListed: { at: 1_800_000_000_000, total: 1 },
+        },
+      }),
+      // Without its source the server offers no view.
+      mcpToolAccess: [{ name: 'ads_get_ad_entities', available: true, effect: 'read' }],
+    }] },
+  });
+  await flushAsync();
+  const { click } = harness.listeners;
+  assert.ok(click);
+  click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': 'agent_conn' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-open', 'data-connection-id': 'connection_meta' }) });
+  assert.match(harness.app.innerHTML, /1 of 1 selected/);
+  assert.doesNotMatch(harness.app.innerHTML, /Budget history|chickpea_ads_budget_history|ads_account_get_activity_logs/);
+  assert.doesNotMatch(harness.app.innerHTML, /Not listed by the server now/,
+    'a reviewed connector keeps no unlisted row, so the view goes with its source like any other unlisted Meta tool');
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionToolsPuts[0]?.body, {
+    expectedRevision: 6, allowedTools: ['ads_get_ad_entities'], approvedAccountIds: ['1234567890'],
+  });
+});
+
+test("an Agent's Meta capability summary names a granted Budget history by its title", async () => {
+  const activityLog = 'ads_account_get_activity_logs';
+  const budgetView = 'chickpea_ads_budget_history';
+  const read = { effect: 'read', argumentConstraints: { ad_account_id: ['1234567890'] } };
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    connectionAccounts: { attached: [{
+      ...ownedConnection({
+        id: 'connection_meta', workspaceId: 'T_DESIGN', revision: 5,
+        ownerKind: 'member', providerId: 'meta-ads', label: 'Meta Ads',
+        lifecycle: 'ready', credentialConfigured: true,
+        policy: {
+          kind: 'mcp', url: 'https://mcp.facebook.com/ads', transport: 'streamable-http',
+          authMode: 'oauth', headerNames: [], presetId: 'meta-ads', toolAccessMode: 'review',
+          discoveredTools: [{ name: activityLog, description: 'Synthetic provider description.' }],
+          allowedTools: [activityLog, budgetView],
+          toolPolicies: { [activityLog]: read, [budgetView]: read },
+        },
+      }),
+      // Meta never lists the view, so only the server's access list holds its title.
+      mcpToolAccess: [
+        { name: activityLog, available: true, effect: 'read' },
+        { name: budgetView, title: 'Budget history', available: true, effect: 'read' },
+      ],
+    }] },
+  });
+  await flushAsync();
+  const { click } = harness.listeners;
+  assert.ok(click);
+  click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': 'agent_conn' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+  await flushAsync();
+  const html = harness.app.innerHTML;
+  assert.match(html, /Meta Ads capabilities[\s\S]*?<li><span class="connection-capability-description">Synthetic provider description\.<\/span><\/li><li><span class="connection-capability-description">Budget history<\/span><\/li>/);
+  assert.doesNotMatch(html, /Chickpea ads budget history/i);
 });
 
 test('background connection refresh keeps a same-Agent tool editor visible and in place', async () => {
@@ -20408,6 +21015,43 @@ test('key entry saves the credential at the account revision and shows a refusal
   ]);
   assert.doesNotMatch(harness.app.innerHTML, /data-action="connection-account-key-(open|save)"/);
   assert.doesNotMatch(harness.app.innerHTML, /Setup required/);
+});
+
+// U6b-2. Defect caught: a Basic connection's key editor with one field, so the person encodes user:pass by hand.
+test('a connection that sends HTTP Basic opens its key editor on a username and a password, and saves both', async () => {
+  const basicPolicy = { ...keyApiPolicy, headerName: 'authorization', headerValuePrefix: 'Basic ' };
+  let attached = [keyConnection('jira', 'pending', basicPolicy)];
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    initialPath: '/admin/agents/agent_conn',
+    initialSearch: '?tab=connections',
+    connectionAccountsFetch: () => Promise.resolve(jsonResponse({ attached })),
+    connectionKeyPutFetch() {
+      attached = [keyConnection('jira', 'ready', basicPolicy)];
+      return Promise.resolve(jsonResponse({ account: (attached[0] as { account: unknown }).account }));
+    },
+  });
+  await flushAsync();
+  const { click, input } = harness.listeners;
+  assert.ok(click && input);
+  click({ target: actionTarget({ 'data-action': 'connection-account-key-open', 'data-connection-id': 'jira' }) });
+  const html = harness.app.innerHTML;
+  assert.match(html, />Username<\/label><input id="connection-account-username" class="input mono" type="text"[^>]*data-action="connection-account-username-input"/);
+  assert.match(html, />Password or token<\/label><input id="connection-account-password" class="input mono" type="password"[^>]*data-action="connection-account-password-input"/);
+  assert.match(html, /If the service takes only a key, enter it as the username and leave the password empty\./);
+  assert.doesNotMatch(html, /data-action="connection-account-key-input"/);
+
+  click({ target: actionTarget({ 'data-action': 'connection-account-key-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionKeyPuts, [], 'nothing is sent without a username');
+  input({ target: inputTarget({ 'data-action': 'connection-account-username-input' }, 'ana@example.com') });
+  input({ target: inputTarget({ 'data-action': 'connection-account-password-input' }, 'token-0123') });
+  click({ target: actionTarget({ 'data-action': 'connection-account-key-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionKeyPuts.map(({ connectionId, body }) => [connectionId, body]), [
+    ['jira', { expectedRevision: 4, username: 'ana@example.com', password: 'token-0123' }],
+  ]);
+  assert.doesNotMatch(harness.app.innerHTML, /data-action="connection-account-key-(open|save)"/);
 });
 
 test('Meta tool save applies its response before refresh and ignores the older in-flight snapshot', async () => {

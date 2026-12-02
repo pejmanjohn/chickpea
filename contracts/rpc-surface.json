@@ -2761,6 +2761,20 @@
             ]
           }
         },
+        "routinesDayPost": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#RoutineDayPostRpcRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#RoutineDayPostRpcResponse"
+            ]
+          }
+        },
         "routinesExecute": {
           "params": [
             {
@@ -4922,6 +4936,7 @@
         "enabled": "boolean",
         "providerId": "string",
         "resourceConstraints?": "#ManagedBindingResourceConstraints",
+        "resourceLabels?": "#ManagedBindingResourceLabels",
         "updatedAt": "number"
       }
     },
@@ -4934,7 +4949,8 @@
         "connectionAccountId": "string",
         "enabled": "boolean",
         "providerId": "string",
-        "resourceConstraints?": "#ManagedBindingResourceConstraints"
+        "resourceConstraints?": "#ManagedBindingResourceConstraints",
+        "resourceLabels?": "#ManagedBindingResourceLabels"
       }
     },
     "AgentConnectionCredentialRequirements": {
@@ -5455,10 +5471,22 @@
             "\"workspace-internal\""
           ]
         },
-        "oauthProvider?": "\"google\"",
+        "oauthGrant?": {
+          "union": [
+            "\"authorization_code\"",
+            "\"client_credentials\""
+          ]
+        },
+        "oauthProvider?": {
+          "union": [
+            "\"custom\"",
+            "\"google\""
+          ]
+        },
         "oauthScopes?": {
           "array": "string"
         },
+        "oauthServer?": "#ApiOAuthServer",
         "pathPrefixes": {
           "array": "string"
         },
@@ -5480,6 +5508,15 @@
         "pathPrefixes": {
           "array": "string"
         }
+      }
+    },
+    "ApiOAuthServer": {
+      "object": {
+        "audience?": "string",
+        "authorizationEndpoint?": "string",
+        "issuer?": "string",
+        "resource?": "string",
+        "tokenEndpoint?": "string"
       }
     },
     "AskUserOptionSpec": {
@@ -6306,7 +6343,8 @@
       "object": {
         "at": "number",
         "leaseUntil": "number",
-        "occurrenceId": "string"
+        "occurrenceId": "string",
+        "reportDay?": "#RoutineReportDay"
       }
     },
     "ClaimRoutineRecoveryDeliveryInput": {
@@ -6606,10 +6644,22 @@
           ]
         },
         "oauthAttemptId?": "string",
-        "oauthProvider?": "\"google\"",
+        "oauthGrant?": {
+          "union": [
+            "\"authorization_code\"",
+            "\"client_credentials\""
+          ]
+        },
+        "oauthProvider?": {
+          "union": [
+            "\"custom\"",
+            "\"google\""
+          ]
+        },
         "oauthScopes?": {
           "array": "string"
         },
+        "oauthServer?": "#ApiOAuthServer",
         "pathPrefixes": {
           "array": "string"
         },
@@ -6756,9 +6806,11 @@
         "\"key_missing\"",
         "\"key_rejected\"",
         "\"needs_sign_in\"",
+        "\"oauth_client_rejected\"",
         "\"sign_in_app_changed\"",
         "\"sign_in_expired\"",
         "\"sign_in_failed\"",
+        "\"sign_in_not_renewable\"",
         "\"switched_to_sign_in\""
       ]
     },
@@ -10050,6 +10102,13 @@
         }
       }
     },
+    "ListRoutineReportDateDeliveriesInput": {
+      "object": {
+        "channelId": "string",
+        "day": "#RoutineReportDay",
+        "routineId": "string"
+      }
+    },
     "ListWorkRunsInput": {
       "object": {
         "bindingId?": {
@@ -10111,6 +10170,22 @@
       "object": {},
       "index": {
         "array": "string"
+      }
+    },
+    "ManagedBindingResourceLabel": {
+      "object": {
+        "byAgent?": "true",
+        "checkedAt?": "number",
+        "mimeType?": "string",
+        "name": "string",
+        "unavailable?": "true"
+      }
+    },
+    "ManagedBindingResourceLabels": {
+      "object": {},
+      "index": {
+        "object": {},
+        "index": "#ManagedBindingResourceLabel"
       }
     },
     "ManagedEffectClass": {
@@ -10452,10 +10527,22 @@
             "\"workspace-internal\""
           ]
         },
-        "oauthProvider?": "\"google\"",
+        "oauthGrant?": {
+          "union": [
+            "\"authorization_code\"",
+            "\"client_credentials\""
+          ]
+        },
+        "oauthProvider?": {
+          "union": [
+            "\"custom\"",
+            "\"google\""
+          ]
+        },
         "oauthScopes?": {
           "array": "string"
         },
+        "oauthServer?": "#ApiOAuthServer",
         "pathPrefixes": {
           "array": "string"
         },
@@ -10554,6 +10641,15 @@
                   },
                   {
                     "object": {
+                      "addScopes?": {
+                        "array": "string"
+                      },
+                      "kind": "\"request_setup\"",
+                      "setup": "string"
+                    }
+                  },
+                  {
+                    "object": {
                       "affectedAgents": {
                         "array": "string"
                       },
@@ -10625,12 +10721,6 @@
                       "agent?": "#ManagementAgentLabel",
                       "kind": "\"reassign_routine_agent\"",
                       "routine?": "string"
-                    }
-                  },
-                  {
-                    "object": {
-                      "kind": "\"request_setup\"",
-                      "setup": "string"
                     }
                   },
                   {
@@ -10786,6 +10876,15 @@
                   },
                   {
                     "object": {
+                      "addScopes?": {
+                        "array": "string"
+                      },
+                      "kind": "\"request_setup\"",
+                      "setup": "string"
+                    }
+                  },
+                  {
+                    "object": {
                       "affectedAgents": {
                         "array": "string"
                       },
@@ -10857,12 +10956,6 @@
                       "agent?": "#ManagementAgentLabel",
                       "kind": "\"reassign_routine_agent\"",
                       "routine?": "string"
-                    }
-                  },
-                  {
-                    "object": {
-                      "kind": "\"request_setup\"",
-                      "setup": "string"
                     }
                   },
                   {
@@ -11290,7 +11383,21 @@
             "expectedRevision": "number",
             "itemId": "string",
             "kind": "\"update_agent\"",
+            "listMcpTools?": {
+              "object": {
+                "connectionId": "string"
+              }
+            },
             "patch": "#ManagementAgentPatch",
+            "reviewedTools?": {
+              "object": {
+                "addTools?": {
+                  "array": "string"
+                },
+                "connectionId": "string",
+                "refresh?": "true"
+              }
+            },
             "savedKeyCheckPath?": {
               "object": {
                 "connectionId": "string",
@@ -11691,7 +11798,21 @@
                 "expectedRevision": "number",
                 "itemId": "string",
                 "kind": "\"update_agent\"",
+                "listMcpTools?": {
+                  "object": {
+                    "connectionId": "string"
+                  }
+                },
                 "patch": "#ManagementAgentPatch",
+                "reviewedTools?": {
+                  "object": {
+                    "addTools?": {
+                      "array": "string"
+                    },
+                    "connectionId": "string",
+                    "refresh?": "true"
+                  }
+                },
                 "savedKeyCheckPath?": {
                   "object": {
                     "connectionId": "string",
@@ -14523,6 +14644,20 @@
         "proposalId": "string"
       }
     },
+    "ReconcileRoutineDeliveryInput": {
+      "object": {
+        "at": "number",
+        "channelId?": "string",
+        "messageTs?": "string",
+        "occurrenceId": "string",
+        "outcome": {
+          "union": [
+            "\"delivered\"",
+            "\"failed\""
+          ]
+        }
+      }
+    },
     "RecordConnectorUsageInput": {
       "object": {
         "adapterId": "string",
@@ -14977,6 +15112,11 @@
         "now": "number",
         "setupId": "string",
         "setupRevision": "number"
+      }
+    },
+    "ReleaseRoutineDeliveryInput": {
+      "object": {
+        "occurrenceId": "string"
       }
     },
     "ReleaseRunLeaseInput": {
@@ -15645,6 +15785,46 @@
         "\"resume\""
       ]
     },
+    "RoutineDayPostRpcRequest": {
+      "union": [
+        {
+          "object": {
+            "input": "#ListRoutineReportDateDeliveriesInput",
+            "kind": "\"list_report_date_deliveries\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ReconcileRoutineDeliveryInput",
+            "kind": "\"reconcile_delivery\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ReleaseRoutineDeliveryInput",
+            "kind": "\"release_delivery\""
+          }
+        }
+      ]
+    },
+    "RoutineDayPostRpcResponse": {
+      "union": [
+        {
+          "object": {
+            "deliveries": {
+              "array": "#RoutineReportDateDelivery"
+            },
+            "kind": "\"report_date_deliveries\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"run\"",
+            "run": "#RoutineRun"
+          }
+        }
+      ]
+    },
     "RoutineDefinition": {
       "object": {
         "authorityBindingVersion?": "number",
@@ -15886,6 +16066,49 @@
         "\"pending\"",
         "\"unknown\""
       ]
+    },
+    "RoutineReportDateDelivery": {
+      "object": {
+        "changeKeyHash": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "deliveryLeaseUntil": {
+          "union": [
+            "null",
+            "number"
+          ]
+        },
+        "deliveryMessageTs": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "deliveryStatus": {
+          "union": [
+            "\"delivered\"",
+            "\"unknown\""
+          ]
+        },
+        "runId": "string",
+        "scheduledFor": "number",
+        "triggerSource": {
+          "union": [
+            "\"once\"",
+            "\"run_now\"",
+            "\"schedule\""
+          ]
+        }
+      }
+    },
+    "RoutineReportDay": {
+      "object": {
+        "from": "number",
+        "to": "number"
+      }
     },
     "RoutineRequestProvenance": {
       "object": {
@@ -16212,6 +16435,12 @@
         },
         {
           "object": {
+            "input": "#ClaimRoutineDeliveryInput",
+            "kind": "\"claim_report_date_delivery\""
+          }
+        },
+        {
+          "object": {
             "input": "#RecordRoutineDeliveryInput",
             "kind": "\"record_delivery\""
           }
@@ -16484,6 +16713,7 @@
             "kind": "\"delivery_claim\"",
             "outcome": {
               "union": [
+                "\"busy\"",
                 "\"claimed\"",
                 "\"superseded\""
               ]
@@ -16862,6 +17092,7 @@
     },
     "RoutineRunFilter": {
       "object": {
+        "before?": "number",
         "limit?": "number",
         "routineId?": "string",
         "statuses?": {

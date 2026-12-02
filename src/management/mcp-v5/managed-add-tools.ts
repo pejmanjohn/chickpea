@@ -14,7 +14,7 @@ import { connectionWorkspaceIds, managementActorPrincipal } from '../service.ts'
 import { ManagementError, type ManagementActorContext, type ManagementWorkspaceSnapshot } from '../types.ts';
 import { agentSummary, requireVersion, type ChangeResult } from './changes.ts';
 import { fail } from './conventions.ts';
-import { agentVersion, connectionRows, forManagedAgent, requireAgent, type FiveZeroDeps } from './reads.ts';
+import { agentVersion, connectionRows, forManagedAgent, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
 
 /**
@@ -88,14 +88,18 @@ export async function withAvailableManagedTools(
 }
 
 /**
- * update_connection's addTools: the named tools on one of the Agent's managed
- * connections, added to its account and this Agent's binding by
- * ConnectionAccountService.addManagedCapabilities, which checks the authority
- * and readiness and refuses a write. A tool it already has changes nothing,
- * so a retry needs no stored result.
+ * update_connection's addTools on a connection that is neither an API nor an
+ * MCP one (those go through applyChange): the named tools on one of the
+ * Agent's managed connections, added to its account and this Agent's binding
+ * by ConnectionAccountService.addManagedCapabilities, which checks the
+ * authority and readiness and refuses a write. Here addTools goes alone, as
+ * no other change applies to a managed connection's tools. A tool it already
+ * has changes nothing, so a retry needs no stored result.
  */
 export async function addManagedTools(
   deps: FiveZeroDeps,
+  context: ManagementActorContext,
+  { snapshot, agent }: { snapshot: ManagementWorkspaceSnapshot; agent: SnapshotAgent },
   input: z.output<typeof schemas.updateConnectionInput>,
 ): Promise<ChangeResult> {
   const { addTools = [], ...others } = input.changes;
@@ -104,21 +108,12 @@ export async function addManagedTools(
       nextStep: 'Send the other changes in their own update_connection call.',
     });
   }
-  const context = await deps.context();
-  const snapshot = await deps.service.inspectWorkspace(context);
-  const agent = requireAgent(snapshot, input.agentId);
   requireVersion(agentVersion(snapshot, agent), input.version, agent.name, 'get_agent');
   const row = connectionRows(agent).find(({ connectionId }) => connectionId === input.connectionId);
   if (!row) fail('not_found', `${agent.name} no longer has that connection.`, { nextStep: 'Call get_agent for its connectionIds.' });
   const { actor, stores, connections } = await forManagedAgent(readManaged(deps, context, agent.id));
-  const connection = row.kind === 'service' ? connections.get(row.connectionId) : undefined;
-  if (!connection) {
-    fail('invalid_input', `addTools adds a tool Chickpea offers for a service it signs in to, which ${row.name} is not, so nothing changed.`, {
-      nextStep: row.kind === 'custom_mcp'
-        ? 'To use more of a custom MCP server\'s tools, send its whole allowedTools: get_agent lists the ones it offers under availableTools.'
-        : 'Leave out addTools.',
-    });
-  }
+  const connection = connections.get(row.connectionId);
+  if (!connection) fail('invalid_input', `${row.name} has no tools to add, so nothing changed.`, { nextStep: 'Leave out addTools.' });
   if (!stores.connectionAccounts) throw new ManagementError('invalid_request', 'Connection changes are unavailable in this workspace.');
   const { connector } = connection;
   const named = [...new Set(addTools)];

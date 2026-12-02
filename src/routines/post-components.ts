@@ -150,6 +150,8 @@ export async function recordRoutinePostSurfaces(input: {
   agent: Pick<CustomAgentConfig, 'id' | 'revision' | 'configurationGeneration'>;
   surfaces: readonly UiSurfaceRecord[];
   messageTs: string;
+  /** The report date's post this one replied under, whose thread it is in. */
+  threadTs?: string;
   /** Posts and edits in the post's thread as the bot and persona that posted it. */
   messenger: (threadTs: string) => UiSurfaceMessenger;
   answerText: string;
@@ -157,7 +159,7 @@ export async function recordRoutinePostSurfaces(input: {
   const { state } = input;
   if (!state.executeUiSurface) return;
   const { workspaceId, channelId, destination } = input.routine;
-  const threadTs = destination.threadTs ?? input.messageTs;
+  const threadTs = destination.threadTs ?? input.threadTs ?? input.messageTs;
   try {
     for (const surface of input.surfaces) {
       await state.executeUiSurface({ kind: 'put_surface', record: { ...surface, threadTs, conversationThreadTs: threadTs } });

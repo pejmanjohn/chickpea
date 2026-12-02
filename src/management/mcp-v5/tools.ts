@@ -26,6 +26,8 @@ import * as guide from './guide.ts';
 import * as reads from './reads.ts';
 import type { FiveZeroDeps } from './reads.ts';
 import * as runHistory from './run-history-schemas.ts';
+import { listScheduleRuns } from './schedule-runs.ts';
+import * as scheduleRuns from './schedule-runs-schemas.ts';
 import * as schemas from './schemas.ts';
 import * as services from './services.ts';
 import type { McpSurface } from './surface.ts';
@@ -211,6 +213,14 @@ export const FIVE_ZERO_TOOLS = {
     output: schemas.listSchedulesOutput,
     run: (deps, args) => reads.listSchedules(deps, args),
   }),
+  list_schedule_runs: tool({
+    title: 'List schedule runs',
+    description: 'The runs of one schedule, newest first, each with its report date (the local date it reported on, in the schedule\'s time zone), whether it posted, replied in that day\'s thread, posted nothing and why, is uncertain or failed, and the Slack link of each post. A preview never appears here. A person sees their own direct-message schedules, never anyone else\'s. Reads only; changes nothing.',
+    input: scheduleRuns.listScheduleRunsInput,
+    output: scheduleRuns.listScheduleRunsOutput,
+    frozen: 'absent',
+    run: (deps, args) => listScheduleRuns(deps, args),
+  }),
   get_setup_status: tool({
     title: 'Get setup status',
     description: 'Where one setup link stands, by its setupToken: waiting, opened, signing in, done, failed, cancelled or expired, what it sets up, when it expires, the Agent\'s connection as it is now, and why a failed one failed. A link for a new connection reads done once it is ready, by any link. waitSeconds waits up to 25 seconds for a change. Only the person\'s own links. Reads only; changes nothing.',
@@ -329,11 +339,11 @@ export const FIVE_ZERO_TOOLS = {
     openWorld: true,
     // No card draws it: health is a line of text. A chat that drew the health card before still presses Check again.
     cardCalls: true,
-    run: (deps, args) => checkAgent(deps, args),
+    run: (deps, args, call) => checkAgent(deps, args, call.surface),
   }),
   test_connection: tool({
     title: 'Test a connection',
-    description: 'Test one of an Agent\'s connections once with its saved key or sign-in, by its connectionId from get_agent. An API connection sends one GET to the checkPath its key was last saved with, or to its first path prefix; an MCP server lists its tools. Returns whether it works and, if not, why and what to do next. Changes nothing.',
+    description: 'Test one of an Agent\'s connections once with its saved key or sign-in, by its connectionId from get_agent. An API sends one GET to the checkPath its key was last saved with, or a custom API\'s first path prefix; an MCP server lists its tools; a catalog API with no checkPath is not tested. Returns whether it works and, if not, why and what to do next. Changes nothing.',
     input: schemas.testConnectionInput,
     output: schemas.testConnectionOutput,
     // It reaches the connection's own hosts, which the workspace chose.
@@ -485,7 +495,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   update_connection: tool({
     title: 'Update a connection',
-    description: 'Change a custom connection\'s name, hosts, paths, methods, key header or prefix, URL, transport, auth, scope, tools, read marks or guide; a catalog service\'s read marks, or availableTools via addTools once agreed. Send get_agent\'s version; it saves at once. New hosts, paths, URL, auth or scope delete its key or sign-in; the result links to enter it again. A new header, prefix or transport keeps it, rechecked. Tell the person.',
+    description: 'Change a custom connection\'s settings, tools (addTools, refreshTools) or read marks; a catalog service\'s read marks or availableTools (addTools); Meta Ads\' read tools (addTools), whose refreshTools can remove tools its review rejects. Send get_agent\'s version; it saves at once. New hosts, paths, URL, auth or scope delete the key or sign-in and link to enter it again; a new header, prefix or transport keeps it, checked first. Tell the person.',
     input: schemas.updateConnectionInput,
     output: schemas.changeResultOutput,
     // A new MCP server URL is asked for its tools.
@@ -680,15 +690,22 @@ const FROZEN_OMITS: Readonly<Record<string, readonly string[]>> = {
   keyParts: ['headerName'],
   keyFormat: [],
   hostPaths: ['hosts', 'pathPrefixes'],
+  // A custom sign-in's row names its grant; the header its token goes in would read as a key.
+  oauthGrant: ['headerName', 'oauthIssuer', 'oauthAuthorizationUrl', 'oauthTokenUrl', 'oauthAudience', 'oauthResource', 'oauthClientId'],
 };
 
 function frozenAgent(agent: AgentOutput): Structured {
   return {
     ...agent,
-    connections: agent.connections.map(({ custom, tools, availableTools: _managed, ...connection }) => {
+    connections: agent.connections.map(({
+      custom, tools, availableTools: _managed, connectionHealth: _health, reviewedTools: _reviewed, ...connection
+    }) => {
       const kept = { ...connection } as Structured;
       if (custom) {
-        const { headerValuePrefix: _prefix, oauthScope: _scope, serverReadTools, availableTools: _available, toolsTotal: _total, ...next } = custom;
+        const {
+          headerValuePrefix: _prefix, oauthScope: _scope, serverReadTools, availableTools: _available, toolsTotal: _total,
+          blockedTools: _blocked, unavailableTools: _unavailable, ...next
+        } = custom;
         const frozen: Structured = { ...next };
         for (const [field, untrue] of Object.entries(FROZEN_OMITS)) {
           if (frozen[field] === undefined) continue;
@@ -699,7 +716,7 @@ function frozenAgent(agent: AgentOutput): Structured {
         kept.custom = withPersonReads(frozen, serverReadTools);
       }
       if (tools) {
-        const { serverReadTools, ...frozen } = tools;
+        const { serverReadTools, blockedTools: _blocked, unavailableTools: _unavailable, ...frozen } = tools;
         kept.tools = withPersonReads(frozen, serverReadTools);
       }
       return kept;

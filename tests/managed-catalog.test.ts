@@ -864,7 +864,8 @@ test('a binding whose stored resource map cannot be read keeps no managed capabi
       return connection?.policy.kind === 'managed' ? connection.policy : assert.fail('expected a managed policy');
     };
     assert.deepEqual((await effective()).allowedCapabilities, ['notion.pages.markdown']);
-    assert.deepEqual([...(await effective()).pageScope?.allow ?? []], [page]);
+    const reach = (await effective()).reach;
+    assert.deepEqual(reach?.kind === 'notionPages' ? [...reach.allow] : [], [page]);
 
     const stored = [
       '{malformed',
@@ -883,7 +884,7 @@ test('a binding whose stored resource map cannot be read keeps no managed capabi
       try {
         const policy = await effective();
         assert.deepEqual(policy.allowedCapabilities, [], raw.slice(0, 40));
-        assert.equal(policy.pageScope, undefined);
+        assert.equal(policy.reach, undefined);
       } finally {
         warn.mock.restore();
       }

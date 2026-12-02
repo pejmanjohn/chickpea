@@ -172,7 +172,8 @@ async function listOAuthCredentials(config: ConfigStore): Promise<KeepAliveCrede
       if (account.policy.kind === 'mcp') {
         const validated = validateMcpUrl(account.policy.url);
         if (validated.ok) credentials.push({ lane: 'mcp', ref, workspaceId, serverUrl: validated.url });
-      } else if (account.policy.oauthProvider) {
+      } else if (account.policy.oauthProvider === 'google') {
+        // A custom sign-in isn't renewed yet, and client credentials never refresh.
         credentials.push({ lane: 'api', ref, workspaceId, provider: account.policy.oauthProvider });
       }
     }
@@ -193,7 +194,7 @@ async function listOAuthCredentials(config: ConfigStore): Promise<KeepAliveCrede
       }
     }
     for (const connection of agent.apiConnections) {
-      if (!connection.enabled || connection.authMode !== 'oauth' || !connection.oauthProvider ||
+      if (!connection.enabled || connection.authMode !== 'oauth' || connection.oauthProvider !== 'google' ||
           (connection.lifecycleStatus !== undefined && connection.lifecycleStatus !== 'ready') ||
           !validConnectionCredentialRef(connection.credentialRef)) continue;
       credentials.push({

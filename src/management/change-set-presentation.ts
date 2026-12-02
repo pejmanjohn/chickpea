@@ -443,7 +443,11 @@ function formatStatement(
     case 'reassign_routine_agent':
       return `Run ${routine(statement.routine)} with ${agent(statement.agent)} from now on.`;
     case 'request_setup':
-      return `Set up ${named(statement.setup, 'a connection')}.`;
+      return statement.addScopes
+        ? `Ask ${named(statement.setup, 'this connection')} for more permissions: ${
+          statement.addScopes.map((scope) => formatCode(scope, dialect)).join(', ')
+        }. You get a link to sign in to it again; until you finish, it keeps the permissions it has.`
+        : `Set up ${named(statement.setup, 'a connection')}.`;
   }
 }
 
@@ -648,7 +652,14 @@ const API_FIELDS: ConnectionFields<ApiConnectionConfig> = {
     read: (value) => stringValue(value) ?? 'credential',
   },
   oauthProvider: {
-    show: 'value', label: 'OAuth provider', format: { google: 'Google' }, widens: true, unlessNew: true,
+    show: 'value', label: 'OAuth provider', format: { google: 'Google', custom: 'The service\'s own sign-in' }, widens: true, unlessNew: true,
+  },
+  oauthServer: { show: 'named', label: 'Sign-in server', widens: true },
+  oauthGrant: {
+    show: 'value',
+    label: 'How it signs in',
+    format: { authorization_code: 'A person signs in', client_credentials: 'The app\'s client ID and secret' },
+    widens: true,
   },
   oauthAppType: {
     show: 'value',

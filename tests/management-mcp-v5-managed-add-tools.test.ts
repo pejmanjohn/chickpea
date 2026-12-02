@@ -10,8 +10,10 @@ import type { ConnectionAccount, ConnectionAccountManagedPolicy } from '../src/c
 import { MANAGED_CONNECTOR_CATALOG } from '../src/connections/catalog/index.ts';
 import { projectEffectiveManagedConnections, resolveEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
 import { ConnectionAccountService, ManagedCapabilityChoiceError } from '../src/connections/store.ts';
+import type { ManagedMcpListing } from '../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import type { McpSurface } from '../src/management/mcp-v5/surface.ts';
+import type { WorkspaceManagementServiceInput } from '../src/management/service.ts';
 import { ManagementError } from '../src/management/types.ts';
 import { createFixtureAgent, createManagementAdapterFixture, type ManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 import { createLoadedManagedConnectionTools } from './helpers/managed-tools.ts';
@@ -43,8 +45,8 @@ const CUSTOMERS = {
 };
 const CHOSEN = { customerIds: ['customer_synthetic'] };
 
-async function harness(t: TestContext, suffix: string, options: { member?: boolean } = {}) {
-  const f = await createManagementAdapterFixture(suffix);
+async function harness(t: TestContext, suffix: string, options: { member?: boolean; service?: Partial<WorkspaceManagementServiceInput> } = {}) {
+  const f = await createManagementAdapterFixture(suffix, options.service);
   t.after(() => f.close());
   if (options.member) {
     await f.identity.updateMembershipAuthority({
@@ -334,7 +336,7 @@ test('addTools refuses an unknown tool, a write on a read sign-in, a connection 
   assert.deepEqual(now.adsBinding, before.adsBinding);
 });
 
-test('addTools goes alone, and only to a connection Chickpea signs in to', async (t) => {
+test('addTools on a managed connection goes alone', async (t) => {
   const { f, call, teamId } = await harness(t, 'add-shape');
   const before = await stored(f, teamId);
   const mixed = errorOf(await call('update_connection', {
@@ -342,24 +344,61 @@ test('addTools goes alone, and only to a connection Chickpea signs in to', async
     changes: { addTools: [REPORT], readTools: [REPORT] }, idempotencyKey: 'mixed',
   }), 'invalid_input');
   assert.equal(mixed.message, 'addTools goes alone in changes, without checkPath, so nothing changed.');
-
-  const docs = structured(await call('connect_service', {
-    agentId: AGENT, version: await version(call),
-    custom: { kind: 'mcp', name: 'Synthetic Docs', url: 'https://mcp.example.test/mcp', auth: 'none' },
-    idempotencyKey: 'docs',
-  }));
-  assert.equal(docs.status, 'done', JSON.stringify(docs));
-  const agent = structured(await call('get_agent', { agentId: AGENT }));
-  const custom = agent.connections.find(({ kind }: { kind: string }) => kind === 'custom_mcp');
-  const refused = errorOf(await call('update_connection', {
-    agentId: AGENT, connectionId: custom.connectionId, version: agent.version,
-    changes: { addTools: ['search'] }, idempotencyKey: 'custom',
-  }), 'invalid_input');
-  assert.equal(refused.message, 'addTools adds a tool Chickpea offers for a service it signs in to, which Synthetic Docs is not, so nothing changed.');
-  assert.match(refused.nextStep, /allowedTools/);
   const after = await stored(f, teamId);
   assert.deepEqual(after.ads, before.ads);
   assert.deepEqual(after.adsBinding, before.adsBinding);
+});
+
+// Defect caught: every addTools went to the managed handler, which refused a custom MCP server's and any sent beside refreshTools.
+test('addTools reaches each kind\'s handler: a managed service\'s catalog read, and a custom MCP server\'s tool beside refreshTools', async (t) => {
+  const listings: Array<readonly string[]> = [];
+  const { f, call, teamId } = await harness(t, 'add-route', {
+    service: {
+      listConnectionTools: async ({ grantedTools }): Promise<ManagedMcpListing> => {
+        listings.push(grantedTools);
+        return { ok: true, listing: { tools: [{ name: 'docs_search' }, { name: 'docs_fetch' }], total: 2 } };
+      },
+    },
+  });
+  const docs = await f.config.putConnectionAccount({
+    id: `connection_${'e'.repeat(32)}`, workspaceId: teamId, ownerKind: 'team', providerId: 'docs', label: 'Synthetic Docs',
+    lifecycle: 'ready', createdByMembershipId: f.owner.membership.id, secretRefId: 'secret_docs',
+    policy: {
+      kind: 'mcp', url: 'https://mcp.docs.example/mcp', transport: 'streamable-http', authMode: 'none', headerNames: [],
+      discoveredTools: [{ name: 'docs_search' }, { name: 'docs_fetch' }], allowedTools: ['docs_search'],
+      toolsListed: { at: Date.now() - 60 * 60_000, total: 2 },
+    },
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+  await f.config.putAgentConnectionBinding({
+    agentId: AGENT, connectionAccountId: docs.id, providerId: 'docs', allowedCapabilities: [], enabled: true,
+  });
+  const docsGrant = async () => {
+    const account = (await f.config.listConnectionAccounts(teamId)).find(({ id }) => id === docs.id)!;
+    return account.policy.kind === 'mcp' ? account.policy.allowedTools : undefined;
+  };
+  const agent = structured(await call('get_agent', { agentId: AGENT }));
+  const custom = agent.connections.find(({ kind }: { kind: string }) => kind === 'custom_mcp');
+  const before = await stored(f, teamId);
+
+  const listed = structured(await call('update_connection', {
+    agentId: AGENT, connectionId: custom.connectionId, version: agent.version,
+    changes: { addTools: ['docs_fetch'], refreshTools: true }, idempotencyKey: 'route-custom',
+  }));
+  assert.equal(listed.summary, 'Added docs_fetch to the tools the Agent may use.', JSON.stringify(listed));
+  assert.deepEqual(await docsGrant(), ['docs_search', 'docs_fetch']);
+  assert.equal(listings.length, 1, 'refreshTools listed the server');
+  assert.deepEqual(await stored(f, teamId), before, 'the managed connection is untouched');
+
+  const added = structured(await call('update_connection', {
+    agentId: AGENT, connectionId: ADS, version: await version(call),
+    changes: { addTools: [REPORT] }, idempotencyKey: 'route-managed',
+  }));
+  assert.equal(added.summary, `Ads Desk can now use ${REPORT} on Google Ads · Team.`);
+  const after = await stored(f, teamId);
+  assert.deepEqual(capabilitiesOf(after.ads), [...READS, 'ads.budgets.changes']);
+  assert.deepEqual(after.adsBinding.allowedCapabilities, [...READS, 'ads.budgets.changes']);
+  assert.deepEqual(await docsGrant(), ['docs_search', 'docs_fetch'], 'the MCP server is untouched');
+  assert.equal(listings.length, 1, 'a managed add lists no MCP server');
 });
 
 test('a reconnect between addTools\' read and its write wins, and nothing is half-written', async (t) => {
