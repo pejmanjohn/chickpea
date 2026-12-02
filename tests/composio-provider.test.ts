@@ -2243,7 +2243,7 @@ test('Google Ads budget changes read amount edits and reassignments oldest first
     currencyCode: 'USD',
     events: [CHANGE_EVENTS[0]],
     coverage: {
-      complete: false, window, examined: 1, leftOut: 0, lookbackLimited: false,
+      complete: false, window, examined: 1, leftOut: 0, unreadable: 0, lookbackLimited: false,
       recentMinutesMayBeMissing: false, next: 'v1|2026-11-20 09:15:00.000001|1763658900000001~0~0',
     },
   });
@@ -2255,7 +2255,7 @@ test('Google Ads budget changes read amount edits and reassignments oldest first
     currencyCode: 'USD',
     events: CHANGE_EVENTS.slice(1),
     coverage: {
-      complete: true, window, examined: 6, leftOut: 1, lookbackLimited: false,
+      complete: true, window, examined: 6, leftOut: 1, unreadable: 0, lookbackLimited: false,
       recentMinutesMayBeMissing: false, next: null,
     },
   });
@@ -2289,7 +2289,7 @@ test('Google Ads budget changes move an old start up to 28 days back and say the
     events: CHANGE_EVENTS,
     coverage: {
       complete: false, window: { startDate: '2026-11-03', endDate: '2026-12-01' },
-      examined: 7, leftOut: 1, lookbackLimited: true, recentMinutesMayBeMissing: true, next: null,
+      examined: 7, leftOut: 1, unreadable: 0, lookbackLimited: true, recentMinutesMayBeMissing: true, next: null,
     },
   });
 });
@@ -2351,7 +2351,7 @@ test('Google Ads budget changes never carry more than 50 changes of one instant 
   const first = await read({ ...window, limit: 100 });
   assert.deepEqual(first.events.map(({ eventId }) => eventId), ['1764000000000000~0~0']);
   assert.deepEqual(first.coverage, {
-    complete: false, window, examined: 1, leftOut: 0, lookbackLimited: false,
+    complete: false, window, examined: 1, leftOut: 0, unreadable: 0, lookbackLimited: false,
     recentMinutesMayBeMissing: false, next: 'v1|2026-11-26 10:05:03|',
   });
 
@@ -2411,8 +2411,8 @@ test('Google Ads budget changes count a change they cannot read and never call t
 
   assert.deepEqual(result.events, [CHANGE_EVENTS[3]]);
   assert.deepEqual(
-    [result.coverage.complete, result.coverage.examined, result.coverage.leftOut, result.coverage.next],
-    [false, 3, 2, null],
+    [result.coverage.complete, result.coverage.examined, result.coverage.leftOut, result.coverage.unreadable, result.coverage.next],
+    [false, 3, 2, 2, null],
   );
 });
 
@@ -2437,8 +2437,8 @@ test('Google Ads budget changes never call the window complete when a budget or 
     const result = await googleAdsChangeProvider(history).read(window);
     assert.deepEqual(result.events, [CHANGE_EVENTS[3]], label);
     assert.deepEqual(
-      [result.coverage.complete, result.coverage.examined, result.coverage.leftOut, result.coverage.next],
-      [false, 2, 1, null],
+      [result.coverage.complete, result.coverage.examined, result.coverage.leftOut, result.coverage.unreadable, result.coverage.next],
+      [false, 2, 1, 1, null],
       label,
     );
   }
@@ -2446,19 +2446,32 @@ test('Google Ads budget changes never call the window complete when a budget or 
   // A campaign change that moved no budget is left out too, and the window is still complete.
   const renamed = await googleAdsChangeProvider([CHANGE_HISTORY[3]!, CHANGE_HISTORY[6]!]).read(window);
   assert.deepEqual(renamed.events, [CHANGE_EVENTS[3]]);
-  assert.deepEqual([renamed.coverage.complete, renamed.coverage.leftOut], [true, 1]);
+  assert.deepEqual([renamed.coverage.complete, renamed.coverage.leftOut, renamed.coverage.unreadable], [true, 1, 0]);
 
-  // An unreadable change on a full page is still named in the cursor, so the next page drops it.
+  // An unreadable change on a full page is still named in the cursor, so the next page drops it, and
+  // the cursor's mark keeps every later page of the window incomplete.
   const paged = googleAdsChangeProvider([
+    CHANGE_HISTORY[0]!,
     withChange(budgetEdit, { changeResourceName: 'customers/1234567890/campaignBudgets/unknown' }),
     CHANGE_HISTORY[3]!,
   ]);
-  const first = await paged.read({ ...window, limit: 1 });
-  assert.deepEqual([first.events, first.coverage.complete, first.coverage.leftOut, first.coverage.next],
-    [[], false, 1, 'v1|2026-11-20 09:15:00.000001|1763658900000001~0~1']);
+  const first = await paged.read({ ...window, limit: 2 });
+  assert.deepEqual(
+    [first.events, first.coverage.complete, first.coverage.leftOut, first.coverage.unreadable, first.coverage.next],
+    [[CHANGE_EVENTS[0]], false, 1, 1, 'v1!|2026-11-20 09:15:00.000001|1763658900000001~0~0,1763658900000001~0~1'],
+  );
   const second = await paged.read({ ...window, after: first.coverage.next });
-  assert.deepEqual([second.events, second.coverage.examined, second.coverage.leftOut],
-    [[CHANGE_EVENTS[3]], 1, 0]);
+  assert.deepEqual(
+    [second.events, second.coverage.examined, second.coverage.leftOut, second.coverage.unreadable, second.coverage.complete],
+    [[CHANGE_EVENTS[3]], 1, 0, 0, false],
+  );
+  const unmarked = await paged.read({ ...window, after: first.coverage.next!.replace('v1!|', 'v1|') });
+  assert.deepEqual([unmarked.events, unmarked.coverage.complete], [[CHANGE_EVENTS[3]], true]);
+
+  // A full page after the mark passes it on.
+  const marked = await paged.read({ ...window, limit: 1, after: 'v1!|2026-11-20 09:15:00.000001|' });
+  assert.deepEqual([marked.events, marked.coverage.unreadable, marked.coverage.next],
+    [[CHANGE_EVENTS[0]], 0, 'v1!|2026-11-20 09:15:00.000001|1763658900000001~0~0']);
 });
 
 test('Google Ads budget changes refuse malformed cursors, closed windows, and other customers before dispatch', async (t) => {
@@ -2468,6 +2481,10 @@ test('Google Ads budget changes refuse malformed cursors, closed windows, and ot
   const ids = (count: number) => Array.from({ length: count }, (_, index) => `1764000000000000~0~${index}`).join(',');
   const refusals: Array<[Record<string, unknown>, RegExp]> = [
     [{ ...window, after: 'v2|2026-11-24 08:00:00|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: 'v1!!|2026-11-24 08:00:00|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: 'v1?|2026-11-24 08:00:00|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: '!v1|2026-11-24 08:00:00|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: 'v2!|2026-11-24 08:00:00|1764000000000000~0~0' }, /after is invalid/],
     [{ ...window, after: 'v1|2026-11-24T08:00:00|1764000000000000~0~0' }, /after is invalid/],
     [{ ...window, after: 'v1|2026-11-31 08:00:00|1764000000000000~0~0' }, /after is invalid/],
     [{ ...window, after: 'v1|2026-11-24 24:00:00|1764000000000000~0~0' }, /after is invalid/],

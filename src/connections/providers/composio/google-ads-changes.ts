@@ -38,7 +38,8 @@ interface GoogleAdsChangeWindow {
   endDate: string;
   limit: number;
   lookbackLimited: boolean;
-  after?: { time: string; ids: string[] };
+  /** `unreadableBefore`: an earlier page of this window left out a change it could not read. */
+  after?: { time: string; ids: string[]; unreadableBefore: boolean };
 }
 
 interface GoogleAdsExaminedChange {
@@ -78,15 +79,15 @@ function googleAdsChangeCursor(
   endDate: string,
 ): GoogleAdsChangeWindow['after'] {
   if (value === undefined) return undefined;
-  const match = typeof value === 'string' ? /^v1\|([^|]*)\|(.*)$/.exec(value) : null;
-  const date = match && GOOGLE_ADS_CHANGE_TIME.exec(match[1]!)?.[1];
-  const ids = match?.[2] ? match[2].split(',') : [];
+  const match = typeof value === 'string' ? /^v1(!?)\|([^|]*)\|(.*)$/.exec(value) : null;
+  const date = match && GOOGLE_ADS_CHANGE_TIME.exec(match[2]!)?.[1];
+  const ids = match?.[3] ? match[3].split(',') : [];
   if (!date || requiredGoogleAdsDate(date, 'after') < startDate || date > endDate ||
       ids.length > GOOGLE_ADS_CHANGE_CURSOR_IDS || new Set(ids).size !== ids.length ||
       !ids.every((id) => /^\d{1,20}~\d{1,10}~\d{1,10}$/.test(id))) {
     throw new Error('after is invalid');
   }
-  return { time: match[1]!, ids };
+  return { time: match[2]!, ids, unreadableBefore: match[1] === '!' };
 }
 
 function googleAdsBudgetChangesQuery(window: GoogleAdsChangeWindow): string {
@@ -114,7 +115,7 @@ function projectGoogleAdsBudgetChanges(
   }
   const seen = new Set(window.after?.ids);
   const examined: GoogleAdsExaminedChange[] = [];
-  let unreadable = 0;
+  let unreadableRows = 0;
   let customer: Record<string, unknown> | undefined;
   for (const row of rows) {
     customer ??= googleAdsRecord(row, 'customer');
@@ -123,7 +124,7 @@ function projectGoogleAdsBudgetChanges(
       .exec(googleAdsString(change, 'resourceName') ?? '')?.[1];
     const time = googleAdsString(change, 'changeDateTime');
     if (!id || !time || !GOOGLE_ADS_CHANGE_TIME.test(time)) {
-      unreadable += 1;
+      unreadableRows += 1;
       continue;
     }
     if (seen.has(id)) continue;
@@ -131,23 +132,25 @@ function projectGoogleAdsBudgetChanges(
     examined.push({ id, time, event: googleAdsBudgetChange(row, change, id, time) });
   }
   const full = rows.length >= window.limit;
-  const { page, next } = googleAdsChangePage(examined, window, full);
+  const { page, resume } = googleAdsChangePage(examined, window, full);
   const events = page.flatMap(({ event }) => typeof event === 'string' ? [] : [event]);
-  const readEvery = unreadable === 0 && examined.every(({ event }) => event !== 'unreadable');
+  const unreadable = unreadableRows + page.filter(({ event }) => event === 'unreadable').length;
+  const unreadableSoFar = unreadable > 0 || window.after?.unreadableBefore === true;
   return {
     customerTimeZone: googleAdsString(customer, 'timeZone') ?? null,
     currencyCode: googleAdsString(customer, 'currencyCode') ?? null,
     events,
     coverage: {
-      complete: !full && !window.lookbackLimited && readEvery,
+      complete: !full && !window.lookbackLimited && !unreadableSoFar,
       window: { startDate: window.startDate, endDate: window.endDate },
-      examined: page.length + unreadable,
-      leftOut: page.length - events.length + unreadable,
+      examined: page.length + unreadableRows,
+      leftOut: page.length - events.length + unreadableRows,
+      unreadable,
       lookbackLimited: window.lookbackLimited,
       // Google can take minutes to record a change. Before the answer names the account's time
       // zone, any date that is today somewhere (UTC-12 to UTC+14) may be its today.
       recentMinutesMayBeMissing: window.endDate >= utcDate(Date.now() - 12 * 3_600_000),
-      next,
+      next: resume ? `v1${unreadableSoFar ? '!' : ''}|${resume.time}|${resume.ids.join(',')}` : null,
     },
   };
 }
@@ -159,16 +162,16 @@ function googleAdsChangePage(
   examined: GoogleAdsExaminedChange[],
   window: GoogleAdsChangeWindow,
   full: boolean,
-): { page: GoogleAdsExaminedChange[]; next: string | null } {
+): { page: GoogleAdsExaminedChange[]; resume?: { time: string; ids: string[] } } {
   const last = examined.at(-1);
-  if (!full || !last) return { page: examined, next: null };
+  if (!full || !last) return { page: examined };
   const ids = [
     ...(window.after?.time === last.time ? window.after.ids : []),
     ...examined.filter(({ time }) => time === last.time).map(({ id }) => id),
   ];
-  if (ids.length <= GOOGLE_ADS_CHANGE_CURSOR_IDS) return { page: examined, next: `v1|${last.time}|${ids.join(',')}` };
+  if (ids.length <= GOOGLE_ADS_CHANGE_CURSOR_IDS) return { page: examined, resume: { time: last.time, ids } };
   const earlier = examined.filter(({ time }) => time !== last.time);
-  return earlier.length ? { page: earlier, next: `v1|${last.time}|` } : { page: examined, next: null };
+  return earlier.length ? { page: earlier, resume: { time: last.time, ids: [] } } : { page: examined };
 }
 
 function googleAdsBudgetChange(
