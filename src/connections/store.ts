@@ -1560,6 +1560,13 @@ export class ConnectionAccountService {
     if (!updatedBinding) {
       throw new ConnectionAccountRevisionConflictError(account.id, account.revision, updatedAccount.revision);
     }
+    console.info(JSON.stringify({
+      event: 'chickpea.managed_connection.capabilities_added',
+      connectionAccountId: account.id,
+      agentId: input.agentId,
+      actorMembershipId: input.principal.membershipId,
+      capabilities: added,
+    }));
     return added;
   }
 

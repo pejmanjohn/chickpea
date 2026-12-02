@@ -186,6 +186,18 @@ async function mountedTools(f: ManagementAdapterFixture, teamId: string, agentId
   return tools.map(({ name }) => name);
 }
 
+/** The store's capabilities_added lines from here on, as logged. */
+function addsLogged(t: TestContext): string[] {
+  const lines: string[] = [];
+  const info = console.info.bind(console);
+  t.mock.method(console, 'info', (...parts: unknown[]) => {
+    const line = parts.join(' ');
+    if (line.includes('capabilities_added')) lines.push(line);
+    else info(...parts);
+  });
+  return lines;
+}
+
 const WRITES_IN_ADMIN = 'Tools that change things are chosen on the Agent\'s page in Chickpea Admin: give the person links.admin from get_agent.';
 
 test('addTools grants a managed connection\'s opt-in report on its account and this Agent\'s binding only, and the next run mounts it', async (t) => {
@@ -196,6 +208,7 @@ test('addTools grants a managed connection\'s opt-in report on its account and t
   // The only read this Agent lacks is the opt-in report.
   assert.deepEqual((await adsRow(call)).availableTools, [{ name: REPORT }]);
 
+  const logged = addsLogged(t);
   const added = structured(await call('update_connection', {
     agentId: AGENT, connectionId: ADS, version: await version(call),
     changes: { addTools: [REPORT] }, idempotencyKey: 'add-report',
@@ -203,6 +216,15 @@ test('addTools grants a managed connection\'s opt-in report on its account and t
   assert.equal(added.status, 'done', JSON.stringify(added));
   assert.equal(added.summary, `Ads Desk can now use ${REPORT} on Google Ads · Team.`);
   assert.equal(added.agent.agentId, AGENT);
+  // One line for operators: who added what to which connection and Agent, and nothing from the provider.
+  assert.deepEqual(logged.map((line) => JSON.parse(line)), [{
+    event: 'chickpea.managed_connection.capabilities_added',
+    connectionAccountId: ADS,
+    agentId: AGENT,
+    actorMembershipId: f.owner.membership.id,
+    capabilities: ['ads.budgets.changes'],
+  }]);
+  assert.doesNotMatch(logged.join('\n'), /ca_ads|1234567890|customer_synthetic|secret_/);
 
   const after = await stored(f, teamId);
   assert.deepEqual(capabilitiesOf(after.ads), [...READS, 'ads.budgets.changes']);
@@ -231,6 +253,7 @@ test('addTools grants a managed connection\'s opt-in report on its account and t
   assert.equal(again.status, 'unchanged');
   assert.equal(again.summary, `Ads Desk already has ${REPORT} on Google Ads · Team, so nothing changed.`);
   assert.equal((await stored(f, teamId)).ads.revision, after.ads.revision);
+  assert.equal(logged.length, 1, 'a tool it already has logs nothing');
 });
 
 test('a sign-in issued for writing gets no write from addTools either, and still takes a read', async (t) => {
@@ -239,6 +262,7 @@ test('a sign-in issued for writing gets no write from addTools either, and still
   await resignIn(f, teamId, { signIn: { accessLane: 'write', signedBy: f.owner.membership.id } });
   assert.deepEqual((await adsRow(call)).availableTools, [{ name: REPORT }], 'only reads are offered');
   const before = await stored(f, teamId);
+  const logged = addsLogged(t);
 
   const refused = errorOf(await call('update_connection', {
     agentId: AGENT, connectionId: ADS, version: await version(call),
@@ -250,6 +274,7 @@ test('a sign-in issued for writing gets no write from addTools either, and still
   const after = await stored(f, teamId);
   assert.deepEqual(after.ads, before.ads);
   assert.deepEqual(after.adsBinding, before.adsBinding);
+  assert.deepEqual(logged, []);
 
   assert.equal(structured(await call('update_connection', {
     agentId: AGENT, connectionId: ADS, version: await version(call),
