@@ -1,8 +1,9 @@
 /**
  * Tools kept per MCP server; every write path shares this bound. Discovery
  * drops whatever a server lists past it, so it must cover documented vendor
- * servers. With the shared-prefix tools it must also stay under a provider's
- * per-request tool limit (OpenAI accepts at most 128 functions).
+ * servers. It is not a provider limit: on 2026-12-02, Anthropic Messages,
+ * OpenAI Responses (top-level and in `additional_tools`) and OpenRouter each
+ * accepted 512 functions in one request, the most the probe sent.
  */
 export const MAX_MCP_TOOLS = 64;
 
