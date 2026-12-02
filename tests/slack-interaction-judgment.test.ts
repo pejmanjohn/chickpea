@@ -510,7 +510,9 @@ test('Clef calls started before the fold are adopted for the same context: nothi
   };
   const early = startClefCalls(context, fake.env);
   assert.ok(early, 'a request with no shortcut starts its Clef calls');
+  const waitStart = Date.now();
   await new Promise((resolve) => setTimeout(resolve, 80));
+  const waitedMs = Date.now() - waitStart;
   assert.equal(fake.calls.length + fake.managementCalls.length, 2, 'both Clef calls went before the judgment');
   const recorded: SlackInteractionIntent[] = [];
   const metered: SlackInteractionClassification[] = [];
@@ -531,7 +533,8 @@ test('Clef calls started before the fold are adopted for the same context: nothi
   assert.equal(metered.length, 1, 'the classification is metered once');
   assert.equal(trace.recordedBy, 'clef');
   assert.equal(trace.rejudged, undefined);
-  assert.ok(trace.earlyMs !== undefined && trace.earlyMs >= 80, `earlyMs ${trace.earlyMs}`);
+  assert.ok(trace.earlyMs !== undefined && trace.earlyMs >= waitedMs, `earlyMs ${trace.earlyMs} counts at least the ${waitedMs} ms the test waited`);
+  assert.ok(waitedMs >= 50, `the wait was ~80 ms, measured ${waitedMs}`);
   assert.ok(trace.basisMs !== undefined && trace.clefMs !== undefined && trace.basisMs < trace.clefMs,
     `basisMs ${trace.basisMs} counts from the judgment; Clef took ${trace.clefMs} ms`);
 });

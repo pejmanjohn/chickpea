@@ -25,6 +25,7 @@ import {
   type ChangeResult,
 } from './changes.ts';
 import { fail } from './conventions.ts';
+import { addManagedTools } from './managed-add-tools.ts';
 import { agentVersion, catalogConnection, connectionRows, forManagedAgent, isSetupStatus, requireAgent, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
 import type { McpSurface } from './surface.ts';
@@ -873,6 +874,12 @@ export async function updateConnection(
   surface: McpSurface = 'next',
 ): Promise<ChangeResult> {
   const context = await deps.context();
+  // addTools on an API or MCP connection is applied below; on any other, it adds a managed service's catalog reads.
+  if (input.changes.addTools) {
+    const read = await readAgent(deps, context, input.agentId);
+    const lane = [...read.agent.apiConnections, ...read.agent.mcpServers].some(({ id }) => id === input.connectionId);
+    if (!lane) return addManagedTools(deps, context, read, input);
+  }
   const saved = await applyChange(deps, context, {
     tool: 'update_connection',
     args: input,
