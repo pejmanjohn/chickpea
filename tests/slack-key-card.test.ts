@@ -2,13 +2,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { checkSlackBlocks } from '../src/slack/ui/block-kit-limits.ts';
+import { composeBasicCredential } from '../src/connections/key-sending.ts';
 import {
   KEY_CHECK_STALE_MS,
   KEY_FIELD_ACTION_ID,
+  KEY_PASSWORD_ACTION_ID,
+  KEY_USERNAME_ACTION_ID,
   keyCardTransition,
   keyInvalidNotice,
   keyFieldBlockId,
   keyModalView,
+  keyPasswordBlockId,
   keyRowAvailability,
   keyRowTransition,
   parseKeyFormMetadata,
@@ -295,4 +299,74 @@ test('a submission keeps the key only when it is one clean value for a live row'
   assert.equal(long.ok ? undefined : keyInvalidNotice(long.problem),
     'That key wasn\'t saved. This key is too long for Slack. Ask Ops &lt;!channel&gt; for a setup link instead.',
     'a form already closed gets the field\'s words privately, escaped for Slack');
+});
+
+const BASIC: KeySetupFacts = {
+  ...LIVE,
+  target: {
+    ...LIVE.target!,
+    valuePrefix: 'Basic ',
+    destinations: ['https://acme.atlassian.net/rest/api/3'],
+    basic: [{ id: 'username', label: 'Username' }, { id: 'password', label: 'Password or token', optional: true }],
+  },
+};
+
+function basicSubmission(username: string, password: string | undefined) {
+  return {
+    workspaceId: 'T1',
+    userId: 'U1',
+    privateMetadata: `${CARD_ID}|setup_one|${BINDING}`,
+    state: {
+      [keyFieldBlockId(CARD_ID)]: { [KEY_USERNAME_ACTION_ID]: { type: 'plain_text_input', value: username } },
+      // Slack leaves an optional field nobody typed in as null.
+      [keyPasswordBlockId(CARD_ID)]: { [KEY_PASSWORD_ACTION_ID]: { type: 'plain_text_input', value: password ?? null } },
+    },
+  };
+}
+
+// Defect caught: a Basic connection's form with one key field, so the person base64-encodes user:pass by hand.
+test('a connection that sends HTTP Basic gets a username and an optional password field, within Slack\'s limits', () => {
+  const record = card([row({ label: 'Jira' })]);
+  const view = keyModalView({ card: record, row: record.spec.rows[0]!, target: BASIC.target! });
+  assert.ok(checkSlackBlocks(view.blocks as Array<Record<string, unknown>>, { text: 'form' }).ok);
+  const inputs = (view.blocks as Array<Record<string, any>>).filter(({ type }) => type === 'input');
+  assert.deepEqual(inputs.map(({ block_id, label, optional, element }) => [block_id, label.text, optional ?? false, element.action_id]), [
+    [keyFieldBlockId(CARD_ID), 'Username', false, KEY_USERNAME_ACTION_ID],
+    [keyPasswordBlockId(CARD_ID), 'Password or token', true, KEY_PASSWORD_ACTION_ID],
+  ]);
+  const text = JSON.stringify(view);
+  for (const expected of ['"Add credentials"', '"Save"', 'If the service takes only a key, paste it here and leave the password empty.', 'Sent only to `https://acme.atlassian.net/rest/api/3`']) {
+    assert.ok(text.includes(expected), expected);
+  }
+  const replacing = keyModalView({ card: record, row: row({ replaces: true }), target: BASIC.target! });
+  assert.match(JSON.stringify(replacing), /"Replace credentials"/);
+});
+
+test('a Basic submission keeps the two values for the save to compose, and names the field a problem is in', () => {
+  const record = card([row()]);
+  const read = (username: string, password?: string) =>
+    readKeySubmission({ submission: basicSubmission(username, password), card: record, facts: BASIC, now: NOW });
+  const ok = read('  ana@example.com ', ' tickets-token-0123 ');
+  assert.ok(ok.ok);
+  assert.deepEqual(ok.key, { username: 'ana@example.com', password: 'tickets-token-0123' });
+  assert.deepEqual((read('tk_0123456789') as { key?: unknown }).key, { username: 'tk_0123456789', password: '' },
+    'a key as the username leaves the password empty');
+  const errors = (reading: ReturnType<typeof read>) => (reading.ok ? {} : reading.responseAction.errors) as Record<string, string>;
+  assert.deepEqual(errors(read('', 'token')), { [keyFieldBlockId(CARD_ID)]: 'Enter the username.' });
+  assert.match(errors(read('ana@example.com:token'))[keyFieldBlockId(CARD_ID)]!, /can't contain a colon/);
+  assert.match(errors(read(composeBasicCredential({ username: 'ana@example.com', password: 'token' })))[keyFieldBlockId(CARD_ID)]!,
+    /already encoded together/);
+  assert.deepEqual(Object.keys(errors(read('ana@example.com', 'to\nken'))), [keyPasswordBlockId(CARD_ID)]);
+  assert.deepEqual(Object.keys(errors(read('ana@example.com', 'p'.repeat(3_001)))), [keyPasswordBlockId(CARD_ID)],
+    'a password too long for Slack is named on its own field');
+
+  // Defect caught: a form opened for one key read as Basic's username, or Basic's username saved as the one key,
+  // after the connection changed between the two while the form was open (the binding holds across that change).
+  const changed = /^This connection changed after this form opened\. Close this window and open the form again\.$/;
+  const oneKey = readKeySubmission({ submission: submission('tk_0123456789'), card: record, facts: BASIC, now: NOW });
+  assert.equal(oneKey.ok ? undefined : oneKey.refusal, 'invalid');
+  assert.match(errors(oneKey)[keyFieldBlockId(CARD_ID)]!, changed);
+  const pair = readKeySubmission({ submission: basicSubmission('ana@example.com', 'tickets-token-0123'), card: record, facts: LIVE, now: NOW });
+  assert.equal(pair.ok ? undefined : pair.refusal, 'invalid');
+  assert.match(errors(pair)[keyFieldBlockId(CARD_ID)]!, changed);
 });

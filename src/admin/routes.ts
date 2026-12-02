@@ -9664,12 +9664,16 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   });
 
   app.put('/admin/api/agents/:agentId/connections/:connectionAccountId/credential', async (c) => {
-    const parsed = v.safeParse(v.object({
+    const parsed = v.safeParse(v.pipe(v.object({
       expectedRevision: v.pipe(v.number(), v.integer(), v.minValue(1)),
-      credential: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(32_768)),
+      credential: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(32_768))),
+      // HTTP Basic's two fields, which Chickpea composes into the one key; a key taken as the username has no password.
+      username: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(8_192))),
+      password: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(8_192))),
       // The read endpoint to check an API key at, when the stored check can't tell.
       checkPath: v.optional(checkPathSchema),
-    }), await readJson(c.req));
+    }), v.check((input) => (input.credential === undefined) !== (input.username === undefined) &&
+      (input.password === undefined || input.username !== undefined), 'a credential, or a username and password')), await readJson(c.req));
     if (!parsed.success) return invalidRequest(c);
     try {
       const agentId = c.req.param('agentId');
@@ -9683,6 +9687,20 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (account.revision !== parsed.output.expectedRevision) {
         throw new ConnectionAccountRevisionConflictError(account.id, parsed.output.expectedRevision, account.revision);
       }
+      let credential = parsed.output.credential;
+      if (parsed.output.username !== undefined) {
+        // Only a connection that sends HTTP Basic takes them; nothing is sent for a problem the form can fix.
+        const { basicFieldsProblem, composeBasicCredential, keySendingOf } = await import('../connections/key-sending.ts');
+        const { policy } = account;
+        if (policy.kind === 'managed' || keySendingOf(policy).kind !== 'basic') {
+          return invalidRequest(c, 'This connection takes one key, not a username and password.');
+        }
+        const basic = { username: parsed.output.username, password: parsed.output.password ?? '' };
+        const problem = basicFieldsProblem(basic);
+        if (problem) return invalidRequest(c, problem.message);
+        credential = composeBasicCredential(basic);
+      }
+      if (credential === undefined || credential.length > 32_768) return invalidRequest(c);
       const telemetry = productTelemetry(c);
       const form = {
         stores: {
@@ -9693,7 +9711,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         },
         account,
         binding,
-        credential: parsed.output.credential,
+        credential,
         ...(parsed.output.checkPath === undefined ? {} : { checkPath: parsed.output.checkPath }),
         ...(options.connectionCheck ? { connectionCheck: options.connectionCheck } : {}),
         discoverMcp,

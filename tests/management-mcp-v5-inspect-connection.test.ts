@@ -143,6 +143,29 @@ test('an OpenAPI digest over MCP: its suggestion and check path go straight into
   assert.equal(looks(), 1, 'an API connection takes no second look');
 });
 
+// U6b-2. Defect caught: a Basic API suggested with a header the coding agent restates, or a Slack suggestion its door can't take.
+test('an API that takes HTTP Basic is suggested with keyFormat basic here, and with its header and prefix on Slack', async (t) => {
+  const { f, call, version } = await harness(t, 'basic');
+  const found = (await call('inspect_connection', { url: `${ORIGIN}/docs/openapi-basic.json` })).structuredContent!;
+  assert.deepEqual(found.suggested, {
+    custom: { kind: 'api', name: 'Gauntlet Basic API', hosts: [HOST], pathPrefixes: ['/rest/basic/v1'], methods: ['GET', 'HEAD'], keyFormat: 'basic' },
+    checkPath: '/rest/basic/v1/me',
+  });
+  const made = await call('connect_service', { agentId: AGENT_ID, version: await version(), idempotencyKey: 'basic', ...found.suggested });
+  assert.equal(made.structuredContent?.status, 'needs_setup', JSON.stringify(made));
+  const custom = (await call('get_agent', { agentId: AGENT_ID })).structuredContent!.connections[0].custom;
+  assert.deepEqual([custom.headerName, custom.headerValuePrefix, custom.keyFormat], ['Authorization', 'Basic ', 'basic']);
+
+  const response = await invokeWorkspaceManagementTool({
+    service: f.service,
+    resolveContext: async () => ownerSlackDmContext(f),
+  }, 'inspect_connection', { url: `${ORIGIN}/rest/basic/v1/me` });
+  assert.equal(response.ok, true, JSON.stringify(response));
+  assert.deepEqual((response as { result: Record<string, any> }).result.suggested.custom, {
+    kind: 'api', name: HOST, hosts: [HOST], headerName: 'Authorization', headerValuePrefix: 'Basic ',
+  });
+});
+
 test('a URL with a secret is refused unsent, and takes no look', async (t) => {
   const { call, sent, looks } = await harness(t, 'secret');
   const result = await call('inspect_connection', { url: `${ORIGIN}/mcp/url-secret/${GAUNTLET.urlSecret}` });
