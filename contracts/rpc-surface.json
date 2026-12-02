@@ -22245,6 +22245,9 @@
           "array": "string"
         },
         "partial?": "true",
+        "previewGaps?": {
+          "array": "string"
+        },
         "previewRan?": {
           "object": {
             "agentVersion": "string",
@@ -22319,6 +22322,9 @@
                   "array": "string"
                 },
                 "partial?": "true",
+                "previewGaps?": {
+                  "array": "string"
+                },
                 "previewRan?": {
                   "object": {
                     "agentVersion": "string",

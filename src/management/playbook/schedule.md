@@ -30,7 +30,7 @@ Show the schedule in one short block before saving: the Agent, where it posts, t
 
 <!-- include: schedule -->
 
-When it's saved, tell the person when it will next run (`list_schedules` shows `nextRun`) and that the Agent will post there then. Before its first real run, offer to preview it: `preview_schedule` with its `scheduleId` runs it once now, as the real run would, and shows the person privately the post it would make, or why it would post nothing, with what it couldn't read in `gaps`. It posts nothing, and it uses the workspace's usage like a practice run. Only the person the schedule runs as can preview it. While its `status` is `running`, call it again with the same `scheduleId` and `idempotencyKey`. After a real run, `list_schedule_runs` with its `scheduleId` shows what the run posted and the post's Slack link.
+When it's saved, tell the person when it will next run (`list_schedules` shows `nextRun`) and that the Agent will post there then. Before its first real run, offer to preview it: `preview_schedule` with its `scheduleId` runs it once now and shows the person privately what a run now would post, or why it would post nothing, with what it couldn't read in `gaps`. A preview posts nothing, and it uses the workspace's usage like a practice run. Only the person the schedule runs as can preview it. While its `status` is `running`, call it again with the same `scheduleId` and `idempotencyKey`. Once today's post exists, a run now replies under it. A scheduled run on a later day, or at a later time today, posts at the top level. After a real run, `list_schedule_runs` with its `scheduleId` shows what the run posted and the post's Slack link.
 
 <!-- include: channels -->
 

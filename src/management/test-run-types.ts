@@ -102,6 +102,8 @@ export interface TestRunResult {
   routineResult?: { outcome: 'succeeded' | 'no_op'; message: string; changeKey?: string | undefined };
   /** What a schedule preview ran, in the schedule's place: `ran` names a direct message only. */
   previewRan?: Omit<PracticeRan, 'place'> & { place: 'channel' | 'dm' };
+  /** What a schedule preview read that its real run may be refused, known at admission. */
+  previewGaps?: string[];
 }
 
 export interface TestRunRow {
@@ -157,7 +159,7 @@ export interface TestRunAdmissionRequest extends PracticeAsk {
   /** The compiled plan's digest without what each compile makes anew. */
   planDigest: string;
   /** What admission knows of the run, kept beside its outcome. */
-  admitted: Pick<TestRunResult, 'ran' | 'partial' | 'off' | 'leftOut' | 'available' | 'fixes' | 'previewRan'>;
+  admitted: Pick<TestRunResult, 'ran' | 'partial' | 'off' | 'leftOut' | 'available' | 'fixes' | 'previewRan' | 'previewGaps'>;
 }
 
 /** An earlier answered turn of a practice conversation, as the store quotes it to the next. */

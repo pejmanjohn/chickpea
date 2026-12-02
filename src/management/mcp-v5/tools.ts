@@ -318,7 +318,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   preview_schedule: tool({
     title: 'Preview a schedule',
-    description: 'Run one saved schedule once now as its real run would (its task, place, time zone and posting rule), but post nothing, change nothing and make only read requests. Returns the post it would make or why not, its report date and change key, the tools it used, and gaps in what it could read. Only the person it runs as can preview it. Charged like a practice run.',
+    description: 'Run one saved schedule now, as a run started now would (its task, place, time zone and posting rule), but post nothing, change nothing and make only read requests. Returns the post it would make or why not, its report date and change key, the tools it used, and gaps in what it could read. Only the person it runs as can preview it. Charged like a practice run.',
     input: schedulePreview.previewScheduleInput,
     output: schedulePreview.previewScheduleOutput,
     // As practice_agent's: a GET can act on some services, and a read mark binds to a tool's name.

@@ -17,14 +17,16 @@ export const previewScheduleInput = z.strictObject({
 
 export const previewScheduleOutput = z.strictObject({
   status: z.enum(['running', 'done', 'failed'])
-    .describe('running: not finished yet; call preview_schedule again with the same scheduleId and idempotencyKey. done: verdict says what its real run would do. failed: see problem.'),
+    .describe('running: not finished yet; call preview_schedule again with the same scheduleId and idempotencyKey. done: verdict says what a run started now would do. failed: see problem.'),
   scheduleId: z.string(),
   idempotencyKey: z.string().describe('Send it with the same scheduleId to read this preview again.'),
   runToken: z.string().describe('get_practice_run with this runToken and step reads more of one step\'s raw result.'),
   reportDate: z.string().describe('The date its post would report on: the day it ran, YYYY-MM-DD in the schedule\'s time zone.'),
   verdict: z.enum(['would_post', 'would_reply_in_thread', 'would_post_nothing']).optional()
-    .describe('Once done with a result. would_post: a new post, or one in the schedule\'s own thread. would_reply_in_thread: ' +
-      'a reply in the thread of that report date\'s post, replyTo. would_post_nothing: see why.'),
+    .describe('Once done with a result: what a run started now would do with it. A scheduled run on a later day, or at a later ' +
+      'time today, posts at the top level, or in the schedule\'s own thread, never under an earlier post. would_post: a new post, ' +
+      'or one in the schedule\'s own thread. would_reply_in_thread: a reply in the thread of that report date\'s post, replyTo. ' +
+      'would_post_nothing: see why.'),
   why: listScheduleRunsOutput.shape.runs.element.shape.why
     .describe('With would_post_nothing. no_op: the Agent found nothing to post. unchanged: the result matched the last post, ' +
       'and the schedule posts only when it changes. same_as_todays_post: the result matched that report date\'s latest post.'),
@@ -43,7 +45,8 @@ export const previewScheduleOutput = z.strictObject({
     outcome: practiceStep.outcome,
   })).describe('Its tool calls, in order, at most 25.'),
   gaps: z.array(z.string())
-    .describe('In plain words: each read that failed or was refused, what its real run can do that a preview cannot, and each connection left out.'),
+    .describe('In plain words: whether the schedule is off or paused, each read that failed or was refused, what its real run ' +
+      'can do that a preview cannot, what it read that its real run may be refused, and each connection left out.'),
   ran: z.strictObject({
     agentVersion: practiceRan.agentVersion,
     model: practiceRan.model,

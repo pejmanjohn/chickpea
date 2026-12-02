@@ -16,6 +16,8 @@ import {
   type SchedulePreviewSeams,
 } from '../src/management/mcp-v5/schedule-preview.ts';
 import { previewScheduleOutput } from '../src/management/mcp-v5/schedule-preview-schemas.ts';
+import { FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
+import { PLAYBOOK_NEXT } from '../src/management/playbook/index.ts';
 import { liveRunHistorySources } from '../src/management/run-history-live.ts';
 import type { WorkspaceManagementService } from '../src/management/service.ts';
 import type { TestRunResult } from '../src/management/test-run-types.ts';
@@ -40,6 +42,8 @@ const HOUR = 60 * MINUTE;
 /** 19:30 on 2027-01-15 in Los Angeles, already 2027-01-16 in UTC. */
 const EVENING = MIDNIGHT + 19.5 * HOUR;
 const CHANNEL = 'C_BRIEFS';
+/** A private Channel the Owner's schedules may post in, which the member is not in. */
+const PRIVATE_CHANNEL = 'C_LEADS';
 const AGENT = 'agent_research';
 const MODEL = 'local-stub/research';
 const TASK = 'Summarize yesterday\'s spend for account 1234567890.';
@@ -73,8 +77,10 @@ const THREAD_RECORD = {
  * Slack as a schedule's run reads it: the Channel, who is in it, its recent
  * messages and their authors. Every call is recorded; a method it doesn't
  * serve is refused, as Slack refuses an unknown one, and a post lands.
+ * `channel.shared` makes the Channel a Slack Connect one, and
+ * `channel.membersError` refuses its member list with that error.
  */
-function fakeSlack(members: () => readonly string[]) {
+function fakeSlack(members: () => readonly string[], channel: { shared?: boolean; membersError?: string }) {
   const calls: string[] = [];
   const posts: Array<{ channel: string; ts: string; thread_ts?: string }> = [];
   const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
@@ -88,9 +94,10 @@ function fakeSlack(members: () => readonly string[]) {
         case 'conversations.info':
           return json({ ok: true, channel: {
             id: args.channel, name: 'briefs', is_private: false, is_archived: false, is_frozen: false, is_member: true,
-            is_im: false, is_mpim: false, is_shared: false, is_ext_shared: false, is_org_shared: false,
+            is_im: false, is_mpim: false, is_shared: channel.shared === true, is_ext_shared: channel.shared === true, is_org_shared: false,
           } });
         case 'conversations.members':
+          if (channel.membersError) return json({ ok: false, error: channel.membersError });
           return json({ ok: true, members: members(), response_metadata: { next_cursor: '' } });
         case 'conversations.history':
           return json({ ok: true, has_more: false, messages: [{ type: 'message', ts: '1800060000.000100', user: 'U_TEAMMATE', text: HISTORY_TEXT }] });
@@ -121,7 +128,10 @@ async function harness(t: TestContext, suffix: string) {
     memory,
     modelReadiness: async () => async () => undefined,
     // Its Agent answers in a public Channel both people are in, so either may also DM it.
-    slackFacts: slackFacts({ [CHANNEL]: { name: 'briefs', private: false, member: true, archived: false } }, {
+    slackFacts: slackFacts({
+      [CHANNEL]: { name: 'briefs', private: false, member: true, archived: false },
+      [PRIVATE_CHANNEL]: { name: 'leads', private: true, member: true, archived: false },
+    }, {
       [MEMBER_SLACK_USER]: [CHANNEL],
     }),
     // The fixture's service compiles plans for an unscoped instance, as a single installation's store would run them.
@@ -146,7 +156,8 @@ async function harness(t: TestContext, suffix: string) {
   await grant(f, AGENT, CHANNEL);
   await memory.putAgentMemory({ agentId: AGENT, body: MEMORY, expectedRevision: 0 });
   const members = new Set([f.owner.user.slackUserId, 'UCHICKPEA1']);
-  const slack = fakeSlack(() => [...members]);
+  const channel: { shared?: boolean; membersError?: string } = {};
+  const slack = fakeSlack(() => [...members], channel);
   const seams: SchedulePreviewSeams = {
     access: {
       authority: (routine) => resolveRoutineAgentAuthority(routine, undefined, { config: f.config, identity: f.identity, settings }),
@@ -173,6 +184,7 @@ async function harness(t: TestContext, suffix: string) {
     f,
     slack,
     members,
+    channel,
     memory,
     instances,
     clock,
@@ -181,12 +193,16 @@ async function harness(t: TestContext, suffix: string) {
       previewScheduleOutput.parse(await previewSchedule(deps(f.owner), { scheduleId, ...(idempotencyKey ? { idempotencyKey } : {}) }, timing, seams)),
     owner: mcpCaller(f.service, f.owner, 'owner', suffix),
     member: mcpCaller(f.service, f.member, 'member', suffix),
-    /** A daily 9 AM brief in the Channel, running as the Owner. */
-    async schedule(outputPolicy: 'post' | 'post_on_change' = 'post', requiredConnectionAccountIds: string[] = []): Promise<RoutineDefinition> {
+    /** A daily 9 AM brief in `channelId`, running as the Owner. */
+    async schedule(
+      outputPolicy: 'post' | 'post_on_change' = 'post',
+      requiredConnectionAccountIds: string[] = [],
+      channelId = CHANNEL,
+    ): Promise<RoutineDefinition> {
       const routine = await f.routines.save({
-        actorId: f.owner.user.id, actorClass: 'member', workspaceId: f.workspaceId, channelId: CHANNEL,
+        actorId: f.owner.user.id, actorClass: 'member', workspaceId: f.workspaceId, channelId,
         draft: {
-          action: 'create', routineId: `routine_brief_${outputPolicy}`,
+          action: 'create', routineId: `routine_brief_${outputPolicy}${channelId === CHANNEL ? '' : `_${channelId}`}`,
           definition: {
             name: 'Daily brief', description: '', taskText: TASK,
             triggerKind: 'schedule', scheduleInput: 'Every day at 9am',
@@ -196,10 +212,10 @@ async function harness(t: TestContext, suffix: string) {
           nextRunAt: MIDNIGHT + 33 * HOUR, projectedDailyStarts: 1,
           reservations: [{ windowStart: MIDNIGHT + 33 * HOUR, count: 1 }],
         },
-        idempotencyKey: `create:brief:${outputPolicy}`,
+        idempotencyKey: `create:brief:${outputPolicy}:${channelId}`,
       });
       await f.config.putAgentScheduleReference({
-        scheduleId: routine.id, agentId: AGENT, workspaceId: f.workspaceId, channelId: CHANNEL,
+        scheduleId: routine.id, agentId: AGENT, workspaceId: f.workspaceId, channelId,
         createdByMembershipId: f.owner.membership.id, runsAsMembershipId: f.owner.membership.id,
         authorityReceiptId: `receipt_${routine.id}`, requiredConnectionAccountIds, state: 'active',
         boundRoutineVersion: routine.version,
@@ -416,13 +432,19 @@ test('a preview mounts only the schedule\'s own connections, narrowed to their r
   assert.ok(preview.gaps.includes('Not in a preview: Docs MCP: delete_page (not marked as a read).'), JSON.stringify(preview.gaps));
 });
 
-// Defect caught: a preview run as someone the schedule doesn't run as, or another person's schedule told apart from an unknown one.
+// Defect caught: a preview run as someone the schedule doesn't run as, another person's schedule told apart from an unknown one,
+// or the person it runs as named to a caller list_schedules names no one to.
 test('only the person a schedule runs as previews it; another person\'s DM schedule is not_found', async (t) => {
   const h = await harness(t, 'preview-who');
-  const routine = await h.schedule();
+  await grant(h.f, AGENT, PRIVATE_CHANNEL);
+  const routine = await h.schedule('post', [], PRIVATE_CHANNEL);
+  // The member may change its Agent, so sees this schedule, but not in its Channel, so not its content or whom it runs as.
+  const listed = (await h.member('list_schedules', {})).structuredContent?.schedules
+    .find((row: { scheduleId: string }) => row.scheduleId === routine.id);
+  assert.deepEqual([listed?.name, listed?.task, listed?.runsAs], [undefined, undefined, { you: false }]);
   const refused = errorOf(await h.member('preview_schedule', { scheduleId: routine.id }), 'not_allowed');
   assert.deepEqual([refused.message, refused.nextStep],
-    ['This schedule runs as Owner, so only Owner can preview it.', 'Tell the person. They can ask Owner to preview it.']);
+    ['Only the person this schedule runs as can preview it.', 'Tell the person. They can ask the person it runs as to preview it.']);
 
   const saved = await h.member('save_schedule', {
     agentId: AGENT, dm: 'me', name: 'Morning check', task: 'Summarize what changed overnight.',
@@ -478,4 +500,119 @@ test('after a take-over, the person it now runs as previews it and its creator i
   assert.deepEqual([preview.status, preview.verdict], ['done', 'would_post']);
   const data = parseTestTurnInitialData(h.instances.dispatched[0]!.initialData);
   assert.deepEqual([data.runtimePlan.actorMembershipId, data.slack?.userId], [h.f.owner.membership.id, h.f.owner.user.slackUserId]);
+});
+
+// Defect caught: a shared Channel's preview reads other Channels its real run is refused, and says nothing of it.
+test('a shared Channel\'s preview says its real run reads only that Channel in Slack, and a poll by its key says it too', async (t) => {
+  const h = await harness(t, 'preview-shared');
+  const routine = await h.schedule();
+  h.channel.shared = true;
+  h.settles({ outcome: 'succeeded', message: POST });
+  const preview = await h.preview(routine.id, 'key_shared');
+  assert.deepEqual([preview.status, preview.verdict], ['done', 'would_post']);
+  assert.ok(preview.gaps.includes('Its Channel is shared with another organization, so in Slack its real run reads only that ' +
+    'Channel and its canvas. Reads here of other Channels, their canvases or people\'s profiles may be refused when it runs.'),
+  JSON.stringify(preview.gaps));
+  h.channel.shared = false;
+  assert.deepEqual((await h.preview(routine.id, 'key_shared')).gaps, preview.gaps);
+});
+
+// Defect caught: a verdict read as what the next scheduled run would do, which never replies under an earlier post.
+test('the tool, its verdict and the guide say the verdict is what a run now would do', async (t) => {
+  const LATER = /A scheduled run on a later day, or at a later time today, posts at the top level/;
+  const verdict = previewScheduleOutput.shape.verdict.description ?? '';
+  assert.match(verdict, /^Once done with a result: what a run started now would do with it\. /);
+  assert.match(verdict, LATER);
+  assert.match(previewScheduleOutput.shape.status.description ?? '', /done: verdict says what a run started now would do/);
+  const { description } = FIVE_ZERO_TOOLS.preview_schedule;
+  assert.match(description, /as a run started now would/);
+  assert.doesNotMatch(description, /real run/);
+  assert.match(PLAYBOOK_NEXT.sections.schedule, /`preview_schedule` with its `scheduleId` runs it once now and shows the person privately what a run now would post/);
+  assert.match(PLAYBOOK_NEXT.sections.schedule, LATER);
+
+  const h = await harness(t, 'preview-run-now');
+  const daily = await h.schedule();
+  await h.posted(daily, MIDNIGHT + 9 * HOUR, 'spend-100');
+  h.settles({ outcome: 'succeeded', message: POST, changeKey: 'spend-200' });
+  const reply = await h.preview(daily.id, 'key_run_now');
+  assert.equal(reply.verdict, 'would_reply_in_thread');
+  assert.match(reply.nextStep, /The verdict is what a run now would do\. A scheduled run on a later day, or at a later time today, posts at the top level, and its result can differ\./);
+});
+
+// Defect caught: a deleted schedule refused as one that can't run, or an off or paused one previewed as if it would run.
+test('a deleted schedule is not_found; an off or paused one previews, with a gap saying it won\'t run', async (t) => {
+  const h = await harness(t, 'preview-state');
+  const routine = await h.schedule();
+  const version = async () => (await h.owner('list_schedules', {})).structuredContent?.schedules
+    .find((row: { scheduleId: string }) => row.scheduleId === routine.id)?.version;
+  h.settles({ outcome: 'succeeded', message: POST });
+  const paused = await h.owner('pause_schedule', { scheduleId: routine.id, version: await version(), idempotencyKey: 'pause' });
+  assert.notEqual(paused.isError, true, JSON.stringify(paused));
+  const whilePaused = await h.preview(routine.id, 'key_paused');
+  assert.deepEqual([whilePaused.verdict, whilePaused.gaps[0]], ['would_post', 'This schedule is paused, so it won\'t run until it\'s turned back on.']);
+
+  const resumed = await h.owner('resume_schedule', { scheduleId: routine.id, version: await version(), idempotencyKey: 'resume' });
+  assert.notEqual(resumed.isError, true, JSON.stringify(resumed));
+  const off = await h.owner('pause_schedule', { scheduleId: routine.id, version: await version(), turnOff: true, idempotencyKey: 'off' });
+  assert.notEqual(off.isError, true, JSON.stringify(off));
+  const whileOff = await h.preview(routine.id, 'key_off');
+  assert.deepEqual([whileOff.verdict, whileOff.gaps[0]], ['would_post', 'This schedule is off, so it won\'t run until it\'s turned back on.']);
+
+  const proposed = await h.owner('delete_schedule', { scheduleId: routine.id, version: await version(), idempotencyKey: 'delete' });
+  assert.equal(proposed.structuredContent?.status, 'needs_confirmation', JSON.stringify(proposed));
+  const deleted = await h.owner('confirm_change', { confirmToken: proposed.structuredContent?.confirmation.confirmToken });
+  assert.notEqual(deleted.isError, true, JSON.stringify(deleted));
+  assert.notEqual((await h.f.routines.getRoutine(routine.id))?.deletedAt, null);
+  const dispatched = h.instances.dispatched.length;
+  assert.deepEqual(errorOf(await h.owner('preview_schedule', { scheduleId: routine.id }), 'not_found'),
+    errorOf(await h.owner('preview_schedule', { scheduleId: 'routine_missing' }), 'not_found'));
+  assert.equal(h.instances.dispatched.length, dispatched, 'nothing ran');
+});
+
+// Defect caught: a preview's practice conversation offered a follow-up, which quotes a preview with no answer.
+test('a preview\'s practice conversation ends at its one turn', async (t) => {
+  const h = await harness(t, 'preview-one-turn');
+  const routine = await h.schedule();
+  h.settles({ outcome: 'succeeded', message: POST });
+  const preview = await h.preview(routine.id, 'key_one_turn');
+  assert.equal(preview.status, 'done');
+
+  const run = await h.owner('get_practice_run', { runToken: preview.runToken });
+  assert.notEqual(run.isError, true, JSON.stringify(run));
+  const answer = run.structuredContent!;
+  assert.deepEqual([answer.status, answer.practiceId, answer.turn], ['answered', undefined, undefined]);
+  assert.doesNotMatch(answer.nextStep, /practiceId|follow-up in this conversation/);
+  assert.match(answer.nextStep, /a schedule's preview, so it takes no follow-up/);
+  const step = (await h.owner('get_practice_run', { runToken: preview.runToken, step: 1 })).structuredContent!;
+  assert.deepEqual([step.stepResult?.step, step.practiceId, step.turn], [1, undefined, undefined]);
+  assert.deepEqual((await h.owner('list_practice_runs', { agentId: AGENT })).structuredContent?.runs, [], 'not listed as a conversation');
+
+  // Its conversation, by the id the store keeps, takes no follow-up.
+  const store = (await h.f.service.testRunStore({
+    userId: h.f.owner.user.id, membershipId: h.f.owner.membership.id, organizationId: h.f.owner.membership.organizationId,
+    origin: { kind: 'mcp', clientId: 'client_preview-one-turn' },
+  }))!;
+  const kept = await store.observe({
+    organizationId: h.f.owner.membership.organizationId, actorMembershipId: h.f.owner.membership.id, runToken: preview.runToken,
+  });
+  assert.ok(kept?.practiceId);
+  const followUp = errorOf(await h.owner('practice_agent', { agentId: AGENT, question: 'Anything else?', practiceId: kept.practiceId }), 'not_found');
+  assert.deepEqual([followUp.message, followUp.nextStep], [
+    'That practiceId is a schedule\'s preview, which takes no follow-up.',
+    'To preview the schedule again, call preview_schedule with its scheduleId. To ask the Agent something, leave out practiceId.',
+  ]);
+  assert.equal(h.instances.dispatched.length, 1, 'only the preview ran');
+});
+
+// Defect caught: a membership check Slack didn't answer read as the person having lost the Agent.
+test('a Channel membership check that can\'t be verified is refused in a neutral sentence', async (t) => {
+  const h = await harness(t, 'preview-unverified');
+  const routine = await h.schedule();
+  h.channel.membersError = 'missing_scope';
+  await assert.rejects(h.preview(routine.id, 'key_unverified'), (error: { error?: { code: string; message: string } }) => {
+    assert.deepEqual([error.error?.code, error.error?.message], ['schedule_unavailable',
+      'This schedule can\'t run right now: Chickpea couldn\'t confirm that you can still use its Agent there. Its real run would fail the same way.']);
+    return true;
+  });
+  assert.equal(h.instances.dispatched.length, 0);
 });
