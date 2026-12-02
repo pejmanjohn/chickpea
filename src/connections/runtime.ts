@@ -26,7 +26,7 @@ import type {
   TeamConnectionNeedingReconnect,
 } from './types.ts';
 import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from './errors.ts';
-import { apiScopesOf, copyHostPaths, copyKeySending, sendableByThisBuild } from './key-sending.ts';
+import { apiScopesOf, copyHostPaths, copyKeySending, sendableByThisBuild, type TypedKey } from './key-sending.ts';
 import { copyOAuthServer, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
 import { attentionOf, attentionSummary, ownConnectionNote } from './health-view.ts';
 import {
@@ -478,8 +478,9 @@ export function projectEffectiveManagedConnections(
 
 /**
  * Final per-invocation fence. Runtime planning is not authority: this re-reads
- * the account and binding immediately before returning secret material. A key
- * stored in a shape this build doesn't send is never returned.
+ * the account and binding immediately before returning secret material: one
+ * key, or each key part's in part order. A key stored in a shape this build
+ * doesn't send is never returned.
  */
 export async function resolveConnectionSecretForInvocation(input: {
   config: Pick<ConfigStore, 'listConnectionAccounts' | 'listAgentConnectionBindings'>;
@@ -497,7 +498,7 @@ export async function resolveConnectionSecretForInvocation(input: {
     | 'getUser'
     | 'resolveSlackIdentity'
   >;
-}): Promise<string> {
+}): Promise<TypedKey> {
   if (!(await isActiveConnectionActor({
     identity: input.identity ?? getIdentityStore(input.env),
     workspaceId: input.workspaceId,

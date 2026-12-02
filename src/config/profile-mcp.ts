@@ -66,7 +66,7 @@ import type { ConnectionAccount, McpConnectionConfig } from './types.ts';
 import { isMcpToolReviewRequired } from './mcp-access.ts';
 import type { RuntimePlanMcpConnectionV2 } from '../agents/runtime-plan.ts';
 import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { keyQueryParamOf, sendableByThisBuild, type KeyQueryParam } from '../connections/key-sending.ts';
+import { keyQueryParamOf, sendableByThisBuild, singleKey, type KeyQueryParam, type TypedKey } from '../connections/key-sending.ts';
 
 /**
  * Turn-time MCP connection declarations for Flue. Definitions carry policy
@@ -499,10 +499,10 @@ export function resolveRuntimePlanMcpConnections(
                 }
                 // The fetch puts a query key on the URL, so the transport gets no token to send.
                 if (keyQueryParamOf(server) !== undefined) return '';
-                return resolveConnectionSecretForInvocation({
+                return singleKey(await resolveConnectionSecretForInvocation({
                   ...accountContext, config: getConfigStore(env), settings: getSettingsStore(env),
                   ...(env ? { env } : {}), agentId: profileId, connectionAccountId: server.id,
-                });
+                }));
               }
               const rejected = takeRejectedAccessToken({ agentId: profileId, connectionId: server.id });
               return resolveLiveMcpBearer(server, { agentId: profileId, env }, true, rejected);
@@ -870,9 +870,11 @@ export function mcpKeyRequest(
  */
 export async function resolveConnectionAccountMcpSecrets(
   server: McpConnectionConfig,
-  resolveCredential: (connectionId: string) => Promise<string>,
+  resolveKey: (connectionId: string) => Promise<TypedKey>,
 ): Promise<McpConnectionSecrets> {
   if (!sendableByThisBuild(server)) throw new ConnectionKeyShapeUnsupportedError();
+  // An MCP server takes one key.
+  const resolveCredential = async (connectionId: string) => singleKey(await resolveKey(connectionId));
   const queryParam = keyQueryParamOf(server);
   if (queryParam !== undefined) return { headers: {}, query: [{ name: queryParam, value: await resolveCredential(server.id) }] };
   const credentialNeeded = server.authMode === 'bearer' || !!server.credentialHeaderName;

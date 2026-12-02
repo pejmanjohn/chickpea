@@ -19,6 +19,8 @@ export interface ConnectionDeclaration {
   headerName: string;
   /** The query parameters that carry a key; a request may not name them. */
   queryParams: string[];
+  /** The headers a connection's key parts go in; a request may not set them. */
+  keyHeaderNames: string[];
 }
 
 export interface ConnectionFetch {
@@ -86,6 +88,7 @@ export function buildConnectionAccess(
             'https://' + host + prefix.replace(/\/+$/, ''))))),
       headerName: policy.headerName,
       queryParams: unique(connectors.flatMap(({ query }) => (query ?? []).map(({ name }) => name))),
+      keyHeaderNames: unique(connectors.flatMap(({ keyHeaders }) => Object.keys(keyHeaders ?? {}))),
     })),
     fetchFor: async (connectionId) => {
       const entry = entries.find(({ policy }) => policy.id === connectionId);
@@ -95,12 +98,13 @@ export function buildConnectionAccess(
   };
 }
 
-/** Each credential value, header or query, in every form a service may echo it. */
+/** Each credential value, header, key part or query, in every form a service may echo it. */
 function connectionSecrets(connectors: readonly ResolvedApiConnection[]): string[] {
-  return unique(connectors.flatMap(({ headerName, headerValue, query }) => [
-    ...(headerValue
-      ? [headerValue, ...secretForms(headerValue.replace(/^\S+\s+/, '')), ...basicHeaderSecrets(headerName, headerValue)]
-      : []),
+  const headerSecrets = (name: string, value: string) =>
+    [value, ...secretForms(value.replace(/^\S+\s+/, '')), ...basicHeaderSecrets(name, value)];
+  return unique(connectors.flatMap(({ headerName, headerValue, query, keyHeaders }) => [
+    ...(headerValue ? headerSecrets(headerName, headerValue) : []),
+    ...Object.entries(keyHeaders ?? {}).flatMap(([name, value]) => [...headerSecrets(name, value), ...secretForms(value)]),
     ...(query ?? []).flatMap(({ value }) => secretForms(value)),
   ]));
 }

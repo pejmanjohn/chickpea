@@ -29,6 +29,7 @@ import { addManagedTools } from './managed-add-tools.ts';
 import { agentVersion, catalogConnection, connectionRows, forManagedAgent, isSetupStatus, requireAgent, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
 import type { McpSurface } from './surface.ts';
+import type { ManagementKeyPart } from '../agent-connections.ts';
 import type { ConnectionInspection } from '../../connections/inspect.ts';
 import { BASIC_PREFIX, keySendingOf } from '../../connections/key-sending.ts';
 import { TOOL_STATE_NEXT_STEP } from '../../connections/tool-states.ts';
@@ -271,8 +272,50 @@ function withKeyQueryParamChange<Entry extends { keyQueryParam?: string }>(
   return unqueried as Entry;
 }
 
+/**
+ * Next's keyParts on an update: the values go where the parts say, in place
+ * of a header key or a query key. A change to the key's header, prefix,
+ * format or query parameter takes key parts back to one key.
+ */
+function withKeyPartsChange(
+  entry: SnapshotAgent['apiConnections'][number],
+  changes: CustomChanges,
+): SnapshotAgent['apiConnections'][number] {
+  const { keyParts: _parts, keyQueryParam: _query, headerValuePrefix: _prefix, ...unkeyed } = entry;
+  if (changes.keyParts !== undefined) return { ...unkeyed, headerName: 'Authorization', keyParts: givenKeyParts(changes.keyParts) };
+  if (entry.keyParts === undefined ||
+      !(['headerName', 'headerValuePrefix', 'keyFormat', 'keyQueryParam'] as const).some((field) => changes[field] !== undefined)) return entry;
+  const { keyParts: _moved, ...unparted } = entry;
+  return unparted;
+}
+
+/** Key parts as the door took them, with the fields each leaves out absent. */
+function givenKeyParts(parts: NonNullable<CustomChanges['keyParts']>): ManagementKeyPart[] {
+  return parts.map(({ label, header, prefix, queryParam }) => ({
+    label,
+    ...(header !== undefined ? { header } : {}),
+    ...(prefix !== undefined ? { prefix } : {}),
+    ...(queryParam !== undefined ? { queryParam } : {}),
+  }));
+}
+
 function apiEntry(id: string, given: Custom): SnapshotAgent['apiConnections'][number] {
   const custom = withKeyFormat(given);
+  // Key parts set the header fields they stand for when the write stores them (management/agent-connections.ts).
+  if (custom.keyParts !== undefined) {
+    return {
+      id,
+      displayName: custom.name,
+      allowedHosts: custom.hosts!,
+      pathPrefixes: custom.pathPrefixes ?? [],
+      headerName: 'Authorization',
+      keyParts: givenKeyParts(custom.keyParts),
+      allowedMethods: custom.methods ?? ['GET', 'HEAD'],
+      enabled: true,
+      authMode: 'credential',
+      ...(custom.guide ? { guide: custom.guide } : {}),
+    };
+  }
   // A key in the query: Authorization with no prefix stands for it (management/agent-connections.ts).
   if (custom.keyQueryParam !== undefined) {
     return {
@@ -924,12 +967,12 @@ export async function updateConnection(
       if (mcp) refuseKeyPrefix(mcp.displayName, input.changes.mcpKeyPrefix);
       const status = mcp && agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === mcp.id);
       const tools = mcp && toolListing(mcp, input.changes, status, surface);
-      const { keyQueryParam: _query, ...apiChanges } = input.changes;
+      const { keyQueryParam: _query, keyParts: _parts, ...apiChanges } = input.changes;
       const patch = api
         ? {
             apiConnections: agent.apiConnections.map((entry) => entry === api
-              ? changedEntry(withKeyQueryParamChange(entry, input.changes, ['headerName', 'headerValuePrefix', 'keyFormat'],
-                ({ headerValuePrefix: _prefix, ...unprefixed }) => ({ ...unprefixed, headerName: 'Authorization' })),
+              ? changedEntry(withKeyPartsChange(withKeyQueryParamChange(entry, input.changes, ['headerName', 'headerValuePrefix', 'keyFormat'],
+                ({ headerValuePrefix: _prefix, ...unprefixed }) => ({ ...unprefixed, headerName: 'Authorization' })), input.changes),
               withKeyFormat(apiChanges), API_CHANGES, 'API')
               : entry),
           }

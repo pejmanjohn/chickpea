@@ -297,8 +297,10 @@ async function accountOf(f: Fixture, agentId: string, providerId: string): Promi
   return account;
 }
 
-function secretOf(f: Fixture, account: ConnectionAccount): Promise<string | undefined> {
-  return resolveConnectionAccountSecret(account, undefined, f.settings);
+async function secretOf(f: Fixture, account: ConnectionAccount): Promise<string | undefined> {
+  const secret = await resolveConnectionAccountSecret(account, undefined, f.settings);
+  assert.ok(secret === undefined || typeof secret === 'string', 'a connection that sends one key holds one value');
+  return secret;
 }
 
 /** What a completed setup link leaves behind: the credential, and the account in use again. */

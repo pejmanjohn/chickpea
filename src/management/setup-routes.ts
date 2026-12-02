@@ -182,11 +182,14 @@ import { reviewedToolProblem } from '../connections/tool-states.ts';
 import {
   basicFieldsProblem,
   composeBasicCredential,
+  isHeaderPart,
   keyFieldsOf,
+  keyPartsOf,
   keyQueryParamOf,
   keySendingOf,
   type KeyField,
   type KeyPolicy,
+  type TypedKey,
 } from '../connections/key-sending.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import {
@@ -3261,7 +3264,7 @@ async function saveSetupKey(
   setup: ManagementSetupRecord,
   dependencies: SetupDependencies,
   entry: AgentConnectionEntry,
-  credential: string,
+  credential: TypedKey,
   check: TypedKeyCheck,
 ): Promise<TypedKeySave> {
   const { saveTypedKey } = await import('./typed-key.ts');
@@ -3290,7 +3293,7 @@ async function holdSetupKey(
   setup: ManagementSetupRecord,
   dependencies: SetupDependencies,
   entry: AgentConnectionEntry,
-  credential: string,
+  credential: TypedKey,
   reason: ConnectionReason,
   changes: Partial<Pick<ConnectionAccount, 'policy'>>,
   host: string,
@@ -3608,6 +3611,8 @@ async function renderSetupSummary(
     ? '<label>GitHub organization (optional)<input name="organization" autocomplete="organization"></label>'
     : input.destination?.basic
       ? basicSetupFields(input.destination.basic)
+      : input.destination?.kind === 'api' && input.destination.parts
+        ? keyPartSetupFields(input.destination.parts)
       // A key that goes in the query is a key, whatever header its legacy fields name.
       : (setup.target.formFields ?? []).map((field) => setupField(field, input.destination?.queryParam === undefined ? undefined : 'Key')).join('');
   const heading = replacesKey(setup)
@@ -4087,8 +4092,14 @@ const KEY_SAVED_NOT_IN_USE = 'Chickpea saved this key, but it isn\'t in use yet.
  * these fields in place of one key.
  */
 type SetupDestination =
-  | { kind: 'api'; connection: ApiConnectionScope; basic?: readonly KeyField[]; queryParam?: string }
+  | { kind: 'api'; connection: ApiConnectionScope; basic?: readonly KeyField[]; queryParam?: string; parts?: readonly KeyPartField[] }
   | { kind: 'mcp'; origin: string; basic?: readonly KeyField[]; queryParam?: string };
+
+/** One of the values a connection that sends key parts asks for, and where it goes. */
+interface KeyPartField extends KeyField {
+  /** How the page names where it goes: "the X-App-Id header" or "the api_key query parameter". */
+  sentAs: string;
+}
 
 /** The connection a key setup's key is for, so the page can show where the key goes. */
 async function setupDestination(
@@ -4098,7 +4109,9 @@ async function setupDestination(
   if (setup.action !== 'api_credential' && setup.action !== 'mcp_credentials') return undefined;
   const policy = (await setupConnectionEntry(setup, dependencies))?.account.policy;
   if (setup.action === 'api_credential') {
-    return policy?.kind === 'api' ? { kind: 'api', connection: policy, ...basicFields(policy), ...queryParamField(policy) } : undefined;
+    return policy?.kind === 'api'
+      ? { kind: 'api', connection: policy, ...basicFields(policy), ...queryParamField(policy), ...keyPartFields(policy) }
+      : undefined;
   }
   if (policy?.kind !== 'mcp') return undefined;
   // The key goes only to the server's own origin: discovery and every call refuse a cross-origin redirect.
@@ -4115,6 +4128,32 @@ function queryParamField(policy: KeyPolicy): { queryParam?: string } {
 function queryParamRow(destination: SetupDestination): string {
   return destination.queryParam === undefined ? ''
     : `<div><dt>Sent as</dt><dd>${escapeHtml(`The ${destination.queryParam} query parameter`)}</dd></div>`;
+}
+
+/** The values a connection that sends key parts asks for, as keyFieldsOf names them, each with where it goes. */
+function keyPartFields(policy: KeyPolicy): { parts?: readonly KeyPartField[] } {
+  const parts = keyPartsOf(policy);
+  if (!parts) return {};
+  const fields = keyFieldsOf(policy);
+  return {
+    parts: parts.map((part, index) => ({
+      ...fields[index]!,
+      sentAs: isHeaderPart(part) ? `the ${part.header} header` : `the ${part.query} query parameter`,
+    })),
+  };
+}
+
+/** One input per key part, labelled as the connection names it; each is sent only where its row says. */
+function keyPartSetupFields(parts: readonly KeyPartField[]): string {
+  const inputs = parts.map(({ id, label }) =>
+    `<label>${escapeHtml(label)}<input type="password" name="${escapeHtml(id)}" required autocomplete="off"></label>`);
+  return `${inputs.join('')}<p>This service needs each of these values. Chickpea sends each one only as its row above says.</p>`;
+}
+
+function keyPartRows(destination: SetupDestination): string {
+  if (destination.kind !== 'api' || !destination.parts) return '';
+  const rows = destination.parts.map(({ label, sentAs }) => `${label}: ${sentAs}`);
+  return `<div><dt>Sent as</dt><dd>${rows.map(escapeHtml).join('<br>')}</dd></div>`;
 }
 
 function basicFields(policy: KeyPolicy): { basic?: readonly KeyField[] } {
@@ -4135,7 +4174,7 @@ function destinationRows(destination: SetupDestination): string {
   const { connection } = destination;
   const methods = connection.allowedMethods.map((method) => method.toUpperCase());
   const access = methods.every((method) => method === 'GET' || method === 'HEAD') ? 'Read only' : 'Read and write';
-  return `<div><dt>Key sent only to</dt><dd>${connectionUrlPrefixes(connection).map(escapeHtml).join('<br>')}</dd></div>${queryParamRow(destination)}
+  return `<div><dt>Key sent only to</dt><dd>${connectionUrlPrefixes(connection).map(escapeHtml).join('<br>')}</dd></div>${queryParamRow(destination)}${keyPartRows(destination)}
     <div><dt>Allowed requests</dt><dd>${escapeHtml(`${access} (${methods.join(', ')})`)}</dd></div>`;
 }
 
@@ -4254,11 +4293,13 @@ function withinBodyLimit(c: Context): boolean {
 }
 
 /**
- * The key a key page's form gives: its one field, or, for a connection that
+ * The key a key page's form gives: its one field; for a connection that
  * sends HTTP Basic, the username and password composed as the header sends
- * them. Nothing stores the two apart.
+ * them, which nothing stores apart; or for one that sends key parts, each
+ * part's field in part order.
  */
-function setupCredential(policy: KeyPolicy, fields: Record<string, string>, field: string): string {
+function setupCredential(policy: KeyPolicy, fields: Record<string, string>, field: string): TypedKey {
+  if (keyPartsOf(policy)) return keyFieldsOf(policy).map(({ id }) => requiredField(fields, id, 16_384));
   if (keySendingOf(policy).kind !== 'basic') return requiredField(fields, field, 16_384);
   const basic = { username: fields.username?.trim() ?? '', password: fields.password?.trim() ?? '' };
   const problem = basicFieldsProblem(basic);

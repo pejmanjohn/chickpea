@@ -317,6 +317,23 @@ const zKeyQueryParam = z.string().min(1).max(64)
 const KEY_QUERY_PARAM_ALONE = 'keyQueryParam sends the key in the query itself, so leave out headerName, headerValuePrefix, keyFormat, mcpKeyHeader and mcpKeyPrefix.';
 const keyQueryParamAlone = (fields: Record<string, unknown>) => fields.keyQueryParam === undefined ||
   ['headerName', 'headerValuePrefix', 'keyFormat', 'mcpKeyHeader', 'mcpKeyPrefix'].every((field) => fields[field] === undefined);
+/** Next only: the keys a custom API takes together. Names are checked in code, so the listed schema carries no pattern. */
+const KEY_HEADER = /^[A-Za-z0-9-]{1,128}$/;
+const zKeyPart = z.strictObject({
+  label: z.string().min(1).max(40).describe('What the setup page calls this value, such as App ID or Secret key. Never the value itself.'),
+  header: z.string().min(1).max(128).refine((header) => KEY_HEADER.test(header), 'A header name is letters, digits and "-".')
+    .refine((header) => !isTransportOwnedHeader(header), 'HTTP sets that header itself, so a key can\'t go in it.')
+    .optional().describe('The header this value goes in, such as X-App-Id.'),
+  prefix: z.string().max(HEADER_VALUE_PREFIX_MAX_LENGTH).optional().describe('With header: text sent before the value, such as "Bearer ". Never the value.'),
+  queryParam: z.string().min(1).max(64).refine((name) => QUERY_PARAMETER.test(name), 'A query parameter name is letters, digits, "_", "." and "-".')
+    .optional().describe('In place of header: the query parameter this value goes in.'),
+}).refine((part) => (part.header === undefined) !== (part.queryParam === undefined), 'Each key part takes header or queryParam.')
+  .refine((part) => part.prefix === undefined || part.header !== undefined, 'prefix goes with header.');
+const zKeyParts = z.array(zKeyPart).min(2).max(4)
+  .describe('API: for a service whose docs need two to four values sent together, such as an app ID header and a secret header: each value\'s label and where it goes, in place of headerName, headerValuePrefix and keyQueryParam. Chickpea\'s page asks the person for each value. A change to how many there are deletes the saved values; a change to where one goes keeps them, checked first.');
+const KEY_PARTS_ALONE = 'keyParts says where each value goes, so leave out headerName, headerValuePrefix, keyFormat and keyQueryParam.';
+const keyPartsAlone = (fields: Record<string, unknown>) => fields.keyParts === undefined ||
+  ['headerName', 'headerValuePrefix', 'keyFormat', 'keyQueryParam'].every((field) => fields[field] === undefined);
 const zCustomFields = {
   name: zText(240).optional().describe('What people call the connection.'),
   hosts: z.array(zText(253)).min(1).max(100).optional().describe('API: the hosts the key is sent to, such as api.example.com.'),
@@ -355,9 +372,12 @@ export const zCustomConnection = z.strictObject({
   oauthClientId: zOAuthClientId.optional(),
   keyFormat: zKeyFormat.optional(),
   keyQueryParam: zKeyQueryParam.optional(),
+  keyParts: zKeyParts.optional(),
 }).refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE).superRefine(customKindFields)
   .refine(keyFormatAlone, KEY_FORMAT_ALONE)
   .refine(keyQueryParamAlone, KEY_QUERY_PARAM_ALONE)
+  .refine((custom) => custom.keyParts === undefined || custom.kind === 'api', 'keyParts goes with an api connection.')
+  .refine(keyPartsAlone, KEY_PARTS_ALONE)
   .refine((custom) => custom.keyQueryParam === undefined || (custom.auth ?? 'key') === 'key', 'keyQueryParam goes with auth key.')
   .refine((custom) => custom.oauthScope === undefined || custom.auth === 'sign_in', 'oauthScope goes with auth sign_in.')
   .refine((custom) => custom.oauthClientId === undefined || custom.auth === 'sign_in', 'oauthClientId goes with auth sign_in.')
@@ -533,12 +553,14 @@ export const updateConnectionInput = z.strictObject({
       .describe('MCP: key for a key in a header, sign_in for an OAuth sign-in, none for an open server. A change to sign_in or none deletes a saved key.'),
     keyFormat: zKeyFormat.optional(),
     keyQueryParam: zKeyQueryParam.optional(),
+    keyParts: zKeyParts.optional(),
     addTools: z.array(zText(120)).min(1).max(20).optional()
       .describe('Tools to add, once the person agrees. MCP: added to allowedTools; a tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them. On Meta Ads: read tools from reviewedTools only, limited to its ad accounts; it never removes a tool, and refuses instead. A service Chickpea signs in to: read tools from its availableTools, alone in changes; its other tools and chosen accounts stay.'),
     refreshTools: z.literal(true).optional()
       .describe('MCP: list the server\'s tools again with its saved key or sign-in. allowedTools stays, except on a server Chickpea never listed before, where tools it no longer lists are dropped and warnings name them. On Meta Ads it removes tools Meta no longer lists or whose inputs Chickpea\'s review no longer accepts; tell the person first. A listing that fails changes nothing.'),
   }).refine(keyFormatAlone, KEY_FORMAT_ALONE).refine(keyQueryParamAlone, KEY_QUERY_PARAM_ALONE)
-    .refine((changes) => changes.keyQueryParam === undefined || (changes.mcpAuth ?? 'key') === 'key', 'keyQueryParam goes with mcpAuth key.'),
+    .refine((changes) => changes.keyQueryParam === undefined || (changes.mcpAuth ?? 'key') === 'key', 'keyQueryParam goes with mcpAuth key.')
+    .refine(keyPartsAlone, KEY_PARTS_ALONE),
   checkPath: zCheckPath.optional()
     .describe('API only: a read endpoint to check the key against, such as /v1/me; never the bare prefix. A saved key is checked there now, and a key that works is in use at once.'),
   idempotencyKey: zIdempotencyKey,
@@ -760,6 +782,13 @@ export const getAgentOutput = getAgent({
     .describe('API: basic when it sends HTTP Basic auth, so its setup page asks for a username and a password or token.'),
   keyQueryParam: z.string().optional()
     .describe('The query parameter its key goes in, when the key goes in the URL rather than a header.'),
+  keyParts: z.array(z.strictObject({
+    label: z.string(),
+    header: z.string().optional(),
+    prefix: z.string().optional(),
+    queryParam: z.string().optional(),
+  })).optional()
+    .describe('API: the values it sends together, each with its label and the header or query parameter it goes in. Never the values.'),
   oauthScope: z.string().optional().describe('MCP that signs in: the OAuth scopes its sign-in asks for, when it names any.'),
   serverReadTools: zServerReadTools,
   availableTools: z.array(z.strictObject({

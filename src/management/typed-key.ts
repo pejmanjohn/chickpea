@@ -5,7 +5,7 @@
 import type { ConnectionAccount, PendingConnectionKey } from '../config/types.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
 import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { sendableByThisBuild } from '../connections/key-sending.ts';
+import { sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
 import { saveKeyWhereChecked } from './checked-key-write.ts';
 import {
   saveConnectionCredential,
@@ -51,7 +51,7 @@ export type TypedKeySave =
 export async function saveTypedKey(
   stores: ConnectionCredentialStores,
   entry: ConnectionEntry,
-  credential: string,
+  credential: TypedKey,
   check: TypedKeyCheck,
   options: {
     surface: ConnectionReadySurface;

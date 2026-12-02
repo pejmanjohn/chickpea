@@ -18,6 +18,8 @@ export interface ResolvedApiConnection {
   headerValue?: string;
   /** Query parameters a key goes in: only a connection fetch sends them, never the shell. */
   query?: readonly KeyQueryParam[];
+  /** The headers a connection's key parts go in, each with its value: only a connection fetch sends them, never the shell. */
+  keyHeaders?: Readonly<Record<string, string>>;
   allowedMethods: string[];
   /** Optional credential-free routing guard for scopes that share a URL path. */
   matchesRequest?: (url: string) => boolean;
@@ -319,10 +321,13 @@ function buildDomainEntries(policy: EgressPolicy): PrefixEntry[] {
 
 function buildConnectorScopeSpecs(connectors: ResolvedApiConnection[]): ConnectorScopeSpec[] {
   return connectors
-    .filter((connector) => connector.headerValue || connector.query?.length)
+    .filter((connector) => connector.headerValue || connector.query?.length || hasKeyHeaders(connector))
     .map((connector) => {
       const prefixes = connector.pathPrefixes.length > 0 ? connector.pathPrefixes : [''];
-      const { headerValue } = connector;
+      const headers = {
+        ...(connector.headerValue ? { [connector.headerName]: connector.headerValue } : {}),
+        ...connector.keyHeaders,
+      };
       const entries: PrefixEntry[] = connector.allowedHosts.flatMap((host) =>
         prefixes.map((prefix) => ({
           // Strip trailing slashes so routing (matchesEgressPrefix, which
@@ -330,8 +335,8 @@ function buildConnectorScopeSpecs(connectors: ResolvedApiConnection[]): Connecto
           // identical prefix semantics — otherwise `/v1/` would route into a
           // scope whose network rejects the very same URL.
           url: 'https://' + host + prefix.replace(/\/+$/, ''),
-          ...(headerValue
-            ? { transform: [{ headers: { [connector.headerName]: headerValue } }] as [{ headers: Record<string, string> }] }
+          ...(Object.keys(headers).length
+            ? { transform: [{ headers }] as [{ headers: Record<string, string> }] }
             : {}),
         })),
       );
@@ -344,6 +349,10 @@ function buildConnectorScopeSpecs(connectors: ResolvedApiConnection[]): Connecto
         ...(connector.forward ? { forward: connector.forward } : {}),
       };
     });
+}
+
+function hasKeyHeaders(connector: ResolvedApiConnection): boolean {
+  return connector.keyHeaders !== undefined && Object.keys(connector.keyHeaders).length > 0;
 }
 
 function normalizeDomain(domain: string): string | undefined {
@@ -420,8 +429,8 @@ export function createConnectorScopedBash(
 ): SandboxFactory {
   // The interpreter is a 1 MB bundle that only a running turn needs; loading
   // it inside the factory keeps it out of the Worker's startup graph.
-  // curl would print a query key in its own URL: the shell never mounts one.
-  connectors = connectors.filter((connector) => !connector.query?.length);
+  // curl would print a query key in its own URL: the shell never mounts one, nor a connection's key parts.
+  connectors = connectors.filter((connector) => !connector.query?.length && !hasKeyHeaders(connector));
   return bash(async () => {
     const { Bash, InMemoryFs } = await import('just-bash');
     if (connectors.length === 0 && policy.mode !== 'open' && policy.domains.length === 0) {

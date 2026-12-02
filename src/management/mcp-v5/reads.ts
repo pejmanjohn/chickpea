@@ -344,9 +344,10 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
           pathPrefixes: [...api.pathPrefixes],
           methods: [...api.allowedMethods],
           ...(api.guide ? { guide: api.guide } : {}),
-          // A key in the query goes in no header.
+          // A key in the query goes in no header, and key parts each name their own.
           ...(api.keyQueryParam !== undefined ? { keyQueryParam: api.keyQueryParam }
-            : { headerName: api.headerName, headerValuePrefix: api.headerValuePrefix ?? '' }),
+            : api.keyParts ? { keyParts: api.keyParts.map((part) => ({ ...part })) }
+              : { headerName: api.headerName, headerValuePrefix: api.headerValuePrefix ?? '' }),
           ...(keySendingOf(api).kind === 'basic' ? { keyFormat: 'basic' as const } : {}),
         },
       }),

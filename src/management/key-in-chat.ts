@@ -23,7 +23,7 @@ import {
 } from '../connections/connection-check.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
 import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { sendableByThisBuild } from '../connections/key-sending.ts';
+import { sendableByThisBuild, typedKeyValues, type TypedKey } from '../connections/key-sending.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import {
   agentConnections,
@@ -53,8 +53,8 @@ const NO_UNUSED_KEY = 'Nothing was checked: this connection has no saved key wai
 
 /** The key a save checks, as the check sends it, and the value the connection's slot holds. */
 interface KeyToSave {
-  check: { credential: string; authShape?: ConnectionAuthShape };
-  saved: string;
+  check: { credential: TypedKey; authShape?: ConnectionAuthShape };
+  saved: TypedKey;
 }
 
 type KeyCheckToSave =
@@ -87,7 +87,7 @@ export async function saveKeyFromChat(
   }
   const key = input.key === undefined ? await savedUnusedKey(input, entry) : typedKey(input, policy, input.key);
   if (input.key !== undefined && input.surface === 'slack' &&
-      await keySavedOnAnotherConnection(input, [input.key, key.saved], entry.account.id)) {
+      await keySavedOnAnotherConnection(input, [input.key, ...typedKeyValues(key.saved)], entry.account.id)) {
     throw new ManagementError(
       'invalid_request',
       'Nothing was saved: this key is already saved on another of this Agent\'s connections, and a key pasted in chat fills one connection. Ask for its key with request_setup instead.',
@@ -188,7 +188,7 @@ async function checkMcpKeyToSave(
   input: SaveManagedConnectionKeyInput,
   entry: AgentConnectionEntry,
   policy: ConnectionAccountMcpPolicy,
-  key: string,
+  key: TypedKey,
   replacement: boolean,
   unchanged: () => Promise<boolean>,
 ): Promise<KeyCheckToSave> {
@@ -229,7 +229,7 @@ async function checkMcpKeyToSave(
 async function checkMcpKey(
   { account, binding }: AgentConnectionEntry,
   policy: ConnectionAccountMcpPolicy,
-  key: string,
+  key: TypedKey,
   unchanged: () => Promise<boolean>,
   options: ConnectionCheckOptions = {},
 ): Promise<CheckedMcpListing> {
@@ -276,7 +276,7 @@ export async function tryMcpKey(input: McpConnectionTrialRequest & TryDependenci
   if (!entry || entry.account.revision !== within.revision || policy?.kind !== 'mcp' || !takesKey(policy)) {
     throw new ManagementError('invalid_request', TRIAL_CONNECTION_CHANGED);
   }
-  let key: string;
+  let key: TypedKey;
   if (input.credential.kind === 'key') {
     key = input.credential.key;
   } else {
@@ -320,7 +320,7 @@ async function keySavedOnAnotherConnection(
   for (const { account } of [...connections.api.values(), ...connections.mcp.values()]) {
     if (account.id === connectionId) continue;
     const saved = await resolveConnectionAccountSecret(account, input.env, input.settings);
-    if (saved !== undefined && values.includes(saved)) return true;
+    if (saved !== undefined && typedKeyValues(saved).some((value) => values.includes(value))) return true;
   }
   return false;
 }

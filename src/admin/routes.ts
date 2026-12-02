@@ -231,6 +231,7 @@ import {
   OAuthContinuationError,
   takeOAuthContinuationForProviderState,
 } from '../connections/oauth-continuation.ts';
+import type { TypedKey } from '../connections/key-sending.ts';
 import type { OAuthContinuation } from '../connections/types.ts';
 import {
   safeSetupDestination,
@@ -9771,10 +9772,16 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       // HTTP Basic's two fields, which Chickpea composes into the one key; a key taken as the username has no password.
       username: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(8_192))),
       password: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(8_192))),
+      // Each key part's value, in part order, for a connection that sends two or more keys together.
+      keyParts: v.optional(v.pipe(
+        v.array(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(16_384))),
+        v.minLength(2),
+        v.maxLength(4),
+      )),
       // The read endpoint to check an API key at, when the stored check can't tell.
       checkPath: v.optional(checkPathSchema),
-    }), v.check((input) => (input.credential === undefined) !== (input.username === undefined) &&
-      (input.password === undefined || input.username !== undefined), 'a credential, or a username and password')), await readJson(c.req));
+    }), v.check((input) => [input.credential, input.username, input.keyParts].filter((given) => given !== undefined).length === 1 &&
+      (input.password === undefined || input.username !== undefined), 'a credential, a username and password, or key parts')), await readJson(c.req));
     if (!parsed.success) return invalidRequest(c);
     try {
       const agentId = c.req.param('agentId');
@@ -9788,7 +9795,20 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (account.revision !== parsed.output.expectedRevision) {
         throw new ConnectionAccountRevisionConflictError(account.id, parsed.output.expectedRevision, account.revision);
       }
-      let credential = parsed.output.credential;
+      let credential: TypedKey | undefined = parsed.output.credential;
+      if (parsed.output.keyParts !== undefined) {
+        // Only a connection that sends that many key parts takes them.
+        const { keyPartsOf } = await import('../connections/key-sending.ts');
+        const { policy } = account;
+        const parts = policy.kind === 'managed' ? undefined : keyPartsOf(policy);
+        if (parts?.length !== parsed.output.keyParts.length) {
+          return invalidRequest(c, 'This connection changed. Reload it before saving the credential.');
+        }
+        if (parsed.output.keyParts.some((value) => /[\u0000-\u001f\u007f]/.test(value))) {
+          return invalidRequest(c, 'Enter each value on one line.');
+        }
+        credential = parsed.output.keyParts;
+      }
       if (parsed.output.username !== undefined) {
         // Only a connection that sends HTTP Basic takes them; nothing is sent for a problem the form can fix.
         const { basicFieldsProblem, composeBasicCredential, keySendingOf } = await import('../connections/key-sending.ts');
@@ -9801,7 +9821,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         if (problem) return invalidRequest(c, problem.message);
         credential = composeBasicCredential(basic);
       }
-      if (credential === undefined || credential.length > 32_768) return invalidRequest(c);
+      if (credential === undefined || (typeof credential === 'string' && credential.length > 32_768)) return invalidRequest(c);
       const telemetry = productTelemetry(c);
       const form = {
         stores: {

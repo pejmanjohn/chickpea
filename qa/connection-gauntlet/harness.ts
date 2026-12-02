@@ -246,7 +246,7 @@ export async function createDoorFixture(suffix: string) {
   };
 
   /** The owner enters a key in Slack's Add key form for a setup. */
-  const slackFormKey = async (setupOperationId: string, key: string | BasicFields): Promise<SlackFormKeyOutcome> => {
+  const slackFormKey = async (setupOperationId: string, key: string | BasicFields | readonly string[]): Promise<SlackFormKeyOutcome> => {
     const setup = await f.management.getSetup(setupOperationId);
     return saveSlackFormKey({
       setupOperationId,

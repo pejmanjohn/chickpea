@@ -33,6 +33,7 @@ import {
   type ConnectionCheckOptions,
 } from '../connections/connection-check.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
+import type { TypedKey } from '../connections/key-sending.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import { connectionSetupBinding, type AgentConnectionEntry } from '../management/agent-connections.ts';
 import { saveConnectionCredential, type ConnectionCredentialStores } from '../management/connection-credential.ts';
@@ -77,7 +78,8 @@ interface KeyFormInput {
   stores: ConnectionCredentialStores;
   account: ConnectionAccount;
   binding: AgentConnectionBinding;
-  credential: string;
+  /** The key: one value, or one per key part in part order. */
+  credential: TypedKey;
   /** For an API connection: a read endpoint on its first host the person named, inside the connection. */
   checkPath?: string | undefined;
   /** Test seams; production checks on the running target. */
@@ -160,7 +162,7 @@ export async function saveAwaitedKey(input: KeyFormInput): Promise<Exclude<Typed
  */
 function namedCheckKept(
   policy: ConnectionAccount['policy'],
-  credential: string,
+  credential: TypedKey,
   path: string | undefined,
   reason: ConnectionReason,
 ): ConnectionAccount['policy'] | undefined {

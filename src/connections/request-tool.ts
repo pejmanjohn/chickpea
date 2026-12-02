@@ -209,9 +209,10 @@ export function createConnectionRequestTool(options: ConnectionRequestToolOption
         });
       }
 
+      const keyHeaders = new Set(connection.keyHeaderNames.map((name) => name.toLowerCase()));
       const blockedHeader = Object.keys(data.headers ?? {}).find((name) => {
         const lower = name.toLowerCase();
-        return BLOCKED_HEADERS.has(lower) || lower === connection.headerName.toLowerCase();
+        return BLOCKED_HEADERS.has(lower) || lower === connection.headerName.toLowerCase() || keyHeaders.has(lower);
       });
       if (blockedHeader !== undefined) {
         return refuse('headers_not_allowed', `Remove the ${blockedHeader} header: Chickpea adds the connection's credential itself.`);
