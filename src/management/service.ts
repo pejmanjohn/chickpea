@@ -5483,6 +5483,12 @@ export class WorkspaceManagementService {
     if (operation.listMcpTools && !listed) {
       throw new AgentWriteRuleError(`Connection ${operation.listMcpTools.connectionId} is not an MCP server on this Agent.`);
     }
+    const reviewedId = operation.reviewedTools &&
+      resolveAgentConnectionId(edit.connections, 'mcp', operation.reviewedTools.connectionId);
+    const reviewed = reviewedId === undefined ? undefined : edit.connections.mcp.get(reviewedId);
+    if (operation.reviewedTools && (!reviewed || listed)) {
+      throw new AgentWriteRuleError(`Connection ${operation.reviewedTools.connectionId} is not a reviewed MCP service on this Agent.`);
+    }
     const principal = managementActorPrincipal(actor);
     const mayManage = (account: ConnectionAccount) => canManageOwnedResource(principal, account);
     const checked = await this.checkedMcpWrites(agentConnectionWrites(edit.connections, {
@@ -5490,11 +5496,14 @@ export class WorkspaceManagementService {
       ...(apiConnections ? { apiConnections } : {}),
     }, fence), listed?.account.id);
     // Refuse before any check or write what Admin would refuse the member.
-    if ((listed && !mayManage(listed.account)) ||
+    if ((listed && !mayManage(listed.account)) || (reviewed && !mayManage(reviewed.account)) ||
         checked.some((write) => write.kind !== 'create' && !mayManage(write.entry.account))) {
       throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
     }
-    const relisted = listed ? await this.withListedTools(actor, operation.agentId, listed, checked) : undefined;
+    const relisted = listed ? await this.withListedTools(actor, operation.agentId, listed, checked)
+      : reviewed && operation.reviewedTools
+        ? await this.withReviewedTools(actor, operation.agentId, reviewed, operation.reviewedTools, checked)
+        : undefined;
     const planned = relisted?.writes ?? checked;
     const checkSavedKey = this.stores.checkSavedConnectionKey;
     const { writes, notes } = checkSavedKey &&
@@ -5692,6 +5701,47 @@ export class WorkspaceManagementService {
       writes: edited ? writes.map((other) => other === edited ? listed : other) : [...writes, listed],
       ...(note ? { note } : {}),
     };
+  }
+
+  /**
+   * A reviewed connector's tools changed through its review
+   * (reviewed-tools.ts), as one more write fenced on the account revision the
+   * edit read. The edit itself leaves the connection as it is.
+   */
+  private async withReviewedTools(
+    actor: LiveManagementActor,
+    agentId: string,
+    entry: AgentConnectionEntry,
+    change: { addTools?: string[]; refresh?: true },
+    writes: AgentConnectionWrite[],
+  ): Promise<{ writes: AgentConnectionWrite[]; note?: string }> {
+    const { account } = entry;
+    // The plugin's door is Meta Ads only (B4, R3); Admin's Refresh tools calls the review itself.
+    if (account.policy.kind !== 'mcp' || !isMetaAdsMcpConnection(account.policy)) {
+      throw new AgentWriteRuleError(`${account.label}'s tools are chosen, and listed again, on the Agent's page in Admin.`);
+    }
+    if (writes.some((write) => write.kind !== 'create' && write.entry.account.id === account.id)) {
+      throw new AgentWriteRuleError(`${account.label}'s tools change through its review in a change of their own.`);
+    }
+    const [workspaceId] = connectionWorkspaceIds(actor, await this.stores.identity.getOrganization());
+    const listTools = this.stores.listConnectionTools;
+    const { reviewedToolsPolicy } = await import('./reviewed-tools.ts');
+    const { policy, note } = await reviewedToolsPolicy({
+      entry,
+      change,
+      now: this.now(),
+      ...(listTools && workspaceId
+        ? {
+            list: (grantedTools: readonly string[]) => listTools({
+              agentId, connectionId: account.id, actor: { workspaceId, actorMembershipId: actor.membershipId }, grantedTools,
+            }),
+          }
+        : {}),
+    });
+    const write: AgentConnectionWrite = {
+      kind: 'update', entry, label: account.label, policy, resetCredential: false, keyShapeChanged: false,
+    };
+    return { writes: [...writes, write], ...(note ? { note } : {}) };
   }
 
   private async openMcpServerTools(
@@ -6864,7 +6914,8 @@ export class WorkspaceManagementService {
         operation,
         currentAgent,
         ...(agentReferences ? { agentReferences } : {}),
-        capabilityScopeExpanded: capabilityScopeExpanded(currentAgent, patch),
+        // A reviewed grant leaves the patch as it is, and adds its tools through the review.
+        capabilityScopeExpanded: capabilityScopeExpanded(currentAgent, patch) || Boolean(operation.reviewedTools?.addTools?.length),
         connectionRemoved: connectionRemoved(currentAgent, patch),
         requesterTypedNewKeyedConnections: newKeyedConnectionsTypedByRequester(actor, currentAgent, patch),
         addsUntypedInstructionLink: patch.instructions !== undefined &&

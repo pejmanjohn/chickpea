@@ -1173,8 +1173,14 @@ test('a reviewed catalog connector lists no tools to mark, and update_connection
   });
   const row = (structured(await call('get_agent', { agentId: 'agent_research' })).connections as Array<Record<string, any>>)
     .find(({ connectionId }) => connectionId === 'bugsnag')!;
-  assert.deepEqual(row, { connectionId: 'bugsnag', name: 'BugSnag', kind: 'service', owner: 'team', status: 'ready' },
-    'its tools are chosen on the Agent\'s page in Admin, where Chickpea\'s review marks them');
+  assert.deepEqual(row, {
+    connectionId: 'bugsnag', name: 'BugSnag', kind: 'service', owner: 'team', status: 'ready',
+    // U7b-4: next says which tools it has and where they are chosen, and marks none.
+    reviewedTools: {
+      allowedTools: ['list_errors'],
+      nextStep: 'Chickpea hasn\'t listed BugSnag\'s tools in the last day. Its tools are chosen, and listed again with Refresh tools, on the Agent\'s page in Admin.',
+    },
+  }, 'its tools are chosen on the Agent\'s page in Admin, where Chickpea\'s review marks them');
   const before = await version(call, 'agent_research');
   const refused = errorOf(await call('update_connection', {
     agentId: 'agent_research', connectionId: 'bugsnag', version: before, changes: { readTools: ['list_errors'] }, idempotencyKey: 'reviewed',

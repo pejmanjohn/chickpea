@@ -174,6 +174,13 @@ export type ManagementOperation =
        * update_connection refreshTools and addTools.
        */
       listMcpTools?: { connectionId: string };
+      /**
+       * Server-set: a reviewed connector's tools, changed through its review
+       * as next's update_connection does it (Meta Ads read tools only): list
+       * it again (`refresh`), or add `addTools`. The edit's patch leaves the
+       * connection as it is.
+       */
+      reviewedTools?: { connectionId: string; addTools?: string[]; refresh?: true };
     })
   | (ManagementOperationBase & {
       kind: 'delete_agent';

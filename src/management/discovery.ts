@@ -104,7 +104,8 @@ export async function testManagedConnection(
 /** A listing of one MCP connection's tools with its saved key or sign-in, or why there is none. */
 export type ManagedMcpListing =
   | { ok: true; listing: McpDiscoveryResult }
-  | { ok: false; message: string };
+  /** `summary` is the reason alone, for a person; `message` adds a coding agent's next step. */
+  | { ok: false; message: string; summary?: string };
 
 /**
  * Lists one MCP connection's tools with its saved key or sign-in, the way
@@ -120,7 +121,11 @@ export async function listManagedMcpTools(
   if ('listing' in checked) return { ok: true, listing: checked.listing };
   if (checked.kind === 'ok') throw new ManagementError('invalid_request', 'Only an MCP connection lists tools.');
   const reason = 'reason' in checked ? checked.reason : undefined;
-  return { ok: false, message: reason ? `${reason.summary} ${reason.nextStep}` : checked.detail };
+  return {
+    ok: false,
+    message: reason ? `${reason.summary} ${reason.nextStep}` : checked.detail,
+    ...(reason ? { summary: reason.summary } : {}),
+  };
 }
 
 async function checkManagedConnection(

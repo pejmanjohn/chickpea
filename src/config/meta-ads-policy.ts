@@ -366,6 +366,34 @@ export function compileMetaAdsToolAccess(
   return { allowedTools: requestedTools, toolPolicies: Object.fromEntries(policyEntries) };
 }
 
+/** Whether compileMetaAdsToolAccess grants a tool from this discovery: reviewed, offered once, with a schema the contract admits. */
+export function metaAdsToolGrantable(discovered: readonly McpConnectionToolInfo[], name: string): boolean {
+  if (!isReviewedMetaAdsTool(name)) return false;
+  const matches = metaAdsOfferedTools(discovered).filter((tool) => tool.name === name);
+  return matches.length === 1 && metaAdsToolSchemaSupported(matches[0]!);
+}
+
+/**
+ * The ad accounts a Meta connection's granted tools are limited to, read
+ * from the granted tools' stored limits only, in the order they were
+ * approved. `same` is true when every granted tool is limited to exactly
+ * that list, in that order, so a new grant compiled with it leaves each
+ * granted tool's limit as it is.
+ */
+export function approvedMetaAdsAccountIds(
+  policy: Pick<McpConnectionConfig, 'allowedTools' | 'toolPolicies'>,
+): { accountIds: string[]; same: boolean } {
+  const lists = policy.allowedTools.map((name) => {
+    const constraints = policy.toolPolicies?.[name]?.argumentConstraints;
+    const [values] = constraints && Object.keys(constraints).length === 1 ? Object.values(constraints) : [];
+    return Array.isArray(values) ? values : [];
+  });
+  const accountIds = [...new Set(lists.flat())];
+  const same = accountIds.length > 0 &&
+    lists.every((list) => list.length === accountIds.length && list.every((id, index) => id === accountIds[index]));
+  return { accountIds, same };
+}
+
 export function isMetaAdsMcpConnection(
   connection: MetaAdsConnectionLocator,
 ): boolean {
