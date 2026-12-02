@@ -50,7 +50,8 @@ import {
   getSettingsStore,
   type PlatformEnv,
 } from './state-backend.ts';
-import type { McpConnectionConfig } from './types.ts';
+import type { ConnectionAccount, McpConnectionConfig } from './types.ts';
+import { isMcpToolReviewRequired } from './mcp-access.ts';
 import type { RuntimePlanMcpConnectionV2 } from '../agents/runtime-plan.ts';
 import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
 import { sendableByThisBuild } from '../connections/key-sending.ts';
@@ -204,6 +205,8 @@ export function resolveRuntimePlanMcpConnections(
     readsOnly?: boolean;
     /** Tests only. */
     createGuardedFetch?: typeof createMcpGuardedFetch;
+    /** Tests only: each listing record, once it has started. */
+    onListingRecord?: (record: Promise<unknown>) => void;
     /**
      * A saved key got a 401: what the turn should read instead of the
      * server's answer, when Chickpea acted on it. Defaults to the connection
@@ -251,10 +254,13 @@ export function resolveRuntimePlanMcpConnections(
     const requireCurrentServer = async (): Promise<{
       server: McpConnectionConfig;
       env: PlatformEnv | undefined;
+      /** The connection account behind an account-backed server, as this read saw it. */
+      account?: ConnectionAccount;
     }> => {
       const env = await resolveCurrentMcpEnv();
       const config = getConfigStore(env);
       let server: McpConnectionConfig | undefined;
+      let account: ConnectionAccount | undefined;
       if (accountContext) {
         if (!(await isActiveConnectionActor({ ...accountContext, identity: getIdentityStore(env) }))) {
           throw new McpConnectionChangedError('Connection account is not available to this actor');
@@ -263,6 +269,7 @@ export function resolveRuntimePlanMcpConnections(
           ...accountContext, config, agentId: profileId,
         });
         server = projectEffectiveMcpConnections(accounts).find((candidate) => candidate.id === declaration.id);
+        account = accounts.find((entry) => entry.account.id === declaration.id)?.account;
       } else {
         const profile = await config.getAgent(profileId);
         server = profile.mcpServers.find((candidate) => candidate.id === declaration.id);
@@ -276,14 +283,38 @@ export function resolveRuntimePlanMcpConnections(
       } catch {
         // Activity narration is cosmetic.
       }
-      return { server, env };
+      return { server, env, ...(account ? { account } : {}) };
     };
     const guardedFetch = (options.createGuardedFetch ?? createMcpGuardedFetch)({
       allowedOrigin: new URL(validated.url).origin,
       authorizeRequest: async () => { await requireCurrentServer(); },
     });
+    // A conversation's own listing is recorded for an account-backed server outside review mode, never in a test
+    // run. It is fenced on the account as the listing's first request read it, and nothing waits for it.
+    const recordsListing = accountContext !== undefined && !options.readsOnly &&
+      !isMcpToolReviewRequired({ presetId: declaration.presetId, url: declaration.url });
+    let listingStart: { account: ConnectionAccount; env: PlatformEnv | undefined } | undefined;
+    const observeListing = (tools: readonly Record<string, unknown>[]) => {
+      const start = listingStart;
+      listingStart = undefined;
+      if (!start || start.account.policy.kind !== 'mcp') return;
+      const { account, env } = start;
+      const record = import('../management/mcp-listing-record.ts')
+        .then(({ recordMcpListing }) => recordMcpListing({
+          config: getConfigStore(env), account, url: validated.url, transport: declaration.transport,
+          authMode: declaration.authMode, tools, now: Date.now(),
+        }))
+        .catch((error: unknown) => {
+          console.warn({
+            event: 'chickpea.mcp.tools_record_failed', connectionId: declaration.id,
+            error: error instanceof Error ? error.name : 'unknown',
+          });
+        });
+      options.onListingRecord?.(record);
+    };
     const toolsList = createMcpToolsListFilter({
       connectionId: declaration.id, grant: allowedTools, transport: declaration.transport,
+      ...(recordsListing ? { observeListing } : {}),
     });
     const fetchWithLiveHeaders = withMcpHttpTelemetry(async (input, init) => {
       const request = new Request(input, init);
@@ -298,7 +329,8 @@ export function resolveRuntimePlanMcpConnections(
           assertMcpToolArguments(invocation.name, invocation.arguments, effectiveDeclaration.toolArgumentConstraints);
         }
       }
-      const { server, env } = await requireCurrentServer();
+      const authorized = await requireCurrentServer();
+      const { server, env } = authorized;
       if (invocation && isMetaAdsMcpConnection(server)) {
         assertServerMcpToolInvocation(server, effectiveDeclaration.allowedTools, invocation);
       }
@@ -332,6 +364,10 @@ export function resolveRuntimePlanMcpConnections(
         assertServerMcpToolInvocation(current, effectiveDeclaration.allowedTools, invocation);
       }
       await requireCurrentServer();
+      if (recordsListing && rpc?.method === 'tools/list' && rpc.params?.cursor === undefined) {
+        // The read this request's key came from: a change after it leaves the record nothing to write.
+        listingStart = authorized.account ? { account: authorized.account, env } : undefined;
+      }
       const readAnswer = toolsList.request(rpc, server.displayName, metaAdsToolsRewrite(server));
       const response = await guardedFetch(new Request(request, { headers }));
       if (response.status === 403 && invocation) {
