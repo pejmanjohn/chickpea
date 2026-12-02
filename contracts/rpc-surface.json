@@ -10554,6 +10554,15 @@
                   },
                   {
                     "object": {
+                      "addScopes?": {
+                        "array": "string"
+                      },
+                      "kind": "\"request_setup\"",
+                      "setup": "string"
+                    }
+                  },
+                  {
+                    "object": {
                       "affectedAgents": {
                         "array": "string"
                       },
@@ -10625,12 +10634,6 @@
                       "agent?": "#ManagementAgentLabel",
                       "kind": "\"reassign_routine_agent\"",
                       "routine?": "string"
-                    }
-                  },
-                  {
-                    "object": {
-                      "kind": "\"request_setup\"",
-                      "setup": "string"
                     }
                   },
                   {
@@ -10786,6 +10789,15 @@
                   },
                   {
                     "object": {
+                      "addScopes?": {
+                        "array": "string"
+                      },
+                      "kind": "\"request_setup\"",
+                      "setup": "string"
+                    }
+                  },
+                  {
+                    "object": {
                       "affectedAgents": {
                         "array": "string"
                       },
@@ -10857,12 +10869,6 @@
                       "agent?": "#ManagementAgentLabel",
                       "kind": "\"reassign_routine_agent\"",
                       "routine?": "string"
-                    }
-                  },
-                  {
-                    "object": {
-                      "kind": "\"request_setup\"",
-                      "setup": "string"
                     }
                   },
                   {
