@@ -9891,8 +9891,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (account.policy.kind !== 'mcp' || (account.policy.presetId && !isMcpToolReviewRequired(account.policy)) || account.lifecycle !== 'ready') {
         return c.json({ error: 'connection_not_ready' }, 409);
       }
-      // A granted tool the server doesn't list now stays choosable: keeping it never widens the grant.
-      const offered = new Set([...account.policy.discoveredTools.map((tool) => tool.name), ...account.policy.allowedTools]);
+      // Outside review mode a granted tool the server doesn't list now stays choosable: keeping it never widens the grant.
+      const offered = new Set([...account.policy.discoveredTools.map((tool) => tool.name),
+        ...(isMcpToolReviewRequired(account.policy) ? [] : account.policy.allowedTools)]);
       const ceiling = binding?.allowedCapabilities ?? [];
       const allowedTools = [...new Set(parsed.output.allowedTools)];
       if (allowedTools.some((tool) => !offered.has(tool) || (ceiling.length > 0 && !ceiling.includes(tool)))) {

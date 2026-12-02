@@ -5479,8 +5479,9 @@ export class WorkspaceManagementService {
       if (write.kind === 'revoke' || write.policy.kind !== 'mcp') return write;
       const { policy } = write;
       // A server that takes no key is asked for its tools again whenever where or how Chickpea reaches it changes.
-      if (write.kind === 'create' || write.resetCredential || write.keyShapeChanged) {
-        if (nativeCredentialRequired(policy) || isMcpToolReviewRequired(policy)) return write;
+      const listsNow = (write.kind === 'create' || write.resetCredential || write.keyShapeChanged) &&
+        !nativeCredentialRequired(policy) && !isMcpToolReviewRequired(policy);
+      if (listsNow) {
         const listing = await this.openMcpServerTools(write.label, {
           id: write.kind === 'create' ? write.providerId : write.entry.account.id,
           url: policy.url,
@@ -5498,8 +5499,14 @@ export class WorkspaceManagementService {
           },
         };
       }
+      // A new connection, or one whose next listing will narrow its grant, takes the choice as it is. One listed
+      // before keeps its grant through every later listing, so its choice is checked now, ready or not.
+      if (write.kind === 'create' || (!policy.toolsListed &&
+          (write.resetCredential || write.keyShapeChanged || write.entry.account.lifecycle !== 'ready'))) {
+        return write;
+      }
       const { account, binding } = write.entry;
-      if (account.lifecycle !== 'ready' || account.policy.kind !== 'mcp' ||
+      if (account.policy.kind !== 'mcp' ||
           canonicalJson(account.policy.allowedTools) === canonicalJson(policy.allowedTools)) return write;
       const ceiling = binding.allowedCapabilities;
       const withinCeiling = (name: string) => ceiling.length === 0 || ceiling.includes(name);

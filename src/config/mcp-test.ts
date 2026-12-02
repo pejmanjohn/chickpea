@@ -178,6 +178,8 @@ async function discoverProtocolTools(
     const cursors = new Set<string>();
     const metaAds = isMetaAdsMcpConnection({ url: validated.url });
     let usable = 0;
+    let rawToolCount = 0;
+    let omitted = 0;
     let pageCount = 0;
     let cursor: string | undefined;
     const listTools = async (): Promise<void> => {
@@ -186,11 +188,15 @@ async function discoverProtocolTools(
         const page = await client.listTools(cursor ? { cursor } : {}, {
           timeout: input.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
         });
-        listed.push(...page.tools);
-        if (metaAds && listed.length > MAX_META_DISCOVERY_RAW_TOOLS) {
+        rawToolCount += page.tools.length;
+        if (metaAds && rawToolCount > MAX_META_DISCOVERY_RAW_TOOLS) {
           throw new Error('Meta Ads MCP discovery exceeded the raw tool limit.');
         }
-        usable += page.tools.filter((tool) => usableListedTool(tool, metaAds)).length;
+        // Meta's duplicate check reads every reviewed name; a generic server keeps only the tools it can store.
+        const kept = metaAds ? page.tools : page.tools.filter((tool) => usableListedTool(tool, false));
+        if (!metaAds) omitted += page.tools.filter(({ name }) => name.length > NAME_MAX).length;
+        listed.push(...kept);
+        usable += metaAds ? page.tools.filter((tool) => usableListedTool(tool, true)).length : kept.length;
         cursor = page.nextCursor;
         if (cursor && cursors.has(cursor)) throw new Error('MCP discovery repeated a cursor.');
         if (cursor) cursors.add(cursor);
@@ -209,6 +215,7 @@ async function discoverProtocolTools(
     } else {
       await listTools();
     }
+    if (omitted > 0) warnOmittedNames(omitted);
     const mapped = mapMcpListing(listed, { url: validated.url, ...(input.grantedTools ? { grantedTools: input.grantedTools } : {}) });
     // Meta Ads pages to its end, so only a generic server stops with a cursor left.
     return { ...mapped, ...(cursor ? { more: true as const } : {}) };
@@ -307,7 +314,7 @@ export function mapMcpListing(
   if (metaAds) refuseDuplicateReviewedTools(listed.map(({ name }) => name));
   const usable = listed.filter((tool) => usableListedTool(tool, metaAds));
   const omitted = listed.filter(({ name }) => name.length > NAME_MAX).length;
-  if (omitted > 0) console.warn(`MCP discovery omitted ${omitted} tool(s) whose identifier exceeds the supported length.`);
+  if (omitted > 0) warnOmittedNames(omitted);
   const kept = metaAds ? usable : keptGrantedFirst(usable, options.grantedTools);
   return {
     tools: kept.map((tool) => {
@@ -324,6 +331,10 @@ export function mapMcpListing(
     }),
     total: usable.length,
   };
+}
+
+function warnOmittedNames(count: number): void {
+  console.warn(`MCP discovery omitted ${count} tool(s) whose identifier exceeds the supported length.`);
 }
 
 /** A tool a listing can store: a reviewed one for Meta Ads, callable without tasks, with a name Chickpea accepts. */

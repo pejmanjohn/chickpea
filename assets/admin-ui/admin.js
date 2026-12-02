@@ -10490,8 +10490,9 @@
     Object.values(entry.account.policy.toolPolicies || {}).forEach(function (policy) { Object.values(policy.argumentConstraints || {}).forEach(function (ids) { ids.forEach(function (id) { if (accountIds.indexOf(id) < 0) accountIds.push(id); }); }); });
     var listedTools = (entry.account.policy.discoveredTools || []).filter(function (tool) { return !ceiling.length || ceiling.indexOf(tool.name) >= 0; });
     // A granted tool the server doesn't list now stays granted until the person unchecks it. Past a listing that
-    // stopped early, the server may still list it.
-    var listingComplete = !(entry.account.policy.toolsListed && entry.account.policy.toolsListed.more);
+    // stopped early, or one that kept fewer tools than it counted, the server may still list it.
+    var toolsListed = entry.account.policy.toolsListed;
+    var listingComplete = !(toolsListed && (toolsListed.more || toolsListed.total > listedTools.length));
     var unlistedTools = metaAds || bugsnag || entry.account.policy.toolAccessMode === 'review' ? [] : entry.account.policy.allowedTools.filter(function (name) {
       return (!ceiling.length || ceiling.indexOf(name) >= 0) && !listedTools.some(function (tool) { return tool.name === name; });
     }).map(function (name) { return { name: name, notListed: listingComplete }; });

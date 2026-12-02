@@ -234,6 +234,14 @@ test('a 70-tool server with a granted tool at 68 keeps it among the 64 stored, i
   assert.deepEqual(ungranted.tools.map((entry) => entry.name), names.slice(0, 64), 'with no grant, the first 64 as before');
 });
 
+test('the connector path keeps a granted tool past the cap too', async () => {
+  const names = Array.from({ length: 70 }, (_, index) => `tool_${String(index).padStart(2, '0')}`);
+  const { fn } = stubConnect(fakeConnection(names.map((name) => tool(`mcp__srv__${name}`))));
+  const result = await discoverMcpTools({ ...baseInput, grantedTools: ['tool_68'] }, fn);
+  assert.deepEqual(result.tools.map((entry) => entry.name), [...names.slice(0, 63), 'tool_68']);
+  assert.equal(result.total, 70);
+});
+
 test('generic protocol discovery stops at the tool cap and does not scan later pages', async () => {
   const cursors: Array<string | undefined> = [];
   const fetch = pagedProtocolFetch({

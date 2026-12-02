@@ -20045,10 +20045,12 @@ test('a custom server\'s picker keeps a granted tool the server no longer lists,
   await flushAsync();
   assert.deepEqual(unchecked.harness.connectionToolsPuts[0]?.body, { expectedRevision: 4, allowedTools: ['drift_alpha'] });
 
-  const stoppedEarly = await open({ at: 1_800_000_000_000, total: 70, more: true });
-  assert.match(stoppedEarly.harness.app.innerHTML, /data-tool="drift_beta" checked/);
-  assert.doesNotMatch(stoppedEarly.harness.app.innerHTML, /Not listed by the server now/,
-    'a listing that stopped early may have missed the tool');
+  for (const toolsListed of [{ at: 1_800_000_000_000, total: 70, more: true }, { at: 1_800_000_000_000, total: 70 }]) {
+    const incomplete = await open(toolsListed);
+    assert.match(incomplete.harness.app.innerHTML, /data-tool="drift_beta" checked/);
+    assert.doesNotMatch(incomplete.harness.app.innerHTML, /Not listed by the server now/,
+      'a listing that stopped early, or kept fewer tools than it counted, may have missed the tool');
+  }
 });
 
 test('BugSnag OAuth review suggests reads, labels writes, and saves without ad-account controls', async () => {
