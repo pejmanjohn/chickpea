@@ -12,6 +12,7 @@ import { projectEffectiveManagedConnections, resolveEffectiveConnectionAccounts 
 import { ConnectionAccountService, ManagedCapabilityChoiceError } from '../src/connections/store.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import type { McpSurface } from '../src/management/mcp-v5/surface.ts';
+import { ManagementError } from '../src/management/types.ts';
 import { createFixtureAgent, createManagementAdapterFixture, type ManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 import { createLoadedManagedConnectionTools } from './helpers/managed-tools.ts';
 
@@ -537,6 +538,18 @@ test('a sign-in from before its lane was recorded gets no write from addTools, e
   assert.equal(refused.message, 'notion_create_page changes things in Notion, and addTools adds only tools that read, so nothing changed.');
   assert.deepEqual(await notion(f, teamId, NOTION), mine);
   assert.deepEqual(await notion(f, teamId, NOTION_SIBLING), sibling);
+});
+
+test('get_agent lists the connections as they are when reading the tools they could add fails', async (t) => {
+  const { f, call } = await harness(t, 'available-fails');
+  assert.deepEqual((await adsRow(call)).availableTools, [{ name: REPORT }]);
+  // Its edit rights went between the workspace read and this one.
+  t.mock.method(f.service, 'agentReader', async () => {
+    throw new ManagementError('forbidden', 'You can no longer change this Agent.');
+  });
+  const row = await adsRow(call);
+  assert.equal(row.status, 'ready');
+  assert.equal('availableTools' in row, false);
 });
 
 test('the frozen surface refuses addTools and lists no availableTools on a managed connection', async (t) => {

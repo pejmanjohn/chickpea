@@ -64,7 +64,7 @@ function addable({ account, binding, connector }: ManagedConnection): ManagedCap
 /**
  * get_agent's rows, each ready managed one with the tools it could add. The
  * snapshot keeps no toolkit or ceiling, so they are read only when the Agent
- * has such a row.
+ * has such a row, and a read that fails leaves the rows as they are.
  */
 export async function withAvailableManagedTools(
   deps: FiveZeroDeps,
@@ -75,9 +75,13 @@ export async function withAvailableManagedTools(
   const accounts = new Set((agent.connections ?? []).map(({ id }) => id));
   const candidate = (row: Row) => row.kind === 'service' && row.status === 'ready' && accounts.has(row.connectionId);
   if (!rows.some(candidate)) return rows;
-  const { connections } = await readManaged(deps, context, agent.id);
+  const read = await readManaged(deps, context, agent.id).catch((error: unknown) => {
+    if (error instanceof ManagementError) return undefined;
+    throw error;
+  });
+  if (!read) return rows;
   return rows.map((row) => {
-    const connection = candidate(row) ? connections.get(row.connectionId) : undefined;
+    const connection = candidate(row) ? read.connections.get(row.connectionId) : undefined;
     const tools = connection ? addable(connection).map(({ toolName }) => ({ name: toolName })) : [];
     return tools.length > 0 ? { ...row, availableTools: tools } : row;
   });
