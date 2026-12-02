@@ -22,7 +22,7 @@ import { listManagedMcpTools, testManagedConnection } from '../src/management/di
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { FROZEN_MCP_SURFACE, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import type { ManagementSetupPublicStatus } from '../src/management/types.ts';
-import { createFixtureAgent, createManagementAdapterFixture, FIXTURE_NOW } from './helpers/management-adapter-fixture.ts';
+import { createFixtureAgent, createManagementAdapterFixture, FIXTURE_NOW, ownerMcpContext } from './helpers/management-adapter-fixture.ts';
 import { META_LIVE_NAMES, metaDiscoveredTool, metaToolSchema } from './helpers/meta-ads-live-tools.ts';
 
 /**
@@ -265,6 +265,10 @@ test('addTools lists Meta again and adds the activity reader, keeping every gran
   assert.ok(reviewed.allowedTools.includes(ACTIVITY));
   assert.equal(reviewed.blockedTools, undefined, 'the reader and every prior grant are callable');
   assert.deepEqual(reviewed.availableTools, [{ name: VIEW, title: 'Budget history' }], 'its budget view is offered now its source is listed');
+  // Slack keeps choosing a reviewed connector's tools in Admin (C5): there the view reads admin_only.
+  const slack = (await h.f.service.inspectWorkspace(ownerMcpContext(h.f))).agents.find(({ id }) => id === AGENT)!
+    .connectionStatus.find(({ kind }) => kind === 'mcp')!;
+  assert.deepEqual(slack.unavailableTools?.find(({ name }) => name === VIEW), { name: VIEW, reason: 'admin_only' });
   assert.equal(reviewed.nextStep, undefined, 'the listing is fresh');
 
   // A second addTools on a fresh listing lists nothing: the view is already listed by its source.
