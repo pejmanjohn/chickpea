@@ -259,30 +259,34 @@ test('a read-back that fails, or cannot cover the attempt, posts nothing and lea
 });
 
 test('runs that could not read back owe later runs nothing, so the first with a read to spare posts', async () => {
-  const h = await harness();
-  const first = await h.run();
-  h.slack.failNextPost('landed');
-  await assert.rejects(h.deliver(first, 'Daily brief', 'k1'), isDeliveryUnknown);
-  await h.settle(first, 'failed', 'delivery_unknown');
-  const landed = h.slack.messages()[0]!;
+  // A lost attempt is the one that tells: every attempt after it must be settled before the top-level post.
+  for (const outcome of ['landed', 'lost'] as const) {
+    const h = await harness();
+    const first = await h.run();
+    h.slack.failNextPost(outcome);
+    await assert.rejects(h.deliver(first, 'Daily brief', 'k1'), isDeliveryUnknown);
+    await h.settle(first, 'failed', 'delivery_unknown');
+    const landed = h.slack.messages()[0];
 
-  const spent: SlackReadGate = { gated: true, reserve: async () => ({ ok: false, retryAt: 0 }), rateLimited: async () => {} };
-  for (const hours of [1, 2]) {
-    h.at(MORNING + hours * HOUR);
-    const refused = await h.run('run_now');
-    await assert.rejects(h.deliver(refused, 'Daily brief, rerun', 'k2', { readBack: readBack(spent) }), isReadBackUnavailable);
-    await h.settle(refused, 'failed', 'delivery_unknown');
+    const spent: SlackReadGate = { gated: true, reserve: async () => ({ ok: false, retryAt: 0 }), rateLimited: async () => {} };
+    for (const hours of [1, 2]) {
+      h.at(MORNING + hours * HOUR);
+      const refused = await h.run('run_now');
+      await assert.rejects(h.deliver(refused, 'Daily brief, rerun', 'k2', { readBack: readBack(spent) }), isReadBackUnavailable);
+      await h.settle(refused, 'failed', 'delivery_unknown');
+    }
+
+    h.at(MORNING + 3 * HOUR);
+    let left = 1;
+    const oneRead: SlackReadGate = {
+      gated: true, reserve: async () => (left-- > 0 ? { ok: true } : { ok: false, retryAt: 0 }), rateLimited: async () => {},
+    };
+    const third = await h.run('run_now');
+    await h.deliver(third, 'Daily brief, rerun', 'k2', { readBack: readBack(oneRead) });
+    assert.equal(h.slack.posts().at(-1)?.thread_ts, landed?.ts,
+      `${outcome}: it settles the one attempt that may have posted, and posts under it or in its place`);
+    assert.equal(h.slack.reads().length, 1);
   }
-
-  h.at(MORNING + 3 * HOUR);
-  let left = 1;
-  const oneRead: SlackReadGate = {
-    gated: true, reserve: async () => (left-- > 0 ? { ok: true } : { ok: false, retryAt: 0 }), rateLimited: async () => {},
-  };
-  const third = await h.run('run_now');
-  await h.deliver(third, 'Daily brief, rerun', 'k2', { readBack: readBack(oneRead) });
-  assert.equal(h.slack.posts().at(-1)?.thread_ts, landed.ts, 'it settles the one attempt that may have posted, and replies under it');
-  assert.equal(h.slack.reads().length, 1);
 });
 
 test('a run that posted nothing fails without pausing its schedule', async () => {
