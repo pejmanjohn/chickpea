@@ -63,7 +63,7 @@ const BudgetReportSchema = v.strictObject({
 const BudgetChangesSchema = v.pipe(v.strictObject({
   customerHandle: ResourceHandle,
   startDate: v.pipe(DateString, v.description(
-    'First day, in the account\'s time zone. Google keeps 30 days of changes; an earlier start is moved up and coverage.lookbackLimited says so.',
+    'First day, in the account\'s time zone. Google keeps 30 days of changes and the report reads the last 28; an earlier start is moved up and coverage.lookbackLimited says so.',
   )),
   endDate: v.pipe(DateString, v.description('Last day, in the account\'s time zone.')),
   limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(500))),
@@ -162,7 +162,7 @@ export const MANAGED_GOOGLE_ADS_CONNECTORS: readonly ManagedConnectorDefinition[
     read('ads.keywords.report', 'google_ads_report_keywords', 'Run a bounded keyword performance report with reviewed fields.', ReportSchema),
     read('ads.budgets.report', 'google_ads_report_budgets', 'List bounded campaign-budget state for a selected client account.', BudgetReportSchema),
     // It names the people who changed the account, so a connection holds it only when asked.
-    { ...read('ads.budgets.changes', 'google_ads_report_budget_changes', 'List budget amount changes and campaign budget reassignments in a selected client account from the last 30 days, oldest first, with old and new values and who made each change.', BudgetChangesSchema), optIn: true },
+    { ...read('ads.budgets.changes', 'google_ads_report_budget_changes', 'List budget amount changes and campaign budget reassignments in a selected client account from the last 28 days, oldest first, with old and new values and who made each change.', BudgetChangesSchema), optIn: true },
     write('ads.campaigns.create_paused', 'google_ads_create_paused_campaign', 'Create one paused Search campaign using an existing selected-account budget.', CampaignCreateSchema, 'reversible_write', 'create a paused Google Ads campaign'),
     write('ads.campaigns.rename', 'google_ads_rename_campaign', 'Rename one campaign in a selected client account.', CampaignRenameSchema, 'reversible_write', 'rename a Google Ads campaign'),
     write('ads.campaigns.pause', 'google_ads_pause_campaign', 'Pause one campaign in a selected client account.', CampaignSchema, 'reversible_write', 'pause a Google Ads campaign'),

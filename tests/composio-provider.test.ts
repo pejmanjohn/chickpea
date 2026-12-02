@@ -2053,7 +2053,9 @@ test('Google Ads reports refuse invalid campaign IDs and campaign-only fields be
 });
 
 // Google's change_event rules: a change_date_time filter starting inside the last 30 days, a LIMIT of
-// at most 10,000, oldest first under ORDER BY ASC, and a date-only bound meaning that day's midnight.
+// at most 10,000, oldest first under ORDER BY ASC, and a date-only bound meaning that day's midnight
+// in the account's time zone. The fake measures 30 days from that midnight in UTC+14, the zone that
+// crosses the line first.
 const CHANGES_NOW = Date.parse('2026-12-01T12:00:00Z');
 const CHANGE_QUERY = /^SELECT change_event\.resource_name, change_event\.change_date_time, change_event\.change_resource_type, change_event\.change_resource_name, change_event\.resource_change_operation, change_event\.changed_fields, change_event\.old_resource, change_event\.new_resource, change_event\.user_email, change_event\.client_type, change_event\.campaign, campaign\.id, campaign\.name, campaign\.status, customer\.time_zone, customer\.currency_code FROM change_event WHERE change_event\.change_resource_type IN \('CAMPAIGN_BUDGET', 'CAMPAIGN'\) AND change_event\.change_date_time >= '([^']+)' AND change_event\.change_date_time < '([^']+)' ORDER BY change_event\.change_date_time ASC LIMIT (\d+)$/;
 
@@ -2068,7 +2070,8 @@ function googleAdsChangeProvider(
   answer: (rows: Array<Record<string, unknown>>) => Record<string, unknown> = (rows) => ({ results: rows }),
 ) {
   const queries: string[] = [];
-  const thirtyDaysAgo = new Date(CHANGES_NOW - 30 * 86_400_000).toISOString().slice(0, 10);
+  const tooOld = (from: string) =>
+    Date.parse(`${from.slice(0, 10)}T00:00:00Z`) - 14 * 3_600_000 < Date.now() - 30 * 86_400_000;
   const time = (row: Record<string, unknown>) => {
     const event = (row.changeEvent ?? row.change_event) as Record<string, unknown>;
     return String(event.changeDateTime ?? event.change_date_time);
@@ -2081,7 +2084,7 @@ function googleAdsChangeProvider(
         async execute(tool, input) {
           const window = CHANGE_QUERY.exec(String(input.arguments.query));
           if (tool !== 'GOOGLEADS_SEARCH_STREAM_GAQL' || input.arguments.customer_id !== '1234567890' ||
-              !window || window[1]!.slice(0, 10) < thirtyDaysAgo || Number(window[3]) > 10_000) {
+              !window || tooOld(window[1]!) || Number(window[3]) > 10_000) {
             throw new Error('Synthetic Google Ads refuses this call');
           }
           queries.push(String(input.arguments.query));
@@ -2262,7 +2265,7 @@ test('Google Ads budget changes read amount edits and reassignments oldest first
   ]);
 });
 
-test('Google Ads budget changes move an old start up to the 30-day lookback and say the window is incomplete', async (t) => {
+test('Google Ads budget changes move an old start up to 28 days back and say the window is incomplete', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
   const snake = (value: unknown): unknown => Array.isArray(value)
     ? value.map(snake)
@@ -2279,16 +2282,33 @@ test('Google Ads budget changes move an old start up to the 30-day lookback and 
 
   const result = await read({ startDate: '2026-10-01', endDate: '2026-12-01' });
 
-  assert.deepEqual(queries, [changeQuery('2026-11-02', '2026-12-02', 200)]);
+  assert.deepEqual(queries, [changeQuery('2026-11-03', '2026-12-02', 200)]);
   assert.deepEqual(result, {
     customerTimeZone: 'America/Los_Angeles',
     currencyCode: 'USD',
     events: CHANGE_EVENTS,
     coverage: {
-      complete: false, window: { startDate: '2026-11-02', endDate: '2026-12-01' },
+      complete: false, window: { startDate: '2026-11-03', endDate: '2026-12-01' },
       examined: 7, leftOut: 1, lookbackLimited: true, recentMinutesMayBeMissing: true, next: null,
     },
   });
+});
+
+test('Google Ads budget changes keep a moved-up start inside 30 days for every time zone at any hour', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
+  const { queries, read } = googleAdsChangeProvider(CHANGE_HISTORY);
+  for (const now of ['2026-12-01T00:00:00.000Z', '2026-12-01T23:59:59.999Z']) {
+    t.mock.timers.setTime(Date.parse(now));
+    const old = await read({ startDate: '2026-10-01', endDate: '2026-11-30' });
+    assert.deepEqual([old.coverage.window, old.coverage.lookbackLimited], [
+      { startDate: '2026-11-03', endDate: '2026-11-30' }, true,
+    ], now);
+    // A start 28 days back is read as asked.
+    const within = await read({ startDate: '2026-11-03', endDate: '2026-11-30' });
+    assert.deepEqual([within.coverage.lookbackLimited, within.coverage.complete], [false, true], now);
+  }
+  assert.equal(queries.length, 4);
+  assert.ok(queries.every((query) => query.includes("change_date_time >= '2026-11-03'")));
 });
 
 test('Google Ads budget changes page through the whole window, each full page incomplete with a cursor the next call accepts', async (t) => {
@@ -2428,7 +2448,7 @@ test('Google Ads budget changes refuse malformed cursors, closed windows, and ot
     [{ ...window, after: 'v1|2026-11-19 23:59:59|1764000000000000~0~0' }, /after is invalid/],
     [{ ...window, after: 'v1|2026-12-01 00:00:00|1764000000000000~0~0' }, /after is invalid/],
     [{ ...window, after: 42 }, /after is invalid/],
-    [{ startDate: '2026-10-01', endDate: '2026-11-01' }, /Google Ads keeps change history for 30 days; this window ends before 2026-11-02/],
+    [{ startDate: '2026-10-01', endDate: '2026-11-02' }, /Google Ads keeps change history for 30 days; this window ends before 2026-11-03/],
     [{ startDate: '2026-11-30', endDate: '2026-11-20' }, /endDate is before startDate/],
     [{ startDate: '2026-11-31', endDate: '2026-11-30' }, /startDate is invalid/],
     [{ ...window, limit: 0 }, /numeric capability argument is invalid/],

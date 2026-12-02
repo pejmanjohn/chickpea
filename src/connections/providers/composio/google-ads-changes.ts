@@ -55,8 +55,9 @@ function googleAdsChangeWindow(input: Record<string, unknown>): GoogleAdsChangeW
   const startDate = requiredGoogleAdsDate(input.startDate, 'startDate');
   const endDate = requiredGoogleAdsDate(input.endDate, 'endDate');
   if (endDate < startDate) throw new Error('endDate is before startDate');
-  // Google reads change_event only inside the last 30 days; a UTC day less leaves every time zone inside.
-  const earliest = utcDate(Date.now() - 29 * DAY_MS);
+  // Google reads change_event only inside the last 30 days, and a date-only bound is midnight in the
+  // account's time zone. Midnight 28 UTC days back stays inside 30 days for UTC-12 to UTC+14 at any hour.
+  const earliest = utcDate(Date.now() - 28 * DAY_MS);
   if (endDate < earliest) {
     throw new Error(`Google Ads keeps change history for 30 days; this window ends before ${earliest}, the earliest day it can read`);
   }
