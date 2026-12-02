@@ -83,7 +83,7 @@ export function reviewedToolsView(
   const { accountIds } = approvedMetaAdsAccountIds(policy);
   const stale = metaAds
     ? `Chickpea hasn't listed ${possessive(account.label)} tools in the last day, so a tool it added since may be missing here. ${REVIEWED_NEXT_STEP.offered} ${REVIEWED_NEXT_STEP.refresh}`
-    : `Chickpea hasn't listed ${possessive(account.label)} tools in the last day. ${TOOL_STATE_NEXT_STEP.admin_only}`;
+    : `Chickpea hasn't listed ${possessive(account.label)} tools in the last day. Its tools are chosen, and listed again with Refresh tools, on the Agent's page in Admin.`;
   return {
     allowedTools: [...policy.allowedTools],
     ...(states.offered.length > 0
