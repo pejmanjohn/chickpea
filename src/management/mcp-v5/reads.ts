@@ -441,9 +441,12 @@ function toolMarks(
 }
 
 /** Where a custom MCP server's key goes, as its snapshot says; getAgent reads a header's stored prefix. */
-function mcpKeyHeader(mcp: AgentConnectionView['mcpServers'][number]): { headerName?: string; headerValuePrefix?: string; keyQueryParam?: string } {
-  // A key in the query goes in no header.
+function mcpKeyHeader(mcp: AgentConnectionView['mcpServers'][number]): {
+  headerName?: string; headerValuePrefix?: string; keyQueryParam?: string; keyFormat?: 'server_url';
+} {
+  // A key in the query, or a URL that holds the secret, goes in no header.
   if (mcp.keyQueryParam !== undefined) return { keyQueryParam: mcp.keyQueryParam };
+  if (mcp.keyFormat === 'server_url') return { keyFormat: 'server_url' };
   if (mcp.authMode === 'bearer') return { headerName: 'Authorization', headerValuePrefix: 'Bearer ' };
   const [header] = mcp.headerNames;
   return mcp.authMode === 'none' && header !== undefined ? { headerName: header, headerValuePrefix: '' } : {};

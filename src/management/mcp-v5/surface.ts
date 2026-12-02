@@ -126,6 +126,8 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'keyFormat',
   // U6b-3: a key sent as a query parameter, which get_agent and inspect_connection name too.
   'keyQueryParam',
+  // U6b-5: keyFormat's MCP server whose URL is its secret, which get_agent names too.
+  'server_url',
   // U6b-4: the values a custom API sends together, on connect_service, update_connection and get_agent.
   'keyParts',
   // U6b-6: each host with its own path prefixes, on connect_service, update_connection and get_agent.

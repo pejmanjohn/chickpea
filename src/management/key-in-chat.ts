@@ -23,7 +23,7 @@ import {
 } from '../connections/connection-check.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
 import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
+import { keySendingOf, sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import {
   agentConnections,
@@ -49,6 +49,8 @@ import { checkMcpListing, withListing, type CheckedMcpListing } from './mcp-list
 import { saveTypedKey } from './typed-key.ts';
 import { ManagementError, type McpKeyCheck, type SavedConnectionKeyCheck } from './types.ts';
 
+/** A server whose URL is its secret takes that URL only on Chickpea's page, never from chat. */
+const SERVER_URL_ON_SETUP_PAGE = 'Nothing was saved: this MCP server\'s URL is its secret, and the person pastes that URL only on Chickpea\'s setup page, never in chat. Ask for it with request_setup.';
 const NO_UNUSED_KEY = 'Nothing was checked: this connection has no saved key waiting to be used. Pass the key the requester typed as key, or ask for the key with request_setup.';
 
 /** The key a save checks, as the check sends it, and the value the connection's slot holds. */
@@ -84,6 +86,9 @@ export async function saveKeyFromChat(
   const policy = entry?.account.policy;
   if (!entry || !policy || entry.account.revision !== input.expectedRevision || !takesKey(policy)) {
     throw new ManagementError('invalid_request', CONNECTION_CHANGED);
+  }
+  if (input.key !== undefined && policy.kind === 'mcp' && keySendingOf(policy).kind === 'server_url') {
+    throw new ManagementError('invalid_request', SERVER_URL_ON_SETUP_PAGE);
   }
   const key = input.key === undefined ? await savedUnusedKey(input, entry) : typedKey(input, policy, input.key);
   if (input.key !== undefined && input.surface === 'slack' &&
@@ -278,6 +283,7 @@ export async function tryMcpKey(input: McpConnectionTrialRequest & TryDependenci
   }
   let key: TypedKey;
   if (input.credential.kind === 'key') {
+    if (keySendingOf(policy).kind === 'server_url') throw new ManagementError('invalid_request', SERVER_URL_ON_SETUP_PAGE);
     key = input.credential.key;
   } else {
     try {

@@ -77,11 +77,6 @@ const UNSENT_MCP: ConnectionAccountMcpPolicy = {
   headerNames: [], keySending: MCP_PARTS, discoveredTools: [{ name: 'run' }], allowedTools: ['run'],
 };
 
-const SERVER_URL: ConnectionAccountMcpPolicy = {
-  kind: 'mcp', url: 'https://automations.example.com/', transport: 'streamable-http', authMode: 'bearer',
-  headerNames: [], keySending: { kind: 'server_url' }, discoveredTools: [{ name: 'run' }], allowedTools: ['run'],
-};
-
 /** An identity store that says CREATOR is an active member of WORKSPACE. */
 function activeIdentity() {
   const user = { id: 'user_creator', slackTeamId: WORKSPACE, slackUserId: 'U_CREATOR', displayName: 'Creator', contactEmail: null, createdAt: 1, updatedAt: 1 };
@@ -268,13 +263,13 @@ test('MCP key headers refuse a stored shape this build does not send before read
   const [server] = projectEffectiveMcpConnections([{
     account: {
       id: 'connection_automations', workspaceId: WORKSPACE, revision: 1, ownerKind: 'team', createdByMembershipId: CREATOR,
-      providerId: 'automations', label: 'Automations', policy: SERVER_URL, secretRefId: 'secret_automations', lifecycle: 'ready', createdAt: 1, updatedAt: 1,
+      providerId: 'automations', label: 'Automations', policy: UNSENT_MCP, secretRefId: 'secret_automations', lifecycle: 'ready', createdAt: 1, updatedAt: 1,
     },
     binding: { agentId: AGENT, connectionAccountId: 'connection_automations', providerId: 'automations', allowedCapabilities: [], enabled: true, createdAt: 1, updatedAt: 1 },
-    policy: SERVER_URL,
+    policy: UNSENT_MCP,
     scope: 'team',
   }]);
-  assert.deepEqual(server?.keySending, { kind: 'server_url' });
+  assert.deepEqual(server?.keySending, MCP_PARTS);
   let read = false;
   await assert.rejects(resolveConnectionAccountMcpSecrets(server!, async () => { read = true; return 'synthetic'; }), ConnectionKeyShapeUnsupportedError);
   assert.equal(read, false);
@@ -317,10 +312,10 @@ test('an orphan v2 key an older build left behind is deleted when a later edit m
 test('every account write keeps the new fields beside legacy fields that still say them; a sign-in switch drops them', async () => {
   const f = await fixture();
   try {
-    const automations = await f.add('automations', SERVER_URL);
+    const automations = await f.add('automations', UNSENT_MCP);
     const demoted = await f.config.putConnectionAccount({ ...automations, lifecycle: 'needs_attention' }, automations.revision);
-    assert.deepEqual(demoted.policy.kind === 'mcp' && demoted.policy.keySending, { kind: 'server_url' });
-    const { credentialHeaderName: _h, credentialValuePrefix: _p, credentialOptional: _o, ...oauth } = SERVER_URL;
+    assert.deepEqual(demoted.policy.kind === 'mcp' && demoted.policy.keySending, MCP_PARTS);
+    const { credentialHeaderName: _h, credentialValuePrefix: _p, credentialOptional: _o, ...oauth } = UNSENT_MCP;
     const switched = await switchConnectionAccountToSignIn(f.config, demoted, {
       ...oauth, authMode: 'oauth', headerNames: [], discoveredTools: [], allowedTools: [],
     }, demoted.revision);
@@ -402,11 +397,11 @@ test('a key typed for a shape this build does not send is never saved, checked o
 test('an MCP key check of a shape this build does not send answers why, with nothing sent', async () => {
   const f = await fixture();
   try {
-    const automations = await f.add('automations', SERVER_URL, 'pending');
+    const automations = await f.add('automations', UNSENT_MCP, 'pending');
     const [binding] = await f.config.listAgentConnectionBindings(AGENT);
     const checked = await checkKey({
-      account: automations, binding: binding!, policy: SERVER_URL, replacement: false,
-      unchanged: async () => true, credential: 'https://automations.example.com/s/synthetic/mcp',
+      account: automations, binding: binding!, policy: UNSENT_MCP, replacement: false,
+      unchanged: async () => true, credential: 'synthetic-automations-key',
     }, { discoverMcp: async () => { throw new Error('nothing is sent'); } });
     assert.equal(checked.kind, 'fails');
     assert.match(checked.kind === 'fails' ? checked.reason.summary : '', /can't send this connection's key yet, so nothing was sent/);
@@ -439,9 +434,9 @@ test('a row already in the v2 slots can still be turned off while the override i
 
     console.warn = (line: unknown) => { warnings.push(String(line)); };
     await f.config.putConnectionAccount({ ...demoted, policy: { ...queryKeyed('maps.example.com'), headerName: 'X-Maps-Key' } }, demoted.revision);
-    const automations = await f.add('automations', SERVER_URL);
+    const automations = await f.add('automations', UNSENT_MCP);
     await switchConnectionAccountToSignIn(f.config, automations, {
-      ...SERVER_URL, authMode: 'oauth', headerNames: [], discoveredTools: [], allowedTools: [],
+      ...UNSENT_MCP, authMode: 'oauth', headerNames: [], discoveredTools: [], allowedTools: [],
     }, automations.revision);
     console.warn = warn;
     assert.deepEqual(warnings.map((line) => JSON.parse(line)), [

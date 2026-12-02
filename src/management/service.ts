@@ -5674,6 +5674,13 @@ export class WorkspaceManagementService {
       if (write.kind === 'revoke' || write.policy.kind !== 'mcp') return write;
       if (write.kind === 'update' && write.entry.account.id === relisted) return write;
       const { policy } = write;
+      // A server whose URL is its secret stores only its address in the clear; the person pastes the URL on the setup page.
+      if (policy.keySending?.kind === 'server_url' && (write.kind === 'create' || write.resetCredential)) {
+        const { credentialLikeUrl } = await import('../connections/credential-url.ts');
+        if (credentialLikeUrl(policy.url)) {
+          throw new AgentWriteRuleError(`${write.label}'s url looks like it holds the secret part of its server URL. With keyFormat server_url, url is only the server's address, such as https://mcp.example.com, and the person pastes the whole URL on the setup page.`);
+        }
+      }
       // A server that takes no key is asked for its tools again whenever where or how Chickpea reaches it changes.
       const listsNow = (write.kind === 'create' || write.resetCredential || write.keyShapeChanged) &&
         !nativeCredentialRequired(policy) && !isMcpToolReviewRequired(policy);
@@ -10292,7 +10299,8 @@ function replacementKind(
 /**
  * The Add key card names the Agent of the thread and is posted under its
  * reply, so it asks only for that Agent's own connection keys; a setup for
- * another Agent's connection keeps its link.
+ * another Agent's connection keeps its link. So does a server whose URL is
+ * its secret: the person pastes that URL only on Chickpea's page.
  */
 function asksKeyInSlackForm(
   actor: LiveManagementActor,
@@ -10301,7 +10309,7 @@ function asksKeyInSlackForm(
   const { origin } = actor;
   return origin.kind === 'slack' && Boolean(origin.agentId) && origin.agentId === target.agentId &&
     (origin.conversationKind === 'channel' || origin.conversationKind === 'im') &&
-    (action === 'api_credential' || action === 'mcp_credentials');
+    (action === 'api_credential' || action === 'mcp_credentials') && !target.formFields?.includes('server_url');
 }
 
 export function deferredSetupOf(
