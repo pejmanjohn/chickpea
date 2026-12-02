@@ -12621,6 +12621,47 @@ test('a refused file save shows the reason as the field error and keeps the pick
   assert.match(picker, /data-action="connection-account-files-save">Save access<\/button>/);
 });
 
+test('a file or page picker that cannot load shows why with Cancel alone, and nothing saves over the limit', async () => {
+  const message = "Chickpea couldn't reach Google. Try again.";
+  const sheets = googleFileRow('connection_sheets', 'googlesheets', 'Google Sheets', { fileMode: 'only', fileCount: 2 });
+  const limited = notionRow('connection_notion_limited', {
+    pageMode: 'only', pageCount: 1, sharedPageCount: 3, sharedWithOtherAgents: false, signerName: 'Maya Chen', signedByYou: false,
+  });
+  const requests: Array<{ path: string; method: string }> = [];
+  const refuse = (path: string, method: string) => {
+    requests.push({ path, method });
+    return Promise.resolve(jsonResponse({ error: 'managed_resources_unavailable', message }, 503));
+  };
+  const google = googleFileConnections([sheets, limited]);
+  const connectionAccounts = {
+    ...google,
+    managedConnectors: {
+      ...google.managedConnectors,
+      catalog: [...google.managedConnectors.catalog, ...sharedNotionConnections().managedConnectors.catalog],
+    },
+  };
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts, googleFilesFetch: refuse, notionPagesFetch: refuse,
+  });
+  const click = await openConnections(harness);
+  const row = (id: string) => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', `data-connection-id="${id}"`);
+  for (const [id, open, prefix] of [
+    [sheets.account.id, 'connection-account-files-open', 'connection-account-files'],
+    [limited.account.id, 'connection-account-pages-open', 'connection-account-pages'],
+  ] as const) {
+    click({ target: actionTarget({ 'data-action': open, 'data-connection-id': id }) });
+    await flushAsync();
+    assert.ok(row(id).includes(`<div class="skill-form"><p class="field-error" role="alert">${escapeHtml(message)}</p>` +
+      `<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="${prefix}-cancel">Cancel</button></div></div>`));
+    assert.doesNotMatch(row(id), new RegExp(`${prefix}-(?:mode|save|search|toggle)`), 'no choice to save and no Save');
+    click({ target: actionTarget({ 'data-action': `${prefix}-save` }) });
+    await flushAsync();
+    click({ target: actionTarget({ 'data-action': `${prefix}-cancel` }) });
+    assert.ok(!row(id).includes(escapeHtml(message)), 'Cancel closes it');
+  }
+  assert.deepEqual(requests.map(({ method }) => method), ['GET', 'GET'], 'a failed load sends no PUT');
+});
+
 test('a refused Notion sign-in shows its reason above the Agent\'s connections, which stay in reach', async () => {
   const refusal = signInMixRefusal(MANAGED_CONNECTOR_CATALOG.connector('notion')!, 'team', { samePerson: true, manageable: true });
   const harness = runAdminPageHarness({

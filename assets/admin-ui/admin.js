@@ -9615,6 +9615,12 @@
     return '<div class="connection-account-owner-options" role="radiogroup">' + option("all") + option("only") + '</div>';
   }
 
+  // Without the current choice there is nothing to save: a default would lift the Agent's limit.
+  function limitLoadFailedHtml(error, cancelAction) {
+    return '<div class="skill-form"><p class="field-error" role="alert">' + esc(error) + '</p>' +
+      '<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="' + cancelAction + '">Cancel</button></div></div>';
+  }
+
   function notionPageGridHtml(pages, choice, action, disabled) {
     if (!pages.length) return '<p class="hint">Notion shares no pages with Chickpea yet.</p>';
     return '<div class="notion-page-grid' + (choice.mode === "all" ? " notion-page-grid-all" : "") + '">' + pages.map(function (page) {
@@ -9730,6 +9736,7 @@
       expectedRevision: entry.account.revision,
       signIn: { label: entry.signerName || "", signedByYou: !!entry.signedByYou },
       loading: true,
+      loadFailed: false,
       busy: false,
       error: "",
       mode: "all",
@@ -9758,6 +9765,7 @@
     }).catch(function (error) {
       if (state.notionPagePicker !== picker) return;
       picker.loading = false;
+      picker.loadFailed = true;
       picker.error = (error && (error.serverMessage || error.message)) || "Could not load the pages for this Agent.";
       render();
     });
@@ -9766,7 +9774,7 @@
   function saveNotionPagePicker() {
     var picker = state.notionPagePicker;
     var agentId = state.agentConnections.agentId;
-    if (!picker || picker.busy || picker.loading || !agentId) return;
+    if (!picker || picker.busy || picker.loading || picker.loadFailed || !agentId) return;
     var choice = picker.mode === "all" ? { mode: "all" } : { mode: "only", pages: Object.keys(picker.selected) };
     var entry = attachedConnectionEntry(picker.accountId);
     var connector = entry ? connectionAccountDisplayName(entry.account) : "Notion";
@@ -9799,6 +9807,7 @@
     var picker = state.notionPagePicker;
     if (!picker || picker.accountId !== entry.account.id) return "";
     if (picker.loading) return '<div class="skill-form"><p class="hint">Loading pages&hellip;</p></div>';
+    if (picker.loadFailed) return limitLoadFailedHtml(picker.error, "connection-account-pages-cancel");
     var agentName = agentDisplayName();
     var connector = connectionAccountDisplayName(entry.account);
     var busy = picker.busy;
@@ -9867,6 +9876,7 @@
       accountId: accountId,
       noun: GOOGLE_FILE_NOUNS[entry.account.policy && entry.account.policy.toolkit] || "file",
       loading: true,
+      loadFailed: false,
       busy: false,
       error: "",
       mode: "all",
@@ -9903,6 +9913,7 @@
     }).catch(function (error) {
       if (state.googleFilePicker !== picker) return;
       picker.loading = false;
+      picker.loadFailed = true;
       picker.error = (error && (error.serverMessage || error.message)) || "Could not load the files for this Agent.";
       render();
     });
@@ -9966,7 +9977,7 @@
 
   function saveGoogleFilePicker() {
     var picker = state.googleFilePicker;
-    if (!picker || picker.busy || picker.loading) return;
+    if (!picker || picker.busy || picker.loading || picker.loadFailed) return;
     var staged = {};
     picker.files.forEach(function (file) { staged[file.link] = true; });
     var choice = picker.mode === "all" ? { mode: "all" } : {
@@ -10032,6 +10043,7 @@
     var picker = state.googleFilePicker;
     if (!picker || picker.accountId !== entry.account.id) return "";
     if (picker.loading) return '<div class="skill-form"><p class="hint">Loading files&hellip;</p></div>';
+    if (picker.loadFailed) return limitLoadFailedHtml(picker.error, "connection-account-files-cancel");
     var agentName = agentDisplayName();
     var busy = picker.busy;
     var only = picker.mode !== "only" ? "" : googleFileFinderHtml(picker) +
