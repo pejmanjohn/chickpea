@@ -527,7 +527,7 @@ export function isMetaAdsView(name: string): name is MetaAdsViewName {
 /**
  * The arguments a view's call sends its source, from arguments every check
  * has passed: the view's sendable names only, its fixed values, and a limit
- * that defaults and is capped.
+ * that defaults and is capped. An argument sent as null is left out.
  */
 export function metaAdsViewSourceArguments(
   name: MetaAdsViewName,
@@ -538,17 +538,17 @@ export function metaAdsViewSourceArguments(
     throw new MetaAdsAccessPolicyError(`Meta Ads tool ${name} requires an object argument.`);
   }
   const args = argumentsValue as Record<string, unknown>;
+  const given = (field: string) => args[field] !== undefined && args[field] !== null;
   const limit = args.limit ?? view.defaultLimit;
   if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1) {
     throw new MetaAdsAccessPolicyError(`Meta Ads tool ${name} requires limit to be a whole number of at least 1.`);
   }
   for (const field of ['start_time', 'end_time']) {
-    if (field in args && !boundedFieldName(args[field])) {
+    if (given(field) && !boundedFieldName(args[field])) {
       throw new MetaAdsAccessPolicyError(`Meta Ads tool ${name} requires ${field} to be a date or time.`);
     }
   }
-  const checked = metaAdsSendableArgumentNames(name).filter((field) => field in args)
-    .map((field) => [field, args[field]] as const);
+  const checked = metaAdsSendableArgumentNames(name).filter(given).map((field) => [field, args[field]] as const);
   return { ...Object.fromEntries(checked), ...view.fixed, limit: Math.min(limit, view.maxLimit) };
 }
 

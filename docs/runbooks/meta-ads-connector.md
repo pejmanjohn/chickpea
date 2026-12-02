@@ -62,7 +62,8 @@ lists a tool with the same name, Chickpea offers neither.
 
 A Budget history call may send the ad account, `start_time`, `end_time` and
 `limit` only. Chickpea sends it to Meta as a change history call in the
-`budget` category. The limit defaults to 100 and is capped at 200. Meta's
+`budget` category. The limit defaults to 100 and is capped at 200. A time or
+limit sent as `null` counts as left out. Meta's
 answer never reaches the model. Chickpea replaces it with one JSON text block
 (no structured copy), coverage first so that a result cut to fit the model's
 context keeps it:

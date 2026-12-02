@@ -531,6 +531,28 @@ test("a call to the view reaches Meta as the activity log's budget category, wit
   });
 });
 
+test('a call that sends null for the times or the limit is sent without them, and says Meta chose the window', async () => {
+  assert.deepEqual(metaAdsViewSourceArguments(VIEW, {
+    ad_account_id: ACCOUNT, start_time: null, end_time: null, limit: null,
+  }), { ad_account_id: ACCOUNT, event_category: 'budget', limit: 100 });
+  await withStoredAgent(metaConnection(), async (agentId, credentialRef) => {
+    const sent: unknown[] = [];
+    const [definition] = resolveRuntimePlanMcpConnections(agentId, [viewDeclaration(credentialRef)], undefined,
+      undefined, { createGuardedFetch: () => async (input, init) => {
+        const rpc = await new Request(input, init).json() as { id: number; params: unknown };
+        sent.push(rpc.params);
+        return metaAnswer([raise], { id: rpc.id });
+      } });
+    const answer = await (await definition!.fetch!(META_URL, call(43, {
+      ad_account_id: ACCOUNT, start_time: null, end_time: null,
+    }))).json() as { result: { content: Array<{ text: string }> } };
+    assert.deepEqual(sent, [{ name: SOURCE, arguments: { ad_account_id: ACCOUNT, event_category: 'budget', limit: 100 } }]);
+    const { coverage } = JSON.parse(answer.result.content[0]!.text) as MetaAdsBudgetHistory;
+    assert.deepEqual(coverage.reasons, ['window_defaulted']);
+    assert.deepEqual(coverage.window, { limit: 100 });
+  });
+});
+
 test('the model reads a page too large for one turn once, and its coverage survives the cut', async () => {
   // 200 changes with long names: more than the 128 KiB a model reads of one result.
   const changes = Array.from({ length: 200 }, (_, index) => budgetChange('Campaign budget updated',
