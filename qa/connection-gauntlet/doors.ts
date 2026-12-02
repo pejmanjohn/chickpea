@@ -123,6 +123,7 @@ async function adminDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
         return adminMcpForm(f, url, scenario.transport, auth.kind === 'none' ? undefined : auth);
     }
   }
+  if (scenario.auth.kind === 'basic') return adminBasicKeyEditor(f, scenario, scenario.auth);
   const shape = adminApiShape(scenario);
   if ('unsupported' in shape) return unsupported(shape.unsupported);
   // The form takes one URL, which becomes the host and path prefix, and the read the person names to check the key at.
@@ -139,6 +140,39 @@ async function adminDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
     },
   }));
   return fromAdminCreate(created);
+}
+
+/**
+ * Admin through its key editor: the person adds the API with the prefix
+ * "Basic " under Advanced and no token, then its Set up asks for a username
+ * and a password (assets/admin-ui/admin.js), which the credential route
+ * composes. When that check lands where the API has nothing, the editor asks
+ * for an address to check, and the person names the read.
+ */
+async function adminBasicKeyEditor(f: DoorFixture, scenario: ApiScenario, auth: { username: string; password: string }): Promise<Cell> {
+  const created = await f.admin('POST', `/admin/api/agents/${AGENT_ID}/connections`, adminCreateBody(f, {
+    api: {
+      id: CONNECTION_ID, displayName: NAME, allowedHosts: [TARGET_HOST], pathPrefixes: [scenario.prefix],
+      headerName: 'Authorization', headerValuePrefix: 'Basic ', allowedMethods: ['GET', 'HEAD'], enabled: true, authMode: 'credential',
+    },
+  }));
+  const account = created.body.account as { id?: string; revision?: number } | undefined;
+  if (created.status !== 201 || !account?.id || account.revision === undefined) return fromAdminCreate(created);
+  const setUp = (revision: number, checkPath?: string) => f.admin('PUT', `/admin/api/agents/${AGENT_ID}/connections/${account.id}/credential`, {
+    expectedRevision: revision, username: auth.username, password: auth.password, ...(checkPath ? { checkPath } : {}),
+  });
+  let saved = await setUp(account.revision);
+  if (saved.status === 422 && saved.body.reason !== 'key_rejected' && saved.body.reason !== 'needs_sign_in') {
+    saved = await setUp((saved.body.account as { revision?: number } | undefined)?.revision ?? account.revision, scenario.checkPath);
+  }
+  if (saved.status !== 200) {
+    return {
+      outcome: saved.body.error === 'key_not_in_use' ? 'saved_pending' : 'refused',
+      code: String(saved.body.reason ?? saved.body.error ?? saved.status),
+      sentence: String(saved.body.message ?? ''),
+    };
+  }
+  return { outcome: 'connected', code: 'ok', sentence: '(Admin\'s Set up takes the username and password: the key works.)' };
 }
 
 /** The create body Admin's custom connection form sends (assets/admin-ui/admin.js). */
@@ -223,8 +257,8 @@ function adminApiShape(scenario: ApiScenario):
   switch (auth.kind) {
     case 'bearer': return { headerName: 'Authorization', headerValuePrefix: 'Bearer ', credential: auth.key };
     case 'header': return { headerName: auth.header, headerValuePrefix: '', credential: auth.key };
-    // The person has a username and password, or a key; Admin takes one token and a prefix.
-    case 'basic': return { unsupported: 'Admin takes one token: the person would have to base64-encode user:pass and set the prefix "Basic " under Advanced.' };
+    // A username and password go through the key editor (adminBasicKeyEditor); a key as the username is typed in the form.
+    case 'basic': return { unsupported: 'Admin\'s key editor takes the username and password.' };
     case 'basic_key': return { headerName: 'Authorization', headerValuePrefix: 'Basic ', credential: auth.key };
     case 'query': return { unsupported: 'Admin sends a key only in a header (assets/admin-ui/admin.js; src/config/egress.ts transforms headers only).' };
     case 'headers': return { unsupported: 'Admin sends one token in one header.' };

@@ -289,7 +289,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'rest-basic-userpass', title: 'REST, Basic user:pass', kind: 'api', prefix: '/rest/basic/v1', checkPath: '/rest/basic/v1/me', methods: [...READ],
     auth: { kind: 'basic', username: GAUNTLET.username, password: GAUNTLET.password },
     expected: connected('The person enters a username and password; Chickpea encodes them and a read succeeds.'),
-    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
+    today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'rest-basic-key-username', title: 'REST, Basic with the key as the username', kind: 'api', prefix: '/rest/basic-key/v1', checkPath: '/rest/basic-key/v1/me', methods: [...READ],

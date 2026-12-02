@@ -10099,12 +10099,30 @@
         '<input id="connection-account-check-path" class="input mono" type="text" autocomplete="off" value="' + esc(editor.checkPath) + '" placeholder="' + esc(prefix.replace(/\/+$/, "") + "/") + '" data-action="connection-account-check-path-input"' + (editor.busy ? ' disabled' : '') + '>' +
         '<p class="hint">A read endpoint this key can read, such as a list. Chickpea checks the new key there, and checks the connection there from now on.</p></div>'
       : '';
-    return '<div class="skill-form"><div class="field"><label class="field-label" for="connection-account-key">' + (replacing ? 'New key' : 'Credential') + '</label>' +
-      '<input id="connection-account-key" class="input mono" type="password" autocomplete="off" value="' + esc(editor.credential) + '" placeholder="' + esc(placeholder) + '" data-action="connection-account-key-input"' + (editor.busy ? ' disabled' : '') + '>' +
+    var disabled = editor.busy ? ' disabled' : '';
+    // HTTP Basic takes a username and a password, which the server composes into the one key it sends.
+    var keyInputs = connectionSendsBasic(account.policy)
+      ? '<label class="field-label" for="connection-account-username">Username</label>' +
+        '<input id="connection-account-username" class="input mono" type="text" autocomplete="off" value="' + esc(editor.username || "") + '" data-action="connection-account-username-input"' + disabled + '>' +
+        '<label class="field-label" for="connection-account-password">Password or token</label>' +
+        '<input id="connection-account-password" class="input mono" type="password" autocomplete="off" value="' + esc(editor.password || "") + '" data-action="connection-account-password-input"' + disabled + '>' +
+        '<p class="hint">Chickpea sends them as HTTP Basic credentials. If the service takes only a key, enter it as the username and leave the password empty.</p>'
+      : '<label class="field-label" for="connection-account-key">' + (replacing ? 'New key' : 'Credential') + '</label>' +
+        '<input id="connection-account-key" class="input mono" type="password" autocomplete="off" value="' + esc(editor.credential) + '" placeholder="' + esc(placeholder) + '" data-action="connection-account-key-input"' + disabled + '>';
+    return '<div class="skill-form"><div class="field">' + keyInputs +
       (replacing ? '<p class="hint">Chickpea checks the new key before it replaces the current one. If the check fails, nothing changes.</p>' : '') +
       '<p class="conn-security">Stored once outside the Agent record and never returned to this browser.</p></div>' + pathField +
       (editor.error ? '<div class="err" role="alert">' + esc(editor.error) + '</div>' : '') +
       '<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="connection-account-key-cancel"' + (editor.busy ? ' disabled' : '') + '>Cancel</button><button type="button" class="btn btn-primary btn-sm" data-action="connection-account-key-save"' + (editor.busy ? ' disabled' : '') + '>' + saveLabel + '</button></div></div>';
+  }
+
+  // Whether a connection sends HTTP Basic: Authorization after "Basic ", as the server's key-sending view reads it.
+  function connectionSendsBasic(policy) {
+    if (!policy || policy.authMode === "oauth" || policy.keySending) return false;
+    var header = policy.kind === "api" ? policy.headerName
+      : policy.kind === "mcp" && policy.authMode !== "bearer" ? policy.credentialHeaderName : "";
+    var prefix = policy.kind === "api" ? policy.headerValuePrefix : policy.credentialValuePrefix;
+    return String(header || "").toLowerCase() === "authorization" && prefix === "Basic ";
   }
 
   function connectionAccountFirstHost(accountId) {
@@ -10133,7 +10151,9 @@
     var editor = state.connectionKeyEditor;
     var agentId = state.agentConnections.agentId;
     var workspaceId = state.agentConnections.workspaceId;
-    if (!editor || editor.busy || !editor.credential.trim()) return;
+    var keyEntry = editor && attachedConnectionEntry(editor.accountId);
+    var basic = !!keyEntry && connectionSendsBasic(keyEntry.account.policy);
+    if (!editor || editor.busy || !(basic ? (editor.username || "") : editor.credential).trim()) return;
     editor.busy = true;
     editor.error = "";
     invalidateAgentConnections(agentId, workspaceId);
@@ -10146,8 +10166,9 @@
       return;
     }
     postJson('/admin/api/agents/' + encodeURIComponent(agentId) + '/connections/' + encodeURIComponent(editor.accountId) + '/credential', 'PUT', Object.assign({
-      expectedRevision: editor.revision, credential: editor.credential
-    }, checkPath ? { checkPath: checkPath } : {})).then(function () {
+      expectedRevision: editor.revision
+    }, basic ? { username: editor.username || "", password: editor.password || "" } : { credential: editor.credential },
+    checkPath ? { checkPath: checkPath } : {})).then(function () {
       if (state.connectionKeyEditor !== editor) return;
       state.connectionKeyEditor = null;
       invalidateAgentConnections(agentId, workspaceId);
@@ -18967,6 +18988,8 @@
     var action = target.getAttribute && target.getAttribute("data-action");
     if (action === "meta-ads-account-ids" && state.customMcpToolEditor) state.customMcpToolEditor.accountIds = target.value;
     if (action === "connection-account-key-input" && state.connectionKeyEditor) state.connectionKeyEditor.credential = target.value;
+    if (action === "connection-account-username-input" && state.connectionKeyEditor) state.connectionKeyEditor.username = target.value;
+    if (action === "connection-account-password-input" && state.connectionKeyEditor) state.connectionKeyEditor.password = target.value;
     if (action === "connection-account-check-path-input" && state.connectionKeyEditor) state.connectionKeyEditor.checkPath = target.value;
     var settingsEditor = state.connectionSettingsEditor;
     if (settingsEditor && action && action.indexOf("connection-settings-") === 0) {

@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 23 | 5 | 4 | 28 | 0 | 6 |
+| admin | 24 | 5 | 4 | 27 | 0 | 6 |
 | slack | 49 | 3 | 7 | 4 | 0 | 3 |
 | mcp | 51 | 4 | 4 | 4 | 0 | 3 |
-| all | 123 | 12 | 15 | 36 | 0 | 12 |
+| all | 124 | 12 | 15 | 35 | 0 | 12 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -71,7 +71,7 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | rest-query-key | admin | unsupported | unsupported | - | Admin sends a key only in a header (assets/admin-ui/admin.js; src/config/egress.ts transforms headers only). |
 | rest-query-key | slack | unsupported | unsupported | - | A key in a query string is refused: path prefixes take no query, and egress sends keys in headers only. |
 | rest-query-key | mcp | unsupported | unsupported | - | connect_service sends a key only in a header (src/management/mcp-v5/schemas.ts). |
-| rest-basic-userpass | admin | unsupported | unsupported | - | Admin takes one token: the person would have to base64-encode user:pass and set the prefix "Basic " under Advanced. |
+| rest-basic-userpass | admin | pass | connected | ok | (Admin's Set up takes the username and password: the key works.) |
 | rest-basic-userpass | slack | pass | connected | ok | (Add key form: added.) |
 | rest-basic-userpass | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
 | rest-basic-key-username | admin | partial | saved_pending | key_rejected | Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example rejected this key. |
