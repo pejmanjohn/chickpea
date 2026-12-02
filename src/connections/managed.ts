@@ -34,6 +34,7 @@ import {
 import { resolveManagedConnectionForInvocation } from './runtime.ts';
 import { reachNotNarrowed } from './agent-reach.ts';
 import type { FileCreation } from './google-file-choice.ts';
+import type { GoogleFileId } from './google-files.ts';
 import type { EffectiveManagedPolicy } from './types.ts';
 import { markManagedAccountExpired } from './store.ts';
 import {
@@ -82,6 +83,34 @@ export interface ManagedPageListing {
   pages: Array<{ id: string; kind: 'page' | 'database'; label: string; parent?: string }>;
   /** False when the provider had more to list than was read. */
   complete: boolean;
+}
+
+export interface ManagedGoogleFile {
+  id: GoogleFileId;
+  name: string;
+  mimeType: string;
+}
+
+/** What one Google account says about a file: `unavailable` only when Google said so. */
+export type ManagedGoogleFileDescription =
+  | { kind: 'found'; name: string; mimeType: string }
+  | { kind: 'unavailable' }
+  | { kind: 'not_a_file' };
+
+export interface ManagedGoogleFileFinder {
+  canSearch(toolkit: string): Promise<boolean>;
+  /** Files whose names match, folders and trash left out. */
+  search(input: {
+    policy: ConnectionAccountManagedPolicy;
+    query: string;
+    signal?: AbortSignal;
+  }): Promise<ManagedGoogleFile[]>;
+  /** Throws when Google gives no clear answer. */
+  describe(input: {
+    policy: ConnectionAccountManagedPolicy;
+    file: GoogleFileId;
+    signal?: AbortSignal;
+  }): Promise<ManagedGoogleFileDescription>;
 }
 
 export interface ManagedConnectionValidationResult {
@@ -143,6 +172,8 @@ export interface ManagedConnectionProvider {
     policy: ConnectionAccountManagedPolicy;
     signal?: AbortSignal;
   }): Promise<ManagedPageListing>;
+  /** For a Google file connector: find and name files with the account's own sign-in, whatever tools an Agent chose. */
+  googleFiles?: ManagedGoogleFileFinder;
   execute(input: ManagedConnectionExecutionInput): Promise<ManagedConnectionExecutionResult>;
   quotaBudget?(input: {
     toolkit: string;

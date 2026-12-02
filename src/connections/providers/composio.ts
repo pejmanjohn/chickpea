@@ -25,6 +25,7 @@ import type {
   ManagedConnectionExecutionResult,
   ManagedConnectionProvider,
   ManagedConnectionValidationResult,
+  ManagedGoogleFileFinder,
   ManagedPageListing,
 } from '../managed.ts';
 import {
@@ -34,6 +35,7 @@ import {
   ManagedProviderRequestError,
 } from '../managed-errors.ts';
 import type { FileCreation } from '../google-file-choice.ts';
+import type { GoogleFileToolRunner } from './composio/google-file-finder.ts';
 import { manifestComposioCapabilities } from './composio/manifest-capabilities.ts';
 import type { ComposioManifest } from '../catalog/composio-manifests.ts';
 import {
@@ -2032,6 +2034,42 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
       });
     }
     return pages;
+  }
+
+  readonly googleFiles: ManagedGoogleFileFinder = {
+    canSearch: async (toolkit) => (await import('./composio/google-file-finder.ts')).canSearchGoogleFiles(toolkit),
+    search: async ({ policy, query, signal }) => {
+      const { searchGoogleFiles } = await import('./composio/google-file-finder.ts');
+      return searchGoogleFiles(await this.googleFileTools(policy, signal), policy.toolkit, query);
+    },
+    describe: async ({ policy, file, signal }) => {
+      const { describeGoogleFile } = await import('./composio/google-file-finder.ts');
+      return describeGoogleFile(await this.googleFileTools(policy, signal), policy.toolkit, file);
+    },
+  };
+
+  private async googleFileTools(
+    policy: ConnectionAccountManagedPolicy,
+    signal?: AbortSignal,
+  ): Promise<GoogleFileToolRunner> {
+    const apiKey = this.requireApiKey();
+    await this.validateCapabilities(policy);
+    const client = await this.client(apiKey);
+    const bounded = boundedSignal(signal);
+    return async (id, input, overrides) => {
+      const capability = await composioCapability(id);
+      if (!capability || capability.toolkit !== policy.toolkit) {
+        throw new Error('Composio capability is not supported by this managed connection');
+      }
+      const result = await executeComposioTool(client, policy, {
+        toolkit: capability.toolkit,
+        tool: capability.tool,
+        arguments: { ...capability.arguments(input), ...overrides },
+        signal: bounded,
+      });
+      const providerStatus = reportedProviderStatus(result.data);
+      return { data: result.data, failed: !!result.error, ...(providerStatus ? { providerStatus } : {}) };
+    };
   }
 
   async execute(input: ManagedConnectionExecutionInput): Promise<ManagedConnectionExecutionResult> {
