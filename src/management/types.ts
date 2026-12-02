@@ -8,6 +8,7 @@ import type {
   AgentChannelGrantStatus,
   AgentCreateInput,
   AgentPresenceHealth,
+  AgentScheduleState,
   ChannelConfig,
   ConnectionAccountOwnerKind,
   CustomAgentConfig,
@@ -1380,6 +1381,15 @@ export interface ManagementRoutineSnapshot {
     contentAccess: 'private' | RoutineContentAccess;
     owningAgentId: string;
     requiredConnectionAccountIds: string[];
+    /**
+     * Whether its Agent's authority lets it run, beside its own state:
+     * needs_attention while a connection it uses is off (the accounts in
+     * connectionPauseAccountIds) or the person it runs as lost access, paused
+     * while its Agent is archived. A held schedule doesn't run, though its own
+     * state stays active. Absent reads as active.
+     */
+    authorityState?: AgentScheduleState;
+    connectionPauseAccountIds?: string[];
     /** The latest occurrence's outcome; null before the first one. */
     lastRun: Pick<RoutineRun, 'status' | 'publicError' | 'finishedAt'> | null;
   }>;
