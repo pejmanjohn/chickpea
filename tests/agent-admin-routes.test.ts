@@ -9669,11 +9669,14 @@ test("Admin's Refresh tools lists Meta again with its sign-in and keeps the gran
         discoveredTools: [], allowedTools: [] },
     });
     const customId = ((await custom.json()) as Record<string, any>).account.id as string;
-    const customAccount = (await fixture.store.listConnectionAccounts('T_TEST')).find((account) => account.id === customId)!;
+    const pendingCustom = (await fixture.store.listConnectionAccounts('T_TEST')).find((account) => account.id === customId)!;
+    const customAccount = await fixture.store.putConnectionAccount({ ...pendingCustom, lifecycle: 'ready' }, pendingCustom.revision);
     const refused = await request(`/admin/api/agents/agent_support/connections/${customId}/mcp/refresh`, 'POST', {
       expectedRevision: customAccount.revision,
     });
     assert.equal(refused.status, 409);
+    assert.equal(((await refused.json()) as Record<string, any>).error, 'connection_not_ready');
+    assert.equal(listings, 1, 'a ready custom server is not listed by Refresh tools');
   } finally { fixture.store.close(); fixture.settings.close(); }
 });
 
