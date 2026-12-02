@@ -8354,6 +8354,77 @@ test('Admin saves no key for a connection whose key shape this build does not se
   }
 });
 
+// U6b-2. Defect caught: Admin's key editor taking one value for HTTP Basic, so the person encodes user:pass by hand.
+test('Admin\'s key editor takes HTTP Basic\'s username and password, composes them, and keeps a working pair over a refused one', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const pending = await createKeyAccount(fixture, { ...keyedApiPolicy, headerValuePrefix: 'Basic ', checkRequest: { method: 'GET', path: '/v1/invoices' } });
+    const put = (revision: number, body: Record<string, unknown>) => fixture.app.request(
+      `http://localhost/admin/api/agents/agent_support/connections/${pending.id}/credential`,
+      { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: revision, ...body }) },
+    );
+    const pair = (username: string, password: string) => `Basic ${btoa(`${username}:${password}`)}`;
+    const billing = (accepted: string[]) => (request: StubbedRequest) => accepted.includes(request.headers.get('authorization') ?? '')
+      ? Response.json({ invoices: [] }) : Response.json({ message: 'invalid credentials' }, { status: 401 });
+
+    const saved = await withConnectionNetwork(billing([pair('ana@example.com', 'first-token-0123')]), async (requests) => {
+      const answer = await put(pending.revision, { username: ' ana@example.com ', password: 'first-token-0123' });
+      assert.deepEqual(requests.map(({ headers }) => headers.get('authorization')), [pair('ana@example.com', 'first-token-0123')]);
+      return answer;
+    });
+    const text = await saved.text();
+    assert.equal(saved.status, 200, text);
+    assert.equal(text.includes('first-token-0123'), false, 'the password is never echoed');
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), btoa('ana@example.com:first-token-0123'));
+    const ready = await storedAccount(fixture, pending.id);
+
+    // Replace key: a pair the service refuses keeps the current one; one already encoded is refused unsent.
+    const refused = await withConnectionNetwork(billing([pair('ana@example.com', 'first-token-0123')]), async () =>
+      put(ready.revision, { username: 'ana@example.com', password: 'second-token-0123' }));
+    assert.equal(refused.status, 422);
+    assert.equal((await refused.json() as { error: string }).error, 'key_not_replaced');
+    let sent = 0;
+    const encoded = await withConnectionNetwork(() => { sent += 1; return Response.json({}); }, async () =>
+      put(ready.revision, { username: btoa('ana@example.com:second-token-0123'), password: '' }));
+    assert.equal(encoded.status, 400);
+    assert.match((await encoded.json() as { message: string }).message, /already encoded together/);
+    assert.equal(sent, 0, 'nothing is sent');
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), btoa('ana@example.com:first-token-0123'));
+
+    const replaced = await withConnectionNetwork(billing([pair('ana@example.com', 'second-token-0123')]), async () =>
+      put(ready.revision, { username: 'ana@example.com', password: 'second-token-0123' }));
+    assert.equal(replaced.status, 200, await replaced.clone().text());
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), btoa('ana@example.com:second-token-0123'));
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+test('Admin refuses a username and password for a connection that takes one key, and a body with both or neither', async () => {
+  const fixture = harness();
+  try {
+    await seedKeyAgent(fixture);
+    const pending = await createKeyAccount(fixture, keyedApiPolicy);
+    for (const body of [
+      { username: 'ana@example.com', password: 'token-0123' },
+      { credential: 'sk-live', username: 'ana@example.com' },
+      { password: 'token-0123' },
+      {},
+    ]) {
+      const answer = await fixture.app.request(`http://localhost/admin/api/agents/agent_support/connections/${pending.id}/credential`, {
+        method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: pending.revision, ...body }),
+      });
+      assert.equal(answer.status, 400, JSON.stringify(body));
+    }
+    assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), undefined);
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 // U4c: one save rule on every door. A key whose check fails is saved unused beside its reason, which the row shows.
 test('Admin keeps a key whose check fails unused beside its reason, and a working key makes the connection ready', async () => {
   const fixture = harness();

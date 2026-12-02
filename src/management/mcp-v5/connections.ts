@@ -28,6 +28,7 @@ import { agentVersion, catalogConnection, connectionRows, forManagedAgent, isSet
 import type * as schemas from './schemas.ts';
 import type { McpSurface } from './surface.ts';
 import type { ConnectionInspection } from '../../connections/inspect.ts';
+import { BASIC_PREFIX, keySendingOf } from '../../connections/key-sending.ts';
 import { editableAgent } from './writes.ts';
 
 /**
@@ -241,7 +242,16 @@ function sameName(left: string, right: string): boolean {
   return left.trim().toLowerCase() === right.trim().toLowerCase();
 }
 
-function apiEntry(id: string, custom: Custom): SnapshotAgent['apiConnections'][number] {
+/** Next's keyFormat basic, as the header and prefix it stands for: HTTP Basic auth goes in Authorization after "Basic ". */
+function withKeyFormat<Fields extends { keyFormat?: 'basic' | undefined; headerName?: string | undefined; headerValuePrefix?: string | undefined }>(
+  fields: Fields,
+): Omit<Fields, 'keyFormat'> {
+  const { keyFormat, ...rest } = fields;
+  return keyFormat === 'basic' ? { ...rest, headerName: 'Authorization', headerValuePrefix: BASIC_PREFIX } : rest;
+}
+
+function apiEntry(id: string, given: Custom): SnapshotAgent['apiConnections'][number] {
+  const custom = withKeyFormat(given);
   return {
     id,
     displayName: custom.name,
@@ -506,9 +516,11 @@ async function withSetup(
       setup,
     };
   }
+  const api = agent.apiConnections.find(({ id }) => id === row.connectionId);
   const finish = oauthApp === 'client_id' ? 'sign it in with the person\'s OAuth app: the page takes the app\'s client secret, if it has one'
     : oauthApp === 'needs_client_id' ? 'sign it in with an OAuth app the person registers with the service: the page takes the app\'s client ID, and its client secret if it has one'
-      : mcp?.authMode === 'oauth' ? 'sign it in' : 'add its key';
+      : mcp?.authMode === 'oauth' ? 'sign it in'
+        : api && keySendingOf(api).kind === 'basic' ? 'add its username and password or token' : 'add its key';
   return { ...saved, status: 'needs_setup', summary: `${saved.summary} Open the link to ${finish}.${replaced}`, nextStep: setupNextStep([setup], surface), setup };
 }
 
@@ -516,7 +528,18 @@ export async function inspectConnection(
   deps: FiveZeroDeps,
   input: In<typeof schemas.inspectConnectionInput>,
 ): Promise<ConnectionInspection> {
-  return deps.service.inspectConnection(await deps.context(), input);
+  return suggestedKeyFormat(await deps.service.inspectConnection(await deps.context(), input));
+}
+
+/** A suggested custom API that sends HTTP Basic, as connect_service takes it here: keyFormat basic, in place of its header and prefix. */
+function suggestedKeyFormat(inspection: ConnectionInspection): ConnectionInspection {
+  const { suggested } = inspection;
+  const custom = suggested?.custom;
+  if (!suggested || custom?.kind !== 'api' || custom.headerName?.toLowerCase() !== 'authorization' || custom.headerValuePrefix !== BASIC_PREFIX) {
+    return inspection;
+  }
+  const { headerName: _header, headerValuePrefix: _prefix, ...rest } = custom;
+  return { ...inspection, suggested: { ...suggested, custom: { ...rest, keyFormat: 'basic' } } };
 }
 
 export async function reconnectService(
@@ -768,7 +791,7 @@ export async function updateConnection(
         : { credentialFence: 'policy' as const };
       if (mcp) refuseKeyPrefix(mcp.displayName, input.changes.mcpKeyPrefix);
       const patch = api
-        ? { apiConnections: agent.apiConnections.map((entry) => entry === api ? changedEntry(entry, input.changes, API_CHANGES, 'API') : entry) }
+        ? { apiConnections: agent.apiConnections.map((entry) => entry === api ? changedEntry(entry, withKeyFormat(input.changes), API_CHANGES, 'API') : entry) }
         : {
             mcpServers: agent.mcpServers.map((entry) => entry === mcp
               ? markedTools(entry, mcpShapeChanged(

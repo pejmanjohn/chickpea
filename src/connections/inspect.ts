@@ -33,6 +33,7 @@ import { discoverOriginAuthorizationServer } from '../config/mcp-oauth.ts';
 import { mcpClientSdk, mcpOAuthSdk } from '../config/mcp-sdk.ts';
 import { createMcpGuardedFetch, validateMcpUrl, type McpGuardedFetchOptions } from '../config/mcp-url.ts';
 import { hasCredentialLikeContent } from '../security/content-validation.ts';
+import { BASIC_PREFIX } from './key-sending.ts';
 import type { OpenApiDigest } from './openapi-digest.ts';
 import {
   apiAnswerReason,
@@ -73,6 +74,8 @@ export interface SuggestedCustom {
   methods?: Array<'GET' | 'HEAD'>;
   headerName?: string;
   headerValuePrefix?: string;
+  /** The management MCP door's HTTP Basic, in place of headerName and headerValuePrefix. */
+  keyFormat?: 'basic';
 }
 
 export interface ConnectionInspection {
@@ -223,9 +226,9 @@ export async function inspectConnectionUrl(url: string, options: InspectOptions)
   const createGuardedFetch = options.createGuardedFetch ?? createMcpGuardedFetch;
   const host = new URL(url).host;
   const probe = new Probe(url, host, timeouts, createGuardedFetch, options.redirectUri);
-  const { fromSpec, ...inspection } = await probe.run();
+  const { fromSpec, basicChallenge, ...inspection } = await probe.run();
   if (fromSpec) return { ...inspection, suggested: fromSpec };
-  const custom = suggestedCustom(inspection);
+  const custom = suggestedCustom(inspection, basicChallenge === true);
   if (!custom) return inspection;
   const { oauth } = inspection.auth;
   return {
@@ -241,8 +244,11 @@ export async function inspectConnectionUrl(url: string, options: InspectOptions)
 }
 
 type Timeouts = typeof TIMEOUTS;
-/** What the probe found; an OpenAPI digest brings its own suggestion. */
-type Inspection = Omit<ConnectionInspection, 'suggested'> & { fromSpec?: ConnectionInspection['suggested'] };
+/**
+ * What the probe found; an OpenAPI digest brings its own suggestion.
+ * `basicChallenge`: an API answered 401 asking for HTTP Basic credentials.
+ */
+type Inspection = Omit<ConnectionInspection, 'suggested'> & { fromSpec?: ConnectionInspection['suggested']; basicChallenge?: true };
 
 /** What a failed `initialize` said, read from the HTTP answer the SDK threw on. */
 type StreamableOutcome =
@@ -535,6 +541,7 @@ class Probe {
             evidence: [notMcp, `A GET answered ${response.status}${scheme ? ` with a ${bounded(scheme, 20)} challenge` : ''}, so it wants a credential${response.status === 403 ? ' or refuses Chickpea' : ''}.`],
           },
           problems: [],
+          ...(response.status === 401 && scheme?.toLowerCase() === 'basic' ? { basicChallenge: true as const } : {}),
         };
       }
       if (!response.ok) {
@@ -852,11 +859,14 @@ function specLinks(html: string, page: URL): string[] {
 /**
  * What `connect_service` takes for this server, or nothing for what isn't a
  * server at all. A server that needs an OAuth app registered by hand signs
- * in with the person's app.
+ * in with the person's app. An API that asked for HTTP Basic credentials
+ * sends them.
  */
-export function suggestedCustom(inspection: Inspection): SuggestedCustom | undefined {
+export function suggestedCustom(inspection: Inspection, basicChallenge = false): SuggestedCustom | undefined {
   const host = new URL(inspection.url).host;
-  if (inspection.kind === 'api') return { kind: 'api', name: host, hosts: [host] };
+  if (inspection.kind === 'api') {
+    return { kind: 'api', name: host, hosts: [host], ...(basicChallenge ? { headerName: 'Authorization', headerValuePrefix: BASIC_PREFIX } : {}) };
+  }
   if (inspection.kind !== 'mcp' || !inspection.mcp) return undefined;
   const auth = ({ none: 'none', key: 'key', sign_in: 'sign_in', sign_in_needs_client: 'sign_in' } as const)[
     inspection.auth.plan as 'none' | 'key' | 'sign_in' | 'sign_in_needs_client'];

@@ -3280,7 +3280,9 @@ export class WorkspaceManagementService {
             ...policyRefusal(operation, policy.reason),
           });
         } else if (actor.origin.kind === 'slack' && operation.kind === 'request_setup' &&
-            policy.posture === 'confirmation') {
+            policy.posture === 'confirmation' && policy.reason !== 'unchallenged_scope_step_up') {
+          // A step-up adding a scope no refusal named is the setup the person approves in Slack: the change set
+          // holds it, and the approval issues its link (approvedSetup).
           progress = appendOutcome(progress, index, {
             itemId: operation.itemId,
             operationKind: operation.kind,
@@ -3437,7 +3439,8 @@ export class WorkspaceManagementService {
         refused.some(({ outcome }) => operation.dependsOn?.includes(outcome.itemId));
       const outcome: ManagementItemOutcome | undefined = dependencyRefused
         ? { itemId: operation.itemId, operationKind: operation.kind, disposition: 'skipped', code: 'dependency_not_applied' }
-        : waitingOnApproval(operation) ?? await this.refusedLaterOperation(actor, operation, proposalAgentIds);
+        : await this.stepUpNeedingOwnApproval(actor, operation) ?? waitingOnApproval(operation) ??
+          await this.refusedLaterOperation(actor, operation, proposalAgentIds);
       if (outcome) refused.push({ index: index + offset, outcome });
       else held.push({ index: index + offset, operation });
     }
@@ -3464,6 +3467,36 @@ export class WorkspaceManagementService {
       changeSet: await freeze([held[0]!.operation]),
       refused: [...refused, ...conflicting].sort((left, right) => left.index - right.index),
     };
+  }
+
+  /**
+   * A later setup that is a step-up adding a scope no refusal named. The
+   * person approves it on its own card, so a change set it would only follow
+   * refuses it now rather than promise its link with that approval
+   * (setupAfterApproval refuses it again if it gets there).
+   */
+  private async stepUpNeedingOwnApproval(
+    actor: LiveManagementActor,
+    operation: ManagementOperation,
+  ): Promise<ManagementItemOutcome | undefined> {
+    if (operation.kind !== 'request_setup' || operation.target.kind !== 'mcp_connection' || !operation.target.addScopes) {
+      return undefined;
+    }
+    try {
+      const policy = classifyManagementOperation(await this.policyFacts(actor, operation, { operationCount: 1 }));
+      return policy.allowed && policy.reason === 'unchallenged_scope_step_up'
+        ? {
+            itemId: operation.itemId,
+            operationKind: operation.kind,
+            disposition: 'failed',
+            code: policy.reason,
+            instruction: STEP_UP_NEEDS_OWN_APPROVAL,
+          }
+        : undefined;
+    } catch (error) {
+      if (!isExpectedMutationError(error)) throw error;
+      return undefined;
+    }
   }
 
   /** The outcome the call would give a later operation the requester can't make, or none. */
@@ -3579,9 +3612,30 @@ export class WorkspaceManagementService {
           ...item,
           disposition: 'failed',
           code: policy.reason,
-          instruction: SLACK_SETUP_APPROVAL_UNAVAILABLE,
+          instruction: policy.reason === 'unchallenged_scope_step_up'
+            ? STEP_UP_NEEDS_OWN_APPROVAL
+            : SLACK_SETUP_APPROVAL_UNAVAILABLE,
         });
       }
+      return await this.approvedSetup(actor, operation);
+    } catch (error) {
+      if (!isExpectedMutationError(error)) throw error;
+      return notIssued({ ...item, disposition: 'failed', ...mutationFailure(error) });
+    }
+  }
+
+  /**
+   * Issues a setup the person's approval let through: a setup the approved
+   * call held until then, or one the change set held itself (a step-up adding
+   * a scope no refusal named). Its outcome is the call's; the receipt carries
+   * its link.
+   */
+  private async approvedSetup(
+    actor: LiveManagementActor,
+    operation: Extract<ManagementOperation, { kind: 'request_setup' }>,
+  ): Promise<{ outcome: ManagementItemOutcome; deferred: ManagementDeferredSetup }> {
+    const item = { itemId: operation.itemId, operationKind: 'request_setup' as const };
+    try {
       const setup = await this.issueSetup(actor, operation);
       return {
         outcome: {
@@ -3594,7 +3648,8 @@ export class WorkspaceManagementService {
       };
     } catch (error) {
       if (!isExpectedMutationError(error)) throw error;
-      return notIssued({ ...item, disposition: 'failed', ...mutationFailure(error) });
+      const outcome: ManagementItemOutcome = { ...item, disposition: 'failed', ...mutationFailure(error) };
+      return { outcome, deferred: { kind: 'not_issued', itemId: operation.itemId, code: outcome.code ?? outcome.disposition } };
     }
   }
 
@@ -3972,6 +4027,7 @@ export class WorkspaceManagementService {
       ? (await this.stores.management.getRequest(proposal.requestOperationId))?.operations ?? []
       : proposal.operations;
     const progressEffectiveRevision = proposal.result?.effectiveRevision ?? await this.effectiveRevision();
+    const approvedSetups: ManagementDeferredSetup[] = [];
     for (let index = outcomes.length; index < proposal.operations.length; index += 1) {
       const operation = proposal.operations[index]!;
       const dependencyFailed = (operation.dependsOn ?? []).some((itemId) =>
@@ -4015,7 +4071,18 @@ export class WorkspaceManagementService {
             recoveryDenied = true;
           }
         }
-        if (!recoveryDenied) {
+        if (!recoveryDenied && operation.kind === 'request_setup') {
+          // A change set holds a setup only for a step-up adding a scope no refusal named: approving it issues the link.
+          // Any other setup in a set was never shown for what it is, so it is not issued.
+          const issued = operation.target.kind === 'mcp_connection' && operation.target.addScopes
+            ? await this.approvedSetup(actor, operation)
+            : {
+                outcome: { itemId: operation.itemId, operationKind: operation.kind, disposition: 'failed' as const, code: 'invalid_state' },
+                deferred: { kind: 'not_issued' as const, itemId: operation.itemId, code: 'invalid_state' },
+              };
+          outcomes.push(issued.outcome);
+          approvedSetups.push(issued.deferred);
+        } else if (!recoveryDenied) {
           try {
             mutation ??= await this.executeChangeSetOperation(
               actor,
@@ -4079,12 +4146,13 @@ export class WorkspaceManagementService {
     const requested = proposal.requestOperationId
       ? await this.settleApprovedRequest(actor, proposal.requestOperationId)
       : [];
-    const deferredSetup = requested.length > 0 || actor.origin.kind !== 'slack'
+    const afterApproval = requested.length > 0 || actor.origin.kind !== 'slack'
       ? requested
       : await (await import('./slack-key-setup.ts')).keySetupsAfterApproval(
         { ...proposal, status: 'completed', result },
         (operation) => this.immediateSetup(actor, operation),
       );
+    const deferredSetup = [...approvedSetups, ...afterApproval];
     return emitOperationOutcomes(
       actor.origin.kind,
       deferredSetup.length > 0 ? { ...result, deferredSetup } : result,
@@ -4276,6 +4344,8 @@ export class WorkspaceManagementService {
     } else if (operation.kind === 'grant_agent_channel' ||
         operation.kind === 'revoke_agent_channel' || operation.kind === 'save_routine') {
       agentId = operation.agentId;
+    } else if (operation.kind === 'request_setup' && operation.target.kind !== 'provider_credential') {
+      agentId = operation.target.agentId;
     } else if (operation.kind === 'control_routine' || operation.kind === 'run_routine' ||
         operation.kind === 'delete_routine') {
       agentId = (await this.stores.config.getAgentScheduleReference(operation.routineId))?.agentId;
@@ -4765,6 +4835,8 @@ export class WorkspaceManagementService {
     action: ManagementSetupRecord['action'];
     target: ManagementSetupTarget;
     scopes: string[];
+    /** A step-up's: whether a refusal the server sent named every scope it adds (stepUpScopes). */
+    stepUp?: 'challenged' | 'unchallenged';
   }> {
     if (request.kind === 'provider_credential') {
       const source = await this.stores.providerCredentialSource?.(request.providerId) ?? 'missing';
@@ -4849,6 +4921,7 @@ export class WorkspaceManagementService {
       }
       const oauth = policy.authMode === 'oauth';
       const addScopes = request.kind === 'mcp_connection' ? request.addScopes : undefined;
+      const stepUp = addScopes ? await this.stepUpScopes(account, policy, addScopes) : undefined;
       return {
         action: oauth ? 'mcp_oauth' : 'mcp_credentials',
         target: {
@@ -4856,8 +4929,8 @@ export class WorkspaceManagementService {
           provider: policy.presetId ?? account.label,
           formFields: oauth ? [] : [mcpCredentialField(policy)],
         },
-        scopes: addScopes ? await this.stepUpScopes(account, policy, addScopes)
-          : oauth ? scopeTokens(policy.oauthScope) : [...policy.allowedTools],
+        scopes: stepUp?.scopes ?? (oauth ? scopeTokens(policy.oauthScope) : [...policy.allowedTools]),
+        ...(stepUp ? { stepUp: stepUp.challenged ? 'challenged' as const : 'unchallenged' as const } : {}),
       };
     }
     const repository = agent.repositories.find(({ id }) => id === request.repositoryId);
@@ -4884,13 +4957,15 @@ export class WorkspaceManagementService {
    * refused for `addScopes`. The policy's scopes and those the sign-in already
    * holds come first, so signing in again never drops one. The connection's
    * policy is not changed: the link carries the union, and its binding still
-   * fences the policy's own scope.
+   * fences the policy's own scope. `challenged`: a refusal the server sent
+   * this connection named every scope the link adds (stepUpChallenged), so
+   * the link needs no approval; otherwise Slack's approval reviews it.
    */
   private async stepUpScopes(
     account: ConnectionAccount,
     policy: ConnectionAccountMcpPolicy,
     addScopes: readonly string[],
-  ): Promise<string[]> {
+  ): Promise<{ scopes: string[]; challenged: boolean }> {
     if (policy.authMode !== 'oauth') {
       throw new ManagementError(
         'invalid_request',
@@ -4936,16 +5011,20 @@ export class WorkspaceManagementService {
         `${account.label}'s sign-in already asks for ${addScopes.join(', ')}, so signing in again would add nothing. Tell the person the service didn't grant it, and that whoever manages the connection can sign it in again from Admin and allow it.`,
       );
     }
-    const held = this.stores.settings
-      ? await (await import('../config/mcp-oauth.ts')).readMcpOAuthSignInScopes(
-          connectionAccountOAuthRef(account.id), this.stores.settings,
-        )
+    const { settings } = this.stores;
+    const held = settings
+      ? (await (await import('../config/mcp-oauth.ts')).readMcpOAuthSignInScopes(
+          connectionAccountOAuthRef(account.id), settings,
+        )).filter(isScopeToken)
       : [];
-    const scopes = [...new Set([...scopeTokens(policy.oauthScope), ...held.filter(isScopeToken), ...addScopes])];
+    const scopes = [...new Set([...own, ...held, ...addScopes])];
     if (scopes.join(' ').length > MAX_MCP_OAUTH_SCOPE_LENGTH) {
       throw new ManagementError('invalid_request', `${account.label}'s sign-in would ask for more scopes than Chickpea sends.`);
     }
-    return scopes;
+    const adds = addScopes.filter((scope) => !own.includes(scope) && !held.includes(scope));
+    const challenged = settings !== undefined &&
+      await (await import('../connections/scope-step-up.ts')).stepUpChallenged(settings, account.id, adds, this.now());
+    return { scopes, challenged };
   }
 
   /** Whether a key-optional MCP connection holds a saved key, which reconnect_service may replace. */
@@ -6654,7 +6733,7 @@ export class WorkspaceManagementService {
         actor,
         operation,
         ...(setup.target.replacement
-          ? { credentialReplacement: replacementKind(setup.action, operation.target) }
+          ? { credentialReplacement: replacementKind(setup) }
           : {}),
         ...(operation.target.kind === 'provider_credential'
           ? { adminRequired: true }
@@ -7431,11 +7510,14 @@ export class WorkspaceManagementService {
         }
         return { kind: operation.kind, ...routine };
       }
-      case 'request_setup':
+      case 'request_setup': {
+        const { target } = operation;
         return {
           kind: operation.kind,
-          setup: (await this.resolveSetupTarget(actor, operation.target)).target.targetLabel,
+          setup: (await this.resolveSetupTarget(actor, target)).target.targetLabel,
+          ...(target.kind === 'mcp_connection' && target.addScopes ? { addScopes: [...target.addScopes] } : {}),
         };
+      }
       case 'create_agent':
       case 'update_agent':
       case 'put_channel':
@@ -9924,14 +10006,15 @@ function checksKeyBeforeReplacing(action: ManagementSetupRecord['action']): bool
 /**
  * How a setup replaces a working credential: a key page checks the new key
  * first; a step-up sign-in keeps the current sign-in until the new one lands
- * (setup-routes.ts `keepsSignInUntilDone`); anything else replaces it outright.
+ * (setup-routes.ts `keepsSignInUntilDone`), and is reviewed unless a refusal
+ * the server sent named what it adds; anything else replaces it outright.
  */
 function replacementKind(
-  action: ManagementSetupRecord['action'],
-  target: Extract<ManagementOperation, { kind: 'request_setup' }>['target'],
-): 'checked_key' | 'scope_step_up' | 'credential' {
+  { action, stepUp }: { action: ManagementSetupRecord['action']; stepUp?: 'challenged' | 'unchallenged' },
+): 'checked_key' | 'scope_step_up' | 'unchallenged_scope_step_up' | 'credential' {
   if (checksKeyBeforeReplacing(action)) return 'checked_key';
-  return action === 'mcp_oauth' && target.kind === 'mcp_connection' && target.addScopes ? 'scope_step_up' : 'credential';
+  if (action !== 'mcp_oauth' || stepUp === undefined) return 'credential';
+  return stepUp === 'challenged' ? 'scope_step_up' : 'unchallenged_scope_step_up';
 }
 
 /**
@@ -9988,6 +10071,8 @@ const SAVED_KEY_INSTRUCTION = 'The key is saved and the connection is ready. Tel
 const SAVED_MCP_KEY_INSTRUCTION = 'The key is saved and the connection is ready: Chickpea listed the server\'s tools with it. Tell the person the connection name, where its key goes (sendsKeyTo), and the tools it gave you, from check.tools in a short list (check.toolsTotal counts them all). You can use them from the person\'s next message, not in this turn, so offer to try one then. Never repeat the key.';
 
 const SLACK_SETUP_APPROVAL_UNAVAILABLE = 'Replacing saved credentials needs an approval Slack cannot collect for a setup link. Ask the person to replace them from Admin.';
+
+const STEP_UP_NEEDS_OWN_APPROVAL = 'This sign-in link adds a permission no refusal from the server named, so the person approves it on its own card, apart from other changes. Send this request_setup again, alone in its call, after the other changes are settled.';
 
 /**
  * A later operation a change set can't hold: a setup request, whose link the
