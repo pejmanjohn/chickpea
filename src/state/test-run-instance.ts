@@ -5,8 +5,10 @@
  */
 import { AgentInstanceNotFoundError, AgentRunError, init } from '@flue/runtime';
 import { replyFromSnapshot } from '@flue/runtime/internal';
+import * as v from 'valibot';
 
 import { CHICKPEA_TEST_TURN_AGENT_NAME } from '../agents/names.ts';
+import { ROUTINE_RESULT_DATA_NAME } from '../agents/routine-execution-data.ts';
 import { parseRuntimePlanV2, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { practiceReply, practiceSteps, type PracticeToolCall } from '../agents/practice-steps.ts';
 import { installationRefusesWork } from '../config/installation-admission.ts';
@@ -18,6 +20,8 @@ import {
   type InstallationScope,
 } from '../config/installation-scope.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
+import type { TestRunResult } from '../management/test-run-types.ts';
+import { RoutineModelResultSchema } from '../routines/prompt.ts';
 import {
   agentObjectBindingName,
   readAgentSubmissionBounded,
@@ -105,7 +109,11 @@ export async function readSettledAgentSubmissionBounded(
   return { ...settlement, completed: { reply: replyFromSnapshot(history, target.submissionId), history } };
 }
 
-/** A settled submission as the run's outcome: the reply with its steps, or why it failed. */
+/**
+ * A settled submission as the run's outcome: the reply with its steps, or
+ * why it failed. A schedule preview's reply is its one result, as a
+ * scheduled run's is, and usually no text.
+ */
 export function testRunSettlement(
   settled: SettledAgentSubmission,
   submissionId: string,
@@ -113,13 +121,15 @@ export function testRunSettlement(
 ): Exclude<TestRunInstanceSettlement, { kind: 'unsettled' }> {
   const reply = settled.completed?.reply;
   const text = reply ? withSlackDateFallbacks(reply.text).trim() : '';
-  if (settled.outcome === 'completed' && text) {
+  const routineResult = submittedRoutineResult(reply?.data[ROUTINE_RESULT_DATA_NAME]);
+  if (settled.outcome === 'completed' && (text || routineResult)) {
     const metadata = parseChickpeaResponseMetadata(reply?.metadata?.[CHICKPEA_RESPONSE_METADATA_KEY]);
     return {
       kind: 'answered',
       ...practiceReply(text),
       ...plan ? practiceSteps(plan, submissionToolCalls(settled.completed!.history, submissionId)) : { read: [], skills: [], steps: [] },
       ...(metadata ? { metadata } : {}),
+      ...(routineResult ? { routineResult } : {}),
     };
   }
   if (settled.outcome === 'aborted' || errorType(settled.error) === 'submission_timeout') {
@@ -176,6 +186,13 @@ function submissionToolCalls(history: AgentConversationSnapshot, submissionId: s
       if (part.state === 'output-error') return [{ toolName: part.toolName, input: part.input, error: part.errorText }];
       return [];
     }));
+}
+
+/** The one valid result submitted, as a scheduled run requires it (routines/execution.ts); none otherwise. */
+function submittedRoutineResult(values: readonly unknown[] | undefined): TestRunResult['routineResult'] {
+  if (values?.length !== 1) return undefined;
+  const parsed = v.safeParse(RoutineModelResultSchema, values[0]);
+  return parsed.success ? parsed.output : undefined;
 }
 
 function readPlan(plan: unknown): RuntimePlanV2 | undefined {

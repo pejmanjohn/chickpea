@@ -98,6 +98,10 @@ export interface TestRunResult {
   funding?: PlatformFundingRefusal;
   /** A failure Chickpea credited back, as a direct message's is. */
   creditedBack?: true;
+  /** A schedule preview's one result, as its scheduled run's result tool took it. */
+  routineResult?: { outcome: 'succeeded' | 'no_op'; message: string; changeKey?: string | undefined };
+  /** What a schedule preview ran, in the schedule's place: `ran` names a direct message only. */
+  previewRan?: Omit<PracticeRan, 'place'> & { place: 'channel' | 'dm' };
 }
 
 export interface TestRunRow {
@@ -153,7 +157,7 @@ export interface TestRunAdmissionRequest extends PracticeAsk {
   /** The compiled plan's digest without what each compile makes anew. */
   planDigest: string;
   /** What admission knows of the run, kept beside its outcome. */
-  admitted: Pick<TestRunResult, 'ran' | 'partial' | 'off' | 'leftOut' | 'available' | 'fixes'>;
+  admitted: Pick<TestRunResult, 'ran' | 'partial' | 'off' | 'leftOut' | 'available' | 'fixes' | 'previewRan'>;
 }
 
 /** An earlier answered turn of a practice conversation, as the store quotes it to the next. */
@@ -237,6 +241,8 @@ export interface TestRunStartRequest {
   run: Omit<TestRunAdmissionRequest, 'instanceId' | 'planJson'> & { coordinateToken: string };
   /** The test agent's creation data (agents/test-turn.ts), but for what only the store sets. */
   initialData: { runtimePlan: unknown } & Record<string, unknown>;
+  /** A schedule preview's message, its scheduled run's prompt, sent in place of the question. */
+  message?: string;
 }
 
 export type TestRunStartResult =

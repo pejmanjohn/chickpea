@@ -44,7 +44,8 @@ import { TestRunUsageRecorder } from '../../usage/test-run-usage.ts';
 import { READ_WEB_PAGE_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from '../../web/names.ts';
 import type { PracticeFix, PracticeLeftOut, TestRunQuery, TestRunResult, TestRunStore, TestRunView } from '../test-run-types.ts';
 import { leftOutLine, markReadsLabel } from '../practice-words.ts';
-import { PRACTICE_STEP_READ_CHARS, PRACTICE_TURNS, practiceQuestionDigest } from '../test-runs.ts';
+import { practiceQuestionDigest } from '../practice-question.ts';
+import { PRACTICE_STEP_READ_CHARS, PRACTICE_TURNS } from '../test-runs.ts';
 import { ManagementError } from '../types.ts';
 import { readAgentInCallerDm, resolveAgentModel, type AgentAdmissionReading } from './agent-run.ts';
 import { removedTool } from './removed-v4.ts';
@@ -86,7 +87,7 @@ export interface TestRunTiming {
   sleep(ms: number): Promise<void>;
 }
 
-const REAL_TIME: TestRunTiming = {
+export const REAL_TIME: TestRunTiming = {
   now: () => Date.now(),
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
@@ -463,7 +464,7 @@ async function resolvePracticeRun(
  * different after an edit to its instructions, model, connections, read
  * marks or memory.
  */
-function practicePlanDigest(plan: RuntimePlanV2): string {
+export function practicePlanDigest(plan: RuntimePlanV2): string {
   const { conversation: _conversation, artifactDestination: _destination, ...rest } = plan;
   return createHash('sha256').update(stableJson(rest)).digest('hex');
 }
@@ -510,7 +511,7 @@ export function practiceSlackFacts(input: {
  * Slack's tools that post or change, memory writes, coding and the browser,
  * a connection left out, and each connection's tools that change things.
  */
-function practiceOff(parts: AgentRunPlanParts, untestable: readonly EffectiveConnectionAccount[], marks: McpReadMarks): string[] {
+export function practiceOff(parts: AgentRunPlanParts, untestable: readonly EffectiveConnectionAccount[], marks: McpReadMarks): string[] {
   const lines = ['Posting, files and images in Slack', 'Saving to memory'];
   if (parts.assignment.agent.repositories.length > 0) lines.push('Coding workspaces');
   if (parts.websiteLogins.length > 0) lines.push('The browser and website logins');
@@ -533,7 +534,7 @@ function practiceOff(parts: AgentRunPlanParts, untestable: readonly EffectiveCon
 }
 
 /** The tools the narrowed plan mounts, by service, names only. */
-function practiceAvailable(plan: RuntimePlanV2): Array<{ service: string; tools: string[] }> {
+export function practiceAvailable(plan: RuntimePlanV2): Array<{ service: string; tools: string[] }> {
   const services = [
     { service: 'the web', tools: [READ_WEB_PAGE_TOOL_NAME, ...plan.webSearch ? [WEB_SEARCH_TOOL_NAME] : []] },
     // A client is never told a removed 4.x tool's name, such as channel discovery's.
@@ -587,7 +588,7 @@ async function practiceFix(
 }
 
 /** Polls the state store, which runs the settle step on each read, until `until`. */
-async function settle(
+export async function settle(
   store: TestRunStore,
   query: { organizationId: string; actorMembershipId: string; runToken: string },
   first: TestRunView,
@@ -765,13 +766,13 @@ function droppedTurnsSentence(dropped: number | undefined): string | undefined {
 }
 
 /** Whether the run counts against the workspace's usage: a run that never reached its instance, or one credited back, does not. */
-function charged(view: TestRunView): boolean {
+export function charged(view: TestRunView): boolean {
   if (view.status === 'answered') return true;
   if (view.result?.creditedBack) return false;
   return !['not_dispatched', 'out_of_usage', 'daily_limit'].includes(view.failure ?? '');
 }
 
-function problemText(view: TestRunView, agentName: string): string {
+export function problemText(view: TestRunView, agentName: string): string {
   const result = view.result ?? {};
   switch (view.failure) {
     case 'deadline':
@@ -933,7 +934,7 @@ function largestFitting(most: number, shaped: (keep: number) => PracticeOutput):
   return low;
 }
 
-function validTimezone(timezone: string | undefined): string {
+export function validTimezone(timezone: string | undefined): string {
   if (!timezone) return 'UTC';
   try {
     new Intl.DateTimeFormat('en-GB', { timeZone: timezone });
@@ -955,7 +956,7 @@ function within<T>(ms: number, work: Promise<T>): Promise<T> {
 }
 
 /** RFC 4648 base32, lowercase, from `bytes` random bytes. */
-function token(bytes: number): string {
+export function token(bytes: number): string {
   const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
   let output = '';
   let buffer = 0;

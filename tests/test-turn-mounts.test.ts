@@ -72,6 +72,9 @@ import {
   type TestRunLane,
 } from './helpers/test-run-lane.ts';
 import { practiceMessage } from '../src/agents/practice-history.ts';
+import { ROUTINE_RESULT_DATA_NAME } from '../src/agents/routine-execution-data.ts';
+import { ROUTINE_UNREAD_SOURCE_INSTRUCTION } from '../src/agents/routine-execution.ts';
+import { previewFraming } from '../src/management/mcp-v5/schedule-preview.ts';
 import { createSlackTurnInput, parseSlackTurnInput } from '../src/agents/turn-input.ts';
 
 const MCP_TOOL = (name: string) => `mcp__connection_test_mcp__${name}`;
@@ -650,4 +653,37 @@ test('a test run plan mounts no connector capability that writes, even one its p
   };
   assert.deepEqual(await mounted('test'), ['gmail_search_messages']);
   assert.deepEqual(await mounted('direct_message'), ['gmail_search_messages', 'gmail_send_message']);
+});
+
+// Defect caught: a preview with no result tool or framed as a direct message, its result lost, or a practice run given the tool.
+test('a schedule preview mounts the scheduled run\'s result tool and ends with its own framing, and its result is the reply\'s data', async () => {
+  await withTestRunLane(async (lane) => {
+    const plan = await testPlan(lane);
+    const framing = previewFraming('Ada Lovelace');
+    const result = { outcome: 'succeeded', message: 'Synthetic Search A spent 40% of its budget.', changeKey: 'spend-200' };
+    const faux = fauxProvider({ models: [{ id: 'test-run' }] });
+    const seen: Context[] = [];
+    faux.setResponses([(context: Context) => {
+      seen.push(structuredClone(context));
+      return fauxAssistantMessage([fauxToolCall('submit_routine_result', result)]);
+    }]);
+    const flue = await start({ agents: [{ agent: ChickpeaTestTurn, name: ChickpeaTestTurn.agentName! }], providers: [faux.provider] });
+    let reply: Awaited<ReturnType<ReturnType<typeof init>['read']>>;
+    try {
+      const handle = init(ChickpeaTestTurn, { id: `test-turn-probe-${probes += 1}` });
+      reply = await handle.read(await handle.dispatch({
+        message: 'Run the saved task.', initialData: { runtimePlan: plan, requester: REQUESTER, slack: SLACK, routine: framing },
+      }));
+    } finally {
+      await flue.stop();
+    }
+    assert.equal(seen.length, 1, 'the result ends the run');
+    assert.deepEqual(namesOf(seen[0]!).sort(), [...TEST_TURN_TOOLS, 'submit_routine_result'].sort());
+    const system = systemOf(seen[0]!);
+    const last = PART_SEPARATOR + framing + PART_SEPARATOR;
+    assert.ok(system.slice(system.indexOf(last) + last.length).startsWith('## Available Skills'), 'its framing is the last instruction');
+    assert.ok(system.includes(ROUTINE_UNREAD_SOURCE_INSTRUCTION), 'a scheduled run\'s own instructions');
+    assert.doesNotMatch(system, /This is a practice run/);
+    assert.deepEqual(reply.data[ROUTINE_RESULT_DATA_NAME], [result]);
+  });
 });

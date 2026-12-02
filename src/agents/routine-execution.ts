@@ -95,6 +95,12 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
     useInstruction('This old queued occurrence has no verified file destination. Return its result as text; file delivery requires a newly scheduled occurrence.');
   }
   useChickpeaResponseMetadata(data.requestedModel);
+  useRoutineResult();
+  return data.runtimePlan.instructions;
+}
+
+/** A scheduled run's end, which a schedule's preview (test-turn.ts) shares. */
+export function useRoutineResult(): void {
   useInstruction(ROUTINE_UNREAD_SOURCE_INSTRUCTION);
   useInstruction(
     'Finish by calling submit_routine_result. If an internal file-delivery check continues this response, check the files and submit the complete corrected result again. Only the latest submitted result is delivered. Ordinary assistant text and JSON are not a result.',
@@ -112,7 +118,6 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
       return { output: 'Routine result submitted.', terminate: true };
     },
   });
-  return data.runtimePlan.instructions;
 }
 
 /** A scheduled report is read without anyone checking it first, so a gap must read as a gap. */

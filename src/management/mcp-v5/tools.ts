@@ -26,6 +26,7 @@ import * as guide from './guide.ts';
 import * as reads from './reads.ts';
 import type { FiveZeroDeps } from './reads.ts';
 import * as runHistory from './run-history-schemas.ts';
+import * as schedulePreview from './schedule-preview-schemas.ts';
 import { listScheduleRuns } from './schedule-runs.ts';
 import * as scheduleRuns from './schedule-runs-schemas.ts';
 import * as schemas from './schemas.ts';
@@ -314,6 +315,16 @@ export const FIVE_ZERO_TOOLS = {
     input: schemas.listPracticeRunsInput,
     output: schemas.listPracticeRunsOutput,
     run: async (deps, args) => (await import('./test-runs.ts')).listPracticeRuns(deps, args),
+  }),
+  preview_schedule: tool({
+    title: 'Preview a schedule',
+    description: 'Run one saved schedule once now as its real run would (its task, where it posts, its time zone, when it posts), but post nothing, change nothing and make only read requests. Returns the post it would make or why it would post nothing, its report date and change key, the tools it used, and gaps in what it could read. Only the person it runs as can preview it. Charged like a practice run.',
+    input: schedulePreview.previewScheduleInput,
+    output: schedulePreview.previewScheduleOutput,
+    // As practice_agent's: a GET can act on some services, and a read mark binds to a tool's name.
+    write: writeHints({ destructive: true, openWorld: true }),
+    frozen: 'absent',
+    run: async (deps, args) => (await import('./schedule-preview.ts')).previewSchedule(deps, args),
   }),
   show_test_report: tool({
     title: 'Show a test report',

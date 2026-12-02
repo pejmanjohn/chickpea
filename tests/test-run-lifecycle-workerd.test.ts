@@ -11,7 +11,7 @@ import { compileTestRunPlan } from '../src/agents/test-run-plan.ts';
 import { scopedObjectName } from '../src/config/installation-scope.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
 import type { TestRunStartRequest, TestRunStartResult, TestRunView } from '../src/management/test-run-types.ts';
-import { practiceQuestionDigest } from '../src/management/test-runs.ts';
+import { practiceQuestionDigest } from '../src/management/practice-question.ts';
 import { TEST_RUN_DEADLINE_MS, TEST_RUN_FORCED_ERASE_MS } from '../src/state/test-run-lifecycle.ts';
 import { TestRunUsageRecorder } from '../src/usage/test-run-usage.ts';
 
