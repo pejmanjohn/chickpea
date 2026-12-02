@@ -6070,6 +6070,15 @@
       "union": [
         {
           "object": {
+            "afterSeq?": "number",
+            "kind": "\"list_messages\"",
+            "limit?": "number",
+            "organizationId": "string",
+            "taskId": "#BoardTaskId"
+          }
+        },
+        {
+          "object": {
             "at": "number",
             "kind": "\"cancel_pending_outbox\""
           }
@@ -6115,6 +6124,12 @@
         },
         {
           "object": {
+            "input": "#ClaimNextBoardTaskInput",
+            "kind": "\"claim_next_task\""
+          }
+        },
+        {
+          "object": {
             "input": "#UpdateBoardTaskInput",
             "kind": "\"update_task\""
           }
@@ -6147,14 +6162,6 @@
           "object": {
             "kind": "\"get_next_outbox_due_at\""
           }
-        },
-        {
-          "object": {
-            "kind": "\"list_messages\"",
-            "limit?": "number",
-            "organizationId": "string",
-            "taskId": "#BoardTaskId"
-          }
         }
       ]
     },
@@ -6183,6 +6190,17 @@
               "array": "#BoardEvent"
             },
             "kind": "\"events\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"claim_next\"",
+            "result": {
+              "union": [
+                "#BoardMutationResult",
+                "null"
+              ]
+            }
           }
         },
         {
@@ -6234,6 +6252,7 @@
         },
         "id": "#BoardMessageId",
         "kind": "#BoardMessageKind",
+        "seq?": "number",
         "taskId": "#BoardTaskId",
         "text?": "string"
       }
@@ -6853,6 +6872,43 @@
         "proposalId": "string"
       }
     },
+    "ClaimNextBoardTaskInput": {
+      "object": {
+        "actor": "#BoardActor",
+        "assignee?": {
+          "union": [
+            {
+              "object": {
+                "agentId": "string",
+                "kind": "\"agent\""
+              }
+            },
+            {
+              "object": {
+                "kind": "\"member\"",
+                "membershipId": "string"
+              }
+            },
+            {
+              "object": {
+                "kind": "\"unassigned\""
+              }
+            }
+          ]
+        },
+        "at": "number",
+        "idempotencyKey": "string",
+        "labels?": {
+          "object": {},
+          "index": "string"
+        },
+        "leaseSeconds?": "number",
+        "organizationId": "string",
+        "scopes": {
+          "array": "#BoardScopeFilter"
+        }
+      }
+    },
     "ClaimNextInteractiveRunInput": {
       "object": {
         "authorityEpoch": "number",
@@ -7013,6 +7069,10 @@
       "object": {
         "actor": "#BoardActor",
         "at": "number",
+        "data?": {
+          "object": {},
+          "index": "unknown"
+        },
         "idempotencyKey": "string",
         "organizationId": "string",
         "outcome?": "string",
@@ -10745,8 +10805,33 @@
     },
     "ListBoardTasksInput": {
       "object": {
+        "assignee?": {
+          "union": [
+            {
+              "object": {
+                "agentId": "string",
+                "kind": "\"agent\""
+              }
+            },
+            {
+              "object": {
+                "kind": "\"member\"",
+                "membershipId": "string"
+              }
+            },
+            {
+              "object": {
+                "kind": "\"unassigned\""
+              }
+            }
+          ]
+        },
         "at": "number",
         "cursor?": "string",
+        "labels?": {
+          "object": {},
+          "index": "string"
+        },
         "limit?": "number",
         "organizationId": "string",
         "scopes": {
@@ -24416,6 +24501,10 @@
         "action": "#BoardUpdateAction",
         "actor": "#BoardActor",
         "at": "number",
+        "data?": {
+          "object": {},
+          "index": "unknown"
+        },
         "idempotencyKey": "string",
         "organizationId": "string",
         "override?": "boolean",

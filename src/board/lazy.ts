@@ -34,6 +34,7 @@ export function lazyBoardStore(load: () => Promise<BoardSource>): BoardStore & {
     nextOutboxDueAt: async () => (await store()).nextOutboxDueAt(),
     createTask: async (...args) => (await store()).createTask(...args),
     claimTask: async (...args) => (await store()).claimTask(...args),
+    claimNextTask: async (...args) => (await store()).claimNextTask(...args),
     updateTask: async (...args) => (await store()).updateTask(...args),
     askTask: async (...args) => (await store()).askTask(...args),
     answerTask: async (...args) => (await store()).answerTask(...args),

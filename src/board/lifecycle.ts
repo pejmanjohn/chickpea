@@ -77,7 +77,7 @@ export type BoardTransition =
   | { readonly kind: 'claim'; readonly actor: BoardActor; readonly leaseMs: number }
   | { readonly kind: 'progress'; readonly actor: BoardActor; readonly progress: BoardProgress }
   | { readonly kind: 'note'; readonly actor: BoardActor }
-  | { readonly kind: 'release'; readonly actor: BoardActor }
+  | { readonly kind: 'release'; readonly actor: BoardActor; readonly override?: boolean }
   | { readonly kind: 'cancel' | 'fail'; readonly actor: BoardActor; readonly reason?: string; readonly override: boolean }
   | { readonly kind: 'ask'; readonly actor: BoardActor; readonly question: BoardQuestion }
   | { readonly kind: 'answer'; readonly questionId: string; readonly leaseMs: number }
@@ -127,7 +127,9 @@ export function applyTransition(
     case 'note':
       return { lifecycle: renewed(requireHolder(live, transition.actor), now) };
     case 'release':
-      requireHolder(live, transition.actor);
+      // An override frees someone else's live hold; there is nothing to free without one.
+      if (transition.override && !live) throw new BoardError('board_task_not_held', 'Nobody holds the task.');
+      if (!transition.override) requireHolder(live, transition.actor);
       return { lifecycle: { state: 'open' } };
     case 'cancel':
     case 'fail': {

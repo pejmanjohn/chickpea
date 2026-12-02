@@ -6,6 +6,7 @@ import {
 import { AuthRateLimitError, AuthRateLimiter } from '../auth/rate-limit.ts';
 import {
   getAgentSnapshotStore,
+  getBoardStore,
   getConfigStore,
   getIdentityStore,
   getManagementStore,
@@ -207,6 +208,7 @@ export function createLiveWorkspaceManagementService(
     ...(env ? { env } : {}),
     settings,
     work: getWorkStore(env),
+    board: getBoardStore(env),
     routineSchedulingAvailable: isCloudflareTarget()
       ? true
       : nodeRoutineSchedulerAvailable,

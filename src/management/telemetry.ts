@@ -141,6 +141,8 @@ const METRIC_TOKENS: Readonly<Record<string, ReadonlySet<string>>> = {
     'delete_agent', 'remove_website_login', 'remove_agent_from_channel', 'delete_schedule',
     'remove_model_provider_key', 'update_member', 'cancel_setup_link', 'disconnect_app',
     'list_agent_runs', 'get_agent_run',
+    'list_board_tasks', 'get_board_task', 'create_board_task', 'claim_board_task', 'update_board_task', 'ask_board_task',
+    'complete_board_task',
   ]),
 };
 

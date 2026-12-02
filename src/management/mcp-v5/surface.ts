@@ -183,6 +183,24 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'authorization_code',
   'oauthAuthorizationUrl',
   'signInNotice',
+  // Board PR 2: the Work Board's tools, their fields, and a task's waiting state. `waitSeconds` and `threadTs`
+  // are above; `idempotencyKey`, `labels`, `scope` and `state` aren't listed: the frozen surface uses them.
+  'list_board_tasks',
+  'get_board_task',
+  'create_board_task',
+  'claim_board_task',
+  'update_board_task',
+  'ask_board_task',
+  'complete_board_task',
+  'taskId',
+  'dependsOn',
+  'postToSlack',
+  'questionId',
+  'sinceSeq',
+  'blockedBy',
+  'needs_input',
+  'holderLabel',
+  'leaseSeconds',
 ];
 
 /** The first next-only name `text` mentions, if any. */

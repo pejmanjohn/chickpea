@@ -151,6 +151,8 @@ export type BoardMessageKind =
 export interface BoardMessage {
   readonly id: BoardMessageId;
   readonly taskId: BoardTaskId;
+  /** Its place in the task's timeline, from 1 in write order: a reader's cursor. Absent from a store that predates it. */
+  readonly seq?: number;
   readonly author: BoardActor;
   readonly kind: BoardMessageKind;
   /** Absent after retention purges the body. */
@@ -237,6 +239,20 @@ export interface ClaimBoardTaskInput extends BoardMutationBase {
   readonly leaseSeconds?: number;
 }
 
+/** Narrows a list or a claim of the next task: each field given must match. */
+export interface BoardTaskFilter {
+  readonly assignee?: BoardAssignee;
+  /** Every label named, with that value. */
+  readonly labels?: Readonly<Record<string, string>>;
+}
+
+/** Claims the oldest ready task that matches, or nothing. */
+export interface ClaimNextBoardTaskInput extends BoardMutationBase, BoardTaskFilter {
+  /** Required: the scopes the caller may claim from. */
+  readonly scopes: readonly BoardScopeFilter[];
+  readonly leaseSeconds?: number;
+}
+
 export type BoardUpdateAction = 'progress' | 'note' | 'release' | 'cancel' | 'fail';
 
 export interface UpdateBoardTaskInput extends BoardMutationBase {
@@ -245,10 +261,12 @@ export interface UpdateBoardTaskInput extends BoardMutationBase {
   /** Progress text, a note, or the reason for release, cancel or fail. */
   readonly text?: string;
   readonly percent?: number;
+  /** Structured detail kept on the timeline message. */
+  readonly data?: Readonly<Record<string, unknown>>;
   /**
    * The caller verified authority beyond holding the task (an Owner or Admin,
-   * or the task's creator), so `cancel` and `fail` may close a task it does
-   * not hold. The store never decides authority itself.
+   * or the task's creator), so `release`, `cancel` and `fail` may act on a
+   * task it does not hold. The store never decides authority itself.
    */
   readonly override?: boolean;
 }
@@ -268,6 +286,8 @@ export interface AnswerBoardTaskInput extends BoardMutationBase {
 export interface CompleteBoardTaskInput extends BoardMutationBase {
   readonly taskId: BoardTaskId;
   readonly outcome?: string;
+  /** Structured detail kept on the timeline message. */
+  readonly data?: Readonly<Record<string, unknown>>;
 }
 
 export interface FailBoardAskPostInput {
@@ -277,7 +297,7 @@ export interface FailBoardAskPostInput {
   readonly failureCode: string;
 }
 
-export interface ListBoardTasksInput {
+export interface ListBoardTasksInput extends BoardTaskFilter {
   readonly organizationId: string;
   /** Required: a caller names exactly the scopes it may see. */
   readonly scopes: readonly BoardScopeFilter[];
@@ -322,11 +342,19 @@ export interface BoardPurgeResult {
 export type BoardExecuteRequest =
   | { readonly kind: 'get_task'; readonly organizationId: string; readonly taskId: BoardTaskId; readonly at: number }
   | { readonly kind: 'list_tasks'; readonly input: ListBoardTasksInput }
-  | { readonly kind: 'list_messages'; readonly organizationId: string; readonly taskId: BoardTaskId; readonly limit?: number }
+  | {
+      readonly kind: 'list_messages';
+      readonly organizationId: string;
+      readonly taskId: BoardTaskId;
+      readonly limit?: number;
+      /** The messages after this `seq`, oldest first; without it, the newest. */
+      readonly afterSeq?: number;
+    }
   | { readonly kind: 'list_events'; readonly input: ListBoardEventsInput }
   | { readonly kind: 'get_next_outbox_due_at' }
   | { readonly kind: 'create_task'; readonly input: CreateBoardTaskInput }
   | { readonly kind: 'claim_task'; readonly input: ClaimBoardTaskInput }
+  | { readonly kind: 'claim_next_task'; readonly input: ClaimNextBoardTaskInput }
   | { readonly kind: 'update_task'; readonly input: UpdateBoardTaskInput }
   | { readonly kind: 'ask_task'; readonly input: AskBoardTaskInput }
   | { readonly kind: 'answer_task'; readonly input: AnswerBoardTaskInput }
@@ -342,6 +370,8 @@ export type BoardExecuteResponse =
   | { readonly kind: 'events'; readonly events: readonly BoardEvent[] }
   | { readonly kind: 'due_at'; readonly dueAt: number | null }
   | { readonly kind: 'mutation'; readonly result: BoardMutationResult }
+  /** A claim of the next task: null when none was ready. */
+  | { readonly kind: 'claim_next'; readonly result: BoardMutationResult | null }
   | { readonly kind: 'count'; readonly count: number }
   | { readonly kind: 'purge'; readonly result: BoardPurgeResult };
 
@@ -349,11 +379,13 @@ export type BoardExecuteResponse =
 export interface BoardStore {
   getTask(organizationId: string, taskId: BoardTaskId, at: number): Promise<BoardTaskView | undefined>;
   listTasks(input: ListBoardTasksInput): Promise<BoardTaskPage>;
-  listMessages(organizationId: string, taskId: BoardTaskId, limit?: number): Promise<readonly BoardMessage[]>;
+  listMessages(organizationId: string, taskId: BoardTaskId, limit?: number, afterSeq?: number): Promise<readonly BoardMessage[]>;
   listEvents(input: ListBoardEventsInput): Promise<readonly BoardEvent[]>;
   nextOutboxDueAt(): Promise<number | undefined>;
   createTask(input: CreateBoardTaskInput): Promise<BoardMutationResult>;
   claimTask(input: ClaimBoardTaskInput): Promise<BoardMutationResult>;
+  /** Undefined when no task in the scopes is ready and matches. */
+  claimNextTask(input: ClaimNextBoardTaskInput): Promise<BoardMutationResult | undefined>;
   updateTask(input: UpdateBoardTaskInput): Promise<BoardMutationResult>;
   askTask(input: AskBoardTaskInput): Promise<BoardMutationResult>;
   answerTask(input: AnswerBoardTaskInput): Promise<BoardMutationResult>;
