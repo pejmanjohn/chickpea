@@ -2,11 +2,14 @@ import type { JsonValue } from '@flue/runtime';
 
 import { redactCredentialLikeContent } from '../security/content-validation.ts';
 
+/** The shortest credential value redaction removes: shorter ones are too likely to be ordinary text. */
+export const MIN_REDACTED_SECRET_LENGTH = 8;
+
 /** Remove the turn's credential values, then anything credential-shaped. */
 export function redactConnectionText(text: string, secrets: readonly string[]): string {
   let redacted = text;
   for (const secret of secrets) {
-    if (secret.length >= 8) redacted = redacted.split(secret).join('[credential redacted]');
+    if (secret.length >= MIN_REDACTED_SECRET_LENGTH) redacted = redacted.split(secret).join('[credential redacted]');
   }
   return redactCredentialLikeContent(redacted);
 }

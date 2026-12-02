@@ -7,6 +7,7 @@ import {
   KEY_CHECK_STALE_MS,
   KEY_FIELD_ACTION_ID,
   KEY_PASSWORD_ACTION_ID,
+  KEY_USERNAME_ACTION_ID,
   keyCardTransition,
   keyInvalidNotice,
   keyFieldBlockId,
@@ -316,7 +317,7 @@ function basicSubmission(username: string, password: string | undefined) {
     userId: 'U1',
     privateMetadata: `${CARD_ID}|setup_one|${BINDING}`,
     state: {
-      [keyFieldBlockId(CARD_ID)]: { [KEY_FIELD_ACTION_ID]: { type: 'plain_text_input', value: username } },
+      [keyFieldBlockId(CARD_ID)]: { [KEY_USERNAME_ACTION_ID]: { type: 'plain_text_input', value: username } },
       // Slack leaves an optional field nobody typed in as null.
       [keyPasswordBlockId(CARD_ID)]: { [KEY_PASSWORD_ACTION_ID]: { type: 'plain_text_input', value: password ?? null } },
     },
@@ -330,7 +331,7 @@ test('a connection that sends HTTP Basic gets a username and an optional passwor
   assert.ok(checkSlackBlocks(view.blocks as Array<Record<string, unknown>>, { text: 'form' }).ok);
   const inputs = (view.blocks as Array<Record<string, any>>).filter(({ type }) => type === 'input');
   assert.deepEqual(inputs.map(({ block_id, label, optional, element }) => [block_id, label.text, optional ?? false, element.action_id]), [
-    [keyFieldBlockId(CARD_ID), 'Username', false, KEY_FIELD_ACTION_ID],
+    [keyFieldBlockId(CARD_ID), 'Username', false, KEY_USERNAME_ACTION_ID],
     [keyPasswordBlockId(CARD_ID), 'Password or token', true, KEY_PASSWORD_ACTION_ID],
   ]);
   const text = JSON.stringify(view);
@@ -356,4 +357,16 @@ test('a Basic submission keeps the two values for the save to compose, and names
   assert.match(errors(read(composeBasicCredential({ username: 'ana@example.com', password: 'token' })))[keyFieldBlockId(CARD_ID)]!,
     /already encoded together/);
   assert.deepEqual(Object.keys(errors(read('ana@example.com', 'to\nken'))), [keyPasswordBlockId(CARD_ID)]);
+  assert.deepEqual(Object.keys(errors(read('ana@example.com', 'p'.repeat(3_001)))), [keyPasswordBlockId(CARD_ID)],
+    'a password too long for Slack is named on its own field');
+
+  // Defect caught: a form opened for one key read as Basic's username, or Basic's username saved as the one key,
+  // after the connection changed between the two while the form was open (the binding holds across that change).
+  const changed = /^This connection changed after this form opened\. Close this window and open the form again\.$/;
+  const oneKey = readKeySubmission({ submission: submission('tk_0123456789'), card: record, facts: BASIC, now: NOW });
+  assert.equal(oneKey.ok ? undefined : oneKey.refusal, 'invalid');
+  assert.match(errors(oneKey)[keyFieldBlockId(CARD_ID)]!, changed);
+  const pair = readKeySubmission({ submission: basicSubmission('ana@example.com', 'tickets-token-0123'), card: record, facts: LIVE, now: NOW });
+  assert.equal(pair.ok ? undefined : pair.refusal, 'invalid');
+  assert.match(errors(pair)[keyFieldBlockId(CARD_ID)]!, changed);
 });

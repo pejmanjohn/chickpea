@@ -201,6 +201,13 @@ test('redaction removes the password of Basic credentials in each form, or the k
     ['p@ss word+1/2', 'p%40ss%20word%2B1%2F2', 'p%40ss+word%2B1%2F2']);
   assert.deepEqual(basicCredentialSecrets(composeBasicCredential({ username: 'tk_0123456789abcdef', password: '' })), ['tk_0123456789abcdef']);
   assert.deepEqual(basicCredentialSecrets('not base64!'), []);
+  // Freshdesk takes the key as the username and "X" as the password: a placeholder too short to redact leaves the key.
+  assert.deepEqual(basicCredentialSecrets(composeBasicCredential({ username: 'fd_0123456789abcdef', password: 'X' })), ['fd_0123456789abcdef', 'X']);
+  // A JSON answer holds a quote or a backslash escaped, and answers are redacted as text before they are parsed.
+  assert.deepEqual(basicCredentialSecrets(composeBasicCredential({ username: USER, password: 'pa"ss\\word-long' })),
+    ['pa"ss\\word-long', 'pa%22ss%5Cword-long', 'pa\\"ss\\\\word-long']);
+  // A pair someone encoded by hand as ISO-8859-1, as curl does.
+  assert.deepEqual(basicCredentialSecrets(btoa(`${USER}:passw\u00f6rd-latin1`)).slice(0, 1), ['passw\u00f6rd-latin1']);
 
   const access = buildConnectionAccess([{
     policy: { id: 'tickets', displayName: 'Tickets', headerName: 'Authorization' },
@@ -349,4 +356,15 @@ test('keyFormat is next only, takes no header or prefix beside it, and is for an
   refusal(await call('update_connection', {
     agentId: AGENT, connectionId: id, version: await version(), changes: { keyFormat: 'basic', headerName: 'X-Api-Key' }, idempotencyKey: 'contradiction',
   }));
+
+  // An MCP server takes mcpKeyHeader and mcpKeyPrefix; keyFormat is an API's.
+  structured(await call('connect_service', {
+    agentId: AGENT, custom: { kind: 'mcp', name: 'Tickets MCP', url: `https://${HOST}/mcp`, auth: 'none' }, version: await version(), idempotencyKey: 'mcp-open',
+  }));
+  const mcpId = (structured(await call('get_agent', { agentId: AGENT })).connections as Array<{ connectionId: string; name: string }>)
+    .find(({ name }) => name === 'Tickets MCP')!.connectionId;
+  const onMcp = refusal(await call('update_connection', {
+    agentId: AGENT, connectionId: mcpId, version: await version(), changes: { keyFormat: 'basic' }, idempotencyKey: 'mcp-key-format',
+  }));
+  assert.match(onMcp.message, /has no keyFormat to change/);
 });

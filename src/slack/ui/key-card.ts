@@ -423,6 +423,8 @@ export function keyPasswordBlockId(cardId: string): string {
 }
 
 export const KEY_FIELD_ACTION_ID = 'chickpea.host.v1.key_field';
+/** Basic's username, in the key field's block: its own action ID says the form was opened for Basic. */
+export const KEY_USERNAME_ACTION_ID = 'chickpea.host.v1.key_username';
 export const KEY_PASSWORD_ACTION_ID = 'chickpea.host.v1.key_password';
 
 export function keyModalView(input: {
@@ -502,7 +504,7 @@ function basicInputs(cardId: string, fields: readonly KeyField[], unseen: string
         hint: plain('If the service takes only a key, paste it here and leave the password empty.', 2_000),
         element: {
           type: 'plain_text_input',
-          action_id: KEY_FIELD_ACTION_ID,
+          action_id: KEY_USERNAME_ACTION_ID,
           placeholder: plain('Enter the username', 150),
           max_length: MAX_KEY_LENGTH,
         },
@@ -568,20 +570,25 @@ export function readKeySubmission(input: {
   }
   const { row, target } = available;
   if (metadata.binding !== target.binding) return fail('superseded', changed, row);
+  // A change between one key and Basic keeps the binding, so a form opened before it holds the other shape's fields.
+  const openedForBasic = KEY_USERNAME_ACTION_ID in (input.submission.state[keyFieldBlockId(metadata.cardId)] ?? {});
+  if (openedForBasic !== (target.basic !== undefined)) {
+    return fail('invalid', 'This connection changed after this form opened. Close this window and open the form again.', row);
+  }
   if (target.basic) {
     const typed = (blockId: string, actionId: string) => {
       const value = input.submission.state[blockId]?.[actionId]?.value;
       return typeof value === 'string' ? value.trim() : '';
     };
     const basic = {
-      username: typed(keyFieldBlockId(metadata.cardId), KEY_FIELD_ACTION_ID),
+      username: typed(keyFieldBlockId(metadata.cardId), KEY_USERNAME_ACTION_ID),
       password: typed(keyPasswordBlockId(metadata.cardId), KEY_PASSWORD_ACTION_ID),
     };
     const problem = basicFieldsProblem(basic);
     if (problem) return fail('invalid', problem.message, row, problem.field === 'password' ? keyPasswordBlockId : keyFieldBlockId);
-    if (basic.username.length > MAX_KEY_LENGTH || basic.password.length > MAX_KEY_LENGTH) {
-      return fail('invalid', `This is too long for Slack. Ask ${name} for a setup link instead.`, row);
-    }
+    const tooLong = basic.username.length > MAX_KEY_LENGTH ? keyFieldBlockId
+      : basic.password.length > MAX_KEY_LENGTH ? keyPasswordBlockId : undefined;
+    if (tooLong) return fail('invalid', `This is too long for Slack. Ask ${name} for a setup link instead.`, row, tooLong);
     return { ok: true, key: basic, row, target };
   }
   const value = input.submission.state[keyFieldBlockId(metadata.cardId)]?.[KEY_FIELD_ACTION_ID]?.value;

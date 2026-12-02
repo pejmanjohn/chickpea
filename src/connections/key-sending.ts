@@ -11,6 +11,7 @@
  */
 import type { ApiHostPaths, ConnectionAccountPolicy, KeyPart, KeySending } from '../config/types.ts';
 import { base64ToBytes, bytesToBase64 } from '../security/base64url.ts';
+import { MIN_REDACTED_SECRET_LENGTH } from './response.ts';
 
 /** The fields of an API policy, stored or projected, that decide how and where its key goes. */
 export interface ApiKeyPolicy {
@@ -154,23 +155,39 @@ function encodedBasicCredential(value: string): boolean {
 }
 
 /**
- * The secret half of composed Basic credentials, as typed, percent-encoded
- * and form-encoded, for redaction: the password, or the username when there
- * is no password, because then the username is the key. A username beside a
- * password names the account, such as an email or Twilio's account SID, and
- * services echo it in their answers and links, so it isn't redacted.
+ * The secret half of composed Basic credentials, for redaction: the password,
+ * and the username too when the password is empty or a placeholder too short
+ * to redact (Freshdesk's "X"), because then the username is the key. A
+ * username beside a real password names the account, such as an email or
+ * Twilio's account SID, and services echo it in their answers and links, so it
+ * isn't redacted. Each comes as typed, percent-encoded, form-encoded and as a
+ * JSON string holds it, since an answer is redacted as text before it is parsed.
  */
 export function basicCredentialSecrets(credential: string): string[] {
-  let decoded: string;
+  let bytes: Uint8Array;
   try {
-    decoded = new TextDecoder('utf-8', { fatal: true }).decode(base64ToBytes(credential.trim()));
+    bytes = base64ToBytes(credential.trim());
   } catch {
     return [];
   }
+  let decoded: string;
+  try {
+    decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    // A pair someone encoded by hand may be ISO-8859-1, as curl and older clients encode it.
+    decoded = Array.from(bytes, (byte) => String.fromCharCode(byte)).join('');
+  }
   const colon = decoded.indexOf(':');
   if (colon < 0) return [];
-  const secret = decoded.slice(colon + 1) || decoded.slice(0, colon);
-  return secret ? unique([secret, encodeURIComponent(secret), new URLSearchParams({ v: secret }).toString().slice(2)]) : [];
+  const username = decoded.slice(0, colon);
+  const password = decoded.slice(colon + 1);
+  const secrets = password.length >= MIN_REDACTED_SECRET_LENGTH ? [password] : [username, password];
+  return unique(secrets.filter(Boolean).flatMap((secret) => [
+    secret,
+    encodeURIComponent(secret),
+    new URLSearchParams({ v: secret }).toString().slice(2),
+    JSON.stringify(secret).slice(1, -1),
+  ]));
 }
 
 /** basicCredentialSecrets for a header a connection sends, when it is `Authorization: Basic`; else none. */
