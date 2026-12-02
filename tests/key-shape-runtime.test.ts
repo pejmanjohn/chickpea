@@ -232,6 +232,24 @@ test('a stored custom sign-in by authorization code is never mounted, returned o
     const shippingCheck = await check(shipping.id);
     assert.equal(shippingCheck.kind, 'inconclusive', 'a stored token with no app it was minted by is never sent');
     assert.match('reason' in shippingCheck ? shippingCheck.reason!.summary : '', /has no OAuth app Chickpea can use right now/);
+    // With an app and a usable token stored, the mounted connection gives its token.
+    const { clientCredentialsClient, customApiOAuthClientRaw, oauthClientBinding } = await import('../src/config/api-oauth-custom.ts');
+    const appRaw = customApiOAuthClientRaw(clientCredentialsClient({
+      clientId: 'shipping-m2m', clientSecret: 'synthetic-shipping-secret', tokenEndpoint: 'https://shipping.example.com/oauth/token',
+    }));
+    const [clientKey, , tokensKey] = apiOAuthSettingKeys(connectionAccountOAuthRef(shipping.id));
+    await f.settings.setSetting(clientKey, appRaw);
+    await f.settings.setSetting(tokensKey, JSON.stringify({
+      provider: 'custom', grant: 'client_credentials', clientKind: 'registered', clientBinding: oauthClientBinding(appRaw),
+      oauthAttemptId: '3c8e2f1a-9b4d-4e7f-8a6c-1d2e3f4a5b6c', accessToken: 'synthetic-shipping-access', tokenType: 'Bearer',
+      expiresIn: 3_600, obtainedAt: Date.now(), tokenEndpoint: 'https://shipping.example.com/oauth/token',
+    }));
+    assert.equal(await mounted.connectors[0]!.token!.current(), 'synthetic-shipping-access');
+    // The connection moves after the turn mounted it: the turn's token is never given for the old route (U8-2 delta N3).
+    const current = (await f.config.listConnectionAccounts(WORKSPACE)).find(({ id }) => id === shipping.id)!;
+    if (current.policy.kind !== 'api') throw new Error('API account expected');
+    await f.config.putConnectionAccount({ ...current, policy: { ...current.policy, allowedHosts: ['elsewhere.example.com'] } }, current.revision);
+    await assert.rejects(mounted.connectors[0]!.token!.current(), (error: Error & { failure?: string }) => error.failure === 'not_usable');
   } finally { f.close(); }
 });
 

@@ -3900,9 +3900,11 @@ const COUNTRY_SECOND_LEVELS = new Set(['ac', 'co', 'com', 'edu', 'gov', 'go', 'n
 
 /** Domains whose subdomains belong to different customers: each host under one is its own domain. */
 const SHARED_HOSTING = new Set([
-  'amazonaws.com', 'appspot.com', 'azure-api.net', 'azurewebsites.net', 'cloudfront.net', 'cloudfunctions.net',
-  'firebaseapp.com', 'fly.dev', 'github.io', 'herokuapp.com', 'netlify.app', 'ngrok-free.app', 'ngrok.io',
-  'onrender.com', 'pages.dev', 'run.app', 'vercel.app', 'web.app', 'windows.net', 'workers.dev',
+  'amazonaws.com', 'appspot.com', 'azure-api.net', 'azurecontainerapps.io', 'azurestaticapps.net', 'azurewebsites.net',
+  'cloudapp.azure.com', 'cloudfront.net', 'cloudfunctions.net', 'deno.dev', 'elasticbeanstalk.com', 'firebaseapp.com',
+  'fly.dev', 'github.io', 'glitch.me', 'herokuapp.com', 'hf.space', 'netlify.app', 'ngrok-free.app', 'ngrok.io', 'on.aws',
+  'ondigitalocean.app', 'onrender.com', 'pages.dev', 'r2.dev', 'railway.app', 'replit.app', 'run.app', 'supabase.co',
+  'vercel.app', 'web.app', 'windows.net', 'workers.dev',
 ]);
 
 /**

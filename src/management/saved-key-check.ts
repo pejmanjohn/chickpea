@@ -256,6 +256,7 @@ export async function checkedKeyShapes(input: {
     });
     // No key to carry to settings that need one: the connection waits for setup, as after a destination change.
     if (result.kind === 'no_key') {
+      if (pendingApp) notes.push(`${write.label} has no saved app secret to check, so it waits for setup again. Send the person its setup link.`);
       return { ...write, policy: withoutPendingKey(write.policy), resetCredential: true, keyShapeChanged: false };
     }
     if (result.kind === 'works') {
