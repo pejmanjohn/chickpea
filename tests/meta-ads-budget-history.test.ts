@@ -6,7 +6,10 @@ import { test, type TestContext } from 'node:test';
 
 import { createMcpConnection, type McpConnectionDefinition } from '@flue/runtime';
 
+import { boundMcpCredentialRef } from '../src/config/connection-credential-binding.ts';
 import { allowedToolsAfterMcpDiscovery } from '../src/config/mcp-access.ts';
+import { mcpOAuthSettingKeys } from '../src/config/mcp-oauth.ts';
+import { saveConfiguredMcpOAuthClient } from '../src/config/mcp-oauth-clients.ts';
 import { boundMcpToolResultText } from '../src/config/mcp-tool-result-bound.ts';
 import {
   sanitizeMetaAdsBudgetHistoryResponse,
@@ -22,7 +25,7 @@ import {
 } from '../src/config/meta-ads-policy.ts';
 import { reviewedMetaAdsTools } from '../src/config/meta-ads-response.ts';
 import { resolveProfileMcpConnections, resolveRuntimePlanMcpConnections } from '../src/config/profile-mcp.ts';
-import { closeNodeStateStores, getConfigStore } from '../src/config/state-backend.ts';
+import { closeNodeStateStores, getConfigStore, getSettingsStore } from '../src/config/state-backend.ts';
 import type { McpConnectionConfig, McpConnectionToolInfo } from '../src/config/types.ts';
 import { withEnv } from './helpers/env.ts';
 import { META_LIVE_NAMES, metaDiscoveredTool, metaToolSchema } from './helpers/meta-ads-live-tools.ts';
@@ -255,6 +258,15 @@ test("an answer the parser doesn't recognize fails with a reason code and never 
       return true;
     }, label);
   }
+});
+
+test('a 401 goes back as its status alone, for the MCP transport to renew the token and retry', async () => {
+  const rejected = await sanitizeMetaAdsBudgetHistoryResponse(new Response('Synthetic Meta session detail', {
+    status: 401, headers: { 'content-type': 'text/plain', 'www-authenticate': 'Bearer error="Synthetic"' },
+  }), WINDOW);
+  assert.equal(rejected.status, 401);
+  assert.deepEqual([...rejected.headers], []);
+  assert.equal(await rejected.text(), '');
 });
 
 test("a provider error becomes an error result that names its kind, without Meta's text", async () => {
@@ -516,6 +528,36 @@ test('the model reads a page too large for one turn once, and its coverage survi
     const bounded = boundMcpToolResultText(text);
     assert.equal(bounded?.cut, true);
     assert.ok(bounded.text.startsWith(`{"coverage":${JSON.stringify(result.coverage)},"budget_events":[{`));
+  });
+});
+
+test('when Meta rejects the token, the transport renews it and the retry returns the budget history', async () => {
+  await withStoredAgent(metaConnection({ authMode: 'oauth' }), async (agentId, credentialRef) => {
+    const stored = (await getConfigStore().getAgent(agentId)).mcpServers[0]!;
+    const { generation } = await saveConfiguredMcpOAuthClient(META_URL, { clientId: ACCOUNT }, getSettingsStore());
+    const saveToken = (accessToken: string) => getSettingsStore().setSetting(
+      mcpOAuthSettingKeys(boundMcpCredentialRef(agentId, stored))[2], JSON.stringify({
+        serverUrl: META_URL, authorizationServerUrl: 'https://auth.example.com',
+        metadata: { issuer: 'https://auth.example.com', authorization_endpoint: 'https://auth.example.com/authorize',
+          token_endpoint: 'https://auth.example.com/token', response_types_supported: ['code'] },
+        resource: META_URL, clientInformation: { client_id: ACCOUNT },
+        tokens: { access_token: accessToken, token_type: 'Bearer', expires_in: 3_600 },
+        obtainedAt: Date.now(), configurationGeneration: generation,
+      }));
+    await saveToken('rejected-token');
+    const presented: Array<string | null> = [];
+    const [definition] = resolveRuntimePlanMcpConnections(agentId, [viewDeclaration(credentialRef, 'oauth')], undefined,
+      undefined, { createGuardedFetch: () => metaServer(async (rpc, request) => {
+        presented.push(request.headers.get('authorization'));
+        if (presented.length > 1) return metaAnswer([raise], { id: rpc.id });
+        // The renewal the retry asks for finds this token.
+        await saveToken('renewed-token');
+        return Response.json({ error: { message: 'Synthetic Meta session detail' } }, { status: 401 });
+      }) });
+    const result = JSON.parse(await viewThroughClient(definition!, { ad_account_id: ACCOUNT, start_time: START })) as
+      MetaAdsBudgetHistory;
+    assert.deepEqual(presented, ['Bearer rejected-token', 'Bearer renewed-token']);
+    assert.deepEqual(result.budget_events.map(({ change }) => [change?.old, change?.new]), [[2000, 3000]]);
   });
 });
 

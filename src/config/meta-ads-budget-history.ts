@@ -50,7 +50,9 @@ export interface MetaAdsBudgetHistory {
  * Chickpea builds: budget changes only, with what the page covers. No
  * provider content block or field outside the change passes through. An
  * envelope the parser doesn't recognize fails the call. A provider error
- * becomes an error result that names its kind, without Meta's text.
+ * becomes an error result that names its kind, without Meta's text. A 401
+ * goes back as its status alone, so the MCP transport renews the token and
+ * retries.
  */
 export async function sanitizeMetaAdsBudgetHistoryResponse(
   response: Response,
@@ -58,6 +60,10 @@ export async function sanitizeMetaAdsBudgetHistoryResponse(
   options: { deadlineMs?: number } = {},
 ): Promise<Response> {
   const refuse = (reason: string, value?: unknown) => unsupportedResponse(response, reason, value, 'budget history');
+  if (response.status === 401) {
+    void response.body?.cancel().catch(() => undefined);
+    return new Response(null, { status: 401 });
+  }
   if (!response.ok) throw refuse('upstream-status');
   return rebuiltMetaAdsAnswer(response, options.deadlineMs, refuse, (value) => {
     if (!isRecord(value) || value.jsonrpc !== '2.0' || !('id' in value) ||

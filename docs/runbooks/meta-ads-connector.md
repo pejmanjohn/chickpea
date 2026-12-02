@@ -83,7 +83,9 @@ context keeps it:
   same for the same change in every answer.
 
 An answer Chickpea cannot read fails the call with a reason code. A Meta error
-becomes a short error result without Meta's text. A connection whose
+becomes a short error result without Meta's text. A 401 goes back to the MCP
+client as its status alone, so the client renews the sign-in and retries once,
+as it does for Meta's other tools. A connection whose
 discovery predates the change history offers Budget history after its next
 Reconnect.
 
