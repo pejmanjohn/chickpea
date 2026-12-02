@@ -131,7 +131,7 @@ test('a 403 for a rate limit, a quota or a missing scope is no answer, and only 
   const { finder } = google((_tool, arguments_) => failed(403, bySheet.get(arguments_.spreadsheet_id as GoogleFileId)!));
   const describe = (reason: string) => finder.describe({ policy: SHEETS, file: id(reason) });
   for (const reason of ['rate', 'project', 'quota', 'scope']) {
-    await assert.rejects(describe(reason), undefined, `${reason} marks nothing`);
+    await assert.rejects(describe(reason), Error, `${reason} marks nothing`);
   }
   assert.deepEqual(await describe('caller'), { kind: 'unavailable' });
   assert.deepEqual(await describe('unshared'), { kind: 'unavailable' });
