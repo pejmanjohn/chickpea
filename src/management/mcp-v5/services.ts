@@ -73,7 +73,7 @@ export async function getService(
 
 function describe(preset: ConnectorCatalogPreset): Described {
   if ('managedToolkit' in preset) {
-    const capabilities: Capability[] = (MANAGED_CONNECTOR_CATALOG.connector(preset.managedToolkit)?.capabilities ?? [])
+    const capabilities: Capability[] = MANAGED_CONNECTOR_CATALOG.capabilities(preset.managedToolkit, 'write')
       .map(({ toolName, effect, sideEffectLabel }) => effect === 'read'
         ? { name: toolName, does: 'read' as const }
         : { name: toolName, does: 'write' as const, ...(sideEffectLabel ? { changes: sideEffectLabel } : {}) });

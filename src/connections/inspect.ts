@@ -29,7 +29,7 @@ import {
   type McpHttpAnswer,
 } from '../config/mcp-errors.ts';
 import { MAX_MCP_TOOLS } from '../config/mcp-limits.ts';
-import { discoverOriginAuthorizationServer } from '../config/mcp-oauth.ts';
+import { discoverOriginAuthorizationServer } from '../config/oauth-registered-client.ts';
 import { mcpClientSdk, mcpOAuthSdk } from '../config/mcp-sdk.ts';
 import { createMcpGuardedFetch, validateMcpUrl, type McpGuardedFetchOptions } from '../config/mcp-url.ts';
 import { hasCredentialLikeContent } from '../security/content-validation.ts';

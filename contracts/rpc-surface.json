@@ -5457,10 +5457,22 @@
             "\"workspace-internal\""
           ]
         },
-        "oauthProvider?": "\"google\"",
+        "oauthGrant?": {
+          "union": [
+            "\"authorization_code\"",
+            "\"client_credentials\""
+          ]
+        },
+        "oauthProvider?": {
+          "union": [
+            "\"custom\"",
+            "\"google\""
+          ]
+        },
         "oauthScopes?": {
           "array": "string"
         },
+        "oauthServer?": "#ApiOAuthServer",
         "pathPrefixes": {
           "array": "string"
         },
@@ -5482,6 +5494,15 @@
         "pathPrefixes": {
           "array": "string"
         }
+      }
+    },
+    "ApiOAuthServer": {
+      "object": {
+        "audience?": "string",
+        "authorizationEndpoint?": "string",
+        "issuer?": "string",
+        "resource?": "string",
+        "tokenEndpoint?": "string"
       }
     },
     "AskUserOptionSpec": {
@@ -6608,10 +6629,22 @@
           ]
         },
         "oauthAttemptId?": "string",
-        "oauthProvider?": "\"google\"",
+        "oauthGrant?": {
+          "union": [
+            "\"authorization_code\"",
+            "\"client_credentials\""
+          ]
+        },
+        "oauthProvider?": {
+          "union": [
+            "\"custom\"",
+            "\"google\""
+          ]
+        },
         "oauthScopes?": {
           "array": "string"
         },
+        "oauthServer?": "#ApiOAuthServer",
         "pathPrefixes": {
           "array": "string"
         },
@@ -6758,9 +6791,11 @@
         "\"key_missing\"",
         "\"key_rejected\"",
         "\"needs_sign_in\"",
+        "\"oauth_client_rejected\"",
         "\"sign_in_app_changed\"",
         "\"sign_in_expired\"",
         "\"sign_in_failed\"",
+        "\"sign_in_not_renewable\"",
         "\"switched_to_sign_in\""
       ]
     },
@@ -10470,10 +10505,22 @@
             "\"workspace-internal\""
           ]
         },
-        "oauthProvider?": "\"google\"",
+        "oauthGrant?": {
+          "union": [
+            "\"authorization_code\"",
+            "\"client_credentials\""
+          ]
+        },
+        "oauthProvider?": {
+          "union": [
+            "\"custom\"",
+            "\"google\""
+          ]
+        },
         "oauthScopes?": {
           "array": "string"
         },
+        "oauthServer?": "#ApiOAuthServer",
         "pathPrefixes": {
           "array": "string"
         },

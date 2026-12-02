@@ -96,11 +96,12 @@ export class ManagedConnectorCatalog {
     return this.capabilitiesByToolName.get(toolName.trim());
   }
 
+  /** The capabilities a connection on this lane gets by default: every one but the opt-in. */
   capabilities(toolkit: string, accessLane: ManagedAccessLane): ManagedCapabilityHeader[] {
     const connector = this.connector(toolkit);
     if (!connector) return [];
     return connector.capabilities.filter(
-      ({ accessLane: lane }) => accessLane === 'write' || lane === 'read',
+      ({ accessLane: lane, optIn }) => !optIn && (accessLane === 'write' || lane === 'read'),
     );
   }
 

@@ -7,7 +7,7 @@ import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts'
 import type { AuthPrincipal } from '../src/auth/types.ts';
 import { createMcpGuardedFetch } from '../src/config/mcp-url.ts';
 import type { ConnectionAccountPolicy } from '../src/config/types.ts';
-import { ConnectionAccountService } from '../src/connections/store.ts';
+import { ConnectionAccountService, demoteConnectionAccount } from '../src/connections/store.ts';
 import type { IdentityResolution } from '../src/identity/types.ts';
 import { testManagedConnection } from '../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
@@ -448,5 +448,59 @@ test('connect_service\'s checkPath is stored when the key is saved, then check_a
     const tested = structured(await call('test_connection', { agentId: AGENT, connectionId: row?.connectionId }));
     assert.deepEqual(tested.checkRequest, { method: 'GET', url: 'https://reports.example.com/v1/reports' });
     assert.deepEqual(requests.map(({ url }) => url), Array(3).fill('https://reports.example.com/v1/reports'));
+  });
+});
+
+// TRAIN-20: Asana's bare prefix answers 404, so test_connection said "doesn't work" while check_agent read it as connected.
+test('a catalog API names no read endpoint, so test_connection sends it nothing and agrees with check_agent', async (t) => {
+  const { call, connect } = await harness(t, 'catalog-api');
+  await connect({
+    providerId: 'asana', credential: KEY,
+    policy: {
+      kind: 'api', allowedHosts: ['app.asana.com'], pathPrefixes: ['/api/1.0'], headerName: 'Authorization', headerValuePrefix: 'Bearer ',
+      allowedMethods: ['GET', 'POST', 'PUT'], authMode: 'credential', presetId: 'asana',
+    },
+  });
+  await withConnectionNetwork(() => Response.json({ errors: [{ message: 'Not Found' }] }, { status: 404 }), async (requests) => {
+    const checked = structured(await call('check_agent', { agentId: AGENT }));
+    const row = (checked.checks as Array<Record<string, any>>).find(({ part }) => part === 'connection');
+    assert.deepEqual([row?.name, row?.status, row?.detail], ['asana', 'ok', 'Connected.']);
+    const refused = errorOf(await call('test_connection', { agentId: AGENT, connectionId: row?.connectionId }), 'invalid_input');
+    assert.equal(refused.message, 'asana is a catalog service with no read endpoint for Chickpea to check its key at, so Chickpea sent nothing.');
+    assert.equal(refused.nextStep, 'check_agent reports whether it is connected; practice_agent tries it with a real question.');
+    assert.equal(requests.length, 0, 'no GET of the bare prefix, whose 404 says nothing about the key');
+  });
+});
+
+// Defect caught: refusing a catalog API whose key was saved against a read endpoint, as one "with no read endpoint".
+test('a catalog API whose key was saved against a checkPath is tested there', async (t) => {
+  const { call, connect } = await harness(t, 'catalog-api-checked');
+  await connect({
+    providerId: 'asana', credential: KEY,
+    policy: {
+      kind: 'api', allowedHosts: ['app.asana.com'], pathPrefixes: ['/api/1.0'], headerName: 'Authorization', headerValuePrefix: 'Bearer ',
+      allowedMethods: ['GET', 'POST', 'PUT'], authMode: 'credential', presetId: 'asana',
+      checkRequest: { method: 'GET', path: '/api/1.0/users/me' },
+    },
+  });
+  await withConnectionNetwork(() => Response.json({ data: { gid: '1' } }), async (requests) => {
+    const tested = structured(await call('test_connection', { agentId: AGENT, connectionId: 'asana' }));
+    assert.deepEqual([tested.works, tested.checkRequest], [true, { method: 'GET', url: 'https://app.asana.com/api/1.0/users/me' }]);
+    assert.deepEqual(requests.map(({ url }) => url), ['https://app.asana.com/api/1.0/users/me']);
+  });
+});
+
+test('a connection Chickpea turned off says why it is off, from the record, and sends nothing', async (t) => {
+  const { f, call, connect, account } = await harness(t, 'demoted');
+  const reports = await connect({ providerId: 'reports', credential: KEY, policy: { ...REPORTS, checkRequest: { method: 'GET', path: '/v1/reports' } } });
+  await demoteConnectionAccount(f.config as never, await account(reports.id), { code: 'key_rejected', status: 401, at: Date.now() });
+  await withConnectionNetwork(reportsApi, async (requests) => {
+    assert.deepEqual(structured(await call('test_connection', { agentId: AGENT, connectionId: 'reports' })), {
+      connection: { connectionId: 'reports', name: 'reports', kind: 'custom_api' },
+      works: false,
+      summary: 'reports stopped accepting its saved key. Chickpea sent nothing.',
+      nextStep: 'reconnect_service gives the person a link to save a working key.',
+    });
+    assert.equal(requests.length, 0);
   });
 });

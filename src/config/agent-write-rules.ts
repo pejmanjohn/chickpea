@@ -1,3 +1,4 @@
+import { customSignInProblem, isCustomSignIn } from './api-oauth-custom-policy.ts';
 import { isValidApiOAuthConnectionPolicy } from './api-oauth-policy.ts';
 import { getGithubConnection, isGithubAppManagedHost, mintableInstallation } from './github-app.ts';
 import { deploymentServesManyInstallations } from './installation-scope.ts';
@@ -5,7 +6,7 @@ import { validateMcpUrl } from './mcp-url.ts';
 import { hasCredentialLikeContent, hasDisallowedControlCharacter } from '../security/content-validation.ts';
 import type { SettingsStore } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
-import type { ApiHostPaths, KeySending, RepositoryGrant } from './types.ts';
+import type { ApiHostPaths, ApiOAuthGrant, ApiOAuthProviderKind, ApiOAuthServer, KeySending, RepositoryGrant } from './types.ts';
 import {
   apiScopesOf,
   hostPathsFitLegacyFields,
@@ -111,9 +112,11 @@ interface ApiConnectionRuleInput {
   allowedMethods: string[];
   enabled: boolean;
   authMode?: 'credential' | 'oauth' | undefined;
-  oauthProvider?: 'google' | undefined;
+  oauthProvider?: ApiOAuthProviderKind | undefined;
   oauthScopes?: string[] | undefined;
   oauthAppType?: 'workspace-internal' | 'external' | undefined;
+  oauthServer?: ApiOAuthServer | undefined;
+  oauthGrant?: ApiOAuthGrant | undefined;
   identity?: object | undefined;
   keySending?: KeySending | undefined;
   hostPaths?: readonly ApiHostPaths[] | undefined;
@@ -186,11 +189,18 @@ export function apiConnectionsShapeProblem(connections: readonly ApiConnectionRu
         !connection.allowedMethods.every((method) => API_METHODS.has(method))) {
       return `Connection ${connection.id} methods must be GET, HEAD, POST, PUT, PATCH or DELETE.`;
     }
-    const oauthPolicyValid = connection.authMode === 'oauth'
-      ? isValidApiOAuthConnectionPolicy(connection) && connection.oauthAppType !== undefined
-      : connection.oauthProvider === undefined && connection.oauthScopes === undefined &&
-        connection.oauthAppType === undefined && connection.identity === undefined;
-    if (!oauthPolicyValid) return 'OAuth connection policy is invalid';
+    if (isCustomSignIn(connection)) {
+      const signInProblem = customSignInProblem(connection);
+      if (signInProblem) return signInProblem;
+    } else {
+      const oauthPolicyValid = connection.authMode === 'oauth'
+        ? isValidApiOAuthConnectionPolicy(connection) && connection.oauthAppType !== undefined
+        : connection.oauthProvider === undefined && connection.oauthScopes === undefined &&
+          connection.oauthAppType === undefined && connection.identity === undefined;
+      if (!oauthPolicyValid || connection.oauthServer !== undefined || connection.oauthGrant !== undefined) {
+        return 'OAuth connection policy is invalid';
+      }
+    }
     const keyProblem = connection.keySending && keySendingProblem(connection.id, 'api', connection, connection.keySending);
     if (keyProblem) return keyProblem;
     const hostPathsProblem = connection.hostPaths && apiHostPathsProblem(connection, connection.hostPaths);

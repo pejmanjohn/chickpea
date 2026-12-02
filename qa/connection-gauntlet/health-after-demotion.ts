@@ -3,7 +3,8 @@
  * check in act mode confirms it and turns the connection off. The row then
  * reads what each door shows afterwards: Slack's inspect_workspace status and
  * the note the Agent's next turn reads, Admin's account row, and the
- * management MCP's check_agent. Each must say why the connection is off.
+ * management MCP's check_agent and, on next, get_agent's connectionHealth.
+ * Each must say why the connection is off.
  */
 import {
   confirmRejectedCredential,
@@ -42,28 +43,42 @@ export async function healthAfterDemotion(door: Door, _scenario: McpScenario, co
     if (outcome.kind !== 'demoted') {
       return { outcome: 'connected', code: `not_demoted_${outcome.kind}`, sentence: `The health check did not turn it off (${outcome.kind}).` };
     }
-    return { outcome: 'connected', code: 'demoted', sentence: await shownAt(door, context, account.id) };
+    const shown = await shownAt(door, context, account.id);
+    return { outcome: 'connected', code: shown.complete ? 'demoted' : 'demoted_partly_shown', sentence: shown.sentence };
   } finally {
     await context.setKeyRevoked(false);
   }
 }
 
-/** What the door shows for the connection once it is off. */
-async function shownAt(door: Door, { f }: DoorContext, accountId: string): Promise<string> {
+/** What the door shows for the connection once it is off; incomplete when one of its places says nothing of why. */
+async function shownAt(door: Door, context: DoorContext, accountId: string): Promise<{ sentence: string; complete: boolean }> {
+  if (door === 'mcp') return shownAtMcp(context);
+  return { sentence: await shownElsewhere(door, context, accountId), complete: true };
+}
+
+/** check_agent's row on both surfaces, and get_agent's connectionHealth on next. */
+async function shownAtMcp({ f }: DoorContext): Promise<{ sentence: string; complete: boolean }> {
+  const checked = await f.mcpTool('check_agent', { agentId: AGENT_ID });
+  const row = (checked.structuredContent?.checks as Array<{ part: string; detail: string }> | undefined)
+    ?.find(({ part }) => part === 'connection');
+  const agent = await f.mcpTool('get_agent', { agentId: AGENT_ID });
+  const health = (agent.structuredContent?.connections as Array<{ connectionHealth?: { reason?: { summary: string }; since?: string } }> | undefined)
+    ?.find(({ connectionHealth }) => connectionHealth?.reason)?.connectionHealth;
+  return {
+    sentence: `check_agent: "${row?.detail ?? '(no row)'}" get_agent: "${health?.reason?.summary ?? '(no reason)'}"${health?.since ? ` since ${health.since}` : ''}`,
+    complete: health?.reason !== undefined && health.since !== undefined,
+  };
+}
+
+async function shownElsewhere(door: Exclude<Door, 'mcp'>, { f }: DoorContext, accountId: string): Promise<string> {
   if (door === 'admin') {
     const account = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ id }) => id === accountId)!;
     const note = toConnectionAccountView(account).attentionNote;
     return `Admin's row: "Needs attention${note ? `. ${note.summary}` : ''}"`;
   }
-  if (door === 'slack') {
-    const inspected = await f.slackTool('inspect_workspace', {}, 'Is the tracker working?');
-    const status = /"statusText":"(Needs attention[^"]*)"/.exec(JSON.stringify(inspected))?.[1] ?? '(no status)';
-    const context = await resolveConnectionAccountContext({ config: f.config, workspaceId: f.workspaceId, agentId: AGENT_ID, actorMembershipId: f.owner.membership.id });
-    const note = context.teamReconnects.find(({ label }) => label === 'Gauntlet')?.reason ?? '(no reason)';
-    return `inspect_workspace: "${status}" The next turn reads: "${note}"`;
-  }
-  const checked = await f.mcpTool('check_agent', { agentId: AGENT_ID });
-  const row = (checked.structuredContent?.checks as Array<{ part: string; detail: string }> | undefined)
-    ?.find(({ part }) => part === 'connection');
-  return `check_agent: "${row?.detail ?? '(no row)'}"`;
+  const inspected = await f.slackTool('inspect_workspace', {}, 'Is the tracker working?');
+  const status = /"statusText":"(Needs attention[^"]*)"/.exec(JSON.stringify(inspected))?.[1] ?? '(no status)';
+  const context = await resolveConnectionAccountContext({ config: f.config, workspaceId: f.workspaceId, agentId: AGENT_ID, actorMembershipId: f.owner.membership.id });
+  const note = context.teamReconnects.find(({ label }) => label === 'Gauntlet')?.reason ?? '(no reason)';
+  return `inspect_workspace: "${status}" The next turn reads: "${note}"`;
 }

@@ -652,7 +652,14 @@ const API_FIELDS: ConnectionFields<ApiConnectionConfig> = {
     read: (value) => stringValue(value) ?? 'credential',
   },
   oauthProvider: {
-    show: 'value', label: 'OAuth provider', format: { google: 'Google' }, widens: true, unlessNew: true,
+    show: 'value', label: 'OAuth provider', format: { google: 'Google', custom: 'The service\'s own sign-in' }, widens: true, unlessNew: true,
+  },
+  oauthServer: { show: 'named', label: 'Sign-in server', widens: true },
+  oauthGrant: {
+    show: 'value',
+    label: 'How it signs in',
+    format: { authorization_code: 'A person signs in', client_credentials: 'The app\'s client ID and secret' },
+    widens: true,
   },
   oauthAppType: {
     show: 'value',

@@ -40,12 +40,19 @@ interface SearchRule {
   idKey?: 'spreadsheetId' | 'documentId';
 }
 
+/** C1 controls, line and paragraph separators, and characters Unicode says to draw as nothing. */
+const UNSEEN = /[\u0080-\u009f\u2028\u2029]|\p{Default_Ignorable_Code_Point}/gu;
+
 /**
  * A name inside the file that Composio may put in Google's URL path after
- * the file id, so it must not step out of that file to another one.
+ * the file id, so it must not step out of that file to another one. It is
+ * checked as a server that folds compatibility forms and drops unseen
+ * characters could read it, and sent as written.
  */
 function staysInFile(value: string): boolean {
-  return !/[?#%\\\u0000-\u001f\u007f]/.test(value) && value.split('/').every((segment) => segment.trim() !== '..');
+  const read = value.normalize('NFKC').replace(UNSEEN, '');
+  return !/[?#\\\u0000-\u001f\u007f]|%[0-9A-Fa-f]{2}/.test(read) &&
+    read.split('/').every((segment) => segment.split(';', 1)[0]!.trim() !== '..');
 }
 
 const IN_FILE_NAMES = {

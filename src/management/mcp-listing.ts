@@ -2,7 +2,8 @@
  * A listing writer stores an MCP server's tools from a fresh listing. It sets
  * the tools and what the listing learned (`toolsListed`) together, through
  * withListing; nothing else writes `toolsListed`. Checks list tools too, and
- * write neither.
+ * write neither. A conversation's own listing is recorded, with no request,
+ * by mcp-listing-record.ts.
  */
 import { discoverMcpTools, type McpConnectInput, type McpDiscoveryResult } from '../config/mcp-test.ts';
 import type { McpConnectionToolInfo, McpToolsListed } from '../config/types.ts';

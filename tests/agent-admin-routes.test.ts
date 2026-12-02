@@ -5426,6 +5426,83 @@ test('Agent-owned MCP OAuth accounts start and complete against the account refe
   }
 });
 
+// R1: Admin's sign-in completion for a custom server had its own filter, so signing in again while the server
+// briefly dropped a granted tool removed it from the grant for good.
+test('signing in again to a custom MCP server from Admin keeps its grant, and a tool it drops comes back with no new choice', async () => {
+  let accountId = '';
+  let startedInput: StartMcpOAuthInput | undefined;
+  let serving = [{ name: 'drift_alpha' }, { name: 'drift_beta' }];
+  const granted: Array<readonly string[] | undefined> = [];
+  const fixture = harness(new FakeTransport(), {
+    startMcpOAuth: async (input) => {
+      startedInput = input;
+      return { authorizationUrl: new URL('https://drift.example.test/oauth?state=opaque'), state: 'opaque' };
+    },
+    completeMcpOAuth: async () => ({
+      ref: { agentId: accountId, connectionId: 'account' },
+      ...(startedInput?.accountRevision !== undefined ? { accountRevision: startedInput.accountRevision } : {}),
+      ...(startedInput?.oauthAttemptId ? { oauthAttemptId: startedInput.oauthAttemptId } : {}),
+      ...(startedInput?.authorizationAuthority ? { authorizationAuthority: startedInput.authorizationAuthority } : {}),
+      returnAgentId: 'agent_support',
+    }),
+    resolveMcpOAuthToken: async () => 'oauth-access-token',
+    discoverMcp: async (input) => {
+      granted.push(input.grantedTools);
+      return listedTools(serving);
+    },
+    identifyMcp: async () => undefined,
+  });
+  try {
+    await createAgent(fixture.app);
+    await fixture.store.ensureWorkspaceInstallation({
+      workspaceId: 'T_TEST', teamId: 'T_TEST', transportMode: 'direct', defaultAgentId: 'agent_support',
+    });
+    const created = await postConnection(fixture.app, {
+      providerId: 'drift', label: 'Drift',
+      mcp: customMcpServer({ id: 'drift', displayName: 'Drift', url: 'https://mcp.drift.example/mcp', authMode: 'oauth', discoveredTools: [], allowedTools: [] }),
+    });
+    assert.equal(created.status, 201, await created.clone().text());
+    accountId = (await created.json() as { account: ConnectionAccount }).account.id;
+    const signIn = async () => {
+      const started = await fixture.app.request(
+        `http://localhost/admin/api/agents/agent_support/connections/${accountId}/oauth/mcp/start`,
+        { method: 'POST', headers: auth(), body: '{}' },
+      );
+      assert.equal(started.status, 200, await started.clone().text());
+      const callback = await fixture.app.request('http://localhost/oauth/callback?state=opaque&code=accepted');
+      assert.equal(callback.status, 303, await callback.clone().text());
+      const stored = await storedAccount(fixture, accountId);
+      assert.equal(stored.lifecycle, 'ready');
+      assert.ok(stored.policy.kind === 'mcp');
+      return stored.policy;
+    };
+    const choose = async (allowedTools: string[]) => fixture.app.request(
+      `http://localhost/admin/api/agents/agent_support/connections/${accountId}/mcp/tools`,
+      { method: 'PUT', headers: auth(), body: JSON.stringify({ expectedRevision: (await storedAccount(fixture, accountId)).revision, allowedTools }) },
+    );
+
+    assert.deepEqual((await signIn()).allowedTools, [], 'a first sign-in grants nothing until the person chooses');
+    assert.equal((await choose(['drift_alpha', 'drift_beta'])).status, 200);
+
+    serving = [{ name: 'drift_alpha' }, { name: 'drift_delta' }];
+    const v2 = await signIn();
+    assert.deepEqual(v2.allowedTools, ['drift_alpha', 'drift_beta'], 'signing in while drift_beta is gone keeps it');
+    assert.deepEqual(v2.discoveredTools.map(({ name }) => name), ['drift_alpha', 'drift_delta']);
+    assert.deepEqual(granted.at(-1), ['drift_alpha', 'drift_beta'], 'the listing is told what is granted');
+    const kept = await choose(['drift_alpha', 'drift_beta', 'drift_delta']);
+    assert.equal(kept.status, 200, await kept.clone().text());
+    assert.equal((await choose(['drift_alpha', 'drift_gamma'])).status, 400, 'a tool neither listed nor granted is refused');
+
+    serving = [{ name: 'drift_alpha' }, { name: 'drift_beta' }];
+    const v1 = await signIn();
+    assert.deepEqual(v1.allowedTools, ['drift_alpha', 'drift_beta', 'drift_delta']);
+    assert.deepEqual(v1.discoveredTools.map(({ name }) => name), ['drift_alpha', 'drift_beta']);
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 test('an MCP OAuth account whose server URL is a bare origin signs in and resolves its token', async () => {
   const issuer = 'https://auth.example.test';
   const oauthFetch: typeof fetch = async (input, init) => {
@@ -9544,6 +9621,12 @@ test("Admin offers Meta's helpers after a fresh discovery shows Meta's added opt
       { name: 'ads_get_ad_accounts', available: true, effect: 'read' },
       { name: 'ads_get_field_context', available: true, effect: 'read' },
     ]);
+    // Without the activity log in discovery, its budget view is neither offered nor grantable.
+    const unoffered = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
+      expectedRevision: ready.revision, allowedTools: ['chickpea_ads_budget_history'], approvedAccountIds: ['123'],
+    });
+    assert.equal(unoffered.status, 400);
+    assert.equal(((await unoffered.json()) as Record<string, any>).error, 'invalid_tool_selection');
     const saved = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
       expectedRevision: ready.revision,
       allowedTools: ['ads_get_ad_accounts', 'ads_get_field_context'],
@@ -9581,6 +9664,7 @@ test("Admin offers Meta's account-wide reads, the activity log among them, as av
     if (pending.policy.kind !== 'mcp') throw new Error('expected MCP');
     // The activity log was granted while #775 reviewed it, as on Amber during that probe, and stays granted.
     const activityLog = 'ads_account_get_activity_logs';
+    const budgetView = 'chickpea_ads_budget_history';
     const ready = await fixture.store.putConnectionAccount({
       ...pending, lifecycle: 'ready', policy: {
         ...pending.policy, discoveredTools, allowedTools: [activityLog],
@@ -9593,7 +9677,14 @@ test("Admin offers Meta's account-wide reads, the activity log among them, as av
       ...META_ACCOUNT_READ_NAMES.map((name) => ({ name, available: true, effect: 'read' })),
       // Unreviewed tools are treated as writes, and these stay unavailable.
       ...refusedReads.map((name) => ({ name, available: false, effect: 'write' })),
+      // Chickpea's budget view of the activity log is offered beside it.
+      { name: budgetView, title: 'Budget history', available: true, effect: 'read' },
     ]);
+    const noAccount = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
+      expectedRevision: ready.revision, allowedTools: [budgetView],
+    });
+    assert.equal(noAccount.status, 400);
+    assert.match(((await noAccount.json()) as Record<string, any>).message, /Select at least one Meta ad account/);
     for (const name of refusedReads) {
       const refused = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
         expectedRevision: ready.revision, allowedTools: [...META_ACCOUNT_READ_NAMES, name], approvedAccountIds: ['123'],
@@ -9602,12 +9693,12 @@ test("Admin offers Meta's account-wide reads, the activity log among them, as av
       assert.match(((await refused.json()) as Record<string, any>).message, /not in the reviewed access contract/, name);
     }
     const saved = await request(`/admin/api/agents/agent_support/connections/${id}/mcp/tools`, 'PUT', {
-      expectedRevision: ready.revision, allowedTools: META_ACCOUNT_READ_NAMES, approvedAccountIds: ['123'],
+      expectedRevision: ready.revision, allowedTools: [...META_ACCOUNT_READ_NAMES, budgetView], approvedAccountIds: ['123'],
     });
     assert.equal(saved.status, 200, await saved.clone().text());
     const policy = (await saved.json() as Record<string, any>).account.policy;
-    assert.deepEqual(policy.allowedTools, META_ACCOUNT_READ_NAMES);
-    assert.deepEqual(policy.toolPolicies, Object.fromEntries(META_ACCOUNT_READ_NAMES.map((name) =>
+    assert.deepEqual(policy.allowedTools, [...META_ACCOUNT_READ_NAMES, budgetView]);
+    assert.deepEqual(policy.toolPolicies, Object.fromEntries([...META_ACCOUNT_READ_NAMES, budgetView].map((name) =>
       [name, { effect: 'read', argumentConstraints: { ad_account_id: ['123'] } }])));
   } finally { fixture.store.close(); fixture.settings.close(); }
 });

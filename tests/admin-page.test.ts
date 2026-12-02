@@ -20353,6 +20353,51 @@ test('custom OAuth callback opens account tool review and keeps creation and edi
   assert.match(harness.app.innerHTML, /data-tool="legacy_reports"/);
 });
 
+test('a custom server\'s picker keeps a granted tool the server no longer lists, until the person unchecks it', async () => {
+  const attached = (toolsListed: Record<string, unknown>) => ({ attached: [{
+    account: { id: 'connection_drift', workspaceId: 'T_DESIGN', ownerKind: 'team', providerId: 'drift', label: 'Drift', revision: 4, lifecycle: 'ready',
+      policy: { kind: 'mcp', authMode: 'none', url: 'https://drift.example.test/mcp', transport: 'streamable-http', headerNames: [],
+        discoveredTools: [{ name: 'drift_alpha', description: 'Alpha.' }, { name: 'drift_delta', description: 'Delta.' }],
+        allowedTools: ['drift_alpha', 'drift_beta'], toolsListed } },
+    binding: { agentId: 'agent_conn', connectionAccountId: 'connection_drift', providerId: 'drift', allowedCapabilities: [], enabled: true },
+  }] });
+  const open = async (toolsListed: Record<string, unknown>) => {
+    const harness = runAdminPageHarness({ agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn', connectionAccounts: attached(toolsListed) });
+    await flushAsync();
+    const { click, change } = harness.listeners;
+    assert.ok(click && change);
+    click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+    await flushAsync();
+    click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-open', 'data-connection-id': 'connection_drift' }) });
+    return { harness, click, change };
+  };
+
+  const { harness, click, change } = await open({ at: 1_800_000_000_000, total: 2 });
+  assert.match(harness.app.innerHTML, /2 of 3 selected/);
+  assert.match(harness.app.innerHTML, /data-tool="drift_beta" checked/);
+  assert.match(harness.app.innerHTML, /drift_beta<\/span><span class="tool-desc">Not listed by the server now</);
+  assert.doesNotMatch(harness.app.innerHTML, /data-tool="drift_delta" checked/);
+  change({ target: checkboxTarget({ 'data-action': 'custom-mcp-tool', 'data-tool': 'drift_delta' }, true) });
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionToolsPuts[0]?.body, {
+    expectedRevision: 4, allowedTools: ['drift_alpha', 'drift_beta', 'drift_delta'],
+  }, 'saving another choice keeps the unlisted grant');
+
+  const unchecked = await open({ at: 1_800_000_000_000, total: 2 });
+  unchecked.change({ target: checkboxTarget({ 'data-action': 'custom-mcp-tool', 'data-tool': 'drift_beta' }, false) });
+  unchecked.click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(unchecked.harness.connectionToolsPuts[0]?.body, { expectedRevision: 4, allowedTools: ['drift_alpha'] });
+
+  for (const toolsListed of [{ at: 1_800_000_000_000, total: 70, more: true }, { at: 1_800_000_000_000, total: 70 }]) {
+    const incomplete = await open(toolsListed);
+    assert.match(incomplete.harness.app.innerHTML, /data-tool="drift_beta" checked/);
+    assert.doesNotMatch(incomplete.harness.app.innerHTML, /Not listed by the server now/,
+      'a listing that stopped early, or kept fewer tools than it counted, may have missed the tool');
+  }
+});
+
 test('BugSnag OAuth review suggests reads, labels writes, and saves without ad-account controls', async () => {
   const harness = runAdminPageHarness({
     agents: [connectionsAgent()], initialPath: '/admin/agents/agent_conn',
@@ -20565,6 +20610,130 @@ test("Meta tool review describes the account-wide reads in Chickpea's words, as 
   for (const name of unavailable) assert.doesNotMatch(harness.app.innerHTML, new RegExp(name));
   assert.doesNotMatch(harness.app.innerHTML, /Synthetic provider description/);
   assert.match(harness.app.innerHTML, /0 of 3 selected/);
+});
+
+test("Meta tool review offers the server's budget history view beside the activity log, and saves it", async () => {
+  const activityLog = 'ads_account_get_activity_logs';
+  const budgetView = 'chickpea_ads_budget_history';
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    connectionAccounts: { attached: [{
+      ...ownedConnection({
+        id: 'connection_meta', workspaceId: 'T_DESIGN', revision: 5,
+        ownerKind: 'member', providerId: 'meta-ads', label: 'Meta Ads',
+        lifecycle: 'ready', credentialConfigured: true,
+        policy: {
+          kind: 'mcp', url: 'https://mcp.facebook.com/ads', transport: 'streamable-http',
+          authMode: 'oauth', headerNames: [], presetId: 'meta-ads', toolAccessMode: 'review',
+          discoveredTools: [{ name: activityLog, description: 'Synthetic provider description.' }],
+          allowedTools: [activityLog],
+          toolPolicies: { [activityLog]: { effect: 'read', argumentConstraints: { ad_account_id: ['1234567890'] } } },
+        },
+      }),
+      // Meta never lists the view; the server offers it from the activity log.
+      mcpToolAccess: [
+        { name: activityLog, available: true, effect: 'read' },
+        { name: budgetView, title: 'Budget history', available: true, effect: 'read' },
+      ],
+    }] },
+  });
+  await flushAsync();
+  const { click, change } = harness.listeners;
+  assert.ok(click && change);
+  click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': 'agent_conn' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-open', 'data-connection-id': 'connection_meta' }) });
+  assert.match(harness.app.innerHTML, /Budget history · Reporting<\/span><span class="tool-desc">View campaign and ad set budget changes, without billing or other activity\.</);
+  assert.match(harness.app.innerHTML, /1 of 2 selected/);
+  change({ target: checkboxTarget({ 'data-action': 'custom-mcp-tool', 'data-tool': budgetView }, true) });
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionToolsPuts[0]?.body, {
+    expectedRevision: 5, allowedTools: [activityLog, budgetView], approvedAccountIds: ['1234567890'],
+  });
+});
+
+test('a plain Save in Meta tool review drops a granted Budget history whose activity log Meta no longer lists', async () => {
+  const activityLog = 'ads_account_get_activity_logs';
+  const budgetView = 'chickpea_ads_budget_history';
+  const read = { effect: 'read', argumentConstraints: { ad_account_id: ['1234567890'] } };
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    connectionAccounts: { attached: [{
+      ...ownedConnection({
+        id: 'connection_meta', workspaceId: 'T_DESIGN', revision: 6,
+        ownerKind: 'member', providerId: 'meta-ads', label: 'Meta Ads',
+        lifecycle: 'ready', credentialConfigured: true,
+        policy: {
+          kind: 'mcp', url: 'https://mcp.facebook.com/ads', transport: 'streamable-http',
+          authMode: 'oauth', headerNames: [], presetId: 'meta-ads', toolAccessMode: 'review',
+          discoveredTools: [{ name: 'ads_get_ad_entities', description: 'Synthetic provider description.' }],
+          allowedTools: ['ads_get_ad_entities', activityLog, budgetView],
+          toolPolicies: { ads_get_ad_entities: read, [activityLog]: read, [budgetView]: read },
+          toolsListed: { at: 1_800_000_000_000, total: 1 },
+        },
+      }),
+      // Without its source the server offers no view.
+      mcpToolAccess: [{ name: 'ads_get_ad_entities', available: true, effect: 'read' }],
+    }] },
+  });
+  await flushAsync();
+  const { click } = harness.listeners;
+  assert.ok(click);
+  click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': 'agent_conn' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-open', 'data-connection-id': 'connection_meta' }) });
+  assert.match(harness.app.innerHTML, /1 of 1 selected/);
+  assert.doesNotMatch(harness.app.innerHTML, /Budget history|chickpea_ads_budget_history|ads_account_get_activity_logs/);
+  assert.doesNotMatch(harness.app.innerHTML, /Not listed by the server now/,
+    'a reviewed connector keeps no unlisted row, so the view goes with its source like any other unlisted Meta tool');
+  click({ target: actionTarget({ 'data-action': 'custom-mcp-tools-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.connectionToolsPuts[0]?.body, {
+    expectedRevision: 6, allowedTools: ['ads_get_ad_entities'], approvedAccountIds: ['1234567890'],
+  });
+});
+
+test("an Agent's Meta capability summary names a granted Budget history by its title", async () => {
+  const activityLog = 'ads_account_get_activity_logs';
+  const budgetView = 'chickpea_ads_budget_history';
+  const read = { effect: 'read', argumentConstraints: { ad_account_id: ['1234567890'] } };
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()],
+    connectionAccounts: { attached: [{
+      ...ownedConnection({
+        id: 'connection_meta', workspaceId: 'T_DESIGN', revision: 5,
+        ownerKind: 'member', providerId: 'meta-ads', label: 'Meta Ads',
+        lifecycle: 'ready', credentialConfigured: true,
+        policy: {
+          kind: 'mcp', url: 'https://mcp.facebook.com/ads', transport: 'streamable-http',
+          authMode: 'oauth', headerNames: [], presetId: 'meta-ads', toolAccessMode: 'review',
+          discoveredTools: [{ name: activityLog, description: 'Synthetic provider description.' }],
+          allowedTools: [activityLog, budgetView],
+          toolPolicies: { [activityLog]: read, [budgetView]: read },
+        },
+      }),
+      // Meta never lists the view, so only the server's access list holds its title.
+      mcpToolAccess: [
+        { name: activityLog, available: true, effect: 'read' },
+        { name: budgetView, title: 'Budget history', available: true, effect: 'read' },
+      ],
+    }] },
+  });
+  await flushAsync();
+  const { click } = harness.listeners;
+  assert.ok(click);
+  click({ target: actionTarget({ 'data-action': 'edit-profile', 'data-agent': 'agent_conn' }) });
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'connections' }) });
+  await flushAsync();
+  const html = harness.app.innerHTML;
+  assert.match(html, /Meta Ads capabilities[\s\S]*?<li><span class="connection-capability-description">Synthetic provider description\.<\/span><\/li><li><span class="connection-capability-description">Budget history<\/span><\/li>/);
+  assert.doesNotMatch(html, /Chickpea ads budget history/i);
 });
 
 test('background connection refresh keeps a same-Agent tool editor visible and in place', async () => {

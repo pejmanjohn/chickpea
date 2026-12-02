@@ -400,7 +400,7 @@ import {
 import { allowedToolsAfterMcpDiscovery, isMcpToolReviewRequired } from '../config/mcp-access.ts';
 import { keptToolPolicies, withoutMarks } from '../config/mcp-tool-policy.ts';
 import { BUGSNAG_MCP_SERVER_URL, BugsnagAccessPolicyError, compileBugsnagToolAccess, isBugsnagMcpConnection } from '../config/bugsnag-policy.ts';
-import { compileMetaAdsToolAccess, isMetaAdsMcpConnection, metaAdsToolEffect, metaAdsToolSchemaSupported, MetaAdsAccessPolicyError } from '../config/meta-ads-policy.ts';
+import { compileMetaAdsToolAccess, isMetaAdsMcpConnection, metaAdsOfferedTools, metaAdsToolEffect, metaAdsToolSchemaSupported, MetaAdsAccessPolicyError } from '../config/meta-ads-policy.ts';
 import { META_ADS_MCP_SERVER_URL, META_ADS_OAUTH_MANAGEMENT_SCOPE, configuredMcpOAuthCallbackUrl, configuredMcpOAuthClientDescriptor, getConfiguredMcpOAuthClient, saveConfiguredMcpOAuthClient, removeConfiguredMcpOAuthClient, resolveConfiguredMcpOAuthScope, ConfiguredMcpOAuthClientError } from '../config/mcp-oauth-clients.ts';
 import {
   buildMcpRequestHeaders,
@@ -9498,7 +9498,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
             ...pageViews.get(account.id),
             ...(choosesFiles ? googleFileSummary(binding) : {}),
             ...(account.policy.kind === 'mcp' && isMetaAdsMcpConnection(account.policy) ? {
-              mcpToolAccess: account.policy.discoveredTools.map((tool) => {
+              mcpToolAccess: metaAdsOfferedTools(account.policy.discoveredTools).map((tool) => {
                 const effect = metaAdsToolEffect(tool.name) ?? 'write';
                 const schemaSupported = metaAdsToolSchemaSupported(tool);
                 const requiresEditingAccess = schemaSupported && effect === 'write' &&
@@ -9507,6 +9507,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
                     account.policy.oauthScope !== META_ADS_OAUTH_MANAGEMENT_SCOPE);
                 return {
                   name: tool.name,
+                  ...(tool.title ? { title: tool.title } : {}),
                   available: schemaSupported && !requiresEditingAccess,
                   effect,
                   ...(requiresEditingAccess ? { requiresEditingAccess: true } : {}),
@@ -9633,6 +9634,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           url: policy.url,
           transport: policy.transport,
           headers: credential !== undefined && header ? { [header]: (policy.credentialValuePrefix ?? '') + credential } : {},
+          grantedTools: policy.allowedTools,
         }, { ...options.connectionCheck, discoverMcp });
         if (listed.kind !== 'ok') {
           return c.json({ error: 'mcp_unavailable', message: listed.reason.summary, reason: listed.reason.code }, 422);
@@ -10006,10 +10008,13 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       if (account.policy.kind !== 'mcp' || (account.policy.presetId && !isMcpToolReviewRequired(account.policy)) || account.lifecycle !== 'ready') {
         return c.json({ error: 'connection_not_ready' }, 409);
       }
-      const discovered = new Set(account.policy.discoveredTools.map((tool) => tool.name));
+      // Outside review mode a granted tool the server doesn't list now stays choosable: keeping it never widens the grant.
+      const offered = new Set([...(isMetaAdsMcpConnection(account.policy)
+        ? metaAdsOfferedTools(account.policy.discoveredTools) : account.policy.discoveredTools).map((tool) => tool.name),
+        ...(isMcpToolReviewRequired(account.policy) ? [] : account.policy.allowedTools)]);
       const ceiling = binding?.allowedCapabilities ?? [];
       const allowedTools = [...new Set(parsed.output.allowedTools)];
-      if (allowedTools.some((tool) => !discovered.has(tool) || (ceiling.length > 0 && !ceiling.includes(tool)))) {
+      if (allowedTools.some((tool) => !offered.has(tool) || (ceiling.length > 0 && !ceiling.includes(tool)))) {
         return c.json({ error: 'invalid_tool_selection' }, 400);
       }
       if (parsed.output.toolPolicies && Object.keys(parsed.output.toolPolicies).some((tool) => !allowedTools.includes(tool))) {
@@ -12857,6 +12862,7 @@ async function verifyAndStoreMcpOAuthConnection(
       transport: connection.transport,
       headers,
       authorizeRequest,
+      grantedTools: connection.allowedTools,
     });
     let identity: McpConnectionIdentity | undefined;
     try {
@@ -12944,9 +12950,13 @@ async function replaceVerifiedMcpConnection(
     }
     const policy = account.policy;
     const discoveredTools = result.discovery.tools;
+    // Outside review mode a custom server keeps its grant when it was listed before, as allowedToolsAfterMcpDiscovery
+    // does, but a first sign-in here grants nothing until the person chooses: that function would grant every tool.
     const allowedTools = policy.presetId
       ? allowedToolsAfterMcpDiscovery(policy, discoveredTools)
-      : discoveredTools.map((tool) => tool.name).filter((name) => policy.allowedTools.includes(name));
+      : policy.toolsListed && !isMcpToolReviewRequired(policy)
+        ? [...policy.allowedTools]
+        : discoveredTools.map((tool) => tool.name).filter((name) => policy.allowedTools.includes(name));
     await configStore.putConnectionAccount({
       ...account,
       lifecycle: 'ready',

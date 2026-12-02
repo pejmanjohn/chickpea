@@ -210,7 +210,7 @@ interface ComposioManagedConnectionProviderOptions {
   }) => Promise<ComposioConnectedAccount>;
 }
 
-interface ComposioCapability {
+export interface ComposioCapability {
   toolkit: string;
   tool: string;
   arguments(input: Record<string, unknown>): Record<string, unknown>;
@@ -1551,6 +1551,9 @@ const manifestCapabilities = new WeakMap<ComposioManifest, Readonly<Record<strin
 async function composioCapability(id: string): Promise<ComposioCapability | undefined> {
   const written = COMPOSIO_CAPABILITIES[id];
   if (written) return written;
+  if (id === 'ads.budgets.changes') {
+    return (await import('./composio/google-ads-changes.ts')).GOOGLE_ADS_BUDGET_CHANGES;
+  }
   const toolkit = MANAGED_CONNECTOR_CATALOG.capability(id)?.connectorToolkit;
   const manifest = toolkit ? (await connectorDetail(toolkit)?.load())?.manifest : undefined;
   if (!manifest) return undefined;
@@ -4524,6 +4527,17 @@ const GOOGLE_ADS_METRICS = {
   averageCpm: 'metrics.average_cpm',
 } as const;
 
+const GOOGLE_ADS_LOSS_SHARES = {
+  searchBudgetLostImpressionShare: 'search_budget_lost_impression_share',
+  searchRankLostImpressionShare: 'search_rank_lost_impression_share',
+} as const;
+
+const GOOGLE_ADS_CAMPAIGN_METRICS = {
+  ...GOOGLE_ADS_METRICS,
+  searchBudgetLostImpressionShare: 'metrics.search_budget_lost_impression_share',
+  searchRankLostImpressionShare: 'metrics.search_rank_lost_impression_share',
+} as const;
+
 function googleAdsReportCapability(resource: GoogleAdsReportResource): ComposioCapability {
   return {
     toolkit: 'googleads',
@@ -4533,7 +4547,7 @@ function googleAdsReportCapability(resource: GoogleAdsReportResource): ComposioC
       query: googleAdsReportQuery(resource, input),
       summary_row_setting: 'NO_SUMMARY_ROW',
     }),
-    sanitize: projectGoogleAdsResult,
+    sanitize: resource === 'campaign' ? projectGoogleAdsCampaignReport : projectGoogleAdsResult,
   };
 }
 
@@ -4575,19 +4589,14 @@ function googleAdsReportQuery(
       'ad_group_criterion.keyword.match_type', 'ad_group_criterion.cpc_bid_micros',
     ],
   };
-  const metricKeys = optionalEnumArray(
-    input.metrics,
-    'metrics',
-    Object.keys(GOOGLE_ADS_METRICS) as Array<keyof typeof GOOGLE_ADS_METRICS>,
-    8,
-  ) ?? ['impressions', 'clicks', 'costMicros', 'conversions'];
-  const orderKey = optionalEnum(
-    input.orderBy,
-    'orderBy',
-    Object.keys(GOOGLE_ADS_METRICS) as Array<keyof typeof GOOGLE_ADS_METRICS>,
-  );
+  const allowedMetrics = Object.keys(
+    resource === 'campaign' ? GOOGLE_ADS_CAMPAIGN_METRICS : GOOGLE_ADS_METRICS,
+  ) as Array<keyof typeof GOOGLE_ADS_CAMPAIGN_METRICS>;
+  const metricKeys = optionalEnumArray(input.metrics, 'metrics', allowedMetrics, 8) ??
+    ['impressions', 'clicks', 'costMicros', 'conversions'];
+  const orderKey = optionalEnum(input.orderBy, 'orderBy', allowedMetrics);
   if (orderKey && !metricKeys.includes(orderKey)) metricKeys.push(orderKey);
-  const metrics = metricKeys.map((key) => GOOGLE_ADS_METRICS[key]);
+  const metrics = metricKeys.map((key) => GOOGLE_ADS_CAMPAIGN_METRICS[key]);
   const startDate = requiredGoogleAdsDate(input.startDate, 'startDate');
   const endDate = requiredGoogleAdsDate(input.endDate, 'endDate');
   const status = optionalEnum(input.status, 'status', ['ENABLED', 'PAUSED']);
@@ -4600,15 +4609,29 @@ function googleAdsReportQuery(
     : 'ad_group_criterion.status';
   const orderDirection = optionalEnum(input.orderDirection, 'orderDirection', ['ASC', 'DESC']) ?? 'DESC';
   const limit = boundedInteger(input.limit, 1, 500, 100);
+  const campaignIds = optionalGoogleAdsCampaignIds(input.campaignIds);
+  if (campaignIds && resource !== 'campaign') throw new Error('campaignIds is invalid');
+  if (campaignIds && limit < campaignIds.length) throw new Error('limit is invalid');
   const where = [
     `segments.date BETWEEN '${startDate}' AND '${endDate}'`,
     `${statusField} != 'REMOVED'`,
     ...(status ? [`${statusField} = '${status}'`] : []),
+    ...(campaignIds ? [`campaign.id IN (${campaignIds.join(', ')})`] : []),
   ];
   return `SELECT ${[...baseFields[resource], ...metrics].join(', ')} ` +
     `FROM ${resource} WHERE ${where.join(' AND ')} ` +
-    `${orderKey ? `ORDER BY ${GOOGLE_ADS_METRICS[orderKey]} ${orderDirection} ` : ''}` +
+    `${orderKey ? `ORDER BY ${GOOGLE_ADS_CAMPAIGN_METRICS[orderKey]} ${orderDirection} ` : ''}` +
     `LIMIT ${limit}`;
+}
+
+function optionalGoogleAdsCampaignIds(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length < 1 || value.length > 50 ||
+      new Set(value).size !== value.length ||
+      !value.every((id) => typeof id === 'string' && /^[1-9]\d{0,19}$/.test(id))) {
+    throw new Error('campaignIds is invalid');
+  }
+  return value;
 }
 
 function googleAdsCampaignUpdate(
@@ -4720,7 +4743,7 @@ function googleAdsResourceName(
   return `customers/${customerId}/${collection}/${requiredGoogleAdsId(value, name)}`;
 }
 
-function requiredGoogleAdsId(value: unknown, name: string): string {
+export function requiredGoogleAdsId(value: unknown, name: string): string {
   const id = requiredString(value, name, 20).replaceAll('-', '').replaceAll(' ', '');
   if (!/^\d{1,20}$/.test(id)) throw new Error(`${name} is invalid`);
   return id;
@@ -4733,7 +4756,7 @@ function requiredGoogleAdsAmount(value: unknown): number {
   return Number(value);
 }
 
-function requiredGoogleAdsDate(value: unknown, name: string): string {
+export function requiredGoogleAdsDate(value: unknown, name: string): string {
   const date = requiredString(value, name, 10);
   const time = Date.parse(`${date}T00:00:00Z`);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(time) ||
@@ -4781,6 +4804,48 @@ function projectGoogleAdsResult(data: Record<string, unknown>): Record<string, u
   const source = isRecord(data.data) ? data.data : data;
   const projected = projectGoogleAdsSafeValue(source, 0);
   return isRecord(projected) ? projected : { items: [] };
+}
+
+function projectGoogleAdsCampaignReport(
+  data: Record<string, unknown>,
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  const projected = projectGoogleAdsResult(data);
+  const lossShares = (Object.keys(GOOGLE_ADS_LOSS_SHARES) as Array<keyof typeof GOOGLE_ADS_LOSS_SHARES>)
+    .filter((key) => (Array.isArray(input.metrics) && input.metrics.includes(key)) || input.orderBy === key);
+  const campaignIds = optionalGoogleAdsCampaignIds(input.campaignIds);
+  if (!lossShares.length && !campaignIds) return projected;
+  const reported = new Set<string>();
+  for (const row of googleAdsCampaignRows(projected)) {
+    const campaign = row.campaign as Record<string, unknown>;
+    if (typeof campaign.id === 'string' || typeof campaign.id === 'number') reported.add(String(campaign.id));
+    if (!lossShares.length) continue;
+    const metrics = isRecord(row.metrics) ? row.metrics : {};
+    row.lossShares = Object.fromEntries(lossShares.map((key) => [
+      key, googleAdsLossShare(metrics[key] ?? metrics[GOOGLE_ADS_LOSS_SHARES[key]]),
+    ]));
+  }
+  return campaignIds
+    ? { ...projected, campaignsWithoutRows: campaignIds.filter((id) => !reported.has(id)) }
+    : projected;
+}
+
+function googleAdsCampaignRows(value: unknown): Record<string, unknown>[] {
+  if (Array.isArray(value)) return value.flatMap(googleAdsCampaignRows);
+  if (!isRecord(value)) return [];
+  if (isRecord(value.campaign)) return [value];
+  return Object.values(value).flatMap(googleAdsCampaignRows);
+}
+
+// Google reports a loss share from 0 to 0.9, and anything above 0.9 as exactly 0.9001; a value a
+// float conversion moved off 0.9001 still means above 90%.
+function googleAdsLossShare(value: unknown):
+  | { reading: 'measured'; value: number }
+  | { reading: 'above_90_percent' | 'not_reported' } {
+  if (typeof value !== 'number') return { reading: 'not_reported' };
+  if (value > 0.9 && value <= 1) return { reading: 'above_90_percent' };
+  if (value >= 0 && value <= 0.9) return { reading: 'measured', value };
+  return { reading: 'not_reported' };
 }
 
 function projectGoogleAdsSafeValue(value: unknown, depth: number): unknown {
@@ -5397,7 +5462,7 @@ function requiredPublicHttpsUrl(value: unknown, name: string): string {
   return url.toString();
 }
 
-function boundedInteger(
+export function boundedInteger(
   value: unknown,
   minimum: number,
   maximum: number,
