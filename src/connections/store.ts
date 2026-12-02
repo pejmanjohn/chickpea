@@ -1572,6 +1572,7 @@ export class ConnectionAccountService {
     if (asked.length === 0) throw new ManagedCapabilityChoiceError('empty');
     if (asked.some((id) => !catalogued.has(id))) throw new ManagedCapabilityChoiceError('not_allowed');
     if (asked.some((id) => catalogued.get(id)!.accessLane === 'write')) throw new ManagedCapabilityChoiceError('admin_only');
+    if (resourceConstraintsUnreadable(binding)) throw new ManagedCapabilityChoiceError('unavailable');
     const added = asked.filter((id) => !policy.allowedCapabilities.includes(id) || !binding.allowedCapabilities.includes(id));
     if (added.length === 0) return added;
     // As setManagedCapabilities does, the account revision orders this against a reconnect or
