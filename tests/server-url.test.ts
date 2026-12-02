@@ -586,7 +586,7 @@ test('Admin: a URL on another server is refused with its reason, and a replaceme
 // Review round 1 (U6b-5)
 
 // Defect caught (both reviews): a plain word in the pasted URL treated as a secret, which renamed the server's tools.
-test('only parts of the URL that look like a key are cleaned alone: a tool named after a plain word keeps its name', async () => {
+test('every part of the URL beyond the public one is cleaned alone unless it is plain words: a tool named after one keeps its name', async () => {
   const serverUrl = `https://mcp.example.com/s/${PATH_SECRET}/google_sheets?profile=readonly`;
   const answer = JSON.stringify({ tools: [{ name: 'google_sheets-add-row' }, { name: 'readonly_report' }], note: `served for ${PATH_SECRET}` });
   const text = await (await fetchWithServerUrl(async () => new Response(answer, { headers: { 'content-type': 'application/json' } }), {
@@ -595,6 +595,16 @@ test('only parts of the URL that look like a key are cleaned alone: a tool named
   assert.match(text, /"google_sheets-add-row"/, 'a plain path segment stays');
   assert.match(text, /"readonly_report"/, 'a plain query value stays');
   assertNoUrl(text, 'the answer', serverUrl);
+  // Anything that isn't plain words is cleaned alone: a mixed run, a UUID, a long run of letters (the automated review's
+  // fail-closed rule), and a version-numbered word stays (the first review's slack_v2).
+  for (const [part, cleaned] of [['slack_v2', false], ['readOnly', false], ['kZ3pQ9xWm', true], ['550e8400-e29b-41d4-a716-446655440000', true],
+    ['xkqzjwpvbnmhtrdlsgfcyuoiea', true]] as const) {
+    const url = `https://mcp.example.com/s/${part}/mcp`;
+    const body = await (await fetchWithServerUrl(async () => new Response(`tool ${part}-send`, { headers: { 'content-type': 'text/plain' } }), {
+      publicUrl: PUBLIC, serverUrl: url, transport: 'streamable-http', session: {},
+    })(PUBLIC, { method: 'POST', body: '{}' })).text();
+    assert.equal(body.includes(part), !cleaned, `${part} ${cleaned ? 'is cleaned' : 'stays'}: ${body}`);
+  }
   // A key-like parameter's value is cleaned alone, whatever it looks like.
   const keyed = 'https://mcp.example.com/mcp?token=plainword123';
   const echoed = await (await fetchWithServerUrl(async () => new Response('bad token plainword123', { status: 401 }), {

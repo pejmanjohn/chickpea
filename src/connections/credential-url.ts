@@ -1,7 +1,7 @@
 /**
  * Whether a URL, or one of its path segments or query parameters, looks like
- * it carries a key or token. inspect_connection refuses such a URL; a
- * connection whose URL is its secret cleans such parts out of what comes back.
+ * it carries a key or token. inspect_connection refuses such a URL, and a
+ * server URL that holds its secret always has a key-like parameter cleaned.
  */
 import { hasCredentialLikeContent } from '../security/content-validation.ts';
 
@@ -22,11 +22,6 @@ export function credentialLikeUrl(raw: string): boolean {
 /** A query parameter name that carries a credential. authToken reads as auth_Token, so a camelCase name meets the same rule. */
 export function keyLikeParameter(name: string): boolean {
   return KEY_LIKE_PARAMETER.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2'));
-}
-
-/** A path segment or query value that looks like a key or token. */
-export function credentialLikeSegment(raw: string): boolean {
-  return hasCredentialLikeContent(raw) || opaqueSegment(raw);
 }
 
 /**
