@@ -173,7 +173,8 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     rest: [
       '/rest/bearer/v1/me', '/rest/x-api-key/v1/me', '/rest/query-key/v1/me', '/rest/basic/v1/me',
       '/rest/basic-key/v1/me', '/rest/two-headers/v1/me', '/rest/client-credentials/v1/me', '/rest/authcode/v1/me',
-      '/rest/authcode-short/oauth/authorize', '/rest/token-elsewhere/oauth/authorize', '/rest/iss-mismatch/oauth/authorize',
+      '/rest/authcode-short/oauth/authorize', '/rest/authcode-renewing/oauth/authorize', '/rest/token-elsewhere/oauth/authorize',
+      '/rest/iss-mismatch/oauth/authorize',
       '/rest/graphql', '/rest/rate-limited/v1/me', '/rest/server-error/v1/me', '/rest/error-200/v1/me',
       '/rest/login-page/v1/me', '/rest/revocable/v1/me',
     ],
@@ -424,6 +425,8 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
   rest('/rest/authcode/v1', 'authcode', (c) => bearer(c, GAUNTLET.accessToken));
   // A sign-in whose token response has an expiry and no refresh token, so it can't renew (U8 B8). Its tokens read /rest/authcode/v1.
   oauthEndpoints(app, '/rest/authcode-short/oauth', { publicClient: false, registration: false, refreshToken: false });
+  // A sign-in whose tokens last 30 s, inside Chickpea's 60 s renewal margin, so every use refreshes it. Its tokens read /rest/authcode/v1.
+  oauthEndpoints(app, '/rest/authcode-renewing/oauth', { publicClient: false, registration: false, renewal: { expiresIn: 30, revoked: async () => false } });
   // An issuer whose metadata names a token URL on a domain that is none of the API's.
   app.get('/.well-known/oauth-authorization-server/rest/token-elsewhere/oauth', (c) =>
     c.json(restIssuerMetadata(`${origin(c)}/rest/token-elsewhere/oauth`, { tokenEndpoint: FOREIGN_TOKEN_URL })));
