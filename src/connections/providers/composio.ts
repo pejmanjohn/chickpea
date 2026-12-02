@@ -2154,12 +2154,14 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         });
       }
       if (!toolArguments) throw new Error('Composio capability arguments are unavailable');
-      const { pageScope } = input.policy;
-      if (pageScope && !isNotionCapabilityId(input.capability)) throw new NotionPageUnavailableError();
-      const notionGate = pageScope && isNotionCapabilityId(input.capability)
+      const { reach } = input.policy;
+      if (reach?.kind === 'notionPages' && !isNotionCapabilityId(input.capability)) {
+        throw new NotionPageUnavailableError();
+      }
+      const notionGate = reach?.kind === 'notionPages' && isNotionCapabilityId(input.capability)
         ? notionScopeGate({
             capability: input.capability,
-            scope: pageScope,
+            scope: reach,
             accountRef: input.policy.accountRef,
             cache: this.notionEdges,
             lookup: async (tool, arguments_) => {

@@ -33,7 +33,7 @@ import {
   intersectManagedResourceConstraints,
   projectManagedResourceHandles,
 } from './catalog/index.ts';
-import { agentPageScope } from './notion-pages.ts';
+import { readAgentReach } from './agent-reach.ts';
 
 export async function resolveEffectiveConnectionAccounts(input: {
   config: Pick<ConfigStore, 'listConnectionAccounts' | 'listAgentConnectionBindings'>;
@@ -604,7 +604,7 @@ export function externalActionAuthorityInstructions(persistedAgentInstructions: 
   return [EXTERNAL_ACTION_AUTHORITY_PREAMBLE, savedAgentInstructionsBlock(persistedAgentInstructions)].join('\n');
 }
 
-/** The policy one Agent may use: its binding's ceiling and, for a page-scoped connector, the pages it may reach. */
+/** The policy one Agent may use: its binding's ceiling and, for a connector with a reach, what it may reach. */
 export function applyConnectionCapabilityCeiling(
   policy: ConnectionAccountPolicy,
   binding: AgentConnectionBinding,
@@ -625,7 +625,7 @@ export function applyConnectionCapabilityCeiling(
       policy.resourceConstraints,
       binding.resourceConstraints,
     );
-    const pageScope = connector.pageScope ? agentPageScope(binding.resourceConstraints) : undefined;
+    const reach = connector.reach ? readAgentReach(connector.reach, binding) : undefined;
     return {
       ...policy,
       allowedCapabilities: resourceConstraints === undefined
@@ -636,7 +636,7 @@ export function applyConnectionCapabilityCeiling(
       ...(connector.resources?.length
         ? { resourceConstraints: resourceConstraints ?? {} }
         : {}),
-      ...(pageScope ? { pageScope } : {}),
+      ...(reach ? { reach } : {}),
     };
   }
   if (policy.kind === 'mcp') {

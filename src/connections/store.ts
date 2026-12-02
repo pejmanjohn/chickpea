@@ -71,7 +71,6 @@ import {
 import {
   MAX_NOTION_PAGES,
   NOTION_PAGES_KEY,
-  agentPageScope,
   pageRoots,
   parseNotionId,
   readAgentPageChoice,
@@ -176,13 +175,14 @@ export function toConnectionAccountView(
   const {
     kind, adapterId, toolkit, allowedCapabilities, grantSummary, oauthAttemptId, resourceConstraints,
   } = policy;
-  const pageScoped = MANAGED_CONNECTOR_CATALOG.connector(toolkit)?.pageScope !== undefined;
-  const scope = binding && agentPageScope(binding.resourceConstraints);
+  const pageScoped = MANAGED_CONNECTOR_CATALOG.connector(toolkit)?.reach === 'notionPages';
+  const choice = binding && readAgentPageChoice(binding.resourceConstraints);
+  const chosen = choice && new Set(choice);
   const shown = (raw: string | undefined): boolean => {
     if (!pageScoped) return true;
     if (!binding) return false;
     const id = parseNotionId(raw);
-    return !scope || (id !== undefined && scope.allow.has(id));
+    return !chosen || (id !== undefined && chosen.has(id));
   };
   return {
     ...safeAccount,
@@ -538,7 +538,7 @@ export class ConnectionAccountService {
   /** One account as the browser sees it, with the grant titles its Agent may reach; see toConnectionAccountView. */
   async view(account: ConnectionAccount): Promise<ConnectionAccountView> {
     const pageScoped = account.policy.kind === 'managed' &&
-      this.catalog().connector(account.policy.toolkit)?.pageScope !== undefined;
+      this.catalog().connector(account.policy.toolkit)?.reach === 'notionPages';
     const binding = pageScoped
       ? await this.dependencies.config.getAgentConnectionBindingForAccount(account.id)
       : undefined;
@@ -556,7 +556,7 @@ export class ConnectionAccountService {
     for (const binding of bindings) {
       const account = byId.get(binding.connectionAccountId);
       if (account?.policy.kind !== 'managed' || account.lifecycle === 'revoked' ||
-          !this.catalog().connector(account.policy.toolkit)?.pageScope) continue;
+          this.catalog().connector(account.policy.toolkit)?.reach !== 'notionPages') continue;
       const key = signInGroupKey(account);
       const siblings = accounts.filter((candidate) => candidate.id !== account.id && signInGroupKey(candidate) === key);
       const siblingBindings = await Promise.all(siblings.map(({ id }) =>
@@ -1420,7 +1420,7 @@ export class ConnectionAccountService {
     if (!replaced) throw new ManagedConnectionConflictError('Managed connection changed during authorization');
     this.captureConnectionReady(account.lifecycle, replaced, binding);
     logSignInRecorded(replaced);
-    const pages = connector.pageScope && validation?.pages && parsePageListing(validation.pages);
+    const pages = connector.reach === 'notionPages' && validation?.pages && parsePageListing(validation.pages);
     if (pages) await this.prunePageChoices(rotated, pages);
     if (previous.accountRef !== policy.accountRef) {
       try {
@@ -1591,7 +1591,7 @@ export class ConnectionAccountService {
       ? this.catalog().connector(account.policy.toolkit)
       : undefined;
     if (account.policy.kind !== 'managed' || account.lifecycle === 'revoked' ||
-        !connector?.pageScope || connector.providerId !== account.providerId) {
+        connector?.reach !== 'notionPages' || connector.providerId !== account.providerId) {
       throw new ManagedResourceSelectionError('invalid', 'Page choice is unavailable for this connection');
     }
     return account.policy;
@@ -1749,7 +1749,7 @@ export class ConnectionAccountService {
       const provider = await this.managedProvider(policy.adapterId);
       if (!provider) throw new ManagedConnectionProviderUnavailableError(policy.adapterId);
       const validation = await provider.validate({ policy });
-      pages = connector.pageScope && validation?.pages ? parsePageListing(validation.pages) : undefined;
+      pages = connector.reach === 'notionPages' && validation?.pages ? parsePageListing(validation.pages) : undefined;
       policy = {
         ...applyManagedValidation(policy, validation),
         signIn: managedSignIn(connector, accessLane, validation, input.principal.membershipId),

@@ -32,7 +32,7 @@ import {
   type ManagedProviderFailureMetadata,
 } from './managed-errors.ts';
 import { resolveManagedConnectionForInvocation } from './runtime.ts';
-import { samePageScope } from './notion-pages.ts';
+import { reachNotNarrowed } from './agent-reach.ts';
 import type { EffectiveManagedPolicy } from './types.ts';
 import { markManagedAccountExpired } from './store.ts';
 import {
@@ -495,7 +495,7 @@ export async function invokeManagedConnectionCapability(input: {
           .some((key) => policy[key as keyof typeof policy] !== admittedPolicy[key as keyof typeof policy]) ||
             !policy.allowedCapabilities.includes(input.capability) ||
             JSON.stringify(policy.resourceConstraints) !== JSON.stringify(admittedPolicy.resourceConstraints) ||
-            !samePageScope(policy.pageScope, admittedPolicy.pageScope) ||
+            !reachNotNarrowed(admittedPolicy.reach, policy.reach) ||
             (policy.providerGeneration !== admittedPolicy.providerGeneration &&
               policy.providerGeneration !== executionPolicy.providerGeneration) ||
             (policy.providerLineage !== admittedPolicy.providerLineage &&
