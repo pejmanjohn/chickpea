@@ -91,10 +91,11 @@ test('describing a file asks the connector\'s metadata tool for its name alone',
   }]);
 });
 
-test('a file is unavailable only when Google says 403, 404 or trashed, and anything else is no answer', async () => {
+test('a file is unavailable only when Google says 404, refuses it with a 403, or has it in the trash, and anything else is no answer', async () => {
   const answers: Record<string, Answer> = {
     [id('gone')]: failed(404),
-    [id('unshared')]: failed(403),
+    [id('unshared')]: failed(403, 'The user does not have sufficient permissions for this file.'),
+    [id('bare')]: failed(403),
     [id('busy')]: failed(500),
     [id('limited')]: failed(429),
     [id('binned')]: ok({ id: id('binned'), name: 'Binned', mimeType: SHEET, trashed: true }),
@@ -109,6 +110,7 @@ test('a file is unavailable only when Google says 403, 404 or trashed, and anyth
   assert.deepEqual(await describe('binned'), { kind: 'unavailable' });
   assert.deepEqual(await describe('folder'), { kind: 'not_a_file' });
   assert.deepEqual(await describe('pdf'), { kind: 'found', name: 'Invoice', mimeType: 'application/pdf' });
+  await assert.rejects(describe('bare'), Error, 'a 403 that names no refusal');
   await assert.rejects(describe('busy'));
   await assert.rejects(describe('limited'));
   await assert.rejects(describe('blank'));
@@ -118,21 +120,36 @@ test('a file is unavailable only when Google says 403, 404 or trashed, and anyth
   });
 });
 
-test('a 403 for a rate limit, a quota or a missing scope is no answer, and only a refusal of the file is unavailable', async () => {
-  const refusals: Record<string, string> = {
+test('a 403 marks a file unavailable only when its text says the file refuses this account', async () => {
+  const noAnswer: Record<string, string> = {
     rate: `<HttpError 403 when requesting https://www.example.test/drive/v3/files/x returned "User Rate Limit Exceeded". Details: "[{'domain': 'usageLimits', 'reason': 'userRateLimitExceeded'}]">`,
     project: `{"error": {"code": 403, "errors": [{"domain": "usageLimits", "reason": "rateLimitExceeded"}], "message": "Rate Limit Exceeded"}}`,
     quota: "Quota exceeded for quota metric 'Read requests' and limit 'Read requests per minute per user' of service 'sheets.googleapis.com'.",
     scope: '{"error": {"code": 403, "message": "Request had insufficient authentication scopes.", "errors": [{"message": "Insufficient Permission", "domain": "global", "reason": "insufficientPermissions"}], "status": "PERMISSION_DENIED", "details": [{"reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}',
-    caller: '{"error": {"code": 403, "message": "The caller does not have permission", "status": "PERMISSION_DENIED"}}',
-    unshared: `{"error": {"code": 403, "errors": [{"domain": "global", "reason": "insufficientFilePermissions", "message": "The user does not have sufficient permissions for this file."}]}}`,
+    disabled: '{"error": {"code": 403, "message": "Google Sheets API has not been used in project 123456 before or it is disabled. Enable it, then retry.", "status": "PERMISSION_DENIED", "details": [{"reason": "SERVICE_DISABLED"}]}}',
+    unconfigured: '{"error": {"code": 403, "errors": [{"domain": "usageLimits", "reason": "accessNotConfigured", "message": "Access Not Configured."}]}}',
+    unauthenticated: '{"error": {"code": 403, "errors": [{"domain": "usageLimits", "reason": "dailyLimitExceededUnreg"}], "message": "Daily Limit for Unauthenticated Use Exceeded. Continued use requires signup."}}',
+    usage: 'usage limits exceeded',
+    many: 'Too many requests',
+    abuse: '{"error": {"code": 403, "errors": [{"domain": "usageLimits", "reason": "abuse"}], "message": "Rejected for abuse."}}',
+    bare: 'HTTP 403',
+    axios: 'Request failed with status code 403',
   };
-  const bySheet = new Map(Object.entries(refusals).map(([reason, text]) => [id(reason), text]));
-  const { finder } = google((_tool, arguments_) => failed(403, bySheet.get(arguments_.spreadsheet_id as GoogleFileId)!));
+  const refused: Record<string, string> = {
+    caller: '{"error": {"code": 403, "message": "The caller does not have permission", "status": "PERMISSION_DENIED"}}',
+    permission: 'The user does not have permission to read this spreadsheet.',
+    unshared: `{"error": {"code": 403, "errors": [{"domain": "global", "reason": "insufficientFilePermissions", "message": "The user does not have sufficient permissions for this file."}]}}`,
+    app: '{"error": {"code": 403, "errors": [{"domain": "global", "reason": "appNotAuthorizedToFile"}]}}',
+    missing: 'File not found: 1abc.',
+    reason: '{"error": {"code": 403, "errors": [{"domain": "global", "reason": "notFound"}]}}',
+  };
+  const texts = new Map(Object.entries({ ...noAnswer, ...refused }).map(([reason, text]) => [id(reason), text]));
+  const { finder } = google((_tool, arguments_) => failed(403, texts.get(arguments_.spreadsheet_id as GoogleFileId)!));
   const describe = (reason: string) => finder.describe({ policy: SHEETS, file: id(reason) });
-  for (const reason of ['rate', 'project', 'quota', 'scope']) {
+  for (const reason of Object.keys(noAnswer)) {
     await assert.rejects(describe(reason), Error, `${reason} marks nothing`);
   }
-  assert.deepEqual(await describe('caller'), { kind: 'unavailable' });
-  assert.deepEqual(await describe('unshared'), { kind: 'unavailable' });
+  for (const reason of Object.keys(refused)) {
+    assert.deepEqual(await describe(reason), { kind: 'unavailable' }, `${reason} is a refusal`);
+  }
 });
