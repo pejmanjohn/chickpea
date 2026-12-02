@@ -50,6 +50,7 @@ import {
 import { drift } from './drift.ts';
 import { healthAfterDemotion } from './health-after-demotion.ts';
 import { hostScoped } from './host-scoped.ts';
+import { manyTools } from './many-tools.ts';
 import { pastedKey } from './pasted-key.ts';
 import { sentTwice } from './sent-twice.ts';
 import { revokedLater } from './revoked-later.ts';
@@ -605,7 +606,7 @@ async function slackAuthorizationCode(f: DoorFixture, scenario: ApiScenario, aut
   return fromSetupPage(await signInWithOAuthApp(f, setup.url, auth, auth.until));
 }
 
-async function slackApply(f: DoorFixture, patch: Record<string, unknown>, message: string): Promise<Cell | undefined> {
+export async function slackApply(f: DoorFixture, patch: Record<string, unknown>, message: string): Promise<Cell | undefined> {
   const agent = await f.config.getAgent(AGENT_ID);
   const result = await f.slackTool('apply_workspace_changes', {
     idempotencyKey: `gauntlet-${agent.revision}`,
@@ -933,6 +934,8 @@ async function inspect(door: Door, scenario: McpScenario, context: DoorContext, 
     case 'drift':
     case 'drift_returns':
       return drift(door, scenario, context, NAME);
+    case 'many_tools':
+      return manyTools(door, scenario, context, NAME);
     case 'url_secret': {
       const stored = JSON.stringify(await f.config.listConnectionAccounts(f.workspaceId));
       return stored.includes(GAUNTLET.urlSecret)
