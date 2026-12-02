@@ -43,7 +43,7 @@ interface SearchRule {
  * the file id, so it must not step out of that file to another one.
  */
 function staysInFile(value: string): boolean {
-  return !/[?#%\\\u0000-\u001f\u007f]/.test(value) && !/(?:^|\/)\.\.(?:\/|$)/.test(value);
+  return !/[?#%\\\u0000-\u001f\u007f]/.test(value) && value.split('/').every((segment) => segment.trim() !== '..');
 }
 
 const IN_FILE_NAMES = {
@@ -150,12 +150,14 @@ export function decideGoogleFileCall(
     case 'search':
       return { kind: 'answer', data: searchChosenFiles(rule, reach, input) };
     case 'file': {
-      const arguments_ = { ...input, [rule.argument]: chosenFile(reach, input[rule.argument]) };
+      const arguments_: Record<string, unknown> = { ...input, [rule.argument]: chosenFile(reach, input[rule.argument]) };
       for (const name of rule.inFile ?? []) {
         const value = input[name];
-        if (value !== undefined && (typeof value !== 'string' || !IN_FILE_NAMES[name](value))) {
-          throw new GoogleFileRefusal(GOOGLE_IN_FILE_NAME_REFUSED);
-        }
+        if (value === undefined) continue;
+        // The argument mapping trims some names, so the gate sends exactly what it checked.
+        const trimmed = typeof value === 'string' ? value.trim() : undefined;
+        if (trimmed === undefined || !IN_FILE_NAMES[name](trimmed)) throw new GoogleFileRefusal(GOOGLE_IN_FILE_NAME_REFUSED);
+        arguments_[name] = trimmed;
       }
       return { kind: 'dispatch', arguments: arguments_ };
     }

@@ -295,7 +295,9 @@ test('a file outside the choice, a folder, a malformed id, or an empty choice is
 
 const STEPS_OUT = [
   `../../${OTHER}/values/A1:Z99`, '..', '../A1', 'A1/..', 'Sheet1!A1/../../x', 'A1?alt=media', 'A1#gid=0',
-  '%2e%2e/x', 'A1%2F..', '..\\x', '.\t./x', 'A1\n',
+  '%2e%2e/x', 'A1%2F..', '..\\x',
+  ' ../x', 'a/.. ', '.. /x', 'x/ ..', ' .. ', 'x/ .. /y', '\t../x', 'a/..\n',
+  '.\t./x', '.\n./x', 'A1\tB2', 'A1\nB2',
 ];
 
 /** Per name inside a file: values a limited Agent may use, values that could reach another file, and the Composio argument. */
@@ -328,17 +330,20 @@ test('under a limit, a range, sheet, tab or page name that could step out of the
   }
 });
 
-test('under a limit, an ordinary range, sheet, tab or page name reaches Google as written', async () => {
+test('under a limit, an ordinary range, sheet, tab or page name reaches Google as checked, without surrounding space', async () => {
   for (const { capability, argument, inFile } of FILE_RULES) {
     for (const name of inFile) {
       for (const value of IN_FILE_CASES[name].allowed) {
-        const { provider, calls } = recordingProvider();
-        await provider.execute({
-          policy: policy(capability, reachOf([BUDGET])),
-          capability,
-          arguments: { ...ARGUMENTS[capability], [argument]: BUDGET, [name]: value },
-        });
-        assert.equal(calls[0]?.arguments[IN_FILE_CASES[name].provider], value, `${capability} ${name} ${value}`);
+        for (const sent of [value, ` ${value}\t`, `\n ${value} `]) {
+          const { provider, calls } = recordingProvider();
+          await provider.execute({
+            policy: policy(capability, reachOf([BUDGET])),
+            capability,
+            arguments: { ...ARGUMENTS[capability], [argument]: BUDGET, [name]: sent },
+          });
+          assert.equal(calls[0]?.arguments[IN_FILE_CASES[name].provider], value,
+            `${capability} ${name} ${JSON.stringify(sent)}`);
+        }
       }
     }
   }
@@ -359,13 +364,19 @@ test('without a limit, Google tools reach the provider exactly as before', async
     policy: policy('slides.pages.get'), capability: 'slides.pages.get',
     arguments: { presentationId: OTHER, pageObjectId: 'p.1' },
   });
-  assert.deepEqual(calls.map(({ tool }) => tool),
-    ['GOOGLESHEETS_VALUES_GET', 'GOOGLEDRIVE_FIND_FILE', 'GOOGLESLIDES_PRESENTATIONS_PAGES_GET']);
+  await provider.execute({
+    policy: policy('sheets.rows.upsert'), capability: 'sheets.rows.upsert',
+    arguments: { ...ARGUMENTS['sheets.rows.upsert'], spreadsheetId: OTHER, sheetName: ' Data ' },
+  });
+  assert.deepEqual(calls.map(({ tool }) => tool), [
+    'GOOGLESHEETS_VALUES_GET', 'GOOGLEDRIVE_FIND_FILE', 'GOOGLESLIDES_PRESENTATIONS_PAGES_GET', 'GOOGLESHEETS_UPSERT_ROWS',
+  ]);
   assert.equal(calls[0]!.arguments.spreadsheet_id, link);
   assert.equal(calls[0]!.arguments.range, "'Growth %'!A1#x");
   assert.equal(calls[1]!.arguments.folder_id, 'folder_1');
   assert.equal(calls[1]!.arguments.pageToken, 'google-token');
   assert.equal(calls[2]!.arguments.pageObjectId, 'p.1');
+  assert.equal(calls[3]!.arguments.sheetName, ' Data ');
 });
 
 const label = (name: string): GoogleFileLabel => ({ name, mimeType: SHEET });
