@@ -335,12 +335,13 @@ const SERVER_OWNED_KEYS = [
   'identity',
 ];
 
-test('the write schema accepts exactly the client connection fields', () => {
+test('the write schema accepts exactly the client connection fields, and keyQueryParam that a write turns into them', () => {
   for (const [label, keys, fields] of [
     ['Slack door, MCP server', Object.keys(vMcpConnection.entries), MCP_CLIENT_FIELDS],
     ['Slack door, API connection', Object.keys(vApiConnection.entries), API_CLIENT_FIELDS],
   ] as const) {
-    assert.deepEqual([...keys].sort(), [...fields].sort(), label);
+    // keyQueryParam is stored as keySending and the legacy fields it stands for (management/agent-connections.ts).
+    assert.deepEqual([...keys].sort(), [...fields, 'keyQueryParam'].sort(), label);
   }
 });
 

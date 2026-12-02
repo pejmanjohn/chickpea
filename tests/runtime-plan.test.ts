@@ -219,16 +219,29 @@ test('a connection whose key is stored in a shape this build does not send never
     if (policy.kind !== 'mcp') throw new Error('MCP fixture expected');
     Object.assign(policy, { authMode: 'bearer', headerNames: [], keySending: { kind: 'server_url' } });
   }
+  // Two keys in the query: a shape this build doesn't send yet (U6b-4). A single query key is sendable since U6b-3.
   for (const policy of [api!.account.policy, api!.policy]) {
     if (policy.kind !== 'api') throw new Error('API fixture expected');
     delete policy.headerValuePrefix;
-    Object.assign(policy, { keySending: { kind: 'parts', parts: [{ label: 'API key', query: 'key' }] } });
+    Object.assign(policy, { keySending: { kind: 'parts', parts: [{ label: 'API key', query: 'key' }, { label: 'Signature', query: 'sig' }] } });
   }
   const plan = compile({ effectiveConnections });
   assert.deepEqual(plan.mcpConnections, []);
   assert.deepEqual(plan.apiConnections, []);
   const legacy = compile();
   assert.deepEqual(legacy.apiConnections.map(({ id }) => id), ['crm']);
+});
+
+// U6b-3. Defect caught: the sendable-shape guard dropping a single query key, the one new shape this build sends.
+test('a connection whose one key goes in the query enters a plan', () => {
+  const effectiveConnections = structuredClone(EFFECTIVE_CONNECTIONS);
+  const api = effectiveConnections[1]!;
+  for (const policy of [api.account.policy, api.policy]) {
+    if (policy.kind !== 'api') throw new Error('API fixture expected');
+    delete policy.headerValuePrefix;
+    Object.assign(policy, { keySending: { kind: 'parts', parts: [{ label: 'API key', query: 'key' }] } });
+  }
+  assert.deepEqual(compile({ effectiveConnections }).apiConnections.map(({ id }) => id), ['crm']);
 });
 
 test('a custom sign-in never enters a plan, and a plan a later build compiled with one parses without it', () => {

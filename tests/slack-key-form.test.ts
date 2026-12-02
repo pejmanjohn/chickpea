@@ -534,7 +534,8 @@ test('names the model chose reach Slack escaped in the form\'s private notice an
 
     const unsaved = new Proxy(stores.settings, {
       get(target, property) {
-        if (property === 'setSetting') return async () => { throw new Error('settings unavailable'); };
+        // A key is written through a settings patch that also clears the other slot family.
+        if (property === 'applySettingsPatch') return async () => { throw new Error('settings unavailable'); };
         const value = Reflect.get(target, property, target);
         return typeof value === 'function' ? value.bind(target) : value;
       },

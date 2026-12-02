@@ -197,8 +197,9 @@ test('a username Basic cannot send, or one already encoded, is refused with the 
 
 // Defect caught: a password a service echoes reaching the model, or an account's own username redacted out of every answer.
 test('redaction removes the password of Basic credentials in each form, or the key used as the username', async () => {
+  // Percent-encoded with either case of hex, form-encoded, and inside a JSON string with its slash escaped (secretForms).
   assert.deepEqual(basicCredentialSecrets(composeBasicCredential({ username: USER, password: 'p@ss word+1/2' })),
-    ['p@ss word+1/2', 'p%40ss%20word%2B1%2F2', 'p%40ss+word%2B1%2F2']);
+    ['p@ss word+1/2', 'p%40ss%20word%2B1%2F2', 'p%40ss+word%2B1%2F2', 'p%40ss%20word%2b1%2f2', 'p%40ss+word%2b1%2f2', 'p@ss word+1\\/2']);
   assert.deepEqual(basicCredentialSecrets(composeBasicCredential({ username: 'tk_0123456789abcdef', password: '' })), ['tk_0123456789abcdef']);
   assert.deepEqual(basicCredentialSecrets('not base64!'), []);
   // Freshdesk takes the key as the username and "X" as the password: a placeholder too short to redact leaves the key.
@@ -208,7 +209,7 @@ test('redaction removes the password of Basic credentials in each form, or the k
   assert.deepEqual(basicCredentialSecrets(composeBasicCredential({ username: USER, password: '12345678' })), ['12345678']);
   // A JSON answer holds a quote or a backslash escaped, and answers are redacted as text before they are parsed.
   assert.deepEqual(basicCredentialSecrets(composeBasicCredential({ username: USER, password: 'pa"ss\\word-long' })),
-    ['pa"ss\\word-long', 'pa%22ss%5Cword-long', 'pa\\"ss\\\\word-long']);
+    ['pa"ss\\word-long', 'pa%22ss%5Cword-long', 'pa%22ss%5cword-long', 'pa\\"ss\\\\word-long']);
   // A pair someone encoded by hand as ISO-8859-1, as curl does.
   assert.deepEqual(basicCredentialSecrets(btoa(`${USER}:passw\u00f6rd-latin1`)).slice(0, 1), ['passw\u00f6rd-latin1']);
 

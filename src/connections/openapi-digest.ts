@@ -32,12 +32,13 @@ export interface DigestSecurityScheme {
   name: string;
   type: string;
   in?: 'header' | 'query' | 'cookie';
-  /** For a scheme Chickpea can send: the header, and the text before the key. */
+  /** For a scheme Chickpea can send: the header, and the text before the key, or the query parameter the key goes in. */
   headerName?: string;
   headerValuePrefix?: string;
   /** OAuth client credentials: where the app gets its token, and the scopes the document lists for it. */
   tokenUrl?: string;
   scopes?: string[];
+  queryParam?: string;
   /** Whether a Chickpea connection can hold this shape today. */
   supported: boolean;
   reason: string;
@@ -78,6 +79,8 @@ export interface SuggestedApi {
   /** An API that gets its token by OAuth client credentials, in place of a key. */
   oauthGrant?: 'client_credentials';
   oauthTokenUrl?: string;
+  /** In place of a header: the query parameter the key goes in. */
+  keyQueryParam?: string;
 }
 
 export interface DigestResult {
@@ -109,6 +112,8 @@ const MAX_WALK_STEPS = 100_000;
 const MAX_REF_DEPTH = 6;
 /** connect_service takes a header name up to 120 characters. */
 const HEADER_NAME = /^[A-Za-z0-9-]{1,120}$/;
+/** A query parameter a key may go in, as the write rules take it (config/agent-write-rules.ts). */
+const QUERY_PARAMETER = /^[A-Za-z0-9_.-]{1,64}$/;
 /** A path as an API names it: no whitespace, control characters, query or fragment. */
 const PLAIN_PATH = /^\/[^\s\u0000-\u001f\u007f?#]*$/;
 const AUTH_SCHEME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,20}$/;
@@ -199,6 +204,7 @@ export function digestOpenApi(document: Json, specUrl: string, inspectedUrl: str
       hosts: [server.host],
       pathPrefixes: server.basePath === '/' ? [] : [server.basePath],
       methods: ['GET', 'HEAD'] as Array<'GET' | 'HEAD'>,
+      ...(chosen.kind === 'key' && chosen.scheme.queryParam ? { keyQueryParam: chosen.scheme.queryParam } : {}),
       ...(chosen.kind === 'key' && chosen.scheme.headerName ? { headerName: chosen.scheme.headerName } : {}),
       ...(chosen.kind === 'key' && chosen.scheme.headerValuePrefix ? { headerValuePrefix: chosen.scheme.headerValuePrefix } : {}),
       ...(chosen.kind === 'key' && chosen.scheme.tokenUrl
@@ -274,7 +280,13 @@ function mapScheme(scheme: Json): Omit<DigestSecurityScheme, 'name'> {
         return { type, in: where, headerName, supported: true, reason: `Chickpea sends the key in the ${headerName} header.` };
       }
       if (where === 'header') return { type, in: where, supported: false, reason: 'Its header name isn\'t one Chickpea can send.' };
-      if (where === 'query') return { type, in: where, supported: false, reason: 'A key in the query string isn\'t supported yet.' };
+      if (where === 'query' && headerName && QUERY_PARAMETER.test(headerName) && !hasCredentialLikeContent(headerName)) {
+        return {
+          type, in: where, queryParam: headerName, supported: true,
+          reason: `Chickpea sends the key as the ${headerName} query parameter and keeps it out of every URL it shows.`,
+        };
+      }
+      if (where === 'query') return { type, in: where, supported: false, reason: 'Its query parameter name isn\'t one Chickpea can send.' };
       if (where === 'cookie') return { type, in: where, supported: false, reason: 'A key in a cookie isn\'t supported.' };
       return { type, supported: false, reason: 'It doesn\'t say where the key goes.' };
     }

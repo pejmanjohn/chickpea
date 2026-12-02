@@ -5,9 +5,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
 | admin | 27 | 4 | 4 | 26 | 0 | 6 |
-| slack | 52 | 2 | 7 | 3 | 0 | 3 |
-| mcp | 55 | 2 | 4 | 3 | 0 | 3 |
-| all | 134 | 8 | 15 | 32 | 0 | 12 |
+| slack | 53 | 2 | 7 | 2 | 0 | 3 |
+| mcp | 56 | 2 | 4 | 2 | 0 | 3 |
+| all | 136 | 8 | 15 | 30 | 0 | 12 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -71,9 +71,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | rest-x-api-key | admin | pass | connected | ok | (Admin saves it: the key works.) |
 | rest-x-api-key | slack | pass | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/x-api-key/v1/me found ok.) |
 | rest-x-api-key | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
-| rest-query-key | admin | unsupported | unsupported | - | Admin sends a key only in a header (assets/admin-ui/admin.js; src/config/egress.ts transforms headers only). |
-| rest-query-key | slack | unsupported | unsupported | - | A key in a query string is refused: path prefixes take no query, and egress sends keys in headers only. |
-| rest-query-key | mcp | unsupported | unsupported | - | connect_service sends a key only in a header (src/management/mcp-v5/schemas.ts). |
+| rest-query-key | admin | unsupported | unsupported | - | Admin's custom connection form sends a key only in a header (assets/admin-ui/admin.js); its key editor takes a query key once another door adds the connection. |
+| rest-query-key | slack | pass | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/query-key/v1/me found ok.) |
+| rest-query-key | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
 | rest-basic-userpass | admin | pass | connected | ok | (Admin's Set up takes the username and password: the key works.) |
 | rest-basic-userpass | slack | pass | connected | ok | (Add key form: added.) |
 | rest-basic-userpass | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
@@ -183,8 +183,8 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | inspect-swagger-20 | slack | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Swagger API, 1 server, 3 operations. oauth: A person's sign-in for an API isn't supported yet; ask whether the service also offers client credentials, an API key or a token. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/x-api-key/v1 with x-api-key, check /rest/x-api-key/v1/me.) |
 | inspect-swagger-20 | mcp | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Swagger API, 1 server, 3 operations. oauth: A person's sign-in for an API isn't supported yet; ask whether the service also offers client credentials, an API key or a token. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/x-api-key/v1 with x-api-key, check /rest/x-api-key/v1/me.) |
 | inspect-openapi-query-key | admin | unsupported | unsupported | - | Admin's custom connection form doesn't inspect a URL before it connects. |
-| inspect-openapi-query-key | slack | pass | inspected | openapi/unknown | (inspect_connection: openapi/unknown. Gauntlet Query Key API, 1 server, 1 operation. queryKey: A key in the query string isn't supported yet. Suggests no connection.) |
-| inspect-openapi-query-key | mcp | pass | inspected | openapi/unknown | (inspect_connection: openapi/unknown. Gauntlet Query Key API, 1 server, 1 operation. queryKey: A key in the query string isn't supported yet. Suggests no connection.) |
+| inspect-openapi-query-key | slack | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Query Key API, 1 server, 1 operation. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/query-key/v1 with the api_key query parameter, check /rest/query-key/v1/me.) |
+| inspect-openapi-query-key | mcp | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Query Key API, 1 server, 1 operation. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/query-key/v1 with the api_key query parameter, check /rest/query-key/v1/me.) |
 | inspect-openapi-basic | admin | unsupported | unsupported | - | Admin's custom connection form doesn't inspect a URL before it connects. |
 | inspect-openapi-basic | slack | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Basic API, 1 server, 1 operation. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/basic/v1 with Basic, check /rest/basic/v1/me.) |
 | inspect-openapi-basic | mcp | pass | inspected | openapi/key | (inspect_connection: openapi/key. Gauntlet Basic API, 1 server, 1 operation. Suggests GET and HEAD at gauntlet.chickpea-qa.example/rest/basic/v1 with Basic, check /rest/basic/v1/me.) |

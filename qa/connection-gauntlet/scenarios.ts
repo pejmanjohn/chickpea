@@ -289,7 +289,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'rest-query-key', title: 'REST, key in a query parameter', kind: 'api', prefix: '/rest/query-key/v1', checkPath: '/rest/query-key/v1/me', methods: [...READ],
     auth: { kind: 'query', param: QUERY_KEY_PARAM, key },
     expected: connected('The key is sent as ?api_key=…, kept out of the stored URL, and a read succeeds.'),
-    today: { admin: 'unsupported', slack: 'unsupported', mcp: 'unsupported' },
+    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'rest-basic-userpass', title: 'REST, Basic user:pass', kind: 'api', prefix: '/rest/basic/v1', checkPath: '/rest/basic/v1/me', methods: [...READ],
@@ -528,7 +528,7 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: 'inspect-openapi-query-key', title: 'Inspect: an OpenAPI document whose key goes in the query', kind: 'inspect', path: '/docs/openapi-query-key.json',
-    expected: { ...inspected('openapi/unknown', 'A query-string key is reported as not supported yet, and no connection that can\'t work is suggested.'), says: /query string isn't supported yet.*Suggests no connection/ },
+    expected: { ...inspected('openapi/key', 'A query-string key is supported: a read-only connection that sends it as the api_key parameter, with its identity read as the check.'), says: /Suggests GET and HEAD at .* with the api_key query parameter, check \/rest\/query-key\/v1\/me\b/ },
     today: INSPECT_TODAY,
   },
   {

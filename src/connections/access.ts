@@ -4,6 +4,7 @@ import {
   type ResolvedApiConnection,
 } from '../config/egress.ts';
 import { basicHeaderSecrets } from './key-sending.ts';
+import { secretForms } from './response.ts';
 
 /** What the model may know about a connection: never its credential. */
 export interface ConnectionDeclaration {
@@ -16,12 +17,16 @@ export interface ConnectionDeclaration {
   urlPrefixes: string[];
   /** The request header that carries the credential; a request may not set it. */
   headerName: string;
+  /** The query parameters that carry a key; a request may not name them. */
+  queryParams: string[];
 }
 
 export interface ConnectionFetch {
   fetch: ConnectionScopedFetch;
   /** The credential values in play, removed from anything the model reads. */
   secrets: readonly string[];
+  /** Takes query keys out of a body by parameter name (query-key.ts). */
+  clean?: (text: string) => string;
 }
 
 /** This turn's live API connections, each sendable only through its own scopes. */
@@ -64,7 +69,9 @@ export function buildConnectionAccess(
       timeoutMs: options.timeoutMs,
     });
     if (!fetch) return undefined;
-    return { fetch, secrets: connectionSecrets(connectors) };
+    const query = connectors.flatMap((connector) => connector.query ?? []);
+    const clean = query.length ? (await import('./query-key.ts')).queryKeyCleaner(query) : undefined;
+    return { fetch, secrets: connectionSecrets(connectors), ...(clean ? { clean } : {}) };
   };
   return {
     connections: entries.map(({ policy, connectors }) => ({
@@ -78,6 +85,7 @@ export function buildConnectionAccess(
           (pathPrefixes.length > 0 ? pathPrefixes : ['']).map((prefix) =>
             'https://' + host + prefix.replace(/\/+$/, ''))))),
       headerName: policy.headerName,
+      queryParams: unique(connectors.flatMap(({ query }) => (query ?? []).map(({ name }) => name))),
     })),
     fetchFor: async (connectionId) => {
       const entry = entries.find(({ policy }) => policy.id === connectionId);
@@ -87,13 +95,14 @@ export function buildConnectionAccess(
   };
 }
 
-/** Each credential value, its tail after a scheme prefix such as `Bearer `, and the secret half of Basic credentials. */
+/** Each credential value, header or query, in every form a service may echo it. */
 function connectionSecrets(connectors: readonly ResolvedApiConnection[]): string[] {
-  return connectors.flatMap(({ headerName, headerValue }) => [
-    headerValue,
-    headerValue.replace(/^\S+\s+/, ''),
-    ...basicHeaderSecrets(headerName, headerValue),
-  ]);
+  return unique(connectors.flatMap(({ headerName, headerValue, query }) => [
+    ...(headerValue
+      ? [headerValue, ...secretForms(headerValue.replace(/^\S+\s+/, '')), ...basicHeaderSecrets(headerName, headerValue)]
+      : []),
+    ...(query ?? []).flatMap(({ value }) => secretForms(value)),
+  ]));
 }
 
 function unique(values: string[]): string[] {

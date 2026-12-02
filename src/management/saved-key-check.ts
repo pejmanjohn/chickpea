@@ -12,10 +12,9 @@
 import { resolveConnectionAccountSecret } from '../config/connector-secrets.ts';
 import { allowedToolsAfterMcpDiscovery } from '../config/mcp-access.ts';
 import { McpBlockedUrlError } from '../config/mcp-errors.ts';
-import { buildMcpRequestHeaders } from '../config/mcp-secrets.ts';
 import type { McpConnectInput, McpDiscoveryResult } from '../config/mcp-test.ts';
 import { validateMcpUrl } from '../config/mcp-url.ts';
-import { resolveConnectionAccountMcpSecrets } from '../config/profile-mcp.ts';
+import { mcpKeyRequest, resolveConnectionAccountMcpSecrets } from '../config/profile-mcp.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type {
@@ -132,12 +131,11 @@ export async function checkKey(
     account, binding, policy, scope: account.ownerKind === 'team' ? 'team' : 'personal',
   }]);
   if (!server) throw new Error('The connection is not available to this Agent');
-  const headers = buildMcpRequestHeaders(policy.authMode, await resolveConnectionAccountMcpSecrets(server, async () => credential));
   const check = await checkMcpListing({
     id: account.id,
     url: validated.url,
     transport: policy.transport,
-    headers,
+    ...mcpKeyRequest(policy.authMode, await resolveConnectionAccountMcpSecrets(server, async () => credential)),
     grantedTools: policy.allowedTools,
     authorizeRequest: async () => {
       if (!await input.unchanged()) throw new Error('connection_changed');

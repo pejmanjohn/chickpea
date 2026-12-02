@@ -26,8 +26,8 @@ export class ConnectionDestinationChangedError extends ConnectionAccountRevision
  * nothing is written. An edit that moves the destination as the key lands
  * removes it (ConnectionAccountService.updateForAgent), and so does the read
  * after the write here, so a late key never stays where it wasn't checked.
- * This build writes only the legacy slot, so it writes no key for a shape it
- * doesn't send.
+ * The key goes in the slot family the account's policy names; a key for a
+ * shape this build doesn't send is never written.
  */
 export async function saveKeyWhereChecked(
   stores: Pick<ConnectionCredentialStores, 'settings' | 'platformEnv'>,
@@ -37,7 +37,7 @@ export async function saveKeyWhereChecked(
 ): Promise<void> {
   if (account.policy.kind !== 'managed' && !sendableByThisBuild(account.policy)) throw new ConnectionKeyShapeUnsupportedError();
   if (await retired() !== false) throw new ConnectionDestinationChangedError(account);
-  await saveConnectionAccountSecret(account.secretRefId, credential, stores.platformEnv, stores.settings);
+  await saveConnectionAccountSecret(account, credential, stores.platformEnv, stores.settings);
   if (await retired() === true) {
     await tombstoneConnectionAccountSecret(account.secretRefId, stores.platformEnv, stores.settings);
     throw new ConnectionDestinationChangedError(account);

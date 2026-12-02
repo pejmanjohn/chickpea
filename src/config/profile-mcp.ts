@@ -51,6 +51,7 @@ import {
   resolveMcpHeaders,
   resolveMcpSecrets,
   type McpSecretRef,
+  type ResolvedMcpSecrets,
 } from './mcp-secrets.ts';
 import { boundMcpCredentialRef } from './connection-credential-binding.ts';
 import { createMcpGuardedFetch, sameMcpServerUrl, validateMcpUrl } from './mcp-url.ts';
@@ -65,7 +66,7 @@ import type { ConnectionAccount, McpConnectionConfig } from './types.ts';
 import { isMcpToolReviewRequired } from './mcp-access.ts';
 import type { RuntimePlanMcpConnectionV2 } from '../agents/runtime-plan.ts';
 import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { sendableByThisBuild } from '../connections/key-sending.ts';
+import { keyQueryParamOf, sendableByThisBuild, type KeyQueryParam } from '../connections/key-sending.ts';
 
 /**
  * Turn-time MCP connection declarations for Flue. Definitions carry policy
@@ -340,10 +341,13 @@ export function resolveRuntimePlanMcpConnections(
       const viewCall = invocation && isMetaAdsMcpConnection(server) && isMetaAdsView(invocation.name)
         ? metaAdsViewCall(rpc!, invocation.name)
         : undefined;
-      const customHeaders = accountContext
-        ? (await resolveConnectionAccountMcpSecrets(server, (connectionAccountId) =>
+      const accountSecrets = accountContext
+        ? await resolveConnectionAccountMcpSecrets(server, (connectionAccountId) =>
             resolveConnectionSecretForInvocation({ ...accountContext, config: getConfigStore(env),
-              settings: getSettingsStore(env), ...(env ? { env } : {}), agentId: profileId, connectionAccountId }))).headers
+              settings: getSettingsStore(env), ...(env ? { env } : {}), agentId: profileId, connectionAccountId }))
+        : undefined;
+      const customHeaders = accountSecrets
+        ? accountSecrets.headers
         : declaration.headerNames.length === 0
           ? {}
           : await resolveMcpHeaders(
@@ -356,6 +360,8 @@ export function resolveRuntimePlanMcpConnections(
       ))) {
         headers.set(name, value);
       }
+      // A key that goes in the query goes in no header, whatever the transport's auth set.
+      if (accountSecrets?.query) headers.delete('authorization');
       if (invocation && isMetaAdsMcpConnection(server) && isMetaAdsWriteTool(invocation.name)) {
         const plan = await assertMetaWriteOwnership(server, invocation, headers, {
           createGuardedFetch: options.createGuardedFetch,
@@ -378,8 +384,11 @@ export function resolveRuntimePlanMcpConnections(
       }
       const readAnswer = toolsList.request(rpc, server.displayName, metaAdsToolsRewrite(server));
       if (viewCall) headers.delete('content-length');
+      const send = accountSecrets?.query
+        ? (await import('../connections/query-key.ts')).fetchWithQueryKey(guardedFetch, accountSecrets.query)
+        : guardedFetch;
       const outbound = new Request(request, { headers, ...(viewCall ? { body: viewCall.body } : {}) });
-      const response = await (budgetEdit ? budgetEdit.send(() => guardedFetch(outbound)) : guardedFetch(outbound));
+      const response = await (budgetEdit ? budgetEdit.send(() => send(outbound)) : send(outbound));
       if (response.status === 403 && invocation) {
         // A missing scope: the turn reads what to do instead of the server's answer, and nothing is turned off.
         // A new token, after a step-up or a renewal, may hold the scope, so its repeats start over; the cap doesn't.
@@ -488,6 +497,8 @@ export function resolveRuntimePlanMcpConnections(
                     },
                   });
                 }
+                // The fetch puts a query key on the URL, so the transport gets no token to send.
+                if (keyQueryParamOf(server) !== undefined) return '';
                 return resolveConnectionSecretForInvocation({
                   ...accountContext, config: getConfigStore(env), settings: getSettingsStore(env),
                   ...(env ? { env } : {}), agentId: profileId, connectionAccountId: server.id,
@@ -842,15 +853,28 @@ async function requireCurrentProfileMcpServer(
   return current;
 }
 
+/** An account's MCP key as requests carry it. */
+export type McpConnectionSecrets = ResolvedMcpSecrets & { query?: KeyQueryParam[] };
+
+/** An MCP check's headers, and its key's query parameters. */
+export function mcpKeyRequest(
+  authMode: McpConnectionConfig['authMode'],
+  secrets: McpConnectionSecrets,
+): { headers: Record<string, string>; query?: KeyQueryParam[] } {
+  return { headers: buildMcpRequestHeaders(authMode, secrets), ...(secrets.query ? { query: secrets.query } : {}) };
+}
+
 /**
- * The headers of a connection account's MCP key, for the runtime and every
- * check. A key stored in a shape this build doesn't send is never sent.
+ * The headers, or query parameters, of a connection account's MCP key, for
+ * the runtime and every check. A shape this build doesn't send is never sent.
  */
 export async function resolveConnectionAccountMcpSecrets(
   server: McpConnectionConfig,
   resolveCredential: (connectionId: string) => Promise<string>,
-): Promise<{ bearer?: string; headers: Record<string, string> }> {
+): Promise<McpConnectionSecrets> {
   if (!sendableByThisBuild(server)) throw new ConnectionKeyShapeUnsupportedError();
+  const queryParam = keyQueryParamOf(server);
+  if (queryParam !== undefined) return { headers: {}, query: [{ name: queryParam, value: await resolveCredential(server.id) }] };
   const credentialNeeded = server.authMode === 'bearer' || !!server.credentialHeaderName;
   let credential: string | undefined;
   if (credentialNeeded) {

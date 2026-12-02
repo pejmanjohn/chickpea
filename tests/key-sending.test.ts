@@ -23,6 +23,7 @@ import {
   keyFieldsOf,
   keySendingOf,
   keySlotFamily,
+  movesOneKeyBetweenFamilies,
   normalizeKeySending,
   secretKindOf,
   sendableByThisBuild,
@@ -130,7 +131,7 @@ test('the view reads every legacy shape as before and each new one by its field'
   assert.deepEqual(keyFieldsOf(apiPolicy({ authMode: 'oauth' })), []);
 });
 
-test('a new shape keeps its keys in the v2 slots, and this build sends none of them', () => {
+test('a new shape keeps its keys in the v2 slots, and this build sends only a single query key of them', () => {
   const legacy = [apiPolicy(), apiPolicy({ headerValuePrefix: 'Basic ' }), mcpPolicy(), mcpPolicy({ authMode: 'oauth' })];
   for (const policy of legacy) {
     assert.equal(keySlotFamily(policy), 'legacy');
@@ -142,12 +143,25 @@ test('a new shape keeps its keys in the v2 slots, and this build sends none of t
     apiPolicy({ ...FILES_HOSTS, hostPaths: HOST_PATHS }),
     mcpPolicy({ keySending: { kind: 'server_url' } }),
   ];
-  for (const policy of shapes) {
-    assert.equal(keySlotFamily(policy), 'v2');
-    assert.equal(sendableByThisBuild(policy), false, JSON.stringify(policy));
-  }
+  for (const policy of shapes) assert.equal(keySlotFamily(policy), 'v2');
+  // U6b-3 sends a single query key; parts, hostPaths and a server URL wait for their own writer PRs.
+  assert.deepEqual(shapes.map(sendableByThisBuild), [true, false, false, false]);
+  assert.equal(sendableByThisBuild(mcpPolicy({ keySending: QUERY_KEY })), true, 'an MCP server takes a query key too');
   assert.deepEqual(shapes.map(secretKindOf), ['keys:1', 'keys:2', 'keys:1', 'server_url']);
   assert.deepEqual([apiPolicy(), apiPolicy({ authMode: 'oauth' }), mcpPolicy({ authMode: 'none' })].map(secretKindOf), ['key', 'oauth', 'none']);
+});
+
+// U6b-3, review. Defect caught: composed Basic credentials moved into a query parameter, or a query key sent as Basic.
+test('one key moves between the slot families only between a header key and a query key, never Basic', () => {
+  const query = api({ keySending: QUERY_KEY });
+  const header = api({ headerValuePrefix: 'Bearer ' });
+  const basic = api({ headerValuePrefix: 'Basic ' });
+  assert.equal(movesOneKeyBetweenFamilies(header, query, sameApiCredentialDestination), true);
+  assert.equal(movesOneKeyBetweenFamilies(query, header, sameApiCredentialDestination), true);
+  assert.equal(movesOneKeyBetweenFamilies(basic, query, sameApiCredentialDestination), false);
+  assert.equal(movesOneKeyBetweenFamilies(query, basic, sameApiCredentialDestination), false);
+  assert.equal(movesOneKeyBetweenFamilies(header, { ...query, allowedHosts: ['other.example.com'] }, sameApiCredentialDestination), false,
+    'never to another host');
 });
 
 test('apiScopesOf gives each hostPaths entry alone, or every host with every prefix', () => {
