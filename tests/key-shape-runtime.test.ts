@@ -163,6 +163,26 @@ test('one API connection\'s empty slot drops only that connection, reported as k
   } finally { f.close(); }
 });
 
+// U6b-3, review. Defect caught: a turn that read the connection as a header key sending its v2 query key as a bare
+// header after a write since stored the query shape.
+test('a connection the turn read as a header key, stored since as a query key, sends nothing', async () => {
+  const f = await fixture();
+  try {
+    const maps = await f.add('maps', queryKeyed('maps.example.com'));
+    await f.settings.setSetting(connectionAccountKeySlotSettingKey(maps.secretRefId, 1), 'synthetic-maps-key');
+    const effective = await resolveEffectiveConnectionAccounts({ config: f.config, workspaceId: WORKSPACE, agentId: AGENT, actorMembershipId: CREATOR });
+    const [live] = projectEffectiveApiConnections(effective);
+    const { keySending: _readBefore, ...readAsLegacy } = live!;
+    const context = { accountContext: { config: f.config, settings: f.settings, workspaceId: WORKSPACE, actorMembershipId: CREATOR, identity: activeIdentity() } };
+    const [stale] = await resolveApiConnectionsForTurn(AGENT, [readAsLegacy], undefined, context);
+    assert.equal(await stale?.connectors[0]?.authorize?.(), false, 'the old shape never sends the key');
+    const [fresh] = await resolveApiConnectionsForTurn(AGENT, [live!], undefined, context);
+    assert.deepEqual(fresh?.connectors.map(({ query }) => query), [[{ name: 'key', value: 'synthetic-maps-key' }]]);
+    assert.equal(fresh?.connectors[0]?.headerValue, undefined, 'and in no header');
+    assert.equal(await fresh?.connectors[0]?.authorize?.(), true);
+  } finally { f.close(); }
+});
+
 test('a stored custom sign-in is never mounted, returned or checked, for either grant', async () => {
   const f = await fixture();
   try {

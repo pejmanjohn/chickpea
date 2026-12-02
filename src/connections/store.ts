@@ -7,6 +7,7 @@ import {
   saveConnectionAccountSecret,
   stageConnectorSettingCleanup,
   tombstoneConnectionAccountSecret,
+  v2Policy,
 } from '../config/connector-secrets.ts';
 import {
   apiOAuthSettingKeys,
@@ -346,13 +347,6 @@ export class ConnectionAccountService {
     identity?: McpConnectionIdentity;
     resetCredential: boolean;
     promote?: boolean;
-    /**
-     * The saved key moves to the slot family the new policy names, before the
-     * account is written (management/agent-connections.ts). A crash between
-     * the two leaves it in a slot the stored policy never reads, which the
-     * next change of family deletes.
-     */
-    movesKey?: boolean;
   }): Promise<ConnectionAccount> {
     const { account, binding } = await this.requireAgentOwnedAccount(input);
     if (account.revision !== input.expectedRevision) {
@@ -361,25 +355,32 @@ export class ConnectionAccountService {
     if (account.policy.kind !== input.policy.kind || account.lifecycle === 'revoked') {
       throw new Error('Only a connected native account can change its policy');
     }
-    if (input.movesKey && !input.resetCredential) {
-      const { moveConnectionAccountKey } = await import('../config/connection-key-move.ts');
-      await moveConnectionAccountKey(account.secretRefId, account.policy, input.policy, undefined, this.dependencies.settings);
-    }
+    // A kept key that changes slot family moves first, and back if the account write fails (R2, R3).
+    const movesKey = !input.resetCredential && v2Policy(account.policy) !== v2Policy(input.policy);
+    const keyMove = movesKey ? await import('../config/connection-key-move.ts') : undefined;
+    await keyMove?.moveConnectionAccountKey(account.secretRefId, account.policy, input.policy, this.dependencies.settings);
     if (input.resetCredential) {
       await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings);
       await deleteRevokedConnectionOAuthSettings(account, undefined, this.dependencies.settings);
     }
     const { identity: _identity, ...withoutIdentity } = account;
     const promote = input.promote === true && !input.resetCredential;
-    const updated = await this.dependencies.config.putConnectionAccount({
-      ...withoutIdentity,
-      label: input.label,
-      policy: input.policy,
-      ...(input.identity ? { identity: input.identity } : {}),
-      lifecycle: promote ? 'ready'
-        : !input.resetCredential ? account.lifecycle
-        : nativeCredentialRequired(input.policy) ? 'pending' : 'ready',
-    }, account.revision);
+    let updated: ConnectionAccount;
+    try {
+      updated = await this.dependencies.config.putConnectionAccount({
+        ...withoutIdentity,
+        label: input.label,
+        policy: input.policy,
+        ...(input.identity ? { identity: input.identity } : {}),
+        lifecycle: promote ? 'ready'
+          : !input.resetCredential ? account.lifecycle
+          : nativeCredentialRequired(input.policy) ? 'pending' : 'ready',
+      }, account.revision);
+    } catch (error) {
+      await keyMove?.moveConnectionAccountKey(account.secretRefId, input.policy, account.policy, this.dependencies.settings)
+        .catch(() => undefined);
+      throw error;
+    }
     // Again: a key checked for the old destination may have landed meanwhile (checked-key-write.ts), and so
     // may an OAuth app's secret, which carries no attempt for the rotation to void.
     if (input.resetCredential) {

@@ -7,10 +7,9 @@
  */
 import type { SecureFetch } from 'just-bash';
 
+import { CREDENTIAL_REPLACEMENT } from '../security/content-validation.ts';
 import type { KeyQueryParam } from './key-sending.ts';
-import { secretForms } from './response.ts';
-
-const CREDENTIAL_REDACTED = '[credential redacted]';
+import { MIN_REDACTED_SECRET_LENGTH, secretForms } from './response.ts';
 
 /**
  * `url` with each key parameter added after the request's own, in place of
@@ -33,21 +32,31 @@ export function withQueryKey(url: string, query: readonly KeyQueryParam[]): stri
  */
 export function queryKeyCleaner(query: readonly KeyQueryParam[]): (text: string) => string {
   const names = query.map(({ name }) => name);
-  const values = query.flatMap(({ value }) => secretForms(value)).sort((left, right) => right.length - left.length);
-  return (text) => values.reduce(
-    (value, secret) => secret ? value.split(secret).join(CREDENTIAL_REDACTED) : value,
-    withoutKeyParams(text, names),
-  );
+  // A value too short to tell from ordinary text comes out only by its parameter's name.
+  const values = query.flatMap(({ value }) => secretForms(value))
+    .filter((form) => form.length >= MIN_REDACTED_SECRET_LENGTH)
+    .sort((left, right) => right.length - left.length);
+  // Values first, as a mark the name pass reads through: a key holding a character that ends a value in a URL,
+  // such as ' or ;, would otherwise leave its tail behind.
+  return (text) => withoutKeyParams(
+    values.reduce((value, secret) => value.split(secret).join(REDACTED_MARK), text),
+    names,
+  ).split(REDACTED_MARK).join(CREDENTIAL_REPLACEMENT);
 }
 
+const REDACTED_MARK = '\u0001credential\u0001';
+
 /**
- * `error` itself when its message holds no key, so its class still reads;
- * else an error of the same name whose message `clean` took the keys out of.
+ * `error` itself when it holds nothing but a message with no key, so its class
+ * still reads; else an error of the same name whose message `clean` took the
+ * keys out of.
  */
 export function cleanedError(error: unknown, clean: (text: string) => string): unknown {
   const message = error instanceof Error ? error.message : String(error);
   const cleanedMessage = clean(message);
-  if (cleanedMessage === message) return error;
+  // A cause or an own property, such as a URL, may hold what the message doesn't.
+  const carriesMore = error instanceof Error && (error.cause !== undefined || Object.keys(error).length > 0);
+  if (cleanedMessage === message && !carriesMore) return error;
   const cleaned = new Error(cleanedMessage);
   if (error instanceof Error) cleaned.name = error.name;
   return cleaned;

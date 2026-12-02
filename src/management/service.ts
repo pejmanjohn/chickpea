@@ -72,6 +72,7 @@ import {
   type ChannelConfig,
   type ConnectionAccount,
   type ConnectionAccountApiPolicy,
+  type KeySending,
   type ConnectionAccountMcpPolicy,
   type ConnectionAccountOwnerKind,
   type ConnectionAccountPolicy,
@@ -2812,6 +2813,10 @@ export class WorkspaceManagementService {
     const authShape = input.draft?.authShape ?? 'header';
     if (!key) {
       if (account.lifecycle === 'pending') throw new ManagementError('invalid_request', NO_SAVED_KEY_TO_TRY);
+      // A working key goes only the way its connection sends it: never moved between a header and the query.
+      if ((keyQueryParamOf(scope) === undefined) !== (keyQueryParamOf(policy) === undefined)) {
+        throw new ManagementError('invalid_request', 'Nothing was sent: a saved key is tried the way its connection sends it. To try it in the query, or in a header, change the connection first.');
+      }
       return { scope, authShape, credential: { kind: 'saved', within } };
     }
     if (actor.origin.kind === 'slack') {
@@ -5564,7 +5569,6 @@ export class WorkspaceManagementService {
             ...(write.identity ? { identity: write.identity } : {}),
             resetCredential: write.resetCredential,
             ...('promote' in write && write.promote ? { promote: true } : {}),
-            ...(write.movesKey ? { movesKey: true } : {}),
           });
         } else {
           requirePermission(
@@ -10840,8 +10844,8 @@ function savedKeyStillUnused(check: RefusedConnectionKeyCheck): string {
  * The scope a draft describes, held to the rules a saved API connection
  * meets. basic_username always sends `Authorization: Basic `.
  */
-function draftScope(draft: ConnectionDraft): ApiConnectionTrialRequest['scope'] {
-  if (draft.authShape === 'query' || draft.queryParam !== undefined) return queryDraftScope(draft);
+function draftScope(draft: ConnectionDraft, keySending?: KeySending): ApiConnectionTrialRequest['scope'] {
+  if (!keySending && (draft.authShape === 'query' || draft.queryParam !== undefined)) return queryDraftScope(draft);
   const problem = apiConnectionsWriteProblem([{
     id: 'draft',
     allowedHosts: draft.allowedHosts,
@@ -10850,6 +10854,7 @@ function draftScope(draft: ConnectionDraft): ApiConnectionTrialRequest['scope'] 
     headerValuePrefix: draft.headerValuePrefix,
     allowedMethods: ['GET'],
     enabled: true,
+    ...(keySending ? { keySending } : {}),
   }]);
   if (problem) {
     throw new ManagementError('invalid_request', `Nothing was sent: ${problem.replace(/^Connection draft /, 'the draft ').replace(/\.$/, '')}.`);
@@ -10873,8 +10878,10 @@ function queryDraftScope({ authShape, queryParam, ...draft }: ConnectionDraft): 
   if (authShape !== 'query' || queryParam === undefined) {
     throw new ManagementError('invalid_request', 'Nothing was sent: authShape query and queryParam go together. Pass both to send the key as that query parameter.');
   }
-  const { headerValuePrefix: _prefix, ...scope } = draftScope({ ...draft, headerName: 'Authorization' });
-  return { ...scope, keySending: queryKeySending(queryParam) };
+  // The write rules hold the parameter to a saved one's: never a name that looks like a key.
+  const keySending = queryKeySending(queryParam);
+  const { headerValuePrefix: _prefix, ...unprefixed } = draft;
+  return { ...draftScope({ ...unprefixed, headerName: 'Authorization' }, keySending), keySending };
 }
 
 /** Where a setup's key goes, as its page names it: the header, or the query parameter. */

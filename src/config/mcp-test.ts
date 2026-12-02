@@ -17,6 +17,7 @@ import {
   type McpHttpAnswer,
 } from './mcp-errors.ts';
 import type { KeyQueryParam } from '../connections/key-sending.ts';
+import { secretForms } from '../connections/response.ts';
 import { MAX_MCP_TOOLS } from './mcp-limits.ts';
 import { mcpClientSdk } from './mcp-sdk.ts';
 import {
@@ -152,7 +153,10 @@ async function discoverProtocolTools(
   let stage: McpDiscoveryEvidence['stage'] = 'connect';
   let failedAnswer: McpHttpAnswer | undefined;
   // A challenge that echoes a key, in a header or the query, is never kept.
-  const sent = { ...input.headers, ...Object.fromEntries((input.query ?? []).map(({ name, value }) => [name, value])) };
+  const sent = {
+    ...input.headers,
+    ...Object.fromEntries((input.query ?? []).flatMap(({ value }) => secretForms(value)).map((form, index) => [`q${index}`, form])),
+  };
   const fetch: typeof globalThis.fetch = async (request, init) => {
     const response = await guardedFetch(request, init);
     if (!response.ok) {

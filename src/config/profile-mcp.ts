@@ -45,6 +45,7 @@ import {
   resolveMcpHeaders,
   resolveMcpSecrets,
   type McpSecretRef,
+  type ResolvedMcpSecrets,
 } from './mcp-secrets.ts';
 import { boundMcpCredentialRef } from './connection-credential-binding.ts';
 import { createMcpGuardedFetch, sameMcpServerUrl, validateMcpUrl } from './mcp-url.ts';
@@ -361,6 +362,8 @@ export function resolveRuntimePlanMcpConnections(
       ))) {
         headers.set(name, value);
       }
+      // A key that goes in the query goes in no header, whatever the transport's auth set.
+      if (accountSecrets?.query) headers.delete('authorization');
       if (invocation && isMetaAdsMcpConnection(server) && isMetaAdsWriteTool(invocation.name)) {
         await assertMetaWriteOwnership(
           server,
@@ -467,6 +470,8 @@ export function resolveRuntimePlanMcpConnections(
                     },
                   });
                 }
+                // The fetch puts a query key on the URL, so the transport gets no token to send.
+                if (keyQueryParamOf(server) !== undefined) return '';
                 return resolveConnectionSecretForInvocation({
                   ...accountContext, config: getConfigStore(env), settings: getSettingsStore(env),
                   ...(env ? { env } : {}), agentId: profileId, connectionAccountId: server.id,
@@ -817,11 +822,7 @@ async function requireCurrentProfileMcpServer(
 }
 
 /** An account's MCP key as requests carry it. */
-export interface McpConnectionSecrets {
-  bearer?: string;
-  headers: Record<string, string>;
-  query?: KeyQueryParam[];
-}
+export type McpConnectionSecrets = ResolvedMcpSecrets & { query?: KeyQueryParam[] };
 
 /** An MCP check's headers, and its key's query parameters. */
 export function mcpKeyRequest(

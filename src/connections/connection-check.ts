@@ -341,7 +341,9 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
   }
   const kind = statusKind(result.status);
   if (kind === 'ok') return { kind, url, status: result.status, ...sent };
-  const excerpt = responseExcerpt(result.body, result.headers['content-type'], secrets);
+  const clean = queryParam === undefined ? undefined
+    : (await import('./query-key.ts')).queryKeyCleaner([{ name: queryParam, value: target.credential }]);
+  const excerpt = responseExcerpt(result.body, result.headers['content-type'], secrets, clean);
   // A challenge that echoes the key never reaches the reason, which reads its scope.
   const challenge = result.headers['www-authenticate'];
   const echoed = challenge !== undefined && secrets.some((secret) => secret.length >= 8 && challenge.includes(secret));
@@ -367,7 +369,7 @@ async function checkMcp(target: McpCheckTarget, options: ConnectionCheckOptions)
     return { kind: 'ok', tools };
   } catch (error) {
     return mcpCheckFailure(error, {
-      sentCredential: Object.keys(target.server.headers).length > 0,
+      sentCredential: Object.keys(target.server.headers).length > 0 || !!target.server.query?.length,
       ...hostOf(target.server.url),
     });
   }
@@ -410,6 +412,7 @@ function responseExcerpt(
   body: Uint8Array,
   contentType: string | undefined,
   secrets: readonly string[],
+  clean: ((text: string) => string) | undefined,
 ): string | undefined {
   if (!/json|text\/plain/i.test(contentType ?? '')) return undefined;
   // redactConnectionText leaves secrets under 8 characters in place.
@@ -419,6 +422,6 @@ function responseExcerpt(
     // A secret cut in half at the window's end would escape redaction.
     text = text.slice(0, Math.max(0, text.length - Math.max(...secrets.map(({ length }) => length))));
   }
-  const excerpt = redactConnectionText(text, secrets).replace(/\s+/g, ' ').trim().slice(0, MAX_DETAIL_CHARS);
+  const excerpt = redactConnectionText(clean ? clean(text) : text, secrets).replace(/\s+/g, ' ').trim().slice(0, MAX_DETAIL_CHARS);
   return excerpt || undefined;
 }

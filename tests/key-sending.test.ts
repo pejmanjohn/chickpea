@@ -23,6 +23,7 @@ import {
   keyFieldsOf,
   keySendingOf,
   keySlotFamily,
+  movesOneKeyBetweenFamilies,
   normalizeKeySending,
   secretKindOf,
   sendableByThisBuild,
@@ -148,6 +149,19 @@ test('a new shape keeps its keys in the v2 slots, and this build sends only a si
   assert.equal(sendableByThisBuild(mcpPolicy({ keySending: QUERY_KEY })), true, 'an MCP server takes a query key too');
   assert.deepEqual(shapes.map(secretKindOf), ['keys:1', 'keys:2', 'keys:1', 'server_url']);
   assert.deepEqual([apiPolicy(), apiPolicy({ authMode: 'oauth' }), mcpPolicy({ authMode: 'none' })].map(secretKindOf), ['key', 'oauth', 'none']);
+});
+
+// U6b-3, review. Defect caught: composed Basic credentials moved into a query parameter, or a query key sent as Basic.
+test('one key moves between the slot families only between a header key and a query key, never Basic', () => {
+  const query = api({ keySending: QUERY_KEY });
+  const header = api({ headerValuePrefix: 'Bearer ' });
+  const basic = api({ headerValuePrefix: 'Basic ' });
+  assert.equal(movesOneKeyBetweenFamilies(header, query, sameApiCredentialDestination), true);
+  assert.equal(movesOneKeyBetweenFamilies(query, header, sameApiCredentialDestination), true);
+  assert.equal(movesOneKeyBetweenFamilies(basic, query, sameApiCredentialDestination), false);
+  assert.equal(movesOneKeyBetweenFamilies(query, basic, sameApiCredentialDestination), false);
+  assert.equal(movesOneKeyBetweenFamilies(header, { ...query, allowedHosts: ['other.example.com'] }, sameApiCredentialDestination), false,
+    'never to another host');
 });
 
 test('apiScopesOf gives each hostPaths entry alone, or every host with every prefix', () => {

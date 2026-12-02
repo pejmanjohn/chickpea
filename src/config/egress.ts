@@ -13,9 +13,8 @@ export interface EgressPolicy {
 export interface ResolvedApiConnection {
   allowedHosts: string[];
   pathPrefixes: string[];
-  /** The header the key goes in; a request may never set it. */
   headerName: string;
-  /** Its value, prefix and key; absent when the key goes only in the query. */
+  /** Absent when the key goes only in the query. */
   headerValue?: string;
   /** Query parameters a key goes in: only a connection fetch sends them, never the shell. */
   query?: readonly KeyQueryParam[];
@@ -111,7 +110,6 @@ export interface ScopedDelegate {
   prefixes: string[];
   methods: Set<string>;
   delegate: SecureFetch;
-  /** Query parameters the scope's key goes in, set after every check and removed from what comes back. */
   query?: readonly KeyQueryParam[];
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
@@ -422,7 +420,7 @@ export function createConnectorScopedBash(
 ): SandboxFactory {
   // The interpreter is a 1 MB bundle that only a running turn needs; loading
   // it inside the factory keeps it out of the Worker's startup graph.
-  // A key in a query string would be in the shell's own URL, where curl prints it: the shell never mounts one.
+  // curl would print a query key in its own URL: the shell never mounts one.
   connectors = connectors.filter((connector) => !connector.query?.length);
   return bash(async () => {
     const { Bash, InMemoryFs } = await import('just-bash');

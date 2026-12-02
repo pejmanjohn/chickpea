@@ -198,18 +198,14 @@ export function basicHeaderSecrets(headerName: string, headerValue: string): str
   return headerName.toLowerCase() === 'authorization' && basic ? basicCredentialSecrets(basic[1]!) : [];
 }
 
-/** A key as a request carries it in one query parameter. */
 export interface KeyQueryParam {
   name: string;
   value: string;
 }
 
-/** The label a door gives the one key a connection sends in the query. */
-export const QUERY_KEY_LABEL = 'API key';
-
 /** One key sent as the query parameter `name`: the shape a door writes for keyQueryParam. */
 export function queryKeySending(name: string): KeySending {
-  return { kind: 'parts', parts: [{ label: QUERY_KEY_LABEL, query: name }] };
+  return { kind: 'parts', parts: [{ label: 'API key', query: name }] };
 }
 
 /** The query parameter a connection sends its one key in, if any; only a request's last step adds it (query-key.ts). */
@@ -228,6 +224,8 @@ export function movesOneKeyBetweenFamilies<Policy extends KeyPolicy>(
 ): boolean {
   const kinds = [secretKindOf(before), secretKindOf(after)].sort();
   if (kinds[0] !== 'key' || kinds[1] !== 'keys:1') return false;
+  // Composed Basic credentials are no query key, nor the reverse.
+  if (keySendingOf(before).kind === 'basic' || keySendingOf(after).kind === 'basic') return false;
   if ((isApi(before) && before.hostPaths) || (isApi(after) && after.hostPaths)) return false;
   const legacy = (policy: Policy): Policy => {
     const { keySending: _keySending, ...rest } = policy;

@@ -8,6 +8,7 @@ import { deflateSync } from 'node:zlib';
 import * as v from 'valibot';
 
 import { createAdminRoutes } from '../src/admin/routes.ts';
+import { queryKeySending } from '../src/connections/key-sending.ts';
 import type { AgentSnapshotStore } from '../src/config/snapshot-store.ts';
 import { SqliteSettingsStore, type SettingsStore } from '../src/config/settings-store.ts';
 import { SqliteMemoryStateStore } from '../src/memory/store.ts';
@@ -51,6 +52,7 @@ import {
 } from '../src/config/mcp-secrets.ts';
 import {
   connectorCredentialSettingKey,
+  connectionAccountKeySlotSettingKey,
   connectionAccountSecretSettingKey,
   resolveConnectionAccountSecret,
   resolveConnectorCredential,
@@ -9153,6 +9155,38 @@ test('Admin\'s edit of an MCP server\'s key header checks the saved key with the
     assert.deepEqual([ready.lifecycle, ready.label, ready.policy.authMode, ready.policy.credentialHeaderName],
       ['ready', 'Tracker', 'none', 'x-api-key']);
     assert.equal(await resolveConnectionAccountSecret(pending, undefined, fixture.settings), 'sk-live');
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
+// U6b-3. Defect caught: Admin's edit moving a pending key's connection out of the query family without moving the
+// key, so the connection reads as working with no key its build can read.
+test('Admin\'s edit of a query-key MCP server\'s key header moves its pending key to the header\'s slot', async () => {
+  const fixture = harness(undefined, {
+    discoverMcp: async ({ headers }) => {
+      if (headers['x-api-key'] !== 'sk-live') throw Object.assign(new Error('Unauthorized'), { code: 401 });
+      return listedTools([{ name: 'search' }]);
+    },
+  });
+  try {
+    await seedKeyAgent(fixture);
+    const pending = await createKeyAccount(fixture, { ...keyedMcpPolicy, keySending: queryKeySending('api_key') } as ConnectionAccountPolicy);
+    const typed = await putAccountKey(fixture.app, pending.id, pending.revision, 'sk-live');
+    assert.equal(typed.status, 422, 'the key goes in the query, where this server refuses it, so it waits unused');
+    assert.equal(await fixture.settings.getSetting(connectionAccountKeySlotSettingKey(pending.secretRefId, 1)), 'sk-live');
+    const held = await storedAccount(fixture, pending.id);
+    const fixed = await putSettings(fixture.app, pending.id, {
+      expectedRevision: held.revision, label: 'Tracker', mcp: { keyHeader: 'x-api-key', keyPrefix: '' },
+    });
+    const body = await fixed.json() as { keyCheck: string };
+    assert.equal(fixed.status, 200, JSON.stringify(body));
+    assert.equal(body.keyCheck, 'works');
+    const ready = await storedAccount(fixture, pending.id);
+    assert.deepEqual([ready.lifecycle, ready.policy.kind === 'mcp' && ready.policy.keySending], ['ready', undefined]);
+    assert.equal(await resolveConnectionAccountSecret(ready, undefined, fixture.settings), 'sk-live', 'in the slot its policy reads');
+    assert.equal(await fixture.settings.getSetting(connectionAccountKeySlotSettingKey(pending.secretRefId, 1)), undefined);
   } finally {
     fixture.store.close();
     fixture.settings.close();

@@ -280,6 +280,7 @@ export function createConnectionRequestTool(options: ConnectionRequestToolOption
       const response = readConnectionResponse(result.body, result.headers['content-type'], scoped.secrets, {
         maxChars: MAX_CONNECTION_RESPONSE_CHARS,
         summarizeBinary: true,
+        clean: scoped.clean,
       });
       const truncated = response.responseTruncated === true;
       const echoedHeaders: Record<string, string> = {};

@@ -111,7 +111,7 @@ export type ManagementMcpConnection = Pick<McpConnectionConfig, typeof MCP_CLIEN
 export type ManagementApiConnection = Pick<ApiConnectionConfig, typeof API_CLIENT_FIELDS[number]> &
   Partial<Pick<ApiConnectionConfig, 'keySending' | 'hostPaths' | 'oauthServer' | 'oauthGrant'>> & KeyQueryParamField;
 
-/** A door's query parameter for the one key: snapshots show it; a write stores it as keySending, never as itself. */
+/** Shown by snapshots; a write stores it as keySending. */
 type KeyQueryParamField = { keyQueryParam?: string };
 
 /** Read-only server state of one Agent connection, reported beside the writable policy. */
@@ -146,13 +146,13 @@ export function managementApiConnection(connection: ManagementApiConnection): Ma
   return withTrimmedGuide(pickDefined(connection, API_CLIENT_FIELDS));
 }
 
-/** An MCP server as a snapshot shows it, with its key's query parameter. */
+/** As a snapshot shows it, with its key's query parameter. */
 export function snapshotMcpConnection(connection: McpConnectionConfig): ManagementMcpConnection {
   const keyQueryParam = keyQueryParamOf(connection);
   return { ...managementMcpConnection(connection), ...(keyQueryParam === undefined ? {} : { keyQueryParam }) };
 }
 
-/** An API connection as a snapshot shows it, with its key's query parameter. */
+/** As a snapshot shows it, with its key's query parameter. */
 export function snapshotApiConnection(connection: ApiConnectionConfig): ManagementApiConnection {
   const keyQueryParam = keyQueryParamOf(connection);
   return { ...managementApiConnection(connection), ...(keyQueryParam === undefined ? {} : { keyQueryParam }) };
@@ -162,7 +162,7 @@ export function snapshotApiConnection(connection: ApiConnectionConfig): Manageme
 function namedApiKeySending({ keyQueryParam, ...rest }: ManagementApiConnection): ManagementApiConnection {
   if (keyQueryParam === undefined) return rest;
   if (rest.headerName.toLowerCase() !== 'authorization' || rest.headerValuePrefix || rest.keySending) {
-    throw new AgentWriteRuleError(`Connection ${rest.id} sends its key as the ${keyQueryParam} query parameter, so its headerName is Authorization with no headerValuePrefix.`);
+    throw queryKeyRefusal(rest.id, keyQueryParam, 'headerName is Authorization with no headerValuePrefix');
   }
   return { ...rest, headerName: 'Authorization', keySending: queryKeySending(keyQueryParam) };
 }
@@ -171,9 +171,13 @@ function namedApiKeySending({ keyQueryParam, ...rest }: ManagementApiConnection)
 function namedMcpKeySending({ keyQueryParam, ...rest }: ManagementMcpConnection): ManagementMcpConnection {
   if (keyQueryParam === undefined) return rest;
   if (rest.authMode !== 'bearer' || rest.headerNames.length > 0 || rest.credentialValuePrefix || rest.keySending) {
-    throw new AgentWriteRuleError(`Connection ${rest.id} sends its key as the ${keyQueryParam} query parameter, so its authMode is bearer with no headerNames.`);
+    throw queryKeyRefusal(rest.id, keyQueryParam, 'authMode is bearer with no headerNames');
   }
   return { ...rest, keySending: queryKeySending(keyQueryParam) };
+}
+
+function queryKeyRefusal(id: string, param: string, fields: string): AgentWriteRuleError {
+  return new AgentWriteRuleError(`Connection ${id} sends its key as the ${param} query parameter, so its ${fields}.`);
 }
 
 /** Trims the guide of a picked copy in place, dropping a blank one. */
@@ -451,8 +455,6 @@ export type AgentConnectionWrite =
       resetCredential: boolean;
       /** How the key is sent changed and the key stays: a saved key is checked again under the new policy. */
       keyShapeChanged: boolean;
-      /** A key saved but not in use moves to the other slot family (key-sending.ts) before the account is written. */
-      movesKey?: true;
     }
   | { kind: 'revoke'; entry: AgentConnectionEntry };
 
@@ -468,7 +470,7 @@ export function agentConnectionWrites(
 ): AgentConnectionWrite[] {
   const mcpKeyStays = fence === 'destination' ? sameMcpCredentialDestination : sameMcpCredentialPolicy;
   const apiKeyStays = fence === 'destination' ? sameApiCredentialDestination : sameApiCredentialPolicy;
-  // Only the destination fence moves a key between the slot families; the policy fence drops it on any change.
+  // The policy fence drops a key on any change, so only the destination fence moves one.
   const mcpKeyMoves = (left: McpConnectionConfig, right: McpConnectionConfig) =>
     fence === 'destination' && movesOneKeyBetweenFamilies(left, right, sameMcpCredentialDestination);
   const apiKeyMoves = (left: ApiConnectionConfig, right: ApiConnectionConfig) =>
@@ -526,7 +528,6 @@ function laneWrites<T extends McpConnectionConfig | ApiConnectionConfig>(
       ...(connection.identity ? { identity: connection.identity } : {}),
       resetCredential,
       keyShapeChanged: movesKey || (!resetCredential && !sameKeySending(previous, connection)),
-      ...(movesKey ? { movesKey: true as const } : {}),
     }];
   });
   const kept = new Set(next.map(({ id }) => id));

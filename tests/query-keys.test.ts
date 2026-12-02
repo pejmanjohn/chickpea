@@ -6,13 +6,17 @@
  * against the gauntlet target in process.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { createMcpConnection } from '@flue/runtime';
 import * as v from 'valibot';
 
 import {
   connectionAccountKeySlotSettingKey,
   connectionAccountSecretSettingKey,
+  saveConnectionAccountSecret,
 } from '../src/config/connector-secrets.ts';
 import {
   createConnectionScopedFetch,
@@ -21,7 +25,9 @@ import {
   type ResolvedApiConnection,
 } from '../src/config/egress.ts';
 import { discoverMcpTools } from '../src/config/mcp-test.ts';
-import type { ConnectionAccountApiPolicy } from '../src/config/types.ts';
+import { resolveRuntimePlanMcpConnections } from '../src/config/profile-mcp.ts';
+import { getConfigStore, getIdentityStore, getSettingsStore } from '../src/config/state-backend.ts';
+import type { ConnectionAccountApiPolicy, ConnectionAccountMcpPolicy } from '../src/config/types.ts';
 import { buildConnectionAccess } from '../src/connections/access.ts';
 import { checkConnection } from '../src/connections/connection-check.ts';
 import { queryKeySending } from '../src/connections/key-sending.ts';
@@ -40,6 +46,7 @@ import {
   workersGuardedFetch,
   type DoorFixture,
 } from '../qa/connection-gauntlet/harness.ts';
+import { withEnv } from './helpers/env.ts';
 import { createGauntletTarget, memoryTargetState } from '../qa/connection-gauntlet/target/app.ts';
 import { GAUNTLET, QUERY_KEY_PARAM } from '../qa/connection-gauntlet/target/credentials.ts';
 
@@ -136,6 +143,47 @@ test('connection_request sends the key in the query and shows it nowhere: url, l
       'a page link still works when followed');
     assert.equal(output.headers.location, `https://${HOST}/v1/items/9`);
     assertNoKey(output, 'the result');
+  });
+});
+
+// Defect caught (review): a body that repeats the key in an encoding outside the fixed forms, or a key too short to
+// redact by value, reaching the model.
+test('connection_request takes the key out of a body by its parameter name, in any encoding or length', async () => {
+  const quoted = encodeURIComponent(KEY).replaceAll('%2F', '/');
+  const plusOnly = KEY.replaceAll('+', '%2B');
+  for (const [key, echoed] of [[KEY, quoted], [KEY, plusOnly], ['ab12cd', 'ab12cd']] as const) {
+    const maps = { ...MAPS, query: [{ name: PARAM, value: key }] };
+    await withStubbedNetwork(() => Response.json({ next: `https://${HOST}/v1/items?page=2&${PARAM}=${echoed}` }), async () => {
+      const output = await requestTool([maps])({ url: `https://${HOST}/v1/items` });
+      assert.equal(output.response.next, `https://${HOST}/v1/items?page=2`, echoed);
+    });
+  }
+});
+
+// Defect caught (security review S1, S2): the tail of a key holding a character that ends a URL value surviving
+// the by-name cleanup, and a key a JSON body escapes surviving redaction until the parse decodes it.
+test('a key holding a quote comes out whole, and a JSON-escaped key is redacted after the parse', async () => {
+  const quoteKey = "sk_live'tail-0123456789abcdef";
+  const slices = (key: string) => Array.from({ length: key.length - 7 }, (_, index) => key.slice(index, index + 8));
+  const quoted = { ...MAPS, query: [{ name: PARAM, value: quoteKey }] };
+  await withStubbedNetwork((url) => url.pathname === '/v1/away'
+    ? new Response(null, { status: 302, headers: { location: `https://evil.example/?${PARAM}=${quoteKey}&n=1` } })
+    : Response.json({}, { headers: { location: `https://${HOST}/v1/items?${PARAM}=${quoteKey}&page=2`, link: `<https://${HOST}/v1/items?${PARAM}=${quoteKey}>; rel="next"` } }),
+  async () => {
+    const output = await requestTool([quoted])({ url: `https://${HOST}/v1/items` });
+    assert.equal(output.headers.location, `https://${HOST}/v1/items?page=2`);
+    const fetch = await createConnectionScopedFetch([quoted], { cloudflare: true, timeoutMs: 5_000 });
+    const error = await fetch!(`https://${HOST}/v1/away`, { method: 'GET', followRedirects: true }).then(
+      () => assert.fail('the redirect is refused'), (thrown: unknown) => thrown as Error);
+    for (const text of [JSON.stringify(output), error.message]) {
+      for (const slice of slices(quoteKey)) assert.ok(!text.includes(slice), `${slice} in ${text}`);
+    }
+  });
+  await withStubbedNetwork(() => new Response(`{"error":"key ${KEY.replace('+', '\\u002b')} is not valid"}`,
+    { headers: { 'content-type': 'application/json' } }), async () => {
+    const output = await requestTool()({ url: `https://${HOST}/v1/items` });
+    assert.match(JSON.stringify(output.response), /credential redacted/);
+    assertNoKey(output, 'the parsed body');
   });
 });
 
@@ -301,9 +349,16 @@ test('Slack: a pasted key is tried and saved as the query parameter, in the v2 s
     const keyed = sent.filter((url) => new URL(url).pathname.startsWith(PREFIX));
     assert.ok(keyed.length >= 2 && keyed.every((url) => new URL(url).searchParams.get(QUERY_KEY_PARAM) === GAUNTLET.key));
 
-    // The saved key is tried as the connection sends it, never in a header.
+    // The saved key is tried as the connection sends it, never in a header, even when a draft names one.
     const again = ok<TryConnectionResult>(await f.slackTool('try_connection', { connectionId: 'maps', path: `${PREFIX}/me`, turnTriesLeft: 6 } as never, 'try it again'));
     assert.equal(again.check.kind, 'ok', JSON.stringify(again));
+    const before = sent.length;
+    const inHeader = await f.slackTool('try_connection', {
+      connectionId: 'maps', path: `${PREFIX}/me`, turnTriesLeft: 5,
+      draft: { allowedHosts: [TARGET_HOST], pathPrefixes: [PREFIX], headerName: 'X-Api-Key' },
+    } as never, 'try the saved key in a header');
+    assert.match(JSON.stringify(inHeader), /a saved key is tried the way its connection sends it/);
+    assert.equal(sent.length, before, 'nothing was sent');
 
     // inspect_workspace shows the parameter, so a write that restates the connection keeps it.
     const snapshot = JSON.stringify(ok(await f.slackTool('inspect_workspace', {}, 'what is connected?')));
@@ -326,6 +381,12 @@ test('Slack: authShape query needs a connection whose key goes in the query, and
       key: GAUNTLET.key, path: `${PREFIX}/me`, turnTriesLeft: 7,
     } as never, message);
     assert.match(JSON.stringify(draft), /authShape query and queryParam go together/);
+    // A parameter name that looks like a key is refused as a saved connection's would be, unsent.
+    const keyLike = await f.slackTool('try_connection', {
+      draft: { allowedHosts: [TARGET_HOST], pathPrefixes: [PREFIX], headerName: 'Authorization', authShape: 'query', queryParam: `ghp_${'a'.repeat(36)}` },
+      key: GAUNTLET.key, path: `${PREFIX}/me`, turnTriesLeft: 6,
+    } as never, message);
+    assert.match(JSON.stringify(keyLike), /query parameter name that is not allowed/);
     const contradicted = await f.slackTool('apply_workspace_changes', {
       idempotencyKey: 'contradiction',
       operations: [{
@@ -406,6 +467,74 @@ test('MCP: a server whose key goes in the query lists its tools with it there, a
     }, undefined, workersGuardedFetch).then(() => assert.fail('a wrong key lists nothing'), (thrown: unknown) => thrown as Error);
     assertNoKey(`${error.name} ${error.message} ${String(error.stack)}`, 'the failure', wrong);
   });
+});
+
+// Defect caught (review): a query key an MCP server rejected reported as if no key were sent.
+test('MCP: a server that rejects a query key is said to reject it, not to need one', async () => {
+  await run(async () => {
+    const check = await checkConnection({
+      kind: 'mcp',
+      server: {
+        id: 'automations', url: `${TARGET_ORIGIN}/mcp/url-secret-query`, transport: 'streamable-http', headers: {},
+        query: [{ name: QUERY_KEY_PARAM, value: 'gauntlet_wrong_query_secret_0' }],
+      },
+    }, { discoverMcp: (input) => discoverMcpTools(input, undefined, workersGuardedFetch) });
+    assert.equal(check.kind, 'key_rejected');
+    assert.doesNotMatch((check as { reason?: { summary: string } }).reason?.summary ?? '', /needs a key/);
+    assert.match((check as { reason?: { summary: string } }).reason?.summary ?? '', /rejected/);
+  });
+});
+
+// Defect caught (security review B1): a turn sending an MCP query key as a bearer token too, through the transport's
+// auth, where a server that refuses an unknown bearer answers 401 and a working key is demoted.
+test('MCP: a turn sends a server\'s query key in the query only, never as a bearer header', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'u6b3-runtime-'));
+  try {
+    await withEnv({ SLACK_STATE_DB_PATH: join(directory, 'state.db'), CHICKPEA_AUTH_DB_PATH: join(directory, 'auth.db') }, async () => {
+      const config = getConfigStore();
+      const identity = getIdentityStore();
+      const policy: ConnectionAccountMcpPolicy = {
+        kind: 'mcp', url: 'https://mcp.example.com/mcp', transport: 'streamable-http', authMode: 'bearer', headerNames: [],
+        keySending: queryKeySending(PARAM), discoveredTools: [{ name: 'search' }], allowedTools: ['search'],
+      };
+      const account = { id: 'connection_query', secretRefId: 'connection_query', workspaceId: 'T_QUERY', providerId: 'query', label: 'Query MCP', ownerKind: 'team', lifecycle: 'ready', policy };
+      const binding = { agentId: 'agent_query', connectionAccountId: account.id, providerId: 'query', enabled: true, allowedCapabilities: [] };
+      t.mock.method(identity, 'getOrganization', async () => ({ id: 'org', slackTeamId: 'T_QUERY' }) as never);
+      t.mock.method(identity, 'getMembership', async () => ({ id: 'member', userId: 'user', organizationId: 'org', status: 'active' }) as never);
+      t.mock.method(identity, 'getMembershipAccessOverlay', async () => null as never);
+      t.mock.method(identity, 'getUser', async () => ({ id: 'user', slackTeamId: 'T_QUERY', slackUserId: 'U_QUERY' }) as never);
+      t.mock.method(identity, 'resolveSlackIdentity', async () => ({ user: { id: 'user' }, membership: { id: 'member' }, binding: { membershipId: 'member' } }) as never);
+      t.mock.method(config, 'listConnectionAccounts', async () => [account] as never);
+      t.mock.method(config, 'listAgentConnectionBindings', async () => [binding] as never);
+      await saveConnectionAccountSecret(account as never, KEY, undefined, getSettingsStore());
+      const seen: Array<{ url: string; authorization: string | null }> = [];
+      const [definition] = resolveRuntimePlanMcpConnections('agent_query', [{
+        id: account.id, url: policy.url, transport: 'streamable-http', authMode: 'bearer', headerNames: [], allowedTools: ['search'], optional: true,
+      }], undefined, { workspaceId: 'T_QUERY', actorMembershipId: 'member' }, {
+        onCredentialRejected: async () => undefined,
+        createGuardedFetch: () => (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          seen.push({ url: request.url, authorization: request.headers.get('authorization') });
+          const rpc = request.method === 'POST' ? await request.json() as { id?: number; method?: string } : undefined;
+          if (!rpc) return new Response(null, { status: 405 });
+          if (rpc.id === undefined) return new Response(null, { status: 202 });
+          const result = rpc.method === 'initialize'
+            ? { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 's', version: '1' } }
+            : rpc.method === 'tools/list' ? { tools: [{ name: 'search', inputSchema: { type: 'object' } }] } : {};
+          return Response.json({ jsonrpc: '2.0', id: rpc.id, result });
+        }) as typeof fetch,
+      });
+      const connection = await createMcpConnection(definition!);
+      await connection.close();
+      assert.ok(seen.length >= 2, 'the transport connected and listed');
+      for (const { url, authorization } of seen) {
+        assert.equal(new URL(url).searchParams.get(PARAM), KEY, 'the key went in its parameter');
+        assert.equal(authorization, null, 'and in no header');
+      }
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 // Defect caught: the MCP door's keyQueryParam stored as a header key, or named on the frozen surface.

@@ -25,6 +25,8 @@ export interface ConnectionFetch {
   fetch: ConnectionScopedFetch;
   /** The credential values in play, removed from anything the model reads. */
   secrets: readonly string[];
+  /** Takes query keys out of a body by parameter name (query-key.ts). */
+  clean?: (text: string) => string;
 }
 
 /** This turn's live API connections, each sendable only through its own scopes. */
@@ -67,7 +69,9 @@ export function buildConnectionAccess(
       timeoutMs: options.timeoutMs,
     });
     if (!fetch) return undefined;
-    return { fetch, secrets: connectionSecrets(connectors) };
+    const query = connectors.flatMap((connector) => connector.query ?? []);
+    const clean = query.length ? (await import('./query-key.ts')).queryKeyCleaner(query) : undefined;
+    return { fetch, secrets: connectionSecrets(connectors), ...(clean ? { clean } : {}) };
   };
   return {
     connections: entries.map(({ policy, connectors }) => ({
