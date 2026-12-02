@@ -214,21 +214,30 @@ test('runtime plans freeze approved MCP effects and keep legacy declarations rea
 
 test('a connection whose key is stored in a shape this build does not send never enters a plan', () => {
   const effectiveConnections = structuredClone(EFFECTIVE_CONNECTIONS);
-  const [server, api] = effectiveConnections;
+  const [server] = effectiveConnections;
   for (const policy of [server!.account.policy, server!.policy]) {
     if (policy.kind !== 'mcp') throw new Error('MCP fixture expected');
     Object.assign(policy, { authMode: 'bearer', headerNames: [], keySending: { kind: 'server_url' } });
   }
-  // Each host with its own paths: a shape this build doesn't send yet (U6b-6). Query keys and key parts are sendable.
-  for (const policy of [api!.account.policy, api!.policy]) {
-    if (policy.kind !== 'api') throw new Error('API fixture expected');
-    Object.assign(policy, { hostPaths: policy.allowedHosts.map((host) => ({ host, pathPrefixes: [...policy.pathPrefixes] })) });
-  }
   const plan = compile({ effectiveConnections });
   assert.deepEqual(plan.mcpConnections, []);
-  assert.deepEqual(plan.apiConnections, []);
-  const legacy = compile();
-  assert.deepEqual(legacy.apiConnections.map(({ id }) => id), ['crm']);
+  // Every API key shape is sendable (U6b-6), so the API connection beside it still enters.
+  assert.deepEqual(plan.apiConnections.map(({ id }) => id), ['crm']);
+  assert.equal(compile().mcpConnections.length, 1, 'the server enters a plan while its key is a header key');
+});
+
+// U6b-6. Defect caught: the sendable-shape guard dropping a connection whose hosts each take their own paths.
+test('a connection whose hosts each take their own paths enters a plan with every host and every prefix', () => {
+  const effectiveConnections = structuredClone(EFFECTIVE_CONNECTIONS);
+  const api = effectiveConnections[1]!;
+  const hostPaths = [{ host: 'api.example.com', pathPrefixes: ['/v1/accounts'] }, { host: 'files.example.com', pathPrefixes: ['/v2/uploads'] }];
+  for (const policy of [api.account.policy, api.policy]) {
+    if (policy.kind !== 'api') throw new Error('API fixture expected');
+    Object.assign(policy, { allowedHosts: ['api.example.com', 'files.example.com'], pathPrefixes: ['/v1/accounts', '/v2/uploads'], hostPaths });
+  }
+  // The plan is the ceiling a live connection may narrow, never widen; each turn mounts the live hostPaths.
+  const [crm] = compile({ effectiveConnections }).apiConnections;
+  assert.deepEqual([crm?.id, crm?.allowedHosts, crm?.pathPrefixes], ['crm', ['api.example.com', 'files.example.com'], ['/v1/accounts', '/v2/uploads']]);
 });
 
 // U6b-3. Defect caught: the sendable-shape guard dropping a single query key, the one new shape this build sends.
