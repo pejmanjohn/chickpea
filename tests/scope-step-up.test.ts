@@ -199,10 +199,16 @@ test('a connection keeps its five newest refusals, a repeat moves to the front, 
   }
   assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:1'], 2_000), false, 'the oldest dropped');
   assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:2'], 2_000), true);
+  // A repeat within a minute leaves the record as it is; a later one renews it.
+  const before = settings.values.get(scopeChallengeKey(TRACKLY));
   await recordScopeChallenge(settings, TRACKLY, refusal('a:2'), 1_500);
-  await recordScopeChallenge(settings, TRACKLY, refusal('a:7'), 1_501);
-  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:2'], 2_000), true, 'renewed, so kept');
-  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:3'], 2_000), false);
+  assert.equal(settings.values.get(scopeChallengeKey(TRACKLY)), before);
+  await recordScopeChallenge(settings, TRACKLY, refusal('a:2'), 62_000);
+  await recordScopeChallenge(settings, TRACKLY, refusal('a:7'), 62_001);
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:2'], 62_500), true, 'renewed, so kept');
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:3'], 62_500), false);
+  // Renewed, it counts for 30 minutes from the renewal.
+  assert.equal(await stepUpChallenged(settings, TRACKLY, ['a:2'], 1_002 + SCOPE_CHALLENGE_TTL_MS), true);
   const raw = settings.values.get(scopeChallengeKey(TRACKLY))!;
   assert.equal((JSON.parse(raw) as { challenges: unknown[] }).challenges.length, 5);
   for (const header of ['Bearer error="insufficient_scope"', 'Bearer error="invalid_token"', undefined]) {

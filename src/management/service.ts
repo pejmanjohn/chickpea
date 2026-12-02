@@ -3439,7 +3439,8 @@ export class WorkspaceManagementService {
         refused.some(({ outcome }) => operation.dependsOn?.includes(outcome.itemId));
       const outcome: ManagementItemOutcome | undefined = dependencyRefused
         ? { itemId: operation.itemId, operationKind: operation.kind, disposition: 'skipped', code: 'dependency_not_applied' }
-        : waitingOnApproval(operation) ?? await this.refusedLaterOperation(actor, operation, proposalAgentIds);
+        : await this.stepUpNeedingOwnApproval(actor, operation) ?? waitingOnApproval(operation) ??
+          await this.refusedLaterOperation(actor, operation, proposalAgentIds);
       if (outcome) refused.push({ index: index + offset, outcome });
       else held.push({ index: index + offset, operation });
     }
@@ -3466,6 +3467,36 @@ export class WorkspaceManagementService {
       changeSet: await freeze([held[0]!.operation]),
       refused: [...refused, ...conflicting].sort((left, right) => left.index - right.index),
     };
+  }
+
+  /**
+   * A later setup that is a step-up adding a scope no refusal named. The
+   * person approves it on its own card, so a change set it would only follow
+   * refuses it now rather than promise its link with that approval
+   * (setupAfterApproval refuses it again if it gets there).
+   */
+  private async stepUpNeedingOwnApproval(
+    actor: LiveManagementActor,
+    operation: ManagementOperation,
+  ): Promise<ManagementItemOutcome | undefined> {
+    if (operation.kind !== 'request_setup' || operation.target.kind !== 'mcp_connection' || !operation.target.addScopes) {
+      return undefined;
+    }
+    try {
+      const policy = classifyManagementOperation(await this.policyFacts(actor, operation, { operationCount: 1 }));
+      return policy.allowed && policy.reason === 'unchallenged_scope_step_up'
+        ? {
+            itemId: operation.itemId,
+            operationKind: operation.kind,
+            disposition: 'failed',
+            code: policy.reason,
+            instruction: STEP_UP_NEEDS_OWN_APPROVAL,
+          }
+        : undefined;
+    } catch (error) {
+      if (!isExpectedMutationError(error)) throw error;
+      return undefined;
+    }
   }
 
   /** The outcome the call would give a later operation the requester can't make, or none. */
@@ -4042,7 +4073,13 @@ export class WorkspaceManagementService {
         }
         if (!recoveryDenied && operation.kind === 'request_setup') {
           // A change set holds a setup only for a step-up adding a scope no refusal named: approving it issues the link.
-          const issued = await this.approvedSetup(actor, operation);
+          // Any other setup in a set was never shown for what it is, so it is not issued.
+          const issued = operation.target.kind === 'mcp_connection' && operation.target.addScopes
+            ? await this.approvedSetup(actor, operation)
+            : {
+                outcome: { itemId: operation.itemId, operationKind: operation.kind, disposition: 'failed' as const, code: 'invalid_state' },
+                deferred: { kind: 'not_issued' as const, itemId: operation.itemId, code: 'invalid_state' },
+              };
           outcomes.push(issued.outcome);
           approvedSetups.push(issued.deferred);
         } else if (!recoveryDenied) {
@@ -10035,7 +10072,7 @@ const SAVED_MCP_KEY_INSTRUCTION = 'The key is saved and the connection is ready:
 
 const SLACK_SETUP_APPROVAL_UNAVAILABLE = 'Replacing saved credentials needs an approval Slack cannot collect for a setup link. Ask the person to replace them from Admin.';
 
-const STEP_UP_NEEDS_OWN_APPROVAL = 'This sign-in link adds a permission no refusal from the server named, so the person approves it on its own, and the change they approved did not include it. Send this request_setup again, alone in its call, for them to approve.';
+const STEP_UP_NEEDS_OWN_APPROVAL = 'This sign-in link adds a permission no refusal from the server named, so the person approves it on its own card, apart from other changes. Send this request_setup again, alone in its call, after the other changes are settled.';
 
 /**
  * A later operation a change set can't hold: a setup request, whose link the

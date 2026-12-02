@@ -5,7 +5,7 @@ import { AGENT_ID, CHICKPEA_ORIGIN, TARGET_ORIGIN, createDoorFixture, declineThr
 import { connectionAccountOAuthRef } from '../src/config/api-oauth.ts';
 import { mcpOAuthSettingKeys } from '../src/config/mcp-oauth.ts';
 import { createGauntletTarget } from '../qa/connection-gauntlet/target/app.ts';
-import { SCOPE_CHALLENGE_TTL_MS, recordScopeChallenge } from '../src/connections/scope-step-up.ts';
+import { SCOPE_CHALLENGE_TTL_MS, recordScopeChallenge, scopeChallengeKey } from '../src/connections/scope-step-up.ts';
 import type { ManagementApplyResult } from '../src/management/types.ts';
 import { FIXTURE_NOW } from './helpers/management-adapter-fixture.ts';
 
@@ -322,5 +322,88 @@ test('on the plugin, reconnect_service with addScopes makes its link at once: th
     assert.equal(result.isError, undefined, JSON.stringify(result.structuredContent));
     assert.ok(setup?.url && setup.setupToken);
     assert.deepEqual((await f.management.getSetup(setup.setupToken))?.scopes, ['notes:read', 'notes:write']);
+  });
+});
+
+test('scopes the sign-in already holds need no refusal: one naming only the new scope binds the step-up', async () => {
+  await withConnection({ url: `${TARGET_ORIGIN}/mcp/oauth-scoped`, authMode: 'oauth', oauthScope: 'notes:read' }, async (f, connectionId) => {
+    await signIn(f, connectionId);
+    await refusedFor(f, connectionId, 'notes:write');
+    const first = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:write'] });
+    assert.equal((await signInThrough(f, first.outcome!.setupUrl!)).kind, 'connected');
+    // notes:write is now held; a refusal names only notes:admin.
+    await f.settings.deleteSetting(scopeChallengeKey(connectionId));
+    await refusedFor(f, connectionId, 'notes:admin');
+    const next = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:write', 'notes:admin'] });
+    assert.equal(next.outcome?.disposition, 'setup_required', JSON.stringify(next.outcome));
+    assert.deepEqual(next.setup?.scopes, ['notes:read', 'notes:write', 'notes:admin']);
+  });
+});
+
+/** apply_workspace_changes with an edit Slack reviews, then a step-up after it. */
+async function editThenStepUp(f: DoorFixture, connectionId: string) {
+  const agent = await f.config.getAgent(AGENT_ID);
+  const result = await f.slackTool('apply_workspace_changes', {
+    idempotencyKey: `edit-then-step-up-${crypto.randomUUID()}`,
+    operations: [
+      { itemId: 'edit', kind: 'update_agent', agentId: AGENT_ID, expectedRevision: agent.revision, patch: { editPolicy: 'all_workspace_members' } },
+      { itemId: 'setup', kind: 'request_setup', target: { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:write'] } },
+    ],
+  } as never, 'let everyone edit it, and sign it in again with notes:write');
+  assert.ok(result.ok, JSON.stringify(result));
+  return (result as { result: ManagementApplyResult }).result.outcomes;
+}
+
+/** Counts the setups the service makes from now on. */
+function countSetups(f: DoorFixture): string[] {
+  const issued: string[] = [];
+  const putSetup = f.management.putSetup.bind(f.management);
+  f.management.putSetup = async (input) => {
+    issued.push(input.record.setupOperationId);
+    return putSetup(input);
+  };
+  return issued;
+}
+
+test('an unrecorded step-up behind another change is refused at once: that change\'s approval never issues its link', async () => {
+  await withConnection({ url: `${TARGET_ORIGIN}/mcp/oauth-scoped`, authMode: 'oauth', oauthScope: 'notes:read' }, async (f, connectionId) => {
+    await signIn(f, connectionId);
+    const issued = countSetups(f);
+    const [edit, setup] = await editThenStepUp(f, connectionId);
+    assert.equal(edit?.disposition, 'confirmation_required');
+    assert.equal(setup?.disposition, 'failed', JSON.stringify(setup));
+    assert.equal(setup?.code, 'unchallenged_scope_step_up');
+    assert.match(setup?.instruction ?? '', /approves it on its own card.*alone in its call/);
+    const receipt = await f.slackApprove(edit!.proposalId!);
+    assert.equal((await f.config.getAgent(AGENT_ID)).editPolicy, 'all_workspace_members');
+    assert.doesNotMatch((receipt as { text: string }).text, /Connect /);
+    assert.deepEqual(issued, []);
+  });
+});
+
+test('a step-up held behind another change whose refusal record is gone by the approval gets no link from it', async () => {
+  await withConnection({ url: `${TARGET_ORIGIN}/mcp/oauth-scoped`, authMode: 'oauth', oauthScope: 'notes:read' }, async (f, connectionId) => {
+    await signIn(f, connectionId);
+    await refusedFor(f, connectionId, 'notes:write');
+    const issued = countSetups(f);
+    const [edit, setup] = await editThenStepUp(f, connectionId);
+    assert.equal(setup?.code, 'setup_after_approval', 'recorded, it waits to follow the approval');
+    await f.settings.deleteSetting(scopeChallengeKey(connectionId));
+    const receipt = await f.slackApprove(edit!.proposalId!);
+    assert.deepEqual(issued, [], 'the approval of the edit issued no step-up link');
+    assert.doesNotMatch((receipt as { text: string }).text, /Connect /);
+  });
+});
+
+test('a replayed approval of a step-up says its link can\'t be shown again', async () => {
+  await withConnection({ url: `${TARGET_ORIGIN}/mcp/oauth-scoped`, authMode: 'oauth', oauthScope: 'notes:read' }, async (f, connectionId) => {
+    await signIn(f, connectionId);
+    const held = await requestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId, addScopes: ['notes:write'] });
+    const first = await f.slackApprove(held.outcome!.proposalId!);
+    assert.match((first as { text: string }).text, /^Approved\. Open the link/);
+    const again = await f.slackApprove(held.outcome!.proposalId!);
+    assert.equal(again.kind, 'message');
+    assert.match((again as { text: string }).text, /^Approved, but I can’t show its sign-in link again here/);
+    assert.doesNotMatch((again as { text: string }).text, /Connect /);
   });
 });

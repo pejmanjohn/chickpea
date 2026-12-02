@@ -460,8 +460,12 @@ async function formatHostSlackManagementReceipt(input: {
     ({ kind: 'message', text: receiptText(text, details) });
   // An item that failed says why in its warning: an MCP server Chickpea couldn't add names what its check found.
   const reasons = warnings.map(escapeSlackControlCharacters);
-  if (applied.length === 0) {
-    if (issued.length > 0 && attention.length === 0) return message(APPROVED_SETUP);
+  if (applied.length === 0 && issued.length > 0 && attention.length === 0) {
+    // A replayed approval, or one finished after a restart, has the setup but no longer its one-use link.
+    const linked = issued.every(({ itemId }) => deferredSetup.some((setup) => setup.kind === 'issued' && setup.itemId === itemId));
+    return message(linked ? APPROVED_SETUP : APPROVED_SETUP_LINK_GONE);
+  }
+  if (applied.length === 0 && issued.length === 0) {
     if (incomplete.length > 0) {
       return message(incomplete.join('\n'), [...issueSentences(codes), ...reasons]);
     }
@@ -648,6 +652,9 @@ const TEST_PASTED_KEY = 'Reply here and I’ll test the key you pasted.';
 
 /** The receipt of an approved setup, such as a step-up: its link follows. */
 const APPROVED_SETUP = 'Approved. Open the link to sign in again.';
+
+/** The receipt of an approved setup whose link this reply can't show again. */
+const APPROVED_SETUP_LINK_GONE = 'Approved, but I can’t show its sign-in link again here. Ask me for a new one.';
 
 /** Shown, before the failure, when the turn that carries on after an approval fails before it replies. */
 const CARRY_ON = 'Reply here and I’ll carry on.';

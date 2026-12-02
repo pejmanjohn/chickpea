@@ -104,6 +104,8 @@ export function claimStepUpOffer(
 export const SCOPE_CHALLENGE_TTL_MS = 30 * 60_000;
 /** Refusals one connection's record keeps, newest first; each names one scope set. */
 const MAX_SCOPE_CHALLENGES = 5;
+/** How recent a record of the same scopes is for a repeat refusal to leave it as it is. */
+const RECORD_REFRESH_MS = 60_000;
 /** How far ahead of this clock another isolate's record may be dated and still count. */
 const CLOCK_SKEW_MS = 60_000;
 
@@ -142,7 +144,10 @@ export async function recordScopeChallenge(
   const named = scopeSet(scopes);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const raw = await settings.getSetting(key);
-    const kept = unexpiredChallenges(raw, now).filter((challenge) => scopeSet(challenge.scopes) !== named);
+    const current = unexpiredChallenges(raw, now);
+    // A server refusing every call in a loop rewrites the record at most once a minute.
+    if (current.some(({ scopes: recorded, at }) => scopeSet(recorded) === named && at <= now && now - at < RECORD_REFRESH_MS)) return;
+    const kept = current.filter((challenge) => scopeSet(challenge.scopes) !== named);
     const value = JSON.stringify({ challenges: [{ scopes, at: now }, ...kept].slice(0, MAX_SCOPE_CHALLENGES) });
     if (await settings.applySettingsPatch({ expected: { key, value: raw ?? null }, set: [{ key, value }] })) return;
   }
