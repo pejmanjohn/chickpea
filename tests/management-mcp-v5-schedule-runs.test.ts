@@ -80,7 +80,7 @@ async function harness(t: TestContext, suffix: string) {
     owner: mcpCaller(f.service, f.owner, 'owner', suffix),
     member: mcpCaller(f.service, f.member, 'member', suffix),
     /** A daily 9 AM brief in a Channel, as the Owner set it up. */
-    async channelSchedule(timezone = PACIFIC): Promise<RoutineDefinition> {
+    async channelSchedule(timezone = PACIFIC, agentId = AGENT): Promise<RoutineDefinition> {
       const zone = timezone.replace(/\W/g, '_').toLowerCase();
       const routine = await store.save({
         actorId: f.owner.membership.id, actorClass: 'member', workspaceId: f.workspaceId, channelId: CHANNEL,
@@ -98,7 +98,7 @@ async function harness(t: TestContext, suffix: string) {
         idempotencyKey: `create:daily-brief:${zone}`,
       });
       await f.config.putAgentScheduleReference({
-        scheduleId: routine.id, agentId: AGENT, workspaceId: f.workspaceId, channelId: CHANNEL,
+        scheduleId: routine.id, agentId, workspaceId: f.workspaceId, channelId: CHANNEL,
         createdByMembershipId: f.owner.membership.id, runsAsMembershipId: f.owner.membership.id,
         authorityReceiptId: 'receipt_daily_brief', requiredConnectionAccountIds: [], state: 'active',
       });
@@ -436,4 +436,21 @@ test('a person reads their own direct-message schedule, and anyone else gets not
   const unknown = errorOf(await h.owner('list_schedule_runs', { scheduleId: 'routine_missing' }), 'not_found');
   assert.deepEqual(theirs, unknown, 'an Owner learns nothing of another person\'s DM schedule');
   assert.ok(!JSON.stringify(theirs).includes(run.id));
+});
+
+// Defect caught: a Channel schedule of an Agent the caller can't change readable by its ID, or told apart from one that doesn't exist.
+test('a member gets not_found for a schedule of an Agent they can\'t change, as for an unknown ID', async (t) => {
+  const h = await harness(t, 'schedule-runs-agent');
+  await createAgent(h.f, h.f.owner, 'agent_ops', { name: 'Ops' });
+  const routine = await h.channelSchedule(PACIFIC, 'agent_ops');
+  const run = await h.finish(routine, await h.run(routine, MIDNIGHT + 9 * HOUR), MIDNIGHT + 9 * HOUR,
+    { status: 'succeeded', changeKey: 'k1' });
+  assert.deepEqual(structured(await h.owner('list_schedule_runs', { scheduleId: routine.id })).runs
+    .map((receipt: Receipt) => receipt.runId), [run.id], 'the Owner reads it');
+
+  assert.deepEqual((await h.member('list_schedules')).structuredContent?.schedules, [], 'list_schedules shows the member none');
+  const hidden = errorOf(await h.member('list_schedule_runs', { scheduleId: routine.id }), 'not_found');
+  const unknown = errorOf(await h.member('list_schedule_runs', { scheduleId: 'routine_missing' }), 'not_found');
+  assert.deepEqual(hidden, unknown, 'a member learns nothing of a schedule list_schedules hides from them');
+  assert.ok(!JSON.stringify(hidden).includes(run.id));
 });
