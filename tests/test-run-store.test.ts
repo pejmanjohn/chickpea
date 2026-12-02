@@ -681,4 +681,9 @@ test('a listing holds only the caller\'s own runs of that Agent they can still r
   assert.equal(listed.length, 20, 'the newest 20, which the result budget is measured for');
   assert.equal(PRACTICE_LISTED_RUNS, 20);
   assert.equal(listed[0]!.question, 'Q24?', 'newest first');
+  // A schedule's preview is one turn that takes no follow-up: it is never listed, and never takes a practice run's place among the 20.
+  for (let run = 0; run < 3; run += 1) {
+    store.admit({ ...admission(installation, { question: `Preview ${run}` }), newPracticeId: `pv_preview${run}` }, NOON + 11_000 + run);
+  }
+  assert.deepEqual(store.list(query, NOON + 20_000), listed);
 });

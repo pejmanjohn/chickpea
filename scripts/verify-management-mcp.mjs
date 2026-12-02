@@ -11,7 +11,7 @@ const REMOVED_RESOURCE_URIS = [
   'chickpea://workspace',
 ];
 /** Tools only the next surface lists; a frozen deployment leaves them out. */
-const NEXT_ONLY_TOOL_NAMES = ['list_schedule_runs', 'test_connection', 'inspect_connection'];
+const NEXT_ONLY_TOOL_NAMES = ['list_schedule_runs', 'preview_schedule', 'test_connection', 'inspect_connection'];
 const MANAGEMENT_MCP_TOOL_NAMES = [
   'get_account',
   'get_workspace',
@@ -37,6 +37,7 @@ const MANAGEMENT_MCP_TOOL_NAMES = [
   'practice_agent',
   'get_practice_run',
   'list_practice_runs',
+  'preview_schedule',
   'show_test_report',
   'explain_agent',
   'check_agent',

@@ -7,6 +7,7 @@ import { parseRuntimePlanV2, type RuntimePlanV2 } from './runtime-plan.ts';
 import { PART_SEPARATOR, slackAgentKind, slackSystemBaseParts, type SlackSystemPart } from './shared-prefix-layout.ts';
 import { resolveAgentPlatformEnv, useRuntimePlanAgent } from './slack-thread.ts';
 import { slackRunListToolNames, useSlackRunCapabilities } from './slack-run-capabilities.ts';
+import { useRoutineResult } from './routine-result.ts';
 import { creationPlanAgentExtension } from './cloudflare-extension.ts';
 import { CHICKPEA_SUBMISSION_DURABILITY } from './submission-durability.ts';
 import { MAX_MEMORY_BLOCK_BYTES } from './turn-input.ts';
@@ -35,6 +36,8 @@ const TestTurnDataSchema = v.strictObject({
     admittedListIds: v.optional(v.pipe(v.array(v.pipe(v.string(), v.regex(/^F[A-Z0-9]{1,64}$/))), v.minLength(1), v.maxLength(16))),
     speakerBotUserId: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(256))),
   })),
+  /** A schedule's preview: its framing, and its scheduled run's end. */
+  routine: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(8_000))),
 });
 
 export type TestTurnInitialData = Omit<v.InferOutput<typeof TestTurnDataSchema>, 'runtimePlan'> & {
@@ -50,7 +53,7 @@ export function parseTestTurnInitialData(value: unknown): TestTurnInitialData {
 
 /** One read-only practice run of an Agent on a question, as the caller, posting nowhere. */
 export function ChickpeaTestTurn({ id }: AgentProps) {
-  const { runtimePlan: plan, memoryBlock, requester, quotesEarlierTurns, slack } = parseTestTurnInitialData(useInitialData());
+  const { runtimePlan: plan, memoryBlock, requester, quotesEarlierTurns, slack, routine } = parseTestTurnInitialData(useInitialData());
   const principal = slack && practicePrincipal(plan, slack, requester, `practice:${id}`);
   const webTurn = useWebTurn(id);
   useInstruction(plan.instructions);
@@ -73,7 +76,8 @@ export function ChickpeaTestTurn({ id }: AgentProps) {
       : {}),
   });
   if (memoryBlock) useInstruction(`${memoryBlock}\n\n${ADVISORY_MEMORY_FINAL_CHECK}`);
-  useInstruction(testTurnFraming(requester, quotesEarlierTurns === true));
+  if (routine) useRoutineResult();
+  useInstruction(routine ?? testTurnFraming(requester, quotesEarlierTurns === true));
   return testTurnSystemBase(slackAgentKind(plan.agentId));
 }
 

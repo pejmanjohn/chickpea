@@ -13,6 +13,7 @@ import {
   ROUTINE_RESULT_DATA_NAME,
   type RoutineExecutionInitialData,
 } from '../agents/routine-execution-data.ts';
+import { RoutineModelResultSchema } from '../agents/routine-result.ts';
 import {
   compileAgentRunPlan,
   resolveAgentRunPlan,
@@ -98,7 +99,6 @@ import {
   normalizeRoutineModelResult,
   prepareRoutinePrompt,
   routineExecutionInstructions,
-  RoutineModelResultSchema,
   type PreparedRoutinePrompt,
 } from './prompt.ts';
 import {

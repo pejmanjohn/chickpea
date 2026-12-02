@@ -87,7 +87,8 @@ import {
 } from '../src/config/model-access.ts';
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import { ANTHROPIC_COMPAT_PROVIDER_ID } from '../src/model-catalog/provider-alias.ts';
-import { prepareRoutinePrompt, RoutineModelResultSchema } from '../src/routines/prompt.ts';
+import { RoutineModelResultSchema } from '../src/agents/routine-result.ts';
+import { prepareRoutinePrompt } from '../src/routines/prompt.ts';
 import { ROUTINE_DAY_POST_INSTRUCTION } from '../src/routines/day-post.ts';
 
 const NOW = Date.UTC(2026, 6, 27, 12);
