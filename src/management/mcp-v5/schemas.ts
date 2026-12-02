@@ -340,12 +340,15 @@ const GRANT_NAMES_ONE_SERVER = 'Send oauthIssuer, or oauthTokenUrl (with oauthAu
 const signInUrlFitsGrant = (fields: Record<string, unknown>) =>
   fields.oauthAuthorizationUrl === undefined || fields.oauthGrant === undefined || fields.oauthGrant === 'authorization_code';
 const SIGN_IN_URL_FITS_GRANT = 'oauthAuthorizationUrl goes with oauthGrant authorization_code: with client_credentials no one signs in.';
-/** Next only: how a custom API sends its key, in place of a header and prefix. */
-const zKeyFormat = z.enum(['basic'])
-  .describe('API: basic for HTTP Basic auth, in place of headerName and headerValuePrefix. Chickpea\'s page asks the person for a username and a password or token and encodes them; a key the service takes as the username goes there, with no password.');
+/** Next only: how a custom API sends its key, in place of a header and prefix; or that an MCP server's URL is its secret. */
+const zKeyFormat = z.enum(['basic', 'server_url'])
+  .describe('API: basic for HTTP Basic auth, in place of headerName and headerValuePrefix. Chickpea\'s page asks the person for a username and a password or token and encodes them; a key the service takes as the username goes there, with no password. MCP: server_url for a server that gives each person a URL holding their secret, such as https://mcp.example.com/s/…/mcp: url is then only its address without the secret part, such as https://mcp.example.com, and Chickpea\'s page asks the person for the whole URL. Never ask for that URL yourself.');
 const KEY_FORMAT_ALONE = 'keyFormat basic sends Authorization with "Basic " itself, so leave out headerName and headerValuePrefix.';
 const keyFormatAlone = (fields: { keyFormat?: unknown; headerName?: unknown; headerValuePrefix?: unknown }) =>
-  fields.keyFormat === undefined || (fields.headerName === undefined && fields.headerValuePrefix === undefined);
+  fields.keyFormat !== 'basic' || (fields.headerName === undefined && fields.headerValuePrefix === undefined);
+const SERVER_URL_ALONE = 'keyFormat server_url sends requests to the URL the person pastes, which holds the secret, so leave out headerName, headerValuePrefix, mcpKeyHeader, mcpKeyPrefix and keyQueryParam.';
+const serverUrlAlone = (fields: Record<string, unknown>) => fields.keyFormat !== 'server_url' ||
+  ['headerName', 'headerValuePrefix', 'mcpKeyHeader', 'mcpKeyPrefix', 'keyQueryParam'].every((field) => fields[field] === undefined);
 /** Next only: the query parameter a custom connection's one key goes in. Checked in code, so the listed schema carries no pattern. */
 const QUERY_PARAMETER = /^[A-Za-z0-9_.-]{1,64}$/;
 const zKeyQueryParam = z.string().min(1).max(64)
@@ -395,7 +398,9 @@ const customHasItsAddress = (custom: CustomFieldsGiven) => custom.kind === 'api'
 const CUSTOM_ADDRESS_MESSAGE = 'An api connection takes hosts; an mcp connection takes url.';
 function customKindFields(custom: CustomFieldsGiven, context: z.RefinementCtx): void {
   const given = custom as Record<string, unknown>;
-  const wrong = (custom.kind === 'api' ? MCP_ONLY_FIELDS : API_ONLY_FIELDS).filter((field) => given[field] !== undefined);
+  // keyFormat server_url is an MCP server's; basic is an API's.
+  const wrong = (custom.kind === 'api' ? MCP_ONLY_FIELDS : API_ONLY_FIELDS).filter((field) => given[field] !== undefined &&
+    !(field === 'keyFormat' && given.keyFormat === 'server_url'));
   if (wrong.length) context.addIssue({ code: 'custom', message: `A custom ${custom.kind === 'api' ? 'API' : 'MCP'} connection has no ${wrong.join(' or ')}.` });
 }
 export const zCustomConnection = z.strictObject({
@@ -417,6 +422,9 @@ export const zCustomConnection = z.strictObject({
   keyParts: zKeyParts.optional(),
 }).refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE).superRefine(customKindFields)
   .refine(keyFormatAlone, KEY_FORMAT_ALONE)
+  .refine((custom) => custom.keyFormat !== 'server_url' || custom.kind === 'mcp', 'keyFormat server_url goes with an mcp connection.')
+  .refine((custom) => custom.keyFormat !== 'server_url' || (custom.auth ?? 'key') === 'key', 'keyFormat server_url goes with auth key.')
+  .refine(serverUrlAlone, SERVER_URL_ALONE)
   .refine(keyQueryParamAlone, KEY_QUERY_PARAM_ALONE)
   .refine((custom) => custom.keyParts === undefined || custom.kind === 'api', 'keyParts goes with an api connection.')
   .refine(keyPartsAlone, KEY_PARTS_ALONE)
@@ -625,7 +633,8 @@ export const updateConnectionInput = z.strictObject({
       .describe('Tools to add, once the person agrees. MCP: added to allowedTools; a tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them. On Meta Ads: read tools from reviewedTools only, limited to its ad accounts; it never removes a tool, and refuses instead. A service Chickpea signs in to: read tools from its availableTools, alone in changes; its other tools and chosen accounts stay.'),
     refreshTools: z.literal(true).optional()
       .describe('MCP: list the server\'s tools again with its saved key or sign-in. allowedTools stays, except on a server Chickpea never listed before, where tools it no longer lists are dropped and warnings name them. On Meta Ads it removes tools Meta no longer lists or whose inputs Chickpea\'s review no longer accepts; tell the person first. A listing that fails changes nothing.'),
-  }).refine(keyFormatAlone, KEY_FORMAT_ALONE).refine(keyQueryParamAlone, KEY_QUERY_PARAM_ALONE)
+  }).refine(keyFormatAlone, KEY_FORMAT_ALONE).refine(serverUrlAlone, SERVER_URL_ALONE).refine(keyQueryParamAlone, KEY_QUERY_PARAM_ALONE)
+    .refine((changes) => changes.keyFormat !== 'server_url' || (changes.mcpAuth ?? 'key') === 'key', 'keyFormat server_url goes with mcpAuth key.')
     .refine((changes) => changes.keyQueryParam === undefined || (changes.mcpAuth ?? 'key') === 'key', 'keyQueryParam goes with mcpAuth key.')
     .refine(keyPartsAlone, KEY_PARTS_ALONE)
     .refine(grantSendsItsToken, GRANT_SENDS_ITS_TOKEN).refine(grantNamesOneServer, GRANT_NAMES_ONE_SERVER)
@@ -847,8 +856,8 @@ export const getAgentOutput = getAgent({
     .describe('MCP: allowed tools marked as reads, by a person or, where no one marked one, by its server\'s readOnlyHint. A test run calls only these.'),
   headerValuePrefix: z.string().optional()
     .describe('With headerName: the text Chickpea sends before the key, such as "Bearer "; "" for none.'),
-  keyFormat: z.enum(['basic']).optional()
-    .describe('API: basic when it sends HTTP Basic auth, so its setup page asks for a username and a password or token.'),
+  keyFormat: z.enum(['basic', 'server_url']).optional()
+    .describe('API: basic when it sends HTTP Basic auth, so its setup page asks for a username and a password or token. MCP: server_url when its URL holds the person\'s secret, which only its setup page takes; url is its address without that part.'),
   keyQueryParam: z.string().optional()
     .describe('The query parameter its key goes in, when the key goes in the URL rather than a header.'),
   keyParts: z.array(z.strictObject({

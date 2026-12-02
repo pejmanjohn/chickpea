@@ -11181,6 +11181,7 @@
           "array": "string"
         },
         "id": "string",
+        "keyFormat?": "\"server_url\"",
         "keyQueryParam?": "string",
         "keySending?": {
           "union": [
