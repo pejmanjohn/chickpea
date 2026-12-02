@@ -137,6 +137,13 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'admin_only',
   'addTools',
   'refreshTools',
+  // U7b-4: a reviewed service's tools on get_agent. `reporting` is a plain word.
+  'reviewedTools',
+  'approvedAccountIds',
+  'accessLevel',
+  'reporting_and_editing',
+  'needs_editing_access',
+  'not_reviewed',
   // P6: a schedule's runs, their report dates, triggers, outcomes and posts. `trigger`, `uncertain`
   // and `link` aren't listed: they are plain words.
   'list_schedule_runs',

@@ -84,12 +84,20 @@ test('a granted tool the binding\'s ceiling leaves out is not callable', () => {
 });
 
 // Defect caught (D2 N7 build note): review mode read from the stored field missed a custom row at a reviewed URL.
-test('review mode, by preset or by URL alone, offers nothing through the plugin, and Meta withholds a granted tool its contract refuses', () => {
-  for (const reviewed of [{ presetId: 'bugsnag' }, { url: 'https://mcp.facebook.com/ads' }]) {
-    const states = toolStatesOf(account({ ...reviewed, discoveredTools: named('ads_get_ad_accounts', 'other'), allowedTools: [] }), bound)!;
-    assert.deepEqual(states.offered, [], JSON.stringify(reviewed));
-    assert.deepEqual(states.unavailable.map(({ reason }) => reason), ['admin_only', 'admin_only']);
-  }
+test('review mode, by preset or by URL alone: the plugin offers only Meta reads its contract admits, Slack offers none', () => {
+  const bugsnag = toolStatesOf(account({ presetId: 'bugsnag', discoveredTools: named('search_errors', 'other'), allowedTools: [] }), bound)!;
+  assert.deepEqual(bugsnag.offered, []);
+  assert.deepEqual(bugsnag.unavailable, [{ name: 'search_errors', reason: 'admin_only' }, { name: 'other', reason: 'admin_only' }]);
+  const listed = { url: 'https://mcp.facebook.com/ads', discoveredTools: [metaDiscoveredTool('ads_get_ad_entities'), ...named('ads_get_ad_accounts', 'other')], allowedTools: [] };
+  const plugin = toolStatesOf(account(listed), bound)!;
+  assert.deepEqual(plugin.offered, ['ads_get_ad_entities']);
+  assert.deepEqual(plugin.unavailable, [
+    { name: 'ads_get_ad_accounts', reason: 'incompatible' },
+    { name: 'other', reason: 'not_reviewed' },
+  ], 'a reviewed name with no schema the contract admits, and a name outside it');
+  const slack = toolStatesOf(account(listed), bound, 'slack')!;
+  assert.deepEqual(slack.offered, []);
+  assert.deepEqual(slack.unavailable[0], { name: 'ads_get_ad_entities', reason: 'admin_only' });
   const meta = toolStatesOf(account({
     url: 'https://mcp.facebook.com/ads', discoveredTools: named('ads_get_ad_accounts'), allowedTools: ['ads_get_ad_accounts'],
     toolsListed: { at: listedAt, total: 1 },
@@ -99,7 +107,7 @@ test('review mode, by preset or by URL alone, offers nothing through the plugin,
 });
 
 // Defect caught: Meta never lists a view, so a granted Budget history read as not listed, though the Agent calls it.
-test('a Meta view is listed wherever Meta lists its source: granted it is callable, ungranted it is chosen in Admin', () => {
+test('a Meta view is listed wherever Meta lists its source: granted it is callable, ungranted the plugin may add it', () => {
   const view = 'chickpea_ads_budget_history';
   const discoveredTools = [metaDiscoveredTool('ads_account_get_activity_logs')];
   const meta = { url: 'https://mcp.facebook.com/ads', discoveredTools, toolsListed: { at: listedAt, total: 1 } };
@@ -107,9 +115,11 @@ test('a Meta view is listed wherever Meta lists its source: granted it is callab
   const granted = toolStatesOf(account({ ...meta, allowedTools: [view], toolPolicies }), bound)!;
   assert.deepEqual(granted.callable, [view]);
   assert.deepEqual(granted.blocked, []);
-  assert.deepEqual(granted.unavailable, [{ name: 'ads_account_get_activity_logs', reason: 'admin_only' }]);
+  assert.deepEqual(granted.offered, ['ads_account_get_activity_logs']);
   const ungranted = toolStatesOf(account({ ...meta, allowedTools: [] }), bound)!;
-  assert.deepEqual(ungranted.unavailable.map(({ name }) => name), ['ads_account_get_activity_logs', view]);
+  assert.deepEqual(ungranted.offered, ['ads_account_get_activity_logs', view]);
+  assert.deepEqual(toolStatesOf(account({ ...meta, allowedTools: [] }), bound, 'slack')!.unavailable.map(({ reason }) => reason),
+    ['admin_only', 'admin_only'], 'Slack chooses no reviewed tool');
   // Without its source, the view is not listed.
   const sourceGone = toolStatesOf(account({ ...meta, discoveredTools: [], toolsListed: { at: listedAt, total: 0 }, allowedTools: [view], toolPolicies }), bound)!;
   assert.deepEqual(sourceGone.blocked, [{ name: view, reason: 'not_listed' }]);

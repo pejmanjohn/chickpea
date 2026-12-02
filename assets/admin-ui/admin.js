@@ -10817,12 +10817,71 @@
     return tool.readOnlyHint === true && tool.name !== 'bugsnag_update_error' && tool.name !== 'bugsnag_set_network_endpoint_groupings';
   }
 
+  // A reviewed connector's picker lists its tools again on request, after saying what a refresh can remove.
+  function customMcpToolRefreshHtml(entry, editor) {
+    if (!editor.metaAds && !editor.bugsnag) return '';
+    var name = entry.account.label || 'this service';
+    var possessive = /s$/.test(name) ? name + "\u2019" : name + "\u2019s";
+    if (!editor.refreshConfirm) {
+      return '<div class="field"><button type="button" class="btn btn-ghost btn-sm" data-action="custom-mcp-tools-refresh"' + (editor.busy ? ' disabled' : '') + '>Refresh tools</button></div>';
+    }
+    return '<div class="action-well"><div class="danger-copy"><span class="hint">This lists ' + esc(possessive) + ' tools again. Tools it no longer lists, or whose inputs Chickpea\u2019s review no longer accepts, are removed from this Agent.</span></div>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-action="custom-mcp-tools-refresh-keep"' + (editor.busy ? ' disabled' : '') + '>Cancel</button>' +
+      '<button type="button" class="btn btn-primary btn-sm" data-action="custom-mcp-tools-refresh-confirm"' + (editor.busy ? ' disabled' : '') + '>' + (editor.busy ? 'Refreshing&hellip;' : 'Refresh tools') + '</button></div>';
+  }
+
   function customMcpToolEditorHtml(entry) {
     var editor = state.customMcpToolEditor;
     if (!editor || editor.accountId !== entry.account.id) return '';
-    return '<div class="skill-form"><h3>Choose access</h3>' + (editor.metaAds ? '<div class="field"><label class="field-label" for="meta-ads-account-ids">Ad account IDs</label><input id="meta-ads-account-ids" class="input mono" data-action="meta-ads-account-ids" value="' + esc(editor.accountIds) + '"><p class="hint">Copy the ad account IDs from Ads Manager, separated by commas. Tools are restricted to these accounts.</p></div>' : '') + (editor.bugsnag ? '<p class="hint">Investigation tools are suggested first; editing tools are optional. Selected tools can access every project available to your BugSnag account. Error severity changes are not supported.</p>' : '') + customMcpToolChoices(editor) +
+    return '<div class="skill-form"><h3>Choose access</h3>' + customMcpToolRefreshHtml(entry, editor) +
+      (editor.notice ? '<div class="callout" role="status"><span>' + esc(editor.notice) + '</span></div>' : '') + (editor.metaAds ? '<div class="field"><label class="field-label" for="meta-ads-account-ids">Ad account IDs</label><input id="meta-ads-account-ids" class="input mono" data-action="meta-ads-account-ids" value="' + esc(editor.accountIds) + '"><p class="hint">Copy the ad account IDs from Ads Manager, separated by commas. Tools are restricted to these accounts.</p></div>' : '') + (editor.bugsnag ? '<p class="hint">Investigation tools are suggested first; editing tools are optional. Selected tools can access every project available to your BugSnag account. Error severity changes are not supported.</p>' : '') + customMcpToolChoices(editor) +
       (editor.error ? '<div class="err" role="alert">' + esc(editor.error) + '</div>' : '') +
       '<div class="skill-form-actions"><button class="btn btn-ghost btn-sm" data-action="custom-mcp-tools-cancel"' + (editor.busy ? ' disabled' : '') + '>Cancel</button><button class="btn btn-primary btn-sm" data-action="custom-mcp-tools-save"' + (editor.busy ? ' disabled' : '') + '>Save tool access</button></div></div>';
+  }
+
+  function refreshCustomMcpTools() {
+    var editor = state.customMcpToolEditor;
+    var agentId = state.agentConnections.agentId;
+    var workspaceId = state.agentConnections.workspaceId;
+    if (!editor || editor.busy) return;
+    // The person's unsaved choices survive the reload: what they checked or unchecked, and the accounts they typed.
+    var before = (state.agentConnections.attached || []).find(function (entry) { return entry.account.id === editor.accountId; });
+    var granted = before && before.account.policy.allowedTools || [];
+    var checked = editor.selectedTools.filter(function (name) { return granted.indexOf(name) < 0; });
+    var unchecked = granted.filter(function (name) { return editor.selectedTools.indexOf(name) < 0; });
+    var typedAccounts = editor.accountIds;
+    editor.busy = true;
+    editor.error = '';
+    invalidateAgentConnections(agentId, workspaceId);
+    render();
+    postJson('/admin/api/agents/' + encodeURIComponent(agentId) + '/connections/' + encodeURIComponent(editor.accountId) + '/mcp/refresh', 'POST', {
+      expectedRevision: editor.revision
+    }).then(function (body) {
+      if (state.customMcpToolEditor !== editor || state.agentConnections.agentId !== agentId ||
+          state.agentConnections.workspaceId !== workspaceId) return;
+      var notice = body && body.notice || '';
+      invalidateAgentConnections(agentId, workspaceId);
+      return loadAgentConnections(agentId).then(function () {
+        if (state.customMcpToolEditor !== editor) return;
+        openCustomMcpTools(editor.accountId);
+        var reopened = state.customMcpToolEditor;
+        if (reopened) {
+          var selectable = customMcpSelectableTools(reopened).map(function (tool) { return tool.name; });
+          reopened.selectedTools = reopened.selectedTools.filter(function (name) { return unchecked.indexOf(name) < 0; })
+            .concat(checked.filter(function (name) { return selectable.indexOf(name) >= 0 && reopened.selectedTools.indexOf(name) < 0; }));
+          reopened.accountIds = typedAccounts;
+          reopened.notice = notice || 'Listed its tools again.';
+        }
+        render();
+      });
+    }).catch(function (error) {
+      if (state.customMcpToolEditor !== editor || state.agentConnections.agentId !== agentId ||
+          state.agentConnections.workspaceId !== workspaceId) return;
+      editor.busy = false;
+      editor.refreshConfirm = false;
+      editor.error = error.serverMessage || error.message || 'Could not refresh tools.';
+      render();
+    });
   }
 
   function saveCustomMcpTools() {
@@ -18466,6 +18525,17 @@
     if (action === "custom-mcp-tools-open") openCustomMcpTools(target.getAttribute("data-connection-id"));
     if (action === "custom-mcp-tools-save") saveCustomMcpTools();
     if (action === "custom-mcp-tools-cancel") { state.customMcpToolEditor = null; render(); }
+    if (action === "custom-mcp-tools-refresh" && state.customMcpToolEditor && !state.customMcpToolEditor.busy) {
+      state.customMcpToolEditor.refreshConfirm = true;
+      render();
+      focusAction("custom-mcp-tools-refresh-keep");
+    }
+    if (action === "custom-mcp-tools-refresh-keep" && state.customMcpToolEditor && !state.customMcpToolEditor.busy) {
+      state.customMcpToolEditor.refreshConfirm = false;
+      render();
+      focusAction("custom-mcp-tools-refresh");
+    }
+    if (action === "custom-mcp-tools-refresh-confirm") refreshCustomMcpTools();
     if (action === "connection-account-key-open" || action === "connection-account-key-replace") {
       var keyEntry = (state.agentConnections.attached || []).find(function (entry) { return entry.account.id === target.getAttribute("data-connection-id"); });
       if (keyEntry) {

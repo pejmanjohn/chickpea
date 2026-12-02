@@ -10,6 +10,7 @@ import { MAX_UPLOAD_FILES } from '../../config/skill-upload.ts';
 import type { ConnectionReasonCode } from '../../connections/connection-reason.ts';
 import type { DigestMethod } from '../../connections/openapi-digest.ts';
 import { TOOL_STATE_NEXT_STEP } from '../../connections/tool-states.ts';
+import { REVIEWED_NEXT_STEP } from '../reviewed-tools.ts';
 import { DEFAULT_AGENT_AVATAR_NAMES } from '../../slack/agent-presence/default-avatar-pool.ts';
 import { MCP_ERROR_CODES } from './conventions.ts';
 
@@ -518,9 +519,9 @@ export const updateConnectionInput = z.strictObject({
       .describe('MCP: key for a key in a header, sign_in for an OAuth sign-in, none for an open server. A change to sign_in or none deletes a saved key.'),
     keyFormat: zKeyFormat.optional(),
     addTools: z.array(zText(120)).min(1).max(20).optional()
-      .describe('MCP: tools to add to allowedTools, once the person agrees. A tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them.'),
+      .describe('MCP: tools to add to allowedTools, once the person agrees. A tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them. On Meta Ads: read tools from reviewedTools only, limited to its ad accounts; it never removes a tool, and refuses instead.'),
     refreshTools: z.literal(true).optional()
-      .describe('MCP: list the server\'s tools again with its saved key or sign-in. allowedTools stays, except on a server Chickpea never listed before, where tools it no longer lists are dropped and warnings name them. A listing that fails changes nothing.'),
+      .describe('MCP: list the server\'s tools again with its saved key or sign-in. allowedTools stays, except on a server Chickpea never listed before, where tools it no longer lists are dropped and warnings name them. On Meta Ads it removes tools Meta no longer lists or whose inputs Chickpea\'s review no longer accepts; tell the person first. A listing that fails changes nothing.'),
   }).refine(keyFormatAlone, KEY_FORMAT_ALONE),
   checkPath: zCheckPath.optional()
     .describe('API only: a read endpoint to check the key against, such as /v1/me; never the bare prefix. A saved key is checked there now, and a key that works is in use at once.'),
@@ -637,6 +638,27 @@ const zToolStates = {
     .describe(`MCP, once ready: tools the server lists that update_connection can't add. outside_ceiling: ${TOOL_STATE_NEXT_STEP.outside_ceiling} admin_only: ${TOOL_STATE_NEXT_STEP.admin_only}`),
 };
 
+/** Next only: a reviewed service's tools, as Chickpea's review lets update_connection change them (management/reviewed-tools.ts). */
+const zReviewedTools = z.strictObject({
+  allowedTools: z.array(z.string())
+    .describe('The tools the Agent may use. Once the service is ready, the Agent calls each one not in blockedTools.'),
+  availableTools: z.array(z.strictObject({ name: z.string(), title: z.string().optional() })).optional()
+    .describe(`Read tools the service lists that the Agent doesn't use. ${REVIEWED_NEXT_STEP.offered}`),
+  blockedTools: z.array(z.strictObject({ name: z.string(), reason: z.enum(['not_listed', 'incompatible']) })).optional()
+    .describe(`Allowed tools the Agent can't call now. not_listed: the service's last listing left it out. ${REVIEWED_NEXT_STEP.not_listed} incompatible: ${TOOL_STATE_NEXT_STEP.incompatible}`),
+  unavailableTools: z.array(z.strictObject({
+    name: z.string(),
+    reason: z.enum(['admin_only', 'needs_editing_access', 'incompatible', 'not_reviewed', 'outside_ceiling']),
+  })).optional()
+    .describe(`Tools the service lists that update_connection can't add. admin_only: ${TOOL_STATE_NEXT_STEP.admin_only} needs_editing_access: ${TOOL_STATE_NEXT_STEP.needs_editing_access} incompatible: ${TOOL_STATE_NEXT_STEP.incompatible} not_reviewed: ${TOOL_STATE_NEXT_STEP.not_reviewed} outside_ceiling: ${TOOL_STATE_NEXT_STEP.outside_ceiling}`),
+  approvedAccountIds: z.array(z.string()).optional()
+    .describe('Meta Ads: the ad accounts its allowed tools are limited to. A tool addTools adds is limited to the same ones.'),
+  accessLevel: z.enum(['reporting', 'reporting_and_editing']).optional()
+    .describe('Meta Ads: what its sign-in may do. Tools that change ads need reporting_and_editing and are chosen in Admin.'),
+  nextStep: z.string().optional()
+    .describe('When Chickpea hasn\'t listed its tools in the last day: what to do before relying on availableTools.'),
+});
+
 /** Next only: what Chickpea recorded about one of get_agent's connections. */
 const zConnectionHealth = z.strictObject({
   reason: zConnectionReason.optional()
@@ -734,6 +756,8 @@ export const getAgentOutput = getAgent({
 }, { ...zCatalogTools, serverReadTools: zServerReadTools, ...zToolStates }, {
   connectionHealth: zConnectionHealth.optional()
     .describe('What Chickpea recorded about it: why it is off or its saved key is not in use, since when, the schedules that wait on it, its MCP tool listing, and its fix. Absent when there is nothing to say.'),
+  reviewedTools: zReviewedTools.optional()
+    .describe('A service whose tools Chickpea\'s review chooses, such as Meta Ads: which tools the Agent may use and can call, and why it can\'t call or add the others. Its tools are not in custom.'),
 });
 /** As the frozen surface lists it. */
 export const getAgentOutputFrozen = getAgent(zAgentConnectionCustom, zCatalogTools, {});
