@@ -638,7 +638,7 @@ const zToolStates = {
     .describe(`MCP, once ready: tools the server lists that update_connection can't add. outside_ceiling: ${TOOL_STATE_NEXT_STEP.outside_ceiling} admin_only: ${TOOL_STATE_NEXT_STEP.admin_only}`),
 };
 
-/** Next only: a reviewed service's tools, as Chickpea's review lets update_connection change them (connections/tool-states.ts). */
+/** Next only: a reviewed service's tools, as Chickpea's review lets update_connection change them (management/reviewed-tools.ts). */
 const zReviewedTools = z.strictObject({
   allowedTools: z.array(z.string())
     .describe('The tools the Agent may use. Once the service is ready, the Agent calls each one not in blockedTools.'),
