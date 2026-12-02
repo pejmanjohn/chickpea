@@ -386,9 +386,11 @@ test('a preview still going returns its key, and the same key reads it once done
   assert.deepEqual([first.status, first.verdict], ['running', undefined]);
   assert.match(first.nextStep, /Call preview_schedule again with the same scheduleId and idempotencyKey/);
   h.settles({ outcome: 'succeeded', message: POST, changeKey: 'spend-200' });
+  const read = h.slack.calls.length;
   const done = await h.preview(routine.id, first.idempotencyKey);
   assert.deepEqual([done.status, done.runToken, done.verdict], ['done', first.runToken, 'would_post']);
   assert.equal(h.instances.dispatched.length, 1, 'one run');
+  assert.equal(h.slack.calls.length, read, 'a poll reads its preview, not Slack again');
 });
 
 // Defect caught: a connection's write tool mounted in a preview, or a connection the schedule doesn't use let in.
