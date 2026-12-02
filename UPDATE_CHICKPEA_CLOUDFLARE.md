@@ -60,6 +60,14 @@ service settings. Preserve resource identities while keeping the new release's
 migrations, compatibility flags, and asset configuration. Do not copy old
 application-version metadata over the new build identity or edit generated files.
 
+Keep the release's `observability` settings when you restore the live ones,
+and add any the installation sets that the release does not, such as a log
+sampling rate. A release whose `wrangler.jsonc` sets
+`"redact_query_string": true` keeps query strings, such as the one-time code
+in a sign-in's return address, out of the Worker's logs and traces. Keep that
+line even when the live Worker does not have it yet: `npm run deploy` refuses
+a config without it, and the deploy turns it on for the live Worker.
+
 Read any required migration steps. A missing `supportedOrigins` entry or a
 changed source-file digest alone is not an incompatibility. Stop for a concrete
 problem such as an unresolved target mismatch or a migration that would lose

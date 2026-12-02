@@ -270,6 +270,13 @@ Consult current [Workers Logs](https://developers.cloudflare.com/workers/observa
 and [Traces](https://developers.cloudflare.com/workers/observability/traces/)
 documentation rather than assuming a fixed allowance or temporary access state.
 
+The Worker sets `observability.redact_query_string: true` in `wrangler.jsonc`,
+and `npm run deploy` and `verify:cf-smoke` refuse a config without it.
+Cloudflare then removes the query string from request URLs in Workers Logs and
+traces, because a URL can carry a one-time value, such as a sign-in's `code`,
+or a key some APIs take as a query parameter. Search and filter on the path,
+never on a query value; an empty search for a query value proves nothing.
+
 Classify behavior as product, verifier, environment, or unknown separately from
 telemetry gaps. Before adding diagnostics, state exactly what retained evidence
 cannot establish. Start with existing structured errors and logging facilities;
