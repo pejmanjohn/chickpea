@@ -2052,6 +2052,532 @@ test('Google Ads reports refuse invalid campaign IDs and campaign-only fields be
   assert.deepEqual(queries, []);
 });
 
+// Google's change_event rules: a change_date_time filter starting inside the last 30 days, a LIMIT of
+// at most 10,000, oldest first under ORDER BY ASC, and a date-only bound meaning that day's midnight
+// in the account's time zone. The fake measures 30 days from that midnight in UTC+14, the zone that
+// crosses the line first.
+const CHANGES_NOW = Date.parse('2026-12-01T12:00:00Z');
+const CHANGE_QUERY = /^SELECT change_event\.resource_name, change_event\.change_date_time, change_event\.change_resource_type, change_event\.change_resource_name, change_event\.resource_change_operation, change_event\.changed_fields, change_event\.old_resource, change_event\.new_resource, change_event\.user_email, change_event\.client_type, change_event\.campaign, campaign\.id, campaign\.name, campaign\.status, customer\.time_zone, customer\.currency_code FROM change_event WHERE change_event\.change_resource_type IN \('CAMPAIGN_BUDGET', 'CAMPAIGN'\) AND change_event\.change_date_time >= '([^']+)' AND change_event\.change_date_time < '([^']+)' ORDER BY change_event\.change_date_time ASC LIMIT (\d+)$/;
+
+function changeQuery(from: string, before: string, limit: number): string {
+  return 'SELECT change_event.resource_name, change_event.change_date_time, change_event.change_resource_type, change_event.change_resource_name, change_event.resource_change_operation, change_event.changed_fields, change_event.old_resource, change_event.new_resource, change_event.user_email, change_event.client_type, change_event.campaign, campaign.id, campaign.name, campaign.status, customer.time_zone, customer.currency_code FROM change_event ' +
+    `WHERE change_event.change_resource_type IN ('CAMPAIGN_BUDGET', 'CAMPAIGN') AND change_event.change_date_time >= '${from}' AND change_event.change_date_time < '${before}' ` +
+    `ORDER BY change_event.change_date_time ASC LIMIT ${limit}`;
+}
+
+function googleAdsChangeProvider(
+  history: Array<Record<string, unknown>>,
+  answer: (rows: Array<Record<string, unknown>>) => Record<string, unknown> = (rows) => ({ results: rows }),
+) {
+  const queries: string[] = [];
+  const tooOld = (from: string) =>
+    Date.parse(`${from.slice(0, 10)}T00:00:00Z`) - 14 * 3_600_000 < Date.now() - 30 * 86_400_000;
+  const time = (row: Record<string, unknown>) => {
+    const event = (row.changeEvent ?? row.change_event) as Record<string, unknown>;
+    return String(event.changeDateTime ?? event.change_date_time);
+  };
+  const provider = new ComposioManagedConnectionProvider({
+    apiKey: 'test-key',
+    createClient: async () => ({
+      sessions: { async create() { throw new Error('session execution must not be used'); } },
+      tools: {
+        async execute(tool, input) {
+          const window = CHANGE_QUERY.exec(String(input.arguments.query));
+          if (tool !== 'GOOGLEADS_SEARCH_STREAM_GAQL' || input.arguments.customer_id !== '1234567890' ||
+              !window || tooOld(window[1]!) || Number(window[3]) > 10_000) {
+            throw new Error('Synthetic Google Ads refuses this call');
+          }
+          queries.push(String(input.arguments.query));
+          const [, from, before, limit] = window;
+          return { data: answer(history
+            .filter((row) => time(row) >= from! && time(row) < before!)
+            .slice(0, Number(limit))) };
+        },
+      },
+    }),
+  });
+  const policy: ConnectionAccountManagedPolicy = {
+    ...POLICY,
+    toolkit: 'googleads',
+    accountRef: 'ca_google_ads',
+    allowedCapabilities: ['ads.budgets.changes'],
+    resourceConstraints: {
+      customerIds: [{
+        handle: 'customer_synthetic',
+        providerRef: '1234567890',
+        label: 'Synthetic Ads · 1234567890 · USD · ENABLED',
+        currencyCode: 'USD',
+      }],
+    },
+  };
+  const read = async (arguments_: Record<string, unknown>) => (await provider.execute({
+    policy,
+    capability: 'ads.budgets.changes',
+    arguments: { customerHandle: 'customer_synthetic', ...arguments_ },
+  })).data as {
+    customerTimeZone: string | null;
+    currencyCode: string | null;
+    events: Array<Record<string, unknown>>;
+    coverage: Record<string, unknown> & { complete: boolean; next: string | null };
+  };
+  return { queries, read };
+}
+
+function changeRow(input: {
+  id: string;
+  time: string;
+  budgetId?: string;
+  campaignId?: string;
+  operation?: string;
+  changedFields: string;
+  oldResource?: Record<string, unknown>;
+  newResource?: Record<string, unknown>;
+  userEmail?: string;
+  clientType?: string;
+  campaign?: Record<string, unknown>;
+}): Record<string, unknown> {
+  const changed = input.budgetId
+    ? { changeResourceType: 'CAMPAIGN_BUDGET', changeResourceName: `customers/1234567890/campaignBudgets/${input.budgetId}` }
+    : {
+        changeResourceType: 'CAMPAIGN',
+        changeResourceName: `customers/1234567890/campaigns/${input.campaignId}`,
+        campaign: `customers/1234567890/campaigns/${input.campaignId}`,
+      };
+  return {
+    changeEvent: {
+      resourceName: `customers/1234567890/changeEvents/${input.id}`,
+      changeDateTime: input.time,
+      ...changed,
+      resourceChangeOperation: input.operation ?? 'UPDATE',
+      changedFields: input.changedFields,
+      ...(input.oldResource ? { oldResource: input.oldResource } : {}),
+      ...(input.newResource ? { newResource: input.newResource } : {}),
+      ...(input.userEmail ? { userEmail: input.userEmail } : {}),
+      ...(input.clientType ? { clientType: input.clientType } : {}),
+    },
+    ...(input.campaign ? { campaign: input.campaign } : {}),
+    customer: { resourceName: 'customers/1234567890', timeZone: 'America/Los_Angeles', currencyCode: 'USD' },
+  };
+}
+
+const amount = (amountMicros: string) => ({ campaignBudget: { amountMicros } });
+
+const CHANGE_HISTORY = [
+  changeRow({
+    id: '1763658900000001~0~0', time: '2026-11-20 09:15:00.000001', budgetId: '999', operation: 'CREATE',
+    changedFields: 'amountMicros,explicitlyShared,name,period',
+    newResource: { campaignBudget: { amountMicros: '3000000', explicitlyShared: true, name: 'Synthetic shared budget', period: 'DAILY' } },
+    userEmail: 'someone@example.com', clientType: 'GOOGLE_ADS_WEB_CLIENT',
+  }),
+  changeRow({
+    id: '1763658900000001~0~1', time: '2026-11-20 09:15:00.000001', budgetId: '111', changedFields: 'amountMicros',
+    oldResource: amount('5000000'), newResource: amount('7500000'),
+    userEmail: 'someone@example.com', clientType: 'GOOGLE_ADS_WEB_CLIENT',
+  }),
+  changeRow({
+    id: '1763685612500000~0~0', time: '2026-11-20 16:40:12.5', budgetId: '111', changedFields: 'amountMicros',
+    oldResource: amount('7500000'), newResource: amount('5000000'), clientType: 'GOOGLE_ADS_API',
+  }),
+  changeRow({
+    id: '1764000000000000~0~0', time: '2026-11-24 08:00:00', budgetId: '444', changedFields: 'amountMicros',
+    oldResource: amount('9000000'), newResource: amount('8000000'),
+    userEmail: 'editor@example.com', clientType: 'GOOGLE_ADS_EDITOR',
+  }),
+  changeRow({
+    id: '1764019800000000~0~0', time: '2026-11-24 13:30:00', budgetId: '444', changedFields: 'amountMicros',
+    oldResource: amount('8000000'), newResource: amount('6000000'),
+  }),
+  changeRow({
+    id: '1764151503250000~0~0', time: '2026-11-26 10:05:03.25', campaignId: '222', changedFields: 'campaignBudget',
+    oldResource: { campaign: { campaignBudget: 'customers/1234567890/campaignBudgets/111' } },
+    newResource: { campaign: { campaignBudget: 'customers/1234567890/campaignBudgets/333' } },
+    clientType: 'GOOGLE_ADS_API',
+    campaign: { resourceName: 'customers/1234567890/campaigns/222', id: '222', name: 'Synthetic Search A', status: 'PAUSED' },
+  }),
+  changeRow({
+    id: '1764241200000000~0~0', time: '2026-11-27 11:00:00', campaignId: '555', changedFields: 'name',
+    oldResource: { campaign: { name: 'Synthetic Search B' } }, newResource: { campaign: { name: 'Synthetic Search B2' } },
+    userEmail: 'someone@example.com', clientType: 'GOOGLE_ADS_WEB_CLIENT',
+    campaign: { resourceName: 'customers/1234567890/campaigns/555', id: '555', name: 'Synthetic Search B2', status: 'ENABLED' },
+  }),
+];
+
+const CHANGE_EVENTS = [{
+  eventId: '1763658900000001~0~0', time: '2026-11-20 09:15:00.000001', kind: 'budget_amount', operation: 'CREATE',
+  budget: { id: '999', newAmountMicros: '3000000', period: 'DAILY', explicitlyShared: true },
+  campaign: null, changedFields: ['amount_micros', 'explicitly_shared', 'name', 'period'],
+  actor: { email: 'someone@example.com', client: 'GOOGLE_ADS_WEB_CLIENT' },
+}, {
+  eventId: '1763658900000001~0~1', time: '2026-11-20 09:15:00.000001', kind: 'budget_amount', operation: 'UPDATE',
+  budget: { id: '111', oldAmountMicros: '5000000', newAmountMicros: '7500000' },
+  campaign: null, changedFields: ['amount_micros'],
+  actor: { email: 'someone@example.com', client: 'GOOGLE_ADS_WEB_CLIENT' },
+}, {
+  eventId: '1763685612500000~0~0', time: '2026-11-20 16:40:12.5', kind: 'budget_amount', operation: 'UPDATE',
+  budget: { id: '111', oldAmountMicros: '7500000', newAmountMicros: '5000000' },
+  campaign: null, changedFields: ['amount_micros'], actor: { client: 'GOOGLE_ADS_API' },
+}, {
+  eventId: '1764000000000000~0~0', time: '2026-11-24 08:00:00', kind: 'budget_amount', operation: 'UPDATE',
+  budget: { id: '444', oldAmountMicros: '9000000', newAmountMicros: '8000000' },
+  campaign: null, changedFields: ['amount_micros'],
+  actor: { email: 'editor@example.com', client: 'GOOGLE_ADS_EDITOR' },
+}, {
+  eventId: '1764019800000000~0~0', time: '2026-11-24 13:30:00', kind: 'budget_amount', operation: 'UPDATE',
+  budget: { id: '444', oldAmountMicros: '8000000', newAmountMicros: '6000000' },
+  campaign: null, changedFields: ['amount_micros'],
+}, {
+  eventId: '1764151503250000~0~0', time: '2026-11-26 10:05:03.25', kind: 'budget_reassignment', operation: 'UPDATE',
+  budget: null,
+  campaign: { id: '222', name: 'Synthetic Search A', status: 'PAUSED', oldBudgetId: '111', newBudgetId: '333' },
+  changedFields: ['campaign_budget'], actor: { client: 'GOOGLE_ADS_API' },
+}];
+
+test('Google Ads budget changes read amount edits and reassignments oldest first, past a continuation boundary', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
+  const { queries, read } = googleAdsChangeProvider(CHANGE_HISTORY);
+  const window = { startDate: '2026-11-20', endDate: '2026-11-30' };
+
+  const first = await read({ ...window, limit: 1 });
+  assert.deepEqual(first, {
+    customerTimeZone: 'America/Los_Angeles',
+    currencyCode: 'USD',
+    events: [CHANGE_EVENTS[0]],
+    coverage: {
+      complete: false, window, examined: 1, leftOut: 0, unreadable: 0, lookbackLimited: false,
+      recentMinutesMayBeMissing: false, next: 'v1|2026-11-20 09:15:00.000001|1763658900000001~0~0', stalledAt: null,
+    },
+  });
+
+  // The next page starts at that same instant: Google answers its first change again, and the report drops it.
+  const second = await read({ ...window, after: first.coverage.next });
+  assert.deepEqual(second, {
+    customerTimeZone: 'America/Los_Angeles',
+    currencyCode: 'USD',
+    events: CHANGE_EVENTS.slice(1),
+    coverage: {
+      complete: true, window, examined: 6, leftOut: 1, unreadable: 0, lookbackLimited: false,
+      recentMinutesMayBeMissing: false, next: null, stalledAt: null,
+    },
+  });
+  assert.deepEqual(queries, [
+    "SELECT change_event.resource_name, change_event.change_date_time, change_event.change_resource_type, change_event.change_resource_name, change_event.resource_change_operation, change_event.changed_fields, change_event.old_resource, change_event.new_resource, change_event.user_email, change_event.client_type, change_event.campaign, campaign.id, campaign.name, campaign.status, customer.time_zone, customer.currency_code FROM change_event WHERE change_event.change_resource_type IN ('CAMPAIGN_BUDGET', 'CAMPAIGN') AND change_event.change_date_time >= '2026-11-20' AND change_event.change_date_time < '2026-12-01' ORDER BY change_event.change_date_time ASC LIMIT 1",
+    changeQuery('2026-11-20 09:15:00.000001', '2026-12-01', 200),
+  ]);
+});
+
+test('Google Ads budget changes move an old start up to 28 days back and say the window is incomplete', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
+  const snake = (value: unknown): unknown => Array.isArray(value)
+    ? value.map(snake)
+    : value && typeof value === 'object'
+      ? Object.fromEntries(Object.entries(value).map(([key, entry]) => [
+          key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`), snake(entry),
+        ]))
+      : value;
+  // The same history in snake_case, streamed as a list of batches.
+  const { queries, read } = googleAdsChangeProvider(
+    CHANGE_HISTORY.map((row) => snake(row) as Record<string, unknown>),
+    (rows) => ({ data: [{ results: rows.slice(0, 3) }, { results: rows.slice(3) }] }),
+  );
+
+  const result = await read({ startDate: '2026-10-01', endDate: '2026-12-01' });
+
+  assert.deepEqual(queries, [changeQuery('2026-11-03', '2026-12-02', 200)]);
+  assert.deepEqual(result, {
+    customerTimeZone: 'America/Los_Angeles',
+    currencyCode: 'USD',
+    events: CHANGE_EVENTS,
+    coverage: {
+      complete: false, window: { startDate: '2026-11-03', endDate: '2026-12-01' },
+      examined: 7, leftOut: 1, unreadable: 0, lookbackLimited: true, recentMinutesMayBeMissing: true, next: null, stalledAt: null,
+    },
+  });
+});
+
+test('Google Ads budget changes keep a moved-up start inside 30 days for every time zone at any hour', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
+  const { queries, read } = googleAdsChangeProvider(CHANGE_HISTORY);
+  for (const now of ['2026-12-01T00:00:00.000Z', '2026-12-01T23:59:59.999Z']) {
+    t.mock.timers.setTime(Date.parse(now));
+    const old = await read({ startDate: '2026-10-01', endDate: '2026-11-30' });
+    assert.deepEqual([old.coverage.window, old.coverage.lookbackLimited], [
+      { startDate: '2026-11-03', endDate: '2026-11-30' }, true,
+    ], now);
+    // A start 28 days back is read as asked.
+    const within = await read({ startDate: '2026-11-03', endDate: '2026-11-30' });
+    assert.deepEqual([within.coverage.lookbackLimited, within.coverage.complete], [false, true], now);
+  }
+  assert.equal(queries.length, 4);
+  assert.ok(queries.every((query) => query.includes("change_date_time >= '2026-11-03'")));
+});
+
+test('Google Ads budget changes page through the whole window, each full page incomplete with a cursor the next call accepts', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
+  const { queries, read } = googleAdsChangeProvider(CHANGE_HISTORY);
+  const window = { startDate: '2026-11-20', endDate: '2026-11-30' };
+  const pages: Array<Awaited<ReturnType<typeof read>>> = [];
+  let after: string | undefined;
+  do {
+    pages.push(await read({ ...window, limit: 3, ...(after ? { after } : {}) }));
+    after = pages.at(-1)!.coverage.next ?? undefined;
+  } while (after && pages.length < 10);
+
+  assert.deepEqual(pages.map(({ coverage }) => [coverage.complete, coverage.next]), [
+    [false, 'v1|2026-11-20 16:40:12.5|1763685612500000~0~0'],
+    [false, 'v1|2026-11-24 13:30:00|1764019800000000~0~0'],
+    [false, 'v1|2026-11-27 11:00:00|1764241200000000~0~0'],
+    [true, null],
+  ]);
+  assert.deepEqual(pages.flatMap(({ events }) => events), CHANGE_EVENTS);
+  assert.equal(pages.reduce((sum, { coverage }) => sum + Number(coverage.leftOut), 0), 1);
+  assert.deepEqual(queries.slice(1), [
+    changeQuery('2026-11-20 16:40:12.5', '2026-12-01', 3),
+    changeQuery('2026-11-24 13:30:00', '2026-12-01', 3),
+    changeQuery('2026-11-27 11:00:00', '2026-12-01', 3),
+  ]);
+});
+
+test('Google Ads budget changes never carry more than 50 changes of one instant in a cursor', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
+  const bulk = Array.from({ length: 120 }, (_, index) => changeRow({
+    id: `1764151503000000~0~${index}`, time: '2026-11-26 10:05:03', budgetId: String(5000 + index),
+    changedFields: 'amountMicros', oldResource: amount('1000000'), newResource: amount('2000000'),
+    clientType: 'GOOGLE_ADS_API',
+  }));
+  const { read } = googleAdsChangeProvider([CHANGE_HISTORY[3]!, ...bulk]);
+  const window = { startDate: '2026-11-20', endDate: '2026-11-30' };
+
+  // The page ends before the bulk edit rather than carry 99 of its IDs.
+  const first = await read({ ...window, limit: 100 });
+  assert.deepEqual(first.events.map(({ eventId }) => eventId), ['1764000000000000~0~0']);
+  assert.deepEqual(first.coverage, {
+    complete: false, window, examined: 1, leftOut: 0, unreadable: 0, lookbackLimited: false,
+    recentMinutesMayBeMissing: false, next: 'v1|2026-11-26 10:05:03|', stalledAt: null,
+  });
+
+  // A full page inside one instant has no cursor that could move past it, and says where it stopped.
+  const second = await read({ ...window, limit: 100, after: first.coverage.next });
+  assert.equal(second.events.length, 100);
+  assert.deepEqual([second.coverage.complete, second.coverage.next, second.coverage.stalledAt],
+    [false, null, '2026-11-26 10:05:03']);
+
+  // A limit larger than the instant's changes reads past it.
+  const past = await read({ ...window, limit: 500, after: first.coverage.next });
+  assert.deepEqual([past.events.length, past.coverage.complete, past.coverage.stalledAt], [120, true, null]);
+
+  // Nor does a page that only repeats the changes its cursor already named.
+  const small = googleAdsChangeProvider(bulk);
+  const page = await small.read({ ...window, limit: 2 });
+  assert.equal(page.coverage.next, 'v1|2026-11-26 10:05:03|1764151503000000~0~0,1764151503000000~0~1');
+  const repeated = await small.read({ ...window, limit: 2, after: page.coverage.next });
+  assert.deepEqual([repeated.events, repeated.coverage.complete, repeated.coverage.next, repeated.coverage.stalledAt],
+    [[], false, null, '2026-11-26 10:05:03']);
+});
+
+const QUIET_STREAM_ELEMENT = {
+  fieldMask: 'changeEvent.resourceName,changeEvent.changeDateTime,customer.timeZone',
+  requestId: 'synthetic-request',
+  queryResourceConsumption: '1234',
+};
+
+test('Google Ads budget changes fail an answer that holds no change they can read, and read an empty list or bare query details as no changes', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
+  const window = { startDate: '2026-11-20', endDate: '2026-11-30' };
+  const flattened = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).flatMap(([group, fields]) =>
+    Object.entries(fields as Record<string, unknown>).map(([field, value]) => [`${group}.${field}`, value])));
+  const unreadable: Array<[string, (rows: Array<Record<string, unknown>>) => Record<string, unknown>]> = [
+    ['flattened keys', (rows) => ({ results: rows.map(flattened) })],
+    ['a text-only answer', () => ({ text: 'Synthetic summary: seven budget changes.' })],
+    ['a truncation notice', () => ({ message: 'Output truncated', truncated: true })],
+    ['an empty answer that names no result list', () => ({})],
+    ['an empty list under another name', () => ({ items: [] })],
+    ['query details beside rows under another name', (rows) => ({ data: [{ ...QUIET_STREAM_ELEMENT, rows: rows.map(flattened) }] })],
+    ['query details beside a truncation notice', () => ({ data: [{ ...QUIET_STREAM_ELEMENT, message: 'Output truncated' }] })],
+    ['query details beside a list of rows it cannot read', (rows) => ({ data: [QUIET_STREAM_ELEMENT, { results: rows.map(flattened) }] })],
+    ['a field mask in another form', () => ({ fieldMask: { paths: ['change_event.resource_name'] }, requestId: 'synthetic-request' })],
+    ['a request ID with no field mask', () => ({ requestId: 'synthetic-request' })],
+  ];
+  for (const [label, answer] of unreadable) {
+    const { queries, read } = googleAdsChangeProvider(CHANGE_HISTORY, answer);
+    await assert.rejects(read(window), (error: unknown) => error instanceof ManagedProviderRequestError &&
+      error.code === 'validation_failed' &&
+      error.message === 'Google Ads answered in a form the change report cannot read, so no change in this window was read',
+    label);
+    assert.equal(queries.length, 1, label);
+  }
+
+  const empty: Array<(rows: Array<Record<string, unknown>>) => Record<string, unknown>> = [
+    (rows) => ({ results: rows }),
+    (rows) => ({ data: [{ results: rows }, { results: [] }] }),
+    // searchStream answers a query that matched nothing with its query details and no `results` field.
+    () => ({ data: [QUIET_STREAM_ELEMENT] }),
+    () => QUIET_STREAM_ELEMENT,
+    () => ({ data: [{ field_mask: 'change_event.resource_name', request_id: 'synthetic-request', query_resource_consumption: 1234 }] }),
+    () => ({ data: [{ ...QUIET_STREAM_ELEMENT, results: [] }, QUIET_STREAM_ELEMENT] }),
+  ];
+  for (const answer of empty) {
+    const quiet = await googleAdsChangeProvider([], answer).read(window);
+    assert.deepEqual([quiet.events, quiet.coverage.complete, quiet.coverage.examined, quiet.coverage.leftOut],
+      [[], true, 0, 0]);
+  }
+});
+
+test('Google Ads budget changes count a change they cannot read and never call the window complete', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
+  const unreadable = [
+    { ...CHANGE_HISTORY[1]!, changeEvent: { ...(CHANGE_HISTORY[1]!.changeEvent as object), resourceName: 'customers/1234567890/changeEvents/unknown' } },
+    { ...CHANGE_HISTORY[2]!, changeEvent: { ...(CHANGE_HISTORY[2]!.changeEvent as object), changeDateTime: '2026-11-20T16:40:12Z' } },
+  ];
+  const { read } = googleAdsChangeProvider([...unreadable, CHANGE_HISTORY[3]!]);
+
+  const result = await read({ startDate: '2026-11-20', endDate: '2026-11-30' });
+
+  assert.deepEqual(result.events, [CHANGE_EVENTS[3]]);
+  assert.deepEqual(
+    [result.coverage.complete, result.coverage.examined, result.coverage.leftOut, result.coverage.unreadable, result.coverage.next],
+    [false, 3, 2, 2, null],
+  );
+});
+
+test('Google Ads budget changes never call the window complete when a budget or campaign change is in a form they cannot read', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
+  const window = { startDate: '2026-11-20', endDate: '2026-11-30' };
+  const withChange = (row: Record<string, unknown>, change: Record<string, unknown>) =>
+    ({ ...row, changeEvent: { ...(row.changeEvent as object), ...change } });
+  const budgetEdit = CHANGE_HISTORY[1]!;
+  const reassignment = CHANGE_HISTORY[5]!;
+  const cases: Array<[string, Array<Record<string, unknown>>]> = [
+    ['a budget whose resource name carries no ID',
+      [withChange(budgetEdit, { changeResourceName: 'customers/1234567890/campaignBudgets/unknown' }), CHANGE_HISTORY[3]!]],
+    ['a resource type the query never asked for',
+      [withChange(budgetEdit, { changeResourceType: 4 }), CHANGE_HISTORY[3]!]],
+    ['a campaign whose field mask is neither a string nor a list',
+      [CHANGE_HISTORY[3]!, withChange(reassignment, { changedFields: { paths: ['campaign_budget'] } })]],
+    ['a reassigned campaign whose resource name carries no ID',
+      [CHANGE_HISTORY[3]!, withChange(reassignment, { changeResourceName: 'customers/1234567890/campaigns/unknown' })]],
+  ];
+  for (const [label, history] of cases) {
+    const result = await googleAdsChangeProvider(history).read(window);
+    assert.deepEqual(result.events, [CHANGE_EVENTS[3]], label);
+    assert.deepEqual(
+      [result.coverage.complete, result.coverage.examined, result.coverage.leftOut, result.coverage.unreadable, result.coverage.next],
+      [false, 2, 1, 1, null],
+      label,
+    );
+  }
+
+  // A campaign change that moved no budget is left out too, and the window is still complete.
+  const renamed = await googleAdsChangeProvider([CHANGE_HISTORY[3]!, CHANGE_HISTORY[6]!]).read(window);
+  assert.deepEqual(renamed.events, [CHANGE_EVENTS[3]]);
+  assert.deepEqual([renamed.coverage.complete, renamed.coverage.leftOut, renamed.coverage.unreadable], [true, 1, 0]);
+
+  // An unreadable change on a full page is still named in the cursor, so the next page drops it, and
+  // the cursor's mark keeps every later page of the window incomplete.
+  const paged = googleAdsChangeProvider([
+    CHANGE_HISTORY[0]!,
+    withChange(budgetEdit, { changeResourceName: 'customers/1234567890/campaignBudgets/unknown' }),
+    CHANGE_HISTORY[3]!,
+  ]);
+  const first = await paged.read({ ...window, limit: 2 });
+  assert.deepEqual(
+    [first.events, first.coverage.complete, first.coverage.leftOut, first.coverage.unreadable, first.coverage.next],
+    [[CHANGE_EVENTS[0]], false, 1, 1, 'v1!|2026-11-20 09:15:00.000001|1763658900000001~0~0,1763658900000001~0~1'],
+  );
+  const second = await paged.read({ ...window, after: first.coverage.next });
+  assert.deepEqual(
+    [second.events, second.coverage.examined, second.coverage.leftOut, second.coverage.unreadable, second.coverage.complete],
+    [[CHANGE_EVENTS[3]], 1, 0, 0, false],
+  );
+  const unmarked = await paged.read({ ...window, after: first.coverage.next!.replace('v1!|', 'v1|') });
+  assert.deepEqual([unmarked.events, unmarked.coverage.complete], [[CHANGE_EVENTS[3]], true]);
+
+  // A full page after the mark passes it on.
+  const marked = await paged.read({ ...window, limit: 1, after: 'v1!|2026-11-20 09:15:00.000001|' });
+  assert.deepEqual([marked.events, marked.coverage.unreadable, marked.coverage.next],
+    [[CHANGE_EVENTS[0]], 0, 'v1!|2026-11-20 09:15:00.000001|1763658900000001~0~0']);
+});
+
+test('Google Ads budget changes report a budget whose amount changed, or that was created or removed, and leave out its other edits', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
+  const window = { startDate: '2026-11-20', endDate: '2026-11-30' };
+  const budget = (id: string, time: string, changedFields: string, rest: Partial<Parameters<typeof changeRow>[0]> = {}) =>
+    changeRow({ id, time, budgetId: '777', changedFields, clientType: 'GOOGLE_ADS_WEB_CLIENT', ...rest });
+  const history = [
+    budget('1764061200000000~0~0', '2026-11-25 09:00:00', 'name', {
+      oldResource: { campaignBudget: { name: 'Synthetic budget' } }, newResource: { campaignBudget: { name: 'Synthetic budget 2' } },
+    }),
+    budget('1764061260000000~0~0', '2026-11-25 09:01:00', 'deliveryMethod', {
+      oldResource: { campaignBudget: { deliveryMethod: 'STANDARD' } }, newResource: { campaignBudget: { deliveryMethod: 'ACCELERATED' } },
+    }),
+    budget('1764061320000000~0~0', '2026-11-25 09:02:00', 'totalAmountMicros', {
+      oldResource: { campaignBudget: { totalAmountMicros: '90000000' } }, newResource: { campaignBudget: { totalAmountMicros: '120000000' } },
+    }),
+    budget('1764061380000000~0~0', '2026-11-25 09:03:00', 'name,period', {
+      operation: 'CREATE', newResource: { campaignBudget: { name: 'Synthetic budget 3', period: 'DAILY' } },
+    }),
+    budget('1764061440000000~0~0', '2026-11-25 09:04:00', '', { operation: 'REMOVE' }),
+  ];
+  const result = await googleAdsChangeProvider(history).read(window);
+  assert.deepEqual(result.events, [{
+    eventId: '1764061320000000~0~0', time: '2026-11-25 09:02:00', kind: 'budget_amount', operation: 'UPDATE',
+    budget: { id: '777' }, campaign: null, changedFields: ['total_amount_micros'], actor: { client: 'GOOGLE_ADS_WEB_CLIENT' },
+  }, {
+    eventId: '1764061380000000~0~0', time: '2026-11-25 09:03:00', kind: 'budget_amount', operation: 'CREATE',
+    budget: { id: '777', period: 'DAILY' }, campaign: null, changedFields: ['name', 'period'], actor: { client: 'GOOGLE_ADS_WEB_CLIENT' },
+  }, {
+    eventId: '1764061440000000~0~0', time: '2026-11-25 09:04:00', kind: 'budget_amount', operation: 'REMOVE',
+    budget: { id: '777' }, campaign: null, changedFields: [], actor: { client: 'GOOGLE_ADS_WEB_CLIENT' },
+  }]);
+  assert.deepEqual(
+    [result.coverage.complete, result.coverage.examined, result.coverage.leftOut, result.coverage.unreadable],
+    [true, 5, 2, 0],
+  );
+
+  // A budget edit whose field mask the report cannot read may hide an amount change.
+  for (const changedFields of [{ paths: ['amount_micros'] }, undefined]) {
+    const edit = { ...history[0]!, changeEvent: { ...(history[0]!.changeEvent as object), changedFields } };
+    const unread = await googleAdsChangeProvider([edit]).read(window);
+    assert.deepEqual([unread.events, unread.coverage.complete, unread.coverage.unreadable], [[], false, 1],
+      JSON.stringify(changedFields));
+  }
+});
+
+test('Google Ads budget changes refuse malformed cursors, closed windows, and other customers before dispatch', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
+  const { queries, read } = googleAdsChangeProvider(CHANGE_HISTORY);
+  const window = { startDate: '2026-11-20', endDate: '2026-11-30' };
+  const ids = (count: number) => Array.from({ length: count }, (_, index) => `1764000000000000~0~${index}`).join(',');
+  const refusals: Array<[Record<string, unknown>, RegExp]> = [
+    [{ ...window, after: 'v2|2026-11-24 08:00:00|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: 'v1!!|2026-11-24 08:00:00|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: 'v1?|2026-11-24 08:00:00|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: '!v1|2026-11-24 08:00:00|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: 'v2!|2026-11-24 08:00:00|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: 'v1|2026-11-24T08:00:00|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: 'v1|2026-11-31 08:00:00|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: 'v1|2026-11-24 24:00:00|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: 'v1|2026-11-24 08:00:00.1234567|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: 'v1|2026-11-24 08:00:00|1764000000000000~0' }, /after is invalid/],
+    [{ ...window, after: 'v1|2026-11-24 08:00:00|1764000000000000~0~0,1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: `v1|2026-11-24 08:00:00|${ids(51)}` }, /after is invalid/],
+    [{ ...window, after: "v1|2026-11-24 08:00:00' OR '1'='1|" }, /after is invalid/],
+    [{ ...window, after: 'v1|2026-11-19 23:59:59|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: 'v1|2026-12-01 00:00:00|1764000000000000~0~0' }, /after is invalid/],
+    [{ ...window, after: 42 }, /after is invalid/],
+    [{ startDate: '2026-10-01', endDate: '2026-11-02' }, /Google Ads keeps change history for 30 days; this window ends before 2026-11-03/],
+    [{ startDate: '2026-11-30', endDate: '2026-11-20' }, /endDate is before startDate/],
+    [{ startDate: '2026-11-31', endDate: '2026-11-30' }, /startDate is invalid/],
+    [{ ...window, limit: 0 }, /numeric capability argument is invalid/],
+    [{ ...window, limit: 501 }, /numeric capability argument is invalid/],
+    [{ ...window, customerHandle: 'customer_unselected' }, /resource is not selected/],
+    [{ ...window, customerId: '9999999999' }, /customerId is provider-controlled/],
+  ];
+  for (const [arguments_, refusal] of refusals) {
+    await assert.rejects(read(arguments_), refusal, JSON.stringify(arguments_));
+  }
+  assert.deepEqual(queries, []);
+});
+
 test('YouTube discovery, validation, and reads stay on the selected exact channel', async () => {
   const policy: ConnectionAccountManagedPolicy = {
     ...POLICY,
