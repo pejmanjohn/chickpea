@@ -184,7 +184,7 @@ test('a connection the turn read as a header key, stored since as a query key, s
 });
 
 // U8-2 sends client credentials; a person's sign-in (authorization code) waits for U8-3.
-test('a stored custom sign-in by authorization code is never mounted, returned or checked; client credentials mounts with its token only', async () => {
+test('a stored custom sign-in by either grant mounts with its token only, and a token with no app it was minted by is never given', async () => {
   const f = await fixture();
   try {
     const signIn = (host: string, grant: 'authorization_code' | 'client_credentials'): ConnectionAccountApiPolicy => ({
@@ -215,20 +215,27 @@ test('a stored custom sign-in by authorization code is never mounted, returned o
       reportMissingKey: (report) => missing.push(report),
       resolveOAuthToken: async () => { throw new Error('no token is resolved'); },
     });
-    assert.deepEqual(resolved.map(({ policy }) => policy.id).sort(), [shipping.id, tickets.id].sort());
+    // U8-3: a person's sign-in by authorization code mounts as client credentials does.
+    assert.deepEqual(resolved.map(({ policy }) => policy.id).sort(), [ledger.id, shipping.id, tickets.id].sort());
+    for (const id of [ledger.id, shipping.id]) {
+      const signedIn = resolved.find(({ policy }) => policy.id === id)!;
+      assert.ok(signedIn.connectors.every((connector) => connector.token !== undefined && connector.headerValue === undefined),
+        'a custom sign-in mounts a token resolved at each request, never a static header');
+      assert.deepEqual(signedIn.connectors[0]!.token!.sent, [], 'and asks for none until a request does');
+    }
     const mounted = resolved.find(({ policy }) => policy.id === shipping.id)!;
-    assert.ok(mounted.connectors.every((connector) => connector.token !== undefined && connector.headerValue === undefined),
-      'client credentials mounts a token resolved at each request, never a static header');
-    assert.deepEqual(mounted.connectors[0]!.token!.sent, [], 'and asks for none until a request does');
     assert.deepEqual(missing, []);
-    await assert.rejects(f.secretFor(ledger.id), ConnectionKeyShapeUnsupportedError, ledger.id);
+    const ledgerToken = resolved.find(({ policy }) => policy.id === ledger.id)!.connectors[0]!.token!;
+    await assert.rejects(ledgerToken.current(), (error: Error & { failure?: string }) => error.failure === 'not_usable');
+    assert.deepEqual(ledgerToken.sent, [], 'a token with no app it was minted by is never given');
+    await assert.rejects(f.secretFor(ledger.id), ConnectionCredentialUnavailableError, 'a sign-in has no key to read');
     const check = (id: string) => testManagedConnection({
       agentId: AGENT, connectionId: id, actor: { workspaceId: WORKSPACE, actorMembershipId: CREATOR },
       failedRenewal: 'report', config: f.config, identity: activeIdentity(), settings: f.settings,
     });
-    assert.deepEqual(await check(ledger.id), {
-      kind: 'inconclusive', detail: 'This version of Chickpea can\'t sign in with this connection yet, so nothing was sent.',
-    });
+    const ledgerCheck = await check(ledger.id);
+    assert.equal(ledgerCheck.kind, 'inconclusive', 'a stored token with no app it was minted by is never sent');
+    assert.match('reason' in ledgerCheck ? ledgerCheck.reason!.summary : '', /has no sign-in Chickpea can use right now/);
     const shippingCheck = await check(shipping.id);
     assert.equal(shippingCheck.kind, 'inconclusive', 'a stored token with no app it was minted by is never sent');
     assert.match('reason' in shippingCheck ? shippingCheck.reason!.summary : '', /has no OAuth app Chickpea can use right now/);

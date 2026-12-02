@@ -4450,8 +4450,9 @@ async function completeAuthorizationCodeCallback(
     let failure: SetupFailureCode = safeFailureCode(error);
     let text: string | undefined = error instanceof SetupCheckFailedError ? error.message : undefined;
     if (error instanceof custom.CustomSignInReturnError) {
+      // The attempt was superseded by an edit: only a new link can finish (staleLinkPage below).
       failure = error.code === 'oauth_issuer_mismatch' ? 'oauth_issuer_mismatch' : 'target_changed';
-      text = SIGN_IN_FAILURE_TEXT.oauth_issuer_mismatch;
+      text = SIGN_IN_FAILURE_TEXT[failure];
     } else if (error instanceof custom.CustomApiTokenError) {
       if (error.failure === 'client_rejected') {
         // The app keeps its client ID, so the page asks only for the secret.

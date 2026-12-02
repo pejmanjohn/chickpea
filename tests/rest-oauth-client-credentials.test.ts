@@ -331,7 +331,10 @@ test('a spec\'s client-credentials flow is suggested as oauthGrant with its toke
     components: { securitySchemes: { person: { type: 'oauth2', flows: { authorizationCode: { authorizationUrl: 'https://auth.parcels-id.example.net/authorize', tokenUrl: TOKEN_URL, scopes: {} } } } } },
     paths: {},
   }, 'https://docs.parcels.example.com/openapi.json');
-  assert.equal(authCode.digest.securitySchemes?.[0]?.supported, false, 'a person\'s sign-in waits for U8-3');
+  // U8-3: a person's sign-in is its own suggestion, by authorization code, never client credentials.
+  assert.equal(authCode.digest.securitySchemes?.[0]?.supported, true);
+  assert.deepEqual([authCode.suggested?.custom.oauthGrant, authCode.suggested?.custom.oauthAuthorizationUrl, authCode.suggested?.custom.oauthTokenUrl],
+    ['authorization_code', 'https://auth.parcels-id.example.net/authorize', TOKEN_URL]);
   const privateToken = digestOpenApi({
     openapi: '3.0.3', info: { title: 'Parcels', version: '1' }, servers: [{ url: `https://${API_HOST}` }],
     components: { securitySchemes: { m2m: { type: 'oauth2', flows: { clientCredentials: { tokenUrl: 'https://10.0.0.8/token', scopes: {} } } } } },

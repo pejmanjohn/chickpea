@@ -322,7 +322,7 @@ test('OpenAPI 3.1 YAML: parsed with its aliases, bearer, and the identity read a
   assert.equal(older.openapi!.servers, 1);
 });
 
-test('Swagger 2.0: host, basePath and schemes make the server; OAuth beside a header key is reported, not used', async () => {
+test('Swagger 2.0: host, basePath and schemes make the server; a sign-in beside a header key is reported, and the key listed first is used', async () => {
   const { result } = await inspect('/docs/swagger.json');
   assert.equal(result.kind, 'openapi');
   assert.equal(result.openapi!.specVersion, '2.0');
@@ -330,11 +330,27 @@ test('Swagger 2.0: host, basePath and schemes make the server; OAuth beside a he
   assert.deepEqual(result.openapi!.serverUrls, [{ url: `${ORIGIN}/rest/x-api-key/v1`, host: HOST, basePath: '/rest/x-api-key/v1' }]);
   const [key, oauth] = result.openapi!.securitySchemes!;
   assert.deepEqual([key!.name, key!.supported, key!.headerName], ['api_key', true, 'x-api-key']);
-  assert.deepEqual([oauth!.name, oauth!.supported], ['oauth', false]);
-  assert.match(oauth!.reason, /sign-in for an API isn't supported yet/);
+  // U8-3: Swagger's accessCode flow is a person's sign-in Chickpea supports; the requirement listed first still wins.
+  assert.deepEqual([oauth!.name, oauth!.supported, oauth!.authorizationUrl], ['oauth', true, `${ORIGIN}/rest/authcode/oauth/authorize`]);
+  assert.equal(result.auth.plan, 'key');
+  assert.equal(result.suggested?.custom.headerName, 'x-api-key');
+  assert.equal(result.suggested?.custom.oauthGrant, undefined);
   assert.deepEqual(result.openapi!.methodCounts, { GET: 2, POST: 1 });
   assert.equal(result.suggested?.checkPath, '/rest/x-api-key/v1/me');
   await suggestionWorks(result.suggested);
+});
+
+// U8-3: a person's sign-in needs their own app, which lists the fixed API callback, not the MCP one.
+test('a spec whose API signs a person in suggests a sign-in by authorization code, the app\'s API callback, and offline_access', async () => {
+  const { result } = await inspect('/docs/openapi-authcode.json');
+  assert.equal(result.kind, 'openapi');
+  assert.equal(result.auth.plan, 'sign_in_needs_client');
+  const custom = result.suggested?.custom;
+  assert.deepEqual([custom?.oauthGrant, custom?.oauthAuthorizationUrl, custom?.oauthTokenUrl, custom?.oauthScope],
+    ['authorization_code', `${ORIGIN}/rest/authcode/oauth/authorize`, `${ORIGIN}/rest/authcode/oauth/token`, 'offline_access']);
+  assert.deepEqual(result.suggested?.requires, ['oauth_client']);
+  assert.deepEqual(result.suggested?.oauthApp, { redirectUri: new URL('/oauth/api/callback', REDIRECT_URI).href, scopes: ['items:read', 'offline_access'] });
+  assert.equal(result.suggested?.checkPath, '/rest/authcode/v1/me');
 });
 
 // U6b-3. Defect caught: a query-string key suggested as a header, which sends the key where the API never reads it.
