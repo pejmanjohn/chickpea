@@ -412,6 +412,18 @@ test('Slack: the snapshot shows hostPaths, and a write that restates it keeps th
     for (const url of [`${TARGET_HOST}${FILES_PREFIX}`, `${SECOND_TARGET_HOST}${API_PREFIX}`, `${TARGET_HOST}${API_PREFIX}`, `${SECOND_TARGET_HOST}${FILES_PREFIX}`]) {
       assert.ok(card.includes(url), `the card names ${url}: ${card}`);
     }
+
+    // Defect caught (security delta review 1): a reorder that moves the key check to the other host showing no line.
+    const reordered = await f.slackTool('apply_workspace_changes', {
+      idempotencyKey: 'reorder',
+      operations: [{
+        itemId: 'reorder', kind: 'update_agent', agentId: AGENT_ID, expectedRevision: current.revision,
+        patch: { apiConnections: [{ ...shown, displayName: `${NAME} notes`, hostPaths: [HOST_PATHS[1]!, HOST_PATHS[0]!] }] },
+      }],
+    } as never, 'check the upload host first');
+    assert.equal(reordered.ok, true, JSON.stringify(reordered));
+    const reorderCard = (reordered as { result: { presentation: { markdown: string } } }).result.presentation.markdown;
+    assert.match(reorderCard, new RegExp(`Paths per host change order, so a key check now reads \\S*${SECOND_TARGET_HOST.replaceAll('.', '\\.')}${FILES_PREFIX}`), reorderCard);
   });
 });
 

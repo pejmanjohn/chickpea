@@ -552,6 +552,8 @@ type ConnectionField =
       read?: (value: unknown) => string[];
       /** Said when the list empties: an empty list allows everything. */
       emptyAllows?: string;
+      /** Said before the new first value when the same values change order and the first one differs. */
+      firstMatters?: string;
     }
   /**
    * Prose the owning Agent reads, on one line; it grants nothing. Cut to fit,
@@ -677,6 +679,7 @@ const API_FIELDS: ConnectionFields<ApiConnectionConfig> = {
     noun: 'paths per host',
     read: hostPathList,
     emptyAllows: 'Every host then takes every path prefix.',
+    firstMatters: 'Paths per host change order, so a key check now reads',
   },
   enabled: CONNECTION_STATUS,
   identity: CONNECTED_ACCOUNT,
@@ -880,6 +883,10 @@ function listChangeLines(
           ].join(' '),
           pinned: allowsAll(now),
         }]
+      : []),
+    ...(field.firstMatters !== undefined && added.length === 0 && removed.length === 0 &&
+        now[0] !== undefined && now[0] !== was[0]
+      ? [{ text: `${field.firstMatters} ${formatCode(now[0], dialect)}.`, pinned: false }]
       : []),
   ];
 }
