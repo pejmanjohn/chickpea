@@ -139,6 +139,7 @@ type RefusalReason =
   | 'url_not_allowed'
   | 'method_not_allowed'
   | 'headers_not_allowed'
+  | 'query_not_allowed'
   | 'body_too_large'
   | 'body_not_allowed'
   | 'write_not_allowed'
@@ -214,6 +215,11 @@ export function createConnectionRequestTool(options: ConnectionRequestToolOption
       });
       if (blockedHeader !== undefined) {
         return refuse('headers_not_allowed', `Remove the ${blockedHeader} header: Chickpea adds the connection's credential itself.`);
+      }
+      const keyParams = new Set(connection.queryParams.map((name) => name.toLowerCase()));
+      const blockedParam = [...target.searchParams.keys()].find((name) => keyParams.has(name.toLowerCase()));
+      if (blockedParam !== undefined) {
+        return refuse('query_not_allowed', `Remove the ${blockedParam} parameter: Chickpea adds the connection's key there itself.`);
       }
 
       let body: Uint8Array | undefined;

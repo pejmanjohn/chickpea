@@ -7,10 +7,9 @@ import {
   type McpErrorCode,
 } from '../config/mcp-errors.ts';
 import { McpOAuthError, resolveMcpOAuthAccessToken } from '../config/mcp-oauth.ts';
-import { buildMcpRequestHeaders } from '../config/mcp-secrets.ts';
 import { discoverMcpTools, type McpDiscoveryResult } from '../config/mcp-test.ts';
 import { sameMcpServerUrl, validateMcpUrl, type createMcpGuardedFetch } from '../config/mcp-url.ts';
-import { resolveConnectionAccountMcpSecrets } from '../config/profile-mcp.ts';
+import { mcpKeyRequest, resolveConnectionAccountMcpSecrets } from '../config/profile-mcp.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
@@ -205,7 +204,7 @@ async function checkManagedConnection(
     }, input.connectionCheck);
   }
   const server = projectEffectiveMcpConnections([selected])[0]!;
-  let headers: Record<string, string>;
+  let request: ReturnType<typeof mcpKeyRequest>;
   try {
     const secrets = await resolveConnectionAccountMcpSecrets(server, savedSecret);
     if (server.authMode === 'oauth') {
@@ -226,12 +225,12 @@ async function checkManagedConnection(
       );
     }
     await authorizeRequest();
-    headers = buildMcpRequestHeaders(server.authMode, secrets);
+    request = mcpKeyRequest(server.authMode, secrets);
   } catch (error) {
     return mcpCheckFailure(error);
   }
   const checked = await checkMcpListing({
-    id: server.id, url: server.url, transport: server.transport, headers, authorizeRequest,
+    id: server.id, url: server.url, transport: server.transport, ...request, authorizeRequest,
     grantedTools: input.grantedTools ?? server.allowedTools,
   }, { discoverMcp: (target) => discoverMcpTools(target, undefined, input.createGuardedFetch) });
   if (checked.kind === 'ok') return { kind: 'ok', listing: checked.listing };

@@ -205,6 +205,8 @@ import {
   managementApiConnection,
   managementConnectionStatus,
   managementMcpConnection,
+  snapshotApiConnection,
+  snapshotMcpConnection,
   mcpConnectionsAfterWrite,
   mcpCredentialField,
   resolveAgentConnectionId,
@@ -239,6 +241,7 @@ import {
   type ConnectionAuthShape,
   type ConnectionCheckOutcome,
 } from '../connections/connection-check.ts';
+import { copyHostPaths, copyKeySending, keyQueryParamOf, queryKeySending } from '../connections/key-sending.ts';
 import type { SlackMessageQuery, SlackTypedMessage } from '../slack/turn-jobs.ts';
 import type { SlackMember } from '../slack/transport/types.ts';
 import { approvedNewKeyedApiConnections, CONNECTION_APPROVAL_WINDOW_MS } from './connection-approval.ts';
@@ -2566,6 +2569,7 @@ export class WorkspaceManagementService {
     if (input.authShape === 'basic_username' && key?.includes(':')) {
       throw new ManagementError('invalid_request', BASIC_USERNAME_COLON_REFUSAL.save);
     }
+    refuseQueryAuthShapeFor(policy, input.authShape);
     if (key !== undefined && actor.origin.kind === 'slack') {
       const refusal = await this.pastedKeyRefusal(actor, agent.id, keyed, keyDestinations(policy), key);
       if (refusal) throw new ManagementError('invalid_request', SAVE_KEY_REFUSALS[refusal.reason](refusal.untyped, policy.kind));
@@ -2801,6 +2805,9 @@ export class WorkspaceManagementService {
       pathPrefixes: [...policy.pathPrefixes],
       headerName: policy.headerName,
       ...(policy.headerValuePrefix === undefined ? {} : { headerValuePrefix: policy.headerValuePrefix }),
+      // The saved key goes as the connection sends it: in its query parameter, when that is where.
+      ...(policy.keySending ? { keySending: copyKeySending(policy.keySending) } : {}),
+      ...(policy.hostPaths ? { hostPaths: copyHostPaths(policy.hostPaths) } : {}),
     };
     assertScopeInsideConnection(scope, policy);
     const authShape = input.draft?.authShape ?? 'header';
@@ -5549,6 +5556,7 @@ export class WorkspaceManagementService {
             ...(write.identity ? { identity: write.identity } : {}),
             resetCredential: write.resetCredential,
             ...('promote' in write && write.promote ? { promote: true } : {}),
+            ...(write.movesKey ? { movesKey: true } : {}),
           });
         } else {
           requirePermission(
@@ -6179,8 +6187,8 @@ export class WorkspaceManagementService {
         ...imagePins.get(id),
         effectiveModels: effectiveAgentModels(model, modelEffort, imagePins.get(id)?.imageModel, workspaceModels),
         skills,
-        mcpServers: connectionsOf(id).mcpServers.map(managementMcpConnection),
-        apiConnections: connectionsOf(id).apiConnections.map(managementApiConnection),
+        mcpServers: connectionsOf(id).mcpServers.map(snapshotMcpConnection),
+        apiConnections: connectionsOf(id).apiConnections.map(snapshotApiConnection),
         connectionStatus: managementConnectionStatus(connectionsOf(id)),
         ...((connectionsByAgent.get(id)?.length ?? 0) > 0
           ? { connections: connectionsByAgent.get(id)!.map(withoutRevisions) }
@@ -10783,6 +10791,7 @@ function savedKeyStillUnused(check: RefusedConnectionKeyCheck): string {
  * meets. basic_username always sends `Authorization: Basic `.
  */
 function draftScope(draft: ConnectionDraft): ApiConnectionTrialRequest['scope'] {
+  if (draft.authShape === 'query' || draft.queryParam !== undefined) return queryDraftScope(draft);
   const problem = apiConnectionsWriteProblem([{
     id: 'draft',
     allowedHosts: draft.allowedHosts,
@@ -10807,6 +10816,41 @@ function draftScope(draft: ConnectionDraft): ApiConnectionTrialRequest['scope'] 
     throw new ManagementError('invalid_request', 'Nothing was sent: authShape basic_username sends the Authorization header, so set headerName to Authorization.');
   }
   return { ...urls, headerName: 'Authorization', headerValuePrefix: BASIC_PREFIX };
+}
+
+/**
+ * A draft whose key goes in the query parameter it names, held to the rules a
+ * saved connection with keyQueryParam meets: Authorization with no prefix
+ * stands for it, and the key goes nowhere else.
+ */
+function queryDraftScope(draft: ConnectionDraft): ApiConnectionTrialRequest['scope'] {
+  if (draft.authShape !== 'query' || draft.queryParam === undefined) {
+    throw new ManagementError('invalid_request', 'Nothing was sent: authShape query and queryParam go together. Pass both to send the key as that query parameter.');
+  }
+  const keySending = queryKeySending(draft.queryParam);
+  const problem = apiConnectionsWriteProblem([{
+    id: 'draft',
+    allowedHosts: draft.allowedHosts,
+    pathPrefixes: draft.pathPrefixes,
+    headerName: 'Authorization',
+    allowedMethods: ['GET'],
+    enabled: true,
+    keySending,
+  }]);
+  if (problem) {
+    throw new ManagementError('invalid_request', `Nothing was sent: ${problem.replace(/^Connection draft /, 'the draft ').replace(/\.$/, '')}.`);
+  }
+  return { allowedHosts: [...draft.allowedHosts], pathPrefixes: [...draft.pathPrefixes], headerName: 'Authorization', keySending };
+}
+
+/** save_connection_key's authShape query fits only a connection whose one key goes in its query. */
+function refuseQueryAuthShapeFor(policy: KeyedConnection['policy'], authShape: ConnectionAuthShape | undefined): void {
+  if (authShape === 'query' && keyQueryParamOf(policy) === undefined) {
+    throw new ManagementError(
+      'invalid_request',
+      'Nothing was saved: authShape query needs a connection whose key goes in a query parameter (keyQueryParam). Change the connection first.',
+    );
+  }
 }
 
 const BASIC_PREFIX = 'Basic ';

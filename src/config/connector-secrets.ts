@@ -1,4 +1,4 @@
-import { keySlotFamily, MAX_KEY_PARTS } from '../connections/key-sending.ts';
+import { keySlotCount, keySlotFamily, MAX_KEY_PARTS, sendableByThisBuild } from '../connections/key-sending.ts';
 import { nonEmpty } from '../security/content-validation.ts';
 import { validConnectionCredentialRef } from './connection-credential-binding.ts';
 import {
@@ -65,30 +65,77 @@ export function connectionAccountSecretEnvVar(secretRefId: string): string {
   return connectionAccountSecretEnvVarName(validatedSecretRefId(secretRefId));
 }
 
+/**
+ * Save an account's key in the slot family its policy names, and delete the
+ * other family's slots in the same write, so no slot outlives the shape that
+ * reads it. Without a policy, the legacy slot.
+ */
 export async function saveConnectionAccountSecret(
-  secretRefId: string,
+  ref: string | ConnectionAccountSecretRef,
   value: string,
   env?: PlatformEnv,
   store?: SettingsStore,
 ): Promise<void> {
   const normalized = value.trim();
   if (!normalized) throw new Error('Connection account credential is empty');
+  const { secretRefId, policy } = typeof ref === 'string' ? { secretRefId: ref, policy: undefined } : ref;
+  const key = v2Policy(policy) ? connectionAccountKeySlotSettingKey(secretRefId, 1) : connectionAccountSecretSettingKey(secretRefId);
   const settings = store ?? getSettingsStore(env);
-  await settings.setSetting(connectionAccountSecretSettingKey(secretRefId), normalized);
+  const applied = await settings.applySettingsPatch({
+    set: [{ key, value: normalized }],
+    delete: connectionAccountSlotSettingKeys(secretRefId).filter((slot) => slot !== key),
+  });
+  if (!applied) throw new Error('A connection secret write did not apply; retry it.');
 }
 
 /**
- * The key in an account's legacy slot, or its environment override. A policy
- * whose keys live in the v2 slots has none: its legacy slot stays empty, and
- * this build sends no v2 key yet.
+ * Move a saved key between the slot families when its connection changes how
+ * it sends that one key: read it from the family `from` names and write it to
+ * the one `to` names, fenced on the value read, deleting every other slot. A
+ * key that changed meanwhile isn't moved. Answers whether a key moved.
+ */
+export async function moveConnectionAccountKey(
+  secretRefId: string,
+  from: ConnectionAccountPolicy,
+  to: ConnectionAccountPolicy,
+  env?: PlatformEnv,
+  store?: SettingsStore,
+): Promise<boolean> {
+  const slotOf = (policy: ConnectionAccountPolicy) =>
+    v2Policy(policy) ? connectionAccountKeySlotSettingKey(secretRefId, 1) : connectionAccountSecretSettingKey(secretRefId);
+  const source = slotOf(from);
+  const target = slotOf(to);
+  const settings = store ?? getSettingsStore(env);
+  const value = nonEmpty(await settings.getSetting(source));
+  if (!value) return false;
+  if (source === target) return true;
+  return settings.applySettingsPatch({
+    expected: { key: source, value },
+    set: [{ key: target, value }],
+    delete: connectionAccountSlotSettingKeys(secretRefId).filter((slot) => slot !== target),
+  });
+}
+
+function v2Policy(policy: ConnectionAccountPolicy | undefined): boolean {
+  return policy !== undefined && isNativePolicy(policy) && keySlotFamily(policy) === 'v2';
+}
+
+/**
+ * The key of an account that sends one: its legacy slot or that slot's
+ * environment override, or, for a policy whose one key lives in the v2
+ * slots, `.key.1`, which no environment variable overrides. A v2 shape this
+ * build doesn't send has none.
  */
 export async function resolveConnectionAccountSecret(
   ref: ConnectionAccountSecretRef,
   env?: PlatformEnv,
   store?: SettingsStore,
 ): Promise<string | undefined> {
-  if (ref.policy && isNativePolicy(ref.policy) && keySlotFamily(ref.policy) === 'v2') return undefined;
   const settings = store ?? getSettingsStore(env);
+  if (ref.policy && isNativePolicy(ref.policy) && keySlotFamily(ref.policy) === 'v2') {
+    if (!sendableByThisBuild(ref.policy) || keySlotCount(ref.policy) !== 1) return undefined;
+    return nonEmpty(await settings.getSetting(connectionAccountKeySlotSettingKey(ref.secretRefId, 1)));
+  }
   const fromEnv = deploymentSecretOverride(connectionAccountSecretEnvVar(ref.secretRefId), env);
   if (fromEnv) return fromEnv;
   return nonEmpty(await settings.getSetting(connectionAccountSecretSettingKey(ref.secretRefId)));

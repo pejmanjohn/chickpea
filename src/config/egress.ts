@@ -1,6 +1,9 @@
 import type { NetworkConfig, SecureFetch } from 'just-bash';
 import { bash, type SandboxFactory } from '@flue/runtime';
 
+import type { KeyQueryParam } from '../connections/key-sending.ts';
+import { cleanedError, queryKeyCleaner, withQueryKey } from '../connections/query-key.ts';
+
 type EgressMode = 'allowlist' | 'open' | 'off';
 
 export interface EgressPolicy {
@@ -11,8 +14,16 @@ export interface EgressPolicy {
 export interface ResolvedApiConnection {
   allowedHosts: string[];
   pathPrefixes: string[];
+  /** The header the key goes in; a request may never set it. */
   headerName: string;
-  headerValue: string;
+  /** Its value, prefix and key; absent when the key goes only in the query. */
+  headerValue?: string;
+  /**
+   * Query parameters a key goes in. Only a connection fetch sends them
+   * (createConnectionScopedFetch): it sets them just before the request leaves
+   * and removes them from everything it returns. The shell never mounts one.
+   */
+  query?: readonly KeyQueryParam[];
   allowedMethods: string[];
   /** Optional credential-free routing guard for scopes that share a URL path. */
   matchesRequest?: (url: string) => boolean;
@@ -72,6 +83,7 @@ interface PrefixEntry {
 interface ConnectorScopeSpec {
   entries: PrefixEntry[];
   methods: string[];
+  query?: readonly KeyQueryParam[];
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
   forward?: ConnectorForward;
@@ -86,6 +98,7 @@ interface EgressScope {
   prefixes: string[];
   methods: Set<string>;
   network: NetworkConfig;
+  query?: readonly KeyQueryParam[];
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
   forward?: ConnectorForward;
@@ -103,6 +116,8 @@ export interface ScopedDelegate {
   prefixes: string[];
   methods: Set<string>;
   delegate: SecureFetch;
+  /** Query parameters the scope's key goes in, set after every check and removed from what comes back. */
+  query?: readonly KeyQueryParam[];
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
   forward?: ConnectorForward;
@@ -178,6 +193,7 @@ export function buildEgressPlan(
   const scopes: EgressScope[] = connectorSpecs.map((spec) => ({
     prefixes: spec.entries.map((entry) => entry.url),
     methods: new Set(spec.methods),
+    ...(spec.query ? { query: spec.query } : {}),
     ...(spec.matchesRequest ? { matchesRequest: spec.matchesRequest } : {}),
     ...(spec.authorize ? { authorize: spec.authorize } : {}),
     ...(spec.forward ? { forward: spec.forward } : {}),
@@ -247,6 +263,7 @@ export function createScopedFetch(params: {
         matchesRequest: scope.matchesRequest,
         authorize: scope.authorize,
         forward: scope.forward,
+        query: scope.query,
       })),
     )
     .sort((left, right) => right.prefix.length - left.prefix.length);
@@ -280,15 +297,41 @@ export function createScopedFetch(params: {
       error.name = 'BlockedUrlError';
       throw error;
     }
+    const query = route?.query;
+    // The key goes on the URL only now, after every check, and comes off everything the caller sees.
+    const send: SecureFetch = query?.length
+      ? (target, sendOptions) => withoutQueryKey(query, () => route!.delegate(withQueryKey(target, query), sendOptions))
+      : route ? route.delegate : params.baseDelegate;
     if (route?.forward) {
-      const delegate = route.delegate;
       return route.forward(
         { url, method, headers: new Headers(options?.headers) },
-        (overrides) => delegate(url, { ...options, ...overrides }),
+        (overrides) => send(url, { ...options, ...overrides }),
       );
     }
-    return (route ? route.delegate : params.baseDelegate)(url, options);
+    return send(url, options);
   };
+}
+
+/**
+ * Sends a request that carries a key in its query, and takes the key out of
+ * all that comes back: the answer's URL, every header (a redirect's
+ * `Location`, a page's `Link`) and a failure's message (query-key.ts). The
+ * body is the caller's to redact with the same values (connections/access.ts).
+ */
+async function withoutQueryKey(
+  query: readonly KeyQueryParam[],
+  send: () => ReturnType<SecureFetch>,
+): ReturnType<SecureFetch> {
+  const clean = queryKeyCleaner(query);
+  let result: Awaited<ReturnType<SecureFetch>>;
+  try {
+    result = await send();
+  } catch (error) {
+    throw cleanedError(error, clean);
+  }
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(result.headers)) headers[name] = clean(value);
+  return { ...result, url: clean(result.url), headers };
 }
 
 function buildDomainEntries(policy: EgressPolicy): PrefixEntry[] {
@@ -304,9 +347,10 @@ function buildDomainEntries(policy: EgressPolicy): PrefixEntry[] {
 
 function buildConnectorScopeSpecs(connectors: ResolvedApiConnection[]): ConnectorScopeSpec[] {
   return connectors
-    .filter((connector) => connector.headerValue)
+    .filter((connector) => connector.headerValue || connector.query?.length)
     .map((connector) => {
       const prefixes = connector.pathPrefixes.length > 0 ? connector.pathPrefixes : [''];
+      const { headerValue } = connector;
       const entries: PrefixEntry[] = connector.allowedHosts.flatMap((host) =>
         prefixes.map((prefix) => ({
           // Strip trailing slashes so routing (matchesEgressPrefix, which
@@ -314,14 +358,15 @@ function buildConnectorScopeSpecs(connectors: ResolvedApiConnection[]): Connecto
           // identical prefix semantics — otherwise `/v1/` would route into a
           // scope whose network rejects the very same URL.
           url: 'https://' + host + prefix.replace(/\/+$/, ''),
-          transform: [{ headers: { [connector.headerName]: connector.headerValue } }] as [
-            { headers: Record<string, string> },
-          ],
+          ...(headerValue
+            ? { transform: [{ headers: { [connector.headerName]: headerValue } }] as [{ headers: Record<string, string> }] }
+            : {}),
         })),
       );
       return {
         entries,
         methods: connector.allowedMethods,
+        ...(connector.query?.length ? { query: connector.query } : {}),
         ...(connector.matchesRequest ? { matchesRequest: connector.matchesRequest } : {}),
         ...(connector.authorize ? { authorize: connector.authorize } : {}),
         ...(connector.forward ? { forward: connector.forward } : {}),
@@ -403,6 +448,8 @@ export function createConnectorScopedBash(
 ): SandboxFactory {
   // The interpreter is a 1 MB bundle that only a running turn needs; loading
   // it inside the factory keeps it out of the Worker's startup graph.
+  // A key in a query string would be in the shell's own URL, where curl prints it: the shell never mounts one.
+  connectors = connectors.filter((connector) => !connector.query?.length);
   return bash(async () => {
     const { Bash, InMemoryFs } = await import('just-bash');
     if (connectors.length === 0 && policy.mode !== 'open' && policy.domains.length === 0) {

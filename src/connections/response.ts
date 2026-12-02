@@ -5,6 +5,23 @@ import { redactCredentialLikeContent } from '../security/content-validation.ts';
 /** The shortest credential value redaction removes: shorter ones are too likely to be ordinary text. */
 export const MIN_REDACTED_SECRET_LENGTH = 8;
 
+/**
+ * A secret in each form a service may echo it: as sent; percent-encoded and
+ * form-encoded, with upper- or lower-case hex, as a query string carries it;
+ * and inside a JSON string, with or without its slashes escaped. An answer
+ * is redacted as text before it is parsed.
+ */
+export function secretForms(secret: string): string[] {
+  const percent = encodeURIComponent(secret);
+  const form = new URLSearchParams({ v: secret }).toString().slice(2);
+  const json = JSON.stringify(secret).slice(1, -1);
+  return [...new Set([secret, percent, form, lowerHex(percent), lowerHex(form), json, json.replaceAll('/', '\\/')])];
+}
+
+function lowerHex(text: string): string {
+  return text.replace(/%[0-9A-F]{2}/g, (escape) => escape.toLowerCase());
+}
+
 /** Remove the turn's credential values, then anything credential-shaped. */
 export function redactConnectionText(text: string, secrets: readonly string[]): string {
   let redacted = text;

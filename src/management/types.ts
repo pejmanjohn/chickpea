@@ -437,7 +437,7 @@ export interface SaveConnectionKeyInput {
   key?: string | undefined;
   /** API only: a read endpoint inside the connection the check GETs on its first host. An MCP server lists its tools. */
   path?: string | undefined;
-  /** basic_username saves the key as HTTP Basic credentials, the key as the username. */
+  /** basic_username saves the key as HTTP Basic credentials, the key as the username; query needs a connection whose key goes in its query. */
   authShape?: ConnectionAuthShape | undefined;
 }
 
@@ -448,6 +448,8 @@ export interface ConnectionDraft {
   headerName: string;
   headerValuePrefix?: string | undefined;
   authShape?: ConnectionAuthShape | undefined;
+  /** With authShape `query`: the parameter the key goes in. */
+  queryParam?: string | undefined;
 }
 
 /**

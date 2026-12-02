@@ -4,6 +4,7 @@ import type { AuthPrincipal } from '../auth/types.ts';
 import { canEditAgent, canManageOwnedResource, requirePermission, AuthorizationError } from '../auth/permissions.ts';
 import {
   finishConnectorSecretCleanup,
+  moveConnectionAccountKey,
   saveConnectionAccountSecret,
   stageConnectorSettingCleanup,
   tombstoneConnectionAccountSecret,
@@ -346,6 +347,13 @@ export class ConnectionAccountService {
     identity?: McpConnectionIdentity;
     resetCredential: boolean;
     promote?: boolean;
+    /**
+     * The saved key moves to the slot family the new policy names, before the
+     * account is written (management/agent-connections.ts). A crash between
+     * the two leaves it in a slot the stored policy never reads, which the
+     * next change of family deletes.
+     */
+    movesKey?: boolean;
   }): Promise<ConnectionAccount> {
     const { account, binding } = await this.requireAgentOwnedAccount(input);
     if (account.revision !== input.expectedRevision) {
@@ -353,6 +361,9 @@ export class ConnectionAccountService {
     }
     if (account.policy.kind !== input.policy.kind || account.lifecycle === 'revoked') {
       throw new Error('Only a connected native account can change its policy');
+    }
+    if (input.movesKey && !input.resetCredential) {
+      await moveConnectionAccountKey(account.secretRefId, account.policy, input.policy, undefined, this.dependencies.settings);
     }
     if (input.resetCredential) {
       await tombstoneConnectionAccountSecret(account.secretRefId, undefined, this.dependencies.settings);
@@ -407,9 +418,9 @@ export class ConnectionAccountService {
     if (account.revision !== input.expectedRevision) {
       throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, account.revision);
     }
-    // This build writes only the legacy slot, so it saves no key for a shape it doesn't send.
+    // A key for a shape this build doesn't send is never saved: its slots belong to the build that sends it.
     if (policy.kind !== 'managed' && !sendableByThisBuild(policy)) throw new ConnectionKeyShapeUnsupportedError();
-    await saveConnectionAccountSecret(account.secretRefId, input.credential, undefined, this.dependencies.settings);
+    await saveConnectionAccountSecret(account, input.credential, undefined, this.dependencies.settings);
     let ready: ConnectionAccount;
     try {
       ready = await this.dependencies.config.putConnectionAccount({ ...account, lifecycle: 'ready' }, account.revision);
@@ -510,7 +521,7 @@ export class ConnectionAccountService {
     try {
       if (input.credential) {
         await saveConnectionAccountSecret(
-          accountInput.secretRefId,
+          accountInput,
           input.credential,
           undefined,
           this.dependencies.settings,

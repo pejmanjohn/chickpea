@@ -76,6 +76,8 @@ export interface SuggestedCustom {
   headerValuePrefix?: string;
   /** The management MCP door's HTTP Basic, in place of headerName and headerValuePrefix. */
   keyFormat?: 'basic';
+  /** In place of a header: the query parameter the key goes in, from an OpenAPI document. */
+  keyQueryParam?: string;
 }
 
 export interface ConnectionInspection {

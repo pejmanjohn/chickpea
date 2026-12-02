@@ -408,7 +408,7 @@ function ordersRequests(allowedMethods: string[]) {
   const access: ConnectionAccess = {
     connections: [{
       id: 'connection_orders', displayName: 'Orders API', allowedHosts: ['api.orders.example'], pathPrefixes: ['/v1/'],
-      allowedMethods, urlPrefixes: ['https://api.orders.example/v1/'], headerName: 'authorization',
+      allowedMethods, urlPrefixes: ['https://api.orders.example/v1/'], headerName: 'authorization', queryParams: [],
     }],
     fetchFor: async (id) => { fetched.push(id); return undefined; },
     fetchAll: async () => undefined,

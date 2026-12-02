@@ -122,7 +122,7 @@ import {
   isActiveConnectionActor,
 } from '../connections/runtime.ts';
 import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { apiScopesOf, sendableByThisBuild } from '../connections/key-sending.ts';
+import { apiScopesOf, canonicalKeySending, keyQueryParamOf, sendableByThisBuild } from '../connections/key-sending.ts';
 import type { RejectedCredential } from '../connections/connection-health.ts';
 import {
   useManagedConnectionTools,
@@ -772,6 +772,7 @@ export async function resolveApiConnectionsForTurn(
             const live = current.find(({ id }) => id === connection.id);
             return !!live && live.enabled && sendableByThisBuild(live) &&
               (live.authMode !== 'oauth' || live.lifecycleStatus === 'ready') &&
+              sameKeySending(live, connection) &&
               runtimeApiDeclarationStillAllowed(live, connection) &&
               runtimeApiDeclarationStillAllowed(connection, live);
           };
@@ -783,6 +784,7 @@ export async function resolveApiConnectionsForTurn(
               );
               return !!live && live.enabled && sendableByThisBuild(live) &&
                 (live.authMode !== 'oauth' || live.lifecycleStatus === 'ready') &&
+                sameKeySending(live, connection) &&
                 runtimeApiDeclarationStillAllowed(live, connection) &&
                 runtimeApiDeclarationStillAllowed(connection, live);
             } catch {
@@ -795,14 +797,21 @@ export async function resolveApiConnectionsForTurn(
           ? googleWorkspaceServicePolicies(connection.oauthScopes ?? [])
           : [connection];
         return {
-          connectors: policies.flatMap((policy) => apiScopesOf(policy).map((scope) => ({
-            allowedHosts: scope.hosts,
-            pathPrefixes: scope.pathPrefixes,
-            headerName: policy.headerName,
-            headerValue: (policy.headerValuePrefix ?? '') + credential,
-            allowedMethods: policy.allowedMethods,
-            authorize,
-          }))),
+          connectors: policies.flatMap((policy) => {
+            // A key in the query goes on the URL only at the fetch boundary (config/egress.ts).
+            const queryParam = keyQueryParamOf(policy);
+            const key = queryParam === undefined
+              ? { headerValue: (policy.headerValuePrefix ?? '') + credential }
+              : { query: [{ name: queryParam, value: credential! }] };
+            return apiScopesOf(policy).map((scope) => ({
+              allowedHosts: scope.hosts,
+              pathPrefixes: scope.pathPrefixes,
+              headerName: policy.headerName,
+              ...key,
+              allowedMethods: policy.allowedMethods,
+              authorize,
+            }));
+          }),
           displayName: connection.displayName,
           policy: connection,
         };
@@ -811,6 +820,13 @@ export async function resolveApiConnectionsForTurn(
   return resolved.filter(
     (connection): connection is ResolvedApiConnectionForTurn => connection !== undefined,
   );
+}
+
+/** Whether a connection still sends its key the way it did when this turn mounted it, query parameter included. */
+function sameKeySending(live: Pick<ApiConnectionConfig, 'keySending'>, mounted: Pick<ApiConnectionConfig, 'keySending'>): boolean {
+  const canonical = ({ keySending }: Pick<ApiConnectionConfig, 'keySending'>) =>
+    JSON.stringify(keySending ? canonicalKeySending(keySending) : null);
+  return canonical(live) === canonical(mounted);
 }
 
 /** Live authority can narrow a frozen plan but never expand or change its credential identity. */

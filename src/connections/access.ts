@@ -4,6 +4,7 @@ import {
   type ResolvedApiConnection,
 } from '../config/egress.ts';
 import { basicHeaderSecrets } from './key-sending.ts';
+import { secretForms } from './response.ts';
 
 /** What the model may know about a connection: never its credential. */
 export interface ConnectionDeclaration {
@@ -16,6 +17,8 @@ export interface ConnectionDeclaration {
   urlPrefixes: string[];
   /** The request header that carries the credential; a request may not set it. */
   headerName: string;
+  /** The query parameters that carry a key; a request may not name them. */
+  queryParams: string[];
 }
 
 export interface ConnectionFetch {
@@ -78,6 +81,7 @@ export function buildConnectionAccess(
           (pathPrefixes.length > 0 ? pathPrefixes : ['']).map((prefix) =>
             'https://' + host + prefix.replace(/\/+$/, ''))))),
       headerName: policy.headerName,
+      queryParams: unique(connectors.flatMap(({ query }) => (query ?? []).map(({ name }) => name))),
     })),
     fetchFor: async (connectionId) => {
       const entry = entries.find(({ policy }) => policy.id === connectionId);
@@ -87,13 +91,18 @@ export function buildConnectionAccess(
   };
 }
 
-/** Each credential value, its tail after a scheme prefix such as `Bearer `, and the secret half of Basic credentials. */
+/**
+ * Each credential value in every form a service may echo it: a header's
+ * value, its tail after a scheme prefix such as `Bearer `, the secret half of
+ * Basic credentials, and each key a query parameter carries.
+ */
 function connectionSecrets(connectors: readonly ResolvedApiConnection[]): string[] {
-  return connectors.flatMap(({ headerName, headerValue }) => [
-    headerValue,
-    headerValue.replace(/^\S+\s+/, ''),
-    ...basicHeaderSecrets(headerName, headerValue),
-  ]);
+  return unique(connectors.flatMap(({ headerName, headerValue, query }) => [
+    ...(headerValue
+      ? [headerValue, ...secretForms(headerValue.replace(/^\S+\s+/, '')), ...basicHeaderSecrets(headerName, headerValue)]
+      : []),
+    ...(query ?? []).flatMap(({ value }) => secretForms(value)),
+  ]));
 }
 
 function unique(values: string[]): string[] {

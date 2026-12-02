@@ -124,6 +124,8 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'addScopes',
   // U6b-2: connect_service's and update_connection's HTTP Basic, which get_agent and inspect_connection name too.
   'keyFormat',
+  // U6b-3: a key sent as a query parameter, which get_agent and inspect_connection name too.
+  'keyQueryParam',
   // U7a-2: get_agent's connection health. Its reason, since and fix aren't listed: they are plain words.
   'connectionHealth',
   'pausedSchedules',
