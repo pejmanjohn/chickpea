@@ -12566,11 +12566,15 @@ test('the Google file picker lists chosen files by name, stages files found by n
     path: '/admin/api/agents/agent_conn/connections/connection_sheets/files/search', method: 'POST',
     body: { workspaceId: 'T_DESIGN', query: 'budget' },
   }], 'what was typed travels in the body, never the URL');
-  assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${SHEET_LINK('budget')}" disabled>Added</button>`));
+  assert.doesNotMatch(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${SHEET_LINK('budget')}"`), 'a chosen file is not offered again');
+  assert.doesNotMatch(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${DRIVE_LINK('budgetcopy')}"`), 'nor one chosen under another link');
   assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${SHEET_LINK('forecast')}">Add</button>`));
-  assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${DRIVE_LINK('budgetcopy')}" disabled>Added</button>`));
   click({ target: actionTarget({ 'data-action': 'connection-account-files-add', 'data-file-link': SHEET_LINK('forecast') }) });
   assert.match(picker(), new RegExp(`href="${SHEET_LINK('forecast')}"[^>]*>Budget forecast</a>`));
+  assert.doesNotMatch(picker(), /data-action="connection-account-files-add"/, 'adding the last match clears the search');
+  typeFileSearch(harness, 'budget');
+  await flushAsync();
+  assert.match(picker(), /<p class="hint">Conn Profile can already use every file that matches\.<\/p>/);
   click({ target: actionTarget({ 'data-action': 'connection-account-files-remove', 'data-file-link': SHEET_LINK('gone') }) });
   assert.doesNotMatch(picker(), /Old plan/);
 
@@ -12604,6 +12608,14 @@ test('a file added from a pasted link shows once, in the chosen list, and the se
   assert.match(picker(), new RegExp(`data-action="connection-account-files-remove" data-file-link="${SHEET_LINK('dates')}"`));
   assert.doesNotMatch(picker(), /data-action="connection-account-files-add"/);
   assert.match(picker(), /id="google-files-search-input"[^>]* value=""/);
+
+  typeFileSearch(harness, SHEET_LINK('dates'));
+  await flushAsync();
+  assert.match(picker(), /<p class="hint">Conn Profile can already use that file\.<\/p>/);
+  assert.equal(picker().match(/Sales dates/g)?.length, 1);
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-remove', 'data-file-link': SHEET_LINK('dates') }) });
+  assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${SHEET_LINK('dates')}">Add</button>`), 'a removed file is offered again');
+  assert.doesNotMatch(picker(), /can already use/);
 });
 
 test('an empty Only choice keeps files the Agent creates, the hint waits for Only, and Slides takes a link', async () => {
