@@ -1,7 +1,11 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 
+import { MCP_TOOL_RESULT_MAX_BYTES } from './mcp-tool-result-bound.ts';
 import { parseJson, rebuiltMetaAdsAnswer, unsupportedResponse } from './meta-ads-response.ts';
+
+// Room left under the model's per-result bound for the JSON-RPC and transport framing.
+const RESULT_BUDGET_BYTES = MCP_TOOL_RESULT_MAX_BYTES - 8 * 1024;
 
 /** What a budget history call sent Meta's activity log. */
 export interface MetaAdsBudgetHistoryWindow {
@@ -34,10 +38,12 @@ export interface MetaAdsBudgetEvent {
 export interface MetaAdsBudgetHistory {
   coverage: {
     complete: boolean;
-    reasons: Array<'page_full' | 'window_defaulted' | 'unreadable_change'>;
+    reasons: Array<'page_full' | 'window_defaulted' | 'unreadable_change' | 'events_trimmed'>;
     entries_read: number;
     entries_left_out: { billing: number; other: number };
     duplicates_removed: number;
+    /** The newest changes left out so the result fits what the model reads of one result. */
+    events_trimmed?: number;
     oldest_time_in_account_timezone?: string;
     newest_time_in_account_timezone?: string;
     window: MetaAdsBudgetHistoryWindow;
@@ -113,7 +119,7 @@ export async function sanitizeMetaAdsBudgetHistoryResponse(
     }
     const history = metaAdsBudgetHistory(entries[0]!, sent, refuse);
     // Text only: Flue prints structured content as well, so the model would read it twice.
-    return answer({ content: [{ type: 'text', text: JSON.stringify(history) }], isError: false });
+    return answer({ content: [{ type: 'text', text: fittedHistoryText(history) }], isError: false });
   });
 }
 
@@ -200,6 +206,40 @@ function metaAdsBudgetHistory(
     },
     budget_events: events,
   };
+}
+
+/**
+ * The result as text no larger than the model reads of one result. When it
+ * would be, the oldest changes that fit are kept, so a cut never leaves a
+ * complete-looking page with its newest changes missing.
+ */
+function fittedHistoryText(history: MetaAdsBudgetHistory): string {
+  const whole = JSON.stringify(history);
+  if (utf8Bytes(whole) <= RESULT_BUDGET_BYTES) return whole;
+  const events = history.budget_events;
+  const coverage = {
+    ...history.coverage,
+    complete: false,
+    reasons: [...history.coverage.reasons, 'events_trimmed' as const],
+    events_trimmed: events.length,
+  };
+  // The full count has the most digits, so the shell's size is an upper bound.
+  let bytes = utf8Bytes(JSON.stringify({ coverage, budget_events: [] }));
+  let kept = 0;
+  for (const event of events) {
+    const size = utf8Bytes(JSON.stringify(event)) + 1;
+    if (bytes + size > RESULT_BUDGET_BYTES) break;
+    bytes += size;
+    kept += 1;
+  }
+  return JSON.stringify({
+    coverage: { ...coverage, events_trimmed: events.length - kept },
+    budget_events: events.slice(0, kept),
+  });
+}
+
+function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
 }
 
 function activityEntry(value: unknown, refuse: (reason: string) => Error): ActivityEntry {

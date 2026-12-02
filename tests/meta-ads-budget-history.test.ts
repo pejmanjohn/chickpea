@@ -553,21 +553,33 @@ test('a call that sends null for the times or the limit is sent without them, an
   });
 });
 
-test('the model reads a page too large for one turn once, and its coverage survives the cut', async () => {
-  // 200 changes with long names: more than the 128 KiB a model reads of one result.
-  const changes = Array.from({ length: 200 }, (_, index) => budgetChange('Campaign budget updated',
+test('a page too large for one result keeps its oldest changes, says it trimmed the rest, and is never complete', async () => {
+  // 199 changes under a limit of 200 with long names: not a full page, but more than the model reads of one result.
+  const changes = Array.from({ length: 199 }, (_, index) => budgetChange('Campaign budget updated',
     `1200000000${String(index).padStart(5, '0')}`, `Synthetic Campaign ${index} ${'x'.repeat(400)}`,
-    '01/12/2026 at 10:00', 1000 + index, 2000 + index));
+    '01/12/2026 at 10:00', 1000 + index, 2000 + index)).reverse();
   await withStoredAgent(metaConnection(), async (agentId, credentialRef) => {
     const [definition] = resolveRuntimePlanMcpConnections(agentId, [viewDeclaration(credentialRef)], undefined,
       undefined, { createGuardedFetch: () => metaServer((rpc) => metaAnswer(changes, { id: rpc.id })) });
     const text = await viewThroughClient(definition!, { ad_account_id: ACCOUNT, start_time: START, limit: 200 });
+    assert.equal(boundMcpToolResultText(text), undefined, 'the model reads the whole result, uncut');
     const result = JSON.parse(text) as MetaAdsBudgetHistory;
-    assert.equal(result.budget_events.length, 200);
-    const bounded = boundMcpToolResultText(text);
-    assert.equal(bounded?.cut, true);
-    assert.ok(bounded.text.startsWith(`{"coverage":${JSON.stringify(result.coverage)},"budget_events":[{`));
+    const kept = result.budget_events.length;
+    assert.ok(kept > 0 && kept < 199);
+    assert.equal(result.coverage.complete, false);
+    assert.deepEqual(result.coverage.reasons, ['events_trimmed']);
+    assert.equal(result.coverage.events_trimmed, 199 - kept);
+    assert.equal(result.coverage.entries_read, 199);
+    // Oldest first: the kept changes are the oldest ones, in order.
+    assert.deepEqual(result.budget_events.map(({ change }) => change?.old),
+      Array.from({ length: kept }, (_, index) => 1000 + index));
   });
+});
+
+test('a page that fits is returned whole and keeps its completeness', async () => {
+  const result = await history(metaAnswer([raise]));
+  assert.equal(result.coverage.complete, true);
+  assert.equal(result.coverage.events_trimmed, undefined);
 });
 
 test('when Meta rejects the token, the transport renews it and the retry returns the budget history', async () => {

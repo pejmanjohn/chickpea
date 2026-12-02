@@ -73,8 +73,11 @@ context keeps it:
   paging signal, so `complete` is true only when Meta returned fewer entries
   than the limit. Billing entries count toward the limit. `reasons` adds
   `page_full`, `window_defaulted` (no `start_time`, so Meta read the last
-  three months), or `unreadable_change` (a change whose amounts could not be
-  read, kept with `change: null`).
+  three months), `unreadable_change` (a change whose amounts could not be
+  read, kept with `change: null`), or `events_trimmed` (the result would be
+  larger than the model reads of one tool result, so it keeps the oldest
+  changes that fit, counts the rest in `events_trimmed`, and is never
+  complete).
 - `budget_events`: each campaign or ad set budget change, oldest first. Each
   change has its old and new amounts in the currency's smallest unit (2000 is
   20.00 USD), the currency, the budget period as Meta words it, who made it,
