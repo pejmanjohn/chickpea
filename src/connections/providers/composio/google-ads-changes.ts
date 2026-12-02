@@ -252,11 +252,20 @@ function googleAdsChangeRows(value: unknown, depth: number): Record<string, unkn
   return Object.values(value).flatMap((entry) => googleAdsChangeRows(entry, depth + 1));
 }
 
-// Google's answer holds its rows in `results` lists. With no change row found, only empty lists mean no changes.
+// Google's answer holds its rows in `results` lists, and searchStream leaves the list out of a stream
+// element with no rows: that element carries only these query details. With no change row found, only
+// empty lists and such elements mean no changes.
+const GOOGLE_ADS_QUERY_DETAILS = new Set(
+  ['fieldMask', 'requestId', 'queryResourceConsumption'].flatMap((name) => [name, snakeCase(name)]),
+);
+
 function googleAdsResultLists(value: unknown, depth: number): unknown[][] {
   if (depth > 6) return [];
   if (Array.isArray(value)) return value.flatMap((entry) => googleAdsResultLists(entry, depth + 1));
   if (!isRecord(value)) return [];
+  if (googleAdsString(value, 'fieldMask') && Object.keys(value).every((key) => GOOGLE_ADS_QUERY_DETAILS.has(key))) {
+    return [[]];
+  }
   return Object.entries(value).flatMap(([key, entry]) => key === 'results' && Array.isArray(entry)
     ? [entry]
     : googleAdsResultLists(entry, depth + 1));
