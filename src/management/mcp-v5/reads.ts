@@ -733,6 +733,13 @@ export async function listSchedules(
   };
 }
 
+/** Where a schedule posts, as list_schedules and list_schedule_runs name it. */
+export function scheduleWhere(routine: Schedule, channelLabel: string | undefined): ScheduleRow['where'] {
+  return routine.destination.kind === 'channel'
+    ? { kind: 'channel', channelId: routine.destination.channelId, label: channelLabel ?? routine.destination.channelId }
+    : { kind: 'dm', label: routine.destination.label };
+}
+
 function scheduleRow(routine: Schedule, facts: {
   organizationId: string;
   agentName: string | undefined;
@@ -745,9 +752,7 @@ function scheduleRow(routine: Schedule, facts: {
     scheduleId: routine.id,
     ...(routine.name ? { name: routine.name } : {}),
     agent: { agentId: routine.owningAgentId, ...(facts.agentName ? { name: facts.agentName } : {}) },
-    where: routine.destination.kind === 'channel'
-      ? { kind: 'channel', channelId: routine.destination.channelId, label: facts.channelLabel ?? routine.destination.channelId }
-      : { kind: 'dm', label: routine.destination.label },
+    where: scheduleWhere(routine, facts.channelLabel),
     cadence: routine.scheduleInput,
     timezone: routine.timezone,
     nextRun: routine.nextRunTime ? { display: routine.nextRunTime.display, isoUtc: routine.nextRunTime.isoUtc } : null,

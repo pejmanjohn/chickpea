@@ -624,6 +624,7 @@ export interface RoutineRunFilter {
   routineId?: string;
   statuses?: readonly RoutineRunStatus[];
   limit?: number;
+  before?: number;
 }
 
 /** Bounded operator-facing query. This intentionally differs from Slack's listRoutines. */

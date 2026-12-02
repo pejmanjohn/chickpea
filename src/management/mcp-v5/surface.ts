@@ -124,6 +124,18 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'addScopes',
   // U6b-2: connect_service's and update_connection's HTTP Basic, which get_agent and inspect_connection name too.
   'keyFormat',
+  // P6: a schedule's runs, their report dates, triggers, outcomes and posts. `trigger`, `uncertain`
+  // and `link` aren't listed: they are plain words.
+  'list_schedule_runs',
+  'reportDate',
+  'scheduledFor',
+  'run_now',
+  'replied_in_thread',
+  'posted_nothing',
+  'same_as_todays_post',
+  'no_op',
+  'messageTs',
+  'threadTs',
 ];
 
 /** The first next-only name `text` mentions, if any. */

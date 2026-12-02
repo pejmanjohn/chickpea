@@ -1,4 +1,5 @@
 import type { SlackPublicContextEntry } from '../config/types.ts';
+import type { RoutineStore } from '../routines/types.ts';
 import type { UsageOperationDetail, UsageStore } from '../usage/types.ts';
 
 /** What one run was billed, net of anything credited back. */
@@ -24,6 +25,8 @@ export interface RunHistorySources {
   threadRecord(workspaceId: string, channelId: string, rootTs: string): Promise<SlackPublicContextEntry[]>;
   /** Where a schedule run posted, or undefined. */
   schedulePost(routineRunId: string): Promise<{ channelId: string; messageTs: string } | undefined>;
+  /** For list_schedule_runs: a schedule, its runs, and the results of one of its report dates. */
+  schedules: Pick<RoutineStore, 'getRoutine' | 'listRuns' | 'listReportDateDeliveries'>;
   /**
    * What the bill says each run cost, where this deployment has one to read;
    * undefined where it has none, so a list price estimate stands in. A run

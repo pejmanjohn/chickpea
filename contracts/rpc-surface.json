@@ -16999,6 +16999,7 @@
     },
     "RoutineRunFilter": {
       "object": {
+        "before?": "number",
         "limit?": "number",
         "routineId?": "string",
         "statuses?": {

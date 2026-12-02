@@ -30,7 +30,7 @@ Show the schedule in one short block before saving: the Agent, where it posts, t
 
 <!-- include: schedule -->
 
-When it's saved, tell the person when it will next run (`list_schedules` shows `nextRun`) and that the Agent will post there then.
+When it's saved, tell the person when it will next run (`list_schedules` shows `nextRun`) and that the Agent will post there then. After a real run, `list_schedule_runs` with its `scheduleId` shows what the run posted and the post's Slack link.
 
 <!-- include: channels -->
 
