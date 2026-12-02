@@ -181,6 +181,7 @@ test('a stored custom sign-in is never mounted, returned or checked, for either 
     const effective = await resolveEffectiveConnectionAccounts({ config: f.config, workspaceId: WORKSPACE, agentId: AGENT, actorMembershipId: CREATOR });
     const connections = projectEffectiveApiConnections(effective);
     assert.deepEqual(connections.find(({ id }) => id === ledger.id)?.oauthServer, { issuer: 'https://ledger.example.com/' }, 'projected as stored');
+    assert.equal(connections.find(({ id }) => id === shipping.id)?.oauthGrant, 'client_credentials', 'and its grant');
     const missing: RejectedCredential[] = [];
     const resolved = await resolveApiConnectionsForTurn(AGENT, connections, undefined, {
       accountContext: { config: f.config, settings: f.settings, workspaceId: WORKSPACE, actorMembershipId: CREATOR, identity: activeIdentity() },

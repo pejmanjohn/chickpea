@@ -20,7 +20,7 @@ import type {
   McpConnectionToolInfo,
 } from '../config/types.ts';
 import { CONNECTION_ID_PATTERN } from '../config/agent-write-rules.ts';
-import { carriedSignInFields, copyOAuthServer, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
+import { carriedSignInFields, copyOAuthServer, customSignInProblem, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
 import { keptToolPolicies, withoutMarks } from '../config/mcp-tool-policy.ts';
 import { canonicalMcpServerUrl } from '../config/mcp-url.ts';
 import { connectionReason } from '../connections/health-view.ts';
@@ -631,6 +631,9 @@ function apiAccountPolicy(
   stored?: AgentConnectionEntry,
   resetCredential = false,
 ): ConnectionAccountApiPolicy {
+  // The write rules saw the write as sent; this is the connection as it will be stored, before any account write.
+  const signInProblem = isCustomSignIn(connection) ? customSignInProblem(connection, true) : undefined;
+  if (signInProblem) throw new AgentWriteRuleError(signInProblem);
   const storedPolicy = stored?.account.policy.kind === 'api' ? stored.account.policy : undefined;
   const attempt = !resetCredential ? storedPolicy?.oauthAttemptId
     : isCustomSignIn(connection) ? randomUUID()

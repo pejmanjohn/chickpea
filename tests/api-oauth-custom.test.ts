@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { apiConnectionsWriteProblem } from '../src/config/agent-write-rules.ts';
+import { copyOAuthServer } from '../src/config/api-oauth-custom-policy.ts';
 import {
   customTokensUsable,
   oauthClientBinding,
@@ -14,8 +15,13 @@ import {
   apiCredentialBinding,
   connectionAccountCredentialBinding,
   sameApiCredentialDestination,
+  sameApiCredentialPolicy,
 } from '../src/config/connection-credential-binding.ts';
+import { apiOAuthSettingKeys, connectionAccountOAuthRef } from '../src/config/api-oauth.ts';
+import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
+import type { AuthPrincipal } from '../src/auth/types.ts';
+import { ConnectionAccountService } from '../src/connections/store.ts';
 import type {
   AgentConnectionBinding,
   ApiConnectionConfig,
@@ -72,15 +78,17 @@ test('a custom sign-in names its server by an issuer or by its URLs, as its gran
     oauthServer: { issuer: 'https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47/v2.0' },
   })), undefined, 'a tenant GUID in the issuer\'s path');
   assert.equal(problem(without(signIn(), 'oauthServer')), undefined, 'a write may leave the server out and keep the stored one');
+  assert.equal(problem(signIn({ oauthServer: { tokenEndpoint: 'https://auth.ledger.example.com/token' } })), undefined,
+    'a write that names no grant may carry the stored client-credentials grant');
 
   const refused: Array<[string, ApiConnectionConfig, RegExp]> = [
     ['issuer and URLs', signIn({ oauthServer: { issuer: 'https://login.ledger.example.com/', tokenEndpoint: 'https://login.ledger.example.com/token' } }), /not both/],
     ['no token URL', clientCredentials({ authorizationEndpoint: 'https://login.ledger.example.com/authorize' }), /issuer or token URL/],
-    ['no sign-in URL', signIn({ oauthServer: { tokenEndpoint: 'https://login.ledger.example.com/token' } }), /sign-in URL beside the token URL/],
+    ['no sign-in URL', signIn({ oauthGrant: 'authorization_code', oauthServer: { tokenEndpoint: 'https://login.ledger.example.com/token' } }), /sign-in URL beside the token URL/],
     ['a sign-in URL for client credentials', clientCredentials({
       authorizationEndpoint: 'https://login.ledger.example.com/authorize', tokenEndpoint: 'https://login.ledger.example.com/token',
     }), /no one signs in/],
-    ['http', clientCredentials({ tokenEndpoint: 'http://auth.ledger.example.com/token' }), /token URL isn't allowed/],
+    ['http', clientCredentials({ tokenEndpoint: 'http://auth.ledger.example.com/token' }), /token URL must be an https URL\.$/],
     ['a private host', signIn({ oauthServer: { issuer: 'https://10.0.0.7/' } }), /issuer isn't allowed/],
     ['a query', clientCredentials({ tokenEndpoint: 'https://auth.ledger.example.com/token?tenant=1' }), /can't have a query/],
     ['a fragment', signIn({ oauthServer: { issuer: 'https://login.ledger.example.com/#x' } }), /can't have a fragment/],
@@ -93,6 +101,10 @@ test('a custom sign-in names its server by an issuer or by its URLs, as its gran
     ['21 scopes', signIn({ oauthScopes: Array.from({ length: 21 }, (_, index) => `scope.${index}`) }), /0 to 20/],
     ['a quoted scope', signIn({ oauthScopes: ['ledger "read"'] }), /scope names/],
     ['an unknown grant', signIn({ oauthGrant: 'password' as never }), /authorization_code or client_credentials/],
+    ['a URL whose stored form is too long', signIn({ oauthServer: { issuer: `https://login.ledger.example.com/${'é'.repeat(2_000)}` } }), /2,048/],
+    ['a percent-encoded key', clientCredentials({ tokenEndpoint: `https://auth.ledger.example.com/${'ghp%5F'}${'a1B2c3D4e5F6g7H8i9J0'}${'k1L2m3N4o5P6q7R8'}/token` }), /carries a key/],
+    ['a secret in a path parameter', clientCredentials({ tokenEndpoint: 'https://auth.ledger.example.com/t;client_secret=abc123' }), /carries a key/],
+    ['a secret as the audience', clientCredentials({ tokenEndpoint: 'https://auth.ledger.example.com/t', audience: 'client_secret=abc123' }), /audience/],
     ['a Google app audience', signIn({ oauthAppType: 'external' }), /no Google app audience/],
   ];
   for (const [why, connection, expected] of refused) assert.match(problem(connection) ?? '', expected, why);
@@ -142,7 +154,9 @@ test('the custom records parse as stored, keep the method that worked, and never
   assert.equal(parseCustomApiOAuthTokens(JSON.stringify(withoutAttempt)), undefined, 'a bundle with no attempt is never read');
   assert.equal(parseCustomApiOAuthTokens(JSON.stringify({ ...TOKENS, clientKind: 'cimd' })), undefined);
   assert.equal(parseCustomApiOAuthTokens(JSON.stringify({ ...TOKENS, tokenType: 'mac' })), undefined);
-  assert.equal(parseCustomApiOAuthTokens(JSON.stringify({ ...TOKENS, tokenEndpoint: 'http://login.ledger.example.com/token' })), undefined);
+  for (const tokenEndpoint of ['http://login.ledger.example.com/token', 'https://u:p@login.ledger.example.com/token', 'https://169.254.169.254/t', 'https://localhost/t']) {
+    assert.equal(parseCustomApiOAuthTokens(JSON.stringify({ ...TOKENS, tokenEndpoint })), undefined, tokenEndpoint);
+  }
   assert.equal(parseCustomApiOAuthTokens(JSON.stringify({
     provider: 'google', accessToken: 'a', tokenType: 'Bearer', obtainedAt: 1,
   })), undefined);
@@ -157,6 +171,9 @@ test('the custom records parse as stored, keep the method that worked, and never
   assert.deepEqual(parseCustomApiOAuthPending(JSON.stringify({ ...pending, callbackUrl: 'http://localhost:8787/oauth/api/callback' }))?.callbackUrl,
     'http://localhost:8787/oauth/api/callback', 'a local Worker\'s callback');
   assert.equal(parseCustomApiOAuthPending(JSON.stringify({ ...pending, oauthAttemptId: undefined })), undefined);
+  for (const callbackUrl of ['https://u:p@chickpea.example.com/cb', 'https://chickpea.example.com/cb?x=1', 'https://chickpea.example.com/cb#f', 'http://chickpea.example.com/cb']) {
+    assert.equal(parseCustomApiOAuthPending(JSON.stringify({ ...pending, callbackUrl })), undefined, callbackUrl);
+  }
   assert.equal(parseCustomApiOAuthPending(JSON.stringify({ ...pending, provider: 'google' })), undefined);
 });
 
@@ -188,22 +205,40 @@ test('a token is usable only with its client record, its attempt and a ready acc
   assert.equal(customTokensUsable(TOKENS as never, binding, account('needs_attention'), true), false);
 });
 
-test('any change to where a sign-in\'s token or secret goes is a new destination; respelling a URL is not', () => {
-  const same = (left: ApiConnectionConfig, right: ApiConnectionConfig) => sameApiCredentialDestination(left, right);
-  const base = clientCredentials({ tokenEndpoint: 'https://auth.ledger.example.com/oauth/token', audience: 'https://api.ledger.example.com' });
-  assert.equal(same(base, { ...base, oauthServer: { tokenEndpoint: 'https://AUTH.ledger.example.com/oauth/token', audience: 'https://api.ledger.example.com' } }), true);
-  assert.equal(same(base, { ...base, allowedMethods: ['GET'] }), true, 'methods change what the token may do, not where it goes');
+test('any change to where a sign-in\'s token or secret goes breaks both fences; respelling a URL breaks neither', () => {
+  const fences = [
+    ['destination', sameApiCredentialDestination],
+    ['full policy', sameApiCredentialPolicy],
+  ] as const;
+  const named = signIn({ oauthServer: {
+    authorizationEndpoint: 'https://login.ledger.example.com/authorize', tokenEndpoint: 'https://login.ledger.example.com/token',
+    audience: 'https://api.ledger.example.com', resource: 'https://api.ledger.example.com/',
+  } });
+  const server = (changes: Partial<NonNullable<ApiConnectionConfig['oauthServer']>>) => ({ ...named, oauthServer: { ...named.oauthServer, ...changes } });
   for (const [why, next] of [
-    ['token URL', { ...base, oauthServer: { tokenEndpoint: 'https://auth.other.example.com/oauth/token', audience: 'https://api.ledger.example.com' } }],
-    ['audience', { ...base, oauthServer: { tokenEndpoint: 'https://auth.ledger.example.com/oauth/token', audience: 'https://other.example.com' } }],
-    ['grant', { ...base, oauthGrant: 'authorization_code' }],
-    ['scopes', { ...base, oauthScopes: ['ledger.write'] }],
-    ['hosts', { ...base, allowedHosts: ['api.other.example.com'] }],
-    ['provider', { ...base, oauthProvider: 'google' }],
-  ] as const) assert.equal(same(base, next as ApiConnectionConfig), false, why);
-  assert.equal(same(signIn(), signIn({ oauthGrant: 'authorization_code' })), true, 'no grant is an authorization code');
-  assert.equal(same(signIn(), signIn({ oauthServer: { issuer: 'https://login.ledger.example.com/', resource: 'https://api.ledger.example.com/' } })), false);
-  assert.notEqual(apiCredentialBinding(base), apiCredentialBinding({ ...base, oauthServer: { tokenEndpoint: 'https://auth.other.example.com/oauth/token' } }));
+    ['issuer', signIn({ oauthServer: { issuer: 'https://login.other.example.com/' } })],
+    ['sign-in URL', server({ authorizationEndpoint: 'https://login.other.example.com/authorize' })],
+    ['token URL', server({ tokenEndpoint: 'https://login.other.example.com/token' })],
+    ['audience', server({ audience: 'https://other.example.com' })],
+    ['resource', server({ resource: 'https://other.example.com/' })],
+    ['grant', { ...named, oauthGrant: 'client_credentials' }],
+    ['scopes', { ...named, oauthScopes: ['ledger.write'] }],
+    ['hosts', { ...named, allowedHosts: ['api.other.example.com'] }],
+    ['paths', { ...named, pathPrefixes: ['/v3/'] }],
+    ['header', { ...named, headerName: 'X-Ledger-Token' }],
+    ['prefix', { ...named, headerValuePrefix: 'Token ' }],
+    ['provider', { ...named, oauthProvider: 'google' }],
+    ['no server', without(named, 'oauthServer')],
+  ] as const) {
+    const base = why === 'issuer' ? signIn() : named;
+    for (const [fence, same] of fences) assert.equal(same(base, next as ApiConnectionConfig), false, `${fence}: ${why}`);
+  }
+  for (const [fence, same] of fences) {
+    assert.equal(same(named, server({ tokenEndpoint: 'https://LOGIN.ledger.example.com:443/token' })), true, `${fence}: a respelled URL`);
+    assert.equal(same(signIn(), signIn({ oauthGrant: 'authorization_code' })), true, `${fence}: no grant is an authorization code`);
+  }
+  const getOnly: ApiConnectionConfig = { ...named, allowedMethods: ['GET'] };
+  assert.equal(sameApiCredentialDestination(named, getOnly), true, 'methods change what the token may do, not where it goes');
 });
 
 test('Google, keyed and MCP bindings hash as they did before custom sign-ins', () => {
@@ -259,6 +294,7 @@ async function store() {
     id: 'agent_ledger', name: 'Ledger', instructions: 'Read the ledger.', enabled: true, creatorMembershipId: 'membership_owner',
     editPolicy: 'creator_and_admins', skills: [], mcpServers: [], apiConnections: [], repositories: [],
   });
+  await config.ensureWorkspaceInstallation({ workspaceId: 'T_LEDGER', transportMode: 'direct', defaultAgentId: 'agent_ledger' });
   const put = (id: string, policy: ConnectionAccountApiPolicy, lifecycle: ConnectionAccount['lifecycle'] = 'ready') =>
     config.putConnectionAccount({
       id, workspaceId: 'T_LEDGER', ownerKind: 'team', createdByMembershipId: 'membership_owner', providerId: id,
@@ -273,14 +309,13 @@ const CUSTOM_POLICY: ConnectionAccountApiPolicy = {
   oauthServer: { issuer: 'https://Login.Ledger.example.com' }, oauthScopes: ['ledger.read'], oauthAttemptId: ATTEMPT,
 };
 
-test('an account stores a custom sign-in complete, and drops its server from anything else', async () => {
+test('an account stores a custom sign-in with its server, and drops the server from anything else', async () => {
   const { config, put } = await store();
   try {
     const stored = await put('connection_ledger', CUSTOM_POLICY);
     assert.deepEqual(stored.policy, CUSTOM_POLICY, 'stored as written');
     const { oauthServer: _server, ...incomplete } = CUSTOM_POLICY;
-    await assert.rejects(put('connection_incomplete', incomplete), /needs its authorization server's issuer or token URL/);
-    await assert.rejects(put('connection_both', { ...CUSTOM_POLICY, oauthServer: { issuer: 'https://login.example.com/', tokenEndpoint: 'https://login.example.com/t' } }), /not both/);
+    await assert.rejects(put('connection_incomplete', incomplete), /requires its authorization server/);
     const key = await put('connection_key', { ...CUSTOM_POLICY, authMode: 'credential', oauthProvider: undefined as never, oauthScopes: undefined as never, oauthGrant: 'client_credentials' });
     assert.equal(key.policy.kind === 'api' && (key.policy.oauthServer ?? key.policy.oauthGrant), undefined);
   } finally { config.close(); }
@@ -289,7 +324,10 @@ test('an account stores a custom sign-in complete, and drops its server from any
 test('an Agent edit that moves a custom sign-in rotates its attempt; any other edit keeps it, and Google\'s is dropped as before', async () => {
   const { config, put } = await store();
   try {
-    for (const [id, policy] of [['connection_ledger', CUSTOM_POLICY], ['connection_mail', {
+    const machine: ConnectionAccountApiPolicy = {
+      ...CUSTOM_POLICY, oauthGrant: 'client_credentials', oauthServer: { tokenEndpoint: 'https://AUTH.ledger.example.com/oauth/token' },
+    };
+    for (const [id, policy] of [['connection_ledger', machine], ['connection_mail', {
       kind: 'api', authMode: 'oauth', oauthProvider: 'google', oauthAppType: 'external', oauthAttemptId: ATTEMPT,
       oauthScopes: ['https://www.googleapis.com/auth/gmail.readonly'], ...googleWorkspaceApiPolicy(['https://www.googleapis.com/auth/gmail.readonly']),
     }]] as const) {
@@ -297,8 +335,8 @@ test('an Agent edit that moves a custom sign-in rotates its attempt; any other e
       await config.putAgentConnectionBinding({ agentId: 'agent_ledger', connectionAccountId: id, providerId: id, allowedCapabilities: [], enabled: true });
     }
     const lanes = agentConnections(await config.listConnectionAccounts('T_LEDGER'), await config.listAgentConnectionBindings('agent_ledger'), 'membership_owner');
-    const policyOf = (desired: ApiConnectionConfig[], id: string) => {
-      const write = agentConnectionWrites(lanes, { apiConnections: desired }, 'destination').find((entry) => entry.kind !== 'create' && entry.entry.account.id === id);
+    const policyOf = (desired: ApiConnectionConfig[], id: string, fence: 'destination' | 'policy' = 'destination') => {
+      const write = agentConnectionWrites(lanes, { apiConnections: desired }, fence).find((entry) => entry.kind !== 'create' && entry.entry.account.id === id);
       return write?.kind === 'update' ? { reset: write.resetCredential, policy: write.policy as ConnectionAccountApiPolicy } : undefined;
     };
     const edit = (id: string, changes: Partial<ApiConnectionConfig>) =>
@@ -309,14 +347,104 @@ test('an Agent edit that moves a custom sign-in rotates its attempt; any other e
     assert.equal(moved?.reset, true);
     assert.match(moved?.policy.oauthAttemptId ?? '', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     assert.notEqual(moved?.policy.oauthAttemptId, ATTEMPT);
-    assert.deepEqual(moved?.policy.oauthServer, { issuer: 'https://login.ledger.example.com/' }, 'carried, in canonical form');
+    assert.deepEqual([moved?.policy.oauthServer, moved?.policy.oauthGrant],
+      [{ tokenEndpoint: 'https://auth.ledger.example.com/oauth/token' }, 'client_credentials'], 'carried, the server in canonical form');
     const renamed = policyOf(edit('connection_ledger', { displayName: 'General ledger', allowedMethods: ['GET'] }), 'connection_ledger');
     assert.equal(renamed?.reset, false);
     assert.equal(renamed?.policy.oauthAttemptId, ATTEMPT);
+    assert.equal(renamed?.policy.oauthGrant, 'client_credentials', 'a door that names no grant keeps the stored one');
+    const newServer = policyOf(apiConnectionsAfterWrite(lanes.apiConnections, lanes.apiConnections.map((connection) =>
+      connection.id === 'connection_ledger' ? { ...managementApiConnection(connection), oauthServer: { tokenEndpoint: 'https://auth.other.example.com/token' } }
+        : managementApiConnection(connection))), 'connection_ledger');
+    assert.deepEqual([newServer?.reset, newServer?.policy.oauthGrant], [true, 'client_credentials'], 'a new server alone keeps the stored grant');
+    const sent = lanes.apiConnections.map((connection) => connection.id === 'connection_ledger'
+      ? { ...managementApiConnection(connection), oauthGrant: 'authorization_code' as const } : managementApiConnection(connection));
+    assert.equal(apiConnectionsWriteProblem(sent), undefined, 'the write as sent names no server to judge');
+    const grantOnly = apiConnectionsAfterWrite(lanes.apiConnections, sent);
+    assert.throws(() => agentConnectionWrites(lanes, { apiConnections: grantOnly }, 'destination'), /sign-in URL beside the token URL/,
+      'the connection as it would be stored is refused before any account write');
+    const frozenFence = policyOf(edit('connection_ledger', { allowedMethods: ['GET'] }), 'connection_ledger', 'policy');
+    assert.equal(frozenFence?.reset, true, 'the frozen surface\'s full-policy fence breaks on methods too');
+    assert.notEqual(frozenFence?.policy.oauthAttemptId, ATTEMPT);
+    const toKey = policyOf(edit('connection_ledger', { authMode: 'credential', oauthScopes: undefined as never, oauthProvider: undefined as never }), 'connection_ledger');
+    assert.deepEqual([toKey?.reset, toKey?.policy.oauthAttemptId, toKey?.policy.oauthServer], [true, undefined, undefined], 'a key has no attempt or server');
     const google = policyOf(edit('connection_mail', { oauthAppType: 'workspace-internal' }), 'connection_mail');
     assert.equal(google?.reset, true);
     assert.equal(google?.policy.oauthAttemptId, undefined);
+
+    const created = agentConnectionWrites(lanes, { apiConnections: [...lanes.apiConnections, { ...signIn(), id: 'ledger_two' }] }, 'destination')
+      .find((entry) => entry.kind === 'create');
+    assert.equal(created?.kind === 'create' && created.policy.kind === 'api' && created.policy.oauthAttemptId, undefined,
+      'a new custom sign-in gets its first attempt when its setup starts, not from the Agent write');
   } finally { config.close(); }
+});
+
+const OWNER: AuthPrincipal = {
+  userId: 'user_owner', membershipId: 'membership_owner', organizationId: 'organization_ledger', role: 'owner',
+  authenticatorKind: 'test', credentialId: 'credential_owner', correlationId: 'ledger', machine: false,
+};
+
+test('a fence break deletes the sign-in\'s records again after its write, so an app saved meanwhile is gone too', async () => {
+  const { config, put } = await store();
+  const settings = new SqliteSettingsStore(':memory:');
+  try {
+    const keyPolicy: ConnectionAccountApiPolicy = {
+      kind: 'api', allowedHosts: ['api.ledger.example.com'], pathPrefixes: ['/v2/'], headerName: 'Authorization',
+      headerValuePrefix: 'Bearer ', allowedMethods: ['GET', 'POST'], authMode: 'credential',
+    };
+    for (const [id, policy] of [['connection_ledger', CUSTOM_POLICY], ['connection_keyed', keyPolicy]] as const) {
+      await put(id, policy);
+      await config.putAgentConnectionBinding({ agentId: 'agent_ledger', connectionAccountId: id, providerId: id, allowedCapabilities: [], enabled: true });
+    }
+    const keys = (id: string) => apiOAuthSettingKeys(connectionAccountOAuthRef(id));
+    await settings.setSetting(keys('connection_ledger')[2], JSON.stringify(TOKENS));
+    // A setup page's app lands after the edit's first delete and before its write, for whichever row is being moved.
+    let landing = '';
+    const landed = new Proxy(config, {
+      get(target, property) {
+        if (property === 'putConnectionAccount') {
+          return async (...args: Parameters<SqliteConfigStore['putConnectionAccount']>) => {
+            await settings.setSetting(keys(landing)[0], LEDGER_CLIENT);
+            return target.putConnectionAccount(...args);
+          };
+        }
+        const value: unknown = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const lanes = agentConnections(await config.listConnectionAccounts('T_LEDGER'), await config.listAgentConnectionBindings('agent_ledger'), 'membership_owner');
+    const update = async (id: string, changes: Partial<ApiConnectionConfig>) => {
+      // A next-surface door names the sign-in fields itself; the carry keeps them for the others.
+      const desired = apiConnectionsAfterWrite(lanes.apiConnections, lanes.apiConnections.map((connection) =>
+        connection.id === id ? { ...connection, ...changes } : managementApiConnection(connection)));
+      const write = agentConnectionWrites(lanes, { apiConnections: desired }, 'destination')
+        .find((entry) => entry.kind === 'update' && entry.entry.account.id === id);
+      if (write?.kind !== 'update') throw new Error(`no update for ${id}`);
+      landing = id;
+      return new ConnectionAccountService({ config: landed, settings }).updateForAgent({
+        principal: OWNER, agentId: 'agent_ledger', connectionAccountId: id, expectedRevision: write.entry.account.revision,
+        label: write.label, policy: write.policy, resetCredential: write.resetCredential,
+      });
+    };
+
+    const moved = await update('connection_ledger', { allowedHosts: ['api.other.example.com'] });
+    assert.deepEqual(await settings.getSettings(keys('connection_ledger')), [undefined, undefined, undefined, undefined],
+      'the app that landed while the row moved, and the old tokens, are gone');
+    assert.equal(moved.lifecycle, 'pending');
+    assert.ok(moved.policy.kind === 'api' && moved.policy.oauthAttemptId && moved.policy.oauthAttemptId !== ATTEMPT, 'the stored attempt is the rotated one');
+
+    const signedIn = await update('connection_keyed', {
+      authMode: 'oauth', oauthProvider: 'custom', oauthServer: { tokenEndpoint: 'https://auth.ledger.example.com/token' },
+      oauthGrant: 'client_credentials', oauthScopes: [],
+    });
+    assert.equal(await settings.getSetting(keys('connection_keyed')[0]), undefined, 'a key that becomes a sign-in keeps no app saved while it was a key');
+    assert.ok(signedIn.policy.kind === 'api' && signedIn.policy.oauthAttemptId);
+  } finally { config.close(); settings.close(); }
+});
+
+test('a resource keeps the spelling written, as an audience does, while URLs take their canonical form', () => {
+  assert.deepEqual(copyOAuthServer({ tokenEndpoint: 'https://AUTH.example.com/t', resource: 'https://api.example.com', audience: 'urn:api' }),
+    { tokenEndpoint: 'https://auth.example.com/t', audience: 'urn:api', resource: 'https://api.example.com' });
 });
 
 test('a binding narrows a custom sign-in by methods and leaves its scopes alone', () => {

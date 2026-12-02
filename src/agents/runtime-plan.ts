@@ -1491,6 +1491,7 @@ function compileApiConnections(
       ...(connection.presetId ? { presetId: connection.presetId } : {}),
       ...(connection.headerValuePrefix ? { headerValuePrefix: connection.headerValuePrefix } : {}),
       authMode: connection.authMode ?? 'credential',
+      // The filter keeps custom sign-ins out; the writer that sends one must carry it here, or parse fails the plan.
       ...(connection.oauthProvider === 'google' ? { oauthProvider: connection.oauthProvider } : {}),
       ...(connection.oauthScopes
         ? { oauthScopes: sortedUnique(connection.oauthScopes) }

@@ -190,7 +190,7 @@ export function apiConnectionsShapeProblem(connections: readonly ApiConnectionRu
       return `Connection ${connection.id} methods must be GET, HEAD, POST, PUT, PATCH or DELETE.`;
     }
     if (isCustomSignIn(connection)) {
-      const signInProblem = customSignInProblem(connection, false);
+      const signInProblem = customSignInProblem(connection);
       if (signInProblem) return signInProblem;
     } else {
       const oauthPolicyValid = connection.authMode === 'oauth'

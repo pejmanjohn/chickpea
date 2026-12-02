@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { isRecord } from '../security/content-validation.ts';
 import { AGENT_ID_PATTERN } from './agent-id.ts';
 import { customSignInGrant, GRANTS, isCustomSignIn, MAX_OAUTH_URL_LENGTH } from './api-oauth-custom-policy.ts';
+import { validateMcpUrl } from './mcp-url.ts';
 import { parseOAuthAuthorizationAuthority, type OAuthAuthorizationAuthority } from './oauth-authorization.ts';
 import { parseOAuthClientRecordFields, type OAuthClientRecordFields, type OAuthTokenAuthMethod } from './oauth-registered-client.ts';
 import { isOAuthAttemptId, isSetupOperationId } from './oauth-shared.ts';
@@ -221,16 +222,15 @@ export function customTokensUsable(
 }
 
 function storedUrl(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= MAX_OAUTH_URL_LENGTH && URL.canParse(value) &&
-    new URL(value).protocol === 'https:';
+  return typeof value === 'string' && value.length <= MAX_OAUTH_URL_LENGTH && validateMcpUrl(value).ok;
 }
 
 /** A callback is https, or loopback http for a local Worker, as Google's lane takes it. */
 function storedCallbackUrl(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > MAX_OAUTH_URL_LENGTH || !URL.canParse(value)) return false;
   const url = new URL(value);
-  return url.protocol === 'https:' ||
-    (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
+  return !url.username && !url.password && !url.search && !url.hash && (url.protocol === 'https:' ||
+    (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)));
 }
 
 function storedRecord(raw: string): Record<string, unknown> | undefined {

@@ -39,7 +39,8 @@ export function canonicalOAuthServer(server: ApiOAuthServer | undefined): Record
     authorizationEndpoint: url(server?.authorizationEndpoint),
     tokenEndpoint: url(server?.tokenEndpoint),
     audience: server?.audience ?? null,
-    resource: url(server?.resource),
+    // Servers match a resource as a string, as they do an audience.
+    resource: server?.resource ?? null,
   };
 }
 
@@ -82,8 +83,12 @@ interface CustomSignInRuleInput extends SignInPolicy {
   oauthAppType?: 'workspace-internal' | 'external' | undefined;
 }
 
-/** Why a custom sign-in can't be stored. Only a `complete` one, as stored, must name its server: a write may carry it. */
-export function customSignInProblem(connection: CustomSignInRuleInput, complete: boolean): string | undefined {
+/**
+ * Why a custom sign-in can't be stored. A write as sent may leave out the
+ * server or grant and carry the stored ones, so only the `merged` connection
+ * must name a server, and only it is held to a grant it doesn't name.
+ */
+export function customSignInProblem(connection: CustomSignInRuleInput, merged = false): string | undefined {
   const { id } = connection;
   if (connection.oauthAppType !== undefined) {
     return `Connection ${id} doesn't sign in with Google, so it has no Google app audience.`;
@@ -94,11 +99,11 @@ export function customSignInProblem(connection: CustomSignInRuleInput, complete:
   const scopeProblem = connection.oauthScopes && scopesProblem(id, connection.oauthScopes);
   if (scopeProblem) return scopeProblem;
   const server = connection.oauthServer;
-  if (!server) return complete ? `Connection ${id} needs its authorization server's issuer or token URL.` : undefined;
-  return oauthServerProblem(id, server, customSignInGrant(connection));
+  if (!server) return merged ? `Connection ${id} needs its authorization server's issuer or token URL.` : undefined;
+  return oauthServerProblem(id, server, merged || connection.oauthGrant ? customSignInGrant(connection) : undefined);
 }
 
-function oauthServerProblem(id: string, server: ApiOAuthServer, grant: ApiOAuthGrant): string | undefined {
+function oauthServerProblem(id: string, server: ApiOAuthServer, grant: ApiOAuthGrant | undefined): string | undefined {
   const named = server.authorizationEndpoint !== undefined || server.tokenEndpoint !== undefined;
   if (!isRecord(server) || Object.keys(server).some((field) => !(SERVER_FIELDS as readonly string[]).includes(field)) ||
       (server.issuer !== undefined && named)) {
@@ -123,7 +128,7 @@ function oauthServerProblem(id: string, server: ApiOAuthServer, grant: ApiOAuthG
   }
   const { audience } = server;
   if (audience !== undefined && (typeof audience !== 'string' || !/^\S{1,512}$/.test(audience) ||
-      hasDisallowedControlCharacter(audience) || hasCredentialLikeContent(audience))) {
+      hasDisallowedControlCharacter(audience) || keyLike(audience))) {
     return `Connection ${id} audience is at most 512 characters without spaces, and never a key.`;
   }
   return undefined;
@@ -143,15 +148,28 @@ const OAUTH_URL_NAMES = {
  * tenant by GUID.
  */
 function oauthUrlProblem(raw: unknown): string | undefined {
-  if (typeof raw !== 'string' || raw.length > MAX_OAUTH_URL_LENGTH) {
+  if (typeof raw !== 'string' || !/^https:\/\//i.test(raw)) return 'must be an https URL.';
+  const validated = validateMcpUrl(raw);
+  // The account stores the canonical URL, which can be longer than the one written.
+  if (!validated.ok) return `isn't allowed: ${validated.reason}`;
+  if (validated.url.length > MAX_OAUTH_URL_LENGTH) {
     return `must be a URL of at most ${MAX_OAUTH_URL_LENGTH.toLocaleString('en-US')} characters.`;
   }
-  const validated = validateMcpUrl(raw);
-  if (!validated.ok) return `isn't allowed: ${validated.reason}`;
-  const url = new URL(raw);
-  if (url.hash || raw.includes('#')) return 'can\'t have a fragment.';
-  if (url.search || raw.includes('?')) return 'can\'t have a query.';
-  return hasCredentialLikeContent(raw) ? 'looks like it carries a key or token. Keys go in the connection\'s setup.' : undefined;
+  if (raw.includes('#')) return 'can\'t have a fragment.';
+  if (raw.includes('?')) return 'can\'t have a query.';
+  return keyLike(raw) ? 'looks like it carries a key or token. Keys go in the connection\'s setup.' : undefined;
+}
+
+/** A key's signature as written or percent-decoded, or a secret assigned in place (`client_secret=…`). */
+function keyLike(text: string): boolean {
+  let decoded = text;
+  try {
+    decoded = decodeURIComponent(text);
+  } catch {
+    // A malformed escape leaves the text as written.
+  }
+  return hasCredentialLikeContent(text) || hasCredentialLikeContent(decoded) ||
+    /(?:secret|password|passwd|token|api[_-]?key)\s*=/i.test(decoded);
 }
 
 /** Many APIs need only an audience, so none is fine. */
@@ -160,7 +178,7 @@ function scopesProblem(id: string, scopes: readonly string[]): string | undefine
     return `Connection ${id} asks for 0 to ${MAX_CUSTOM_OAUTH_SCOPES} different scopes.`;
   }
   if (!scopes.every((scope) => typeof scope === 'string' && SCOPE_TOKEN.test(scope)) ||
-      scopes.join(' ').length > MAX_SCOPE_TEXT || hasCredentialLikeContent(scopes.join(' '))) {
+      scopes.join(' ').length > MAX_SCOPE_TEXT || keyLike(scopes.join(' '))) {
     return `Connection ${id} scopes are OAuth scope names without spaces or quotes, ${MAX_SCOPE_TEXT.toLocaleString('en-US')} characters in all, and never a key.`;
   }
   return undefined;
