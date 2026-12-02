@@ -355,9 +355,9 @@ function postedBy(message: SlackHistoryRow, self: PostingIdentity): boolean | un
   return self.appKnown ? false : undefined;
 }
 
-/** Whether a history read returned every top-level message from `from` to `to` (ms). */
+/** Whether a history read returned every top-level message from `from` to `to` (ms), as of when it was sent. */
 function covers(read: SlackHistoryObservation, from: number, to: number): boolean {
-  if ((read.latest === undefined ? read.at : Number(read.latest) * 1_000) < to) return false;
+  if (Math.min(read.at, read.latest === undefined ? Infinity : Number(read.latest) * 1_000) < to) return false;
   if (read.complete) return read.oldest === undefined || Number(read.oldest) * 1_000 <= from;
   // Newest first: rows reaching back past `from` hold everything after it.
   return Math.min(...read.messages.map((row) => Number((row as SlackHistoryRow | null)?.ts) * 1_000)) <= from;
@@ -381,7 +381,8 @@ function recordingHistory(
         if (args.channel !== channel) return target.history(args);
         const at = now();
         const response = await target.history({ ...args, include_all_metadata: true });
-        reads.push({
+        // A refusal is a read that did not happen, never an empty channel.
+        if (response.ok) reads.push({
           at,
           ...(args.oldest ? { oldest: args.oldest } : {}),
           ...(args.latest ? { latest: args.latest } : {}),

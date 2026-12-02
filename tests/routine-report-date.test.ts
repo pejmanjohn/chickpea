@@ -388,6 +388,52 @@ test('a context read that does not cover the attempt leaves it to one bounded re
   }
 });
 
+test('a refused context read proves nothing, so the attempt is read back', async () => {
+  const h = await harness();
+  const first = await h.run();
+  h.slack.failNextPost('landed');
+  await assert.rejects(h.deliver(first, 'Daily brief', 'k1'), isDeliveryUnknown);
+  await h.settle(first, 'failed', 'delivery_unknown');
+
+  h.at(MORNING + HOUR);
+  const rerun = await h.run('run_now');
+  // A client that answers Slack's refusal instead of throwing it.
+  const refusing = { conversations: { history: async () => ({ ok: false, error: 'internal_error' }) } } as unknown as WebClient;
+  const dayPost = await h.prepare(rerun, undefined, refusing);
+  await dayPost.contextClient!.conversations.history({
+    channel: CHANNEL, latest: slackTs(MORNING + HOUR), oldest: slackTs(MORNING + HOUR - 24 * HOUR), inclusive: true, limit: 16,
+  });
+  await h.deliver(rerun, 'Daily brief, rerun', 'k2', { readBack: dayPost });
+  assert.equal(h.slack.posts().at(-1)?.thread_ts, h.slack.messages()[0]?.ts, 'it replies under the post that landed');
+  assert.equal(h.slack.reads().length, 1, 'one bounded read');
+});
+
+test('a context read covers only what Slack held when it was sent', async () => {
+  const h = await harness();
+  const first = await h.run();
+  h.slack.failNextPost('lost');
+  await assert.rejects(h.deliver(first, 'Daily brief', 'k1'), isDeliveryUnknown);
+  await h.settle(first, 'failed', 'delivery_unknown');
+
+  h.at(MORNING + 90_000);
+  const rerun = await h.run('run_now');
+  const dayPost = await h.prepare(rerun);
+  await dayPost.contextClient!.conversations.history({
+    channel: CHANNEL, latest: slackTs(MORNING + HOUR), oldest: slackTs(MORNING - HOUR), inclusive: true, limit: 16,
+  });
+  // The attempt's post lands after that read, inside the attempt's window.
+  h.at(MORNING + 100_000);
+  h.slack.seed({
+    subtype: 'bot_message', bot_id: 'B_CHICKPEA', app_id: APP, text: 'Daily brief',
+    metadata: { event_type: 'chickpea_scheduled_post', event_payload: { schedule_id: h.routine.id, run_id: first.id, report_date: '2026-12-01' } },
+  });
+
+  h.at(MORNING + 150_000);
+  await h.deliver(rerun, 'Daily brief, rerun', 'k2', { readBack: dayPost });
+  assert.equal(h.slack.posts().at(-1)?.thread_ts, h.slack.messages()[0]?.ts, 'it replies under the post that landed');
+  assert.equal((await h.store.getRun(first.id))?.deliveryStatus, 'delivered');
+});
+
 test('a run now after today\'s post was deleted replies under the next post of the day, or posts at the top level', async () => {
   const h = await harness();
   const first = await h.run();
@@ -689,9 +735,9 @@ async function harness(destination?: RoutineDestination) {
         threadRecord: THREAD_RECORD, now: () => clock,
       }, slack.client);
     },
-    prepare(run: RoutineRun, dispatchedPrompt?: string) {
+    prepare(run: RoutineRun, dispatchedPrompt?: string, client: WebClient = slack.client) {
       return prepareRoutineDayPost({
-        env: {}, store, run, routine, access: { ...ACCESS, client: slack.client }, now: () => clock,
+        env: {}, store, run, routine, access: { ...ACCESS, client }, now: () => clock,
         ...(dispatchedPrompt === undefined ? {} : { dispatchedPrompt }),
       });
     },
