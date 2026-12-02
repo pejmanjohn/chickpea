@@ -10,13 +10,15 @@ import type { AgentConnectionBinding, AgentConnectionBindingInput } from '../src
 import { MANAGED_CONNECTOR_CATALOG, intersectManagedResourceConstraints } from '../src/connections/catalog/index.ts';
 import {
   GoogleFileChoiceError,
-  MAX_GOOGLE_FILES,
   applyGoogleFileChange,
-  googleFileEntry,
   keepCreatedFile,
   parseGoogleFileId,
-  readGoogleFileChoice,
   updateGoogleFileChoice,
+} from '../src/connections/google-file-choice.ts';
+import {
+  MAX_GOOGLE_FILES,
+  googleFileEntry,
+  readGoogleFileChoice,
   type GoogleFileChoice,
   type GoogleFileId,
   type GoogleFileLabel,

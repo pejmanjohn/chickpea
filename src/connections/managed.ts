@@ -33,7 +33,7 @@ import {
 } from './managed-errors.ts';
 import { resolveManagedConnectionForInvocation } from './runtime.ts';
 import { reachNotNarrowed } from './agent-reach.ts';
-import { CREATED_FILE_NOT_KEPT, keepCreatedFile, type FileCreation } from './google-files.ts';
+import type { FileCreation } from './google-file-choice.ts';
 import type { EffectiveManagedPolicy } from './types.ts';
 import { markManagedAccountExpired } from './store.ts';
 import {
@@ -611,8 +611,11 @@ export async function invokeManagedConnectionCapability(input: {
         }
       }
     }
-    if (fileCreation && !await keepCreatedFile(input.config, input.connectionAccountId, fileCreation)) {
-      result.data = { ...result.data, fileAccess: CREATED_FILE_NOT_KEPT };
+    if (fileCreation) {
+      const { CREATED_FILE_NOT_KEPT, keepCreatedFile } = await import('./google-file-choice.ts');
+      if (!await keepCreatedFile(input.config, input.connectionAccountId, fileCreation)) {
+        result.data = { ...result.data, fileAccess: CREATED_FILE_NOT_KEPT };
+      }
     }
     if (quotaRemaining !== undefined) {
       result.rateLimitRemaining = result.rateLimitRemaining === undefined

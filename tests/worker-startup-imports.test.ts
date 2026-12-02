@@ -62,6 +62,8 @@ const LAZY_MODULES: Record<string, string> = {
   'src/review/website-logins.ts': "a run's Help improve Chickpea copy being built, after its reply (review/record.ts, from review/capture.ts)",
   'src/review/html-references.ts': "a run's Help improve Chickpea copy being built, after its reply (review/website-logins.ts)",
   'src/connections/service-error-text.ts': "a Composio-reported failure's reason (connections/providers/composio.ts)",
+  'src/connections/providers/composio/google-file-gate.ts': "a Google file tool call by an Agent limited to chosen files (connections/providers/composio.ts)",
+  'src/connections/google-file-choice.ts': "a file a limited Agent created (connections/managed.ts) or the Google file gate (connections/providers/composio/google-file-gate.ts)",
   'src/admin/usage-report.ts': "a hosted Usage report or activity page (admin/usage-api.ts)",
   'src/admin/routes.ts': "Admin's first request (app.ts)",
   'src/management/setup-routes.ts': "a setup link's or Admin's first request (app.ts, admin/routes.ts)",

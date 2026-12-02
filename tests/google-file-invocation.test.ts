@@ -6,12 +6,8 @@ import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { SqliteConfigStore, type ConfigStore } from '../src/config/store.ts';
 import type { IdentityStore } from '../src/identity/types.ts';
 import { reachNotNarrowed, type AgentReach } from '../src/connections/agent-reach.ts';
-import {
-  CREATED_FILE_NOT_KEPT,
-  googleFileEntry,
-  readGoogleFileChoice,
-  type GoogleFileId,
-} from '../src/connections/google-files.ts';
+import { CREATED_FILE_NOT_KEPT } from '../src/connections/google-file-choice.ts';
+import { googleFileEntry, readGoogleFileChoice, type GoogleFileId } from '../src/connections/google-files.ts';
 import { ManagedAuthorityDeniedError } from '../src/connections/managed-errors.ts';
 import {
   createManagedConnectionProviderRegistry,

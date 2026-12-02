@@ -33,8 +33,7 @@ import {
   ManagedAuthorityDeniedError,
   ManagedProviderRequestError,
 } from '../managed-errors.ts';
-import { decideGoogleFileCall, GoogleFileRefusal } from './composio/google-file-gate.ts';
-import type { FileCreation } from '../google-files.ts';
+import type { FileCreation } from '../google-file-choice.ts';
 import { manifestComposioCapabilities } from './composio/manifest-capabilities.ts';
 import type { ComposioManifest } from '../catalog/composio-manifests.ts';
 import {
@@ -2072,6 +2071,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
     let providerVersion: string;
     let signal: AbortSignal;
     let created: ((data: Record<string, unknown>) => FileCreation) | undefined;
+    let googleFileGate: typeof import('./composio/google-file-gate.ts') | undefined;
     try {
       await this.validateCapabilities(input.policy);
       // Local shape errors are actionable and must not be disguised as
@@ -2082,7 +2082,8 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         input.arguments,
       );
       if (input.policy.reach?.kind === 'googleFiles') {
-        const decision = decideGoogleFileCall(input.capability, input.policy.reach, executionArguments);
+        googleFileGate = await import('./composio/google-file-gate.ts');
+        const decision = googleFileGate.decideGoogleFileCall(input.capability, input.policy.reach, executionArguments);
         if (decision.kind === 'answer') {
           return {
             data: capability.sanitize(decision.data, executionArguments),
@@ -2111,7 +2112,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
           remoteCallCount: 0,
           providerToolCallCount: 0,
           capabilityToolDispatched: false,
-          ...(error instanceof GoogleFileRefusal ? { definiteFailure: true } : {}),
+          ...(googleFileGate && error instanceof googleFileGate.GoogleFileRefusal ? { definiteFailure: true } : {}),
         },
       );
     }

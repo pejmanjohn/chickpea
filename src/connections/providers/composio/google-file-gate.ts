@@ -2,14 +2,8 @@ import { MAX_MANAGED_RESOURCE_LABEL_NAME } from '../../../config/types.ts';
 import { isRecord } from '../../../security/content-validation.ts';
 import type { GoogleFileReach } from '../../agent-reach.ts';
 import { isGoogleFileCapabilityId, type GoogleFileCapabilityId } from '../../catalog/google-files.ts';
-import {
-  MAX_GOOGLE_FILES,
-  googleFileLink,
-  parseGoogleFileId,
-  type FileCreation,
-  type GoogleFileId,
-  type GoogleFileLabel,
-} from '../../google-files.ts';
+import { googleFileLink, parseGoogleFileId, type FileCreation } from '../../google-file-choice.ts';
+import { MAX_GOOGLE_FILES, type GoogleFileId, type GoogleFileLabel } from '../../google-files.ts';
 
 /** The one refusal, whether a file is outside the Agent's choice or does not exist. */
 export const GOOGLE_FILE_UNAVAILABLE =
