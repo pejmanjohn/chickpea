@@ -21,7 +21,6 @@ import type {
   ConnectionAccountPolicy,
   KeySending,
 } from '../src/config/types.ts';
-import { checkConnection } from '../src/connections/connection-check.ts';
 import { mcpFailureReason } from '../src/connections/connection-reason.ts';
 import type { RejectedCredential } from '../src/connections/connection-health.ts';
 import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../src/connections/errors.ts';
@@ -63,12 +62,15 @@ function queryKeyed(host: string): ConnectionAccountApiPolicy {
   return { ...unprefixed, keySending: QUERY_KEY };
 }
 
-/** A query key sent only to its host's own paths, which this build doesn't send yet (U6b-6): the same legacy projection. */
-function unsentKeyed(host: string): ConnectionAccountApiPolicy {
-  return { ...queryKeyed(host), hostPaths: [{ host, pathPrefixes: ['/v1/'] }] };
+/** A query key sent to two hosts, each with its own paths (U6b-6), beside the legacy fields they stand for. */
+function scopedQueryKeyed(host: string): ConnectionAccountApiPolicy {
+  return {
+    ...queryKeyed(host), allowedHosts: [host, `tiles.${host}`], pathPrefixes: ['/v1/', '/v2/'],
+    hostPaths: [{ host, pathPrefixes: ['/v1/'] }, { host: `tiles.${host}`, pathPrefixes: ['/v2/'] }],
+  };
 }
 
-/** Two keys to an MCP server, which this build doesn't send yet (U6b-4 sends key parts to an API only). */
+/** Two keys to an MCP server, which this build doesn't send yet; every API key shape is sendable (U6b-6). */
 const MCP_PARTS = { kind: 'parts' as const, parts: [{ label: 'Key', query: 'key' }, { label: 'Token', query: 'token' }] };
 const UNSENT_MCP: ConnectionAccountMcpPolicy = {
   kind: 'mcp', url: 'https://automations.example.com/', transport: 'streamable-http', authMode: 'bearer',
@@ -127,15 +129,15 @@ async function fixture() {
   return { config, settings, add, current, secretFor, close() { config.close(); settings.close(); } };
 }
 
-test('one API connection\'s empty slot drops only that connection, reported as key_missing; a stored new shape never mounts', async () => {
+test('one API connection\'s empty slot drops only that connection, reported as key_missing; hosts with their own paths mount a scope each', async () => {
   const f = await fixture();
   try {
     const tickets = await f.add('tickets', keyed('tickets.example.com'));
     await saveConnectionAccountSecret(tickets.secretRefId, 'synthetic-tickets-key', undefined, f.settings);
     const billing = await f.add('billing', keyed('billing.example.com'));
-    const maps = await f.add('maps', unsentKeyed('maps.example.com'));
+    const maps = await f.add('maps', scopedQueryKeyed('maps.example.com'));
     await f.settings.setSetting(connectionAccountKeySlotSettingKey(maps.secretRefId, 1), 'synthetic-maps-key');
-    assert.deepEqual((await f.current(maps.id)).policy, unsentKeyed('maps.example.com'), 'stored as written');
+    assert.deepEqual((await f.current(maps.id)).policy, scopedQueryKeyed('maps.example.com'), 'stored as written');
 
     const effective = await resolveEffectiveConnectionAccounts({ config: f.config, workspaceId: WORKSPACE, agentId: AGENT, actorMembershipId: CREATOR });
     const connections = projectEffectiveApiConnections(effective);
@@ -145,22 +147,18 @@ test('one API connection\'s empty slot drops only that connection, reported as k
       accountContext: { config: f.config, settings: f.settings, workspaceId: WORKSPACE, actorMembershipId: CREATOR, identity: activeIdentity() },
       reportMissingKey: (report) => missing.push(report),
     });
-    assert.deepEqual(resolved.map(({ policy }) => policy.id), [tickets.id], 'the keyed connection still works; the others are left out');
-    assert.deepEqual(resolved[0]?.connectors.map(({ headerValue }) => headerValue), ['Bearer synthetic-tickets-key']);
+    assert.deepEqual(resolved.map(({ policy }) => policy.id).sort(), [maps.id, tickets.id].sort(), 'the keyed connections still work; the empty one is left out');
+    assert.deepEqual(resolved.find(({ policy }) => policy.id === tickets.id)?.connectors.map(({ headerValue }) => headerValue), ['Bearer synthetic-tickets-key']);
+    const query = [{ name: 'key', value: 'synthetic-maps-key' }];
+    assert.deepEqual(resolved.find(({ policy }) => policy.id === maps.id)?.connectors.map(({ allowedHosts, pathPrefixes, query }) => ({ allowedHosts, pathPrefixes, query })), [
+      { allowedHosts: ['maps.example.com'], pathPrefixes: ['/v1/'], query },
+      { allowedHosts: ['tiles.maps.example.com'], pathPrefixes: ['/v2/'], query },
+    ], 'one scope per host, each with only its own prefixes');
     assert.deepEqual(missing, [{ workspaceId: WORKSPACE, agentId: AGENT, actorMembershipId: CREATOR, connectionAccountId: billing.id }],
-      'only the ready account with an empty slot is reported; the unsendable shape is not missing a key');
+      'only the ready account with an empty slot is reported');
 
     await assert.rejects(f.secretFor(billing.id), ConnectionCredentialUnavailableError);
-    await assert.rejects(f.secretFor(maps.id), ConnectionKeyShapeUnsupportedError, 'its v2 slot holds a key, and it is never returned');
-
-    // The turn read maps while it was legacy-shaped; a write since then stored its two query keys.
-    const { keySending: _readBefore, ...readAsLegacy } = connections.find(({ id }) => id === maps.id)!;
-    const midTurn = await resolveApiConnectionsForTurn(AGENT, [connections.find(({ id }) => id === tickets.id)!, readAsLegacy], undefined, {
-      accountContext: { config: f.config, settings: f.settings, workspaceId: WORKSPACE, actorMembershipId: CREATOR, identity: activeIdentity() },
-      reportMissingKey: (report) => missing.push(report),
-    });
-    assert.deepEqual(midTurn.map(({ policy }) => policy.id), [tickets.id], 'the shape change drops that connection only');
-    assert.equal(missing.length, 1, 'and it is not missing a key');
+    assert.equal(await f.secretFor(maps.id), 'synthetic-maps-key', 'its key is in its v2 slot');
   } finally { f.close(); }
 });
 
@@ -261,16 +259,7 @@ test('a stored custom sign-in by either grant mounts with its token only, and a 
   } finally { f.close(); }
 });
 
-test('a check of a stored new shape sends nothing, and MCP key headers refuse it before reading any key', async () => {
-  const check = await checkConnection({
-    kind: 'api',
-    connection: unsentKeyed('maps.example.com'),
-    credential: 'synthetic-maps-key',
-  }, { cloudflare: false, timeoutMs: 1 });
-  assert.equal(check.kind, 'inconclusive');
-  assert.equal(check.url, '');
-  assert.match(check.reason.summary, /can't send this connection's key yet, so nothing was sent/);
-
+test('MCP key headers refuse a stored shape this build does not send before reading any key', async () => {
   const [server] = projectEffectiveMcpConnections([{
     account: {
       id: 'connection_automations', workspaceId: WORKSPACE, revision: 1, ownerKind: 'team', createdByMembershipId: CREATOR,
@@ -366,14 +355,14 @@ async function slotValues(settings: SqliteSettingsStore, secretRefId: string) {
 test('a key typed for a shape this build does not send is never saved, checked or not', async () => {
   const f = await fixture();
   try {
-    const maps = await f.add('maps', unsentKeyed('maps.example.com'), 'pending');
+    const maps = await f.add('maps', UNSENT_MCP, 'pending');
     const [binding] = await f.config.listAgentConnectionBindings(AGENT);
     const stores = { config: f.config, settings: f.settings };
     const options = { surface: 'admin' as const, retired: async () => false, now: 1_800_000_000_000 };
-    const reason = mcpFailureReason(new ConnectionKeyShapeUnsupportedError(), { host: 'maps.example.com' });
+    const reason = mcpFailureReason(new ConnectionKeyShapeUnsupportedError(), { host: 'automations.example.com' });
     // A check that didn't answer 2xx would hold a pending key; Admin treats a connection with no read as checked.
     // A check's changes never make a stored v2 policy savable, even if they name a legacy one.
-    const { keySending: _v2, ...legacy } = unsentKeyed('maps.example.com');
+    const { keySending: _v2, ...legacy } = UNSENT_MCP;
     for (const check of [{ ok: false as const, reason }, { ok: true as const }, { ok: true as const, changes: { policy: legacy } }]) {
       await assert.rejects(saveTypedKey(stores, { account: maps, binding: binding! }, 'synthetic-typed-key', check, options),
         ConnectionKeyShapeUnsupportedError);
@@ -382,9 +371,10 @@ test('a key typed for a shape this build does not send is never saved, checked o
     assert.deepEqual(await f.current(maps.id), maps, 'the account is as it was');
 
     // A ready connection is marked ready before its slot is written, so the refusal comes first.
-    const weather = await f.add('weather', unsentKeyed('weather.example.com'));
+    const weatherPolicy = { ...UNSENT_MCP, url: 'https://weather.example.com/' };
+    const weather = await f.add('weather', weatherPolicy);
     const weatherBinding = (await f.config.listAgentConnectionBindings(AGENT)).find(({ connectionAccountId }) => connectionAccountId === weather.id)!;
-    const { keySending: _weatherV2, ...weatherLegacy } = unsentKeyed('weather.example.com');
+    const { keySending: _weatherV2, ...weatherLegacy } = weatherPolicy;
     await assert.rejects(saveTypedKey(stores, { account: weather, binding: weatherBinding }, 'synthetic-typed-key',
       { ok: true, changes: { policy: weatherLegacy } }, options), ConnectionKeyShapeUnsupportedError);
     assert.deepEqual(await f.current(weather.id), weather, 'the ready account is as it was');
@@ -398,7 +388,7 @@ test('a key typed for a shape this build does not send is never saved, checked o
     assert.deepEqual(await slotValues(f.settings, maps.secretRefId), [undefined, undefined, undefined, undefined, undefined]);
     await assert.rejects(service.createForAgent({
       principal: owner(), agentId: AGENT, workspaceId: WORKSPACE, ownerKind: 'team', providerId: 'forecast',
-      label: 'Forecast', policy: unsentKeyed('forecast.example.com'), credential: 'synthetic-created-key',
+      label: 'Forecast', policy: { ...UNSENT_MCP, url: 'https://forecast.example.com/' }, credential: 'synthetic-created-key',
     }), ConnectionKeyShapeUnsupportedError);
     assert.equal((await f.config.listConnectionAccounts(WORKSPACE)).some(({ providerId }) => providerId === 'forecast'), false);
   } finally { f.close(); }

@@ -51,6 +51,13 @@ const LIVE_TARGET = process.env.GAUNTLET_TARGET;
 export const TARGET_ORIGIN = LIVE_TARGET ? new URL(LIVE_TARGET).origin : 'https://gauntlet.chickpea-qa.example';
 export const TARGET_IS_LIVE = LIVE_TARGET !== undefined;
 export const TARGET_HOST = new URL(TARGET_ORIGIN).host;
+/**
+ * A second host for one key that goes to two hosts, each with its own paths.
+ * In process it reaches the same target app. A deployed target has one host,
+ * so a live run never reads it.
+ */
+export const SECOND_TARGET_ORIGIN = 'https://uploads.gauntlet.chickpea-qa.example';
+export const SECOND_TARGET_HOST = new URL(SECOND_TARGET_ORIGIN).host;
 /** Where Chickpea's own pages answer, so OAuth callbacks are https. */
 export const CHICKPEA_ORIGIN = 'https://chickpea.gauntlet-host.example';
 const PUBLIC_ADDRESS = '93.184.216.34';
@@ -84,7 +91,8 @@ export async function withTargetNetwork<T>(target: GauntletTarget, run: () => Pr
       const type = new URL(request.url).searchParams.get('type');
       return Response.json({ Status: 0, Answer: type === 'A' ? [{ type: 1, data: PUBLIC_ADDRESS }] : [] });
     }
-    if (new URL(request.url).origin === TARGET_ORIGIN) return target.app.fetch(request);
+    const { origin } = new URL(request.url);
+    if (origin === TARGET_ORIGIN || origin === SECOND_TARGET_ORIGIN) return target.app.fetch(request);
     throw new TypeError(`gauntlet: no network outside the target (${new URL(request.url).origin})`);
   }) as typeof fetch;
   try {

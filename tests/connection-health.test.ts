@@ -602,15 +602,14 @@ test('a turn that finds a ready account\'s slot empty is recorded, or turns the 
     assert.equal((await saved.current()).lifecycle, 'ready');
   } finally { saved.close(); }
 
-  const shaped = await fixture();
+  const shaped = await fixture({ policy: 'mcp_bearer' });
   try {
     await tombstoneConnectionAccountSecret(shaped.account.secretRefId, undefined, shaped.settings);
     const account = await shaped.current();
-    // Each host with its own paths: a shape this build doesn't send yet (U6b-6).
-    const { allowedHosts, pathPrefixes } = POLICIES.api;
+    // Two keys to an MCP server: a shape this build doesn't send yet. Every API key shape is sendable (U6b-6).
     await shaped.config.putConnectionAccount({
       ...account,
-      policy: { ...POLICIES.api, hostPaths: allowedHosts.map((host) => ({ host, pathPrefixes: [...pathPrefixes] })) },
+      policy: { ...POLICIES.mcp_bearer, keySending: { kind: 'parts', parts: [{ label: 'Key', query: 'key' }, { label: 'Token', query: 'token' }] } },
     }, account.revision);
     assert.equal(sendsStaticKey((await shaped.current()).policy), false, 'a shape this build does not send');
     assert.deepEqual(await confirmMissingCredential(missing, missingKey(shaped, 'act').dependencies), { kind: 'ignored' });
