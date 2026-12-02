@@ -303,7 +303,9 @@ async function alsoReachedThrough(connection: GoogleFileConnection): Promise<str
     if (!binding.enabled || !account || account.id === connection.account.id || account.lifecycle === 'revoked' ||
         account.policy.kind !== 'managed') return [];
     const connector = connection.catalog.connector(account.policy.toolkit);
-    if (connector?.reach !== 'googleFiles' || readGoogleFileChoice(binding).mode !== 'all') return [];
+    // A choice the store cannot read gives that connection no tools, so it opens nothing.
+    if (connector?.reach !== 'googleFiles' || resourceConstraintsUnreadable(binding) ||
+        readGoogleFileChoice(binding).mode !== 'all') return [];
     const other = CONNECTOR_MIME_TYPES[connector.toolkit];
     return opens === undefined || other === undefined || other === opens ? [connector.label] : [];
   });

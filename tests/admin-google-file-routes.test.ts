@@ -535,6 +535,8 @@ test('a file choice the store cannot read is refused with what to do, and its ro
     }
     const row = (await google.owner.attached()).find(({ account }) => account.id === google.accounts.sheets)!;
     assert.deepEqual([row.fileMode, 'fileCount' in row], ['unreadable', false]);
+    assert.deepEqual(((await google.owner.list(google.accounts.drive)).body.alsoReachedThrough as string[]).sort(),
+      ['Google Docs', 'Google Slides'], 'a connection with no tools opens nothing');
   } finally {
     google.close();
   }
