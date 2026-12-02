@@ -40,6 +40,7 @@ test('a call in flight survives files joining or a lifted limit, and nothing nar
   assert.equal(reachNotNarrowed(files(BUDGET), undefined), true, 'a lifted limit passes');
   assert.equal(reachNotNarrowed(undefined, undefined), true);
   assert.equal(reachNotNarrowed(files(), pages()), false, 'another kind denies');
+  assert.equal(reachNotNarrowed(pages(PAGE), undefined), true, 'a lifted Notion limit passes');
   assert.equal(reachNotNarrowed(pages(PAGE), pages(PAGE)), true);
   assert.equal(reachNotNarrowed(pages(PAGE), pages(PAGE, OTHER_PAGE)), false, 'Notion still requires equality');
   assert.equal(reachNotNarrowed(pages(PAGE, OTHER_PAGE), pages(PAGE)), false);
