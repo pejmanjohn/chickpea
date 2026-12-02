@@ -27,6 +27,7 @@ import {
   type ConnectionCheckOptions,
   type ConnectionCheckOutcome,
 } from '../connections/connection-check.ts';
+import type { TypedKey } from '../connections/key-sending.ts';
 import { mcpOAuthLifecycleDependencies } from '../connections/mcp-oauth-lifecycle.ts';
 import {
   isActiveConnectionActor,
@@ -183,7 +184,7 @@ async function checkManagedConnection(
     connectionAccountId,
   });
   if (policy.kind === 'api') {
-    let credential: string;
+    let credential: TypedKey;
     try {
       credential = await savedSecret(account.id);
     } catch {
@@ -447,7 +448,7 @@ export async function tryManagedConnection(input: TryManagedConnectionInput): Pr
     authorize = async () => (await memberConnection(lookup).catch(() => undefined))?.account.revision === within.revision;
   }
   assertPathInsideConnection(scope, input.path);
-  let key: string;
+  let key: TypedKey;
   if (input.credential.kind === 'key') {
     key = input.credential.key;
   } else {
@@ -474,7 +475,7 @@ export async function tryManagedConnection(input: TryManagedConnectionInput): Pr
 export const TRIAL_CONNECTION_CHANGED = 'The connection changed, so nothing was sent. Inspect the workspace again, then retry.';
 
 /** A ready connection's saved key, read as the actor's turn would read it. */
-export function savedKeyForTrial(input: TryManagedConnectionInput, within: ConnectionTrialBound): Promise<string> {
+export function savedKeyForTrial(input: TryManagedConnectionInput, within: ConnectionTrialBound): Promise<TypedKey> {
   return resolveConnectionSecretForInvocation({
     ...input.actor,
     config: input.config,

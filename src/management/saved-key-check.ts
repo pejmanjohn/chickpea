@@ -34,7 +34,7 @@ import {
 } from '../connections/connection-check.ts';
 import { apiNotCheckedReason, type ConnectionReason } from '../connections/connection-reason.ts';
 import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { sendableByThisBuild } from '../connections/key-sending.ts';
+import { sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import { nativeCredentialRequired } from '../connections/store.ts';
 import {
@@ -135,7 +135,7 @@ async function checkSavedApp(
 }
 
 export async function checkKey(
-  input: KeyCheckInput & { credential: string },
+  input: KeyCheckInput & { credential: TypedKey },
   seams: KeyCheckSeams = {},
 ): Promise<KeyCheckResult> {
   const { account, binding, policy, credential } = input;

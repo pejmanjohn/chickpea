@@ -29,6 +29,7 @@ import { addManagedTools } from './managed-add-tools.ts';
 import { agentVersion, catalogConnection, connectionRows, forManagedAgent, isSetupStatus, requireAgent, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
 import type { McpSurface } from './surface.ts';
+import type { ManagementKeyPart } from '../agent-connections.ts';
 import type { ConnectionInspection } from '../../connections/inspect.ts';
 import { BASIC_PREFIX, keySendingOf } from '../../connections/key-sending.ts';
 import { TOOL_STATE_NEXT_STEP } from '../../connections/tool-states.ts';
@@ -298,7 +299,9 @@ function signsInWithOwnServer(entry: Pick<ApiEntry, 'authMode' | 'oauthProvider'
  * links to enter the app again.
  */
 function apiChanged(entry: ApiEntry, changes: CustomChanges): ApiEntry {
-  const { oauthGrant, oauthIssuer, oauthAuthorizationUrl, oauthTokenUrl, oauthAudience, oauthResource, oauthScope, keyQueryParam, ...rest } = changes;
+  const {
+    oauthGrant, oauthIssuer, oauthAuthorizationUrl, oauthTokenUrl, oauthAudience, oauthResource, oauthScope, keyQueryParam, keyParts, ...rest
+  } = changes;
   const server = { oauthGrant, oauthIssuer, oauthAuthorizationUrl, oauthTokenUrl, oauthAudience, oauthResource };
   const signsIn = signsInWithOwnServer(entry) || oauthGrant !== undefined;
   if (!signsIn && (signInServerNamed(server) || oauthScope !== undefined)) {
@@ -309,6 +312,7 @@ function apiChanged(entry: ApiEntry, changes: CustomChanges): ApiEntry {
   const keyed = [
     ...['headerName', 'headerValuePrefix', 'keyFormat'].filter((field) => rest[field as keyof typeof rest] !== undefined),
     ...(keyQueryParam !== undefined ? ['keyQueryParam'] : []),
+    ...(keyParts !== undefined ? ['keyParts'] : []),
   ];
   if (signsIn && keyed.length > 0) {
     fail('invalid_input', `${entry.displayName} gets a token from its OAuth server and sends it in Authorization after "Bearer ", so it has no ${keyed.join(' or ')} to change.`);
@@ -332,8 +336,8 @@ function apiChanged(entry: ApiEntry, changes: CustomChanges): ApiEntry {
   }
   const changed = changedEntry(entry, withKeyFormat(rest), API_CHANGES, 'API');
   if (!signsIn) return changed;
-  // A sign-in sends its token in Authorization, so a key's query parameter goes.
-  const { keyQueryParam: _query, ...unqueried } = changed;
+  // A sign-in sends its token in Authorization, so a key's query parameter or key parts go.
+  const { keyQueryParam: _query, keyParts: _parts, ...unqueried } = changed;
   return { ...unqueried, ...signInEntry(server, oauthScope) };
 }
 
@@ -354,6 +358,33 @@ function withKeyQueryParamChange<Entry extends { keyQueryParam?: string }>(
   return unqueried as Entry;
 }
 
+/**
+ * Next's keyParts on an update: the values go where the parts say, in place
+ * of a header key or a query key. A change to the key's header, prefix,
+ * format or query parameter takes key parts back to one key.
+ */
+function withKeyPartsChange(
+  entry: SnapshotAgent['apiConnections'][number],
+  changes: CustomChanges,
+): SnapshotAgent['apiConnections'][number] {
+  const { keyParts: _parts, keyQueryParam: _query, headerValuePrefix: _prefix, ...unkeyed } = entry;
+  if (changes.keyParts !== undefined) return { ...unkeyed, headerName: 'Authorization', keyParts: givenKeyParts(changes.keyParts) };
+  if (entry.keyParts === undefined ||
+      !(['headerName', 'headerValuePrefix', 'keyFormat', 'keyQueryParam'] as const).some((field) => changes[field] !== undefined)) return entry;
+  const { keyParts: _moved, ...unparted } = entry;
+  return { ...unparted, keyParts: [] };
+}
+
+/** Key parts as the door took them, with the fields each leaves out absent. */
+function givenKeyParts(parts: NonNullable<CustomChanges['keyParts']>): ManagementKeyPart[] {
+  return parts.map(({ label, header, prefix, queryParam }) => ({
+    label,
+    ...(header !== undefined ? { header } : {}),
+    ...(prefix !== undefined ? { prefix } : {}),
+    ...(queryParam !== undefined ? { queryParam } : {}),
+  }));
+}
+
 function apiEntry(id: string, given: Custom): SnapshotAgent['apiConnections'][number] {
   if (given.oauthGrant !== undefined) {
     const { oauthGrant, oauthIssuer, oauthAuthorizationUrl, oauthTokenUrl, oauthAudience, oauthResource, oauthScope, ...keyless } = given;
@@ -363,6 +394,21 @@ function apiEntry(id: string, given: Custom): SnapshotAgent['apiConnections'][nu
     } as ApiEntry;
   }
   const custom = withKeyFormat(given);
+  // Key parts set the header fields they stand for when the write stores them (management/agent-connections.ts).
+  if (custom.keyParts !== undefined) {
+    return {
+      id,
+      displayName: custom.name,
+      allowedHosts: custom.hosts!,
+      pathPrefixes: custom.pathPrefixes ?? [],
+      headerName: 'Authorization',
+      keyParts: givenKeyParts(custom.keyParts),
+      allowedMethods: custom.methods ?? ['GET', 'HEAD'],
+      enabled: true,
+      authMode: 'credential',
+      ...(custom.guide ? { guide: custom.guide } : {}),
+    };
+  }
   // A key in the query: Authorization with no prefix stands for it (management/agent-connections.ts).
   if (custom.keyQueryParam !== undefined) {
     return {
@@ -1028,8 +1074,8 @@ export async function updateConnection(
       const patch = api
         ? {
             apiConnections: agent.apiConnections.map((entry) => entry === api
-              ? apiChanged(withKeyQueryParamChange(entry, input.changes, ['headerName', 'headerValuePrefix', 'keyFormat'],
-                ({ headerValuePrefix: _prefix, ...unprefixed }) => ({ ...unprefixed, headerName: 'Authorization' })),
+              ? apiChanged(withKeyPartsChange(withKeyQueryParamChange(entry, input.changes, ['headerName', 'headerValuePrefix', 'keyFormat'],
+                ({ headerValuePrefix: _prefix, ...unprefixed }) => ({ ...unprefixed, headerName: 'Authorization' })), input.changes),
               input.changes)
               : entry),
           }

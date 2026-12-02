@@ -18,6 +18,10 @@ export interface ResolvedApiConnection {
   headerValue?: string;
   /** Query parameters a key goes in: only a connection fetch sends them, never the shell. */
   query?: readonly KeyQueryParam[];
+  /** Key parts' headers with their values: only a connection fetch sends them, never the shell. */
+  keyHeaders?: Readonly<Record<string, string>>;
+  /** The key as typed, never sent itself: redaction removes it whatever prefix it went after. */
+  keyValues?: readonly string[];
   /** A token Chickpea gets and renews, sent in its header at each request: only a connection fetch, never the shell. */
   token?: ConnectorToken;
   allowedMethods: string[];
@@ -98,6 +102,8 @@ interface ConnectorScopeSpec {
   entries: PrefixEntry[];
   methods: string[];
   query?: readonly KeyQueryParam[];
+  /** Header key parts' values, cleaned off what comes back as a query key is. */
+  headerKeyValues?: readonly string[];
   token?: ConnectorToken;
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
@@ -114,6 +120,7 @@ interface EgressScope {
   methods: Set<string>;
   network: NetworkConfig;
   query?: readonly KeyQueryParam[];
+  headerKeyValues?: readonly string[];
   token?: ConnectorToken;
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
@@ -133,6 +140,7 @@ export interface ScopedDelegate {
   methods: Set<string>;
   delegate: SecureFetch;
   query?: readonly KeyQueryParam[];
+  headerKeyValues?: readonly string[];
   token?: ConnectorToken;
   matchesRequest?: (url: string) => boolean;
   authorize?: () => Promise<boolean>;
@@ -210,6 +218,7 @@ export function buildEgressPlan(
     prefixes: spec.entries.map((entry) => entry.url),
     methods: new Set(spec.methods),
     ...(spec.query ? { query: spec.query } : {}),
+    ...(spec.headerKeyValues ? { headerKeyValues: spec.headerKeyValues } : {}),
     ...(spec.token ? { token: spec.token } : {}),
     ...(spec.matchesRequest ? { matchesRequest: spec.matchesRequest } : {}),
     ...(spec.authorize ? { authorize: spec.authorize } : {}),
@@ -281,6 +290,7 @@ export function createScopedFetch(params: {
         authorize: scope.authorize,
         forward: scope.forward,
         query: scope.query,
+        headerKeyValues: scope.headerKeyValues,
         token: scope.token,
       })),
     )
@@ -316,12 +326,13 @@ export function createScopedFetch(params: {
       throw error;
     }
     const query = route?.query;
+    const headerKeyValues = route?.headerKeyValues;
     const token = route?.token;
-    // The key goes on the URL, or the token in its header, only now, after every check, and comes off everything the
-    // caller sees.
-    const send: SecureFetch = query?.length
-      ? async (target, sendOptions) =>
-        (await import('../connections/query-key.ts')).sendWithQueryKey(query, route!.delegate, target, sendOptions)
+    // A query key goes on the URL, or the token in its header, only now, after every check, and every key part comes
+    // off everything the caller sees.
+    const send: SecureFetch = query?.length || headerKeyValues?.length
+      ? async (target, sendOptions) => (await import('../connections/query-key.ts'))
+        .sendWithQueryKey(query ?? [], route!.delegate, target, sendOptions, headerKeyValues ?? [])
       : token
         ? async (target, sendOptions) =>
           (await import('../connections/connection-token.ts')).sendWithToken(token, route!.delegate, target, sendOptions)
@@ -349,10 +360,13 @@ function buildDomainEntries(policy: EgressPolicy): PrefixEntry[] {
 
 function buildConnectorScopeSpecs(connectors: ResolvedApiConnection[]): ConnectorScopeSpec[] {
   return connectors
-    .filter((connector) => connector.headerValue || connector.query?.length || connector.token)
+    .filter((connector) => connector.headerValue || connector.query?.length || hasKeyHeaders(connector) || connector.token)
     .map((connector) => {
       const prefixes = connector.pathPrefixes.length > 0 ? connector.pathPrefixes : [''];
-      const { headerValue } = connector;
+      const headers = {
+        ...(connector.headerValue ? { [connector.headerName]: connector.headerValue } : {}),
+        ...connector.keyHeaders,
+      };
       const entries: PrefixEntry[] = connector.allowedHosts.flatMap((host) =>
         prefixes.map((prefix) => ({
           // Strip trailing slashes so routing (matchesEgressPrefix, which
@@ -360,8 +374,8 @@ function buildConnectorScopeSpecs(connectors: ResolvedApiConnection[]): Connecto
           // identical prefix semantics — otherwise `/v1/` would route into a
           // scope whose network rejects the very same URL.
           url: 'https://' + host + prefix.replace(/\/+$/, ''),
-          ...(headerValue
-            ? { transform: [{ headers: { [connector.headerName]: headerValue } }] as [{ headers: Record<string, string> }] }
+          ...(Object.keys(headers).length
+            ? { transform: [{ headers }] as [{ headers: Record<string, string> }] }
             : {}),
         })),
       );
@@ -369,12 +383,19 @@ function buildConnectorScopeSpecs(connectors: ResolvedApiConnection[]): Connecto
         entries,
         methods: connector.allowedMethods,
         ...(connector.query?.length ? { query: connector.query } : {}),
+        ...(hasKeyHeaders(connector)
+          ? { headerKeyValues: [...Object.values(connector.keyHeaders!), ...connector.keyValues ?? []] }
+          : {}),
         ...(connector.token ? { token: connector.token } : {}),
         ...(connector.matchesRequest ? { matchesRequest: connector.matchesRequest } : {}),
         ...(connector.authorize ? { authorize: connector.authorize } : {}),
         ...(connector.forward ? { forward: connector.forward } : {}),
       };
     });
+}
+
+function hasKeyHeaders(connector: ResolvedApiConnection): boolean {
+  return connector.keyHeaders !== undefined && Object.keys(connector.keyHeaders).length > 0;
 }
 
 function normalizeDomain(domain: string): string | undefined {
@@ -451,8 +472,9 @@ export function createConnectorScopedBash(
 ): SandboxFactory {
   // The interpreter is a 1 MB bundle that only a running turn needs; loading
   // it inside the factory keeps it out of the Worker's startup graph.
-  // curl would print a query key in its own URL, and a renewed token can't reach a shell: the shell mounts neither.
-  connectors = connectors.filter((connector) => !connector.query?.length && !connector.token);
+  // curl would print a query key in its own URL, and a renewed token can't reach a shell: the shell mounts neither,
+  // nor key parts.
+  connectors = connectors.filter((connector) => !connector.query?.length && !hasKeyHeaders(connector) && !connector.token);
   return bash(async () => {
     const { Bash, InMemoryFs } = await import('just-bash');
     if (connectors.length === 0 && policy.mode !== 'open' && policy.domains.length === 0) {

@@ -244,7 +244,9 @@ function keySendingProblem(
         return `Connection ${id} key labels name each key in at most ${KEY_LABEL_MAX_LENGTH} characters, and are never a key.`;
       }
       if (isHeaderPart(part)) {
-        if (!HEADER_NAME_PATTERN.test(part.header)) return `Connection ${id} has a header name that is not allowed.`;
+        if (!HEADER_NAME_PATTERN.test(part.header) || hasCredentialLikeContent(part.header)) {
+          return `Connection ${id} has a header name that is not allowed.`;
+        }
         if (isTransportOwnedHeader(part.header)) {
           return `Connection ${id} can't send its key in ${part.header}: HTTP sets that header itself.`;
         }

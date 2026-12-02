@@ -219,11 +219,10 @@ test('a connection whose key is stored in a shape this build does not send never
     if (policy.kind !== 'mcp') throw new Error('MCP fixture expected');
     Object.assign(policy, { authMode: 'bearer', headerNames: [], keySending: { kind: 'server_url' } });
   }
-  // Two keys in the query: a shape this build doesn't send yet (U6b-4). A single query key is sendable since U6b-3.
+  // Each host with its own paths: a shape this build doesn't send yet (U6b-6). Query keys and key parts are sendable.
   for (const policy of [api!.account.policy, api!.policy]) {
     if (policy.kind !== 'api') throw new Error('API fixture expected');
-    delete policy.headerValuePrefix;
-    Object.assign(policy, { keySending: { kind: 'parts', parts: [{ label: 'API key', query: 'key' }, { label: 'Signature', query: 'sig' }] } });
+    Object.assign(policy, { hostPaths: policy.allowedHosts.map((host) => ({ host, pathPrefixes: [...policy.pathPrefixes] })) });
   }
   const plan = compile({ effectiveConnections });
   assert.deepEqual(plan.mcpConnections, []);

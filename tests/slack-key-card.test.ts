@@ -11,6 +11,8 @@ import {
   keyCardTransition,
   keyInvalidNotice,
   keyFieldBlockId,
+  keyPartActionId,
+  keyPartBlockId,
   keyModalView,
   keyPasswordBlockId,
   keyRowAvailability,
@@ -369,4 +371,52 @@ test('a Basic submission keeps the two values for the save to compose, and names
   const pair = readKeySubmission({ submission: basicSubmission('ana@example.com', 'tickets-token-0123'), card: record, facts: LIVE, now: NOW });
   assert.equal(pair.ok ? undefined : pair.refusal, 'invalid');
   assert.match(errors(pair)[keyFieldBlockId(CARD_ID)]!, changed);
+});
+
+const PARTS: KeySetupFacts = {
+  ...LIVE,
+  target: {
+    ...LIVE.target!,
+    valuePrefix: '',
+    destinations: ['https://api.metrics.example/v1'],
+    parts: [{ id: 'key.1', label: 'App ID' }, { id: 'key.2', label: 'App secret' }],
+    layout: 'A'.repeat(22),
+  },
+};
+
+function partsSubmission(values: readonly string[], layout: string | undefined) {
+  return {
+    workspaceId: 'T1',
+    userId: 'U1',
+    privateMetadata: `${CARD_ID}|setup_one|${BINDING}${layout === undefined ? '' : `|${layout}`}`,
+    state: Object.fromEntries(values.map((value, index) => [
+      keyPartBlockId(CARD_ID, index), { [keyPartActionId(index)]: { type: 'plain_text_input', value } },
+    ])),
+  };
+}
+
+// Defect caught (security review S1, delta N1): a form drawn for one layout of key parts submitted after the parts
+// changed, so each value would go where the new layout says; and a form that asks for one key for two values.
+test('a key-parts form asks for each value by its label, carries its layout, and refuses a submit for other parts', () => {
+  const record = card([row({ label: 'Metrics' })]);
+  const view = keyModalView({ card: record, row: record.spec.rows[0]!, target: PARTS.target! });
+  assert.ok(checkSlackBlocks(view.blocks as Array<Record<string, unknown>>, { text: 'form' }).ok);
+  const inputs = (view.blocks as Array<Record<string, any>>).filter(({ type }) => type === 'input');
+  assert.deepEqual(inputs.map(({ block_id, label, element }) => [block_id, label.text, element.action_id]), [
+    [keyPartBlockId(CARD_ID, 0), 'App ID', keyPartActionId(0)],
+    [keyPartBlockId(CARD_ID, 1), 'App secret', keyPartActionId(1)],
+  ]);
+  assert.equal(parseKeyFormMetadata(view.private_metadata as string)?.layout, PARTS.target!.layout);
+  const read = (values: readonly string[], layout: string | undefined) =>
+    readKeySubmission({ submission: partsSubmission(values, layout), card: record, facts: PARTS, now: NOW });
+  const ok = read([' app-0042 ', ' secret-0123456789 '], PARTS.target!.layout);
+  assert.ok(ok.ok);
+  assert.deepEqual(ok.key, { values: ['app-0042', 'secret-0123456789'], layout: PARTS.target!.layout });
+  for (const layout of ['B'.repeat(22), undefined]) {
+    const stale = read(['app-0042', 'secret-0123456789'], layout);
+    assert.equal(stale.ok, false, String(layout));
+    assert.match(stale.ok ? '' : stale.problem, /changed after this form opened/);
+  }
+  const missing = read(['app-0042', ''], PARTS.target!.layout);
+  assert.deepEqual(missing.ok ? {} : missing.responseAction.errors, { [keyPartBlockId(CARD_ID, 1)]: 'Paste the App secret.' });
 });

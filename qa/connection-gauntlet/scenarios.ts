@@ -320,7 +320,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'rest-two-headers', title: 'REST, an ID header plus a secret header', kind: 'api', prefix: '/rest/two-headers/v1', checkPath: '/rest/two-headers/v1/me', methods: [...READ],
     auth: { kind: 'headers', headers: { [APP_ID_HEADER]: GAUNTLET.appId, [APP_SECRET_HEADER]: GAUNTLET.appSecret } },
     expected: connected('Both values are entered on Chickpea\'s page, both headers are sent, and a read succeeds.'),
-    today: { admin: 'unsupported', slack: 'unsupported', mcp: 'unsupported' },
+    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'rest-oauth-client-credentials', title: 'REST, OAuth2 client credentials', kind: 'api', prefix: '/rest/client-credentials/v1', checkPath: '/rest/client-credentials/v1/me', methods: [...READ],

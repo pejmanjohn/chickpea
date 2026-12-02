@@ -5,9 +5,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
 | admin | 32 | 4 | 4 | 26 | 0 | 6 |
-| slack | 59 | 2 | 7 | 1 | 0 | 3 |
-| mcp | 62 | 2 | 4 | 1 | 0 | 3 |
-| all | 153 | 8 | 15 | 28 | 0 | 12 |
+| slack | 60 | 2 | 7 | 0 | 0 | 3 |
+| mcp | 63 | 2 | 4 | 0 | 0 | 3 |
+| all | 155 | 8 | 15 | 26 | 0 | 12 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -80,9 +80,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | rest-basic-key-username | admin | partial | saved_pending | key_rejected | Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example rejected this key. |
 | rest-basic-key-username | slack | pass | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/basic-key/v1/me found ok.) |
 | rest-basic-key-username | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
-| rest-two-headers | admin | unsupported | unsupported | - | Admin sends one token in one header. |
-| rest-two-headers | slack | unsupported | unsupported | - | An API connection has one headerName. |
-| rest-two-headers | mcp | unsupported | unsupported | - | connect_service takes one headerName. |
+| rest-two-headers | admin | unsupported | unsupported | - | Admin's custom connection form sends one key in one header (assets/admin-ui/admin.js); its key editor takes each value once another door adds the connection. |
+| rest-two-headers | slack | pass | connected | ok | (Add key form: added.) |
+| rest-two-headers | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
 | rest-oauth-client-credentials | admin | pass | connected | ok | (Admin's Sign in sends the person to the setup page for their OAuth app; Admin's form has no fields for it yet.) Connected. This setup is complete. You can close this window. |
 | rest-oauth-client-credentials | slack | pass | connected | ok | Connected. This setup is complete. You can close this window. |
 | rest-oauth-client-credentials | mcp | pass | connected | ok | Connected. This setup is complete. You can close this window. [check_agent: ok, "It answered."] |

@@ -124,7 +124,7 @@ import {
   isActiveConnectionActor,
 } from '../connections/runtime.ts';
 import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { apiScopesOf, canonicalKeySending, keyQueryParamOf, sendableByThisBuild } from '../connections/key-sending.ts';
+import { apiScopesOf, canonicalKeySending, sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
 import type { RejectedCredential } from '../connections/connection-health.ts';
 import {
   useManagedConnectionTools,
@@ -682,12 +682,13 @@ export async function resolveApiConnectionsForTurn(
     workspaceId: accountContext.workspaceId,
     actorMembershipId: accountContext.actorMembershipId,
   }))) return [];
+  const { apiKeyPlacement } = await import('../connections/key-parts.ts');
   const resolved = await Promise.all(
     connections
       // A key stored in a shape this build doesn't send never mounts.
       .filter((connection) => connection.enabled && sendableByThisBuild(connection))
       .map(async (connection): Promise<ResolvedApiConnectionForTurn | undefined> => {
-        let credential: string | undefined;
+        let credential: TypedKey | undefined;
         let token: ConnectorToken | undefined;
         let authorize: (() => Promise<boolean>) | undefined;
         if (connection.authMode === 'oauth' && connection.oauthProvider === 'custom') {
@@ -809,11 +810,9 @@ export async function resolveApiConnectionsForTurn(
           : [connection];
         return {
           connectors: policies.flatMap((policy) => {
-            const queryParam = keyQueryParamOf(policy);
-            const key = token ? { token }
-              : queryParam === undefined
-                ? { headerValue: (policy.headerValuePrefix ?? '') + credential }
-                : { query: [{ name: queryParam, value: credential! }] };
+            // A key that doesn't fill the connection's fields is never sent.
+            const key = token ? { token } : apiKeyPlacement(policy, credential!);
+            if (!key) return [];
             return apiScopesOf(policy).map((scope) => ({
               allowedHosts: scope.hosts,
               pathPrefixes: scope.pathPrefixes,
