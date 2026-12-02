@@ -627,7 +627,7 @@ import type {
   WorkspaceInstallation,
   WorkspaceModelRole,
 } from '../config/types.ts';
-import { appRecordOf, WORKSPACE_SLACK_INSTALLATION_ID } from '../config/types.ts';
+import { appRecordOf, resourceConstraintsUnreadable, WORKSPACE_SLACK_INSTALLATION_ID } from '../config/types.ts';
 import {
   envManagedSlackBehaviorKeys,
   resolveSlackBehaviorSettings,
@@ -1728,6 +1728,18 @@ const agentPagesUpdateSchema = v.strictObject({
 });
 
 const googleFileLinkSchema = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(2_000));
+
+/** A Google file row's summary. A choice the store cannot read shows no summary, and the picker says why. */
+function googleFileSummary(binding: AgentConnectionBinding): { fileMode: 'all' | 'only' | 'unreadable'; fileCount?: number } {
+  if (resourceConstraintsUnreadable(binding)) return { fileMode: 'unreadable' };
+  const choice = readGoogleFileChoice(binding);
+  return choice.mode === 'only' ? { fileMode: 'only', fileCount: choice.files.size } : { fileMode: 'all' };
+}
+
+const agentFilesSearchSchema = v.strictObject({
+  workspaceId: v.pipe(v.string(), v.trim(), v.regex(/^[A-Z0-9_]{2,32}$/)),
+  query: v.pipe(v.string(), v.maxLength(2_000)),
+});
 
 const agentFilesUpdateSchema = v.strictObject({
   workspaceId: v.pipe(v.string(), v.trim(), v.regex(/^[A-Z0-9_]{2,32}$/)),
@@ -6445,11 +6457,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     return googleFilesResponse(c, workspaceId, (service, input) => service.agentFiles(input));
   });
 
-  app.get('/admin/api/agents/:agentId/connections/:connectionAccountId/files/search', async (c) => {
-    const workspaceId = c.req.query('workspaceId')?.trim() ?? '';
-    const query = c.req.query('q') ?? '';
-    if (!/^[A-Z0-9_]{2,32}$/.test(workspaceId) || query.length > 2_000) return invalidRequest(c);
-    return googleFilesResponse(c, workspaceId, (service, input) => service.searchAgentFiles({ ...input, query }));
+  // A POST body keeps file names and pasted links out of request URLs and their logs.
+  app.post('/admin/api/agents/:agentId/connections/:connectionAccountId/files/search', async (c) => {
+    const parsed = v.safeParse(agentFilesSearchSchema, await readJson(c.req));
+    if (!parsed.success) return invalidRequest(c);
+    return googleFilesResponse(c, parsed.output.workspaceId,
+      (service, input) => service.searchAgentFiles({ ...input, query: parsed.output.query }));
   });
 
   app.put('/admin/api/agents/:agentId/connections/:connectionAccountId/files', async (c) => {
@@ -9479,13 +9492,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           if (!binding.enabled || !account || account.lifecycle === 'revoked') return [];
           if (account.ownerKind === 'member' &&
               account.ownerMembershipId !== principal.membershipId) return [];
-          const files = account.policy.kind === 'managed' &&
-              managedCatalog.connector(account.policy.toolkit)?.reach === 'googleFiles'
-            ? readGoogleFileChoice(binding)
-            : undefined;
+          const choosesFiles = account.policy.kind === 'managed' &&
+            managedCatalog.connector(account.policy.toolkit)?.reach === 'googleFiles';
           return [{ account, binding: toAgentConnectionBindingView(binding),
             ...pageViews.get(account.id),
-            ...(files ? { fileMode: files.mode, ...(files.mode === 'only' ? { fileCount: files.files.size } : {}) } : {}),
+            ...(choosesFiles ? googleFileSummary(binding) : {}),
             ...(account.policy.kind === 'mcp' && isMetaAdsMcpConnection(account.policy) ? {
               mcpToolAccess: account.policy.discoveredTools.map((tool) => {
                 const effect = metaAdsToolEffect(tool.name) ?? 'write';

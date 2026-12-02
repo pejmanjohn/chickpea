@@ -12462,10 +12462,10 @@ function googleFilesRoutes(answers: {
 }) {
   const requests: Array<{ path: string; method: string; body?: Record<string, unknown> }> = [];
   const fetch = (path: string, method: string, body: string | undefined) => {
-    requests.push({ path, method, ...(body ? { body: JSON.parse(body) as Record<string, unknown> } : {}) });
-    if (path.includes('/files/search?')) {
-      const q = new URLSearchParams(path.slice(path.indexOf('?') + 1)).get('q') ?? '';
-      return Promise.resolve(jsonResponse(answers.search?.(q) ?? { results: [] }));
+    const parsed = body ? JSON.parse(body) as Record<string, unknown> : undefined;
+    requests.push({ path, method, ...(parsed ? { body: parsed } : {}) });
+    if (path.endsWith('/files/search') && method === 'POST') {
+      return Promise.resolve(jsonResponse(answers.search?.(String(parsed?.query ?? '')) ?? { results: [] }));
     }
     if (path.includes('/files?')) return Promise.resolve(jsonResponse(answers.files));
     if (path.endsWith('/files') && method === 'PUT') {
@@ -12485,14 +12485,16 @@ test('a Google file row reads All files or a count, and offers file choice to wh
   const one = googleFileRow('connection_slides_one', 'googleslides', 'Google Slides', { fileMode: 'only', fileCount: 1 });
   const mine = googleFileRow('connection_sheets_mine', 'googlesheets', 'Google Sheets', { fileMode: 'only', fileCount: 3 }, 'member');
   const gmail = googleFileRow('connection_gmail', 'gmail', 'Gmail', {});
-  const connectionAccounts = googleFileConnections([all, one, mine, gmail]);
+  const unreadable = googleFileRow('connection_sheets_unreadable', 'googlesheets', 'Google Sheets', { fileMode: 'unreadable' });
+  const connectionAccounts = googleFileConnections([all, one, mine, gmail, unreadable]);
   const harness = runAdminPageHarness({ agents: [connectionsAgent()], connectionAccounts });
   await openConnections(harness);
   const row = (id: string) => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', `data-connection-id="${id}"`);
   assert.match(row(all.account.id), /<span class="connection-account-identity">Team &middot; All files<\/span>/);
   assert.match(row(one.account.id), /<span class="connection-account-identity">Team &middot; 1 file<\/span>/);
   assert.match(row(mine.account.id), /<span class="connection-account-identity">Personal &middot; 3 files<\/span>/);
-  for (const id of [all.account.id, one.account.id, mine.account.id]) {
+  assert.match(row(unreadable.account.id), /<span class="connection-account-identity">Team<\/span>/, 'a choice that cannot be read has no summary');
+  for (const id of [all.account.id, one.account.id, mine.account.id, unreadable.account.id]) {
     assert.match(row(id), new RegExp(`<div class="connection-row-menu-panel"><button type="button" data-action="connection-account-files-open" data-connection-id="${id}">Choose files for this Agent</button>`));
     assert.doesNotMatch(row(id), /Choose pages for this Agent/);
   }
@@ -12537,7 +12539,7 @@ test('the Google file picker lists chosen files by name, stages files found by n
   assert.match(picker(), /Files Conn Profile can use/);
   assert.match(picker(), /value="only" data-action="connection-account-files-mode" checked>/);
   assert.match(picker(), /<strong>Only files you choose<\/strong>/);
-  assert.match(picker(), /placeholder="Search by name or paste a link"/);
+  assert.match(picker(), /placeholder="Search files or paste a link"/);
   assert.match(picker(), new RegExp(`<a class="google-file-name" href="${SHEET_LINK('budget')}" target="_blank" rel="noopener noreferrer">Budget 2026</a>`));
   assert.match(picker(), /Weekly report<\/a><span class="google-file-tag">Created by this Agent<\/span>/);
   assert.doesNotMatch(picker(), /Budget 2026<\/a><span class="google-file-tag">/);
@@ -12546,7 +12548,10 @@ test('the Google file picker lists chosen files by name, stages files found by n
 
   typeFileSearch(harness, 'budget');
   await flushAsync();
-  assert.ok(routes.requests.some(({ path }) => path.endsWith('/files/search?workspaceId=T_DESIGN&q=budget')));
+  assert.deepEqual(routes.requests.filter(({ path }) => path.includes('/files/search')), [{
+    path: '/admin/api/agents/agent_conn/connections/connection_sheets/files/search', method: 'POST',
+    body: { workspaceId: 'T_DESIGN', query: 'budget' },
+  }], 'what was typed travels in the body, never the URL');
   assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${SHEET_LINK('budget')}" disabled>Added</button>`));
   assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${SHEET_LINK('forecast')}">Add</button>`));
   assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${DRIVE_LINK('budgetcopy')}" disabled>Added</button>`));
@@ -12600,11 +12605,12 @@ test('an empty Only choice keeps files the Agent creates, the hint waits for Onl
   assert.match(harness.app.innerHTML, /File access saved\. Conn Profile can use only files it creates with Google Slides\./);
 });
 
-test('a refused file save shows the reason as the field error and keeps the picker open', async () => {
+test('a refused file save names the refused file it was added under, and keeps the picker open', async () => {
   const sheets = googleFileRow('connection_sheets', 'googlesheets', 'Google Sheets', { fileMode: 'all' });
   const message = "This Google account can't open a file you added. Remove it and try again.";
   const routes = googleFilesRoutes({
     files: { mode: 'all', files: [], limit: 256, canSearch: true, alsoReachedThrough: [] },
+    search: () => ({ results: [{ link: SHEET_LINK('private'), name: 'Salaries', kind: 'spreadsheet', chosen: false }] }),
     save: { status: 400, body: { error: 'google_file_unavailable', message, link: SHEET_LINK('private') } },
   });
   const harness = runAdminPageHarness({
@@ -12616,9 +12622,67 @@ test('a refused file save shows the reason as the field error and keeps the pick
   harness.listeners.change?.({ target: inputTarget({ 'data-action': 'connection-account-files-mode' }, 'only') });
   click({ target: actionTarget({ 'data-action': 'connection-account-files-save' }) });
   await flushAsync();
-  const picker = htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', 'data-connection-id="connection_sheets"');
-  assert.match(picker, new RegExp(`<p class="field-error" role="alert">${escapeHtml(message)}</p>`));
-  assert.match(picker, /data-action="connection-account-files-save">Save access<\/button>/);
+  const picker = () => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', 'data-connection-id="connection_sheets"');
+  assert.ok(picker().includes(`<p class="field-error" role="alert">${escapeHtml(message)}</p>`), 'a link it never staged reads as the server says');
+  assert.match(picker(), /data-action="connection-account-files-save">Save access<\/button>/);
+
+  typeFileSearch(harness, 'salaries');
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-add', 'data-file-link': SHEET_LINK('private') }) });
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-save' }) });
+  await flushAsync();
+  assert.ok(picker().includes(`<p class="field-error" role="alert">${escapeHtml("This Google account can't open “Salaries”. Remove it and try again.")}</p>`));
+  assert.match(picker(), /Salaries<\/a>/, 'the refused file stays staged to remove');
+});
+
+test('a file name with markup shows as text in the chosen list and in search results', async () => {
+  const sheets = googleFileRow('connection_sheets', 'googlesheets', 'Google Sheets', { fileMode: 'only', fileCount: 1 });
+  const name = '<img src=x onerror="alert(1)">Budget';
+  const routes = googleFilesRoutes({
+    files: {
+      mode: 'only', limit: 256, canSearch: true, alsoReachedThrough: [],
+      files: [{ link: SHEET_LINK('budget'), name, kind: 'spreadsheet', byAgent: false }],
+    },
+    search: () => ({ results: [{ link: SHEET_LINK('forecast'), name: `${name} forecast`, kind: 'spreadsheet', chosen: false }] }),
+  });
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: googleFileConnections([sheets]), googleFilesFetch: routes.fetch,
+  });
+  const click = await openConnections(harness);
+  const picker = () => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', 'data-connection-id="connection_sheets"');
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-open', 'data-connection-id': sheets.account.id }) });
+  await flushAsync();
+  typeFileSearch(harness, 'budget');
+  await flushAsync();
+  assert.ok(picker().includes(`>${escapeHtml(name)}</a>`), 'chosen file');
+  assert.ok(picker().includes(`<span class="google-file-name">${escapeHtml(`${name} forecast`)}</span>`), 'search result');
+  assert.doesNotMatch(picker(), /<img src=x/);
+});
+
+test('one save adds at most 50 files: Add turns off past 50 and says to save first', async () => {
+  const sheets = googleFileRow('connection_sheets', 'googlesheets', 'Google Sheets', { fileMode: 'only', fileCount: 0 });
+  const found = Array.from({ length: 51 }, (_, index) =>
+    ({ link: SHEET_LINK(`found${index}`), name: `Budget ${index}`, kind: 'spreadsheet', chosen: false }));
+  const routes = googleFilesRoutes({
+    files: { mode: 'only', files: [], limit: 256, canSearch: true, alsoReachedThrough: [] },
+    search: () => ({ results: found }),
+  });
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: googleFileConnections([sheets]), googleFilesFetch: routes.fetch,
+  });
+  const click = await openConnections(harness);
+  const picker = () => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', 'data-connection-id="connection_sheets"');
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-open', 'data-connection-id': sheets.account.id }) });
+  await flushAsync();
+  typeFileSearch(harness, 'budget');
+  await flushAsync();
+  for (const { link } of found) click({ target: actionTarget({ 'data-action': 'connection-account-files-add', 'data-file-link': link }) });
+  assert.match(picker(), /<p class="hint">You can add 50 files at a time\. Save these, then add more\.<\/p>/);
+  assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${found[50]!.link}" disabled>Add</button>`));
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-save' }) });
+  await flushAsync();
+  const [put] = routes.requests.filter(({ method }) => method === 'PUT');
+  assert.deepEqual((put?.body?.choice as { add: string[] }).add, found.slice(0, 50).map(({ link }) => link));
 });
 
 test('a file or page picker that cannot load shows why with Cancel alone, and nothing saves over the limit', async () => {

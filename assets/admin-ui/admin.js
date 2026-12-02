@@ -9855,6 +9855,8 @@
 
   var GOOGLE_FILE_NOUNS = { googlesheets: "spreadsheet", googledocs: "document", googleslides: "presentation", googledrive: "file" };
   var GOOGLE_FILE_KINDS = { spreadsheet: "Spreadsheet", document: "Document", presentation: "Presentation", file: "File" };
+  // One save adds at most this many files, as the server takes them.
+  var GOOGLE_FILE_ADDS_PER_SAVE = 50;
 
   function googleRowFilesText(entry) {
     if (entry.fileMode === "all") return "All files";
@@ -9936,7 +9938,7 @@
       picker.searching = !!q;
       render();
       if (!q) return;
-      api(googleFilesPath(picker) + "/search?workspaceId=" + encodeURIComponent(state.agentConnections.workspaceId) + "&q=" + encodeURIComponent(q), { cache: "no-store" }).then(function (body) {
+      postJson(googleFilesPath(picker) + "/search", "POST", { workspaceId: state.agentConnections.workspaceId, query: q }).then(function (body) {
         if (!current()) return;
         picker.searching = false;
         picker.results = body && Array.isArray(body.results) ? body.results : [];
@@ -9959,9 +9961,17 @@
       (!!result.chosen && !picker.saved[result.link]);
   }
 
+  function googleFileAdds(picker) {
+    return picker.files.filter(function (file) { return !picker.saved[file.link]; });
+  }
+
+  function googleFileAddBlocked(picker) {
+    return picker.busy || picker.files.length >= picker.limit || googleFileAdds(picker).length >= GOOGLE_FILE_ADDS_PER_SAVE;
+  }
+
   function addGoogleFile(link) {
     var picker = state.googleFilePicker;
-    if (!picker || picker.busy || picker.files.length >= picker.limit) return;
+    if (!picker || googleFileAddBlocked(picker)) return;
     var result = picker.results.find(function (candidate) { return candidate.link === link; });
     if (!result || googleFileAdded(picker, result)) return;
     picker.files.push({ link: result.link, name: result.name, kind: result.kind, byAgent: false });
@@ -9982,7 +9992,7 @@
     picker.files.forEach(function (file) { staged[file.link] = true; });
     var choice = picker.mode === "all" ? { mode: "all" } : {
       mode: "only",
-      add: picker.files.filter(function (file) { return !picker.saved[file.link]; }).map(function (file) { return file.link; }),
+      add: googleFileAdds(picker).map(function (file) { return file.link; }),
       remove: Object.keys(picker.saved).filter(function (link) { return !staged[link]; })
     };
     var entry = attachedConnectionEntry(picker.accountId);
@@ -10004,9 +10014,22 @@
     }).catch(function (error) {
       if (state.googleFilePicker !== picker) return;
       picker.busy = false;
-      picker.error = (error && (error.serverMessage || error.message)) || "Could not save file access.";
+      picker.error = googleFileSaveErrorText(picker, error);
       render();
     });
+  }
+
+  // The server names a refused file by its link; the person knows it by the name it was added under.
+  function googleFileSaveErrorText(picker, error) {
+    var payload = error && error.payload;
+    var refused = payload && payload.link && picker.files.find(function (file) { return file.link === payload.link; });
+    if (refused && refused.name && payload.error === "google_file_unavailable") {
+      return "This Google account can't open “" + refused.name + "”. Remove it and try again.";
+    }
+    if (refused && refused.name && payload.error === "invalid_google_file") {
+      return "“" + refused.name + "” isn't a " + picker.noun + ". Remove it and try again.";
+    }
+    return (error && (error.serverMessage || error.message)) || "Could not save file access.";
   }
 
   function googleFileRowHtml(picker, file, action) {
@@ -10019,7 +10042,7 @@
       (file.unavailable ? '<span class="google-file-note">' + esc("This Google account can't open it anymore") + '</span>' : '') + '</span>' +
       '<span class="notion-page-kind">' + esc(GOOGLE_FILE_KINDS[file.kind] || "File") + '</span>' +
       (action === "add"
-        ? '<button type="button" class="btn btn-soft btn-sm" data-action="connection-account-files-add" data-file-link="' + esc(file.link) + '"' + (added || picker.busy || picker.files.length >= picker.limit ? " disabled" : "") + '>' + (added ? "Added" : "Add") + '</button>'
+        ? '<button type="button" class="btn btn-soft btn-sm" data-action="connection-account-files-add" data-file-link="' + esc(file.link) + '"' + (added || googleFileAddBlocked(picker) ? " disabled" : "") + '>' + (added ? "Added" : "Add") + '</button>'
         : '<button type="button" class="btn btn-ghost btn-sm" data-action="connection-account-files-remove" data-file-link="' + esc(file.link) + '"' + (picker.busy ? " disabled" : "") + '>Remove</button>') + '</div>';
   }
 
@@ -10031,9 +10054,11 @@
       : picker.query.trim() && !picker.results.length
         ? '<p class="hint">' + esc(picker.canSearch ? "No files match." : "Paste a link to a " + picker.noun + ".") + '</p>'
         : "";
+    var batchFull = googleFileAdds(picker).length >= GOOGLE_FILE_ADDS_PER_SAVE
+      ? '<p class="hint">You can add ' + GOOGLE_FILE_ADDS_PER_SAVE + ' files at a time. Save these, then add more.</p>' : "";
     return '<div class="google-file-finder"><input class="input" id="google-files-search-input" type="text" autocomplete="off" placeholder="' +
-      esc(picker.canSearch ? "Search by name or paste a link" : "Paste a link to a " + picker.noun) + '" value="' + esc(picker.query) +
-      '" data-action="connection-account-files-search" aria-label="Find a file"' + (picker.busy ? " disabled" : "") + '>' + status +
+      esc(picker.canSearch ? "Search files or paste a link" : "Paste a link to a " + picker.noun) + '" value="' + esc(picker.query) +
+      '" data-action="connection-account-files-search" aria-label="Find a file"' + (picker.busy ? " disabled" : "") + '>' + batchFull + status +
       (picker.results.length ? '<div class="google-file-list">' + picker.results.map(function (result) {
         return googleFileRowHtml(picker, result, "add");
       }).join("") + '</div>' : '') + '</div>';

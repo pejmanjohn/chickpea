@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
 import { Hono } from 'hono';
@@ -8,7 +12,10 @@ import type { AuthPrincipal } from '../src/auth/types.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import type { AgentSnapshotStore } from '../src/config/snapshot-store.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
+import { MANAGED_GOOGLE_PRODUCTIVITY_CONNECTORS } from '../src/connections/catalog/google-productivity.ts';
+import { MANAGED_GOOGLE_WORKSPACE_CONNECTORS } from '../src/connections/catalog/google-workspace.ts';
 import { keepCreatedFile, updateGoogleFileChoice } from '../src/connections/google-file-choice.ts';
+import { CONNECTOR_MIME_TYPES } from '../src/connections/google-file-picker.ts';
 import {
   googleFileEntry,
   readGoogleFileChoice,
@@ -23,6 +30,7 @@ import {
 import { ConnectionAccountService } from '../src/connections/store.ts';
 import type { IdentityStore } from '../src/identity/types.ts';
 import { SqliteManagementStore } from '../src/management/store.ts';
+import { GOOGLE_FILE_RULES } from '../src/connections/providers/composio/google-file-gate.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
 
@@ -63,8 +71,8 @@ function assertNoIds(payload: unknown, ids: readonly GoogleFileId[] = FILES.map(
   assert.doesNotMatch(json, /googleFiles|resourceLabels|checkedAt|ca_[a-z]/);
 }
 
-async function workspace() {
-  const store = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+async function workspace(databasePath = ':memory:') {
+  const store = new SqliteConfigStore(databasePath, agentRoutineDeletion, { agents: [] });
   const settings = new SqliteSettingsStore(':memory:');
   const files = new Map(FILES.map((file) => [file.id, file]));
   const described: GoogleFileId[] = [];
@@ -177,8 +185,8 @@ async function workspace() {
       call,
       list: (accountId: string, agentId = 'agent_ops', workspaceId = 'T_TEST') =>
         call('GET', `${files(agentId, accountId)}?workspaceId=${workspaceId}`),
-      search: (accountId: string, q: string, agentId = 'agent_ops') =>
-        call('GET', `${files(agentId, accountId)}/search?workspaceId=T_TEST&q=${encodeURIComponent(q)}`),
+      search: (accountId: string, query: string, agentId = 'agent_ops') =>
+        call('POST', `${files(agentId, accountId)}/search`, { workspaceId: 'T_TEST', query }),
       save: (accountId: string, choice: unknown, agentId = 'agent_ops', workspaceId = 'T_TEST') =>
         call('PUT', files(agentId, accountId), { workspaceId, choice }),
       attached: async (agentId = 'agent_ops') =>
@@ -197,6 +205,16 @@ async function workspace() {
         },
       }),
     whileNextBindingWrite(run: () => Promise<unknown>) { beforeNextBindingWrite = run; },
+    /** Stores a file choice no reader can parse. */
+    corrupt(accountId: string) {
+      const database = new DatabaseSync(databasePath);
+      try {
+        database.prepare('UPDATE config_agent_connection_bindings SET resource_constraints_json = ? WHERE connection_account_id = ?')
+          .run('{"googleFiles": "not a list"', accountId);
+      } finally {
+        database.close();
+      }
+    },
     close() { store.close(); settings.close(); },
   };
 }
@@ -311,6 +329,12 @@ test('Slides takes links only, and a Drive connection finds files of every kind 
     assert.equal((await google.owner.list(google.accounts.slides)).body.canSearch, false);
     assert.deepEqual((await google.owner.search(google.accounts.slides, 'budget')).body, { results: [] });
     assert.deepEqual(google.described, []);
+    assert.deepEqual((await google.owner.search(google.accounts.slides, 'quarterlydeck')).body, { results: [] },
+      'a word shaped like an id that names no file asks for a link, and never says the account can\'t open it');
+    google.failing.add('quarterlyplan' as GoogleFileId);
+    assert.deepEqual((await google.owner.search(google.accounts.slides, 'quarterlyplan')).body, { results: [] });
+    assert.deepEqual(google.described, ['quarterlydeck', 'quarterlyplan']);
+    google.described.length = 0;
 
     const drive = await google.owner.search(google.accounts.drive, 'budget');
     assert.deepEqual(drive.body.results.map(({ name, kind }: { name: string; kind: string }) => [name, kind]), [
@@ -487,6 +511,47 @@ test('a describe that never answers holds the picker at most three seconds and m
   } finally {
     google.close();
   }
+});
+
+test('a file choice the store cannot read is refused with what to do, and its row shows no file summary', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const directory = mkdtempSync(join(tmpdir(), 'chickpea-unreadable-files-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const google = await workspace(join(directory, 'state.sqlite'));
+  try {
+    await google.owner.save(google.accounts.sheets, { mode: 'only', add: [sheetLink(BUDGET)], remove: [] });
+    google.corrupt(google.accounts.sheets);
+    const refusal = {
+      error: 'invalid_managed_resource',
+      message: "Chickpea can't read the files chosen for this Agent. Disconnect this account, then connect it again to choose files.",
+    };
+    for (const response of [
+      await google.owner.list(google.accounts.sheets),
+      await google.owner.search(google.accounts.sheets, 'budget'),
+      await google.owner.save(google.accounts.sheets, { mode: 'all' }),
+      await google.owner.save(google.accounts.sheets, { mode: 'only', add: [sheetLink(FORECAST)], remove: [] }),
+    ]) {
+      assert.deepEqual([response.status, response.body], [400, refusal]);
+    }
+    const row = (await google.owner.attached()).find(({ account }) => account.id === google.accounts.sheets)!;
+    assert.deepEqual([row.fileMode, 'fileCount' in row], ['unreadable', false]);
+  } finally {
+    google.close();
+  }
+});
+
+test('the picker\'s kind of file per connector is the catalog\'s: every Google file connector, and the kind its rules name', () => {
+  const fromCatalog = Object.fromEntries([...MANAGED_GOOGLE_PRODUCTIVITY_CONNECTORS, ...MANAGED_GOOGLE_WORKSPACE_CONNECTORS]
+    .filter(({ reach }) => reach === 'googleFiles')
+    .map(({ toolkit, capabilities }) => {
+      const kinds = new Set(capabilities.flatMap(({ id }) => {
+        const rule = GOOGLE_FILE_RULES[id as keyof typeof GOOGLE_FILE_RULES];
+        return 'mimeType' in rule && rule.mimeType ? [rule.mimeType] : [];
+      }));
+      assert.ok(kinds.size <= 1, `${toolkit} opens one kind of file, or every kind`);
+      return [toolkit, [...kinds][0]];
+    }));
+  assert.deepEqual(CONNECTOR_MIME_TYPES, fromCatalog);
 });
 
 test('the hint names this Agent\'s other unlimited Google connections that open the same kind of file', async () => {

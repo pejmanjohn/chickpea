@@ -1,6 +1,7 @@
 import type { ConfigStore } from '../config/store.ts';
 import {
   MAX_MANAGED_RESOURCE_LABEL_NAME,
+  resourceConstraintsUnreadable,
   type AgentConnectionBinding,
   type ConnectionAccount,
   type ConnectionAccountManagedPolicy,
@@ -30,7 +31,7 @@ const DOC = 'application/vnd.google-apps.document';
 const DECK = 'application/vnd.google-apps.presentation';
 
 /** The one kind of file each connector opens; Drive opens every kind. */
-const OPENS: Readonly<Record<string, string | undefined>> = {
+export const CONNECTOR_MIME_TYPES: Readonly<Record<string, string | undefined>> = {
   googlesheets: SHEET, googledocs: DOC, googleslides: DECK, googledrive: undefined,
 };
 
@@ -51,6 +52,9 @@ const GOOGLE_UNREACHABLE = "Chickpea couldn't reach Google. Try again.";
 
 /** What the picker calls a file Google never named for it. */
 const UNNAMED = 'Untitled';
+
+const UNREADABLE_CHOICE =
+  "Chickpea can't read the files chosen for this Agent. Disconnect this account, then connect it again to choose files.";
 
 export type GoogleFileKind = 'spreadsheet' | 'document' | 'presentation' | 'file';
 
@@ -123,12 +127,18 @@ function parseQuery(raw: string): FileQuery {
   return GOOGLE_FILE_ID_PATTERN.test(text) ? { kind: 'id', id: text as GoogleFileId } : { kind: 'words', text };
 }
 
+/** The stored choice. One the store could not read is refused, never read as all files. */
+function storedChoice(connection: GoogleFileConnection): GoogleFileChoice {
+  if (resourceConstraintsUnreadable(connection.binding)) throw new ManagedResourceSelectionError('invalid', UNREADABLE_CHOICE);
+  return readGoogleFileChoice(connection.binding);
+}
+
 export async function agentFiles(connection: GoogleFileConnection, signal?: AbortSignal): Promise<AgentFiles> {
-  const choice = readGoogleFileChoice(connection.binding);
+  const choice = storedChoice(connection);
   return view(connection, choice.mode === 'only' ? await refreshed(connection, choice, signal) : choice);
 }
 
-/** A bare id that names no file this account opens is searched as words. */
+/** A bare id that names no file this account opens is searched as words, or, with no search, finds nothing. */
 export async function searchAgentFiles(
   connection: GoogleFileConnection,
   raw: string,
@@ -138,18 +148,18 @@ export async function searchAgentFiles(
   if (query.kind === 'not_a_file') return { results: [], linkRefused: 'not_a_file' };
   const finder = requireFinder(connection);
   const canSearch = await finder.canSearch(connection.policy.toolkit);
-  const choice = readGoogleFileChoice(connection.binding);
+  const choice = storedChoice(connection);
   const result = (id: GoogleFileId, name: string, mimeType: string) => ({
     link: googleFileLink(id, mimeType), name: boundedName(name), kind: kindOf(mimeType),
     chosen: choice.mode === 'only' && choice.files.has(id),
   });
   if (query.kind === 'link' || query.kind === 'id') {
     const described = await describe(connection, finder, query, signal).catch((error: unknown) => {
-      if (query.kind === 'id' && canSearch) return undefined;
+      if (query.kind === 'id') return undefined;
       throw error;
     });
     if (described?.kind === 'found') return { results: [result(query.id, described.name, described.mimeType)] };
-    if (described && (query.kind === 'link' || !canSearch)) return { results: [], linkRefused: described.kind };
+    if (described && query.kind === 'link') return { results: [], linkRefused: described.kind };
   }
   const words = query.kind === 'words' ? query.text : query.id;
   if (!canSearch || !words) return { results: [] };
@@ -204,7 +214,8 @@ export async function setAgentFiles(
       throw new GoogleFileSaveError('full',
         `An Agent can use at most ${MAX_GOOGLE_FILES} files from one connection. Remove some and try again.`);
     }
-    throw new ManagedResourceSelectionError(error.code === 'changed' ? 'stale' : 'invalid', error.message);
+    if (error.code === 'unreadable') throw new ManagedResourceSelectionError('invalid', UNREADABLE_CHOICE);
+    throw new ManagedResourceSelectionError('stale', error.message);
   }
 }
 
@@ -214,7 +225,7 @@ async function describe(
   target: { id: GoogleFileId; mimeType?: string },
   signal: AbortSignal | undefined,
 ): Promise<ManagedGoogleFileDescription> {
-  const opens = OPENS[connection.policy.toolkit];
+  const opens = CONNECTOR_MIME_TYPES[connection.policy.toolkit];
   if (opens && target.mimeType && target.mimeType !== opens) return { kind: 'not_a_file' };
   let described: ManagedGoogleFileDescription;
   try {
@@ -259,7 +270,7 @@ async function refreshed(
 }
 
 async function view(connection: GoogleFileConnection, choice: GoogleFileChoice): Promise<AgentFiles> {
-  const opens = OPENS[connection.policy.toolkit];
+  const opens = CONNECTOR_MIME_TYPES[connection.policy.toolkit];
   const files = choice.mode === 'all' ? [] : [...choice.files].map(([id, known]): ChosenGoogleFile => {
     const mimeType = known?.mimeType ?? opens;
     return {
@@ -281,7 +292,7 @@ async function view(connection: GoogleFileConnection, choice: GoogleFileChoice):
 
 /** Other Google file connections on this Agent with no file limit whose kind of file overlaps this one's. */
 async function alsoReachedThrough(connection: GoogleFileConnection): Promise<string[]> {
-  const opens = OPENS[connection.policy.toolkit];
+  const opens = CONNECTOR_MIME_TYPES[connection.policy.toolkit];
   const [bindings, accounts] = await Promise.all([
     connection.config.listAgentConnectionBindings(connection.binding.agentId),
     connection.config.listConnectionAccounts(connection.account.workspaceId),
@@ -293,7 +304,7 @@ async function alsoReachedThrough(connection: GoogleFileConnection): Promise<str
         account.policy.kind !== 'managed') return [];
     const connector = connection.catalog.connector(account.policy.toolkit);
     if (connector?.reach !== 'googleFiles' || readGoogleFileChoice(binding).mode !== 'all') return [];
-    const other = OPENS[connector.toolkit];
+    const other = CONNECTOR_MIME_TYPES[connector.toolkit];
     return opens === undefined || other === undefined || other === opens ? [connector.label] : [];
   });
   return [...new Set(labels)];
