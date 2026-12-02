@@ -2,7 +2,6 @@ import type { NetworkConfig, SecureFetch } from 'just-bash';
 import { bash, type SandboxFactory } from '@flue/runtime';
 
 import type { KeyQueryParam } from '../connections/key-sending.ts';
-import { cleanedError, queryKeyCleaner, withQueryKey } from '../connections/query-key.ts';
 
 type EgressMode = 'allowlist' | 'open' | 'off';
 
@@ -18,11 +17,7 @@ export interface ResolvedApiConnection {
   headerName: string;
   /** Its value, prefix and key; absent when the key goes only in the query. */
   headerValue?: string;
-  /**
-   * Query parameters a key goes in. Only a connection fetch sends them
-   * (createConnectionScopedFetch): it sets them just before the request leaves
-   * and removes them from everything it returns. The shell never mounts one.
-   */
+  /** Query parameters a key goes in: only a connection fetch sends them, never the shell. */
   query?: readonly KeyQueryParam[];
   allowedMethods: string[];
   /** Optional credential-free routing guard for scopes that share a URL path. */
@@ -300,7 +295,7 @@ export function createScopedFetch(params: {
     const query = route?.query;
     // The key goes on the URL only now, after every check, and comes off everything the caller sees.
     const send: SecureFetch = query?.length
-      ? (target, sendOptions) => withoutQueryKey(query, () => route!.delegate(withQueryKey(target, query), sendOptions))
+      ? (target, sendOptions) => withoutQueryKey(query, route!.delegate, target, sendOptions)
       : route ? route.delegate : params.baseDelegate;
     if (route?.forward) {
       return route.forward(
@@ -312,20 +307,18 @@ export function createScopedFetch(params: {
   };
 }
 
-/**
- * Sends a request that carries a key in its query, and takes the key out of
- * all that comes back: the answer's URL, every header (a redirect's
- * `Location`, a page's `Link`) and a failure's message (query-key.ts). The
- * body is the caller's to redact with the same values (connections/access.ts).
- */
+/** Sends a request with its key in the query, and takes the key out of the URL, headers and error that come back. */
 async function withoutQueryKey(
   query: readonly KeyQueryParam[],
-  send: () => ReturnType<SecureFetch>,
+  delegate: SecureFetch,
+  url: string,
+  options: Parameters<SecureFetch>[1],
 ): ReturnType<SecureFetch> {
+  const { cleanedError, queryKeyCleaner, withQueryKey } = await import('../connections/query-key.ts');
   const clean = queryKeyCleaner(query);
   let result: Awaited<ReturnType<SecureFetch>>;
   try {
-    result = await send();
+    result = await delegate(withQueryKey(url, query), options);
   } catch (error) {
     throw cleanedError(error, clean);
   }

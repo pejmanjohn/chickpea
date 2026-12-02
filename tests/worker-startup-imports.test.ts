@@ -94,6 +94,7 @@ const LAZY_MODULES: Record<string, string> = {
   'src/management/typed-key.ts': 'the save rule for a typed key (management/setup-routes.ts, admin/connection-key-replacement.ts, management/key-in-chat.ts)',
   'src/management/key-in-chat.ts': "save_connection_key, or try_connection on an MCP connection (management/discovery.ts)",
   'src/management/saved-key-check.ts': 'a saved key checked under new settings (management/service.ts, management/live-service.ts)',
+  'src/connections/query-key.ts': 'a request whose key goes in its query (config/egress.ts, config/mcp-test.ts, config/profile-mcp.ts)',
   'src/management/pending-key-note.ts': 'the wake for a key saved unused (management/setup-routes.ts, slack/key-form.ts)',
   'src/management/checked-key-write.ts': 'a key written where it was checked (management/connection-credential.ts, management/setup-routes.ts)',
 };

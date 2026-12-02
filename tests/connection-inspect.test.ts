@@ -5,6 +5,7 @@ import { createGauntletTarget } from '../qa/connection-gauntlet/target/app.ts';
 import { GAUNTLET, QUERY_KEY_PARAM } from '../qa/connection-gauntlet/target/credentials.ts';
 import { OVERSIZED_SPEC_BYTES, SPEC_INJECTED_MARKER } from '../qa/connection-gauntlet/target/specs.ts';
 import { createMcpGuardedFetch } from '../src/config/mcp-url.ts';
+import { digestOpenApi } from '../src/connections/openapi-digest.ts';
 import {
   admitInspectionUrl,
   connectConflict,
@@ -232,7 +233,9 @@ async function suggestionWorks(suggested: ConnectionInspection['suggested']): Pr
   assert.ok(checkPath?.startsWith(custom.pathPrefixes?.[0] ?? '/'), 'the check is inside the connection');
   const url = `https://${custom.hosts![0]}${checkPath}`;
   const header = custom.headerName ?? 'authorization';
-  const withKey = await target.app.fetch(new Request(url, { headers: { [header]: `${custom.headerValuePrefix ?? ''}${GAUNTLET.key}` } }));
+  const withKey = await target.app.fetch(custom.keyQueryParam
+    ? new Request(`${url}?${new URLSearchParams({ [custom.keyQueryParam]: GAUNTLET.key })}`)
+    : new Request(url, { headers: { [header]: `${custom.headerValuePrefix ?? ''}${GAUNTLET.key}` } }));
   assert.equal(withKey.status, 200, `${checkPath} with the key`);
   assert.equal((await target.app.fetch(new Request(url))).status, 401, `${checkPath} without it`);
 }
@@ -334,16 +337,31 @@ test('Swagger 2.0: host, basePath and schemes make the server; OAuth beside a he
   await suggestionWorks(result.suggested);
 });
 
-// Defect caught: a query-string key suggested as a header, which sends the key where the API never reads it.
-test('a spec whose only scheme is a query-string key: reported as not supported yet, and nothing suggested', async () => {
+// U6b-3. Defect caught: a query-string key suggested as a header, which sends the key where the API never reads it.
+test('a spec whose only scheme is a query-string key: a read-only connection that sends it as that parameter, and works', async () => {
   const { result } = await inspect('/docs/openapi-query-key.json');
   assert.equal(result.kind, 'openapi');
-  assert.equal(result.auth.plan, 'unknown');
-  assert.deepEqual(result.openapi!.securitySchemes, [
-    { name: 'queryKey', type: 'apiKey', in: 'query', supported: false, reason: 'A key in the query string isn\'t supported yet.' },
-  ]);
-  assert.match(result.auth.evidence.join(' '), /None of its security requirements is one Chickpea supports yet/);
-  assert.equal(result.suggested, undefined);
+  assert.equal(result.auth.plan, 'key');
+  assert.deepEqual(result.openapi!.securitySchemes, [{
+    name: 'queryKey', type: 'apiKey', in: 'query', queryParam: 'api_key', supported: true,
+    reason: 'Chickpea sends the key as the api_key query parameter and keeps it out of every URL it shows.',
+  }]);
+  assert.equal(result.suggested?.custom.keyQueryParam, 'api_key');
+  assert.equal(result.suggested?.custom.headerName, undefined, 'no header stands for it');
+  assert.equal(result.suggested?.checkPath, '/rest/query-key/v1/me');
+  await suggestionWorks(result.suggested);
+});
+
+test('a query-string key whose parameter name Chickpea can\'t send is reported, and nothing suggested', () => {
+  for (const name of ['api key', 'key[]', 'k'.repeat(65)]) {
+    const { digest, suggested } = digestOpenApi({
+      openapi: '3.1.0', info: { title: 'Odd' }, servers: [{ url: `${ORIGIN}/v1` }], paths: {},
+      components: { securitySchemes: { key: { type: 'apiKey', in: 'query', name } } }, security: [{ key: [] }],
+    }, `${ORIGIN}/openapi.json`);
+    assert.deepEqual(digest.securitySchemes.map(({ supported, reason }) => [supported, reason]),
+      [[false, 'Its query parameter name isn\'t one Chickpea can send.']], name);
+    assert.equal(suggested, undefined, name);
+  }
 });
 
 // Defect caught: a spec's servers steering a key, or the agent, to a private address.

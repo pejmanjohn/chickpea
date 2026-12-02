@@ -17,7 +17,6 @@ import {
   type McpHttpAnswer,
 } from './mcp-errors.ts';
 import type { KeyQueryParam } from '../connections/key-sending.ts';
-import { fetchWithQueryKey } from '../connections/query-key.ts';
 import { MAX_MCP_TOOLS } from './mcp-limits.ts';
 import { mcpClientSdk } from './mcp-sdk.ts';
 import {
@@ -87,10 +86,7 @@ export interface McpConnectInput {
   url: string;
   transport: 'streamable-http' | 'sse';
   headers: Record<string, string>;
-  /**
-   * Query parameters a key goes in: set on each request's URL as it leaves,
-   * so the transport, its errors and its events never hold the key.
-   */
+  /** Query parameters a key goes in, set on each request as it leaves, so the transport never holds the key. */
   query?: readonly KeyQueryParam[];
   /** Deadline around the initial connect (Flue's timeoutMs does not bound it). */
   connectTimeoutMs?: number;
@@ -147,7 +143,7 @@ async function discoverProtocolTools(
   if (!validated.ok) throw new McpBlockedUrlError(validated.reason);
   const sdk = await mcpClientSdk.load();
   const controller = new AbortController();
-  const guardedFetch = withQueryKeyOf(input, createGuardedFetch({
+  const guardedFetch = await withQueryKeyOf(input, createGuardedFetch({
     allowedOrigin: new URL(validated.url).origin,
     signal: controller.signal,
     ...(input.authorizeRequest ? { authorizeRequest: input.authorizeRequest } : {}),
@@ -253,7 +249,7 @@ export async function connectMcp(
   const callTimeoutMs = input.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
   const controller = new AbortController();
   let timedOut = false;
-  const guardedFetch = withQueryKeyOf(input, createGuardedFetch({
+  const guardedFetch = await withQueryKeyOf(input, createGuardedFetch({
     allowedOrigin: new URL(validated.url).origin,
     signal: controller.signal,
     ...(input.authorizeRequest ? { authorizeRequest: input.authorizeRequest } : {}),
@@ -279,9 +275,11 @@ export async function connectMcp(
   });
 }
 
-/** The guarded fetch, adding the key parameters to each request when the server takes its key in the query. */
-function withQueryKeyOf(input: Pick<McpConnectInput, 'query'>, guardedFetch: typeof fetch): typeof fetch {
-  return input.query?.length ? fetchWithQueryKey(guardedFetch, input.query) : guardedFetch;
+/** The guarded fetch, adding a query key to each request. */
+async function withQueryKeyOf(input: Pick<McpConnectInput, 'query'>, guardedFetch: typeof fetch): Promise<typeof fetch> {
+  return input.query?.length
+    ? (await import('../connections/query-key.ts')).fetchWithQueryKey(guardedFetch, input.query)
+    : guardedFetch;
 }
 
 function raceDeadline<T>(

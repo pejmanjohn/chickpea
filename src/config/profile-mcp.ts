@@ -60,7 +60,6 @@ import { isMcpToolReviewRequired } from './mcp-access.ts';
 import type { RuntimePlanMcpConnectionV2 } from '../agents/runtime-plan.ts';
 import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
 import { keyQueryParamOf, sendableByThisBuild, type KeyQueryParam } from '../connections/key-sending.ts';
-import { fetchWithQueryKey } from '../connections/query-key.ts';
 
 /**
  * Turn-time MCP connection declarations for Flue. Definitions carry policy
@@ -382,7 +381,9 @@ export function resolveRuntimePlanMcpConnections(
       }
       const readAnswer = toolsList.request(rpc, server.displayName, metaAdsToolsRewrite(server));
       if (viewCall) headers.delete('content-length');
-      const send = accountSecrets?.query ? fetchWithQueryKey(guardedFetch, accountSecrets.query) : guardedFetch;
+      const send = accountSecrets?.query
+        ? (await import('../connections/query-key.ts')).fetchWithQueryKey(guardedFetch, accountSecrets.query)
+        : guardedFetch;
       const response = await send(new Request(request, { headers, ...(viewCall ? { body: viewCall.body } : {}) }));
       if (response.status === 403 && invocation) {
         // A missing scope: the turn reads what to do instead of the server's answer, and nothing is turned off.
@@ -815,14 +816,14 @@ async function requireCurrentProfileMcpServer(
   return current;
 }
 
-/** A connection account's MCP key as requests carry it: a bearer, headers, or query parameters. */
+/** An account's MCP key as requests carry it. */
 export interface McpConnectionSecrets {
   bearer?: string;
   headers: Record<string, string>;
   query?: KeyQueryParam[];
 }
 
-/** What an MCP check sends a key in: its headers, and the query parameters that carry it, if any. */
+/** An MCP check's headers, and its key's query parameters. */
 export function mcpKeyRequest(
   authMode: McpConnectionConfig['authMode'],
   secrets: McpConnectionSecrets,
@@ -832,15 +833,13 @@ export function mcpKeyRequest(
 
 /**
  * The headers, or query parameters, of a connection account's MCP key, for
- * the runtime and every check. A key stored in a shape this build doesn't
- * send is never sent.
+ * the runtime and every check. A shape this build doesn't send is never sent.
  */
 export async function resolveConnectionAccountMcpSecrets(
   server: McpConnectionConfig,
   resolveCredential: (connectionId: string) => Promise<string>,
 ): Promise<McpConnectionSecrets> {
   if (!sendableByThisBuild(server)) throw new ConnectionKeyShapeUnsupportedError();
-  // A key in the query goes on each request's URL as it leaves (connections/query-key.ts), never in a header.
   const queryParam = keyQueryParamOf(server);
   if (queryParam !== undefined) return { headers: {}, query: [{ name: queryParam, value: await resolveCredential(server.id) }] };
   const credentialNeeded = server.authMode === 'bearer' || !!server.credentialHeaderName;

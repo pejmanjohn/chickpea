@@ -1185,7 +1185,8 @@ test('a failed catalog replacement restores only the binding it wrote, so a late
     let failed = false;
     const failingSettings = new Proxy(settings, {
       get(target, property, receiver) {
-        if (property === 'setSetting' && !failed) {
+        // The key goes in through a settings patch that also clears the other slot family.
+        if (property === 'applySettingsPatch' && !failed) {
           return async () => {
             failed = true;
             // Someone turns the connection off for the Agent after the replacement wrote its binding.
@@ -1291,7 +1292,7 @@ test('a catalog replacement, saved or rolled back, keeps a file or page limit na
         });
         const failingSettings = new Proxy(settings, {
           get(target, property, receiver) {
-            if (property === 'setSetting' && outcome === 'rolled back') {
+            if (property === 'applySettingsPatch' && outcome === 'rolled back') {
               return async () => {
                 throw new Error('injected_secret_write_failure');
               };

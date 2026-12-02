@@ -2805,7 +2805,6 @@ export class WorkspaceManagementService {
       pathPrefixes: [...policy.pathPrefixes],
       headerName: policy.headerName,
       ...(policy.headerValuePrefix === undefined ? {} : { headerValuePrefix: policy.headerValuePrefix }),
-      // The saved key goes as the connection sends it: in its query parameter, when that is where.
       ...(policy.keySending ? { keySending: copyKeySending(policy.keySending) } : {}),
       ...(policy.hostPaths ? { hostPaths: copyHostPaths(policy.hostPaths) } : {}),
     };
@@ -10818,32 +10817,16 @@ function draftScope(draft: ConnectionDraft): ApiConnectionTrialRequest['scope'] 
   return { ...urls, headerName: 'Authorization', headerValuePrefix: BASIC_PREFIX };
 }
 
-/**
- * A draft whose key goes in the query parameter it names, held to the rules a
- * saved connection with keyQueryParam meets: Authorization with no prefix
- * stands for it, and the key goes nowhere else.
- */
-function queryDraftScope(draft: ConnectionDraft): ApiConnectionTrialRequest['scope'] {
-  if (draft.authShape !== 'query' || draft.queryParam === undefined) {
+/** A draft whose key goes in its queryParam, held to a saved keyQueryParam connection's rules. */
+function queryDraftScope({ authShape, queryParam, ...draft }: ConnectionDraft): ApiConnectionTrialRequest['scope'] {
+  if (authShape !== 'query' || queryParam === undefined) {
     throw new ManagementError('invalid_request', 'Nothing was sent: authShape query and queryParam go together. Pass both to send the key as that query parameter.');
   }
-  const keySending = queryKeySending(draft.queryParam);
-  const problem = apiConnectionsWriteProblem([{
-    id: 'draft',
-    allowedHosts: draft.allowedHosts,
-    pathPrefixes: draft.pathPrefixes,
-    headerName: 'Authorization',
-    allowedMethods: ['GET'],
-    enabled: true,
-    keySending,
-  }]);
-  if (problem) {
-    throw new ManagementError('invalid_request', `Nothing was sent: ${problem.replace(/^Connection draft /, 'the draft ').replace(/\.$/, '')}.`);
-  }
-  return { allowedHosts: [...draft.allowedHosts], pathPrefixes: [...draft.pathPrefixes], headerName: 'Authorization', keySending };
+  const { headerValuePrefix: _prefix, ...scope } = draftScope({ ...draft, headerName: 'Authorization' });
+  return { ...scope, keySending: queryKeySending(queryParam) };
 }
 
-/** save_connection_key's authShape query fits only a connection whose one key goes in its query. */
+/** authShape query fits only a connection whose key goes in its query. */
 function refuseQueryAuthShapeFor(policy: KeyedConnection['policy'], authShape: ConnectionAuthShape | undefined): void {
   if (authShape === 'query' && keyQueryParamOf(policy) === undefined) {
     throw new ManagementError(

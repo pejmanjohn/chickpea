@@ -65,11 +65,7 @@ export function connectionAccountSecretEnvVar(secretRefId: string): string {
   return connectionAccountSecretEnvVarName(validatedSecretRefId(secretRefId));
 }
 
-/**
- * Save an account's key in the slot family its policy names, and delete the
- * other family's slots in the same write, so no slot outlives the shape that
- * reads it. Without a policy, the legacy slot.
- */
+/** Save a key in the slot family its policy names (none: legacy), deleting every other slot in the same write. */
 export async function saveConnectionAccountSecret(
   ref: string | ConnectionAccountSecretRef,
   value: string,
@@ -88,43 +84,14 @@ export async function saveConnectionAccountSecret(
   if (!applied) throw new Error('A connection secret write did not apply; retry it.');
 }
 
-/**
- * Move a saved key between the slot families when its connection changes how
- * it sends that one key: read it from the family `from` names and write it to
- * the one `to` names, fenced on the value read, deleting every other slot. A
- * key that changed meanwhile isn't moved. Answers whether a key moved.
- */
-export async function moveConnectionAccountKey(
-  secretRefId: string,
-  from: ConnectionAccountPolicy,
-  to: ConnectionAccountPolicy,
-  env?: PlatformEnv,
-  store?: SettingsStore,
-): Promise<boolean> {
-  const slotOf = (policy: ConnectionAccountPolicy) =>
-    v2Policy(policy) ? connectionAccountKeySlotSettingKey(secretRefId, 1) : connectionAccountSecretSettingKey(secretRefId);
-  const source = slotOf(from);
-  const target = slotOf(to);
-  const settings = store ?? getSettingsStore(env);
-  const value = nonEmpty(await settings.getSetting(source));
-  if (!value) return false;
-  if (source === target) return true;
-  return settings.applySettingsPatch({
-    expected: { key: source, value },
-    set: [{ key: target, value }],
-    delete: connectionAccountSlotSettingKeys(secretRefId).filter((slot) => slot !== target),
-  });
-}
-
-function v2Policy(policy: ConnectionAccountPolicy | undefined): boolean {
+/** Whether the policy keeps its keys in the v2 slots. */
+export function v2Policy(policy: ConnectionAccountPolicy | undefined): boolean {
   return policy !== undefined && isNativePolicy(policy) && keySlotFamily(policy) === 'v2';
 }
 
 /**
- * The key of an account that sends one: its legacy slot or that slot's
- * environment override, or, for a policy whose one key lives in the v2
- * slots, `.key.1`, which no environment variable overrides. A v2 shape this
- * build doesn't send has none.
+ * An account's one key: the legacy slot or its environment override, or `.key.1`
+ * for a v2 policy, which nothing overrides. A v2 shape this build doesn't send has none.
  */
 export async function resolveConnectionAccountSecret(
   ref: ConnectionAccountSecretRef,

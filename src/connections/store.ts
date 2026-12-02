@@ -4,7 +4,6 @@ import type { AuthPrincipal } from '../auth/types.ts';
 import { canEditAgent, canManageOwnedResource, requirePermission, AuthorizationError } from '../auth/permissions.ts';
 import {
   finishConnectorSecretCleanup,
-  moveConnectionAccountKey,
   saveConnectionAccountSecret,
   stageConnectorSettingCleanup,
   tombstoneConnectionAccountSecret,
@@ -363,6 +362,7 @@ export class ConnectionAccountService {
       throw new Error('Only a connected native account can change its policy');
     }
     if (input.movesKey && !input.resetCredential) {
+      const { moveConnectionAccountKey } = await import('../config/connection-key-move.ts');
       await moveConnectionAccountKey(account.secretRefId, account.policy, input.policy, undefined, this.dependencies.settings);
     }
     if (input.resetCredential) {

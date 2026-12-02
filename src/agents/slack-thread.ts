@@ -822,7 +822,7 @@ export async function resolveApiConnectionsForTurn(
   );
 }
 
-/** Whether a connection still sends its key the way it did when this turn mounted it, query parameter included. */
+/** Whether a connection sends its key as it did when this turn mounted it. */
 function sameKeySending(live: Pick<ApiConnectionConfig, 'keySending'>, mounted: Pick<ApiConnectionConfig, 'keySending'>): boolean {
   const canonical = ({ keySending }: Pick<ApiConnectionConfig, 'keySending'>) =>
     JSON.stringify(keySending ? canonicalKeySending(keySending) : null);

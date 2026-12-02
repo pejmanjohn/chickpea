@@ -25,7 +25,6 @@ import { keptToolPolicies, withoutMarks } from '../config/mcp-tool-policy.ts';
 import { canonicalMcpServerUrl } from '../config/mcp-url.ts';
 import { connectionReason } from '../connections/health-view.ts';
 import {
-  canonicalKeySending,
   carriedKeyFields,
   copyHostPaths,
   copyKeySending,
@@ -112,12 +111,7 @@ export type ManagementMcpConnection = Pick<McpConnectionConfig, typeof MCP_CLIEN
 export type ManagementApiConnection = Pick<ApiConnectionConfig, typeof API_CLIENT_FIELDS[number]> &
   Partial<Pick<ApiConnectionConfig, 'keySending' | 'hostPaths' | 'oauthServer' | 'oauthGrant'>> & KeyQueryParamField;
 
-/**
- * A door's way to say a connection sends its one key as a query parameter,
- * such as `api_key`. A snapshot shows it so a write that restates the
- * connection keeps it; a write turns it into `keySending` and the legacy
- * fields it stands for (namedKeySending), so no stored connection holds it.
- */
+/** A door's query parameter for the one key: snapshots show it; a write stores it as keySending, never as itself. */
 type KeyQueryParamField = { keyQueryParam?: string };
 
 /** Read-only server state of one Agent connection, reported beside the writable policy. */
@@ -152,49 +146,34 @@ export function managementApiConnection(connection: ManagementApiConnection): Ma
   return withTrimmedGuide(pickDefined(connection, API_CLIENT_FIELDS));
 }
 
-/** An MCP server as a snapshot shows it: what a write takes, and the query parameter its key goes in. */
+/** An MCP server as a snapshot shows it, with its key's query parameter. */
 export function snapshotMcpConnection(connection: McpConnectionConfig): ManagementMcpConnection {
   const keyQueryParam = keyQueryParamOf(connection);
   return { ...managementMcpConnection(connection), ...(keyQueryParam === undefined ? {} : { keyQueryParam }) };
 }
 
-/** An API connection as a snapshot shows it: what a write takes, and the query parameter its key goes in. */
+/** An API connection as a snapshot shows it, with its key's query parameter. */
 export function snapshotApiConnection(connection: ApiConnectionConfig): ManagementApiConnection {
   const keyQueryParam = keyQueryParamOf(connection);
   return { ...managementApiConnection(connection), ...(keyQueryParam === undefined ? {} : { keyQueryParam }) };
 }
 
-/**
- * A written API connection with its keyQueryParam as what it stands for: the
- * key in that query parameter, and Authorization with no prefix as the legacy
- * fields. Naming another way to send the key beside it is refused.
- */
-function namedApiKeySending(input: ManagementApiConnection): ManagementApiConnection {
-  const { keyQueryParam, ...rest } = input;
+/** keyQueryParam as the keySending and legacy fields it stands for; another way to send the key beside it is refused. */
+function namedApiKeySending({ keyQueryParam, ...rest }: ManagementApiConnection): ManagementApiConnection {
   if (keyQueryParam === undefined) return rest;
-  const keySending = queryKeySending(keyQueryParam);
-  if (rest.headerName.toLowerCase() !== 'authorization' || (rest.headerValuePrefix ?? '') !== '' ||
-      (rest.keySending && JSON.stringify(canonicalKeySending(rest.keySending)) !== JSON.stringify(canonicalKeySending(keySending)))) {
-    throw new AgentWriteRuleError(
-      `Connection ${input.id} sends its key as the ${keyQueryParam} query parameter, so its headerName is Authorization with no headerValuePrefix.`,
-    );
+  if (rest.headerName.toLowerCase() !== 'authorization' || rest.headerValuePrefix || rest.keySending) {
+    throw new AgentWriteRuleError(`Connection ${rest.id} sends its key as the ${keyQueryParam} query parameter, so its headerName is Authorization with no headerValuePrefix.`);
   }
-  const { headerValuePrefix: _none, ...unprefixed } = rest;
-  return { ...unprefixed, headerName: 'Authorization', keySending };
+  return { ...rest, headerName: 'Authorization', keySending: queryKeySending(keyQueryParam) };
 }
 
-/** A written MCP server with its keyQueryParam as what it stands for: a keyed server whose key goes in that query parameter. */
-function namedMcpKeySending(input: ManagementMcpConnection): ManagementMcpConnection {
-  const { keyQueryParam, ...rest } = input;
+/** namedApiKeySending for an MCP server: a keyed server with no header. */
+function namedMcpKeySending({ keyQueryParam, ...rest }: ManagementMcpConnection): ManagementMcpConnection {
   if (keyQueryParam === undefined) return rest;
-  const keySending = queryKeySending(keyQueryParam);
-  if (rest.authMode !== 'bearer' || rest.headerNames.length > 0 || rest.credentialValuePrefix ||
-      (rest.keySending && JSON.stringify(canonicalKeySending(rest.keySending)) !== JSON.stringify(canonicalKeySending(keySending)))) {
-    throw new AgentWriteRuleError(
-      `Connection ${input.id} sends its key as the ${keyQueryParam} query parameter, so its authMode is bearer with no headerNames.`,
-    );
+  if (rest.authMode !== 'bearer' || rest.headerNames.length > 0 || rest.credentialValuePrefix || rest.keySending) {
+    throw new AgentWriteRuleError(`Connection ${rest.id} sends its key as the ${keyQueryParam} query parameter, so its authMode is bearer with no headerNames.`);
   }
-  return { ...rest, keySending };
+  return { ...rest, keySending: queryKeySending(keyQueryParam) };
 }
 
 /** Trims the guide of a picked copy in place, dropping a blank one. */
@@ -467,11 +446,7 @@ export type AgentConnectionWrite =
       resetCredential: boolean;
       /** How the key is sent changed and the key stays: a saved key is checked again under the new policy. */
       keyShapeChanged: boolean;
-      /**
-       * A key saved but not in use moves to the other slot family with its one
-       * key, a header key becoming a query key or back (key-sending.ts), before
-       * the account is written.
-       */
+      /** A key saved but not in use moves to the other slot family (key-sending.ts) before the account is written. */
       movesKey?: true;
     }
   | { kind: 'revoke'; entry: AgentConnectionEntry };
@@ -499,12 +474,7 @@ export function agentConnectionWrites(
   ];
 }
 
-/**
- * Whether the account holds a key saved but not in use yet. Such a key keeps
- * U4c's promise that a typed key survives a wrong guess of how it is sent, so
- * it moves between the slot families with its connection; a working key's
- * connection asks for it again instead.
- */
+/** A key saved but not in use survives a wrong guess of how it is sent (U4c); a working key is asked for again. */
 function holdsPendingKey({ account }: AgentConnectionEntry): boolean {
   return account.lifecycle === 'pending' && account.policy.pendingKey !== undefined;
 }

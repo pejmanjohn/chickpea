@@ -8410,7 +8410,10 @@ test('Admin saves no key for a connection whose key shape this build does not se
   try {
     await seedKeyAgent(fixture);
     const { headerValuePrefix: _prefix, ...unprefixed } = keyedApiPolicy as Extract<ConnectionAccountPolicy, { kind: 'api' }>;
-    const pending = await createKeyAccount(fixture, { ...unprefixed, keySending: { kind: 'parts', parts: [{ label: 'API key', query: 'key' }] } });
+    // Two keys in the query: a shape this build doesn't send yet (U6b-4).
+    const pending = await createKeyAccount(fixture, {
+      ...unprefixed, keySending: { kind: 'parts', parts: [{ label: 'API key', query: 'key' }, { label: 'Signature', query: 'sig' }] },
+    });
     let sent = false;
     const answer = await withConnectionNetwork(() => { sent = true; return Response.json({}); },
       async () => putAccountKey(fixture.app, pending.id, pending.revision, 'sk-query'));
@@ -9276,10 +9279,11 @@ test('Admin answers with the connection it created when the key save after it fa
   const fixture = harness();
   try {
     await seedKeyAgent(fixture);
-    const setSetting = fixture.settings.setSetting.bind(fixture.settings);
-    fixture.settings.setSetting = async (key, value) => {
-      if (key.startsWith('connection-account.')) throw new Error('settings write failed');
-      return setSetting(key, value);
+    // A key is written through a settings patch that also clears the other slot family.
+    const applySettingsPatch = fixture.settings.applySettingsPatch.bind(fixture.settings);
+    fixture.settings.applySettingsPatch = async (patch) => {
+      if (patch.set?.some(({ key }) => key.startsWith('connection-account.'))) throw new Error('settings write failed');
+      return applySettingsPatch(patch);
     };
     const created = await withConnectionNetwork(() => Response.json({ invoices: [] }), async () => postConnection(fixture.app, {
       providerId: 'billing', label: 'Billing', credential: 'sk-live',

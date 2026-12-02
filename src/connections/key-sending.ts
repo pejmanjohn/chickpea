@@ -212,11 +212,7 @@ export function queryKeySending(name: string): KeySending {
   return { kind: 'parts', parts: [{ label: QUERY_KEY_LABEL, query: name }] };
 }
 
-/**
- * The query parameter a connection sends its one key in, when that is how it
- * sends it; else undefined. Only a request's last step puts the key there
- * (config/egress.ts, config/mcp-test.ts), never a URL anyone stores or reads.
- */
+/** The query parameter a connection sends its one key in, if any; only a request's last step adds it (query-key.ts). */
 export function keyQueryParamOf(policy: KeyPolicy): string | undefined {
   const { keySending } = policy;
   if (policy.authMode === 'oauth' || keySending?.kind !== 'parts' || keySending.parts.length !== 1) return undefined;
@@ -224,12 +220,7 @@ export function keyQueryParamOf(policy: KeyPolicy): string | undefined {
   return part && !isHeaderPart(part) ? part.query : undefined;
 }
 
-/**
- * Whether an edit only moves a connection's one key between the slot
- * families, a header key becoming a query key or back, with the same
- * destination otherwise. `sameDestination` compares two policies that both
- * send one key the legacy way.
- */
+/** Whether an edit only moves the one key between slot families (header to query or back), all else the same. */
 export function movesOneKeyBetweenFamilies<Policy extends KeyPolicy>(
   before: Policy,
   after: Policy,
