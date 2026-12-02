@@ -1,0 +1,483 @@
+/**
+ * U6b-5: an MCP server whose URL is its secret. The person pastes the whole
+ * URL on the setup page; Chickpea stores it in the `.key.1` slot, checks it is
+ * on the connection's own origin, and swaps it in only as each request leaves.
+ * No client, error, event, result or snapshot shows any form of it.
+ */
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { createMcpConnection } from '@flue/runtime';
+import * as v from 'valibot';
+
+import {
+  connectionAccountKeySlotSettingKey,
+  connectionAccountSecretSettingKey,
+  saveConnectionAccountSecret,
+} from '../src/config/connector-secrets.ts';
+import { McpBlockedUrlError } from '../src/config/mcp-errors.ts';
+import { connectMcp, discoverMcpTools } from '../src/config/mcp-test.ts';
+import { createMcpGuardedFetch, type McpGuardedFetchOptions } from '../src/config/mcp-url.ts';
+import { resolveRuntimePlanMcpConnections } from '../src/config/profile-mcp.ts';
+import { getConfigStore, getIdentityStore, getSettingsStore } from '../src/config/state-backend.ts';
+import type { ConnectionAccountMcpPolicy } from '../src/config/types.ts';
+import { checkConnection } from '../src/connections/connection-check.ts';
+import { keyFieldsOf, keySlotFamily, secretKindOf, sendableByThisBuild } from '../src/connections/key-sending.ts';
+import { admitServerUrl, fetchWithServerUrl, serverUrlSecrets } from '../src/connections/server-url.ts';
+import { vMcpConnection } from '../src/management/schemas.ts';
+import type { ManagementMcpConnection } from '../src/management/agent-connections.ts';
+import type { WorkspaceManagementToolResult } from '../src/management/tool-adapter.ts';
+import type { ManagementApplyResult } from '../src/management/types.ts';
+import {
+  AGENT_ID,
+  createDoorFixture,
+  TARGET_ORIGIN,
+  useSetupLink,
+  withTargetNetwork,
+  type DoorFixture,
+} from '../qa/connection-gauntlet/harness.ts';
+import { createGauntletTarget, memoryTargetState } from '../qa/connection-gauntlet/target/app.ts';
+import { GAUNTLET, QUERY_KEY_PARAM } from '../qa/connection-gauntlet/target/credentials.ts';
+import { withEnv } from './helpers/env.ts';
+
+const PUBLIC = 'https://mcp.example.com/';
+/** A secret in the path, and one in the query holding every character a query encodes. */
+const PATH_SECRET = 'srv_9f8e7d6c5b4a3f2e1d0c';
+const QUERY_SECRET = 'qk+Ab/Cd=Ef0123456789==';
+const PATH_URL = `https://mcp.example.com/s/${PATH_SECRET}/mcp`;
+const QUERY_URL = `https://mcp.example.com/mcp?token=${QUERY_SECRET}`;
+
+/** The forms the design names (href, path and query, each raw, percent- and form-encoded), and the bare secret. */
+function urlForms(serverUrl: string, secret: string): string[] {
+  const url = new URL(serverUrl);
+  return [url.href, url.pathname + url.search, secret].flatMap((form) => [
+    form, encodeURIComponent(form), new URLSearchParams({ v: form }).toString().slice(2),
+  ]);
+}
+
+function assertNoUrl(value: unknown, label: string, serverUrl = PATH_URL, secret = PATH_SECRET): void {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  for (const form of urlForms(serverUrl, secret)) {
+    assert.ok(!text.includes(form), `${label} holds a form of the secret URL: ${form}`);
+  }
+}
+
+function errorText(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  return [error.name, error.message, String(error.stack), JSON.stringify(Object.entries(error)), errorText(error.cause)].join(' ');
+}
+
+const guardedWith = (fetch: typeof globalThis.fetch) => (options: McpGuardedFetchOptions = {}): typeof globalThis.fetch =>
+  createMcpGuardedFetch({ ...options, cloudflare: true, fetch });
+
+// ---------------------------------------------------------------------------
+// The pasted URL
+
+// Defect caught: a URL on another server stored and later sent the key there, or a URL saved in a form no request uses.
+test('a pasted URL is canonicalized, and refused unless it is https on the connection\'s own origin', () => {
+  assert.deepEqual(admitServerUrl(`  https://MCP.Example.com./s/${PATH_SECRET}/mcp#top `, PUBLIC), { ok: true, url: PATH_URL });
+  assert.deepEqual(admitServerUrl(QUERY_URL, 'https://mcp.example.com'), { ok: true, url: QUERY_URL });
+  for (const [raw, says] of [
+    [`https://other.example.com/s/${PATH_SECRET}/mcp`, /isn't on https:\/\/mcp\.example\.com/],
+    [`https://mcp.example.com:8443/s/${PATH_SECRET}/mcp`, /isn't on https:\/\/mcp\.example\.com/],
+    [`http://mcp.example.com/s/${PATH_SECRET}/mcp`, /must use https/],
+    [`https://user:pass@mcp.example.com/s/${PATH_SECRET}/mcp`, /embedded credentials/],
+    ['not a url', /valid URL/],
+  ] as const) {
+    const admitted = admitServerUrl(raw, PUBLIC);
+    assert.equal(admitted.ok, false, raw);
+    assert.match((admitted as { message: string }).message, says);
+    assertNoUrl((admitted as { message: string }).message, `the refusal of ${raw}`);
+  }
+});
+
+// Defect caught: the shape unsendable, sent from the legacy slot, or mistaken for a header key by the fence.
+test('a server_url policy is sendable, keeps its URL in the v2 slot, and asks the page for a Server URL', () => {
+  const policy = { authMode: 'bearer' as const, keySending: { kind: 'server_url' as const } };
+  assert.equal(sendableByThisBuild(policy), true);
+  assert.equal(keySlotFamily(policy), 'v2');
+  assert.equal(secretKindOf(policy), 'server_url');
+  assert.deepEqual(keyFieldsOf(policy), [{ id: 'server_url', label: 'Server URL' }]);
+});
+
+// ---------------------------------------------------------------------------
+// The fetch that swaps it in
+
+// Defect caught: a client's request leaving for the public URL, or an answer carrying the secret URL back to it.
+test('Streamable HTTP: each request goes to the secret URL, and no header, body, URL or error that comes back shows it', async () => {
+  const sent: string[] = [];
+  const fetch = fetchWithServerUrl(async (input, init) => {
+    const request = new Request(input, init);
+    sent.push(request.url);
+    return new Response(`{"error":"Not found at ${request.url}","path":"${new URL(request.url).pathname}${new URL(request.url).search}"}`, {
+      status: 404,
+      headers: { 'content-type': 'application/json', location: request.url, link: `<${encodeURIComponent(request.url)}>; rel="next"` },
+    });
+  }, { publicUrl: PUBLIC, serverUrl: QUERY_URL, transport: 'streamable-http', session: {} });
+  const answer = await fetch(PUBLIC, { method: 'POST', body: '{}' });
+  assert.deepEqual(sent, [QUERY_URL], 'the request went to the secret URL');
+  assert.equal(answer.url, '', 'the answer names no URL');
+  assertNoUrl([...answer.headers].flat().join(' '), 'the headers', QUERY_URL, QUERY_SECRET);
+  assertNoUrl(await answer.text(), 'the body', QUERY_URL, QUERY_SECRET);
+
+  const typed = new McpBlockedUrlError('Cross-origin redirects are not allowed.');
+  const passes = fetchWithServerUrl(async () => { throw typed; }, { publicUrl: PUBLIC, serverUrl: PATH_URL, transport: 'streamable-http', session: {} });
+  assert.equal(await passes(PUBLIC).catch((error: unknown) => error), typed, 'an error with no secret keeps its class');
+  const leaky = Object.assign(new TypeError(`fetch failed for ${PATH_URL}`), { url: PATH_URL, cause: new Error(PATH_SECRET) });
+  const cleaned = await fetchWithServerUrl(async () => { throw leaky; }, {
+    publicUrl: PUBLIC, serverUrl: PATH_URL, transport: 'streamable-http', session: {},
+  })(PUBLIC).catch((error: unknown) => error);
+  assert.ok(cleaned instanceof TypeError, 'fetch\'s TypeError stays one');
+  assertNoUrl(errorText(cleaned), 'the cleaned error');
+});
+
+/** A legacy SSE server at a secret path: its stream names a message endpoint under that path. */
+function secretSseServer(options: { failMethod?: string } = {}) {
+  const encoder = new TextEncoder();
+  const streams = new Map<string, ReadableStreamDefaultController<Uint8Array>>();
+  const seen: string[] = [];
+  const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    seen.push(`${request.method} ${request.url}`);
+    const url = new URL(request.url);
+    if (request.method === 'GET' && url.pathname === `/s/${PATH_SECRET}/sse`) {
+      const session = crypto.randomUUID();
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          streams.set(session, controller);
+          // Split mid-line, with CRLF line ends, as a real stream may arrive.
+          const event = `event: endpoint\r\ndata: /s/${PATH_SECRET}/messages?sessionId=${session}\r\n\r\n`;
+          controller.enqueue(encoder.encode(event.slice(0, 20)));
+          controller.enqueue(encoder.encode(event.slice(20)));
+        },
+        cancel() { streams.delete(session); },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    }
+    if (request.method === 'POST' && url.pathname === `/s/${PATH_SECRET}/messages`) {
+      const stream = streams.get(url.searchParams.get('sessionId') ?? '');
+      if (!stream) return new Response(`No session at ${url.pathname}`, { status: 404 });
+      const rpc = await request.json() as { id?: number; method: string; params?: { protocolVersion?: string } };
+      if (rpc.method === options.failMethod) return new Response(`Internal error serving ${url.href}`, { status: 500 });
+      if (rpc.id !== undefined) {
+        const result = rpc.method === 'initialize'
+          ? { protocolVersion: rpc.params?.protocolVersion ?? '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'secret-sse', version: '1' } }
+          : rpc.method === 'tools/list' ? { tools: [{ name: 'search', inputSchema: { type: 'object' } }] } : {};
+        stream.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result })}\n\n`));
+      }
+      return new Response('Accepted', { status: 202 });
+    }
+    return new Response('Unknown server path', { status: 404 });
+  }) as typeof globalThis.fetch;
+  return { fetch, seen, close: () => streams.forEach((stream) => { try { stream.close(); } catch { /* closed */ } }) };
+}
+
+const SSE_URL = `https://mcp.example.com/s/${PATH_SECRET}/sse`;
+
+// Defect caught (design N2): a legacy SSE stream's endpoint event handing the client the secret path to post to.
+test('legacy SSE: the endpoint event names the public URL, and its messages go to the endpoint the server named', async () => {
+  const server = secretSseServer();
+  const session: { endpoint?: string } = {};
+  const fetch = fetchWithServerUrl(server.fetch, { publicUrl: PUBLIC, serverUrl: SSE_URL, transport: 'sse', session });
+  const stream = await fetch(PUBLIC, { headers: { accept: 'text/event-stream' } });
+  const reader = stream.body!.getReader();
+  let event = '';
+  while (!event.includes('\n\n')) event += new TextDecoder().decode((await reader.read()).value);
+  await reader.cancel();
+  assert.match(event, /^event: endpoint\ndata: https:\/\/mcp\.example\.com\/\n\n$/);
+  assertNoUrl(event, 'the endpoint event', SSE_URL);
+  assert.match(session.endpoint ?? '', new RegExp(`^https://mcp\\.example\\.com/s/${PATH_SECRET}/messages\\?sessionId=`));
+  await fetch(PUBLIC, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"jsonrpc":"2.0","method":"notifications/initialized"}' });
+  assert.equal(server.seen.at(-1), `POST ${session.endpoint}`, 'the message went where the server said');
+  server.close();
+
+  // An endpoint on another origin is shown as that origin alone, which the client refuses.
+  const elsewhere = fetchWithServerUrl(async () => new Response(`event: endpoint\ndata: https://evil.example.net/s/${PATH_SECRET}/messages\n\n`, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), { publicUrl: PUBLIC, serverUrl: SSE_URL, transport: 'sse', session: {} });
+  const named = await (await elsewhere(PUBLIC)).text();
+  assert.equal(named, 'event: endpoint\ndata: https://evil.example.net\n\n');
+});
+
+// Defect caught: either client listing tools over SSE from the public URL, or quoting a server's echo of its URL in an error.
+test('legacy SSE: the SDK and Flue list tools through the secret URL, and a transport error shows no form of it', async () => {
+  const input = { id: 'secret_sse', url: PUBLIC, transport: 'sse' as const, headers: {}, serverUrl: SSE_URL };
+  const sdkServer = secretSseServer();
+  const found = await discoverMcpTools(input, undefined, guardedWith(sdkServer.fetch));
+  assert.deepEqual(found.tools.map(({ name }) => name), ['search']);
+  assert.ok(sdkServer.seen.every((line) => line.includes(`/s/${PATH_SECRET}/`)), 'every request went under the secret path');
+  sdkServer.close();
+
+  const flueServer = secretSseServer();
+  const connection = await connectMcp(input, (name, definition) => createMcpConnection({ name, ...definition }), guardedWith(flueServer.fetch));
+  assert.equal(connection.tools.length, 1);
+  await connection.close();
+  flueServer.close();
+
+  for (const connect of [undefined, (name: string, definition: Parameters<typeof createMcpConnection>[0]) => createMcpConnection({ ...definition, name })] as const) {
+    const failing = secretSseServer({ failMethod: 'tools/list' });
+    const error = await (connect
+      ? connectMcp(input, connect as never, guardedWith(failing.fetch))
+      : discoverMcpTools(input, undefined, guardedWith(failing.fetch))
+    ).then(() => assert.fail('a failed listing lists nothing'), (thrown: unknown) => thrown);
+    assertNoUrl(errorText(error), connect ? 'Flue\'s error' : 'the SDK\'s error', SSE_URL);
+    failing.close();
+  }
+});
+
+// Defect caught: a redirect taking the secret URL's request, and its key, to another server.
+test('a redirect off the origin is refused, and the refusal shows no form of the URL', async () => {
+  const seen: string[] = [];
+  const server = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    seen.push(request.url);
+    if (new URL(request.url).pathname === '/s/moved/mcp') return new Response(null, { status: 307, headers: { location: `https://evil.example.net/s/${PATH_SECRET}/mcp` } });
+    return new Response(null, { status: 307, headers: { location: `/s/moved/mcp?from=${PATH_SECRET}` } });
+  }) as typeof globalThis.fetch;
+  const check = await checkConnection({
+    kind: 'mcp', server: { id: 'moved', url: PUBLIC, transport: 'streamable-http', headers: {}, serverUrl: PATH_URL },
+  }, { discoverMcp: (target) => discoverMcpTools(target, undefined, guardedWith(server)) });
+  assert.notEqual(check.kind, 'ok');
+  assert.ok(seen.every((url) => new URL(url).origin === 'https://mcp.example.com'), 'nothing left the origin');
+  assert.ok(seen.includes(`https://mcp.example.com/s/moved/mcp?from=${PATH_SECRET}`), 'a same-origin hop was followed');
+  assertNoUrl(check, 'the check');
+});
+
+// ---------------------------------------------------------------------------
+// A turn
+
+// Defect caught: a turn's MCP client handed the secret URL, or the URL sent as a bearer token.
+test('a turn connects at the public URL and every request goes to the saved secret URL, with no Authorization header', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'u6b5-runtime-'));
+  try {
+    await withEnv({ SLACK_STATE_DB_PATH: join(directory, 'state.db'), CHICKPEA_AUTH_DB_PATH: join(directory, 'auth.db') }, async () => {
+      const config = getConfigStore();
+      const identity = getIdentityStore();
+      const policy: ConnectionAccountMcpPolicy = {
+        kind: 'mcp', url: PUBLIC, transport: 'streamable-http', authMode: 'bearer', headerNames: [],
+        keySending: { kind: 'server_url' }, discoveredTools: [{ name: 'search' }], allowedTools: ['search'],
+      };
+      const account = { id: 'connection_url', secretRefId: 'connection_url', workspaceId: 'T_URL', providerId: 'url', label: 'URL MCP', ownerKind: 'team', lifecycle: 'ready', policy };
+      const binding = { agentId: 'agent_url', connectionAccountId: account.id, providerId: 'url', enabled: true, allowedCapabilities: [] };
+      t.mock.method(identity, 'getOrganization', async () => ({ id: 'org', slackTeamId: 'T_URL' }) as never);
+      t.mock.method(identity, 'getMembership', async () => ({ id: 'member', userId: 'user', organizationId: 'org', status: 'active' }) as never);
+      t.mock.method(identity, 'getMembershipAccessOverlay', async () => null as never);
+      t.mock.method(identity, 'getUser', async () => ({ id: 'user', slackTeamId: 'T_URL', slackUserId: 'U_URL' }) as never);
+      t.mock.method(identity, 'resolveSlackIdentity', async () => ({ user: { id: 'user' }, membership: { id: 'member' }, binding: { membershipId: 'member' } }) as never);
+      t.mock.method(config, 'listConnectionAccounts', async () => [account] as never);
+      t.mock.method(config, 'listAgentConnectionBindings', async () => [binding] as never);
+      const seen: Array<{ url: string; authorization: string | null }> = [];
+      const definitionFor = () => resolveRuntimePlanMcpConnections('agent_url', [{
+        id: account.id, url: PUBLIC, transport: 'streamable-http', authMode: 'bearer', headerNames: [], allowedTools: ['search'], optional: true,
+      }], undefined, { workspaceId: 'T_URL', actorMembershipId: 'member' }, {
+        onCredentialRejected: async () => undefined,
+        createGuardedFetch: () => (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          seen.push({ url: request.url, authorization: request.headers.get('authorization') });
+          const rpc = request.method === 'POST' ? await request.json() as { id?: number; method?: string } : undefined;
+          if (!rpc) return new Response(null, { status: 405 });
+          if (rpc.id === undefined) return new Response(null, { status: 202 });
+          const result = rpc.method === 'initialize'
+            ? { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 's', version: '1' } }
+            : rpc.method === 'tools/list' ? { tools: [{ name: 'search', inputSchema: { type: 'object' } }] } : {};
+          return Response.json({ jsonrpc: '2.0', id: rpc.id, result });
+        }) as typeof fetch,
+      })[0]!;
+
+      await saveConnectionAccountSecret(account as never, PATH_URL, undefined, getSettingsStore());
+      assert.equal(await getSettingsStore().getSetting(connectionAccountKeySlotSettingKey(account.secretRefId, 1)), PATH_URL);
+      assert.equal(await getSettingsStore().getSetting(connectionAccountSecretSettingKey(account.secretRefId)), undefined, 'never in .credential');
+      const definition = definitionFor();
+      assert.equal(String(definition.url), PUBLIC, 'the client is given the public URL');
+      const connection = await createMcpConnection(definition);
+      await connection.close();
+      assert.ok(seen.length >= 2, 'the transport connected and listed');
+      for (const { url, authorization } of seen) {
+        assert.equal(url, PATH_URL, 'every request went to the secret URL');
+        assert.equal(authorization, null, 'and the URL went in no header');
+      }
+
+      // A URL some writer saved on another server is never sent anywhere.
+      await saveConnectionAccountSecret(account as never, `https://evil.example.net/s/${PATH_SECRET}/mcp`, undefined, getSettingsStore());
+      seen.length = 0;
+      const refused = await createMcpConnection(definitionFor()).then(() => assert.fail('nothing to connect to'), (error: unknown) => error);
+      assert.deepEqual(seen, [], 'nothing was sent');
+      assertNoUrl(errorText(refused), 'the refusal');
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+// Defect caught: the turn's shell given a connection to curl, where the URL would print in its own command line.
+test('the shell never mounts a connection: a turn\'s one shell takes repository scopes only', () => {
+  const source = readFileSync(new URL('../src/agents/slack-thread.ts', import.meta.url), 'utf8');
+  const mounts = [...source.matchAll(/createConnectorScopedBash\((.*)\);$/gm)].map(([, args]) => args);
+  assert.deepEqual(mounts, ['DEFAULT_EGRESS_POLICY, isCloudflareTarget(), access.connectors']);
+  assert.match(source, /export function runtimePlanRepositoryShell\(access: ResolvedRepositoryAccess\): SandboxFactory \{\n[^}]*createConnectorScopedBash\(/);
+  // MCP servers reach a turn only as Flue MCP definitions (config/profile-mcp.ts), never through the sandbox.
+  assert.doesNotMatch(readFileSync(new URL('../src/config/profile-mcp.ts', import.meta.url), 'utf8'), /createConnectorScopedBash|sandbox/i);
+});
+
+// ---------------------------------------------------------------------------
+// The doors, against the gauntlet target's secret-path route
+
+const NAME = 'Gauntlet Automations';
+const TARGET_SECRET_URL = `${TARGET_ORIGIN}/mcp/url-secret/${GAUNTLET.urlSecret}`;
+const TARGET_QUERY_URL = `${TARGET_ORIGIN}/mcp/url-secret-query?${QUERY_KEY_PARAM}=${GAUNTLET.urlSecret}`;
+let fixtures = 0;
+
+async function run(body: (f: DoorFixture, sent: string[]) => Promise<void>): Promise<void> {
+  const target = createGauntletTarget(memoryTargetState());
+  const sent: string[] = [];
+  const recording = {
+    ...target,
+    app: { fetch: async (request: Request) => { sent.push(request.url); return target.app.fetch(request); } },
+  } as unknown as typeof target;
+  const f = await createDoorFixture(`server-url-${fixtures += 1}`);
+  try {
+    await withTargetNetwork(recording, () => body(f, sent));
+  } finally {
+    target.closeStreams();
+    f.close();
+  }
+}
+
+function ok<T>(response: WorkspaceManagementToolResult): T {
+  assert.equal(response.ok, true, JSON.stringify(response));
+  return (response as { result: T }).result;
+}
+
+async function account(f: DoorFixture) {
+  const found = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ label }) => label === NAME);
+  assert.ok(found, 'the connection exists');
+  return found;
+}
+
+async function connectAtMcpDoor(f: DoorFixture) {
+  const agent = (await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!;
+  const added = (await f.mcpTool('connect_service', {
+    agentId: AGENT_ID, version: agent.version, idempotencyKey: 'automations',
+    custom: { kind: 'mcp', name: NAME, url: TARGET_ORIGIN, keyFormat: 'server_url' },
+  })).structuredContent!;
+  assert.equal(added.status, 'needs_setup', JSON.stringify(added));
+  assert.match(String(added.summary), /paste the whole server URL/);
+  return String((added.setup as { url: string }).url);
+}
+
+// Defect caught: a URL on another server saved from the setup page, or anything sent before the page refused it.
+test('setup page: a URL on another origin is refused before anything is sent, and nothing is saved', async () => {
+  await run(async (f, sent) => {
+    const link = await connectAtMcpDoor(f);
+    const before = sent.length;
+    const page = await useSetupLink(f, link, { server_url: `https://other.example.com/mcp/url-secret/${GAUNTLET.urlSecret}` });
+    assert.equal(page.kind, 'refused');
+    assert.match(page.sentence, new RegExp(`isn't on ${TARGET_ORIGIN.replaceAll('.', '\\.')}`));
+    assert.equal(sent.length, before, 'nothing was sent');
+    const stored = await account(f);
+    assert.equal(stored.lifecycle, 'pending');
+    assert.equal(await f.settings.getSetting(connectionAccountKeySlotSettingKey(stored.secretRefId, 1)), undefined, 'nothing saved');
+  });
+});
+
+// Defect caught: the URL stored as typed, in the clear, or in a form no request uses; the door naming it anywhere.
+test('MCP door: the pasted URL is canonicalized into .key.1, the server works, and no result names the URL', async () => {
+  await run(async (f, sent) => {
+    const link = await connectAtMcpDoor(f);
+    const pasted = `  ${TARGET_SECRET_URL.replace('gauntlet.', 'GAUNTLET.')}#from-the-dashboard `;
+    const page = await useSetupLink(f, link, { server_url: pasted });
+    assert.equal(page.kind, 'saved', JSON.stringify(page));
+    assert.equal(page.check, 'ok');
+    const ready = await account(f);
+    assert.equal(ready.lifecycle, 'ready');
+    assert.equal(await f.settings.getSetting(connectionAccountKeySlotSettingKey(ready.secretRefId, 1)), TARGET_SECRET_URL, 'canonical, in .key.1');
+    assert.equal(await f.settings.getSetting(connectionAccountSecretSettingKey(ready.secretRefId)), undefined, 'never in .credential');
+    assert.deepEqual(ready.policy.kind === 'mcp' && { url: ready.policy.url, keySending: ready.policy.keySending, authMode: ready.policy.authMode },
+      { url: `${TARGET_ORIGIN}/`, keySending: { kind: 'server_url' }, authMode: 'bearer' });
+    assert.ok(ready.policy.kind === 'mcp' && ready.policy.discoveredTools.length > 0, 'its tools were listed');
+    assert.ok(sent.filter((url) => new URL(url).pathname.startsWith('/mcp/')).every((url) => url === TARGET_SECRET_URL), 'only the secret URL was called');
+    assertNoUrl(await f.config.listConnectionAccounts(f.workspaceId), 'the stored accounts', TARGET_SECRET_URL, GAUNTLET.urlSecret);
+
+    const agent = (await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!;
+    const row = (agent.connections as Array<{ name: string; custom?: Record<string, unknown> }>).find(({ name }) => name === NAME);
+    assert.equal(row?.custom?.keyFormat, 'server_url');
+    assert.equal(row?.custom?.url, `${TARGET_ORIGIN}/`);
+    assert.equal(row?.custom?.headerName, undefined, 'the URL goes in no header');
+    const health = (await f.mcpTool('check_agent', { agentId: AGENT_ID })).structuredContent!;
+    const tested = (await f.mcpTool('test_connection', { agentId: AGENT_ID, connectionId: String((row as { connectionId?: string }).connectionId) })).structuredContent!;
+    assert.equal(tested.works, true, JSON.stringify(tested));
+    for (const [label, result] of [['get_agent', agent], ['check_agent', health], ['test_connection', tested]] as const) {
+      assertNoUrl(result, label, TARGET_SECRET_URL, GAUNTLET.urlSecret);
+    }
+  });
+});
+
+// Defect caught: the door storing a secret it was handed in url, or offering the shape outside an MCP server with a key.
+test('MCP door: keyFormat server_url refuses a url that holds the secret, and goes only with an MCP server\'s key', async () => {
+  await run(async (f, sent) => {
+    const agent = (await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!;
+    const connect = (custom: Record<string, unknown>, idempotencyKey: string) =>
+      f.mcpTool('connect_service', { agentId: AGENT_ID, version: agent.version, idempotencyKey, custom });
+    const holdsSecret = await connect({ kind: 'mcp', name: NAME, url: TARGET_SECRET_URL, keyFormat: 'server_url' }, 'secret-in-url');
+    assert.equal(holdsSecret.isError, true);
+    assert.match(JSON.stringify(holdsSecret.structuredContent), /address before the secret part/);
+    for (const [custom, label] of [
+      [{ kind: 'api', name: 'API', hosts: ['api.example.com'], keyFormat: 'server_url' }, 'an API'],
+      [{ kind: 'mcp', name: NAME, url: TARGET_ORIGIN, keyFormat: 'server_url', auth: 'none' }, 'an open server'],
+      [{ kind: 'mcp', name: NAME, url: TARGET_ORIGIN, keyFormat: 'server_url', mcpKeyHeader: 'X-Api-Key' }, 'a key header'],
+      [{ kind: 'mcp', name: NAME, url: TARGET_ORIGIN, keyFormat: 'server_url', keyQueryParam: 'token' }, 'a query key'],
+    ] as const) {
+      assert.equal((await connect(custom, label)).isError, true, label);
+    }
+    assert.deepEqual(sent, [], 'nothing was contacted');
+    assert.equal((await f.config.listConnectionAccounts(f.workspaceId)).length, 0, 'nothing was added');
+    // Inspecting the secret URL stays refused.
+    const inspected = await f.mcpTool('inspect_connection', { url: TARGET_SECRET_URL });
+    assert.equal(inspected.isError, true);
+    assert.match(JSON.stringify(inspected.structuredContent), /carries a key or token/);
+  });
+});
+
+// Defect caught: Slack posting its Add key form for the URL, saving a URL pasted in chat, or a write naming the slot.
+test('Slack: the URL goes on the setup page only; chat is refused, and inspect_workspace names the shape, not the URL', async () => {
+  await run(async (f, sent) => {
+    const message = `connect our ${NAME} MCP server at ${TARGET_ORIGIN}; its URL has my secret in it`;
+    const server: ManagementMcpConnection = {
+      id: 'automations', displayName: NAME, url: TARGET_ORIGIN, transport: 'streamable-http',
+      authMode: 'bearer', headerNames: [], enabled: true, allowedTools: [], keyFormat: 'server_url',
+    };
+    const agent = await f.config.getAgent(AGENT_ID);
+    const applied = ok<ManagementApplyResult>(await f.slackTool('apply_workspace_changes', {
+      idempotencyKey: 'add', operations: [{ itemId: 'add', kind: 'update_agent', agentId: AGENT_ID, expectedRevision: agent.revision, patch: { mcpServers: [server] } }],
+    } as never, message));
+    const held = applied.outcomes.find((outcome) => outcome.disposition === 'confirmation_required');
+    if (held?.proposalId) await f.slackApprove(held.proposalId);
+    const pending = await account(f);
+    assert.deepEqual(pending.policy.kind === 'mcp' && pending.policy.keySending, { kind: 'server_url' });
+
+    // The server's address and the URL in one message, so the chat admission rule lets the request reach the shape.
+    const pasted = `the server is ${TARGET_ORIGIN}/ and here is my URL: ${TARGET_QUERY_URL}`;
+    const saved = await f.slackTool('save_connection_key', { connectionId: 'automations', key: TARGET_QUERY_URL }, pasted);
+    assert.equal(saved.ok, false);
+    assert.match(JSON.stringify(saved), /pastes that URL only on Chickpea's setup page/);
+    const tried = await f.slackTool('try_connection', { connectionId: 'automations', key: TARGET_QUERY_URL, turnTriesLeft: 7 } as never, pasted);
+    assert.equal(tried.ok, false);
+    assert.match(JSON.stringify(tried), /pastes that URL only on Chickpea's setup page/);
+    assert.deepEqual(sent, [], 'nothing was sent from chat');
+
+    const setup = ok<ManagementApplyResult>(await f.slackTool('apply_workspace_changes', {
+      idempotencyKey: 'setup', operations: [{ itemId: 'setup', kind: 'request_setup', target: { kind: 'mcp_connection', agentId: AGENT_ID, connectionId: 'automations' } }],
+    } as never, 'set it up')).outcomes[0]!;
+    assert.ok(setup.setupUrl, 'a setup page link, never the Add key form');
+    const page = await useSetupLink(f, setup.setupUrl, { server_url: TARGET_QUERY_URL });
+    assert.equal(page.kind, 'saved', JSON.stringify(page));
+    const snapshot = ok(await f.slackTool('inspect_workspace', {}, 'what is connected?'));
+    assert.match(JSON.stringify(snapshot), /"keyFormat":"server_url"/);
+    assertNoUrl(snapshot, 'the snapshot', TARGET_QUERY_URL, GAUNTLET.urlSecret);
+
+    // The model can't name the slot or its value: the write takes the shape, never keySending or a URL beside it.
+    assert.equal(v.safeParse(vMcpConnection, { ...server, keySending: { kind: 'server_url' } }).success, false);
+    assert.equal(v.safeParse(vMcpConnection, { ...server, serverUrl: TARGET_SECRET_URL }).success, false);
+  });
+});

@@ -52,9 +52,8 @@ export function serverUrlSecrets(serverUrl: string, publicUrl: string): string[]
     .sort((left, right) => right.length - left.length);
 }
 
-/** What takes every form of the secret URL out of text. */
-export function serverUrlCleaner(serverUrl: string, publicUrl: string): (text: string) => string {
-  const secrets = serverUrlSecrets(serverUrl, publicUrl);
+/** What takes each of `secrets`, longest first, out of text. */
+function cleanerOf(secrets: readonly string[]): (text: string) => string {
   return (text) => secrets.reduce((cleaned, secret) => cleaned.split(secret).join(CREDENTIAL_REPLACEMENT), text);
 }
 
@@ -74,21 +73,27 @@ export interface ServerUrlFetchOptions {
 }
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+/** Bodies read as text, which MCP's JSON and event streams are, and an error page or one with no type. */
+const TEXT_TYPE = /json|text\/|xml|javascript|x-www-form-urlencoded/i;
 
 /**
  * A fetch that sends the client's requests for the public URL to the secret
  * one. Streamable HTTP sends every request there. Legacy SSE opens its stream
  * there and posts messages to the endpoint the stream names, which the client
  * sees as the public URL. The guarded fetch underneath holds the origin and
- * its redirects; every header and error that comes back is cleaned.
+ * its redirects. Every header, text body and error that comes back is cleaned
+ * of the secret URL, since a client quotes an answer's body in its errors and
+ * a tool's answer reaches the model.
  */
 export function fetchWithServerUrl(fetch: typeof globalThis.fetch, options: ServerUrlFetchOptions): typeof globalThis.fetch {
-  const clean = serverUrlCleaner(options.serverUrl, options.publicUrl);
+  const secrets = serverUrlSecrets(options.serverUrl, options.publicUrl);
+  const clean = cleanerOf(secrets);
+  const longest = secrets[0]?.length ?? 0;
   const shown = withoutFragment(new URL(canonicalMcpServerUrl(options.publicUrl)));
   return async (input, init) => {
     const request = new Request(input, init);
     const forShown = withoutFragment(new URL(request.url)) === shown;
-    const opensStream = options.transport === 'sse' && request.method === 'GET';
+    const opensStream = forShown && options.transport === 'sse' && request.method === 'GET';
     let target = request.url;
     if (forShown) {
       if (options.transport === 'sse' && request.method === 'POST') {
@@ -115,48 +120,77 @@ export function fetchWithServerUrl(fetch: typeof globalThis.fetch, options: Serv
     }
     const headers = new Headers();
     for (const [name, value] of response.headers) headers.append(name, clean(value));
-    const stream = forShown && opensStream && response.ok && response.body !== null &&
-      (response.headers.get('content-type') ?? '').toLowerCase().startsWith('text/event-stream')
-      ? response.body.pipeThrough(endpointRewriter(options.serverUrl, shown, options.session))
-      : response.body;
+    const type = response.headers.get('content-type') ?? '';
+    let stream: ReadableStream<Uint8Array> | null = NULL_BODY_STATUSES.has(response.status) ? null : response.body;
+    if (stream && /^text\/event-stream/i.test(type)) {
+      stream = stream.pipeThrough(eventStreamRewriter(clean, opensStream && response.ok
+        ? { serverUrl: options.serverUrl, shown, session: options.session } : undefined));
+    } else if (stream && (!type || TEXT_TYPE.test(type))) {
+      stream = stream.pipeThrough(cleanedText(clean, longest));
+    }
+    if (stream !== response.body) headers.delete('content-length');
     // A new answer: the URL the request went to and whether it was redirected stay behind.
-    return new Response(NULL_BODY_STATUSES.has(response.status) ? null : stream, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
+    return new Response(stream, { status: response.status, statusText: response.statusText, headers });
   };
 }
 
 /**
- * A legacy SSE stream with each `endpoint` event's URL kept in the session
- * and replaced by the public URL, which the client then posts to. An endpoint
- * on another origin is shown as that origin alone, which the client refuses.
- * Every other event passes through as it came.
+ * Text with every form of the secret cleaned out as it streams. The last
+ * characters wait for the next chunk, so a form split across two chunks is
+ * still found whole.
  */
-function endpointRewriter(serverUrl: string, shown: string, session: ServerUrlSession): TransformStream<Uint8Array, Uint8Array> {
+function cleanedText(clean: (text: string) => string, longest: number): TransformStream<Uint8Array, Uint8Array> {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
-  const origin = new URL(serverUrl).origin;
+  let tail = '';
+  return new TransformStream({
+    transform(chunk, controller) {
+      const text = clean(tail + decoder.decode(chunk, { stream: true }));
+      let cut = Math.max(0, text.length - Math.max(0, longest - 1));
+      // Never between the halves of a surrogate pair.
+      if (cut > 0 && /[\uD800-\uDBFF]/.test(text[cut - 1]!)) cut -= 1;
+      tail = text.slice(cut);
+      if (cut > 0) controller.enqueue(encoder.encode(text.slice(0, cut)));
+    },
+    flush(controller) {
+      const text = clean(tail + decoder.decode());
+      if (text) controller.enqueue(encoder.encode(text));
+    },
+  });
+}
+
+/**
+ * An event stream with each line cleaned of the secret URL. On a legacy SSE
+ * stream, each `endpoint` event's URL is kept in the session and replaced by
+ * the public URL, which the client then posts to; an endpoint on another
+ * origin is shown as that origin alone, which the client refuses.
+ */
+function eventStreamRewriter(
+  clean: (text: string) => string,
+  endpoints: { serverUrl: string; shown: string; session: ServerUrlSession } | undefined,
+): TransformStream<Uint8Array, Uint8Array> {
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
   let buffer = '';
   let lines: string[] = [];
   let event = '';
   let data: string[] = [];
   const dispatch = (): string => {
     let text: string;
-    if (event === 'endpoint') {
+    if (endpoints && event === 'endpoint') {
+      const origin = new URL(endpoints.serverUrl).origin;
       let endpoint: URL | undefined;
       try {
-        endpoint = new URL(data.join('\n'), serverUrl);
+        endpoint = new URL(data.join('\n'), endpoints.serverUrl);
       } catch {
         endpoint = undefined;
       }
-      if (endpoint?.origin === origin) session.endpoint = endpoint.href;
-      const kept = lines.filter((line) => /^(?:id|retry)(?::|$)/.test(line));
-      const named = endpoint && endpoint.origin !== origin ? endpoint.origin : shown;
+      if (endpoint?.origin === origin) endpoints.session.endpoint = endpoint.href;
+      const kept = lines.filter((line) => /^(?:id|retry)(?::|$)/.test(line)).map(clean);
+      const named = endpoint && endpoint.origin !== origin ? endpoint.origin : endpoints.shown;
       text = ['event: endpoint', ...kept, `data: ${named}`].join('\n') + '\n\n';
     } else {
-      text = lines.join('\n') + '\n\n';
+      text = lines.map(clean).join('\n') + '\n\n';
     }
     lines = [];
     event = '';
@@ -200,7 +234,7 @@ function endpointRewriter(serverUrl: string, shown: string, session: ServerUrlSe
       let out = drain(true);
       if (buffer) out += read(buffer);
       // An event the stream never finished is never dispatched, and an unfinished endpoint isn't passed on.
-      if (lines.length && event !== 'endpoint') out += lines.join('\n') + '\n';
+      if (lines.length && !(endpoints && event === 'endpoint')) out += lines.map(clean).join('\n') + '\n';
       if (out) controller.enqueue(encoder.encode(out));
     },
   });
