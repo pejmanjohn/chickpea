@@ -163,6 +163,28 @@ release forward to rolling back across v0.1.34.
 
 ## 3. Deploy to the same Worker
 
+v0.1.45 adds more ways to connect a custom service. A custom MCP server can
+sign in with an OAuth app the person registers with the service, a service
+that uses HTTP Basic auth takes a username and a password, an Agent in Slack
+tries and saves a key pasted for an MCP server, and when an MCP server refuses
+a tool call for a missing OAuth scope, the Agent sends a link to sign in again
+with it. Chickpea now says why it turned a connection off, and connection
+checks change nothing. In Admin, an Agent's Google Sheets, Docs, Slides or
+Drive connection can be limited to chosen files. When a schedule is run now on
+a day it already posted, the result replies in that day's thread instead of
+posting a second message, or posts nothing if it is unchanged. Connected
+coding agents and apps see the new management MCP tools and fields after they
+reconnect or start a new session. Leave `CHICKPEA_MCP_SURFACE` unset: any
+value other than `next` serves clients other than Claude and Claude Code the
+older frozen surface, without them. There is no D1 or Durable Object
+migration. The configuration store adds a nullable `resource_labels_json`
+column to `config_agent_connection_bindings` on its first start. The storage
+contract raises `config_agent_connection_bindings`, its
+`resource_constraints_json`, `config_connection_accounts.policy_json`, `mcp.*`
+and `connector.*`, and adds `resource_labels_json`, so `release.json`'s
+`configuration` digest changes. Updating needs no other step. There is no
+rollback path: recovery means deploying a fixed release forward.
+
 v0.1.44 is a large release; read its release notes before deploying. Agents
 can read, create and update Slack canvases, start a group DM and create a
 channel for the people a requester names, and a routine's scheduled runs read
