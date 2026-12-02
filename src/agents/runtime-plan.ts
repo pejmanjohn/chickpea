@@ -46,6 +46,7 @@ import {
   projectEffectiveMcpConnections,
 } from '../connections/runtime.ts';
 import { sendableByThisBuild } from '../connections/key-sending.ts';
+import { isRecord } from '../security/content-validation.ts';
 import type { ConnectionAccountSelection, EffectiveConnectionAccount } from '../connections/types.ts';
 import type {
   PersonalConnectionAuthorizationOption,
@@ -1213,7 +1214,7 @@ export function parseRuntimePlanV2(
     'apiConnections',
     parseApiConnection,
     128,
-  );
+  ).filter((connection) => connection !== undefined);
   const managedConnections = record.managedConnections === undefined
     ? []
     : arrayOf(
@@ -1490,7 +1491,7 @@ function compileApiConnections(
       ...(connection.presetId ? { presetId: connection.presetId } : {}),
       ...(connection.headerValuePrefix ? { headerValuePrefix: connection.headerValuePrefix } : {}),
       authMode: connection.authMode ?? 'credential',
-      ...(connection.oauthProvider ? { oauthProvider: connection.oauthProvider } : {}),
+      ...(connection.oauthProvider === 'google' ? { oauthProvider: connection.oauthProvider } : {}),
       ...(connection.oauthScopes
         ? { oauthScopes: sortedUnique(connection.oauthScopes) }
         : {}),
@@ -2218,7 +2219,9 @@ function parseMcpConnection(value: unknown, index: number): RuntimePlanMcpConnec
   };
 }
 
-function parseApiConnection(value: unknown, index: number): RuntimePlanApiConnectionV2 {
+/** A later build's plan may hold a custom sign-in, which this build doesn't send: the turn runs without it. */
+function parseApiConnection(value: unknown, index: number): RuntimePlanApiConnectionV2 | undefined {
+  if (isRecord(value) && value.oauthProvider === 'custom') return undefined;
   const label = `apiConnections[${index}]`;
   const record = exactRecord(value, label, [
     'id',

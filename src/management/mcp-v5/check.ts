@@ -175,6 +175,8 @@ const ATTENTION_REMEDY: Readonly<Record<ConnectionAttentionCode, Remedy>> = {
   sign_in_app_changed: 'sign_in',
   sign_in_failed: 'sign_in',
   switched_to_sign_in: 'sign_in',
+  oauth_client_rejected: 'sign_in',
+  sign_in_not_renewable: 'sign_in',
 };
 
 /** A saved key that isn't in use, by its check's reason code. */

@@ -217,6 +217,11 @@ test('each reason reads as one plain sentence about the connection, and its owne
     sign_in_failed: ['The last sign-in to Zendesk didn\'t finish.', /^They sign in again/],
     switched_to_sign_in: ['Zendesk now signs in instead of using a key, and nobody has signed in yet.', /^They sign in again/],
     key_missing: ['Zendesk has no saved key.', /^They enter a working key/],
+    oauth_client_rejected: ['The service refused Zendesk\'s OAuth app.', /^They check the app with the service, then enter it again with Reconnect/],
+    sign_in_not_renewable: [
+      'Zendesk\'s sign-in ended, and the service gave Chickpea no way to renew it. Sign in again; to stay signed in, the app usually needs offline access.',
+      /^They sign in again with Sign in/,
+    ],
   };
   for (const [code, [summary, fix]] of Object.entries(sentences) as Array<[ConnectionAttentionCode, [string, RegExp]]>) {
     const turnedOff = account('connection_zendesk', { ...ZENDESK, attention: { code, status: 401, at: AT } }, { lifecycle: 'needs_attention' });
