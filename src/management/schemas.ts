@@ -134,6 +134,10 @@ export const vApiConnection = v.strictObject({
     v.optional(v.pipe(v.array(vKeyPart), v.minLength(2), v.maxLength(4))),
     v.description('2 to 4 values the API takes together, such as an app ID and a secret: each a label people see and the header it goes in (with an optional prefix) or its queryParam. Replaces headerName, headerValuePrefix and keyQueryParam.'),
   ),
+  hostPaths: v.pipe(
+    v.optional(v.pipe(v.array(v.strictObject({ host: vt(253), pathPrefixes: va(vt(2_000), 100) })), v.minLength(1), v.maxLength(10))),
+    v.description('Each host with the path prefixes only it takes, when hosts take different paths; allowedHosts and pathPrefixes then list every host and every prefix.'),
+  ),
 });
 const vRepository = v.pipe(
   v.strictObject({

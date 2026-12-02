@@ -130,6 +130,8 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'server_url',
   // U6b-4: the values a custom API sends together, on connect_service, update_connection and get_agent.
   'keyParts',
+  // U6b-6: each host with its own path prefixes, on connect_service, update_connection and get_agent.
+  'hostPaths',
   // U7a-2: get_agent's connection health. Its reason, since and fix aren't listed: they are plain words.
   'connectionHealth',
   'pausedSchedules',

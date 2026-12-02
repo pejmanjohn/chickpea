@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { AGENT_ID_PATTERN } from '../../config/agent-id.ts';
-import { CONNECTION_GUIDE_MAX_LENGTH, HEADER_VALUE_PREFIX_MAX_LENGTH, isTransportOwnedHeader } from '../../config/agent-write-rules.ts';
+import { CONNECTION_GUIDE_MAX_LENGTH, HEADER_VALUE_PREFIX_MAX_LENGTH, MAX_HOST_PATHS, isTransportOwnedHeader } from '../../config/agent-write-rules.ts';
 import { MAX_MCP_OAUTH_SCOPE_LENGTH, MAX_MCP_TOOL_MATCHES, MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
 import { MAX_OAUTH_CLIENT_ID_LENGTH, OAUTH_CLIENT_CREDENTIAL_PATTERN } from '../../config/mcp-oauth-clients.ts';
 import { MODEL_EFFORTS } from '../../config/model-effort.ts';
@@ -287,7 +287,7 @@ const zCheckPath = z.string().max(2_048).regex(/^\/(?!\/)\S*$/)
 /** The fields only one kind of custom connection has; the other kind refuses them. */
 const API_ONLY_FIELDS = [
   'hosts', 'pathPrefixes', 'methods', 'keyFormat', 'oauthGrant', 'oauthIssuer', 'oauthAuthorizationUrl', 'oauthTokenUrl',
-  'oauthAudience', 'oauthResource',
+  'oauthAudience', 'oauthResource', 'hostPaths',
 ] as const;
 const MCP_ONLY_FIELDS = ['url', 'allowedTools', 'auth', 'mcpTransport', 'mcpKeyHeader', 'mcpKeyPrefix'] as const;
 /** RFC 6749 §3.3: scope tokens separated by single spaces. Checked in code, so the listed schema carries no pattern. */
@@ -374,6 +374,17 @@ const zKeyParts = z.array(zKeyPart).min(2).max(4)
 const KEY_PARTS_ALONE = 'keyParts says where each value goes, so leave out headerName, headerValuePrefix, keyFormat, keyQueryParam and oauthGrant.';
 const keyPartsAlone = (fields: Record<string, unknown>) => fields.keyParts === undefined ||
   ['headerName', 'headerValuePrefix', 'keyFormat', 'keyQueryParam', 'oauthGrant'].every((field) => fields[field] === undefined);
+/** Next only: each host with its own path prefixes. Hosts and prefixes are checked in code (config/agent-write-rules.ts), so the listed schema carries no pattern. */
+const zHostPaths = z.array(z.strictObject({
+  host: zText(253).describe('A host the key is sent to, such as upload.example.com.'),
+  pathPrefixes: z.array(zText(512)).min(1).max(100).describe('The paths the key may call on this host alone, such as /api/2.0. "/" is the whole host.'),
+})).min(1).max(MAX_HOST_PATHS)
+  .describe('API: for a key that goes to two or more hosts, each with its own paths, such as api.example.com/2.0 and upload.example.com/api/2.0: each host with the path prefixes only it takes, in place of hosts and pathPrefixes. No host takes another\'s paths. A key check reads the first host. A change to any host or path deletes the saved key.');
+const HOST_PATHS_ALONE = 'hostPaths names each host with its own path prefixes, so leave out hosts and pathPrefixes.';
+const hostPathsAlone = (fields: Record<string, unknown>) => fields.hostPaths === undefined ||
+  (fields.hosts === undefined && fields.pathPrefixes === undefined);
+const HOST_PATHS_TAKE_A_KEY = 'oauthGrant sends its token to every host and path the connection lists, so leave out hostPaths and send hosts and pathPrefixes.';
+const hostPathsTakeAKey = (fields: Record<string, unknown>) => fields.hostPaths === undefined || fields.oauthGrant === undefined;
 const zCustomFields = {
   name: zText(240).optional().describe('What people call the connection.'),
   hosts: z.array(zText(253)).min(1).max(100).optional().describe('API: the hosts the key is sent to, such as api.example.com.'),
@@ -394,9 +405,13 @@ const zCustomShape = {
   auth: z.enum(['key', 'sign_in', 'none']).optional()
     .describe('MCP: key (the default) for a key in a header, sign_in for an OAuth sign-in, none for an open server.'),
 };
-type CustomFieldsGiven = { kind: 'api' | 'mcp'; hosts?: unknown; url?: unknown };
-const customHasItsAddress = (custom: CustomFieldsGiven) => custom.kind === 'api' ? custom.hosts !== undefined : custom.url !== undefined;
+type CustomFieldsGiven = { kind: 'api' | 'mcp'; hosts?: unknown; hostPaths?: unknown; url?: unknown };
+/** Next's hostPaths stands in for hosts; the frozen surface's schema refuses it, so its message names only hosts. */
+const customHasItsAddress = (custom: CustomFieldsGiven) => custom.kind === 'api'
+  ? custom.hosts !== undefined || custom.hostPaths !== undefined
+  : custom.url !== undefined;
 const CUSTOM_ADDRESS_MESSAGE = 'An api connection takes hosts; an mcp connection takes url.';
+const CUSTOM_ADDRESS_MESSAGE_NEXT = 'An api connection takes hosts, or hostPaths; an mcp connection takes url.';
 function customKindFields(custom: CustomFieldsGiven, context: z.RefinementCtx): void {
   const given = custom as Record<string, unknown>;
   // keyFormat server_url is an MCP server's; basic is an API's.
@@ -421,7 +436,10 @@ export const zCustomConnection = z.strictObject({
   oauthResource: zOAuthResource.optional(),
   keyQueryParam: zKeyQueryParam.optional(),
   keyParts: zKeyParts.optional(),
-}).refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE).superRefine(customKindFields)
+  hostPaths: zHostPaths.optional(),
+}).refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE_NEXT).superRefine(customKindFields)
+  .refine(hostPathsAlone, HOST_PATHS_ALONE)
+  .refine(hostPathsTakeAKey, HOST_PATHS_TAKE_A_KEY)
   .refine(keyFormatAlone, KEY_FORMAT_ALONE)
   .refine((custom) => custom.keyFormat !== 'server_url' || custom.kind === 'mcp', 'keyFormat server_url goes with an mcp connection.')
   .refine((custom) => custom.keyFormat !== 'server_url' || (custom.auth ?? 'key') === 'key', 'keyFormat server_url goes with auth key.')
@@ -630,11 +648,13 @@ export const updateConnectionInput = z.strictObject({
     oauthResource: zOAuthResource.optional(),
     keyQueryParam: zKeyQueryParam.optional(),
     keyParts: zKeyParts.optional(),
+    hostPaths: zHostPaths.optional(),
     addTools: z.array(zText(120)).min(1).max(20).optional()
       .describe('Tools to add, once the person agrees. MCP: added to allowedTools; a tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them. On Meta Ads: read tools from reviewedTools only, limited to its ad accounts; it never removes a tool, and refuses instead. A service Chickpea signs in to: read tools from its availableTools, alone in changes; its other tools and chosen accounts stay.'),
     refreshTools: z.literal(true).optional()
       .describe('MCP: list the server\'s tools again with its saved key or sign-in. allowedTools stays, except on a server Chickpea never listed before, where tools it no longer lists are dropped and warnings name them. On Meta Ads it removes tools Meta no longer lists or whose inputs Chickpea\'s review no longer accepts; tell the person first. A listing that fails changes nothing.'),
   }).refine(keyFormatAlone, KEY_FORMAT_ALONE).refine(serverUrlAlone, SERVER_URL_ALONE).refine(keyQueryParamAlone, KEY_QUERY_PARAM_ALONE)
+    .refine(hostPathsAlone, HOST_PATHS_ALONE).refine(hostPathsTakeAKey, HOST_PATHS_TAKE_A_KEY)
     .refine((changes) => changes.keyFormat !== 'server_url' || (changes.mcpAuth ?? 'key') === 'key', 'keyFormat server_url goes with mcpAuth key.')
     .refine((changes) => changes.keyQueryParam === undefined || (changes.mcpAuth ?? 'key') === 'key', 'keyQueryParam goes with mcpAuth key.')
     .refine(keyPartsAlone, KEY_PARTS_ALONE)
@@ -868,6 +888,8 @@ export const getAgentOutput = getAgent({
     queryParam: z.string().optional(),
   })).optional()
     .describe('API: the values it sends together, each with its label and the header or query parameter it goes in. Never the values.'),
+  hostPaths: z.array(z.strictObject({ host: z.string(), pathPrefixes: z.array(z.string()) })).optional()
+    .describe('API: each host its key goes to, with the path prefixes only that host takes, in place of hosts and pathPrefixes.'),
   oauthScope: z.string().optional().describe('MCP that signs in, or an API with oauthGrant: the OAuth scopes its sign-in or token asks for, when it names any.'),
   oauthGrant: z.enum(['authorization_code', 'client_credentials']).optional()
     .describe('API, in place of a key: authorization_code when a person signs in with an OAuth app they registered; client_credentials when Chickpea gets its token with an OAuth app\'s client ID and secret. reconnect_service makes a link to sign in or enter the app again.'),
@@ -1019,7 +1041,7 @@ export const getSetupStatusOutput = z.strictObject({
 /** As the frozen surface lists it: no reason or signInNotice. */
 export const getSetupStatusOutputFrozen = z.strictObject(getSetupStatusOutputShape);
 
-/** The recipe v2 document, as the service exports it. */
+/** The recipe document as the service exports it: version 2, or 3 when a connection names hostPaths (recipes.ts). */
 export const exportAgentsOutput = z.looseObject({ schemaVersion: z.number() });
 
 export const listConnectedAppsOutput = z.strictObject({

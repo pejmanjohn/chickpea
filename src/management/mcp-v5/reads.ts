@@ -4,7 +4,7 @@ import { AGENT_ID_PATTERN, CHICKPEA_AGENT_ID } from '../../config/agent-id.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
 import { mcpToolDeclaredRead } from '../../config/mcp-tool-policy.ts';
 import { resolveConnectorCatalogPreset } from '../../config/presets.ts';
-import { keySendingOf } from '../../connections/key-sending.ts';
+import { copyHostPaths, keySendingOf } from '../../connections/key-sending.ts';
 import type { PlatformEnv } from '../../config/state-backend.ts';
 import type { GithubConnection } from '../../config/github-app.ts';
 import type { CustomAgentConfig, McpConnectionConfig, RepositoryGrant } from '../../config/types.ts';
@@ -355,8 +355,9 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
       status: laneStatus('api', api.id, api.enabled),
       ...(api.presetId ? {} : {
         custom: {
-          hosts: [...api.allowedHosts],
-          pathPrefixes: [...api.pathPrefixes],
+          // Each host with its own prefixes; every host with every prefix would misstate where the key goes.
+          ...(api.hostPaths ? { hostPaths: copyHostPaths(api.hostPaths) }
+            : { hosts: [...api.allowedHosts], pathPrefixes: [...api.pathPrefixes] }),
           methods: [...api.allowedMethods],
           ...(api.guide ? { guide: api.guide } : {}),
           // A key in the query goes in no header, and key parts each name their own.

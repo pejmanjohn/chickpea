@@ -31,6 +31,8 @@ import {
   carriedKeyFields,
   copyHostPaths,
   copyKeySending,
+  hostPathsFitLegacyFields,
+  hostPathsLegacyFields,
   isHeaderPart,
   keyPartsOf,
   keyQueryParamOf,
@@ -168,7 +170,7 @@ export function snapshotMcpConnection(connection: McpConnectionConfig): Manageme
   };
 }
 
-/** As a snapshot shows it, with its key's query parameter or its key parts. */
+/** As a snapshot shows it, with its key's query parameter or its key parts, and each host's own path prefixes. */
 export function snapshotApiConnection(connection: ApiConnectionConfig): ManagementApiConnection {
   const keyQueryParam = keyQueryParamOf(connection);
   const keyParts = keyPartsOf(connection)?.map(managementKeyPart);
@@ -176,6 +178,7 @@ export function snapshotApiConnection(connection: ApiConnectionConfig): Manageme
     ...managementApiConnection(connection),
     ...(keyQueryParam === undefined ? {} : { keyQueryParam }),
     ...(keyParts ? { keyParts } : {}),
+    ...(connection.hostPaths ? { hostPaths: copyHostPaths(connection.hostPaths) } : {}),
     // A custom sign-in's server and grant, which get_agent names; a write that resends them keeps them.
     ...(isCustomSignIn(connection) && connection.oauthServer ? { oauthServer: copyOAuthServer(connection.oauthServer) } : {}),
     ...(isCustomSignIn(connection) && connection.oauthGrant ? { oauthGrant: connection.oauthGrant } : {}),
@@ -313,13 +316,26 @@ export function apiConnectionsAfterWrite(
     const carryFrom = given.keyParts?.length === 0 && previous
       ? { ...(previous.hostPaths ? { hostPaths: previous.hostPaths } : {}) }
       : previous;
-    const policy = { ...picked, ...carriedKeyFields(picked, input, carryFrom), ...carriedSignInFields(picked, input, previous) };
+    const policy = inHostPathsOrder({ ...picked, ...carriedKeyFields(picked, input, carryFrom), ...carriedSignInFields(picked, input, previous) });
     const kept = apiConnectionStateKept(previous, policy) ??
       (previous && fence === 'destination' && sameApiCredentialDestination(previous, policy)
         ? pickDefined(previous, API_OBSERVED_FIELDS)
         : undefined);
     return { ...(kept ?? API_CONNECTION_AWAITING_CREDENTIAL), ...policy };
   });
+}
+
+/**
+ * The connection with its hosts and prefixes in its hostPaths' order, so the
+ * first host is the one every check reads (connections/connection-check.ts).
+ * Only when they already say what hostPaths stands for: a write that
+ * contradicts it is left for the write rules to refuse.
+ */
+function inHostPathsOrder<Connection extends ManagementApiConnection>(connection: Connection): Connection {
+  const { hostPaths } = connection;
+  return hostPaths && hostPathsFitLegacyFields(connection, hostPaths)
+    ? { ...connection, ...hostPathsLegacyFields(hostPaths) }
+    : connection;
 }
 
 /** A new API connection, or one whose credential policy changed, waits for its credential. */

@@ -552,6 +552,8 @@ type ConnectionField =
       read?: (value: unknown) => string[];
       /** Said when the list empties: an empty list allows everything. */
       emptyAllows?: string;
+      /** Said before the new first value when the same values change order and the first one differs. */
+      firstMatters?: string;
     }
   /**
    * Prose the owning Agent reads, on one line; it grants nothing. Cut to fit,
@@ -671,7 +673,14 @@ const API_FIELDS: ConnectionFields<ApiConnectionConfig> = {
   headerName: { show: 'value', label: 'Header name', format: 'code', widens: false, unlessNew: 'Authorization' },
   headerValuePrefix: { show: 'value', label: 'Value prefix', format: 'code', widens: false, unlessNew: 'Bearer ' },
   keySending: KEY_SENDING,
-  hostPaths: { show: 'named', label: 'Paths per host', widens: true },
+  hostPaths: {
+    show: 'list',
+    label: 'Paths per host',
+    noun: 'paths per host',
+    read: hostPathList,
+    emptyAllows: 'Every host then takes every path prefix.',
+    firstMatters: 'Paths per host change order, so a key check now reads',
+  },
   enabled: CONNECTION_STATUS,
   identity: CONNECTED_ACCOUNT,
   guide: CONNECTION_GUIDE,
@@ -875,6 +884,10 @@ function listChangeLines(
           pinned: allowsAll(now),
         }]
       : []),
+    ...(field.firstMatters !== undefined && added.length === 0 && removed.length === 0 &&
+        now[0] !== undefined && now[0] !== was[0]
+      ? [{ text: `${field.firstMatters} ${formatCode(now[0], dialect)}.`, pinned: false }]
+      : []),
   ];
 }
 
@@ -949,6 +962,17 @@ function urlValue(value: unknown): string | undefined {
 function hostList(value: unknown): string[] {
   return stringList(value).map((host) =>
     /[/?#@\\]/.test(host) ? host : URL.parse(`https://${host}`)?.host ?? host);
+}
+
+/** Each host with one of its own path prefixes, as `host/prefix`, so the card says which host takes which path. */
+function hostPathList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    if (typeof entry !== 'object' || entry === null) return [];
+    const { host, pathPrefixes } = entry as { host?: unknown; pathPrefixes?: unknown };
+    const [shown] = hostList([host]);
+    return shown === undefined ? [] : stringList(pathPrefixes).map((prefix) => shown + prefix);
+  });
 }
 
 function scalarValue(value: unknown): string | undefined {

@@ -176,7 +176,8 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     ],
     rest: [
       '/rest/bearer/v1/me', '/rest/x-api-key/v1/me', '/rest/query-key/v1/me', '/rest/basic/v1/me',
-      '/rest/basic-key/v1/me', '/rest/two-headers/v1/me', '/rest/client-credentials/v1/me', '/rest/authcode/v1/me',
+      '/rest/basic-key/v1/me', '/rest/two-headers/v1/me', '/rest/scoped/v2/me', '/rest/scoped/reports/me', '/rest/scoped/files/me',
+      '/rest/client-credentials/v1/me', '/rest/authcode/v1/me',
       '/rest/authcode-short/oauth/authorize', '/rest/authcode-renewing/oauth/authorize', '/rest/token-elsewhere/oauth/authorize',
       '/rest/iss-mismatch/oauth/authorize',
       '/rest/graphql', '/rest/rate-limited/v1/me', '/rest/server-error/v1/me', '/rest/error-200/v1/me',
@@ -421,6 +422,10 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     ? undefined : unauthorized(c, 'Send your username and password with HTTP Basic.', 'Basic realm="gauntlet"'));
   rest('/rest/basic-key/v1', 'basic-key', (c) => basicMatches(c, GAUNTLET.key, undefined)
     ? undefined : unauthorized(c, 'Send your key as the HTTP Basic username, with no password.', 'Basic realm="gauntlet"'));
+  // One key for two hosts, each with its own paths: the person's API host (two prefixes) and its upload host (U6b-6).
+  rest('/rest/scoped/v2', 'scoped-api', (c) => bearer(c, GAUNTLET.key));
+  rest('/rest/scoped/reports', 'scoped-reports', (c) => bearer(c, GAUNTLET.key));
+  rest('/rest/scoped/files', 'scoped-files', (c) => bearer(c, GAUNTLET.key));
   rest('/rest/two-headers/v1', 'two-headers', (c) =>
     c.req.header(APP_ID_HEADER) === GAUNTLET.appId && c.req.header(APP_SECRET_HEADER) === GAUNTLET.appSecret
       ? undefined : unauthorized(c, `Send ${APP_ID_HEADER} and ${APP_SECRET_HEADER}.`));
