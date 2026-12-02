@@ -2753,25 +2753,10 @@ export class WorkspaceManagementService {
       throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
     }
     if (!this.stores.settings) throw new ManagementError('invalid_request', 'Saving an OAuth app is unavailable.');
-    const [{ OAUTH_CLIENT_CREDENTIAL_PATTERN, MAX_OAUTH_CLIENT_ID_LENGTH }, custom, { apiOAuthSettingKeys, connectionAccountOAuthRef }] = await Promise.all([
-      import('../config/mcp-oauth-clients.ts'),
-      import('../config/api-oauth-custom.ts'),
-      import('../config/api-oauth.ts'),
-    ]);
-    if (input.clientId.length > MAX_OAUTH_CLIENT_ID_LENGTH || !OAUTH_CLIENT_CREDENTIAL_PATTERN.test(input.clientId)) {
+    const { saveCustomApiOAuthClientId } = await import('../config/api-oauth-custom.ts');
+    if (!await saveCustomApiOAuthClientId(this.stores.settings, account.id, account.policy.oauthServer, input.clientId)) {
       throw new ManagementError('invalid_request', 'That OAuth client ID is not one Chickpea can send.');
     }
-    const server = account.policy.oauthServer;
-    const record = {
-      kind: 'registered' as const,
-      ...(server?.issuer !== undefined ? { authorizationServerUrl: server.issuer } : {}),
-      ...(server?.tokenEndpoint !== undefined ? { tokenEndpointHost: new URL(server.tokenEndpoint).host } : {}),
-      clientInformation: { client_id: input.clientId },
-    };
-    await this.stores.settings.applySettingsPatch({
-      expected: { key: apiOAuthSettingKeys(connectionAccountOAuthRef(account.id))[0], value: null },
-      set: [{ key: apiOAuthSettingKeys(connectionAccountOAuthRef(account.id))[0], value: custom.customApiOAuthClientRaw(record) }],
-    });
   }
 
   /** Slack's turn budget arrives from its tools; any other door takes from the member's window. */

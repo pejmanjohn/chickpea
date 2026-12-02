@@ -1,6 +1,5 @@
 import { connectionAccountOAuthRef } from '../config/api-oauth.ts';
-import { customSignInGrant, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
-import type { ConnectionAccount } from '../config/types.ts';
+import { isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
 import { matchesEgressPrefix } from '../config/egress.ts';
 import {
   classifyMcpError,
@@ -48,7 +47,7 @@ export interface ConnectionTestActor {
   actorMembershipId: string;
 }
 
-interface TestManagedConnectionInput {
+export interface TestManagedConnectionInput {
   agentId: string;
   connectionId: string;
   actor: ConnectionTestActor;
@@ -145,7 +144,9 @@ async function checkManagedConnection(
         binding.connectionAccountId === account.id && binding.providerId === account.providerId)) {
     throw new ManagementError('invalid_request', NOT_FOUND);
   }
-  if (account.policy.kind === 'api' && isCustomSignIn(account.policy)) return checkCustomSignIn(input, account);
+  if (account.policy.kind === 'api' && isCustomSignIn(account.policy)) {
+    return (await import('./custom-sign-in-check.ts')).checkCustomSignIn(input, account);
+  }
   if (account.policy.kind === 'api' && account.policy.authMode !== 'credential') {
     throw new ManagementError('invalid_request', 'Only API connections with a key and MCP connections can be tested. This one signs in with Google.');
   }
@@ -556,57 +557,4 @@ async function testFailure(error: unknown, url: string): Promise<McpConnectionTe
   const host = URL.canParse(url) ? new URL(url).host : undefined;
   const reason = mcpFailureReason(error, { ...(host ? { host } : {}), sentCredential: false });
   return { ok: false, code: classifyMcpError(error), message: reason.summary };
-}
-
-/**
- * A custom sign-in's check: a token by the same renewal a turn uses, then one
- * read with it. A check passes no demotion, so a refusal from the token
- * endpoint changes nothing; a token it gets is stored, as a sign-in needs.
- * Only client credentials gets a token in this build.
- */
-async function checkCustomSignIn(
-  input: TestManagedConnectionInput,
-  account: ConnectionAccount,
-): Promise<ApiConnectionCheck | { kind: 'inconclusive'; detail: string }> {
-  const { policy } = account;
-  if (policy.kind !== 'api' || customSignInGrant(policy) !== 'client_credentials') {
-    return { kind: 'inconclusive', detail: 'This version of Chickpea can\'t sign in with this connection yet, so nothing was sent.' };
-  }
-  if (account.lifecycle !== 'ready') {
-    return { kind: 'inconclusive', detail: 'This connection is not ready for this Agent. Finish its setup, then test it again.' };
-  }
-  if (input.path !== undefined) assertPathInsideConnection(policy, input.path);
-  const { actor } = input;
-  const current = async () => {
-    if (!(await isActiveConnectionActor({ identity: input.identity, ...actor }))) return undefined;
-    return (await input.config.listConnectionAccounts(actor.workspaceId)).find(({ id }) => id === account.id);
-  };
-  const [custom, reasons] = await Promise.all([import('../config/api-oauth-custom.ts'), import('../connections/connection-reason.ts')]);
-  const url = connectionCheckUrl(policy, apiCheckRequest(policy, '', input.path).path) ?? '';
-  let token: string;
-  try {
-    token = await custom.resolveCustomApiAccessToken({ account: current }, { settings: input.settings });
-  } catch (error) {
-    if (!(error instanceof custom.CustomApiTokenError)) throw error;
-    const reason = reasons.customTokenFailureReason(error, account.label);
-    const kind = error.failure === 'client_rejected' ? 'key_rejected' as const
-      : error.failure === 'grant_refused' ? 'not_permitted' as const
-      : error.failure === 'unavailable' && error.evidence.error === undefined ? 'unreachable' as const
-      : 'inconclusive' as const;
-    return { kind, url, detail: reason.summary, reason, ...(error.evidence.status ? { status: error.evidence.status } : {}) };
-  }
-  return checkConnection({
-    kind: 'api',
-    connection: {
-      allowedHosts: policy.allowedHosts,
-      pathPrefixes: policy.pathPrefixes,
-      headerName: policy.headerName,
-      ...(policy.headerValuePrefix !== undefined ? { headerValuePrefix: policy.headerValuePrefix } : {}),
-      allowedMethods: policy.allowedMethods,
-      ...(policy.checkRequest ? { checkRequest: policy.checkRequest } : {}),
-    },
-    credential: token,
-    ...(input.path === undefined ? {} : { path: input.path }),
-    authorize: async () => (await current())?.revision === account.revision,
-  }, input.connectionCheck);
 }

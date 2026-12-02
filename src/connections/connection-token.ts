@@ -12,7 +12,10 @@ import type { SecureFetch } from 'just-bash';
 
 import type { ConnectionFetchResult, ConnectorToken } from '../config/egress.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
-import type { ConnectionAccount } from '../config/types.ts';
+import type { ConfigStore } from '../config/store.ts';
+import type { ApiConnectionConfig, ConnectionAccount } from '../config/types.ts';
+import { isActiveConnectionActor, resolveEffectiveConnectionAccounts } from './runtime.ts';
+import { attentionNow, markConnectionAccountNeedsAttention } from './store.ts';
 import { CREDENTIAL_REPLACEMENT } from '../security/content-validation.ts';
 import { cleanedError } from './query-key.ts';
 import { MIN_REDACTED_SECRET_LENGTH, secretForms } from './response.ts';
@@ -108,6 +111,8 @@ export function clientCredentialsToken(input: {
   account: () => Promise<ConnectionAccount | undefined>;
   settings: SettingsStore;
   onAppRefused?: (account: ConnectionAccount, failure: 'client_rejected' | 'grant_refused') => Promise<void>;
+  /** Test seam; production asks the token endpoint through the guarded fetch on the running target. */
+  fetchFn?: typeof fetch;
 }): ConnectorToken {
   const sent: string[] = [];
   return {
@@ -120,9 +125,41 @@ export function clientCredentialsToken(input: {
         account: input.account,
         ...(rejected !== undefined ? { rejectedToken: rejected } : {}),
         ...(input.onAppRefused ? { onAppRefused: input.onAppRefused } : {}),
-      }, { settings: input.settings });
+      }, { settings: input.settings, ...(input.fetchFn ? { fetchFn: input.fetchFn } : {}) });
       if (!sent.includes(value)) sent.push(value);
       return value;
     },
   };
+}
+
+/**
+ * A custom API's client-credentials token for a turn's actor: resolved at
+ * each request from the account as the actor may use it then. On a refusal of
+ * the app by the token endpoint, the account the refusal answered is turned
+ * off with why (D2 N18: invalid_client has already forgotten the secret;
+ * unauthorized_client keeps it).
+ */
+export function turnClientCredentialsToken(input: {
+  agentId: string;
+  connection: Pick<ApiConnectionConfig, 'id' | 'headerName' | 'headerValuePrefix'>;
+  config: ConfigStore;
+  settings: SettingsStore;
+  workspaceId: string;
+  actorMembershipId: string;
+  identity: Parameters<typeof isActiveConnectionActor>[0]['identity'];
+}): ConnectorToken {
+  const { agentId, connection, config, workspaceId, actorMembershipId, identity } = input;
+  return clientCredentialsToken({
+    header: connection.headerName,
+    prefix: connection.headerValuePrefix ?? 'Bearer ',
+    settings: input.settings,
+    account: async () => {
+      if (!(await isActiveConnectionActor({ identity, workspaceId, actorMembershipId }))) return undefined;
+      return (await resolveEffectiveConnectionAccounts({ config, workspaceId, agentId, actorMembershipId }))
+        .find(({ account }) => account.id === connection.id)?.account;
+    },
+    onAppRefused: async (account) => {
+      await markConnectionAccountNeedsAttention(config, account, attentionNow('oauth_client_rejected'));
+    },
+  });
 }

@@ -695,7 +695,9 @@ export async function resolveApiConnectionsForTurn(
           if (!accountContext || connection.lifecycleStatus !== 'ready' || connection.oauthGrant !== 'client_credentials') {
             return undefined;
           }
-          token = await customSignInToken(agentId, connection, accountContext, identity!);
+          token = (await import('../connections/connection-token.ts')).turnClientCredentialsToken({
+            agentId, connection, ...accountContext, identity: identity!, settings: accountContext.settings ?? getSettingsStore(env),
+          });
         } else if (connection.authMode === 'oauth') {
           if (
             connection.lifecycleStatus !== 'ready' ||
@@ -829,41 +831,6 @@ export async function resolveApiConnectionsForTurn(
   return resolved.filter(
     (connection): connection is ResolvedApiConnectionForTurn => connection !== undefined,
   );
-}
-
-/**
- * A custom API's client-credentials token for this turn's actor: resolved at
- * each request from the account as the actor may use it then, and on a
- * refusal of the app by the token endpoint, the account the refusal answered
- * is turned off with why (D2 N18: invalid_client has already forgotten the
- * secret; unauthorized_client keeps it).
- */
-async function customSignInToken(
-  agentId: string,
-  connection: ApiConnectionConfig,
-  accountContext: NonNullable<ApiConnectionResolutionDependencies['accountContext']>,
-  identity: Parameters<typeof isActiveConnectionActor>[0]['identity'],
-): Promise<ConnectorToken> {
-  const settings = accountContext.settings ?? getSettingsStore();
-  const [{ clientCredentialsToken }, { attentionNow, markConnectionAccountNeedsAttention }] = await Promise.all([
-    import('../connections/connection-token.ts'),
-    import('../connections/store.ts'),
-  ]);
-  return clientCredentialsToken({
-    header: connection.headerName,
-    prefix: connection.headerValuePrefix ?? 'Bearer ',
-    settings,
-    account: async () => {
-      if (!(await isActiveConnectionActor({ identity, workspaceId: accountContext.workspaceId, actorMembershipId: accountContext.actorMembershipId }))) {
-        return undefined;
-      }
-      return (await resolveEffectiveConnectionAccounts({ ...accountContext, agentId }))
-        .find(({ account }) => account.id === connection.id)?.account;
-    },
-    onAppRefused: async (account) => {
-      await markConnectionAccountNeedsAttention(accountContext.config, account, attentionNow('oauth_client_rejected'));
-    },
-  });
 }
 
 /** Whether a connection sends its key as it did when this turn mounted it. */

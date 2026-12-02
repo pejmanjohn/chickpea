@@ -824,3 +824,33 @@ async function releaseLease(settings: SettingsStore, key: string, owner: string)
   if (raw === undefined || leaseOf(raw)?.owner !== owner) return;
   await settings.applySettingsPatch({ expected: { key, value: raw }, delete: [key] }).catch(() => false);
 }
+
+/**
+ * The client ID of the person's app, saved before its first token so the
+ * setup page asks only for the secret; it is not a secret. It is bound to the
+ * token URL, or the issuer, the policy names, as the page will show them. An
+ * app already saved stays. False when the ID is not one Chickpea can send.
+ */
+export async function saveCustomApiOAuthClientId(
+  settings: SettingsStore,
+  accountId: string,
+  server: ApiOAuthServer | undefined,
+  clientId: string,
+): Promise<boolean> {
+  const { MAX_OAUTH_CLIENT_ID_LENGTH, validOAuthClientCredential } = await import('./mcp-oauth-clients.ts');
+  if (!validOAuthClientCredential(clientId, MAX_OAUTH_CLIENT_ID_LENGTH)) return false;
+  const key = customOAuthKeys(accountId).client;
+  await settings.applySettingsPatch({
+    expected: { key, value: null },
+    set: [{
+      key,
+      value: customApiOAuthClientRaw({
+        kind: 'registered',
+        ...(server?.issuer !== undefined ? { authorizationServerUrl: server.issuer } : {}),
+        ...(server?.tokenEndpoint !== undefined ? { tokenEndpointHost: new URL(server.tokenEndpoint).host } : {}),
+        clientInformation: { client_id: clientId },
+      }),
+    }],
+  });
+  return true;
+}
