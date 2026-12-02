@@ -1134,6 +1134,21 @@
             ]
           }
         },
+        "boardExecute": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#BoardExecuteRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#BoardExecuteResponse"
+            ]
+          },
+          "fallback": true
+        },
         "chickpeaHostBrowserCensus": {
           "params": [
             {
@@ -5401,6 +5416,18 @@
         "workspaceId": "string"
       }
     },
+    "AnswerBoardTaskInput": {
+      "object": {
+        "actor": "#BoardActor",
+        "answer": "string",
+        "at": "number",
+        "idempotencyKey": "string",
+        "leaseSeconds?": "number",
+        "organizationId": "string",
+        "questionId": "string",
+        "taskId": "#BoardTaskId"
+      }
+    },
     "ApiConnectionCheckRequest": {
       "object": {
         "method": {
@@ -5513,6 +5540,16 @@
         "issuer?": "string",
         "resource?": "string",
         "tokenEndpoint?": "string"
+      }
+    },
+    "AskBoardTaskInput": {
+      "object": {
+        "actor": "#BoardActor",
+        "at": "number",
+        "idempotencyKey": "string",
+        "organizationId": "string",
+        "question": "string",
+        "taskId": "#BoardTaskId"
       }
     },
     "AskUserOptionSpec": {
@@ -5945,6 +5982,521 @@
         "workId": "#WorkId"
       }
     },
+    "BoardActor": {
+      "union": [
+        {
+          "object": {
+            "agentId": "string",
+            "kind": "\"agent\"",
+            "label": "string"
+          }
+        },
+        {
+          "object": {
+            "clientId": "string",
+            "holderLabel": "string",
+            "kind": "\"external_client\"",
+            "membershipId": "string"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"member\"",
+            "label": "string",
+            "membershipId": "string"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"system\"",
+            "label": "string"
+          }
+        }
+      ]
+    },
+    "BoardAssignee": {
+      "union": [
+        {
+          "object": {
+            "agentId": "string",
+            "kind": "\"agent\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"member\"",
+            "membershipId": "string"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"unassigned\""
+          }
+        }
+      ]
+    },
+    "BoardEvent": {
+      "object": {
+        "actor": "#BoardActor",
+        "createdAt": "number",
+        "detail?": {
+          "object": {},
+          "index": "unknown"
+        },
+        "organizationId": "string",
+        "scope": "#BoardScope",
+        "seq": "number",
+        "summary": "string",
+        "taskId": "#BoardTaskId",
+        "type": "#BoardEventType"
+      }
+    },
+    "BoardEventType": {
+      "union": [
+        "\"task.answered\"",
+        "\"task.ask_failed\"",
+        "\"task.asked\"",
+        "\"task.cancelled\"",
+        "\"task.claimed\"",
+        "\"task.completed\"",
+        "\"task.created\"",
+        "\"task.failed\"",
+        "\"task.note\"",
+        "\"task.progress\"",
+        "\"task.released\""
+      ]
+    },
+    "BoardExecuteRequest": {
+      "union": [
+        {
+          "object": {
+            "at": "number",
+            "kind": "\"cancel_pending_outbox\""
+          }
+        },
+        {
+          "object": {
+            "at": "number",
+            "kind": "\"get_task\"",
+            "organizationId": "string",
+            "taskId": "#BoardTaskId"
+          }
+        },
+        {
+          "object": {
+            "at": "number",
+            "kind": "\"purge_expired_bodies\"",
+            "retentionDays?": "number"
+          }
+        },
+        {
+          "object": {
+            "input": "#ListBoardTasksInput",
+            "kind": "\"list_tasks\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ListBoardEventsInput",
+            "kind": "\"list_events\""
+          }
+        },
+        {
+          "object": {
+            "input": "#CreateBoardTaskInput",
+            "kind": "\"create_task\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ClaimBoardTaskInput",
+            "kind": "\"claim_task\""
+          }
+        },
+        {
+          "object": {
+            "input": "#UpdateBoardTaskInput",
+            "kind": "\"update_task\""
+          }
+        },
+        {
+          "object": {
+            "input": "#AskBoardTaskInput",
+            "kind": "\"ask_task\""
+          }
+        },
+        {
+          "object": {
+            "input": "#AnswerBoardTaskInput",
+            "kind": "\"answer_task\""
+          }
+        },
+        {
+          "object": {
+            "input": "#CompleteBoardTaskInput",
+            "kind": "\"complete_task\""
+          }
+        },
+        {
+          "object": {
+            "input": "#FailBoardAskPostInput",
+            "kind": "\"fail_ask_post\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"get_next_outbox_due_at\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"list_messages\"",
+            "limit?": "number",
+            "organizationId": "string",
+            "taskId": "#BoardTaskId"
+          }
+        }
+      ]
+    },
+    "BoardExecuteResponse": {
+      "union": [
+        {
+          "object": {
+            "count": "number",
+            "kind": "\"count\""
+          }
+        },
+        {
+          "object": {
+            "dueAt": {
+              "union": [
+                "null",
+                "number"
+              ]
+            },
+            "kind": "\"due_at\""
+          }
+        },
+        {
+          "object": {
+            "events": {
+              "array": "#BoardEvent"
+            },
+            "kind": "\"events\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"messages\"",
+            "messages": {
+              "array": "#BoardMessage"
+            }
+          }
+        },
+        {
+          "object": {
+            "kind": "\"mutation\"",
+            "result": "#BoardMutationResult"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"purge\"",
+            "result": "#BoardPurgeResult"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"task\"",
+            "task": {
+              "union": [
+                "#BoardTaskView",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "object": {
+            "kind": "\"task_page\"",
+            "page": "#BoardTaskPage"
+          }
+        }
+      ]
+    },
+    "BoardMessage": {
+      "object": {
+        "author": "#BoardActor",
+        "createdAt": "number",
+        "data?": {
+          "object": {},
+          "index": "unknown"
+        },
+        "id": "#BoardMessageId",
+        "kind": "#BoardMessageKind",
+        "taskId": "#BoardTaskId",
+        "text?": "string"
+      }
+    },
+    "BoardMessageId": {
+      "allOf": [
+        "string",
+        {
+          "object": {
+            "[boardMessageIdBrand]": "true"
+          }
+        }
+      ]
+    },
+    "BoardMessageKind": {
+      "union": [
+        "\"answer\"",
+        "\"cancel\"",
+        "\"claim\"",
+        "\"fail\"",
+        "\"note\"",
+        "\"outcome\"",
+        "\"progress\"",
+        "\"question\"",
+        "\"release\"",
+        "\"system\""
+      ]
+    },
+    "BoardMutationResult": {
+      "object": {
+        "replayed": "boolean",
+        "task": "#BoardTaskView"
+      }
+    },
+    "BoardOutboxId": {
+      "allOf": [
+        "string",
+        {
+          "object": {
+            "[boardOutboxIdBrand]": "true"
+          }
+        }
+      ]
+    },
+    "BoardProgress": {
+      "object": {
+        "at": "number",
+        "percent?": "number",
+        "text": "string"
+      }
+    },
+    "BoardPurgeResult": {
+      "object": {
+        "eventsPruned": "number",
+        "tasksPurged": "number"
+      }
+    },
+    "BoardQuestion": {
+      "object": {
+        "askMessageTs?": "string",
+        "askedAt": "number",
+        "askedBy": "#BoardActor",
+        "id": "string",
+        "text": "string"
+      }
+    },
+    "BoardScope": {
+      "union": [
+        {
+          "object": {
+            "channelId": "string",
+            "kind": "\"channel\"",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"personal\"",
+            "organizationId": "string",
+            "ownerMembershipId": "string"
+          }
+        }
+      ]
+    },
+    "BoardScopeFilter": {
+      "union": [
+        {
+          "object": {
+            "channelId": "string",
+            "kind": "\"channel\"",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"personal\"",
+            "ownerMembershipId": "string"
+          }
+        }
+      ]
+    },
+    "BoardSlackBinding": {
+      "object": {
+        "cardMessageTs?": "string",
+        "channelId": "string",
+        "speaker?": {
+          "union": [
+            {
+              "object": {
+                "agentId": "string",
+                "kind": "\"agent_app\""
+              }
+            },
+            {
+              "object": {
+                "kind": "\"installation\""
+              }
+            }
+          ]
+        },
+        "threadTs": "string",
+        "workspaceId": "string"
+      }
+    },
+    "BoardSourceVisibility": {
+      "union": [
+        "\"private\"",
+        "\"public\"",
+        "\"unknown\""
+      ]
+    },
+    "BoardTaskId": {
+      "allOf": [
+        "string",
+        {
+          "object": {
+            "[boardTaskIdBrand]": "true"
+          }
+        }
+      ]
+    },
+    "BoardTaskLifecycle": {
+      "union": [
+        {
+          "object": {
+            "claimedAt": "number",
+            "claimedBy": "#BoardActor",
+            "expiresAt": "number",
+            "progress?": "#BoardProgress",
+            "question": "#BoardQuestion",
+            "state": "\"needs_input\""
+          }
+        },
+        {
+          "object": {
+            "claimedAt": "number",
+            "claimedBy": "#BoardActor",
+            "leaseExpiresAt": "number",
+            "progress?": "#BoardProgress",
+            "state": "\"claimed\""
+          }
+        },
+        {
+          "object": {
+            "closedAt": "number",
+            "closedBy": "#BoardActor",
+            "reason?": "string",
+            "state": "\"cancelled\""
+          }
+        },
+        {
+          "object": {
+            "closedAt": "number",
+            "closedBy": "#BoardActor",
+            "reason?": "string",
+            "state": "\"failed\""
+          }
+        },
+        {
+          "object": {
+            "completedAt": "number",
+            "completedBy": "#BoardActor",
+            "outcome?": "string",
+            "state": "\"done\""
+          }
+        },
+        {
+          "object": {
+            "state": "\"open\""
+          }
+        }
+      ]
+    },
+    "BoardTaskMode": {
+      "union": [
+        "\"live\"",
+        "\"practice\""
+      ]
+    },
+    "BoardTaskPage": {
+      "object": {
+        "nextCursor?": "string",
+        "tasks": {
+          "array": "#BoardTaskView"
+        }
+      }
+    },
+    "BoardTaskState": {
+      "union": [
+        "\"cancelled\"",
+        "\"claimed\"",
+        "\"done\"",
+        "\"failed\"",
+        "\"needs_input\"",
+        "\"open\""
+      ]
+    },
+    "BoardTaskView": {
+      "object": {
+        "assignee": "#BoardAssignee",
+        "blockedBy": {
+          "array": "#BoardTaskId"
+        },
+        "body?": "string",
+        "bodyPurgedAt": {
+          "union": [
+            "null",
+            "number"
+          ]
+        },
+        "createdAt": "number",
+        "createdBy": "#BoardActor",
+        "dependsOn": {
+          "array": "#BoardTaskId"
+        },
+        "effectiveState": "#BoardTaskState",
+        "id": "#BoardTaskId",
+        "labels": {
+          "object": {},
+          "index": "string"
+        },
+        "lastActivityAt": "number",
+        "lifecycle": "#BoardTaskLifecycle",
+        "messageCount": "number",
+        "mode": "#BoardTaskMode",
+        "organizationId": "string",
+        "ready": "boolean",
+        "scope": "#BoardScope",
+        "slackBinding?": "#BoardSlackBinding",
+        "sourceVisibility": "#BoardSourceVisibility",
+        "title": "string",
+        "updatedAt": "number"
+      }
+    },
+    "BoardUpdateAction": {
+      "union": [
+        "\"cancel\"",
+        "\"fail\"",
+        "\"note\"",
+        "\"progress\"",
+        "\"release\""
+      ]
+    },
     "BrowserCensus": {
       "object": {
         "contexts": "number",
@@ -6250,6 +6802,16 @@
         "outbox": "#ManagementReceiptOutboxRecord"
       }
     },
+    "ClaimBoardTaskInput": {
+      "object": {
+        "actor": "#BoardActor",
+        "at": "number",
+        "idempotencyKey": "string",
+        "leaseSeconds?": "number",
+        "organizationId": "string",
+        "taskId": "#BoardTaskId"
+      }
+    },
     "ClaimDueRoutinesInput": {
       "object": {
         "limit": "number",
@@ -6446,6 +7008,16 @@
         "\"openai-platform-responses-sol-tier@1\"",
         "\"openai-platform-responses-terra-tier@1\""
       ]
+    },
+    "CompleteBoardTaskInput": {
+      "object": {
+        "actor": "#BoardActor",
+        "at": "number",
+        "idempotencyKey": "string",
+        "organizationId": "string",
+        "outcome?": "string",
+        "taskId": "#BoardTaskId"
+      }
     },
     "CompleteManagementSetupInput": {
       "union": [
@@ -7142,6 +7714,59 @@
         "workId": "#WorkId"
       }
     },
+    "CreateBoardTaskInput": {
+      "object": {
+        "actor": "#BoardActor",
+        "assignee?": {
+          "union": [
+            {
+              "object": {
+                "agentId": "string",
+                "kind": "\"agent\""
+              }
+            },
+            {
+              "object": {
+                "kind": "\"member\"",
+                "membershipId": "string"
+              }
+            },
+            {
+              "object": {
+                "kind": "\"unassigned\""
+              }
+            }
+          ]
+        },
+        "at": "number",
+        "body?": "string",
+        "dependsOn?": {
+          "array": "#BoardTaskId"
+        },
+        "idempotencyKey": "string",
+        "labels?": {
+          "object": {},
+          "index": "string"
+        },
+        "mode?": {
+          "union": [
+            "\"live\"",
+            "\"practice\""
+          ]
+        },
+        "organizationId": "string",
+        "scope": "#BoardScope",
+        "slackBinding?": {
+          "object": {
+            "channelId": "string",
+            "threadTs": "string",
+            "workspaceId": "string"
+          }
+        },
+        "sourceVisibility": "#BoardSourceVisibility",
+        "title": "string"
+      }
+    },
     "CreateBrowserSessionRecordInput": {
       "object": {
         "expiresAt": "number",
@@ -7658,6 +8283,13 @@
         "browserSessionDigest": "string",
         "setupOperationId": "string",
         "tokenDigest": "string"
+      }
+    },
+    "FailBoardAskPostInput": {
+      "object": {
+        "at": "number",
+        "failureCode": "string",
+        "outboxId": "#BoardOutboxId"
       }
     },
     "FailSlackAppCreationInput": {
@@ -10097,6 +10729,28 @@
             "null",
             "string"
           ]
+        }
+      }
+    },
+    "ListBoardEventsInput": {
+      "object": {
+        "afterSeq?": "number",
+        "limit?": "number",
+        "organizationId": "string",
+        "taskId?": "#BoardTaskId"
+      }
+    },
+    "ListBoardTasksInput": {
+      "object": {
+        "at": "number",
+        "cursor?": "string",
+        "limit?": "number",
+        "organizationId": "string",
+        "scopes": {
+          "array": "#BoardScopeFilter"
+        },
+        "states?": {
+          "array": "#BoardTaskState"
         }
       }
     },
@@ -22041,6 +22695,7 @@
         "agentsNotStopped": "number",
         "agentsStopped": "number",
         "alarmCleared": "true",
+        "boardPosts?": "number",
         "managementReceipts": "number",
         "routineNotices": "number",
         "routineRuns": "number",
@@ -22072,6 +22727,7 @@
         "\"agent_revision_conflict\"",
         "\"agent_still_assigned\"",
         "\"agent_still_referenced\"",
+        "\"board\"",
         "\"channel_revision_conflict\"",
         "\"connection_account_already_bound\"",
         "\"connection_account_revision_conflict\"",
@@ -23750,6 +24406,19 @@
           ]
         },
         "installationId?": "string"
+      }
+    },
+    "UpdateBoardTaskInput": {
+      "object": {
+        "action": "#BoardUpdateAction",
+        "actor": "#BoardActor",
+        "at": "number",
+        "idempotencyKey": "string",
+        "organizationId": "string",
+        "override?": "boolean",
+        "percent?": "number",
+        "taskId": "#BoardTaskId",
+        "text?": "string"
       }
     },
     "UpdateMembershipAuthorityInput": {

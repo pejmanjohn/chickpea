@@ -1,5 +1,6 @@
 import {
   CfAgentSnapshotStore,
+  CfBoardStore,
   CfConfigStore,
   CfIdentityStore,
   CfMemoryStateStore,
@@ -26,6 +27,8 @@ import { agentRoutineDeletion, SqliteRoutineStore } from '../routines/store.ts';
 import type { RoutineStore } from '../routines/types.ts';
 import { SqliteUsageStore } from '../usage/store.ts';
 import type { UsageStore } from '../usage/types.ts';
+import { lazyBoardStore } from '../board/lazy.ts';
+import type { BoardStore } from '../board/types.ts';
 import { SqliteWorkStore } from '../work/store.ts';
 import type { WorkStore } from '../work/types.ts';
 import { SqliteIdentityStore } from '../identity/store.ts';
@@ -76,6 +79,7 @@ export interface AppStores {
   routines: RoutineStore;
   usage: UsageStore;
   work: WorkStore;
+  board: BoardStore;
   management: ManagementStore;
 }
 
@@ -96,6 +100,7 @@ let cachedMemoryStore: CachedStore<SqliteMemoryStateStore> | undefined;
 let cachedRoutineStore: CachedStore<SqliteRoutineStore> | undefined;
 let cachedUsageStore: CachedStore<SqliteUsageStore> | undefined;
 let cachedWorkStore: CachedStore<SqliteWorkStore> | undefined;
+let cachedBoardStore: CachedStore<BoardStore & { close(): void }> | undefined;
 let cachedManagementStore: CachedStore<SqliteManagementStore> | undefined;
 
 /** Close process-local Node stores without opening another database path. */
@@ -110,6 +115,7 @@ export function closeNodeStateStores(): void {
   cachedRoutineStore?.store.close();
   cachedUsageStore?.store.close();
   cachedWorkStore?.store.close();
+  cachedBoardStore?.store.close();
   cachedManagementStore?.store.close();
   cachedConfigStore = undefined;
   cachedIdentityStore = undefined;
@@ -120,6 +126,7 @@ export function closeNodeStateStores(): void {
   cachedRoutineStore = undefined;
   cachedUsageStore = undefined;
   cachedWorkStore = undefined;
+  cachedBoardStore = undefined;
   cachedManagementStore = undefined;
 }
 
@@ -263,6 +270,17 @@ export function getWorkStore(env?: PlatformEnv): WorkStore {
   return cachedWorkStore.store;
 }
 
+export function getBoardStore(env?: PlatformEnv): BoardStore {
+  if (isCloudflareTarget()) {
+    return new CfBoardStore(freshTagStateStubs(env));
+  }
+  cachedBoardStore = nodeCached(
+    cachedBoardStore,
+    (path) => lazyBoardStore(() => import('../board/store.ts').then(({ SqliteBoardStore }) => new SqliteBoardStore(path))),
+  );
+  return cachedBoardStore.store;
+}
+
 export function getManagementStore(env?: PlatformEnv): ManagementStore {
   if (isCloudflareTarget()) {
     return new CfManagementStore(freshTagStateStubs(env));
@@ -330,6 +348,7 @@ export function resolveStores(env?: PlatformEnv): AppStores {
     routines: getRoutineStore(env),
     usage: getUsageStore(env),
     work: getWorkStore(env),
+    board: getBoardStore(env),
     management: getManagementStore(env),
   };
 }

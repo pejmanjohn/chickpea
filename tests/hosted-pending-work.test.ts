@@ -189,7 +189,7 @@ test('cancelling an installation\'s pending work parks its turns, skips its occu
 
   const cancelled = await cancelInstallationObjectPendingWork(a.env, installationStateStoreObject(a.env));
   assert.deepEqual(cancelled, {
-    alarmCleared: true, turns: 2, routineRuns: 3, routineNotices: 1, managementReceipts: 1,
+    alarmCleared: true, turns: 2, routineRuns: 3, routineNotices: 1, managementReceipts: 1, boardPosts: 0,
     agentsStopped: 2, agentsNotStopped: 0,
   });
   assert.deepEqual(stopped, [
@@ -231,7 +231,7 @@ test('cancelling an installation\'s pending work parks its turns, skips its occu
   // A repeat changes nothing new, and asks the still-unsettled submission to stop again.
   stopped.length = 0;
   assert.deepEqual(await cancelInstallationObjectPendingWork(a.env, installationStateStoreObject(a.env)), {
-    alarmCleared: true, turns: 0, routineRuns: 0, routineNotices: 0, managementReceipts: 0,
+    alarmCleared: true, turns: 0, routineRuns: 0, routineNotices: 0, managementReceipts: 0, boardPosts: 0,
     agentsStopped: 1, agentsNotStopped: 0,
   });
   assert.deepEqual(stopped.map(({ kind }) => kind), ['slack_agent']);

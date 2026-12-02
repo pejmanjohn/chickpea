@@ -1,4 +1,5 @@
 import {
+  getBoardStore,
   getConfigStore,
   getManagementStore,
   getRoutineStore,
@@ -13,6 +14,7 @@ import { createLiveWorkspaceManagementService } from '../management/live-service
 import { reconcileScheduleActionReceipts } from '../management/receipts.ts';
 import { retryDueSlackScheduleActions } from '../management/slack-schedule-actions.ts';
 import type { ManagementRequestRecord } from '../management/types.ts';
+import { resolveRunBodyRetentionDays } from '../work/retention.ts';
 import { createPlatformProductTelemetry } from '../telemetry/platform.ts';
 import type { RoutineScheduleAction, RoutineStore } from './types.ts';
 import { runRoutineHeartbeat } from './heartbeat.ts';
@@ -34,6 +36,7 @@ interface NodeScheduledDutyDependencies {
   service?: ScheduleRetryInput['dependencies']['service'];
   settings?: ReturnType<typeof getSettingsStore>;
   work?: ReturnType<typeof getWorkStore>;
+  board?: ReturnType<typeof getBoardStore>;
   config?: ReturnType<typeof getConfigStore>;
 }
 
@@ -49,6 +52,7 @@ export async function runNodeScheduledDuties(
   const management = dependencies.management ?? getManagementStore(env);
   const settings = dependencies.settings ?? getSettingsStore(env);
   const work = dependencies.work ?? getWorkStore(env);
+  const board = dependencies.board ?? getBoardStore(env);
   const config = dependencies.config ?? getConfigStore(env);
   const productTelemetry = createPlatformProductTelemetry({ settings, config });
   await settleScheduledDuties([
@@ -70,6 +74,7 @@ export async function runNodeScheduledDuties(
       store: routines,
     }),
     () => work.purgeContent(input.scheduledTime, 100),
+    async () => { await board.purgeExpiredBodies(input.scheduledTime, resolveRunBodyRetentionDays()); },
     () => (dependencies.purgeImages ?? purgeExpiredImageOutputs)(settings, input.scheduledTime),
     () => (dependencies.maintainWebsiteLogins ?? maintainWebsiteLogins)(env, settings),
     async () => {

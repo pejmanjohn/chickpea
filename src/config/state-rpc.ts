@@ -76,6 +76,7 @@ import type { RoutineRpcRequest, RoutineRpcResponse } from '../routines/types.ts
 import type { RoutineDayPostRpcRequest, RoutineDayPostRpcResponse } from '../routines/day-post-types.ts';
 import type { UsageRpcRequest, UsageRpcResponse } from '../usage/types.ts';
 import type { WorkRpcRequest, WorkRpcResponse } from '../work/types.ts';
+import type { BoardExecuteRequest, BoardExecuteResponse } from '../board/types.ts';
 import type { IdentityRpcRequest, IdentityRpcResponse } from '../identity/types.ts';
 import type { ManagementRpcRequest, ManagementRpcResponse } from '../management/types.ts';
 import type { UiSurfaceRpcRequest, UiSurfaceRpcResponse } from '../slack/ui/surface-store.ts';
@@ -198,6 +199,7 @@ export type StateRpcErrorCode =
   | 'routine'
   | 'usage'
   | 'work'
+  | 'board'
   | 'slack_presentation'
   | 'internal';
 
@@ -764,6 +766,8 @@ export interface TagStateRpc {
   usageExecute(request: UsageRpcRequest): Promise<StateRpcResult<UsageRpcResponse>>;
   // -- canonical Work ledger ----------------------------------------------
   workExecute(request: WorkRpcRequest): Promise<StateRpcResult<WorkRpcResponse>>;
+  // -- Work Board ---------------------------------------------------------
+  boardExecute(request: BoardExecuteRequest): Promise<StateRpcResult<BoardExecuteResponse>>;
   runtimeDrainStatus(): Promise<StateRpcResult<RuntimeDrainStatus>>;
   maintainWork(at: number): Promise<StateRpcResult<null>>;
   // -- turn relay (Cloudflare turn-horizon fix) ----------------------------
