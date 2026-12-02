@@ -728,7 +728,7 @@ const PUBLISH = { ...ARGUMENTS, object_ids: [CAMPAIGN] };
 const UNSTAGED = 'Chickpea publishes only a budget change this Agent staged in this conversation. Stage the approved change first. Nothing was published.';
 const STAGE_UNREADABLE = "Meta's answer to this budget change could not be read, so the change may be staged. Read the campaign and its pending draft before any other write.";
 const NOTHING_CONFIRMED = "Meta Ads could not confirm this campaign's pending edits. No ad changes were sent.";
-const GRAPH_CAMPAIGN = `graph ${CAMPAIGN} id,account_id,configured_status,daily_budget`;
+const GRAPH_CAMPAIGN = `graph ${CAMPAIGN} id,account_id,configured_status,daily_budget,objective`;
 const GRAPH_CURRENCY = 'graph act_123 id,currency';
 const STAGED_FLOW = [GRAPH_CAMPAIGN, GRAPH_CURRENCY, `mcp ${READ_TOOL}`, `mcp ${WRITE_TOOL}`];
 const PUBLISH_FLOW = [GRAPH_CAMPAIGN, `mcp ${READ_TOOL}`, `mcp ${ACTIVATE_TOOL}`];
@@ -769,6 +769,8 @@ class FakeMeta {
   readonly replies: string[] = [];
   readonly answers = new Map<string, (args: Record<string, unknown>, id: unknown) => Response | Promise<Response>>();
   beforeGraph: (() => Promise<void>) | undefined;
+  /** Off for an answer whose body is still streaming when its headers arrive. */
+  recordReplies = true;
 
   readonly createGuardedFetch = ((options: { allowedOrigin: string }) =>
     async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -783,7 +785,7 @@ class FakeMeta {
     await this.beforeGraph?.();
     if (path === 'act_123') return Response.json({ id: 'act_123', currency: this.currency });
     return Response.json({
-      id: path, account_id: '123', configured_status: this.status,
+      id: path, account_id: '123', configured_status: this.status, objective: 'OUTCOME_SALES',
       ...(this.dailyBudget === undefined ? {} : { daily_budget: String(this.dailyBudget) }),
     });
   }
@@ -798,7 +800,7 @@ class FakeMeta {
     this.log.push(`mcp ${body.params.name}`);
     this.calls.push({ request, body });
     const response = await this.answer(body.params.name, body.params.arguments, body.id);
-    this.replies.push(await response.clone().text());
+    if (this.recordReplies) this.replies.push(await response.clone().text());
     return response;
   }
 
@@ -1485,4 +1487,38 @@ test('a claimed publish never dispatches unless its checks ran for a publish pla
   misplanned.release();
   assert.equal(dispatched, false);
   assert.deepEqual(meta.log, [`mcp ${READ_TOOL}`]);
+});
+
+test("a campaign stays claimed until Meta has answered another edit of it, so a publish can't start mid-write", async () => {
+  const inFlight = 'Another change to this campaign is still being sent. Read the campaign before trying again. No ad changes were sent.';
+  const meta = new FakeMeta();
+  const rename = { ...ARGUMENTS, fields: JSON.stringify({ name: 'Synthetic rename' }) };
+  await withBudgetConnection(meta, async (call) => {
+    await call(WRITE_TOOL, STAGE);
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => { finish = resolve; });
+    // Meta sends the rename's headers at once and its answer only once the draft is written.
+    meta.recordReplies = false;
+    meta.answers.set(WRITE_TOOL, (_args, id) => {
+      const answer = new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({
+        jsonrpc: '2.0', id, result: { content: [], structuredContent: { result: JSON.stringify(stageAnswer(1900)) } },
+      })}\n\n`);
+      return new Response(new ReadableStream({
+        async start(controller) {
+          await finished;
+          controller.enqueue(answer);
+          controller.close();
+        },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    });
+    const renaming = call(WRITE_TOOL, rename);
+    while (meta.sent(WRITE_TOOL).length < 2) await new Promise((resolve) => setTimeout(resolve, 1));
+    const before = meta.log.length;
+    await assert.rejects(call(ACTIVATE_TOOL, PUBLISH), refusal(inFlight));
+    assert.equal(meta.log.length, before);
+    finish();
+    await (await renaming).text();
+  });
+  assert.deepEqual(meta.sent(WRITE_TOOL), [STAGE, rename]);
+  assert.deepEqual(meta.sent(ACTIVATE_TOOL), []);
 });

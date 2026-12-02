@@ -406,7 +406,7 @@ function graph(campaign: Record<string, unknown>, account: Record<string, unknow
     const path = new URL(request.url).pathname;
     if (path === '/v26.0/act_123') return Response.json(account);
     assert.equal(path, `/v26.0/${CAMPAIGN}`);
-    return Response.json({ id: CAMPAIGN, account_id: '123', ...campaign });
+    return Response.json({ id: CAMPAIGN, account_id: '123', objective: 'OUTCOME_SALES', ...campaign });
   });
 }
 
@@ -440,7 +440,7 @@ test('an active USD campaign daily budget is planned as a staged edit after read
       liveDailyBudget: 2000,
     }, JSON.stringify(fields));
     assert.deepEqual(graphReads(provider), [
-      `${CAMPAIGN} id,account_id,configured_status,daily_budget`,
+      `${CAMPAIGN} id,account_id,configured_status,daily_budget,objective`,
       'act_123 id,currency',
     ]);
   }
@@ -452,7 +452,7 @@ test('a paused campaign daily budget is still sent directly', async () => {
     ...budgetUpdate({ daily_budget: 1900 }), fetch: provider.fetch, budgetDrafts: true,
   });
   assert.deepEqual(plan, { kind: 'send' });
-  assert.deepEqual(graphReads(provider), [`${CAMPAIGN} id,account_id,configured_status,daily_budget`]);
+  assert.deepEqual(graphReads(provider), [`${CAMPAIGN} id,account_id,configured_status,daily_budget,objective`]);
 });
 
 test('every active budget change outside a USD campaign daily budget keeps its refusal', async () => {
@@ -521,7 +521,7 @@ test('a publish is planned only for an active campaign whose daily budget Graph 
   assert.deepEqual(await assertMetaAdsWriteAccountOwnership({
     ...activation({ object_ids: [CAMPAIGN] }), fetch: provider.fetch, budgetDrafts: true,
   }), { kind: 'publish-daily-budget', accountId: '123', campaignId: CAMPAIGN, liveDailyBudget: 2000 });
-  assert.deepEqual(graphReads(provider), [`${CAMPAIGN} id,account_id,configured_status,daily_budget`]);
+  assert.deepEqual(graphReads(provider), [`${CAMPAIGN} id,account_id,configured_status,daily_budget,objective`]);
 
   for (const [campaign, message] of [
     [{ configured_status: 'PAUSED', daily_budget: '2000' },
@@ -560,4 +560,20 @@ test('a plain activation still activates a paused entity and refuses an active o
     }), (error: unknown) => error instanceof Error &&
       error.message === `Meta Ads could not verify whether this ${word} is active. No ad changes were sent.`, entityType);
   }
+});
+
+test('an ad set passed off as a campaign is never staged or published', async () => {
+  const adSet = { objective: undefined, configured_status: 'ACTIVE', daily_budget: '2000' };
+  const stage = graph(adSet);
+  await assert.rejects(assertMetaAdsWriteAccountOwnership({
+    ...budgetUpdate({ daily_budget: 1900 }), fetch: stage.fetch, budgetDrafts: true,
+  }), { message: 'Meta Ads could not verify that this ID is a campaign. No ad changes were sent.' });
+  assert.deepEqual(graphReads(stage), [`${CAMPAIGN} id,account_id,configured_status,daily_budget,objective`]);
+  const publish = graph(adSet);
+  await assert.rejects(assertMetaAdsWriteAccountOwnership({
+    name: 'ads_activate_entity',
+    argumentsValue: { ad_account_id: 'act_123', entity_id: CAMPAIGN, entity_type: 'campaign', object_ids: [CAMPAIGN] },
+    approvedAccountIds: ['act_123'], authorization: AUTHORIZATION, fetch: publish.fetch, budgetDrafts: true,
+  }), { message: 'Meta Ads could not verify that this ID is a campaign. Nothing was published.' });
+  assert.deepEqual(graphReads(publish), [`${CAMPAIGN} id,account_id,configured_status,daily_budget,objective`]);
 });

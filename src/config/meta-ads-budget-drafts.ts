@@ -138,7 +138,7 @@ export class MetaAdsBudgetDrafts {
   }
 }
 
-/** A claimed stage or publish, from its verified plan to Meta's answer. */
+/** A claimed update or activation, from its verified plan to Meta's whole answer. */
 export class MetaAdsBudgetEditCall {
   /** Bounds Graph's reads and the draft read before dispatch. */
   readonly deadline: AbortSignal;
@@ -149,7 +149,7 @@ export class MetaAdsBudgetEditCall {
     readonly release: () => void,
     private readonly target: MetaAdsBudgetEditTarget,
     private readonly log: (outcome: MetaAdsBudgetEditOutcome) => void,
-    signal: AbortSignal,
+    private readonly signal: AbortSignal,
   ) {
     this.deadline = AbortSignal.any([AbortSignal.timeout(PRE_DISPATCH_DEADLINE_MS), signal]);
   }
@@ -277,16 +277,29 @@ export class MetaAdsBudgetEditCall {
   }
 
   /**
-   * Meta's answer to a stage, read whole and passed on byte for byte. A stage
-   * Meta applied, paused or refused leaves nothing to publish. A refused one
-   * keeps the budgets this conversation staged, so a draft it left can still
-   * be replaced. An answer that can't be read keeps the binding, and the model
-   * reads before writing again.
+   * Meta's answer, read whole and passed on byte for byte, so the entity
+   * stays claimed until Meta has answered: no other edit can join a draft
+   * while one is being written or published. A stage Meta applied, paused or
+   * refused leaves nothing to publish. A refused one keeps the budgets this
+   * conversation staged, so a draft it left can still be replaced. A stage
+   * answer that can't be read keeps the binding, and the model reads before
+   * writing again.
    */
   async answered(response: Response, requestId: unknown): Promise<Response> {
     const plan = this.#plan;
-    if (plan.kind !== 'stage-daily-budget' || response.status === 401 || response.status === 403) return response;
-    const read = await readAnswer(response, requestId, AbortSignal.timeout(STAGE_ANSWER_DEADLINE_MS));
+    if (response.status === 401 || response.status === 403) return response;
+    const deadline = AbortSignal.any([AbortSignal.timeout(STAGE_ANSWER_DEADLINE_MS), this.signal]);
+    if (plan.kind !== 'stage-daily-budget') {
+      try {
+        return rebuilt(response, await readBoundedBytes(response, {
+          maxBytes: MAX_ANSWER_BYTES, onOversize: () => new Error('oversize'), signal: deadline, onAbort: () => new Error('deadline'),
+        }));
+      } catch {
+        throw new MetaAdsWriteRefusal(`Meta's answer to this change could not be read, so it may have been made. ` +
+          `Read the ${this.target.entity} before any other write.`);
+      }
+    }
+    const read = await readAnswer(response, requestId, deadline);
     const outcome = read ? classifyStageAnswer(read.answer, plan.edit) : 'unreadable';
     this.log(outcome);
     if (!read || outcome === 'unreadable') throw new MetaAdsWriteRefusal(STAGE_UNREADABLE);
@@ -294,10 +307,7 @@ export class MetaAdsBudgetEditCall {
     const binding = this.bindings.get(campaignId);
     if (outcome === 'applied' || outcome === 'paused') this.bindings.delete(campaignId);
     else if (outcome === 'failed' && binding) this.bindings.set(campaignId, { ...binding, dailyBudget: undefined });
-    const headers = new Headers(response.headers);
-    headers.delete('content-length');
-    headers.delete('content-encoding');
-    return new Response(new Uint8Array(read.bytes), { status: response.status, statusText: response.statusText, headers });
+    return rebuilt(response, read.bytes);
   }
 
   #refuse(outcome: MetaAdsBudgetEditOutcome, message: string): never {
@@ -332,6 +342,14 @@ function metaAdsBudgetEditTarget(name: string, argumentsValue: unknown): MetaAds
 const ENTITY_WORDS: Readonly<Record<string, MetaAdsBudgetEditTarget['entity']>> = {
   campaign: 'campaign', ad_set: 'ad set', ad: 'ad',
 };
+
+/** The same answer from bytes already read. */
+function rebuilt(response: Response, bytes: Uint8Array): Response {
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.delete('content-encoding');
+  return new Response(new Uint8Array(bytes), { status: response.status, statusText: response.statusText, headers });
+}
 
 function withStaged(binding: MetaAdsBudgetBinding | undefined, dailyBudget: number): number[] {
   return [...(binding?.staged ?? []).filter((value) => value !== dailyBudget), dailyBudget].slice(-MAX_STAGED_VALUES);

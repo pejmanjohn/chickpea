@@ -95,7 +95,8 @@ export async function assertMetaAdsWriteAccountOwnership(
       const record = await read(id, [
         'id', 'account_id',
         ...(budgetEntityType || activation ? ['configured_status'] : []),
-        ...(dailyBudget !== undefined || publishing ? ['daily_budget'] : []),
+        // Only a campaign has an objective: an ad set carries the other fields and could pass for one.
+        ...(dailyBudget !== undefined || publishing ? ['daily_budget', 'objective'] : []),
       ]);
       const owner = typeof record.account_id === 'string'
         ? canonicalMetaAdsAccountId(record.account_id) : undefined;
@@ -106,6 +107,7 @@ export async function assertMetaAdsWriteAccountOwnership(
       } else if (budgetEntityType) {
         const live = metaAdsBudgetCents(record.daily_budget);
         if (record.configured_status === 'ACTIVE' && dailyBudget !== undefined && live !== undefined) {
+          assertCampaignRecord(record, 'No ad changes were sent.');
           const account = await read(`act_${owner}`, ['id', 'currency']);
           if (account.currency !== 'USD') {
             throw new MetaAdsWriteRefusal("Chickpea changes an active campaign's daily budget only in USD ad " +
@@ -178,6 +180,7 @@ function activationPlan(
       throw new MetaAdsWriteRefusal("Chickpea publishes a staged budget change only for an active campaign, so " +
         "publishing can't turn a paused campaign on. Nothing was published.");
     }
+    assertCampaignRecord(record, 'Nothing was published.');
     const live = metaAdsBudgetCents(record.daily_budget);
     if (live === undefined) {
       throw new MetaAdsWriteRefusal("Meta Ads could not read this campaign's daily budget. Nothing was published.");
@@ -295,6 +298,12 @@ async function readOwnershipResponse(response: Response): Promise<unknown> {
     offset += chunk.byteLength;
   }
   return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+function assertCampaignRecord(record: Record<string, unknown>, outcome: string): void {
+  if (typeof record.objective !== 'string' || record.objective.length === 0) {
+    throw new MetaAdsWriteRefusal(`Meta Ads could not verify that this ID is a campaign. ${outcome}`);
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
