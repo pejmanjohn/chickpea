@@ -2593,6 +2593,36 @@
                  "minItems": 2,
                  "maxItems": 4,
                  "description": "2 to 4 values the API takes together, such as an app ID and a secret: each a label people see and the header it goes in (with an optional prefix) or its queryParam. Replaces headerName, headerValuePrefix and keyQueryParam."
+                },
+                "hostPaths": {
+                 "type": "array",
+                 "items": {
+                  "type": "object",
+                  "properties": {
+                   "host": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
+                   },
+                   "pathPrefixes": {
+                    "type": "array",
+                    "items": {
+                     "type": "string",
+                     "minLength": 1,
+                     "maxLength": 2000
+                    },
+                    "maxItems": 100
+                   }
+                  },
+                  "required": [
+                   "host",
+                   "pathPrefixes"
+                  ],
+                  "additionalProperties": false
+                 },
+                 "minItems": 1,
+                 "maxItems": 10,
+                 "description": "Each host with the path prefixes only it takes, when hosts take different paths; allowedHosts and pathPrefixes then list every host and every prefix."
                 }
                },
                "required": [
@@ -4159,6 +4189,36 @@
                  "minItems": 2,
                  "maxItems": 4,
                  "description": "2 to 4 values the API takes together, such as an app ID and a secret: each a label people see and the header it goes in (with an optional prefix) or its queryParam. Replaces headerName, headerValuePrefix and keyQueryParam."
+                },
+                "hostPaths": {
+                 "type": "array",
+                 "items": {
+                  "type": "object",
+                  "properties": {
+                   "host": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
+                   },
+                   "pathPrefixes": {
+                    "type": "array",
+                    "items": {
+                     "type": "string",
+                     "minLength": 1,
+                     "maxLength": 2000
+                    },
+                    "maxItems": 100
+                   }
+                  },
+                  "required": [
+                   "host",
+                   "pathPrefixes"
+                  ],
+                  "additionalProperties": false
+                 },
+                 "minItems": 1,
+                 "maxItems": 10,
+                 "description": "Each host with the path prefixes only it takes, when hosts take different paths; allowedHosts and pathPrefixes then list every host and every prefix."
                 }
                },
                "required": [
@@ -4721,6 +4781,36 @@
                  "minItems": 2,
                  "maxItems": 4,
                  "description": "2 to 4 values the API takes together, such as an app ID and a secret: each a label people see and the header it goes in (with an optional prefix) or its queryParam. Replaces headerName, headerValuePrefix and keyQueryParam."
+                },
+                "hostPaths": {
+                 "type": "array",
+                 "items": {
+                  "type": "object",
+                  "properties": {
+                   "host": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
+                   },
+                   "pathPrefixes": {
+                    "type": "array",
+                    "items": {
+                     "type": "string",
+                     "minLength": 1,
+                     "maxLength": 2000
+                    },
+                    "maxItems": 100
+                   }
+                  },
+                  "required": [
+                   "host",
+                   "pathPrefixes"
+                  ],
+                  "additionalProperties": false
+                 },
+                 "minItems": 1,
+                 "maxItems": 10,
+                 "description": "Each host with the path prefixes only it takes, when hosts take different paths; allowedHosts and pathPrefixes then list every host and every prefix."
                 }
                },
                "required": [

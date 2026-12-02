@@ -124,7 +124,7 @@ import {
   isActiveConnectionActor,
 } from '../connections/runtime.ts';
 import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { apiScopesOf, canonicalKeySending, sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
+import { apiScopesOf, canonicalHostPaths, canonicalKeySending, sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
 import type { RejectedCredential } from '../connections/connection-health.ts';
 import {
   useManagedConnectionTools,
@@ -784,7 +784,7 @@ export async function resolveApiConnectionsForTurn(
             const live = current.find(({ id }) => id === connection.id);
             return !!live && live.enabled && sendableByThisBuild(live) &&
               (live.authMode !== 'oauth' || live.lifecycleStatus === 'ready') &&
-              sameKeySending(live, connection) &&
+              sameKeySending(live, connection) && sameHostPaths(live, connection) &&
               runtimeApiDeclarationStillAllowed(live, connection) &&
               runtimeApiDeclarationStillAllowed(connection, live);
           };
@@ -796,7 +796,7 @@ export async function resolveApiConnectionsForTurn(
               );
               return !!live && live.enabled && sendableByThisBuild(live) &&
                 (live.authMode !== 'oauth' || live.lifecycleStatus === 'ready') &&
-                sameKeySending(live, connection) &&
+                sameKeySending(live, connection) && sameHostPaths(live, connection) &&
                 runtimeApiDeclarationStillAllowed(live, connection) &&
                 runtimeApiDeclarationStillAllowed(connection, live);
             } catch {
@@ -836,6 +836,17 @@ export async function resolveApiConnectionsForTurn(
 function sameKeySending(live: Pick<ApiConnectionConfig, 'keySending'>, mounted: Pick<ApiConnectionConfig, 'keySending'>): boolean {
   const canonical = ({ keySending }: Pick<ApiConnectionConfig, 'keySending'>) =>
     JSON.stringify(keySending ? canonicalKeySending(keySending) : null);
+  return canonical(live) === canonical(mounted);
+}
+
+/**
+ * Whether each host takes the paths it did when this turn mounted the
+ * connection. The legacy fields compared below hold only every host and the
+ * union of their prefixes, so a swap of two hosts' prefixes keeps them equal.
+ */
+function sameHostPaths(live: Pick<ApiConnectionConfig, 'hostPaths'>, mounted: Pick<ApiConnectionConfig, 'hostPaths'>): boolean {
+  const canonical = ({ hostPaths }: Pick<ApiConnectionConfig, 'hostPaths'>) =>
+    JSON.stringify(hostPaths ? canonicalHostPaths(hostPaths) : null);
   return canonical(live) === canonical(mounted);
 }
 

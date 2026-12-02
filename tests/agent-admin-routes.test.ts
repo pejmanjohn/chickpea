@@ -8420,10 +8420,11 @@ test('Admin saves no key for a connection whose key shape this build does not se
   const fixture = harness();
   try {
     await seedKeyAgent(fixture);
-    const keyed = keyedApiPolicy as Extract<ConnectionAccountPolicy, { kind: 'api' }>;
-    // Each host with its own paths: a shape this build doesn't send yet (U6b-6).
+    const keyed = keyedMcpPolicy as Extract<ConnectionAccountPolicy, { kind: 'mcp' }>;
+    // Two keys to an MCP server: a shape this build doesn't send yet. Every API key shape is sendable (U6b-6).
     const pending = await createKeyAccount(fixture, {
-      ...keyed, hostPaths: keyed.allowedHosts.map((host) => ({ host, pathPrefixes: [...keyed.pathPrefixes] })),
+      ...keyed, authMode: 'bearer', headerNames: [],
+      keySending: { kind: 'parts', parts: [{ label: 'Key', query: 'key' }, { label: 'Token', query: 'token' }] },
     });
     let sent = false;
     const answer = await withConnectionNetwork(() => { sent = true; return Response.json({}); },
