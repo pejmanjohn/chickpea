@@ -2124,6 +2124,27 @@ export function attentionNow(code: ConnectionAttentionCode): ConnectionAttention
 }
 
 /**
+ * Store a conversation's tool listing on one exact account revision: its
+ * tools and what the listing learned, and nothing else. The grant, its
+ * limits, the lifecycle and any reason stay as they were. False when another
+ * write changed the account first.
+ */
+export async function recordConnectionAccountListing(
+  config: ConfigStore,
+  account: ConnectionAccount,
+  listing: Pick<ConnectionAccountMcpPolicy, 'discoveredTools' | 'toolsListed'>,
+): Promise<boolean> {
+  if (account.policy.kind !== 'mcp') return false;
+  return putConnectionAccountIfCurrent(config, {
+    ...account,
+    policy: {
+      ...account.policy, discoveredTools: listing.discoveredTools,
+      ...(listing.toolsListed ? { toolsListed: listing.toolsListed } : {}),
+    },
+  }, account.revision);
+}
+
+/**
  * Demote one exact account revision, with why (replacing any earlier reason),
  * and pause work that depends on it. Returns how many active schedules it
  * paused, or undefined when another write changed the account first. A pause
