@@ -299,11 +299,10 @@ export function resolveRuntimePlanMcpConnections(
       listingStart = undefined;
       if (!start || start.account.policy.kind !== 'mcp') return;
       const { account, env } = start;
-      const { url, transport, authMode } = start.account.policy;
       const record = import('../management/mcp-listing-record.ts')
         .then(({ recordMcpListing }) => recordMcpListing({
-          config: getConfigStore(env), workspaceId: account.workspaceId, connectionAccountId: account.id,
-          revision: account.revision, url, transport, authMode, tools, now: Date.now(),
+          config: getConfigStore(env), account, url: validated.url, transport: declaration.transport,
+          authMode: declaration.authMode, tools, now: Date.now(),
         }))
         .catch((error: unknown) => {
           console.warn({
@@ -330,7 +329,8 @@ export function resolveRuntimePlanMcpConnections(
           assertMcpToolArguments(invocation.name, invocation.arguments, effectiveDeclaration.toolArgumentConstraints);
         }
       }
-      const { server, env } = await requireCurrentServer();
+      const authorized = await requireCurrentServer();
+      const { server, env } = authorized;
       if (invocation && isMetaAdsMcpConnection(server)) {
         assertServerMcpToolInvocation(server, effectiveDeclaration.allowedTools, invocation);
       }
@@ -363,9 +363,10 @@ export function resolveRuntimePlanMcpConnections(
         assertUnchangedMetaInvocationSchema(server, current, invocation.name);
         assertServerMcpToolInvocation(current, effectiveDeclaration.allowedTools, invocation);
       }
-      const current = await requireCurrentServer();
+      await requireCurrentServer();
       if (recordsListing && rpc?.method === 'tools/list' && rpc.params?.cursor === undefined) {
-        listingStart = current.account ? { account: current.account, env: current.env } : undefined;
+        // The read this request's key came from: a change after it leaves the record nothing to write.
+        listingStart = authorized.account ? { account: authorized.account, env } : undefined;
       }
       const readAnswer = toolsList.request(rpc, server.displayName, metaAdsToolsRewrite(server));
       const response = await guardedFetch(new Request(request, { headers }));

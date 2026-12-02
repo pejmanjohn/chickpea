@@ -98,10 +98,7 @@ const mcpPolicy = (account: ConnectionAccount) => {
 };
 
 function observed(config: ConfigStore, account: ConnectionAccount, tools: readonly RawTool[], extra: Partial<ObservedMcpListing> = {}): ObservedMcpListing {
-  return {
-    config, workspaceId: WORKSPACE, connectionAccountId: account.id, revision: account.revision,
-    url: URL_, transport: 'streamable-http', authMode: 'none', tools, now: NOW, ...extra,
-  };
+  return { config, account, url: URL_, transport: 'streamable-http', authMode: 'none', tools, now: NOW, ...extra };
 }
 
 /** Silence and collect the record's drift lines. */
@@ -188,6 +185,7 @@ test('a reordered listing, a description change within a day, or a change within
   const cases: Array<[string, readonly RawTool[], number, 'recorded' | 'unchanged']> = [
     ['reordered', [raw('drift_beta'), raw('drift_alpha')], NOW - 11 * MINUTE, 'unchanged'],
     ['a new description', [raw('drift_alpha', { description: 'As of today.' }), raw('drift_beta')], NOW - 11 * MINUTE, 'unchanged'],
+    ['a new title', [raw('drift_alpha', { title: 'Alpha, as of today' }), raw('drift_beta')], NOW - 11 * MINUTE, 'unchanged'],
     ['a new description, a day on', [raw('drift_alpha', { description: 'As of today.' }), raw('drift_beta')], NOW - 24 * 60 * MINUTE, 'recorded'],
     ['changed names within 10 minutes', V2, NOW - 9 * MINUTE, 'unchanged'],
     ['a granted tool\'s new input', [raw('drift_alpha', { inputSchema: { type: 'object', properties: { q: { type: 'string' } } } }), raw('drift_beta')], NOW - 11 * MINUTE, 'recorded'],
@@ -202,6 +200,16 @@ test('a reordered listing, a description change within a day, or a change within
   await withStore(t, async (config) => {
     const account = await seed(config, policy({ toolsListed: undefined }));
     assert.equal(await recordMcpListing(observed(config, account, V1)), 'recorded', 'a row no listing recorded is recorded');
+  });
+});
+
+// Only a listing writer narrows a grant to a new server, so a first record must not stand in for one (review finding 6).
+test('the first record of a row no listing recorded needs every granted tool in the listing', async (t) => {
+  captureDrift(t);
+  await withStore(t, async (config) => {
+    const account = await seed(config, policy({ toolsListed: undefined }));
+    assert.equal(await recordMcpListing(observed(config, account, V2)), 'skipped');
+    assert.equal((await read(config)).revision, account.revision);
   });
 });
 
@@ -315,6 +323,30 @@ function preparedMcpExecutor(tool: object): (args: unknown) => Promise<string> {
   return (args) => (Reflect.get(tool, symbol) as { execute(args: unknown): Promise<string> }).execute(args);
 }
 
+test('a legacy Agent-row server records nothing', async (t) => {
+  captureDrift(t);
+  await withStore(t, async (config) => {
+    const created = await config.createAgent({
+      id: AGENT, name: 'Drift', instructions: 'Use the granted tools.', enabled: true, skills: [], apiConnections: [], repositories: [],
+      mcpServers: [{
+        id: 'legacy', credentialRef: 'connection_55555555555555555555555555555555', displayName: 'Drift', url: URL_,
+        transport: 'streamable-http', authMode: 'none', headerNames: [], enabled: true, lifecycleStatus: 'ready', statusText: '',
+        discoveredTools: [{ name: 'drift_alpha' }], allowedTools: ['drift_alpha'],
+      }],
+    });
+    const stored = created.mcpServers[0]!;
+    const records: Array<Promise<unknown>> = [];
+    const [definition] = resolveRuntimePlanMcpConnections(AGENT, [{
+      id: stored.id, url: URL_, transport: 'streamable-http', credentialRef: stored.credentialRef!, authMode: 'none',
+      headerNames: [], optional: true, allowedTools: ['drift_alpha'],
+    }], undefined, undefined, { createGuardedFetch: () => driftServer([V2]).fetch, onListingRecord: (record) => records.push(record) });
+    const connection = await createMcpConnection(definition!);
+    await connection.close();
+    assert.equal(records.length, 0);
+    assert.deepEqual((await config.getAgent(AGENT)).mcpServers[0]!.discoveredTools, [{ name: 'drift_alpha' }]);
+  });
+});
+
 test('a Slack turn\'s own listing is recorded with the grant kept, and the turn makes no extra request', async (t) => {
   captureDrift(t);
   await withStore(t, async (config) => {
@@ -353,22 +385,32 @@ test('a practice run and a reviewed connector record nothing', async (t) => {
   }
 });
 
-test('a re-key that lands between a listing\'s pages makes the record write nothing', async (t) => {
+test('a re-key after the listing\'s first request was sent makes the record write nothing', async (t) => {
   captureDrift(t);
-  await withStore(t, async (config) => {
-    await seed(config, policy({ toolsListed: undefined }));
-    let rekeyed: ConnectionAccount | undefined;
-    const server = driftServer([[raw('drift_alpha')], [raw('drift_delta')]], async (cursor) => {
-      if (cursor !== '1') return;
-      const current = await read(config);
-      rekeyed = await config.putConnectionAccount({ ...current }, current.revision);
+  const pages = [[raw('drift_alpha')], [raw('drift_delta')]];
+  for (const rekey of [true, false]) {
+    await withStore(t, async (config) => {
+      await seed(config, policy({ toolsListed: { at: Date.now() - 11 * MINUTE, total: 2 } }));
+      let rekeyed: ConnectionAccount | undefined;
+      // In the first page's handler: after that request's authority read and before the second page's, so only a
+      // fence on the first request's read skips.
+      const server = driftServer(pages, async (cursor) => {
+        if (!rekey || cursor !== undefined) return;
+        const current = await read(config);
+        rekeyed = await config.putConnectionAccount({ ...current }, current.revision);
+      });
+      const { outcomes } = await mount(t, config, server);
+      const after = await read(config);
+      if (rekey) {
+        assert.deepEqual(outcomes, ['skipped']);
+        assert.equal(after.revision, rekeyed?.revision, 'only the re-key wrote');
+        assert.deepEqual(mcpPolicy(after).discoveredTools.map(({ name }) => name), ['drift_alpha', 'drift_beta']);
+      } else {
+        assert.deepEqual(outcomes, ['recorded'], 'the same listing with no re-key is recorded');
+        assert.deepEqual(mcpPolicy(after).discoveredTools.map(({ name }) => name), ['drift_alpha', 'drift_delta']);
+      }
     });
-    const { outcomes } = await mount(t, config, server);
-    assert.deepEqual(outcomes, ['skipped']);
-    const after = await read(config);
-    assert.equal(after.revision, rekeyed?.revision, 'only the re-key wrote');
-    assert.deepEqual(mcpPolicy(after).discoveredTools.map(({ name }) => name), ['drift_alpha', 'drift_beta']);
-  });
+  }
 });
 
 test('mapping a 64-tool listing for the record stays in the low milliseconds', async (t) => {

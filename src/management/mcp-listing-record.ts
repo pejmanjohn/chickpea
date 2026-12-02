@@ -8,7 +8,7 @@ import { isMcpToolReviewRequired } from '../config/mcp-access.ts';
 import { mapMcpListing, type ListedMcpTool } from '../config/mcp-test.ts';
 import { sameMcpServerUrl } from '../config/mcp-url.ts';
 import type { ConfigStore } from '../config/store.ts';
-import type { ConnectionAccountMcpPolicy, McpConnectionToolInfo } from '../config/types.ts';
+import type { ConnectionAccount, ConnectionAccountMcpPolicy, McpConnectionToolInfo } from '../config/types.ts';
 import { recordConnectionAccountListing } from '../connections/store.ts';
 import { isRecord } from '../security/content-validation.ts';
 import { withListing } from './mcp-listing.ts';
@@ -19,13 +19,11 @@ const CHANGED_LISTING_FLOOR_MS = 10 * 60_000;
 const LISTING_REFRESH_MS = 24 * 60 * 60_000;
 const MAX_LOGGED_NAMES = 20;
 
-/** A listing a conversation's MCP connection made, and the account revision its first request was fenced on. */
+/** A listing a conversation's MCP connection made, and the account its first request was sent under. */
 export interface ObservedMcpListing {
   config: ConfigStore;
-  workspaceId: string;
-  connectionAccountId: string;
-  /** The account revision the mount read when it sent the listing's first request. */
-  revision: number;
+  /** The stored account as the mount read it for the listing's first request. Its revision is the fence. */
+  account: ConnectionAccount;
   /** Where and how the listing was made. */
   url: string;
   transport: ConnectionAccountMcpPolicy['transport'];
@@ -43,8 +41,10 @@ export type McpListingRecord = 'recorded' | 'unchanged' | 'skipped';
  *
  * It writes only the tools and `toolsListed`, on the revision the listing
  * began under, and only while the account is ready with the URL, transport
- * and auth mode that listed and grants at least one tool. It never stores an
- * empty list. It stores a listing that changed (names, a granted tool's
+ * and auth mode that listed and grants at least one tool. It reads nothing:
+ * the put is conditional on that revision. It never stores an empty list, and
+ * the first record of a row no listing recorded needs every granted tool in
+ * it, since only a listing writer narrows a grant to a new server. It stores a listing that changed (names, a granted tool's
  * input schema, or a read hint, in any order) once the record is 10 minutes
  * old, and any listing once the record is a day old, so a title or
  * description change waits for the daily refresh.
@@ -54,9 +54,8 @@ export type McpListingRecord = 'recorded' | 'unchanged' | 'skipped';
  * listing may make a granted tool one.
  */
 export async function recordMcpListing(observed: ObservedMcpListing): Promise<McpListingRecord> {
-  const account = (await observed.config.listConnectionAccounts(observed.workspaceId))
-    .find(({ id }) => id === observed.connectionAccountId);
-  if (!account || account.revision !== observed.revision || account.lifecycle !== 'ready') return 'skipped';
+  const { account } = observed;
+  if (account.lifecycle !== 'ready') return 'skipped';
   const { policy } = account;
   if (policy.kind !== 'mcp' || isMcpToolReviewRequired(policy) || policy.allowedTools.length === 0 ||
       !sameMcpServerUrl(policy.url, observed.url) || policy.transport !== observed.transport ||
@@ -67,13 +66,16 @@ export async function recordMcpListing(observed: ObservedMcpListing): Promise<Mc
     url: observed.url, grantedTools: policy.allowedTools,
   });
   if (mapped.tools.length === 0) return 'skipped';
+  if (!policy.toolsListed && !policy.allowedTools.every((name) => mapped.tools.some((tool) => tool.name === name))) {
+    return 'skipped';
+  }
   const tools = withStoredReadHints(mapped.tools, policy);
   const changed = listingChanged(policy, tools);
   const age = policy.toolsListed ? observed.now - policy.toolsListed.at : Infinity;
   const due = age >= LISTING_REFRESH_MS || (changed && age >= CHANGED_LISTING_FLOOR_MS);
   const recorded = due && await recordConnectionAccountListing(observed.config, account,
     withListing(policy, { tools, total: mapped.total }, observed.now));
-  logDrift(observed.connectionAccountId, policy, tools, mapped.total, recorded);
+  logDrift(account.id, policy, tools, mapped.total, recorded);
   return recorded ? 'recorded' : due ? 'skipped' : 'unchanged';
 }
 
