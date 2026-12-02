@@ -160,7 +160,7 @@ test('a spreadsheet a limited Agent creates joins its files, and the Agent can o
 
 test('a created file is read from an envelope, named by its title argument when the result names none', async () => {
   const config = await sheetsAgent({ googleFiles: [] });
-  const { providers } = composio({ response_data: { id: CREATED } });
+  const { providers } = composio({ response_data: { spreadsheet_id: CREATED } });
   await invoke(config, providers, 'sheets.spreadsheets.create', { title: 'Weekly plan' });
   const choice = readGoogleFileChoice((await config.getAgentConnectionBindingForAccount('a'))!);
   assert.deepEqual(choice.mode === 'only' && [...choice.files], [[CREATED, { name: 'Weekly plan', mimeType: SHEET, byAgent: true }]]);
@@ -176,13 +176,16 @@ test('an Agent without a limit stays without one after it creates a file', async
 
 test('a created file that cannot join leaves the tool result successful, with a note the Agent can relay', async (t) => {
   t.mock.method(console, 'warn', () => {});
-  const config = await sheetsAgent({ googleFiles: [googleFileEntry(BUDGET)] });
-  const { providers } = composio({ spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/unknown' });
-  const result = await invoke(config, providers, 'sheets.spreadsheets.create', { title: 'Weekly plan' });
-  assert.equal(result.data.fileAccess, CREATED_FILE_NOT_KEPT);
-  assert.equal(JSON.parse(result.serializedData).fileAccess, CREATED_FILE_NOT_KEPT);
-  const choice = readGoogleFileChoice((await config.getAgentConnectionBindingForAccount('a'))!);
-  assert.deepEqual(choice.mode === 'only' && [...choice.files.keys()], [BUDGET]);
+  for (const created of [{ spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/unknown' }, { id: CREATED }]) {
+    const config = await sheetsAgent({ googleFiles: [googleFileEntry(BUDGET)] });
+    const { providers } = composio(created);
+    const result = await invoke(config, providers, 'sheets.spreadsheets.create', { title: 'Weekly plan' });
+    assert.equal(result.data.fileAccess, CREATED_FILE_NOT_KEPT, JSON.stringify(created));
+    assert.equal(JSON.parse(result.serializedData).fileAccess, CREATED_FILE_NOT_KEPT);
+    const choice = readGoogleFileChoice((await config.getAgentConnectionBindingForAccount('a'))!);
+    assert.deepEqual(choice.mode === 'only' && [...choice.files.keys()], [BUDGET], JSON.stringify(created));
+    config.close();
+  }
 });
 
 test('a copy from a chosen template joins as the new file, never as the template again', async () => {

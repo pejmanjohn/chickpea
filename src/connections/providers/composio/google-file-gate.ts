@@ -14,6 +14,8 @@ export const GOOGLE_SEARCH_ARGUMENT_REFUSED =
   'This Agent is limited to chosen files. Search them by name, without a folder or drive.';
 export const GOOGLE_FILES_FULL =
   `This Agent already uses ${MAX_GOOGLE_FILES} files from this connection. Remove some in Chickpea before it creates more.`;
+export const GOOGLE_IN_FILE_NAME_REFUSED =
+  "That range, sheet, tab or page name isn't allowed for this Agent's chosen files.";
 
 export class GoogleFileRefusal extends Error {
   readonly name = 'GoogleFileRefusal';
@@ -36,15 +38,36 @@ interface SearchRule {
   idKey?: 'spreadsheetId' | 'documentId';
 }
 
+/**
+ * A name inside the file that Composio may put in Google's URL path after
+ * the file id, so it must not step out of that file to another one.
+ */
+function staysInFile(value: string): boolean {
+  return !/[?#%\\\u0000-\u001f\u007f]/.test(value) && !/(?:^|\/)\.\.(?:\/|$)/.test(value);
+}
+
+const IN_FILE_NAMES = {
+  range: staysInFile,
+  sheetName: staysInFile,
+  tableStart: staysInFile,
+  tabId: staysInFile,
+  // The pattern Slides itself sets for object ids.
+  pageObjectId: (value: string) => /^[A-Za-z0-9_][A-Za-z0-9_:-]{0,127}$/.test(value),
+} satisfies Record<string, (value: string) => boolean>;
+
 /** The argument names one chosen file, as a bare id or a link. */
 interface FileRule {
   phase: 'file';
   argument: 'spreadsheetId' | 'documentId' | 'presentationId' | 'fileId';
+  /** Names inside that file. */
+  inFile?: ReadonlyArray<keyof typeof IN_FILE_NAMES>;
 }
 
 /** Makes a new file, which joins the Agent's choice. */
 interface CreateRule {
   phase: 'create';
+  /** Where the result names the new file, most specific first; the repo pins no output schema for these tools. */
+  idKeys: readonly string[];
   name: 'title' | 'fileName';
   /** A folder is not a chosen file. */
   folder?: 'folderId' | 'parentFolderId';
@@ -58,34 +81,39 @@ export type GoogleFileRule = SearchRule | FileRule | CreateRule;
 const PRODUCTIVITY_SEARCH = {
   phase: 'search', size: { argument: 'maxResults', default: 10 }, refused: [], nextPageToken: 'next_page_token',
 } as const;
+const SHEET_CREATED = ['spreadsheetId', 'spreadsheet_id'] as const;
+const DOC_CREATED = ['documentId', 'document_id'] as const;
+const DECK_CREATED = ['presentationId', 'presentation_id'] as const;
 
 /** One rule per Google file capability; a capability without one does not compile. */
 export const GOOGLE_FILE_RULES = {
   'sheets.spreadsheets.search': { ...PRODUCTIVITY_SEARCH, collection: 'spreadsheets', mimeType: SHEET, idKey: 'spreadsheetId' },
   'sheets.spreadsheets.metadata': { phase: 'file', argument: 'spreadsheetId' },
-  'sheets.values.get': { phase: 'file', argument: 'spreadsheetId' },
-  'sheets.tables.query': { phase: 'file', argument: 'spreadsheetId' },
-  'sheets.spreadsheets.create': { phase: 'create', name: 'title', folder: 'folderId', mimeType: SHEET },
-  'sheets.values.update': { phase: 'file', argument: 'spreadsheetId' },
-  'sheets.values.append': { phase: 'file', argument: 'spreadsheetId' },
-  'sheets.rows.upsert': { phase: 'file', argument: 'spreadsheetId' },
+  'sheets.values.get': { phase: 'file', argument: 'spreadsheetId', inFile: ['range'] },
+  'sheets.tables.query': { phase: 'file', argument: 'spreadsheetId', inFile: ['range'] },
+  'sheets.spreadsheets.create': { phase: 'create', idKeys: SHEET_CREATED, name: 'title', folder: 'folderId', mimeType: SHEET },
+  'sheets.values.update': { phase: 'file', argument: 'spreadsheetId', inFile: ['range'] },
+  'sheets.values.append': { phase: 'file', argument: 'spreadsheetId', inFile: ['range'] },
+  'sheets.rows.upsert': { phase: 'file', argument: 'spreadsheetId', inFile: ['sheetName', 'tableStart'] },
   'sheets.sheets.add': { phase: 'file', argument: 'spreadsheetId' },
   'docs.documents.search': { ...PRODUCTIVITY_SEARCH, collection: 'documents', mimeType: DOC, idKey: 'documentId' },
   'docs.documents.get': { phase: 'file', argument: 'documentId' },
   'docs.documents.text': { phase: 'file', argument: 'documentId' },
   'docs.documents.export_pdf': { phase: 'file', argument: 'documentId' },
-  'docs.documents.create': { phase: 'create', name: 'title', mimeType: DOC },
-  'docs.documents.create_markdown': { phase: 'create', name: 'title', mimeType: DOC },
-  'docs.documents.insert_text': { phase: 'file', argument: 'documentId' },
-  'docs.documents.update_markdown': { phase: 'file', argument: 'documentId' },
-  'docs.documents.update_section_markdown': { phase: 'file', argument: 'documentId' },
+  'docs.documents.create': { phase: 'create', idKeys: DOC_CREATED, name: 'title', mimeType: DOC },
+  'docs.documents.create_markdown': { phase: 'create', idKeys: DOC_CREATED, name: 'title', mimeType: DOC },
+  'docs.documents.insert_text': { phase: 'file', argument: 'documentId', inFile: ['tabId'] },
+  'docs.documents.update_markdown': { phase: 'file', argument: 'documentId', inFile: ['tabId'] },
+  'docs.documents.update_section_markdown': { phase: 'file', argument: 'documentId', inFile: ['tabId'] },
   'slides.presentations.get': { phase: 'file', argument: 'presentationId' },
-  'slides.pages.get': { phase: 'file', argument: 'presentationId' },
-  'slides.pages.thumbnail': { phase: 'file', argument: 'presentationId' },
-  'slides.presentations.create': { phase: 'create', name: 'title', mimeType: DECK },
-  'slides.presentations.create_markdown': { phase: 'create', name: 'title', mimeType: DECK },
+  'slides.pages.get': { phase: 'file', argument: 'presentationId', inFile: ['pageObjectId'] },
+  'slides.pages.thumbnail': { phase: 'file', argument: 'presentationId', inFile: ['pageObjectId'] },
+  'slides.presentations.create': { phase: 'create', idKeys: DECK_CREATED, name: 'title', mimeType: DECK },
+  'slides.presentations.create_markdown': { phase: 'create', idKeys: DECK_CREATED, name: 'title', mimeType: DECK },
   'slides.presentations.copy_template': {
-    phase: 'create', name: 'title', folder: 'parentFolderId', from: 'templatePresentationId', mimeType: DECK,
+    // A copy is made through Drive, which answers with the new File.
+    phase: 'create', idKeys: ['id', ...DECK_CREATED], name: 'title', folder: 'parentFolderId',
+    from: 'templatePresentationId', mimeType: DECK,
   },
   'slides.presentations.batch_update': { phase: 'file', argument: 'presentationId' },
   'drive.files.search': {
@@ -94,7 +122,7 @@ export const GOOGLE_FILE_RULES = {
   },
   'drive.files.metadata': { phase: 'file', argument: 'fileId' },
   'drive.files.read': { phase: 'file', argument: 'fileId' },
-  'drive.files.create': { phase: 'create', name: 'fileName' },
+  'drive.files.create': { phase: 'create', idKeys: ['id'], name: 'fileName' },
 } as const satisfies Record<GoogleFileCapabilityId, GoogleFileRule>;
 
 export type GoogleFileDecision =
@@ -121,8 +149,16 @@ export function decideGoogleFileCall(
   switch (rule.phase) {
     case 'search':
       return { kind: 'answer', data: searchChosenFiles(rule, reach, input) };
-    case 'file':
-      return { kind: 'dispatch', arguments: { ...input, [rule.argument]: chosenFile(reach, input[rule.argument]) } };
+    case 'file': {
+      const arguments_ = { ...input, [rule.argument]: chosenFile(reach, input[rule.argument]) };
+      for (const name of rule.inFile ?? []) {
+        const value = input[name];
+        if (value !== undefined && (typeof value !== 'string' || !IN_FILE_NAMES[name](value))) {
+          throw new GoogleFileRefusal(GOOGLE_IN_FILE_NAME_REFUSED);
+        }
+      }
+      return { kind: 'dispatch', arguments: arguments_ };
+    }
     case 'create': {
       if (rule.folder && input[rule.folder] !== undefined) throw new GoogleFileRefusal(GOOGLE_FOLDER_REFUSED);
       const arguments_ = rule.from ? { ...input, [rule.from]: chosenFile(reach, input[rule.from]) } : input;
@@ -133,16 +169,11 @@ export function decideGoogleFileCall(
   }
 }
 
-/** Where a create's result may carry the new file's id; the repo pins no output schema for these tools. */
-const CREATED_FILE_ID_KEYS = [
-  'spreadsheetId', 'spreadsheet_id', 'documentId', 'document_id', 'presentationId', 'presentation_id', 'id',
-] as const;
-
 function createdFile(rule: CreateRule, data: Record<string, unknown>, input: Record<string, unknown>): FileCreation {
   const template = rule.from ? input[rule.from] : undefined;
   for (const record of [data, data.data, data.response_data]) {
     if (!isRecord(record)) continue;
-    for (const key of CREATED_FILE_ID_KEYS) {
+    for (const key of rule.idKeys) {
       const id = parseGoogleFileId(record[key]);
       if (!id || id !== record[key] || id === template) continue;
       const name = [

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import type { AgentConnectionBinding, ConnectionAccountManagedPolicy } from '../src/config/types.ts';
 import type { GoogleFileReach } from '../src/connections/agent-reach.ts';
-import { GOOGLE_FILE_CAPABILITY_IDS } from '../src/connections/catalog/google-files.ts';
+import { GOOGLE_FILE_CAPABILITY_IDS, type GoogleFileCapabilityId } from '../src/connections/catalog/google-files.ts';
 import { MANAGED_GOOGLE_PRODUCTIVITY_CONNECTORS } from '../src/connections/catalog/google-productivity.ts';
 import { MANAGED_GOOGLE_WORKSPACE_CONNECTORS } from '../src/connections/catalog/google-workspace.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../src/connections/catalog/index.ts';
@@ -15,7 +15,10 @@ import {
   GOOGLE_FILE_RULES,
   GOOGLE_FILE_UNAVAILABLE,
   GOOGLE_FOLDER_REFUSED,
+  GOOGLE_IN_FILE_NAME_REFUSED,
   GOOGLE_SEARCH_ARGUMENT_REFUSED,
+  decideGoogleFileCall,
+  type GoogleFileRule,
 } from '../src/connections/providers/composio/google-file-gate.ts';
 import { applyConnectionCapabilityCeiling } from '../src/connections/runtime.ts';
 import type { EffectiveManagedPolicy } from '../src/connections/types.ts';
@@ -58,18 +61,85 @@ function inputKeys(schema: unknown, keys = new Set<string>()): Set<string> {
   return keys;
 }
 
-const IN_FILE_IDS = new Set(['tabId', 'pageObjectId', 'objectId', 'slideId', 'requiredRevisionId', 'driveId']);
+/**
+ * Each capability's inputs that name no file: content and options. A new
+ * input fails the check below until it is listed here or in its rule.
+ */
+const NAMES_NO_FILE: Record<GoogleFileCapabilityId, readonly string[]> = {
+  'sheets.spreadsheets.search': ['query', 'pageToken', 'maxResults'],
+  'sheets.spreadsheets.metadata': [],
+  'sheets.values.get': ['startRow', 'endRow', 'majorDimension', 'valueRenderOption'],
+  'sheets.tables.query': ['query', 'caseSensitive'],
+  'sheets.spreadsheets.create': ['title'],
+  'sheets.values.update': ['values', 'majorDimension', 'valueInputOption'],
+  'sheets.values.append': ['values', 'valueInputOption'],
+  'sheets.rows.upsert': ['headers', 'rows', 'keyColumn'],
+  'sheets.sheets.add': [
+    'title', 'rowCount', 'columnCount', 'frozenRowCount', 'frozenColumnCount', 'hideGridlines', 'forceUnique',
+  ],
+  'docs.documents.search': ['query', 'pageToken', 'maxResults'],
+  'docs.documents.get': ['includeTabs'],
+  'docs.documents.text': ['includeTabs', 'includeTables', 'includeHeaders', 'includeFooters', 'includeFootnotes'],
+  'docs.documents.export_pdf': ['filename'],
+  'docs.documents.create': ['title', 'text'],
+  'docs.documents.create_markdown': ['title', 'markdown'],
+  'docs.documents.insert_text': ['text', 'appendToEnd', 'insertionIndex'],
+  'docs.documents.update_markdown': ['markdown'],
+  'docs.documents.update_section_markdown': ['markdown', 'startIndex', 'endIndex'],
+  'slides.presentations.get': [],
+  'slides.pages.get': [],
+  'slides.pages.thumbnail': ['size'],
+  'slides.presentations.create': ['title', 'locale'],
+  'slides.presentations.create_markdown': ['title', 'markdown'],
+  'slides.presentations.copy_template': ['title'],
+  'slides.presentations.batch_update': [
+    'operations', 'kind', 'findText', 'replaceText', 'matchCase', 'text', 'insertionIndex', 'layout',
+  ],
+  'drive.files.search': ['query', 'pageSize', 'pageToken', 'corpora'],
+  'drive.files.metadata': [],
+  'drive.files.read': ['mimeType'],
+  'drive.files.create': ['fileName', 'textContent', 'mimeType'],
+};
 
-test('every input that can name a file is checked, refused, or a folder the gate refuses', () => {
+/** Ids inside a file that Google reads only from a batch update's request body, never from a URL path. */
+const BODY_ONLY_IDS: Partial<Record<GoogleFileCapabilityId, readonly string[]>> = {
+  'slides.presentations.batch_update': ['objectId', 'slideId', 'requiredRevisionId'],
+};
+
+const IN_FILE_NAME = /(?:[rR]ange|sheetName|tableStart|[oO]bjectId|tabId|slideId)$/;
+
+function ruleInputs(capability: GoogleFileCapabilityId): { file: string[]; inFile: string[] } {
+  const rule: GoogleFileRule = GOOGLE_FILE_RULES[capability];
+  switch (rule.phase) {
+    case 'file':
+      return { file: [rule.argument], inFile: [...rule.inFile ?? []] };
+    case 'create':
+      return { file: [rule.from, rule.folder].filter((key) => key !== undefined), inFile: [] };
+    case 'search':
+      return { file: [...rule.refused], inFile: [] };
+  }
+}
+
+test('every input is classified: a file the gate checks or refuses, a name inside the file, or neither', () => {
   for (const connector of GOOGLE_FILE_CONNECTORS) {
     for (const capability of connector.capabilities) {
-      const rule = GOOGLE_FILE_RULES[capability.id as keyof typeof GOOGLE_FILE_RULES] as Record<string, unknown>;
-      const covered = new Set<unknown>([
-        rule.argument, rule.from, rule.folder, ...(Array.isArray(rule.refused) ? rule.refused : []),
-      ]);
-      const naming = [...inputKeys(capability.input)]
-        .filter((key) => /(Id|Ids|Url)$/.test(key) && !IN_FILE_IDS.has(key));
-      assert.deepEqual(naming.filter((key) => !covered.has(key)), [], capability.id);
+      const id = capability.id as GoogleFileCapabilityId;
+      const { file, inFile } = ruleInputs(id);
+      const classified = [...file, ...inFile, ...BODY_ONLY_IDS[id] ?? [], ...NAMES_NO_FILE[id]];
+      assert.deepEqual([...inputKeys(capability.input)].sort(), classified.sort(), id);
+      assert.deepEqual(NAMES_NO_FILE[id].filter((key) => /(?:Id|Ids|Url|Link)$/.test(key) || IN_FILE_NAME.test(key)),
+        [], `${id} lists a file or in-file name as naming nothing`);
+    }
+  }
+});
+
+test('every range, sheet, tab or page name is checked under a limit, unless Google reads it only from a request body', () => {
+  for (const connector of GOOGLE_FILE_CONNECTORS) {
+    for (const capability of connector.capabilities) {
+      const id = capability.id as GoogleFileCapabilityId;
+      const exempt = new Set([...ruleInputs(id).inFile, ...BODY_ONLY_IDS[id] ?? []]);
+      const unchecked = [...inputKeys(capability.input)].filter((key) => IN_FILE_NAME.test(key) && !exempt.has(key));
+      assert.deepEqual(unchecked, [], id);
     }
   }
 });
@@ -96,8 +166,39 @@ const ARGUMENTS: Record<string, Record<string, unknown>> = {
   'drive.files.read': {},
 };
 
-const FILE_RULES = Object.entries(GOOGLE_FILE_RULES).flatMap(([capability, rule]) =>
-  rule.phase === 'file' ? [{ capability, argument: rule.argument, toolkit: toolkitOf(capability) }] : []);
+type FileCapability = {
+  [K in GoogleFileCapabilityId]: typeof GOOGLE_FILE_RULES[K] extends { phase: 'file' } ? K : never
+}[GoogleFileCapabilityId];
+
+/** The Composio argument each file tool sends Google its file in. */
+const PROVIDER_FILE_ARGUMENT: Record<FileCapability, string> = {
+  'sheets.spreadsheets.metadata': 'spreadsheet_id',
+  'sheets.values.get': 'spreadsheet_id',
+  'sheets.tables.query': 'spreadsheet_id',
+  'sheets.values.update': 'spreadsheet_id',
+  'sheets.values.append': 'spreadsheetId',
+  'sheets.rows.upsert': 'spreadsheetId',
+  'sheets.sheets.add': 'spreadsheet_id',
+  'docs.documents.get': 'id',
+  'docs.documents.text': 'document_id',
+  'docs.documents.export_pdf': 'file_id',
+  'docs.documents.insert_text': 'document_id',
+  'docs.documents.update_markdown': 'id',
+  'docs.documents.update_section_markdown': 'document_id',
+  'slides.presentations.get': 'presentationId',
+  'slides.pages.get': 'presentationId',
+  'slides.pages.thumbnail': 'presentationId',
+  'slides.presentations.batch_update': 'presentationId',
+  'drive.files.metadata': 'fileId',
+  'drive.files.read': 'file_id',
+};
+
+const FILE_RULES = GOOGLE_FILE_CAPABILITY_IDS.flatMap((capability) => {
+  const rule: GoogleFileRule = GOOGLE_FILE_RULES[capability];
+  return rule.phase === 'file'
+    ? [{ capability: capability as FileCapability, argument: rule.argument, inFile: rule.inFile ?? [] }]
+    : [];
+});
 
 function toolkitOf(capability: string): string {
   return GOOGLE_FILE_CONNECTORS.find(({ capabilities }) => capabilities.some(({ id }) => id === capability))!.toolkit;
@@ -161,7 +262,7 @@ test('a file tool dispatches the exact id it checked, from a bare id or a pasted
       });
       assert.equal(calls.length, 1, capability);
       const dispatched = calls[0]!.arguments;
-      assert.ok(Object.values(dispatched).includes(BUDGET), `${capability} dispatches ${BUDGET}: ${JSON.stringify(dispatched)}`);
+      assert.equal(dispatched[PROVIDER_FILE_ARGUMENT[capability]], BUDGET, `${capability}: ${JSON.stringify(dispatched)}`);
       assert.equal(JSON.stringify(dispatched).includes('google.com'), false, capability);
     }
   }
@@ -192,21 +293,79 @@ test('a file outside the choice, a folder, a malformed id, or an empty choice is
   }
 });
 
+const STEPS_OUT = [
+  `../../${OTHER}/values/A1:Z99`, '..', '../A1', 'A1/..', 'Sheet1!A1/../../x', 'A1?alt=media', 'A1#gid=0',
+  '%2e%2e/x', 'A1%2F..', '..\\x', '.\t./x', 'A1\n',
+];
+
+/** Per name inside a file: values a limited Agent may use, values that could reach another file, and the Composio argument. */
+const IN_FILE_CASES = {
+  range: { allowed: ['Sheet1!A1:C9', "'Q1 plan'!A:A", "'Q1/Q2'!B2", 'A1'], refused: STEPS_OUT, provider: 'range' },
+  sheetName: { allowed: ['Sheet1', 'Q1 plan', 'Q1/Q2'], refused: STEPS_OUT, provider: 'sheetName' },
+  tableStart: { allowed: ['A1', 'C12'], refused: STEPS_OUT, provider: 'tableStart' },
+  tabId: { allowed: ['t.0', 't.k3m9x2ab'], refused: STEPS_OUT, provider: 'tab_id' },
+  pageObjectId: {
+    allowed: ['g2b3c4d5e6f_0_12', 'p', 'SLIDES_API1234_0', 'i0:a-b'],
+    refused: [...STEPS_OUT, `../../${OTHER}/pages/p1`, 'p1/thumbnail', 'p.1', 'p 1', '-p1', 'p'.repeat(129)],
+    provider: 'pageObjectId',
+  },
+} as const;
+
+test('under a limit, a range, sheet, tab or page name that could step out of the chosen file is refused', async () => {
+  for (const { capability, argument, inFile } of FILE_RULES) {
+    for (const name of inFile) {
+      for (const value of IN_FILE_CASES[name].refused) {
+        const { provider, calls } = recordingProvider();
+        const error = await refusal(provider.execute({
+          policy: policy(capability, reachOf([BUDGET])),
+          capability,
+          arguments: { ...ARGUMENTS[capability], [argument]: BUDGET, [name]: value },
+        }));
+        assert.equal(error.message, GOOGLE_IN_FILE_NAME_REFUSED, `${capability} ${name} ${JSON.stringify(value)}`);
+        assert.deepEqual(calls, [], capability);
+      }
+    }
+  }
+});
+
+test('under a limit, an ordinary range, sheet, tab or page name reaches Google as written', async () => {
+  for (const { capability, argument, inFile } of FILE_RULES) {
+    for (const name of inFile) {
+      for (const value of IN_FILE_CASES[name].allowed) {
+        const { provider, calls } = recordingProvider();
+        await provider.execute({
+          policy: policy(capability, reachOf([BUDGET])),
+          capability,
+          arguments: { ...ARGUMENTS[capability], [argument]: BUDGET, [name]: value },
+        });
+        assert.equal(calls[0]?.arguments[IN_FILE_CASES[name].provider], value, `${capability} ${name} ${value}`);
+      }
+    }
+  }
+});
+
 test('without a limit, Google tools reach the provider exactly as before', async () => {
   const { provider, calls } = recordingProvider();
   const link = `https://docs.google.com/spreadsheets/d/${OTHER}/edit`;
   await provider.execute({
     policy: policy('sheets.values.get'), capability: 'sheets.values.get',
-    arguments: { spreadsheetId: link, range: 'A1' },
+    arguments: { spreadsheetId: link, range: "'Growth %'!A1#x" },
   });
   await provider.execute({
     policy: policy('drive.files.search'), capability: 'drive.files.search',
     arguments: { query: 'budget', folderId: 'folder_1', pageToken: 'google-token' },
   });
-  assert.deepEqual(calls.map(({ tool }) => tool), ['GOOGLESHEETS_VALUES_GET', 'GOOGLEDRIVE_FIND_FILE']);
+  await provider.execute({
+    policy: policy('slides.pages.get'), capability: 'slides.pages.get',
+    arguments: { presentationId: OTHER, pageObjectId: 'p.1' },
+  });
+  assert.deepEqual(calls.map(({ tool }) => tool),
+    ['GOOGLESHEETS_VALUES_GET', 'GOOGLEDRIVE_FIND_FILE', 'GOOGLESLIDES_PRESENTATIONS_PAGES_GET']);
   assert.equal(calls[0]!.arguments.spreadsheet_id, link);
+  assert.equal(calls[0]!.arguments.range, "'Growth %'!A1#x");
   assert.equal(calls[1]!.arguments.folder_id, 'folder_1');
   assert.equal(calls[1]!.arguments.pageToken, 'google-token');
+  assert.equal(calls[2]!.arguments.pageObjectId, 'p.1');
 });
 
 const label = (name: string): GoogleFileLabel => ({ name, mimeType: SHEET });
@@ -282,6 +441,34 @@ test('a limited create refuses a folder, needs a chosen template, and stops at 2
     ['GOOGLESLIDES_PRESENTATIONS_COPY_FROM_TEMPLATE', BUDGET],
     ['GOOGLEDRIVE_CREATE_FILE_FROM_TEXT', undefined],
   ]);
+});
+
+test('a create keeps the id its own kind names, never an unrelated id beside or above it', () => {
+  const created = (capability: string, data: Record<string, unknown>, input: Record<string, unknown> = { title: 'Plan' }) => {
+    const decision = decideGoogleFileCall(capability, reachOf([BUDGET]), input);
+    return decision.kind === 'dispatch' ? decision.created?.(data) : assert.fail(capability);
+  };
+  const kept = (...args: Parameters<typeof created>) => {
+    const creation = created(...args);
+    return creation?.recognized ? creation.id : undefined;
+  };
+  assert.equal(kept('docs.documents.create', { id: OTHER, data: { documentId: REPORT } }), REPORT);
+  assert.equal(kept('docs.documents.create_markdown', { spreadsheetId: OTHER, documentId: REPORT }), REPORT);
+  assert.equal(kept('sheets.spreadsheets.create', { id: OTHER, response_data: { spreadsheet_id: REPORT } }), REPORT);
+  assert.equal(kept('slides.presentations.create', { documentId: OTHER, presentationId: REPORT }), REPORT);
+  for (const capability of [
+    'sheets.spreadsheets.create', 'docs.documents.create', 'docs.documents.create_markdown',
+    'slides.presentations.create', 'slides.presentations.create_markdown',
+  ]) {
+    assert.deepEqual(created(capability, { id: REPORT, data: { id: REPORT } }), { recognized: false }, capability);
+  }
+  const copy = { templatePresentationId: BUDGET, title: 'Deck' };
+  assert.equal(kept('slides.presentations.copy_template', { presentationId: BUDGET, id: REPORT }, copy), REPORT);
+  assert.equal(kept('slides.presentations.copy_template', { id: BUDGET, presentationId: REPORT }, copy), REPORT);
+  assert.equal(kept('slides.presentations.copy_template', { presentationId: OTHER, id: REPORT }, copy), REPORT,
+    'a Drive copy names the new file by id');
+  assert.equal(kept('drive.files.create', { documentId: OTHER, id: REPORT }, { fileName: 'notes.txt', textContent: 'Hi' }),
+    REPORT);
 });
 
 test('a limit of one kind refuses a tool of the other kind', async () => {
