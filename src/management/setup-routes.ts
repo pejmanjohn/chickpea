@@ -4461,15 +4461,18 @@ async function completeAuthorizationCodeCallback(
     let failure: SetupFailureCode = safeFailureCode(error);
     let text: string | undefined = error instanceof SetupCheckFailedError ? error.message : undefined;
     if (error instanceof custom.CustomSignInReturnError) {
-      // The attempt was superseded by an edit: only a new link can finish (staleLinkPage below).
-      failure = error.code === 'oauth_issuer_mismatch' ? 'oauth_issuer_mismatch' : 'target_changed';
+      // A superseded attempt needs a new link only when the connection now sends its token somewhere the link didn't
+      // show; after any other edit, such as a rename, the same link signs in again.
+      failure = error.code === 'oauth_issuer_mismatch' ? 'oauth_issuer_mismatch'
+        : await setupTargetChanged(setup, dependencies) ? 'target_changed' : 'oauth_attempt_superseded';
       text = SIGN_IN_FAILURE_TEXT[failure];
     } else if (error instanceof custom.CustomApiTokenError) {
       if (error.failure === 'client_rejected') {
         // The app keeps its client ID, so the page asks only for the secret. A bare 401, such as a gateway's, keeps the
         // secret too, as a turn does.
         if (custom.secretRefused(error)) {
-          await custom.forgetCustomApiOAuthClientSecret(dependencies.settings, live.accountId).catch(() => undefined);
+          await custom.forgetCustomApiOAuthClientSecret(dependencies.settings, live.accountId, live.pending.clientBinding)
+            .catch(() => undefined);
         }
         failure = 'oauth_client_rejected';
         text = SIGN_IN_FAILURE_TEXT.oauth_client_rejected;
@@ -4630,6 +4633,7 @@ function storedFailureText(setup: ManagementSetupRecord, kept: boolean, pending:
 const SIGN_IN_FAILURE_TEXT: Readonly<Record<string, string>> = {
   oauth_client_rejected: 'The service rejected the OAuth app\'s client ID or secret. Check both where you registered the app, then try again.',
   oauth_issuer_mismatch: 'The sign-in answer didn\'t come from the service the sign-in started at, so Chickpea didn\'t use it. Try again.',
+  oauth_attempt_superseded: 'The connection changed while you signed in, so Chickpea didn\'t use that sign-in. Sign in again.',
 };
 
 /** Whether a key page's connection holds a key this page saved that isn't working yet, read now. */

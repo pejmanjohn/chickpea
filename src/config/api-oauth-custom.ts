@@ -281,6 +281,8 @@ const OAUTH_USER_AGENT = `Chickpea/${applicationIdentity.version}`;
 const OAUTH_ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 /** Error codes that say the app's client ID or secret is wrong: RFC 6749's, and GitHub's, which it answers with 200. */
 const CLIENT_REFUSED_ERRORS: ReadonlySet<string> = new Set(['invalid_client', 'incorrect_client_credentials']);
+/** Error codes that refuse a refresh token: RFC 6749's, and GitHub's. */
+const REFRESH_REFUSED_ERRORS: ReadonlySet<string> = new Set(['invalid_grant', 'bad_refresh_token']);
 
 /** Whether a refusal of the app said its secret is wrong, which is what forgets the secret; a bare 401 doesn't. */
 export function secretRefused(error: CustomApiTokenError): boolean {
@@ -945,7 +947,7 @@ async function refreshAndStore<Account extends CustomSignInAccount>(
     }, params, dependencies.fetchFn);
   } catch (error) {
     if (!(error instanceof CustomApiTokenError)) throw error;
-    if (error.failure === 'request_refused' && error.evidence.error === 'invalid_grant') {
+    if (error.failure === 'request_refused' && error.evidence.error !== undefined && REFRESH_REFUSED_ERRORS.has(error.evidence.error)) {
       const expired = new CustomApiTokenError('sign_in_expired', error.evidence);
       if (!input.onRenewalRefused) throw expired;
       const deleted = await dependencies.settings.applySettingsPatch({
@@ -1389,12 +1391,17 @@ export async function cancelCustomApiOAuthAuthorization(
 /**
  * After the token endpoint refused the app's secret at a sign-in's return
  * (`invalid_client`): the app keeps its client ID and server, so the page asks
- * only for the secret. A record replaced meanwhile stays.
+ * only for the secret. Only the app record the exchange used, by its binding:
+ * one a newer Continue wrote meanwhile stays, with its secret.
  */
-export async function forgetCustomApiOAuthClientSecret(settings: SettingsStore, accountId: string): Promise<void> {
+export async function forgetCustomApiOAuthClientSecret(
+  settings: SettingsStore,
+  accountId: string,
+  clientBinding: string,
+): Promise<void> {
   const key = customOAuthKeys(accountId).client;
   const raw = await settings.getSetting(key);
-  const client = raw === undefined ? undefined : parseCustomApiOAuthClient(raw);
+  const client = raw === undefined || oauthClientBinding(raw) !== clientBinding ? undefined : parseCustomApiOAuthClient(raw);
   if (!client || client.clientInformation.client_secret === undefined) return;
   await settings.applySettingsPatch({
     expected: { key, value: raw! },

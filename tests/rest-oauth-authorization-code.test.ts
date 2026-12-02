@@ -54,6 +54,8 @@ interface ServerOptions {
   refusesWith200?: boolean;
   /** The issuer's metadata says its token endpoint takes the secret only in the form body, and it answers Basic with invalid_request. */
   postOnly?: boolean;
+  /** Refuses a refresh token as GitHub does: 200 with bad_refresh_token. */
+  refreshRefusedWith200?: boolean;
 }
 
 /**
@@ -63,7 +65,10 @@ interface ServerOptions {
  * request is in flight.
  */
 function authServer(options: ServerOptions = {}) {
-  const { refresh = true, expiresIn = 3_600, publicClient = false, rotatesRefreshToken = true, refusesWith200 = false, postOnly = false } = options;
+  const {
+    refresh = true, expiresIn = 3_600, publicClient = false, rotatesRefreshToken = true, refusesWith200 = false, postOnly = false,
+    refreshRefusedWith200 = false,
+  } = options;
   const sent: Array<{ url: string; authorization: string | null; body: URLSearchParams }> = [];
   const control = {
     refreshRefused: false,
@@ -89,6 +94,7 @@ function authServer(options: ServerOptions = {}) {
     }
     const body = new URLSearchParams(await request.text());
     sent.push({ url: request.url, authorization: request.headers.get('authorization'), body });
+    if (body.get('grant_type') === 'authorization_code') await control.duringExchange?.();
     if (control.bare401) return new Response(null, { status: 401 });
     if (postOnly && request.headers.has('authorization')) return Response.json({ error: 'invalid_request' }, { status: 400 });
     const basic = request.headers.get('authorization')?.replace(/^Basic /, '');
@@ -100,14 +106,15 @@ function authServer(options: ServerOptions = {}) {
     }
     const grant = body.get('grant_type');
     if (grant === 'authorization_code') {
-      await control.duringExchange?.();
       if (body.get('code') !== CODE || !body.get('code_verifier') || body.get('redirect_uri') !== CALLBACK) {
         return Response.json({ error: 'invalid_grant' }, { status: 400 });
       }
     } else if (grant === 'refresh_token') {
       await control.duringRefresh?.();
       if (control.refreshRefused || !body.get('refresh_token')?.startsWith('synthetic-ledger-refresh-')) {
-        return Response.json({ error: 'invalid_grant' }, { status: 400 });
+        return refreshRefusedWith200
+          ? Response.json({ error: 'bad_refresh_token', error_description: 'The refresh token passed is incorrect or expired.' })
+          : Response.json({ error: 'invalid_grant' }, { status: 400 });
       }
     } else {
       return Response.json({ error: 'unsupported_grant_type' }, { status: 400 });
@@ -596,6 +603,8 @@ test('a sign-in whose connection was renamed while the person signed in exchange
   assert.notEqual(renamed.status, 'failed', JSON.stringify(renamed));
   const refused = await setup.returnTo(callback);
   assert.equal(refused.response.status, 422);
+  // The link is pinned to its target as every setup link is, so the edit ends it.
+  assert.match(await refused.response.clone().text(), /This setup link is out of date/);
   assert.deepEqual(server.grants(), [], 'no code was exchanged');
   const account = (await f.config.listConnectionAccounts(workspaceId)).find(({ label }) => label === 'Ledger Books');
   const [, , tokensKey] = apiOAuthSettingKeys(connectionAccountOAuthRef(account!.id));
@@ -694,6 +703,7 @@ test('an edit that lands while the code is exchanged stores no token', async (t)
   };
   const refused = await setup.returnTo(callback);
   assert.equal(refused.response.status, 422);
+  assert.match(await refused.response.clone().text(), /This setup link is out of date/);
   assert.deepEqual(server.grants(), ['authorization_code'], 'the exchange ran while the edit landed');
   const account = (await f.config.listConnectionAccounts(workspaceId)).find(({ label }) => label === 'Ledger Books')!;
   assert.equal(account.lifecycle, 'pending');
@@ -770,4 +780,33 @@ test('issuer metadata that moved since the page loaded shows the page again with
   assert.equal(errorLine(html), 'Where Ledger signs in, or where its secret goes, changed since this page loaded. Check them below, then continue.');
   assert.match(html, /<dt>Client secret goes to<\/dt><dd>tokens\.ledger-elsewhere\.example\.net\/token<\/dd>/);
   assert.equal((await stored()).pending, undefined, 'no sign-in started');
+});
+
+test('a refresh token refused with 200, as GitHub does, turns the connection off instead of asking again on every request', async (t) => {
+  const server = authServer({ refreshRefusedWith200: true });
+  const { account, stored, connectedLedger, turnToken, expireToken } = await harness(t, 'github-refresh', server);
+  await connectedLedger();
+  await expireToken();
+  server.control.refreshRefused = true;
+  const token = await turnToken();
+  await assert.rejects(token.current(), (error: Error & { failure?: string }) => error.failure === 'sign_in_expired');
+  const off = await account();
+  assert.equal(off.policy.kind === 'api' && off.policy.attention?.code, 'sign_in_expired');
+  assert.equal((await stored()).tokens, undefined);
+  await assert.rejects(token.current(), (error: Error & { failure?: string }) => error.failure === 'not_usable');
+  assert.deepEqual(server.grants(), ['authorization_code', 'refresh_token'], 'the token endpoint is asked once, not on every request');
+});
+
+test('a refused secret at one tab\'s return never forgets the secret a newer Continue in another tab saved', async (t) => {
+  const { server, stored, connectLedger } = await harness(t, 'two-tabs');
+  const { setup } = await connectLedger();
+  const first = await setup.signIn({ clientId: CLIENT_ID, clientSecret: 'synthetic-wrong-secret' });
+  server.control.duringExchange = async () => {
+    server.control.duringExchange = undefined;
+    await setup.signIn({ clientId: CLIENT_ID, clientSecret: SECRET });
+  };
+  const refused = await setup.returnTo(first.callback);
+  assert.equal(refused.response.status, 422);
+  assert.equal((await stored()).client?.clientInformation.client_secret, SECRET, 'the newer app record keeps its secret');
+  assert.ok((await stored()).pending, 'and its sign-in can still finish');
 });
