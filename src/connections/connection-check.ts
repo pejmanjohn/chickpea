@@ -7,7 +7,7 @@ import type { ApiConnectionCheckRequest, ConnectionAccountApiPolicy, McpConnecti
 import { bytesToBase64 } from '../security/base64url.ts';
 import type { ConnectionReason, McpReasonContext } from './connection-reason.ts';
 import { apiScopesOf, basicHeaderSecrets, sendableByThisBuild, type TypedKey } from './key-sending.ts';
-import { connectionFetchFailureReason, redactConnectionText, secretForms } from './response.ts';
+import { connectionFetchFailureReason, MIN_REDACTED_SECRET_LENGTH, redactConnectionText, secretForms } from './response.ts';
 
 export type ConnectionCheckFailure =
   | 'key_rejected'
@@ -148,7 +148,9 @@ export function checkConnection(
  * Check a key that would replace a working one. A 2xx counts only when the
  * same read refuses a key that cannot work: an address that answers any key
  * shows nothing about the new one, and would let a wrong key replace the
- * working key. That takes one more request, with a random key.
+ * working key. That takes one more request, with a random key; for key parts,
+ * one per part with only that part random, since an address that doesn't read
+ * a part shows nothing about it.
  */
 export async function checkReplacementKey(
   target: ApiCheckTarget,
@@ -156,9 +158,18 @@ export async function checkReplacementKey(
 ): Promise<CheckedApiConnection> {
   const check = await checkConnection(target, options);
   if (check.kind !== 'ok') return check;
-  const unusable = typeof target.credential === 'string' ? unusableKey() : target.credential.map(unusableKey);
-  const probe = await checkConnection({ ...target, credential: unusable }, options);
-  if (probe.kind !== 'ok') return check;
+  const typed = target.credential;
+  const probes = typeof typed === 'string'
+    ? [unusableKey()]
+    : typed.map((_, index) => typed.map((value, at) => at === index ? unusableKey() : value));
+  let answered = false;
+  for (const credential of probes) {
+    if ((await checkConnection({ ...target, credential }, options)).kind === 'ok') {
+      answered = true;
+      break;
+    }
+  }
+  if (!answered) return check;
   return {
     kind: 'inconclusive',
     url: check.url,
@@ -250,7 +261,9 @@ export function keyInPath(path: string, key: TypedKey): boolean {
   } catch {
     // A malformed escape leaves the raw path to check.
   }
-  return [key].flat().filter((value) => value !== '').some((value) =>
+  // A key part too short to tell from ordinary text, such as a short app ID, isn't looked for.
+  const values = typeof key === 'string' ? [key] : key.filter((value) => value.length >= MIN_REDACTED_SECRET_LENGTH);
+  return values.filter((value) => value !== '').some((value) =>
     [value, connectionHeaderCredential(value, 'basic_username')].some((form) => path.includes(form) || decoded.includes(form)));
 }
 

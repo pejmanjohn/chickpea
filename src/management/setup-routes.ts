@@ -191,6 +191,7 @@ import {
   type KeyPolicy,
   type TypedKey,
 } from '../connections/key-sending.ts';
+import { keyPartsLayout } from '../connections/key-parts.ts';
 import { projectEffectiveMcpConnections } from '../connections/runtime.ts';
 import {
   ConnectionAccountService,
@@ -3612,7 +3613,7 @@ async function renderSetupSummary(
     : input.destination?.basic
       ? basicSetupFields(input.destination.basic)
       : input.destination?.kind === 'api' && input.destination.parts
-        ? keyPartSetupFields(input.destination.parts)
+        ? keyPartSetupFields(input.destination.parts, input.destination.layout ?? '')
       // A key that goes in the query is a key, whatever header its legacy fields name.
       : (setup.target.formFields ?? []).map((field) => setupField(field, input.destination?.queryParam === undefined ? undefined : 'Key')).join('');
   const heading = replacesKey(setup)
@@ -4092,7 +4093,15 @@ const KEY_SAVED_NOT_IN_USE = 'Chickpea saved this key, but it isn\'t in use yet.
  * these fields in place of one key.
  */
 type SetupDestination =
-  | { kind: 'api'; connection: ApiConnectionScope; basic?: readonly KeyField[]; queryParam?: string; parts?: readonly KeyPartField[] }
+  | {
+    kind: 'api';
+    connection: ApiConnectionScope;
+    basic?: readonly KeyField[];
+    queryParam?: string;
+    parts?: readonly KeyPartField[];
+    /** The parts' layout (keyPartsLayout), which the form posts back so a submit after they change is refused. */
+    layout?: string;
+  }
   | { kind: 'mcp'; origin: string; basic?: readonly KeyField[]; queryParam?: string };
 
 /** One of the values a connection that sends key parts asks for, and where it goes. */
@@ -4131,11 +4140,12 @@ function queryParamRow(destination: SetupDestination): string {
 }
 
 /** The values a connection that sends key parts asks for, as keyFieldsOf names them, each with where it goes. */
-function keyPartFields(policy: KeyPolicy): { parts?: readonly KeyPartField[] } {
+function keyPartFields(policy: KeyPolicy): { parts?: readonly KeyPartField[]; layout?: string } {
   const parts = keyPartsOf(policy);
   if (!parts) return {};
   const fields = keyFieldsOf(policy);
   return {
+    layout: keyPartsLayout(policy)!,
     parts: parts.map((part, index) => ({
       ...fields[index]!,
       sentAs: isHeaderPart(part) ? `the ${part.header} header` : `the ${part.query} query parameter`,
@@ -4144,10 +4154,10 @@ function keyPartFields(policy: KeyPolicy): { parts?: readonly KeyPartField[] } {
 }
 
 /** One input per key part, labelled as the connection names it; each is sent only where its row says. */
-function keyPartSetupFields(parts: readonly KeyPartField[]): string {
+function keyPartSetupFields(parts: readonly KeyPartField[], layout: string): string {
   const inputs = parts.map(({ id, label }) =>
     `<label>${escapeHtml(label)}<input type="password" name="${escapeHtml(id)}" required autocomplete="off"></label>`);
-  return `${inputs.join('')}<p>This service needs each of these values. Chickpea sends each one only as its row above says.</p>`;
+  return `<input type="hidden" name="layout" value="${escapeHtml(layout)}">${inputs.join('')}<p>This service needs each of these values. Chickpea sends each one only as its row above says.</p>`;
 }
 
 function keyPartRows(destination: SetupDestination): string {
@@ -4299,7 +4309,13 @@ function withinBodyLimit(c: Context): boolean {
  * part's field in part order.
  */
 function setupCredential(policy: KeyPolicy, fields: Record<string, string>, field: string): TypedKey {
-  if (keyPartsOf(policy)) return keyFieldsOf(policy).map(({ id }) => requiredField(fields, id, 16_384));
+  if (keyPartsOf(policy)) {
+    // The form fills part N with its field N: one drawn for parts that have since changed would send a value elsewhere.
+    if (fields.layout !== keyPartsLayout(policy)) {
+      throw new SetupFieldsError('This connection changed after this page opened. Enter each value again where the page now says it goes.');
+    }
+    return keyFieldsOf(policy).map(({ id }) => requiredField(fields, id, 16_384));
+  }
   if (keySendingOf(policy).kind !== 'basic') return requiredField(fields, field, 16_384);
   const basic = { username: fields.username?.trim() ?? '', password: fields.password?.trim() ?? '' };
   const problem = basicFieldsProblem(basic);

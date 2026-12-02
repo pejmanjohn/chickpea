@@ -20,6 +20,8 @@ export interface ResolvedApiConnection {
   query?: readonly KeyQueryParam[];
   /** Key parts' headers with their values: only a connection fetch sends them, never the shell. */
   keyHeaders?: Readonly<Record<string, string>>;
+  /** The key as typed, never sent itself: redaction removes it whatever prefix it went after. */
+  keyValues?: readonly string[];
   allowedMethods: string[];
   /** Optional credential-free routing guard for scopes that share a URL path. */
   matchesRequest?: (url: string) => boolean;
@@ -352,7 +354,7 @@ function buildConnectorScopeSpecs(connectors: ResolvedApiConnection[]): Connecto
         methods: connector.allowedMethods,
         ...(connector.query?.length ? { query: connector.query } : {}),
         ...(hasKeyHeaders(connector)
-          ? { headerKeyValues: Object.values(connector.keyHeaders!).flatMap((value) => [value, value.replace(/^\S+\s+/, '')]) }
+          ? { headerKeyValues: [...Object.values(connector.keyHeaders!), ...connector.keyValues ?? []] }
           : {}),
         ...(connector.matchesRequest ? { matchesRequest: connector.matchesRequest } : {}),
         ...(connector.authorize ? { authorize: connector.authorize } : {}),

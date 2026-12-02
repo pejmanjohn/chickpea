@@ -102,9 +102,10 @@ export function buildConnectionAccess(
 function connectionSecrets(connectors: readonly ResolvedApiConnection[]): string[] {
   const headerSecrets = (name: string, value: string) =>
     [value, ...secretForms(value.replace(/^\S+\s+/, '')), ...basicHeaderSecrets(name, value)];
-  return unique(connectors.flatMap(({ headerName, headerValue, query, keyHeaders }) => [
+  return unique(connectors.flatMap(({ headerName, headerValue, query, keyHeaders, keyValues }) => [
     ...(headerValue ? headerSecrets(headerName, headerValue) : []),
     ...Object.entries(keyHeaders ?? {}).flatMap(([name, value]) => [...headerSecrets(name, value), ...secretForms(value)]),
+    ...(keyValues ?? []).flatMap(secretForms),
     ...(query ?? []).flatMap(({ value }) => secretForms(value)),
   ]));
 }

@@ -28,8 +28,8 @@ import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import type { ConnectionAccount, ConnectionAccountApiPolicy, KeySending } from '../src/config/types.ts';
 import { buildConnectionAccess } from '../src/connections/access.ts';
 import { checkConnection, checkReplacementKey } from '../src/connections/connection-check.ts';
-import { apiKeyPlacement, keySlotValues } from '../src/connections/key-parts.ts';
-import { sendableByThisBuild } from '../src/connections/key-sending.ts';
+import { apiKeyPlacement, keyPartsLayout, keySlotValues } from '../src/connections/key-parts.ts';
+import { keyPartsOf, sendableByThisBuild } from '../src/connections/key-sending.ts';
 import { resolveConnectionAccountMcpSecrets } from '../src/config/profile-mcp.ts';
 import { ConnectionKeyShapeUnsupportedError } from '../src/connections/errors.ts';
 import { createConnectionRequestTool } from '../src/connections/request-tool.ts';
@@ -38,12 +38,16 @@ import type { ManagementApiConnection } from '../src/management/agent-connection
 import { FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
 import type { WorkspaceManagementToolResult } from '../src/management/tool-adapter.ts';
 import type { ManagementApplyResult } from '../src/management/types.ts';
+import { saveSlackFormKey } from '../src/management/slack-key-save.ts';
+import { encodeKeyFormMetadata, parseKeyFormMetadata } from '../src/slack/ui/key-card.ts';
+import { withEnv } from './helpers/env.ts';
 import {
   AGENT_ID,
   CHICKPEA_ORIGIN,
   createDoorFixture,
   TARGET_HOST,
   TARGET_ORIGIN,
+  useSetupLink,
   withTargetNetwork,
   type DoorFixture,
 } from '../qa/connection-gauntlet/harness.ts';
@@ -147,10 +151,11 @@ test('a key fills its slots only part for part, and is placed where each part sa
   assert.deepEqual(apiKeyPlacement(policy, VALUES), {
     keyHeaders: { 'X-App-Id': APP_ID, 'X-App-Secret': `Token ${SECRET}` },
     query: [{ name: 'sig', value: SIGNATURE }],
+    keyValues: [...VALUES],
   });
   const { keySending: _parts, ...unparted } = metricsPolicy();
   const legacy = { ...unparted, headerName: 'Authorization', headerValuePrefix: 'Bearer ' };
-  assert.deepEqual(apiKeyPlacement(legacy, SECRET), { headerValue: `Bearer ${SECRET}` });
+  assert.deepEqual(apiKeyPlacement(legacy, SECRET), { headerValue: `Bearer ${SECRET}`, keyValues: [SECRET] });
   assert.equal(apiKeyPlacement(legacy, [APP_ID, SECRET]), undefined, 'one header takes one key');
   const server = {
     id: 'mcp_one', displayName: 'One', url: 'https://mcp.example.com/', transport: 'streamable-http' as const, authMode: 'bearer' as const,
@@ -283,25 +288,60 @@ test('a check given a value for fewer parts than the connection sends sends noth
   });
 });
 
-// Defect caught: a replacement probe that keeps a real part beside a random one, so a service that checks only the
-// part kept answers 2xx and a wrong key replaces the working one.
-test('a replacement check probes with every part one no service issued', async () => {
-  await withStubbedNetwork((url, headers) => {
-    const real = headers.get('x-app-id') === APP_ID || headers.get('x-app-secret') === `Token ${SECRET}` ||
-      url.searchParams.get('sig') === SIGNATURE;
-    return real ? Response.json({ ok: true }) : Response.json({ error: 'unauthorized' }, { status: 401 });
-  }, async (sent) => {
+// Defect caught (security review S2): a probe that randomizes every part at once, so an address that reads only one
+// part answers 2xx for a right app ID and a wrong secret, and the wrong pair replaces the working one.
+test('a replacement check probes each part alone, so an address that reads only one part shows nothing about the rest', async () => {
+  const replacement = [APP_ID, 'sk+Wrong/Secret=000000==', SIGNATURE];
+  await withStubbedNetwork((_url, headers) => headers.get('x-app-id') === APP_ID
+    ? Response.json({ ok: true })
+    : Response.json({ error: 'unauthorized' }, { status: 401 }), async () => {
+    const check = await checkReplacementKey(
+      { kind: 'api', connection: metricsPolicy(), credential: replacement, path: '/v1/me' },
+      { cloudflare: true, timeoutMs: 5_000 },
+    );
+    assert.equal(check.kind, 'inconclusive', 'the address answered without reading the secret');
+    assertNoPart(check, 'the check', replacement);
+  });
+  await withStubbedNetwork((url, headers) => headers.get('x-app-id') === APP_ID &&
+      headers.get('x-app-secret') === `Token ${SECRET}` && url.searchParams.get('sig') === SIGNATURE
+    ? Response.json({ ok: true })
+    : Response.json({ error: 'unauthorized' }, { status: 401 }), async (sent) => {
     const check = await checkReplacementKey(
       { kind: 'api', connection: metricsPolicy(), credential: VALUES, path: '/v1/me' },
       { cloudflare: true, timeoutMs: 5_000 },
     );
-    assert.equal(check.kind, 'ok', 'only the real key answered 2xx');
-    assert.equal(sent.length, 2);
-    const probe = sent[1]!;
-    assert.notEqual(probe.headers.get('x-app-id'), APP_ID);
-    assert.notEqual(probe.headers.get('x-app-secret'), `Token ${SECRET}`);
-    assert.notEqual(new URL(probe.url).searchParams.get('sig'), SIGNATURE);
+    assert.equal(check.kind, 'ok', 'an address that reads every part refuses each probe');
+    assert.equal(sent.length, 1 + VALUES.length, 'one probe per part');
+    sent.slice(1).forEach((probe, index) => {
+      const real = [probe.headers.get('x-app-id') === APP_ID, probe.headers.get('x-app-secret') === `Token ${SECRET}`,
+        new URL(probe.url).searchParams.get('sig') === SIGNATURE];
+      assert.deepEqual(real, VALUES.map((_, at) => at !== index), `probe ${index + 1} keeps every part but its own`);
+    });
   });
+});
+
+// Defect caught (security review S3): a header part sent after a prefix that doesn't end in a space ("key=",
+// "Token token=") echoed back bare, which a list of whole header values and their tails after a space misses.
+test('a part sent after a prefix with no space is redacted by its value as typed', async () => {
+  for (const prefix of ['key=', 'Token token=']) {
+    const policy = metricsPolicy({
+      headerName: 'Authorization',
+      keySending: { kind: 'parts', parts: [{ label: 'App ID', header: 'X-App-Id' }, { label: 'Secret', header: 'Authorization', prefix }] },
+    });
+    const connector: ResolvedApiConnection = {
+      allowedHosts: [HOST], pathPrefixes: ['/v1'], headerName: 'Authorization', allowedMethods: ['GET'],
+      ...apiKeyPlacement(policy, [APP_ID, SECRET]),
+    };
+    await withStubbedNetwork((_url, headers) => Response.json(
+      { youSent: headers.get('authorization')?.slice(prefix.length), app: headers.get('x-app-id') },
+      { headers: { link: `<https://${HOST}/v1/next?cursor=${encoded(SECRET)}>; rel="next"` } },
+    ), async (sent) => {
+      const output = await requestTool([connector])({ url: `https://${HOST}/v1/me` });
+      assert.equal(output.ok, true, JSON.stringify(output));
+      assert.equal(sent[0]!.headers.get('authorization'), `${prefix}${SECRET}`, 'sent after its prefix');
+      assertNoPart(output, `the result after "${prefix}"`, [APP_ID, SECRET]);
+    });
+  }
 });
 
 // Defect caught: the shell mounting a connection's key parts, where curl would print or send them.
@@ -455,10 +495,16 @@ test('Slack: a connection with keyParts takes each value in the Add key form, ne
     assert.equal(request.headers.get(APP_SECRET_HEADER), GAUNTLET.appSecret);
     assert.equal(new URL(request.url).pathname, CHECK);
 
-    // A whole-object restate that leaves keyParts out but keeps the header they stand for keeps them.
+    // Slack's snapshot shows the parts, so a whole-object write can restate them; one that leaves them out but keeps
+    // the header they stand for keeps them too (the carry rule).
     const snapshot = await f.slackTool('inspect_workspace', {} as never, 'show it');
     assert.match(JSON.stringify(snapshot), /"keyParts":\[\{"label":"App ID","header":"X-App-Id"\},\{"label":"App secret","header":"X-App-Secret"\}\]/);
     assertNoPart(snapshot, 'inspect_workspace', [GAUNTLET.appId, GAUNTLET.appSecret]);
+    await applyConnection(f, { displayName: `${NAME} renamed`, headerName: APP_ID_HEADER }, 'rename it', { oneKey: true });
+    const restated = await account(f);
+    assert.equal(restated.lifecycle, 'ready');
+    assert.equal(restated.policy.kind === 'api' && restated.policy.keySending?.kind, 'parts');
+    assert.deepEqual(await slots(f, restated.secretRefId), [undefined, GAUNTLET.appId, GAUNTLET.appSecret, undefined, undefined]);
   });
 });
 
@@ -587,10 +633,12 @@ test('MCP door: connect_service takes keyParts next-only, the page asks for each
       headers: { origin: CHICKPEA_ORIGIN, cookie, 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams(fields).toString(),
     });
+    const layout = /<input type="hidden" name="layout" value="([^"]+)">/.exec(html)?.[1];
+    assert.ok(layout, 'the page carries the layout it shows');
     const before = sent.length;
-    assert.notEqual((await post({ 'key.2': GAUNTLET.appSecret })).status, 303, 'a missing value saves nothing');
+    assert.notEqual((await post({ layout, 'key.2': GAUNTLET.appSecret })).status, 303, 'a missing value saves nothing');
     assert.equal(sent.length, before, 'and sends nothing');
-    const saved = await post({ 'key.1': GAUNTLET.appId, 'key.2': GAUNTLET.appSecret });
+    const saved = await post({ layout, 'key.1': GAUNTLET.appId, 'key.2': GAUNTLET.appSecret });
     assert.equal(saved.status, 303, await saved.text());
     assert.ok(sent.some((request) => request.headers.get(APP_SECRET_HEADER) === GAUNTLET.appSecret));
     const after = (await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!;
@@ -609,14 +657,19 @@ test('MCP door: connect_service takes keyParts next-only, the page asks for each
       assert.equal(contradicted.isError, true, JSON.stringify(custom));
     }
 
-    // update_connection: a placement change keeps the values, checked; the frozen surface takes no keyParts.
+    // update_connection: a placement change keeps the values, checked first; the frozen surface takes no keyParts.
+    const checksBefore = sent.length;
     const moved = await f.mcpTool('update_connection', {
       agentId: AGENT_ID, connectionId: String((row as { connectionId?: string }).connectionId), version: after.version,
       changes: { keyParts: [GAUNTLET_PARTS[0], { label: 'Secret', header: APP_SECRET_HEADER }] }, idempotencyKey: 'relabel',
     });
     assert.notEqual(moved.isError, true, JSON.stringify(moved.structuredContent));
-    const relabelled = await account(f).catch(async () => (await f.config.listConnectionAccounts(f.workspaceId)).find(({ label }) => label === NAME)!);
+    const relabelled = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ label }) => label === NAME)!;
     assert.equal(relabelled.lifecycle, 'ready');
+    assert.equal(relabelled.policy.kind === 'api' && relabelled.policy.keySending?.kind === 'parts' && relabelled.policy.keySending.parts[1]?.label, 'Secret');
+    assert.ok(sent.slice(checksBefore).some((request) => request.headers.get(APP_SECRET_HEADER) === GAUNTLET.appSecret),
+      'the saved values were checked under the new parts');
+    assert.deepEqual(await slots(f, relabelled.secretRefId), [undefined, GAUNTLET.appId, GAUNTLET.appSecret, undefined, undefined]);
   });
   const frozen = FIVE_ZERO_TOOLS.connect_service.frozen;
   assert.ok(typeof frozen === 'object' && frozen.input, 'connect_service has a frozen input');
@@ -630,4 +683,87 @@ test('MCP door: connect_service takes keyParts next-only, the page asks for each
   assert.equal((frozenUpdate.input as { safeParse(value: unknown): { success: boolean } }).safeParse({
     agentId: AGENT_ID, connectionId: 'pair', version: 'v', changes: { keyParts: GAUNTLET_PARTS }, idempotencyKey: 'x',
   }).success, false, 'the frozen surface refuses keyParts on an update');
+});
+
+/** A ready two-header connection added through the MCP door's setup page; its connectionId and account. */
+async function readyAtMcpDoor(f: DoorFixture): Promise<{ connectionId: string; account: () => Promise<ConnectionAccount> }> {
+  const agent = (await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!;
+  const added = (await f.mcpTool('connect_service', {
+    agentId: AGENT_ID, version: agent.version, idempotencyKey: `pair-${applies += 1}`,
+    custom: { kind: 'api', name: NAME, hosts: [TARGET_HOST], pathPrefixes: [PREFIX], keyParts: GAUNTLET_PARTS },
+    checkPath: CHECK,
+  })).structuredContent!;
+  const page = await useSetupLink(f, String((added.setup as { url: string }).url), { 'key.1': GAUNTLET.appId, 'key.2': GAUNTLET.appSecret });
+  assert.equal(page.kind, 'saved', JSON.stringify(page));
+  const after = (await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!;
+  const row = (after.connections as Array<{ name: string; connectionId: string }>).find(({ name }) => name === NAME)!;
+  return {
+    connectionId: row.connectionId,
+    account: async () => (await f.config.listConnectionAccounts(f.workspaceId)).find(({ label }) => label === NAME)!,
+  };
+}
+
+// Defect caught (general review S1, S2): a change back to one key on a key-parts connection kept the parts when the
+// header it names is the one the first part used, and nothing tested the door taking parts back to one key, on which
+// the frozen update_connection's "deletes the saved key" rests.
+test('MCP door: a change to the key header takes key parts back to one key and drops every value, on both surfaces', async () => {
+  for (const [surface, changes] of [
+    ['next', { headerName: APP_ID_HEADER }],
+    ['next', { headerName: 'X-Api-Key' }],
+    ['next', { keyQueryParam: 'api_key' }],
+    ['directory-1.0', { headerName: 'X-Api-Key' }],
+  ] as const) {
+    await run(async (f) => {
+      const { connectionId, account } = await readyAtMcpDoor(f);
+      const version = String((await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!.version);
+      const changed = await withEnv({ CHICKPEA_MCP_SURFACE: surface }, () => f.mcpTool('update_connection', {
+        agentId: AGENT_ID, connectionId, version, changes, idempotencyKey: `one-key-${applies += 1}`,
+      }));
+      assert.notEqual(changed.isError, true, `${surface} ${JSON.stringify(changes)}: ${JSON.stringify(changed.structuredContent)}`);
+      const after = await account();
+      assert.equal(after.policy.kind === 'api' && keyPartsOf(after.policy), undefined, `${surface} ${JSON.stringify(changes)}: one key`);
+      assert.equal(after.lifecycle, 'pending');
+      assert.deepEqual(await slots(f, after.secretRefId), [undefined, undefined, undefined, undefined, undefined]);
+    });
+  }
+  await run(async (f) => {
+    const { connectionId, account } = await readyAtMcpDoor(f);
+    const version = String((await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!.version);
+    const renamed = await withEnv({ CHICKPEA_MCP_SURFACE: 'directory-1.0' }, () => f.mcpTool('update_connection', {
+      agentId: AGENT_ID, connectionId, version, changes: { name: `${NAME} renamed` }, idempotencyKey: 'rename',
+    }));
+    assert.notEqual(renamed.isError, true, JSON.stringify(renamed.structuredContent));
+    const after = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ label }) => label === `${NAME} renamed`) ?? await account();
+    assert.equal(after.lifecycle, 'ready', 'a frozen rename keeps the parts and their values');
+    assert.deepEqual(await slots(f, after.secretRefId), [undefined, GAUNTLET.appId, GAUNTLET.appSecret, undefined, undefined]);
+  });
+});
+
+// Defect caught (security review S1): a setup page or Add key form drawn for one layout of the parts, submitted after
+// an edit reordered them or moved one into the query, sending each value where the new layout says.
+test('a page or form drawn for other key parts saves nothing and sends nothing', async () => {
+  await run(async (f, sent) => {
+    await applyConnection(f, {}, `connect ${NAME} at ${TARGET_ORIGIN}${PREFIX}`);
+    const setupId = await requestSetup(f);
+    const setup = (await f.management.getSetup(setupId))!;
+    const drawnLayout = keyPartsLayout((await account(f)).policy as ConnectionAccountApiPolicy)!;
+    // The parts swap and one moves into the query: same count, so the setup's binding still holds.
+    await applyConnection(f, { keyParts: [{ label: 'App secret', header: APP_SECRET_HEADER }, { label: 'App ID', queryParam: 'app_id' }] }, 'the ID goes in the query');
+    const before = sent.length;
+    const typed = await saveSlackFormKey({
+      setupOperationId: setupId,
+      slackUserId: f.owner.binding.slackUserId,
+      key: { values: [GAUNTLET.appId, GAUNTLET.appSecret], layout: drawnLayout },
+      stores: { management: f.management, config: f.config, settings: f.settings, identity: f.identity, usage: undefined as never },
+      options: { connectionCheck: { cloudflare: true } },
+      now: () => setup.createdAt,
+    });
+    assert.notEqual(typed.kind, 'saved', JSON.stringify(typed));
+    assert.notEqual(typed.kind, 'pending', JSON.stringify(typed));
+    assert.equal(sent.length, before, 'nothing was sent');
+    assert.deepEqual(await slots(f, (await account(f)).secretRefId), [undefined, undefined, undefined, undefined, undefined]);
+  });
+  const metadata = { cardId: 'a'.repeat(32), setupOperationId: 'setup_layout', binding: 'v3:abc', layout: 'L'.repeat(22) };
+  assert.deepEqual(parseKeyFormMetadata(encodeKeyFormMetadata(metadata)), metadata, 'the form carries the layout it showed');
+  assert.deepEqual(parseKeyFormMetadata('a'.repeat(32) + '|setup_layout|v3:abc'), { cardId: 'a'.repeat(32), setupOperationId: 'setup_layout', binding: 'v3:abc' });
 });

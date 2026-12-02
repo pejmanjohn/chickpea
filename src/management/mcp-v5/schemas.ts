@@ -318,10 +318,9 @@ const KEY_QUERY_PARAM_ALONE = 'keyQueryParam sends the key in the query itself, 
 const keyQueryParamAlone = (fields: Record<string, unknown>) => fields.keyQueryParam === undefined ||
   ['headerName', 'headerValuePrefix', 'keyFormat', 'mcpKeyHeader', 'mcpKeyPrefix'].every((field) => fields[field] === undefined);
 /** Next only: the keys a custom API takes together. Names are checked in code, so the listed schema carries no pattern. */
-const KEY_HEADER = /^[A-Za-z0-9-]{1,128}$/;
 const zKeyPart = z.strictObject({
   label: z.string().min(1).max(40).describe('What the setup page calls this value, such as App ID or Secret key. Never the value itself.'),
-  header: z.string().min(1).max(128).refine((header) => KEY_HEADER.test(header), 'A header name is letters, digits and "-".')
+  header: z.string().min(1).max(128).refine((header) => MCP_KEY_HEADER.test(header), 'A header name is letters, digits and "-".')
     .refine((header) => !isTransportOwnedHeader(header), 'HTTP sets that header itself, so a key can\'t go in it.')
     .optional().describe('The header this value goes in, such as X-App-Id.'),
   prefix: z.string().max(HEADER_VALUE_PREFIX_MAX_LENGTH).optional().describe('With header: text sent before the value, such as "Bearer ". Never the value.'),

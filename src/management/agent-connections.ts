@@ -120,7 +120,7 @@ export type ManagementApiConnection = Pick<ApiConnectionConfig, typeof API_CLIEN
 /** Shown by snapshots; a write stores it as keySending. */
 type KeyQueryParamField = { keyQueryParam?: string };
 
-/** A key part as snapshots show it and a write gives it; stored as keySending parts. */
+/** A key part as snapshots show it and a write gives it; stored as keySending parts. A write's `keyParts: []` is one key again. */
 export type ManagementKeyPart = { label: string; header?: string; prefix?: string; queryParam?: string };
 
 /** Read-only server state of one Agent connection, reported beside the writable policy. */
@@ -180,9 +180,9 @@ function managementKeyPart(part: KeyPart): ManagementKeyPart {
 
 /** keyQueryParam or keyParts as the keySending they stand for, with the header fields it projects to. */
 function namedApiKeySending({ keyQueryParam, keyParts, ...rest }: ManagementApiConnection): ManagementApiConnection {
-  if (keyParts !== undefined) {
+  if (keyParts?.length) {
     if (keyQueryParam !== undefined || rest.keySending) throw new AgentWriteRuleError(`Connection ${rest.id} takes keyParts or keyQueryParam, not both.`);
-    const keySending: KeySending = { kind: 'parts', parts: keyParts.map((part) => storedKeyPart(rest.id, part)) };
+    const keySending: KeySending = { kind: 'parts', parts: keyParts.map((part, index) => storedKeyPart(rest.id, part, index)) };
     const { headerValuePrefix: _prefix, ...unprefixed } = rest;
     return { ...unprefixed, ...apiLegacyKeyFields(keySending), keySending };
   }
@@ -202,9 +202,9 @@ function namedMcpKeySending({ keyQueryParam, ...rest }: ManagementMcpConnection)
   return { ...rest, keySending: queryKeySending(keyQueryParam) };
 }
 
-function storedKeyPart(id: string, { label, header, prefix, queryParam }: ManagementKeyPart): KeyPart {
+function storedKeyPart(id: string, { label, header, prefix, queryParam }: ManagementKeyPart, index: number): KeyPart {
   if ((header === undefined) === (queryParam === undefined) || (prefix !== undefined && header === undefined)) {
-    throw new AgentWriteRuleError(`Connection ${id} key part ${label} goes in a header, with an optional prefix, or a queryParam.`);
+    throw new AgentWriteRuleError(`Connection ${id} key part ${index + 1} goes in a header, with an optional prefix, or a queryParam.`);
   }
   return header !== undefined ? { label, header, ...(prefix ? { prefix } : {}) } : { label, query: queryParam! };
 }
@@ -291,7 +291,11 @@ export function apiConnectionsAfterWrite(
     const input = namedApiKeySending(given);
     const picked = managementApiConnection(input);
     const previous = storedById.get(picked.id);
-    const policy = { ...picked, ...carriedKeyFields(picked, input, previous), ...carriedSignInFields(picked, input, previous) };
+    // `keyParts: []` takes key parts back to one key, even in the header the first part used.
+    const carryFrom = given.keyParts?.length === 0 && previous
+      ? { ...(previous.hostPaths ? { hostPaths: previous.hostPaths } : {}) }
+      : previous;
+    const policy = { ...picked, ...carriedKeyFields(picked, input, carryFrom), ...carriedSignInFields(picked, input, previous) };
     const kept = apiConnectionStateKept(previous, policy) ??
       (previous && fence === 'destination' && sameApiCredentialDestination(previous, policy)
         ? pickDefined(previous, API_OBSERVED_FIELDS)

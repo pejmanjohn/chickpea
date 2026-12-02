@@ -286,7 +286,7 @@ function withKeyPartsChange(
   if (entry.keyParts === undefined ||
       !(['headerName', 'headerValuePrefix', 'keyFormat', 'keyQueryParam'] as const).some((field) => changes[field] !== undefined)) return entry;
   const { keyParts: _moved, ...unparted } = entry;
-  return unparted;
+  return { ...unparted, keyParts: [] };
 }
 
 /** Key parts as the door took them, with the fields each leaves out absent. */

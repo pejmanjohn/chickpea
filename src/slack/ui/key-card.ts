@@ -327,6 +327,8 @@ export interface KeyTarget {
   basic?: readonly KeyField[];
   /** The connection sends key parts: the form asks for each, in part order, in place of one key. */
   parts?: readonly KeyField[];
+  /** With parts, their layout (connections/key-parts.ts keyPartsLayout), which the form's metadata carries. */
+  layout?: string;
 }
 
 export type KeyRowRefusal = 'unavailable' | 'wrong_user' | 'busy' | 'done' | 'expired' | 'superseded';
@@ -402,17 +404,21 @@ export interface KeyFormMetadata {
   cardId: string;
   setupOperationId: string;
   binding: string;
+  /** The key parts' layout the form showed. */
+  layout?: string;
 }
 
-const METADATA = /^([a-f0-9]{32})\|(setup_[A-Za-z0-9_-]{1,128})\|(v\d{1,3}:[A-Za-z0-9_-]{1,128})$/;
+const METADATA = /^([a-f0-9]{32})\|(setup_[A-Za-z0-9_-]{1,128})\|(v\d{1,3}:[A-Za-z0-9_-]{1,128})(?:\|([A-Za-z0-9_-]{22}))?$/;
 
 export function encodeKeyFormMetadata(metadata: KeyFormMetadata): string {
-  return `${metadata.cardId}|${metadata.setupOperationId}|${metadata.binding}`;
+  return `${metadata.cardId}|${metadata.setupOperationId}|${metadata.binding}${metadata.layout ? `|${metadata.layout}` : ''}`;
 }
 
 export function parseKeyFormMetadata(value: string): KeyFormMetadata | undefined {
   const match = METADATA.exec(value);
-  return match ? { cardId: match[1]!, setupOperationId: match[2]!, binding: match[3]! } : undefined;
+  return match
+    ? { cardId: match[1]!, setupOperationId: match[2]!, binding: match[3]!, ...(match[4] ? { layout: match[4] } : {}) }
+    : undefined;
 }
 
 export function keyFieldBlockId(cardId: string): string {
@@ -466,6 +472,7 @@ export function keyModalView(input: {
       cardId: card.id,
       setupOperationId: row.setupOperationId,
       binding: target.binding,
+      ...(target.layout ? { layout: target.layout } : {}),
     }),
     title: plain(`${row.replaces ? 'Replace' : 'Add'} ${target.basic || target.parts ? 'credentials' : mcp ? 'access token' : 'API key'}`, 24),
     submit: plain(target.basic || target.parts ? 'Save' : 'Save key', 24),
@@ -537,8 +544,14 @@ function keyPartInputs(cardId: string, fields: readonly KeyField[], unseen: stri
   }));
 }
 
+/** Each key part's value, in part order, and the layout of the parts the form showed. */
+export interface FormKeyParts {
+  values: readonly string[];
+  layout: string;
+}
+
 /** What the form gave: one key, Basic's username and password, which the save composes, or each key part's value. */
-export type FormKey = string | BasicFields | readonly string[];
+export type FormKey = string | BasicFields | FormKeyParts;
 
 export type KeySubmissionReading =
   | { ok: true; key: FormKey; row: KeyRow; target: KeyTarget }
@@ -605,6 +618,10 @@ export function readKeySubmission(input: {
     return fail('invalid', 'This connection changed after this form opened. Close this window and open the form again.', row);
   }
   if (target.parts) {
+    // The form fills part N with its field N, so one drawn for other parts would send a value elsewhere.
+    if (!metadata.layout || metadata.layout !== target.layout) {
+      return fail('invalid', 'This connection changed after this form opened. Close this window and open the form again.', row);
+    }
     const values: string[] = [];
     for (const [index, { label: part }] of target.parts.entries()) {
       const field = (cardId: string) => keyPartBlockId(cardId, index);
@@ -615,7 +632,7 @@ export function readKeySubmission(input: {
       if (value.length > MAX_KEY_LENGTH) return fail('invalid', `This is too long for Slack. Ask ${name} for a setup link instead.`, row, field);
       values.push(value);
     }
-    return { ok: true, key: values, row, target };
+    return { ok: true, key: { values, layout: metadata.layout }, row, target };
   }
   if (target.basic) {
     const typed = (blockId: string, actionId: string) => {
