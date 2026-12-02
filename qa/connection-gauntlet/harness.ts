@@ -23,6 +23,7 @@ import { completeMcpOAuthAuthorization, resolveMcpOAuthAccessToken, startMcpOAut
 import { createMcpGuardedFetch, type McpGuardedFetchOptions } from '../../src/config/mcp-url.ts';
 import {
   discoverOpenMcpServer,
+  listManagedMcpTools,
   saveManagedConnectionKey,
   testManagedConnection,
   tryManagedConnection,
@@ -109,6 +110,9 @@ export async function createDoorFixture(suffix: string) {
     }),
     testConnection: (input) => testManagedConnection({
       ...input, failedRenewal: 'report', config, settings, identity: f.identity, createGuardedFetch: workersGuardedFetch, connectionCheck: { cloudflare: true },
+    }),
+    listConnectionTools: (input) => listManagedMcpTools({
+      ...input, config, settings, identity: f.identity, createGuardedFetch: workersGuardedFetch, connectionCheck: { cloudflare: true },
     }),
     inspectConnection: (input) => inspectConnectionUrl(input.url, { ...input, createGuardedFetch: workersGuardedFetch }),
     checkSavedConnectionKey: (input) => checkSavedKey(input, { settings, connectionCheck: { cloudflare: true }, discoverMcp: discoverOnWorkers }),

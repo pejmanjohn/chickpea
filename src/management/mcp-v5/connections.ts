@@ -29,6 +29,7 @@ import type * as schemas from './schemas.ts';
 import type { McpSurface } from './surface.ts';
 import type { ConnectionInspection } from '../../connections/inspect.ts';
 import { BASIC_PREFIX, keySendingOf } from '../../connections/key-sending.ts';
+import { TOOL_STATE_NEXT_STEP } from '../../connections/tool-states.ts';
 import { editableAgent } from './writes.ts';
 
 /**
@@ -618,6 +619,43 @@ const MCP_CHANGES = { name: 'displayName', url: 'url', allowedTools: 'allowedToo
 const MCP_MARKS: readonly string[] = ['readTools', 'writeTools'] satisfies Array<keyof CustomChanges>;
 /** How an MCP connection reaches its server and sends its key, which mcpShapeChanged applies. */
 const MCP_SHAPE: readonly string[] = ['mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth'] satisfies Array<keyof CustomChanges>;
+/** Next's tool changes, which toolListing and the service's listing apply. */
+const MCP_TOOLS: readonly string[] = ['addTools', 'refreshTools'] satisfies Array<keyof CustomChanges>;
+/** Changes to where an MCP server is or how it signs in; a listing uses the key or sign-in as it is, so it goes alone. */
+const MCP_DESTINATION: readonly string[] = ['url', 'oauthScope', 'mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth'] satisfies Array<keyof CustomChanges>;
+
+/**
+ * Next's addTools and refreshTools on a custom MCP server: the tools the
+ * Agent may use after adding the named ones, and whether the service lists
+ * the server first. It lists for refreshTools, and on a ready connection for
+ * a chosen tool that is neither in its stored listing nor granted, so the
+ * refusal names what the server lists now. The frozen surface never lists.
+ */
+function toolListing(
+  entry: SnapshotAgent['mcpServers'][number],
+  changes: CustomChanges,
+  status: SnapshotAgent['connectionStatus'][number] | undefined,
+  surface: McpSurface,
+): { allowedTools?: string[]; lists: boolean } {
+  const { addTools, refreshTools, allowedTools } = changes;
+  if (addTools && allowedTools) {
+    fail('invalid_input', 'Send addTools or allowedTools, not both.', {
+      nextStep: 'addTools keeps the tools it has; allowedTools replaces them all.',
+    });
+  }
+  const moved = MCP_DESTINATION.filter((field) => changes[field as keyof CustomChanges] !== undefined);
+  if ((addTools || refreshTools) && moved.length > 0) {
+    fail('invalid_input', `addTools and refreshTools list ${entry.displayName}'s tools with its key or sign-in as it is now, so they go without ${moved.join(' or ')}.`, {
+      nextStep: 'Send them in an update_connection call of their own.',
+    });
+  }
+  const chosen = addTools ? [...new Set([...entry.allowedTools, ...addTools])] : allowedTools;
+  const discovered = status?.discoveredTools ?? [];
+  const unknown = (chosen ?? []).filter((name) => !entry.allowedTools.includes(name) && !discovered.some((tool) => tool.name === name));
+  const lists = surface === 'next' && moved.length === 0 &&
+    (refreshTools === true || (unknown.length > 0 && status?.lifecycleStatus === 'ready'));
+  return { ...(chosen ? { allowedTools: chosen } : {}), lists };
+}
 
 /**
  * The MCP connection with next's transport, auth, key header and prefix
@@ -726,6 +764,12 @@ function markedTools(
  * Meta Ads) is not one: Chickpea's review marks its tools.
  */
 function catalogMarks(agent: SnapshotAgent, entry: SnapshotAgent['mcpServers'][number], changes: CustomChanges) {
+  const listing = MCP_TOOLS.filter((field) => changes[field as keyof CustomChanges] !== undefined);
+  if (listing.length) {
+    fail('invalid_input', `${entry.displayName} is a catalog service, so update_connection doesn't add or list its tools.`, {
+      nextStep: TOOL_STATE_NEXT_STEP.outside_ceiling,
+    });
+  }
   const others = Object.keys(changes).filter((field) => !MCP_MARKS.includes(field));
   if (others.length) {
     fail('invalid_input', `${entry.displayName} is a catalog service, so update_connection changes only its readTools and writeTools.`, {
@@ -781,6 +825,11 @@ export async function updateConnection(
           nextStep: 'Send a custom_api or custom_mcp connectionId from get_agent, or a service\'s that lists tools. Another catalog service\'s settings are Chickpea\'s; reconnect_service signs it in again.',
         });
       }
+      if (mcp && isMcpToolReviewRequired(mcp) && MCP_TOOLS.some((field) => input.changes[field as keyof CustomChanges] !== undefined)) {
+        fail('invalid_input', `Chickpea's review chooses ${mcp.displayName}'s tools, so update_connection doesn't add or list them.`, {
+          nextStep: 'Its tools are chosen on the Agent\'s page in Admin, where Chickpea checks each one.',
+        });
+      }
       if (mcp && input.changes.oauthScope !== undefined && mcp.authMode !== 'oauth' && input.changes.mcpAuth !== 'sign_in') {
         fail('invalid_input', `${mcp.displayName} doesn't sign in with OAuth, so it has no OAuth scope to change.`, {
           nextStep: 'Leave out oauthScope, or send mcpAuth sign_in with it to have it sign in instead.',
@@ -790,19 +839,30 @@ export async function updateConnection(
         ? (api && input.checkPath ? { savedKeyCheckPath: { connectionId: api.id, path: input.checkPath } } : {})
         : { credentialFence: 'policy' as const };
       if (mcp) refuseKeyPrefix(mcp.displayName, input.changes.mcpKeyPrefix);
+      const status = mcp && agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === mcp.id);
+      const tools = mcp && toolListing(mcp, input.changes, status, surface);
       const patch = api
         ? { apiConnections: agent.apiConnections.map((entry) => entry === api ? changedEntry(entry, withKeyFormat(input.changes), API_CHANGES, 'API') : entry) }
         : {
             mcpServers: agent.mcpServers.map((entry) => entry === mcp
               ? markedTools(entry, mcpShapeChanged(
-                scopeCleared(changedEntry(entry, input.changes, MCP_CHANGES, 'MCP', [...MCP_MARKS, ...MCP_SHAPE])), input.changes,
-              ), input.changes, agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === entry.id)?.discoveredTools)
+                scopeCleared({
+                  ...changedEntry(entry, input.changes, MCP_CHANGES, 'MCP', [...MCP_MARKS, ...MCP_SHAPE, ...MCP_TOOLS]),
+                  ...tools?.allowedTools ? { allowedTools: tools.allowedTools } : {},
+                }), input.changes,
+              ), input.changes, status?.discoveredTools)
               : entry),
           };
-      return [{ itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch, ...fence }];
+      return [{
+        itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch, ...fence,
+        ...mcp && tools?.lists ? { listMcpTools: { connectionId: mcp.id } } : {},
+      }];
     },
   });
-  const result = await changeResult(deps, context, saved, { agentId: input.agentId, summary: 'Saved the connection.' });
+  const { addTools, refreshTools } = input.changes;
+  const summary = addTools ? `Added ${addTools.join(', ')} to the tools the Agent may use.`
+    : refreshTools ? 'Listed the server\'s tools again; the tools the Agent may use are unchanged.' : 'Saved the connection.';
+  const result = await changeResult(deps, context, saved, { agentId: input.agentId, summary });
   // A catalog service's sign-in is reconnect_service's, never a custom key link.
   return withSetup(deps, context, result, input.agentId,
     ({ connectionId, kind }) => connectionId === input.connectionId && kind !== 'service', input.checkPath, surface);

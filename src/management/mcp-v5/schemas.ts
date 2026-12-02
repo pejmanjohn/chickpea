@@ -9,6 +9,7 @@ import { PROVIDER_KEY_IDS } from '../../config/provider-key-ids.ts';
 import { MAX_UPLOAD_FILES } from '../../config/skill-upload.ts';
 import type { ConnectionReasonCode } from '../../connections/connection-reason.ts';
 import type { DigestMethod } from '../../connections/openapi-digest.ts';
+import { TOOL_STATE_NEXT_STEP } from '../../connections/tool-states.ts';
 import { DEFAULT_AGENT_AVATAR_NAMES } from '../../slack/agent-presence/default-avatar-pool.ts';
 import { MCP_ERROR_CODES } from './conventions.ts';
 
@@ -516,6 +517,10 @@ export const updateConnectionInput = z.strictObject({
     mcpAuth: z.enum(['key', 'sign_in', 'none']).optional()
       .describe('MCP: key for a key in a header, sign_in for an OAuth sign-in, none for an open server. A change to sign_in or none deletes a saved key.'),
     keyFormat: zKeyFormat.optional(),
+    addTools: z.array(zText(120)).min(1).max(20).optional()
+      .describe('MCP: tools to add to allowedTools, keeping the ones it has, once the person agrees. A tool the server lists that get_agent doesn\'t show yet is listed first.'),
+    refreshTools: z.literal(true).optional()
+      .describe('MCP: list the server\'s tools again with its saved key or sign-in, keeping allowedTools. A listing that fails changes nothing.'),
   }).refine(keyFormatAlone, KEY_FORMAT_ALONE),
   checkPath: zCheckPath.optional()
     .describe('API only: a read endpoint to check the key against, such as /v1/me; never the bare prefix. A saved key is checked there now, and a key that works is in use at once.'),
@@ -624,6 +629,13 @@ const zCatalogTools = {
 };
 const zServerReadTools = z.array(z.string()).optional()
   .describe('The readTools that only the server marks, by its readOnlyHint: no one marked them. A mark in update_connection replaces the server\'s.');
+/** Next only: the tools of one MCP connection the Agent can't use now, and why (connections/tool-states.ts). */
+const zToolStates = {
+  blockedTools: z.array(z.strictObject({ name: z.string(), reason: z.enum(['not_listed', 'incompatible']) })).optional()
+    .describe(`MCP, once ready: allowed tools the Agent can't call now. not_listed: the server's last full listing left it out. ${TOOL_STATE_NEXT_STEP.not_listed} incompatible: Chickpea's review no longer accepts its inputs. ${TOOL_STATE_NEXT_STEP.incompatible}`),
+  unavailableTools: z.array(z.strictObject({ name: z.string(), reason: z.enum(['outside_ceiling', 'admin_only']) })).optional()
+    .describe(`MCP, once ready: tools the server lists that update_connection can't add. outside_ceiling: ${TOOL_STATE_NEXT_STEP.outside_ceiling} admin_only: ${TOOL_STATE_NEXT_STEP.admin_only}`),
+};
 
 /** Next only: what Chickpea recorded about one of get_agent's connections. */
 const zConnectionHealth = z.strictObject({
@@ -715,10 +727,11 @@ export const getAgentOutput = getAgent({
     title: z.string().optional(),
     readOnlyHint: z.boolean().optional(),
   })).optional()
-    .describe('MCP, once ready: the tools its server lists that the Agent does not use yet, with the server\'s title and readOnlyHint where it gave them. Its other hints are not kept. update_connection allowedTools adds one, once the person agrees.'),
+    .describe(`MCP, once ready: the tools its server lists that the Agent does not use yet, with the server's title and readOnlyHint where it gave them. Its other hints are not kept. ${TOOL_STATE_NEXT_STEP.offered} ${TOOL_STATE_NEXT_STEP.stale}`),
   toolsTotal: z.number().int().nonnegative().optional()
     .describe(`MCP, once ready: how many tools Chickpea kept from its server, used or not. It keeps at most ${MAX_MCP_TOOLS}.`),
-}, { ...zCatalogTools, serverReadTools: zServerReadTools }, {
+  ...zToolStates,
+}, { ...zCatalogTools, serverReadTools: zServerReadTools, ...zToolStates }, {
   connectionHealth: zConnectionHealth.optional()
     .describe('What Chickpea recorded about it: why it is off or its saved key is not in use, since when, the schedules that wait on it, its MCP tool listing, and its fix. Absent when there is nothing to say.'),
 });

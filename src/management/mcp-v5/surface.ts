@@ -129,6 +129,14 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'pausedSchedules',
   'toolsListedAt',
   'toolsOnServer',
+  // U7b-3: get_agent's tool states and update_connection's tool listing. `incompatible` isn't listed: it is a plain word.
+  'blockedTools',
+  'unavailableTools',
+  'not_listed',
+  'outside_ceiling',
+  'admin_only',
+  'addTools',
+  'refreshTools',
 ];
 
 /** The first next-only name `text` mentions, if any. */

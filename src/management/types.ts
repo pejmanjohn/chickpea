@@ -168,6 +168,12 @@ export type ManagementOperation =
        * update_connection's checkPath.
        */
       savedKeyCheckPath?: { connectionId: string; path: string };
+      /**
+       * Server-set: the MCP connection this edit lists again with its saved
+       * key or sign-in before its tool choice is checked, as next's
+       * update_connection refreshTools and addTools.
+       */
+      listMcpTools?: { connectionId: string };
     })
   | (ManagementOperationBase & {
       kind: 'delete_agent';

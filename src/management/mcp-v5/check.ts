@@ -350,7 +350,7 @@ async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading, su
     }
     if (outcome.kind === 'ok') {
       return 'tools' in outcome
-        ? { ...base, status: 'ok', detail: `Answered and listed ${outcome.tools.length} tools.` }
+        ? listingCheck(deps, reading, base, row.custom?.allowedTools ?? [], outcome.tools)
         : { ...base, status: 'ok', detail: `Answered with HTTP ${outcome.status}.`, plain: 'It answered.' };
     }
     const [status, summary] = CHECK_DETAIL[outcome.kind];
@@ -362,6 +362,36 @@ async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading, su
       .filter(Boolean).join(' ');
     return withFix({ ...base, status, detail, plain: summary }, fix);
   }));
+}
+
+/**
+ * An MCP server's row from the tools it listed: which tools the Agent may use
+ * it left out, when the listing read to the server's last page. Discovery
+ * reads on until it keeps MAX_MCP_TOOLS, so a shorter listing is the whole
+ * one. The row fails only when it lists none of them, since the Agent then
+ * can't use the server; a tool left out stays allowed and works again once
+ * the server lists it.
+ */
+function listingCheck(
+  deps: FiveZeroDeps,
+  reading: AgentRunReading,
+  base: Pick<Check, 'part' | 'name' | 'connectionId'>,
+  allowed: readonly string[],
+  tools: ReadonlyArray<{ name: string }>,
+): Check {
+  const count = tools.length;
+  const missing = count < MAX_MCP_TOOLS ? allowed.filter((name) => !tools.some((tool) => tool.name === name)) : [];
+  if (missing.length === 0) return { ...base, status: 'ok', detail: `Answered and listed ${count} tools.` };
+  const names = missing.join(', ');
+  const lists = `Lists ${count} ${count === 1 ? 'tool' : 'tools'}`;
+  if (missing.length < allowed.length) {
+    return { ...base, status: 'ok', detail: `${lists}; ${names}, which this Agent may use, ${missing.length === 1 ? 'isn\'t' : 'aren\'t'} among them now.` };
+  }
+  return withFix({
+    ...base,
+    status: 'failing',
+    detail: `${lists}; none of them is one this Agent may use (${names}), so it can't use ${base.name} now.`,
+  }, agentAdminFix(deps, reading, 'Choose its tools in Admin'));
 }
 
 /**

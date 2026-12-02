@@ -18,7 +18,13 @@ import {
   adminSettingsLinks,
   adminTeamUrl,
 } from '../admin-links.ts';
-import { agentConnections, managementApiConnection, managementConnectionStatus, managementMcpConnection } from '../agent-connections.ts';
+import {
+  agentConnections,
+  managementApiConnection,
+  managementConnectionStatus,
+  managementMcpConnection,
+  type ManagementConnectionStatus,
+} from '../agent-connections.ts';
 import { agentWelcomeQuote } from '../receipts.ts';
 import {
   connectionWorkspaceIds,
@@ -312,7 +318,8 @@ type ConnectionRow = Out<typeof schemas.getAgentOutput>['connections'][number];
  */
 export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
   const status = new Map(agent.connectionStatus.map((entry) => [`${entry.kind}:${entry.id}`, entry.lifecycleStatus]));
-  const discovered = (id: string) => agent.connectionStatus.find((entry) => entry.kind === 'mcp' && entry.id === id)?.discoveredTools ?? [];
+  const mcpStatus = (id: string) => agent.connectionStatus.find((entry) => entry.kind === 'mcp' && entry.id === id);
+  const discovered = (id: string) => mcpStatus(id)?.discoveredTools ?? [];
   const laneStatus = (kind: 'mcp' | 'api', id: string, enabled: boolean): ConnectionRow['status'] => {
     if (!enabled) return 'off';
     const lifecycle = status.get(`${kind}:${id}`);
@@ -359,12 +366,18 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
             ...toolMarks(mcp, discovered(mcp.id)),
             ...(mcp.guide ? { guide: mcp.guide } : {}),
             ...(mcp.authMode === 'oauth' && mcp.oauthScope ? { oauthScope: mcp.oauthScope } : {}),
-            ...(status === 'ready' ? offeredTools(mcp, discovered(mcp.id)) : {}),
+            ...(status === 'ready' ? { ...offeredTools(mcp, mcpStatus(mcp.id)), ...toolStates(mcpStatus(mcp.id)) } : {}),
           },
         }),
         // A reviewed connector's tools are chosen in Admin, and update_connection marks none of them.
         ...(mcp.presetId && !isMcpToolReviewRequired(mcp)
-          ? { tools: { allowedTools: [...mcp.allowedTools], ...toolMarks(mcp, discovered(mcp.id)) } }
+          ? {
+              tools: {
+                allowedTools: [...mcp.allowedTools],
+                ...toolMarks(mcp, discovered(mcp.id)),
+                ...(status === 'ready' ? toolStates(mcpStatus(mcp.id)) : {}),
+              },
+            }
           : {}),
       };
     }),
@@ -414,22 +427,31 @@ function mcpKeyHeader(mcp: AgentConnectionView['mcpServers'][number]): { headerN
 }
 
 /**
- * A ready custom MCP server's tools the Agent does not use, with the hints
- * discovery keeps, and how many tools Chickpea kept from it in all. Before
- * its first discovery its tools are only the names it was granted.
+ * A ready custom MCP server's tools the Agent does not use and may be given,
+ * with the hints discovery keeps, and how many tools Chickpea kept from it in
+ * all. Before its first discovery its tools are only the names it was granted.
  */
 function offeredTools(
   mcp: AgentConnectionView['mcpServers'][number],
-  discoveredTools: McpConnectionConfig['discoveredTools'],
+  status: ManagementConnectionStatus | undefined,
 ): { availableTools: Array<{ name: string; title?: string; readOnlyHint?: boolean }>; toolsTotal: number } {
-  const allowed = new Set(mcp.allowedTools);
+  const discoveredTools = status?.discoveredTools ?? [];
+  const taken = new Set([...mcp.allowedTools, ...(status?.unavailableTools ?? []).map(({ name }) => name)]);
   return {
-    availableTools: discoveredTools.filter(({ name }) => !allowed.has(name)).map(({ name, title, readOnlyHint }) => ({
+    availableTools: discoveredTools.filter(({ name }) => !taken.has(name)).map(({ name, title, readOnlyHint }) => ({
       name,
       ...(title ? { title } : {}),
       ...(readOnlyHint === undefined ? {} : { readOnlyHint }),
     })),
     toolsTotal: discoveredTools.length,
+  };
+}
+
+/** An MCP connection's tools the Agent can't use now and can't be given here, each list only when it names one. */
+function toolStates(status: ManagementConnectionStatus | undefined): Pick<ManagementConnectionStatus, 'blockedTools' | 'unavailableTools'> {
+  return {
+    ...(status?.blockedTools ? { blockedTools: status.blockedTools.map((tool) => ({ ...tool })) } : {}),
+    ...(status?.unavailableTools ? { unavailableTools: status.unavailableTools.map((tool) => ({ ...tool })) } : {}),
   };
 }
 
@@ -942,9 +964,14 @@ async function readSetupStatus(
     FINISHED_ELSEWHERE.has(linkStatus) && result.failureCode !== 'tool_access_review_required' ? 'done' : linkStatus;
   const kind = connection ? FAILURE_KINDS[connection.kind]
     : target.kind === 'api_connection' ? 'api' : target.kind === 'mcp_connection' ? 'mcp' : 'service';
-  const reason = status === 'failed' && result.failureCode
+  const failed = status === 'failed' && result.failureCode
     ? (await import('./setup-reason.ts')).setupFailureReason(result.failureCode, { name: target.targetLabel, kind, host, keySaved })
     : undefined;
+  // A catalog service someone connected another way since: the link's failure is the link's, not the service's.
+  const reason = failed && connection?.kind === 'service' && connection.status === 'ready' &&
+      result.failureCode !== 'tool_access_review_required'
+    ? { ...failed, nextStep: `This link didn't finish, but ${connection.name} is connected now. Check its tools in get_agent before asking for another link.` }
+    : failed;
   return {
     status,
     what: target.targetLabel,
