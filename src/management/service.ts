@@ -10258,7 +10258,8 @@ function replacementKind(
 /**
  * The Add key card names the Agent of the thread and is posted under its
  * reply, so it asks only for that Agent's own connection keys; a setup for
- * another Agent's connection keeps its link.
+ * another Agent's connection keeps its link. So does a server whose URL is
+ * its secret: the person pastes that URL only on Chickpea's page.
  */
 function asksKeyInSlackForm(
   actor: LiveManagementActor,
@@ -10267,7 +10268,7 @@ function asksKeyInSlackForm(
   const { origin } = actor;
   return origin.kind === 'slack' && Boolean(origin.agentId) && origin.agentId === target.agentId &&
     (origin.conversationKind === 'channel' || origin.conversationKind === 'im') &&
-    (action === 'api_credential' || action === 'mcp_credentials');
+    (action === 'api_credential' || action === 'mcp_credentials') && !target.formFields?.includes('server_url');
 }
 
 export function deferredSetupOf(

@@ -31,7 +31,7 @@ import {
   reviewedMetaAdsTools,
   sanitizeMetaAdsAccountHelperResponse,
 } from './meta-ads-response.ts';
-import { McpConnectionChangedError, McpCredentialRejectedError, McpInsufficientScopeError } from './mcp-errors.ts';
+import { McpBlockedUrlError, McpConnectionChangedError, McpCredentialRejectedError, McpInsufficientScopeError } from './mcp-errors.ts';
 import { createMcpToolsListFilter, type ToolsRewrite } from './mcp-tools-list.ts';
 import {
   assertMetaAdsWriteAccountOwnership,
@@ -66,7 +66,7 @@ import type { ConnectionAccount, McpConnectionConfig } from './types.ts';
 import { isMcpToolReviewRequired } from './mcp-access.ts';
 import type { RuntimePlanMcpConnectionV2 } from '../agents/runtime-plan.ts';
 import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { keyQueryParamOf, sendableByThisBuild, type KeyQueryParam } from '../connections/key-sending.ts';
+import { keyQueryParamOf, keySendingOf, sendableByThisBuild, type KeyQueryParam } from '../connections/key-sending.ts';
 
 /**
  * Turn-time MCP connection declarations for Flue. Definitions carry policy
@@ -327,6 +327,8 @@ export function resolveRuntimePlanMcpConnections(
     });
     // The conversation's staged Meta budget edits, kept from its first Meta write on.
     let budgetDrafts: MetaAdsBudgetDrafts | undefined;
+    // Where a legacy SSE server whose URL is its secret said to send messages.
+    const serverUrlSession: { endpoint?: string } = {};
     const sendToServer = async (
       request: Request,
       rpc: McpRpcRequest | undefined,
@@ -360,8 +362,8 @@ export function resolveRuntimePlanMcpConnections(
       ))) {
         headers.set(name, value);
       }
-      // A key that goes in the query goes in no header, whatever the transport's auth set.
-      if (accountSecrets?.query) headers.delete('authorization');
+      // A key that goes in the query or the URL goes in no header, whatever the transport's auth set.
+      if (accountSecrets?.query || accountSecrets?.serverUrl) headers.delete('authorization');
       if (invocation && isMetaAdsMcpConnection(server) && isMetaAdsWriteTool(invocation.name)) {
         const plan = await assertMetaWriteOwnership(server, invocation, headers, {
           createGuardedFetch: options.createGuardedFetch,
@@ -386,7 +388,11 @@ export function resolveRuntimePlanMcpConnections(
       if (viewCall) headers.delete('content-length');
       const send = accountSecrets?.query
         ? (await import('../connections/query-key.ts')).fetchWithQueryKey(guardedFetch, accountSecrets.query)
-        : guardedFetch;
+        : accountSecrets?.serverUrl
+          ? (await import('../connections/server-url.ts')).fetchWithServerUrl(guardedFetch, {
+              publicUrl: validated.url, serverUrl: accountSecrets.serverUrl, transport: declaration.transport, session: serverUrlSession,
+            })
+          : guardedFetch;
       const outbound = new Request(request, { headers, ...(viewCall ? { body: viewCall.body } : {}) });
       const response = await (budgetEdit ? budgetEdit.send(() => send(outbound)) : send(outbound));
       if (response.status === 403 && invocation) {
@@ -497,8 +503,8 @@ export function resolveRuntimePlanMcpConnections(
                     },
                   });
                 }
-                // The fetch puts a query key on the URL, so the transport gets no token to send.
-                if (keyQueryParamOf(server) !== undefined) return '';
+                // The fetch puts a query key on the URL, or sends to the secret URL, so the transport gets no token to send.
+                if (keyQueryParamOf(server) !== undefined || keySendingOf(server).kind === 'server_url') return '';
                 return resolveConnectionSecretForInvocation({
                   ...accountContext, config: getConfigStore(env), settings: getSettingsStore(env),
                   ...(env ? { env } : {}), agentId: profileId, connectionAccountId: server.id,
@@ -853,26 +859,41 @@ async function requireCurrentProfileMcpServer(
   return current;
 }
 
-/** An account's MCP key as requests carry it. */
-export type McpConnectionSecrets = ResolvedMcpSecrets & { query?: KeyQueryParam[] };
+/**
+ * An account's MCP key as requests carry it. `serverUrl`: the URL requests go
+ * to in place of the server's public one, for a server whose URL is its secret.
+ */
+export type McpConnectionSecrets = ResolvedMcpSecrets & { query?: KeyQueryParam[]; serverUrl?: string };
 
-/** An MCP check's headers, and its key's query parameters. */
+/** An MCP check's headers, its key's query parameters, and the secret URL it goes to. */
 export function mcpKeyRequest(
   authMode: McpConnectionConfig['authMode'],
   secrets: McpConnectionSecrets,
-): { headers: Record<string, string>; query?: KeyQueryParam[] } {
-  return { headers: buildMcpRequestHeaders(authMode, secrets), ...(secrets.query ? { query: secrets.query } : {}) };
+): { headers: Record<string, string>; query?: KeyQueryParam[]; serverUrl?: string } {
+  return {
+    headers: buildMcpRequestHeaders(authMode, secrets),
+    ...(secrets.query ? { query: secrets.query } : {}),
+    ...(secrets.serverUrl ? { serverUrl: secrets.serverUrl } : {}),
+  };
 }
 
 /**
  * The headers, or query parameters, of a connection account's MCP key, for
  * the runtime and every check. A shape this build doesn't send is never sent.
+ * A server URL that holds the secret goes in no header, and only to the
+ * server's own origin, whoever saved it.
  */
 export async function resolveConnectionAccountMcpSecrets(
   server: McpConnectionConfig,
   resolveCredential: (connectionId: string) => Promise<string>,
 ): Promise<McpConnectionSecrets> {
   if (!sendableByThisBuild(server)) throw new ConnectionKeyShapeUnsupportedError();
+  if (keySendingOf(server).kind === 'server_url') {
+    const { admitServerUrl } = await import('../connections/server-url.ts');
+    const admitted = admitServerUrl(await resolveCredential(server.id), server.url);
+    if (!admitted.ok) throw new McpBlockedUrlError('The saved server URL is not on this connection\'s server.');
+    return { headers: {}, serverUrl: admitted.url };
+  }
   const queryParam = keyQueryParamOf(server);
   if (queryParam !== undefined) return { headers: {}, query: [{ name: queryParam, value: await resolveCredential(server.id) }] };
   const credentialNeeded = server.authMode === 'bearer' || !!server.credentialHeaderName;

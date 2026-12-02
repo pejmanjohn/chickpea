@@ -5,7 +5,8 @@
 import type { ConnectionAccount, PendingConnectionKey } from '../config/types.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
 import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { sendableByThisBuild } from '../connections/key-sending.ts';
+import { keySendingOf, sendableByThisBuild } from '../connections/key-sending.ts';
+import { McpBlockedUrlError } from '../config/mcp-errors.ts';
 import { saveKeyWhereChecked } from './checked-key-write.ts';
 import {
   saveConnectionCredential,
@@ -62,10 +63,11 @@ export async function saveTypedKey(
   for (const policy of [entry.account.policy, check.changes?.policy]) {
     if (policy && policy.kind !== 'managed' && !sendableByThisBuild(policy)) throw new ConnectionKeyShapeUnsupportedError();
   }
+  const saved = await keyAsSaved(check.changes?.policy ?? entry.account.policy, credential);
   if (check.ok) {
     return {
       kind: 'ready',
-      account: await saveConnectionCredential(stores, entry, credential, {
+      account: await saveConnectionCredential(stores, entry, saved, {
         ...(check.changes ? { changes: check.changes } : {}),
         surface: options.surface,
         retired: options.retired,
@@ -78,11 +80,23 @@ export async function saveTypedKey(
   // The account first: a writer that lost the race to it never reaches the slot, and one that won leaves its key there.
   const pending = await stores.config.putConnectionAccount({ ...account, policy }, account.revision);
   try {
-    await saveKeyWhereChecked(stores, account, credential, options.retired);
+    await saveKeyWhereChecked(stores, account, saved, options.retired);
   } catch (error) {
     // The key was not saved, so the account stops saying it was. An edit since then owns the account, and its write stays.
     await stores.config.putConnectionAccount(account, pending.revision).catch(() => undefined);
     throw error;
   }
   return { kind: 'pending', account: pending, reason: check.reason };
+}
+
+/**
+ * A server URL that holds the secret is saved in the one form it is sent in,
+ * and only when it is on the connection's own server. Every other key as typed.
+ */
+async function keyAsSaved(policy: ConnectionAccount['policy'], credential: string): Promise<string> {
+  if (policy.kind !== 'mcp' || keySendingOf(policy).kind !== 'server_url') return credential;
+  const { admitServerUrl } = await import('../connections/server-url.ts');
+  const admitted = admitServerUrl(credential, policy.url);
+  if (!admitted.ok) throw new McpBlockedUrlError('The server URL is not on this connection\'s server.');
+  return admitted.url;
 }
