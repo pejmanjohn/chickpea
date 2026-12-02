@@ -4,6 +4,7 @@ import type { z } from 'zod';
 
 import { headerValuePrefixProblem } from '../../config/agent-write-rules.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
+import { isMetaAdsMcpConnection } from '../../config/meta-ads-policy.ts';
 import { keptToolPolicies } from '../../config/mcp-tool-policy.ts';
 import { CONNECTION_CATALOG_PRESETS, resolveConnectorCatalogPreset } from '../../config/presets.ts';
 import { ADMIN_PATH, adminOrigin } from '../admin-links.ts';
@@ -30,6 +31,7 @@ import type { McpSurface } from './surface.ts';
 import type { ConnectionInspection } from '../../connections/inspect.ts';
 import { BASIC_PREFIX, keySendingOf } from '../../connections/key-sending.ts';
 import { TOOL_STATE_NEXT_STEP } from '../../connections/tool-states.ts';
+import { possessive, reviewedAddRefusal } from '../reviewed-tools.ts';
 import { editableAgent } from './writes.ts';
 
 /**
@@ -780,6 +782,48 @@ function catalogMarks(agent: SnapshotAgent, entry: SnapshotAgent['mcpServers'][n
 }
 
 /**
+ * Next's addTools and refreshTools on a reviewed connector (Meta Ads,
+ * BugSnag, or a custom row at one's URL): one edit that leaves the
+ * connection as it is and names the change for the service, which makes it
+ * through the connector's review. The plugin adds Meta Ads read tools only;
+ * a name alone that can't be one is refused here, before any listing.
+ */
+function reviewedToolsChange(
+  deps: FiveZeroDeps,
+  agent: SnapshotAgent,
+  entry: SnapshotAgent['mcpServers'][number],
+  input: In<typeof schemas.updateConnectionInput>,
+  surface: McpSurface,
+): ManagementOperation[] {
+  const { addTools, refreshTools } = input.changes;
+  const others = Object.keys(input.changes).filter((field) => !MCP_TOOLS.includes(field));
+  if (surface !== 'next' || others.length > 0 || input.checkPath !== undefined) {
+    fail('invalid_input', `Chickpea's review chooses ${possessive(entry.displayName)} tools, so update_connection changes only them, with addTools or refreshTools alone.`, {
+      nextStep: `Leave out ${[...others, ...input.checkPath === undefined ? [] : ['checkPath']].join(' and ') || 'the other changes'}.`,
+    });
+  }
+  // Every reviewed tool but Meta's reads is Admin's, BugSnag's included (R3); so is listing BugSnag again.
+  const refused = reviewedAddRefusal(entry, entry.displayName, addTools ?? []) ?? (isMetaAdsMcpConnection(entry) ? undefined : {
+    reason: 'admin_only' as const,
+    message: `Chickpea's review chooses ${possessive(entry.displayName)} tools on the Agent's page in Admin, so update_connection doesn't list them.`,
+  });
+  if (refused) {
+    const origin = adminOrigin(deps.baseUrl);
+    fail('invalid_input', refused.message, {
+      nextStep: TOOL_STATE_NEXT_STEP[refused.reason],
+      ...(origin && refused.reason !== 'not_reviewed'
+        ? { fix: { label: 'Open the Agent in Admin', url: `${origin}${ADMIN_PATH}/agents/${encodeURIComponent(agent.id)}` } }
+        : {}),
+    });
+  }
+  return [{
+    itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision,
+    patch: { mcpServers: agent.mcpServers },
+    reviewedTools: { connectionId: entry.id, ...addTools ? { addTools } : {}, ...refreshTools ? { refresh: true as const } : {} },
+  }];
+}
+
+/**
  * Changes a custom connection's settings, or a catalog MCP service's marks.
  * A change to where the key goes (hosts, paths, or an MCP server's URL or
  * sign-in) makes the service delete the saved key, so the result carries a
@@ -806,6 +850,9 @@ export async function updateConnection(
         const patch = { mcpServers: agent.mcpServers.map((entry) => entry === mcp ? catalogMarks(agent, entry, input.changes) : entry) };
         return [{ itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch }];
       }
+      if (mcp && isMcpToolReviewRequired(mcp) && MCP_TOOLS.some((field) => input.changes[field as keyof CustomChanges] !== undefined)) {
+        return reviewedToolsChange(deps, agent, mcp, input, surface);
+      }
       if (mcp?.presetId) {
         const origin = adminOrigin(deps.baseUrl);
         fail('invalid_input', `${mcp.displayName}'s tools are chosen on the Agent's page in Admin, so update_connection doesn't mark them.`, {
@@ -823,11 +870,6 @@ export async function updateConnection(
       if ((!api && !mcp) || api?.presetId) {
         fail('invalid_input', `${agent.name} has no custom connection or catalog MCP service with that connectionId.`, {
           nextStep: 'Send a custom_api or custom_mcp connectionId from get_agent, or a service\'s that lists tools. Another catalog service\'s settings are Chickpea\'s; reconnect_service signs it in again.',
-        });
-      }
-      if (mcp && isMcpToolReviewRequired(mcp) && MCP_TOOLS.some((field) => input.changes[field as keyof CustomChanges] !== undefined)) {
-        fail('invalid_input', `Chickpea's review chooses ${mcp.displayName}'s tools, so update_connection doesn't add or list them.`, {
-          nextStep: 'Its tools are chosen on the Agent\'s page in Admin, where Chickpea checks each one.',
         });
       }
       if (mcp && input.changes.oauthScope !== undefined && mcp.authMode !== 'oauth' && input.changes.mcpAuth !== 'sign_in') {

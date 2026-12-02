@@ -366,7 +366,9 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
             ...toolMarks(mcp, discovered(mcp.id)),
             ...(mcp.guide ? { guide: mcp.guide } : {}),
             ...(mcp.authMode === 'oauth' && mcp.oauthScope ? { oauthScope: mcp.oauthScope } : {}),
-            ...(status === 'ready' ? { ...offeredTools(mcp, mcpStatus(mcp.id)), ...toolStates(mcpStatus(mcp.id)) } : {}),
+            // A reviewed server's tools are in next's reviewedTools.
+            ...(status === 'ready' && !isMcpToolReviewRequired(mcp)
+              ? { ...offeredTools(mcp, mcpStatus(mcp.id)), ...toolStates(mcpStatus(mcp.id)) } : {}),
           },
         }),
         // A reviewed connector's tools are chosen in Admin, and update_connection marks none of them.
@@ -448,10 +450,16 @@ function offeredTools(
 }
 
 /** An MCP connection's tools the Agent can't use now and can't be given here, each list only when it names one. */
-function toolStates(status: ManagementConnectionStatus | undefined): Pick<ManagementConnectionStatus, 'blockedTools' | 'unavailableTools'> {
+function toolStates(status: ManagementConnectionStatus | undefined): {
+  blockedTools?: NonNullable<ManagementConnectionStatus['blockedTools']>;
+  unavailableTools?: Array<{ name: string; reason: 'outside_ceiling' | 'admin_only' }>;
+} {
+  // A reviewed connector's other reasons are in next's reviewedTools, and its rows show no lists here.
+  const unavailable = status?.unavailableTools?.flatMap(({ name, reason }) =>
+    reason === 'outside_ceiling' || reason === 'admin_only' ? [{ name, reason }] : []);
   return {
     ...(status?.blockedTools ? { blockedTools: status.blockedTools.map((tool) => ({ ...tool })) } : {}),
-    ...(status?.unavailableTools ? { unavailableTools: status.unavailableTools.map((tool) => ({ ...tool })) } : {}),
+    ...(unavailable?.length ? { unavailableTools: unavailable } : {}),
   };
 }
 

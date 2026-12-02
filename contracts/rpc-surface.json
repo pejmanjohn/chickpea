@@ -11349,6 +11349,15 @@
               }
             },
             "patch": "#ManagementAgentPatch",
+            "reviewedTools?": {
+              "object": {
+                "addTools?": {
+                  "array": "string"
+                },
+                "connectionId": "string",
+                "refresh?": "true"
+              }
+            },
             "savedKeyCheckPath?": {
               "object": {
                 "connectionId": "string",
@@ -11755,6 +11764,15 @@
                   }
                 },
                 "patch": "#ManagementAgentPatch",
+                "reviewedTools?": {
+                  "object": {
+                    "addTools?": {
+                      "array": "string"
+                    },
+                    "connectionId": "string",
+                    "refresh?": "true"
+                  }
+                },
                 "savedKeyCheckPath?": {
                   "object": {
                     "connectionId": "string",

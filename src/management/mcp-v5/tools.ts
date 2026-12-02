@@ -485,7 +485,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   update_connection: tool({
     title: 'Update a connection',
-    description: 'Change a custom connection: name, hosts, paths, methods, key header or prefix, URL, transport, auth, OAuth scope, tools, addTools, refreshTools, read marks or guide; a catalog service\'s read marks only. Send get_agent\'s version; it saves at once. New hosts, paths, URL, auth or scope delete the saved key or sign-in; the result links to enter it again. A new header, prefix or transport keeps it, checked first. Tell the person.',
+    description: 'Change a custom connection\'s settings, tools (addTools, refreshTools) or read marks; a catalog service\'s read marks; Meta Ads\' read tools by addTools, whose refreshTools can remove tools its review rejects. Send get_agent\'s version; it saves at once. New hosts, paths, URL, auth or scope delete the saved key or sign-in and link to enter it again; a new header, prefix or transport keeps it, checked first. Tell the person.',
     input: schemas.updateConnectionInput,
     output: schemas.changeResultOutput,
     // A new MCP server URL is asked for its tools.
@@ -687,7 +687,7 @@ const FROZEN_OMITS: Readonly<Record<string, readonly string[]>> = {
 function frozenAgent(agent: AgentOutput): Structured {
   return {
     ...agent,
-    connections: agent.connections.map(({ custom, tools, connectionHealth: _health, ...connection }) => {
+    connections: agent.connections.map(({ custom, tools, connectionHealth: _health, reviewedTools: _reviewed, ...connection }) => {
       const kept = { ...connection } as Structured;
       if (custom) {
         const {

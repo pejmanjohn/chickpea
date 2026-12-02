@@ -248,13 +248,17 @@ test('a catalog service and a reviewed server take no addTools or refreshTools, 
     .find(({ connectionId }) => connectionId === 'drift')!;
   assert.deepEqual(row.tools.unavailableTools, [{ name: 'drift_delta', reason: 'outside_ceiling' }]);
 
-  const reviewed = await harness(t, 'reviewed', { url: 'https://mcp.facebook.com/ads' });
-  assert.match(errorOf(await reviewed.update({ refreshTools: true }), 'invalid_input').message, /^Chickpea's review chooses Drift's tools/);
+  // U7b-4 adds Meta Ads read tools through the plugin (management-mcp-v5-reviewed-tools.test.ts); BugSnag's stay in Admin.
+  const reviewed = await harness(t, 'reviewed', { presetId: 'bugsnag' });
+  for (const changes of [{ refreshTools: true }, { addTools: ['drift_delta'] }]) {
+    assert.match(errorOf(await reviewed.update(changes), 'invalid_input').message, /^Chickpea's review chooses Drift's tools on the Agent's page in Admin/);
+  }
   assert.deepEqual(reviewed.drift.listings, []);
-  // No door here adds a reviewed server's tools, so get_agent offers none of them.
-  const custom = await customRow(reviewed.call);
-  assert.deepEqual(custom.availableTools, []);
-  assert.deepEqual(custom.unavailableTools, [{ name: 'drift_delta', reason: 'admin_only' }]);
+  const service = (structured(await reviewed.call('get_agent', { agentId: AGENT })).connections as Array<Record<string, any>>)
+    .find(({ connectionId }) => connectionId === 'drift')!;
+  assert.equal(service.tools, undefined, 'a reviewed service has no catalog tools block');
+  assert.deepEqual(service.reviewedTools.unavailableTools, [{ name: 'drift_delta', reason: 'admin_only' }]);
+  assert.equal(service.reviewedTools.availableTools, undefined);
 });
 
 // Defect caught: check_agent called a tool the server dropped working, or wrote the listing it made.

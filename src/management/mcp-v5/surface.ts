@@ -137,6 +137,13 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'admin_only',
   'addTools',
   'refreshTools',
+  // U7b-4: a reviewed service's tools on get_agent. `reporting` is a plain word.
+  'reviewedTools',
+  'approvedAccountIds',
+  'accessLevel',
+  'reporting_and_editing',
+  'needs_editing_access',
+  'not_reviewed',
 ];
 
 /** The first next-only name `text` mentions, if any. */

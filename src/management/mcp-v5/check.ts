@@ -4,14 +4,16 @@ import type { z } from 'zod';
 import { browserCapabilityForTurn } from '../../browser/capability.ts';
 import { getGithubConnection, type GithubConnection } from '../../config/github-app.ts';
 import { MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
+import { isMetaAdsMcpConnection, metaAdsOfferedTools } from '../../config/meta-ads-policy.ts';
 import { isProviderKeyId, PROVIDER_DISPLAY_NAMES } from '../../config/provider-key-ids.ts';
-import type { ConnectionAccount, ConnectionAttentionCode } from '../../config/types.ts';
+import type { ConnectionAccount, ConnectionAttentionCode, McpConnectionToolInfo } from '../../config/types.ts';
 import type { ConnectionCheckOutcome } from '../../connections/connection-check.ts';
 import type { ConnectionReason } from '../../connections/connection-reason.ts';
 import { attentionOf, connectionReason } from '../../connections/health-view.ts';
 import type { OrganizationRole } from '../../identity/types.ts';
 import { ADMIN_PATH, adminOrigin, adminSettingsLinks, adminTeamLinks } from '../admin-links.ts';
-import { agentConnections } from '../agent-connections.ts';
+import { agentConnections, type AgentConnectionEntry } from '../agent-connections.ts';
+import { reviewedToolsView } from '../reviewed-tools.ts';
 import { connectionWorkspaceIds, visibleConnectionAccountsOf } from '../service.ts';
 import { ManagementError, type ManagementActorContext, type ManagementWorkspaceSnapshot } from '../types.ts';
 import {
@@ -138,9 +140,11 @@ interface HealthRecords {
   accounts: ReadonlyMap<string, ConnectionAccount>;
   /** How many of the Agent's schedules each account holds paused, by account id. */
   paused: ReadonlyMap<string, number>;
+  /** Each MCP connection's account and its binding to the Agent, by connectionId. */
+  mcp: ReadonlyMap<string, AgentConnectionEntry>;
 }
 
-const NO_RECORDS: HealthRecords = { accounts: new Map(), paused: new Map() };
+const NO_RECORDS: HealthRecords = { accounts: new Map(), paused: new Map(), mcp: new Map() };
 
 async function readHealthRecords(
   stores: Pick<AgentRunStores, 'config' | 'identity'>,
@@ -161,7 +165,7 @@ async function readHealthRecords(
     if (state !== 'needs_attention') continue;
     for (const id of connectionPauseAccountIds ?? []) paused.set(id, (paused.get(id) ?? 0) + 1);
   }
-  return { accounts: byId, paused };
+  return { accounts: byId, paused, mcp: lanes.mcp };
 }
 
 /** What fixes a connection, by why it is off or its saved key isn't in use. */
@@ -265,7 +269,11 @@ function connectionHealth(
   return Object.keys(health).length > 0 ? health : undefined;
 }
 
-/** get_agent's rows on next, each with its connectionHealth. */
+/**
+ * get_agent's rows on next, each with its connectionHealth, and a reviewed
+ * connector's with its reviewedTools: what the plugin may change through its
+ * review.
+ */
 export async function withConnectionHealth(
   deps: FiveZeroDeps,
   context: ManagementActorContext,
@@ -283,7 +291,9 @@ export async function withConnectionHealth(
   return rows.map((row) => {
     const account = accounts.find(({ id, providerId }) => id === row.connectionId || providerId === row.connectionId);
     const health = connectionHealth(deps, agent.id, reader.actor.role, row, account, records);
-    return health ? { ...row, connectionHealth: health } : row;
+    const entry = row.kind === 'custom_api' ? undefined : records.mcp.get(row.connectionId);
+    const reviewed = entry && reviewedToolsView(entry.account, entry.binding, Date.now());
+    return { ...row, ...health ? { connectionHealth: health } : {}, ...reviewed ? { reviewedTools: reviewed } : {} };
   });
 }
 
@@ -352,7 +362,7 @@ async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading, su
     }
     if (outcome.kind === 'ok') {
       return 'tools' in outcome
-        ? listingCheck(deps, reading, base, row.custom?.allowedTools ?? [], outcome.tools)
+        ? listingCheck(deps, reading, base, row.custom?.allowedTools ?? [], outcome.tools, isMetaAdsMcpConnection({ url: row.custom?.url }))
         : { ...base, status: 'ok', detail: `Answered with HTTP ${outcome.status}.`, plain: 'It answered.' };
     }
     const [status, summary] = CHECK_DETAIL[outcome.kind];
@@ -370,19 +380,22 @@ async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading, su
  * An MCP server's row from the tools it listed: which tools the Agent may use
  * it left out, when the listing read to the server's last page. Discovery
  * reads on until it keeps MAX_MCP_TOOLS, so a shorter listing is the whole
- * one. The row fails only when it lists none of them, since the Agent then
- * can't use the server; a tool left out stays allowed and works again once
- * the server lists it.
+ * one; Meta Ads' is read to its end, and offers Chickpea's views of the tools
+ * it lists. The row fails only when it lists none of them, since the Agent
+ * then can't use the server; a tool left out stays allowed and works again
+ * once the server lists it.
  */
 function listingCheck(
   deps: FiveZeroDeps,
   reading: AgentRunReading,
   base: Pick<Check, 'part' | 'name' | 'connectionId'>,
   allowed: readonly string[],
-  tools: ReadonlyArray<{ name: string }>,
+  tools: readonly McpConnectionToolInfo[],
+  metaAds: boolean,
 ): Check {
   const count = tools.length;
-  const missing = count < MAX_MCP_TOOLS ? allowed.filter((name) => !tools.some((tool) => tool.name === name)) : [];
+  const offered = metaAds ? metaAdsOfferedTools(tools) : tools;
+  const missing = metaAds || count < MAX_MCP_TOOLS ? allowed.filter((name) => !offered.some((tool) => tool.name === name)) : [];
   if (missing.length === 0) return { ...base, status: 'ok', detail: `Answered and listed ${count} tools.` };
   const names = missing.join(', ');
   const lists = `Lists ${count} ${count === 1 ? 'tool' : 'tools'}`;

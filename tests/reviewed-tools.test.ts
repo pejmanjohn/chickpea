@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { compileMetaAdsToolAccess } from '../src/config/meta-ads-policy.ts';
+import type { ConnectionAccountMcpPolicy } from '../src/config/types.ts';
+import type { AgentConnectionEntry } from '../src/management/agent-connections.ts';
+import type { ManagedMcpListing } from '../src/management/discovery.ts';
+import { reviewedToolsPolicy } from '../src/management/reviewed-tools.ts';
+import { AgentWriteRuleError } from '../src/management/types.ts';
+import { metaDiscoveredTool } from './helpers/meta-ads-live-tools.ts';
+
+const NOW = 1_800_000_000_000;
+const ACCOUNTS = ['act_1111111111', '2222222222'];
+const READS = ['ads_get_ad_accounts', 'ads_get_ad_entities', 'ads_get_opportunity_score'];
+const ACTIVITY = 'ads_account_get_activity_logs';
+
+function entry(policy: Partial<ConnectionAccountMcpPolicy> = {}, lifecycle: 'ready' | 'needs_attention' = 'ready'): AgentConnectionEntry {
+  const discoveredTools = [...READS, ACTIVITY].map((name) => metaDiscoveredTool(name));
+  const granted = compileMetaAdsToolAccess({ discoveredTools, requestedTools: READS, approvedAccountIds: ACCOUNTS });
+  return {
+    account: {
+      id: 'connection_meta', workspaceId: 'T_META', ownerKind: 'team', providerId: 'meta-ads', label: 'Meta Ads', lifecycle, createdByMembershipId: 'membership_owner',
+      secretRefId: 'secret_meta', revision: 3, createdAt: 1, updatedAt: 1,
+      policy: {
+        kind: 'mcp', url: 'https://mcp.facebook.com/ads', transport: 'streamable-http', authMode: 'oauth', headerNames: [],
+        presetId: 'meta-ads', toolAccessMode: 'review', discoveredTools, toolsListed: { at: NOW - 60_000, total: 4 },
+        ...granted, ...policy,
+      },
+    },
+    binding: { agentId: 'agent_meta', connectionAccountId: 'connection_meta', providerId: 'meta-ads', allowedCapabilities: [], enabled: true, createdAt: 1, updatedAt: 1 },
+  } as AgentConnectionEntry;
+}
+
+const never = async (): Promise<ManagedMcpListing> => assert.fail('a fresh listing that holds the tool lists nothing');
+
+async function refusal(run: Promise<unknown>): Promise<string> {
+  try {
+    await run;
+  } catch (error) {
+    assert.ok(error instanceof AgentWriteRuleError, String(error));
+    return error.message;
+  }
+  return assert.fail('expected a refusal');
+}
+
+// Defect caught (kept limits byte for byte): a recompile quietly rewrote a granted tool's stored limit.
+test('addTools refuses, as a backstop, a grant whose compile would change a granted tool\'s stored limit', async () => {
+  const stored = entry();
+  const policy = stored.account.policy as ConnectionAccountMcpPolicy;
+  // ads_get_ad_accounts' limit stored on the provider's field, not Chickpea's helper scope.
+  const odd = entry({ toolPolicies: { ...policy.toolPolicies, ads_get_ad_accounts: { effect: 'read', argumentConstraints: { ad_account_id: ACCOUNTS } } } });
+  assert.equal(await refusal(reviewedToolsPolicy({ entry: odd, change: { addTools: [ACTIVITY] }, now: NOW, list: never })),
+    'Nothing changed: Meta Ads\' limits on ads_get_ad_accounts were saved in a form a new grant can\'t keep as they are. Choose the tool on the Agent\'s page in Admin.');
+
+  const { policy: added } = await reviewedToolsPolicy({ entry: stored, change: { addTools: [ACTIVITY] }, now: NOW, list: never });
+  assert.deepEqual(added.allowedTools, [...READS, ACTIVITY]);
+  for (const name of READS) assert.deepEqual(added.toolPolicies![name], policy.toolPolicies![name]);
+  assert.equal(added.toolsListed, policy.toolsListed, 'nothing was listed, so the stored listing stays');
+});
+
+test('addTools refuses a connection with no granted tool to take accounts from, and one that isn\'t ready', async () => {
+  assert.match(await refusal(reviewedToolsPolicy({
+    entry: entry({ allowedTools: [], toolPolicies: {} }), change: { addTools: [ACTIVITY] }, now: NOW, list: never,
+  })), /^Meta Ads has no ad accounts approved for this Agent yet/);
+  assert.match(await refusal(reviewedToolsPolicy({
+    entry: entry({}, 'needs_attention'), change: { addTools: [ACTIVITY] }, now: NOW, list: never,
+  })), /^Meta Ads isn't ready/);
+});
+
+test('a listing that fails changes nothing and says why; a stale listing is read again before a grant', async () => {
+  const failing = async (): Promise<ManagedMcpListing> => ({ ok: false, message: 'Meta asked for a new sign-in.' });
+  assert.equal(await refusal(reviewedToolsPolicy({ entry: entry(), change: { refresh: true }, now: NOW, list: failing })),
+    'Nothing changed: Chickpea couldn\'t list Meta Ads\' tools. Meta asked for a new sign-in.');
+  let listed = 0;
+  const fresh = async (granted: readonly string[]): Promise<ManagedMcpListing> => {
+    listed += 1;
+    assert.deepEqual(granted, READS, 'the listing keeps every granted tool wherever it appears');
+    return { ok: true, listing: { tools: [...READS, ACTIVITY].map((name) => metaDiscoveredTool(name)), total: 4 } };
+  };
+  const stale = entry({ toolsListed: { at: NOW - 25 * 60 * 60_000, total: 4 } });
+  const { policy } = await reviewedToolsPolicy({ entry: stale, change: { addTools: [ACTIVITY] }, now: NOW, list: fresh });
+  assert.equal(listed, 1);
+  assert.equal(policy.toolsListed?.at, NOW);
+});
+
+// Defect caught (R3): a BugSnag tool granted on its server's read-only hint.
+test('every BugSnag tool is Admin\'s, refused by name before any listing', async () => {
+  const bugsnag = entry({ presetId: 'bugsnag', url: 'https://bugsnag.mcp.smartbear.com/mcp', discoveredTools: [{ name: 'bugsnag_list_errors', readOnlyHint: true }], allowedTools: [], toolPolicies: {} });
+  bugsnag.account.label = 'BugSnag';
+  assert.equal(await refusal(reviewedToolsPolicy({ entry: bugsnag, change: { addTools: ['bugsnag_list_errors'] }, now: NOW, list: never })),
+    'Chickpea\'s review chooses BugSnag\'s tools on the Agent\'s page in Admin, so update_connection doesn\'t add or list them.');
+});
