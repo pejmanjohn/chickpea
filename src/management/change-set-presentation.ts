@@ -671,7 +671,13 @@ const API_FIELDS: ConnectionFields<ApiConnectionConfig> = {
   headerName: { show: 'value', label: 'Header name', format: 'code', widens: false, unlessNew: 'Authorization' },
   headerValuePrefix: { show: 'value', label: 'Value prefix', format: 'code', widens: false, unlessNew: 'Bearer ' },
   keySending: KEY_SENDING,
-  hostPaths: { show: 'named', label: 'Paths per host', widens: true },
+  hostPaths: {
+    show: 'list',
+    label: 'Paths per host',
+    noun: 'paths per host',
+    read: hostPathList,
+    emptyAllows: 'Every host then takes every path prefix.',
+  },
   enabled: CONNECTION_STATUS,
   identity: CONNECTED_ACCOUNT,
   guide: CONNECTION_GUIDE,
@@ -949,6 +955,17 @@ function urlValue(value: unknown): string | undefined {
 function hostList(value: unknown): string[] {
   return stringList(value).map((host) =>
     /[/?#@\\]/.test(host) ? host : URL.parse(`https://${host}`)?.host ?? host);
+}
+
+/** Each host with one of its own path prefixes, as `host/prefix`, so the card says which host takes which path. */
+function hostPathList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    if (typeof entry !== 'object' || entry === null) return [];
+    const { host, pathPrefixes } = entry as { host?: unknown; pathPrefixes?: unknown };
+    const [shown] = hostList([host]);
+    return shown === undefined ? [] : stringList(pathPrefixes).map((prefix) => shown + prefix);
+  });
 }
 
 function scalarValue(value: unknown): string | undefined {

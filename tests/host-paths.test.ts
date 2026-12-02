@@ -6,16 +6,21 @@
  * and runtime against the gauntlet target in process, on two hostnames.
  */
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import * as v from 'valibot';
 
 import { resolveApiConnectionsForTurn } from '../src/agents/slack-thread.ts';
 import { connectionAccountSlotSettingKeys } from '../src/config/connector-secrets.ts';
+import { closeNodeStateStores, getConfigStore } from '../src/config/state-backend.ts';
 import type { ApiHostPaths, ConnectionAccount, ConnectionAccountApiPolicy } from '../src/config/types.ts';
 import { buildConnectionAccess } from '../src/connections/access.ts';
 import { checkConnection, connectionCheckUrl, pathInsideConnection } from '../src/connections/connection-check.ts';
 import { createConnectionRequestTool } from '../src/connections/request-tool.ts';
 import { projectEffectiveApiConnections, resolveEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
+import { apiConnectionsAfterWrite } from '../src/management/agent-connections.ts';
 import { FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
 import { CONFIRMATION_LIFETIME_MS } from '../src/management/mcp-v5/changes.ts';
 import type { WorkspaceRecipe, WorkspaceRecipePreview } from '../src/management/recipes.ts';
@@ -179,6 +184,39 @@ test('a turn stops sending once a write since its read swaps two hosts\' paths',
     }, stored.revision);
     assert.equal(await first!.authorize?.(), false, 'the mounted scopes no longer say where the key may go');
   });
+});
+
+// Defect caught (general review 4): the Agent-row branch of a turn's authority check, with no account behind it,
+// sending under old per-host paths after a write swaps them. Its secret identity rotates too, so this pins the
+// outcome, not sameHostPaths alone.
+test('an Agent-row connection stops sending once a write swaps its hosts\' paths', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'chickpea-host-paths-'));
+  try {
+    await withEnv({ SLACK_STATE_DB_PATH: join(directory, 'state.db') }, async () => {
+      const config = getConfigStore();
+      const created = await config.createAgent({
+        id: 'agent_host_paths', name: 'Host paths', instructions: 'Use the API.', enabled: true, skills: [], mcpServers: [], repositories: [],
+        apiConnections: [{
+          id: 'scoped', displayName: NAME, allowedHosts: [TARGET_HOST, SECOND_TARGET_HOST], pathPrefixes: [API_PREFIX, FILES_PREFIX],
+          hostPaths: HOST_PATHS, headerName: 'Authorization', headerValuePrefix: 'Bearer ', allowedMethods: ['GET'], enabled: true, authMode: 'credential',
+        }],
+      });
+      const mounted = created.apiConnections[0]!;
+      const [resolved] = await resolveApiConnectionsForTurn(created.id, [mounted], undefined, { resolveCredential: async () => 'static-secret' });
+      assert.deepEqual(resolved?.connectors.map(({ allowedHosts }) => allowedHosts), [[TARGET_HOST], [SECOND_TARGET_HOST]]);
+      const authorize = resolved!.connectors[0]!.authorize!;
+      assert.equal(await authorize(), true);
+      const swapped = await config.updateAgent(created.id, {
+        apiConnections: [{ ...mounted, hostPaths: [{ host: TARGET_HOST, pathPrefixes: [FILES_PREFIX] }, { host: SECOND_TARGET_HOST, pathPrefixes: [API_PREFIX] }] }],
+      }, created.revision);
+      // The swap is a destination change, so the Agent row's secret identity rotates as well as hostPaths changing.
+      assert.notEqual(swapped.apiConnections[0]?.credentialRef, mounted.credentialRef);
+      assert.equal(await authorize(), false, 'the mounted scopes no longer say where the key may go');
+    });
+  } finally {
+    closeNodeStateStores();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 // Defect caught: a check sending the key to the first host on a path only the second host was given.
@@ -356,7 +394,39 @@ test('Slack: the snapshot shows hostPaths, and a write that restates it keeps th
     const after = await account(f, `${NAME} notes`);
     assert.deepEqual([after.lifecycle, after.policy.hostPaths], ['ready', HOST_PATHS]);
     assert.deepEqual(await slots(f, after.secretRefId), [undefined, GAUNTLET.key, undefined, undefined, undefined]);
+
+    // Defect caught (security review 1): a swap of two hosts' paths whose card said only "Paths per host".
+    const current = await f.config.getAgent(AGENT_ID);
+    const swapped = await f.slackTool('apply_workspace_changes', {
+      idempotencyKey: 'swap',
+      operations: [{
+        itemId: 'swap', kind: 'update_agent', agentId: AGENT_ID, expectedRevision: current.revision,
+        patch: { apiConnections: [{
+          ...shown, displayName: `${NAME} notes`,
+          hostPaths: [{ host: TARGET_HOST, pathPrefixes: [FILES_PREFIX] }, { host: SECOND_TARGET_HOST, pathPrefixes: [API_PREFIX] }],
+        }] },
+      }],
+    } as never, 'swap their paths');
+    assert.equal(swapped.ok, true, JSON.stringify(swapped));
+    const card = (swapped as { result: { presentation: { markdown: string } } }).result.presentation.markdown;
+    for (const url of [`${TARGET_HOST}${FILES_PREFIX}`, `${SECOND_TARGET_HOST}${API_PREFIX}`, `${TARGET_HOST}${API_PREFIX}`, `${SECOND_TARGET_HOST}${FILES_PREFIX}`]) {
+      assert.ok(card.includes(url), `the card names ${url}: ${card}`);
+    }
   });
+});
+
+// Defect caught (general review 3): a write listing the hosts in another order than hostPaths, so the first host a
+// reason or a stored check names isn't the one every check reads.
+test('a write stores the hosts and prefixes in hostPaths order, and leaves a contradiction for the write rules', () => {
+  const written = {
+    id: 'scoped', displayName: NAME, allowedHosts: [SECOND_TARGET_HOST, TARGET_HOST], pathPrefixes: [FILES_PREFIX, API_PREFIX],
+    headerName: 'Authorization', headerValuePrefix: 'Bearer ', allowedMethods: ['GET'], enabled: true, authMode: 'credential' as const,
+    hostPaths: HOST_PATHS,
+  };
+  const [stored] = apiConnectionsAfterWrite([], [written]);
+  assert.deepEqual([stored?.allowedHosts, stored?.pathPrefixes], [[TARGET_HOST, SECOND_TARGET_HOST], [API_PREFIX, FILES_PREFIX]]);
+  const [contradiction] = apiConnectionsAfterWrite([], [{ ...written, pathPrefixes: [API_PREFIX] }]);
+  assert.deepEqual(contradiction?.pathPrefixes, [API_PREFIX], 'not rewritten to fit');
 });
 
 // Defect caught: a recipe exporting every host with every prefix, so an import widens the connection.

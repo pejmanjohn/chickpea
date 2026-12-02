@@ -419,9 +419,11 @@ function withKeyPartsChange(
 
 /**
  * Next's hostPaths on an update: each host with its own path prefixes, and
- * the hosts and prefixes they stand for. A change to hosts or pathPrefixes
- * alone sends the key to every host with every prefix again, as the stored
- * connection's carry rule does (connections/key-sending.ts).
+ * the hosts and prefixes they stand for. hosts or pathPrefixes alone leave
+ * hostPaths out of the write, so the stored connection's carry rule decides
+ * (connections/key-sending.ts): a change sends the key to every host with
+ * every prefix again, and a restatement of the same hosts and prefixes keeps
+ * each host's own paths.
  */
 function withHostPathsChange(entry: ApiEntry, changes: CustomChanges): ApiEntry {
   if (changes.hostPaths !== undefined) {

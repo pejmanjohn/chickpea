@@ -376,7 +376,7 @@ const keyPartsAlone = (fields: Record<string, unknown>) => fields.keyParts === u
 /** Next only: each host with its own path prefixes. Hosts and prefixes are checked in code (config/agent-write-rules.ts), so the listed schema carries no pattern. */
 const zHostPaths = z.array(z.strictObject({
   host: zText(253).describe('A host the key is sent to, such as upload.example.com.'),
-  pathPrefixes: z.array(zText(2_000)).min(1).max(100).describe('The paths the key may call on this host alone, such as /api/2.0. "/" is the whole host.'),
+  pathPrefixes: z.array(zText(512)).min(1).max(100).describe('The paths the key may call on this host alone, such as /api/2.0. "/" is the whole host.'),
 })).min(1).max(MAX_HOST_PATHS)
   .describe('API: for a key that goes to two or more hosts, each with its own paths, such as api.example.com/2.0 and upload.example.com/api/2.0: each host with the path prefixes only it takes, in place of hosts and pathPrefixes. No host takes another\'s paths. A key check reads the first host. A change to any host or path deletes the saved key.');
 const HOST_PATHS_ALONE = 'hostPaths names each host with its own path prefixes, so leave out hosts and pathPrefixes.';
@@ -1040,7 +1040,7 @@ export const getSetupStatusOutput = z.strictObject({
 /** As the frozen surface lists it: no reason or signInNotice. */
 export const getSetupStatusOutputFrozen = z.strictObject(getSetupStatusOutputShape);
 
-/** The recipe v2 document, as the service exports it. */
+/** The recipe document as the service exports it: version 2, or 3 when a connection names hostPaths (recipes.ts). */
 export const exportAgentsOutput = z.looseObject({ schemaVersion: z.number() });
 
 export const listConnectedAppsOutput = z.strictObject({

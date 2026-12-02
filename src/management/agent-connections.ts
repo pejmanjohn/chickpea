@@ -31,6 +31,8 @@ import {
   carriedKeyFields,
   copyHostPaths,
   copyKeySending,
+  hostPathsFitLegacyFields,
+  hostPathsLegacyFields,
   isHeaderPart,
   keyPartsOf,
   keyQueryParamOf,
@@ -314,13 +316,26 @@ export function apiConnectionsAfterWrite(
     const carryFrom = given.keyParts?.length === 0 && previous
       ? { ...(previous.hostPaths ? { hostPaths: previous.hostPaths } : {}) }
       : previous;
-    const policy = { ...picked, ...carriedKeyFields(picked, input, carryFrom), ...carriedSignInFields(picked, input, previous) };
+    const policy = inHostPathsOrder({ ...picked, ...carriedKeyFields(picked, input, carryFrom), ...carriedSignInFields(picked, input, previous) });
     const kept = apiConnectionStateKept(previous, policy) ??
       (previous && fence === 'destination' && sameApiCredentialDestination(previous, policy)
         ? pickDefined(previous, API_OBSERVED_FIELDS)
         : undefined);
     return { ...(kept ?? API_CONNECTION_AWAITING_CREDENTIAL), ...policy };
   });
+}
+
+/**
+ * The connection with its hosts and prefixes in its hostPaths' order, so the
+ * first host is the one every check reads (connections/connection-check.ts).
+ * Only when they already say what hostPaths stands for: a write that
+ * contradicts it is left for the write rules to refuse.
+ */
+function inHostPathsOrder<Connection extends ManagementApiConnection>(connection: Connection): Connection {
+  const { hostPaths } = connection;
+  return hostPaths && hostPathsFitLegacyFields(connection, hostPaths)
+    ? { ...connection, ...hostPathsLegacyFields(hostPaths) }
+    : connection;
 }
 
 /** A new API connection, or one whose credential policy changed, waits for its credential. */
