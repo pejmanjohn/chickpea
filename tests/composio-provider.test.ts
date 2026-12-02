@@ -1999,6 +1999,24 @@ test('Google Ads campaign report selects exact campaigns and reads each Search l
   assert.equal('campaignsWithoutRows' in orderedOnly.data, false);
 });
 
+test('Google Ads campaign report reads any share above 0.9 as above 90 percent and nothing else as a measurement', async () => {
+  const row = (id: string, share: unknown) => ({
+    campaign: { id, name: `Synthetic Search ${id}`, status: 'ENABLED' },
+    metrics: { impressions: '10', searchBudgetLostImpressionShare: share },
+  });
+  const { report } = googleAdsReportProvider([
+    row('1001', 0.95), row('1002', 0.9000999927520752), row('1003', 1.5), row('1004', -0.1), row('1005', '0.9001'),
+  ]);
+  const result = await report('ads.campaigns.report', { metrics: ['searchBudgetLostImpressionShare'] });
+  assert.deepEqual((result.data.results as Array<Record<string, unknown>>).map((entry) => entry.lossShares), [
+    { searchBudgetLostImpressionShare: { reading: 'above_90_percent' } },
+    { searchBudgetLostImpressionShare: { reading: 'above_90_percent' } },
+    { searchBudgetLostImpressionShare: { reading: 'not_reported' } },
+    { searchBudgetLostImpressionShare: { reading: 'not_reported' } },
+    { searchBudgetLostImpressionShare: { reading: 'not_reported' } },
+  ]);
+});
+
 test('Google Ads campaign report keeps an old-shape call and its result unchanged', async () => {
   const rows = [{
     campaign: { id: '1001', name: 'Synthetic Search A', status: 'ENABLED' },
@@ -2016,6 +2034,7 @@ test('Google Ads reports refuse invalid campaign IDs and campaign-only fields be
   const { queries, report } = googleAdsReportProvider([]);
   const refusals: Array<[string, Record<string, unknown>, RegExp]> = [
     ['ads.campaigns.report', { campaignIds: ['12a4'] }, /campaignIds is invalid/],
+    ['ads.campaigns.report', { campaignIds: ['0123'] }, /campaignIds is invalid/],
     ['ads.campaigns.report', { campaignIds: ['1) OR (campaign.id > 0'] }, /campaignIds is invalid/],
     ['ads.campaigns.report', { campaignIds: ['1'.repeat(21)] }, /campaignIds is invalid/],
     ['ads.campaigns.report', { campaignIds: ['1001', '1001'] }, /campaignIds is invalid/],

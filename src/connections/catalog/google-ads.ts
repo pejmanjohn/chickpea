@@ -34,13 +34,20 @@ const REPORT_RANGE_REFUSAL = 'Google Ads report range must be valid and no longe
 const ReportSchema = v.pipe(ReportFields, v.check(
   (input) => boundedDateRange(input.startDate, input.endDate, 366), REPORT_RANGE_REFUSAL,
 ));
+const CampaignId = v.pipe(v.string(), v.regex(/^[1-9]\d{0,19}$/));
 const CampaignReportSchema = v.pipe(v.strictObject({
   ...ReportFields.entries,
-  metrics: v.optional(v.pipe(v.array(CampaignReportMetric), v.minLength(1), v.maxLength(8))),
+  metrics: v.optional(v.pipe(
+    v.array(CampaignReportMetric), v.minLength(1), v.maxLength(8),
+    v.description('Up to 8. searchBudgetLostImpressionShare and searchRankLostImpressionShare add lossShares to each row: ' +
+      '"measured" with a value from 0 to 0.9, "above_90_percent", or "not_reported", which is not zero.'),
+  )),
   orderBy: v.optional(CampaignReportMetric),
   campaignIds: v.optional(v.pipe(
-    v.array(AdsId), v.minLength(1), v.maxLength(50),
+    v.array(CampaignId), v.minLength(1), v.maxLength(50),
     v.check((ids) => new Set(ids).size === ids.length, 'Google Ads campaignIds must be unique'),
+    v.description('Exact campaign IDs, up to 50. A requested ID with no row is listed in campaignsWithoutRows: ' +
+      'it had no reportable activity in the range, was excluded by status, or is not in this account. That is not a zero.'),
   )),
 }), v.check(
   (input) => boundedDateRange(input.startDate, input.endDate, 366), REPORT_RANGE_REFUSAL,
@@ -135,7 +142,7 @@ export const MANAGED_GOOGLE_ADS_CONNECTORS: readonly ManagedConnectorDefinition[
   capabilities: [
     read('ads.customers.get', 'google_ads_get_customer', 'Read identity, currency, time zone, and status for one selected client account.', CustomerSchema),
     read('ads.campaigns.get', 'google_ads_get_campaign', 'Read one campaign by stable ID in a selected client account.', CampaignSchema),
-    read('ads.campaigns.report', 'google_ads_report_campaigns', 'Run a bounded campaign-performance report with reviewed fields, optionally for exact campaign IDs. Each requested Search budget or rank lost impression share appears in the row\'s lossShares as "measured" with a value, "above_90_percent", or "not_reported", which is not zero. A requested campaign listed in campaignsWithoutRows had no reportable activity in the range or was excluded by status, which is different from a zero.', CampaignReportSchema),
+    read('ads.campaigns.report', 'google_ads_report_campaigns', 'Run a bounded campaign-performance report with reviewed fields, optionally for exact campaign IDs.', CampaignReportSchema),
     read('ads.ad_groups.report', 'google_ads_report_ad_groups', 'Run a bounded ad-group performance report with reviewed fields.', ReportSchema),
     read('ads.ads.report', 'google_ads_report_ads', 'Run a bounded ad performance report with reviewed fields.', ReportSchema),
     read('ads.keywords.report', 'google_ads_report_keywords', 'Run a bounded keyword performance report with reviewed fields.', ReportSchema),

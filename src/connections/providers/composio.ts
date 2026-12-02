@@ -4543,7 +4543,7 @@ function optionalGoogleAdsCampaignIds(value: unknown): string[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.length < 1 || value.length > 50 ||
       new Set(value).size !== value.length ||
-      !value.every((id) => typeof id === 'string' && /^\d{1,20}$/.test(id))) {
+      !value.every((id) => typeof id === 'string' && /^[1-9]\d{0,19}$/.test(id))) {
     throw new Error('campaignIds is invalid');
   }
   return value;
@@ -4752,12 +4752,14 @@ function googleAdsCampaignRows(value: unknown): Record<string, unknown>[] {
   return Object.values(value).flatMap(googleAdsCampaignRows);
 }
 
-// Google reports a loss share from 0 to 0.9, and anything above 0.9 as exactly 0.9001.
+// Google reports a loss share from 0 to 0.9, and anything above 0.9 as exactly 0.9001; a value a
+// float conversion moved off 0.9001 still means above 90%.
 function googleAdsLossShare(value: unknown):
   | { reading: 'measured'; value: number }
   | { reading: 'above_90_percent' | 'not_reported' } {
-  if (value === 0.9001) return { reading: 'above_90_percent' };
-  if (typeof value === 'number' && value >= 0 && value <= 0.9) return { reading: 'measured', value };
+  if (typeof value !== 'number') return { reading: 'not_reported' };
+  if (value > 0.9 && value <= 1) return { reading: 'above_90_percent' };
+  if (value >= 0 && value <= 0.9) return { reading: 'measured', value };
   return { reading: 'not_reported' };
 }
 

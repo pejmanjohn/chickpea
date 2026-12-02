@@ -420,7 +420,7 @@ test('Google Ads campaign report alone takes exact campaign IDs and the Search l
   }).success, true);
   assert.equal(v.safeParse(campaigns.input, { ...base, campaignIds: ids(50), limit: 50 }).success, true);
   for (const campaignIds of [
-    ['12a4'], ['1'.repeat(21)], ['1001', '1001'], [], ids(51),
+    ['12a4'], ['0123'], ['1'.repeat(21)], ['1001', '1001'], [], ids(51),
   ]) {
     assert.equal(v.safeParse(campaigns.input, { ...base, campaignIds }).success, false,
       JSON.stringify(campaignIds));
