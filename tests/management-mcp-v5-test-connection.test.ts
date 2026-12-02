@@ -206,7 +206,7 @@ test('test_connection is listed on next only, reads only, reaches outside Chickp
   const json = body.trimStart().startsWith('{') ? body : body.split('\n').find((line) => line.startsWith('data: '))!.slice(6);
   const tool = (JSON.parse(json).result.tools as Array<Record<string, any>>).find(({ name }) => name === 'test_connection')!;
   assert.deepEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, openWorldHint: true });
-  assert.deepEqual(Object.keys(tool.inputSchema.properties), ['agentId', 'connectionId']);
+  assert.deepEqual(Object.keys(tool.inputSchema.properties), ['agentId', 'connectionId', 'toolSearch']);
   assert.deepEqual(tool.inputSchema.required, ['agentId', 'connectionId']);
   assert.equal(tool.inputSchema.additionalProperties, false);
   assert.doesNotMatch(tool.description, /\b(?:key|token|password) (?:argument|field)\b/i);
@@ -214,18 +214,37 @@ test('test_connection is listed on next only, reads only, reaches outside Chickp
 });
 
 // Defect caught: a test that takes the request to send makes test_connection a generic executor (OpenAI 6.2b).
-test('test_connection takes only an agentId and a connectionId: no path, URL, method, header or body', async (t) => {
+test('test_connection takes an agentId, a connectionId and words to match in Chickpea: no path, URL, method, header, body or key', async (t) => {
   const { call } = await harness(t, 'schema');
   const base = { agentId: AGENT, connectionId: 'reports' };
   assert.equal(testConnectionInput.safeParse(base).success, true);
+  for (const words of ['create issue', 'getAllCustomerSubscriptionsForAccountOwner', 'ads_insights_v2', 'Look up record 80']) {
+    assert.equal(testConnectionInput.safeParse({ ...base, toolSearch: words }).success, true, words);
+  }
   for (const extra of [
     { path: '/v1/reports' }, { url: 'https://reports.example.com/v1/reports' }, { method: 'POST' },
     { headers: { authorization: 'Bearer x' } }, { body: '{}' }, { checkRequest: { method: 'GET', path: '/v1' } },
+    { toolSearch: 'https://reports.example.com/v1/reports' }, { toolSearch: KEY }, { toolSearch: 'a'.repeat(65) },
+    { toolSearch: '0123456789abcdef0123' }, { toolSearch: ' - ' },
+    { toolSearch: ['sk', 'live', 'a1B2c3D4e5F6g7H8i9J0k1L2'].join('_') }, { toolSearch: '123e4567-e89b-42d3-a456-426614174000' },
+    { toolSearch: ['r8K2mP9xQ4vN7bT1', 'wZ6cY3hJ5fL0dS2g'].join('') },
   ]) {
     assert.equal(testConnectionInput.safeParse({ ...base, ...extra }).success, false, JSON.stringify(extra));
     const refused = await call('test_connection', { ...base, ...extra });
     assert.equal(refused.isError, true, JSON.stringify(extra));
   }
+});
+
+// Defect caught: a tool search on an API connection was dropped and a GET sent, so the result answered another question.
+test('toolSearch on an API connection is refused before anything is sent', async (t) => {
+  const { call, connect } = await harness(t, 'search-api');
+  await connect({ providerId: 'reports', credential: KEY, policy: { ...REPORTS, checkRequest: { method: 'GET', path: '/v1/reports' } } });
+  await withConnectionNetwork(reportsApi, async (requests) => {
+    const refused = await call('test_connection', { agentId: AGENT, connectionId: 'reports', toolSearch: 'reports' });
+    assert.equal(refused.isError, true, JSON.stringify(refused));
+    assert.equal(refused.structuredContent?.error?.message, 'reports isn\'t an MCP server, so it has no tools to search. Chickpea sent nothing.');
+    assert.deepEqual(requests, [], 'nothing was sent');
+  });
 });
 
 test('an API connection is tested with its stored check: one GET with the saved key, no answer back but its status', async (t) => {
