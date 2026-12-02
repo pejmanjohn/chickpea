@@ -5562,30 +5562,34 @@ export class WorkspaceManagementService {
     }, fence);
     const listId = operation.listMcpTools &&
       resolveAgentConnectionId(edit.connections, 'mcp', operation.listMcpTools.connectionId);
-    const listed = operation.listMcpTools
-      ? listId === undefined ? undefined : edit.connections.mcp.get(listId)
-      : actor.origin.kind === 'slack' ? unlistedToolChoice(connectionWrites)?.entry : undefined;
-    if (operation.listMcpTools && !listed) {
+    const named = listId === undefined ? undefined : edit.connections.mcp.get(listId);
+    const listed = operation.listMcpTools ? named ? [named] : []
+      : actor.origin.kind === 'slack' ? unlistedToolChoices(connectionWrites).map(({ entry }) => entry) : [];
+    if (operation.listMcpTools && !named) {
       throw new AgentWriteRuleError(`Connection ${operation.listMcpTools.connectionId} is not an MCP server on this Agent.`);
     }
     const reviewedId = operation.reviewedTools &&
       resolveAgentConnectionId(edit.connections, 'mcp', operation.reviewedTools.connectionId);
     const reviewed = reviewedId === undefined ? undefined : edit.connections.mcp.get(reviewedId);
-    if (operation.reviewedTools && (!reviewed || listed)) {
+    if (operation.reviewedTools && (!reviewed || listed.length > 0)) {
       throw new AgentWriteRuleError(`Connection ${operation.reviewedTools.connectionId} is not a reviewed MCP service on this Agent.`);
     }
     const principal = managementActorPrincipal(actor);
     const mayManage = (account: ConnectionAccount) => canManageOwnedResource(principal, account);
-    const checked = await this.checkedMcpWrites(connectionWrites, listed?.account.id);
+    const checked = await this.checkedMcpWrites(connectionWrites, new Set(listed.map(({ account }) => account.id)));
     // Refuse before any check or write what Admin would refuse the member.
-    if ((listed && !mayManage(listed.account)) || (reviewed && !mayManage(reviewed.account)) ||
+    if (listed.some(({ account }) => !mayManage(account)) || (reviewed && !mayManage(reviewed.account)) ||
         checked.some((write) => write.kind !== 'create' && !mayManage(write.entry.account))) {
       throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
     }
-    const relisted = listed ? await this.withListedTools(actor, operation.agentId, listed, checked)
-      : reviewed && operation.reviewedTools
-        ? await this.withReviewedTools(actor, operation.agentId, reviewed, operation.reviewedTools, checked)
-        : undefined;
+    let relisted: { writes: AgentConnectionWrite[]; note?: string } | undefined = reviewed && operation.reviewedTools
+      ? await this.withReviewedTools(actor, operation.agentId, reviewed, operation.reviewedTools, checked)
+      : undefined;
+    for (const entry of listed) {
+      const { writes, note } = await this.withListedTools(actor, operation.agentId, entry, relisted?.writes ?? checked);
+      const notes = [relisted?.note, note].filter((text) => text !== undefined);
+      relisted = { writes, ...(notes.length ? { note: notes.join(' ') } : {}) };
+    }
     const planned = relisted?.writes ?? checked;
     const checkSavedKey = this.stores.checkSavedConnectionKey;
     const { writes, notes } = checkSavedKey &&
@@ -5675,13 +5679,13 @@ export class WorkspaceManagementService {
    * Admin's checks on the MCP servers an edit writes. A new or re-pointed
    * server that needs no credential is discovered first and saves the tools
    * it offers; a tool choice names only tools the server offers, or tools the
-   * connection already grants on the same server. The account `relisted`
-   * names is checked against the listing withListedTools makes instead.
+   * connection already grants on the same server. The accounts `relisted`
+   * names are checked against the listings withListedTools makes instead.
    */
-  private async checkedMcpWrites(writes: AgentConnectionWrite[], relisted?: string): Promise<AgentConnectionWrite[]> {
+  private async checkedMcpWrites(writes: AgentConnectionWrite[], relisted: ReadonlySet<string>): Promise<AgentConnectionWrite[]> {
     return Promise.all(writes.map(async (write) => {
       if (write.kind === 'revoke' || write.policy.kind !== 'mcp') return write;
-      if (write.kind === 'update' && write.entry.account.id === relisted) return write;
+      if (write.kind === 'update' && relisted.has(write.entry.account.id)) return write;
       const { policy } = write;
       // A server whose URL is its secret stores only its address in the clear; the person pastes the URL on the setup page.
       if (policy.keySending?.kind === 'server_url' && (write.kind === 'create' || write.resetCredential)) {
@@ -5825,13 +5829,14 @@ export class WorkspaceManagementService {
     const edit = await this.agentEdit(actor, operation.agentId, operation.patch);
     const fence = operation.credentialFence ?? (this.stores.checkSavedConnectionKey ? 'destination' : 'policy');
     const { mcpServers } = projectManagementAgentPatch(edit.agent, edit.patch, fence);
-    const choice = mcpServers && unlistedToolChoice(agentConnectionWrites(edit.connections, { mcpServers }, fence));
-    if (!choice) return;
-    // The listing sends the connection's saved key or sign-in, which only a member who may change it sends.
-    if (!canManageOwnedResource(managementActorPrincipal(actor), choice.entry.account)) {
+    const choices = mcpServers ? unlistedToolChoices(agentConnectionWrites(edit.connections, { mcpServers }, fence)) : [];
+    // A listing sends the connection's saved key or sign-in, which only a member who may change it sends.
+    if (choices.some(({ entry }) => !canManageOwnedResource(managementActorPrincipal(actor), entry.account))) {
       throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
     }
-    await this.listedToolChoice(actor, operation.agentId, choice.entry.account, choice.label, choice.policy);
+    for (const choice of choices) {
+      await this.listedToolChoice(actor, operation.agentId, choice.entry.account, choice.label, choice.policy);
+    }
   }
 
   /**
@@ -9509,14 +9514,16 @@ function connectionReconnect(
 }
 
 /**
- * A Slack edit's custom MCP server whose tool choice names a tool the stored
+ * A Slack edit's custom MCP servers whose tool choice names a tool the stored
  * listing lacks and the connection doesn't grant, as next's update_connection
- * finds for addTools (toolListing): a ready server whose key and destination
- * stay. Slack has no addTools, so its edit is listed on this rule alone.
+ * finds for addTools (toolListing): each a ready server whose key and
+ * destination stay. Slack has no addTools, so its edit is listed on this rule
+ * alone, and it may change several servers at once.
  */
-function unlistedToolChoice(
+function unlistedToolChoices(
   writes: readonly AgentConnectionWrite[],
-): { entry: AgentConnectionEntry; label: string; policy: ConnectionAccountMcpPolicy } | undefined {
+): Array<{ entry: AgentConnectionEntry; label: string; policy: ConnectionAccountMcpPolicy }> {
+  const choices: Array<{ entry: AgentConnectionEntry; label: string; policy: ConnectionAccountMcpPolicy }> = [];
   for (const write of writes) {
     if (write.kind !== 'update' || write.policy.kind !== 'mcp' || write.resetCredential || write.keyShapeChanged) continue;
     const { account } = write.entry;
@@ -9524,10 +9531,10 @@ function unlistedToolChoice(
         isMcpToolReviewRequired(write.policy)) continue;
     const known = new Set([...account.policy.allowedTools, ...account.policy.discoveredTools.map(({ name }) => name)]);
     if (write.policy.allowedTools.some((name) => !known.has(name))) {
-      return { entry: write.entry, label: write.label, policy: write.policy };
+      choices.push({ entry: write.entry, label: write.label, policy: write.policy });
     }
   }
-  return undefined;
+  return choices;
 }
 
 /**

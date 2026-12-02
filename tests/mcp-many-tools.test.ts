@@ -8,7 +8,7 @@ import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts'
 import { MAX_MCP_TOOLS } from '../src/config/mcp-limits.ts';
 import { discoverMcpTools, type McpConnectInput } from '../src/config/mcp-test.ts';
 import { createMcpGuardedFetch } from '../src/config/mcp-url.ts';
-import type { ConnectionAccount, ConnectionAccountMcpPolicy, McpToolsListed } from '../src/config/types.ts';
+import type { ConnectionAccount, ConnectionAccountMcpPolicy, CustomAgentConfig, McpToolsListed } from '../src/config/types.ts';
 import {
   discoverOpenMcpServer,
   listManagedMcpTools,
@@ -254,6 +254,7 @@ async function surfaceHarness(
   suffix: string,
   policy: Partial<ConnectionAccountMcpPolicy> = {},
   serverOptions: ManyToolsOptions = {},
+  agent: Partial<CustomAgentConfig> = {},
 ) {
   const server = recordedServer(serverOptions);
   const f = await createManagementAdapterFixture(`many-surface-${suffix}`, ({ config, settings }) => ({
@@ -267,7 +268,7 @@ async function surfaceHarness(
     discoverMcpServer: (open) => discoverOpenMcpServer({ server: open, createGuardedFetch: server.createGuardedFetch }),
   }));
   t.after(() => f.close());
-  await createFixtureAgent(f, AGENT, { model: 'local-stub/many' });
+  await createFixtureAgent(f, AGENT, { model: 'local-stub/many', ...agent });
   const workspaceId = f.owner.binding.slackTeamId!;
   await f.config.ensureWorkspaceInstallation({ workspaceId, transportMode: 'direct', botUserId: 'UBOT', runtimeContract: 'chickpea-v1' });
   const account = await f.config.putConnectionAccount({
@@ -338,28 +339,38 @@ test('update_connection addTools names tool 80: Chickpea reads on to find it, sa
   assert.deepEqual(refreshed.policy.kind === 'mcp' && refreshed.policy.allowedTools, [manyToolName(3), TOOL_80]);
 });
 
-/** The owner asks the Agent in a Slack DM to choose `tools` on Many, then approves what it proposes. */
-async function slackChoice(h: Awaited<ReturnType<typeof surfaceHarness>>, tools: string[]) {
+/**
+ * A person (the owner unless given) asks the Agent in a Slack DM to choose `tools` on Many, and on each of `others`
+ * too, then approves what it proposes.
+ */
+async function slackChoice(
+  h: Awaited<ReturnType<typeof surfaceHarness>>,
+  tools: string[],
+  person: Pick<typeof h.f.owner, 'binding'> = h.f.owner,
+  others: ConnectionAccount[] = [],
+) {
   const { f, workspaceId } = h;
-  const account = await h.stored();
-  if (account.policy.kind !== 'mcp') throw new Error('not MCP');
-  const { policy } = account;
+  const servers = [await h.stored(), ...others].map((account) => {
+    if (account.policy.kind !== 'mcp') throw new Error('not MCP');
+    const { policy } = account;
+    return {
+      id: account.providerId, displayName: account.label, url: policy.url, transport: policy.transport, authMode: policy.authMode,
+      headerNames: policy.headerNames, enabled: true, allowedTools: tools,
+    };
+  });
   const turn = (n: number) => ({ eventId: `Ev_MANY_${n}`, messageTs: `800.${n + 1}`, turnJobId: `turn_MANY_${n}` });
   const agent = await f.config.getAgent(AGENT);
   const applied = await invokeSlackWorkspaceManagementTool({
     signal: {
       agentId: AGENT, workspaceId, channelId: 'D_MANY', threadTs: '800.1', conversationKind: 'im',
-      slackUserId: f.owner.binding.slackUserId!, ...turn(1), requesterText: `let the Agent use ${tools.join(' and ')} from Many`,
+      slackUserId: person.binding.slackUserId!, ...turn(1), requesterText: `let the Agent use ${tools.join(' and ')} from Many`,
     },
     identity: f.identity, service: f.service, name: 'apply_workspace_changes',
     args: {
       idempotencyKey: `many-${tools.join('-')}`,
       operations: [{
         itemId: 'tools', kind: 'update_agent', agentId: AGENT, expectedRevision: agent.revision,
-        patch: { mcpServers: [{
-          id: account.providerId, displayName: account.label, url: policy.url, transport: policy.transport, authMode: policy.authMode,
-          headerNames: policy.headerNames, enabled: true, allowedTools: tools,
-        }] },
+        patch: { mcpServers: servers },
       }],
     } as never,
   });
@@ -368,7 +379,7 @@ async function slackChoice(h: Awaited<ReturnType<typeof surfaceHarness>>, tools:
   const approve = async () => executeHostSlackManagementApproval({
     turn: {
       workspaceId, channelId: 'D_MANY', threadTs: '800.1', channelType: 'im', ...turn(2), text: 'Approved.',
-      userId: f.owner.binding.slackUserId!, source: 'dm_message', contextMode: 'dm_history',
+      userId: person.binding.slackUserId!, source: 'dm_message', contextMode: 'dm_history',
       uiResponse: { surfaceId: 'surface_approval', namespace: 'host', kind: 'approval', choice: 0 },
     },
     assignment: { workspaceId, channelId: 'D_MANY', agentId: AGENT, runtimeContract: 'chickpea-v1', agent: await f.config.getAgent(AGENT) },
@@ -416,6 +427,45 @@ test('a Slack choice of a tool the server lacks is refused before any proposal, 
   });
   assert.equal(frozen.isError, true, JSON.stringify(frozen));
   assert.deepEqual(h.server.pages, [], 'the frozen surface sent the server nothing');
+});
+
+// Defect caught (X8 review): nothing held the check that keeps a member's Slack edit from listing a team connection's server with its saved key.
+test('a member who can edit the Agent but not its team connection is refused before a Slack choice lists the server', async (t) => {
+  const h = await surfaceHarness(t, 'slack-member', {}, {}, { editPolicy: 'all_workspace_members' });
+  await h.f.identity.updateMembershipAuthority({
+    membershipId: h.f.admin.membership.id, role: 'member', actorMembershipId: h.f.owner.membership.id,
+    correlationId: 'member-demotion', authenticationSurface: 'better_auth', reasonCode: 'many_tools_test',
+  });
+  const before = await h.stored();
+  const { outcome } = await slackChoice(h, [manyToolName(3), TOOL_80], h.f.admin);
+  assert.equal(outcome.disposition, 'failed', JSON.stringify(outcome));
+  assert.equal(outcome.code, 'forbidden');
+  assert.equal(outcome.proposalId, undefined, 'no approval is asked for');
+  assert.deepEqual(h.server.pages, [], 'nothing was asked of the server');
+  assert.equal((await h.stored()).revision, before.revision);
+});
+
+// Defect caught (X8 review): only the first server was listed, so the second's tool 80 was proposed, approved, then refused.
+test('a Slack choice of tool 80 on two servers lists both before it proposes, and the approved change saves both', async (t) => {
+  const h = await surfaceHarness(t, 'slack-two');
+  const second = await h.f.config.putConnectionAccount({
+    ...await h.stored(), id: `connection_${'n'.repeat(32)}`, providerId: 'many_two', label: 'Many Two', secretRefId: 'secret_many_two',
+  } as Omit<ConnectionAccount, 'revision' | 'createdAt' | 'updatedAt'>);
+  await h.f.config.putAgentConnectionBinding({
+    agentId: AGENT, connectionAccountId: second.id, providerId: 'many_two', allowedCapabilities: [], enabled: true,
+  });
+  const both = [undefined, '25', '50', '75', undefined, '25', '50', '75'];
+  const { outcome, approve } = await slackChoice(h, [manyToolName(3), TOOL_80], h.f.owner, [second]);
+  assert.equal(outcome.disposition, 'confirmation_required', JSON.stringify(outcome));
+  assert.deepEqual(h.server.pages, both, 'each server is listed on before the proposal');
+
+  h.server.pages.length = 0;
+  await approve();
+  assert.deepEqual(h.server.pages, both, 'the approved change lists each again');
+  for (const account of await h.f.config.listConnectionAccounts(h.workspaceId)) {
+    assert.deepEqual(account.policy.kind === 'mcp' && account.policy.allowedTools, [manyToolName(3), TOOL_80], account.label);
+    assert.equal(account.policy.kind === 'mcp' && account.policy.toolsListed?.total, 100, account.label);
+  }
 });
 
 // Defect caught: a refusal that names 64 tools as all a server has, or says "does not offer" of a list read in part.
