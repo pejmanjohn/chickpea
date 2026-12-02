@@ -3,6 +3,7 @@ import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../connections/catalog/index.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
 import type { BasicFields } from '../connections/key-sending.ts';
+import type { FormKeyParts } from '../slack/ui/key-card.ts';
 import type { IdentityStore } from '../identity/types.ts';
 import type { SavedKeyCheck } from './setup-wake.ts';
 import {
@@ -40,8 +41,12 @@ export type SlackFormKeyOutcome =
 export async function saveSlackFormKey(input: {
   setupOperationId: string;
   slackUserId: string;
-  /** The one key the form took, or Basic's username and password, which the save composes as the page does. */
-  key: string | BasicFields;
+  /**
+   * The one key the form took, Basic's username and password, which the save
+   * composes as the page does, or each key part's value in part order with
+   * the layout the form showed, which the page's save checks.
+   */
+  key: string | BasicFields | FormKeyParts;
   stores: Pick<AppStores, 'management' | 'config' | 'settings' | 'identity' | 'usage'>;
   platformEnv?: PlatformEnv;
   options?: Pick<ManagementSetupRoutesOptions, 'connectionCheck' | 'discoverMcp' | 'identifyMcp'>;
@@ -68,9 +73,12 @@ export async function saveSlackFormKey(input: {
   }
   let result: Awaited<ReturnType<typeof completeFormAction>>;
   try {
-    const fields = typeof input.key === 'string'
-      ? { [field]: input.key }
-      : { username: input.key.username, password: input.key.password };
+    const { key } = input;
+    const fields = typeof key === 'string'
+      ? { [field]: key }
+      : 'values' in key
+        ? { layout: key.layout, ...Object.fromEntries(key.values.map((value, index) => [`key.${index + 1}`, value])) }
+        : { username: key.username, password: key.password };
     result = await completeFormAction(setup, fields, dependencies, input.options ?? {}, now());
   } catch (error) {
     if (error instanceof SetupKeyPendingError) return { kind: 'pending', host: error.host, reason: error.reason };

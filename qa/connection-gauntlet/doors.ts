@@ -292,7 +292,7 @@ function adminApiShape(scenario: ApiScenario):
     case 'basic': return { unsupported: 'Admin\'s key editor takes the username and password.' };
     case 'basic_key': return { headerName: 'Authorization', headerValuePrefix: 'Basic ', credential: auth.key };
     case 'query': return { unsupported: 'Admin\'s custom connection form sends a key only in a header (assets/admin-ui/admin.js); its key editor takes a query key once another door adds the connection.' };
-    case 'headers': return { unsupported: 'Admin sends one token in one header.' };
+    case 'headers': return { unsupported: 'Admin\'s custom connection form sends one key in one header (assets/admin-ui/admin.js); its key editor takes each value once another door adds the connection.' };
     case 'client_credentials': return { unsupported: 'Admin hands client credentials to the setup page (adminClientCredentials).' };
     case 'authorization_code': return { unsupported: 'REST OAuth is Google only (src/config/api-oauth.ts).' };
   }
@@ -334,6 +334,7 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
   if (auth.kind === 'basic') return slackBasicForm(f, scenario, auth);
   if (auth.kind === 'client_credentials') return slackClientCredentials(f, scenario, auth);
   if (auth.kind === 'query') return slackQueryKey(f, scenario, auth);
+  if (auth.kind === 'headers') return slackKeyParts(f, scenario, auth);
   let headerName = 'Authorization';
   let headerValuePrefix = 'Bearer ';
   let key: string;
@@ -342,7 +343,6 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
     case 'bearer': key = auth.key; break;
     case 'header': headerName = auth.header; headerValuePrefix = ''; key = auth.key; break;
     case 'basic_key': headerValuePrefix = 'Basic '; key = auth.key; authShape = 'basic_username'; break;
-    case 'headers': return unsupported('An API connection has one headerName.');
     case 'authorization_code': return unsupported('REST OAuth with a person\'s sign-in is Google only until U8-3.');
   }
   const connection: ManagementApiConnection = {
@@ -442,6 +442,40 @@ async function slackBasicForm(
   const setup = await slackRequestSetup(f, { kind: 'api_connection', agentId: AGENT_ID, connectionId: CONNECTION_ID, path: scenario.checkPath });
   if ('outcome' in setup) return setup;
   return fromSlackForm(await f.slackFormKey(setup.setupOperationId, { username: auth.username, password: auth.password }));
+}
+
+/**
+ * Two values the API takes together can't be pasted in chat (save_connection_key
+ * refuses a key for a connection with key parts), so the Agent adds the
+ * connection with keyParts and asks for them with request_setup, as the Slack
+ * guidance says. The person types each in the Add key form.
+ */
+async function slackKeyParts(
+  f: DoorFixture,
+  scenario: ApiScenario,
+  auth: { headers: Record<string, string> },
+): Promise<Cell> {
+  const connection: ManagementApiConnection = {
+    id: CONNECTION_ID,
+    displayName: NAME,
+    allowedHosts: [TARGET_HOST],
+    pathPrefixes: [scenario.prefix],
+    headerName: 'Authorization',
+    keyParts: keyPartsOf(auth.headers),
+    allowedMethods: scenario.methods,
+    enabled: true,
+    authMode: 'credential',
+  };
+  const added = await slackApply(f, { apiConnections: [connection] }, `connect the ${NAME} API at ${TARGET_ORIGIN}${scenario.prefix}; it takes an app ID and a secret in two headers`);
+  if (added) return added;
+  const setup = await slackRequestSetup(f, { kind: 'api_connection', agentId: AGENT_ID, connectionId: CONNECTION_ID, path: scenario.checkPath });
+  if ('outcome' in setup) return setup;
+  return fromSlackForm(await f.slackFormKey(setup.setupOperationId, Object.values(auth.headers)));
+}
+
+/** Each header a scenario sends, as a key part labelled by its header's name. */
+function keyPartsOf(headers: Record<string, string>): Array<{ label: string; header: string }> {
+  return Object.keys(headers).map((header) => ({ label: header, header }));
 }
 
 /** Adds the connection from Slack; approves the card if one is held. Returns a cell only when it stops there. */
@@ -567,7 +601,11 @@ async function mcpDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext):
     case 'basic': custom.keyFormat = 'basic'; fields = { username: auth.username, password: auth.password }; break;
     // Next's keyQueryParam: the setup page takes the key, and Chickpea adds it as that parameter to each request.
     case 'query': custom.keyQueryParam = auth.param; fields = { credential: auth.key }; break;
-    case 'headers': return unsupported('connect_service takes one headerName.');
+    // Next's keyParts: the setup page asks for each value, and Chickpea sends each in its own header.
+    case 'headers':
+      custom.keyParts = keyPartsOf(auth.headers);
+      fields = Object.fromEntries(Object.values(auth.headers).map((value, index) => [`key.${index + 1}`, value]));
+      break;
     // Next's oauthGrant: the coding agent passes the app's client ID the person gave it; the secret goes only on the page.
     case 'client_credentials':
       custom.oauthGrant = 'client_credentials';

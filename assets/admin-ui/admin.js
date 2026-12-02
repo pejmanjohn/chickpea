@@ -10370,8 +10370,16 @@
         '<p class="hint">A read endpoint this key can read, such as a list. Chickpea checks the new key there, and checks the connection there from now on.</p></div>'
       : '';
     var disabled = editor.busy ? ' disabled' : '';
-    // HTTP Basic takes a username and a password, which the server composes into the one key it sends.
-    var keyInputs = connectionSendsBasic(account.policy)
+    var parts = connectionKeyParts(account.policy);
+    // A connection that sends key parts asks for each value, labelled as the connection names it.
+    var keyInputs = parts
+      ? parts.map(function (part, index) {
+          var id = "connection-account-key-part-" + (index + 1);
+          return '<label class="field-label" for="' + id + '">' + esc(part.label) + '</label>' +
+            '<input id="' + id + '" class="input mono" type="password" autocomplete="off" value="' + esc((editor.keyParts || [])[index] || "") + '" data-action="connection-account-key-part-input" data-key-part="' + index + '"' + disabled + '>';
+        }).join("") + '<p class="hint">This service needs each of these values. Chickpea sends each one only where the connection says.</p>'
+      // HTTP Basic takes a username and a password, which the server composes into the one key it sends.
+      : connectionSendsBasic(account.policy)
       ? '<label class="field-label" for="connection-account-username">Username</label>' +
         '<input id="connection-account-username" class="input mono" type="text" autocomplete="off" value="' + esc(editor.username || "") + '" data-action="connection-account-username-input"' + disabled + '>' +
         '<label class="field-label" for="connection-account-password">Password or token</label>' +
@@ -10384,6 +10392,12 @@
       '<p class="conn-security">Stored once outside the Agent record and never returned to this browser.</p></div>' + pathField +
       (editor.error ? '<div class="err" role="alert">' + esc(editor.error) + '</div>' : '') +
       '<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="connection-account-key-cancel"' + (editor.busy ? ' disabled' : '') + '>Cancel</button><button type="button" class="btn btn-primary btn-sm" data-action="connection-account-key-save"' + (editor.busy ? ' disabled' : '') + '>' + saveLabel + '</button></div></div>';
+  }
+
+  // A connection's key parts when it sends two or more keys together, as the server's key-sending view reads them.
+  function connectionKeyParts(policy) {
+    if (!policy || policy.authMode === "oauth" || !policy.keySending || policy.keySending.kind !== "parts") return null;
+    return policy.keySending.parts.length > 1 ? policy.keySending.parts : null;
   }
 
   // Whether a connection sends HTTP Basic: Authorization after "Basic ", as the server's key-sending view reads it.
@@ -10423,7 +10437,10 @@
     var workspaceId = state.agentConnections.workspaceId;
     var keyEntry = editor && attachedConnectionEntry(editor.accountId);
     var basic = !!keyEntry && connectionSendsBasic(keyEntry.account.policy);
-    if (!editor || editor.busy || !(basic ? (editor.username || "") : editor.credential).trim()) return;
+    var parts = keyEntry && connectionKeyParts(keyEntry.account.policy);
+    var keyParts = parts ? parts.map(function (_part, index) { return ((editor && editor.keyParts || [])[index] || "").trim(); }) : null;
+    if (!editor || editor.busy) return;
+    if (keyParts ? keyParts.some(function (value) { return !value; }) : !(basic ? (editor.username || "") : editor.credential).trim()) return;
     editor.busy = true;
     editor.error = "";
     invalidateAgentConnections(agentId, workspaceId);
@@ -10437,7 +10454,7 @@
     }
     postJson('/admin/api/agents/' + encodeURIComponent(agentId) + '/connections/' + encodeURIComponent(editor.accountId) + '/credential', 'PUT', Object.assign({
       expectedRevision: editor.revision
-    }, basic ? { username: editor.username || "", password: editor.password || "" } : { credential: editor.credential },
+    }, keyParts ? { keyParts: keyParts } : basic ? { username: editor.username || "", password: editor.password || "" } : { credential: editor.credential },
     checkPath ? { checkPath: checkPath } : {})).then(function () {
       if (state.connectionKeyEditor !== editor) return;
       state.connectionKeyEditor = null;
@@ -19355,6 +19372,11 @@
     if (action === "connection-account-key-input" && state.connectionKeyEditor) state.connectionKeyEditor.credential = target.value;
     if (action === "connection-account-username-input" && state.connectionKeyEditor) state.connectionKeyEditor.username = target.value;
     if (action === "connection-account-password-input" && state.connectionKeyEditor) state.connectionKeyEditor.password = target.value;
+    if (action === "connection-account-key-part-input" && state.connectionKeyEditor) {
+      var keyParts = (state.connectionKeyEditor.keyParts || []).slice();
+      keyParts[Number(target.getAttribute("data-key-part"))] = target.value;
+      state.connectionKeyEditor.keyParts = keyParts;
+    }
     if (action === "connection-account-check-path-input" && state.connectionKeyEditor) state.connectionKeyEditor.checkPath = target.value;
     var settingsEditor = state.connectionSettingsEditor;
     if (settingsEditor && action && action.indexOf("connection-settings-") === 0) {

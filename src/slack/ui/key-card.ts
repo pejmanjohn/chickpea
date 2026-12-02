@@ -325,6 +325,10 @@ export interface KeyTarget {
   destinations: string[];
   /** The connection sends HTTP Basic: the form asks for these fields, a username and a password, in place of one key. */
   basic?: readonly KeyField[];
+  /** The connection sends key parts: the form asks for each, in part order, in place of one key. */
+  parts?: readonly KeyField[];
+  /** With parts, their layout (connections/key-parts.ts keyPartsLayout), which the form's metadata carries. */
+  layout?: string;
 }
 
 export type KeyRowRefusal = 'unavailable' | 'wrong_user' | 'busy' | 'done' | 'expired' | 'superseded';
@@ -400,17 +404,21 @@ export interface KeyFormMetadata {
   cardId: string;
   setupOperationId: string;
   binding: string;
+  /** The key parts' layout the form showed. */
+  layout?: string;
 }
 
-const METADATA = /^([a-f0-9]{32})\|(setup_[A-Za-z0-9_-]{1,128})\|(v\d{1,3}:[A-Za-z0-9_-]{1,128})$/;
+const METADATA = /^([a-f0-9]{32})\|(setup_[A-Za-z0-9_-]{1,128})\|(v\d{1,3}:[A-Za-z0-9_-]{1,128})(?:\|([A-Za-z0-9_-]{22}))?$/;
 
 export function encodeKeyFormMetadata(metadata: KeyFormMetadata): string {
-  return `${metadata.cardId}|${metadata.setupOperationId}|${metadata.binding}`;
+  return `${metadata.cardId}|${metadata.setupOperationId}|${metadata.binding}${metadata.layout ? `|${metadata.layout}` : ''}`;
 }
 
 export function parseKeyFormMetadata(value: string): KeyFormMetadata | undefined {
   const match = METADATA.exec(value);
-  return match ? { cardId: match[1]!, setupOperationId: match[2]!, binding: match[3]! } : undefined;
+  return match
+    ? { cardId: match[1]!, setupOperationId: match[2]!, binding: match[3]!, ...(match[4] ? { layout: match[4] } : {}) }
+    : undefined;
 }
 
 export function keyFieldBlockId(cardId: string): string {
@@ -426,6 +434,15 @@ export const KEY_FIELD_ACTION_ID = 'chickpea.host.v1.key_field';
 /** Basic's username, in the key field's block: its own action ID says the form was opened for Basic. */
 export const KEY_USERNAME_ACTION_ID = 'chickpea.host.v1.key_username';
 export const KEY_PASSWORD_ACTION_ID = 'chickpea.host.v1.key_password';
+/** Key part `index + 1`'s value: its own action ID, one per part, says the form was opened for key parts. */
+export function keyPartActionId(index: number): string {
+  return `chickpea.host.v1.key_part.${index + 1}`;
+}
+
+/** Key part `index + 1`'s field; the first takes the key field's place. */
+export function keyPartBlockId(cardId: string, index: number): string {
+  return uiBlockId('host', cardId, index);
+}
 
 export function keyModalView(input: {
   card: UiSurfaceRecord & { spec: KeyCardSpec };
@@ -437,7 +454,8 @@ export function keyModalView(input: {
   const mcp = row.kind === 'mcp_credentials';
   const sentTo = target.destinations.map((destination) => `\`${escapeMrkdwn(clampDisplay(destination, 200))}\``);
   const unseen = `Only you can see this while you type. It won't be posted in Slack, and ${clampDisplay(card.spec.agentName, 80)} uses it without ever seeing it.`;
-  const inputs = target.basic ? basicInputs(card.id, target.basic, unseen) : [{
+  const inputs = target.basic ? basicInputs(card.id, target.basic, unseen)
+    : target.parts ? keyPartInputs(card.id, target.parts, unseen) : [{
     type: 'input',
     block_id: keyFieldBlockId(card.id),
     label: plain(mcp ? 'Access token' : 'API key', 2_000),
@@ -456,9 +474,10 @@ export function keyModalView(input: {
       cardId: card.id,
       setupOperationId: row.setupOperationId,
       binding: target.binding,
+      ...(target.layout ? { layout: target.layout } : {}),
     }),
-    title: plain(`${row.replaces ? 'Replace' : 'Add'} ${target.basic ? 'credentials' : mcp ? 'access token' : 'API key'}`, 24),
-    submit: plain(target.basic ? 'Save' : 'Save key', 24),
+    title: plain(`${row.replaces ? 'Replace' : 'Add'} ${target.basic || target.parts ? 'credentials' : mcp ? 'access token' : 'API key'}`, 24),
+    submit: plain(target.basic || target.parts ? 'Save' : 'Save key', 24),
     close: plain('Cancel', 24),
     blocks: [
       { type: 'section', text: mrkdwn(`${label(row)} for ${name}`) },
@@ -511,8 +530,30 @@ function basicInputs(cardId: string, fields: readonly KeyField[], unseen: string
       });
 }
 
-/** What the form gave: one key, or Basic's username and password, which the save composes. */
-export type FormKey = string | BasicFields;
+/** One input per key part, labelled as the connection names it. */
+function keyPartInputs(cardId: string, fields: readonly KeyField[], unseen: string): Block[] {
+  return fields.map(({ label: name }, index) => ({
+    type: 'input',
+    block_id: keyPartBlockId(cardId, index),
+    label: plain(name, 2_000),
+    ...(index === fields.length - 1 ? { hint: plain(unseen, 2_000) } : {}),
+    element: {
+      type: 'plain_text_input',
+      action_id: keyPartActionId(index),
+      placeholder: plain(`Paste the ${clampDisplay(name, 120)}`, 150),
+      max_length: MAX_KEY_LENGTH,
+    },
+  }));
+}
+
+/** Each key part's value, in part order, and the layout of the parts the form showed. */
+export interface FormKeyParts {
+  values: readonly string[];
+  layout: string;
+}
+
+/** What the form gave: one key, Basic's username and password, which the save composes, or each key part's value. */
+export type FormKey = string | BasicFields | FormKeyParts;
 
 export type KeySubmissionReading =
   | { ok: true; key: FormKey; row: KeyRow; target: KeyTarget }
@@ -570,10 +611,30 @@ export function readKeySubmission(input: {
   }
   const { row, target } = available;
   if (metadata.binding !== target.binding) return fail('superseded', changed, row);
-  // A change between one key and Basic keeps the binding, so a form opened before it holds the other shape's fields.
-  const openedForBasic = KEY_USERNAME_ACTION_ID in (input.submission.state[keyFieldBlockId(metadata.cardId)] ?? {});
-  if (openedForBasic !== (target.basic !== undefined)) {
+  // A change between one key and Basic, or of where a part goes, keeps the binding, so a form opened before it
+  // holds another shape's fields.
+  const firstField = input.submission.state[keyFieldBlockId(metadata.cardId)] ?? {};
+  const openedForBasic = KEY_USERNAME_ACTION_ID in firstField;
+  const openedForParts = keyPartActionId(0) in firstField;
+  if (openedForBasic !== (target.basic !== undefined) || openedForParts !== (target.parts !== undefined)) {
     return fail('invalid', 'This connection changed after this form opened. Close this window and open the form again.', row);
+  }
+  if (target.parts) {
+    // The form fills part N with its field N, so one drawn for other parts would send a value elsewhere.
+    if (!metadata.layout || metadata.layout !== target.layout) {
+      return fail('invalid', 'This connection changed after this form opened. Close this window and open the form again.', row);
+    }
+    const values: string[] = [];
+    for (const [index, { label: part }] of target.parts.entries()) {
+      const field = (cardId: string) => keyPartBlockId(cardId, index);
+      const typed = input.submission.state[field(metadata.cardId)]?.[keyPartActionId(index)]?.value;
+      const value = typeof typed === 'string' ? typed.trim() : '';
+      if (!value) return fail('invalid', `Paste the ${clampDisplay(part, 120)}.`, row, field);
+      if (/[\u0000-\u001f\u007f]/.test(value)) return fail('invalid', 'Paste the value on one line.', row, field);
+      if (value.length > MAX_KEY_LENGTH) return fail('invalid', `This is too long for Slack. Ask ${name} for a setup link instead.`, row, field);
+      values.push(value);
+    }
+    return { ok: true, key: { values, layout: metadata.layout }, row, target };
   }
   if (target.basic) {
     const typed = (blockId: string, actionId: string) => {

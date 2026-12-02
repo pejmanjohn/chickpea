@@ -6,8 +6,8 @@ import { isCloudflareTarget } from '../config/runtime-target.ts';
 import type { ApiConnectionCheckRequest, ConnectionAccountApiPolicy, McpConnectionToolInfo } from '../config/types.ts';
 import { bytesToBase64 } from '../security/base64url.ts';
 import type { ConnectionReason, McpReasonContext } from './connection-reason.ts';
-import { apiScopesOf, basicHeaderSecrets, keyQueryParamOf, sendableByThisBuild } from './key-sending.ts';
-import { connectionFetchFailureReason, redactConnectionText, secretForms } from './response.ts';
+import { apiScopesOf, basicHeaderSecrets, sendableByThisBuild, type TypedKey } from './key-sending.ts';
+import { connectionFetchFailureReason, MIN_REDACTED_SECRET_LENGTH, redactConnectionText, secretForms } from './response.ts';
 
 export type ConnectionCheckFailure =
   | 'key_rejected'
@@ -62,7 +62,7 @@ export type ApiConnectionScope = Pick<
 export interface ApiCheckTarget {
   kind: 'api';
   connection: ApiConnectionScope;
-  credential: string;
+  credential: TypedKey;
   /** `basic_username` sends `credential` as an HTTP Basic username with an empty password. */
   authShape?: ConnectionAuthShape;
   /**
@@ -148,7 +148,9 @@ export function checkConnection(
  * Check a key that would replace a working one. A 2xx counts only when the
  * same read refuses a key that cannot work: an address that answers any key
  * shows nothing about the new one, and would let a wrong key replace the
- * working key. That takes one more request, with a random key.
+ * working key. That takes one more request, with a random key; for key parts,
+ * one per part with only that part random, since an address that doesn't read
+ * a part shows nothing about it.
  */
 export async function checkReplacementKey(
   target: ApiCheckTarget,
@@ -156,8 +158,18 @@ export async function checkReplacementKey(
 ): Promise<CheckedApiConnection> {
   const check = await checkConnection(target, options);
   if (check.kind !== 'ok') return check;
-  const probe = await checkConnection({ ...target, credential: unusableKey() }, options);
-  if (probe.kind !== 'ok') return check;
+  const typed = target.credential;
+  const probes = typeof typed === 'string'
+    ? [unusableKey()]
+    : typed.map((_, index) => typed.map((value, at) => at === index ? unusableKey() : value));
+  let answered = false;
+  for (const credential of probes) {
+    if ((await checkConnection({ ...target, credential }, options)).kind === 'ok') {
+      answered = true;
+      break;
+    }
+  }
+  if (!answered) return check;
   return {
     kind: 'inconclusive',
     url: check.url,
@@ -217,7 +229,7 @@ const MAX_CHECK_PATH_CHARS = 2_048;
  * or HEAD the connection allows, on a path inside the connection that does
  * not carry the key. With no key to hand, `credential` is empty.
  */
-export function apiCheckRequest(connection: ApiConnectionScope, credential: string, path?: string): ApiCheckRequest {
+export function apiCheckRequest(connection: ApiConnectionScope, credential: TypedKey, path?: string): ApiCheckRequest {
   if (path !== undefined) return { method: 'GET', path };
   const stored = connection.checkRequest;
   return stored !== undefined && storedCheckFits(connection, stored, credential)
@@ -226,13 +238,13 @@ export function apiCheckRequest(connection: ApiConnectionScope, credential: stri
 }
 
 /** Stored JSON is data: anything but a GET or HEAD the connection allows, on a path inside it, is ignored. */
-function storedCheckFits(connection: ApiConnectionScope, stored: unknown, credential: string): boolean {
+function storedCheckFits(connection: ApiConnectionScope, stored: unknown, credential: TypedKey): boolean {
   if (typeof stored !== 'object' || stored === null) return false;
   const { method, path } = stored as Record<string, unknown>;
   return (method === 'GET' || method === 'HEAD') &&
     connection.allowedMethods.some((allowed) => allowed.toUpperCase() === method) &&
     typeof path === 'string' && path.length <= MAX_CHECK_PATH_CHARS && CHECK_PATH.test(path) &&
-    pathInsideConnection(connection, path) && !(credential !== '' && keyInPath(path, credential));
+    pathInsideConnection(connection, path) && !keyInPath(path, credential);
 }
 
 /** Whether `path` on the connection's first host sits inside one of its URL prefixes. */
@@ -241,16 +253,18 @@ export function pathInsideConnection(connection: ScopeFields, path: string): boo
   return url !== undefined && connectionUrlPrefixes(connection).some((prefix) => matchesEgressPrefix(url, prefix));
 }
 
-/** Whether a path carries the key, as typed, percent-encoded or as Basic credentials. */
-export function keyInPath(path: string, key: string): boolean {
+/** Whether a path carries the key or a part of it, as typed, percent-encoded or as Basic credentials. */
+export function keyInPath(path: string, key: TypedKey): boolean {
   let decoded = path;
   try {
     decoded = decodeURIComponent(path);
   } catch {
     // A malformed escape leaves the raw path to check.
   }
-  return [key, connectionHeaderCredential(key, 'basic_username')].some((form) =>
-    path.includes(form) || decoded.includes(form));
+  // A key part too short to tell from ordinary text, such as a short app ID, isn't looked for.
+  const values = typeof key === 'string' ? [key] : key.filter((value) => value.length >= MIN_REDACTED_SECRET_LENGTH);
+  return values.filter((value) => value !== '').some((value) =>
+    [value, connectionHeaderCredential(value, 'basic_username')].some((form) => path.includes(form) || decoded.includes(form)));
 }
 
 /** The credential part of the header value: the key, or for `basic_username` base64 of `key:`. */
@@ -269,18 +283,26 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
       reason: (await reasons()).keyShapeUnsupportedReason(connectionCheckHost(connection)),
     };
   }
-  const queryParam = keyQueryParamOf(connection);
-  const credential = connectionHeaderCredential(target.credential, target.authShape);
-  const headerValue = queryParam === undefined ? (connection.headerValuePrefix ?? '') + credential : undefined;
+  const credential = typeof target.credential === 'string'
+    ? connectionHeaderCredential(target.credential, target.authShape)
+    : target.credential;
+  const placement = (await import('./key-parts.ts')).apiKeyPlacement(connection, credential);
+  const headers = {
+    ...(placement?.headerValue === undefined ? {} : { [connection.headerName]: placement.headerValue }),
+    ...placement?.keyHeaders,
+  };
   const secrets = [...new Set([
-    ...(headerValue ? [headerValue, ...basicHeaderSecrets(connection.headerName, headerValue)] : []),
-    ...secretForms(credential),
-    ...secretForms(target.credential),
-  ])].sort((left, right) => right.length - left.length);
+    ...Object.entries(headers).flatMap(([name, value]) => [value, ...basicHeaderSecrets(name, value)]),
+    ...[credential, target.credential].flat().flatMap(secretForms),
+  ])].filter(Boolean).sort((left, right) => right.length - left.length);
   const request = apiCheckRequest(connection, target.credential, target.path);
   const { method } = request;
   const sent = method === 'HEAD' ? { method } : {};
   const requested = connectionCheckUrl(connection, request.path);
+  if (!placement) {
+    const detail = 'The key doesn\'t fill every field this connection sends, so nothing was sent.';
+    return { kind: 'inconclusive', url: '', detail, reason: (await reasons()).apiNotCheckedReason(connectionCheckHost(connection), detail, 'Enter each value this connection sends, then check it again.'), ...sent };
+  }
   if (requested === undefined) {
     const detail = 'This connection has no host, so nothing was sent.';
     return {
@@ -309,7 +331,7 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
     allowedHosts: scope.hosts,
     pathPrefixes: scope.pathPrefixes,
     headerName: connection.headerName,
-    ...(headerValue === undefined ? { query: [{ name: queryParam!, value: target.credential }] } : { headerValue }),
+    ...placement,
     allowedMethods: [method],
     ...(target.authorize ? { authorize: target.authorize } : {}),
   })), {
@@ -341,8 +363,7 @@ async function checkApi(target: ApiCheckTarget, options: ConnectionCheckOptions)
   }
   const kind = statusKind(result.status);
   if (kind === 'ok') return { kind, url, status: result.status, ...sent };
-  const clean = queryParam === undefined ? undefined
-    : (await import('./query-key.ts')).queryKeyCleaner([{ name: queryParam, value: target.credential }]);
+  const clean = placement.query?.length ? (await import('./query-key.ts')).queryKeyCleaner(placement.query) : undefined;
   const excerpt = responseExcerpt(result.body, result.headers['content-type'], secrets, clean);
   // A challenge that echoes the key never reaches the reason, which reads its scope.
   const challenge = result.headers['www-authenticate'];

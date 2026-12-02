@@ -10502,6 +10502,9 @@
           "array": "#ApiHostPaths"
         },
         "id": "string",
+        "keyParts?": {
+          "array": "#ManagementKeyPart"
+        },
         "keyQueryParam?": "string",
         "keySending?": {
           "union": [
@@ -11148,6 +11151,14 @@
         "setupUrl?": "string",
         "undoAvailable?": "boolean",
         "warning?": "string"
+      }
+    },
+    "ManagementKeyPart": {
+      "object": {
+        "header?": "string",
+        "label": "string",
+        "prefix?": "string",
+        "queryParam?": "string"
       }
     },
     "ManagementMcpConnection": {

@@ -297,8 +297,10 @@ async function accountOf(f: Fixture, agentId: string, providerId: string): Promi
   return account;
 }
 
-function secretOf(f: Fixture, account: ConnectionAccount): Promise<string | undefined> {
-  return resolveConnectionAccountSecret(account, undefined, f.settings);
+async function secretOf(f: Fixture, account: ConnectionAccount): Promise<string | undefined> {
+  const secret = await resolveConnectionAccountSecret(account, undefined, f.settings);
+  assert.ok(secret === undefined || typeof secret === 'string', 'a connection that sends one key holds one value');
+  return secret;
 }
 
 /** What a completed setup link leaves behind: the credential, and the account in use again. */
@@ -335,14 +337,14 @@ const SERVER_OWNED_KEYS = [
   'identity',
 ];
 
-test('the write schema accepts exactly the client connection fields, keyQueryParam that a write turns into them, and an API\'s sign-in server and grant', () => {
+test('the write schema accepts exactly the client connection fields, the key fields a write turns into them, and an API\'s sign-in server and grant', () => {
   for (const [label, keys, fields] of [
-    ['Slack door, MCP server', Object.keys(vMcpConnection.entries), [...MCP_CLIENT_FIELDS]],
+    ['Slack door, MCP server', Object.keys(vMcpConnection.entries), [...MCP_CLIENT_FIELDS, 'keyQueryParam']],
     // A custom sign-in's server and grant are carried with the connection while it signs in there (agent-connections.ts).
-    ['Slack door, API connection', Object.keys(vApiConnection.entries), [...API_CLIENT_FIELDS, 'oauthGrant', 'oauthServer']],
+    ['Slack door, API connection', Object.keys(vApiConnection.entries), [...API_CLIENT_FIELDS, 'keyQueryParam', 'keyParts', 'oauthGrant', 'oauthServer']],
   ] as const) {
-    // keyQueryParam is stored as keySending and the legacy fields it stands for (management/agent-connections.ts).
-    assert.deepEqual([...keys].sort(), [...fields, 'keyQueryParam'].sort(), label);
+    // keyQueryParam and keyParts are stored as keySending and the legacy fields it stands for (management/agent-connections.ts).
+    assert.deepEqual([...keys].sort(), [...fields].sort(), label);
   }
 });
 

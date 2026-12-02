@@ -15,6 +15,8 @@ import type {
   ConnectionAccountApiPolicy,
   ConnectionAccountMcpPolicy,
   CustomAgentConfig,
+  KeyPart,
+  KeySending,
   McpConnectionConfig,
   McpConnectionIdentity,
   McpConnectionToolInfo,
@@ -25,9 +27,12 @@ import { keptToolPolicies, withoutMarks } from '../config/mcp-tool-policy.ts';
 import { canonicalMcpServerUrl } from '../config/mcp-url.ts';
 import { connectionReason } from '../connections/health-view.ts';
 import {
+  apiLegacyKeyFields,
   carriedKeyFields,
   copyHostPaths,
   copyKeySending,
+  isHeaderPart,
+  keyPartsOf,
   keyQueryParamOf,
   keySendingOf,
   movesOneKeyBetweenFamilies,
@@ -110,12 +115,16 @@ export type ManagementMcpConnection = Pick<McpConnectionConfig, typeof MCP_CLIEN
   Partial<Pick<McpConnectionConfig, 'credentialValuePrefix' | 'keySending'>> & KeyQueryParamField & ServerUrlKeyField;
 /** An API connection as a management write gives it; `keySending`, `hostPaths`, `oauthServer` and `oauthGrant` as for MCP. */
 export type ManagementApiConnection = Pick<ApiConnectionConfig, typeof API_CLIENT_FIELDS[number]> &
-  Partial<Pick<ApiConnectionConfig, 'keySending' | 'hostPaths' | 'oauthServer' | 'oauthGrant'>> & KeyQueryParamField;
+  Partial<Pick<ApiConnectionConfig, 'keySending' | 'hostPaths' | 'oauthServer' | 'oauthGrant'>> & KeyQueryParamField &
+  { keyParts?: ManagementKeyPart[] };
 
 /** Shown by snapshots; a write stores it as keySending. */
 type KeyQueryParamField = { keyQueryParam?: string };
 /** An MCP server whose URL is its secret, which the person pastes on the setup page: shown by snapshots, stored as keySending. */
 type ServerUrlKeyField = { keyFormat?: 'server_url' };
+
+/** A key part as snapshots show it and a write gives it; stored as keySending parts. A write's `keyParts: []` is one key again. */
+export type ManagementKeyPart = { label: string; header?: string; prefix?: string; queryParam?: string };
 
 /** Read-only server state of one Agent connection, reported beside the writable policy. */
 export interface ManagementConnectionStatus {
@@ -159,20 +168,35 @@ export function snapshotMcpConnection(connection: McpConnectionConfig): Manageme
   };
 }
 
-/** As a snapshot shows it, with its key's query parameter. */
+/** As a snapshot shows it, with its key's query parameter or its key parts. */
 export function snapshotApiConnection(connection: ApiConnectionConfig): ManagementApiConnection {
   const keyQueryParam = keyQueryParamOf(connection);
+  const keyParts = keyPartsOf(connection)?.map(managementKeyPart);
   return {
     ...managementApiConnection(connection),
     ...(keyQueryParam === undefined ? {} : { keyQueryParam }),
+    ...(keyParts ? { keyParts } : {}),
     // A custom sign-in's server and grant, which get_agent names; a write that resends them keeps them.
     ...(isCustomSignIn(connection) && connection.oauthServer ? { oauthServer: copyOAuthServer(connection.oauthServer) } : {}),
     ...(isCustomSignIn(connection) && connection.oauthGrant ? { oauthGrant: connection.oauthGrant } : {}),
   };
 }
 
-/** keyQueryParam as the keySending it stands for. */
-function namedApiKeySending({ keyQueryParam, ...rest }: ManagementApiConnection): ManagementApiConnection {
+function managementKeyPart(part: KeyPart): ManagementKeyPart {
+  return isHeaderPart(part)
+    ? { label: part.label, header: part.header, ...(part.prefix ? { prefix: part.prefix } : {}) }
+    : { label: part.label, queryParam: part.query };
+}
+
+/** keyQueryParam or keyParts as the keySending they stand for, with the header fields it projects to. */
+function namedApiKeySending({ keyQueryParam, keyParts, ...rest }: ManagementApiConnection): ManagementApiConnection {
+  if (keyParts?.length) {
+    if (keyQueryParam !== undefined || rest.keySending) throw new AgentWriteRuleError(`Connection ${rest.id} takes keyParts or keyQueryParam, not both.`);
+    if (rest.authMode === 'oauth') throw new AgentWriteRuleError(`Connection ${rest.id} signs in, so it takes no keyParts.`);
+    const keySending: KeySending = { kind: 'parts', parts: keyParts.map((part, index) => storedKeyPart(rest.id, part, index)) };
+    const { headerValuePrefix: _prefix, ...unprefixed } = rest;
+    return { ...unprefixed, ...apiLegacyKeyFields(keySending), keySending };
+  }
   if (keyQueryParam === undefined) return rest;
   if (rest.headerName.toLowerCase() !== 'authorization' || rest.headerValuePrefix || rest.keySending) {
     throw queryKeyRefusal(rest.id, keyQueryParam, 'headerName is Authorization with no headerValuePrefix');
@@ -194,6 +218,13 @@ function namedMcpKeySending({ keyQueryParam, keyFormat, ...rest }: ManagementMcp
     throw queryKeyRefusal(rest.id, keyQueryParam, 'authMode is bearer with no headerNames');
   }
   return { ...rest, keySending: queryKeySending(keyQueryParam) };
+}
+
+function storedKeyPart(id: string, { label, header, prefix, queryParam }: ManagementKeyPart, index: number): KeyPart {
+  if ((header === undefined) === (queryParam === undefined) || (prefix !== undefined && header === undefined)) {
+    throw new AgentWriteRuleError(`Connection ${id} key part ${index + 1} goes in a header, with an optional prefix, or a queryParam.`);
+  }
+  return header !== undefined ? { label, header, ...(prefix ? { prefix } : {}) } : { label, query: queryParam! };
 }
 
 function queryKeyRefusal(id: string, param: string, fields: string): AgentWriteRuleError {
@@ -278,7 +309,11 @@ export function apiConnectionsAfterWrite(
     const input = namedApiKeySending(given);
     const picked = managementApiConnection(input);
     const previous = storedById.get(picked.id);
-    const policy = { ...picked, ...carriedKeyFields(picked, input, previous), ...carriedSignInFields(picked, input, previous) };
+    // `keyParts: []` takes key parts back to one key, even in the header the first part used.
+    const carryFrom = given.keyParts?.length === 0 && previous
+      ? { ...(previous.hostPaths ? { hostPaths: previous.hostPaths } : {}) }
+      : previous;
+    const policy = { ...picked, ...carriedKeyFields(picked, input, carryFrom), ...carriedSignInFields(picked, input, previous) };
     const kept = apiConnectionStateKept(previous, policy) ??
       (previous && fence === 'destination' && sameApiCredentialDestination(previous, policy)
         ? pickDefined(previous, API_OBSERVED_FIELDS)

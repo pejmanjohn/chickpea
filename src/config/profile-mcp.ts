@@ -66,7 +66,7 @@ import type { ConnectionAccount, McpConnectionConfig } from './types.ts';
 import { isMcpToolReviewRequired } from './mcp-access.ts';
 import type { RuntimePlanMcpConnectionV2 } from '../agents/runtime-plan.ts';
 import { ConnectionCredentialUnavailableError, ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { keyQueryParamOf, keySendingOf, sendableByThisBuild, type KeyQueryParam } from '../connections/key-sending.ts';
+import { keyQueryParamOf, keySendingOf, sendableByThisBuild, type KeyQueryParam, type TypedKey } from '../connections/key-sending.ts';
 
 /**
  * Turn-time MCP connection declarations for Flue. Definitions carry policy
@@ -505,10 +505,10 @@ export function resolveRuntimePlanMcpConnections(
                 }
                 // The fetch puts a query key on the URL, or sends to the secret URL, so the transport gets no token to send.
                 if (keyQueryParamOf(server) !== undefined || keySendingOf(server).kind === 'server_url') return '';
-                return resolveConnectionSecretForInvocation({
+                return oneKey(await resolveConnectionSecretForInvocation({
                   ...accountContext, config: getConfigStore(env), settings: getSettingsStore(env),
                   ...(env ? { env } : {}), agentId: profileId, connectionAccountId: server.id,
-                });
+                }));
               }
               const rejected = takeRejectedAccessToken({ agentId: profileId, connectionId: server.id });
               return resolveLiveMcpBearer(server, { agentId: profileId, env }, true, rejected);
@@ -516,6 +516,12 @@ export function resolveRuntimePlanMcpConnections(
           }),
     };
   });
+}
+
+/** An MCP server takes one key: key parts are never sent to one. */
+function oneKey(key: TypedKey): string {
+  if (typeof key !== 'string') throw new ConnectionKeyShapeUnsupportedError();
+  return key;
 }
 
 /** A key of the connection's own that Chickpea sent: a bearer, or a required credential header. */
@@ -885,9 +891,10 @@ export function mcpKeyRequest(
  */
 export async function resolveConnectionAccountMcpSecrets(
   server: McpConnectionConfig,
-  resolveCredential: (connectionId: string) => Promise<string>,
+  resolveKey: (connectionId: string) => Promise<TypedKey>,
 ): Promise<McpConnectionSecrets> {
   if (!sendableByThisBuild(server)) throw new ConnectionKeyShapeUnsupportedError();
+  const resolveCredential = async (connectionId: string) => oneKey(await resolveKey(connectionId));
   if (keySendingOf(server).kind === 'server_url') {
     const { admitServerUrl } = await import('../connections/server-url.ts');
     const admitted = admitServerUrl(await resolveCredential(server.id), server.url);

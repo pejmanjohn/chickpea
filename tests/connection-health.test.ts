@@ -606,10 +606,11 @@ test('a turn that finds a ready account\'s slot empty is recorded, or turns the 
   try {
     await tombstoneConnectionAccountSecret(shaped.account.secretRefId, undefined, shaped.settings);
     const account = await shaped.current();
-    const { headerValuePrefix: _prefix, ...unprefixed } = POLICIES.api;
+    // Each host with its own paths: a shape this build doesn't send yet (U6b-6).
+    const { allowedHosts, pathPrefixes } = POLICIES.api;
     await shaped.config.putConnectionAccount({
       ...account,
-      policy: { ...unprefixed, keySending: { kind: 'parts', parts: [{ label: 'Key', query: 'key' }, { label: 'Signature', query: 'sig' }] } },
+      policy: { ...POLICIES.api, hostPaths: allowedHosts.map((host) => ({ host, pathPrefixes: [...pathPrefixes] })) },
     }, account.revision);
     assert.equal(sendsStaticKey((await shaped.current()).policy), false, 'a shape this build does not send');
     assert.deepEqual(await confirmMissingCredential(missing, missingKey(shaped, 'act').dependencies), { kind: 'ignored' });

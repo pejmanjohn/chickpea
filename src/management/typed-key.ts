@@ -5,7 +5,7 @@
 import type { ConnectionAccount, PendingConnectionKey } from '../config/types.ts';
 import type { ConnectionReason } from '../connections/connection-reason.ts';
 import { ConnectionKeyShapeUnsupportedError } from '../connections/errors.ts';
-import { keySendingOf, sendableByThisBuild } from '../connections/key-sending.ts';
+import { keySendingOf, sendableByThisBuild, type TypedKey } from '../connections/key-sending.ts';
 import { McpBlockedUrlError } from '../config/mcp-errors.ts';
 import { saveKeyWhereChecked } from './checked-key-write.ts';
 import {
@@ -52,7 +52,7 @@ export type TypedKeySave =
 export async function saveTypedKey(
   stores: ConnectionCredentialStores,
   entry: ConnectionEntry,
-  credential: string,
+  credential: TypedKey,
   check: TypedKeyCheck,
   options: {
     surface: ConnectionReadySurface;
@@ -93,8 +93,9 @@ export async function saveTypedKey(
  * A server URL that holds the secret is saved in the one form it is sent in,
  * and only when it is on the connection's own server. Every other key as typed.
  */
-async function keyAsSaved(policy: ConnectionAccount['policy'], credential: string): Promise<string> {
+async function keyAsSaved(policy: ConnectionAccount['policy'], credential: TypedKey): Promise<TypedKey> {
   if (policy.kind !== 'mcp' || keySendingOf(policy).kind !== 'server_url') return credential;
+  if (typeof credential !== 'string') throw new ConnectionKeyShapeUnsupportedError();
   const { admitServerUrl } = await import('../connections/server-url.ts');
   const admitted = admitServerUrl(credential, policy.url);
   if (!admitted.ok) throw new McpBlockedUrlError('The server URL is not on this connection\'s server.');

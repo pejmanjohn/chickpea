@@ -63,10 +63,9 @@ function queryKeyed(host: string): ConnectionAccountApiPolicy {
   return { ...unprefixed, keySending: QUERY_KEY };
 }
 
-/** Two keys in the query, which this build doesn't send yet (U6b-4): the same legacy projection. */
-const TWO_QUERY_KEYS: KeySending = { kind: 'parts', parts: [{ label: 'API key', query: 'key' }, { label: 'Signature', query: 'sig' }] };
+/** A query key sent only to its host's own paths, which this build doesn't send yet (U6b-6): the same legacy projection. */
 function unsentKeyed(host: string): ConnectionAccountApiPolicy {
-  return { ...queryKeyed(host), keySending: TWO_QUERY_KEYS };
+  return { ...queryKeyed(host), hostPaths: [{ host, pathPrefixes: ['/v1/'] }] };
 }
 
 const SERVER_URL: ConnectionAccountMcpPolicy = {

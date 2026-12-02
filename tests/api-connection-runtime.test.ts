@@ -64,6 +64,8 @@ test('turn-time API resolution injects Google OAuth only at the guarded connecto
       pathPrefixes: ['/gmail/v1/users/me'],
       headerName: 'Authorization',
       headerValue: 'Bearer live-google-access-token',
+      // The token as typed, which redaction removes whatever its prefix.
+      keyValues: ['live-google-access-token'],
       allowedMethods: ['GET', 'HEAD'],
     }],
   }]);
@@ -115,6 +117,8 @@ test('mixed Google access keeps write methods scoped to the selected service', a
       pathPrefixes: ['/gmail/v1/users/me'],
       headerName: 'Authorization',
       headerValue: 'Bearer live-google-access-token',
+      // The token as typed, which redaction removes whatever its prefix.
+      keyValues: ['live-google-access-token'],
       allowedMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
     },
     {
@@ -122,6 +126,8 @@ test('mixed Google access keeps write methods scoped to the selected service', a
       pathPrefixes: ['/drive/v3'],
       headerName: 'Authorization',
       headerValue: 'Bearer live-google-access-token',
+      // The token as typed, which redaction removes whatever its prefix.
+      keyValues: ['live-google-access-token'],
       allowedMethods: ['GET', 'HEAD'],
     },
   ]);
