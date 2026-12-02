@@ -34,16 +34,17 @@ export function admitServerUrl(raw: string, publicUrl: string): ServerUrlAdmissi
  * Every form of the secret URL a server, a client or an error may echo,
  * whatever its shape, since a key can look like a word: its whole href, its
  * path and query, each path segment and query value the public URL doesn't
- * show, a query name that stands alone (`?<secret>`), and each piece of
- * those between other punctuation, so a key inside a longer part
- * (`/s/<key>.json`) is found alone too. A segment, value or name counts as
+ * show, a query name that stands alone (`?<secret>`), and each run of
+ * letters and digits inside those, so a key joined to more (`/s/<key>.json`,
+ * `prefix_<key>`, `<key>-v2`) is found alone too. A segment, value or name counts as
  * typed and as decoded, since a server may read `+` or an escape either way.
  * Each raw, percent- or form-encoded and as a JSON string holds it, and at
  * least MIN_REDACTED_SECRET_LENGTH long. Longest first.
  *
  * A part the public URL shows stays, as does the name of a query parameter
- * with a value. A long plain word only the pasted URL holds, such as a tool
- * set's name, is cleaned too: the secret wins.
+ * with a value. A plain word of 8 characters or more that only the pasted URL
+ * holds, such as a tool set's name or a word of the key itself, is cleaned
+ * too, even inside a tool's name: the secret wins.
  */
 export function serverUrlSecrets(serverUrl: string, publicUrl: string): string[] {
   const secret = new URL(serverUrl);
@@ -62,8 +63,7 @@ export function serverUrlSecrets(serverUrl: string, publicUrl: string): string[]
     secret.href,
     secret.pathname + secret.search,
     ...hidden,
-    // `-` and `_` join a key's own characters (base64url) as often as a name's words, so only other punctuation splits.
-    ...hidden.flatMap((part) => part.split(/[^A-Za-z0-9_-]+/)),
+    ...hidden.flatMap((part) => part.split(/[^A-Za-z0-9]+/)),
   ];
   return [...new Set(parts.flatMap(secretForms))]
     .filter((form) => form.length >= MIN_REDACTED_SECRET_LENGTH)

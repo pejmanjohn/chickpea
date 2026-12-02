@@ -713,11 +713,38 @@ test('a key inside a longer segment is cleaned alone, and the segments the publi
   }), { publicUrl, serverUrl, transport: 'streamable-http', session: {} })(publicUrl, { method: 'POST', body: '{}' })).text();
   assert.equal(text, 'workspaces automations: unknown key [credential redacted]; path [credential redacted]');
   assertNoUrl(text, 'the answer', serverUrl, key);
-  // A key whose own characters include - and _ is one piece: a word in it, such as a tool set's name, isn't cut out alone.
-  const joined = await (await fetchWithServerUrl(async () => new Response('tools gauntlet_read, gauntlet_write', { headers: { 'content-type': 'text/plain' } }), {
-    publicUrl: PUBLIC, serverUrl: `https://mcp.example.com/mcp/url-secret/${GAUNTLET.urlSecret}`, transport: 'streamable-http', session: {},
+  // Each run of letters and digits in a hidden part is found alone. A word of 8 or more characters in the key, such as the
+  // gauntlet of the target's tool names, is cleaned there too: accepted, the secret wins. The gauntlet's synthetic key
+  // holds none, so its tools keep their names.
+  const listed = async (urlSecret: string) => (await fetchWithServerUrl(async () => new Response('tools gauntlet_read, gauntlet_write', {
+    headers: { 'content-type': 'text/plain' },
+  }), {
+    publicUrl: PUBLIC, serverUrl: `https://mcp.example.com/mcp/url-secret/${urlSecret}`, transport: 'streamable-http', session: {},
   })(PUBLIC, { method: 'POST', body: '{}' })).text();
-  assert.equal(joined, 'tools gauntlet_read, gauntlet_write');
+  assert.equal(await listed(GAUNTLET.urlSecret), 'tools gauntlet_read, gauntlet_write');
+  assert.equal(await listed('gauntlet_fake_url_secret_2f1e0d9c'), 'tools [credential redacted]_read, [credential redacted]_write');
+});
+
+// Defect caught (X7 review finding 4): a key joined to a word by - or _ cleaned only as the whole part, so a server
+// echoing the key alone showed it.
+test('a key joined to a word by - or _ is cleaned alone from an answer, an SSE event, a header and an error', async () => {
+  const key = 'k3yJoinedToWords9';
+  for (const part of [`prefix_${key}`, `${key}-v2`, `acct-${key}_live`]) {
+    const options = { publicUrl: PUBLIC, serverUrl: `https://mcp.example.com/s/${part}/mcp`, transport: 'streamable-http' as const, session: {} };
+    const answer = await fetchWithServerUrl(async () => new Response(JSON.stringify({ error: `unknown key ${key}` }), {
+      headers: { 'content-type': 'application/json', 'x-key': key },
+    }), options)(PUBLIC, { method: 'POST', body: '{}' });
+    assert.equal(answer.headers.get('x-key'), '[credential redacted]', `${part}: the header`);
+    assert.equal(await answer.text(), '{"error":"unknown key [credential redacted]"}', `${part}: the answer`);
+    const event = await (await fetchWithServerUrl(async () => new Response(`event: message\ndata: {"note":"${key}"}\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    }), options)(PUBLIC, { method: 'POST', body: '{}' })).text();
+    assert.equal(event, 'event: message\ndata: {"note":"[credential redacted]"}\n\n', `${part}: the SSE event`);
+    const error = await fetchWithServerUrl(async () => { throw new TypeError(`fetch failed: ${key}`); }, options)(PUBLIC)
+      .catch((thrown: unknown) => thrown);
+    assert.ok(error instanceof TypeError);
+    assert.equal((error as Error).message, 'fetch failed: [credential redacted]', `${part}: the error`);
+  }
 });
 
 // ---------------------------------------------------------------------------
