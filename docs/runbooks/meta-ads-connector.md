@@ -125,10 +125,11 @@ campaign's daily budget in two writes, each checked before it is sent:
    `ads_get_ad_entities` and refuses if the campaign holds any other unpublished
    edit. An identical staged budget is not sent again.
 2. **Publish.** `ads_activate_entity` with `object_ids` holding only that
-   campaign's ID. Chickpea publishes only a change the Agent staged in the same
-   conversation, only while the campaign is still `ACTIVE` with the daily
-   budget it was staged over, and only after a fresh draft read shows exactly
-   that budget. Meta answers `PUBLISHING`; the Agent reads the campaign back.
+   campaign's ID. Chickpea publishes only a change the Agent staged in the
+   same conversation, or found already staged there with exactly the same
+   budget. It publishes only while the campaign is still `ACTIVE` with the
+   daily budget it was staged over, and only after a fresh draft read shows
+   exactly that budget. Meta answers `PUBLISHING`; the Agent reads the campaign back.
 
 Both writes need the update, campaign read, and activation tools for the ad
 account; without all three, Chickpea refuses before sending anything. A stage

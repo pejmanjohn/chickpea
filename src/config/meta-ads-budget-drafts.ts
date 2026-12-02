@@ -1,4 +1,5 @@
 import { readBoundedBytes } from '../http/bounded-body.ts';
+import { McpConnectionChangedError } from './mcp-errors.ts';
 import {
   canonicalMetaAdsAccountId,
   metaAdsRuntimeAllowedTools,
@@ -17,6 +18,7 @@ import {
 import type { McpConnectionConfig } from './types.ts';
 
 const DRAFT_READ_TOOL = 'ads_get_ad_entities';
+const STAGE_TOOL = 'ads_update_entity';
 const PUBLISH_TOOL = 'ads_activate_entity';
 /** Graph's reads and the draft read share it, so the write still fits in Flue's 30 s call. */
 const PRE_DISPATCH_DEADLINE_MS = 12_000;
@@ -31,9 +33,18 @@ const STAGE_UNREADABLE = "Meta's answer to this budget change could not be read,
 /** What this conversation staged on a campaign, and the live daily budget it was staged over. */
 interface MetaAdsBudgetBinding {
   accountId: string;
-  dailyBudget: number;
+  /** The one budget that may publish; none once Meta refused the stage that set it. */
+  dailyBudget: number | undefined;
   startBudget: number;
+  /**
+   * Every budget this conversation sent or adopted for the campaign, newest
+   * last. A lost or refused stage can leave any of them in the draft, and a
+   * newer approval may replace it; only `dailyBudget` publishes.
+   */
+  staged: readonly number[];
 }
+
+const MAX_STAGED_VALUES = 8;
 
 /** One staged object as Meta's draft read lists it. Chickpea reads only these fields. */
 export interface MetaAdsDraftRecord {
@@ -66,8 +77,11 @@ type MetaAdsBudgetEditOutcome =
   | 'pending_edits' | 'adopted' | 'draft_mismatch' | 'deadline' | 'sent' | 'auth_rejected' | 'lost';
 
 interface MetaAdsBudgetEditTarget {
-  phase: 'stage' | 'publish';
+  /** `other`: any other update or activation of the entity, claimed so it can't slip into a draft being published. */
+  phase: 'stage' | 'publish' | 'other';
+  /** The entity the call changes: a campaign for a stage or publish. */
   campaignId: string;
+  entity: 'campaign' | 'ad set' | 'ad';
   accountId: string;
   /** The ad account as the call wrote it, which the draft read sends back. */
   accountArgument: string;
@@ -104,15 +118,18 @@ export class MetaAdsBudgetDrafts {
   claim(name: string, argumentsValue: unknown, signal: AbortSignal): MetaAdsBudgetEditCall | undefined {
     const target = metaAdsBudgetEditTarget(name, argumentsValue);
     if (!target) return undefined;
-    const log = (outcome: MetaAdsBudgetEditOutcome) =>
+    const log = (outcome: MetaAdsBudgetEditOutcome) => {
+      if (target.phase === 'other') return;
       console.info({ event: 'chickpea.meta_ads.budget_edit', connectionId: this.connectionId, phase: target.phase, outcome });
-    const { campaignId } = target;
+    };
+    const { campaignId, entity } = target;
     if (this.#inFlight.has(campaignId)) {
       log('in_flight');
-      throw new MetaAdsWriteRefusal('Another change to this campaign is still being sent. Read the campaign before ' +
+      throw new MetaAdsWriteRefusal(`Another change to this ${entity} is still being sent. Read the ${entity} before ` +
         'trying again. No ad changes were sent.');
     }
-    if (target.phase === 'publish' && this.#bindings.get(campaignId)?.accountId !== target.accountId) {
+    const binding = this.#bindings.get(campaignId);
+    if (target.phase === 'publish' && (binding?.accountId !== target.accountId || binding.dailyBudget === undefined)) {
       log('not_staged');
       throw new MetaAdsWriteRefusal(META_ADS_UNSTAGED_PUBLISH_REFUSAL);
     }
@@ -144,6 +161,10 @@ export class MetaAdsBudgetEditCall {
    * send as is, such as a paused campaign's budget, needs none of it.
    */
   async prepare(plan: MetaAdsWritePlan, io: MetaAdsBudgetEditIo): Promise<void> {
+    if ((plan.kind === 'stage-daily-budget' && this.target.phase !== 'stage') ||
+        (plan.kind === 'publish-daily-budget' && this.target.phase !== 'publish')) {
+      this.#refuse('not_staged', META_ADS_UNSTAGED_PUBLISH_REFUSAL);
+    }
     this.#plan = plan;
     if (plan.kind === 'send') return;
     const accountId = plan.kind === 'stage-daily-budget' ? plan.edit.accountId : plan.accountId;
@@ -158,7 +179,7 @@ export class MetaAdsBudgetEditCall {
     }
     const binding = this.bindings.get(this.target.campaignId);
     if (plan.kind === 'publish-daily-budget') {
-      if (!binding) this.#refuse('not_staged', META_ADS_UNSTAGED_PUBLISH_REFUSAL);
+      if (binding?.dailyBudget === undefined) this.#refuse('not_staged', META_ADS_UNSTAGED_PUBLISH_REFUSAL);
       if (plan.liveDailyBudget !== binding.startBudget) {
         this.#refuse('stale_start', `The campaign's live daily budget changed from ${formatUsdCents(binding.startBudget)} ` +
           `to ${formatUsdCents(plan.liveDailyBudget)} after the change was staged. Nothing was published; the staged ` +
@@ -178,12 +199,13 @@ export class MetaAdsBudgetEditCall {
       // Sending it again changes nothing; a lost answer or another conversation staged it.
       this.bindings.set(edit.campaignId, {
         accountId: edit.accountId, dailyBudget: edit.dailyBudget, startBudget: binding?.startBudget ?? plan.liveDailyBudget,
+        staged: withStaged(binding, edit.dailyBudget),
       });
       this.#refuse('adopted', 'This campaign already has this change staged and unpublished: a daily budget of ' +
         `${formatUsdCents(edit.dailyBudget)}. Nothing new was sent. Publish it to finish.`);
     }
-    // This conversation's own staged budget may be replaced by a newer approval.
-    if (draft.kind === 'budget-only' && draft.dailyBudget === binding?.dailyBudget) return;
+    // A budget this conversation staged may be replaced by a newer approval.
+    if (draft.kind === 'budget-only' && binding?.staged.includes(draft.dailyBudget)) return;
     const fields = draft.kind === 'conflict' ? draft.fields : ['daily_budget'];
     this.#refuse('pending_edits', `This campaign already has unpublished edits in Ads Manager` +
       `${fields.length > 0 ? ` (${fields.join(', ')})` : ''}. No ad changes were sent. Ask the person to publish or ` +
@@ -209,18 +231,27 @@ export class MetaAdsBudgetEditCall {
   /**
    * Dispatch the write. A stage binds the campaign to the edit as it is sent,
    * and a publish unbinds it, whatever comes back: one staging publishes once.
-   * A refused token undoes either, since Meta did nothing and the transport
-   * retries the call.
+   * A refused token or a connection change undoes either, since Meta did
+   * nothing; the transport retries a refused token.
    */
   async send(dispatch: () => Promise<Response>): Promise<Response> {
     const plan = this.#plan;
-    if (plan.kind === 'send') return dispatch();
+    if (plan.kind === 'send') {
+      // A publish whose checks never ran must not reach Meta.
+      if (this.target.phase === 'publish') this.#refuse('not_staged', META_ADS_UNSTAGED_PUBLISH_REFUSAL);
+      return dispatch();
+    }
     if (this.deadline.aborted) this.#refuse('deadline', NOTHING_CONFIRMED);
     const { campaignId } = this.target;
     const previous = this.bindings.get(campaignId);
+    const restore = () => {
+      if (previous) this.bindings.set(campaignId, previous);
+      else this.bindings.delete(campaignId);
+    };
     if (plan.kind === 'stage-daily-budget') {
       this.bindings.set(campaignId, {
         accountId: plan.edit.accountId, dailyBudget: plan.edit.dailyBudget, startBudget: plan.liveDailyBudget,
+        staged: withStaged(previous, plan.edit.dailyBudget),
       });
     } else {
       this.bindings.delete(campaignId);
@@ -230,13 +261,16 @@ export class MetaAdsBudgetEditCall {
     try {
       response = await dispatch();
     } catch (error) {
+      if (error instanceof McpConnectionChangedError) {
+        restore();
+        throw error;
+      }
       this.log('lost');
       // The stage may have reached Meta: it stays bound, and publishable after a draft read that matches.
       throw plan.kind === 'stage-daily-budget' ? new MetaAdsWriteRefusal(STAGE_UNREADABLE) : error;
     }
     if (response.status === 401 || response.status === 403) {
-      if (previous) this.bindings.set(campaignId, previous);
-      else this.bindings.delete(campaignId);
+      restore();
       this.log('auth_rejected');
     }
     return response;
@@ -244,8 +278,10 @@ export class MetaAdsBudgetEditCall {
 
   /**
    * Meta's answer to a stage, read whole and passed on byte for byte. A stage
-   * Meta applied, paused or refused leaves nothing to publish. An answer that
-   * can't be read keeps the binding, and the model reads before writing again.
+   * Meta applied, paused or refused leaves nothing to publish. A refused one
+   * keeps the budgets this conversation staged, so a draft it left can still
+   * be replaced. An answer that can't be read keeps the binding, and the model
+   * reads before writing again.
    */
   async answered(response: Response, requestId: unknown): Promise<Response> {
     const plan = this.#plan;
@@ -254,7 +290,10 @@ export class MetaAdsBudgetEditCall {
     const outcome = read ? classifyStageAnswer(read.answer, plan.edit) : 'unreadable';
     this.log(outcome);
     if (!read || outcome === 'unreadable') throw new MetaAdsWriteRefusal(STAGE_UNREADABLE);
-    if (outcome !== 'staged') this.bindings.delete(this.target.campaignId);
+    const { campaignId } = this.target;
+    const binding = this.bindings.get(campaignId);
+    if (outcome === 'applied' || outcome === 'paused') this.bindings.delete(campaignId);
+    else if (outcome === 'failed' && binding) this.bindings.set(campaignId, { ...binding, dailyBudget: undefined });
     const headers = new Headers(response.headers);
     headers.delete('content-length');
     headers.delete('content-encoding');
@@ -267,19 +306,35 @@ export class MetaAdsBudgetEditCall {
   }
 }
 
-/** The campaign a call would stage or publish a budget on, from its own arguments. */
+/**
+ * The entity an update or activation changes, from its own arguments, and
+ * whether it stages or publishes a campaign's budget. Every one is claimed:
+ * another edit can't slip into a draft between its read and its publish.
+ */
 function metaAdsBudgetEditTarget(name: string, argumentsValue: unknown): MetaAdsBudgetEditTarget | undefined {
-  if (!isRecord(argumentsValue) || typeof argumentsValue.ad_account_id !== 'string') return undefined;
+  if ((name !== PUBLISH_TOOL && name !== STAGE_TOOL) || !isRecord(argumentsValue) ||
+      typeof argumentsValue.ad_account_id !== 'string' || typeof argumentsValue.entity_id !== 'string') return undefined;
   const accountArgument = argumentsValue.ad_account_id;
   const accountId = canonicalMetaAdsAccountId(accountArgument);
-  if (!accountId) return undefined;
+  const entity = ENTITY_WORDS[String(argumentsValue.entity_type)];
+  if (!accountId || !entity) return undefined;
   if (name === PUBLISH_TOOL && Object.hasOwn(argumentsValue, 'object_ids')) {
     // Refuses any selector but the campaign's own ID before the campaign is claimed.
     const [campaignId] = metaAdsWriteOwnershipTargets(name, argumentsValue);
-    return { phase: 'publish', campaignId: campaignId!, accountId, accountArgument };
+    return { phase: 'publish', campaignId: campaignId!, entity, accountId, accountArgument };
   }
   const request = metaAdsDailyBudgetRequest(name, argumentsValue);
-  return request && { phase: 'stage', campaignId: request.campaignId, accountId, accountArgument };
+  return request
+    ? { phase: 'stage', campaignId: request.campaignId, entity, accountId, accountArgument }
+    : { phase: 'other', campaignId: argumentsValue.entity_id, entity, accountId, accountArgument };
+}
+
+const ENTITY_WORDS: Readonly<Record<string, MetaAdsBudgetEditTarget['entity']>> = {
+  campaign: 'campaign', ad_set: 'ad set', ad: 'ad',
+};
+
+function withStaged(binding: MetaAdsBudgetBinding | undefined, dailyBudget: number): number[] {
+  return [...(binding?.staged ?? []).filter((value) => value !== dailyBudget), dailyBudget].slice(-MAX_STAGED_VALUES);
 }
 
 /**

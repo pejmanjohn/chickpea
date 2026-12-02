@@ -11,6 +11,7 @@ import {
 } from '../src/config/profile-mcp.ts';
 import { META_ADS_OWNERSHIP_ORIGIN } from '../src/config/meta-ads-write-guard.ts';
 import { MetaAdsBudgetDrafts } from '../src/config/meta-ads-budget-drafts.ts';
+import { McpConnectionChangedError } from '../src/config/mcp-errors.ts';
 import { createMcpGuardedFetch } from '../src/config/mcp-url.ts';
 import { projectEffectiveMcpConnections } from '../src/connections/runtime.ts';
 import {
@@ -1392,4 +1393,96 @@ test('a deadline spent after the reads refuses the dispatch and binds nothing', 
   assert.equal(dispatched, false);
   edit.release();
   assert.throws(() => drafts.claim(ACTIVATE_TOOL, PUBLISH, new AbortController().signal), refusal(UNSTAGED));
+});
+
+test('a lost or refused replacement of a staged budget can be staged again, and only the newest publishes', async () => {
+  const stage1800 = { ...ARGUMENTS, fields: JSON.stringify({ daily_budget: 1800 }) };
+  for (const loss of ['thrown', 'refused'] as const) {
+    const meta = new FakeMeta();
+    await withBudgetConnection(meta, async (call) => {
+      await call(WRITE_TOOL, STAGE);
+      meta.answers.set(WRITE_TOOL, (_args, id) => {
+        if (loss === 'thrown') throw new TypeError('synthetic network loss');
+        return meta.reply(id, { result: JSON.stringify(stageAnswer(1800, { success: false })) });
+      });
+      if (loss === 'thrown') await assert.rejects(call(WRITE_TOOL, stage1800), refusal(STAGE_UNREADABLE), loss);
+      else await call(WRITE_TOOL, stage1800);
+      assert.deepEqual(meta.drafts, [campaignDraft(1900)], loss);
+      const before = meta.log.length;
+      // The draft still holds the older budget, which no longer publishes.
+      await assert.rejects(call(ACTIVATE_TOOL, PUBLISH), refusal(loss === 'thrown'
+        ? "The campaign's pending draft no longer matches the staged change (it now holds a daily budget of $19.00). Nothing was published."
+        : UNSTAGED), loss);
+      assert.deepEqual(meta.log.slice(before), loss === 'thrown' ? [GRAPH_CAMPAIGN, `mcp ${READ_TOOL}`] : [], loss);
+      meta.answers.delete(WRITE_TOOL);
+      await call(WRITE_TOOL, stage1800);
+      await call(ACTIVATE_TOOL, PUBLISH);
+    });
+    assert.deepEqual(meta.sent(WRITE_TOOL), [STAGE, stage1800, stage1800], loss);
+    assert.deepEqual(meta.sent(ACTIVATE_TOOL), [PUBLISH], loss);
+    assert.equal(meta.dailyBudget, 1800, loss);
+  }
+});
+
+test("another edit of a campaign is refused while its publish is being sent, so it can't join the draft", async () => {
+  const inFlight = 'Another change to this campaign is still being sent. Read the campaign before trying again. No ad changes were sent.';
+  const meta = new FakeMeta();
+  await withBudgetConnection(meta, async (call) => {
+    await call(WRITE_TOOL, STAGE);
+    let release!: () => void;
+    let reached!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const atGraph = new Promise<void>((resolve) => { reached = resolve; });
+    // Only the publish's own Graph read waits, so an unclaimed edit would go straight through.
+    meta.beforeGraph = async () => { meta.beforeGraph = undefined; reached(); await gate; };
+    const publish = call(ACTIVATE_TOOL, PUBLISH);
+    await atGraph;
+    const before = meta.log.length;
+    await assert.rejects(call(WRITE_TOOL, { ...ARGUMENTS, fields: JSON.stringify({ name: 'Synthetic rename' }) }), refusal(inFlight));
+    await assert.rejects(call(ACTIVATE_TOOL, ARGUMENTS), refusal(inFlight));
+    assert.equal(meta.log.length, before);
+    release();
+    await publish;
+  });
+  assert.deepEqual(meta.sent(WRITE_TOOL), [STAGE]);
+  assert.deepEqual(meta.sent(ACTIVATE_TOOL), [PUBLISH]);
+});
+
+test('a connection change before the stage reaches Meta keeps its own error and binds nothing', async () => {
+  const meta = new FakeMeta();
+  meta.answers.set(WRITE_TOOL, () => { throw new McpConnectionChangedError('synthetic connection change'); });
+  await withBudgetConnection(meta, async (call) => {
+    await assert.rejects(call(WRITE_TOOL, STAGE), (error: unknown) => error instanceof McpConnectionChangedError);
+    await assert.rejects(call(ACTIVATE_TOOL, PUBLISH), refusal(UNSTAGED));
+  });
+  assert.deepEqual(meta.log, STAGED_FLOW);
+});
+
+test('a claimed publish never dispatches unless its checks ran for a publish plan', async () => {
+  const meta = new FakeMeta();
+  const server = budgetServer();
+  const drafts = new MetaAdsBudgetDrafts('meta');
+  const io = {
+    server, grant: server.allowedTools, transport: 'streamable-http' as const, url: META_URL,
+    fetch: meta.createGuardedFetch({ allowedOrigin: 'https://mcp.facebook.com' }),
+    headers: new Headers({ authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }),
+  };
+  const stagePlan = {
+    kind: 'stage-daily-budget' as const, edit: { accountId: '123', campaignId: CAMPAIGN, dailyBudget: 1900 }, liveDailyBudget: 2000,
+  };
+  const stage = drafts.claim(WRITE_TOOL, STAGE, new AbortController().signal)!;
+  await stage.prepare(stagePlan, io);
+  await stage.send(async () => new Response());
+  stage.release();
+  let dispatched = false;
+  const dispatch = async () => { dispatched = true; return new Response(); };
+  const unchecked = drafts.claim(ACTIVATE_TOOL, PUBLISH, new AbortController().signal)!;
+  await assert.rejects(unchecked.send(dispatch), refusal(UNSTAGED));
+  unchecked.release();
+  const misplanned = drafts.claim(ACTIVATE_TOOL, PUBLISH, new AbortController().signal)!;
+  await assert.rejects(misplanned.prepare(stagePlan, io), refusal(UNSTAGED));
+  await assert.rejects(misplanned.send(dispatch), refusal(UNSTAGED));
+  misplanned.release();
+  assert.equal(dispatched, false);
+  assert.deepEqual(meta.log, [`mcp ${READ_TOOL}`]);
 });
