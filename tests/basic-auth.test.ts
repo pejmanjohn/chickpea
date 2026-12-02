@@ -361,7 +361,7 @@ test('keyFormat is next only, takes no header or prefix beside it, and is for an
     agentId: AGENT, connectionId: id, version: await version(), changes: { keyFormat: 'basic', headerName: 'X-Api-Key' }, idempotencyKey: 'contradiction',
   }));
 
-  // An MCP server takes mcpKeyHeader and mcpKeyPrefix; keyFormat is an API's.
+  // An MCP server takes mcpKeyHeader and mcpKeyPrefix; keyFormat basic is an API's (server_url is an MCP server's, U6b-5).
   structured(await call('connect_service', {
     agentId: AGENT, custom: { kind: 'mcp', name: 'Tickets MCP', url: `https://${HOST}/mcp`, auth: 'none' }, version: await version(), idempotencyKey: 'mcp-open',
   }));
@@ -370,5 +370,5 @@ test('keyFormat is next only, takes no header or prefix beside it, and is for an
   const onMcp = refusal(await call('update_connection', {
     agentId: AGENT, connectionId: mcpId, version: await version(), changes: { keyFormat: 'basic' }, idempotencyKey: 'mcp-key-format',
   }));
-  assert.match(onMcp.message, /has no keyFormat to change/);
+  assert.match(onMcp.message, /is an MCP server, and keyFormat basic is for an API connection/);
 });

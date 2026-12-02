@@ -217,7 +217,8 @@ test('a connection whose key is stored in a shape this build does not send never
   const [server, api] = effectiveConnections;
   for (const policy of [server!.account.policy, server!.policy]) {
     if (policy.kind !== 'mcp') throw new Error('MCP fixture expected');
-    Object.assign(policy, { authMode: 'bearer', headerNames: [], keySending: { kind: 'server_url' } });
+    // Two keys to an MCP server: a shape this build doesn't send yet. A server URL that holds the secret is sendable (U6b-5).
+    Object.assign(policy, { authMode: 'bearer', headerNames: [], keySending: { kind: 'parts', parts: [{ label: 'Key', query: 'key' }, { label: 'Token', query: 'token' }] } });
   }
   // Each host with its own paths: a shape this build doesn't send yet (U6b-6). Query keys and key parts are sendable.
   for (const policy of [api!.account.policy, api!.policy]) {
