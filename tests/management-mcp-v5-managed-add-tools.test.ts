@@ -211,7 +211,7 @@ test('addTools grants a managed connection\'s opt-in report on its account and t
   assert.deepEqual(nowPolicy, keptPolicy);
   assert.deepEqual(after.adsBinding.resourceConstraints, CHOSEN);
   assert.equal(after.ads.lifecycle, 'ready');
-  // The other Agent on the same sign-in keeps its own ceiling and binding.
+  // The other Agent's own Google Ads connection keeps its ceiling and binding.
   assert.deepEqual(after.other, before.other);
   assert.deepEqual(after.otherBinding, before.otherBinding);
 
@@ -272,6 +272,7 @@ test('addTools refuses an unknown tool, a write on a read sign-in, a connection 
     'google_ads_update_budget changes things in Google Ads, and Google Ads · Team is signed in to read only, so nothing changed.');
   assert.match(write.nextStep, /reconnect_service keeps a sign-in's access/);
   assert.match(write.nextStep, /remove_connection, then connect_service/);
+  assert.match(write.nextStep, /Ask before removing it: .*starts over/);
   await unchanged();
 
   const stale = errorOf(await call('update_connection', {
@@ -421,6 +422,89 @@ test('the store refuses a capability its connector lacks, none at all, and anoth
     ['ads.budgets.changes'],
     'its owner may',
   );
+});
+
+const NOTION = 'connection_notion_desk';
+const NOTION_SIBLING = 'connection_notion_other';
+const NOTION_READS = ['notion.content.search', 'notion.pages.get'];
+
+/**
+ * AGENT's and OTHER's Notion accounts on one shared sign-in, as reuseSignIn
+ * leaves them. With no `lane`, a sign-in from before its lane was recorded.
+ */
+async function seedSharedNotion(
+  f: ManagementAdapterFixture,
+  teamId: string,
+  options: { lane?: 'read' | 'write'; siblingAlso?: string[] } = {},
+): Promise<void> {
+  const row = (agentId: string, id: string, capabilities: string[]) => ({
+    account: {
+      id, workspaceId: teamId, ownerKind: 'team' as const, providerId: 'notion', label: 'Notion · Team',
+      lifecycle: 'ready' as const, createdByMembershipId: f.owner.membership.id, secretRefId: `secret_${id}`,
+      policy: {
+        kind: 'managed' as const, adapterId: 'composio', toolkit: 'notion', principalRef: 'chickpea:organization:test',
+        accountRef: 'ca_notion_synthetic', allowedCapabilities: capabilities,
+        ...(options.lane
+          ? { signIn: { accessLane: options.lane, signedBy: f.owner.membership.id, person: `member:${f.owner.membership.id}` } }
+          : {}),
+      },
+    },
+    binding: { agentId, connectionAccountId: id, providerId: 'notion', allowedCapabilities: capabilities, enabled: true },
+  });
+  const first = row(AGENT, NOTION, NOTION_READS);
+  const created = await f.config.putConnectionAccount(first.account);
+  await f.config.putAgentConnectionBinding(first.binding);
+  await f.config.applySignInGroup({
+    adapterId: 'composio',
+    accountRef: 'ca_notion_synthetic',
+    members: [{ connectionAccountId: NOTION, expectedRevision: created.revision }],
+    shared: signInGroupPolicy(created.policy as ConnectionAccountManagedPolicy),
+    join: row(OTHER, NOTION_SIBLING, [...NOTION_READS, ...(options.siblingAlso ?? [])]),
+  });
+}
+
+async function notion(f: ManagementAdapterFixture, teamId: string, id: string) {
+  return {
+    account: (await f.config.listConnectionAccounts(teamId)).find((candidate) => candidate.id === id)!,
+    binding: (await f.config.getAgentConnectionBindingForAccount(id))!,
+  };
+}
+
+function addToNotion(call: Call, tool: string, key: string): Promise<ToolResult> {
+  return version(call).then((current) => call('update_connection', {
+    agentId: AGENT, connectionId: NOTION, version: current, changes: { addTools: [tool] }, idempotencyKey: key,
+  }));
+}
+
+test('addTools on a shared sign-in changes this Agent\'s account and binding, never the other Agent\'s on it', async (t) => {
+  const { f, call, teamId } = await harness(t, 'add-shared');
+  await seedSharedNotion(f, teamId, { lane: 'read' });
+  const sibling = await notion(f, teamId, NOTION_SIBLING);
+
+  assert.equal(structured(await addToNotion(call, 'notion_get_database', 'shared')).status, 'done');
+
+  const mine = await notion(f, teamId, NOTION);
+  assert.deepEqual(capabilitiesOf(mine.account), [...NOTION_READS, 'notion.databases.get']);
+  assert.deepEqual(mine.binding.allowedCapabilities, [...NOTION_READS, 'notion.databases.get']);
+  assert.deepEqual(await notion(f, teamId, NOTION_SIBLING), sibling);
+  assert.equal((await mountedTools(f, teamId, OTHER)).includes('notion_get_database'), false);
+});
+
+test('a sign-in from before its lane was recorded takes a write only when an account on it already writes', async (t) => {
+  const reads = await harness(t, 'add-legacy-read');
+  await seedSharedNotion(reads.f, reads.teamId);
+  const before = await notion(reads.f, reads.teamId, NOTION);
+  const refused = errorOf(await addToNotion(reads.call, 'notion_create_page', 'legacy-read'), 'invalid_input');
+  assert.match(refused.message, /^notion_create_page changes things in Notion, and Notion · Team is signed in to read only/);
+  assert.deepEqual(await notion(reads.f, reads.teamId, NOTION), before);
+
+  // The other Agent's account on the same sign-in creates pages, so the sign-in was issued for writing.
+  const writes = await harness(t, 'add-legacy-write');
+  await seedSharedNotion(writes.f, writes.teamId, { siblingAlso: ['notion.pages.create'] });
+  const sibling = await notion(writes.f, writes.teamId, NOTION_SIBLING);
+  assert.equal(structured(await addToNotion(writes.call, 'notion_create_page', 'legacy-write')).status, 'done');
+  assert.ok((await notion(writes.f, writes.teamId, NOTION)).binding.allowedCapabilities.includes('notion.pages.create'));
+  assert.deepEqual(await notion(writes.f, writes.teamId, NOTION_SIBLING), sibling);
 });
 
 test('the frozen surface refuses addTools and lists no availableTools on a managed connection', async (t) => {

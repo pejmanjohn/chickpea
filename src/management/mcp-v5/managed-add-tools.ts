@@ -190,7 +190,7 @@ function refused(
   if (error instanceof ManagedCapabilityChoiceError && error.code === 'needs_write') {
     const writes = asked.filter(({ accessLane }) => accessLane === 'write').map(({ toolName }) => toolName);
     fail('invalid_input', `${writes.join(', ')} ${writes.length === 1 ? 'changes' : 'change'} things in ${connector.label}, and ${row.name} is signed in to read only, so nothing changed.`, {
-      nextStep: 'Tell the person. reconnect_service keeps a sign-in\'s access, so write tools need a new connection: remove_connection, then connect_service, which signs in for writing where Chickpea offers it. Ask before removing it, since schedules that use it pause.',
+      nextStep: 'Tell the person. reconnect_service keeps a sign-in\'s access, so write tools need a new connection: remove_connection, then connect_service, which signs in for writing where Chickpea offers it. Ask before removing it: schedules that use it pause, and the new connection starts over, with the service\'s default tools and any accounts or pages chosen again.',
     });
   }
   if (error instanceof ConnectionAccountRevisionConflictError || error instanceof ManagedSignInGroupConflictError ||
