@@ -18,7 +18,7 @@ export function liveRunHistorySources(input: {
   config: Pick<ConfigStore, 'listSlackPublicContext'>;
   usage: () => UsageStore;
   work: () => Pick<WorkStore, 'getRunVisibilities'>;
-  routines: () => Pick<RoutineStore, 'getRun'>;
+  routines: () => Pick<RoutineStore, 'getRun' | 'getRoutine' | 'listRuns' | 'listReportDateDeliveries'>;
 }): RunHistorySources {
   const { env } = input;
   return {
@@ -37,6 +37,11 @@ export function liveRunHistorySources(input: {
       return run?.deliveryChannelId && run.deliveryMessageTs
         ? { channelId: run.deliveryChannelId, messageTs: run.deliveryMessageTs }
         : undefined;
+    },
+    schedules: {
+      getRoutine: (routineId) => input.routines().getRoutine(routineId),
+      listRuns: (filter) => input.routines().listRuns(filter),
+      listReportDateDeliveries: (query) => input.routines().listReportDateDeliveries(query),
     },
     async charges(items) {
       const port = platformBilling();

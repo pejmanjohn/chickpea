@@ -118,6 +118,7 @@ async function world(t: TestContext, suffix: string, share: Shared = shared(), i
         return config.listSlackPublicContext(workspaceId, channelId, rootTs);
       },
       schedulePost: async (routineRunId) => share.posts.get(routineRunId),
+      get schedules() { return fixture!.routines; },
       charges: async (items) => share.bill
         ? new Map(items.flatMap(({ operation }) => {
           const micros = share.bill!.get(operation.operationId);

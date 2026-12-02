@@ -69,6 +69,7 @@ const access = {
 function store(events: string[]): RoutineStore {
   return {
     claimDelivery: async () => { events.push('claim'); return 'claimed'; },
+    listReportDateDeliveries: async () => [],
     recordDelivery: async (input: RecordRoutineDeliveryInput) => {
       events.push(`record:${input.outcome}:${input.messageTs ?? ''}:${input.failureClass ?? ''}`);
       return run;
@@ -265,6 +266,7 @@ test('delivery derives its lease from one clock read', async () => {
       claim = input;
       return 'claimed' as const;
     },
+    listReportDateDeliveries: async () => [],
     recordDelivery: async () => run,
   } as unknown as RoutineStore;
   const client = new WebClient('xoxb-test', {

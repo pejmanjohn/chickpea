@@ -310,6 +310,15 @@ import {
   type SettleRoutineScheduleActionInput,
   type TransitionRoutineRunInput,
 } from '../routines/types.ts';
+import type {
+  ListRoutineReportDateDeliveriesInput,
+  ReconcileRoutineDeliveryInput,
+  ReleaseRoutineDeliveryInput,
+  RoutineDayPostRpcRequest,
+  RoutineDayPostRpcResponse,
+  RoutineDeliveryClaim,
+  RoutineReportDateDelivery,
+} from '../routines/day-post-types.ts';
 
 /**
  * Cloudflare backends for the four public store interfaces: thin async proxies
@@ -405,7 +414,7 @@ const REPLAY_SAFE_STATE_METHODS = new Set([
 
 /** Kinds sent through a store's `*Execute` RPC. */
 const EXECUTE_STATE_METHODS = new Set([
-  'identityExecute', 'managementExecute', 'memoryExecute', 'routinesExecute', 'usageExecute',
+  'identityExecute', 'managementExecute', 'memoryExecute', 'routinesExecute', 'routinesDayPost', 'usageExecute',
   'workExecute', 'uiSurfaceExecute',
 ]);
 const READ_EXECUTE_KIND = /^(get|list|find|count|has|latest|next)_/;
@@ -3034,13 +3043,26 @@ export class CfRoutineStore implements RoutineStore {
   async transitionRun(input: TransitionRoutineRunInput): Promise<RoutineRun> {
     return this.requiredRun(await this.execute({ kind: 'transition_run', input }));
   }
-  async claimDelivery(input: ClaimRoutineDeliveryInput): Promise<'claimed' | 'superseded'> {
-    const response = await this.execute({ kind: 'claim_delivery', input });
-    if (response.kind !== 'delivery_claim') throw unexpectedRoutineResponse();
+  async claimDelivery(input: ClaimRoutineDeliveryInput): Promise<RoutineDeliveryClaim> {
+    // Its own kind, so a store still on a build without report dates answers
+    // nothing and claims nothing, rather than claiming without the same-day check.
+    const response = await this.execute({ kind: 'claim_report_date_delivery', input });
+    if (response?.kind !== 'delivery_claim') throw unexpectedRoutineResponse();
     return response.outcome;
   }
   async recordDelivery(input: RecordRoutineDeliveryInput): Promise<RoutineRun> {
     return this.requiredRun(await this.execute({ kind: 'record_delivery', input }));
+  }
+  async listReportDateDeliveries(input: ListRoutineReportDateDeliveriesInput): Promise<RoutineReportDateDelivery[]> {
+    const response = await this.dayPost({ kind: 'list_report_date_deliveries', input });
+    if (response?.kind !== 'report_date_deliveries') throw unexpectedRoutineResponse();
+    return response.deliveries;
+  }
+  async reconcileDelivery(input: ReconcileRoutineDeliveryInput): Promise<RoutineRun> {
+    return this.requiredRun(await this.dayPost({ kind: 'reconcile_delivery', input }));
+  }
+  async releaseDelivery(input: ReleaseRoutineDeliveryInput): Promise<RoutineRun> {
+    return this.requiredRun(await this.dayPost({ kind: 'release_delivery', input }));
   }
   async getRecoveryDelivery(
     occurrenceId: string,
@@ -3093,11 +3115,14 @@ export class CfRoutineStore implements RoutineStore {
   private async execute(request: RoutineRpcRequest): Promise<RoutineRpcResponse> {
     return rpcVia(this.stub,'routinesExecute', (stub) => stub.routinesExecute(request), request.kind);
   }
+  private async dayPost(request: RoutineDayPostRpcRequest): Promise<RoutineDayPostRpcResponse> {
+    return rpcVia(this.stub, 'routinesDayPost', (stub) => stub.routinesDayPost(request), request.kind);
+  }
   private requiredRoutine(response: RoutineRpcResponse): RoutineDefinition {
     if (response.kind !== 'routine' || !response.routine) throw unexpectedRoutineResponse();
     return withRoutineDestination(response.routine);
   }
-  private requiredRun(response: RoutineRpcResponse): RoutineRun {
+  private requiredRun(response: RoutineRpcResponse | RoutineDayPostRpcResponse): RoutineRun {
     if (response.kind !== 'run' || !response.run) throw unexpectedRoutineResponse();
     return response.run;
   }

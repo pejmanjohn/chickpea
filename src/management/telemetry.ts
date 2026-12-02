@@ -130,7 +130,7 @@ const METRIC_TOKENS: Readonly<Record<string, ReadonlySet<string>>> = {
     'list_mcp_clients', 'revoke_mcp_client',
     // 5.0 tools (management/mcp-v5/tools.ts).
     'get_account', 'get_workspace', 'get_guide', 'list_agents', 'get_agent', 'list_services', 'get_service', 'list_models',
-    'list_members', 'list_slack_channels', 'get_agent_memory', 'list_schedules', 'get_setup_status',
+    'list_members', 'list_slack_channels', 'get_agent_memory', 'list_schedules', 'list_schedule_runs', 'get_setup_status',
     'export_agents', 'list_connected_apps', 'propose_agent', 'propose_agent_change',
     'get_creation_status', 'practice_agent', 'get_practice_run', 'list_practice_runs', 'show_test_report', 'explain_agent', 'check_agent',
     'create_agent', 'update_agent', 'update_agent_memory', 'archive_agent', 'restore_agent',
