@@ -38,15 +38,18 @@ export function readAgentReach(
   }
 }
 
-function reachedIds(reach: AgentReach): ReadonlySet<string> {
-  return reach.kind === 'notionPages' ? reach.allow : new Set(reach.files.keys());
-}
-
-/** Whether a call admitted under `admitted` may still run under `current`. */
+/**
+ * Whether a call admitted under `admitted` may still run under `current`.
+ * A limit lifted mid-call only widens. Notion's choice must stay as it was;
+ * Google files may join, as one the Agent creates does, but none may leave.
+ */
 export function reachNotNarrowed(admitted: AgentReach | undefined, current: AgentReach | undefined): boolean {
-  if (!admitted || !current) return admitted === current;
-  if (admitted.kind !== current.kind) return false;
-  const before = reachedIds(admitted);
-  const after = reachedIds(current);
-  return before.size === after.size && [...before].every((id) => after.has(id));
+  if (!current) return true;
+  switch (current.kind) {
+    case 'notionPages':
+      return admitted?.kind === 'notionPages' && admitted.allow.size === current.allow.size &&
+        [...admitted.allow].every((id) => current.allow.has(id));
+    case 'googleFiles':
+      return admitted?.kind === 'googleFiles' && [...admitted.files.keys()].every((id) => current.files.has(id));
+  }
 }

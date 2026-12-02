@@ -34,6 +34,7 @@ import {
   ManagedProviderRequestError,
 } from '../managed-errors.ts';
 import { decideGoogleFileCall, GoogleFileRefusal } from './composio/google-file-gate.ts';
+import type { FileCreation } from '../google-files.ts';
 import { manifestComposioCapabilities } from './composio/manifest-capabilities.ts';
 import type { ComposioManifest } from '../catalog/composio-manifests.ts';
 import {
@@ -2070,6 +2071,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
     let toolArguments: Record<string, unknown> | undefined;
     let providerVersion: string;
     let signal: AbortSignal;
+    let created: ((data: Record<string, unknown>) => FileCreation) | undefined;
     try {
       await this.validateCapabilities(input.policy);
       // Local shape errors are actionable and must not be disguised as
@@ -2091,6 +2093,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
           };
         }
         executionArguments = decision.arguments;
+        created = decision.created;
       }
       validateManagedResourceMetadata(input.policy, input.capability, executionArguments);
       toolArguments = input.capability === 'youtube.videos.upload'
@@ -2321,6 +2324,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         remoteCallCount,
         providerToolCallCount,
         ...(quotaRemaining === undefined ? {} : { rateLimitRemaining: quotaRemaining }),
+        ...(created ? { fileCreation: created(result.data) } : {}),
       };
     } catch (error) {
       if (error instanceof NotionPageUnavailableError) {

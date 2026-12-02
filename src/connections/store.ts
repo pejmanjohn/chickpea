@@ -1509,15 +1509,18 @@ export class ConnectionAccountService {
     }
     // As setAgentPages does, the account revision orders this choice against a
     // reconnect or resource change, and the binding is written only as it was read.
+    // A file the Agent creates moves the binding too, so a lost write reads it again.
     const updatedAccount = await this.dependencies.config.putConnectionAccount(account, input.expectedRevision);
-    const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(binding, {
-      ...binding,
-      allowedCapabilities: chosen,
-    });
-    if (!updatedBinding) {
-      throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, updatedAccount.revision);
+    let current: AgentConnectionBinding | undefined = binding;
+    for (let attempt = 1; current?.agentId === binding.agentId && current.enabled && attempt <= 3; attempt += 1) {
+      const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(current, {
+        ...current,
+        allowedCapabilities: chosen,
+      });
+      if (updatedBinding) return { account: updatedAccount, binding: updatedBinding };
+      current = await this.dependencies.config.getAgentConnectionBindingForAccount(account.id);
     }
-    return { account: updatedAccount, binding: updatedBinding };
+    throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, updatedAccount.revision);
   }
 
   /**

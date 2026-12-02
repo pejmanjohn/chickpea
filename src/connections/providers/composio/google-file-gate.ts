@@ -1,9 +1,12 @@
+import { MAX_MANAGED_RESOURCE_LABEL_NAME } from '../../../config/types.ts';
+import { isRecord } from '../../../security/content-validation.ts';
 import type { GoogleFileReach } from '../../agent-reach.ts';
 import { isGoogleFileCapabilityId, type GoogleFileCapabilityId } from '../../catalog/google-files.ts';
 import {
   MAX_GOOGLE_FILES,
   googleFileLink,
   parseGoogleFileId,
+  type FileCreation,
   type GoogleFileId,
   type GoogleFileLabel,
 } from '../../google-files.ts';
@@ -102,7 +105,12 @@ export const GOOGLE_FILE_RULES = {
 
 export type GoogleFileDecision =
   | { kind: 'answer'; data: Record<string, unknown> }
-  | { kind: 'dispatch'; arguments: Record<string, unknown> };
+  | {
+      kind: 'dispatch';
+      arguments: Record<string, unknown>;
+      /** For a create: the file its successful result names. */
+      created?: (data: Record<string, unknown>) => FileCreation;
+    };
 
 /**
  * What one call may do under a Google file limit, from its catalog input
@@ -126,9 +134,38 @@ export function decideGoogleFileCall(
       const arguments_ = rule.from ? { ...input, [rule.from]: chosenFile(reach, input[rule.from]) } : input;
       // Refused before it runs, so a file the Agent creates can always join its choice.
       if (reach.files.size >= MAX_GOOGLE_FILES) throw new GoogleFileRefusal(GOOGLE_FILES_FULL);
-      return { kind: 'dispatch', arguments: arguments_ };
+      return { kind: 'dispatch', arguments: arguments_, created: (data) => createdFile(rule, data, arguments_) };
     }
   }
+}
+
+/** Where a create's result may carry the new file's id; the repo pins no output schema for these tools. */
+const CREATED_FILE_ID_KEYS = [
+  'spreadsheetId', 'spreadsheet_id', 'documentId', 'document_id', 'presentationId', 'presentation_id', 'id',
+] as const;
+
+/** The new file a create's result names, at its top level or one `data` or `response_data` envelope down. */
+function createdFile(rule: CreateRule, data: Record<string, unknown>, input: Record<string, unknown>): FileCreation {
+  const template = rule.from ? input[rule.from] : undefined;
+  for (const record of [data, data.data, data.response_data]) {
+    if (!isRecord(record)) continue;
+    for (const key of CREATED_FILE_ID_KEYS) {
+      const id = parseGoogleFileId(record[key]);
+      if (!id || id !== record[key] || id === template) continue;
+      const name = [
+        record.title, record.name, isRecord(record.properties) ? record.properties.title : undefined, input[rule.name],
+      ].find((value): value is string => typeof value === 'string' && value.trim().length > 0) ?? id;
+      const mimeType = rule.mimeType ?? [record.mimeType, input.mimeType]
+        .find((value): value is string => typeof value === 'string' && value.length > 0 && value.length <= 255) ??
+        'text/plain';
+      return {
+        recognized: true,
+        id,
+        label: { name: name.trim().slice(0, MAX_MANAGED_RESOURCE_LABEL_NAME), mimeType, byAgent: true },
+      };
+    }
+  }
+  return { recognized: false };
 }
 
 function chosenFile(reach: GoogleFileReach, raw: unknown): GoogleFileId {

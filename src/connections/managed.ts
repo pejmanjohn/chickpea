@@ -33,6 +33,7 @@ import {
 } from './managed-errors.ts';
 import { resolveManagedConnectionForInvocation } from './runtime.ts';
 import { reachNotNarrowed } from './agent-reach.ts';
+import { CREATED_FILE_NOT_KEPT, keepCreatedFile, type FileCreation } from './google-files.ts';
 import type { EffectiveManagedPolicy } from './types.ts';
 import { markManagedAccountExpired } from './store.ts';
 import {
@@ -61,6 +62,8 @@ export interface ManagedConnectionExecutionResult {
   remoteCallCount?: number;
   providerToolCallCount?: number;
   rateLimitRemaining?: number;
+  /** Set when an Agent limited to chosen files created one. */
+  fileCreation?: FileCreation;
 }
 
 export interface ManagedAuthorizationResult {
@@ -567,13 +570,14 @@ export async function invokeManagedConnectionCapability(input: {
     }
     await revalidateAuthority();
     dispatched = true;
-    result = await provider.execute({
+    const { fileCreation, ...executed } = await provider.execute({
       revalidateAuthority,
       policy: executionPolicy,
       capability: input.capability,
       arguments: input.arguments,
       ...(input.signal ? { signal: input.signal } : {}),
     });
+    result = executed;
     if (activeConfiguration && !hasProviderGeneration && !hasProviderLineage && selected.account.policy.kind === 'managed') {
       try {
         await input.config.putConnectionAccount({
@@ -606,6 +610,9 @@ export async function invokeManagedConnectionCapability(input: {
           }));
         }
       }
+    }
+    if (fileCreation && !await keepCreatedFile(input.config, input.connectionAccountId, fileCreation)) {
+      result.data = { ...result.data, fileAccess: CREATED_FILE_NOT_KEPT };
     }
     if (quotaRemaining !== undefined) {
       result.rateLimitRemaining = result.rateLimitRemaining === undefined

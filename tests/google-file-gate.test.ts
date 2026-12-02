@@ -215,7 +215,7 @@ const label = (name: string): GoogleFileLabel => ({ name, mimeType: SHEET });
 test('search under a limit lists every chosen file across pages, matches first, and asks Google nothing', async () => {
   const chosen = reachOf(
     [BUDGET, label('Budget 2026')],
-    [REPORT, label('Weekly report')],
+    [REPORT, label('Accounts payable')],
     [OTHER, label('Annual budget review')],
     [fileId(1)],
   );

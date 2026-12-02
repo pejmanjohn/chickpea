@@ -88,6 +88,8 @@ test('an entry that does not decode to one file id is dropped, which only narrow
     },
   });
   assert.deepEqual(choice.mode === 'only' && [...choice.files.keys()], [BUDGET]);
+  assert.deepEqual(readGoogleFileChoice({ resourceConstraints: { googleFiles: [withPaddingBit] } }),
+    { mode: 'only', files: new Map() }, 'only the one canonical entry names a file');
   assert.deepEqual(readGoogleFileChoice({}), { mode: 'all' });
   assert.deepEqual(readGoogleFileChoice({ resourceConstraints: { googleFiles: [] } }), { mode: 'only', files: new Map() });
 });
@@ -248,7 +250,7 @@ test('names that cannot be read leave the choice as it is', async (t) => {
 test('an Admin edit and a file the Agent created in between both survive', async () => {
   const { config } = await sheetsBinding({ googleFiles: [googleFileEntry(BUDGET)] });
   let interleave: (() => Promise<unknown>) | undefined = () =>
-    keepCreatedFile(config, 'connection_sheets', { id: DRAFT, label: label('Draft', { byAgent: true }) });
+    keepCreatedFile(config, 'connection_sheets', { recognized: true, id: DRAFT, label: label('Draft', { byAgent: true }) });
   const racing = {
     getAgentConnectionBindingForAccount: (id: string) => config.getAgentConnectionBindingForAccount(id),
     async putAgentConnectionBindingIfUnchanged(expected: AgentConnectionBinding, next: AgentConnectionBindingInput) {
@@ -293,7 +295,7 @@ test('the writer gives up after three lost races and never saves an unreadable m
 
 test('keeping a created file never throws, and leaves an Agent without a limit without one', async (t) => {
   const { config } = await sheetsBinding();
-  assert.equal(await keepCreatedFile(config, 'connection_sheets', { id: DRAFT, label: label('Draft') }), true);
+  assert.equal(await keepCreatedFile(config, 'connection_sheets', { recognized: true, id: DRAFT, label: label('Draft') }), true);
   assert.deepEqual(await read(config), { mode: 'all' });
 
   const warnings: string[] = [];
@@ -302,7 +304,7 @@ test('keeping a created file never throws, and leaves an Agent without a limit w
     getAgentConnectionBindingForAccount: async () => { throw new Error('store unavailable'); },
     putAgentConnectionBindingIfUnchanged: async () => undefined,
   };
-  assert.equal(await keepCreatedFile(broken, 'connection_sheets', { id: DRAFT, label: label('Draft') }), false);
+  assert.equal(await keepCreatedFile(broken, 'connection_sheets', { recognized: true, id: DRAFT, label: label('Draft') }), false);
   assert.deepEqual(warnings.map((line) => JSON.parse(line)), [{
     event: 'chickpea.managed_connection.created_file_keep_deferred', connectionAccountId: 'connection_sheets',
   }]);

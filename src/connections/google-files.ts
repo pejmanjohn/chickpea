@@ -214,6 +214,15 @@ export async function updateGoogleFileChoice(
   }
 }
 
+/** What a limited Agent's create made: the file, or that its result did not name one. */
+export type FileCreation =
+  | { recognized: true; id: GoogleFileId; label: GoogleFileLabel }
+  | { recognized: false };
+
+/** What the Agent reads when the file it created could not join its choice. */
+export const CREATED_FILE_NOT_KEPT =
+  "Created, but this Agent can't open the new file again until someone adds it to its files in Chickpea.";
+
 /**
  * Adds a file the Agent just created to its choice. Never throws, since the
  * file already exists; false when the Agent cannot open it again.
@@ -221,16 +230,21 @@ export async function updateGoogleFileChoice(
 export async function keepCreatedFile(
   config: BindingAccess,
   connectionAccountId: string,
-  created: { id: GoogleFileId; label: GoogleFileLabel },
+  creation: FileCreation,
 ): Promise<boolean> {
-  try {
-    await updateGoogleFileChoice(config, connectionAccountId, { kind: 'keep_created', ...created });
-    return true;
-  } catch {
-    console.warn(JSON.stringify({
-      event: 'chickpea.managed_connection.created_file_keep_deferred',
-      connectionAccountId,
-    }));
-    return false;
+  if (creation.recognized) {
+    try {
+      await updateGoogleFileChoice(config, connectionAccountId, {
+        kind: 'keep_created', id: creation.id, label: creation.label,
+      });
+      return true;
+    } catch {
+      // Reported below; the tool result still succeeds.
+    }
   }
+  console.warn(JSON.stringify({
+    event: 'chickpea.managed_connection.created_file_keep_deferred',
+    connectionAccountId,
+  }));
+  return false;
 }
