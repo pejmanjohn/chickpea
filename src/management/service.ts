@@ -2899,6 +2899,8 @@ export class WorkspaceManagementService {
     if (!match) throw new ManagementError('invalid_request', 'The connection was not found.');
     const { connectionId, entry } = match;
     const { policy } = entry.account;
+    // A secret pasted for a sign-in is its app's: the setup page takes it, never the chat (standing orders 5 and 6).
+    if (policy.kind === 'api' && isCustomSignIn(policy)) throw new ManagementError('invalid_request', APP_SECRET_REFUSAL);
     if (policy.kind === 'api' && policy.authMode !== 'credential') {
       throw new ManagementError('invalid_request', 'This connection signs in with Google, so it has no key.');
     }
@@ -10936,6 +10938,9 @@ function draftScope(draft: ConnectionDraft): ApiConnectionTrialRequest['scope'] 
   }
   return { ...urls, headerName: 'Authorization', headerValuePrefix: BASIC_PREFIX };
 }
+
+/** save_connection_key or try_connection on a connection that gets its token with an OAuth app. */
+const APP_SECRET_REFUSAL = 'That\'s an app secret: enter it on the setup page, not here. Nothing was sent or saved: this connection gets its token with an OAuth app\'s client ID and secret, so ask for them with request_setup, which gives the person a setup link. Never repeat the secret.';
 
 const BASIC_PREFIX = 'Basic ';
 

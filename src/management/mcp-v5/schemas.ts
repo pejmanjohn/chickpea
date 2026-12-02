@@ -454,6 +454,8 @@ const zOpenApiDigest = z.strictObject({
     in: z.enum(['header', 'query', 'cookie']).optional(),
     headerName: z.string().optional(),
     headerValuePrefix: z.string().optional(),
+    tokenUrl: z.string().optional().describe('OAuth client credentials: the URL the app gets its token from.'),
+    scopes: z.array(z.string()).optional().describe('OAuth client credentials: the scopes the document lists; pick the ones the task needs for oauthScope.'),
     supported: z.boolean().describe('Whether a Chickpea connection can send this key today; reason says how, or what isn\'t supported yet.'),
     reason: z.string(),
   })).optional(),
@@ -507,6 +509,8 @@ export const inspectConnectionOutput = z.strictObject({
       headerName: z.string().optional(),
       headerValuePrefix: z.string().optional(),
       keyFormat: z.enum(['basic']).optional(),
+      oauthGrant: z.literal('client_credentials').optional(),
+      oauthTokenUrl: z.string().optional(),
     }),
     checkPath: z.string().optional().describe('For an API from an OpenAPI document: a read to check the key against, for connect_service\'s checkPath.'),
     requires: z.array(z.literal('oauth_client')).optional()

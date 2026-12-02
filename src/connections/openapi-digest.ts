@@ -35,6 +35,9 @@ export interface DigestSecurityScheme {
   /** For a scheme Chickpea can send: the header, and the text before the key. */
   headerName?: string;
   headerValuePrefix?: string;
+  /** OAuth client credentials: where the app gets its token, and the scopes the document lists for it. */
+  tokenUrl?: string;
+  scopes?: string[];
   /** Whether a Chickpea connection can hold this shape today. */
   supported: boolean;
   reason: string;
@@ -72,6 +75,9 @@ export interface SuggestedApi {
   methods: Array<'GET' | 'HEAD'>;
   headerName?: string;
   headerValuePrefix?: string;
+  /** An API that gets its token by OAuth client credentials, in place of a key. */
+  oauthGrant?: 'client_credentials';
+  oauthTokenUrl?: string;
 }
 
 export interface DigestResult {
@@ -195,6 +201,9 @@ export function digestOpenApi(document: Json, specUrl: string, inspectedUrl: str
       methods: ['GET', 'HEAD'] as Array<'GET' | 'HEAD'>,
       ...(chosen.kind === 'key' && chosen.scheme.headerName ? { headerName: chosen.scheme.headerName } : {}),
       ...(chosen.kind === 'key' && chosen.scheme.headerValuePrefix ? { headerValuePrefix: chosen.scheme.headerValuePrefix } : {}),
+      ...(chosen.kind === 'key' && chosen.scheme.tokenUrl
+        ? { oauthGrant: 'client_credentials' as const, oauthTokenUrl: chosen.scheme.tokenUrl }
+        : {}),
     },
     ...(checkPath ? { checkPath } : {}),
   } : undefined;
@@ -284,6 +293,8 @@ function mapScheme(scheme: Json): Omit<DigestSecurityScheme, 'name'> {
       return { type, supported: false, reason: `HTTP ${raw || 'auth'} signs or negotiates each request, which Chickpea can't do.` };
     }
     case 'oauth2':
+      return clientCredentialsScheme(type, scheme) ??
+        { type, supported: false, reason: 'A person\'s sign-in for an API isn\'t supported yet; ask whether the service also offers client credentials, an API key or a token.' };
     case 'openIdConnect':
       return { type, supported: false, reason: 'A sign-in for an API isn\'t supported yet; ask whether the service also offers an API key or token.' };
     case 'mutualTLS':
@@ -291,6 +302,32 @@ function mapScheme(scheme: Json): Omit<DigestSecurityScheme, 'name'> {
     default:
       return { type, supported: false, reason: 'Chickpea doesn\'t know this kind of scheme.' };
   }
+}
+
+/**
+ * An OAuth scheme's client-credentials flow (OpenAPI 3's `clientCredentials`,
+ * Swagger 2's `application`): its token URL, when it is one Chickpea would
+ * send a secret to, and the scopes the document lists.
+ */
+function clientCredentialsScheme(type: string, scheme: Json): Omit<DigestSecurityScheme, 'name'> | undefined {
+  const flow = isRecord(scheme.flows) && isRecord(scheme.flows.clientCredentials) ? scheme.flows.clientCredentials
+    : scheme.flow === 'application' ? scheme : undefined;
+  const raw = flow ? line(flow.tokenUrl, MAX_URL) : undefined;
+  if (!flow || !raw) return undefined;
+  const validated = /^https:\/\//i.test(raw) && !raw.includes('?') && !raw.includes('#') ? validateMcpUrl(raw) : undefined;
+  if (!validated?.ok || hasCredentialLikeContent(raw)) {
+    return { type, supported: false, reason: 'Its client-credentials token URL isn\'t a public https address Chickpea would send a secret to.' };
+  }
+  const scopes = isRecord(flow.scopes)
+    ? Object.keys(flow.scopes).map((scope) => line(scope, 64)).filter((scope): scope is string => scope !== undefined && /^[\x21\x23-\x5B\x5D-\x7E]+$/.test(scope)).slice(0, 20)
+    : [];
+  return {
+    type,
+    tokenUrl: validated.url,
+    ...(scopes.length > 0 ? { scopes } : {}),
+    supported: true,
+    reason: `Chickpea gets a token with the app's client ID and secret (client credentials) at ${new URL(validated.url).host}; the person enters them on Chickpea's page.`,
+  };
 }
 
 function basicScheme(type: string): Omit<DigestSecurityScheme, 'name'> {
