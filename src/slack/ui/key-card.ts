@@ -434,8 +434,10 @@ export const KEY_FIELD_ACTION_ID = 'chickpea.host.v1.key_field';
 /** Basic's username, in the key field's block: its own action ID says the form was opened for Basic. */
 export const KEY_USERNAME_ACTION_ID = 'chickpea.host.v1.key_username';
 export const KEY_PASSWORD_ACTION_ID = 'chickpea.host.v1.key_password';
-/** A key part's value, in block N for part N + 1: its own action ID says the form was opened for key parts. */
-export const KEY_PART_ACTION_ID = 'chickpea.host.v1.key_part';
+/** Key part `index + 1`'s value: its own action ID, one per part, says the form was opened for key parts. */
+export function keyPartActionId(index: number): string {
+  return `chickpea.host.v1.key_part.${index + 1}`;
+}
 
 /** Key part `index + 1`'s field; the first takes the key field's place. */
 export function keyPartBlockId(cardId: string, index: number): string {
@@ -537,7 +539,7 @@ function keyPartInputs(cardId: string, fields: readonly KeyField[], unseen: stri
     ...(index === fields.length - 1 ? { hint: plain(unseen, 2_000) } : {}),
     element: {
       type: 'plain_text_input',
-      action_id: KEY_PART_ACTION_ID,
+      action_id: keyPartActionId(index),
       placeholder: plain(`Paste the ${clampDisplay(name, 120)}`, 150),
       max_length: MAX_KEY_LENGTH,
     },
@@ -613,7 +615,7 @@ export function readKeySubmission(input: {
   // holds another shape's fields.
   const firstField = input.submission.state[keyFieldBlockId(metadata.cardId)] ?? {};
   const openedForBasic = KEY_USERNAME_ACTION_ID in firstField;
-  const openedForParts = KEY_PART_ACTION_ID in firstField;
+  const openedForParts = keyPartActionId(0) in firstField;
   if (openedForBasic !== (target.basic !== undefined) || openedForParts !== (target.parts !== undefined)) {
     return fail('invalid', 'This connection changed after this form opened. Close this window and open the form again.', row);
   }
@@ -625,7 +627,7 @@ export function readKeySubmission(input: {
     const values: string[] = [];
     for (const [index, { label: part }] of target.parts.entries()) {
       const field = (cardId: string) => keyPartBlockId(cardId, index);
-      const typed = input.submission.state[field(metadata.cardId)]?.[KEY_PART_ACTION_ID]?.value;
+      const typed = input.submission.state[field(metadata.cardId)]?.[keyPartActionId(index)]?.value;
       const value = typeof typed === 'string' ? typed.trim() : '';
       if (!value) return fail('invalid', `Paste the ${clampDisplay(part, 120)}.`, row, field);
       if (/[\u0000-\u001f\u007f]/.test(value)) return fail('invalid', 'Paste the value on one line.', row, field);

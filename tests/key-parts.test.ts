@@ -34,7 +34,7 @@ import { resolveConnectionAccountMcpSecrets } from '../src/config/profile-mcp.ts
 import { ConnectionKeyShapeUnsupportedError } from '../src/connections/errors.ts';
 import { createConnectionRequestTool } from '../src/connections/request-tool.ts';
 import { secretForms } from '../src/connections/response.ts';
-import type { ManagementApiConnection } from '../src/management/agent-connections.ts';
+import { apiConnectionsAfterWrite, type ManagementApiConnection } from '../src/management/agent-connections.ts';
 import { FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
 import type { WorkspaceManagementToolResult } from '../src/management/tool-adapter.ts';
 import type { ManagementApplyResult } from '../src/management/types.ts';
@@ -766,4 +766,16 @@ test('a page or form drawn for other key parts saves nothing and sends nothing',
   const metadata = { cardId: 'a'.repeat(32), setupOperationId: 'setup_layout', binding: 'v3:abc', layout: 'L'.repeat(22) };
   assert.deepEqual(parseKeyFormMetadata(encodeKeyFormMetadata(metadata)), metadata, 'the form carries the layout it showed');
   assert.deepEqual(parseKeyFormMetadata('a'.repeat(32) + '|setup_layout|v3:abc'), { cardId: 'a'.repeat(32), setupOperationId: 'setup_layout', binding: 'v3:abc' });
+});
+
+// Defect caught (security delta D1): a write that names key parts and a sign-in together, accepted with the parts
+// dropped and the token sent in the first part's header.
+test('a write that names key parts beside a sign-in is refused', () => {
+  const written = [{
+    id: 'pair', displayName: 'Pair', allowedHosts: [HOST], pathPrefixes: ['/v1'], headerName: 'Authorization',
+    keyParts: GAUNTLET_PARTS, allowedMethods: ['GET'], enabled: true,
+    authMode: 'oauth' as const, oauthProvider: 'custom' as const, oauthGrant: 'client_credentials' as const,
+    oauthServer: { tokenEndpoint: `https://${HOST}/oauth/token` },
+  }];
+  assert.throws(() => apiConnectionsAfterWrite([], written as never), /signs in, so it takes no keyParts/);
 });

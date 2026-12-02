@@ -185,6 +185,7 @@ function managementKeyPart(part: KeyPart): ManagementKeyPart {
 function namedApiKeySending({ keyQueryParam, keyParts, ...rest }: ManagementApiConnection): ManagementApiConnection {
   if (keyParts?.length) {
     if (keyQueryParam !== undefined || rest.keySending) throw new AgentWriteRuleError(`Connection ${rest.id} takes keyParts or keyQueryParam, not both.`);
+    if (rest.authMode === 'oauth') throw new AgentWriteRuleError(`Connection ${rest.id} signs in, so it takes no keyParts.`);
     const keySending: KeySending = { kind: 'parts', parts: keyParts.map((part, index) => storedKeyPart(rest.id, part, index)) };
     const { headerValuePrefix: _prefix, ...unprefixed } = rest;
     return { ...unprefixed, ...apiLegacyKeyFields(keySending), keySending };
