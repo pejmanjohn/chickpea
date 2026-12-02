@@ -9065,7 +9065,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           '): ' +
           mcpDebugText(err, { url: validated.url, headers }),
       );
-      return c.json({ ok: false, code: classifyMcpError(err), message: safeMcpFailureText(err) });
+      return c.json({ ok: false, ...await adminMcpFailure(err, validated.url, input.authMode === 'oauth') });
     }
   });
 
@@ -13012,7 +13012,7 @@ async function verifyAndStoreMcpOAuthConnection(
     if (!(error instanceof AuthorizationError)) {
       await replaceVerifiedMcpConnection(input.configStore, input.ref, connection, {
         lifecycleStatus: 'failed',
-        statusText: safeMcpFailureText(error),
+        statusText: (await adminMcpFailure(error, connection.url, true)).message,
         lastCheckedAt: Date.now(),
       }, input.accountRevision, input.oauthAttemptId).catch(() => undefined);
     }
@@ -14581,6 +14581,20 @@ function agentScheduleStatus(
   if (routineState === 'paused' || authorityState === 'paused') return 'paused';
   if (routineState === 'active') return 'active';
   return 'completed';
+}
+
+/**
+ * Admin's words for a failed MCP check. A 403 says the key or sign-in lacks a
+ * permission, naming the scope the server's challenge named, as Slack and the
+ * management tools do; anything else keeps the classified sentence.
+ */
+async function adminMcpFailure(error: unknown, url: string, signsIn: boolean): Promise<{ code: string; message: string }> {
+  const { mcpFailureReason, signInCheckReason } = await import('../connections/connection-reason.ts');
+  const reason = mcpFailureReason(error, { host: new URL(url).host });
+  if (reason.code === 'not_permitted') {
+    return { code: reason.code, message: (signsIn ? signInCheckReason(reason) : reason).summary };
+  }
+  return { code: classifyMcpError(error), message: safeMcpFailureText(error) };
 }
 
 function agentScheduleActions(
