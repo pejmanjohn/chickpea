@@ -1475,8 +1475,20 @@ export const CONNECTION_REASON_CODES = Object.keys({
 const zToolSearch = z.string().min(1).max(64)
   .refine((search) => /^[\p{L}\p{N} _.-]+$/u.test(search) && /[\p{L}\p{N}]/u.test(search),
     'toolSearch is words: letters, digits, spaces, "_", "." and "-".')
-  .refine((search) => !hasCredentialLikeContent(search) && !/[A-Za-z0-9]{32,}|(?=[0-9A-Fa-f]*\d)[0-9A-Fa-f]{16,}/.test(search),
+  .refine((search) => !looksLikeKey(search),
     'That looks like a key, so Chickpea didn\'t search for it. Send a word from the tool\'s name or title.');
+
+/**
+ * A known key shape, a UUID, or a run random bytes print: 32 or more letters
+ * and digits with a digit among them, or 16 or more hex digits with one.
+ * A long camelCase tool name has no digit, so it passes.
+ */
+function looksLikeKey(search: string): boolean {
+  if (hasCredentialLikeContent(search) || /(?:^|[^a-z])(?:sk|pk|rk)_(?:live|test)_|whsec_/i.test(search)) return true;
+  if (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(search)) return true;
+  return search.split(/[^A-Za-z0-9]+/).some((run) => /\d/.test(run) &&
+    (run.length >= 32 || (run.length >= 16 && /^[0-9A-Fa-f]+$/.test(run))));
+}
 
 /**
  * One flat object with only the connection: the request a test sends is the

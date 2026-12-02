@@ -218,12 +218,16 @@ test('test_connection takes an agentId, a connectionId and words to match in Chi
   const { call } = await harness(t, 'schema');
   const base = { agentId: AGENT, connectionId: 'reports' };
   assert.equal(testConnectionInput.safeParse(base).success, true);
-  assert.equal(testConnectionInput.safeParse({ ...base, toolSearch: 'create issue' }).success, true);
+  for (const words of ['create issue', 'getAllCustomerSubscriptionsForAccountOwner', 'ads_insights_v2', 'Look up record 80']) {
+    assert.equal(testConnectionInput.safeParse({ ...base, toolSearch: words }).success, true, words);
+  }
   for (const extra of [
     { path: '/v1/reports' }, { url: 'https://reports.example.com/v1/reports' }, { method: 'POST' },
     { headers: { authorization: 'Bearer x' } }, { body: '{}' }, { checkRequest: { method: 'GET', path: '/v1' } },
     { toolSearch: 'https://reports.example.com/v1/reports' }, { toolSearch: KEY }, { toolSearch: 'a'.repeat(65) },
     { toolSearch: '0123456789abcdef0123' }, { toolSearch: ' - ' },
+    { toolSearch: ['sk', 'live', 'a1B2c3D4e5F6g7H8i9J0k1L2'].join('_') }, { toolSearch: '123e4567-e89b-42d3-a456-426614174000' },
+    { toolSearch: ['r8K2mP9xQ4vN7bT1', 'wZ6cY3hJ5fL0dS2g'].join('') },
   ]) {
     assert.equal(testConnectionInput.safeParse({ ...base, ...extra }).success, false, JSON.stringify(extra));
     const refused = await call('test_connection', { ...base, ...extra });

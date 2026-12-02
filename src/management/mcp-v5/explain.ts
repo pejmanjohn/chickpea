@@ -336,7 +336,8 @@ async function mountedGroup(plan: RuntimePlanV2, connection: EffectiveConnection
     const discovered = new Map(policy.discoveredTools.map((tool) => [tool.name, tool]));
     const allowed = new Set(policy.allowedTools);
     const listed = account.policy.kind === 'mcp' ? account.policy.toolsListed : undefined;
-    // A listing that stopped early, or kept fewer tools than it counted, may not name a granted tool the server lists.
+    // A listing that stopped early, or kept fewer tools than it counted, may not name a granted tool the server lists
+    // (tool-states.ts listingComplete). Such a server's removed tool reads as loaded until a listing reads it whole.
     const complete = !(listed && (listed.more || listed.total > discovered.size));
     const tools = policy.allowedTools.filter((name) => discovered.size === 0 || discovered.has(name) || !complete);
     return {
