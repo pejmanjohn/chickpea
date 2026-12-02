@@ -18,7 +18,13 @@ import {
   adminSettingsLinks,
   adminTeamUrl,
 } from '../admin-links.ts';
-import { agentConnections, managementApiConnection, managementConnectionStatus, managementMcpConnection } from '../agent-connections.ts';
+import {
+  agentConnections,
+  managementApiConnection,
+  managementConnectionStatus,
+  managementMcpConnection,
+  type ManagementConnectionStatus,
+} from '../agent-connections.ts';
 import { agentWelcomeQuote } from '../receipts.ts';
 import {
   connectionWorkspaceIds,
@@ -312,7 +318,8 @@ type ConnectionRow = Out<typeof schemas.getAgentOutput>['connections'][number];
  */
 export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
   const status = new Map(agent.connectionStatus.map((entry) => [`${entry.kind}:${entry.id}`, entry.lifecycleStatus]));
-  const discovered = (id: string) => agent.connectionStatus.find((entry) => entry.kind === 'mcp' && entry.id === id)?.discoveredTools ?? [];
+  const mcpStatus = (id: string) => agent.connectionStatus.find((entry) => entry.kind === 'mcp' && entry.id === id);
+  const discovered = (id: string) => mcpStatus(id)?.discoveredTools ?? [];
   const laneStatus = (kind: 'mcp' | 'api', id: string, enabled: boolean): ConnectionRow['status'] => {
     if (!enabled) return 'off';
     const lifecycle = status.get(`${kind}:${id}`);
@@ -359,12 +366,18 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
             ...toolMarks(mcp, discovered(mcp.id)),
             ...(mcp.guide ? { guide: mcp.guide } : {}),
             ...(mcp.authMode === 'oauth' && mcp.oauthScope ? { oauthScope: mcp.oauthScope } : {}),
-            ...(status === 'ready' ? offeredTools(mcp, discovered(mcp.id)) : {}),
+            ...(status === 'ready' ? { ...offeredTools(mcp, mcpStatus(mcp.id)), ...toolStates(mcpStatus(mcp.id)) } : {}),
           },
         }),
         // A reviewed connector's tools are chosen in Admin, and update_connection marks none of them.
         ...(mcp.presetId && !isMcpToolReviewRequired(mcp)
-          ? { tools: { allowedTools: [...mcp.allowedTools], ...toolMarks(mcp, discovered(mcp.id)) } }
+          ? {
+              tools: {
+                allowedTools: [...mcp.allowedTools],
+                ...toolMarks(mcp, discovered(mcp.id)),
+                ...(status === 'ready' ? toolStates(mcpStatus(mcp.id)) : {}),
+              },
+            }
           : {}),
       };
     }),
@@ -414,22 +427,31 @@ function mcpKeyHeader(mcp: AgentConnectionView['mcpServers'][number]): { headerN
 }
 
 /**
- * A ready custom MCP server's tools the Agent does not use, with the hints
- * discovery keeps, and how many tools Chickpea kept from it in all. Before
- * its first discovery its tools are only the names it was granted.
+ * A ready custom MCP server's tools the Agent does not use and may be given,
+ * with the hints discovery keeps, and how many tools Chickpea kept from it in
+ * all. Before its first discovery its tools are only the names it was granted.
  */
 function offeredTools(
   mcp: AgentConnectionView['mcpServers'][number],
-  discoveredTools: McpConnectionConfig['discoveredTools'],
+  status: ManagementConnectionStatus | undefined,
 ): { availableTools: Array<{ name: string; title?: string; readOnlyHint?: boolean }>; toolsTotal: number } {
-  const allowed = new Set(mcp.allowedTools);
+  const discoveredTools = status?.discoveredTools ?? [];
+  const taken = new Set([...mcp.allowedTools, ...(status?.unavailableTools ?? []).map(({ name }) => name)]);
   return {
-    availableTools: discoveredTools.filter(({ name }) => !allowed.has(name)).map(({ name, title, readOnlyHint }) => ({
+    availableTools: discoveredTools.filter(({ name }) => !taken.has(name)).map(({ name, title, readOnlyHint }) => ({
       name,
       ...(title ? { title } : {}),
       ...(readOnlyHint === undefined ? {} : { readOnlyHint }),
     })),
     toolsTotal: discoveredTools.length,
+  };
+}
+
+/** An MCP connection's tools the Agent can't use now and can't be given here, each list only when it names one. */
+function toolStates(status: ManagementConnectionStatus | undefined): Pick<ManagementConnectionStatus, 'blockedTools' | 'unavailableTools'> {
+  return {
+    ...(status?.blockedTools ? { blockedTools: status.blockedTools.map((tool) => ({ ...tool })) } : {}),
+    ...(status?.unavailableTools ? { unavailableTools: status.unavailableTools.map((tool) => ({ ...tool })) } : {}),
   };
 }
 
@@ -486,8 +508,10 @@ export async function getAgent(
       enabled: skill.enabled,
       from: skill.importSource ? 'github' as const : skill.suggestedSkillId ? 'suggested' as const : 'custom' as const,
     })),
-    // The frozen surface names no MCP key header, so it never pays for the read.
-    connections: surface === 'next' ? await withKeyHeaders(deps, context, agent, connectionRows(agent)) : connectionRows(agent),
+    // The frozen surface names no MCP key header or connection health, so it never pays for their reads.
+    connections: surface === 'next'
+      ? await (await import('./check.ts')).withConnectionHealth(deps, context, agent, await withKeyHeaders(deps, context, agent, connectionRows(agent)))
+      : connectionRows(agent),
     websiteLogins: (agent.websiteLogins ?? []).map(({ loginId, host }) => ({ loginId, site: host })),
     repositories: agent.repositories.map((grant) => ({
       repository: grant.allRepos ? `${grant.accountLogin}/*` : grant.fullName,
@@ -719,6 +743,7 @@ export async function listSchedules(
   const people = new Map((snapshot.team?.members ?? []).map(({ userId, displayName }) => [userId, displayName]));
   const callerName = snapshot.caller.displayName ?? undefined;
   const labels = new Map(snapshot.channels.map(({ channelId, label }) => [channelId, label]));
+  const connectionLabel = connectionLabels(snapshot);
   return {
     schedules: routines
       .filter(({ owningAgentId }) => !input.agentId || owningAgentId === input.agentId)
@@ -729,6 +754,7 @@ export async function listSchedules(
           ? { you: true, name: callerName }
           : { you: false, name: people.get(routine.creatorUserId) ?? undefined },
         channelLabel: routine.channelId ? labels.get(routine.channelId) : undefined,
+        hold: scheduleHold(routine, connectionLabel),
       })),
   };
 }
@@ -740,14 +766,53 @@ export function scheduleWhere(routine: Schedule, channelLabel: string | undefine
     : { kind: 'dm', label: routine.destination.label };
 }
 
+/** Each connection account the caller sees, by id, under its name. */
+export function connectionLabels(snapshot: Pick<ManagementWorkspaceSnapshot, 'agents'>): (accountId: string) => string | undefined {
+  const labels = new Map(snapshot.agents.flatMap(({ connections }) => (connections ?? []).map(({ id, label }) => [id, label] as const)));
+  return (accountId) => labels.get(accountId);
+}
+
+/** Why a schedule whose own state is on does not run, as list_schedules and check_agent say it. */
+export interface ScheduleHold {
+  by: 'connection' | 'access' | 'archived_agent';
+  state: Extract<ScheduleRow['state'], 'paused' | 'waiting_for_access'>;
+  why: string;
+}
+
+/**
+ * A schedule that is on but held, as Admin shows it: a connection it uses
+ * needs attention, so Chickpea paused it until the connection works; the
+ * person it runs as can no longer use something it needs; or its Agent is
+ * archived. Held schedules don't run, whatever their own state says.
+ */
+export function scheduleHold(
+  routine: Pick<Schedule, 'state' | 'authorityState' | 'connectionPauseAccountIds'>,
+  label: (accountId: string) => string | undefined,
+): ScheduleHold | undefined {
+  if (routine.state !== 'active') return undefined;
+  if (routine.authorityState === 'paused') return { by: 'archived_agent', state: 'paused', why: 'Its Agent is archived.' };
+  if (routine.authorityState !== 'needs_attention') return undefined;
+  const ids = routine.connectionPauseAccountIds ?? [];
+  if (ids.length === 0) {
+    return { by: 'access', state: 'waiting_for_access', why: 'The person it runs as can no longer use something it needs.' };
+  }
+  const names = ids.map(label);
+  const what = names.every((name) => name !== undefined)
+    ? `${new Intl.ListFormat('en', { type: 'conjunction' }).format(names)} ${names.length === 1 ? 'needs' : 'need'} attention`
+    : ids.length === 1 ? 'A connection it uses needs attention' : 'Connections it uses need attention';
+  return { by: 'connection', state: 'paused', why: `${what}, so Chickpea paused it until ${ids.length === 1 ? 'that connection works' : 'they work'} again.` };
+}
+
 function scheduleRow(routine: Schedule, facts: {
   organizationId: string;
   agentName: string | undefined;
   runsAs: { you: boolean; name: string | undefined };
   channelLabel: string | undefined;
+  hold: ScheduleHold | undefined;
 }): ScheduleRow {
-  const why = routine.state === 'paused' ? routine.pausedReason
-    : routine.state === 'disabled' ? routine.disabledReason : null;
+  const { hold } = facts;
+  const why = hold?.why ?? (routine.state === 'paused' ? routine.pausedReason
+    : routine.state === 'disabled' ? routine.disabledReason : null);
   return {
     scheduleId: routine.id,
     ...(routine.name ? { name: routine.name } : {}),
@@ -755,14 +820,14 @@ function scheduleRow(routine: Schedule, facts: {
     where: scheduleWhere(routine, facts.channelLabel),
     cadence: routine.scheduleInput,
     timezone: routine.timezone,
-    nextRun: routine.nextRunTime ? { display: routine.nextRunTime.display, isoUtc: routine.nextRunTime.isoUtc } : null,
+    nextRun: routine.nextRunTime && !hold ? { display: routine.nextRunTime.display, isoUtc: routine.nextRunTime.isoUtc } : null,
     ...(routine.lastRun ? {
       lastRun: {
         outcome: runOutcome(routine.lastRun.status),
         ...(routine.lastRun.publicError ? { problem: routine.lastRun.publicError } : {}),
       },
     } : {}),
-    state: SCHEDULE_STATE[routine.state],
+    state: hold?.state ?? SCHEDULE_STATE[routine.state],
     ...(why ? { why } : {}),
     runsAs: { you: facts.runsAs.you, ...(facts.runsAs.name ? { name: facts.runsAs.name } : {}) },
     post: routine.outputPolicy === 'post_on_change' ? 'when_changed' : 'always',
@@ -904,9 +969,15 @@ async function readSetupStatus(
     FINISHED_ELSEWHERE.has(linkStatus) && result.failureCode !== 'tool_access_review_required' ? 'done' : linkStatus;
   const kind = connection ? FAILURE_KINDS[connection.kind]
     : target.kind === 'api_connection' ? 'api' : target.kind === 'mcp_connection' ? 'mcp' : 'service';
-  const reason = status === 'failed' && result.failureCode
+  const failed = status === 'failed' && result.failureCode
     ? (await import('./setup-reason.ts')).setupFailureReason(result.failureCode, { name: target.targetLabel, kind, host, keySaved })
     : undefined;
+  // A catalog link that failed while its service works (a replacement link, since another link reads done on
+  // next): the failure is the link's, not the service's.
+  const reason = failed && connection?.kind === 'service' && connection.status === 'ready' &&
+      result.failureCode !== 'tool_access_review_required'
+    ? { ...failed, nextStep: `This link didn't finish, but ${connection.name} is connected now. Check its tools in get_agent before asking for another link.` }
+    : failed;
   return {
     status,
     what: target.targetLabel,

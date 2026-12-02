@@ -28,7 +28,10 @@ import {
 } from '../src/connections/managed-errors.ts';
 import { createLoadedManagedConnectionTools } from './helpers/managed-tools.ts';
 import { ComposioManagedConnectionProvider } from '../src/connections/providers/composio.ts';
-import { resolveEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
+import {
+  projectEffectiveManagedConnections,
+  resolveEffectiveConnectionAccounts,
+} from '../src/connections/runtime.ts';
 import {
   ConnectionScheduleConflictError,
   ConnectionAccountService,
@@ -932,6 +935,108 @@ test('Google productivity tools execute reads and writes through the Agent runti
   } finally {
     config.close();
     settings.close();
+    usage.close();
+  }
+});
+
+test('a stored Google Ads account and binding that list the opt-in change report mount it, and an oversized report fails whole', async () => {
+  const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+  const usage = new SqliteUsageStore(':memory:');
+  const today = new Date().toISOString().slice(0, 10);
+  let answer: Array<Record<string, unknown>> = [];
+  const budgetChange = (index: number, name: string) => ({
+    changeEvent: {
+      resourceName: `customers/1234567890/changeEvents/1764151503000000~0~${index}`,
+      changeDateTime: `${today} 00:00:00.${String(index).padStart(6, '0')}`,
+      changeResourceType: 'CAMPAIGN',
+      changeResourceName: 'customers/1234567890/campaigns/222',
+      resourceChangeOperation: 'UPDATE',
+      changedFields: 'campaignBudget',
+      oldResource: { campaign: { campaignBudget: 'customers/1234567890/campaignBudgets/111' } },
+      newResource: { campaign: { campaignBudget: 'customers/1234567890/campaignBudgets/333' } },
+      clientType: 'GOOGLE_ADS_API',
+    },
+    campaign: { resourceName: 'customers/1234567890/campaigns/222', id: '222', name, status: 'ENABLED' },
+    customer: { resourceName: 'customers/1234567890', timeZone: 'America/Los_Angeles', currencyCode: 'USD' },
+  });
+  const providers = createManagedConnectionProviderRegistry([new ComposioManagedConnectionProvider({
+    apiKey: 'test-key',
+    createClient: async () => ({
+      sessions: { async create() { throw new Error('session execution must not be used'); } },
+      tools: {
+        async execute(tool, input) {
+          if (tool !== 'GOOGLEADS_SEARCH_STREAM_GAQL' || input.arguments.customer_id !== '1234567890' ||
+              !String(input.arguments.query).includes(' FROM change_event WHERE ')) {
+            throw new Error('Synthetic Google Ads refuses this call');
+          }
+          return { data: { results: answer } };
+        },
+      },
+    }),
+  })]);
+  const capabilities = ['ads.customers.get', 'ads.budgets.changes'];
+  try {
+    await config.createAgent({
+      id: 'agent_budget_brief', name: 'Budget Brief', instructions: 'Report budget changes.',
+      enabled: true, creatorMembershipId: 'membership_alice', editPolicy: 'creator_and_admins',
+      skills: [], mcpServers: [], apiConnections: [], repositories: [],
+    });
+    await config.ensureWorkspaceInstallation({
+      workspaceId: 'T_MANAGED', transportMode: 'direct', defaultAgentId: 'agent_budget_brief',
+    });
+    const account = await config.putConnectionAccount({
+      id: 'connection_ads', workspaceId: 'T_MANAGED', ownerKind: 'member',
+      ownerMembershipId: 'membership_alice', createdByMembershipId: 'membership_alice',
+      providerId: 'google', label: 'Google Ads',
+      policy: {
+        kind: 'managed', adapterId: 'composio', toolkit: 'googleads',
+        principalRef: 'chickpea-user-1', accountRef: 'ca_ads_synthetic',
+        allowedCapabilities: capabilities,
+        resourceConstraints: { customerIds: [{
+          handle: 'customer_synthetic', providerRef: '1234567890',
+          label: 'Synthetic Ads · 1234567890 · USD · ENABLED', currencyCode: 'USD',
+        }] },
+      },
+      secretRefId: 'secret_ads_synthetic', lifecycle: 'ready',
+    });
+    await config.putAgentConnectionBinding({
+      agentId: 'agent_budget_brief', connectionAccountId: account.id, providerId: 'google',
+      allowedCapabilities: capabilities, resourceConstraints: { customerIds: ['customer_synthetic'] },
+      enabled: true,
+    });
+
+    const effective = await resolveEffectiveConnectionAccounts({
+      config, workspaceId: 'T_MANAGED', agentId: 'agent_budget_brief', actorMembershipId: 'membership_alice',
+    });
+    const tools = await createLoadedManagedConnectionTools({
+      connections: projectEffectiveManagedConnections(effective),
+      workspaceId: 'T_MANAGED',
+      agentId: 'agent_budget_brief',
+      actorMembershipId: 'membership_alice',
+      resolvePlatformEnv: async () => undefined,
+      providers,
+      stores: { config, identity: activeIdentity(), usage },
+    });
+    assert.deepEqual(tools.map(({ name }) => name), ['google_ads_get_customer', 'google_ads_report_budget_changes']);
+    const report = tools[1]!;
+    const run = async () => {
+      const result = await report.run({
+        toolCallId: 'call_budget_changes',
+        log: { info() {}, warn() {}, error() {} },
+        data: { customerHandle: 'customer_synthetic', startDate: today, endDate: today, limit: 500 },
+      });
+      return JSON.parse(String((result as { output: unknown }).output)) as {
+        events: Array<{ campaign: { name: string } }>;
+      };
+    };
+
+    answer = [budgetChange(0, 'Synthetic Search A')];
+    assert.deepEqual((await run()).events.map(({ campaign }) => campaign.name), ['Synthetic Search A']);
+
+    answer = Array.from({ length: 500 }, (_, index) => budgetChange(index, `Synthetic Search ${'A'.repeat(240)}`));
+    await assert.rejects(run(), /result exceeded Chickpea’s size limit/);
+  } finally {
+    config.close();
     usage.close();
   }
 });

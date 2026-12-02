@@ -87,6 +87,7 @@ import { keptToolPolicies } from '../config/mcp-tool-policy.ts';
 import {
   compileMetaAdsToolAccess,
   isMetaAdsMcpConnection,
+  metaAdsOfferedTools,
   metaAdsToolEffect,
   MetaAdsAccessPolicyError,
   normalizeMetaAdsAccountIds,
@@ -129,6 +130,7 @@ import {
 import type { ConfigStore } from '../config/store.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import {
+  resourceConstraintsUnreadable,
   type AgentConnectionBinding,
   type ConnectionAccount,
   type ConnectionAccountPolicy,
@@ -567,7 +569,7 @@ export function createManagementSetupRoutes(
       if (account.policy.kind !== 'mcp') throw new AuthorizationError();
       const metaAds = isMetaAdsMcpConnection(account.policy);
       const discovered = new Set(account.policy.kind === 'mcp'
-        ? account.policy.discoveredTools.map(({ name }) => name)
+        ? (metaAds ? metaAdsOfferedTools(account.policy.discoveredTools) : account.policy.discoveredTools).map(({ name }) => name)
         : []);
       const requestedTools = Object.entries(fields)
         .filter(([key, value]) => key.startsWith('tool:') && value === 'on')
@@ -1745,7 +1747,7 @@ async function catalogConnectionPageInput(
           }
         }
         const allowed = new Set(account.policy.allowedTools);
-        const tools = account.policy.discoveredTools.map((tool) => {
+        const tools = (isMetaAdsMcpConnection(account.policy) ? metaAdsOfferedTools(account.policy.discoveredTools) : account.policy.discoveredTools).map((tool) => {
           if (account.policy.kind === 'mcp' && isBugsnagMcpConnection(account.policy)) {
             const readOnly = tool.readOnlyHint === true &&
               tool.name !== 'bugsnag_update_error' && tool.name !== 'bugsnag_set_network_endpoint_groupings';
@@ -2033,8 +2035,19 @@ async function beginCatalogConnectionSetup(
     accounts.find(({ id, ownerKind: existingOwner }) =>
       id === setup.target.connectionId && existingOwner === ownerKind
     );
+  let replaced: { account: ConnectionAccount; binding: AgentConnectionBinding } | undefined;
   if (account) {
     account = await service.getForManagement(principal, account.id);
+    // Refused before the loop below disconnects the other owner's connection.
+    const binding = await dependencies.config.getAgentConnectionBindingForAccount(account.id);
+    if (account.workspaceId !== workspaceId || account.providerId !== preset.id ||
+        !binding || binding.agentId !== setup.target.agentId || account.lifecycle === 'revoked' ||
+        account.ownerKind !== ownerKind || account.ownerKind === 'member' &&
+          account.ownerMembershipId !== principal.membershipId) {
+      throw new Error('target_changed');
+    }
+    if (resourceConstraintsUnreadable(binding)) throw new Error(UNREADABLE_RESOURCE_CONSTRAINTS);
+    replaced = { account, binding };
   }
   const otherOwnerKind = ownerKind === 'member' ? 'team' : 'member';
   const supersededIds = new Set([
@@ -2055,20 +2068,12 @@ async function beginCatalogConnectionSetup(
       connectionAccountId: superseded.id,
     });
   }
-  if (account) {
-    const binding = await dependencies.config.getAgentConnectionBindingForAccount(account.id);
-    if (account.workspaceId !== workspaceId || account.providerId !== preset.id ||
-        !binding || binding.agentId !== setup.target.agentId || account.lifecycle === 'revoked' ||
-        account.ownerKind !== ownerKind || account.ownerKind === 'member' &&
-          account.ownerMembershipId !== principal.membershipId) {
-      throw new Error('target_changed');
-    }
+  if (replaced) {
     account = await replaceCatalogConnection({
       config: dependencies.config,
       settings: dependencies.settings,
       ...(dependencies.platformEnv ? { platformEnv: dependencies.platformEnv } : {}),
-      account,
-      binding,
+      ...replaced,
       prepared,
     });
   } else {
@@ -2294,6 +2299,8 @@ async function accountOAuthAuthorizationIsCurrent(
   }
 }
 
+const UNREADABLE_RESOURCE_CONSTRAINTS = 'Connection binding resource constraints are unreadable';
+
 /**
  * Replace a catalog connection's policy and credential in place, restoring the
  * previous account, binding, and stored credential if any step fails. Shared
@@ -2308,14 +2315,14 @@ export async function replaceCatalogConnection(input: {
   prepared: Awaited<ReturnType<typeof prepareCatalogConnection>>;
 }): Promise<ConnectionAccount> {
   const { account, binding, prepared } = input;
+  if (resourceConstraintsUnreadable(binding)) throw new Error(UNREADABLE_RESOURCE_CONSTRAINTS);
   const previousAccount = account;
-  const previousBinding = binding;
   const credentialKey = connectionAccountSecretSettingKey(account.secretRefId);
   const previousCredential = prepared.credential
     ? await input.settings.getSetting(credentialKey)
     : undefined;
   let updatedAccount: ConnectionAccount | undefined;
-  let updatedBinding: AgentConnectionBinding | undefined;
+  let bindingWrite: { before: AgentConnectionBinding; after: AgentConnectionBinding } | undefined;
   try {
     const preserveReviewedAccess = account.policy.kind === 'mcp' &&
       prepared.policy.kind === 'mcp' && isMcpToolReviewRequired(prepared.policy);
@@ -2358,15 +2365,21 @@ export async function replaceCatalogConnection(input: {
         ? 'ready'
         : account.lifecycle,
     }, account.revision);
-    updatedBinding = await input.config.putAgentConnectionBinding({
-      ...binding,
-      allowedCapabilities: preserveReviewedAccess
-        ? binding.allowedCapabilities
-        : prepared.allowedCapabilities,
-    });
+    // Only the tools change, on the binding as it is now, so a file or page limit changed since the caller read it stays.
+    for (let attempt = 1; !bindingWrite; attempt += 1) {
+      if (attempt > 3) throw new Error('Connection binding kept changing during the replacement');
+      const before = await input.config.getAgentConnectionBindingForAccount(account.id);
+      if (!before || before.agentId !== binding.agentId) throw new Error('target_changed');
+      if (resourceConstraintsUnreadable(before)) throw new Error(UNREADABLE_RESOURCE_CONSTRAINTS);
+      const after = await input.config.putAgentConnectionBindingIfUnchanged(before, {
+        ...before,
+        ...(preserveReviewedAccess ? {} : { allowedCapabilities: prepared.allowedCapabilities }),
+      });
+      if (after) bindingWrite = { before, after };
+    }
     if (prepared.credential) {
       const { saveReplacedCatalogKey } = await import('./checked-key-write.ts');
-      await saveReplacedCatalogKey(input, updatedAccount, updatedBinding, prepared.credential);
+      await saveReplacedCatalogKey(input, updatedAccount, bindingWrite.after, prepared.credential);
     }
   } catch (error) {
     const rollbackErrors: unknown[] = [];
@@ -2380,10 +2393,10 @@ export async function replaceCatalogConnection(input: {
         rollbackErrors.push(rollbackError);
       }
     }
-    if (updatedBinding) {
+    if (bindingWrite) {
       try {
-        // Only the binding this replacement wrote is restored; a change made since then stays.
-        if (!await input.config.putAgentConnectionBindingIfUnchanged(updatedBinding, previousBinding)) {
+        // Only the binding this replacement wrote is restored, to what it replaced; a change made since then stays.
+        if (!await input.config.putAgentConnectionBindingIfUnchanged(bindingWrite.after, bindingWrite.before)) {
           throw new Error('Connection binding changed before it could be restored');
         }
       } catch (rollbackError) {
@@ -2845,6 +2858,7 @@ export async function completeFormAction(
       transport: policy.transport,
       headers,
       authorizeRequest,
+      grantedTools: policy.allowedTools,
     };
     const check = await checkMcpListing(discoveryInput, {
       ...options.connectionCheck,
@@ -3142,6 +3156,7 @@ async function verifyMcpConnection(
     transport: account.policy.transport,
     headers,
     authorizeRequest,
+    grantedTools: account.policy.allowedTools,
   };
   await authorizeRequest();
   const discovery = await (options.discoverMcp ?? discoverMcpTools)(discoveryInput);

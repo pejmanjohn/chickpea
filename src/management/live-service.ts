@@ -79,6 +79,7 @@ import { createManagementModelSources } from './model-sources.ts';
 import { ManagementError } from './types.ts';
 import {
   discoverOpenMcpServer,
+  listManagedMcpTools,
   saveManagedConnectionKey,
   testManagedConnection,
   tryManagedConnection,
@@ -291,6 +292,13 @@ export function createLiveWorkspaceManagementService(
     testConnection: (input) => testManagedConnection({
       ...input,
       failedRenewal: 'report',
+      ...(env ? { env } : {}),
+      config: config as ConfigStore,
+      identity,
+      settings,
+    }),
+    listConnectionTools: (input) => listManagedMcpTools({
+      ...input,
       ...(env ? { env } : {}),
       config: config as ConfigStore,
       identity,

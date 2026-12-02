@@ -124,6 +124,19 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'addScopes',
   // U6b-2: connect_service's and update_connection's HTTP Basic, which get_agent and inspect_connection name too.
   'keyFormat',
+  // U7a-2: get_agent's connection health. Its reason, since and fix aren't listed: they are plain words.
+  'connectionHealth',
+  'pausedSchedules',
+  'toolsListedAt',
+  'toolsOnServer',
+  // U7b-3: get_agent's tool states and update_connection's tool listing. `incompatible` isn't listed: it is a plain word.
+  'blockedTools',
+  'unavailableTools',
+  'not_listed',
+  'outside_ceiling',
+  'admin_only',
+  'addTools',
+  'refreshTools',
   // P6: a schedule's runs, their report dates, triggers, outcomes and posts. `trigger`, `uncertain`
   // and `link` aren't listed: they are plain words.
   'list_schedule_runs',

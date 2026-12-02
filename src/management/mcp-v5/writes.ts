@@ -30,7 +30,7 @@ import {
 } from './changes.ts';
 import { fail, guideFirst, mcpToolError, versionToken } from './conventions.ts';
 import { agentPatch, resolveChannels } from './proposals.ts';
-import { forManagedAgent, type FiveZeroDeps } from './reads.ts';
+import { connectionLabels, forManagedAgent, scheduleHold, type FiveZeroDeps, type ScheduleHold } from './reads.ts';
 import type * as schemas from './schemas.ts';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -699,16 +699,28 @@ export async function pauseSchedule(deps: FiveZeroDeps, input: In<typeof schemas
   }), input.turnOff ? 'Turned the schedule off.' : 'Paused the schedule.');
 }
 
+/** What ends each hold list_schedules reads as paused or waiting; resume_schedule ends none of them. */
+const HOLD_NEXT_STEP: Readonly<Record<ScheduleHold['by'], string>> = {
+  connection: 'It resumes by itself once the connection works again. check_agent gives the connection\'s fix.',
+  access: 'take_over_schedule makes it run as the caller, with their access.',
+  archived_agent: 'restore_agent brings its Agent back.',
+};
+
 export async function resumeSchedule(deps: FiveZeroDeps, input: In<typeof schemas.resumeScheduleInput>): Promise<ChangeResult> {
-  return scheduleChange(deps, 'resume_schedule', input, ({ workspaceId, schedule }) => ({
-    itemId: 'resume_schedule',
-    kind: 'control_routine',
-    workspaceId,
-    ...scheduleChannel(schedule),
-    routineId: schedule.id,
-    expectedVersion: schedule.version,
-    action: 'resume',
-  }), 'Resumed the schedule. The Agent posts on it again.');
+  return scheduleChange(deps, 'resume_schedule', input, ({ snapshot, workspaceId, schedule }) => {
+    // The schedule itself is on, so resuming it would change nothing and still report that the Agent posts again.
+    const hold = scheduleHold(schedule, connectionLabels(snapshot));
+    if (hold) fail('invalid_input', `This schedule is on, but Chickpea holds it, so there is nothing to resume. ${hold.why}`, { nextStep: HOLD_NEXT_STEP[hold.by] });
+    return {
+      itemId: 'resume_schedule',
+      kind: 'control_routine',
+      workspaceId,
+      ...scheduleChannel(schedule),
+      routineId: schedule.id,
+      expectedVersion: schedule.version,
+      action: 'resume',
+    };
+  }, 'Resumed the schedule. The Agent posts on it again.');
 }
 
 export async function runScheduleNow(deps: FiveZeroDeps, input: In<typeof schemas.runScheduleNowInput>): Promise<ChangeResult> {

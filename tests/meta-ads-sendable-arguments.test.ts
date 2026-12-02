@@ -7,8 +7,10 @@ import {
   META_ADS_ACCOUNT_HELPER,
   META_ADS_FIELD_HELPER,
   META_ADS_REVIEWED_TOOL_EFFECTS,
+  META_ADS_VIEWS,
   compileMetaAdsToolAccess,
   isMetaAdsAccountScopeTool,
+  isMetaAdsView,
   isMetaAdsWriteTool,
   metaAdsRuntimeAllowedTools,
   metaAdsRuntimePropertyNames,
@@ -49,9 +51,11 @@ const NEVER_SENT: Readonly<Record<string, readonly string[]>> = {
   ],
 };
 
-const HELPER_ARGUMENTS: Readonly<Record<string, readonly string[]>> = {
+const FIXED_ARGUMENTS: Readonly<Record<string, readonly string[]>> = {
   [META_ADS_ACCOUNT_HELPER]: ['advertiser_request', 'client_conversation_id'],
   [META_ADS_FIELD_HELPER]: ['advertiser_request', 'client_conversation_id', 'field_names'],
+  // The budget view sends the activity log's window and limit; it fixes the category itself.
+  chickpea_ads_budget_history: ['ad_account_id', 'end_time', 'limit', 'start_time'],
 };
 
 /**
@@ -61,7 +65,7 @@ const HELPER_ARGUMENTS: Readonly<Record<string, readonly string[]>> = {
  * correlation fields.
  */
 function reviewedArguments(name: string): string[] {
-  if (HELPER_ARGUMENTS[name]) return [...HELPER_ARGUMENTS[name]!].sort();
+  if (FIXED_ARGUMENTS[name]) return [...FIXED_ARGUMENTS[name]!].sort();
   const names = META_PRE_NOVEMBER_NAMES[name] ??
     META_LIVE_NAMES[name]!.filter((value) => !(META_NOVEMBER_CORRELATION as readonly string[]).includes(value));
   return names.filter((value) => !(NEVER_SENT[name] ?? []).includes(value)).sort();
@@ -94,7 +98,7 @@ test('each reviewed Meta tool may send exactly its reviewed arguments, whatever 
 
 test('no sendable list names a hidden filter, a blocked route, or an unclassified ID or account', () => {
   const reviewed = Object.keys(META_ADS_REVIEWED_TOOL_EFFECTS);
-  assert.equal(reviewed.length, 23);
+  assert.equal(reviewed.length, 24);
   for (const name of reviewed) {
     const sendable = metaAdsSendableArgumentNames(name);
     assert.ok(sendable.length > 0, name);
@@ -123,7 +127,9 @@ test("no reviewed tool sends Meta's November correlation fields", () => {
     for (const field of META_NOVEMBER_CORRELATION) {
       assert.equal(metaAdsSendableArgumentNames(name).includes(field), false, `${name}: ${field}`);
     }
-    const tool = metaDiscoveredTool(name, META_LIVE_NAMES[name] ?? META_PRE_NOVEMBER_NAMES[name]);
+    // A view is offered from its listed source.
+    const listed = isMetaAdsView(name) ? META_ADS_VIEWS[name].source : name;
+    const tool = metaDiscoveredTool(listed, META_LIVE_NAMES[listed] ?? META_PRE_NOVEMBER_NAMES[listed]);
     const runtime = metaAdsRuntimePropertyNames(connectionOf(tool), name);
     if (!runtime) continue;
     for (const field of META_NOVEMBER_CORRELATION) {

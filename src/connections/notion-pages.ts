@@ -32,11 +32,6 @@ export interface NotionPageListing {
 /** A listed page or database that no other listed page contains. */
 export type NotionPageRoot = Omit<NotionListedPage, 'parent'>;
 
-/** An Agent limited to some pages reaches only those and what is inside them. */
-export interface NotionPageScope {
-  allow: ReadonlySet<NotionId>;
-}
-
 /** Accepts a dashed id, a bare 32-hex id, or a notion.so URL that ends in one. */
 export function parseNotionId(raw: unknown): NotionId | undefined {
   if (typeof raw !== 'string' || raw.length > 2_000) return undefined;
@@ -67,22 +62,6 @@ function dashed(hex: string): NotionId {
 /** How the browser names a listed page: the same for one page every time, and never its Notion id. */
 export async function notionPageHandle(id: NotionId): Promise<string> {
   return `page_${(await sha256Hex(`${NOTION_PAGES_KEY}\u0000${id}`)).slice(0, 32)}`;
-}
-
-/** An Agent's scope from its binding; none leaves Notion's own grant as the boundary. */
-export function agentPageScope(
-  constraints: ManagedBindingResourceConstraints | undefined,
-): NotionPageScope | undefined {
-  const choice = readAgentPageChoice(constraints);
-  return choice === undefined ? undefined : { allow: new Set(choice) };
-}
-
-export function samePageScope(
-  left: NotionPageScope | undefined,
-  right: NotionPageScope | undefined,
-): boolean {
-  if (!left || !right) return left === right;
-  return left.allow.size === right.allow.size && [...left.allow].every((id) => right.allow.has(id));
 }
 
 /** The listed pages no other listed page contains, at most 256. */

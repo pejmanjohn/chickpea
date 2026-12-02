@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import {
   connectionAccountCredentialBinding,
   connectionAccountCredentialBindingHolds,
@@ -18,10 +20,12 @@ import type {
   McpConnectionToolInfo,
 } from '../config/types.ts';
 import { CONNECTION_ID_PATTERN } from '../config/agent-write-rules.ts';
+import { carriedSignInFields, copyOAuthServer, customSignInProblem, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
 import { keptToolPolicies, withoutMarks } from '../config/mcp-tool-policy.ts';
 import { canonicalMcpServerUrl } from '../config/mcp-url.ts';
 import { connectionReason } from '../connections/health-view.ts';
 import { carriedKeyFields, copyHostPaths, copyKeySending } from '../connections/key-sending.ts';
+import { toolStatesOf, type McpToolStates } from '../connections/tool-states.ts';
 import { canonicalJson } from './contracts.ts';
 import { AgentWriteRuleError, type ManagementSetupRecord } from './types.ts';
 
@@ -96,9 +100,9 @@ const API_OBSERVED_FIELDS = [
  */
 export type ManagementMcpConnection = Pick<McpConnectionConfig, typeof MCP_CLIENT_FIELDS[number]> &
   Partial<Pick<McpConnectionConfig, 'credentialValuePrefix' | 'keySending'>>;
-/** An API connection as a management write gives it; `keySending` and `hostPaths` as for MCP. */
+/** An API connection as a management write gives it; `keySending`, `hostPaths`, `oauthServer` and `oauthGrant` as for MCP. */
 export type ManagementApiConnection = Pick<ApiConnectionConfig, typeof API_CLIENT_FIELDS[number]> &
-  Partial<Pick<ApiConnectionConfig, 'keySending' | 'hostPaths'>>;
+  Partial<Pick<ApiConnectionConfig, 'keySending' | 'hostPaths' | 'oauthServer' | 'oauthGrant'>>;
 
 /** Read-only server state of one Agent connection, reported beside the writable policy. */
 export interface ManagementConnectionStatus {
@@ -107,6 +111,10 @@ export interface ManagementConnectionStatus {
   lifecycleStatus: 'pending' | 'ready' | 'failed';
   statusText: string;
   discoveredTools?: Array<Omit<McpConnectionToolInfo, 'inputSchema'>>;
+  /** MCP: granted tools the Agent can't call now, and why (connections/tool-states.ts). */
+  blockedTools?: McpToolStates['blocked'];
+  /** MCP: listed tools no management door grants, and why. */
+  unavailableTools?: McpToolStates['unavailable'];
   identity?: McpConnectionIdentity;
   lastCheckedAt?: number;
 }
@@ -204,7 +212,7 @@ export function apiConnectionsAfterWrite(
   return written.map((input) => {
     const picked = managementApiConnection(input);
     const previous = storedById.get(picked.id);
-    const policy = { ...picked, ...carriedKeyFields(picked, input, previous) };
+    const policy = { ...picked, ...carriedKeyFields(picked, input, previous), ...carriedSignInFields(picked, input, previous) };
     const kept = apiConnectionStateKept(previous, policy) ??
       (previous && fence === 'destination' && sameApiCredentialDestination(previous, policy)
         ? pickDefined(previous, API_OBSERVED_FIELDS)
@@ -234,7 +242,7 @@ export function apiConnectionStateKept(
 }
 
 export function managementConnectionStatus(
-  agent: Pick<CustomAgentConfig, 'mcpServers' | 'apiConnections'>,
+  agent: Pick<CustomAgentConfig, 'mcpServers' | 'apiConnections'> & { mcp?: AgentConnections['mcp'] },
 ): ManagementConnectionStatus[] {
   return [
     ...agent.mcpServers.map((connection): ManagementConnectionStatus => ({
@@ -243,6 +251,7 @@ export function managementConnectionStatus(
       lifecycleStatus: connection.lifecycleStatus,
       statusText: connection.statusText,
       discoveredTools: connection.discoveredTools.map(({ inputSchema: _inputSchema, ...tool }) => tool),
+      ...toolStateLists(agent.mcp?.get(connection.id)),
       ...(connection.identity ? { identity: connection.identity } : {}),
       ...(connection.lastCheckedAt !== undefined ? { lastCheckedAt: connection.lastCheckedAt } : {}),
     })),
@@ -255,6 +264,15 @@ export function managementConnectionStatus(
       ...(connection.identity ? { identity: connection.identity } : {}),
     })),
   ];
+}
+
+/** A connection's blocked and unavailable tools, each list only when it names one. */
+function toolStateLists(entry: AgentConnectionEntry | undefined): Pick<ManagementConnectionStatus, 'blockedTools' | 'unavailableTools'> {
+  const states = entry && toolStatesOf(entry.account, entry.binding);
+  return {
+    ...(states?.blocked.length ? { blockedTools: states.blocked } : {}),
+    ...(states?.unavailable.length ? { unavailableTools: states.unavailable } : {}),
+  };
 }
 
 export type ConnectionLane = 'mcp' | 'api';
@@ -573,6 +591,8 @@ function apiConnectionFromAccount(id: string, { account, binding }: AgentConnect
     ...(policy.oauthProvider ? { oauthProvider: policy.oauthProvider } : {}),
     ...(policy.oauthScopes ? { oauthScopes: [...policy.oauthScopes] } : {}),
     ...(policy.oauthAppType ? { oauthAppType: policy.oauthAppType } : {}),
+    ...(policy.oauthServer ? { oauthServer: copyOAuthServer(policy.oauthServer) } : {}),
+    ...(policy.oauthGrant ? { oauthGrant: policy.oauthGrant } : {}),
     ...accountStatus(account, lifecycle),
     ...(account.identity ? { identity: account.identity } : {}),
     ...(policy.presetId ? { presetId: policy.presetId } : {}),
@@ -618,15 +638,21 @@ function mcpAccountPolicy(
  * server's, so a write never carries them: the OAuth attempt, a saved key's
  * pending reason and `attention`, kept while the key is, and the check request,
  * kept until a key is saved against another path. A check ignores a stored
- * request that no longer fits the connection.
+ * request that no longer fits the connection. A custom sign-in whose
+ * destination changed gets a new attempt, so a token stored afterwards is never used.
  */
 function apiAccountPolicy(
   connection: ApiConnectionConfig,
   stored?: AgentConnectionEntry,
   resetCredential = false,
 ): ConnectionAccountApiPolicy {
+  // The write rules saw the write as sent; this is the connection as it will be stored, before any account write.
+  const signInProblem = isCustomSignIn(connection) ? customSignInProblem(connection, true) : undefined;
+  if (signInProblem) throw new AgentWriteRuleError(signInProblem);
   const storedPolicy = stored?.account.policy.kind === 'api' ? stored.account.policy : undefined;
-  const attempt = resetCredential ? undefined : storedPolicy?.oauthAttemptId;
+  const attempt = !resetCredential ? storedPolicy?.oauthAttemptId
+    : isCustomSignIn(connection) ? randomUUID()
+    : undefined;
   const pendingKey = resetCredential ? undefined : storedPolicy?.pendingKey;
   const attention = resetCredential ? undefined : storedPolicy?.attention;
   const checkRequest = storedPolicy?.checkRequest;
@@ -643,6 +669,8 @@ function apiAccountPolicy(
     ...(connection.oauthProvider ? { oauthProvider: connection.oauthProvider } : {}),
     ...(connection.oauthScopes ? { oauthScopes: [...connection.oauthScopes] } : {}),
     ...(connection.oauthAppType ? { oauthAppType: connection.oauthAppType } : {}),
+    ...(connection.oauthServer ? { oauthServer: copyOAuthServer(connection.oauthServer) } : {}),
+    ...(connection.oauthGrant ? { oauthGrant: connection.oauthGrant } : {}),
     ...(attempt ? { oauthAttemptId: attempt } : {}),
     ...(connection.presetId ? { presetId: connection.presetId } : {}),
     ...(connection.guide ? { guide: connection.guide } : {}),

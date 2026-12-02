@@ -174,6 +174,89 @@ test('managed authorization isolates scoped setup flows for the same member', as
   }
 });
 
+test('a new Google Ads authorization and its Agent binding leave out the opt-in budget-change report', async () => {
+  const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
+  const settings = new SqliteSettingsStore(':memory:');
+  const authorized: string[][] = [];
+  const provider: ManagedConnectionProvider = {
+    id: 'composio',
+    async authorize(input) {
+      authorized.push([...input.allowedCapabilities]);
+      return {
+        authorizationUrl: new URL(`https://backend.composio.dev/link/ads_${authorized.length}`),
+        authorizationRef: `authorization_ads_${authorized.length}`,
+      };
+    },
+    async validate() {},
+    async execute() { return { data: {} }; },
+    async revoke() {},
+  };
+  try {
+    const agent = await config.createAgent({
+      id: 'agent_budget_brief',
+      name: 'Budget Brief',
+      creatorMembershipId: 'membership_budget_brief',
+      editPolicy: 'creator_and_admins',
+      lifecycle: 'active',
+      configurationGeneration: 1,
+      instructions: 'Report budget changes.',
+      enabled: true,
+      skills: [],
+      mcpServers: [],
+      apiConnections: [],
+      repositories: [],
+    });
+    const dependencies = {
+      config,
+      settings,
+      catalog: MANAGED_CONNECTOR_CATALOG,
+      providerContext: {
+        providers: createManagedConnectionProviderRegistry([provider]),
+        generation: 1,
+        lineage: 'b'.repeat(24),
+      },
+    };
+    const common = {
+      principal: {
+        userId: 'user_budget_brief',
+        membershipId: 'membership_budget_brief',
+        organizationId: 'organization_budget_brief',
+        role: 'owner',
+        authenticatorKind: 'better_auth',
+        credentialId: 'credential_budget_brief',
+        correlationId: 'correlation_budget_brief',
+        machine: false,
+      } satisfies AuthPrincipal,
+      agent,
+      workspaceId: 'workspace_budget_brief',
+      ownerKind: 'member' as const,
+      toolkit: 'googleads',
+    };
+
+    for (const access of ['read', 'write'] as const) {
+      const { attempt } = await startManagedAuthorizationFlow(dependencies, {
+        ...common, access, attemptScopeId: `setup_ads_${access}`,
+      });
+      assert.ok(attempt.allowedCapabilities.includes('ads.budgets.report'), access);
+      assert.equal(attempt.allowedCapabilities.includes('ads.budgets.changes'), false, access);
+      assert.deepEqual(attempt.bindingCapabilities, attempt.allowedCapabilities, access);
+    }
+    assert.equal(authorized.length, 2);
+    assert.ok(authorized.every((capabilities) => !capabilities.includes('ads.budgets.changes')));
+
+    await assert.rejects(startManagedAuthorizationFlow(dependencies, {
+      ...common,
+      access: 'read',
+      attemptScopeId: 'setup_ads_frozen',
+      capabilities: ['ads.customers.get', 'ads.budgets.changes'],
+    }), /target_changed/);
+    assert.equal(authorized.length, 2);
+  } finally {
+    config.close();
+    settings.close();
+  }
+});
+
 test('a lost final setup commit revokes the imported account', async () => {
   const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
   const settings = new SqliteSettingsStore(':memory:');

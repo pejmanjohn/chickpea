@@ -24,7 +24,6 @@
 import { createMcpConnection } from '@flue/runtime';
 
 import { connectionAccountOAuthRef } from '../../src/config/api-oauth.ts';
-import { allowedToolsAfterMcpDiscovery } from '../../src/config/mcp-access.ts';
 import { McpOAuthError } from '../../src/config/mcp-oauth.ts';
 import { createMcpToolsListFilter } from '../../src/config/mcp-tools-list.ts';
 import type { ManagementApiConnection, ManagementMcpConnection } from '../../src/management/agent-connections.ts';
@@ -46,6 +45,7 @@ import {
   type OAuthAppEntry,
   type SetupPageResult,
 } from './harness.ts';
+import { drift } from './drift.ts';
 import { healthAfterDemotion } from './health-after-demotion.ts';
 import { pastedKey } from './pasted-key.ts';
 import { sentTwice } from './sent-twice.ts';
@@ -664,26 +664,9 @@ function refusalCheck(message: string): string | undefined {
 async function inspect(door: Door, scenario: McpScenario, context: DoorContext, cell: Cell): Promise<Cell> {
   const { f } = context;
   switch (scenario.inspect) {
-    case 'drift': {
-      // No door re-lists a connected server's tools today; tools are listed
-      // again only when a key is saved again. Show what that re-list grants.
-      const url = TARGET_ORIGIN + scenario.path;
-      const discover = async () => (await discoverOnWorkers({ id: CONNECTION_ID, url, transport: scenario.transport, headers: {} })).tools;
-      await context.setDriftVersion(1);
-      const v1 = await discover();
-      const granted = allowedToolsAfterMcpDiscovery({ url, discoveredTools: [], allowedTools: [] } as never, v1);
-      await context.setDriftVersion(2);
-      const v2 = await discover();
-      await context.setDriftVersion(1);
-      const after = allowedToolsAfterMcpDiscovery({ url, discoveredTools: v1, allowedTools: granted } as never, v2);
-      const added = v2.map(({ name }) => name).filter((name) => !v1.some((tool) => tool.name === name));
-      const removed = v1.map(({ name }) => name).filter((name) => !v2.some((tool) => tool.name === name));
-      return {
-        outcome: 'connected',
-        code: 'no_relist',
-        sentence: `No ${door} action re-lists tools. A re-key would keep ${after.join(', ')}; ${added.join(', ')} is not offered and ${removed.join(', ')} drops silently.`,
-      };
-    }
+    case 'drift':
+    case 'drift_returns':
+      return drift(door, scenario, context, NAME);
     case 'url_secret': {
       const stored = JSON.stringify(await f.config.listConnectionAccounts(f.workspaceId));
       return stored.includes(GAUNTLET.urlSecret)
