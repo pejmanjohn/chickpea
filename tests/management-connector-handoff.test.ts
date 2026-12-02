@@ -435,6 +435,50 @@ test('direct managed connector handoff fails before issuing a dead link when its
   }
 });
 
+test('a Google Ads setup link freezes every default capability but the opt-in budget-change report', async () => {
+  const f = await createManagementAdapterFixture('connector-ads-opt-in');
+  const agent = await f.config.createAgent({
+    id: 'agent_budget_brief',
+    name: 'Budget Brief',
+    creatorMembershipId: f.admin.membership.id,
+    editPolicy: 'creator_and_admins',
+    lifecycle: 'active',
+    configurationGeneration: 1,
+    instructions: 'Report budget changes.',
+    enabled: true,
+    skills: [],
+    mcpServers: [],
+    apiConnections: [],
+    repositories: [],
+  });
+  try {
+    const result = await invokeWorkspaceManagementTool({
+      service: f.service,
+      resolveContext: async () => ({
+        userId: f.admin.user.id,
+        membershipId: f.admin.membership.id,
+        organizationId: f.admin.membership.organizationId,
+        origin: {
+          kind: 'slack' as const,
+          workspaceId: f.admin.binding.slackTeamId,
+          channelId: 'C_ADS',
+          threadTs: '102.1',
+          agentId: agent.id,
+        },
+      }),
+    }, 'prepare_connector_setup', { connector: 'Google Ads', ownerKind: 'team' });
+    assert.equal(result.ok, true);
+    const url = new URL((result as { ok: true; result: { handoffUrl: string } }).result.handoffUrl);
+    const setup = await f.management.getSetup(url.pathname.split('/').at(-1)!);
+    assert.equal(setup?.target.provider, 'googleads');
+    assert.ok(setup?.scopes.includes('ads.budgets.report'));
+    assert.ok(setup?.scopes.includes('ads.budgets.update_amount'));
+    assert.equal(setup?.scopes.includes('ads.budgets.changes'), false);
+  } finally {
+    f.close();
+  }
+});
+
 test('connector setup handoff enforces Agent edit policy', async () => {
   const f = await createManagementAdapterFixture('connector-handoff-policy');
   const creator = (await f.identity.provisionSlackMember({

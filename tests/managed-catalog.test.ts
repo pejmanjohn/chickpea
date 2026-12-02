@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
+import { toJsonSchema } from '@valibot/to-json-schema';
 import * as v from 'valibot';
 
 import { SqliteConfigStore } from '../src/config/store.ts';
@@ -401,6 +402,88 @@ test('Google Ads schemas reject free-form queries, raw customer IDs, excessive r
     finalUrls: ['file:///tmp/ad.html'],
     headlines: ['One', 'Two'], descriptions: ['One', 'Two'],
   }).success, false);
+});
+
+test('Google Ads campaign report alone takes exact campaign IDs and the Search loss shares', async () => {
+  const campaigns = await loadManagedCapability('ads.campaigns.report');
+  const adGroups = await loadManagedCapability('ads.ad_groups.report');
+  const ads = await loadManagedCapability('ads.ads.report');
+  const keywords = await loadManagedCapability('ads.keywords.report');
+  assert.ok(campaigns && adGroups && ads && keywords);
+  const base = { customerHandle: 'customer_synthetic', startDate: '2026-08-01', endDate: '2026-08-07' };
+  const ids = (count: number) => Array.from({ length: count }, (_, index) => String(1000 + index));
+
+  assert.equal(v.safeParse(campaigns.input, {
+    ...base,
+    campaignIds: ['1001', '12345678901234567890'],
+    metrics: ['costMicros', 'searchBudgetLostImpressionShare', 'searchRankLostImpressionShare'],
+    orderBy: 'searchRankLostImpressionShare',
+  }).success, true);
+  assert.equal(v.safeParse(campaigns.input, { ...base, campaignIds: ids(50), limit: 50 }).success, true);
+  for (const campaignIds of [
+    ['12a4'], ['0123'], ['1'.repeat(21)], ['1001', '1001'], [], ids(51),
+  ]) {
+    assert.equal(v.safeParse(campaigns.input, { ...base, campaignIds }).success, false,
+      JSON.stringify(campaignIds));
+  }
+  assert.equal(v.safeParse(campaigns.input, { ...base, campaignIds: ids(3), limit: 2 }).success, false);
+
+  for (const report of [adGroups, ads, keywords]) {
+    assert.equal(v.safeParse(report.input, base).success, true);
+    assert.equal(v.safeParse(report.input, { ...base, campaignIds: ['1001'] }).success, false);
+    assert.equal(v.safeParse(report.input, {
+      ...base, metrics: ['searchBudgetLostImpressionShare'],
+    }).success, false);
+    assert.equal(v.safeParse(report.input, {
+      ...base, orderBy: 'searchRankLostImpressionShare',
+    }).success, false);
+  }
+});
+
+test('the Google Ads budget-change report is opt-in: listed by the catalog, left out of every default lane', async () => {
+  const changes = MANAGED_CONNECTOR_CATALOG.capability('ads.budgets.changes');
+  assert.equal(changes?.toolName, 'google_ads_report_budget_changes');
+  assert.equal(changes?.accessLane, 'read');
+  assert.equal(changes?.effect, 'read');
+  assert.equal(changes?.optIn, true);
+  assert.ok(MANAGED_CONNECTOR_CATALOG.connector('googleads')?.capabilities.some(({ id }) => id === 'ads.budgets.changes'));
+  for (const lane of ['read', 'write'] as const) {
+    const ids = MANAGED_CONNECTOR_CATALOG.capabilities('googleads', lane).map(({ id }) => id);
+    assert.ok(ids.includes('ads.budgets.report'), lane);
+    assert.equal(ids.includes('ads.budgets.changes'), false, lane);
+  }
+  assert.equal(MANAGED_CONNECTOR_CATALOG.list().flatMap(({ capabilities }) => capabilities)
+    .filter(({ optIn }) => optIn).map(({ id }) => id).join(), 'ads.budgets.changes');
+});
+
+test('the Google Ads budget-change schema takes a dated window, a bounded page, and a continuation string', async () => {
+  const changes = await loadManagedCapability('ads.budgets.changes');
+  assert.ok(changes);
+  const base = { customerHandle: 'customer_synthetic', startDate: '2026-11-20', endDate: '2026-11-30' };
+
+  assert.equal(v.safeParse(changes.input, base).success, true);
+  assert.equal(v.safeParse(changes.input, {
+    ...base, limit: 500, after: 'v1|2026-11-24 13:30:00|1763999400000000~0~0',
+  }).success, true);
+  for (const invalid of [
+    { ...base, endDate: '2026-11-19' },
+    { ...base, startDate: '2026-02-30' },
+    { ...base, startDate: '2026/11/20' },
+    { ...base, limit: 0 },
+    { ...base, limit: 501 },
+    { ...base, limit: 2.5 },
+    { ...base, after: '' },
+    { ...base, customerId: '1234567890' },
+    { ...base, query: 'SELECT change_event.user_email FROM change_event' },
+    { customerHandle: base.customerHandle, startDate: base.startDate },
+  ]) {
+    assert.equal(v.safeParse(changes.input, invalid).success, false, JSON.stringify(invalid));
+  }
+  const { properties } = toJsonSchema(changes.input, { errorMode: 'ignore' }) as {
+    properties: Record<string, { description?: string }>;
+  };
+  assert.equal(properties.limit?.description,
+    'Changes per page, 1 to 500, default 200. When one instant holds this many changes, paging stops there and coverage.stalledAt names it; a larger limit, up to 500, reads past it.');
 });
 
 test('Gong schemas bound workspaces, date ranges, task filters, and transcript chunks', async () => {

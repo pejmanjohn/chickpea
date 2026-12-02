@@ -41,3 +41,16 @@ test('frozen get_agent omits the fields a key shape next names would make untrue
   assert.deepEqual(frozenCustom({ url: 'https://automations.example.com/', allowedTools: ['run'], headerName: 'Authorization', keyFormat: 'server_url' }, 'custom_mcp'),
     { url: 'https://automations.example.com/', allowedTools: ['run'] });
 });
+
+test('frozen get_agent leaves out a custom sign-in\'s server and the header its token goes in', () => {
+  const signIn = {
+    ...customApi,
+    oauthGrant: 'client_credentials',
+    oauthTokenUrl: 'https://auth.example.com/oauth/token',
+    oauthAudience: 'https://files.example.com',
+    oauthClientId: 'files-app',
+  };
+  assert.deepEqual(frozenCustom(signIn), { hosts: customApi.hosts, pathPrefixes: customApi.pathPrefixes, methods: ['GET'] });
+  assert.deepEqual(frozenCustom({ ...customApi, oauthGrant: 'authorization_code', oauthIssuer: 'https://auth.example.com/', oauthResource: 'https://files.example.com/' }),
+    { hosts: customApi.hosts, pathPrefixes: customApi.pathPrefixes, methods: ['GET'] });
+});

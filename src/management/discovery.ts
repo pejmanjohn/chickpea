@@ -1,4 +1,5 @@
 import { connectionAccountOAuthRef } from '../config/api-oauth.ts';
+import { isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
 import { matchesEgressPrefix } from '../config/egress.ts';
 import {
   classifyMcpError,
@@ -138,6 +139,9 @@ async function checkManagedConnection(
       !bindings.some((binding) =>
         binding.connectionAccountId === account.id && binding.providerId === account.providerId)) {
     throw new ManagementError('invalid_request', NOT_FOUND);
+  }
+  if (account.policy.kind === 'api' && isCustomSignIn(account.policy)) {
+    return { kind: 'inconclusive', detail: 'This version of Chickpea can\'t sign in with this connection yet, so nothing was sent.' };
   }
   if (account.policy.kind === 'api' && account.policy.authMode !== 'credential') {
     throw new ManagementError('invalid_request', 'Only API connections with a key and MCP connections can be tested. This one signs in with Google.');

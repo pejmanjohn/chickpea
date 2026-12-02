@@ -87,6 +87,7 @@ import { keptToolPolicies } from '../config/mcp-tool-policy.ts';
 import {
   compileMetaAdsToolAccess,
   isMetaAdsMcpConnection,
+  metaAdsOfferedTools,
   metaAdsToolEffect,
   MetaAdsAccessPolicyError,
   normalizeMetaAdsAccountIds,
@@ -567,7 +568,7 @@ export function createManagementSetupRoutes(
       if (account.policy.kind !== 'mcp') throw new AuthorizationError();
       const metaAds = isMetaAdsMcpConnection(account.policy);
       const discovered = new Set(account.policy.kind === 'mcp'
-        ? account.policy.discoveredTools.map(({ name }) => name)
+        ? (metaAds ? metaAdsOfferedTools(account.policy.discoveredTools) : account.policy.discoveredTools).map(({ name }) => name)
         : []);
       const requestedTools = Object.entries(fields)
         .filter(([key, value]) => key.startsWith('tool:') && value === 'on')
@@ -1745,7 +1746,7 @@ async function catalogConnectionPageInput(
           }
         }
         const allowed = new Set(account.policy.allowedTools);
-        const tools = account.policy.discoveredTools.map((tool) => {
+        const tools = (isMetaAdsMcpConnection(account.policy) ? metaAdsOfferedTools(account.policy.discoveredTools) : account.policy.discoveredTools).map((tool) => {
           if (account.policy.kind === 'mcp' && isBugsnagMcpConnection(account.policy)) {
             const readOnly = tool.readOnlyHint === true &&
               tool.name !== 'bugsnag_update_error' && tool.name !== 'bugsnag_set_network_endpoint_groupings';

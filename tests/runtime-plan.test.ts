@@ -231,6 +231,35 @@ test('a connection whose key is stored in a shape this build does not send never
   assert.deepEqual(legacy.apiConnections.map(({ id }) => id), ['crm']);
 });
 
+test('a custom sign-in never enters a plan, and a plan a later build compiled with one parses without it', () => {
+  const effectiveConnections = structuredClone(EFFECTIVE_CONNECTIONS);
+  const api = effectiveConnections[1]!;
+  for (const policy of [api.account.policy, api.policy]) {
+    if (policy.kind !== 'api') throw new Error('API fixture expected');
+    Object.assign(policy, {
+      authMode: 'oauth', oauthProvider: 'custom', oauthGrant: 'client_credentials',
+      oauthServer: { tokenEndpoint: 'https://auth.example.com/oauth/token' }, oauthScopes: ['accounts.read'],
+    });
+  }
+  assert.deepEqual(compile({ effectiveConnections }).apiConnections, []);
+
+  const plan = compile();
+  const [crm] = plan.apiConnections;
+  const later = structuredClone({
+    ...plan,
+    apiConnections: [
+      crm,
+      {
+        ...crm, id: 'ledger', authMode: 'oauth', oauthProvider: 'custom', oauthScopes: ['ledger.read'],
+        oauthServer: { issuer: 'https://login.example.com/' }, oauthGrant: 'authorization_code',
+      },
+    ],
+  });
+  assert.deepEqual(parseRuntimePlanV2(later).apiConnections, plan.apiConnections, 'the turn runs without the sign-in');
+  const unknownProvider = structuredClone({ ...plan, apiConnections: [{ ...crm, authMode: 'oauth', oauthProvider: 'okta', oauthScopes: [] }] });
+  assert.throws(() => parseRuntimePlanV2(unknownProvider), /oauthProvider/, 'any other provider still fails the plan');
+});
+
 const META_HELPER = 'ads_get_ad_accounts';
 
 test("a Meta grant's restriction text names only the tools the reviewed contract lets mount", () => {

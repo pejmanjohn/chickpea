@@ -1,7 +1,5 @@
 import { isRecord } from '../security/content-validation.ts';
 import { decodeBase64Url, encodeBase64Url } from '../security/base64url.ts';
-import { applicationIdentity } from '../release/identity.ts';
-import type { AddClientAuthentication } from '@modelcontextprotocol/sdk/client/auth.js';
 import type {
   AuthorizationServerMetadata,
   OAuthClientInformationMixed,
@@ -10,8 +8,6 @@ import type {
   OAuthTokens,
 } from '@modelcontextprotocol/sdk/shared/auth.js';
 import {
-  OAuthClientInformationFullSchema,
-  OAuthClientInformationSchema,
   OAuthMetadataSchema,
   OAuthTokensSchema,
   OpenIdProviderDiscoveryMetadataSchema,
@@ -41,9 +37,23 @@ import {
 } from './mcp-oauth-clients.ts';
 
 export { MAX_OAUTH_CLIENT_ID_LENGTH, MAX_OAUTH_CLIENT_SECRET_LENGTH, validOAuthClientCredential };
-import { createMcpGuardedFetch, sameMcpServerUrl, validateMcpUrl } from './mcp-url.ts';
+import { sameMcpServerUrl, validateMcpUrl } from './mcp-url.ts';
+import {
+  authorizationResponseIssuerAccepted,
+  clientInformationWithoutSecret,
+  colonSafeClientAuthentication,
+  discoverOriginAuthorizationServer,
+  foreignTokenHost,
+  guardedOAuthFetch,
+  isBearerTokenType,
+  parseOAuthClientInformation,
+  parseOAuthClientRecordFields,
+  registeredClientTokenAuthMethod,
+  sameIssuer,
+} from './oauth-registered-client.ts';
 import {
   isOAuthAttemptId,
+  isSetupOperationId,
   LEASE_ATTEMPTS,
   LEASE_MAX_RETRY_MS,
   LEASE_RETRY_MS,
@@ -71,10 +81,8 @@ import {
   type OAuthAuthorizationAuthority,
 } from './oauth-authorization.ts';
 
-const OAUTH_FETCH_TIMEOUT_MS = 8_000;
 const CONNECTION_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const CONFIGURED_CLIENT_PUBLISH_ATTEMPTS = 16;
-const MCP_OAUTH_USER_AGENT = `Chickpea/${applicationIdentity.version}`;
 
 type McpOAuthErrorCode =
   | 'authorization_expired'
@@ -98,9 +106,6 @@ type McpOAuthErrorCode =
  * read by its shape.
  */
 export type McpOAuthClientKind = 'registered' | 'configured' | 'cimd' | 'dcr';
-
-/** How a token endpoint authenticates an app the person registered (RFC 8414's names). */
-export type McpOAuthTokenAuthMethod = 'none' | 'client_secret_basic' | 'client_secret_post';
 
 /**
  * Why a sign-in needs the person's own OAuth app before it can start:
@@ -442,7 +447,7 @@ export async function startMcpOAuthAuthorization(
     throw error;
   }
 
-  const fetchFn = guardedOAuthFetch(dependencies);
+  const fetchFn = guardedOAuthFetch(dependencies.fetchFn);
   const oauth = await mcpOAuthSdk.load();
   const { authorizationServerUrl, metadata, resource: resourceIndicator } =
     await discoverMcpAuthorization(serverUrl, configuredClient, oauth, fetchFn);
@@ -591,7 +596,7 @@ export async function completeMcpOAuthAuthorization(
         redirectUri: pending.callbackUrl,
         resource: new URL(pending.resource),
         ...colonSafeClientAuthentication(oauth, pending.clientInformation, pending.metadata, pending.clientKind),
-        fetchFn: guardedOAuthFetch(dependencies),
+        fetchFn: guardedOAuthFetch(dependencies.fetchFn),
       });
     } catch (error) {
       if (pending.clientKind === 'registered' && oauthErrorCode(error) === 'invalid_client') {
@@ -835,7 +840,7 @@ export async function resolveMcpOAuthAccessToken(
           refreshToken,
           resource: new URL(current.resource),
           ...colonSafeClientAuthentication(oauth, current.clientInformation, current.metadata, colonClientKind),
-          fetchFn: guardedOAuthFetch(dependencies),
+          fetchFn: guardedOAuthFetch(dependencies.fetchFn),
         });
       } catch (error) {
         await requireStoredTokenConfiguration(current, currentRaw, tokenKey, dependencies);
@@ -1046,37 +1051,6 @@ function reportRefresh(
   });
 }
 
-/**
- * client_secret_basic as RFC 6749 §2.3.1 sends it, for the person's own app
- * whose client ID has a colon: the ID and the secret each form-encoded before
- * they are joined, so the server can tell where the ID ends. The SDK joins
- * them as they are, which a colon in the ID breaks. Every other client keeps
- * the header the SDK sends, including a registration a server issued with a
- * colon, which may work today with a server that reads it raw.
- */
-function colonSafeClientAuthentication(
-  oauth: McpOAuthSdk,
-  clientInformation: OAuthClientInformationMixed,
-  metadata: AuthorizationServerMetadata,
-  kind: McpOAuthClientKind | undefined,
-): { addClientAuthentication?: AddClientAuthentication } {
-  const { client_id: id, client_secret: secret } = clientInformation;
-  if (kind !== 'registered' || !secret || !id.includes(':') ||
-      oauth.selectClientAuthMethod(clientInformation, metadata.token_endpoint_auth_methods_supported ?? []) !== 'client_secret_basic') {
-    return {};
-  }
-  return {
-    addClientAuthentication: (headers) => {
-      headers.set('Authorization', `Basic ${btoa(`${formEncoded(id)}:${formEncoded(secret)}`)}`);
-    },
-  };
-}
-
-/** application/x-www-form-urlencoded, as RFC 6749 Appendix B encodes a client's ID and secret. */
-function formEncoded(value: string): string {
-  return new URLSearchParams([['', value]]).toString().slice(1);
-}
-
 function oauthErrorCode(error: unknown): string | null {
   return isRecord(error) && typeof error.errorCode === 'string' ? error.errorCode : null;
 }
@@ -1175,7 +1149,7 @@ async function forgetRejectedClient(
     await deleteSettingIfCurrent(clientKey, raw, settings);
     return;
   }
-  const { client_secret: _secret, client_secret_expires_at: _expiry, ...withoutSecret } = stored.clientInformation;
+  const withoutSecret = clientInformationWithoutSecret(stored.clientInformation);
   await settings.applySettingsPatch({
     expected: { key: clientKey, value: raw },
     set: [{ key: clientKey, value: JSON.stringify({ ...stored, clientInformation: withoutSecret } satisfies StoredClient) }],
@@ -1477,7 +1451,7 @@ async function resolveClientInformation(
         metadata,
         clientMetadata: createMcpOAuthClientMetadata(callbackUrl),
         ...(scope ? { scope } : {}),
-        fetchFn: guardedOAuthFetch(dependencies),
+        fetchFn: guardedOAuthFetch(dependencies.fetchFn),
       });
     } catch (error) {
       throw new McpOAuthError(
@@ -1523,7 +1497,7 @@ function registeredClientInformation(
     ? saved.clientInformation.client_secret
     : undefined;
   const secret = input?.clientSecret ?? savedSecret;
-  const method = tokenAuthMethod(metadata, secret);
+  const method = registeredClientTokenAuthMethod(metadata, secret);
   if (!method) {
     throw secret === undefined
       ? required('secret_required')
@@ -1544,33 +1518,6 @@ function registeredClientInformation(
   };
 }
 
-/** The token endpoint's host, when it is not the issuer's: there the page must show it before a secret goes. */
-function foreignTokenHost(issuer: string, metadata: AuthorizationServerMetadata): string | undefined {
-  const tokenHost = URL.canParse(metadata.token_endpoint) ? new URL(metadata.token_endpoint).host : undefined;
-  return tokenHost && URL.canParse(issuer) && new URL(issuer).host !== tokenHost ? tokenHost : undefined;
-}
-
-/**
- * How the app authenticates at the token endpoint: by its secret in HTTP
- * Basic, RFC 8414's default when the server lists no methods, or in the form
- * body when that is all it lists; with no secret, as a public client. A
- * server that lists only `none` gets no secret. Undefined when the server
- * takes neither the secret it has nor a public client. The SDK picks the same
- * method again from the server's list at each exchange and refresh (the
- * stored method doesn't survive its client schema), so what this decides is
- * whether a secret is sent at all, and the refusals.
- */
-function tokenAuthMethod(
-  metadata: AuthorizationServerMetadata,
-  secret: string | undefined,
-): McpOAuthTokenAuthMethod | undefined {
-  const supported = metadata.token_endpoint_auth_methods_supported;
-  if (secret === undefined) return !supported || supported.includes('none') ? 'none' : undefined;
-  if (!supported || supported.includes('client_secret_basic')) return 'client_secret_basic';
-  if (supported.includes('client_secret_post')) return 'client_secret_post';
-  return supported.includes('none') ? 'none' : undefined;
-}
-
 function validRegisteredClientInput(input: RegisteredMcpOAuthClientInput): RegisteredMcpOAuthClientInput {
   if (!validOAuthClientCredential(input.clientId, MAX_OAUTH_CLIENT_ID_LENGTH) ||
       (input.clientSecret !== undefined &&
@@ -1579,14 +1526,6 @@ function validRegisteredClientInput(input: RegisteredMcpOAuthClientInput): Regis
     throw new McpOAuthError('oauth_unavailable', 'The OAuth app\'s client ID or secret is invalid');
   }
   return input;
-}
-
-function sameIssuer(left: string, right: string): boolean {
-  try {
-    return new URL(left).href === new URL(right).href;
-  } catch {
-    return false;
-  }
 }
 
 function clientRequired(issuer: string, reason: McpOAuthClientRequirement, tokenEndpointHost?: string): McpOAuthError {
@@ -1607,12 +1546,6 @@ function storedClientKind(stored: StoredClient): McpOAuthClientKind {
 }
 
 /**
- * RFC 9207: an authorization response that names its issuer must name the
- * attempt's, compared as strings; one from a server that says it always
- * names it must. A mismatch is never shown: the response may not be from
- * the server the attempt went to.
- */
-/**
  * Before an answer consumes the attempt: one from another issuer is refused
  * and the attempt stays, so the right server's answer can still finish it.
  * The check after consuming stays for an attempt replaced in between.
@@ -1629,12 +1562,9 @@ async function refuseForeignIssuer(
   if (pending?.state === state) requireResponseIssuer(pending.metadata, iss);
 }
 
+/** A mismatch is never shown: the response may not be from the server the attempt went to. */
 function requireResponseIssuer(metadata: AuthorizationServerMetadata, iss: string | null | undefined): void {
-  if (iss === undefined) return;
-  if (iss === null
-    ? (metadata as { authorization_response_iss_parameter_supported?: unknown })
-      .authorization_response_iss_parameter_supported !== true
-    : iss === metadata.issuer) return;
+  if (authorizationResponseIssuerAccepted(metadata, iss)) return;
   throw new McpOAuthError(
     'oauth_issuer_mismatch',
     'The authorization response did not come from the authorization server the sign-in started at',
@@ -1876,11 +1806,6 @@ function validateSetupOperationId(value: string | undefined): void {
   }
 }
 
-function isSetupOperationId(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 128 &&
-    !/[\u0000-\u001f\u007f]/.test(value);
-}
-
 async function requireCurrentAuthorization(
   ref: McpSecretRef,
   authority: OAuthAuthorizationAuthority | undefined,
@@ -1907,7 +1832,7 @@ function assertTokenResource(bundle: StoredTokenBundle, serverUrl: string): void
 }
 
 function assertBearerTokens(tokens: OAuthTokens): void {
-  if (tokens.token_type.toLowerCase() !== 'bearer') {
+  if (!isBearerTokenType(tokens)) {
     throw new McpOAuthError(
       'oauth_unavailable',
       'MCP OAuth server returned an unsupported token type',
@@ -2001,80 +1926,6 @@ async function discoverMcpAuthorization(
     );
   }
   return { authorizationServerUrl, metadata, resource: resourceMetadata.resource };
-}
-
-/**
- * The authorization server of an MCP server that publishes no
- * protected-resource metadata, found where MCP revisions before 2025-06-18
- * told clients to look: the MCP server's own origin. In order: RFC 8414 with
- * the server's path inserted (RFC 8414 §3.1), RFC 8414 at the origin, then
- * OpenID Connect discovery at the origin. The first document whose issuer is
- * the one its location implies wins; any other is skipped.
- *
- * Same-origin is the safety condition. Metadata speaks for an issuer only
- * when it comes from that issuer's own well-known location (RFC 8414 §3.3),
- * and protected-resource metadata is how a resource names an issuer
- * elsewhere. Without it, the MCP server can speak only for an issuer on its
- * own origin. A server that owns its origin gains nothing RFC 9728 doesn't
- * already give it: it could publish protected-resource metadata naming its
- * own origin and serve the same document there. A cross-origin issuer would
- * instead be another provider's metadata forged by the server, with
- * endpoints that provider never published, and everything that trusts the
- * issuer would trust it.
- *
- * Accepted limit: a server that is only a path on an origin it doesn't own
- * can't publish that origin's well-known documents, yet the origin-root
- * steps here pair it with the origin's authorization server, and it then
- * receives the token a person gets there. Older MCP revisions and the MCP
- * SDK's clients share this; the resource indicator names the server's URL
- * so an authorization server can restrict the token's audience.
- *
- * Deliberately not tried: the 2025-03-26 revision's default endpoints
- * (`/authorize`, `/token` and `/register` at the origin) for a server with
- * no metadata at all. Without a document, a server that wants a sign-in
- * looks like any API that wants a key, and guessing would send people to
- * pages that aren't sign-ins.
- */
-export async function discoverOriginAuthorizationServer(
-  serverUrl: string,
-  fetchFn: typeof fetch,
-): Promise<{ authorizationServerUrl: string; metadata: AuthorizationServerMetadata } | undefined> {
-  const { origin, pathname } = new URL(serverUrl);
-  const path = pathname.replace(/\/+$/, '');
-  const locations = [
-    ...(path
-      ? [{ issuer: origin + path, url: `${origin}/.well-known/oauth-authorization-server${path}`, oidc: false }]
-      : []),
-    { issuer: origin, url: `${origin}/.well-known/oauth-authorization-server`, oidc: false },
-    { issuer: origin, url: `${origin}/.well-known/openid-configuration`, oidc: true },
-  ];
-  for (const location of locations) {
-    const metadata = await originMetadataAt(location, fetchFn);
-    if (metadata) return { authorizationServerUrl: location.issuer, metadata };
-  }
-  return undefined;
-}
-
-/** The document at one location, when it is metadata for the issuer that location implies. */
-async function originMetadataAt(
-  { issuer, url, oidc }: { issuer: string; url: string; oidc: boolean },
-  fetchFn: typeof fetch,
-): Promise<AuthorizationServerMetadata | undefined> {
-  try {
-    const response = await fetchFn(url, { headers: { Accept: 'application/json' } });
-    if (!response.ok) {
-      await response.body?.cancel();
-      return undefined;
-    }
-    const body: unknown = await response.json();
-    const metadata = oidc
-      ? OpenIdProviderDiscoveryMetadataSchema.parse(body)
-      : OAuthMetadataSchema.parse(body);
-    return new URL(metadata.issuer).href === new URL(issuer).href ? metadata : undefined;
-  } catch {
-    // Unreachable, unreadable or not metadata: nothing is published here.
-    return undefined;
-  }
 }
 
 function validateAuthorizationServerMetadata(
@@ -2263,28 +2114,19 @@ function isClientKind(value: unknown): value is McpOAuthClientKind {
 
 function parseStoredClient(raw: string): StoredClient {
   const value = parseStoredRecord(raw);
-  // Only the person's app may lack its issuer and callback: it waits for its first sign-in.
-  const unbound = value.kind === 'registered';
   if (
     (value.kind !== undefined && !isClientKind(value.kind)) ||
-    (typeof value.authorizationServerUrl !== 'string' && !(unbound && value.authorizationServerUrl === undefined)) ||
-    (typeof value.callbackUrl !== 'string' && !(unbound && value.callbackUrl === undefined)) ||
-    (value.tokenEndpointHost !== undefined && typeof value.tokenEndpointHost !== 'string') ||
-    (value.scope !== undefined && typeof value.scope !== 'string') ||
     (value.configurationGeneration !== undefined &&
-      !isConfiguredMcpOAuthClientGeneration(value.configurationGeneration)) ||
-    !isRecord(value.clientInformation) ||
-    typeof value.clientInformation.client_id !== 'string'
+      !isConfiguredMcpOAuthClientGeneration(value.configurationGeneration))
   ) {
     throw invalidStorage();
   }
+  // Only the person's app may lack its issuer and callback: it waits for its first sign-in.
+  const fields = parseOAuthClientRecordFields(value, value.kind === 'registered');
+  if (!fields) throw invalidStorage();
   return {
     ...(isClientKind(value.kind) ? { kind: value.kind } : {}),
-    ...(typeof value.authorizationServerUrl === 'string' ? { authorizationServerUrl: value.authorizationServerUrl } : {}),
-    ...(typeof value.callbackUrl === 'string' ? { callbackUrl: value.callbackUrl } : {}),
-    ...(typeof value.tokenEndpointHost === 'string' ? { tokenEndpointHost: value.tokenEndpointHost } : {}),
-    clientInformation: parseClientInformation(value.clientInformation),
-    ...(typeof value.scope === 'string' ? { scope: value.scope } : {}),
+    ...fields,
     ...(typeof value.configurationGeneration === 'string'
       ? { configurationGeneration: value.configurationGeneration }
       : {}),
@@ -2342,11 +2184,9 @@ function parseAuthorizationServerMetadata(
 function parseClientInformation(
   value: Record<string, unknown>,
 ): OAuthClientInformationMixed {
-  const full = OAuthClientInformationFullSchema.safeParse(value);
-  if (full.success) return full.data;
-  const minimal = OAuthClientInformationSchema.safeParse(value);
-  if (minimal.success) return minimal.data;
-  throw invalidStorage();
+  const parsed = parseOAuthClientInformation(value);
+  if (!parsed) throw invalidStorage();
+  return parsed;
 }
 
 function parseTokens(value: Record<string, unknown>): OAuthTokens {
@@ -2432,19 +2272,3 @@ function validateCallbackUrl(value: string): URL {
   return url;
 }
 
-function guardedOAuthFetch(dependencies: McpOAuthDependencies): typeof fetch {
-  const guardedFetch = createMcpGuardedFetch(
-    dependencies.fetchFn
-      ? {
-          fetch: dependencies.fetchFn,
-          cloudflare: true,
-          signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
-        }
-      : { signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS) },
-  );
-  return ((input: RequestInfo | URL, init?: RequestInit) => {
-    const request = new Request(input, init);
-    request.headers.set('User-Agent', MCP_OAUTH_USER_AGENT);
-    return guardedFetch(request);
-  }) as typeof fetch;
-}

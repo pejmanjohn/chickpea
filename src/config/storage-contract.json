@@ -42,14 +42,14 @@
     "config_agents.slack_presence_json": 5,
     "config_agents.website_logins_json": 1,
     "config_connection_accounts.identity_json": 1,
-    "config_connection_accounts.policy_json": 10,
+    "config_connection_accounts.policy_json": 11,
     "config_slack_public_context.file_refs_json": 1,
     "config_slack_public_context.files_json": 1,
     "config_slack_public_context.images_json": 1
   },
   "settings": {
     "browser.*": 2,
-    "connector.*": 2,
+    "connector.*": 3,
     "mcp.*": 4,
     "slack.agent_apps.v1": 1,
     "slack.gateway.binding.v1": 1,

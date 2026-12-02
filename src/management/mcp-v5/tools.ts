@@ -680,6 +680,8 @@ const FROZEN_OMITS: Readonly<Record<string, readonly string[]>> = {
   keyParts: ['headerName'],
   keyFormat: [],
   hostPaths: ['hosts', 'pathPrefixes'],
+  // A custom sign-in's row names its grant; the header its token goes in would read as a key.
+  oauthGrant: ['headerName', 'oauthIssuer', 'oauthAuthorizationUrl', 'oauthTokenUrl', 'oauthAudience', 'oauthResource', 'oauthClientId'],
 };
 
 function frozenAgent(agent: AgentOutput): Structured {

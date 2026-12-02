@@ -9287,7 +9287,7 @@
     return useful ? useful.charAt(0).toUpperCase() + useful.slice(1) : "Available action";
   }
 
-  function connectionAccountCapabilityItems(account) {
+  function connectionAccountCapabilityItems(account, toolAccess) {
     var policy = account && account.policy || {};
     if (policy.kind === "managed") {
       var descriptor = managedConnectorDescriptorByToolkit(policy.toolkit);
@@ -9307,7 +9307,9 @@
       var discovered = policy.discoveredTools || [];
       return (policy.allowedTools || []).map(function (name) {
         var tool = discovered.find(function (candidate) { return candidate.name === name; });
-        return { id: name, label: tool && tool.description || humanizeCapabilityId(name), lane: null };
+        // A Meta view is never discovered; the server's access list holds its title.
+        var offered = !tool && (toolAccess || []).find(function (candidate) { return candidate.name === name; });
+        return { id: name, label: tool && tool.description || offered && offered.title || humanizeCapabilityId(name), lane: null };
       });
     }
     return (policy.allowedMethods || []).map(function (method) {
@@ -9321,14 +9323,14 @@
     });
   }
 
-  function connectionAccountCapabilitiesHtml(account, capabilityOverride) {
+  function connectionAccountCapabilitiesHtml(account, capabilityOverride, toolAccess) {
     var capabilityAccount = account;
     if (account.policy && account.policy.kind === "managed" && Array.isArray(capabilityOverride)) {
       capabilityAccount = Object.assign({}, account, {
         policy: Object.assign({}, account.policy, { allowedCapabilities: capabilityOverride.slice() })
       });
     }
-    var items = connectionAccountCapabilityItems(capabilityAccount);
+    var items = connectionAccountCapabilityItems(capabilityAccount, toolAccess);
     if (!items.length) return '<span class="connection-capability-placeholder" aria-hidden="true"></span>';
     var name = connectionAccountDisplayName(account);
     var rows = items.map(function (item) {
@@ -9914,7 +9916,7 @@
       '<span class="connection-account-copy"><span class="connection-account-name">' + esc(displayName) + '</span>' +
       '<span class="connection-account-identity">' + (identity ? esc(identity) + ' &middot; ' : '') + owner + (pagesSummary ? ' &middot; ' + esc(pagesSummary) : '') + '</span>' +
       connectionAccountNoteHtml(account) + '</span>' +
-      status + connectionAccountCapabilitiesHtml(account, entry.binding ? entry.binding.allowedCapabilities : null) + action + menu +
+      status + connectionAccountCapabilitiesHtml(account, entry.binding ? entry.binding.allowedCapabilities : null, entry.mcpToolAccess) + action + menu +
       (customMcpEditor ? '<div class="connection-row-editor">' + customMcpEditor + '</div>' : '') +
       (resourceEditor ? '<div class="connection-row-editor">' + resourceEditor + '</div>' : '') +
       (keyEditor ? '<div class="connection-row-editor">' + keyEditor + '</div>' : '') + '</div>';
@@ -10441,6 +10443,7 @@
       (tools.length ? toolSelectionControlsHtml("custom-mcp-tools", tools.filter(function (tool) { return selected.indexOf(tool.name) >= 0; }).length, tools.length, busy) : '');
     var descriptions = {
       ads_account_get_activity_logs: "View the account's change history, including who made each change.",
+      chickpea_ads_budget_history: "View campaign and ad set budget changes, without billing or other activity.",
       ads_get_ad_account_custom_audiences: "View the account's custom and lookalike audiences.",
       ads_get_ad_accounts: "Verify which approved ad accounts are available.",
       ads_get_ad_entities: "View campaigns, ad sets, ads, and their performance.",
@@ -10509,16 +10512,16 @@
     var bugsnag = entry.account.policy.presetId === 'bugsnag' || entry.account.policy.url === 'https://bugsnag.mcp.smartbear.com/mcp';
     var accountIds = [];
     Object.values(entry.account.policy.toolPolicies || {}).forEach(function (policy) { Object.values(policy.argumentConstraints || {}).forEach(function (ids) { ids.forEach(function (id) { if (accountIds.indexOf(id) < 0) accountIds.push(id); }); }); });
-    var listedTools = (entry.account.policy.discoveredTools || []).filter(function (tool) { return !ceiling.length || ceiling.indexOf(tool.name) >= 0; });
+    var offeredTools = customMcpOfferedTools(entry, metaAds).filter(function (tool) { return !ceiling.length || ceiling.indexOf(tool.name) >= 0; });
     // A granted tool the server doesn't list now stays granted until the person unchecks it. Past a listing that
     // stopped early, or one that kept fewer tools than it counted, the server may still list it.
     var toolsListed = entry.account.policy.toolsListed;
-    var listingComplete = !(toolsListed && (toolsListed.more || toolsListed.total > listedTools.length));
+    var listingComplete = !(toolsListed && (toolsListed.more || toolsListed.total > offeredTools.length));
     var unlistedTools = metaAds || bugsnag || entry.account.policy.toolAccessMode === 'review' ? [] : entry.account.policy.allowedTools.filter(function (name) {
-      return (!ceiling.length || ceiling.indexOf(name) >= 0) && !listedTools.some(function (tool) { return tool.name === name; });
+      return (!ceiling.length || ceiling.indexOf(name) >= 0) && !offeredTools.some(function (tool) { return tool.name === name; });
     }).map(function (name) { return { name: name, notListed: listingComplete }; });
     state.customMcpToolEditor = { accountId: accountId, revision: entry.account.revision, metaAds: metaAds, bugsnag: bugsnag, accountIds: accountIds.join(', '),
-      tools: listedTools.map(function (tool) { return Object.assign({}, tool, (entry.mcpToolAccess || []).find(function (access) { return access.name === tool.name; }) || {}); }).concat(unlistedTools),
+      tools: offeredTools.concat(unlistedTools),
       selectedTools: entry.account.policy.allowedTools.slice(), busy: false, error: '' };
     if (metaAds) {
       // A grant can name a tool the picker hides; Save must not send it back.
@@ -10529,6 +10532,16 @@
       state.customMcpToolEditor.selectedTools = state.customMcpToolEditor.tools.filter(function (tool) { return !bugsnag || bugsnagReadTool(tool); }).map(function (tool) { return tool.name; });
     }
     render();
+  }
+
+  // Meta's tools come from the server's access list, which adds Chickpea's own views of Meta's tools.
+  function customMcpOfferedTools(entry, metaAds) {
+    var discovered = entry.account.policy.discoveredTools || [];
+    var access = entry.mcpToolAccess || [];
+    var named = function (list, name) { return list.find(function (tool) { return tool.name === name; }); };
+    return metaAds && entry.mcpToolAccess
+      ? access.map(function (tool) { return Object.assign({}, named(discovered, tool.name) || {}, tool); })
+      : discovered.map(function (tool) { return Object.assign({}, tool, named(access, tool.name) || {}); });
   }
 
   function bugsnagReadTool(tool) {

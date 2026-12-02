@@ -89,6 +89,7 @@ import {
 } from './sign-in-group.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../connections/catalog/index.ts';
 import { keySlotFamily, normalizeKeySending } from '../connections/key-sending.ts';
+import { isCustomSignIn, withoutStaleSignInServer } from './api-oauth-custom-policy.ts';
 import { connectionAccountSecretEnvVarName, deploymentSecretOverride } from './secret-keys.ts';
 import { NOTION_ID_PATTERN } from '../connections/notion-pages.ts';
 import { promisify } from '../state/async-facade.ts';
@@ -2068,7 +2069,8 @@ export class ConfigStoreLogic {
     submitted: ConnectionAccountInput,
     expectedRevision?: number,
   ): ConnectionAccount {
-    const input = withKeySendingItsLegacyFieldsSay(withoutStaleAttention(submitted));
+    const normalized = withKeySendingItsLegacyFieldsSay(withoutStaleAttention(submitted));
+    const input = { ...normalized, policy: withoutStaleSignInServer(normalized.policy) };
     const current = this.db.get(
       'SELECT * FROM config_connection_accounts WHERE id = ?',
       input.id,
@@ -4599,6 +4601,10 @@ function validateConnectionAccountInput(input: ConnectionAccountInput): void {
     }
     if (input.policy.authMode === 'oauth' && !input.policy.oauthProvider) {
       throw new Error('OAuth API connection account requires a provider');
+    }
+    // The write rules check what a write names, so a stored row stays writable when they tighten.
+    if (isCustomSignIn(input.policy) && !input.policy.oauthServer) {
+      throw new Error('A custom OAuth API connection account requires its authorization server');
     }
   } else if (input.policy.kind === 'mcp' && !input.policy.url.trim()) {
     throw new Error('MCP connection account policy is incomplete');

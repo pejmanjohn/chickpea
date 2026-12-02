@@ -7,10 +7,12 @@ import { withMcpHttpTelemetry } from './mcp-telemetry.ts';
 import { assertMcpToolArgumentKeys, assertMcpToolArguments, mcpToolDeclaredRead } from './mcp-tool-policy.ts';
 import {
   META_ADS_ACCOUNT_HELPER,
+  META_ADS_VIEWS,
   assertMetaAdsHelperArguments,
   isMetaAdsMcpConnection,
   isMetaAdsHelperTool,
   isMetaAdsAccountScopeTool,
+  isMetaAdsView,
   isMetaAdsWriteTool,
   metaAdsApprovedAccountIds,
   metaAdsRuntimeAllowedTools,
@@ -18,7 +20,10 @@ import {
   metaAdsRuntimePolicyConstraint,
   metaAdsRuntimePropertyNames,
   metaAdsToolEffect,
+  metaAdsViewSourceArguments,
+  type MetaAdsViewName,
 } from './meta-ads-policy.ts';
+import type { MetaAdsBudgetHistoryWindow } from './meta-ads-budget-history.ts';
 import {
   advertiseMetaAdsAccountHelper,
   advertiseMetaAdsAccountHelperOutput,
@@ -334,6 +339,9 @@ export function resolveRuntimePlanMcpConnections(
       if (invocation && isMetaAdsMcpConnection(server)) {
         assertServerMcpToolInvocation(server, effectiveDeclaration.allowedTools, invocation);
       }
+      const viewCall = invocation && isMetaAdsMcpConnection(server) && isMetaAdsView(invocation.name)
+        ? metaAdsViewCall(rpc!, invocation.name)
+        : undefined;
       const customHeaders = accountContext
         ? (await resolveConnectionAccountMcpSecrets(server, (connectionAccountId) =>
             resolveConnectionSecretForInvocation({ ...accountContext, config: getConfigStore(env),
@@ -369,7 +377,8 @@ export function resolveRuntimePlanMcpConnections(
         listingStart = authorized.account ? { account: authorized.account, env } : undefined;
       }
       const readAnswer = toolsList.request(rpc, server.displayName, metaAdsToolsRewrite(server));
-      const response = await guardedFetch(new Request(request, { headers }));
+      if (viewCall) headers.delete('content-length');
+      const response = await guardedFetch(new Request(request, { headers, ...(viewCall ? { body: viewCall.body } : {}) }));
       if (response.status === 403 && invocation) {
         // A missing scope: the turn reads what to do instead of the server's answer, and nothing is turned off.
         // A new token, after a step-up or a renewal, may hold the scope, so its repeats start over; the cap doesn't.
@@ -409,7 +418,9 @@ export function resolveRuntimePlanMcpConnections(
       }
       const sanitized = invocation.name === META_ADS_ACCOUNT_HELPER
         ? await sanitizeAccountHelperResponse(server, advertised)
-        : advertised;
+        : viewCall
+          ? await (await import('./meta-ads-budget-history.ts')).sanitizeMetaAdsBudgetHistoryResponse(advertised, viewCall.window)
+          : advertised;
       await requireCurrentServer();
       return sanitized;
     }, { connectionId: declaration.id, authMode: declaration.authMode });
@@ -638,9 +649,36 @@ async function mcpToolInvocation(request: Request): Promise<McpToolInvocation | 
   return mcpToolInvocationIn(await mcpRpcRequest(request));
 }
 
+/**
+ * A view's call as Meta receives it: a call to its source, rebuilt from the
+ * parsed request once every check has passed. Only the request's id, method
+ * and checked arguments carry over.
+ */
+function metaAdsViewCall(
+  rpc: McpRpcRequest,
+  name: MetaAdsViewName,
+): { body: string; window: MetaAdsBudgetHistoryWindow } {
+  if (!rpc.params || Object.keys(rpc.params).some((key) => key !== 'name' && key !== 'arguments')) {
+    throw new Error(`Meta Ads tool ${name} accepts only a tool name and arguments.`);
+  }
+  const args = metaAdsViewSourceArguments(name, rpc.params.arguments);
+  return {
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: rpc.id, method: 'tools/call',
+      params: { name: META_ADS_VIEWS[name].source, arguments: args },
+    }),
+    window: {
+      ...(typeof args.start_time === 'string' ? { start_time: args.start_time } : {}),
+      ...(typeof args.end_time === 'string' ? { end_time: args.end_time } : {}),
+      limit: args.limit,
+    },
+  };
+}
+
+/** The legacy profile path offers no views: only a runtime plan rewrites a view's call. */
 function runtimeAllowedToolsForServer(server: McpConnectionConfig): string[] {
   return isMetaAdsMcpConnection(server)
-    ? metaAdsRuntimeAllowedTools(server)
+    ? metaAdsRuntimeAllowedTools(server).filter((name) => !isMetaAdsView(name))
     : [...server.allowedTools];
 }
 
