@@ -5,9 +5,15 @@
  * the scopes the connection has plus the ones the server named (MCP's
  * step-up). A key can't, so the person needs a key that has them. Nothing is
  * turned off: one tool lacking a scope says nothing about the others.
+ *
+ * The refusal is also recorded for the connection (recordScopeChallenge), so
+ * a step-up that adds only scopes the server named skips the person's
+ * approval in Slack; any other step-up waits for it (stepUpChallenged).
  */
 
-import { insufficientScopeChallenge } from './connection-reason.ts';
+import { connectionAccountOAuthRef } from '../config/api-oauth.ts';
+import type { SettingsStore } from '../config/settings-store.ts';
+import { insufficientScopeChallenge, showableScopes } from './connection-reason.ts';
 
 /** How long one offer to add a scope stands in a conversation, before the next refusal offers it again. */
 export const STEP_UP_OFFER_WINDOW_MS = 10 * 60_000;
@@ -86,12 +92,103 @@ export function claimStepUpOffer(
     if (now - at >= STEP_UP_OFFER_WINDOW_MS) offers.scopes.delete(key);
   }
   offers.times = offers.times.filter((at) => now - at < STEP_UP_OFFER_WINDOW_MS);
-  const key = [...new Set(scopes)].sort().join(' ');
+  const key = scopeSet(scopes);
   if (offers.scopes.has(key)) return 'repeat';
   if (offers.times.length >= STEP_UP_OFFERS_PER_WINDOW) return 'capped';
   offers.scopes.set(key, now);
   offers.times.push(now);
   return 'offer';
+}
+
+/** How long a server's refusal for a scope lets a step-up that adds it skip the person's approval. */
+export const SCOPE_CHALLENGE_TTL_MS = 30 * 60_000;
+/** Refusals one connection's record keeps, newest first; each names one scope set. */
+const MAX_SCOPE_CHALLENGES = 5;
+/** How far ahead of this clock another isolate's record may be dated and still count. */
+const CLOCK_SKEW_MS = 60_000;
+
+interface ScopeChallenge {
+  scopes: string[];
+  at: number;
+}
+
+/**
+ * The settings key of a connection's recorded scope refusals, beside its
+ * sign-in's own records (mcpOAuthSettingKeys). It holds scope names and
+ * times, no secret, so it stays plaintext as the sign-in's leases do.
+ */
+export function scopeChallengeKey(connectionAccountId: string): string {
+  const { agentId, connectionId } = connectionAccountOAuthRef(connectionAccountId);
+  return `mcp.${agentId}.${connectionId}.oauth.scope-challenge`;
+}
+
+/**
+ * Records what a tool call's 403 `insufficient_scope` named for a connection
+ * whose sign-in Chickpea can widen: its scopes and when. A refusal naming no
+ * scope Chickpea can show records nothing. A record keeps the newest
+ * MAX_SCOPE_CHALLENGES scope sets, and a reader ignores one older than
+ * SCOPE_CHALLENGE_TTL_MS. Two refusals recorded at once may keep only one;
+ * the other's step-up then waits for approval.
+ */
+export async function recordScopeChallenge(
+  settings: Pick<SettingsStore, 'getSetting' | 'applySettingsPatch'>,
+  connectionAccountId: string,
+  wwwAuthenticate: string | undefined,
+  now = Date.now(),
+): Promise<void> {
+  const scopes = [...new Set(insufficientScopeChallenge(wwwAuthenticate)?.scopes ?? [])];
+  if (scopes.length === 0) return;
+  const key = scopeChallengeKey(connectionAccountId);
+  const named = scopeSet(scopes);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const raw = await settings.getSetting(key);
+    const kept = unexpiredChallenges(raw, now).filter((challenge) => scopeSet(challenge.scopes) !== named);
+    const value = JSON.stringify({ challenges: [{ scopes, at: now }, ...kept].slice(0, MAX_SCOPE_CHALLENGES) });
+    if (await settings.applySettingsPatch({ expected: { key, value: raw ?? null }, set: [{ key, value }] })) return;
+  }
+}
+
+/**
+ * Whether one unexpired refusal recorded for this connection named every
+ * scope in `adds`, the scopes a step-up asks for beyond those the sign-in
+ * already asks for or holds. Nothing to add needs no refusal. Another
+ * connection's refusals, an expired one, or scopes split across refusals
+ * don't count.
+ */
+export async function stepUpChallenged(
+  settings: Pick<SettingsStore, 'getSetting'>,
+  connectionAccountId: string,
+  adds: readonly string[],
+  now = Date.now(),
+): Promise<boolean> {
+  if (adds.length === 0) return true;
+  const challenges = unexpiredChallenges(await settings.getSetting(scopeChallengeKey(connectionAccountId)), now);
+  return challenges.some(({ scopes }) => adds.every((scope) => scopes.includes(scope)));
+}
+
+/** A record's refusals still in force; an unreadable record has none. */
+function unexpiredChallenges(raw: string | undefined, now: number): ScopeChallenge[] {
+  if (!raw) return [];
+  let challenges: unknown;
+  try {
+    challenges = (JSON.parse(raw) as { challenges?: unknown } | null)?.challenges;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(challenges)) return [];
+  return challenges.flatMap((challenge: unknown): ScopeChallenge[] => {
+    if (typeof challenge !== 'object' || challenge === null) return [];
+    const { scopes, at } = challenge as { scopes?: unknown; at?: unknown };
+    if (typeof at !== 'number' || !Number.isFinite(at) || now - at >= SCOPE_CHALLENGE_TTL_MS || at - now > CLOCK_SKEW_MS) {
+      return [];
+    }
+    if (!Array.isArray(scopes) || !scopes.every((scope) => typeof scope === 'string') || !showableScopes(scopes)) return [];
+    return [{ scopes: [...scopes], at }];
+  });
+}
+
+function scopeSet(scopes: readonly string[]): string {
+  return [...new Set(scopes)].sort().join(' ');
 }
 
 /** What the turn reads for the refused call, by whether it makes the offer (claimStepUpOffer). */
@@ -114,7 +211,7 @@ export function insufficientScopeNote(call: InsufficientScopeCall, offer: StepUp
   }
   if (scopes.length === 0) {
     return `${name} refused ${tool} because its sign-in is missing ${missing}. ` +
-      `Tell the person, and which permission it needs if the service's docs say. With the scope's name, request_setup for MCP connection ${call.connectionId} with addScopes makes a link that signs in again and adds it. ` +
+      `Tell the person, and which permission it needs if the service's docs say. With the scope's name, request_setup for MCP connection ${call.connectionId} with addScopes asks the person to approve adding it, then makes a link that signs in again with it. ` +
       `Don't call ${tool} again until then.`;
   }
   if (offer === 'capped') {

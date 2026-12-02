@@ -434,7 +434,9 @@ async function formatHostSlackManagementReceipt(input: {
 }): Promise<HostSlackManagementApprovalResult> {
   const { result } = input;
   const applied = result.outcomes.filter(({ disposition }) => disposition === 'applied');
-  const attention = result.outcomes.filter(({ disposition }) => disposition !== 'applied');
+  // A setup the change set held (a step-up) is issued, not applied: the receipt's link is what the person approved.
+  const issued = result.outcomes.filter(({ disposition }) => disposition === 'setup_required');
+  const attention = result.outcomes.filter(({ disposition }) => disposition !== 'applied' && disposition !== 'setup_required');
   const warnings = result.outcomes.flatMap(({ warning }) => warning ? [warning] : []);
   // A removal that cut a connection off but kept its sign-in changed something, so it says what in its own words.
   const incomplete = attention.flatMap(({ code, instruction }) =>
@@ -459,6 +461,7 @@ async function formatHostSlackManagementReceipt(input: {
   // An item that failed says why in its warning: an MCP server Chickpea couldn't add names what its check found.
   const reasons = warnings.map(escapeSlackControlCharacters);
   if (applied.length === 0) {
+    if (issued.length > 0 && attention.length === 0) return message(APPROVED_SETUP);
     if (incomplete.length > 0) {
       return message(incomplete.join('\n'), [...issueSentences(codes), ...reasons]);
     }
@@ -642,6 +645,9 @@ function issueSentences(codes: readonly string[]): string[] {
  * waits for their next message, which may use it for 30 minutes.
  */
 const TEST_PASTED_KEY = 'Reply here and I’ll test the key you pasted.';
+
+/** The receipt of an approved setup, such as a step-up: its link follows. */
+const APPROVED_SETUP = 'Approved. Open the link to sign in again.';
 
 /** Shown, before the failure, when the turn that carries on after an approval fails before it replies. */
 const CARRY_ON = 'Reply here and I’ll carry on.';

@@ -344,13 +344,19 @@ export function resolveRuntimePlanMcpConnections(
         }
         const credential = server.authMode === 'oauth' ? isMetaAdsMcpConnection(server) ? 'reviewed_sign_in' : 'sign_in'
           : sendsSavedKey(server) ? 'key' : 'none';
-        const note = (await import('../connections/scope-step-up.ts')).insufficientScopeRefusal(
-          response.headers.get('www-authenticate') ?? undefined,
+        const stepUp = await import('../connections/scope-step-up.ts');
+        const challenge = response.headers.get('www-authenticate') ?? undefined;
+        const note = stepUp.insufficientScopeRefusal(
+          challenge,
           { connectionId: server.id, label: server.displayName, tool: invocation.name, credential },
           stepUpOffers,
         );
         if (note) {
           void response.body?.cancel().catch(() => undefined);
+          // What the server named lets a step-up for exactly that skip the person's approval; unrecorded, it waits for it.
+          if (accountContext && credential === 'sign_in') {
+            await stepUp.recordScopeChallenge(getSettingsStore(env), server.id, challenge).catch(() => undefined);
+          }
           throw new McpInsufficientScopeError(note);
         }
       }
