@@ -527,8 +527,12 @@ interface ConnectionEntry {
   record: Record<string, unknown>;
 }
 
-/** How a stored value reads: as inert code, as a bold name, or in Admin's words. */
-type ValueFormat = 'code' | 'name' | Readonly<Record<string, string>>;
+/** How a stored value reads: as inert code, as a bold name, or in Admin's words, by a table or a rule. */
+type ValueFormat =
+  | 'code'
+  | 'name'
+  | Readonly<Record<string, string>>
+  | ((value: string, dialect: ChangeSetPresentationDialect) => string);
 
 /**
  * How one stored connection field reaches the person approving a change.
@@ -543,7 +547,8 @@ type ConnectionField =
       widens: boolean | string;
       /** Left out of a new connection's lines: always, or when it holds this default. */
       unlessNew?: true | string;
-      read?: (value: unknown) => string | undefined;
+      /** The value as compared and shown; it may read the entry's other fields. */
+      read?: (value: unknown, record: Record<string, unknown>) => string | undefined;
     }
   | {
       show: 'list';
@@ -608,8 +613,9 @@ const MCP_FIELDS: ConnectionFields<McpConnectionConfig> = {
   authMode: {
     show: 'value',
     label: 'Authentication',
-    format: { none: 'None', bearer: 'Bearer token', oauth: 'OAuth' },
+    format: mcpAuthenticationText,
     widens: true,
+    read: mcpAuthentication,
   },
   headerNames: { show: 'list', label: 'Custom headers', noun: 'custom headers' },
   allowedTools: { show: 'list', label: 'Allowed tools', noun: 'tools' },
@@ -782,7 +788,7 @@ function newConnectionLines(
 ): string[] {
   return Object.entries(fields).flatMap(([key, field]) => {
     if (field.show === 'value') {
-      const value = (field.read ?? scalarValue)(record[key]);
+      const value = field.read ? field.read(record[key], record) : scalarValue(record[key]);
       if (value === undefined || field.unlessNew === true || field.unlessNew === value) return [];
       return [`${field.label}: ${formatConnectionValue(field.format, value, dialect)}.`];
     }
@@ -818,9 +824,8 @@ function changedConnectionLines(
   for (const [key, field] of Object.entries(fields)) {
     if (presentationValuesEqual(before[key], after[key])) continue;
     if (field.show === 'value') {
-      const read = field.read ?? scalarValue;
-      const was = read(before[key]);
-      const now = read(after[key]);
+      const was = field.read ? field.read(before[key], before) : scalarValue(before[key]);
+      const now = field.read ? field.read(after[key], after) : scalarValue(after[key]);
       if (was === now) {
         unexplained ||= field.read === undefined;
         continue;
@@ -897,6 +902,7 @@ function formatConnectionValue(
   dialect: ChangeSetPresentationDialect,
 ): string {
   if (value === undefined) return 'none';
+  if (typeof format === 'function') return format(value, dialect);
   if (format === 'name') return dialect.bold(plainText(value, dialect));
   if (format !== 'code' && format[value] !== undefined) return plainText(format[value], dialect);
   return formatCode(value, dialect);
@@ -973,6 +979,26 @@ function hostPathList(value: unknown): string[] {
     const [shown] = hostList([host]);
     return shown === undefined ? [] : stringList(pathPrefixes).map((prefix) => shown + prefix);
   });
+}
+
+/**
+ * Where an MCP key goes: a Bearer token, unless the key is the server URL
+ * itself or one query parameter (KeySending), so the card names that place.
+ */
+function mcpAuthentication(value: unknown, record: Record<string, unknown>): string | undefined {
+  const mode = scalarValue(value);
+  const sending = recordValue(record.keySending);
+  if (mode !== 'bearer' || !sending) return mode;
+  if (sending.kind === 'server_url') return 'server_url';
+  const parts = Array.isArray(sending.parts) && sending.parts.length === 1 ? sending.parts as unknown[] : [];
+  const query = stringValue(recordValue(parts[0])?.query);
+  return query === undefined ? mode : `query:${query}`;
+}
+
+function mcpAuthenticationText(value: string, dialect: ChangeSetPresentationDialect): string {
+  if (value.startsWith('query:')) return `Key in the ${formatCode(value.slice('query:'.length), dialect)} query parameter`;
+  const label = ({ none: 'None', bearer: 'Bearer token', oauth: 'OAuth', server_url: 'Secret server URL' } as Record<string, string>)[value];
+  return label === undefined ? formatCode(value, dialect) : plainText(label, dialect);
 }
 
 function scalarValue(value: unknown): string | undefined {

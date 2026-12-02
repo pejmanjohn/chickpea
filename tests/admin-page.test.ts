@@ -5683,7 +5683,38 @@ test('opening Schedules revalidates work created after the Agent editor opened',
   assert.match(harness.app.innerHTML, /Fresh schedule from Slack/);
 });
 
-test('Agent Schedules explains that private DM schedules stay in Slack even when no Channel schedules exist', async () => {
+// Defect caught (PROMO-11): Admin couldn't pause or delete a person's own DM schedule.
+test('Agent Schedules shows the viewer\'s own DM schedule as Your DM, with its controls', async () => {
+  const harness = runAdminPageHarness({
+    initialPath: '/admin/agents/agent_release',
+    agentSchedules: [{
+      id: 'routine_my_dm',
+      name: 'Morning digest',
+      contentAccess: 'private',
+      status: 'active',
+      version: 3,
+      cadence: { triggerKind: 'schedule', scheduleInput: '0 9 * * 1-5', timezone: 'America/Los_Angeles' },
+      channelLabel: null,
+      workspaceId: null,
+      channelId: null,
+      directMessage: true,
+      nextRunAt: 1_785_168_000_000,
+      lastFinishedAt: null,
+      actions: { pause: true, resume: false, delete: true },
+    }],
+  });
+  await flushAsync();
+  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'schedules' }) });
+  await flushAsync();
+
+  const html = harness.app.innerHTML;
+  assert.match(html, /class="agent-schedule-name"[^>]*>Morning digest/);
+  assert.match(html, /agent-schedule-channel">Your DM</);
+  assert.match(html, /aria-label="Pause Morning digest"/);
+  assert.match(html, /aria-label="Delete Morning digest"/);
+});
+
+test('Agent Schedules explains that a DM schedule shows only to its person, even when no schedules exist', async () => {
   const harness = runAdminPageHarness({
     initialPath: '/admin/agents/agent_release',
     agentSchedules: [],
@@ -5694,7 +5725,7 @@ test('Agent Schedules explains that private DM schedules stay in Slack even when
   await flushAsync();
 
   assert.match(harness.app.innerHTML, /No scheduled work/);
-  assert.match(harness.app.innerHTML, /Private DM schedules are not shown here\. Manage them in the Chickpea DM where they were created\./);
+  assert.match(harness.app.innerHTML, /A schedule that posts to someone's DM shows here only for them\./);
   assert.doesNotMatch(harness.app.innerHTML, /id="ptab-schedules"[^>]*>Schedules<span class="ptab-count">/);
 });
 
@@ -5772,7 +5803,7 @@ test('Agent Schedules is a compact controllable flat list with authoritative ref
   assert.match(initial, /aria-label="Pause Daily launch readiness digest/);
   assert.match(initial, /aria-label="Resume Weekly customer summary"/);
   assert.match(initial, /aria-label="Delete One-time migration reminder"/);
-  assert.match(initial, /Private DM schedules are not shown here\. Manage them in the Chickpea DM where they were created\./);
+  assert.match(initial, /A schedule that posts to someone's DM shows here only for them\./);
   assert.match(initial, /id="ptab-schedules"[^>]*>Schedules<span class="ptab-count">4<\/span>/);
   assert.doesNotMatch(initial, /SECRET_PROMPT_MUST_NOT_RENDER|SECRET_DESCRIPTION_MUST_NOT_RENDER|SECRET_RUNS_AS_MUST_NOT_RENDER|SECRET_HISTORY_MUST_NOT_RENDER|C_RAW_MUST_NOT_RENDER|member_pause/);
   assert.doesNotMatch(initial, /Runs as:|Connections:|Create schedule|Edit timing|data-action="agent-schedule-reassign"/);

@@ -62,6 +62,14 @@ test('an open MCP server: Streamable HTTP, no key, its tools counted and named w
   assert.deepEqual(result.problems, []);
 });
 
+// Defect caught (PROMO-14): inspection sent the SDK's optional standalone GET
+// stream, whose normal 405 Workers' fetch span records at error level.
+test('inspecting an MCP server never opens its optional GET stream', async () => {
+  const { result, seen } = await inspect('/mcp/open');
+  assert.equal(result.kind, 'mcp');
+  assert.deepEqual(seen.filter((request) => request.url === `${ORIGIN}/mcp/open`).map(({ method }) => method).filter((method) => method !== 'POST'), []);
+});
+
 test('a tool description is never returned, and the result names at most 64 tools', async () => {
   const { result } = await inspect('/mcp/injected');
   assert.equal(result.mcp?.toolsTotal, 2);

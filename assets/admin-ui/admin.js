@@ -8359,7 +8359,7 @@
       (schedules.error ? 'role="alert" aria-live="assertive"' : 'role="status" aria-live="polite"') + '>' +
       esc(schedules.error || schedules.notice || "") +
       (schedules.error ? ' <button type="button" class="btn btn-soft btn-sm" data-action="agent-schedules-retry">Retry</button>' : "") + '</p>';
-    var privacyNote = '<p class="hint agent-schedule-privacy-note">Private DM schedules are not shown here. Manage them in the Chickpea DM where they were created.</p>';
+    var privacyNote = '<p class="hint agent-schedule-privacy-note">A schedule that posts to someone\'s DM shows here only for them.</p>';
     if (!schedules.schedules.length) {
       return live + '<div class="empty"><p class="field-label">No scheduled work</p><p class="hint">Ask this Agent in Slack to schedule a recurring or one-time task.</p></div>' + privacyNote;
     }
@@ -8383,7 +8383,8 @@
         ? '<button type="button" id="agent-schedule-delete-' + esc(entry.id) + '" class="btn btn-ghost btn-sm agent-schedule-delete" data-action="agent-schedule-delete-open" data-schedule-id="' + esc(entry.id) + '" aria-label="Delete ' + esc(name) + '"' + (schedules.busy ? " disabled" : "") + '>Delete</button>'
         : "";
       var meta = '<span class="agent-schedule-meta-item">' + esc(agentScheduleCadence(entry)) + '</span>' +
-        (channel ? '<span class="agent-schedule-separator" aria-hidden="true">&middot;</span><span class="agent-schedule-meta-item agent-schedule-channel">#' + esc(channel) + '</span>' : "") +
+        (entry.directMessage ? '<span class="agent-schedule-separator" aria-hidden="true">&middot;</span><span class="agent-schedule-meta-item agent-schedule-channel">Your DM</span>'
+          : channel ? '<span class="agent-schedule-separator" aria-hidden="true">&middot;</span><span class="agent-schedule-meta-item agent-schedule-channel">#' + esc(channel) + '</span>' : "") +
         '<span class="agent-schedule-separator" aria-hidden="true">&middot;</span><span class="agent-schedule-meta-item">' + esc(agentScheduleTime(entry)) + '</span>';
       return '<article class="agent-schedule-row"><div class="agent-schedule-copy"><div class="agent-schedule-heading">' +
         '<span class="agent-schedule-name">' + esc(name) + '</span><span class="agent-schedule-status agent-schedule-status-' + scheduleStatus.css + '">' + esc(scheduleStatus.label) + '</span></div>' +

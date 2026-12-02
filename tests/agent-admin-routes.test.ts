@@ -3782,6 +3782,55 @@ test('an unsaved same-origin MCP retarget cannot borrow the saved bearer credent
   }
 });
 
+// Defect caught (TRAIN-24): Test connection called a 403 insufficient_scope
+// "rejected the connection. Check the token or headers." and never said which scope.
+test('Test connection names the scope an MCP server\'s 403 insufficient_scope says is missing', async () => {
+  const { noteMcpDiscoveryEvidence } = await import('../src/config/mcp-errors.ts');
+  const fixture = harness(new FakeTransport(), {
+    discoverMcp: async () => {
+      const error = Object.assign(new Error('Streamable HTTP error: Error POSTing to endpoint: Forbidden'), { code: 403 });
+      noteMcpDiscoveryEvidence(error, {
+        stage: 'connect',
+        answer: { status: 403, wwwAuthenticate: 'Bearer error="insufficient_scope", scope="tools:read"' },
+      });
+      throw error;
+    },
+  });
+  try {
+    const created = await fixture.store.createAgent({
+      id: 'agent_mcp_scope_named', name: 'MCP scope named', instructions: 'Test only.', enabled: true,
+      model: 'local-stub/security', skills: [], mcpServers: [], apiConnections: [], repositories: [],
+    });
+    const response = await fixture.app.request(`http://localhost/admin/api/agents/${created.id}/mcp/test`, {
+      method: 'POST', headers: auth(),
+      body: JSON.stringify({
+        id: 'scoped', url: 'https://mcp.example.com/mcp', transport: 'streamable-http', authMode: 'bearer',
+        bearerToken: 'typed-test-key', headerNames: [],
+      }),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      ok: false,
+      code: 'not_permitted',
+      message: 'mcp.example.com refused this key\'s request because the key is missing a permission: tools:read.',
+    });
+
+    // A server with no key or header has no key to lack a permission (review of TRAIN-24).
+    const open = await fixture.app.request(`http://localhost/admin/api/agents/${created.id}/mcp/test`, {
+      method: 'POST', headers: auth(),
+      body: JSON.stringify({ id: 'open', url: 'https://mcp.example.com/mcp', transport: 'streamable-http', authMode: 'none', headerNames: [] }),
+    });
+    assert.deepEqual(await open.json(), {
+      ok: false,
+      code: 'unauthorized',
+      message: 'The MCP server rejected the connection. Check the token or headers.',
+    });
+  } finally {
+    fixture.store.close();
+    fixture.settings.close();
+  }
+});
+
 test('a completed older MCP write cannot delete a newer same-incarnation credential', async () => {
   const store = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
   const settings = new SqliteSettingsStore(':memory:');

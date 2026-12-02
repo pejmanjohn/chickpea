@@ -857,7 +857,8 @@ const privateDmAcceptanceMatrix = [
     example: 'AE9',
     evidence: [
       ['admin-scheduled-work-routes.test.ts', 'direct schedules are absent from shared list, detail, and mutation surfaces'],
-      ['admin-page.test.ts', 'Agent Schedules explains that private DM schedules stay in Slack even when no Channel schedules exist'],
+      ['admin-scheduled-work-routes.test.ts', 'the person a DM schedule belongs to sees it under the Agent and can pause and delete it'],
+      ['admin-page.test.ts', 'Agent Schedules explains that a DM schedule shows only to its person, even when no schedules exist'],
     ],
   },
   {

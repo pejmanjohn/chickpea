@@ -620,6 +620,7 @@ import type {
   AgentChannelGrant,
   AgentConnectionBinding,
   AgentReferenceSummary,
+  AgentScheduleReference,
   ApiConnectionConfig,
   ConnectionAccount,
   ConnectionAccountPolicy,
@@ -9065,7 +9066,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           '): ' +
           mcpDebugText(err, { url: validated.url, headers }),
       );
-      return c.json({ ok: false, code: classifyMcpError(err), message: safeMcpFailureText(err) });
+      const sent = input.authMode === 'oauth' ? 'sign_in' : Object.keys(headers).length > 0 ? 'key' : 'none';
+      return c.json({ ok: false, ...await adminMcpFailure(err, validated.url, sent) });
     }
   });
 
@@ -10458,17 +10460,18 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       requireAgentEdit(principal, agent);
       const config = store(c);
       const references = (await config.listAgentScheduleReferences(agent.id))
-        .filter((reference) =>
-          reference.state !== 'archived' && reference.destinationKind !== 'direct_thread');
+        .filter((reference) => reference.state !== 'archived');
       return c.json({
         schedules: (await Promise.all(references.map(async (reference) => {
           const routine = await routines(c).getRoutine(reference.scheduleId);
           if (!routine || routine.deletedAt !== null ||
               routine.workspaceId !== reference.workspaceId ||
               routine.channelId !== reference.channelId) return null;
-          const access = await routineContentAccess(c).resolve(routine);
-          const readable = routineContentReadable(access);
-          const channel = readable
+          const direct = reference.destinationKind === 'direct_thread';
+          if (direct && !ownsDirectSchedule(principal, routine, reference)) return null;
+          const access = direct ? undefined : await routineContentAccess(c).resolve(routine);
+          const readable = access === undefined || routineContentReadable(access);
+          const channel = readable && !direct
             ? await config.getChannel(routine.workspaceId, routine.channelId)
             : undefined;
           const status = agentScheduleStatus(reference.state, routine.state);
@@ -10476,7 +10479,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           return {
             id: routine.id,
             name: readable ? routine.name : null,
-            contentAccess: access,
+            contentAccess: access ?? 'private',
             status,
             version: routine.version,
             cadence: readable
@@ -10487,8 +10490,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
                 }
               : null,
             channelLabel: readable ? channel?.label ?? null : null,
-            workspaceId: readable ? routine.workspaceId : null,
-            channelId: readable ? routine.channelId : null,
+            workspaceId: readable && !direct ? routine.workspaceId : null,
+            channelId: readable && !direct ? routine.channelId : null,
+            directMessage: direct,
             nextRunAt: routineUpcomingRunAt(routine),
             lastFinishedAt: routine.lastFinishedAt,
             actions,
@@ -10515,8 +10519,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const agent = await config.getAgent(c.req.param('id'));
       requireAgentEdit(principal, agent);
       const reference = await config.getAgentScheduleReference(c.req.param('scheduleId'));
-      if (!reference || reference.agentId !== agent.id ||
-          reference.destinationKind === 'direct_thread') {
+      if (!reference || reference.agentId !== agent.id) {
         return c.json({ error: 'not_found' }, 404);
       }
       const state = routines(c);
@@ -10525,8 +10528,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           routine.channelId !== reference.channelId) {
         return c.json({ error: 'not_found' }, 404);
       }
-      const access = await routineContentAccess(c).resolve(routine);
-      if (!routineContentReadable(access)) return c.json({ error: 'forbidden' }, 403);
+      if (reference.destinationKind === 'direct_thread') {
+        if (!ownsDirectSchedule(principal, routine, reference)) return c.json({ error: 'not_found' }, 404);
+      } else if (!routineContentReadable(await routineContentAccess(c).resolve(routine))) {
+        return c.json({ error: 'forbidden' }, 403);
+      }
 
       const action = parsed.output.action;
       const operationKey = `admin:agent:${agent.id}:schedule:${routine.id}:${action}:${idempotencyKey}`;
@@ -13012,7 +13018,7 @@ async function verifyAndStoreMcpOAuthConnection(
     if (!(error instanceof AuthorizationError)) {
       await replaceVerifiedMcpConnection(input.configStore, input.ref, connection, {
         lifecycleStatus: 'failed',
-        statusText: safeMcpFailureText(error),
+        statusText: (await adminMcpFailure(error, connection.url, 'sign_in')).message,
         lastCheckedAt: Date.now(),
       }, input.accountRevision, input.oauthAttemptId).catch(() => undefined);
     }
@@ -14582,6 +14588,40 @@ function agentScheduleStatus(
   if (routineState === 'paused' || authorityState === 'paused') return 'paused';
   if (routineState === 'active') return 'active';
   return 'completed';
+}
+
+/**
+ * Admin's words for a failed MCP check. A 403 says the key or sign-in lacks a
+ * permission, naming the scope the server's challenge named, as Slack and the
+ * management tools do; anything else keeps the classified sentence, and so
+ * does a 403 to a request that carried no key or sign-in to lack one.
+ */
+async function adminMcpFailure(
+  error: unknown,
+  url: string,
+  sent: 'key' | 'sign_in' | 'none',
+): Promise<{ code: string; message: string }> {
+  const { mcpFailureReason, signInCheckReason } = await import('../connections/connection-reason.ts');
+  const reason = mcpFailureReason(error, { host: new URL(url).host });
+  if (reason.code === 'not_permitted' && sent !== 'none') {
+    return { code: reason.code, message: (sent === 'sign_in' ? signInCheckReason(reason) : reason).summary };
+  }
+  return { code: classifyMcpError(error), message: safeMcpFailureText(error) };
+}
+
+/**
+ * A schedule that posts to a person's DM is theirs alone, as the management
+ * tools hold (WorkspaceManagementService.directRoutineIsVisible): Admin shows
+ * and controls it only for that person, an Owner included.
+ */
+function ownsDirectSchedule(
+  principal: Pick<AuthPrincipal, 'membershipId'>,
+  routine: RoutineDefinition,
+  reference: AgentScheduleReference,
+): boolean {
+  return routine.destination.kind === 'direct_thread' && reference.destinationKind === 'direct_thread' &&
+    routine.destination.ownerMembershipId === principal.membershipId &&
+    reference.createdByMembershipId === principal.membershipId;
 }
 
 function agentScheduleActions(
