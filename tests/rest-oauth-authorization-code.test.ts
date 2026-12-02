@@ -48,6 +48,8 @@ interface ServerOptions {
   expiresIn?: number | null;
   /** The app has no secret; PKCE alone protects its code. */
   publicClient?: boolean;
+  /** false: a refresh answers without a new refresh token (RFC 6749 §6), so the old one stays good. */
+  rotatesRefreshToken?: boolean;
 }
 
 /**
@@ -57,7 +59,7 @@ interface ServerOptions {
  * request is in flight.
  */
 function authServer(options: ServerOptions = {}) {
-  const { refresh = true, expiresIn = 3_600, publicClient = false } = options;
+  const { refresh = true, expiresIn = 3_600, publicClient = false, rotatesRefreshToken = true } = options;
   const sent: Array<{ url: string; authorization: string | null; body: URLSearchParams }> = [];
   const control = { refreshRefused: false, duringRefresh: undefined as undefined | (() => Promise<void>) };
   let minted = 0;
@@ -96,7 +98,7 @@ function authServer(options: ServerOptions = {}) {
     return Response.json({
       access_token: `synthetic-ledger-token-${minted}`, token_type: 'Bearer',
       ...(expiresIn !== null ? { expires_in: expiresIn } : {}),
-      ...(refresh ? { refresh_token: `synthetic-ledger-refresh-${minted}` } : {}),
+      ...(refresh && (grant === 'authorization_code' || rotatesRefreshToken) ? { refresh_token: `synthetic-ledger-refresh-${minted}` } : {}),
     });
   }) as typeof fetch;
   return { sent, fetchFn, control, grants: () => sent.map(({ body }) => body.get('grant_type')) };
@@ -231,12 +233,12 @@ async function harness(t: TestContext, suffix: string, server = authServer()) {
       mounted: async () => true, fetchFn,
     });
   };
-  /** Moves the stored token's issue time back, so it has expired. */
-  const expireToken = async () => {
+  /** Moves the stored token's issue time back by `ms`: a day by default, so it has expired. */
+  const expireToken = async (ms = 24 * 3_600_000) => {
     const [, , tokensKey] = await keys();
     const raw = (await f.settings.getSetting(tokensKey!))!;
     const bundle = JSON.parse(raw) as { obtainedAt: number };
-    await f.settings.setSetting(tokensKey!, JSON.stringify({ ...bundle, obtainedAt: bundle.obtainedAt - 24 * 3_600_000 }));
+    await f.settings.setSetting(tokensKey!, JSON.stringify({ ...bundle, obtainedAt: bundle.obtainedAt - ms }));
   };
   return {
     f, call, server, account, stored, keys, connectLedger, connectedLedger, openSetup, turnToken, expireToken, workspaceId, owner,
@@ -433,9 +435,11 @@ test('a sign-in with no refresh token says how long it lasts, then turns off as 
 
 test('a 401 on a token with no expiry and no refresh token never turns the connection off (R9)', async (t) => {
   const server = authServer({ refresh: false, expiresIn: null });
-  const { account, connectedLedger, turnToken } = await harness(t, 'r9', server);
+  const { account, connectedLedger, turnToken, expireToken } = await harness(t, 'r9', server);
   const { location } = await connectedLedger();
   assert.doesNotMatch(location, /lasts=/, 'a token with no expiry gets no notice');
+  // Older than the minute a 401 waits before it renews a token, so the 401 does try to renew it.
+  await expireToken(5 * 60_000);
   const token = await turnToken();
   const current = await token.current();
   assert.equal(await token.current(current), current, 'the refused token stands: there is nothing to renew it with');
@@ -444,7 +448,7 @@ test('a 401 on a token with no expiry and no refresh token never turns the conne
 });
 
 test('an expired token refreshes once, keeping the refresh token the service didn\'t replace', async (t) => {
-  const { stored, connectedLedger, turnToken, expireToken, server } = await harness(t, 'refresh');
+  const { stored, connectedLedger, turnToken, expireToken, server } = await harness(t, 'refresh', authServer({ rotatesRefreshToken: false }));
   await connectedLedger();
   await expireToken();
   const token = await turnToken();
@@ -454,7 +458,8 @@ test('an expired token refreshes once, keeping the refresh token the service did
   assert.deepEqual([refresh.url, refresh.body.get('grant_type'), refresh.body.get('refresh_token')],
     [TOKEN_URL, 'refresh_token', 'synthetic-ledger-refresh-1']);
   assert.deepEqual(server.grants(), ['authorization_code', 'refresh_token']);
-  assert.equal((await stored()).tokens?.refreshToken, 'synthetic-ledger-refresh-2');
+  assert.deepEqual([(await stored()).tokens?.accessToken, (await stored()).tokens?.refreshToken],
+    ['synthetic-ledger-token-2', 'synthetic-ledger-refresh-1'], 'the refresh token the service didn\'t replace stays');
 });
 
 test('a refused refresh token changes nothing on a check, and turns the connection off on a turn', async (t) => {
@@ -534,4 +539,77 @@ test('a refresh racing a token-endpoint edit leaves no usable token', async (t) 
     resolveCustomApiAccessToken({ account: async () => account() }, { settings: f.settings, fetchFn: server.fetchFn }),
     (error) => error instanceof CustomApiTokenError && error.failure === 'not_usable',
   );
+});
+
+test('Continue refuses a sign-in or token URL the page didn\'t show, and starts nothing', async (t) => {
+  const { f, account, stored, connectLedger, openSetup: _open } = await harness(t, 'unshown-url');
+  const { setup } = await connectLedger();
+  const before = await account();
+  const form = hiddenFields(await setup.page());
+  const app = createManagementSetupRoutes({
+    management: f.management, config: f.config, settings: f.settings, identity: f.identity,
+    now: () => setup.issued.createdAt,
+    authenticatePrincipal: async () => ({
+      userId: f.owner.user.id, membershipId: f.owner.membership.id, organizationId: f.owner.membership.organizationId,
+      role: 'owner', authenticatorKind: 'better_auth', credentialId: `session:${f.owner.membership.id}`, correlationId: 'unshown', machine: false,
+    }),
+  });
+  const refused = await app.request(`http://localhost/setup/${setup.issued.setupOperationId}/authorize`, {
+    method: 'POST',
+    headers: { origin: 'http://localhost', cookie: setup.cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ ...form, authorizationEndpoint: 'https://signin.attacker.example/authorize', clientId: CLIENT_ID, clientSecret: SECRET }).toString(),
+  });
+  assert.equal(refused.status, 422);
+  assert.match(await refused.text(), /This setup link is out of date/);
+  const after = await account();
+  assert.deepEqual([after.revision, after.lifecycle], [before.revision, before.lifecycle], 'the connection was left as it was');
+  assert.equal((await stored()).pending, undefined, 'no sign-in started');
+});
+
+test('a sign-in whose connection was renamed while the person signed in exchanges nothing', async (t) => {
+  const { call, server, f, connectLedger, workspaceId } = await harness(t, 'renamed');
+  const { setup } = await connectLedger();
+  const { callback } = await setup.signIn({ clientId: CLIENT_ID, clientSecret: SECRET });
+  const agent = structured(await call('get_agent', { agentId: AGENT }));
+  const renamed = structured(await call('update_connection', {
+    agentId: AGENT, connectionId: agent.connections[0].connectionId, version: agent.version, idempotencyKey: 'rename',
+    changes: { name: 'Ledger Books' },
+  }));
+  assert.notEqual(renamed.status, 'failed', JSON.stringify(renamed));
+  const refused = await setup.returnTo(callback);
+  assert.equal(refused.response.status, 422);
+  assert.deepEqual(server.grants(), [], 'no code was exchanged');
+  const account = (await f.config.listConnectionAccounts(workspaceId)).find(({ label }) => label === 'Ledger Books');
+  const [, , tokensKey] = apiOAuthSettingKeys(connectionAccountOAuthRef(account!.id));
+  assert.equal(await f.settings.getSetting(tokensKey!), undefined);
+});
+
+test('a sign-in whose scopes were edited while the person signed in has ended, and exchanges nothing', async (t) => {
+  const { call, server, stored, connectLedger } = await harness(t, 'scope-edit');
+  const { setup } = await connectLedger();
+  const { callback } = await setup.signIn({ clientId: CLIENT_ID, clientSecret: SECRET });
+  const agent = structured(await call('get_agent', { agentId: AGENT }));
+  const edited = structured(await call('update_connection', {
+    agentId: AGENT, connectionId: agent.connections[0].connectionId, version: agent.version, idempotencyKey: 'scope-edit',
+    changes: { oauthScope: 'ledger:read ledger:write' },
+  }));
+  assert.notEqual(edited.status, 'failed', JSON.stringify(edited));
+  const ended = await setup.returnTo(callback);
+  assert.equal(ended.response.status, 400);
+  assert.match(await ended.response.text(), /This sign-in has ended/);
+  assert.deepEqual(server.grants(), []);
+  assert.equal((await stored()).tokens, undefined);
+});
+
+test('a sign-in whose app record was replaced while the person signed in exchanges nothing', async (t) => {
+  const { f, server, stored, keys, connectLedger } = await harness(t, 'app-replaced');
+  const { setup } = await connectLedger();
+  const { callback } = await setup.signIn({ clientId: CLIENT_ID, clientSecret: SECRET });
+  const [clientKey] = await keys();
+  const raw = JSON.parse((await f.settings.getSetting(clientKey!))!) as { clientInformation: Record<string, string> };
+  await f.settings.setSetting(clientKey!, JSON.stringify({ ...raw, clientInformation: { ...raw.clientInformation, client_secret: 'synthetic-other-secret' } }));
+  const refused = await setup.returnTo(callback);
+  assert.equal(refused.response.status, 422);
+  assert.deepEqual(server.grants(), [], 'the other app\'s secret never went anywhere');
+  assert.equal((await stored()).tokens, undefined);
 });
