@@ -1522,3 +1522,26 @@ test("a campaign stays claimed until Meta has answered another edit of it, so a 
   assert.deepEqual(meta.sent(WRITE_TOOL), [STAGE, rename]);
   assert.deepEqual(meta.sent(ACTIVATE_TOOL), []);
 });
+
+test("an unreadable answer to another edit releases the campaign but leaves its staged budget unpublishable", async () => {
+  const meta = new FakeMeta();
+  const rename = { ...ARGUMENTS, fields: JSON.stringify({ name: 'Synthetic rename' }) };
+  await withBudgetConnection(meta, async (call) => {
+    await call(WRITE_TOOL, STAGE);
+    meta.recordReplies = false;
+    // An answer over the 512 kB bound can't be read through.
+    meta.answers.set(WRITE_TOOL, () => new Response('x'.repeat(600_000), { headers: { 'content-type': 'text/event-stream' } }));
+    await assert.rejects(call(WRITE_TOOL, rename), refusal(
+      "Meta's answer to this change could not be read, so it may have been made. Read the campaign before any other write.",
+    ));
+    const before = meta.log.length;
+    await assert.rejects(call(ACTIVATE_TOOL, PUBLISH), refusal(UNSTAGED));
+    assert.equal(meta.log.length, before);
+    meta.answers.delete(WRITE_TOOL);
+    meta.recordReplies = true;
+    // The campaign is no longer claimed: the next edit goes through.
+    await call(WRITE_TOOL, rename);
+  });
+  assert.deepEqual(meta.sent(WRITE_TOOL), [STAGE, rename, rename]);
+  assert.deepEqual(meta.sent(ACTIVATE_TOOL), []);
+});

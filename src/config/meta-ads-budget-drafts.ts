@@ -295,6 +295,10 @@ export class MetaAdsBudgetEditCall {
           maxBytes: MAX_ANSWER_BYTES, onOversize: () => new Error('oversize'), signal: deadline, onAbort: () => new Error('deadline'),
         }));
       } catch {
+        this.log('unreadable');
+        // Meta may still be writing this edit into the draft, so a budget staged earlier must be staged again.
+        const binding = this.bindings.get(this.target.campaignId);
+        if (binding) this.bindings.set(this.target.campaignId, { ...binding, dailyBudget: undefined });
         throw new MetaAdsWriteRefusal(`Meta's answer to this change could not be read, so it may have been made. ` +
           `Read the ${this.target.entity} before any other write.`);
       }
