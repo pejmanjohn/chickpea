@@ -62,17 +62,30 @@ export function serverUrlSecrets(serverUrl: string, publicUrl: string): string[]
 }
 
 /**
- * A word, an acronym, a version or a short number, as the pieces of a name
- * people read are: sheets, Sheets, addRow, API, oauth2, v2, 2025. A random
- * run fails it: it mixes digits into letters, changes case every character or
- * two, or runs long.
+ * A word, a short acronym, a version or a short number, as the pieces of a
+ * name people read are: sheets, Sheets, addRow, API, oauth2, v2. A random run
+ * fails it: it mixes digits into letters, changes case every character or
+ * two, runs long, or is a long number.
  */
-const PLAIN_PIECE = /^(?:[A-Za-z]?[a-z]+(?:[A-Z][a-z]{2,})*\d{0,2}|[A-Z]+\d{0,2}|v?\d{1,4})$/;
+const PLAIN_PIECE = /^(?:[A-Za-z]?[a-z]+(?:[A-Z][a-z]{2,})*\d{0,2}|[A-Z]{1,5}\d{0,2}|v?\d{1,3})$/;
 const MAX_PLAIN_PIECE = 24;
+const MAX_PLAIN_PIECES = 3;
+const MAX_PLAIN_NAME = 64;
+/** A date such as MCP's protocol versions, 2025-06-18. */
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** Whether a part reads as a name and not a key: plain pieces joined by punctuation, such as google_sheets, slack_v2 or 2025-06-18. */
+/**
+ * Whether a part reads as a name and not a key: one to three plain pieces
+ * joined by `-`, `_`, `.` or `~`, such as google_sheets, slack_v2 or
+ * us-east-1, or a date. Any other character, a long passphrase of words, or a
+ * long part may be a key.
+ */
 function plainName(part: string): boolean {
-  return part.split(/[^A-Za-z0-9]+/).every((piece) => piece === '' || (piece.length <= MAX_PLAIN_PIECE && PLAIN_PIECE.test(piece)));
+  if (DATE.test(part)) return true;
+  if (part.length > MAX_PLAIN_NAME || /[^A-Za-z0-9._~-]/.test(part)) return false;
+  const pieces = part.split(/[-_.~]+/).filter(Boolean);
+  return pieces.length > 0 && pieces.length <= MAX_PLAIN_PIECES &&
+    pieces.every((piece) => piece.length <= MAX_PLAIN_PIECE && PLAIN_PIECE.test(piece));
 }
 
 /**

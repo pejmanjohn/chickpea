@@ -674,6 +674,10 @@ test('a part of the URL is cleaned alone unless it reads as a plain name', async
   for (const secret of ['bb_live_abcdefghij', 'ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ']) {
     assert.equal(await echo(`https://mcp.example.com/s/${secret}/mcp`, `bad ${secret}`), 'bad [credential redacted]', secret);
   }
+  // A long run of capitals, dash-separated number groups, a passphrase of words and other punctuation may be a key (automated review).
+  for (const secret of ['ABCDEFGHIJKLMNOPQRSTUVWX', '4821-9930-1175-6604', 'correct-horse-battery-staple', 'abc+def=ghijk']) {
+    assert.equal(await echo(`https://mcp.example.com/s/${encodeURIComponent(secret)}/mcp`, `bad ${secret}`), 'bad [credential redacted]', secret);
+  }
   // A parameter named for a key in one word: its value is cleaned whatever it looks like.
   for (const name of ['authtoken', 'secretkey', 'apitoken', 'passkey']) {
     assert.equal(await echo(`https://mcp.example.com/mcp?${name}=plainwordsonly`, 'bad plainwordsonly'), 'bad [credential redacted]', name);
