@@ -34,7 +34,7 @@ Name only real places: the setup link, the Agent's Connections tab in Chickpea A
 
 For a custom connection, call `test_connection` with `agentId` and the `connectionId`: an API sends its stored read; an MCP server lists its tools. If `works` is false, its `reason` says why: go back to step 4. A catalog service with a provider sign-in is proven by its `ready` status.
 
-For an MCP server, `get_agent` lists the tools the Agent may use (`allowedTools`), ones blocked now (`blockedTools`), and the rest it offers (`availableTools`), for Meta Ads in `reviewedTools`. Keep only what the job needs: tell the person which, then send the new `allowedTools` in `update_connection` `changes`. Ask before `addTools` adds one. On Meta Ads it adds read tools for its ad accounts, and `refreshTools` can remove tools: say so first.
+`get_agent` lists tools the Agent may use (`allowedTools`), ones blocked now (`blockedTools`) and the rest it can add (`availableTools`), Meta Ads' in `reviewedTools`. Keep only what the job needs: tell the person which, then send the new `allowedTools` in `update_connection` `changes`. Ask before `addTools` adds one. It adds only reads to a service Chickpea signs in to, or Meta Ads for its ad accounts, where `refreshTools` can remove tools: say so first.
 
 A practice run calls only the tools marked as reads. The server's own hints mark them (`readTools`; `serverReadTools` only by the server), and a person's mark wins. Leave them unless the person says a tool does more than read, or a read the job needs is unmarked; then ask which tools only look things up and change nothing, never deciding from a tool's name, and send their answer as `readTools` or `writeTools` in `update_connection` `changes`.
 

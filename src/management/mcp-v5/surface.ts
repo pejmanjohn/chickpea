@@ -156,6 +156,16 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'no_op',
   'messageTs',
   'threadTs',
+  // P4: a schedule's preview, its verdicts, and what it would post. `why`, `post`, `step` and `ran` aren't listed: the
+  // frozen surface uses them.
+  'preview_schedule',
+  'would_post',
+  'would_reply_in_thread',
+  'would_post_nothing',
+  'replyTo',
+  'changeKey',
+  'toolsUsed',
+  'gaps',
   // U8-2: a custom API's OAuth sign-in by client credentials, and why one was turned off.
   'oauthGrant',
   'oauthIssuer',

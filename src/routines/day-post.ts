@@ -77,8 +77,8 @@ type ReportDay = ReturnType<typeof routineReportDay>;
  * sees, so delivery can settle that attempt without another read.
  */
 export async function prepareRoutineDayPost(input: {
-  env: PlatformEnv;
-  store: RoutineStore;
+  env: PlatformEnv | undefined;
+  store: Pick<RoutineStore, 'listReportDateDeliveries'>;
   run: RoutineRun;
   routine: RoutineDefinition;
   access: RoutineRuntimeAccess;
@@ -207,10 +207,11 @@ async function placeRoutinePost(
  * The report date's results `run` would reply under, in run order: any of
  * the day's for a run now, else those of its own slot, so a schedule that
  * runs several times a day posts each slot at the top level. None for a
- * saved thread or a DM, which take every post.
+ * saved thread or a DM, which take every post. A preview reads them too
+ * (management/mcp-v5/schedule-preview.ts).
  */
-async function dayResults(
-  store: RoutineStore,
+export async function dayResults(
+  store: Pick<RoutineStore, 'listReportDateDeliveries'>,
   run: Pick<RoutineRun, 'id' | 'triggerSource' | 'scheduledFor'>,
   routine: RoutineDefinition,
   day: ReportDay,

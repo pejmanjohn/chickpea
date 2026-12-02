@@ -96,6 +96,8 @@ export interface MetaAdsWriteSchemaContract {
   referenceFields: readonly string[];
   nestedPayloadFields: readonly string[];
   blockedRuntimeFields: readonly string[];
+  /** Optional selectors a call may send only in the shape the runtime checks; discovery admits them like a blocked field. */
+  publishSelectorFields?: readonly string[];
   entityType: boolean;
 }
 
@@ -125,7 +127,7 @@ const META_ADS_WRITE_SCHEMA_CONTRACTS = {
   },
   ads_activate_entity: {
     accountScoped: true, ownershipFields: ['entity_id'], referenceFields: [], nestedPayloadFields: [],
-    blockedRuntimeFields: ['object_ids'], entityType: true,
+    blockedRuntimeFields: [], publishSelectorFields: ['object_ids'], entityType: true,
   },
   ads_create_creative: {
     accountScoped: true, ownershipFields: [],
@@ -177,6 +179,9 @@ const META_ADS_WRITE_SCHEMA_CONTRACTS = {
  * Tools reviewed before Meta's November change keep the names their schemas
  * listed then, minus the entity filters and alternate routes Chickpea never
  * sends (`object_ids`, `entity_ids`, and each write's `blockedRuntimeFields`).
+ * Activation's `object_ids` is its publish selector instead: a call may send
+ * it only as its own campaign, and only to publish a budget change staged in
+ * the same conversation.
  * Custom audiences and custom conversions, reviewed in November, keep their
  * live names minus `dataset_id` and Meta's November correlation fields
  * (`advertiser_job`, `after_answer_offer_report`, `scheduled_task_run`), which
@@ -270,7 +275,7 @@ const META_ADS_SENDABLE_ARGUMENTS = {
   ],
   ads_activate_entity: [
     'ad_account_id', 'advertiser_request', 'client_conversation_id', 'entity_id', 'entity_type',
-    'ignore_validation_errors',
+    'ignore_validation_errors', 'object_ids',
   ],
   ads_create_creative: [
     'ad_account_id', 'advantage_plus_creative', 'advantage_plus_creative_features', 'advertiser_request',
@@ -657,7 +662,37 @@ export function metaAdsWriteOwnershipTargets(name: string, argumentsValue: unkno
     const fields = assertNoMetaAdsRoutingOverride(args.fields);
     if (name === 'ads_update_entity' && fields) assertMetaAdsEntityUpdateFields(fields);
   }
+  if (name === 'ads_activate_entity') assertMetaAdsActivationArguments(args);
   return targets;
+}
+
+/** Activation arguments Chickpea never sends, each with the reason its refusal gives. */
+export const META_ADS_NEVER_SENT_ACTIVATION_FIELDS = {
+  publish_as_active: 'publishing a staged change must not turn a campaign on.',
+  allow_partial_publish: 'publishing a staged change must publish only the one campaign.',
+} as const;
+
+/**
+ * An activation publishes a staged change only for the one campaign it names,
+ * and only a validated one. The fields that could turn a campaign on or
+ * publish part of a subtree are refused by name, whatever the key check says.
+ */
+export function assertMetaAdsActivationArguments(argumentsValue: unknown): void {
+  if (!argumentsValue || typeof argumentsValue !== 'object' || Array.isArray(argumentsValue)) return;
+  const args = argumentsValue as Record<string, unknown>;
+  for (const [field, reason] of Object.entries(META_ADS_NEVER_SENT_ACTIVATION_FIELDS)) {
+    if (Object.hasOwn(args, field)) throw new MetaAdsAccessPolicyError(`Chickpea never sends ${field}: ${reason}`);
+  }
+  if (!Object.hasOwn(args, 'object_ids')) return;
+  const ids = args.object_ids;
+  if (!Array.isArray(ids) || ids.length !== 1 || ids[0] !== args.entity_id || args.entity_type !== 'campaign') {
+    throw new MetaAdsAccessPolicyError(
+      "Meta Ads publication here covers one campaign: object_ids must hold only this campaign's ID. Nothing was published.",
+    );
+  }
+  if (args.ignore_validation_errors !== undefined && args.ignore_validation_errors !== false) {
+    throw new MetaAdsAccessPolicyError('Chickpea publishes only a validated change. Nothing was published.');
+  }
 }
 
 export function metaAdsApprovedAccountIds(

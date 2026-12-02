@@ -13,7 +13,8 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, type
 import { init, instrument, type DeliveredMessage } from '@flue/runtime';
 import { start } from '@flue/runtime/node';
 
-import { ChickpeaRoutineExecution, ROUTINE_RESULT_DATA_NAME, ROUTINE_UNREAD_SOURCE_INSTRUCTION } from '../src/agents/routine-execution.ts';
+import { ChickpeaRoutineExecution, ROUTINE_RESULT_DATA_NAME } from '../src/agents/routine-execution.ts';
+import { ROUTINE_UNREAD_SOURCE_INSTRUCTION } from '../src/agents/routine-result.ts';
 import { compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import {
   SCHEDULED_NAMED_PEOPLE_INSTRUCTION,

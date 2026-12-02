@@ -1,8 +1,12 @@
 /**
  * Tools kept per MCP server; every write path shares this bound. Discovery
  * drops whatever a server lists past it, so it must cover documented vendor
- * servers. With the shared-prefix tools it must also stay under a provider's
- * per-request tool limit (OpenAI accepts at most 128 functions).
+ * servers. It does not come from a provider's function limit: on 2026-12-02,
+ * Anthropic Messages, OpenAI Responses (top-level and in `additional_tools`)
+ * and three models through OpenRouter each accepted 512 functions in one
+ * request, the most the probe sent. Native Gemini, the ChatGPT plan and
+ * Workers AI were not probed; Gemini's API is reported to refuse more than
+ * 512 function declarations (google-gemini/gemini-cli#19083).
  */
 export const MAX_MCP_TOOLS = 64;
 

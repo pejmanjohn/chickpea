@@ -26,6 +26,7 @@ import * as guide from './guide.ts';
 import * as reads from './reads.ts';
 import type { FiveZeroDeps } from './reads.ts';
 import * as runHistory from './run-history-schemas.ts';
+import * as schedulePreview from './schedule-preview-schemas.ts';
 import { listScheduleRuns } from './schedule-runs.ts';
 import * as scheduleRuns from './schedule-runs-schemas.ts';
 import * as schemas from './schemas.ts';
@@ -315,6 +316,16 @@ export const FIVE_ZERO_TOOLS = {
     output: schemas.listPracticeRunsOutput,
     run: async (deps, args) => (await import('./test-runs.ts')).listPracticeRuns(deps, args),
   }),
+  preview_schedule: tool({
+    title: 'Preview a schedule',
+    description: 'Run one saved schedule now, as a run started now would (its task, place, time zone and posting rule), but post nothing, change nothing and make only read requests. Returns the post it would make or why not, its report date and change key, the tools it used, and gaps in what it could read. Only the person it runs as can preview it. Charged like a practice run.',
+    input: schedulePreview.previewScheduleInput,
+    output: schedulePreview.previewScheduleOutput,
+    // As practice_agent's: a GET can act on some services, and a read mark binds to a tool's name.
+    write: writeHints({ destructive: true, openWorld: true }),
+    frozen: 'absent',
+    run: async (deps, args) => (await import('./schedule-preview.ts')).previewSchedule(deps, args),
+  }),
   show_test_report: tool({
     title: 'Show a test report',
     description: 'Show the person one card for a test drive: each question with your verdict, opening to the Agent\'s answer. Call it after round 1 and after each change you test, each time with every question so far, before for earlier verdicts, round, changes with a why, and final on the last call. Reply after it in a line. Verdicts, notes and changes are not stored. Reads only; changes nothing.',
@@ -495,7 +506,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   update_connection: tool({
     title: 'Update a connection',
-    description: 'Change a custom connection\'s settings, tools (addTools, refreshTools) or read marks; a catalog service\'s read marks; Meta Ads\' read tools by addTools, whose refreshTools can remove tools its review rejects. Send get_agent\'s version; it saves at once. New hosts, paths, URL, auth or scope delete the saved key or sign-in and link to enter it again; a new header, prefix or transport keeps it, checked first. Tell the person.',
+    description: 'Change a custom connection\'s settings, tools (addTools, refreshTools) or read marks; a catalog service\'s read marks or availableTools (addTools); Meta Ads\' read tools (addTools), whose refreshTools can remove tools its review rejects. Send get_agent\'s version; it saves at once. New hosts, paths, URL, auth or scope delete the key or sign-in and link to enter it again; a new header, prefix or transport keeps it, checked first. Tell the person.',
     input: schemas.updateConnectionInput,
     output: schemas.changeResultOutput,
     // A new MCP server URL is asked for its tools.
@@ -697,7 +708,9 @@ const FROZEN_OMITS: Readonly<Record<string, readonly string[]>> = {
 function frozenAgent(agent: AgentOutput): Structured {
   return {
     ...agent,
-    connections: agent.connections.map(({ custom, tools, connectionHealth: _health, reviewedTools: _reviewed, ...connection }) => {
+    connections: agent.connections.map(({
+      custom, tools, availableTools: _managed, connectionHealth: _health, reviewedTools: _reviewed, ...connection
+    }) => {
       const kept = { ...connection } as Structured;
       if (custom) {
         const {

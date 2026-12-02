@@ -34,7 +34,7 @@ function providerFetch(
   };
 }
 
-async function captureProviderOwnershipError(action: () => Promise<void>): Promise<Error> {
+async function captureProviderOwnershipError(action: () => Promise<unknown>): Promise<Error> {
   try {
     await action();
   } catch (error) {
@@ -46,7 +46,7 @@ async function captureProviderOwnershipError(action: () => Promise<void>): Promi
 }
 
 async function capturePolicyError(
-  action: () => Promise<void>,
+  action: () => Promise<unknown>,
   expectedMessage: RegExp,
 ): Promise<MetaAdsAccessPolicyError> {
   try {
@@ -91,9 +91,11 @@ test('Meta Ads write ownership accepts exact provider ownership for every entity
   ];
 
   for (const entry of cases) {
+    const activation = entry.name === 'ads_activate_entity';
     const provider = providerFetch(() => Response.json({
       id: entry.target,
       account_id: '123',
+      ...(activation ? { configured_status: 'PAUSED' } : {}),
     }, { headers: { 'content-type': 'application/json' } }));
     await assertMetaAdsWriteAccountOwnership({
       name: entry.name,
@@ -111,7 +113,8 @@ test('Meta Ads write ownership accepts exact provider ownership for every entity
     const url = new URL(request.url);
     assert.equal(url.origin, META_ADS_OWNERSHIP_ORIGIN);
     assert.equal(url.pathname, `/v26.0/${entry.target}`);
-    assert.equal(url.searchParams.get('fields'), 'id,account_id');
+    // An activation reads the status it must not find ACTIVE.
+    assert.equal(url.searchParams.get('fields'), activation ? 'id,account_id,configured_status' : 'id,account_id');
   }
 });
 
@@ -391,4 +394,186 @@ test('aborts, provider failures, oversized bodies, and redirects expose one boun
     assert.doesNotMatch(error.message, new RegExp(secret));
     assert.equal(provider.requests.length, 1);
   }
+});
+
+const CAMPAIGN = '5101';
+const UNSTAGED_PUBLISH =
+  'Chickpea publishes only a budget change this Agent staged in this conversation. Stage the approved change first. Nothing was published.';
+
+/** Graph as the budget guard reads it: the campaign, and its ad account's currency. */
+function graph(campaign: Record<string, unknown>, account: Record<string, unknown> = { id: 'act_123', currency: 'USD' }) {
+  return providerFetch((request) => {
+    const path = new URL(request.url).pathname;
+    if (path === '/v26.0/act_123') return Response.json(account);
+    assert.equal(path, `/v26.0/${CAMPAIGN}`);
+    return Response.json({ id: CAMPAIGN, account_id: '123', objective: 'OUTCOME_SALES', ...campaign });
+  });
+}
+
+const graphReads = (provider: FetchCapture) => provider.requests.map((request) => {
+  const url = new URL(request.url);
+  return `${url.pathname.replace('/v26.0/', '')} ${url.searchParams.get('fields')}`;
+});
+
+function budgetUpdate(fields: unknown, extra: Record<string, unknown> = {}) {
+  return {
+    name: 'ads_update_entity',
+    argumentsValue: { ad_account_id: 'act_123', entity_id: CAMPAIGN, entity_type: 'campaign', fields, ...extra },
+    approvedAccountIds: ['act_123'],
+    authorization: AUTHORIZATION,
+  };
+}
+
+test('an active USD campaign daily budget is planned as a staged edit after reading its budget and currency', async () => {
+  for (const fields of [
+    { daily_budget: 1900 },
+    { daily_budget: '1900' },
+    JSON.stringify({ daily_budget: 1900 }),
+  ]) {
+    const provider = graph({ configured_status: 'ACTIVE', daily_budget: '2000' });
+    const plan = await assertMetaAdsWriteAccountOwnership({
+      ...budgetUpdate(fields), fetch: provider.fetch, budgetDrafts: true,
+    });
+    assert.deepEqual(plan, {
+      kind: 'stage-daily-budget',
+      edit: { accountId: '123', campaignId: CAMPAIGN, dailyBudget: 1900 },
+      liveDailyBudget: 2000,
+    }, JSON.stringify(fields));
+    assert.deepEqual(graphReads(provider), [
+      `${CAMPAIGN} id,account_id,configured_status,daily_budget,objective`,
+      'act_123 id,currency',
+    ]);
+  }
+});
+
+test('a paused campaign daily budget is still sent directly', async () => {
+  const provider = graph({ configured_status: 'PAUSED', daily_budget: '2000' });
+  const plan = await assertMetaAdsWriteAccountOwnership({
+    ...budgetUpdate({ daily_budget: 1900 }), fetch: provider.fetch, budgetDrafts: true,
+  });
+  assert.deepEqual(plan, { kind: 'send' });
+  assert.deepEqual(graphReads(provider), [`${CAMPAIGN} id,account_id,configured_status,daily_budget,objective`]);
+});
+
+test('every active budget change outside a USD campaign daily budget keeps its refusal', async () => {
+  const cases: Array<{ label: string; request: ReturnType<typeof budgetUpdate>; campaign?: Record<string, unknown>;
+    account?: Record<string, unknown>; message: string | RegExp; reads: number }> = [
+    { label: 'an ad set', request: { ...budgetUpdate({ daily_budget: 1900 }, { entity_type: 'ad_set' }) },
+      message: ACTIVE_BUDGET_ERROR.replaceAll('campaign', 'ad set'), reads: 1 },
+    { label: 'an ad', request: budgetUpdate({ daily_budget: 1900 }, { entity_type: 'ad' }),
+      message: ACTIVE_BUDGET_ERROR.replaceAll('campaign', 'ad'), reads: 1 },
+    { label: 'a lifetime budget', request: budgetUpdate({ lifetime_budget: 1900 }), message: ACTIVE_BUDGET_ERROR, reads: 1 },
+    { label: 'mixed fields', request: budgetUpdate({ daily_budget: 1900, name: 'Spring' }), message: ACTIVE_BUDGET_ERROR, reads: 1 },
+    { label: 'a fractional budget', request: budgetUpdate({ daily_budget: 19.5 }), message: ACTIVE_BUDGET_ERROR, reads: 1 },
+    { label: 'a zero budget', request: budgetUpdate({ daily_budget: 0 }), message: ACTIVE_BUDGET_ERROR, reads: 1 },
+    { label: 'a padded budget', request: budgetUpdate({ daily_budget: '01900' }), message: ACTIVE_BUDGET_ERROR, reads: 1 },
+    { label: 'a campaign without its own daily budget', request: budgetUpdate({ daily_budget: 1900 }),
+      campaign: { configured_status: 'ACTIVE' }, message: ACTIVE_BUDGET_ERROR, reads: 1 },
+    { label: 'a non-USD account', request: budgetUpdate({ daily_budget: 1900 }),
+      account: { id: 'act_123', currency: 'EUR' },
+      message: "Chickpea changes an active campaign's daily budget only in USD ad accounts. Use Ads Manager to change this campaign's budget. No ad changes were sent.",
+      reads: 2 },
+    { label: 'an account read for another account', request: budgetUpdate({ daily_budget: 1900 }),
+      account: { id: 'act_999', currency: 'USD' }, message: SAFE_ERROR, reads: 2 },
+    { label: 'the current budget', request: budgetUpdate({ daily_budget: '2000' }),
+      message: "This campaign's daily budget is already $20.00. No ad changes were sent.", reads: 2 },
+  ];
+  for (const entry of cases) {
+    const provider = graph(entry.campaign ?? { configured_status: 'ACTIVE', daily_budget: '2000' }, entry.account);
+    await assert.rejects(assertMetaAdsWriteAccountOwnership({ ...entry.request, fetch: provider.fetch, budgetDrafts: true }),
+      (error: unknown) => error instanceof Error && error.message === entry.message, entry.label);
+    assert.equal(provider.requests.length, entry.reads, entry.label);
+  }
+  // A status bundled with the budget is refused before Graph.
+  const provider = graph({ configured_status: 'ACTIVE', daily_budget: '2000' });
+  await capturePolicyError(() => assertMetaAdsWriteAccountOwnership({
+    ...budgetUpdate({ daily_budget: 1900, status: 'PAUSED' }), fetch: provider.fetch, budgetDrafts: true,
+  }), /status-only update/);
+  assert.equal(provider.requests.length, 0);
+});
+
+test('without the conversation binding, an active campaign daily budget is refused and object_ids never published', async () => {
+  const update = graph({ configured_status: 'ACTIVE', daily_budget: '2000' });
+  await assert.rejects(assertMetaAdsWriteAccountOwnership({ ...budgetUpdate({ daily_budget: 1900 }), fetch: update.fetch }),
+    (error: unknown) => error instanceof Error && error.message === ACTIVE_BUDGET_ERROR);
+  assert.deepEqual(graphReads(update), [`${CAMPAIGN} id,account_id,configured_status`]);
+
+  const publish = graph({ configured_status: 'ACTIVE', daily_budget: '2000' });
+  await assert.rejects(assertMetaAdsWriteAccountOwnership({
+    name: 'ads_activate_entity',
+    argumentsValue: { ad_account_id: 'act_123', entity_id: CAMPAIGN, entity_type: 'campaign', object_ids: [CAMPAIGN] },
+    approvedAccountIds: ['act_123'], authorization: AUTHORIZATION, fetch: publish.fetch,
+  }), (error: unknown) => error instanceof Error && error.message === UNSTAGED_PUBLISH);
+  assert.equal(publish.requests.length, 0);
+});
+
+function activation(extra: Record<string, unknown> = {}) {
+  return {
+    name: 'ads_activate_entity',
+    argumentsValue: { ad_account_id: 'act_123', entity_id: CAMPAIGN, entity_type: 'campaign', ...extra },
+    approvedAccountIds: ['act_123'],
+    authorization: AUTHORIZATION,
+  };
+}
+
+test('a publish is planned only for an active campaign whose daily budget Graph reads', async () => {
+  const provider = graph({ configured_status: 'ACTIVE', daily_budget: '2000' });
+  assert.deepEqual(await assertMetaAdsWriteAccountOwnership({
+    ...activation({ object_ids: [CAMPAIGN] }), fetch: provider.fetch, budgetDrafts: true,
+  }), { kind: 'publish-daily-budget', accountId: '123', campaignId: CAMPAIGN, liveDailyBudget: 2000 });
+  assert.deepEqual(graphReads(provider), [`${CAMPAIGN} id,account_id,configured_status,daily_budget,objective`]);
+
+  for (const [campaign, message] of [
+    [{ configured_status: 'PAUSED', daily_budget: '2000' },
+      "Chickpea publishes a staged budget change only for an active campaign, so publishing can't turn a paused campaign on. Nothing was published."],
+    [{ daily_budget: '2000' },
+      "Chickpea publishes a staged budget change only for an active campaign, so publishing can't turn a paused campaign on. Nothing was published."],
+    [{ configured_status: 'ACTIVE' }, "Meta Ads could not read this campaign's daily budget. Nothing was published."],
+  ] as const) {
+    const refused = graph(campaign);
+    await assert.rejects(assertMetaAdsWriteAccountOwnership({
+      ...activation({ object_ids: [CAMPAIGN] }), fetch: refused.fetch, budgetDrafts: true,
+    }), (error: unknown) => error instanceof Error && error.message === message, JSON.stringify(campaign));
+    assert.equal(refused.requests.length, 1);
+  }
+});
+
+test('a plain activation still activates a paused entity and refuses an active or unreadable one', async () => {
+  for (const status of ['PAUSED', 'ARCHIVED']) {
+    const provider = graph({ configured_status: status });
+    assert.deepEqual(await assertMetaAdsWriteAccountOwnership({ ...activation(), fetch: provider.fetch, budgetDrafts: true }),
+      { kind: 'send' }, status);
+    assert.deepEqual(graphReads(provider), [`${CAMPAIGN} id,account_id,configured_status`]);
+  }
+  for (const [entityType, word] of [['campaign', 'campaign'], ['ad_set', 'ad set'], ['ad', 'ad']] as const) {
+    for (const budgetDrafts of [true, false]) {
+      const active = graph({ configured_status: 'ACTIVE' });
+      await assert.rejects(assertMetaAdsWriteAccountOwnership({
+        ...activation({ entity_type: entityType }), fetch: active.fetch, budgetDrafts,
+      }), (error: unknown) => error instanceof Error && error.message ===
+        `This ${word} is already active, so there is nothing to activate. To publish a staged budget change, list the campaign in object_ids. No ad changes were sent.`,
+      entityType);
+    }
+    const unknown = graph({ configured_status: 'IN_PROCESS' });
+    await assert.rejects(assertMetaAdsWriteAccountOwnership({
+      ...activation({ entity_type: entityType }), fetch: unknown.fetch,
+    }), (error: unknown) => error instanceof Error &&
+      error.message === `Meta Ads could not verify whether this ${word} is active. No ad changes were sent.`, entityType);
+  }
+});
+
+test('an ad set passed off as a campaign is never staged or published', async () => {
+  const adSet = { objective: undefined, configured_status: 'ACTIVE', daily_budget: '2000' };
+  const stage = graph(adSet);
+  await assert.rejects(assertMetaAdsWriteAccountOwnership({
+    ...budgetUpdate({ daily_budget: 1900 }), fetch: stage.fetch, budgetDrafts: true,
+  }), { message: 'Meta Ads could not verify that this ID is a campaign. No ad changes were sent.' });
+  assert.deepEqual(graphReads(stage), [`${CAMPAIGN} id,account_id,configured_status,daily_budget,objective`]);
+  const publish = graph(adSet);
+  await assert.rejects(assertMetaAdsWriteAccountOwnership({
+    name: 'ads_activate_entity',
+    argumentsValue: { ad_account_id: 'act_123', entity_id: CAMPAIGN, entity_type: 'campaign', object_ids: [CAMPAIGN] },
+    approvedAccountIds: ['act_123'], authorization: AUTHORIZATION, fetch: publish.fetch, budgetDrafts: true,
+  }), { message: 'Meta Ads could not verify that this ID is a campaign. Nothing was published.' });
+  assert.deepEqual(graphReads(publish), [`${CAMPAIGN} id,account_id,configured_status,daily_budget,objective`]);
 });

@@ -75,6 +75,7 @@ export type TestRunInstanceSettlement =
       /** More of each cut result than its excerpt, kept beside the run. */
       results?: PracticeKeptResult[];
       metadata?: ChickpeaResponseMetadata;
+      routineResult?: NonNullable<TestRunResult['routineResult']>;
     }
   | {
       kind: 'failed';
@@ -177,7 +178,9 @@ export class TestRunLifecycle {
         return { kind: 'repeat', run: { ...this.view(admission.row), repeat: true } };
     }
     const { row } = admission;
-    const { message, quoted } = practiceMessage(run.question, admission.earlier);
+    const { message, quoted } = request.message === undefined
+      ? practiceMessage(run.question, admission.earlier)
+      : { message: request.message, quoted: 0 };
     // Before any wait, so the run is still admitted: the result says how many turns its Agent never saw.
     const dropped = admission.expired + admission.earlier.length - quoted;
     if (dropped > 0) testRuns.recordDroppedTurns(row.testRunId, dropped);
