@@ -142,7 +142,9 @@ export interface RuntimePlanApiConnectionV2 {
   headerName: string;
   headerValuePrefix?: string;
   authMode: 'credential' | 'oauth';
-  oauthProvider?: 'google';
+  /** custom: the connection's own OAuth server, whose token the turn resolves at each request (U8). */
+  oauthProvider?: 'google' | 'custom';
+  oauthGrant?: 'client_credentials';
   oauthScopes?: string[];
   guide?: string;
 }
@@ -1491,8 +1493,11 @@ function compileApiConnections(
       ...(connection.presetId ? { presetId: connection.presetId } : {}),
       ...(connection.headerValuePrefix ? { headerValuePrefix: connection.headerValuePrefix } : {}),
       authMode: connection.authMode ?? 'credential',
-      // The filter keeps custom sign-ins out; the writer that sends one must carry it here, or parse fails the plan.
-      ...(connection.oauthProvider === 'google' ? { oauthProvider: connection.oauthProvider } : {}),
+      // The filter keeps out a custom sign-in this build doesn't send; one it sends carries its grant.
+      ...(connection.oauthProvider ? { oauthProvider: connection.oauthProvider } : {}),
+      ...(connection.oauthProvider === 'custom' && connection.oauthGrant === 'client_credentials'
+        ? { oauthGrant: connection.oauthGrant }
+        : {}),
       ...(connection.oauthScopes
         ? { oauthScopes: sortedUnique(connection.oauthScopes) }
         : {}),
@@ -2220,9 +2225,12 @@ function parseMcpConnection(value: unknown, index: number): RuntimePlanMcpConnec
   };
 }
 
-/** A later build's plan may hold a custom sign-in, which this build doesn't send: the turn runs without it. */
+/**
+ * A later build's plan may hold a custom sign-in this build doesn't send, by
+ * a grant other than client credentials: the turn runs without it.
+ */
 function parseApiConnection(value: unknown, index: number): RuntimePlanApiConnectionV2 | undefined {
-  if (isRecord(value) && value.oauthProvider === 'custom') return undefined;
+  if (isRecord(value) && value.oauthProvider === 'custom' && value.oauthGrant !== 'client_credentials') return undefined;
   const label = `apiConnections[${index}]`;
   const record = exactRecord(value, label, [
     'id',
@@ -2234,11 +2242,12 @@ function parseApiConnection(value: unknown, index: number): RuntimePlanApiConnec
     'headerValuePrefix',
     'authMode',
     'oauthProvider',
+    'oauthGrant',
     'oauthScopes',
     'presetId',
     'displayName',
     'guide',
-  ], ['credentialRef', 'headerValuePrefix', 'oauthProvider', 'oauthScopes', 'presetId', 'displayName', 'guide']);
+  ], ['credentialRef', 'headerValuePrefix', 'oauthProvider', 'oauthGrant', 'oauthScopes', 'presetId', 'displayName', 'guide']);
   const authMode = oneOf(
     record.authMode,
     `${label}.authMode`,
@@ -2246,14 +2255,19 @@ function parseApiConnection(value: unknown, index: number): RuntimePlanApiConnec
   );
   const oauthProvider = record.oauthProvider === undefined
     ? undefined
-    : oneOf(record.oauthProvider, `${label}.oauthProvider`, ['google'] as const);
+    : oneOf(record.oauthProvider, `${label}.oauthProvider`, ['google', 'custom'] as const);
+  const oauthGrant = record.oauthGrant === undefined
+    ? undefined
+    : oneOf(record.oauthGrant, `${label}.oauthGrant`, ['client_credentials'] as const);
   const oauthScopes = record.oauthScopes === undefined
     ? undefined
     : sortedUniqueStringArray(record.oauthScopes, `${label}.oauthScopes`, 128);
-  if (authMode === 'oauth' && (!oauthProvider || !oauthScopes)) {
+  // Google's scopes say what it reaches; a custom sign-in may ask for none, and only it has a grant.
+  if (authMode === 'oauth' && (!oauthProvider || (oauthProvider === 'google' && !oauthScopes) ||
+      (oauthProvider === 'custom') !== (oauthGrant !== undefined))) {
     throw new Error(`Runtime plan ${label} OAuth policy is incomplete.`);
   }
-  if (authMode === 'credential' && (oauthProvider || oauthScopes)) {
+  if (authMode === 'credential' && (oauthProvider || oauthScopes || oauthGrant)) {
     throw new Error(`Runtime plan ${label} credential policy has OAuth fields.`);
   }
   return {
@@ -2270,6 +2284,7 @@ function parseApiConnection(value: unknown, index: number): RuntimePlanApiConnec
       : { headerValuePrefix: boundedString(record.headerValuePrefix, `${label}.headerValuePrefix`, 0, 200) }),
     authMode,
     ...(oauthProvider ? { oauthProvider } : {}),
+    ...(oauthGrant ? { oauthGrant } : {}),
     ...(record.presetId === undefined ? {} : { presetId: boundedString(record.presetId, `${label}.presetId`, 1, 120) }),
     ...(oauthScopes ? { oauthScopes } : {}),
     ...(record.guide === undefined

@@ -288,3 +288,51 @@ test('the door\'s sign-in fields are next only, and refused where they contradic
     assert.match(JSON.stringify(refused), message, JSON.stringify(extra));
   }
 });
+
+test('a spec\'s client-credentials flow is suggested as oauthGrant with its token URL, in OpenAPI 3 and Swagger 2', async () => {
+  const { digestOpenApi } = await import('../src/connections/openapi-digest.ts');
+  const openapi = digestOpenApi({
+    openapi: '3.1.0', info: { title: 'Parcels API', version: '1' }, servers: [{ url: `https://${API_HOST}/v1` }],
+    components: { securitySchemes: { m2m: { type: 'oauth2', flows: { clientCredentials: { tokenUrl: TOKEN_URL, scopes: { 'parcels:read': 'Read parcels' } } } } } },
+    security: [{ m2m: ['parcels:read'] }],
+    paths: { '/me': { get: { summary: 'Me' } } },
+  }, 'https://docs.parcels.example.com/openapi.json');
+  assert.deepEqual(openapi.digest.securitySchemes?.[0] && {
+    tokenUrl: openapi.digest.securitySchemes[0].tokenUrl, scopes: openapi.digest.securitySchemes[0].scopes, supported: openapi.digest.securitySchemes[0].supported,
+  }, { tokenUrl: TOKEN_URL, scopes: ['parcels:read'], supported: true });
+  assert.deepEqual(openapi.suggested?.custom, {
+    kind: 'api', name: 'Parcels API', hosts: [API_HOST], pathPrefixes: ['/v1'], methods: ['GET', 'HEAD'],
+    oauthGrant: 'client_credentials', oauthTokenUrl: TOKEN_URL,
+  });
+  const swagger = digestOpenApi({
+    swagger: '2.0', info: { title: 'Parcels v1', version: '1' }, host: API_HOST, basePath: '/v1', schemes: ['https'],
+    securityDefinitions: { m2m: { type: 'oauth2', flow: 'application', tokenUrl: TOKEN_URL, scopes: {} } },
+    paths: { '/me': { get: { summary: 'Me' } } },
+  }, 'https://docs.parcels.example.com/swagger.json');
+  assert.equal(swagger.suggested?.custom.oauthTokenUrl, TOKEN_URL);
+  const authCode = digestOpenApi({
+    openapi: '3.0.3', info: { title: 'Parcels', version: '1' }, servers: [{ url: `https://${API_HOST}` }],
+    components: { securitySchemes: { person: { type: 'oauth2', flows: { authorizationCode: { authorizationUrl: 'https://auth.parcels-id.example.net/authorize', tokenUrl: TOKEN_URL, scopes: {} } } } } },
+    paths: {},
+  }, 'https://docs.parcels.example.com/openapi.json');
+  assert.equal(authCode.digest.securitySchemes?.[0]?.supported, false, 'a person\'s sign-in waits for U8-3');
+  const privateToken = digestOpenApi({
+    openapi: '3.0.3', info: { title: 'Parcels', version: '1' }, servers: [{ url: `https://${API_HOST}` }],
+    components: { securitySchemes: { m2m: { type: 'oauth2', flows: { clientCredentials: { tokenUrl: 'https://10.0.0.8/token', scopes: {} } } } } },
+    paths: {},
+  }, 'https://docs.parcels.example.com/openapi.json');
+  assert.equal(privateToken.digest.securitySchemes?.[0]?.supported, false, 'a secret never goes to a private address');
+});
+
+test('a secret pasted for a sign-in connection is refused unsent, with the setup page named', async (t) => {
+  const { f, connectParcels } = await harness(t, 'pasted');
+  await connectParcels();
+  const connectionId = (await f.config.listAgentConnectionBindings(AGENT))[0]!.connectionAccountId;
+  const context = {
+    userId: f.owner.user.id, membershipId: f.owner.membership.id, organizationId: f.owner.membership.organizationId,
+    origin: { kind: 'admin' as const, sessionId: 'pasted' },
+  };
+  // try_connection meets the same refusal (service.ts keyedConnection) once its try budget admits the call.
+  await assert.rejects(f.service.saveConnectionKey(context, { agentId: AGENT, connectionId, key: SECRET, path: '/v1/me' }), (error: Error) =>
+    /^That's an app secret: enter it on the setup page, not here\./.test(error.message) && !error.message.includes(SECRET));
+});
