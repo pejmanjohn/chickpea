@@ -341,9 +341,10 @@ test('the write schema accepts exactly the client connection fields, the key fie
   for (const [label, keys, fields] of [
     ['Slack door, MCP server', Object.keys(vMcpConnection.entries), [...MCP_CLIENT_FIELDS, 'keyQueryParam']],
     // A custom sign-in's server and grant are carried with the connection while it signs in there (agent-connections.ts).
-    ['Slack door, API connection', Object.keys(vApiConnection.entries), [...API_CLIENT_FIELDS, 'keyQueryParam', 'keyParts', 'oauthGrant', 'oauthServer']],
+    ['Slack door, API connection', Object.keys(vApiConnection.entries), [...API_CLIENT_FIELDS, 'keyQueryParam', 'keyParts', 'oauthGrant', 'oauthServer', 'hostPaths']],
   ] as const) {
-    // keyQueryParam and keyParts are stored as keySending and the legacy fields it stands for (management/agent-connections.ts).
+    // keyQueryParam and keyParts are stored as keySending and the legacy fields it stands for, and hostPaths beside the
+    // hosts and prefixes it stands for (management/agent-connections.ts).
     assert.deepEqual([...keys].sort(), [...fields].sort(), label);
   }
 });

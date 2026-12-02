@@ -95,8 +95,13 @@ export interface ApiScenario extends Base {
   checkPath: string;
   methods: Array<'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'>;
   auth: ApiAuth;
+  /**
+   * A second host the one key also goes to, with its own path prefix and a
+   * read there. The connection's prefix is then the first host's alone.
+   */
+  secondHost?: { prefix: string; readPath: string };
   /** What the row inspects beyond the connection itself. */
-  inspect?: 'revoked_later' | 'rotated' | 'wrong_header';
+  inspect?: 'revoked_later' | 'rotated' | 'wrong_header' | 'host_scoped';
 }
 
 /**
@@ -320,6 +325,12 @@ export const SCENARIOS: Scenario[] = [
     id: 'rest-two-headers', title: 'REST, an ID header plus a secret header', kind: 'api', prefix: '/rest/two-headers/v1', checkPath: '/rest/two-headers/v1/me', methods: [...READ],
     auth: { kind: 'headers', headers: { [APP_ID_HEADER]: GAUNTLET.appId, [APP_SECRET_HEADER]: GAUNTLET.appSecret } },
     expected: connected('Both values are entered on Chickpea\'s page, both headers are sent, and a read succeeds.'),
+    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'rest-two-hosts-scoped', title: 'REST, one key for two hosts, each with its own paths', kind: 'api', prefix: '/rest/scoped/v2', checkPath: '/rest/scoped/v2/me', methods: [...READ],
+    auth: { kind: 'bearer', key }, secondHost: { prefix: '/rest/scoped/files', readPath: '/rest/scoped/files/me' }, inspect: 'host_scoped',
+    expected: connected('Each host takes only its own paths: the key reads both hosts, and a request to the first host on the second host\'s path is refused unsent.'),
     today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
   },
   {

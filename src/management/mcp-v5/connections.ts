@@ -31,7 +31,7 @@ import type * as schemas from './schemas.ts';
 import type { McpSurface } from './surface.ts';
 import type { ManagementKeyPart } from '../agent-connections.ts';
 import type { ConnectionInspection } from '../../connections/inspect.ts';
-import { BASIC_PREFIX, keySendingOf } from '../../connections/key-sending.ts';
+import { BASIC_PREFIX, copyHostPaths, hostPathsLegacyFields, keySendingOf } from '../../connections/key-sending.ts';
 import { TOOL_STATE_NEXT_STEP } from '../../connections/tool-states.ts';
 import { possessive, reviewedAddRefusal } from '../reviewed-tools.ts';
 import { editableAgent } from './writes.ts';
@@ -300,7 +300,8 @@ function signsInWithOwnServer(entry: Pick<ApiEntry, 'authMode' | 'oauthProvider'
  */
 function apiChanged(entry: ApiEntry, changes: CustomChanges): ApiEntry {
   const {
-    oauthGrant, oauthIssuer, oauthAuthorizationUrl, oauthTokenUrl, oauthAudience, oauthResource, oauthScope, keyQueryParam, keyParts, ...rest
+    oauthGrant, oauthIssuer, oauthAuthorizationUrl, oauthTokenUrl, oauthAudience, oauthResource, oauthScope, keyQueryParam, keyParts,
+    hostPaths: _hostPaths, ...rest
   } = changes;
   const server = { oauthGrant, oauthIssuer, oauthAuthorizationUrl, oauthTokenUrl, oauthAudience, oauthResource };
   const signsIn = signsInWithOwnServer(entry) || oauthGrant !== undefined;
@@ -316,6 +317,11 @@ function apiChanged(entry: ApiEntry, changes: CustomChanges): ApiEntry {
   ];
   if (signsIn && keyed.length > 0) {
     fail('invalid_input', `${entry.displayName} gets a token from its OAuth server and sends it in Authorization after "Bearer ", so it has no ${keyed.join(' or ')} to change.`);
+  }
+  if (signsIn && changes.hostPaths !== undefined) {
+    fail('invalid_input', `${entry.displayName} gets a token from its OAuth server and sends it to every host and path it lists, so it takes no hostPaths.`, {
+      nextStep: 'Change its hosts and pathPrefixes instead.',
+    });
   }
   if (!signsInWithOwnServer(entry) && oauthGrant !== undefined && oauthIssuer === undefined && oauthTokenUrl === undefined) {
     fail('invalid_input', 'oauthGrant needs oauthIssuer or oauthTokenUrl: where the app gets its token.', {
@@ -375,6 +381,29 @@ function withKeyPartsChange(
   return { ...unparted, keyParts: [] };
 }
 
+/**
+ * Next's hostPaths on an update: each host with its own path prefixes, and
+ * the hosts and prefixes they stand for. A change to hosts or pathPrefixes
+ * alone sends the key to every host with every prefix again, as the stored
+ * connection's carry rule does (connections/key-sending.ts).
+ */
+function withHostPathsChange(entry: ApiEntry, changes: CustomChanges): ApiEntry {
+  if (changes.hostPaths !== undefined) {
+    return { ...entry, ...hostPathsLegacyFields(changes.hostPaths), hostPaths: copyHostPaths(changes.hostPaths) };
+  }
+  if (entry.hostPaths === undefined) return entry;
+  if (changes.hosts !== undefined || changes.pathPrefixes !== undefined) {
+    const { hostPaths: _cleared, ...unscoped } = entry;
+    return unscoped;
+  }
+  if (changes.oauthGrant !== undefined) {
+    fail('invalid_input', `${entry.displayName} sends its key to each host's own paths, and a token from its OAuth server would go to every host and path it lists.`, {
+      nextStep: 'Send hosts and pathPrefixes beside oauthGrant, for the hosts and paths the token goes to.',
+    });
+  }
+  return entry;
+}
+
 /** Key parts as the door took them, with the fields each leaves out absent. */
 function givenKeyParts(parts: NonNullable<CustomChanges['keyParts']>): ManagementKeyPart[] {
   return parts.map(({ label, header, prefix, queryParam }) => ({
@@ -386,6 +415,12 @@ function givenKeyParts(parts: NonNullable<CustomChanges['keyParts']>): Managemen
 }
 
 function apiEntry(id: string, given: Custom): SnapshotAgent['apiConnections'][number] {
+  // Each host with its own prefixes stands for every host and the union of their prefixes (management/agent-connections.ts).
+  if (given.hostPaths !== undefined) {
+    const { hostPaths, ...unscoped } = given;
+    const { allowedHosts, pathPrefixes } = hostPathsLegacyFields(hostPaths);
+    return { ...apiEntry(id, { ...unscoped, hosts: allowedHosts, pathPrefixes }), hostPaths: copyHostPaths(hostPaths) };
+  }
   if (given.oauthGrant !== undefined) {
     const { oauthGrant, oauthIssuer, oauthAuthorizationUrl, oauthTokenUrl, oauthAudience, oauthResource, oauthScope, ...keyless } = given;
     return {
@@ -1076,8 +1111,8 @@ export async function updateConnection(
       const patch = api
         ? {
             apiConnections: agent.apiConnections.map((entry) => entry === api
-              ? apiChanged(withKeyPartsChange(withKeyQueryParamChange(entry, input.changes, ['headerName', 'headerValuePrefix', 'keyFormat'],
-                ({ headerValuePrefix: _prefix, ...unprefixed }) => ({ ...unprefixed, headerName: 'Authorization' })), input.changes),
+              ? apiChanged(withHostPathsChange(withKeyPartsChange(withKeyQueryParamChange(entry, input.changes, ['headerName', 'headerValuePrefix', 'keyFormat'],
+                ({ headerValuePrefix: _prefix, ...unprefixed }) => ({ ...unprefixed, headerName: 'Authorization' })), input.changes), input.changes),
               input.changes)
               : entry),
           }

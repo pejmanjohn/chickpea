@@ -34,6 +34,8 @@ import {
   AGENT_ID,
   CHICKPEA_ORIGIN,
   discoverOnWorkers,
+  SECOND_TARGET_HOST,
+  SECOND_TARGET_ORIGIN,
   signInWithOAuthApp,
   startOAuthOnWorkers,
   TARGET_HOST,
@@ -47,6 +49,7 @@ import {
 } from './harness.ts';
 import { drift } from './drift.ts';
 import { healthAfterDemotion } from './health-after-demotion.ts';
+import { hostScoped } from './host-scoped.ts';
 import { pastedKey } from './pasted-key.ts';
 import { sentTwice } from './sent-twice.ts';
 import { revokedLater } from './revoked-later.ts';
@@ -102,7 +105,25 @@ export async function runDoor(door: Door, scenario: Scenario, context: DoorConte
   if (cell.outcome !== 'connected' || !scenario.inspect) return cell;
   if (scenario.inspect === 'health_after_demotion' && scenario.kind === 'mcp') return healthAfterDemotion(door, scenario, context, NAME);
   if (scenario.inspect === 'revoked_later') return revokedLater(scenario, context, NAME);
+  if (scenario.inspect === 'host_scoped' && scenario.kind === 'api') return hostScoped(scenario, context, NAME, cell);
   return scenario.kind === 'mcp' ? inspect(door, scenario, context, cell) : cell;
+}
+
+/** Where an API row's key goes: the target's host and prefix, and a second host's beside it, each with its own. */
+function apiAddress(scenario: ApiScenario): Pick<ManagementApiConnection, 'allowedHosts' | 'pathPrefixes' | 'hostPaths'> {
+  if (!scenario.secondHost) return { allowedHosts: [TARGET_HOST], pathPrefixes: [scenario.prefix] };
+  const hostPaths = [
+    { host: TARGET_HOST, pathPrefixes: [scenario.prefix] },
+    { host: SECOND_TARGET_HOST, pathPrefixes: [scenario.secondHost.prefix] },
+  ];
+  return { allowedHosts: hostPaths.map(({ host }) => host), pathPrefixes: hostPaths.map(({ pathPrefixes: [prefix] }) => prefix!), hostPaths };
+}
+
+/** The URLs the person types for an API row. */
+function typedUrls(scenario: ApiScenario): string {
+  return scenario.secondHost
+    ? `${TARGET_ORIGIN}${scenario.prefix} and ${SECOND_TARGET_ORIGIN}${scenario.secondHost.prefix}`
+    : `${TARGET_ORIGIN}${scenario.prefix}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -122,6 +143,9 @@ async function adminDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
       case 'header':
         return adminMcpForm(f, url, scenario.transport, auth.kind === 'none' ? undefined : auth);
     }
+  }
+  if (scenario.secondHost) {
+    return unsupported('Admin\'s custom connection form takes one URL, a host and a path (assets/admin-ui/admin.js); hosts with their own paths come from another door.');
   }
   if (scenario.auth.kind === 'basic') return adminBasicKeyEditor(f, scenario, scenario.auth);
   if (scenario.auth.kind === 'client_credentials') return adminClientCredentials(f, scenario, scenario.auth);
@@ -383,8 +407,7 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
   const connection: ManagementApiConnection = {
     id: CONNECTION_ID,
     displayName: NAME,
-    allowedHosts: [TARGET_HOST],
-    pathPrefixes: [scenario.prefix],
+    ...apiAddress(scenario),
     headerName,
     headerValuePrefix,
     allowedMethods: scenario.methods,
@@ -392,7 +415,7 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
     authMode: 'credential',
   };
   // The person types the API's URL and pastes the key, as the Slack guidance expects.
-  const message = `connect the ${NAME} API at ${TARGET_ORIGIN}${scenario.prefix}, the key is ${key}`;
+  const message = `connect the ${NAME} API at ${typedUrls(scenario)}, the key is ${key}`;
   const added = await slackApply(f, { apiConnections: [connection] }, message);
   if (added) return added;
   const saved = await f.slackTool('save_connection_key', {
@@ -645,8 +668,9 @@ async function mcpDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext):
       : key === undefined ? 'sign_in' : (link) => keyFields(f, link, key));
   }
   const { auth } = scenario;
+  const { allowedHosts, pathPrefixes, hostPaths } = apiAddress(scenario);
   const custom: Record<string, unknown> = {
-    kind: 'api', name: NAME, hosts: [TARGET_HOST], pathPrefixes: [scenario.prefix], methods: scenario.methods,
+    kind: 'api', name: NAME, ...(hostPaths ? { hostPaths } : { hosts: allowedHosts, pathPrefixes }), methods: scenario.methods,
   };
   let fields: Record<string, string>;
   switch (auth.kind) {

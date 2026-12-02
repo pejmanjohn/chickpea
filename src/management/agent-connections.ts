@@ -161,7 +161,7 @@ export function snapshotMcpConnection(connection: McpConnectionConfig): Manageme
   return { ...managementMcpConnection(connection), ...(keyQueryParam === undefined ? {} : { keyQueryParam }) };
 }
 
-/** As a snapshot shows it, with its key's query parameter or its key parts. */
+/** As a snapshot shows it, with its key's query parameter or its key parts, and each host's own path prefixes. */
 export function snapshotApiConnection(connection: ApiConnectionConfig): ManagementApiConnection {
   const keyQueryParam = keyQueryParamOf(connection);
   const keyParts = keyPartsOf(connection)?.map(managementKeyPart);
@@ -169,6 +169,7 @@ export function snapshotApiConnection(connection: ApiConnectionConfig): Manageme
     ...managementApiConnection(connection),
     ...(keyQueryParam === undefined ? {} : { keyQueryParam }),
     ...(keyParts ? { keyParts } : {}),
+    ...(connection.hostPaths ? { hostPaths: copyHostPaths(connection.hostPaths) } : {}),
     // A custom sign-in's server and grant, which get_agent names; a write that resends them keeps them.
     ...(isCustomSignIn(connection) && connection.oauthServer ? { oauthServer: copyOAuthServer(connection.oauthServer) } : {}),
     ...(isCustomSignIn(connection) && connection.oauthGrant ? { oauthGrant: connection.oauthGrant } : {}),
