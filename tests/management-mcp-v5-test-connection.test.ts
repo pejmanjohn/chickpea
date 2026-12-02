@@ -231,6 +231,18 @@ test('test_connection takes an agentId, a connectionId and words to match in Chi
   }
 });
 
+// Defect caught: a tool search on an API connection was dropped and a GET sent, so the result answered another question.
+test('toolSearch on an API connection is refused before anything is sent', async (t) => {
+  const { call, connect } = await harness(t, 'search-api');
+  await connect({ providerId: 'reports', credential: KEY, policy: { ...REPORTS, checkRequest: { method: 'GET', path: '/v1/reports' } } });
+  await withConnectionNetwork(reportsApi, async (requests) => {
+    const refused = await call('test_connection', { agentId: AGENT, connectionId: 'reports', toolSearch: 'reports' });
+    assert.equal(refused.isError, true, JSON.stringify(refused));
+    assert.equal(refused.structuredContent?.error?.message, 'reports isn\'t an MCP server, so it has no tools to search. Chickpea sent nothing.');
+    assert.deepEqual(requests, [], 'nothing was sent');
+  });
+});
+
 test('an API connection is tested with its stored check: one GET with the saved key, no answer back but its status', async (t) => {
   const { call, connect, account } = await harness(t, 'stored-api');
   const reports = await connect({
