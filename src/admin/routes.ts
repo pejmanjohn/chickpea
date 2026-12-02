@@ -9066,7 +9066,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           '): ' +
           mcpDebugText(err, { url: validated.url, headers }),
       );
-      return c.json({ ok: false, ...await adminMcpFailure(err, validated.url, input.authMode === 'oauth') });
+      const sent = input.authMode === 'oauth' ? 'sign_in' : Object.keys(headers).length > 0 ? 'key' : 'none';
+      return c.json({ ok: false, ...await adminMcpFailure(err, validated.url, sent) });
     }
   });
 
@@ -13017,7 +13018,7 @@ async function verifyAndStoreMcpOAuthConnection(
     if (!(error instanceof AuthorizationError)) {
       await replaceVerifiedMcpConnection(input.configStore, input.ref, connection, {
         lifecycleStatus: 'failed',
-        statusText: (await adminMcpFailure(error, connection.url, true)).message,
+        statusText: (await adminMcpFailure(error, connection.url, 'sign_in')).message,
         lastCheckedAt: Date.now(),
       }, input.accountRevision, input.oauthAttemptId).catch(() => undefined);
     }
@@ -14591,13 +14592,18 @@ function agentScheduleStatus(
 /**
  * Admin's words for a failed MCP check. A 403 says the key or sign-in lacks a
  * permission, naming the scope the server's challenge named, as Slack and the
- * management tools do; anything else keeps the classified sentence.
+ * management tools do; anything else keeps the classified sentence, and so
+ * does a 403 to a request that carried no key or sign-in to lack one.
  */
-async function adminMcpFailure(error: unknown, url: string, signsIn: boolean): Promise<{ code: string; message: string }> {
+async function adminMcpFailure(
+  error: unknown,
+  url: string,
+  sent: 'key' | 'sign_in' | 'none',
+): Promise<{ code: string; message: string }> {
   const { mcpFailureReason, signInCheckReason } = await import('../connections/connection-reason.ts');
   const reason = mcpFailureReason(error, { host: new URL(url).host });
-  if (reason.code === 'not_permitted') {
-    return { code: reason.code, message: (signsIn ? signInCheckReason(reason) : reason).summary };
+  if (reason.code === 'not_permitted' && sent !== 'none') {
+    return { code: reason.code, message: (sent === 'sign_in' ? signInCheckReason(reason) : reason).summary };
   }
   return { code: classifyMcpError(error), message: safeMcpFailureText(error) };
 }

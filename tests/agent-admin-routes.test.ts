@@ -3814,6 +3814,17 @@ test('Test connection names the scope an MCP server\'s 403 insufficient_scope sa
       code: 'not_permitted',
       message: 'mcp.example.com refused this key\'s request because the key is missing a permission: tools:read.',
     });
+
+    // A server with no key or header has no key to lack a permission (review of TRAIN-24).
+    const open = await fixture.app.request(`http://localhost/admin/api/agents/${created.id}/mcp/test`, {
+      method: 'POST', headers: auth(),
+      body: JSON.stringify({ id: 'open', url: 'https://mcp.example.com/mcp', transport: 'streamable-http', authMode: 'none', headerNames: [] }),
+    });
+    assert.deepEqual(await open.json(), {
+      ok: false,
+      code: 'unauthorized',
+      message: 'The MCP server rejected the connection. Check the token or headers.',
+    });
   } finally {
     fixture.store.close();
     fixture.settings.close();
