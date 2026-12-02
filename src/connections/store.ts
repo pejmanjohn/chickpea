@@ -1561,9 +1561,8 @@ export class ConnectionAccountService {
     if (account.ownerKind === 'member' && account.ownerMembershipId !== input.principal.membershipId) {
       throw new AuthorizationError();
     }
-    const policy = account.policy;
-    const connector = policy.kind === 'managed' ? this.catalog().connector(policy.toolkit) : undefined;
-    if (policy.kind !== 'managed' || account.lifecycle !== 'ready' || !binding.enabled ||
+    const connector = account.policy.kind === 'managed' ? this.catalog().connector(account.policy.toolkit) : undefined;
+    if (account.policy.kind !== 'managed' || account.lifecycle !== 'ready' || !binding.enabled ||
         !connector || connector.providerId !== account.providerId) {
       throw new ManagedCapabilityChoiceError('unavailable');
     }
@@ -1573,14 +1572,16 @@ export class ConnectionAccountService {
     if (asked.some((id) => !catalogued.has(id))) throw new ManagedCapabilityChoiceError('not_allowed');
     if (asked.some((id) => catalogued.get(id)!.accessLane === 'write')) throw new ManagedCapabilityChoiceError('admin_only');
     if (resourceConstraintsUnreadable(binding)) throw new ManagedCapabilityChoiceError('unavailable');
-    const added = asked.filter((id) => !policy.allowedCapabilities.includes(id) || !binding.allowedCapabilities.includes(id));
+    const ceiling = account.policy.allowedCapabilities;
+    const added = asked.filter((id) => !ceiling.includes(id) || !binding.allowedCapabilities.includes(id));
     if (added.length === 0) return added;
     // As setManagedCapabilities does, the account revision orders this against a reconnect or
     // resource change. The ceiling widens first: an Agent uses only what its binding lists too,
     // so a binding write refused after it grants nothing.
+    const allowedCapabilities = [...new Set([...ceiling, ...asked])];
     const updatedAccount = await this.dependencies.config.putConnectionAccount({
       ...account,
-      policy: { ...policy, allowedCapabilities: [...new Set([...policy.allowedCapabilities, ...asked])] },
+      policy: { ...account.policy, allowedCapabilities },
     }, account.revision);
     const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(binding, {
       ...binding,
