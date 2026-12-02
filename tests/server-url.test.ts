@@ -670,6 +670,10 @@ test('a part of the URL is cleaned alone unless it reads as a plain name', async
       assert.equal(await echo(serverUrl, JSON.stringify({ error: `bad key ${secret}` })), '{"error":"bad key [credential redacted]"}', serverUrl);
     }
   }
+  // A letters-only token with a credential signature reads as plain words, and is cleaned for its signature (automated review).
+  for (const secret of ['bb_live_abcdefghij', 'ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ']) {
+    assert.equal(await echo(`https://mcp.example.com/s/${secret}/mcp`, `bad ${secret}`), 'bad [credential redacted]', secret);
+  }
   // A parameter named for a key in one word: its value is cleaned whatever it looks like.
   for (const name of ['authtoken', 'secretkey', 'apitoken', 'passkey']) {
     assert.equal(await echo(`https://mcp.example.com/mcp?${name}=plainwordsonly`, 'bad plainwordsonly'), 'bad [credential redacted]', name);
