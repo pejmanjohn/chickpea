@@ -5650,6 +5650,13 @@ export class WorkspaceManagementService {
       if (write.kind === 'revoke' || write.policy.kind !== 'mcp') return write;
       if (write.kind === 'update' && write.entry.account.id === relisted) return write;
       const { policy } = write;
+      // A server whose URL is its secret stores only its address in the clear; the person pastes the URL on the setup page.
+      if (policy.keySending?.kind === 'server_url' && (write.kind === 'create' || write.resetCredential)) {
+        const { credentialLikeUrl } = await import('../connections/inspect.ts');
+        if (credentialLikeUrl(policy.url)) {
+          throw new AgentWriteRuleError(`${write.label}'s url looks like it holds the secret part of its server URL. With keyFormat server_url, url is only the server's address, such as https://mcp.example.com, and the person pastes the whole URL on the setup page.`);
+        }
+      }
       // A server that takes no key is asked for its tools again whenever where or how Chickpea reaches it changes.
       const listsNow = (write.kind === 'create' || write.resetCredential || write.keyShapeChanged) &&
         !nativeCredentialRequired(policy) && !isMcpToolReviewRequired(policy);

@@ -476,6 +476,19 @@ test('Slack: the URL goes on the setup page only; chat is refused, and inspect_w
     assert.match(JSON.stringify(snapshot), /"keyFormat":"server_url"/);
     assertNoUrl(snapshot, 'the snapshot', TARGET_QUERY_URL, GAUNTLET.urlSecret);
 
+    // A url that holds the secret is refused from Slack too, before anything is stored.
+    const current = await f.config.getAgent(AGENT_ID);
+    const leaky = await f.slackTool('apply_workspace_changes', {
+      idempotencyKey: 'leaky', operations: [{
+        itemId: 'leaky', kind: 'update_agent', agentId: AGENT_ID, expectedRevision: current.revision,
+        patch: { mcpServers: [server, { ...server, id: 'leaky', displayName: 'Leaky', url: TARGET_SECRET_URL }] },
+      }],
+    } as never, `connect ${TARGET_SECRET_URL}`);
+    const leakyHeld = ok<ManagementApplyResult>(leaky).outcomes.find((outcome) => outcome.disposition === 'confirmation_required');
+    const refused = leakyHeld?.proposalId ? await f.slackApprove(leakyHeld.proposalId) : leaky;
+    assert.match(JSON.stringify(refused), /looks like it holds the secret part of its server URL/);
+    assertNoUrl(await f.config.listConnectionAccounts(f.workspaceId), 'the stored accounts after the refusal', TARGET_SECRET_URL, GAUNTLET.urlSecret);
+
     // The model can't name the slot or its value: the write takes the shape, never keySending or a URL beside it.
     assert.equal(v.safeParse(vMcpConnection, { ...server, keySending: { kind: 'server_url' } }).success, false);
     assert.equal(v.safeParse(vMcpConnection, { ...server, serverUrl: TARGET_SECRET_URL }).success, false);
