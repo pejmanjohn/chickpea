@@ -845,6 +845,16 @@ test('after Chickpea turns a connection off, check_agent, get_agent and list_sch
     assert.deepEqual([schedule.state, schedule.why, schedule.nextRun], ['paused', why, null], `${surface}: list_schedules agrees with Admin`);
   }
 
+  // Defect caught: resume_schedule answering "Resumed … The Agent posts on it again." for a schedule Chickpea still holds.
+  const held = structured(await call('list_schedules', { agentId: 'agent_ops' }, FROZEN_MCP_SURFACE)).schedules as Array<{ scheduleId: string; version: string }>;
+  const refused = errorOf(await call('resume_schedule', { scheduleId: routine!.id, version: held[0]!.version, idempotencyKey: 'resume-held' }, FROZEN_MCP_SURFACE));
+  assert.deepEqual(refused, {
+    code: 'invalid_input',
+    message: `This schedule is on, but Chickpea holds it, so there is nothing to resume. ${why}`,
+    retryable: false,
+    nextStep: 'It resumes by itself once the connection works again. check_agent gives the connection\'s fix.',
+  });
+
   const checked = structured(await call('check_agent', { agentId: 'agent_ops' })) as unknown as Checked;
   assert.deepEqual(tested, ['connection_docs'], 'a connection Chickpea turned off is not sent a request');
   const rows = new Map(part(checked, 'connection').map((row) => [row.name, row]));

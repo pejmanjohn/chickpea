@@ -423,7 +423,9 @@ export async function testConnection(
   }
   // A catalog API names no read endpoint, so a test would GET its bare prefix, where a working key can
   // answer 404 as well as a wrong one. check_agent reports it from storage, and so does this refusal.
-  if (agent.apiConnections.some(({ id, presetId }) => id === row.connectionId && presetId !== undefined)) {
+  // One whose key was saved against a checkPath has a read endpoint, and is tested there.
+  if (agent.apiConnections.some(({ id, presetId }) => id === row.connectionId && presetId !== undefined) &&
+    !await hasStoredCheck(deps, context, agent.id, row.connectionId)) {
     fail('invalid_input', `${row.name} is a catalog service with no read endpoint for Chickpea to check its key at, so Chickpea sent nothing.`, {
       nextStep: UNCHECKED_NEXT_STEP,
     });
@@ -469,6 +471,13 @@ function mcpAnswered(server: { authMode: 'none' | 'bearer' | 'oauth'; headerName
   if (server?.authMode === 'bearer' || (server?.headerNames.length && !server.credentialOptional)) return 'answered with its saved key';
   if (server?.authMode === 'none' && server.headerNames.length === 0) return 'answered without a key';
   return 'answered';
+}
+
+/** Whether an API connection's key was last saved against a read endpoint, which every later test sends. */
+async function hasStoredCheck(deps: FiveZeroDeps, context: ManagementActorContext, agentId: string, connectionId: string): Promise<boolean> {
+  const reader = await deps.service.agentReader(context, agentId);
+  const stored = (await readHealthRecords(reader.stores, reader.actor, agentId)).accounts.get(connectionId);
+  return stored?.policy.kind === 'api' && stored.policy.checkRequest !== undefined;
 }
 
 const UNCHECKED_NEXT_STEP = 'check_agent reports whether it is connected; practice_agent tries it with a real question.';

@@ -472,6 +472,24 @@ test('a catalog API names no read endpoint, so test_connection sends it nothing 
   });
 });
 
+// Defect caught: refusing a catalog API whose key was saved against a read endpoint, as one "with no read endpoint".
+test('a catalog API whose key was saved against a checkPath is tested there', async (t) => {
+  const { call, connect } = await harness(t, 'catalog-api-checked');
+  await connect({
+    providerId: 'asana', credential: KEY,
+    policy: {
+      kind: 'api', allowedHosts: ['app.asana.com'], pathPrefixes: ['/api/1.0'], headerName: 'Authorization', headerValuePrefix: 'Bearer ',
+      allowedMethods: ['GET', 'POST', 'PUT'], authMode: 'credential', presetId: 'asana',
+      checkRequest: { method: 'GET', path: '/api/1.0/users/me' },
+    },
+  });
+  await withConnectionNetwork(() => Response.json({ data: { gid: '1' } }), async (requests) => {
+    const tested = structured(await call('test_connection', { agentId: AGENT, connectionId: 'asana' }));
+    assert.deepEqual([tested.works, tested.checkRequest], [true, { method: 'GET', url: 'https://app.asana.com/api/1.0/users/me' }]);
+    assert.deepEqual(requests.map(({ url }) => url), ['https://app.asana.com/api/1.0/users/me']);
+  });
+});
+
 test('a connection Chickpea turned off says why it is off, from the record, and sends nothing', async (t) => {
   const { f, call, connect, account } = await harness(t, 'demoted');
   const reports = await connect({ providerId: 'reports', credential: KEY, policy: { ...REPORTS, checkRequest: { method: 'GET', path: '/v1/reports' } } });
