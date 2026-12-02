@@ -2511,15 +2511,21 @@
                 },
                 "oauthGrant": {
                  "enum": [
-                  "client_credentials"
+                  "client_credentials",
+                  "authorization_code"
                  ],
                  "type": "string",
-                 "description": "client_credentials for an API that takes a token its own OAuth app gets with a client ID and secret (machine to machine), in place of a key: set authMode oauth, oauthProvider custom, oauthServer, and oauthScopes when the docs name any, with headerName Authorization and headerValuePrefix \"Bearer \". The person enters the app on the setup link; never ask for its secret in chat."
+                 "description": "In place of a key, for an API with its own OAuth server: authorization_code when a person signs in with an OAuth app they register there, client_credentials when the app gets the token with its client ID and secret (machine to machine). Set authMode oauth, oauthProvider custom, oauthServer, and oauthScopes when the docs name any, with headerName Authorization and headerValuePrefix \"Bearer \". The person enters the app on the setup link; never ask for its secret in chat."
                 },
                 "oauthServer": {
                  "type": "object",
                  "properties": {
                   "issuer": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 2048
+                  },
+                  "authorizationEndpoint": {
                    "type": "string",
                    "minLength": 1,
                    "maxLength": 2048
@@ -2542,7 +2548,7 @@
                  },
                  "required": [],
                  "additionalProperties": false,
-                 "description": "With oauthGrant: where the app gets its token, the tokenEndpoint from the docs, or the issuer when it publishes its OAuth details, not both; and the audience or resource the token request names when the docs ask for one. Never a key."
+                 "description": "With oauthGrant: the tokenEndpoint from the docs, with the authorizationEndpoint (sign-in URL) for authorization_code, or the issuer when it publishes its OAuth details, not both; and the audience or resource the token request names when the docs ask for one. Never a key."
                 },
                 "keyQueryParam": {
                  "type": "string",
@@ -4032,15 +4038,21 @@
                 },
                 "oauthGrant": {
                  "enum": [
-                  "client_credentials"
+                  "client_credentials",
+                  "authorization_code"
                  ],
                  "type": "string",
-                 "description": "client_credentials for an API that takes a token its own OAuth app gets with a client ID and secret (machine to machine), in place of a key: set authMode oauth, oauthProvider custom, oauthServer, and oauthScopes when the docs name any, with headerName Authorization and headerValuePrefix \"Bearer \". The person enters the app on the setup link; never ask for its secret in chat."
+                 "description": "In place of a key, for an API with its own OAuth server: authorization_code when a person signs in with an OAuth app they register there, client_credentials when the app gets the token with its client ID and secret (machine to machine). Set authMode oauth, oauthProvider custom, oauthServer, and oauthScopes when the docs name any, with headerName Authorization and headerValuePrefix \"Bearer \". The person enters the app on the setup link; never ask for its secret in chat."
                 },
                 "oauthServer": {
                  "type": "object",
                  "properties": {
                   "issuer": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 2048
+                  },
+                  "authorizationEndpoint": {
                    "type": "string",
                    "minLength": 1,
                    "maxLength": 2048
@@ -4063,7 +4075,7 @@
                  },
                  "required": [],
                  "additionalProperties": false,
-                 "description": "With oauthGrant: where the app gets its token, the tokenEndpoint from the docs, or the issuer when it publishes its OAuth details, not both; and the audience or resource the token request names when the docs ask for one. Never a key."
+                 "description": "With oauthGrant: the tokenEndpoint from the docs, with the authorizationEndpoint (sign-in URL) for authorization_code, or the issuer when it publishes its OAuth details, not both; and the audience or resource the token request names when the docs ask for one. Never a key."
                 },
                 "keyQueryParam": {
                  "type": "string",
@@ -4549,15 +4561,21 @@
                 },
                 "oauthGrant": {
                  "enum": [
-                  "client_credentials"
+                  "client_credentials",
+                  "authorization_code"
                  ],
                  "type": "string",
-                 "description": "client_credentials for an API that takes a token its own OAuth app gets with a client ID and secret (machine to machine), in place of a key: set authMode oauth, oauthProvider custom, oauthServer, and oauthScopes when the docs name any, with headerName Authorization and headerValuePrefix \"Bearer \". The person enters the app on the setup link; never ask for its secret in chat."
+                 "description": "In place of a key, for an API with its own OAuth server: authorization_code when a person signs in with an OAuth app they register there, client_credentials when the app gets the token with its client ID and secret (machine to machine). Set authMode oauth, oauthProvider custom, oauthServer, and oauthScopes when the docs name any, with headerName Authorization and headerValuePrefix \"Bearer \". The person enters the app on the setup link; never ask for its secret in chat."
                 },
                 "oauthServer": {
                  "type": "object",
                  "properties": {
                   "issuer": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 2048
+                  },
+                  "authorizationEndpoint": {
                    "type": "string",
                    "minLength": 1,
                    "maxLength": 2048
@@ -4580,7 +4598,7 @@
                  },
                  "required": [],
                  "additionalProperties": false,
-                 "description": "With oauthGrant: where the app gets its token, the tokenEndpoint from the docs, or the issuer when it publishes its OAuth details, not both; and the audience or resource the token request names when the docs ask for one. Never a key."
+                 "description": "With oauthGrant: the tokenEndpoint from the docs, with the authorizationEndpoint (sign-in URL) for authorization_code, or the issuer when it publishes its OAuth details, not both; and the audience or resource the token request names when the docs ask for one. Never a key."
                 },
                 "keyQueryParam": {
                  "type": "string",

@@ -17843,7 +17843,12 @@
         "headerName": "string",
         "headerValuePrefix?": "string",
         "id": "string",
-        "oauthGrant?": "\"client_credentials\"",
+        "oauthGrant?": {
+          "union": [
+            "\"authorization_code\"",
+            "\"client_credentials\""
+          ]
+        },
         "oauthProvider?": {
           "union": [
             "\"custom\"",
