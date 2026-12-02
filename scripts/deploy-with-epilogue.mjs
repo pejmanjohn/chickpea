@@ -679,7 +679,7 @@ function validateFlue2CutoverArtifact(artifact) {
     failures.push('enabled Workers Traces for metadata-only Flue spans');
   }
   if (config.observability?.redact_query_string !== true) {
-    failures.push('observability.redact_query_string, which keeps query strings out of Workers Logs and traces');
+    failures.push('"redact_query_string": true under observability in wrangler.jsonc, which keeps query strings out of Workers Logs and traces');
   }
   if (!bundle.includes('@flue/runtime/cloudflare-tracing')) {
     failures.push('explicit content-free Cloudflare tracing instrumentation');

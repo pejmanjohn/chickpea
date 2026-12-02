@@ -747,7 +747,7 @@ test('preflight rejects missing bindings, missing content-free tracing, kept que
   assert.equal(tracingDisabledResult.status, 1);
   assert.match(tracingDisabledResult.stderr, /enabled Workers Traces/);
   assert.equal(queryStringsKeptResult.status, 1);
-  assert.match(queryStringsKeptResult.stderr, /observability\.redact_query_string/);
+  assert.match(queryStringsKeptResult.stderr, /"redact_query_string": true under observability in wrangler\.jsonc/);
   assert.equal(missingTracerResult.status, 1);
   assert.match(missingTracerResult.stderr, /content-free Cloudflare tracing/);
   assert.equal(missingSandboxRedactionResult.status, 1);
