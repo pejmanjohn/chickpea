@@ -507,6 +507,7 @@ const updateConnectionIds = {
 /** Next: checkPath alone checks a saved key, so changes may be empty beside it. */
 export const updateConnectionInput = z.strictObject({
   ...updateConnectionIds,
+  connectionId: zConnectionId.describe('A custom_api or custom_mcp connectionId from get_agent, or a service\'s: one with tools for readTools and writeTools, one with availableTools or reviewedTools for addTools.'),
   changes: z.strictObject({
     ...zConnectionChanges,
     oauthScope: zOAuthScope.nullable().optional()
@@ -519,7 +520,7 @@ export const updateConnectionInput = z.strictObject({
       .describe('MCP: key for a key in a header, sign_in for an OAuth sign-in, none for an open server. A change to sign_in or none deletes a saved key.'),
     keyFormat: zKeyFormat.optional(),
     addTools: z.array(zText(120)).min(1).max(20).optional()
-      .describe('MCP: tools to add to allowedTools, once the person agrees. A tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them. On Meta Ads: read tools from reviewedTools only, limited to its ad accounts; it never removes a tool, and refuses instead.'),
+      .describe('Tools to add, once the person agrees. MCP: added to allowedTools; a tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them. On Meta Ads: read tools from reviewedTools only, limited to its ad accounts; it never removes a tool, and refuses instead. A service Chickpea signs in to: read tools from its availableTools, alone in changes; its other tools and chosen accounts stay.'),
     refreshTools: z.literal(true).optional()
       .describe('MCP: list the server\'s tools again with its saved key or sign-in. allowedTools stays, except on a server Chickpea never listed before, where tools it no longer lists are dropped and warnings name them. On Meta Ads it removes tools Meta no longer lists or whose inputs Chickpea\'s review no longer accepts; tell the person first. A listing that fails changes nothing.'),
   }).refine(keyFormatAlone, KEY_FORMAT_ALONE),
@@ -754,6 +755,8 @@ export const getAgentOutput = getAgent({
     .describe(`MCP, once ready: how many tools Chickpea kept from its server, used or not. It keeps at most ${MAX_MCP_TOOLS}.`),
   ...zToolStates,
 }, { ...zCatalogTools, serverReadTools: zServerReadTools, ...zToolStates }, {
+  availableTools: z.array(z.strictObject({ name: z.string() })).optional()
+    .describe('A ready service Chickpea signs in to: its tools that only read and that this Agent lacks, optional ones included. update_connection addTools adds one, once the person agrees.'),
   connectionHealth: zConnectionHealth.optional()
     .describe('What Chickpea recorded about it: why it is off or its saved key is not in use, since when, the schedules that wait on it, its MCP tool listing, and its fix. Absent when there is nothing to say.'),
   reviewedTools: zReviewedTools.optional()

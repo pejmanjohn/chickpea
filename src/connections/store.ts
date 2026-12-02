@@ -276,11 +276,11 @@ export class ManagedResourceSelectionError extends Error {
   }
 }
 
-/** Why an Agent's choice of managed capabilities was refused. */
+/** Why an Agent's choice of managed capabilities was refused. `admin_only`: a write, which only Admin's tool editor chooses. */
 export class ManagedCapabilityChoiceError extends Error {
   readonly name = 'ManagedCapabilityChoiceError';
 
-  constructor(readonly code: 'unavailable' | 'empty' | 'not_allowed') {
+  constructor(readonly code: 'unavailable' | 'empty' | 'not_allowed' | 'admin_only') {
     super(`Managed capability choice refused: ${code}`);
   }
 }
@@ -1540,6 +1540,64 @@ export class ConnectionAccountService {
       current = await this.dependencies.config.getAgentConnectionBindingForAccount(account.id);
     }
     throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, updatedAccount.revision);
+  }
+
+  /**
+   * Add catalog read capabilities, opt-in ones included, to one Agent's ready
+   * managed connection: to the account's ceiling and to this Agent's binding.
+   * The actor needs the authority Admin's tool editor needs, and for a
+   * personal connection must be its owner, since this widens what its sign-in
+   * is used for. A write is refused on any sign-in: writes stay with Admin.
+   * Its chosen resources and every other account and binding stay as they
+   * are. Returns the ones added; one both already list is left as it is.
+   */
+  async addManagedCapabilities(input: {
+    principal: AuthPrincipal;
+    agentId: string;
+    connectionAccountId: string;
+    capabilities: readonly string[];
+  }): Promise<string[]> {
+    const { account, binding } = await this.requireAgentOwnedAccount(input);
+    if (account.ownerKind === 'member' && account.ownerMembershipId !== input.principal.membershipId) {
+      throw new AuthorizationError();
+    }
+    const connector = account.policy.kind === 'managed' ? this.catalog().connector(account.policy.toolkit) : undefined;
+    if (account.policy.kind !== 'managed' || account.lifecycle !== 'ready' || !binding.enabled ||
+        !connector || connector.providerId !== account.providerId) {
+      throw new ManagedCapabilityChoiceError('unavailable');
+    }
+    const asked = [...new Set(input.capabilities)];
+    const catalogued = new Map(connector.capabilities.map((capability) => [capability.id, capability]));
+    if (asked.length === 0) throw new ManagedCapabilityChoiceError('empty');
+    if (asked.some((id) => !catalogued.has(id))) throw new ManagedCapabilityChoiceError('not_allowed');
+    if (asked.some((id) => catalogued.get(id)!.accessLane === 'write')) throw new ManagedCapabilityChoiceError('admin_only');
+    if (resourceConstraintsUnreadable(binding)) throw new ManagedCapabilityChoiceError('unavailable');
+    const ceiling = account.policy.allowedCapabilities;
+    const added = asked.filter((id) => !ceiling.includes(id) || !binding.allowedCapabilities.includes(id));
+    if (added.length === 0) return added;
+    // As setManagedCapabilities does, the account revision orders this against a reconnect or
+    // resource change. The ceiling widens first: an Agent uses only what its binding lists too,
+    // so a binding write refused after it grants nothing.
+    const allowedCapabilities = [...new Set([...ceiling, ...asked])];
+    const updatedAccount = await this.dependencies.config.putConnectionAccount({
+      ...account,
+      policy: { ...account.policy, allowedCapabilities },
+    }, account.revision);
+    const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(binding, {
+      ...binding,
+      allowedCapabilities: [...new Set([...binding.allowedCapabilities, ...asked])],
+    });
+    if (!updatedBinding) {
+      throw new ConnectionAccountRevisionConflictError(account.id, account.revision, updatedAccount.revision);
+    }
+    console.info(JSON.stringify({
+      event: 'chickpea.managed_connection.capabilities_added',
+      connectionAccountId: account.id,
+      agentId: input.agentId,
+      actorMembershipId: input.principal.membershipId,
+      capabilities: added,
+    }));
+    return added;
   }
 
   /**

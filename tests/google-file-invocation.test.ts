@@ -328,6 +328,14 @@ test('choosing tools refuses a binding whose stored files cannot be read, and le
     'SELECT resource_constraints_json AS stored FROM config_agent_connection_bindings',
   ).get()?.stored), stored);
   assert.equal((await config.listConnectionAccounts('T'))[0]?.revision, account.revision);
+  // Adding a read (update_connection's addTools) writes the binding too, so it refuses the same way.
+  await assert.rejects(service.addManagedCapabilities({
+    principal: principal(), agentId: 'agent', connectionAccountId: 'a', capabilities: ['sheets.spreadsheets.metadata'],
+  }), (error) => error instanceof ManagedCapabilityChoiceError && error.code === 'unavailable');
+  assert.equal(sql((database) => database.prepare(
+    'SELECT resource_constraints_json AS stored FROM config_agent_connection_bindings',
+  ).get()?.stored), stored);
+  assert.deepEqual((await config.listConnectionAccounts('T'))[0], account);
   settings.close();
   config.close();
 });
