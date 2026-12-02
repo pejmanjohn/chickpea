@@ -25,7 +25,7 @@ import { getConfigStore, getIdentityStore, getSettingsStore } from '../src/confi
 import type { ConnectionAccountMcpPolicy } from '../src/config/types.ts';
 import { checkConnection } from '../src/connections/connection-check.ts';
 import { keyFieldsOf, keySlotFamily, secretKindOf, sendableByThisBuild } from '../src/connections/key-sending.ts';
-import { admitServerUrl, fetchWithServerUrl, serverUrlSecrets } from '../src/connections/server-url.ts';
+import { admitServerUrl, fetchWithServerUrl } from '../src/connections/server-url.ts';
 import { vMcpConnection } from '../src/management/schemas.ts';
 import type { ManagementMcpConnection } from '../src/management/agent-connections.ts';
 import type { WorkspaceManagementToolResult } from '../src/management/tool-adapter.ts';
