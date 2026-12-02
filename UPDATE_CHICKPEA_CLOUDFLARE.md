@@ -68,9 +68,9 @@ data, and explain that problem rather than telling the user to wait indefinitely
 Some releases add Durable Object migrations; v0.1.27 adds two, on every
 installation: `v10` for coding workers and `v11` for per-thread Slack turn
 runners. v0.1.28 through v0.1.43 add none. v0.1.44 adds `v12`, on every
-installation, for an Agent's test runs. A deploy applies every migration the
-installation lacks, so an update from v0.1.26 or earlier to v0.1.44 applies
-`v10`, `v11` and `v12`. Once the deploy applies them,
+installation, for an Agent's test runs. v0.1.45 adds none. A deploy applies
+every migration the installation lacks, so an update from v0.1.26 or earlier
+to v0.1.44 or later applies `v10`, `v11` and `v12`. Once the deploy applies them,
 Cloudflare refuses `wrangler rollback` and dashboard rollbacks to any version
 from before that release. Recovery from a bad update then means deploying a newer or fixed
 release forward. Tell the user this before deploying such a release.
