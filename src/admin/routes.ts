@@ -10090,7 +10090,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           return listed.ok || !listed.summary ? listed : { ok: false, message: listed.summary };
         },
       });
-      const updated = await store(c).putConnectionAccount({ ...account, policy }, account.revision);
+      // Only the tool fields change: how the key is sent (keySending, hostPaths and the fields beside them) stays as stored.
+      const { discoveredTools, toolsListed, allowedTools, toolPolicies } = policy;
+      const updated = await store(c).putConnectionAccount({
+        ...account,
+        policy: { ...account.policy, discoveredTools, allowedTools, ...(toolsListed ? { toolsListed } : {}), ...(toolPolicies ? { toolPolicies } : {}) },
+      }, account.revision);
       return c.json({ account: toConnectionAccountView(updated), ...(note ? { notice: note } : {}) });
     } catch (error) {
       if (error instanceof AgentWriteRuleError || error instanceof ManagementError) {

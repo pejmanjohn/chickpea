@@ -110,3 +110,15 @@ test('a refresh drops a granted tool Meta lists twice and names it; a removed vi
   assert.equal(removed.note,
     `Refreshing Meta Ads removed ${view} from the tools the Agent may use: Meta Ads doesn't list ${ACTIVITY}, which ${view} reads, now.`);
 });
+
+// Defect caught (U6b-1's writer rule): a reviewed write that rebuilt the policy and lost how its key is sent.
+test('a refresh and an add keep how the key is sent: keySending and hostPaths stay as stored', async () => {
+  const keyed = entry({ keySending: { kind: 'server_url' }, hostPaths: [{ host: 'mcp.facebook.com', pathPrefixes: ['/ads'] }] } as Partial<ConnectionAccountMcpPolicy>);
+  const listing = async (): Promise<ManagedMcpListing> => ({ ok: true, listing: { tools: [...READS, ACTIVITY].map((name) => metaDiscoveredTool(name)), total: 4 } });
+  for (const change of [{ refresh: true as const }, { addTools: [ACTIVITY] }]) {
+    const { policy } = await reviewedToolsPolicy({ entry: keyed, change, now: NOW, list: listing });
+    const stored = keyed.account.policy as ConnectionAccountMcpPolicy & { hostPaths?: unknown };
+    assert.deepEqual(policy.keySending, stored.keySending, JSON.stringify(change));
+    assert.deepEqual((policy as typeof stored).hostPaths, stored.hostPaths, JSON.stringify(change));
+  }
+});

@@ -9662,6 +9662,9 @@ test("Admin's Refresh tools lists Meta again with its sign-in and keeps the gran
     assert.equal(stored.lifecycle, 'ready');
     assert.equal(stored.policy.kind === 'mcp' ? stored.policy.oauthAttemptId : undefined, pending.policy.oauthAttemptId,
       'the sign-in and its attempt are kept');
+    const toolFields = ['discoveredTools', 'toolsListed', 'allowedTools', 'toolPolicies'];
+    const untouched = (policy: object) => Object.fromEntries(Object.entries(policy).filter(([field]) => !toolFields.includes(field)));
+    assert.deepEqual(untouched(stored.policy), untouched(ready.policy), 'only the tool fields change; how the key is sent stays');
 
     // Meta refuses the sign-in: Admin says why in a person's words, not the plugin's next step, and changes nothing.
     accepted = 'another-token';
