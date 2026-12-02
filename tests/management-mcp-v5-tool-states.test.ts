@@ -35,6 +35,8 @@ const listedAt = Date.now() - 60 * 60_000;
 function driftServer() {
   const server = {
     tools: V2, fails: undefined as string | undefined, listings: [] as Array<readonly string[]>,
+    /** The grant each open-server listing before an edit saves was asked to keep. */
+    openListings: [] as Array<readonly string[] | undefined>,
     /** Runs while Chickpea lists the server, before the listing answers. */
     whileListing: undefined as (() => Promise<void>) | undefined,
   };
@@ -54,6 +56,10 @@ async function harness(t: TestContext, suffix: string, policy: Partial<Connectio
       return drift.listing(grantedTools);
     },
     testConnection: async () => ({ kind: 'ok', tools: drift.server.tools.map((name) => ({ name })) }),
+    discoverMcpServer: async (server) => {
+      drift.server.openListings.push(server.grantedTools);
+      return { ok: true, tools: drift.server.tools.map((name) => ({ name })), total: drift.server.tools.length };
+    },
   });
   t.after(() => f.close());
   await createFixtureAgent(f, AGENT, memberCreatedAgent ? { creatorMembershipId: f.admin.membership.id } : {});
@@ -298,6 +304,39 @@ test('get_setup_status tells a catalog link that failed apart from the service, 
   await f.config.putConnectionAccount({ ...ready, lifecycle: 'needs_attention' }, ready.revision);
   const broken = structured(await call('get_setup_status', { setupToken: 'setup_failed_link' }));
   assert.doesNotMatch(broken.reason.nextStep, /is connected now/);
+
+  // A sign-in that stopped for a tool review in Admin keeps its own next step: that review is what is left.
+  const fixed = await stored();
+  await f.config.putConnectionAccount({ ...fixed, lifecycle: 'ready' }, fixed.revision);
+  const scripted = f.service.getOperation;
+  f.service.getOperation = async (context, token) => {
+    const result = await scripted(context, token);
+    return token === 'setup_failed_link' ? { ...result, failureCode: 'tool_access_review_required' } as ManagementSetupPublicStatus : result;
+  };
+  const review = structured(await call('get_setup_status', { setupToken: 'setup_failed_link' }));
+  assert.equal(review.connection.status, 'ready');
+  assert.doesNotMatch(review.reason.nextStep, /is connected now/);
+});
+
+// Defect caught: a choice naming a tool the stored listing lacks listed a connection that isn't ready, with its key.
+test('a tool choice on a connection that isn\'t ready is checked from storage, with no listing', async (t) => {
+  const { drift, f, stored, update } = await harness(t, 'not-ready-choice');
+  const account = await stored();
+  await f.config.putConnectionAccount({ ...account, lifecycle: 'needs_attention' }, account.revision);
+  const refused = errorOf(await update({ allowedTools: [...V1, 'drift_epsilon'] }), 'invalid_input');
+  assert.match(refused.message, /does not offer drift_epsilon/);
+  assert.deepEqual(drift.listings, [], 'nothing was asked of the server');
+});
+
+// Defect caught: an open server's listing on a new URL stored its first 64 tools, dropping a granted tool past them.
+test('an open server listed for an edit to its URL is asked to keep the tools the edit grants', async (t) => {
+  const { drift, stored, update } = await harness(t, 'open-relist');
+  drift.tools = V1;
+  structured(await update({ url: 'https://mcp.drift.example/v2' }));
+  assert.deepEqual(drift.openListings, [V1]);
+  assert.deepEqual(drift.listings, [], 'a destination change lists through the open-server check, not the saved-key listing');
+  const after = await stored();
+  assert.deepEqual(after.policy.kind === 'mcp' && after.policy.allowedTools, V1);
 });
 
 // Defect caught: a member listed a team connection's server with its saved key before being refused the change.

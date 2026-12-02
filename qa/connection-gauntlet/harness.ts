@@ -286,11 +286,11 @@ export async function createDoorFixture(suffix: string) {
     completeMcpOAuth: completeOAuthOnWorkers,
     resolveMcpOAuthToken: resolveOAuthOnWorkers,
   }));
-  const admin = async (method: 'POST' | 'PUT', path: string, body: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
+  const admin = async (method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
     const response = await adminRoutes.request(`${CHICKPEA_ORIGIN}${path}`, {
       method,
       headers: { 'content-type': 'application/json', origin: CHICKPEA_ORIGIN, 'sec-fetch-site': 'same-origin' },
-      body: JSON.stringify(body),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     return { status: response.status, body: await response.json() as Record<string, unknown> };
   };

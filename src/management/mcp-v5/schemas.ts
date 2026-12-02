@@ -518,9 +518,9 @@ export const updateConnectionInput = z.strictObject({
       .describe('MCP: key for a key in a header, sign_in for an OAuth sign-in, none for an open server. A change to sign_in or none deletes a saved key.'),
     keyFormat: zKeyFormat.optional(),
     addTools: z.array(zText(120)).min(1).max(20).optional()
-      .describe('MCP: tools to add to allowedTools, keeping the ones it has, once the person agrees. A tool the server lists that get_agent doesn\'t show yet is listed first.'),
+      .describe('MCP: tools to add to allowedTools, once the person agrees. A tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them.'),
     refreshTools: z.literal(true).optional()
-      .describe('MCP: list the server\'s tools again with its saved key or sign-in, keeping allowedTools. A listing that fails changes nothing.'),
+      .describe('MCP: list the server\'s tools again with its saved key or sign-in. allowedTools stays, except on a server Chickpea never listed before, where tools it no longer lists are dropped and warnings name them. A listing that fails changes nothing.'),
   }).refine(keyFormatAlone, KEY_FORMAT_ALONE),
   checkPath: zCheckPath.optional()
     .describe('API only: a read endpoint to check the key against, such as /v1/me; never the bare prefix. A saved key is checked there now, and a key that works is in use at once.'),

@@ -967,7 +967,8 @@ async function readSetupStatus(
   const failed = status === 'failed' && result.failureCode
     ? (await import('./setup-reason.ts')).setupFailureReason(result.failureCode, { name: target.targetLabel, kind, host, keySaved })
     : undefined;
-  // A catalog service someone connected another way since: the link's failure is the link's, not the service's.
+  // A catalog link that failed while its service works (a replacement link, since another link reads done on
+  // next): the failure is the link's, not the service's.
   const reason = failed && connection?.kind === 'service' && connection.status === 'ready' &&
       result.failureCode !== 'tool_access_review_required'
     ? { ...failed, nextStep: `This link didn't finish, but ${connection.name} is connected now. Check its tools in get_agent before asking for another link.` }

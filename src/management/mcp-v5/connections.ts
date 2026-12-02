@@ -863,7 +863,7 @@ export async function updateConnection(
   const summary = addTools ? `Added ${addTools.join(', ')} to the tools the Agent may use.`
     : refreshTools ? 'Listed the server\'s tools again; the tools the Agent may use are unchanged.' : 'Saved the connection.';
   const changed = await changeResult(deps, context, saved, { agentId: input.agentId, summary });
-  // The one warning a listing alone gives names a tool it removed, so the grant did change.
+  // A listing alone warns only when it changed the grant: a tool it dropped, or a first listing's tools.
   const result = refreshTools && !addTools && changed.warnings?.length
     ? { ...changed, summary: 'Listed the server\'s tools again.' } : changed;
   // A catalog service's sign-in is reconnect_service's, never a custom key link.

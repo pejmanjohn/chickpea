@@ -16,7 +16,7 @@
 import { createMcpConnection } from '@flue/runtime';
 
 import { createMcpToolsListFilter } from '../../src/config/mcp-tools-list.ts';
-import type { ConnectionAccount } from '../../src/config/types.ts';
+import type { ConnectionAccount, ConnectionAccountMcpPolicy } from '../../src/config/types.ts';
 import { recordMcpListing } from '../../src/management/mcp-listing-record.ts';
 import type { Cell, DoorContext } from './doors.ts';
 import { AGENT_ID, TARGET_ORIGIN, workersGuardedFetch, type DoorFixture } from './harness.ts';
@@ -160,9 +160,10 @@ async function viewAt(door: Door, f: DoorFixture, name: string): Promise<DoorVie
       notListed: (status?.blockedTools ?? []).filter(({ reason }) => reason === 'not_listed').map((tool) => tool.name),
     };
   }
-  // Admin's tool picker, as assets/admin-ui/admin.js draws it from the account its connections route sends.
-  const account = await stored(f, name);
-  const policy = account?.policy.kind === 'mcp' ? account.policy : undefined;
+  // Admin's tool picker, as assets/admin-ui/admin.js draws it from the account Admin's connections route sends.
+  const sent = await f.admin('GET', `/admin/api/agents/${AGENT_ID}/connections?workspaceId=${encodeURIComponent(f.workspaceId)}`);
+  const attached = (sent.body.attached ?? []) as Array<{ account: { label: string; policy: Partial<ConnectionAccountMcpPolicy> } }>;
+  const policy = attached.find(({ account }) => account.label === name)?.account.policy;
   const listed = (policy?.discoveredTools ?? []).map((tool) => tool.name);
   const granted = policy?.allowedTools ?? [];
   const complete = !policy?.toolsListed?.more;

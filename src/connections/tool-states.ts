@@ -22,7 +22,9 @@ export type BlockedToolReason = 'not_listed' | 'incompatible';
 /**
  * Why a listed tool can't be granted through update_connection or Slack.
  * - `outside_ceiling`: a catalog service grants the tools it listed when it
- *   was connected; one listed later needs a reconnect.
+ *   was connected; one listed later needs a reconnect. A granted tool outside
+ *   the binding's ceiling reads this way too: the runtime drops it, and a
+ *   reconnect is what grants it.
  * - `admin_only`: a reviewed connector's tool, chosen on the Agent's page in
  *   Admin.
  */
