@@ -694,12 +694,8 @@ export const getAgentOutput = getAgent({
   toolsTotal: z.number().int().nonnegative().optional()
     .describe(`MCP, once ready: how many tools Chickpea kept from its server, used or not. It keeps at most ${MAX_MCP_TOOLS}.`),
 }, { ...zCatalogTools, serverReadTools: zServerReadTools }, {
-  availableTools: z.array(z.strictObject({
-    name: z.string(),
-    does: z.enum(['read', 'write']),
-    changes: z.string().optional().describe('What a write changes.'),
-  })).optional()
-    .describe('A ready service Chickpea signs in to: tools it offers that this Agent does not have yet, optional ones included, within the access its sign-in has. update_connection addTools adds one, once the person agrees.'),
+  availableTools: z.array(z.strictObject({ name: z.string() })).optional()
+    .describe('A ready service Chickpea signs in to: its tools that only read and that this Agent lacks, optional ones included. update_connection addTools adds one, once the person agrees.'),
 });
 /** As the frozen surface lists it. */
 export const getAgentOutputFrozen = getAgent(zAgentConnectionCustom, zCatalogTools, {});

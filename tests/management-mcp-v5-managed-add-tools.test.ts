@@ -186,13 +186,15 @@ async function mountedTools(f: ManagementAdapterFixture, teamId: string, agentId
   return tools.map(({ name }) => name);
 }
 
+const WRITES_IN_ADMIN = 'Tools that change things are chosen on the Agent\'s page in Chickpea Admin: give the person links.admin from get_agent.';
+
 test('addTools grants a managed connection\'s opt-in report on its account and this Agent\'s binding only, and the next run mounts it', async (t) => {
   const { f, call, teamId } = await harness(t, 'add-report');
   const before = await stored(f, teamId);
   assert.equal((await mountedTools(f, teamId, AGENT)).includes(REPORT), false);
 
-  // On the read lane, the only tool this Agent lacks is the opt-in report; no write is offered.
-  assert.deepEqual((await adsRow(call)).availableTools, [{ name: REPORT, does: 'read' }]);
+  // The only read this Agent lacks is the opt-in report.
+  assert.deepEqual((await adsRow(call)).availableTools, [{ name: REPORT }]);
 
   const added = structured(await call('update_connection', {
     agentId: AGENT, connectionId: ADS, version: await version(call),
@@ -219,7 +221,7 @@ test('addTools grants a managed connection\'s opt-in report on its account and t
   assert.equal((await mountedTools(f, teamId, OTHER)).includes(REPORT), false);
 
   assert.equal((await adsRow(call)).availableTools, undefined, 'nothing left to add');
-  assert.deepEqual((await adsRow(call, OTHER)).availableTools, [{ name: REPORT, does: 'read' }]);
+  assert.deepEqual((await adsRow(call, OTHER)).availableTools, [{ name: REPORT }]);
 
   // A tool it already has is a no-op, not an error.
   const again = structured(await call('update_connection', {
@@ -231,23 +233,31 @@ test('addTools grants a managed connection\'s opt-in report on its account and t
   assert.equal((await stored(f, teamId)).ads.revision, after.ads.revision);
 });
 
-test('a write tool on a write sign-in is offered and added', async (t) => {
+test('a sign-in issued for writing gets no write from addTools either, and still takes a read', async (t) => {
   const { f, call, teamId } = await harness(t, 'add-write');
   // A sign-in recorded on the write lane, as one Composio issued for writing.
   await resignIn(f, teamId, { signIn: { accessLane: 'write', signedBy: f.owner.membership.id } });
-  const offered = (await adsRow(call)).availableTools as Array<{ name: string; does: string; changes?: string }>;
-  assert.ok(offered.some(({ name }) => name === REPORT));
-  assert.deepEqual(offered.find(({ name }) => name === 'google_ads_update_budget'),
-    { name: 'google_ads_update_budget', does: 'write', changes: 'change a Google Ads daily budget' });
+  assert.deepEqual((await adsRow(call)).availableTools, [{ name: REPORT }], 'only reads are offered');
+  const before = await stored(f, teamId);
 
-  const added = structured(await call('update_connection', {
+  const refused = errorOf(await call('update_connection', {
     agentId: AGENT, connectionId: ADS, version: await version(call),
-    changes: { addTools: ['google_ads_update_budget'] }, idempotencyKey: 'add-write',
-  }));
-  assert.equal(added.status, 'done', JSON.stringify(added));
+    changes: { addTools: [REPORT, 'google_ads_update_budget', 'google_ads_create_budget'] }, idempotencyKey: 'add-write',
+  }), 'invalid_input');
+  assert.equal(refused.message,
+    'google_ads_update_budget, google_ads_create_budget change things in Google Ads, and addTools adds only tools that read, so nothing changed.');
+  assert.equal(refused.nextStep, WRITES_IN_ADMIN);
   const after = await stored(f, teamId);
-  assert.ok(capabilitiesOf(after.ads).includes('ads.budgets.update_amount'));
-  assert.ok(after.adsBinding.allowedCapabilities.includes('ads.budgets.update_amount'));
+  assert.deepEqual(after.ads, before.ads);
+  assert.deepEqual(after.adsBinding, before.adsBinding);
+
+  assert.equal(structured(await call('update_connection', {
+    agentId: AGENT, connectionId: ADS, version: await version(call),
+    changes: { addTools: [REPORT] }, idempotencyKey: 'add-read',
+  })).status, 'done');
+  const added = await stored(f, teamId);
+  assert.deepEqual(capabilitiesOf(added.ads), [...READS, 'ads.budgets.changes']);
+  assert.deepEqual(added.adsBinding.allowedCapabilities, [...READS, 'ads.budgets.changes']);
 });
 
 test('addTools refuses an unknown tool, a write on a read sign-in, a connection that is not ready, and an actor without authority, before any write', async (t) => {
@@ -269,10 +279,8 @@ test('addTools refuses an unknown tool, a write on a read sign-in, a connection 
 
   const write = errorOf(await add([REPORT, 'google_ads_update_budget'], 'write'), 'invalid_input');
   assert.equal(write.message,
-    'google_ads_update_budget changes things in Google Ads, and Google Ads · Team is signed in to read only, so nothing changed.');
-  assert.match(write.nextStep, /reconnect_service keeps a sign-in's access/);
-  assert.match(write.nextStep, /remove_connection, then connect_service/);
-  assert.match(write.nextStep, /Ask before removing it: .*starts over/);
+    'google_ads_update_budget changes things in Google Ads, and addTools adds only tools that read, so nothing changed.');
+  assert.equal(write.nextStep, WRITES_IN_ADMIN);
   await unchanged();
 
   const stale = errorOf(await call('update_connection', {
@@ -395,7 +403,11 @@ test('the store refuses a capability its connector lacks, none at all, and anoth
     role: 'owner' as const, authenticatorKind: 'mcp', credentialId: 'test', correlationId: 'test', machine: false,
   };
   const accounts = new ConnectionAccountService({ config: f.config, settings: f.settings });
-  for (const [capabilities, code] of [[['gmail.messages.send'], 'not_allowed'], [[], 'empty']] as const) {
+  for (const [capabilities, code] of [
+    [['gmail.messages.send'], 'not_allowed'],
+    [[], 'empty'],
+    [['ads.budgets.changes', 'ads.budgets.update_amount'], 'admin_only'],
+  ] as const) {
     await assert.rejects(
       accounts.addManagedCapabilities({ principal: ownerPrincipal, agentId: AGENT, connectionAccountId: ADS, capabilities }),
       (error: unknown) => error instanceof ManagedCapabilityChoiceError && error.code === code,
@@ -490,21 +502,16 @@ test('addTools on a shared sign-in changes this Agent\'s account and binding, ne
   assert.equal((await mountedTools(f, teamId, OTHER)).includes('notion_get_database'), false);
 });
 
-test('a sign-in from before its lane was recorded takes a write only when an account on it already writes', async (t) => {
-  const reads = await harness(t, 'add-legacy-read');
-  await seedSharedNotion(reads.f, reads.teamId);
-  const before = await notion(reads.f, reads.teamId, NOTION);
-  const refused = errorOf(await addToNotion(reads.call, 'notion_create_page', 'legacy-read'), 'invalid_input');
-  assert.match(refused.message, /^notion_create_page changes things in Notion, and Notion · Team is signed in to read only/);
-  assert.deepEqual(await notion(reads.f, reads.teamId, NOTION), before);
-
+test('a sign-in from before its lane was recorded gets no write from addTools, even when an account on it already writes', async (t) => {
+  const { f, call, teamId } = await harness(t, 'add-legacy-write');
   // The other Agent's account on the same sign-in creates pages, so the sign-in was issued for writing.
-  const writes = await harness(t, 'add-legacy-write');
-  await seedSharedNotion(writes.f, writes.teamId, { siblingAlso: ['notion.pages.create'] });
-  const sibling = await notion(writes.f, writes.teamId, NOTION_SIBLING);
-  assert.equal(structured(await addToNotion(writes.call, 'notion_create_page', 'legacy-write')).status, 'done');
-  assert.ok((await notion(writes.f, writes.teamId, NOTION)).binding.allowedCapabilities.includes('notion.pages.create'));
-  assert.deepEqual(await notion(writes.f, writes.teamId, NOTION_SIBLING), sibling);
+  await seedSharedNotion(f, teamId, { siblingAlso: ['notion.pages.create'] });
+  const mine = await notion(f, teamId, NOTION);
+  const sibling = await notion(f, teamId, NOTION_SIBLING);
+  const refused = errorOf(await addToNotion(call, 'notion_create_page', 'legacy-write'), 'invalid_input');
+  assert.equal(refused.message, 'notion_create_page changes things in Notion, and addTools adds only tools that read, so nothing changed.');
+  assert.deepEqual(await notion(f, teamId, NOTION), mine);
+  assert.deepEqual(await notion(f, teamId, NOTION_SIBLING), sibling);
 });
 
 test('the frozen surface refuses addTools and lists no availableTools on a managed connection', async (t) => {
