@@ -2374,7 +2374,13 @@ test('Google Ads budget changes never carry more than 50 changes of one instant 
     [[], false, null, '2026-11-26 10:05:03']);
 });
 
-test('Google Ads budget changes fail an answer that holds no change they can read, and read an empty list as no changes', async (t) => {
+const QUIET_STREAM_ELEMENT = {
+  fieldMask: 'changeEvent.resourceName,changeEvent.changeDateTime,customer.timeZone',
+  requestId: 'synthetic-request',
+  queryResourceConsumption: '1234',
+};
+
+test('Google Ads budget changes fail an answer that holds no change they can read, and read an empty list or bare query details as no changes', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: CHANGES_NOW });
   const window = { startDate: '2026-11-20', endDate: '2026-11-30' };
   const flattened = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).flatMap(([group, fields]) =>
@@ -2384,6 +2390,12 @@ test('Google Ads budget changes fail an answer that holds no change they can rea
     ['a text-only answer', () => ({ text: 'Synthetic summary: seven budget changes.' })],
     ['a truncation notice', () => ({ message: 'Output truncated', truncated: true })],
     ['an empty answer that names no result list', () => ({})],
+    ['an empty list under another name', () => ({ items: [] })],
+    ['query details beside rows under another name', (rows) => ({ data: [{ ...QUIET_STREAM_ELEMENT, rows: rows.map(flattened) }] })],
+    ['query details beside a truncation notice', () => ({ data: [{ ...QUIET_STREAM_ELEMENT, message: 'Output truncated' }] })],
+    ['query details beside a list of rows it cannot read', (rows) => ({ data: [QUIET_STREAM_ELEMENT, { results: rows.map(flattened) }] })],
+    ['a field mask in another form', () => ({ fieldMask: { paths: ['change_event.resource_name'] }, requestId: 'synthetic-request' })],
+    ['a request ID with no field mask', () => ({ requestId: 'synthetic-request' })],
   ];
   for (const [label, answer] of unreadable) {
     const { queries, read } = googleAdsChangeProvider(CHANGE_HISTORY, answer);
@@ -2397,6 +2409,11 @@ test('Google Ads budget changes fail an answer that holds no change they can rea
   const empty: Array<(rows: Array<Record<string, unknown>>) => Record<string, unknown>> = [
     (rows) => ({ results: rows }),
     (rows) => ({ data: [{ results: rows }, { results: [] }] }),
+    // searchStream answers a query that matched nothing with its query details and no `results` field.
+    () => ({ data: [QUIET_STREAM_ELEMENT] }),
+    () => QUIET_STREAM_ELEMENT,
+    () => ({ data: [{ field_mask: 'change_event.resource_name', request_id: 'synthetic-request', query_resource_consumption: 1234 }] }),
+    () => ({ data: [{ ...QUIET_STREAM_ELEMENT, results: [] }, QUIET_STREAM_ELEMENT] }),
   ];
   for (const answer of empty) {
     const quiet = await googleAdsChangeProvider([], answer).read(window);
