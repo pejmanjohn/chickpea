@@ -9615,6 +9615,11 @@
     return '<div class="connection-account-owner-options" role="radiogroup">' + option("all") + option("only") + '</div>';
   }
 
+  // A page or file picker's load answer names its choice; anything else, such as a proxy's sign-in page, is a failed load.
+  function holdsChoice(body) {
+    return !!body && typeof body === "object" && (body.mode === "all" || body.mode === "only");
+  }
+
   // Without the current choice there is nothing to save: a default would lift the Agent's limit.
   function limitLoadFailedHtml(error, cancelAction) {
     return '<div class="skill-form"><p class="field-error" role="alert">' + esc(error) + '</p>' +
@@ -9751,24 +9756,26 @@
     state.managedResourceEditor = null;
     state.managedToolEditor = null;
     render();
-    api("/admin/api/agents/" + encodeURIComponent(agentId) + "/connections/" + encodeURIComponent(accountId) +
-      "/pages?workspaceId=" + encodeURIComponent(state.agentConnections.workspaceId), { cache: "no-store" }).then(function (body) {
-      if (state.notionPagePicker !== picker) return;
-      picker.loading = false;
-      picker.pages = body && Array.isArray(body.pages) ? body.pages : [];
-      picker.complete = !body || body.complete !== false;
-      picker.mode = body && body.mode === "only" ? "only" : "all";
-      picker.selected = {};
-      picker.pages.forEach(function (page) { if (page.chosen) picker.selected[page.handle] = true; });
-      picker.alsoUsedBy = body && Array.isArray(body.alsoUsedBy) ? body.alsoUsedBy : [];
-      render();
-    }).catch(function (error) {
+    var failed = function (error) {
       if (state.notionPagePicker !== picker) return;
       picker.loading = false;
       picker.loadFailed = true;
       picker.error = (error && (error.serverMessage || error.message)) || "Could not load the pages for this Agent.";
       render();
-    });
+    };
+    api("/admin/api/agents/" + encodeURIComponent(agentId) + "/connections/" + encodeURIComponent(accountId) +
+      "/pages?workspaceId=" + encodeURIComponent(state.agentConnections.workspaceId), { cache: "no-store" }).then(function (body) {
+      if (state.notionPagePicker !== picker) return;
+      if (!holdsChoice(body)) return failed(null);
+      picker.loading = false;
+      picker.pages = Array.isArray(body.pages) ? body.pages : [];
+      picker.complete = body.complete !== false;
+      picker.mode = body.mode;
+      picker.selected = {};
+      picker.pages.forEach(function (page) { if (page.chosen) picker.selected[page.handle] = true; });
+      picker.alsoUsedBy = Array.isArray(body.alsoUsedBy) ? body.alsoUsedBy : [];
+      render();
+    }).catch(failed);
   }
 
   function saveNotionPagePicker() {
@@ -9902,23 +9909,25 @@
     state.managedResourceEditor = null;
     state.managedToolEditor = null;
     render();
-    api(googleFilesPath(picker) + "?workspaceId=" + encodeURIComponent(state.agentConnections.workspaceId), { cache: "no-store" }).then(function (body) {
-      if (state.googleFilePicker !== picker) return;
-      picker.loading = false;
-      picker.mode = body && body.mode === "only" ? "only" : "all";
-      picker.files = body && Array.isArray(body.files) ? body.files : [];
-      picker.files.forEach(function (file) { picker.saved[file.link] = true; });
-      picker.limit = body && typeof body.limit === "number" ? body.limit : 256;
-      picker.canSearch = !!(body && body.canSearch);
-      picker.alsoReachedThrough = body && Array.isArray(body.alsoReachedThrough) ? body.alsoReachedThrough : [];
-      render();
-    }).catch(function (error) {
+    var failed = function (error) {
       if (state.googleFilePicker !== picker) return;
       picker.loading = false;
       picker.loadFailed = true;
       picker.error = (error && (error.serverMessage || error.message)) || "Could not load the files for this Agent.";
       render();
-    });
+    };
+    api(googleFilesPath(picker) + "?workspaceId=" + encodeURIComponent(state.agentConnections.workspaceId), { cache: "no-store" }).then(function (body) {
+      if (state.googleFilePicker !== picker) return;
+      if (!holdsChoice(body)) return failed(null);
+      picker.loading = false;
+      picker.mode = body.mode;
+      picker.files = Array.isArray(body.files) ? body.files : [];
+      picker.files.forEach(function (file) { picker.saved[file.link] = true; });
+      picker.limit = typeof body.limit === "number" ? body.limit : 256;
+      picker.canSearch = !!body.canSearch;
+      picker.alsoReachedThrough = Array.isArray(body.alsoReachedThrough) ? body.alsoReachedThrough : [];
+      render();
+    }).catch(failed);
   }
 
   function searchGoogleFiles(picker, query) {

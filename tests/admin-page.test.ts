@@ -12726,6 +12726,51 @@ test('a file or page picker that cannot load shows why with Cancel alone, and no
   assert.deepEqual(requests.map(({ method }) => method), ['GET', 'GET'], 'a failed load sends no PUT');
 });
 
+test('a file or page picker whose load names no choice fails to load, never reads as All, and saves nothing', async () => {
+  const sheets = googleFileRow('connection_sheets', 'googlesheets', 'Google Sheets', { fileMode: 'only', fileCount: 2 });
+  const limited = notionRow('connection_notion_limited', {
+    pageMode: 'only', pageCount: 1, sharedPageCount: 3, sharedWithOtherAgents: false, signerName: 'Maya Chen', signedByYou: false,
+  });
+  const google = googleFileConnections([sheets, limited]);
+  const connectionAccounts = {
+    ...google,
+    managedConnectors: {
+      ...google.managedConnectors,
+      catalog: [...google.managedConnectors.catalog, ...sharedNotionConnections().managedConnectors.catalog],
+    },
+  };
+  for (const [label, answer] of [
+    ['a sign-in page', '<!doctype html><title>Sign in</title><form action="/login"></form>'],
+    ['an empty object', {}],
+  ] as const) {
+    const requests: Array<{ path: string; method: string }> = [];
+    const answerWith = (path: string, method: string) => {
+      requests.push({ path, method });
+      return Promise.resolve(jsonResponse(answer));
+    };
+    const harness = runAdminPageHarness({
+      agents: [connectionsAgent()], connectionAccounts, googleFilesFetch: answerWith, notionPagesFetch: answerWith,
+    });
+    const click = await openConnections(harness);
+    const row = (id: string) => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', `data-connection-id="${id}"`);
+    for (const [id, open, prefix, message] of [
+      [sheets.account.id, 'connection-account-files-open', 'connection-account-files', 'Could not load the files for this Agent.'],
+      [limited.account.id, 'connection-account-pages-open', 'connection-account-pages', 'Could not load the pages for this Agent.'],
+    ] as const) {
+      click({ target: actionTarget({ 'data-action': open, 'data-connection-id': id }) });
+      await flushAsync();
+      assert.ok(row(id).includes(`<div class="skill-form"><p class="field-error" role="alert">${message}</p>` +
+        `<div class="skill-form-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="${prefix}-cancel">Cancel</button></div></div>`),
+        `${label} is a failed load`);
+      assert.doesNotMatch(row(id), new RegExp(`${prefix}-(?:mode|save|search|toggle)`), `${label} offers no choice to save`);
+      click({ target: actionTarget({ 'data-action': `${prefix}-save` }) });
+      await flushAsync();
+      click({ target: actionTarget({ 'data-action': `${prefix}-cancel` }) });
+    }
+    assert.deepEqual(requests.map(({ method }) => method), ['GET', 'GET'], `${label} sends no PUT`);
+  }
+});
+
 test('a refused Notion sign-in shows its reason above the Agent\'s connections, which stay in reach', async () => {
   const refusal = signInMixRefusal(MANAGED_CONNECTOR_CATALOG.connector('notion')!, 'team', { samePerson: true, manageable: true });
   const harness = runAdminPageHarness({
