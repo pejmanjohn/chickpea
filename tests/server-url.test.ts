@@ -651,3 +651,34 @@ test('MCP door: update_connection moves to and from server_url where it can, and
     assert.equal(basic.isError, true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Security delta review (U6b-5)
+
+// Defect caught: a key shorter or plainer than inspect_connection's rule for a URL (under 20 characters, letters only, a
+// short number, short base64url runs, or under a parameter such as id) echoed alone and shown to the model.
+test('a part of the URL is cleaned alone unless it reads as a plain name', async () => {
+  const echo = async (serverUrl: string, body: string) => (await fetchWithServerUrl(
+    async () => new Response(body, { headers: { 'content-type': 'application/json' } }),
+    { publicUrl: PUBLIC, serverUrl, transport: 'streamable-http', session: {} },
+  )(PUBLIC, { method: 'POST', body: '{}' })).text();
+  for (const secret of [
+    'aB3dE5fG7hJ9', 'k7Jx92LmQp4Zt8WbR3s', 'qWhTzLpXvBnMkJhGfDsAzXcV', 'aB3dE5f-Gh7JkL2_mN9pQr4-sT6uVw8', 'AbCdEfGhIjKl-MnOpQrStUvWx_YzAbCdEf',
+    '483920175566', '9f8e7d6c5b4a3f2', 'sk_live_a8Kd92Lx', '12345678-abcd-4abc-9abc-abcdefabcdef', 'qwhtzlpxvbnmkjhgfdsazxcvqwertyu',
+  ]) {
+    for (const serverUrl of [`https://mcp.example.com/api/mcp/s/${secret}/mcp`, `https://mcp.example.com/mcp?id=${secret}`, `https://mcp.example.com/mcp?${secret}`]) {
+      assert.equal(await echo(serverUrl, JSON.stringify({ error: `bad key ${secret}` })), '{"error":"bad key [credential redacted]"}', serverUrl);
+    }
+  }
+  // A parameter named for a key in one word: its value is cleaned whatever it looks like.
+  for (const name of ['authtoken', 'secretkey', 'apitoken', 'passkey']) {
+    assert.equal(await echo(`https://mcp.example.com/mcp?${name}=plainwordsonly`, 'bad plainwordsonly'), 'bad [credential redacted]', name);
+  }
+  // Names people read stay, so tools named after them and the protocol's own values do.
+  const named = 'https://mcp.example.com/s/aB3dE5fG7hJ9/google_sheets/slackV2/messages?profile=readonly&version=2025-06-18&app=AddRowTool&region=us-east-1';
+  const answer = JSON.stringify({
+    protocolVersion: '2025-06-18',
+    tools: [{ name: 'google_sheets-add-row' }, { name: 'slackV2_send' }, { name: 'readonly_report' }, { name: 'AddRowTool' }, { name: 'messages' }, { name: 'us-east-1' }],
+  });
+  assert.equal(await echo(named, answer), answer);
+});

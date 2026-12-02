@@ -379,7 +379,7 @@ function refuseBearerInPlaceOfServerUrl(
   if (stored.keyFormat !== 'server_url' || !written || written.keyFormat !== undefined) return;
   if (written.authMode !== 'bearer' || written.headerNames.length > 0 || written.keyQueryParam !== undefined) return;
   fail('invalid_input', `${stored.displayName}'s URL is its secret, and it can't switch to a key in Authorization after "Bearer " in place.`, {
-    nextStep: 'To send a key that way, remove the connection and connect it again with auth key. A key in another header (mcpKeyHeader), a query key, a sign-in or no key can change in place.',
+    nextStep: 'To send a key that way, remove the connection and connect it again with auth key and the server\'s full address. A key in another header, a query key or a sign-in can change in place; send url with it when the server answers at a longer address than this connection\'s url, which holds no secret part.',
   });
 }
 
