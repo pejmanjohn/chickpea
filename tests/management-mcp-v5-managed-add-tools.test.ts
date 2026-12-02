@@ -27,7 +27,7 @@ type ToolResult = {
 };
 type Call = (name: string, args?: Record<string, unknown>) => Promise<ToolResult>;
 
-const AGENT = 'agent_budget';
+const AGENT = 'agent_ads_desk';
 const OTHER = 'agent_other';
 const ADS = 'connection_ads_team';
 const OTHER_ADS = 'connection_ads_other';
@@ -99,8 +99,8 @@ async function harness(t: TestContext, suffix: string, options: { member?: boole
  * to AGENT, and a second Agent with a Google Ads connection of its own.
  */
 async function seedAds(f: ManagementAdapterFixture, teamId: string): Promise<void> {
-  await createFixtureAgent(f, AGENT, { name: 'Budget Brief', editPolicy: 'all_workspace_members' });
-  await createFixtureAgent(f, OTHER, { name: 'Other Brief' });
+  await createFixtureAgent(f, AGENT, { name: 'Ads Desk', editPolicy: 'all_workspace_members' });
+  await createFixtureAgent(f, OTHER, { name: 'Other Desk' });
   await f.config.ensureWorkspaceInstallation({ workspaceId: teamId, transportMode: 'direct', defaultAgentId: AGENT });
   for (const [agentId, id, accountRef] of [[AGENT, ADS, 'ca_ads_synthetic'], [OTHER, OTHER_ADS, 'ca_ads_other']] as const) {
     await f.config.putConnectionAccount({
@@ -199,7 +199,7 @@ test('addTools grants a managed connection\'s opt-in report on its account and t
     changes: { addTools: [REPORT] }, idempotencyKey: 'add-report',
   }));
   assert.equal(added.status, 'done', JSON.stringify(added));
-  assert.equal(added.summary, `Budget Brief can now use ${REPORT} on Google Ads · Team.`);
+  assert.equal(added.summary, `Ads Desk can now use ${REPORT} on Google Ads · Team.`);
   assert.equal(added.agent.agentId, AGENT);
 
   const after = await stored(f, teamId);
@@ -227,7 +227,7 @@ test('addTools grants a managed connection\'s opt-in report on its account and t
     changes: { addTools: [REPORT] }, idempotencyKey: 'add-report-again',
   }));
   assert.equal(again.status, 'unchanged');
-  assert.equal(again.summary, `Budget Brief already has ${REPORT} on Google Ads · Team, so nothing changed.`);
+  assert.equal(again.summary, `Ads Desk already has ${REPORT} on Google Ads · Team, so nothing changed.`);
   assert.equal((await stored(f, teamId)).ads.revision, after.ads.revision);
 });
 
@@ -278,7 +278,7 @@ test('addTools refuses an unknown tool, a write on a read sign-in, a connection 
     agentId: AGENT, connectionId: ADS, version: structured(await call('get_agent', { agentId: OTHER })).version,
     changes: { addTools: [REPORT] }, idempotencyKey: 'stale',
   }), 'changed_since_read');
-  assert.equal(stale.message, 'Budget Brief changed since you read it, so nothing changed.');
+  assert.equal(stale.message, 'Ads Desk changed since you read it, so nothing changed.');
   await unchanged();
 
   const member = errorOf(await add([REPORT], 'member', as('admin')), 'not_allowed');
@@ -343,7 +343,7 @@ test('a reconnect between addTools\' read and its write wins, and nothing is hal
     agentId: AGENT, connectionId: ADS, version: await version(call),
     changes: { addTools: [REPORT] }, idempotencyKey: 'race',
   }), 'changed_since_read');
-  assert.equal(lost.message, 'Google Ads · Team changed while its tools were being added, so Budget Brief didn\'t get them.');
+  assert.equal(lost.message, 'Google Ads · Team changed while its tools were being added, so Ads Desk didn\'t get them.');
   assert.equal(lost.retryable, true);
   assert.ok(raced);
 
