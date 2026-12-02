@@ -1331,6 +1331,7 @@ async function catalogReconnectHarness(input: {
   };
   return {
     identity, config, management, settings, workspaceId, accountId, secretRefId, app, openLink,
+    agentId: agent.id, membershipId: owner.membership.id,
     discoverCalls: () => discoverCalls,
     close() {
       identity.close();
@@ -1395,6 +1396,58 @@ test('a catalog reconnect link keeps its account\'s owner: the other owner is re
       [{ id: h.accountId, lifecycle: 'ready' }], 'the same account is ready again; none was minted');
     assert.equal(await resolveConnectionAccountSecret({ secretRefId: h.secretRefId }, undefined, h.settings),
       'replacement-token');
+  } finally {
+    h.close();
+  }
+});
+
+test('a catalog reconnect link refuses a binding whose stored limits cannot be read before it disconnects anything', async () => {
+  const policy = {
+    kind: 'mcp' as const,
+    url: 'https://mcp.stripe.com/',
+    transport: 'streamable-http' as const,
+    authMode: 'bearer' as const,
+    headerNames: [],
+    discoveredTools: [{ name: 'original_tool' }],
+    allowedTools: ['original_tool'],
+    presetId: 'stripe',
+  };
+  const h = await catalogReconnectHarness({
+    suffix: 'catalog-reconnect-unreadable', providerId: 'stripe', label: 'Stripe', role: 'admin', policy,
+  });
+  try {
+    const binding = (await h.config.getAgentConnectionBindingForAccount(h.accountId))!;
+    await h.config.putAgentConnectionBinding({ ...binding, resourceConstraints: { unreadable: [] } });
+    // The person's own connection, which a team reconnect from this link replaces.
+    const personalId = `connection_${createHash('sha256')
+      .update(`${h.accountId}:member:${h.membershipId}`).digest('hex').slice(0, 32)}`;
+    await h.config.createAgentOwnedConnection({
+      account: {
+        id: personalId, workspaceId: h.workspaceId, ownerKind: 'member', ownerMembershipId: h.membershipId,
+        createdByMembershipId: h.membershipId, providerId: 'stripe', label: 'Stripe', policy,
+        secretRefId: 'secret_personal_stripe', lifecycle: 'ready',
+      },
+      binding: {
+        agentId: h.agentId, connectionAccountId: personalId, providerId: 'stripe',
+        allowedCapabilities: ['original_tool'], enabled: true,
+      },
+    });
+
+    const link = await h.openLink();
+    const refused = await authorize(h.app, link.setupId, link.cookie, {
+      ownerKind: 'team',
+      credential: 'replacement-token',
+    });
+    assert.equal(refused.status, 422, await refused.clone().text());
+    const accounts = await h.config.listConnectionAccounts(h.workspaceId);
+    assert.deepEqual(
+      accounts.map(({ id, lifecycle }) => ({ id, lifecycle })).sort((left, right) => left.id.localeCompare(right.id)),
+      [{ id: h.accountId, lifecycle: 'needs_attention' }, { id: personalId, lifecycle: 'ready' }]
+        .sort((left, right) => left.id.localeCompare(right.id)),
+      'no connection was disconnected or replaced',
+    );
+    assert.equal(await resolveConnectionAccountSecret({ secretRefId: h.secretRefId }, undefined, h.settings),
+      'original-token');
   } finally {
     h.close();
   }

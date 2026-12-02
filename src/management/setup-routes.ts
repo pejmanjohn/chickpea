@@ -2034,8 +2034,19 @@ async function beginCatalogConnectionSetup(
     accounts.find(({ id, ownerKind: existingOwner }) =>
       id === setup.target.connectionId && existingOwner === ownerKind
     );
+  let replaced: { account: ConnectionAccount; binding: AgentConnectionBinding } | undefined;
   if (account) {
     account = await service.getForManagement(principal, account.id);
+    // Refused before the loop below disconnects the other owner's connection.
+    const binding = await dependencies.config.getAgentConnectionBindingForAccount(account.id);
+    if (account.workspaceId !== workspaceId || account.providerId !== preset.id ||
+        !binding || binding.agentId !== setup.target.agentId || account.lifecycle === 'revoked' ||
+        account.ownerKind !== ownerKind || account.ownerKind === 'member' &&
+          account.ownerMembershipId !== principal.membershipId) {
+      throw new Error('target_changed');
+    }
+    if (resourceConstraintsUnreadable(binding)) throw new Error(UNREADABLE_RESOURCE_CONSTRAINTS);
+    replaced = { account, binding };
   }
   const otherOwnerKind = ownerKind === 'member' ? 'team' : 'member';
   const supersededIds = new Set([
@@ -2056,20 +2067,12 @@ async function beginCatalogConnectionSetup(
       connectionAccountId: superseded.id,
     });
   }
-  if (account) {
-    const binding = await dependencies.config.getAgentConnectionBindingForAccount(account.id);
-    if (account.workspaceId !== workspaceId || account.providerId !== preset.id ||
-        !binding || binding.agentId !== setup.target.agentId || account.lifecycle === 'revoked' ||
-        account.ownerKind !== ownerKind || account.ownerKind === 'member' &&
-          account.ownerMembershipId !== principal.membershipId) {
-      throw new Error('target_changed');
-    }
+  if (replaced) {
     account = await replaceCatalogConnection({
       config: dependencies.config,
       settings: dependencies.settings,
       ...(dependencies.platformEnv ? { platformEnv: dependencies.platformEnv } : {}),
-      account,
-      binding,
+      ...replaced,
       prepared,
     });
   } else {
@@ -2295,6 +2298,8 @@ async function accountOAuthAuthorizationIsCurrent(
   }
 }
 
+const UNREADABLE_RESOURCE_CONSTRAINTS = 'Connection binding resource constraints are unreadable';
+
 /**
  * Replace a catalog connection's policy and credential in place, restoring the
  * previous account, binding, and stored credential if any step fails. Shared
@@ -2309,7 +2314,7 @@ export async function replaceCatalogConnection(input: {
   prepared: Awaited<ReturnType<typeof prepareCatalogConnection>>;
 }): Promise<ConnectionAccount> {
   const { account, binding, prepared } = input;
-  if (resourceConstraintsUnreadable(binding)) throw new Error('Connection binding resource constraints are unreadable');
+  if (resourceConstraintsUnreadable(binding)) throw new Error(UNREADABLE_RESOURCE_CONSTRAINTS);
   const previousAccount = account;
   const previousBinding = binding;
   const credentialKey = connectionAccountSecretSettingKey(account.secretRefId);
