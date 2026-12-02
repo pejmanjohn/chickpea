@@ -30,8 +30,8 @@ export interface MetaAdsBudgetEvent {
   change: MetaAdsBudgetChange | null;
 }
 
+/** Coverage comes first, so a result cut to fit the model's context keeps it. */
 export interface MetaAdsBudgetHistory {
-  budget_events: MetaAdsBudgetEvent[];
   coverage: {
     complete: boolean;
     reasons: Array<'page_full' | 'window_defaulted' | 'unreadable_change'>;
@@ -42,6 +42,7 @@ export interface MetaAdsBudgetHistory {
     newest_time_in_account_timezone?: string;
     window: MetaAdsBudgetHistoryWindow;
   };
+  budget_events: MetaAdsBudgetEvent[];
 }
 
 /**
@@ -96,11 +97,8 @@ export async function sanitizeMetaAdsBudgetHistoryResponse(
       throw refuse('conflicting-payloads', value);
     }
     const history = metaAdsBudgetHistory(entries[0]!, sent, refuse);
-    return answer({
-      content: [{ type: 'text', text: JSON.stringify(history) }],
-      structuredContent: history,
-      isError: false,
-    });
+    // Text only: Flue prints structured content as well, so the model would read it twice.
+    return answer({ content: [{ type: 'text', text: JSON.stringify(history) }], isError: false });
   });
 }
 
@@ -175,7 +173,6 @@ function metaAdsBudgetHistory(
   const newest = read[0]?.datetime;
   const oldest = read.at(-1)?.datetime;
   return {
-    budget_events: events,
     coverage: {
       complete,
       reasons,
@@ -186,6 +183,7 @@ function metaAdsBudgetHistory(
       ...(newest ? { newest_time_in_account_timezone: newest } : {}),
       window: sent,
     },
+    budget_events: events,
   };
 }
 

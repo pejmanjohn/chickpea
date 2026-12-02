@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
+import { createMcpConnection, type McpConnectionDefinition } from '@flue/runtime';
+
 import { allowedToolsAfterMcpDiscovery } from '../src/config/mcp-access.ts';
+import { boundMcpToolResultText } from '../src/config/mcp-tool-result-bound.ts';
 import {
   sanitizeMetaAdsBudgetHistoryResponse,
   type MetaAdsBudgetHistory,
@@ -124,11 +127,15 @@ async function history(response: Response, sent = WINDOW): Promise<MetaAdsBudget
   const text = await rebuilt.text();
   const sse = rebuilt.headers.get('content-type') === 'text/event-stream';
   const answer = JSON.parse(sse ? /^data: (.*)$/m.exec(text)![1]! : text) as {
-    id: number; result: { structuredContent: MetaAdsBudgetHistory; content: Array<{ text: string }>; isError: boolean };
+    id: number; result: { structuredContent?: unknown; content: Array<{ text: string }>; isError: boolean };
   };
   assert.equal(answer.result.isError, false);
-  assert.deepEqual(JSON.parse(answer.result.content[0]!.text), answer.result.structuredContent);
-  return answer.result.structuredContent;
+  // One copy for the model to read, coverage first.
+  assert.equal(answer.result.structuredContent, undefined);
+  assert.equal(answer.result.content.length, 1);
+  const result = JSON.parse(answer.result.content[0]!.text) as MetaAdsBudgetHistory;
+  assert.deepEqual(Object.keys(result), ['coverage', 'budget_events']);
+  return result;
 }
 
 // --- the result --------------------------------------------------------------
@@ -410,6 +417,47 @@ const call = (id: number, args: unknown, params: Record<string, unknown> = {}) =
   body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: VIEW, arguments: args, ...params } }),
 });
 
+const viewDeclaration = (credentialRef: string, authMode: 'none' | 'oauth' = 'none') => ({
+  id: 'meta', url: META_URL, transport: 'streamable-http' as const, credentialRef, authMode, headerNames: [],
+  optional: true, allowedTools: [VIEW], readOnlyTools: [VIEW],
+  toolArgumentConstraints: { [VIEW]: { ad_account_id: [ACCOUNT] } },
+});
+
+/** Meta's MCP server as the MCP client meets it, with `answer` replying to each tool call. */
+function metaServer(answer: (rpc: { id: number }, request: Request) => Response | Promise<Response>): typeof fetch {
+  return (async (input, init) => {
+    const request = new Request(input, init);
+    if (request.method === 'GET') return new Response(null, { status: 405 });
+    const rpc = await request.clone().json() as { id: number; method: string; params: { protocolVersion?: string } };
+    if (rpc.method === 'initialize') {
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: rpc.params.protocolVersion,
+        capabilities: { tools: {} }, serverInfo: { name: 'synthetic-meta', version: '1' } } });
+    }
+    if (rpc.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    if (rpc.method === 'tools/list') {
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { tools: [
+        { name: SOURCE, inputSchema: metaToolSchema(SOURCE) },
+      ] } });
+    }
+    return answer(rpc, request);
+  }) as typeof fetch;
+}
+
+/** Call the view through the MCP client Flue mounts: returns the text the model reads. */
+async function viewThroughClient(definition: McpConnectionDefinition, args: Record<string, unknown>): Promise<string> {
+  const connection = await createMcpConnection(definition);
+  try {
+    const tool = connection.tools.find(({ name }) => name.endsWith(VIEW));
+    assert.ok(tool);
+    const adapter = Object.getOwnPropertySymbols(tool)
+      .find((candidate) => candidate.description === 'flue.preparedToolAdapter');
+    assert.ok(adapter);
+    return await (Reflect.get(tool, adapter) as { execute: (input: unknown) => Promise<string> }).execute(args);
+  } finally {
+    await connection.close();
+  }
+}
+
 test("a call to the view reaches Meta as the activity log's budget category, with checked arguments and a capped limit", async () => {
   await withStoredAgent(metaConnection(), async (agentId, credentialRef) => {
     const sent: unknown[] = [];
@@ -438,19 +486,36 @@ test("a call to the view reaches Meta as the activity log's budget category, wit
 
     const answer = await (await definition!.fetch!(META_URL, call(41, {
       ad_account_id: ACCOUNT, start_time: WINDOW.start_time, end_time: WINDOW.end_time, limit: 500,
-    }))).json() as { id: number; result: { structuredContent: MetaAdsBudgetHistory } };
+    }))).json() as { id: number; result: { content: Array<{ text: string }> } };
     assert.deepEqual(sent, [{ jsonrpc: '2.0', id: 41, method: 'tools/call', params: { name: SOURCE, arguments: {
       ad_account_id: ACCOUNT, start_time: WINDOW.start_time, end_time: WINDOW.end_time, event_category: 'budget', limit: 200,
     } } }]);
     assert.equal(answer.id, 41);
-    assert.equal(answer.result.structuredContent.budget_events.length, 5);
-    assert.deepEqual(answer.result.structuredContent.coverage.window,
-      { start_time: WINDOW.start_time, end_time: WINDOW.end_time, limit: 200 });
+    const result = JSON.parse(answer.result.content[0]!.text) as MetaAdsBudgetHistory;
+    assert.equal(result.budget_events.length, 5);
+    assert.deepEqual(result.coverage.window, { start_time: WINDOW.start_time, end_time: WINDOW.end_time, limit: 200 });
 
     await definition!.fetch!(META_URL, call(42, { ad_account_id: ACCOUNT }));
     assert.deepEqual(sent[1], { jsonrpc: '2.0', id: 42, method: 'tools/call', params: { name: SOURCE, arguments: {
       ad_account_id: ACCOUNT, event_category: 'budget', limit: 100,
     } } });
+  });
+});
+
+test('the model reads a page too large for one turn once, and its coverage survives the cut', async () => {
+  // 200 changes with long names: more than the 128 KiB a model reads of one result.
+  const changes = Array.from({ length: 200 }, (_, index) => budgetChange('Campaign budget updated',
+    `1200000000${String(index).padStart(5, '0')}`, `Synthetic Campaign ${index} ${'x'.repeat(400)}`,
+    '01/12/2026 at 10:00', 1000 + index, 2000 + index));
+  await withStoredAgent(metaConnection(), async (agentId, credentialRef) => {
+    const [definition] = resolveRuntimePlanMcpConnections(agentId, [viewDeclaration(credentialRef)], undefined,
+      undefined, { createGuardedFetch: () => metaServer((rpc) => metaAnswer(changes, { id: rpc.id })) });
+    const text = await viewThroughClient(definition!, { ad_account_id: ACCOUNT, start_time: START, limit: 200 });
+    const result = JSON.parse(text) as MetaAdsBudgetHistory;
+    assert.equal(result.budget_events.length, 200);
+    const bounded = boundMcpToolResultText(text);
+    assert.equal(bounded?.cut, true);
+    assert.ok(bounded.text.startsWith(`{"coverage":${JSON.stringify(result.coverage)},"budget_events":[{`));
   });
 });
 

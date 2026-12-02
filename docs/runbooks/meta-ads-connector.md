@@ -63,15 +63,10 @@ lists a tool with the same name, Chickpea offers neither.
 A Budget history call may send the ad account, `start_time`, `end_time` and
 `limit` only. Chickpea sends it to Meta as a change history call in the
 `budget` category. The limit defaults to 100 and is capped at 200. Meta's
-answer never reaches the model. Chickpea replaces it with:
+answer never reaches the model. Chickpea replaces it with one JSON text block
+(no structured copy), coverage first so that a result cut to fit the model's
+context keeps it:
 
-- `budget_events`: each campaign or ad set budget change, oldest first. Each
-  change has its old and new amounts in the currency's smallest unit (2000 is
-  20.00 USD), the currency, the budget period as Meta words it, who made it,
-  and the time in the ad account's time zone as Meta displays it. A change is
-  recognized by its data, so it works in any language. `level` is `campaign`
-  or `ad_set` for Meta's English labels and `null` otherwise. `event_key` is the
-  same for the same change in every answer.
 - `coverage`: how many entries Meta returned, how many billing and other
   entries were left out, and how many duplicates were removed. Meta gives no
   paging signal, so `complete` is true only when Meta returned fewer entries
@@ -79,6 +74,13 @@ answer never reaches the model. Chickpea replaces it with:
   `page_full`, `window_defaulted` (no `start_time`, so Meta read the last
   three months), or `unreadable_change` (a change whose amounts could not be
   read, kept with `change: null`).
+- `budget_events`: each campaign or ad set budget change, oldest first. Each
+  change has its old and new amounts in the currency's smallest unit (2000 is
+  20.00 USD), the currency, the budget period as Meta words it, who made it,
+  and the time in the ad account's time zone as Meta displays it. A change is
+  recognized by its data, so it works in any language. `level` is `campaign`
+  or `ad_set` for Meta's English labels and `null` otherwise. `event_key` is the
+  same for the same change in every answer.
 
 An answer Chickpea cannot read fails the call with a reason code. A Meta error
 becomes a short error result without Meta's text. A connection whose
