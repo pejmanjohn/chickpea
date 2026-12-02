@@ -439,6 +439,47 @@ test('Google Ads campaign report alone takes exact campaign IDs and the Search l
   }
 });
 
+test('the Google Ads budget-change report is opt-in: listed by the catalog, left out of every default lane', async () => {
+  const changes = MANAGED_CONNECTOR_CATALOG.capability('ads.budgets.changes');
+  assert.equal(changes?.toolName, 'google_ads_report_budget_changes');
+  assert.equal(changes?.accessLane, 'read');
+  assert.equal(changes?.effect, 'read');
+  assert.equal(changes?.optIn, true);
+  assert.ok(MANAGED_CONNECTOR_CATALOG.connector('googleads')?.capabilities.some(({ id }) => id === 'ads.budgets.changes'));
+  for (const lane of ['read', 'write'] as const) {
+    const ids = MANAGED_CONNECTOR_CATALOG.capabilities('googleads', lane).map(({ id }) => id);
+    assert.ok(ids.includes('ads.budgets.report'), lane);
+    assert.equal(ids.includes('ads.budgets.changes'), false, lane);
+  }
+  assert.equal(MANAGED_CONNECTOR_CATALOG.list().flatMap(({ capabilities }) => capabilities)
+    .filter(({ optIn }) => optIn).map(({ id }) => id).join(), 'ads.budgets.changes');
+});
+
+test('the Google Ads budget-change schema takes a dated window, a bounded page, and a continuation string', async () => {
+  const changes = await loadManagedCapability('ads.budgets.changes');
+  assert.ok(changes);
+  const base = { customerHandle: 'customer_synthetic', startDate: '2026-11-20', endDate: '2026-11-30' };
+
+  assert.equal(v.safeParse(changes.input, base).success, true);
+  assert.equal(v.safeParse(changes.input, {
+    ...base, limit: 500, after: 'v1|2026-11-24 13:30:00|1763999400000000~0~0',
+  }).success, true);
+  for (const invalid of [
+    { ...base, endDate: '2026-11-19' },
+    { ...base, startDate: '2026-02-30' },
+    { ...base, startDate: '2026/11/20' },
+    { ...base, limit: 0 },
+    { ...base, limit: 501 },
+    { ...base, limit: 2.5 },
+    { ...base, after: '' },
+    { ...base, customerId: '1234567890' },
+    { ...base, query: 'SELECT change_event.user_email FROM change_event' },
+    { customerHandle: base.customerHandle, startDate: base.startDate },
+  ]) {
+    assert.equal(v.safeParse(changes.input, invalid).success, false, JSON.stringify(invalid));
+  }
+});
+
 test('Gong schemas bound workspaces, date ranges, task filters, and transcript chunks', async () => {
   const calls = await loadManagedCapability('gong.calls.list');
   const transcript = await loadManagedCapability('gong.transcripts.get');

@@ -207,7 +207,7 @@ interface ComposioManagedConnectionProviderOptions {
   }) => Promise<ComposioConnectedAccount>;
 }
 
-interface ComposioCapability {
+export interface ComposioCapability {
   toolkit: string;
   tool: string;
   arguments(input: Record<string, unknown>): Record<string, unknown>;
@@ -1548,6 +1548,9 @@ const manifestCapabilities = new WeakMap<ComposioManifest, Readonly<Record<strin
 async function composioCapability(id: string): Promise<ComposioCapability | undefined> {
   const written = COMPOSIO_CAPABILITIES[id];
   if (written) return written;
+  if (id === 'ads.budgets.changes') {
+    return (await import('./composio/google-ads-changes.ts')).GOOGLE_ADS_BUDGET_CHANGES;
+  }
   const toolkit = MANAGED_CONNECTOR_CATALOG.capability(id)?.connectorToolkit;
   const manifest = toolkit ? (await connectorDetail(toolkit)?.load())?.manifest : undefined;
   if (!manifest) return undefined;
@@ -4658,7 +4661,7 @@ function googleAdsResourceName(
   return `customers/${customerId}/${collection}/${requiredGoogleAdsId(value, name)}`;
 }
 
-function requiredGoogleAdsId(value: unknown, name: string): string {
+export function requiredGoogleAdsId(value: unknown, name: string): string {
   const id = requiredString(value, name, 20).replaceAll('-', '').replaceAll(' ', '');
   if (!/^\d{1,20}$/.test(id)) throw new Error(`${name} is invalid`);
   return id;
@@ -4671,7 +4674,7 @@ function requiredGoogleAdsAmount(value: unknown): number {
   return Number(value);
 }
 
-function requiredGoogleAdsDate(value: unknown, name: string): string {
+export function requiredGoogleAdsDate(value: unknown, name: string): string {
   const date = requiredString(value, name, 10);
   const time = Date.parse(`${date}T00:00:00Z`);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(time) ||
@@ -5377,7 +5380,7 @@ function requiredPublicHttpsUrl(value: unknown, name: string): string {
   return url.toString();
 }
 
-function boundedInteger(
+export function boundedInteger(
   value: unknown,
   minimum: number,
   maximum: number,

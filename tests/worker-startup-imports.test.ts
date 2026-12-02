@@ -62,6 +62,7 @@ const LAZY_MODULES: Record<string, string> = {
   'src/review/website-logins.ts': "a run's Help improve Chickpea copy being built, after its reply (review/record.ts, from review/capture.ts)",
   'src/review/html-references.ts': "a run's Help improve Chickpea copy being built, after its reply (review/website-logins.ts)",
   'src/connections/service-error-text.ts': "a Composio-reported failure's reason (connections/providers/composio.ts)",
+  'src/connections/providers/composio/google-ads-changes.ts': "a Google Ads budget-change report's first call (connections/providers/composio.ts)",
   'src/admin/usage-report.ts': "a hosted Usage report or activity page (admin/usage-api.ts)",
   'src/admin/routes.ts': "Admin's first request (app.ts)",
   'src/management/setup-routes.ts': "a setup link's or Admin's first request (app.ts, admin/routes.ts)",
