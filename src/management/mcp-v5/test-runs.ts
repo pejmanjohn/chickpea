@@ -44,7 +44,7 @@ import { TestRunUsageRecorder } from '../../usage/test-run-usage.ts';
 import { READ_WEB_PAGE_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from '../../web/names.ts';
 import type { PracticeFix, PracticeLeftOut, TestRunQuery, TestRunResult, TestRunStore, TestRunView } from '../test-run-types.ts';
 import { leftOutLine, markReadsLabel } from '../practice-words.ts';
-import { PRACTICE_STEP_READ_CHARS, PRACTICE_TURNS, practiceQuestionDigest } from '../test-runs.ts';
+import { PRACTICE_STEP_READ_CHARS, PRACTICE_TURNS, practiceQuestionDigest, PREVIEW_PRACTICE_ID_PREFIX } from '../test-runs.ts';
 import { ManagementError } from '../types.ts';
 import { readAgentInCallerDm, resolveAgentModel, type AgentAdmissionReading } from './agent-run.ts';
 import { removedTool } from './removed-v4.ts';
@@ -60,11 +60,7 @@ type ListOutput = z.infer<typeof schemas.listPracticeRunsOutput>;
 /** What every result says of the run, whatever its status. */
 export const PRACTICE_NOTE = 'A practice run: it made only read requests and sent nothing to Slack.';
 
-/**
- * A schedule preview's practice conversation (mcp-v5/schedule-preview.ts) is
- * its one turn: no follow-up, so no client is given its practiceId.
- */
-export const PREVIEW_PRACTICE_ID_PREFIX = 'pv_';
+export { PREVIEW_PRACTICE_ID_PREFIX };
 
 function isPreview(practiceId: string | null): boolean {
   return practiceId?.startsWith(PREVIEW_PRACTICE_ID_PREFIX) ?? false;
@@ -115,7 +111,7 @@ export async function practiceAgent(
   timing: TestRunTiming = REAL_TIME,
   surface: McpSurface = 'next',
 ): Promise<PracticeOutput> {
-  return practiceResult(await ask(deps, input, timing, practiceReadMarks(surface)));
+  return practiceResult(await ask(deps, input, timing, surface));
 }
 
 /**
@@ -157,7 +153,7 @@ export async function listPracticeRuns(
   });
   const runs = await store.list({ organizationId: context.organizationId, actorMembershipId: context.membershipId, agentId: agent.id });
   return {
-    // A schedule's preview takes no follow-up, so it isn't listed as a conversation.
+    // A schedule's preview takes no follow-up, so it isn't listed as a conversation. The store leaves it out; this covers a state store from before it did.
     runs: runs.filter(({ practiceId }) => !isPreview(practiceId)).map(({ practiceId, runToken, turn, createdAt, status, question, agentVersion }) => ({
       practiceId,
       runToken,
@@ -192,12 +188,15 @@ async function ask(
   deps: FiveZeroDeps,
   input: { agentId: string; question?: string | undefined; practiceId?: string | undefined; idempotencyKey?: string | undefined },
   timing: TestRunTiming,
-  marks: McpReadMarks,
+  surface: McpSurface,
 ): Promise<Asked> {
+  const marks = practiceReadMarks(surface);
   const until = timing.now() + PRACTICE_RETURNS_BY_MS;
   const [store, reading] = await Promise.all([testRunStore(deps), readPracticedAgent(deps, input.agentId)]);
   const { agent, actor } = reading;
   if (input.practiceId && isPreview(input.practiceId)) {
+    // The frozen surface has no preview_schedule to name: there the id reads as any conversation that takes no more turns.
+    if (surface !== 'next') ended();
     fail('not_found', 'That practiceId is a schedule\'s preview, which takes no follow-up.', {
       nextStep: 'To preview the schedule again, call preview_schedule with its scheduleId. To ask the Agent something, leave out practiceId.',
     });
@@ -235,11 +234,7 @@ async function ask(
     ...(member.timezone ? { timezone: member.timezone } : {}),
   });
   const started = await store.start(request);
-  if (started.kind === 'ended') {
-    fail('not_found', 'This practice conversation has ended. Start a new one.', {
-      nextStep: 'Send the question again without practiceId to start a new practice conversation. It won\'t quote the earlier turns.',
-    });
-  }
+  if (started.kind === 'ended') ended();
   if (started.kind === 'in_progress') {
     const { runToken } = started;
     if (!runToken) fail('in_progress', 'A practice run is still going. Wait for it, then ask again.', { nextStep: 'Try again in a minute.' });
@@ -250,6 +245,13 @@ async function ask(
   }
   if (started.kind === 'repeat') return done(started.run);
   return done(await settle(store, { ...who, runToken: started.run.runToken }, started.run, timing, until));
+}
+
+/** A practice conversation that takes no more turns. */
+function ended(): never {
+  return fail('not_found', 'This practice conversation has ended. Start a new one.', {
+    nextStep: 'Send the question again without practiceId to start a new practice conversation. It won\'t quote the earlier turns.',
+  });
 }
 
 /** The caller's own run by its token, for the hour; its Agent as they can still change it, by a light read. */
