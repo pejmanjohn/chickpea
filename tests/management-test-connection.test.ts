@@ -363,6 +363,22 @@ test('test_connection names a connection by the id inspect_workspace gives it', 
   } finally { f.close(); }
 });
 
+// U11-2 low 6: Slack's test_connection result carries the server's tool count, and its description says so.
+test('test_connection counts an MCP server\'s tools, as Slack\'s description says', async () => {
+  const f = await fixture();
+  try {
+    const origin = 'https://counted.example.com';
+    f.remote.servers.set(origin, { tools: ['fixture_status', 'fixture_list'] });
+    await f.createConnection({ by: f.admin, ownerKind: 'team', policy: mcpPolicy(`${origin}/mcp`, { authMode: 'none' }) });
+    const result = outcome(await f.testAs(f.member, 'fixture'));
+    assert.equal(result.kind, 'ok');
+    assert.equal(result.total, 2);
+    assert.equal(result.more, undefined);
+    const { workspaceManagementToolDescription } = await import('../src/management/tool-adapter.ts');
+    assert.match(workspaceManagementToolDescription('test_connection'), /`total`, how many tools the server listed \(with `more` true, at least that many\)/);
+  } finally { f.close(); }
+});
+
 test('test_connection keeps personal connections personal and Agent bindings exact', async () => {
   const f = await fixture();
   try {
