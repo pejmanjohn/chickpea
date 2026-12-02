@@ -117,7 +117,26 @@ test('each scheme as Chickpea would send it, or why it can\'t yet', () => {
   assert.deepEqual([by.oddQuery!.supported, by.oddQuery!.queryParam], [false, undefined]);
   assert.equal(by.oddQuery!.reason, 'Its query parameter name isn\'t one Chickpea can send.');
   assert.equal(by.cookie!.supported, false);
-  for (const name of ['oauth', 'oidc']) assert.match(by[name]!.reason, /sign-in for an API isn't supported yet/);
+  // U8-3: a person's sign-in by authorization code is supported; other OAuth flows, and OIDC discovery alone, aren't.
+  assert.equal(by.oauth!.supported, false);
+  assert.match(by.oauth!.reason, /OAuth flows are ones Chickpea can't use/);
+  assert.match(by.oidc!.reason, /sign-in for an API isn't supported yet/);
+  const flows = Object.fromEntries(digestOpenApi(spec({
+    components: {
+      securitySchemes: {
+        implicit: { type: 'oauth2', flows: { implicit: { authorizationUrl: 'https://id.digest.example/authorize', scopes: {} } } },
+        code: {
+          type: 'oauth2',
+          flows: { authorizationCode: { authorizationUrl: 'https://id.digest.example/authorize', tokenUrl: 'https://id.digest.example/token', scopes: { read: 'Read', offline_access: 'Renew' } } },
+        },
+        privateCode: { type: 'oauth2', flows: { authorizationCode: { authorizationUrl: 'https://10.0.0.8/authorize', tokenUrl: 'https://id.digest.example/token', scopes: {} } } },
+      },
+    },
+  }), SPEC_URL).digest.securitySchemes.map((scheme) => [scheme.name, scheme]));
+  assert.deepEqual([flows.implicit!.supported, flows.implicit!.reason.includes('OAuth flows are ones Chickpea can\'t use')], [false, true]);
+  assert.deepEqual([flows.code!.supported, flows.code!.authorizationUrl, flows.code!.tokenUrl, flows.code!.scopes],
+    [true, 'https://id.digest.example/authorize', 'https://id.digest.example/token', ['read', 'offline_access']]);
+  assert.equal(flows.privateCode!.supported, false, 'a person is never sent to a private address');
   assert.equal(by.mtls!.supported, false);
   assert.equal(by.loop, undefined, 'a $ref that loops resolves to nothing');
 });

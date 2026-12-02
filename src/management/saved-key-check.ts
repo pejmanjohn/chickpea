@@ -96,19 +96,18 @@ export async function checkSavedKey(
 }
 
 /**
- * A client-credentials connection's app that its setup page saved while the
- * token didn't read the API yet: a token from that app, under the attempt the
- * setup wrote (the setup page's own exception, R10), then the same check a
- * key gets. `no_key` when there is no app with a secret to use.
+ * A custom sign-in that its setup page saved while the token didn't read the
+ * API yet: for client credentials a token from that app, for a person's
+ * sign-in the token it got, under the attempt the setup wrote (the setup
+ * page's own exception, R10), then the same check a key gets. `no_key` when
+ * there is no app or sign-in to use.
  */
 async function checkSavedApp(
   input: SavedKeyCheckInput,
   policy: ConnectionAccountApiPolicy,
   dependencies: SavedKeyCheckDependencies,
 ): Promise<SavedKeyCheckResult> {
-  if (customSignInGrant(policy) !== 'client_credentials' || input.replacement || input.account.lifecycle !== 'pending') {
-    return { kind: 'no_key' };
-  }
+  if (input.replacement || input.account.lifecycle !== 'pending') return { kind: 'no_key' };
   const [custom, { customTokenFailureReason }] = await Promise.all([
     import('../config/api-oauth-custom.ts'),
     import('../connections/connection-reason.ts'),
@@ -126,7 +125,7 @@ async function checkSavedApp(
   } catch (error) {
     if (!(error instanceof custom.CustomApiTokenError)) throw error;
     if (error.failure === 'not_usable') return { kind: 'no_key' };
-    return { kind: 'fails', reason: customTokenFailureReason(error, input.account.label) };
+    return { kind: 'fails', reason: customTokenFailureReason(error, input.account.label, customSignInGrant(policy) === 'authorization_code') };
   }
   // As a turn sends it: "Bearer " when the connection names no prefix.
   const result = await checkKey({ ...input, policy: { ...policy, headerValuePrefix: policy.headerValuePrefix || 'Bearer ' }, credential: token });

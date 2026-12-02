@@ -284,7 +284,10 @@ const zConnectionId = zText(128).describe('A connectionId from get_agent.');
 const zCheckPath = z.string().max(2_048).regex(/^\/(?!\/)\S*$/)
   .describe('API only: a read endpoint the setup page checks the key against, such as /v1/me; never the bare prefix.');
 /** The fields only one kind of custom connection has; the other kind refuses them. */
-const API_ONLY_FIELDS = ['hosts', 'pathPrefixes', 'methods', 'keyFormat', 'oauthGrant', 'oauthIssuer', 'oauthTokenUrl', 'oauthAudience', 'oauthResource'] as const;
+const API_ONLY_FIELDS = [
+  'hosts', 'pathPrefixes', 'methods', 'keyFormat', 'oauthGrant', 'oauthIssuer', 'oauthAuthorizationUrl', 'oauthTokenUrl',
+  'oauthAudience', 'oauthResource',
+] as const;
 const MCP_ONLY_FIELDS = ['url', 'allowedTools', 'auth', 'mcpTransport', 'mcpKeyHeader', 'mcpKeyPrefix'] as const;
 /** RFC 6749 §3.3: scope tokens separated by single spaces. Checked in code, so the listed schema carries no pattern. */
 const OAUTH_SCOPE = /^[\x21\x23-\x5B\x5D-\x7E]+(?: [\x21\x23-\x5B\x5D-\x7E]+)*$/;
@@ -305,32 +308,38 @@ const zOAuthClientId = z.string().min(1).max(MAX_OAUTH_CLIENT_ID_LENGTH)
   .describe('MCP with sign_in, or an API with oauthGrant: the client ID of an OAuth app the person registered with the service, as inspect_connection\'s requires oauth_client asks, or to sign in with their own app. Never the app\'s client secret: the person types that on the setup page.');
 /**
  * Next only (U8): a custom API that gets its token from its own OAuth
- * server, in place of a key. Client credentials for now. The URLs are
- * checked in code (config/api-oauth-custom-policy.ts), so the listed schema
- * carries no pattern.
+ * server, in place of a key. The URLs are checked in code
+ * (config/api-oauth-custom-policy.ts), so the listed schema carries no
+ * pattern.
  */
-const zOAuthGrant = z.enum(['client_credentials'])
-  .describe('API: client_credentials when the API takes a token that an OAuth app gets with its client ID and secret (machine to machine), in place of a key. Chickpea gets and renews the token and sends it in Authorization after "Bearer "; the person enters the app\'s client secret on Chickpea\'s page, never in chat.');
+const zOAuthGrant = z.enum(['authorization_code', 'client_credentials'])
+  .describe('API, in place of a key: authorization_code when a person signs in to the service with an OAuth app they register there; client_credentials when an OAuth app gets the token with its client ID and secret (machine to machine). Chickpea gets and renews the token and sends it in Authorization after "Bearer "; the person enters the app\'s client secret on Chickpea\'s page, never in chat.');
 const zOAuthIssuer = z.url().max(2_048)
   .describe('API with oauthGrant: the authorization server\'s issuer, when it publishes its OAuth details, such as https://login.example.com/. Leave out with oauthTokenUrl.');
+const zOAuthAuthorizationUrl = z.url().max(2_048)
+  .describe('API with oauthGrant authorization_code: the sign-in (authorize) URL from the service\'s docs, beside oauthTokenUrl, when there is no issuer. The person signs in there.');
 const zOAuthTokenUrl = z.url().max(2_048)
   .describe('API with oauthGrant: the token URL from the service\'s docs, such as https://auth.example.com/oauth/token, when there is no issuer. The app\'s secret goes only there.');
 const zOAuthAudience = z.string().min(1).max(512)
   .describe('API with oauthGrant: the audience its token request names, when the service asks for one, such as an Auth0 API identifier. Never a key.');
 const zOAuthResource = z.url().max(2_048)
   .describe('API with oauthGrant: the resource its token request names (RFC 8707), when the service asks for one.');
-const SIGN_IN_SERVER_FIELDS = ['oauthIssuer', 'oauthTokenUrl', 'oauthAudience', 'oauthResource'] as const;
+const SIGN_IN_SERVER_FIELDS = ['oauthIssuer', 'oauthAuthorizationUrl', 'oauthTokenUrl', 'oauthAudience', 'oauthResource'] as const;
 const signInFieldsNeedGrant = (fields: Record<string, unknown>) => fields.oauthGrant !== undefined ||
   SIGN_IN_SERVER_FIELDS.every((field) => fields[field] === undefined);
-const SIGN_IN_FIELDS_NEED_GRANT = 'oauthIssuer, oauthTokenUrl, oauthAudience and oauthResource go with oauthGrant.';
+const SIGN_IN_FIELDS_NEED_GRANT = 'oauthIssuer, oauthAuthorizationUrl, oauthTokenUrl, oauthAudience and oauthResource go with oauthGrant.';
 /** A sign-in's token always goes in Authorization after "Bearer ", so no other way to send a key goes beside it. */
 const KEY_FIELDS_BESIDE_GRANT = ['headerName', 'headerValuePrefix', 'keyFormat', 'keyQueryParam', 'auth'] as const;
 const grantSendsItsToken = (fields: Record<string, unknown>) => fields.oauthGrant === undefined ||
   KEY_FIELDS_BESIDE_GRANT.every((field) => fields[field] === undefined);
 const GRANT_SENDS_ITS_TOKEN = 'oauthGrant sends the token in Authorization after "Bearer " itself, so leave out headerName, headerValuePrefix, keyFormat, keyQueryParam and auth.';
 const grantNamesOneServer = (fields: Record<string, unknown>) =>
-  fields.oauthIssuer === undefined || fields.oauthTokenUrl === undefined;
-const GRANT_NAMES_ONE_SERVER = 'Send oauthIssuer or oauthTokenUrl, not both: an issuer names its own token URL.';
+  fields.oauthIssuer === undefined || (fields.oauthTokenUrl === undefined && fields.oauthAuthorizationUrl === undefined);
+const GRANT_NAMES_ONE_SERVER = 'Send oauthIssuer, or oauthTokenUrl (with oauthAuthorizationUrl for authorization_code), not both: an issuer names its own URLs.';
+/** Only a person's sign-in has a sign-in URL. */
+const signInUrlFitsGrant = (fields: Record<string, unknown>) =>
+  fields.oauthAuthorizationUrl === undefined || fields.oauthGrant === undefined || fields.oauthGrant === 'authorization_code';
+const SIGN_IN_URL_FITS_GRANT = 'oauthAuthorizationUrl goes with oauthGrant authorization_code: with client_credentials no one signs in.';
 /** Next only: how a custom API sends its key, in place of a header and prefix; or that an MCP server's URL is its secret. */
 const zKeyFormat = z.enum(['basic', 'server_url'])
   .describe('API: basic for HTTP Basic auth, in place of headerName and headerValuePrefix. Chickpea\'s page asks the person for a username and a password or token and encodes them; a key the service takes as the username goes there, with no password. MCP: server_url for a server that gives each person a URL holding their secret, such as https://mcp.example.com/s/…/mcp: url is then only its address without the secret part, such as https://mcp.example.com, and Chickpea\'s page asks the person for the whole URL. Never ask for that URL yourself.');
@@ -405,6 +414,7 @@ export const zCustomConnection = z.strictObject({
   keyFormat: zKeyFormat.optional(),
   oauthGrant: zOAuthGrant.optional(),
   oauthIssuer: zOAuthIssuer.optional(),
+  oauthAuthorizationUrl: zOAuthAuthorizationUrl.optional(),
   oauthTokenUrl: zOAuthTokenUrl.optional(),
   oauthAudience: zOAuthAudience.optional(),
   oauthResource: zOAuthResource.optional(),
@@ -424,6 +434,10 @@ export const zCustomConnection = z.strictObject({
   .refine(grantNamesOneServer, GRANT_NAMES_ONE_SERVER)
   .refine((custom) => custom.oauthGrant === undefined || custom.oauthIssuer !== undefined || custom.oauthTokenUrl !== undefined,
     'oauthGrant needs oauthIssuer or oauthTokenUrl: where the app gets its token.')
+  .refine(signInUrlFitsGrant, SIGN_IN_URL_FITS_GRANT)
+  .refine((custom) => custom.oauthGrant !== 'authorization_code' || custom.oauthIssuer !== undefined ||
+    custom.oauthAuthorizationUrl !== undefined,
+  'oauthGrant authorization_code signs a person in, so it needs oauthIssuer, or oauthAuthorizationUrl beside oauthTokenUrl.')
   .refine((custom) => custom.oauthScope === undefined || (custom.kind === 'api' ? custom.oauthGrant !== undefined : custom.auth === 'sign_in'),
     'oauthScope goes with auth sign_in, or with oauthGrant for an API.')
   .refine((custom) => custom.oauthClientId === undefined || (custom.kind === 'api' ? custom.oauthGrant !== undefined : custom.auth === 'sign_in'),
@@ -492,8 +506,9 @@ const zOpenApiDigest = z.strictObject({
     in: z.enum(['header', 'query', 'cookie']).optional(),
     headerName: z.string().optional(),
     headerValuePrefix: z.string().optional(),
-    tokenUrl: z.string().optional().describe('OAuth client credentials: the URL the app gets its token from.'),
-    scopes: z.array(z.string()).optional().describe('OAuth client credentials: the scopes the document lists; pick the ones the task needs for oauthScope.'),
+    tokenUrl: z.string().optional().describe('OAuth: the URL the app gets its token from.'),
+    authorizationUrl: z.string().optional().describe('OAuth authorization code: the URL where the person signs in.'),
+    scopes: z.array(z.string()).optional().describe('OAuth: the scopes the document lists; pick the ones the task needs for oauthScope.'),
     queryParam: z.string().optional(),
     supported: z.boolean().describe('Whether a Chickpea connection can send this key today; reason says how, or what isn\'t supported yet.'),
     reason: z.string(),
@@ -548,8 +563,11 @@ export const inspectConnectionOutput = z.strictObject({
       headerName: z.string().optional(),
       headerValuePrefix: z.string().optional(),
       keyFormat: z.enum(['basic']).optional(),
-      oauthGrant: z.literal('client_credentials').optional(),
+      oauthGrant: z.enum(['authorization_code', 'client_credentials']).optional(),
+      oauthAuthorizationUrl: z.string().optional(),
       oauthTokenUrl: z.string().optional(),
+      oauthScope: z.string().optional()
+        .describe('authorization_code: offline_access when the document lists it, so the sign-in can renew itself; add the scopes the task needs.'),
       keyQueryParam: z.string().optional(),
     }),
     checkPath: z.string().optional().describe('For an API from an OpenAPI document: a read to check the key against, for connect_service\'s checkPath.'),
@@ -605,6 +623,7 @@ export const updateConnectionInput = z.strictObject({
     keyFormat: zKeyFormat.optional(),
     oauthGrant: zOAuthGrant.optional(),
     oauthIssuer: zOAuthIssuer.optional(),
+    oauthAuthorizationUrl: zOAuthAuthorizationUrl.optional(),
     oauthTokenUrl: zOAuthTokenUrl.optional(),
     oauthAudience: zOAuthAudience.optional(),
     oauthResource: zOAuthResource.optional(),
@@ -618,7 +637,8 @@ export const updateConnectionInput = z.strictObject({
     .refine((changes) => changes.keyFormat !== 'server_url' || (changes.mcpAuth ?? 'key') === 'key', 'keyFormat server_url goes with mcpAuth key.')
     .refine((changes) => changes.keyQueryParam === undefined || (changes.mcpAuth ?? 'key') === 'key', 'keyQueryParam goes with mcpAuth key.')
     .refine(keyPartsAlone, KEY_PARTS_ALONE)
-    .refine(grantSendsItsToken, GRANT_SENDS_ITS_TOKEN).refine(grantNamesOneServer, GRANT_NAMES_ONE_SERVER),
+    .refine(grantSendsItsToken, GRANT_SENDS_ITS_TOKEN).refine(grantNamesOneServer, GRANT_NAMES_ONE_SERVER)
+    .refine(signInUrlFitsGrant, SIGN_IN_URL_FITS_GRANT),
   checkPath: zCheckPath.optional()
     .describe('API only: a read endpoint to check the key against, such as /v1/me; never the bare prefix. A saved key is checked there now, and a key that works is in use at once.'),
   idempotencyKey: zIdempotencyKey,
@@ -848,9 +868,10 @@ export const getAgentOutput = getAgent({
   })).optional()
     .describe('API: the values it sends together, each with its label and the header or query parameter it goes in. Never the values.'),
   oauthScope: z.string().optional().describe('MCP that signs in, or an API with oauthGrant: the OAuth scopes its sign-in or token asks for, when it names any.'),
-  oauthGrant: z.literal('client_credentials').optional()
-    .describe('API: client_credentials when Chickpea gets its token with an OAuth app\'s client ID and secret, in place of a key; reconnect_service makes a link to enter the app again.'),
+  oauthGrant: z.enum(['authorization_code', 'client_credentials']).optional()
+    .describe('API, in place of a key: authorization_code when a person signs in with an OAuth app they registered; client_credentials when Chickpea gets its token with an OAuth app\'s client ID and secret. reconnect_service makes a link to sign in or enter the app again.'),
   oauthIssuer: z.string().optional().describe('With oauthGrant: the authorization server\'s issuer.'),
+  oauthAuthorizationUrl: z.string().optional().describe('With oauthGrant authorization_code: where the person signs in.'),
   oauthTokenUrl: z.string().optional().describe('With oauthGrant: the URL its token comes from, where the app\'s secret goes.'),
   oauthAudience: z.string().optional().describe('With oauthGrant: the audience its token request names.'),
   oauthResource: z.string().optional().describe('With oauthGrant: the resource its token request names.'),
@@ -991,8 +1012,10 @@ export const getSetupStatusOutput = z.strictObject({
   ...getSetupStatusOutputShape,
   reason: zConnectionReason.optional()
     .describe('failed: why the setup failed and what to do next. The person can try again on the same link while it lasts.'),
+  signInNotice: z.string().optional()
+    .describe('done: the service gave the sign-in no way to renew, so it ends soon. Tell the person, and suggest the scope that renews it (often offline_access) with update_connection.'),
 });
-/** As the frozen surface lists it: no reason. */
+/** As the frozen surface lists it: no reason or signInNotice. */
 export const getSetupStatusOutputFrozen = z.strictObject(getSetupStatusOutputShape);
 
 /** The recipe v2 document, as the service exports it. */

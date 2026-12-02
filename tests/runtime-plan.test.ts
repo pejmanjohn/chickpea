@@ -245,14 +245,14 @@ test('a connection whose one key goes in the query enters a plan', () => {
 });
 
 // U8-2 sends client credentials, so it enters a plan with its grant; a person's sign-in (authorization code) waits for U8-3.
-test('a custom sign-in enters a plan by client credentials only, and a plan a later build compiled with another parses without it', () => {
-  const withSignIn = (grant: 'client_credentials' | 'authorization_code') => {
+test('a custom sign-in enters a plan with its grant, and a plan a later build compiled with a grant this one doesn\'t know parses without it', () => {
+  const withSignIn = (grant: 'client_credentials' | 'authorization_code' | undefined) => {
     const effectiveConnections = structuredClone(EFFECTIVE_CONNECTIONS);
     const api = effectiveConnections[1]!;
     for (const policy of [api.account.policy, api.policy]) {
       if (policy.kind !== 'api') throw new Error('API fixture expected');
       Object.assign(policy, {
-        authMode: 'oauth', oauthProvider: 'custom', oauthGrant: grant, oauthScopes: ['accounts.read'],
+        authMode: 'oauth', oauthProvider: 'custom', ...(grant ? { oauthGrant: grant } : {}), oauthScopes: ['accounts.read'],
         oauthServer: grant === 'client_credentials'
           ? { tokenEndpoint: 'https://auth.example.com/oauth/token' }
           : { authorizationEndpoint: 'https://auth.example.com/authorize', tokenEndpoint: 'https://auth.example.com/oauth/token' },
@@ -266,7 +266,13 @@ test('a custom sign-in enters a plan by client credentials only, and a plan a la
     ['oauth', 'custom', 'client_credentials', ['accounts.read']], 'its grant goes with it; its server stays on the account');
   assert.equal('oauthServer' in (machine ?? {}), false);
   assert.deepEqual(parseRuntimePlanV2(structuredClone(machinePlan)).apiConnections, machinePlan.apiConnections, 'and parses back');
-  assert.deepEqual(withSignIn('authorization_code').apiConnections.filter(({ oauthProvider }) => oauthProvider === 'custom'), []);
+  // U8-3: a person's sign-in enters the plan too, its grant named even when the stored policy leaves it to the default.
+  for (const grant of ['authorization_code', undefined] as const) {
+    const personPlan = withSignIn(grant);
+    const person = personPlan.apiConnections.find(({ oauthProvider }) => oauthProvider === 'custom');
+    assert.equal(person?.oauthGrant, 'authorization_code', String(grant));
+    assert.deepEqual(parseRuntimePlanV2(structuredClone(personPlan)).apiConnections, personPlan.apiConnections, 'and parses back');
+  }
 
   const plan = compile();
   const [crm] = plan.apiConnections;
@@ -276,7 +282,7 @@ test('a custom sign-in enters a plan by client credentials only, and a plan a la
       crm,
       {
         ...crm, id: 'ledger', authMode: 'oauth', oauthProvider: 'custom', oauthScopes: ['ledger.read'],
-        oauthServer: { issuer: 'https://login.example.com/' }, oauthGrant: 'authorization_code',
+        oauthServer: { issuer: 'https://login.example.com/' }, oauthGrant: 'token_exchange',
       },
     ],
   });

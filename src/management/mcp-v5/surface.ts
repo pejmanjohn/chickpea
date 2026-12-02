@@ -181,6 +181,10 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'client_credentials',
   'oauth_client_rejected',
   'sign_in_not_renewable',
+  // U8-3: a person's sign-in with their own app.
+  'authorization_code',
+  'oauthAuthorizationUrl',
+  'signInNotice',
 ];
 
 /** The first next-only name `text` mentions, if any. */

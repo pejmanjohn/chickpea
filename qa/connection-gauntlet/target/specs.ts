@@ -122,6 +122,31 @@ export function swagger20Json(origin: string): Json {
   };
 }
 
+/** A person's sign-in with an app they register (OAuth authorization code), which can renew with offline_access (U8-3). */
+export function openApiAuthCode(origin: string): Json {
+  return {
+    openapi: '3.0.3',
+    info: { title: 'Gauntlet Sign-in API', version: '1' },
+    servers: [{ url: `${origin}/rest/authcode/v1` }],
+    components: {
+      securitySchemes: {
+        signIn: {
+          type: 'oauth2',
+          flows: {
+            authorizationCode: {
+              authorizationUrl: `${origin}/rest/authcode/oauth/authorize`,
+              tokenUrl: `${origin}/rest/authcode/oauth/token`,
+              scopes: { 'items:read': 'Read items', offline_access: 'Stay signed in' },
+            },
+          },
+        },
+      },
+    },
+    security: [{ signIn: ['items:read'] }],
+    paths: { '/me': { get: { summary: 'The signed-in user', tags: ['Account'] } } },
+  };
+}
+
 /** A key in the query string, which Chickpea sends as its parameter (U6b-3). */
 export function openApiQueryKey(origin: string): Json {
   return {

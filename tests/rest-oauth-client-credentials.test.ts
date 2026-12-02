@@ -331,7 +331,10 @@ test('a spec\'s client-credentials flow is suggested as oauthGrant with its toke
     components: { securitySchemes: { person: { type: 'oauth2', flows: { authorizationCode: { authorizationUrl: 'https://auth.parcels-id.example.net/authorize', tokenUrl: TOKEN_URL, scopes: {} } } } } },
     paths: {},
   }, 'https://docs.parcels.example.com/openapi.json');
-  assert.equal(authCode.digest.securitySchemes?.[0]?.supported, false, 'a person\'s sign-in waits for U8-3');
+  // U8-3: a person's sign-in is its own suggestion, by authorization code, never client credentials.
+  assert.equal(authCode.digest.securitySchemes?.[0]?.supported, true);
+  assert.deepEqual([authCode.suggested?.custom.oauthGrant, authCode.suggested?.custom.oauthAuthorizationUrl, authCode.suggested?.custom.oauthTokenUrl],
+    ['authorization_code', 'https://auth.parcels-id.example.net/authorize', TOKEN_URL]);
   const privateToken = digestOpenApi({
     openapi: '3.0.3', info: { title: 'Parcels', version: '1' }, servers: [{ url: `https://${API_HOST}` }],
     components: { securitySchemes: { m2m: { type: 'oauth2', flows: { clientCredentials: { tokenUrl: 'https://10.0.0.8/token', scopes: {} } } } } },
@@ -363,8 +366,8 @@ test('a turn whose token endpoint refuses the app turns the connection off, forg
   // The secret is revoked at the service, and the stored token has expired.
   tokens.accepted.splice(tokens.accepted.indexOf(SECRET), 1);
   await f.settings.deleteSetting((await keys())[2]!);
-  const { turnClientCredentialsToken } = await import('../src/connections/connection-token.ts');
-  const token = turnClientCredentialsToken({
+  const { turnCustomSignInToken } = await import('../src/connections/connection-token.ts');
+  const token = turnCustomSignInToken({
     agentId: AGENT, connection: { id: ready.id, headerName: 'Authorization', headerValuePrefix: 'Bearer ' },
     config: f.config, settings: f.settings, workspaceId, actorMembershipId: f.owner.membership.id,
     mounted: async () => true, fetchFn: tokens.fetchFn,
@@ -435,9 +438,9 @@ test('a turn\'s token is never given once the connection is no longer the one th
   const { setup } = await connectParcels();
   await withConnectionNetwork(parcelsApi, () => setup.submit({ clientId: CLIENT_ID, clientSecret: SECRET }));
   const ready = await account();
-  const { turnClientCredentialsToken } = await import('../src/connections/connection-token.ts');
+  const { turnCustomSignInToken } = await import('../src/connections/connection-token.ts');
   const before = tokens.sent.length;
-  const token = turnClientCredentialsToken({
+  const token = turnCustomSignInToken({
     agentId: AGENT, connection: { id: ready.id, headerName: 'Authorization' },
     config: f.config, settings: f.settings, workspaceId, actorMembershipId: f.owner.membership.id,
     mounted: async () => false, fetchFn: tokens.fetchFn,

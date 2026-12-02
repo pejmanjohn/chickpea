@@ -3,10 +3,10 @@
  * `connector.<account>.account.oauth.{client,pending,tokens}`, the person's
  * registered app, a sign-in in flight and the token bundle. Google's parsers
  * (config/api-oauth.ts) read each as invalid storage, so a build that predates
- * them sends nothing. This build sends client credentials only
- * (connections/key-sending.ts): the token request, the stored app and token,
- * and the renewal a connection's requests use are below. Every caller loads
- * this module on first use, so Worker startup never pays for it.
+ * them sends nothing. This build sends both grants (connections/key-sending.ts):
+ * the token requests, a person's sign-in with their app, the stored app and
+ * token, and the renewal a connection's requests use are below. Every caller
+ * loads this module on first use, so Worker startup never pays for it.
  */
 import { createHash } from 'node:crypto';
 
@@ -36,6 +36,7 @@ import {
   oauthNow,
   oauthRandomId,
   oauthSleep,
+  PENDING_TTL_MS,
   REFRESH_SKEW_MS,
 } from './oauth-shared.ts';
 import type { McpOAuthSdk } from './mcp-sdk.ts';
@@ -278,6 +279,15 @@ const TOKEN_RESPONSE_MAX_BYTES = 64 * 1024;
 export const REJECTED_TOKEN_RENEWAL_MS = 60_000;
 const OAUTH_USER_AGENT = `Chickpea/${applicationIdentity.version}`;
 const OAUTH_ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+/** Error codes that say the app's client ID or secret is wrong: RFC 6749's, and GitHub's, which it answers with 200. */
+const CLIENT_REFUSED_ERRORS: ReadonlySet<string> = new Set(['invalid_client', 'incorrect_client_credentials']);
+/** Error codes that refuse a refresh token: RFC 6749's, and GitHub's. */
+const REFRESH_REFUSED_ERRORS: ReadonlySet<string> = new Set(['invalid_grant', 'bad_refresh_token']);
+
+/** Whether a refusal of the app said its secret is wrong, which is what forgets the secret; a bare 401 doesn't. */
+export function secretRefused(error: CustomApiTokenError): boolean {
+  return error.failure === 'client_rejected' && error.evidence.error !== undefined && CLIENT_REFUSED_ERRORS.has(error.evidence.error);
+}
 
 /** How the app's secret reaches the token endpoint: HTTP Basic first (RFC 6749 §2.3.1), or in the form body. */
 export type TokenSecretMethod = 'client_secret_basic' | 'client_secret_post';
@@ -290,11 +300,13 @@ export type TokenSecretMethod = 'client_secret_basic' | 'client_secret_post';
  * - `redirected`: the token URL answered with a redirect, which is never followed;
  * - `unsupported_token`: the token is not a Bearer token;
  * - `unavailable`: a 5xx, a 429, a network failure or an answer that isn't a token;
- * - `not_usable`: Chickpea holds no app or sign-in it may use for this connection now.
+ * - `not_usable`: Chickpea holds no app or sign-in it may use for this connection now;
+ * - `sign_in_expired`: the service refused the sign-in's refresh token (`invalid_grant`);
+ * - `not_renewable`: the sign-in's token expired, and the service gave no refresh token.
  */
 export type CustomTokenFailure =
   | 'client_rejected' | 'grant_refused' | 'request_refused' | 'redirected' | 'unsupported_token' | 'unavailable'
-  | 'not_usable';
+  | 'not_usable' | 'sign_in_expired' | 'not_renewable';
 
 /** A token request that failed. Its message and evidence never hold a secret, a token or the service's own words. */
 export class CustomApiTokenError extends Error {
@@ -323,6 +335,8 @@ export interface MintedToken {
   accessToken: string;
   expiresIn?: number;
   scope?: string;
+  /** Authorization code only: what renews it. A client-credentials bundle never keeps one. */
+  refreshToken?: string;
 }
 
 /**
@@ -334,36 +348,63 @@ export async function requestClientCredentialsToken(
   request: ClientCredentialsRequest,
   dependencies: { fetchFn?: typeof fetch | undefined } = {},
 ): Promise<{ token: MintedToken; method: TokenSecretMethod }> {
-  const first = request.method ?? 'client_secret_basic';
-  try {
-    return { token: await tokenRequest(request, first, dependencies.fetchFn), method: first };
-  } catch (error) {
-    if (request.method !== undefined || !(error instanceof CustomApiTokenError) || error.failure !== 'client_rejected') throw error;
-    return { token: await tokenRequest(request, 'client_secret_post', dependencies.fetchFn), method: 'client_secret_post' };
-  }
-}
-
-async function tokenRequest(
-  request: ClientCredentialsRequest,
-  method: TokenSecretMethod,
-  fetchFn: typeof fetch | undefined,
-): Promise<MintedToken> {
-  const endpoint = new URL(request.tokenEndpoint);
-  const { host } = endpoint;
   const body = new URLSearchParams({ grant_type: 'client_credentials' });
   if (request.scopes.length > 0) body.set('scope', request.scopes.join(' '));
   if (request.audience !== undefined) body.set('audience', request.audience);
   if (request.resource !== undefined) body.set('resource', request.resource);
+  const { token, method } = await requestToken(request, body, dependencies.fetchFn);
+  return { token, method: method === 'none' ? 'client_secret_basic' : method };
+}
+
+/** The app as a token request sends it: with no secret it is a public client, which PKCE alone protects. */
+interface TokenRequestClient {
+  tokenEndpoint: string;
+  clientId: string;
+  clientSecret?: string | undefined;
+  method?: TokenSecretMethod | undefined;
+}
+
+/**
+ * A token request by any grant. A public client sends its client ID in the
+ * body. An app with a secret sends it by the method that worked before, or
+ * by Basic, then once in the body when the endpoint answers `invalid_client`:
+ * client authentication comes before the grant is read (RFC 6749 §5.2), so a
+ * code is not spent by the first try.
+ */
+async function requestToken(
+  client: TokenRequestClient,
+  params: URLSearchParams,
+  fetchFn: typeof fetch | undefined,
+): Promise<{ token: MintedToken; method: TokenSecretMethod | 'none' }> {
+  if (client.clientSecret === undefined) return { token: await tokenRequest(client, params, 'none', fetchFn), method: 'none' };
+  const first = client.method ?? 'client_secret_basic';
+  try {
+    return { token: await tokenRequest(client, params, first, fetchFn), method: first };
+  } catch (error) {
+    if (client.method !== undefined || !(error instanceof CustomApiTokenError) || error.failure !== 'client_rejected') throw error;
+    return { token: await tokenRequest(client, params, 'client_secret_post', fetchFn), method: 'client_secret_post' };
+  }
+}
+
+async function tokenRequest(
+  client: TokenRequestClient,
+  params: URLSearchParams,
+  method: TokenSecretMethod | 'none',
+  fetchFn: typeof fetch | undefined,
+): Promise<MintedToken> {
+  const endpoint = new URL(client.tokenEndpoint);
+  const { host } = endpoint;
+  const body = new URLSearchParams(params);
   const headers = new Headers({
     'Content-Type': 'application/x-www-form-urlencoded',
     Accept: 'application/json',
     'User-Agent': OAUTH_USER_AGENT,
   });
   if (method === 'client_secret_basic') {
-    headers.set('Authorization', `Basic ${btoa(`${formEncoded(request.clientId)}:${formEncoded(request.clientSecret)}`)}`);
+    headers.set('Authorization', `Basic ${btoa(`${formEncoded(client.clientId)}:${formEncoded(client.clientSecret!)}`)}`);
   } else {
-    body.set('client_id', request.clientId);
-    body.set('client_secret', request.clientSecret);
+    body.set('client_id', client.clientId);
+    if (method === 'client_secret_post') body.set('client_secret', client.clientSecret!);
   }
   const pinned = createMcpGuardedFetch({
     ...(fetchFn ? { fetch: fetchFn, cloudflare: true } : {}),
@@ -388,7 +429,10 @@ async function tokenRequest(
     throw new CustomApiTokenError('unavailable', { host, status: response.status });
   }
   const answer = jsonRecord(text);
-  if (!response.ok) throw tokenErrorFor(response, answer, host);
+  // Some services, GitHub among them, answer a refusal with 200 and an OAuth error in place of a token.
+  if (!response.ok || (typeof answer?.error === 'string' && answer.access_token === undefined)) {
+    throw tokenErrorFor(response, answer, host);
+  }
   const accessToken = answer?.access_token;
   const tokenType = answer?.token_type;
   if (typeof accessToken !== 'string' || accessToken.length === 0 || accessToken.length > 16_384 ||
@@ -399,10 +443,15 @@ async function tokenRequest(
   const expiresIn = typeof answer!.expires_in === 'string' && /^\d{1,9}$/.test(answer!.expires_in)
     ? Number(answer!.expires_in)
     : answer!.expires_in;
+  const refreshToken = answer!.refresh_token;
   return {
     accessToken,
     ...(typeof expiresIn === 'number' && Number.isFinite(expiresIn) && expiresIn > 0 ? { expiresIn } : {}),
     ...(typeof answer!.scope === 'string' && answer!.scope.length <= 4_096 ? { scope: answer!.scope } : {}),
+    ...(params.get('grant_type') !== 'client_credentials' && typeof refreshToken === 'string' &&
+        refreshToken.length > 0 && refreshToken.length <= 16_384
+      ? { refreshToken }
+      : {}),
   };
 }
 
@@ -415,9 +464,9 @@ function tokenErrorFor(response: Response, answer: Record<string, unknown> | und
     });
   }
   const error = typeof answer?.error === 'string' && OAUTH_ERROR_CODE.test(answer.error) ? answer.error : undefined;
-  // A 401 that names no OAuth error, such as a gateway's, refuses the app too; only invalid_client says the secret is
-  // wrong, which is what forgets it (refuseApp).
-  if (error === 'invalid_client' || (error === undefined && status === 401)) {
+  // A 401 that names no OAuth error, such as a gateway's, refuses the app too; only an error that says the secret is
+  // wrong forgets it (secretRefused).
+  if ((error !== undefined && CLIENT_REFUSED_ERRORS.has(error)) || (error === undefined && status === 401)) {
     return new CustomApiTokenError('client_rejected', { host, status, ...(error ? { error } : {}) });
   }
   if (error === 'unauthorized_client') return new CustomApiTokenError('grant_refused', { host, status, error });
@@ -463,6 +512,15 @@ export async function readCustomApiOAuthClient(
 ): Promise<CustomApiOAuthClient | undefined> {
   const raw = await settings.getSetting(customOAuthKeys(accountId).client);
   return raw === undefined ? undefined : parseCustomApiOAuthClient(raw);
+}
+
+/** A custom sign-in's stored token bundle, or undefined when there is none this build can read. Never sent anywhere. */
+export async function readCustomApiOAuthTokens(
+  settings: SettingsStore,
+  accountId: string,
+): Promise<CustomApiOAuthTokens | undefined> {
+  const raw = await settings.getSetting(customOAuthKeys(accountId).tokens);
+  return raw === undefined ? undefined : parseCustomApiOAuthTokens(raw);
 }
 
 /** A client record's raw value, as stored: keys in one order, so its binding is the same each time. */
@@ -513,6 +571,60 @@ export async function clientCredentialsTokenEndpoint(
   if (server?.tokenEndpoint !== undefined) return { tokenEndpoint: server.tokenEndpoint };
   const issuer = server?.issuer;
   if (issuer === undefined) throw new CustomApiTokenError('not_usable');
+  const { tokenEndpoint } = await issuerMetadata(issuer, fetchFn);
+  return { tokenEndpoint, issuer };
+}
+
+/** Where an authorization-code sign-in sends the person and gets its tokens, and what its issuer promises. */
+export interface AuthorizationCodeServer {
+  authorizationEndpoint: string;
+  tokenEndpoint: string;
+  issuer?: string;
+  /** The issuer's metadata says every authorization response names it (RFC 9207). */
+  issParameterSupported?: true;
+  /** How the issuer's metadata says its token endpoint takes the app's secret, when it says. */
+  tokenAuthMethods?: string[];
+}
+
+/**
+ * An authorization-code connection's server: the URLs its policy names, or
+ * the ones its issuer's metadata names, read as for client credentials.
+ */
+export async function authorizationCodeServer(
+  server: ApiOAuthServer | undefined,
+  fetchFn?: typeof fetch,
+): Promise<AuthorizationCodeServer> {
+  if (server?.issuer === undefined) {
+    if (server?.authorizationEndpoint === undefined || server.tokenEndpoint === undefined) {
+      throw new CustomApiTokenError('not_usable');
+    }
+    return { authorizationEndpoint: server.authorizationEndpoint, tokenEndpoint: server.tokenEndpoint };
+  }
+  const metadata = await issuerMetadata(server.issuer, fetchFn);
+  if (metadata.authorizationEndpoint === undefined) {
+    throw new CustomApiTokenError('unavailable', { host: new URL(server.issuer).host, error: 'invalid_metadata' });
+  }
+  return {
+    authorizationEndpoint: metadata.authorizationEndpoint,
+    tokenEndpoint: metadata.tokenEndpoint,
+    // RFC 9207 compares a response's `iss` with the issuer exactly as its metadata names it.
+    issuer: metadata.issuer,
+    ...(metadata.issParameterSupported ? { issParameterSupported: true as const } : {}),
+    ...(metadata.tokenAuthMethods ? { tokenAuthMethods: metadata.tokenAuthMethods } : {}),
+  };
+}
+
+/**
+ * RFC 8414 or OIDC metadata, read only at the issuer's own well-known
+ * locations and only when it names the same issuer (§3.3). Each endpoint is
+ * https and passes the SSRF guard.
+ */
+async function issuerMetadata(
+  issuer: string,
+  fetchFn: typeof fetch | undefined,
+): Promise<{
+  issuer: string; tokenEndpoint: string; authorizationEndpoint?: string; issParameterSupported: boolean; tokenAuthMethods?: string[];
+}> {
   const host = URL.canParse(issuer) ? new URL(issuer).host : undefined;
   const { mcpOAuthSdk } = await import('./mcp-sdk.ts');
   const { guardedOAuthFetch } = await import('./oauth-registered-client.ts');
@@ -522,13 +634,24 @@ export async function clientCredentialsTokenEndpoint(
   } catch {
     throw new CustomApiTokenError('unavailable', host ? { host } : {});
   }
-  const tokenEndpoint = metadata?.token_endpoint;
-  const validated = typeof tokenEndpoint === 'string' && tokenEndpoint.length <= MAX_OAUTH_URL_LENGTH &&
-    tokenEndpoint.startsWith('https://') ? validateMcpUrl(tokenEndpoint) : undefined;
-  if (!metadata || !sameIssuer(metadata.issuer, issuer) || !validated?.ok) {
+  const endpoint = (value: unknown) => typeof value === 'string' && value.length <= MAX_OAUTH_URL_LENGTH &&
+    value.startsWith('https://') ? validateMcpUrl(value) : undefined;
+  const token = endpoint(metadata?.token_endpoint);
+  const authorization = metadata?.authorization_endpoint === undefined ? undefined : endpoint(metadata.authorization_endpoint);
+  if (!metadata || !sameIssuer(metadata.issuer, issuer) || !token?.ok ||
+      (metadata.authorization_endpoint !== undefined && !authorization?.ok)) {
     throw new CustomApiTokenError('unavailable', { ...(host ? { host } : {}), error: 'invalid_metadata' });
   }
-  return { tokenEndpoint: validated.url, issuer };
+  return {
+    issuer: metadata.issuer,
+    tokenEndpoint: token.url,
+    ...(authorization?.ok ? { authorizationEndpoint: authorization.url } : {}),
+    issParameterSupported: (metadata as { authorization_response_iss_parameter_supported?: unknown })
+      .authorization_response_iss_parameter_supported === true,
+    ...(Array.isArray(metadata.token_endpoint_auth_methods_supported)
+      ? { tokenAuthMethods: metadata.token_endpoint_auth_methods_supported.filter((method): method is string => typeof method === 'string') }
+      : {}),
+  };
 }
 
 /** Whether `client` was entered for this token endpoint and this connection's issuer: the page showed both. */
@@ -630,6 +753,9 @@ export async function storeClientCredentialsApp(input: {
   }
 }
 
+/** A refusal from the token endpoint, or an expiry, that ends a connection's sign-in until a person acts. */
+export type CustomRenewalRefusal = 'client_rejected' | 'grant_refused' | 'sign_in_expired' | 'not_renewable';
+
 export interface ResolveCustomTokenInput<Account extends CustomSignInAccount = CustomSignInAccount> {
   /** The account as it is now. Read again before a token is used and before a renewal's write. */
   account: () => Promise<Account | undefined>;
@@ -637,22 +763,28 @@ export interface ResolveCustomTokenInput<Account extends CustomSignInAccount = C
   settingUp?: boolean;
   /** A 401 answered this token: renew it, unless it changed meanwhile or was minted in the last minute. */
   rejectedToken?: string | undefined;
+  /** The keepalive's: renew a token still inside its lifetime when it was obtained before this time. */
+  renewIfObtainedBefore?: number | undefined;
   /**
-   * The runtime's answer to a terminal refusal from the token endpoint: it
-   * demotes the account. Checks pass none, so they change nothing. Before it
-   * runs, `invalid_client` has forgotten the app's secret, keeping its
-   * client ID, and `unauthorized_client` has kept it (D2 N18).
+   * The runtime's and the keepalive's answer to a renewal that can't succeed
+   * until a person acts: it demotes the account. Checks pass none, so they
+   * change nothing. Before it runs, `invalid_client` has forgotten the app's
+   * secret, keeping its client ID, and `unauthorized_client` has kept it
+   * (D2 N18); a refused refresh token is deleted.
    */
-  onAppRefused?: ((account: Account, failure: 'client_rejected' | 'grant_refused') => Promise<void>) | undefined;
+  onRenewalRefused?: ((account: Account, refusal: CustomRenewalRefusal) => Promise<void>) | undefined;
 }
 
 /**
- * The access token a custom client-credentials connection sends now. A token
- * is used only while it is usable (customTokensUsable) and was minted at the
- * token endpoint the app was entered for. One near its expiry, or one a 401
- * answered, is replaced by a new one under the account's lease, so
- * concurrent requests share one renewal. A 5xx, a 429 or a network failure
- * never demotes.
+ * The access token a custom sign-in's connection sends now. A token is used
+ * only while it is usable (customTokensUsable) and was got at the token
+ * endpoint the app was entered for. One near its expiry, or one a 401
+ * answered, is renewed under the account's lease, so concurrent requests
+ * share one renewal: client credentials gets a new token, never by a refresh
+ * token (D2 N17); an authorization-code sign-in refreshes. A sign-in with no
+ * refresh token keeps its token until it expires: a 401 can't renew it and
+ * never demotes it (R9), and its expiry demotes it as not renewable. A 5xx, a
+ * 429 or a network failure never demotes.
  */
 export async function resolveCustomApiAccessToken<Account extends CustomSignInAccount>(
   input: ResolveCustomTokenInput<Account>,
@@ -662,10 +794,10 @@ export async function resolveCustomApiAccessToken<Account extends CustomSignInAc
   let retryDelay = LEASE_RETRY_MS;
   for (let attempt = 0; attempt < LEASE_ATTEMPTS; attempt += 1) {
     const account = await input.account();
-    if (!account || account.policy.kind !== 'api' || !isCustomSignIn(account.policy) ||
-        customSignInGrant(account.policy) !== 'client_credentials') {
+    if (!account || account.policy.kind !== 'api' || !isCustomSignIn(account.policy)) {
       throw new CustomApiTokenError('not_usable');
     }
+    const grant = customSignInGrant(account.policy);
     const keys = customOAuthKeys(account.id);
     const [clientRaw, tokensRaw, leaseRaw] = await dependencies.settings.getSettings([keys.client, keys.tokens, keys.lease]);
     const stored = clientRaw === undefined ? undefined : storedClient(clientRaw);
@@ -675,8 +807,17 @@ export async function resolveCustomApiAccessToken<Account extends CustomSignInAc
       clientBoundTo(stored.client, tokens.tokenEndpoint, account.policy.oauthServer) &&
       (account.policy.oauthServer?.tokenEndpoint === undefined || tokens.tokenEndpoint === account.policy.oauthServer.tokenEndpoint);
     const now = oauthNow(dependencies);
-    if (usable && !needsRenewal(tokens, now, input.rejectedToken)) return tokens.accessToken;
+    if (usable && !needsRenewal(tokens, now, input)) return tokens.accessToken;
     if (!accountMayMint(account, input.settingUp)) throw new CustomApiTokenError('not_usable');
+    if (grant === 'authorization_code') {
+      // A sign-in renews only a token it holds; without one, a person signs in again.
+      if (!usable) throw new CustomApiTokenError('not_usable');
+      if (tokens.refreshToken === undefined) {
+        if (!hardExpired(tokens, now)) return tokens.accessToken;
+        if (input.onRenewalRefused) await input.onRenewalRefused(account, 'not_renewable');
+        throw new CustomApiTokenError('not_renewable');
+      }
+    }
     const lease = leaseOf(leaseRaw);
     if (lease && lease.expiresAt > now) {
       // Another request is renewing: a token still inside its lifetime serves meanwhile.
@@ -688,8 +829,10 @@ export async function resolveCustomApiAccessToken<Account extends CustomSignInAc
       });
       if (acquired) {
         try {
-          const minted = await mintAndStore(account, stored, tokensRaw ?? null, input, dependencies);
-          if (minted !== undefined) return minted;
+          const renewed = grant === 'client_credentials'
+            ? await mintAndStore(account, stored, tokensRaw ?? null, input, dependencies)
+            : await refreshAndStore(account, stored, tokensRaw!, tokens!, input, dependencies);
+          if (renewed !== undefined) return renewed;
         } finally {
           await releaseLease(dependencies.settings, keys.lease, owner);
         }
@@ -739,9 +882,9 @@ async function mintAndStore<Account extends CustomSignInAccount>(
       method: method === 'client_secret_basic' || method === 'client_secret_post' ? method : undefined,
     }, dependencies);
   } catch (error) {
-    if (error instanceof CustomApiTokenError && input.onAppRefused &&
+    if (error instanceof CustomApiTokenError && input.onRenewalRefused &&
         (error.failure === 'client_rejected' || error.failure === 'grant_refused')) {
-      await refuseApp(account, stored, error.failure, error.evidence.error === 'invalid_client', input.onAppRefused, dependencies.settings);
+      await refuseApp(account, stored, error.failure, secretRefused(error), input.onRenewalRefused, dependencies.settings);
     }
     throw error;
   }
@@ -774,6 +917,83 @@ async function mintAndStore<Account extends CustomSignInAccount>(
 }
 
 /**
+ * An authorization-code sign-in's refresh, compared against the token and the
+ * app record it read, and against the attempt the account had when it began.
+ * A refused refresh token (`invalid_grant`) is deleted and, on the runtime
+ * and keepalive paths, demotes the connection as expired; a refusal of the app
+ * is handled as for client credentials. Undefined when another write won.
+ */
+async function refreshAndStore<Account extends CustomSignInAccount>(
+  account: Account,
+  stored: StoredCustomClient,
+  tokensRaw: string,
+  tokens: CustomApiOAuthTokens,
+  input: ResolveCustomTokenInput<Account>,
+  dependencies: CustomTokenDependencies,
+): Promise<string | undefined> {
+  const policy = account.policy as ConnectionAccountApiPolicy;
+  const { client } = stored;
+  const keys = customOAuthKeys(account.id);
+  const method = storedTokenMethod(client);
+  const params = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tokens.refreshToken! });
+  if (policy.oauthServer?.resource !== undefined) params.set('resource', policy.oauthServer.resource);
+  let result: Awaited<ReturnType<typeof requestToken>>;
+  try {
+    result = await requestToken({
+      tokenEndpoint: tokens.tokenEndpoint,
+      clientId: client.clientInformation.client_id,
+      clientSecret: client.clientInformation.client_secret,
+      method: method === 'none' ? undefined : method,
+    }, params, dependencies.fetchFn);
+  } catch (error) {
+    if (!(error instanceof CustomApiTokenError)) throw error;
+    if (error.failure === 'request_refused' && error.evidence.error !== undefined && REFRESH_REFUSED_ERRORS.has(error.evidence.error)) {
+      const expired = new CustomApiTokenError('sign_in_expired', error.evidence);
+      if (!input.onRenewalRefused) throw expired;
+      const deleted = await dependencies.settings.applySettingsPatch({
+        expected: { key: keys.tokens, value: tokensRaw },
+        delete: [keys.tokens],
+      });
+      // Another writer replaced the token meanwhile, such as a person signing in again: that one stands.
+      if (!deleted) return undefined;
+      await input.onRenewalRefused(account, 'sign_in_expired');
+      throw expired;
+    }
+    if (input.onRenewalRefused && (error.failure === 'client_rejected' || error.failure === 'grant_refused')) {
+      await refuseApp(account, stored, error.failure, secretRefused(error), input.onRenewalRefused, dependencies.settings);
+    }
+    throw error;
+  }
+  const current = await input.account();
+  if (!current || !accountMayMint(current, input.settingUp) || current.policy.kind !== 'api' ||
+      current.policy.oauthAttemptId !== policy.oauthAttemptId) {
+    // An edit moved the connection during the refresh: the token is never stored.
+    throw new CustomApiTokenError('not_usable');
+  }
+  const clientRaw = withTokenMethod(stored, result.method);
+  const bundle: CustomApiOAuthTokens = {
+    ...tokens,
+    clientBinding: oauthClientBinding(clientRaw),
+    accessToken: result.token.accessToken,
+    // RFC 6749 §6: a refresh may answer without a new refresh token, and the old one stays good.
+    refreshToken: result.token.refreshToken ?? tokens.refreshToken!,
+    obtainedAt: oauthNow(dependencies),
+  };
+  if (result.token.expiresIn === undefined) delete bundle.expiresIn;
+  else bundle.expiresIn = result.token.expiresIn;
+  if (result.token.scope !== undefined) bundle.scope = result.token.scope;
+  const written = await dependencies.settings.applySettingsPatch({
+    expected: { key: keys.tokens, value: tokensRaw },
+    expectedAll: [{ key: keys.client, value: stored.raw }],
+    set: [
+      ...(clientRaw === stored.raw ? [] : [{ key: keys.client, value: clientRaw }]),
+      { key: keys.tokens, value: JSON.stringify(bundle) },
+    ],
+  });
+  return written ? bundle.accessToken : undefined;
+}
+
+/**
  * A terminal refusal from the token endpoint on the runtime path. Only an
  * answer that names `invalid_client` says the secret is wrong, so only it
  * forgets the secret, keeping the client ID for the page that asks for the
@@ -784,7 +1004,7 @@ async function refuseApp<Account extends CustomSignInAccount>(
   stored: StoredCustomClient,
   failure: 'client_rejected' | 'grant_refused',
   forget: boolean,
-  onAppRefused: NonNullable<ResolveCustomTokenInput<Account>['onAppRefused']>,
+  onAppRefused: NonNullable<ResolveCustomTokenInput<Account>['onRenewalRefused']>,
   settings: SettingsStore,
 ): Promise<void> {
   const keys = customOAuthKeys(account.id);
@@ -800,16 +1020,34 @@ async function refuseApp<Account extends CustomSignInAccount>(
   if (forgotten) await onAppRefused(account, failure);
 }
 
+/** How the app reached the token endpoint last time; undefined before its first token. */
+function storedTokenMethod(client: CustomApiOAuthClient): TokenSecretMethod | 'none' | undefined {
+  const method = (client.clientInformation as { token_endpoint_auth_method?: string }).token_endpoint_auth_method;
+  return method === 'client_secret_basic' || method === 'client_secret_post' || method === 'none' ? method : undefined;
+}
+
+/** The app record's raw value with the method that just worked, so the next request sends it that way first. */
+function withTokenMethod(stored: StoredCustomClient, method: TokenSecretMethod | 'none'): string {
+  return storedTokenMethod(stored.client) === method ? stored.raw : customApiOAuthClientRaw({
+    ...stored.client, clientInformation: { ...stored.client.clientInformation, token_endpoint_auth_method: method },
+  });
+}
+
 function storedClient(raw: string): StoredCustomClient | undefined {
   const client = parseCustomApiOAuthClient(raw);
   return client ? { client, raw, binding: oauthClientBinding(raw) } : undefined;
 }
 
-function needsRenewal(tokens: CustomApiOAuthTokens, now: number, rejectedToken: string | undefined): boolean {
+function needsRenewal(
+  tokens: CustomApiOAuthTokens,
+  now: number,
+  { rejectedToken, renewIfObtainedBefore }: Pick<ResolveCustomTokenInput, 'rejectedToken' | 'renewIfObtainedBefore'>,
+): boolean {
   if (rejectedToken !== undefined && rejectedToken === tokens.accessToken) {
     return tokens.obtainedAt <= now - REJECTED_TOKEN_RENEWAL_MS;
   }
-  return tokens.expiresIn !== undefined && tokens.obtainedAt + tokens.expiresIn * 1_000 <= now + REFRESH_SKEW_MS;
+  return (tokens.expiresIn !== undefined && tokens.obtainedAt + tokens.expiresIn * 1_000 <= now + REFRESH_SKEW_MS) ||
+    (renewIfObtainedBefore !== undefined && tokens.obtainedAt < renewIfObtainedBefore);
 }
 
 function hardExpired(tokens: CustomApiOAuthTokens, now: number): boolean {
@@ -857,4 +1095,316 @@ export async function saveCustomApiOAuthClientId(
     }],
   });
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Authorization code: the sign-in's start and its return.
+// ---------------------------------------------------------------------------
+
+/**
+ * A custom sign-in's OAuth state names its account and a nonce, marked
+ * `custom` so Google's state reader (config/api-oauth.ts) refuses it: Admin's
+ * handler and a build without this lane never exchange its code.
+ */
+function customState(accountId: string, nonce: string): string {
+  return btoa(JSON.stringify({ a: accountId, c: 'account', p: 'custom', n: nonce }))
+    .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+/** The account a custom sign-in's state names; undefined for any other state, such as Google's. */
+export function customApiOAuthStateAccount(state: string): string | undefined {
+  if (!state || state.length > 2_048 || !/^[A-Za-z0-9_-]+$/.test(state)) return undefined;
+  try {
+    const value: unknown = JSON.parse(atob(state.replaceAll('-', '+').replaceAll('_', '/')));
+    if (!isRecord(value) || value.p !== 'custom' || value.c !== 'account' || typeof value.a !== 'string' ||
+        typeof value.n !== 'string' || !value.n) return undefined;
+    connectionAccountOAuthRef(value.a);
+    return value.a;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The person's authorization-code app as the page took it, bound to the server the page showed. */
+export function authorizationCodeClient(input: {
+  clientId: string;
+  clientSecret?: string | undefined;
+  server: AuthorizationCodeServer;
+  callbackUrl: string;
+}): CustomApiOAuthClient {
+  return {
+    kind: 'registered',
+    ...(input.server.issuer !== undefined ? { authorizationServerUrl: input.server.issuer } : {}),
+    callbackUrl: input.callbackUrl,
+    tokenEndpointHost: new URL(input.server.tokenEndpoint).host,
+    // With a secret, the first token request finds the method (Basic, then the form body) and the record keeps it,
+    // unless the issuer's metadata says its token endpoint takes the secret only in the form body.
+    clientInformation: {
+      client_id: input.clientId,
+      ...(input.clientSecret === undefined ? { token_endpoint_auth_method: 'none' } : {
+        client_secret: input.clientSecret,
+        ...(postOnly(input.server.tokenAuthMethods) ? { token_endpoint_auth_method: 'client_secret_post' } : {}),
+      }),
+    },
+  };
+}
+
+function postOnly(methods: readonly string[] | undefined): boolean {
+  return methods !== undefined && !methods.includes('client_secret_basic') && methods.includes('client_secret_post');
+}
+
+/** A sign-in's return that can't finish: its state isn't live, its issuer is another, or an edit moved the connection. */
+export class CustomSignInReturnError extends Error {
+  readonly name = 'CustomSignInReturnError';
+
+  constructor(readonly code: 'invalid_state' | 'oauth_issuer_mismatch' | 'oauth_attempt_superseded') {
+    super(code === 'oauth_issuer_mismatch'
+      ? 'The authorization response did not come from the authorization server the sign-in started at.'
+      : code === 'invalid_state' ? 'This sign-in has ended.' : 'The connection changed during the sign-in.');
+  }
+}
+
+/**
+ * Starts a person's sign-in with their app: the app record and the sign-in
+ * in flight in one write, compared against the app record the page read,
+ * which drops any earlier token. Only while `retired` answers false, as for a
+ * client-credentials app. The account is the pending one the page moved to a
+ * new attempt (R8); the token is bound to that attempt and this app record.
+ * PKCE S256 always; the state is bound to the account, the attempt, the
+ * setup and an expiry. Returns the authorization URL, which carries no secret.
+ */
+export async function startCustomApiOAuthAuthorization(input: {
+  settings: SettingsStore;
+  account: CustomSignInAccount;
+  expectedClientRaw: string | null;
+  client: CustomApiOAuthClient;
+  server: AuthorizationCodeServer;
+  setupOperationId: string;
+  returnAgentId?: string | undefined;
+  retired: () => Promise<boolean | undefined>;
+}, dependencies: Pick<CustomTokenDependencies, 'now' | 'randomId'> = {}): Promise<URL> {
+  const { account, client, server } = input;
+  const { policy } = account;
+  if (policy.kind !== 'api' || !isCustomSignIn(policy) || customSignInGrant(policy) !== 'authorization_code' ||
+      policy.oauthAttemptId === undefined || account.lifecycle !== 'pending' || client.callbackUrl === undefined ||
+      !clientBoundTo(client, server.tokenEndpoint, policy.oauthServer)) {
+    throw new CustomSignInDestinationChangedError();
+  }
+  const keys = customOAuthKeys(account.id);
+  if (await input.retired() !== false) throw new CustomSignInDestinationChangedError();
+  const clientRaw = customApiOAuthClientRaw(client);
+  const state = customState(account.id, oauthRandomId(dependencies));
+  const codeVerifier = Array.from({ length: 4 }, () => oauthRandomId(dependencies)).join('-').slice(0, 128);
+  const pending: CustomApiOAuthPending = {
+    provider: 'custom',
+    state,
+    codeVerifier,
+    expiresAt: oauthNow(dependencies) + PENDING_TTL_MS,
+    callbackUrl: client.callbackUrl,
+    ...(server.issuer !== undefined ? { issuer: server.issuer } : {}),
+    ...(server.issParameterSupported ? { issParameterSupported: true as const } : {}),
+    authorizationEndpoint: server.authorizationEndpoint,
+    tokenEndpoint: server.tokenEndpoint,
+    scopes: [...policy.oauthScopes ?? []],
+    ...(policy.oauthServer?.resource !== undefined ? { resource: policy.oauthServer.resource } : {}),
+    ...(policy.oauthServer?.audience !== undefined ? { audience: policy.oauthServer.audience } : {}),
+    clientBinding: oauthClientBinding(clientRaw),
+    oauthAttemptId: policy.oauthAttemptId,
+    setupOperationId: input.setupOperationId,
+    ...(input.returnAgentId !== undefined ? { returnAgentId: input.returnAgentId } : {}),
+    accountRevision: account.revision,
+  };
+  const stored = await input.settings.applySettingsPatch({
+    expected: { key: keys.client, value: input.expectedClientRaw },
+    set: [{ key: keys.client, value: clientRaw }, { key: keys.pending, value: JSON.stringify(pending) }],
+    delete: [keys.tokens, keys.lease],
+  });
+  if (!stored) throw new CustomSignInWriteRaceError();
+  if (await input.retired() === true) {
+    await input.settings.applySettingsPatch({
+      expected: { key: keys.client, value: clientRaw },
+      delete: [keys.client, keys.pending, keys.tokens, keys.lease],
+    });
+    throw new CustomSignInDestinationChangedError();
+  }
+  const url = new URL(server.authorizationEndpoint);
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('client_id', client.clientInformation.client_id);
+  url.searchParams.set('redirect_uri', client.callbackUrl);
+  if (pending.scopes.length > 0) url.searchParams.set('scope', pending.scopes.join(' '));
+  url.searchParams.set('state', state);
+  url.searchParams.set('code_challenge', createHash('sha256').update(codeVerifier).digest('base64url'));
+  url.searchParams.set('code_challenge_method', 'S256');
+  if (pending.resource !== undefined) url.searchParams.set('resource', pending.resource);
+  if (pending.audience !== undefined) url.searchParams.set('audience', pending.audience);
+  return url;
+}
+
+/**
+ * The sign-in a returning state belongs to, read without using it: `other`
+ * for a state that isn't a custom sign-in's, `ended` for one no live
+ * attempt holds, else its account and the attempt.
+ */
+export async function readCustomApiOAuthReturn(
+  state: string,
+  dependencies: Pick<CustomTokenDependencies, 'settings' | 'now'>,
+): Promise<{ kind: 'other' } | { kind: 'ended' } | { kind: 'live'; accountId: string; pending: CustomApiOAuthPending; raw: string }> {
+  const accountId = customApiOAuthStateAccount(state);
+  if (accountId === undefined) return { kind: 'other' };
+  const raw = await dependencies.settings.getSetting(customOAuthKeys(accountId).pending);
+  const pending = raw === undefined ? undefined : parseCustomApiOAuthPending(raw);
+  return pending?.state === state && pending.expiresAt > oauthNow(dependencies)
+    ? { kind: 'live', accountId, pending, raw: raw! }
+    : { kind: 'ended' };
+}
+
+/** RFC 9207: a response that names an issuer names the attempt's; one from an issuer that promises to name itself must. */
+function responseIssuerAccepted(pending: CustomApiOAuthPending, iss: string | null): boolean {
+  // With named endpoints there is no issuer to compare; one server per connection and a per-attempt state leave
+  // a mix-up no foothold.
+  if (pending.issuer === undefined) return true;
+  return iss === null ? pending.issParameterSupported !== true : iss === pending.issuer;
+}
+
+/**
+ * Finishes a person's sign-in. In order: a response from another issuer, or
+ * one missing the issuer its server promised, is refused before the attempt
+ * is used, so the right server's answer can still finish it; the attempt is
+ * used once; the account must still be the pending one at the attempt and
+ * revision the sign-in started at, and the app the one it started with; then
+ * the code is exchanged at the token endpoint the page showed, with the PKCE
+ * verifier, and the token is stored compared against that app record. An
+ * edit that lands meanwhile leaves no token stored, or one bound to an
+ * attempt the account no longer has, which is never used.
+ */
+export async function completeCustomApiOAuthAuthorization<Account extends CustomSignInAccount>(
+  input: {
+    state: string;
+    code: string;
+    /** RFC 9207's `iss` on the response, or null when it carried none. */
+    iss: string | null;
+    account: () => Promise<Account | undefined>;
+    /** The clock the attempt's expiry was written on; the token's issue time is the renewal's. */
+    at?: number;
+  },
+  dependencies: CustomTokenDependencies,
+): Promise<{ account: Account; tokens: CustomApiOAuthTokens }> {
+  const live = await readCustomApiOAuthReturn(input.state,
+    input.at === undefined ? dependencies : { ...dependencies, now: () => input.at! });
+  if (live.kind !== 'live') throw new CustomSignInReturnError('invalid_state');
+  const { accountId, pending } = live;
+  if (!responseIssuerAccepted(pending, input.iss)) throw new CustomSignInReturnError('oauth_issuer_mismatch');
+  const keys = customOAuthKeys(accountId);
+  const consumed = await dependencies.settings.applySettingsPatch({
+    expected: { key: keys.pending, value: live.raw },
+    delete: [keys.pending],
+  });
+  if (!consumed) throw new CustomSignInReturnError('invalid_state');
+  const current = async () => {
+    const account = await input.account();
+    const policy = account?.policy;
+    return account && account.id === accountId && account.lifecycle === 'pending' && policy?.kind === 'api' &&
+      isCustomSignIn(policy) && customSignInGrant(policy) === 'authorization_code' &&
+      policy.oauthAttemptId === pending.oauthAttemptId && account.revision === pending.accountRevision
+      ? account
+      : undefined;
+  };
+  const account = await current();
+  const clientRaw = await dependencies.settings.getSetting(keys.client);
+  const stored = clientRaw === undefined ? undefined : storedClient(clientRaw);
+  const server = (account?.policy as ConnectionAccountApiPolicy | undefined)?.oauthServer;
+  if (!account || !stored || stored.binding !== pending.clientBinding ||
+      !clientBoundTo(stored.client, pending.tokenEndpoint, server) ||
+      (server?.tokenEndpoint !== undefined && server.tokenEndpoint !== pending.tokenEndpoint) ||
+      (server?.authorizationEndpoint !== undefined && server.authorizationEndpoint !== pending.authorizationEndpoint)) {
+    throw new CustomSignInReturnError('oauth_attempt_superseded');
+  }
+  const params = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code: input.code,
+    redirect_uri: pending.callbackUrl,
+    code_verifier: pending.codeVerifier,
+  });
+  if (pending.resource !== undefined) params.set('resource', pending.resource);
+  const method = storedTokenMethod(stored.client);
+  const { token, method: worked } = await requestToken({
+    tokenEndpoint: pending.tokenEndpoint,
+    clientId: stored.client.clientInformation.client_id,
+    clientSecret: stored.client.clientInformation.client_secret,
+    method: method === 'none' ? undefined : method,
+  }, params, dependencies.fetchFn);
+  if (!await current()) throw new CustomSignInReturnError('oauth_attempt_superseded');
+  const writtenClientRaw = withTokenMethod(stored, worked);
+  const tokens: CustomApiOAuthTokens = {
+    provider: 'custom',
+    grant: 'authorization_code',
+    clientKind: 'registered',
+    clientBinding: oauthClientBinding(writtenClientRaw),
+    oauthAttemptId: pending.oauthAttemptId,
+    accessToken: token.accessToken,
+    ...(token.refreshToken !== undefined ? { refreshToken: token.refreshToken } : {}),
+    tokenType: 'Bearer',
+    ...(token.expiresIn !== undefined ? { expiresIn: token.expiresIn } : {}),
+    ...(token.scope !== undefined ? { scope: token.scope } : {}),
+    obtainedAt: oauthNow(dependencies),
+    ...(pending.issuer !== undefined ? { issuer: pending.issuer } : {}),
+    tokenEndpoint: pending.tokenEndpoint,
+  };
+  const written = await dependencies.settings.applySettingsPatch({
+    expected: { key: keys.tokens, value: null },
+    expectedAll: [{ key: keys.client, value: stored.raw }],
+    set: [
+      ...(writtenClientRaw === stored.raw ? [] : [{ key: keys.client, value: writtenClientRaw }]),
+      { key: keys.tokens, value: JSON.stringify(tokens) },
+    ],
+  });
+  if (!written) throw new CustomSignInReturnError('oauth_attempt_superseded');
+  const after = await current();
+  if (!after) {
+    await dependencies.settings.applySettingsPatch({
+      expected: { key: keys.tokens, value: JSON.stringify(tokens) },
+      delete: [keys.tokens],
+    });
+    throw new CustomSignInReturnError('oauth_attempt_superseded');
+  }
+  return { account: after, tokens };
+}
+
+/**
+ * A provider's error answer ends the attempt, once its issuer is the
+ * attempt's, as for a code; one from another issuer leaves the attempt.
+ */
+export async function cancelCustomApiOAuthAuthorization(
+  state: string,
+  iss: string | null,
+  dependencies: Pick<CustomTokenDependencies, 'settings' | 'now'>,
+): Promise<void> {
+  const live = await readCustomApiOAuthReturn(state, dependencies);
+  if (live.kind !== 'live') throw new CustomSignInReturnError('invalid_state');
+  if (!responseIssuerAccepted(live.pending, iss)) throw new CustomSignInReturnError('oauth_issuer_mismatch');
+  await dependencies.settings.applySettingsPatch({
+    expected: { key: customOAuthKeys(live.accountId).pending, value: live.raw },
+    delete: [customOAuthKeys(live.accountId).pending],
+  });
+}
+
+/**
+ * After the token endpoint refused the app's secret at a sign-in's return
+ * (`invalid_client`): the app keeps its client ID and server, so the page asks
+ * only for the secret. Only the app record the exchange used, by its binding:
+ * one a newer Continue wrote meanwhile stays, with its secret.
+ */
+export async function forgetCustomApiOAuthClientSecret(
+  settings: SettingsStore,
+  accountId: string,
+  clientBinding: string,
+): Promise<void> {
+  const key = customOAuthKeys(accountId).client;
+  const raw = await settings.getSetting(key);
+  const client = raw === undefined || oauthClientBinding(raw) !== clientBinding ? undefined : parseCustomApiOAuthClient(raw);
+  if (!client || client.clientInformation.client_secret === undefined) return;
+  await settings.applySettingsPatch({
+    expected: { key, value: raw! },
+    set: [{ key, value: customApiOAuthClientRaw({ ...client, clientInformation: clientInformationWithoutSecret(client.clientInformation) }) }],
+  });
 }

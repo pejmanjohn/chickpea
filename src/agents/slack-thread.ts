@@ -693,10 +693,8 @@ export async function resolveApiConnectionsForTurn(
         let authorize: (() => Promise<boolean>) | undefined;
         if (connection.authMode === 'oauth' && connection.oauthProvider === 'custom') {
           // A custom sign-in exists only as an account; its token is resolved at each request, after every check.
-          if (!accountContext || connection.lifecycleStatus !== 'ready' || connection.oauthGrant !== 'client_credentials') {
-            return undefined;
-          }
-          token = (await import('../connections/connection-token.ts')).turnClientCredentialsToken({
+          if (!accountContext || connection.lifecycleStatus !== 'ready') return undefined;
+          token = (await import('../connections/connection-token.ts')).turnCustomSignInToken({
             agentId, connection, ...accountContext, settings: accountContext.settings ?? getSettingsStore(env),
             // The route's authority check, assigned below before any request runs.
             mounted: async () => authorize !== undefined && await authorize(),

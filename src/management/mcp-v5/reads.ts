@@ -313,12 +313,12 @@ type ConnectionRow = Out<typeof schemas.getAgentOutput>['connections'][number];
 
 /** Next only: a custom API's own sign-in, as connect_service takes it: its grant, server and scopes. Never its app's secret. */
 function customSignInFields(api: AgentConnectionView['apiConnections'][number]): Partial<NonNullable<ConnectionRow['custom']>> {
-  // This build names only client credentials; a person's sign-in (U8-3) shows as it did.
-  if (api.authMode !== 'oauth' || api.oauthProvider !== 'custom' || api.oauthGrant !== 'client_credentials') return {};
+  if (api.authMode !== 'oauth' || api.oauthProvider !== 'custom') return {};
   const server = api.oauthServer;
   return {
-    oauthGrant: api.oauthGrant,
+    oauthGrant: api.oauthGrant ?? 'authorization_code',
     ...(server?.issuer ? { oauthIssuer: server.issuer } : {}),
+    ...(server?.authorizationEndpoint ? { oauthAuthorizationUrl: server.authorizationEndpoint } : {}),
     ...(server?.tokenEndpoint ? { oauthTokenUrl: server.tokenEndpoint } : {}),
     ...(server?.audience ? { oauthAudience: server.audience } : {}),
     ...(server?.resource ? { oauthResource: server.resource } : {}),
@@ -1012,10 +1012,18 @@ async function readSetupStatus(
       result.failureCode !== 'tool_access_review_required'
     ? { ...failed, nextStep: `This link didn't finish, but ${connection.name} is connected now. Check its tools in get_agent before asking for another link.` }
     : failed;
+  // A sign-in the service gave no way to renew says how long it lasts (D2 B8).
+  const lasts = surface === 'next' && status === 'done' && connection?.kind === 'custom_api'
+    ? await deps.service.setupSignInLastsSeconds(context, setupToken)
+    : undefined;
+  const signInNotice = lasts === undefined
+    ? undefined
+    : (await import('../../connections/connection-reason.ts')).signInLastsText(target.targetLabel, lasts);
   return {
     status,
     what: target.targetLabel,
     expires: when(result.expiresAt),
+    ...(signInNotice ? { signInNotice } : {}),
     ...(target.agentId
       ? {
           agent: {

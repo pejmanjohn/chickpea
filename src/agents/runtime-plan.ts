@@ -144,7 +144,7 @@ export interface RuntimePlanApiConnectionV2 {
   authMode: 'credential' | 'oauth';
   /** custom: the connection's own OAuth server, whose token the turn resolves at each request (U8). */
   oauthProvider?: 'google' | 'custom';
-  oauthGrant?: 'client_credentials';
+  oauthGrant?: 'client_credentials' | 'authorization_code';
   oauthScopes?: string[];
   guide?: string;
 }
@@ -1495,9 +1495,7 @@ function compileApiConnections(
       authMode: connection.authMode ?? 'credential',
       // The filter keeps out a custom sign-in this build doesn't send; one it sends carries its grant.
       ...(connection.oauthProvider ? { oauthProvider: connection.oauthProvider } : {}),
-      ...(connection.oauthProvider === 'custom' && connection.oauthGrant === 'client_credentials'
-        ? { oauthGrant: connection.oauthGrant }
-        : {}),
+      ...(connection.oauthProvider === 'custom' ? { oauthGrant: connection.oauthGrant ?? 'authorization_code' } : {}),
       ...(connection.oauthScopes
         ? { oauthScopes: sortedUnique(connection.oauthScopes) }
         : {}),
@@ -2227,10 +2225,11 @@ function parseMcpConnection(value: unknown, index: number): RuntimePlanMcpConnec
 
 /**
  * A later build's plan may hold a custom sign-in this build doesn't send, by
- * a grant other than client credentials: the turn runs without it.
+ * a grant it doesn't know: the turn runs without it.
  */
 function parseApiConnection(value: unknown, index: number): RuntimePlanApiConnectionV2 | undefined {
-  if (isRecord(value) && value.oauthProvider === 'custom' && value.oauthGrant !== 'client_credentials') return undefined;
+  if (isRecord(value) && value.oauthProvider === 'custom' &&
+      value.oauthGrant !== 'client_credentials' && value.oauthGrant !== 'authorization_code') return undefined;
   const label = `apiConnections[${index}]`;
   const record = exactRecord(value, label, [
     'id',
@@ -2258,7 +2257,7 @@ function parseApiConnection(value: unknown, index: number): RuntimePlanApiConnec
     : oneOf(record.oauthProvider, `${label}.oauthProvider`, ['google', 'custom'] as const);
   const oauthGrant = record.oauthGrant === undefined
     ? undefined
-    : oneOf(record.oauthGrant, `${label}.oauthGrant`, ['client_credentials'] as const);
+    : oneOf(record.oauthGrant, `${label}.oauthGrant`, ['client_credentials', 'authorization_code'] as const);
   const oauthScopes = record.oauthScopes === undefined
     ? undefined
     : sortedUniqueStringArray(record.oauthScopes, `${label}.oauthScopes`, 128);

@@ -232,7 +232,7 @@ test('invalid_client forgets the secret and unauthorized_client keeps it, on the
     const refused: string[] = [];
     await assert.rejects(resolveCustomApiAccessToken({
       account: async () => account(),
-      onAppRefused: async (_account, failure) => { refused.push(failure); },
+      onRenewalRefused: async (_account, failure) => { refused.push(failure); },
     }, { settings, fetchFn: tokenEndpoint(oauthError(400, error)).fetchFn, now }), CustomApiTokenError);
     assert.deepEqual(refused, [error === 'invalid_client' ? 'client_rejected' : 'grant_refused']);
     const client = parseCustomApiOAuthClient((await settings.getSetting(CLIENT_KEY))!);
@@ -249,7 +249,7 @@ test('a 401 that names no OAuth error turns the connection off and keeps the sec
   const refused: string[] = [];
   await assert.rejects(resolveCustomApiAccessToken({
     account: async () => account(),
-    onAppRefused: async (_account, failure) => { refused.push(failure); },
+    onRenewalRefused: async (_account, failure) => { refused.push(failure); },
   }, { settings, fetchFn: tokenEndpoint(() => new Response('<html>401</html>', { status: 401 })).fetchFn, now: () => 1_000_000 + 3_600_000 }),
   (error) => error instanceof CustomApiTokenError && error.failure === 'client_rejected' && error.evidence.error === undefined);
   assert.deepEqual(refused, ['client_rejected']);
@@ -262,7 +262,7 @@ test('a 5xx at the token endpoint never demotes or forgets anything', async () =
   const refused: string[] = [];
   await assert.rejects(resolveCustomApiAccessToken({
     account: async () => account(),
-    onAppRefused: async (_account, failure) => { refused.push(failure); },
+    onRenewalRefused: async (_account, failure) => { refused.push(failure); },
   }, { settings, fetchFn: tokenEndpoint(() => new Response('oops', { status: 502 })).fetchFn, now: () => 1_000_000 + 3_600_000 }),
   (error) => error instanceof CustomApiTokenError && error.failure === 'unavailable');
   assert.deepEqual(refused, []);

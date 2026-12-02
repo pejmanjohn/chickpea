@@ -1319,11 +1319,12 @@ const apiConnectionFieldsSchema = v.object({
   // A custom sign-in's server and grant; the write rules check them (config/api-oauth-custom-policy.ts).
   oauthServer: v.optional(v.strictObject({
     issuer: v.exactOptional(v.pipe(v.string(), v.maxLength(2_048))),
+    authorizationEndpoint: v.exactOptional(v.pipe(v.string(), v.maxLength(2_048))),
     tokenEndpoint: v.exactOptional(v.pipe(v.string(), v.maxLength(2_048))),
     audience: v.exactOptional(v.pipe(v.string(), v.maxLength(512))),
     resource: v.exactOptional(v.pipe(v.string(), v.maxLength(2_048))),
   })),
-  oauthGrant: v.optional(v.picklist(['client_credentials'])),
+  oauthGrant: v.optional(v.picklist(['client_credentials', 'authorization_code'])),
 });
 
 const apiConnectionSchema = v.pipe(
@@ -9588,12 +9589,10 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
             ...(parsed.output.api.presetId ? { presetId: parsed.output.api.presetId } : {}),
             ...(parsed.output.api.guide ? { guide: parsed.output.api.guide } : {}),
             // A custom sign-in's app is entered on the setup page its Sign in hands off to, which checks at this read.
-            // This build sets up client credentials only; any other custom sign-in has no server here, which the store refuses.
-            ...(parsed.output.api.oauthProvider === 'custom' && parsed.output.api.oauthServer &&
-                parsed.output.api.oauthGrant === 'client_credentials'
+            ...(parsed.output.api.oauthProvider === 'custom' && parsed.output.api.oauthServer
               ? {
                   oauthServer: { ...parsed.output.api.oauthServer },
-                  oauthGrant: parsed.output.api.oauthGrant,
+                  ...(parsed.output.api.oauthGrant ? { oauthGrant: parsed.output.api.oauthGrant } : {}),
                   ...(parsed.output.checkPath !== undefined
                     ? { checkRequest: { method: 'GET' as const, path: parsed.output.checkPath } }
                     : {}),

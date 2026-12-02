@@ -1,6 +1,6 @@
 /**
- * A connection whose token Chickpea gets and renews (a custom API's OAuth
- * client credentials, U8) sends it at the last step before a request leaves,
+ * A connection whose token Chickpea gets and renews (a custom API's own OAuth
+ * sign-in, by client credentials or a person's authorization code, U8) sends it at the last step before a request leaves,
  * after every route, method and authority check (config/egress.ts), never as
  * a static header and never in the shell. A 401 renews it once and sends the
  * request again when its body can be sent again. Every token it sends comes
@@ -13,7 +13,8 @@ import type { SecureFetch } from 'just-bash';
 import type { ConnectionFetchResult, ConnectorToken } from '../config/egress.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { ConfigStore } from '../config/store.ts';
-import type { ApiConnectionConfig, ConnectionAccount } from '../config/types.ts';
+import type { CustomRenewalRefusal } from '../config/api-oauth-custom.ts';
+import type { ApiConnectionConfig, ConnectionAccount, ConnectionAttentionCode } from '../config/types.ts';
 import { resolveEffectiveConnectionAccounts } from './runtime.ts';
 import { attentionNow, markConnectionAccountNeedsAttention } from './store.ts';
 import { CREDENTIAL_REPLACEMENT } from '../security/content-validation.ts';
@@ -101,18 +102,18 @@ function cleaned(result: Awaited<ReturnType<SecureFetch>>, clean: (text: string)
 }
 
 /**
- * A custom API's client-credentials token for one connection, resolved at each
- * request by the renewal the API lane keeps (config/api-oauth-custom.ts). On
- * the runtime path, a token endpoint that refuses the app turns the
- * connection off by `onAppRefused`; a check passes none.
+ * A custom API sign-in's token for one connection, by either grant, resolved
+ * at each request by the renewal the API lane keeps (config/api-oauth-custom.ts).
+ * On the runtime path, a renewal that can't succeed until a person acts turns
+ * the connection off by `onRenewalRefused`; a check passes none.
  */
-export function clientCredentialsToken(input: {
+export function customSignInToken(input: {
   header: string;
   prefix: string;
   /** The connection's account as the actor may use it now; undefined once it can't. */
   account: () => Promise<ConnectionAccount | undefined>;
   settings: SettingsStore;
-  onAppRefused?: (account: ConnectionAccount, failure: 'client_rejected' | 'grant_refused') => Promise<void>;
+  onRenewalRefused?: (account: ConnectionAccount, refusal: CustomRenewalRefusal) => Promise<void>;
   /** Test seam; production asks the token endpoint through the guarded fetch on the running target. */
   fetchFn?: typeof fetch;
 }): ConnectorToken {
@@ -126,7 +127,7 @@ export function clientCredentialsToken(input: {
       const value = await resolveCustomApiAccessToken({
         account: input.account,
         ...(rejected !== undefined ? { rejectedToken: rejected } : {}),
-        ...(input.onAppRefused ? { onAppRefused: input.onAppRefused } : {}),
+        ...(input.onRenewalRefused ? { onRenewalRefused: input.onRenewalRefused } : {}),
       }, { settings: input.settings, ...(input.fetchFn ? { fetchFn: input.fetchFn } : {}) });
       if (!sent.includes(value)) sent.push(value);
       return value;
@@ -134,14 +135,24 @@ export function clientCredentialsToken(input: {
   };
 }
 
+/** Why a refused renewal turned a connection off (connections/health-view.ts says each to the person). */
+export function renewalRefusalAttention(refusal: CustomRenewalRefusal): ConnectionAttentionCode {
+  switch (refusal) {
+    case 'client_rejected':
+    case 'grant_refused': return 'oauth_client_rejected';
+    case 'sign_in_expired': return 'sign_in_expired';
+    case 'not_renewable': return 'sign_in_not_renewable';
+  }
+}
+
 /**
- * A custom API's client-credentials token for a turn's actor: resolved at
- * each request from the account as the actor may use it then. On a refusal of
- * the app by the token endpoint, the account the refusal answered is turned
- * off with why (D2 N18: invalid_client has already forgotten the secret;
- * unauthorized_client keeps it).
+ * A custom API sign-in's token for a turn's actor: resolved at each request
+ * from the account as the actor may use it then. A renewal refused until a
+ * person acts turns off the account it answered, with why (D2 N18:
+ * invalid_client has already forgotten the secret; unauthorized_client keeps
+ * it; a refused refresh token is deleted).
  */
-export function turnClientCredentialsToken(input: {
+export function turnCustomSignInToken(input: {
   agentId: string;
   connection: Pick<ApiConnectionConfig, 'id' | 'headerName' | 'headerValuePrefix'>;
   config: ConfigStore;
@@ -151,15 +162,15 @@ export function turnClientCredentialsToken(input: {
   /**
    * Whether the connection is still the one the turn mounted, for this actor
    * (the route's own authority check). Read before a stored token is used and
-   * after a mint, so a token is never placed on a request whose destination an
-   * edit moved while the token waited on a renewal.
+   * after a renewal, so a token is never placed on a request whose destination
+   * an edit moved while the token waited on a renewal.
    */
   mounted: () => Promise<boolean>;
   /** Test seam; production asks the token endpoint through the guarded fetch on the running target. */
   fetchFn?: typeof fetch;
 }): ConnectorToken {
   const { agentId, connection, config, workspaceId, actorMembershipId } = input;
-  return clientCredentialsToken({
+  return customSignInToken({
     header: connection.headerName,
     prefix: signInTokenPrefix(connection),
     settings: input.settings,
@@ -169,8 +180,8 @@ export function turnClientCredentialsToken(input: {
       return (await resolveEffectiveConnectionAccounts({ config, workspaceId, agentId, actorMembershipId }))
         .find(({ account }) => account.id === connection.id)?.account;
     },
-    onAppRefused: async (account) => {
-      await markConnectionAccountNeedsAttention(config, account, attentionNow('oauth_client_rejected'));
+    onRenewalRefused: async (account, refusal) => {
+      await markConnectionAccountNeedsAttention(config, account, attentionNow(renewalRefusalAttention(refusal)));
     },
   });
 }
