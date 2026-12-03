@@ -7,7 +7,7 @@
  * structural and never carry model text, and no text can broadcast.
  */
 
-import { BOARD_ANSWER_VALUE_PATTERN, BOARD_BLOCK_ID_PATTERN } from '../../board/slack-marker.ts';
+import { BOARD_ANSWER_VALUE_PATTERN, BOARD_BLOCK_ID_PATTERN, isBoardAnswerAction } from '../../board/slack-marker.ts';
 
 export type SlackBlockSurface = 'message' | 'modal';
 
@@ -282,7 +282,9 @@ function checkElement(
       } else if (value.value !== undefined) {
         if (typeof value.value !== 'string' || value.value.length > MAX_BUTTON_VALUE) {
           context.issues.push(`${at}.value must be at most ${MAX_BUTTON_VALUE} characters`);
-        } else if (!HOST_VALUE_PATTERN.test(value.value) && !BOARD_ANSWER_VALUE_PATTERN.test(value.value)) {
+        } else if (!HOST_VALUE_PATTERN.test(value.value) &&
+            // A Work Board question's task and question, only on its own Answer button.
+            !(typeof value.action_id === 'string' && isBoardAnswerAction(value.action_id) && BOARD_ANSWER_VALUE_PATTERN.test(value.value))) {
           context.issues.push(`${at}.value is not a structural host value`);
         }
       } else {

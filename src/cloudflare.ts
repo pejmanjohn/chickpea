@@ -1191,7 +1191,20 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   }
 
   private buildStores(db: DoSqlStateDb): TagStateStores {
-    return buildTagStateStores(db, this.env as PlatformEnv, { gatewayLeaseOwner: this.instanceId });
+    const stores = buildTagStateStores(db, this.env as PlatformEnv, {
+      gatewayLeaseOwner: this.instanceId,
+      // A board write through this store's own ports went through: a failed arm leaves it for the next write or alarm.
+      afterBoardWrite: () => stores.board().then((board) => this.armBoardDrain(board)).catch((error: unknown) => {
+        console.warn('[chickpea] Work Board alarm was not armed', error instanceof Error ? error.name : typeof error);
+      }),
+    });
+    return stores;
+  }
+
+  /** Arms the alarm for the board's next due Slack post; a board with none arms nothing. */
+  private async armBoardDrain(board: Awaited<ReturnType<TagStateStores['board']>>): Promise<void> {
+    const due = this.call(() => board.nextOutboxDueAt() ?? null);
+    if (due.ok && due.value !== null) await this.armAlarmNoLaterThan(Math.max(Date.now(), due.value));
   }
 
   /**
@@ -2278,10 +2291,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     }
     const result = this.call(() => board.execute(request));
     // A write that armed a Slack post wakes the alarm that delivers it, wherever the write came from.
-    if (result.ok && BOARD_OUTBOX_WRITERS.has(request.kind)) {
-      const due = this.call(() => board.nextOutboxDueAt() ?? null);
-      if (due.ok && due.value !== null) await this.armAlarmNoLaterThan(Math.max(Date.now(), due.value));
-    }
+    if (result.ok && BOARD_OUTBOX_WRITERS.has(request.kind)) await this.armBoardDrain(board);
     return result;
   }
 

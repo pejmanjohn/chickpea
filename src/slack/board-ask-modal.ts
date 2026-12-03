@@ -8,8 +8,8 @@ import { resolveStores, type AppStores, type PlatformEnv } from '../config/state
 import type { IdentityResolution, IdentityStore } from '../identity/types.ts';
 import { redactCredentialLikeContent } from '../security/content-validation.ts';
 import {
-  actorName,
   boardAskMessage,
+  boardQuestionText,
   fitted,
   parseBoardAnswerValue,
   shown,
@@ -45,8 +45,6 @@ const ANSWER_INPUT = 'answer';
 const ANSWER_INPUT_MAX = 3_000;
 /** The board's cap on an answer, which removing a credential can lengthen. */
 const STORED_ANSWER_MAX = 4_000;
-/** Room for the question in the form's section, under Slack's 3,000. */
-const FORM_QUESTION = 2_800;
 const SOMEONE = 'A Chickpea member';
 const TS = /^\d{1,16}\.\d{1,16}$/;
 const ID = /^[A-Z0-9][A-Z0-9_]{1,63}$/;
@@ -89,11 +87,16 @@ function emitBoardAnswer(outcome: 'opened' | 'answered' | 'refused', reason?: An
 
 // What a click or a form names, and what the stores say about it.
 
-/** The question's message: where the Answer button was pressed. */
+/**
+ * The question's message: where the Answer button was pressed. A question is
+ * always a reply in its task's thread, and Slack finds a reply only in that
+ * thread.
+ */
 interface AskPlace {
   workspaceId: string;
   channelId: string;
   messageTs: string;
+  threadTs: string;
 }
 
 /** The form's private_metadata: the question and its message, checked again on submit. */
@@ -108,6 +111,8 @@ interface Member {
 interface Facts {
   member?: Member;
   task?: BoardTaskView;
+  /** A store that could not say: nothing is decided from it, and an answer is given back. */
+  unread?: 'updating' | 'failed';
 }
 
 type AskCheck =
@@ -117,14 +122,16 @@ type AskCheck =
 /** The question a click names, on the shared message it was pressed on; never a private copy. */
 function clickOf(action: SlackUiAction): FormMetadata | undefined {
   if (!isBoardAnswerAction(action.actionId) || action.containerType !== 'message' || action.isEphemeral ||
-      !action.channelId || !action.messageTs) return undefined;
+      !action.channelId || !action.messageTs || !action.threadTs) return undefined;
   const ref = parseBoardAnswerValue(action.value);
-  return ref && { ...ref, workspaceId: action.workspaceId, channelId: action.channelId, messageTs: action.messageTs };
+  return ref && {
+    ...ref, workspaceId: action.workspaceId, channelId: action.channelId, messageTs: action.messageTs, threadTs: action.threadTs,
+  };
 }
 
 function encodeMetadata(metadata: FormMetadata): string {
-  const { taskId, questionId, workspaceId, channelId, messageTs } = metadata;
-  return JSON.stringify({ taskId, questionId, workspaceId, channelId, messageTs });
+  const { taskId, questionId, workspaceId, channelId, messageTs, threadTs } = metadata;
+  return JSON.stringify({ taskId, questionId, workspaceId, channelId, messageTs, threadTs });
 }
 
 export function parseBoardAnswerMetadata(value: string): FormMetadata | undefined {
@@ -135,13 +142,14 @@ export function parseBoardAnswerMetadata(value: string): FormMetadata | undefine
     return undefined;
   }
   if (typeof parsed !== 'object' || parsed === null) return undefined;
-  const { taskId, questionId, workspaceId, channelId, messageTs } = parsed as Record<string, unknown>;
+  const { taskId, questionId, workspaceId, channelId, messageTs, threadTs } = parsed as Record<string, unknown>;
   const ref = typeof taskId === 'string' && typeof questionId === 'string'
     ? parseBoardAnswerValue(`${taskId}:${questionId}`)
     : undefined;
   if (!ref || typeof workspaceId !== 'string' || !ID.test(workspaceId) || typeof channelId !== 'string' ||
-      !ID.test(channelId) || typeof messageTs !== 'string' || !TS.test(messageTs)) return undefined;
-  return { ...ref, workspaceId, channelId, messageTs };
+      !ID.test(channelId) || typeof messageTs !== 'string' || !TS.test(messageTs) || typeof threadTs !== 'string' ||
+      !TS.test(threadTs)) return undefined;
+  return { ...ref, workspaceId, channelId, messageTs, threadTs };
 }
 
 function memberOf(resolution: IdentityResolution | undefined, workspaceId: string, userId: string): Member | undefined {
@@ -156,16 +164,17 @@ function memberOf(resolution: IdentityResolution | undefined, workspaceId: strin
 
 /**
  * Whether this task waits on this question, asked by this message, in this
- * Channel of the member's organization. A question whose message is not yet
- * known, or is another, is not this one.
+ * thread of this Channel of the member's organization. A question whose
+ * message is not yet known, or is another, is not this one.
  */
 function askOf(facts: Facts, ask: FormMetadata): AskCheck {
-  const { member, task } = facts;
+  const { member, task, unread } = facts;
+  if (unread) return { ok: false, refusal: unread };
   if (!member) return { ok: false, refusal: 'not_member' };
   const binding = task?.slackBinding;
   if (!task || task.id !== ask.taskId || task.organizationId !== member.organizationId || task.scope.kind !== 'channel' ||
       task.sourceVisibility !== 'public' || task.scope.workspaceId !== ask.workspaceId || task.scope.channelId !== ask.channelId ||
-      binding?.workspaceId !== ask.workspaceId || binding.channelId !== ask.channelId) {
+      binding?.workspaceId !== ask.workspaceId || binding.channelId !== ask.channelId || binding.threadTs !== ask.threadTs) {
     return { ok: false, refusal: 'unavailable' };
   }
   const { lifecycle } = task;
@@ -187,18 +196,29 @@ export type BoardAnswerStores = {
   identity: Pick<IdentityStore, 'resolveSlackIdentity'>;
 };
 
-function readFactsNow(stores: BoardAnswerStoresNow, workspaceId: string, userId: string, taskId: string, now: number): Facts {
-  const member = memberOf(stores.identity.resolveSlackIdentity(workspaceId, userId), workspaceId, userId);
-  const task = member ? stores.board.getTask(member.organizationId, taskId as BoardTaskId, now) : undefined;
-  return { ...(member ? { member } : {}), ...(task ? { task } : {}) };
+/** A store that cannot answer is no answer: the click or answer is refused, never let through, and never read as a no. */
+function unreadFacts(error: unknown): Facts {
+  return { unread: error instanceof BoardStoreUpdatingError ? 'updating' : 'failed' };
 }
 
-/** A store that cannot answer is no answer: the click or answer is refused, never let through. */
+function readFactsNow(stores: BoardAnswerStoresNow, workspaceId: string, userId: string, taskId: string, now: number): Facts {
+  try {
+    const member = memberOf(stores.identity.resolveSlackIdentity(workspaceId, userId), workspaceId, userId);
+    const task = member ? stores.board.getTask(member.organizationId, taskId as BoardTaskId, now) : undefined;
+    return { ...(member ? { member } : {}), ...(task ? { task } : {}) };
+  } catch (error) {
+    return unreadFacts(error);
+  }
+}
+
 async function readFacts(stores: BoardAnswerStores, workspaceId: string, userId: string, taskId: string, now: number): Promise<Facts> {
-  const resolution = await stores.identity.resolveSlackIdentity(workspaceId, userId).catch(() => undefined);
-  const member = memberOf(resolution, workspaceId, userId);
-  const task = member ? await stores.board.getTask(member.organizationId, taskId as BoardTaskId, now).catch(() => undefined) : undefined;
-  return { ...(member ? { member } : {}), ...(task ? { task } : {}) };
+  try {
+    const member = memberOf(await stores.identity.resolveSlackIdentity(workspaceId, userId), workspaceId, userId);
+    const task = member ? await stores.board.getTask(member.organizationId, taskId as BoardTaskId, now) : undefined;
+    return { ...(member ? { member } : {}), ...(task ? { task } : {}) };
+  } catch (error) {
+    return unreadFacts(error);
+  }
 }
 
 // The form.
@@ -213,7 +233,8 @@ function answerForm(task: BoardTaskView, question: BoardQuestion, metadata: Form
     close: plain('Cancel', 24),
     blocks: [
       { type: 'context', elements: [mrkdwn(`Work board task: ${shown(task.title, 200)}`)] },
-      { type: 'section', text: mrkdwn(`*Question from ${actorName(question.askedBy)}*\n${fitted(question.text, FORM_QUESTION)}`) },
+      // As much of the question as its card shows, never more.
+      { type: 'section', text: mrkdwn(boardQuestionText('', question)) },
       {
         type: 'input',
         block_id: BOARD_ANSWER_BLOCK_ID,
@@ -414,8 +435,9 @@ export async function explainBoardAnswerClick(context: BoardAnswerContext, actio
   if (!ask) return;
   const facts = await readFacts(context.stores, ask.workspaceId, action.userId, ask.taskId, Date.now());
   const check = askOf(facts, ask);
-  // An open question whose form did not open (Slack refused it, or the gateway's receipt missed it) is pressed again.
-  const refusal: AnswerRefusal = check.ok ? 'not_opened' : check.refusal;
+  // An open question whose form did not open (Slack refused it, the gateway's receipt missed it, or a store could not
+  // say) is pressed again.
+  const refusal: AnswerRefusal = check.ok || facts.unread ? 'not_opened' : check.refusal;
   emitBoardAnswer('refused', refusal);
   if (CLOSED.has(refusal)) await redrawSettled(context, ask, facts, refusal as BoardAskClosed);
   await notify(context, {
@@ -471,8 +493,7 @@ function raceRefusal(error: unknown): AnswerRefusal {
  * then shows the answer, and the task's card redraws from the write.
  */
 export async function saveBoardAnswer(context: BoardAnswerContext, submission: SlackUiViewSubmission): Promise<void> {
-  const now = Date.now();
-  const reading = await readSubmissionFrom(submission, context.stores, now);
+  const reading = await readSubmissionFrom(submission, context.stores, Date.now());
   if (!reading.ok) {
     emitBoardAnswer('refused', reading.refusal);
     const { metadata, facts } = reading;
@@ -485,17 +506,17 @@ export async function saveBoardAnswer(context: BoardAnswerContext, submission: S
     await notify(context, {
       channelId: metadata.channelId,
       userId: submission.userId,
-      threadTs: facts?.task?.slackBinding?.threadTs,
+      threadTs: metadata.threadTs,
       refusal: reading.refusal,
+      answer: redactCredentialLikeContent(typedAnswer(submission)),
     });
     return;
   }
   const { metadata, member, task, question } = reading;
   const answer = redactCredentialLikeContent(reading.answer).slice(0, STORED_ANSWER_MAX);
-  const threadTs = task.slackBinding?.threadTs;
   const refuse = (refusal: AnswerRefusal) => {
     emitBoardAnswer('refused', refusal);
-    return notify(context, { channelId: metadata.channelId, userId: submission.userId, threadTs, refusal, answer });
+    return notify(context, { channelId: metadata.channelId, userId: submission.userId, threadTs: metadata.threadTs, refusal, answer });
   };
   const allowed = await slackAllows(context, metadata, submission.userId);
   if (allowed !== 'ok') return refuse(allowed);
@@ -509,7 +530,8 @@ export async function saveBoardAnswer(context: BoardAnswerContext, submission: S
       actor,
       // One form's retries are one answer; another person's, or another form, is another answer.
       idempotencyKey: `slack-answer:${question.id}:${submission.viewId}`,
-      at: now,
+      // After Slack's word, which can take seconds.
+      at: Date.now(),
     });
   } catch (error) {
     const refusal = raceRefusal(error);

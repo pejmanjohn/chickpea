@@ -10,12 +10,13 @@ export type BoardSource = {
 /**
  * The board port, loading the store on its first call. The board's SQL stays
  * out of what a Worker loads at startup; its tables install with the rest.
- * `afterWrite` runs after each task write that went through, so a process
- * with no alarm (Node) can wake the drain that posts its Slack card.
+ * `afterWrite` runs after each task write that went through, so the drain
+ * that posts its Slack card wakes: Node's relay, or the state Durable
+ * Object's alarm for a write through its own ports.
  */
 export function lazyBoardStore(
   load: () => Promise<BoardSource>,
-  afterWrite?: () => void,
+  afterWrite?: () => void | Promise<void>,
 ): BoardStore & { close(): void } {
   let loading: Promise<BoardSource> | undefined;
   let loaded: BoardSource | undefined;
@@ -33,7 +34,7 @@ export function lazyBoardStore(
   );
   const written = async <T>(write: Promise<T>): Promise<T> => {
     const result = await write;
-    afterWrite?.();
+    await afterWrite?.();
     return result;
   };
   return {

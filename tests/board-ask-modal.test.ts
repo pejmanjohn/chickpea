@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import vm from 'node:vm';
 
+import ts from 'typescript';
+
+import { BoardStoreUpdatingError } from '../src/board/errors.ts';
 import { BOARD_ANSWER_ACTION_ID, BOARD_ANSWER_CALLBACK_ID, BOARD_BLOCK_ID_PREFIX } from '../src/board/slack-marker.ts';
 import { BOARD_ASK_TTL_MS } from '../src/board/lifecycle.ts';
 import { BoardStoreLogic } from '../src/board/store.ts';
@@ -21,8 +26,9 @@ import {
   type BoardAnswerContext,
 } from '../src/slack/board-ask-modal.ts';
 import { boardAskMessage, drainBoardOutbox, type BoardProjectionDeps } from '../src/slack/board-projection.ts';
+import { GATEWAY_HTTP_SETTING, parseHttpDeliveryState } from '../src/slack/gateway/http-delivery.ts';
 import { parseGatewayFrameText, type GatewayUiActionDelivery, type GatewayViewSubmissionDelivery } from '../src/slack/gateway/protocol.ts';
-import { gatewayReceiptSurfaceId, isBoardAnswerDelivery } from '../src/slack/gateway/ui-receipt.ts';
+import { gatewayReceiptSurfaceId, gatewayUiReceiptNow, isBoardAnswerDelivery } from '../src/slack/gateway/ui-receipt.ts';
 import type { SlackInstallationExecutionContext } from '../src/slack/installation-execution.ts';
 import type { SlackSpeaker } from '../src/slack/speaker.ts';
 import { toContextMessage, type SlackContextSelf } from '../src/slack/thread-context.ts';
@@ -31,7 +37,7 @@ import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import { checkSlackBlocks } from '../src/slack/ui/block-kit-limits.ts';
 import { DoSqlStateDb } from '../src/state/do-state-db.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
-import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
+import { buildTagStateStores, localGatewayAppStores, type TagStateStores } from '../src/state/tag-state-stores.ts';
 import { withDirectSlackInstall } from './helpers/direct-slack-install.ts';
 import { FakeObjectStorage } from './helpers/installation-objects.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
@@ -263,8 +269,8 @@ test('direct: Answer opens the form, a blank answer keeps it open, and an answer
     const view = JSON.parse(opened.body.get('view')!) as { callback_id: string; private_metadata: string; blocks: unknown[] };
     assert.equal(view.callback_id, BOARD_ANSWER_CALLBACK_ID);
     assert.deepEqual(JSON.parse(view.private_metadata), {
-      taskId: task.id, questionId: questionOf(task).id, workspaceId: WORKSPACE, channelId: CHANNEL, messageTs,
-    });
+      taskId: task.id, questionId: questionOf(task).id, workspaceId: WORKSPACE, channelId: CHANNEL, messageTs, threadTs: THREAD_TS,
+    }, 'the form names the question\'s thread, where Slack finds its message');
     assert.ok(view.private_metadata.length < 3_000);
     assert.match(JSON.stringify(view.blocks), /Which region first/);
 
@@ -461,6 +467,8 @@ test('a click or answer is refused for anyone but a full member, anywhere but th
   assert.equal(opens(gatewayClick(task, messageTs, 'U1', { workspaceId: 'T9' })), false, 'another workspace');
   assert.equal(opens(gatewayClick(task, messageTs, 'U1', { channelId: 'C0OTHER' })), false, 'another Channel');
   assert.equal(opens(gatewayClick(task, '1800000009.000001')), false, 'another message');
+  assert.equal(opens(gatewayClick(task, messageTs, 'U1', { threadTs: '1800000009.000009' })), false, 'another thread');
+  assert.equal(opens(gatewayClick(task, messageTs, 'U1', { threadTs: null })), false, 'no thread');
   assert.equal(opens(gatewayClick(task, messageTs, 'U1', { isEphemeral: true })), false, 'a private copy');
   assert.equal(opens(gatewayClick(task, messageTs, 'U1', { value: `${task.id}:bq_00000000-0000-4000-8000-00000000dead` })), false, 'another question');
   assert.equal(opens(gatewayClick(task, messageTs), T0 + 2 + BOARD_ASK_TTL_MS), false, 'an expired question');
@@ -516,6 +524,222 @@ test('a click on an expired question opens nothing; its card loses its button, a
   assert.deepEqual([redraw.args.channel, redraw.args.ts], [CHANNEL, messageTs]);
   assert.match(JSON.stringify(redraw.args.blocks), /This question expired without an answer\./);
   assert.match(JSON.stringify(redraw.args.blocks), /Which region first/, 'the question stays, read from the timeline');
+});
+
+/** The context's reads fail as named; its writes go through as before. */
+function failReads(context: BoardAnswerContext, failing: { board?: Error; identity?: Error }): void {
+  const { board, identity } = context.stores;
+  context.stores = {
+    board: {
+      getTask: (...args) => failing.board ? Promise.reject(failing.board) : board.getTask(...args),
+      listMessages: (...args) => board.listMessages(...args),
+      answerTask: (...args) => board.answerTask(...args),
+    },
+    identity: {
+      resolveSlackIdentity: (...args) => failing.identity ? Promise.reject(failing.identity) : identity.resolveSlackIdentity(...args),
+    },
+  };
+}
+
+test('a store that cannot say refuses the answer and gives it back, never reading as a refusal for good', async () => {
+  const { board, identity, organizationId } = await gatewayStores();
+  const { task, messageTs } = await postedQuestion(board, organizationId);
+  const metadata = metadataOf(boardAnswerReceiptNow(gatewayClick(task, messageTs), { board, identity }, T0 + 10));
+  const updating = /^The work board is updating, so your answer was not saved\. Try again in a few minutes\./;
+  const failed = /^Your answer was not saved\. Try again in a moment\./;
+  const cases: Array<[string, { board?: Error; identity?: Error }, RegExp]> = [
+    ['the board is updating', { board: new BoardStoreUpdatingError() }, updating],
+    ['the board read failed', { board: new Error('SQLITE_BUSY') }, failed],
+    ['the identity read failed', { identity: new Error('timeout') }, failed],
+  ];
+  for (const [what, failing, says] of cases) {
+    const { context, calls } = answerContext({ board, identity });
+    failReads(context, failing);
+    await saveBoardAnswer(context, gatewaySubmission(metadata, `eu first\nthen us ${FAKE_KEY}`, 'U1', `V_${keys++}`));
+    const notice = calls.find(({ method }) => method === 'postEphemeral');
+    assert.ok(notice, what);
+    const text = String(notice.args.text);
+    assert.match(text, says, what);
+    assert.match(text, /Your answer, so you can send it again:\n> eu first\n> then us /, `${what}: the answer comes back`);
+    assert.ok(!text.includes(FAKE_KEY), `${what}: without the credential`);
+    assert.equal(notice.args.thread_ts, THREAD_TS, what);
+    assert.equal(calls.some(({ method }) => method === 'update'), false, `${what}: the card is untouched`);
+    assert.equal(board.getTask(organizationId, task.id, Date.now())!.lifecycle.state, 'needs_input', `${what}: nothing was written`);
+  }
+
+  // At receipt, the form stays open with what the person typed, and says why.
+  const busy = { board: { getTask: () => { throw new BoardStoreUpdatingError(); } }, identity };
+  assert.deepEqual(boardAnswerReceiptNow(gatewaySubmission(metadata, 'eu'), busy, T0 + 10)?.interaction.responseAction, {
+    response_action: 'errors',
+    errors: { [BOARD_ANSWER_BLOCK_ID]: 'The work board is updating, so your answer was not saved. Try again in a few minutes.' },
+  });
+  assert.equal(boardAnswerReceiptNow(gatewayClick(task, messageTs), busy, T0 + 10), undefined, 'a click is admitted, and told to press again');
+  const { context, calls } = answerContext({ board, identity });
+  failReads(context, { board: new Error('SQLITE_BUSY') });
+  await explainBoardAnswerClick(context, gatewayClick(task, messageTs));
+  assert.equal(calls.find(({ method }) => method === 'postEphemeral')?.args.text, 'The answer form did not open. Press Answer again.');
+});
+
+test('a question card and its form stay within Slack\'s section cap however far the asker\'s name escapes', async () => {
+  const logic = new BoardStoreLogic(openStateDb(':memory:'));
+  const heavy: BoardActor = { ...ALICE, name: '&'.repeat(80), holderLabel: '<'.repeat(80) };
+  const { task: created } = await logic.createTask({
+    organizationId: 'org_1', actor: ONCALL, idempotencyKey: key(), at: T0,
+    scope: { kind: 'channel', workspaceId: WORKSPACE, channelId: CHANNEL }, sourceVisibility: 'public',
+    title: '&'.repeat(200), slackBinding: { workspaceId: WORKSPACE, channelId: CHANNEL, threadTs: THREAD_TS },
+  });
+  logic.claimTask({ organizationId: 'org_1', taskId: created.id, actor: heavy, idempotencyKey: key(), at: T0 + 1 });
+  const { task } = logic.askTask({
+    organizationId: 'org_1', taskId: created.id, actor: heavy, idempotencyKey: key(), at: T0 + 2, question: '<&>'.repeat(1_000),
+  });
+  const question = questionOf(task);
+  const sections = (blocks: Array<Record<string, unknown>>) => blocks
+    .filter(({ type }) => type === 'section').map((block) => (block.text as { text: string }).text);
+  for (const state of [
+    { is: 'open' as const },
+    { is: 'answered' as const, by: { kind: 'member' as const, membershipId: 'mem_bob', label: '&'.repeat(200) }, answer: '<'.repeat(3_000) },
+  ]) {
+    const message = boardAskMessage(task, question, state);
+    assert.deepEqual(checkSlackBlocks(message.blocks, { text: message.text }).ok, true, state.is);
+    assert.ok(sections(message.blocks).every((text) => text.length < 3_000), state.is);
+  }
+  const card = sections(boardAskMessage(task, question, { is: 'open' }).blocks)[0]!;
+
+  // The form shows the question as its card does, never more.
+  await drainBoardOutbox(drainDeps(logic, slackBot(), T0 + 3));
+  const posted = logic.getTask('org_1', task.id, T0 + 3)!;
+  const owner = await createSlackOwner(promiseBackedStatePort(buildTagStateStores(new DoSqlStateDb(new FakeObjectStorage().asDurableObjectStorage()),
+    {} as PlatformEnv, { gatewayLeaseOwner: 'heavy' }).identity) as unknown as IdentityStore, { teamId: WORKSPACE, userId: 'U1' });
+  const identity = { resolveSlackIdentity: () => ({ ...owner, membership: { ...owner.membership, organizationId: 'org_1' } }) };
+  const opened = boardAnswerReceiptNow(gatewayClick(posted, questionOf(posted).askMessageTs!), { board: logic, identity }, T0 + 10);
+  const view = opened?.interaction.openView as { blocks: Array<Record<string, unknown>> } | undefined;
+  assert.ok(view, 'the form opens');
+  // The input's ids are the form's own; every block shown is checked.
+  assert.deepEqual(checkSlackBlocks(view.blocks.filter(({ type }) => type !== 'input'), { surface: 'modal' }).issues, []);
+  const [formQuestion] = sections(view.blocks);
+  assert.ok(formQuestion!.length < 3_000);
+  assert.equal(formQuestion!.split('\n').slice(1).join('\n'), card.split('\n').slice(1).join('\n'), 'the same question text as the card');
+});
+
+test('only the Answer button carries a board question\'s value; any other button with one is refused', () => {
+  const taskId = 'bt_00000000-0000-4000-8000-000000000001';
+  const value = `${taskId}:bq_00000000-0000-4000-8000-000000000002`;
+  const card = (actionId: string) => [{
+    type: 'actions', block_id: `${BOARD_BLOCK_ID_PREFIX}ask.${taskId}.actions`,
+    elements: [{ type: 'button', action_id: actionId, text: { type: 'plain_text', text: 'Answer' }, value }],
+  }];
+  assert.deepEqual(checkSlackBlocks(card(BOARD_ANSWER_ACTION_ID)).issues, []);
+  for (const actionId of ['chickpea.host.v1.approval.0', 'chickpea.ui.v1.board_answer.0', 'chickpea.host.v1.board_answer.1']) {
+    assert.ok(checkSlackBlocks(card(actionId)).issues.some((issue) => /value is not a structural host value/.test(issue)), actionId);
+  }
+});
+
+// The state Durable Object's own wiring, as production code (TagStateStore's methods, transpiled).
+
+const cloudflare = ts.createSourceFile(
+  'cloudflare.ts', readFileSync(new URL('../src/cloudflare.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true,
+);
+const stateClass = cloudflare.statements.find((node): node is ts.ClassDeclaration =>
+  ts.isClassDeclaration(node) && node.name?.text === 'TagStateStore')!;
+const stateMethods = (names: string[]) => names.map((name) => {
+  const method = stateClass.members.find((member) => ts.isMethodDeclaration(member) && member.name.getText(cloudflare) === name);
+  assert.ok(method, `production method ${name} exists`);
+  return method.getText(cloudflare);
+}).join('\n');
+const MODAL_IMPORT = "import('./slack/board-ask-modal.ts')";
+const stateProbeCode = ts.transpileModule(
+  `class StateProbe { ${stateMethods(['buildStores', 'armBoardDrain', 'admitGatewayDelivery', 'boardAnswerReceiptFor'])} }\nStateProbe`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+).outputText;
+assert.ok(stateProbeCode.includes(MODAL_IMPORT), 'the receipt loads the form module lazily');
+
+type StateProbe = {
+  admitGatewayDelivery(delivery: GatewayUiActionDelivery | GatewayViewSubmissionDelivery): Promise<{ ok: boolean; value?: unknown }>;
+};
+
+/** A state store built and answering as TagStateStore does, recording each alarm it arms. */
+async function stateStoreProbe() {
+  const Probe = vm.runInNewContext(stateProbeCode.replaceAll(MODAL_IMPORT, 'loadBoardAskModal()'), {
+    Date, Math, console: { warn() {} },
+    buildTagStateStores, GATEWAY_HTTP_SETTING, parseHttpDeliveryState, gatewayUiReceiptNow, isBoardAnswerDelivery,
+    loadKeyFormFor: async () => undefined,
+    loadBoardAskModal: () => import('../src/slack/board-ask-modal.ts'),
+  }) as new () => StateProbe & { buildStores(db: DoSqlStateDb): TagStateStores };
+  const arms: Array<{ at: number; admission: boolean }> = [];
+  const probe = Object.assign(new Probe(), {
+    env: {}, instanceId: 'board-ask-probe',
+    admissionWakeAt: () => 0,
+    wakeRunnerAtReceipt() {},
+    armAlarmNoLaterThan: async (at: number, admission = false) => { arms.push({ at, admission }); },
+  });
+  const stores = probe.buildStores(new DoSqlStateDb(new FakeObjectStorage().asDurableObjectStorage()));
+  Object.assign(probe, {
+    call: <T>(fn: (value: TagStateStores) => T) => {
+      try {
+        return { ok: true, value: fn(stores) };
+      } catch {
+        return { ok: false, error: { code: 'internal', message: 'failed' } };
+      }
+    },
+  });
+  const owner = await createSlackOwner(promiseBackedStatePort(stores.identity) as unknown as IdentityStore, { teamId: WORKSPACE, userId: 'U1' });
+  return { probe, stores, arms, board: await stores.board(), organizationId: owner.membership.organizationId };
+}
+
+test('the state Durable Object\'s receipt opens the form and keeps a refused answer open from its own tables', async () => {
+  const { probe, stores, arms, board, organizationId } = await stateStoreProbe();
+  const { task, messageTs } = await postedQuestion(board, organizationId);
+
+  const opened = await probe.admitGatewayDelivery(gatewayClick(task, messageTs));
+  assert.equal(opened.ok, true);
+  const receipt = opened.value as ReturnType<typeof boardAnswerReceiptNow>;
+  assert.equal((receipt?.interaction.openView as { callback_id?: string }).callback_id, BOARD_ANSWER_CALLBACK_ID);
+  const metadata = metadataOf(receipt);
+  assert.equal(JSON.parse(metadata).threadTs, THREAD_TS);
+  assert.equal(stores.gatewayInbox.hasPending(), false, 'an opened form admits nothing');
+  assert.deepEqual(arms, [], 'and wakes nothing');
+
+  const blank = await probe.admitGatewayDelivery(gatewaySubmission(metadata, ' '));
+  assert.deepEqual((blank.value as ReturnType<typeof boardAnswerReceiptNow>)?.interaction.responseAction, {
+    response_action: 'errors', errors: { [BOARD_ANSWER_BLOCK_ID]: 'Type an answer before you send it.' },
+  });
+  const moved = JSON.stringify({ ...JSON.parse(metadata), threadTs: '1800000009.000009' });
+  assert.deepEqual((await probe.admitGatewayDelivery(gatewaySubmission(moved, 'eu'))).value, {
+    outcome: 'accepted',
+    interaction: { responseAction: { response_action: 'errors', errors: { [BOARD_ANSWER_BLOCK_ID]: 'This question can\'t be answered here anymore.' } } },
+  }, 'a form naming another thread is refused');
+  assert.equal(stores.gatewayInbox.hasPending(), false);
+
+  assert.equal((await probe.admitGatewayDelivery(gatewayClick(task, messageTs, 'U9'))).value, 'accepted',
+    'a refused click goes to the inbox, which says why');
+  assert.equal((await probe.admitGatewayDelivery(gatewaySubmission(metadata, 'eu', 'U1', 'V9'))).value, 'accepted',
+    'a valid answer goes to the inbox, which saves it');
+  assert.equal(stores.gatewayInbox.hasPending(), true);
+  assert.deepEqual(arms.map(({ admission }) => admission), [true, true], 'each admission arms the alarm');
+});
+
+test('an answer saved through the state Durable Object\'s own ports arms its alarm for the task card it redraws', async () => {
+  const { stores, arms, board, organizationId } = await stateStoreProbe();
+  const { task, messageTs } = await postedQuestion(board, organizationId);
+  const metadata = metadataOf(boardAnswerReceiptNow(gatewayClick(task, messageTs), { board, identity: stores.identity }, T0 + 10));
+  assert.equal(board.nextOutboxDueAt(), undefined, 'nothing waits to post');
+
+  // The ports the gateway's inbox drain saves through (drainGatewayInbox).
+  const local = localGatewayAppStores(stores);
+  const { context, calls } = answerContext({ board, identity: stores.identity });
+  context.stores = { board: local.board, identity: local.identity };
+  await context.stores.board.getTask(organizationId, task.id, Date.now());
+  assert.equal(arms.length, 0, 'a read arms nothing');
+  const before = Date.now();
+  await saveBoardAnswer(context, gatewaySubmission(metadata, 'eu'));
+  assert.equal(board.getTask(organizationId, task.id, Date.now())!.lifecycle.state, 'claimed');
+  assert.ok(calls.some(({ method }) => method === 'update'), 'the question\'s card shows the answer');
+  const due = board.nextOutboxDueAt();
+  assert.ok(due !== undefined && board.listDueOutbox(due).some(({ row }) => row.kind === 'card' && row.taskId === task.id),
+    'the task card waits to redraw');
+  assert.equal(arms.length, 1, 'the write arms the alarm once');
+  assert.ok(arms[0]!.at >= before && arms[0]!.at <= Math.max(Date.now(), due), 'no later than the card is due');
+  assert.equal(arms[0]!.admission, false);
 });
 
 // Plain replies are untouched: the thread's Agent still answers them.

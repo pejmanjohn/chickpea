@@ -951,7 +951,7 @@ function handleAgentAppSlackInteractions(
       ? (await import('../slack/ui/key-card.ts')).parseKeyFormMetadata(submission.privateMetadata)?.cardId
       : viewSubmissionSurfaceId(submission);
     const card = cardId ? await readUiSurface(execution.stores!, cardId) : undefined;
-    const place = asked ? { channelId: asked.channelId, messageTs: asked.messageTs }
+    const place = asked ? { channelId: asked.channelId, messageTs: asked.messageTs, threadTs: asked.threadTs }
       : card?.messageTs ? { channelId: card.channelId, messageTs: card.messageTs, threadTs: card.threadTs } : undefined;
     const refused = await agentAppCardRefused(card, place, bot);
     if (!refused) return receiveSlackUiViewSubmission(c, submission, platformEnv, context);

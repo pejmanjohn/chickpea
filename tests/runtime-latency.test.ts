@@ -56,7 +56,7 @@ import {
   httpDeliveryReceipt,
   parseHttpDeliveryState,
 } from '../src/slack/gateway/http-delivery.ts';
-import { gatewayUiReceiptNow } from '../src/slack/gateway/ui-receipt.ts';
+import { gatewayUiReceiptNow, isBoardAnswerDelivery } from '../src/slack/gateway/ui-receipt.ts';
 import type { GatewayEventDelivery, GatewayInboundDelivery } from '../src/slack/gateway/protocol.ts';
 import { GatewayInboundAdmission } from '../src/slack/gateway/inbound-admission.ts';
 import {
@@ -1940,7 +1940,9 @@ test('HTTP gateway admission logs gateway_delivery with the signed issuedAt lag'
   const { source, declaration } = extractClass('../src/cloudflare.ts', 'TagStateStore');
   const method = declaration.members.find((member) =>
     ts.isMethodDeclaration(member) && member.name.getText(source) === 'receiveGatewayHttp');
-  assert.ok(method);
+  const boardAnswer = declaration.members.find((member) =>
+    ts.isMethodDeclaration(member) && member.name.getText(source) === 'boardAnswerReceiptFor');
+  assert.ok(method && boardAnswer);
   const { records, sink } = captureSink();
   const binding = {
     bindingId: 'binding_latency', deploymentId: 'dep', workspaceId: 'T_LATENCY',
@@ -1955,7 +1957,7 @@ test('HTTP gateway admission logs gateway_delivery with the signed issuedAt lag'
   let queued = 0;
   const woken: string[] = [];
   const Probe = vm.runInNewContext(
-    ts.transpileModule(`class Probe { ${method.getText(source)} }\nProbe`,
+    ts.transpileModule(`class Probe { ${method.getText(source)}\n${boardAnswer.getText(source)} }\nProbe`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
     {
       JSON,
@@ -1968,6 +1970,7 @@ test('HTTP gateway admission logs gateway_delivery with the signed issuedAt lag'
       httpDeliveryReceipt,
       gatewayUiReceiptNow,
       loadKeyFormFor: async () => undefined,
+      isBoardAnswerDelivery,
       loadCredentialKeyring: () => ({}),
       verifyHttpDelivery: async () => {
         if (verifyFails) throw new HttpDeliveryError(401, 'delivery_unauthorized');

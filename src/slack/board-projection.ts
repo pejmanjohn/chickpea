@@ -51,6 +51,8 @@ const FALLBACK_TITLE_CHARS = 150;
 const LABELS_SHOWN = 10;
 /** Room for the question's heading line in its section. */
 const QUESTION_TEXT = 2_700;
+/** Room for an icon before a question's heading. */
+const LEAD_ROOM = 24;
 const ANSWER_PREVIEW = 1_500;
 const SOMEONE = 'A Chickpea member';
 const FAILURE_CODE = /^[a-z][a-z0-9_]{2,63}$/;
@@ -409,9 +411,8 @@ export function boardAskMessage(
 ): BoardSlackMessage {
   const id = `${BOARD_BLOCK_ID_PREFIX}ask.${task.id}`;
   const icon = state.is === 'open' ? ':raising_hand:' : state.is === 'answered' ? ':white_check_mark:' : ':no_entry_sign:';
-  const asked = question.text.trim() ? fitted(question.text, QUESTION_TEXT) : '_The question is no longer stored._';
   const blocks: Array<Record<string, unknown>> = [
-    { type: 'section', block_id: id, text: mrkdwn(`${icon} *Question from ${actorName(question.askedBy)}*\n${asked}`) },
+    { type: 'section', block_id: id, text: mrkdwn(boardQuestionText(`${icon} `, question)) },
   ];
   if (state.is === 'open') {
     blocks.push({
@@ -436,6 +437,20 @@ export function boardAskMessage(
     ? `Question on ${title}: ${shown(question.text, FALLBACK_TITLE_CHARS)}`
     : state.is === 'answered' ? `Answered: question on ${title}` : `Closed: question on ${title}`;
   return { text, blocks };
+}
+
+/**
+ * Who asked, then the question, within a section's room however long the
+ * asker's name escapes to: the question gives way, never the cap. The room
+ * leaves out `lead` (a card's icon, at most LEAD_ROOM), so the card and the
+ * answer form show the same question.
+ */
+export function boardQuestionText(lead: string, question: Pick<BoardQuestion, 'text' | 'askedBy'>): string {
+  const heading = `*Question from ${actorName(question.askedBy)}*`;
+  const asked = question.text.trim()
+    ? fitted(question.text, Math.min(QUESTION_TEXT, SECTION_TEXT - LEAD_ROOM - heading.length - 1))
+    : '_The question is no longer stored._';
+  return `${lead.slice(0, LEAD_ROOM)}${heading}\n${asked}`;
 }
 
 /** Who acted, by the verified name the board keeps; a session's own label only beside it. */
