@@ -19,9 +19,20 @@ declare module 'cloudflare:workers' {
     // `wrangler types --include-runtime false` generates ASSETS: Fetcher.
     // Import its module-scoped type without adding Workers globals to Node.
     ASSETS: import('@cloudflare/workers-types').Fetcher;
+    /** The secret egress script, on Chickpea Cloud and the Amber and Cobalt lanes only. */
+    SECRET_EGRESS?: import('../src/secret-egress/contract.ts').SecretEgressBinding;
   }
 
   const env: WorkerEnv;
+
+  /** An object passed by reference across a service binding: its methods are called remotely. */
+  abstract class RpcTarget {}
+
+  /** A Worker's default export when other Workers call its methods over a service binding. */
+  abstract class WorkerEntrypoint<Env = unknown> {
+    protected env: Env;
+    fetch?(request: Request): Response | Promise<Response>;
+  }
 
   /** One row from `SqlStorage.exec` — column name to SQLite value. */
   type SqlRow = Record<string, string | number | ArrayBuffer | null>;

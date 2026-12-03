@@ -1,3 +1,4 @@
+import type { SecretEgressBinding } from '../secret-egress/contract.ts';
 import { McpBlockedUrlError } from './mcp-errors.ts';
 import { isCloudflareTarget } from './runtime-target.ts';
 
@@ -23,8 +24,10 @@ type McpPinnedFetch = (
 ) => Promise<Response>;
 
 export interface McpGuardedFetchOptions {
-  /** Workers/test seam; production Workers delegate to global fetch. */
+  /** Workers/test seam; production Workers delegate to the secret egress when bound, else to global fetch. */
   fetch?: typeof fetch;
+  /** Test seam: the SECRET_EGRESS binding, or null for none. Production reads the Worker's own. */
+  secretEgress?: SecretEgressBinding | null;
   /** Node test seam; production uses an HTTPS request pinned to these answers. */
   pinnedFetch?: McpPinnedFetch;
   /** Test seam; production uses node:dns on the Node lane. */
@@ -123,9 +126,16 @@ export function sameMcpServerUrl(left: string, right: string): boolean {
  * DNS API, so that lane retains the literal/hostname guard and relies on the
  * platform fetch implementation for address routing while still enforcing the
  * redirect and origin rules here.
+ *
+ * Create one per request, turn or check, not one for the isolate: with a
+ * SECRET_EGRESS binding it holds a session, and outside a Durable Object a
+ * session ends with the request that opened it.
  */
 export function createMcpGuardedFetch(options: McpGuardedFetchOptions = {}): typeof fetch {
-  const delegate = options.fetch ?? globalThis.fetch;
+  const globalFetch = globalThis.fetch;
+  let lastHop: Promise<(request: Request) => Promise<Response>> | undefined;
+  const delegate = options.fetch ?? (async (request: Request) =>
+    (await (lastHop ??= workersLastHop(options.secretEgress, globalFetch)))(request));
   const pinnedFetch = options.pinnedFetch ?? nodePinnedFetch;
   const resolveAddresses = options.resolveAddresses ?? resolveNodeAddresses;
   const cloudflare = options.cloudflare ?? isCloudflareTarget();
@@ -207,6 +217,23 @@ export function createMcpGuardedFetch(options: McpGuardedFetchOptions = {}): typ
   };
 
   return guardedFetch as typeof fetch;
+}
+
+/**
+ * A Worker's last hop. With a SECRET_EGRESS binding it is the egress script,
+ * whose telemetry is off, so no URL sent here (a server's own URL can hold its
+ * secret in the path) lands in this Worker's fetch spans. Every check above
+ * stays here; the egress only sends. Without the binding it is the global
+ * fetch, as before.
+ */
+async function workersLastHop(
+  binding: SecretEgressBinding | null | undefined,
+  globalFetch: typeof fetch,
+): Promise<(request: Request) => Promise<Response>> {
+  const bound = binding === undefined ? (await import('#secret-egress-binding')).secretEgressBinding() : binding;
+  if (!bound) return globalFetch;
+  const { createSecretEgressFetch } = await import('../secret-egress/client.ts');
+  return createSecretEgressFetch(bound);
 }
 
 async function guardMcpDestination(

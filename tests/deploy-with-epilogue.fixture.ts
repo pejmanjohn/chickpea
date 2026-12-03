@@ -38,12 +38,14 @@ export function createHarness() {
   mkdirSync(authDir, { recursive: true });
   mkdirSync(path.join(root, 'src', 'config'), { recursive: true });
   copyFileSync(path.join(PROJECT_ROOT, 'src/config/qa-targets.ts'), path.join(root, 'src/config/qa-targets.ts'));
+  mkdirSync(path.join(root, 'src', 'secret-egress'), { recursive: true });
+  copyFileSync(path.join(PROJECT_ROOT, 'src/secret-egress/contract.ts'), path.join(root, 'src/secret-egress/contract.ts'));
   mkdirSync(path.join(root, 'src', 'state'), { recursive: true });
   copyFileSync(path.join(PROJECT_ROOT, 'src/state/residency-hold.ts'), path.join(root, 'src/state/residency-hold.ts'));
   mkdirSync(releaseDir, { recursive: true });
   mkdirSync(authMigrationsDir, { recursive: true });
   mkdirSync(wranglerDir, { recursive: true });
-  for (const name of ['upgrade-source.mjs', 'build-identity.mjs', 'built-worker-config.mjs', 'inspect-deployment.mjs', 'auth-schema.mjs', 'upgrade-installation.mjs', 'upgrade-receipt.mjs', 'release-manifest.mjs', 'sandbox-deploy-preflight.mjs', 'deploy-operator-secrets.mjs', 'lane-secrets.mjs', 'qa-lanes.mjs']) {
+  for (const name of ['upgrade-source.mjs', 'build-identity.mjs', 'built-worker-config.mjs', 'inspect-deployment.mjs', 'auth-schema.mjs', 'upgrade-installation.mjs', 'upgrade-receipt.mjs', 'release-manifest.mjs', 'sandbox-deploy-preflight.mjs', 'deploy-operator-secrets.mjs', 'lane-secrets.mjs', 'qa-lanes.mjs', 'secret-egress-deploy.mjs']) {
     copyFileSync(path.join(PROJECT_ROOT, 'scripts/lib', name), path.join(scriptsLibDir, name));
   }
   copyFileSync(DEPLOY_SCRIPT, path.join(scriptsDir, 'deploy-with-epilogue.mjs'));
@@ -276,6 +278,23 @@ export function createHarness() {
         }
         const tag = args[args.indexOf('--tag') + 1];
         process.stdout.write('Image does not exist remotely, pushing: registry.cloudflare.com/' + 'a'.repeat(32) + '/' + tag + '\\n');
+        process.exit(0);
+      }
+      if (args[0] === 'deploy' && args[args.indexOf('--config') + 1]?.endsWith(path.join('secret-egress', 'wrangler.json'))) {
+        const configPath = args[args.indexOf('--config') + 1];
+        appendLog(process.env.DEPLOY_TEST_LOG, 'egress-config:' + readFileSync(configPath, 'utf8').replace(/\\s+/g, '') + '\\n');
+        appendLog(process.env.DEPLOY_TEST_LOG, 'egress-override-name:' + (process.env.WRANGLER_CI_OVERRIDE_NAME ?? 'unset') + '\\n');
+        if (process.env.DEPLOY_TEST_EGRESS_FAIL === '1') {
+          process.stderr.write('✘ [ERROR] A request to the Cloudflare API failed.\\n');
+          process.exit(1);
+        }
+        if (process.env.DEPLOY_TEST_EGRESS_INTERRUPT === '1') {
+          // Ctrl-C reaches the whole foreground group: the deploy script and this child.
+          process.kill(process.ppid, 'SIGINT');
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          process.exit(130);
+        }
+        process.stdout.write('Uploaded ' + JSON.parse(readFileSync(configPath, 'utf8')).name + ' (0.50 sec)\\nNo deploy targets\\n');
         process.exit(0);
       }
       if (args[0] === 'deploy') {
@@ -532,6 +551,8 @@ export function writeCutoverArtifact(
     profile?: 'core' | 'sandbox';
     workerName?: string;
     target?: 'amber' | 'cobalt' | 'violet';
+    /** The SECRET_EGRESS service binding, to this script; Amber and Cobalt get their own unless false. */
+    secretEgress?: string | false;
     sandboxBinding?: { name: string; class_name: string };
     sandboxContainer?: {
       class_name: string;
@@ -557,6 +578,8 @@ export function writeCutoverArtifact(
     max_instances: 25,
   };
   const target = options.target;
+  const secretEgress = options.secretEgress ?? (target === 'amber' || target === 'cobalt'
+    ? `${options.workerName ?? `chickpea-${target}-live`}-egress` : undefined);
   const config = {
     name: options.workerName ?? (target ? `chickpea-${target}-live` : 'chickpea'),
     main: 'index.js',
@@ -612,6 +635,7 @@ export function writeCutoverArtifact(
       migrations_dir: '../../migrations/better-auth',
     }],
     workflows: [],
+    ...(secretEgress ? { services: [{ binding: 'SECRET_EGRESS', service: secretEgress }] } : {}),
     ...(profile === 'sandbox'
       ? { containers: [sandboxContainer], r2_buckets: [{ binding: 'BACKUP_BUCKET' }] }
       : {}),

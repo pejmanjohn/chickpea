@@ -114,8 +114,11 @@ export function clientMetadataDiscovery(
   gate: NewClientGate,
   ownOrigin: string,
 ): ClientDiscovery {
+  // One function for the isolate, since the state above is kept per transport, but a guarded fetch per call: with a
+  // SECRET_EGRESS binding a guarded fetch holds an RPC session, and a session ends with the request that opened it.
   const transport = fetchClientMetadataResource ??
-    (guardedFetch ??= createMcpGuardedFetch({ followRedirects: false }));
+    (guardedFetch ??= ((input, init) =>
+      createMcpGuardedFetch({ followRedirects: false })(input, init)) as NonNullable<ClientMetadataFetch>);
   const { discovery, unreachable, refused, keySets } = transports.get(transport) ?? createState(transport);
   return {
     ...discovery,

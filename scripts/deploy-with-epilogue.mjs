@@ -1519,18 +1519,9 @@ try {
   process.exit(1);
 }
 
-const child = spawn(
-  process.execPath,
-  [
-    wranglerBin,
-    ...(upgradeContext ? ['versions', 'upload'] : ['deploy']),
-    ...deployArgs,
-    ...(preparedSecrets ? ['--secrets-file', preparedSecrets.file] : []),
-  ],
-  { cwd: projectRoot, stdio: ['inherit', 'pipe', 'inherit'] },
-);
-let activeChild = child;
-
+// The secrets file exists from here until the upload ends, and the egress
+// deploy below runs for a while with it on disk: an interrupt removes it.
+let activeChild;
 let cleanedSecrets = false;
 function cleanupSecrets() {
   if (cleanedSecrets) return;
@@ -1541,10 +1532,53 @@ process.once('exit', cleanupSecrets);
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.once(signal, () => {
     cleanupSecrets();
-    activeChild.kill(signal);
+    activeChild?.kill(signal);
     process.exit(signal === 'SIGINT' ? 130 : 143);
   });
 }
+
+// Amber and Cobalt bind their own secret egress script, as Chickpea Cloud does
+// (contracts/secret-egress.json). Cloudflare refuses a version that binds a
+// missing script, so the egress deploys first, after every recheck and inside
+// the lease D1 ran in: a failure stops before the Worker changes, and a rerun
+// resumes.
+if (selectedEnvironmentTarget) {
+  try {
+    const egress = await import('./lib/secret-egress-deploy.mjs');
+    const service = egress.secretEgressService(builtArtifact.config);
+    if (service) {
+      process.stdout.write(`Deploying the secret egress script ${service} before the Worker...\n`);
+      const status = egress.deploySecretEgress({
+        wranglerBin,
+        projectRoot,
+        mainConfigPath: builtArtifact.configPath,
+        mainConfig: builtArtifact.config,
+        providerArgs: deploymentResourceArgs(),
+      });
+      if (status !== 0) {
+        removeSecretsFile(preparedSecrets);
+        console.error(`The secret egress script ${service} did not deploy, so the Worker was not changed. Rerun the deploy to resume.`);
+        process.exit(status);
+      }
+    }
+  } catch (error) {
+    removeSecretsFile(preparedSecrets);
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
+
+const child = spawn(
+  process.execPath,
+  [
+    wranglerBin,
+    ...(upgradeContext ? ['versions', 'upload'] : ['deploy']),
+    ...deployArgs,
+    ...(preparedSecrets ? ['--secrets-file', preparedSecrets.file] : []),
+  ],
+  { cwd: projectRoot, stdio: ['inherit', 'pipe', 'inherit'] },
+);
+activeChild = child;
 
 let deployedUrl = '';
 let deployedVersionId = '';
