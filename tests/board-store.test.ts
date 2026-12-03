@@ -774,10 +774,10 @@ function envelopeStub(logic: BoardStoreLogic, before?: (request: BoardExecuteReq
 }
 
 test('read kinds replay after a disconnect and mutation kinds never do', () => {
-  for (const kind of ['get_task', 'list_tasks', 'list_messages', 'list_events', 'get_next_outbox_due_at']) {
+  for (const kind of ['get_task', 'list_tasks', 'list_messages', 'list_events', 'get_next_outbox_due_at', 'list_due_outbox']) {
     assert.equal(replaySafeStateRpc('boardExecute', kind), true, kind);
   }
-  for (const kind of ['create_task', 'claim_task', 'claim_next_task', 'update_task', 'ask_task', 'answer_task', 'complete_task', 'fail_ask_post', 'cancel_pending_outbox', 'purge_expired_bodies']) {
+  for (const kind of ['create_task', 'claim_task', 'claim_next_task', 'update_task', 'ask_task', 'answer_task', 'complete_task', 'fail_ask_post', 'cancel_pending_outbox', 'purge_expired_bodies', 'record_outbox_delivery', 'record_outbox_retry']) {
     assert.equal(replaySafeStateRpc('boardExecute', kind), false, kind);
   }
 });
@@ -794,6 +794,18 @@ test('the proxy carries board errors across the envelope as the same typed error
   assert.equal(error.code, 'board_task_held');
   assert.equal(await store.getTask(ORG, 'bt_missing' as BoardTaskId, T0), undefined);
   assert.equal(await store.nextOutboxDueAt(), undefined);
+
+  // A cap's kind crosses the envelope too, so the MCP refusal can say which cap it hit.
+  const capped = new CfBoardStore(envelopeStub(new BoardStoreLogic(openStateDb(':memory:'), { limits: { messagesPerTask: 1 } })));
+  const full = (await capped.createTask({
+    organizationId: ORG, actor: ONCALL, idempotencyKey: key(), at: T0, scope: CHANNEL, sourceVisibility: 'public', title: 'Full',
+  })).task;
+  await capped.claimTask({ organizationId: ORG, taskId: full.id, actor: ALICE, idempotencyKey: key(), at: T0 });
+  const atCap = await capped.updateTask({ organizationId: ORG, taskId: full.id, actor: ALICE, idempotencyKey: key(), at: T0, action: 'note', text: 'n' })
+    .catch((caught: unknown) => caught);
+  assert.ok(atCap instanceof BoardError);
+  assert.equal(atCap.code, 'board_limit_exceeded');
+  assert.equal(atCap.details.limit, 'messages');
 });
 
 test('a store on older code refuses as updating; a dropped or rejected call fails as disconnected', async () => {
@@ -972,4 +984,94 @@ test('a task at its message cap refuses more work but still closes, hands back, 
   assert.equal(logic.updateTask({ ...base(failed.id, OWNER), action: 'fail', text: 'Too long', override: true }).task.lifecycle.state, 'failed');
   create(logic);
   create(logic);
+});
+
+test('claim_next_task passes over a released task at its message cap to a younger ready one', () => {
+  const logic = new BoardStoreLogic(openStateDb(':memory:'), { limits: { messagesPerTask: 3 } });
+  const older = create(logic, { at: T0 });
+  const younger = create(logic, { at: T0 + 1 });
+  const base = (actor: BoardActor) => ({ organizationId: ORG, actor, idempotencyKey: key(), at: T0 + 10 });
+  logic.claimTask({ ...base(ALICE), taskId: older.id });
+  logic.updateTask({ ...base(ALICE), taskId: older.id, action: 'note', text: 'n' });
+  logic.updateTask({ ...base(ALICE), taskId: older.id, action: 'release' });
+  assert.equal(logic.getTask(ORG, older.id, T0 + 20)!.messageCount, 3, 'the older task is at its cap and open again');
+  const claimed = logic.claimNextTask({ ...base(BOB), scopes: [CHANNEL] });
+  assert.equal(claimed?.task.id, younger.id, 'the at-cap task never blocks the queue');
+  assert.equal(logic.claimNextTask({ ...base(BOB), scopes: [CHANNEL] }), undefined, 'and is never claimed itself');
+});
+
+test('a task waits only on tasks in its own scope, whichever caller creates it', () => {
+  const { logic } = board();
+  const eng = create(logic);
+  const ops = create(logic, { scope: { kind: 'channel', workspaceId: 'T_BOARD', channelId: 'C_OPS' } });
+  const mine = create(logic, { actor: ALICE, scope: { kind: 'personal', organizationId: ORG, ownerMembershipId: 'mem_alice' }, sourceVisibility: 'private' });
+  assert.deepEqual(create(logic, { dependsOn: [eng.id] }).dependsOn, [eng.id]);
+  rejectsWith('board_dependency_invalid', () => create(logic, { dependsOn: [ops.id] }));
+  rejectsWith('board_dependency_invalid', () => create(logic, { dependsOn: [mine.id] }));
+  rejectsWith('board_dependency_invalid', () => create(logic, {
+    actor: BOB, scope: { kind: 'personal', organizationId: ORG, ownerMembershipId: 'mem_bob' }, sourceVisibility: 'private', dependsOn: [mine.id],
+  }));
+});
+
+test('the drain lists due cards and completions, never ask posts, and a delivery settles only its own arming', () => {
+  const { logic, db } = board();
+  const task = create(logic, { slackBinding: THREAD });
+  logic.claimTask({ organizationId: ORG, taskId: task.id, actor: ALICE_CODE, idempotencyKey: key(), at: T0 + 1 });
+  logic.askTask({ organizationId: ORG, taskId: task.id, actor: ALICE_CODE, idempotencyKey: key(), at: T0 + 2, question: 'Which region?' });
+  assert.equal(rows(db, `SELECT kind FROM board_outbox WHERE kind = 'ask_post' AND status = 'pending'`).length, 1);
+  const due = logic.listDueOutbox(T0 + 10);
+  assert.deepEqual(due.map(({ row }) => row.kind), ['card'], 'the ask post waits for its modal');
+  assert.equal(due[0]!.task.effectiveState, 'needs_input', 'the card draws the task as it is now');
+  assert.equal(logic.nextOutboxDueAt(), T0 + 2, 'only the card wakes the drain');
+
+  const card = due[0]!.row;
+  logic.answerTask({ organizationId: ORG, taskId: task.id, actor: BOB, idempotencyKey: key(), at: T0 + 3, questionId: (due[0]!.task.lifecycle as { question: { id: string } }).question.id, answer: 'eu' });
+  assert.equal(logic.recordOutboxDelivery({ outboxId: card.id, revision: card.revision, at: T0 + 4, postedMessageTs: '1800000000.000200', speaker: { kind: 'installation' } }), 0,
+    'a re-armed card stays pending');
+  assert.deepEqual(logic.getTask(ORG, task.id, T0 + 4)!.slackBinding, { ...THREAD, cardMessageTs: '1800000000.000200', speaker: { kind: 'installation' } },
+    'but keeps the message it posted, so the next delivery edits it');
+  const again = logic.listDueOutbox(T0 + 10)[0]!.row;
+  assert.equal(again.revision, card.revision + 1);
+  assert.equal(logic.recordOutboxDelivery({ outboxId: again.id, revision: again.revision, at: T0 + 5, postedMessageTs: '1800000000.000200' }), 1);
+  assert.deepEqual(logic.listDueOutbox(T0 + 10), []);
+  assert.equal(logic.nextOutboxDueAt(), undefined);
+  rejectsWith('board_invalid_input', () => logic.recordOutboxDelivery({ outboxId: again.id, revision: again.revision, at: T0, postedMessageTs: 'not-a-ts' }));
+  rejectsWith('board_outbox_not_found', () => logic.recordOutboxDelivery({ outboxId: 'bo_missing' as typeof again.id, revision: 1, at: T0, postedMessageTs: '1800000000.000300' }));
+});
+
+test('a retry backs off, a terminal one settles failed, and neither touches a later arming', () => {
+  const { logic, db } = board();
+  const task = create(logic, { slackBinding: THREAD });
+  const row = logic.listDueOutbox(T0)[0]!.row;
+  assert.equal(logic.recordOutboxRetry({ outboxId: row.id, revision: row.revision, at: T0 + 1, nextAttemptAt: T0 + 30_000, terminal: false }), 1);
+  assert.deepEqual(logic.listDueOutbox(T0 + 29_999), []);
+  assert.equal(logic.nextOutboxDueAt(), T0 + 30_000);
+  logic.claimTask({ organizationId: ORG, taskId: task.id, actor: ALICE, idempotencyKey: key(), at: T0 + 2 });
+  assert.equal(logic.recordOutboxRetry({ outboxId: row.id, revision: row.revision, at: T0 + 3, nextAttemptAt: T0 + 90_000, terminal: true }), 0,
+    'the claim re-armed it');
+  const card = () => rows(db, 'SELECT status, attempts, next_attempt_at FROM board_outbox WHERE id = ?', row.id)[0];
+  assert.deepEqual(card(), { status: 'pending', attempts: 0, next_attempt_at: T0 + 2 });
+  assert.equal(logic.recordOutboxRetry({ outboxId: row.id, revision: row.revision + 1, at: T0 + 4, nextAttemptAt: T0 + 5, terminal: true }), 1);
+  assert.deepEqual(card(), { status: 'failed', attempts: 1, next_attempt_at: T0 + 5 });
+  assert.equal(logic.nextOutboxDueAt(), undefined);
+});
+
+test('postToSlack opens the Channel thread with the card: the task shows no thread until Slack posts it', () => {
+  const { logic, db } = board();
+  const task = create(logic, { postToSlack: true });
+  assert.equal(task.slackBinding, undefined);
+  const card = logic.listDueOutbox(T0)[0]!.row;
+  assert.deepEqual([card.kind, card.channelId, card.threadTs], ['card', 'C_ENG', '']);
+  logic.claimTask({ organizationId: ORG, taskId: task.id, actor: ALICE, idempotencyKey: key(), at: T0 + 1 });
+  logic.completeTask({ organizationId: ORG, taskId: task.id, actor: ALICE, idempotencyKey: key(), at: T0 + 1, outcome: 'Shipped' });
+  assert.deepEqual(logic.listDueOutbox(T0 + 1).map(({ row }) => [row.kind, row.threadTs]), [['card', ''], ['complete_post', '']],
+    'the card first, then the reply that needs its thread');
+  const armed = logic.listDueOutbox(T0 + 1)[0]!.row;
+  assert.equal(logic.recordOutboxDelivery({ outboxId: armed.id, revision: armed.revision, at: T0 + 2, postedMessageTs: '1800000000.000900', speaker: { kind: 'installation' } }), 1);
+  assert.deepEqual(logic.getTask(ORG, task.id, T0 + 2)!.slackBinding, {
+    workspaceId: 'T_BOARD', channelId: 'C_ENG', threadTs: '1800000000.000900', cardMessageTs: '1800000000.000900', speaker: { kind: 'installation' },
+  });
+  assert.deepEqual(rows(db, `SELECT kind, thread_ts FROM board_outbox WHERE status = 'pending'`), [{ kind: 'complete_post', thread_ts: '1800000000.000900' }]);
+  rejectsWith('board_invalid_input', () => create(logic, { postToSlack: true, scope: { kind: 'personal', organizationId: ORG, ownerMembershipId: 'mem_alice' }, sourceVisibility: 'private' }));
+  rejectsWith('board_invalid_input', () => create(logic, { postToSlack: true, slackBinding: THREAD }));
 });

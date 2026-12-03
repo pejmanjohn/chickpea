@@ -440,6 +440,12 @@ export async function createBoardTask(
   const board = await openBoard(deps);
   const { caller } = board;
   const now = Date.now();
+  // Only people in a public Channel see a card; a task only the caller sees has nowhere to post.
+  if (input.postToSlack === true && input.channelId === undefined) {
+    fail('invalid_input', 'Only a Channel task posts to Slack, and this one is your own.', {
+      nextStep: 'Send channelId for a public Channel you are in, or leave out postToSlack.',
+    });
+  }
   const scope = input.channelId === undefined ? personalScope(caller) : await namedChannel(board, input.channelId);
   // Each task it waits on is one the caller sees, in the same place: your own on your own, a Channel's on that Channel's.
   // Whoever sees the task then sees every task it waits on, and a blockedBy never says how a task they lost sight of stands.
@@ -467,12 +473,15 @@ export async function createBoardTask(
     ...(input.labels ? { labels: cleanLabels(input.labels) } : {}),
     ...(assignee ? { assignee } : {}),
     ...(input.dependsOn ? { dependsOn: input.dependsOn as BoardTaskId[] } : {}),
+    ...(input.postToSlack === true ? { postToSlack: true } : {}),
   }));
   // A replay returns the task the key made first, which may be elsewhere: it shows only if the caller sees it now.
   if (result.replayed && !await canSee(board, result.task)) taskNotFound();
-  return changed(board, result, scope.kind === 'channel'
-    ? 'Tell the person the task is on the board for the Channel. Anyone there can claim it with claim_board_task.'
-    : 'Tell the person the task is on their board. claim_board_task takes it when work starts.');
+  return changed(board, result, scope.kind !== 'channel'
+    ? 'Tell the person the task is on their board. claim_board_task takes it when work starts.'
+    : input.postToSlack === true
+      ? 'Tell the person the task is on the board for the Channel, and its card is posting there as a new thread. Anyone there can claim it with claim_board_task.'
+      : 'Tell the person the task is on the board for the Channel. Anyone there can claim it with claim_board_task.');
 }
 
 // claim_board_task.
@@ -929,6 +938,12 @@ function refuse(error: BoardError, call?: 'claim'): never {
     case 'board_task_closed':
       return fail('invalid_input', 'That task is already closed.');
     case 'board_limit_exceeded':
+      if (error.details.limit === 'messages' && call === 'claim') {
+        // Whoever claims does not hold it: only closing it is left, and that is its creator's, or an Owner's or Admin's.
+        return fail('not_allowed', 'That task has reached its message limit, so no one can claim it.', {
+          nextStep: 'Its creator, or an Owner or Admin, can cancel it with update_board_task. Go on in a new task with create_board_task.',
+        });
+      }
       return fail('not_allowed', error.message, {
         nextStep: error.details.limit === 'messages'
           ? 'Finish this task with complete_board_task, or cancel it with update_board_task, then go on in a new task with create_board_task.'

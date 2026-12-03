@@ -59,6 +59,8 @@ const LAZY_MODULES: Record<string, string> = {
   'src/slack/funding-refusal-reply.ts': 'an out-of-usage reply or an Ask an Owner click (slack/run-turn.ts, channels/slack.ts)',
   'src/board/store.ts': "the Work Board's first call: boardExecute, the alarm's retention sweep, a restore, or a board port (state/tag-state-stores.ts, config/state-backend.ts)",
   'src/board/lifecycle.ts': 'the Work Board store (board/store.ts)',
+  'src/slack/board-projection.ts': "a Work Board Slack post coming due: the state store's alarm or the Node relay (cloudflare.ts, slack/node-turn-relay.ts)",
+  'src/agents/board-tools.ts': "a Slack Agent's first create_board_task or list_board_tasks call (agents/board-tool-mount.ts)",
   'src/slack/answer-release.ts': "a turn's shadow of the host answer release, with its latency log (slack/run-turn.ts), or the host release itself",
   'src/slack/host-release-relay.ts': "a reply's relay while host answer release is on (slack/agent-view-presentation.ts)",
   'src/routines/pause-notice.ts': "a routine's out-of-usage pause, or the good run after it (routines/execution.ts)",

@@ -286,7 +286,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   create_board_task: tool({
     title: 'Create a work board task',
-    description: 'Add a task to Chickpea\'s work board: only you see it, or with channelId everyone in that public Slack Channel you are in does. Give a title, and a body, labels, assignee or tasks it waits on (dependsOn) as needed. It posts nothing to Slack. Applies at once.',
+    description: 'Add a task to Chickpea\'s work board: only you see it, or with channelId everyone in that public Slack Channel you are in does. Give a title, and a body, labels, assignee or tasks it waits on (dependsOn) as needed. With postToSlack, its card opens a new thread in that Channel and updates as the task changes; otherwise it posts nothing to Slack. Applies at once.',
     input: board.createBoardTaskInput,
     output: board.boardTaskChangeOutput,
     write: writeHints({ destructive: false }),

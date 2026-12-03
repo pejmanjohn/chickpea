@@ -7,6 +7,8 @@
  * structural and never carry model text, and no text can broadcast.
  */
 
+import { BOARD_BLOCK_ID_PATTERN } from '../../board/slack-marker.ts';
+
 export type SlackBlockSurface = 'message' | 'modal';
 
 const MAX_BLOCKS: Record<SlackBlockSurface, number> = { message: 50, modal: 100 };
@@ -146,7 +148,7 @@ function checkBlockId(value: unknown, at: string, context: CheckContext): void {
     context.issues.push(`${at} must be 1–${MAX_ID} characters`);
     return;
   }
-  if (value.startsWith('chickpea.') && !HOST_BLOCK_ID_PATTERN.test(value)) {
+  if (value.startsWith('chickpea.') && !HOST_BLOCK_ID_PATTERN.test(value) && !BOARD_BLOCK_ID_PATTERN.test(value)) {
     context.issues.push(`${at} is not a structural host block id`);
   }
   if (context.blockIds.has(value)) context.issues.push(`${at} duplicates block_id ${value}`);

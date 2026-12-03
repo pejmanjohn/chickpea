@@ -487,6 +487,31 @@ memory change never fails it) takes the same correction, with
 the failure notice as the final. A stream already retired for its age keeps
 its prefix, and the notice posts as a new reply.
 
+### Work Board cards and completions
+
+A Work Board task tied to a Slack thread has one plain Block Kit status card
+there, and one thread reply when it completes (`src/slack/board-projection.ts`).
+Neither is a UI surface: no buttons, no expiry, no persona.
+
+- The first post picks the bot. Where an Agent owns the thread and its own
+  app's bot is in the Channel (`hostPostSpeaker`), that bot posts; otherwise
+  Chickpea's bot does, with no `username` or `icon_url`. The task's binding
+  keeps the choice, so every later edit and the completion use that bot. An
+  Agent app no longer live edits nothing, and Chickpea's bot never edits its
+  card in its place.
+- The card posts once, with `client_msg_id` set to its outbox row, and every
+  later change edits it in place with `chat.update`, which notifies nobody.
+  A task created with `postToSlack` posts its card at the Channel's top level,
+  and that message becomes the task's thread.
+- Every block's id starts with `chickpea.board.v1.`. On a message from this
+  installation's own bots, that prefix makes Slack context, the reading tools
+  and the thread record read it as the Work board's app text, never as an
+  Agent's reply and never as a person's.
+
+To verify, read the exact card back after its post and after a claim: same
+`ts`, same sender, no new message, and the completion as one reply in the
+thread from the same bot.
+
 ### A card set redraws the answer it rides in
 
 Cards from `present_cards` sit in the Agent's answer message, so a click on a

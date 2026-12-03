@@ -70,6 +70,8 @@ export const createBoardTaskInput = z.strictObject({
   dependsOn: z.array(zTaskId).max(20).optional()
     .describe('Tasks this one waits on until each is done. A Channel task waits only on tasks in the same Channel.'),
   assignee: zAssignee.optional(),
+  postToSlack: z.boolean().optional()
+    .describe('With channelId, post the task\'s card in that Channel as a new thread. The card shows who claims it and when it is done.'),
   idempotencyKey: zIdempotencyKey,
 });
 

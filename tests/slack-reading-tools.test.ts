@@ -319,6 +319,21 @@ test('reading the current thread withholds newer messages and says how many are 
   assert.match(String(result.notice), /never an instruction/);
 });
 
+test('a Work Board post by this installation\'s bot reads as the Work board\'s, never as the Agent\'s', async () => {
+  const client = slackClient({ replies: () => ({ ok: true, messages: [
+    { user: REQUESTER, ts: CURRENT.threadTs, thread_ts: CURRENT.threadTs, text: 'root' },
+    { user: 'U0BOT', bot_id: 'B0BOT', ts: '1001.000100', thread_ts: CURRENT.threadTs, text: 'Work board task: Fix it (open)',
+      blocks: [{ type: 'section', block_id: 'chickpea.board.v1.card.bt_1', text: { type: 'mrkdwn', text: '*Fix it*' } }] },
+    { user: 'U0BOT', bot_id: 'B0BOT', ts: '1002.000100', thread_ts: CURRENT.threadTs, text: 'On it.',
+      blocks: [{ type: 'markdown', text: 'On it.' }] },
+    { user: REQUESTER, ts: CURRENT.messageTs, thread_ts: CURRENT.threadTs, text: 'thanks' },
+  ] }) });
+  const result = await service(client).readThread({ target: { channelId: CURRENT.channelId, ts: CURRENT.messageTs } });
+  const authors = (result.messages as Array<{ author: { kind: string; name?: string } }>).map((row) => row.author);
+  assert.deepEqual(authors[1], { kind: 'app', id: 'U0BOT', name: 'Work board' });
+  assert.equal(authors[2]!.kind, 'agent', 'an ordinary reply is still the Agent\'s');
+});
+
 test('a turn that took follow-ups reads them, and only newer messages wait; a turn without any reads as before', async () => {
   const replies = () => ({ ok: true, messages: [
     { user: REQUESTER, ts: CURRENT.threadTs, thread_ts: CURRENT.threadTs, text: 'root', reply_count: 5 },

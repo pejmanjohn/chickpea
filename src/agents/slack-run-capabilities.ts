@@ -45,6 +45,7 @@ import {
 } from '../slack/ui/presentation-tools.ts';
 import type { CardSetScope } from '../slack/ui/surface-store.ts';
 import type { UiSurfaceRecord } from '../slack/ui/surface.ts';
+import { BOARD_CREATE_TOOL_NAME, BOARD_LIST_TOOL_NAME, useBoardTasksTools } from './board-tool-mount.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
 
 export interface SlackRunFamily {
@@ -155,6 +156,12 @@ export const SLACK_RUN_FAMILIES = {
     origins: MESSAGE_ONLY,
     notScheduled: 'not applicable: a mid-run reply, a streamed answer, the current upload and the front desk need a live message',
   },
+  // Off unless CHICKPEA_BOARD_ENABLED=1, and then only in a public Channel's thread (board-tool-mount.ts).
+  boardTasks: {
+    tools: [BOARD_CREATE_TOOL_NAME, BOARD_LIST_TOOL_NAME],
+    origins: MESSAGE_ONLY,
+    notScheduled: 'phase 1a: work board handoffs mount on live Slack messages in public Channels only, and only where CHICKPEA_BOARD_ENABLED=1',
+  },
 } as const satisfies Record<string, SlackRunFamily>;
 
 export type SlackRunFamilyName = keyof typeof SLACK_RUN_FAMILIES;
@@ -242,6 +249,7 @@ export function useSlackRunCapabilities(
   const canvasTools = admittedTools(origin, ['canvasRead', 'canvasWrites'], SLACK_CANVAS_TOOL_NAMES);
   if (canvasTools.length) useSlackCanvasTools(plan, principal, options.resolveEnv, canvasTools);
   if (admits('channelCreation')) useSlackCreateChannelTool(plan, principal, options.resolveEnv, options.pageRead);
+  if (admits('boardTasks')) useBoardTasksTools(plan, principal, options.resolveEnv);
   if (options.familyGuidance && plan.actorMembershipId) {
     const guidance = new Set((Object.keys(SLACK_RUN_FAMILIES) as SlackRunFamilyName[])
       .filter(admits)

@@ -320,6 +320,8 @@ for (const { withPendingTurn, testRun } of [
       drainCloudflareManagementReceipts: async () => {
         if (!testRun) await storageProbe.enqueueTurn({ id: 'during-drain' });
       },
+      drainCloudflareBoardOutbox: async () => undefined,
+      nextBoardOutboxDueAt: async () => undefined,
       runDriverRetryDelayMs: (_drain: object, retryDelay: number) => retryDelay,
       slackTurnExecutor: () => 'alarm',
       sandboxTurnReaders: () => () => [],
@@ -539,6 +541,8 @@ async function alarmHarness(initial: AlarmJob[], hooks: {
       record.events.push('tick:schedule');
       return {};
     },
+    drainCloudflareBoardOutbox: async () => { record.events.push('tick:board'); },
+    nextBoardOutboxDueAt: async () => undefined,
     drainCloudflareManagementReceipts: async () => {
       record.events.push('tick:receipts');
       await hooks.duringChores?.(jobs, async () => {
@@ -749,6 +753,8 @@ test('due receipts and schedule actions run while a long turn observes, before i
   assert.ok(receiptsAt > record.events.indexOf('start:long') && receiptsAt < yieldAt,
     'a management receipt armed mid-drain is delivered without waiting for the budget');
   assert.ok(scheduleAt >= 0 && scheduleAt < yieldAt);
+  const boardAt = record.events.indexOf('tick:board');
+  assert.ok(boardAt > receiptsAt && boardAt < yieldAt, 'a Work Board post armed mid-drain goes out beside the receipts');
 });
 
 test('a submission past its durability stops yielding for free and ends with the recovery notice', async () => {

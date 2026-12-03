@@ -3,9 +3,11 @@ import { settlementFailureFacts } from './agent-failure-diagnostics.ts';
 
 import {
   getSlackStateStore,
+  getBoardStore,
   getConfigStore,
   getIdentityStore,
   getManagementStore,
+  onNodeBoardWrite,
   getRoutineStore,
   getSettingsStore,
   getWorkStore,
@@ -174,6 +176,8 @@ export function startNodeTurnRelay(): void {
   if (started || isCloudflareTarget()) return;
   shuttingDown = false;
   started = true;
+  // A Work Board write may arm a Slack post; the wake pass delivers it.
+  onNodeBoardWrite(() => void wakeNodeTurnRelay());
   queueMicrotask(() => {
     void wakeNodeTurnRelay();
   });
@@ -188,6 +192,7 @@ export function startNodeTurnRelay(): void {
 export async function stopNodeTurnRelay(): Promise<void> {
   shuttingDown = true;
   started = false;
+  onNodeBoardWrite(undefined);
   wakePassRequested = false;
   stopPassRequested = false;
   if (retryTimer) clearTimeout(retryTimer);
@@ -946,6 +951,22 @@ async function drainNodeWakePassOnce(options: NodeTurnRelayDrainOptions): Promis
         },
       }),
     }).catch(() => undefined);
+    await drainNodeBoardOutbox(env, installationFor, config);
+  }
+}
+
+/** The Work Board's due Slack posts; the projection loads only when one is due. The heartbeat retries what waits. */
+async function drainNodeBoardOutbox(
+  env: PlatformEnv | undefined,
+  resolveInstallation: SlackInstallationExecutionResolver,
+  config: ReturnType<typeof getConfigStore>,
+): Promise<void> {
+  try {
+    const board = getBoardStore(env);
+    if (((await board.nextOutboxDueAt()) ?? Infinity) > Date.now()) return;
+    await (await import('./board-projection.ts')).drainHostBoardOutbox({ store: board, resolveInstallation, env, config });
+  } catch (error) {
+    console.warn('[chickpea] Work Board outbox drain failed:', sanitizeError(error));
   }
 }
 

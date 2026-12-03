@@ -163,6 +163,10 @@ function newProbe(costs: PartCosts, duringDrain?: (armAt: (at: number) => void) 
     drainTerminalPresentationRepairs: advance(costs.repairs),
     drainCloudflareScheduleActions: advance(costs.schedule),
     drainCloudflareManagementReceipts: advance(costs.receipts),
+    drainCloudflareBoardOutbox: async () => undefined,
+    // As cloudflare.ts reads it: the board's own next due post.
+    nextBoardOutboxDueAt: async (stores: { board?: () => Promise<{ nextOutboxDueAt(): number | undefined }> }) =>
+      (await stores.board?.())?.nextOutboxDueAt(),
     runDriverRetryDelayMs: (_drain: object, retryDelay: number) => retryDelay,
   }) as new () => Probe;
   const probe = new ProbeClass();
@@ -210,6 +214,8 @@ function idleStore(costs: PartCosts, options: {
   lastHumanTurnAt?: number;
   newestEnqueuedAt?: number | undefined;
   nextOutboxDueAt?: number;
+  /** A Work Board post due later. */
+  boardDueAt?: number;
   /** A test run whose instance is not erased yet: the alarm looks again every 10 seconds. */
   testRunUnerased?: boolean;
   duringDrain?: (armAt: (at: number) => void) => void;
@@ -231,6 +237,7 @@ function idleStore(costs: PartCosts, options: {
       },
       nextOutboxDueAt: () => options.nextOutboxDueAt,
     },
+    board: async () => ({ nextOutboxDueAt: () => options.boardDueAt }),
     turnJobs: {
       listPendingByThread: () => [],
       hasPending: () => false,
@@ -491,6 +498,15 @@ test('an idle alarm inside the window re-arms the tick and says so; outside it, 
     assert.equal(outside.records[0]?.keepWarm, false, `${name}: not a keep-warm firing`);
     assert.equal(outside.records[0]?.rearmed, false, `${name}: nothing re-armed`);
   }
+});
+
+test('an idle alarm re-arms for the Work Board\'s next Slack post, beside the receipts\'', async () => {
+  const board = idleStore(QUIET, { boardDueAt: NOW + 7_000, nextOutboxDueAt: NOW + 9_000 });
+  await board.fire();
+  assert.deepEqual(board.writes, [NOW + 7_000]);
+  const none = idleStore(QUIET);
+  await none.fire();
+  assert.deepEqual(none.writes, [], 'an empty board arms nothing');
 });
 
 test('a due time earlier than the tick wins, and a tick never moves an armed alarm later', async () => {

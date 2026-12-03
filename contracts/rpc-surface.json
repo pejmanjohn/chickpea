@@ -6096,6 +6096,13 @@
         {
           "object": {
             "at": "number",
+            "kind": "\"list_due_outbox\"",
+            "limit?": "number"
+          }
+        },
+        {
+          "object": {
+            "at": "number",
             "kind": "\"purge_expired_bodies\"",
             "retentionDays?": "number"
           }
@@ -6110,6 +6117,18 @@
           "object": {
             "input": "#ListBoardEventsInput",
             "kind": "\"list_events\""
+          }
+        },
+        {
+          "object": {
+            "input": "#RecordBoardOutboxDeliveryInput",
+            "kind": "\"record_outbox_delivery\""
+          }
+        },
+        {
+          "object": {
+            "input": "#RecordBoardOutboxRetryInput",
+            "kind": "\"record_outbox_retry\""
           }
         },
         {
@@ -6173,6 +6192,14 @@
           "object": {
             "count": "number",
             "kind": "\"count\""
+          }
+        },
+        {
+          "object": {
+            "deliveries": {
+              "array": "#BoardOutboxDelivery"
+            },
+            "kind": "\"outbox\""
           }
         },
         {
@@ -6289,6 +6316,12 @@
         "task": "#BoardTaskView"
       }
     },
+    "BoardOutboxDelivery": {
+      "object": {
+        "row": "#BoardOutboxRow",
+        "task": "#BoardTaskView"
+      }
+    },
     "BoardOutboxId": {
       "allOf": [
         "string",
@@ -6297,6 +6330,45 @@
             "[boardOutboxIdBrand]": "true"
           }
         }
+      ]
+    },
+    "BoardOutboxKind": {
+      "union": [
+        "\"ask_post\"",
+        "\"card\"",
+        "\"complete_post\""
+      ]
+    },
+    "BoardOutboxRow": {
+      "object": {
+        "attempts": "number",
+        "channelId": "string",
+        "createdAt": "number",
+        "id": "#BoardOutboxId",
+        "idempotencyKey": "string",
+        "kind": "#BoardOutboxKind",
+        "nextAttemptAt": "number",
+        "organizationId": "string",
+        "payload?": {
+          "object": {},
+          "index": "unknown"
+        },
+        "postedMessageTs?": "string",
+        "revision": "number",
+        "settledAt?": "number",
+        "status": "#BoardOutboxStatus",
+        "taskId": "#BoardTaskId",
+        "threadTs": "string",
+        "updatedAt": "number",
+        "workspaceId": "string"
+      }
+    },
+    "BoardOutboxStatus": {
+      "union": [
+        "\"cancelled\"",
+        "\"delivered\"",
+        "\"failed\"",
+        "\"pending\""
       ]
     },
     "BoardProgress": {
@@ -7817,6 +7889,7 @@
           ]
         },
         "organizationId": "string",
+        "postToSlack?": "boolean",
         "scope": "#BoardScope",
         "slackBinding?": {
           "object": {
@@ -15414,6 +15487,38 @@
             "\"failed\""
           ]
         }
+      }
+    },
+    "RecordBoardOutboxDeliveryInput": {
+      "object": {
+        "at": "number",
+        "outboxId": "#BoardOutboxId",
+        "postedMessageTs": "string",
+        "revision": "number",
+        "speaker?": {
+          "union": [
+            {
+              "object": {
+                "agentId": "string",
+                "kind": "\"agent_app\""
+              }
+            },
+            {
+              "object": {
+                "kind": "\"installation\""
+              }
+            }
+          ]
+        }
+      }
+    },
+    "RecordBoardOutboxRetryInput": {
+      "object": {
+        "at": "number",
+        "nextAttemptAt": "number",
+        "outboxId": "#BoardOutboxId",
+        "revision": "number",
+        "terminal": "boolean"
       }
     },
     "RecordConnectorUsageInput": {

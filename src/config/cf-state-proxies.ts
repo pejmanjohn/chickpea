@@ -130,6 +130,8 @@ import type {
   FailBoardAskPostInput,
   ListBoardEventsInput,
   ListBoardTasksInput,
+  RecordBoardOutboxDeliveryInput,
+  RecordBoardOutboxRetryInput,
   UpdateBoardTaskInput,
 } from '../board/types.ts';
 import {
@@ -3642,6 +3644,24 @@ export class CfBoardStore implements BoardStore {
     const response = await this.execute({ kind: 'get_next_outbox_due_at' });
     if (response.kind !== 'due_at') throw unexpectedBoardResponse();
     return orUndefined(response.dueAt);
+  }
+
+  async listDueOutbox(at: number, limit?: number) {
+    const response = await this.execute({ kind: 'list_due_outbox', at, ...(limit === undefined ? {} : { limit }) });
+    if (response.kind !== 'outbox') throw unexpectedBoardResponse();
+    return response.deliveries;
+  }
+
+  async recordOutboxDelivery(input: RecordBoardOutboxDeliveryInput) {
+    const response = await this.execute({ kind: 'record_outbox_delivery', input });
+    if (response.kind !== 'count') throw unexpectedBoardResponse();
+    return response.count;
+  }
+
+  async recordOutboxRetry(input: RecordBoardOutboxRetryInput) {
+    const response = await this.execute({ kind: 'record_outbox_retry', input });
+    if (response.kind !== 'count') throw unexpectedBoardResponse();
+    return response.count;
   }
 
   async createTask(input: CreateBoardTaskInput) {

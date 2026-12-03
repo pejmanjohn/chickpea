@@ -270,13 +270,23 @@ export function getWorkStore(env?: PlatformEnv): WorkStore {
   return cachedWorkStore.store;
 }
 
+let boardWriteListener: (() => void) | undefined;
+
+/** Node has no alarm: the running relay listens for board writes, which may arm a Slack post, and wakes to deliver it. */
+export function onNodeBoardWrite(listener: (() => void) | undefined): void {
+  boardWriteListener = listener;
+}
+
 export function getBoardStore(env?: PlatformEnv): BoardStore {
   if (isCloudflareTarget()) {
     return new CfBoardStore(freshTagStateStubs(env));
   }
   cachedBoardStore = nodeCached(
     cachedBoardStore,
-    (path) => lazyBoardStore(() => import('../board/store.ts').then(({ SqliteBoardStore }) => new SqliteBoardStore(path))),
+    (path) => lazyBoardStore(
+      () => import('../board/store.ts').then(({ SqliteBoardStore }) => new SqliteBoardStore(path)),
+      () => boardWriteListener?.(),
+    ),
   );
   return cachedBoardStore.store;
 }
