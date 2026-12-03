@@ -1021,7 +1021,7 @@ async function readSetupStatus(
   const signInNotice = lasts === undefined
     ? undefined
     : (await import('../../connections/connection-reason.ts')).signInLastsText(target.targetLabel, lasts);
-  // The tools the link asked for that the key or sign-in's first listing didn't reach: the coding agent adds them again.
+  // The tools a key link asked for that the key's first listing didn't reach: the coding agent adds them again.
   const notFound = surface === 'next' && status === 'done' && connection?.kind === 'custom_mcp'
     ? await deps.service.setupToolsNotFound(context, setupToken)
     : [];

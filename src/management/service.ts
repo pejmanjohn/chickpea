@@ -2797,9 +2797,10 @@ export class WorkspaceManagementService {
   }
 
   /**
-   * Next only: the tools a requester's finished MCP setup link asked for
-   * that the key or sign-in's first listing didn't reach, so the grant
-   * dropped them (toolsPastFirstListing). Empty for any other link.
+   * Next only: the tools a requester's finished MCP key link asked for that
+   * the key's first listing didn't reach, so the grant dropped them
+   * (toolsPastFirstListing). Empty for any other link: a sign-in link's
+   * scopes are OAuth scopes, not tools.
    */
   async setupToolsNotFound(
     context: ApplyWorkspaceChangesInput['context'],
@@ -2810,7 +2811,7 @@ export class WorkspaceManagementService {
     if (!result || !('setupOperationId' in result)) return [];
     const setup = await this.stores.management.getSetup(setupToken, this.now());
     const connectionId = setup?.target.connectionId;
-    if (setup?.status !== 'completed' || setup.target.kind !== 'mcp_connection' || !connectionId) return [];
+    if (setup?.status !== 'completed' || setup.action !== 'mcp_credentials' || !connectionId) return [];
     const actor = await this.requireLiveActor(context);
     const workspaceIds = connectionWorkspaceIds(actor, await this.stores.identity.getOrganization());
     const account = (await Promise.all(workspaceIds.map((id) => this.stores.config.listConnectionAccounts(id))))

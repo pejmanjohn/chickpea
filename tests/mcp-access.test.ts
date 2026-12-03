@@ -64,9 +64,11 @@ test('review mode keeps its own rule with a listing recorded, by the predicate a
 // Defect caught (X8): a first key save dropped a granted tool past the 64 it read without naming it.
 test('the tools a first listing with pages unread dropped are named; none for a listing read to its end, or in review mode', () => {
   const listed = (more: boolean) => ({ at: 1, total: 75, ...more ? { more: true as const } : {} });
-  const after = { allowedTools: ['many_003'] };
+  const after = { allowedTools: ['many_003'], discoveredTools: named('many_002', 'many_003') };
   assert.deepEqual(toolsPastFirstListing(['many_003', 'many_080', 'many_080'], { ...after, toolsListed: listed(true) }), ['many_080']);
   assert.deepEqual(toolsPastFirstListing(['many_003', 'many_080'], { ...after, toolsListed: listed(false) }), []);
   assert.deepEqual(toolsPastFirstListing(['many_003', 'many_080'], { ...after }), []);
   assert.deepEqual(toolsPastFirstListing(['many_003', 'many_080'], { ...after, toolsListed: listed(true), toolAccessMode: 'review' }), []);
+  // Defect caught (X8 fix round 1 review): a tool the listing read and the person removed later was named as not reached.
+  assert.deepEqual(toolsPastFirstListing(['many_002', 'many_003', 'many_080'], { ...after, toolsListed: listed(true) }), ['many_080']);
 });

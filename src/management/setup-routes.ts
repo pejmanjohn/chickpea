@@ -4509,11 +4509,12 @@ function checkScopeOf(policy: ConnectionAccountApiPolicy): ApiConnectionScope {
 }
 
 /**
- * The tools a finished MCP setup asked for that its key or sign-in's first
- * listing didn't reach, so the grant dropped them (toolsPastFirstListing).
+ * The tools a finished MCP key setup asked for that its key's first listing
+ * didn't reach, so the grant dropped them (toolsPastFirstListing). None for a
+ * sign-in: its link's scopes are OAuth scopes, not tools.
  */
 async function setupToolsNotFound(setup: ManagementSetupRecord, dependencies: SetupDependencies): Promise<string[]> {
-  if (setup.target.kind !== 'mcp_connection') return [];
+  if (setup.action !== 'mcp_credentials') return [];
   const entry = await setupConnectionEntry(setup, dependencies);
   return entry?.account.policy.kind === 'mcp' ? toolsPastFirstListing(setup.scopes, entry.account.policy) : [];
 }

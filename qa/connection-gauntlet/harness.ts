@@ -29,6 +29,7 @@ import {
   tryManagedConnection,
 } from '../../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../../src/management/mcp.ts';
+import type { McpSurface } from '../../src/management/mcp-v5/surface.ts';
 import { checkSavedKey } from '../../src/management/saved-key-check.ts';
 import { createManagementSetupRoutes } from '../../src/management/setup-routes.ts';
 import { executeHostSlackManagementApproval } from '../../src/management/slack-approval.ts';
@@ -135,8 +136,8 @@ export async function createDoorFixture(suffix: string) {
   const workspaceId = f.owner.binding.slackTeamId!;
   let turn = 0;
 
-  /** A management MCP tool, called as a plugin client calls it. */
-  const mcpTool = async (name: string, args: Record<string, unknown>): Promise<McpToolResult> => {
+  /** A management MCP tool, called as a plugin client calls it; `surface` picks the frozen one. */
+  const mcpTool = async (name: string, args: Record<string, unknown>, surface?: McpSurface): Promise<McpToolResult> => {
     const principal: McpAuthenticatedPrincipal = {
       betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner',
       userId: f.owner.user.id,
@@ -146,7 +147,7 @@ export async function createDoorFixture(suffix: string) {
       clientId: 'connection-gauntlet',
     };
     const handler = createMcpHandler(
-      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: CHICKPEA_ORIGIN }),
+      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: CHICKPEA_ORIGIN, ...(surface ? { surface } : {}) }),
       { legacy: 'stateless' },
     );
     const response = await handler.fetch(new Request(`${CHICKPEA_ORIGIN}/mcp`, {

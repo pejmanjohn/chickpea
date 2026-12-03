@@ -67,12 +67,14 @@ export function allowedToolsAfterMcpDiscovery(
  * read (allowedToolsAfterMcpDiscovery). A tool past those pages may still be
  * on the server, so the person or the agent adds it again by name, which
  * reads on to find it. A listing read to its end names none: a tool it lacks
- * isn't on the server.
+ * isn't on the server. A tool the listing read names none either: it was
+ * kept, so one missing from the grant now was removed since, by choice.
  */
 export function toolsPastFirstListing(
   requested: readonly string[],
-  connection: Pick<McpConnectionConfig, 'allowedTools' | 'toolsListed'> & ReviewPolicy,
+  connection: Pick<McpConnectionConfig, 'allowedTools' | 'discoveredTools' | 'toolsListed'> & ReviewPolicy,
 ): string[] {
   if (isMcpToolReviewRequired(connection) || !connection.toolsListed?.more) return [];
-  return [...new Set(requested)].filter((name) => !connection.allowedTools.includes(name));
+  const read = new Set(connection.discoveredTools.map(({ name }) => name));
+  return [...new Set(requested)].filter((name) => !connection.allowedTools.includes(name) && !read.has(name));
 }
