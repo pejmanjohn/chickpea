@@ -177,6 +177,30 @@ release forward to rolling back across v0.1.34.
 
 ## 3. Deploy to the same Worker
 
+v0.1.46 adds more ways to connect a custom service. A custom API can send its
+key as a named query parameter, send two to four values together, each to its
+own header or query parameter, or limit one key to each host's own paths. A
+custom REST API can sign in with OAuth, by client credentials or with an OAuth
+app the person registers with the service. That app's redirect URI is
+`<origin>/oauth/api/callback`, which the setup page shows. An MCP server whose
+URL holds its secret keeps the URL with the installation's keys, pasted only on
+Chickpea's setup page. Chickpea finds a tool named past the first 64 an MCP
+server lists, and an Agent can stage and publish an approved daily budget
+change on an active Meta Ads campaign. Connected coding agents and apps see the
+new management MCP tools and fields after they reconnect or start a new
+session. Leave `CHICKPEA_MCP_SURFACE` unset: any value other than `next` serves
+clients other than Claude and Claude Code the older frozen surface, without
+them. The release's `wrangler.jsonc` adds `observability.redact_query_string`,
+so `release.json`'s `workerConfiguration` digest changes. Keep that line, and
+the release's other observability settings, as step 2 describes. The first
+`npm run deploy` turns the setting on for the live Worker, and the deploy
+refuses a configuration without it. The setting keeps query strings out of the
+Worker's logs and traces, but not URL paths, so a secret in an MCP server's URL
+path can still appear in the installation's own Cloudflare traces. There is no
+D1 or Durable Object migration, and the storage contract is unchanged. Updating
+needs no other step. There is no rollback path: recovery means deploying a
+fixed release forward.
+
 v0.1.45 adds more ways to connect a custom service. A custom MCP server can
 sign in with an OAuth app the person registers with the service, a service
 that uses HTTP Basic auth takes a username and a password, an Agent in Slack
