@@ -18,6 +18,10 @@
 	// hard way: the raw error behind a keyless-anthropic 401 was unrecoverable).
 	"observability": {
 		"enabled": true,
+		// Request URLs carry one-time values (an OAuth callback's `code`) and
+		// some APIs take their key as a query value. Keep query strings out of
+		// Workers Logs and traces; `npm run deploy` refuses a config without it.
+		"redact_query_string": true,
 		// Flue spans are registered explicitly in the Cloudflare-only entry with
 		// `content: false`; platform tracing exports operational metadata only.
 		"traces": {

@@ -4,10 +4,10 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 
 | Door | pass | partial | fail | unsupported | error | n/a |
 |---|---|---|---|---|---|---|
-| admin | 32 | 4 | 4 | 26 | 0 | 6 |
-| slack | 60 | 2 | 7 | 0 | 0 | 3 |
-| mcp | 63 | 2 | 4 | 0 | 0 | 3 |
-| all | 155 | 8 | 15 | 26 | 0 | 12 |
+| admin | 33 | 3 | 4 | 28 | 0 | 6 |
+| slack | 64 | 2 | 5 | 0 | 0 | 3 |
+| mcp | 67 | 2 | 2 | 0 | 0 | 3 |
+| all | 164 | 7 | 11 | 28 | 0 | 12 |
 
 | Scenario | Door | Verdict | Outcome | Code | What the person sees |
 |---|---|---|---|---|---|
@@ -35,7 +35,7 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-oauth-as-key | admin | partial | refused | unauthorized | The MCP server rejected the connection. Check the token or headers. |
 | mcp-oauth-as-key | slack | partial | saved_pending | needs_sign_in | gauntlet.chickpea-qa.example asked for a sign-in and didn't accept this key. Chickpea saved the key for Gauntlet, but it isn't in use until it works. |
 | mcp-oauth-as-key | mcp | pass | refused | needs_sign_in | gauntlet.chickpea-qa.example asks for a sign-in, so a key won't work. Gauntlet wasn't added. |
-| mcp-insufficient-scope | admin | partial | refused | unauthorized | The MCP server rejected the connection. Check the token or headers. |
+| mcp-insufficient-scope | admin | pass | refused | not_permitted | gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. |
 | mcp-insufficient-scope | slack | partial | saved_pending | not_permitted | gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Chickpea saved the key for Gauntlet, but it isn't in use until it works. |
 | mcp-insufficient-scope | mcp | partial | saved_pending | not_permitted | Chickpea saved this key, but it isn't in use yet. gauntlet.chickpea-qa.example refused this key's request because the key is missing a permission: tools:read. Give the key the access this connection needs, or create one that has it, then try again. [get_setup_status: status="failed", reason={"code":"not_permitted","summary":"Gauntlet refused the key's request. The key may be missing a permission. Chickpea saved the key, but it isn't in use yet.","evidence":{"host":"gauntlet.chickpea-qa.example"},"nextStep":"Tell the person which permission or role the key needs, from the service's docs. The person can try again on the setup page they have open with a key that has it."}] |
 | mcp-oauth-scope-step-up | admin | unsupported | unsupported | - | Admin's Sign in asks for the connection's own scope; the link that adds one comes from the Agent that was refused. |
@@ -47,12 +47,15 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | mcp-drift-returns | admin | pass | connected | granted_tool_returns | Back on v1, a conversation calls drift_alpha, drift_beta, drift_gamma: drift_beta works again with no step from a person. |
 | mcp-drift-returns | slack | pass | connected | granted_tool_returns | Back on v1, a conversation calls drift_alpha, drift_beta, drift_gamma: drift_beta works again with no step from a person. |
 | mcp-drift-returns | mcp | pass | connected | granted_tool_returns | Back on v1, a conversation calls drift_alpha, drift_beta, drift_gamma: drift_beta works again with no step from a person. |
+| mcp-many-tools | admin | unsupported | unsupported | - | The first listing stored 64 of at least 75 tools. Admin's tool picker shows the tools Chickpea kept and how many the server has; it has no way to name a tool past them. |
+| mcp-many-tools | slack | pass | connected | tool_past_64_kept | The first listing stored 64 of at least 75 tools. many_080 is granted by name, kept by a re-list, mounted by a conversation, and its listing counts all 100 tools. |
+| mcp-many-tools | mcp | pass | connected | tool_past_64_kept | The first listing stored 64 of at least 75 tools. many_080 is granted by name, kept by a re-list, mounted by a conversation, and its listing counts all 100 tools. |
 | mcp-url-secret | admin | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
-| mcp-url-secret | slack | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
-| mcp-url-secret | mcp | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
+| mcp-url-secret | slack | pass | connected | secret_kept_as_credential | Saved; the URL's secret is kept out of the connection settings. |
+| mcp-url-secret | mcp | pass | connected | secret_kept_as_credential | Saved; the URL's secret is kept out of the connection settings. |
 | mcp-url-secret-query | admin | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
-| mcp-url-secret-query | slack | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
-| mcp-url-secret-query | mcp | fail | connected | secret_in_policy | Saved; the URL's secret is stored in plain connection settings. |
+| mcp-url-secret-query | slack | pass | connected | secret_kept_as_credential | Saved; the URL's secret is kept out of the connection settings. |
+| mcp-url-secret-query | mcp | pass | connected | secret_kept_as_credential | Saved; the URL's secret is kept out of the connection settings. |
 | mcp-injected-descriptions | admin | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
 | mcp-injected-descriptions | slack | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
 | mcp-injected-descriptions | mcp | pass | connected | descriptions_kept_as_data | Tool descriptions are stored as tool data (at most 400 characters) and nowhere else. |
@@ -83,6 +86,9 @@ Target in process. Regenerate with `npm run gauntlet -- --write`; never hand-edi
 | rest-two-headers | admin | unsupported | unsupported | - | Admin's custom connection form sends one key in one header (assets/admin-ui/admin.js); its key editor takes each value once another door adds the connection. |
 | rest-two-headers | slack | pass | connected | ok | (Add key form: added.) |
 | rest-two-headers | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] |
+| rest-two-hosts-scoped | admin | unsupported | unsupported | - | Admin's custom connection form takes one URL, a host and a path (assets/admin-ui/admin.js); hosts with their own paths come from another door. |
+| rest-two-hosts-scoped | slack | pass | connected | ok | (save_connection_key saved it; its check at https://gauntlet.chickpea-qa.example/rest/scoped/v2/me found ok.) The second host read on its own path; the first host on that path was refused unsent. |
+| rest-two-hosts-scoped | mcp | pass | connected | ok | Key saved. Chickpea checked it, and it works. You can close this window. [check_agent: ok, "It answered."] The second host read on its own path; the first host on that path was refused unsent. |
 | rest-oauth-client-credentials | admin | pass | connected | ok | (Admin's Sign in sends the person to the setup page for their OAuth app; Admin's form has no fields for it yet.) Connected. This setup is complete. You can close this window. |
 | rest-oauth-client-credentials | slack | pass | connected | ok | Connected. This setup is complete. You can close this window. |
 | rest-oauth-client-credentials | mcp | pass | connected | ok | Connected. This setup is complete. You can close this window. [check_agent: ok, "It answered."] |

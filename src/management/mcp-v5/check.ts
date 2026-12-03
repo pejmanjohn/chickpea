@@ -3,7 +3,7 @@ import type { z } from 'zod';
 
 import { browserCapabilityForTurn } from '../../browser/capability.ts';
 import { getGithubConnection, type GithubConnection } from '../../config/github-app.ts';
-import { MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
+import { MAX_MCP_TOOL_MATCHES, MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
 import { isMetaAdsMcpConnection, metaAdsOfferedTools } from '../../config/meta-ads-policy.ts';
 import { isProviderKeyId, PROVIDER_DISPLAY_NAMES } from '../../config/provider-key-ids.ts';
 import type { ConnectionAccount, ConnectionAttentionCode, McpConnectionToolInfo } from '../../config/types.ts';
@@ -432,7 +432,8 @@ async function reasonDetail(reason: ConnectionReason): Promise<Pick<Check, 'deta
  * request (connection-check.ts), an MCP server lists its tools. It takes no
  * request from the caller and writes nothing; the only request that leaves
  * Chickpea goes to the connection's own hosts. A member's personal connection
- * is listed, and tested, for that member only.
+ * is listed, and tested, for that member only. `toolSearch` reads on past the
+ * tools discovery keeps and is matched in Chickpea, never sent.
  */
 export async function testConnection(
   deps: FiveZeroDeps,
@@ -460,6 +461,11 @@ export async function testConnection(
       ...(nextStep ? { nextStep } : {}),
     };
   }
+  if (input.toolSearch !== undefined && !agent.mcpServers.some(({ id }) => id === row.connectionId)) {
+    fail('invalid_input', `${row.name} isn't an MCP server, so it has no tools to search. Chickpea sent nothing.`, {
+      nextStep: 'Send toolSearch with a custom_mcp connectionId from get_agent.',
+    });
+  }
   // A turned-off connection is in neither lane, so only a provider's own sign-in reaches here.
   if (![...agent.apiConnections, ...agent.mcpServers].some(({ id }) => id === row.connectionId)) {
     fail('invalid_input', `${row.name} signs in through its provider, so Chickpea has no key of its own to test it with.`, {
@@ -475,17 +481,25 @@ export async function testConnection(
       nextStep: UNCHECKED_NEXT_STEP,
     });
   }
-  const outcome = await deps.service.testConnection(context, { agentId: agent.id, connectionId: row.connectionId });
+  const outcome = await deps.service.testConnection(context, {
+    agentId: agent.id,
+    connectionId: row.connectionId,
+    ...(input.toolSearch === undefined ? {} : { toolSearch: input.toolSearch }),
+  });
   if ('tools' in outcome) {
     // Discovery keeps at most MAX_MCP_TOOLS from a server, but a reviewed catalog's whole list, such as Meta Ads'.
     const total = outcome.tools.length;
     const listed = total > MAX_MCP_TOOLS ? `; the first ${MAX_MCP_TOOLS} are named`
       : total === MAX_MCP_TOOLS ? ', the most Chickpea keeps from one server' : '';
+    const { matches } = outcome;
+    const found = matches === undefined ? '' : ` ${searchSentence(matches.length, outcome)}`;
     return {
       connection,
       works: true,
       tools: { total, names: outcome.tools.slice(0, MAX_MCP_TOOLS).map(({ name }) => name) },
-      summary: `${row.name} ${mcpAnswered(agent.mcpServers.find(({ id }) => id === row.connectionId))} and listed ${total} ${total === 1 ? 'tool' : 'tools'}${listed}.`,
+      ...(outcome.total === undefined ? {} : { toolsOnServer: { total: outcome.total, ...(outcome.more ? { more: true as const } : {}) } }),
+      ...(matches === undefined ? {} : { matches }),
+      summary: `${row.name} ${mcpAnswered(agent.mcpServers.find(({ id }) => id === row.connectionId))} and listed ${total} ${total === 1 ? 'tool' : 'tools'}${listed}.${found}`,
     };
   }
   const sent = 'url' in outcome && outcome.url
@@ -508,6 +522,16 @@ export async function testConnection(
     summary: reason?.summary ?? outcome.detail,
     ...(reason ? { nextStep: reason.nextStep } : {}),
   };
+}
+
+/** How many tools a search matched, and in how much of the server's list. */
+function searchSentence(count: number, listing: { total?: number | undefined; more?: true | undefined }): string {
+  const read = listing.more && listing.total !== undefined
+    ? ` in the first ${listing.total} Chickpea read; the server lists more`
+    : '';
+  return count === 0
+    ? `No tool's name or title holds every word of the search${read}.`
+    : `${count} ${count === 1 ? 'tool matches' : 'tools match'} the search${read}${count === MAX_MCP_TOOL_MATCHES ? ', the most Chickpea returns' : ''}.`;
 }
 
 /** How an MCP server answered a test: with its sign-in, its saved key, or no key at all when it is open. */

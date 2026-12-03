@@ -29,6 +29,7 @@ import {
   tryManagedConnection,
 } from '../../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../../src/management/mcp.ts';
+import type { McpSurface } from '../../src/management/mcp-v5/surface.ts';
 import { checkSavedKey } from '../../src/management/saved-key-check.ts';
 import { createManagementSetupRoutes } from '../../src/management/setup-routes.ts';
 import { executeHostSlackManagementApproval } from '../../src/management/slack-approval.ts';
@@ -51,6 +52,13 @@ const LIVE_TARGET = process.env.GAUNTLET_TARGET;
 export const TARGET_ORIGIN = LIVE_TARGET ? new URL(LIVE_TARGET).origin : 'https://gauntlet.chickpea-qa.example';
 export const TARGET_IS_LIVE = LIVE_TARGET !== undefined;
 export const TARGET_HOST = new URL(TARGET_ORIGIN).host;
+/**
+ * A second host for one key that goes to two hosts, each with its own paths.
+ * In process it reaches the same target app. A deployed target has one host,
+ * so a live run never reads it.
+ */
+export const SECOND_TARGET_ORIGIN = 'https://uploads.gauntlet.chickpea-qa.example';
+export const SECOND_TARGET_HOST = new URL(SECOND_TARGET_ORIGIN).host;
 /** Where Chickpea's own pages answer, so OAuth callbacks are https. */
 export const CHICKPEA_ORIGIN = 'https://chickpea.gauntlet-host.example';
 const PUBLIC_ADDRESS = '93.184.216.34';
@@ -84,7 +92,8 @@ export async function withTargetNetwork<T>(target: GauntletTarget, run: () => Pr
       const type = new URL(request.url).searchParams.get('type');
       return Response.json({ Status: 0, Answer: type === 'A' ? [{ type: 1, data: PUBLIC_ADDRESS }] : [] });
     }
-    if (new URL(request.url).origin === TARGET_ORIGIN) return target.app.fetch(request);
+    const { origin } = new URL(request.url);
+    if (origin === TARGET_ORIGIN || origin === SECOND_TARGET_ORIGIN) return target.app.fetch(request);
     throw new TypeError(`gauntlet: no network outside the target (${new URL(request.url).origin})`);
   }) as typeof fetch;
   try {
@@ -127,8 +136,8 @@ export async function createDoorFixture(suffix: string) {
   const workspaceId = f.owner.binding.slackTeamId!;
   let turn = 0;
 
-  /** A management MCP tool, called as a plugin client calls it. */
-  const mcpTool = async (name: string, args: Record<string, unknown>): Promise<McpToolResult> => {
+  /** A management MCP tool, called as a plugin client calls it; `surface` picks the frozen one. */
+  const mcpTool = async (name: string, args: Record<string, unknown>, surface?: McpSurface): Promise<McpToolResult> => {
     const principal: McpAuthenticatedPrincipal = {
       betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner',
       userId: f.owner.user.id,
@@ -138,7 +147,7 @@ export async function createDoorFixture(suffix: string) {
       clientId: 'connection-gauntlet',
     };
     const handler = createMcpHandler(
-      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: CHICKPEA_ORIGIN }),
+      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: CHICKPEA_ORIGIN, ...(surface ? { surface } : {}) }),
       { legacy: 'stateless' },
     );
     const response = await handler.fetch(new Request(`${CHICKPEA_ORIGIN}/mcp`, {
@@ -325,6 +334,8 @@ export interface SetupPageResult {
   /** Where the sign-in went. */
   authorizationUrl?: URL;
   sentence: string;
+  /** The page's warnings after a save, such as tools the first listing didn't reach. */
+  warnings?: string[];
 }
 
 /** An OAuth app the person registered with the service: what they type on the setup page. */
@@ -367,9 +378,10 @@ export async function useSetupLink(
   const failureCode = (await f.management.getSetup(setupId))?.failureCode ?? undefined;
   if (posted.status === 303) {
     const location = new URL(posted.headers.get('location') ?? '', CHICKPEA_ORIGIN);
-    const page = await app.request(location.href, { headers: { cookie } });
+    const page = await (await app.request(location.href, { headers: { cookie } })).text();
     const check = location.searchParams.get('check') ?? 'ok';
-    return { kind: 'saved', check, sentence: pageSentence(await page.text()) };
+    const warnings = [...page.matchAll(/<p class="warning">([\s\S]*?)<\/p>/g)].map(([, text]) => pageText(text!));
+    return { kind: 'saved', check, sentence: pageSentence(page), ...warnings.length ? { warnings } : {} };
   }
   const html = await posted.text();
   const departure = /href="(https:[^"]+)"/.exec(html.replaceAll('&amp;', '&'));

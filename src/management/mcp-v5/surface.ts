@@ -126,8 +126,12 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'keyFormat',
   // U6b-3: a key sent as a query parameter, which get_agent and inspect_connection name too.
   'keyQueryParam',
+  // U6b-5: keyFormat's MCP server whose URL is its secret, which get_agent names too.
+  'server_url',
   // U6b-4: the values a custom API sends together, on connect_service, update_connection and get_agent.
   'keyParts',
+  // U6b-6: each host with its own path prefixes, on connect_service, update_connection and get_agent.
+  'hostPaths',
   // U7a-2: get_agent's connection health. Its reason, since and fix aren't listed: they are plain words.
   'connectionHealth',
   'pausedSchedules',
@@ -183,6 +187,11 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'authorization_code',
   'oauthAuthorizationUrl',
   'signInNotice',
+  'toolsNotFound',
+  // U11-2: test_connection's tool search, and explain_agent's count of the Agent's tools. `matches` is a plain word;
+  // toolsOnServer, which both also give, is U7a-2's.
+  'toolSearch',
+  'functionCount',
   // Board PR 2: the Work Board's tools, their fields, and a task's waiting state. `waitSeconds` and `threadTs`
   // are above; `idempotencyKey`, `labels`, `scope` and `state` aren't listed: the frozen surface uses them.
   'list_board_tasks',

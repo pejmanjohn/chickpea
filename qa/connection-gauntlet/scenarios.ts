@@ -41,7 +41,9 @@ export type McpAuth =
   | { kind: 'header'; header: string; key: string }
   | { kind: 'sign_in' }
   /** OAuth that needs a client the person registered with the provider. */
-  | { kind: 'sign_in_client'; clientId: string; clientSecret: string };
+  | { kind: 'sign_in_client'; clientId: string; clientSecret: string }
+  /** The row's whole URL holds the secret: the connection takes the target's origin, and the person pastes the URL on the setup page. */
+  | { kind: 'server_url' };
 
 export type ApiAuth =
   | { kind: 'bearer'; key: string }
@@ -84,7 +86,7 @@ export interface McpScenario extends Base {
   auth: McpAuth;
   /** What the row inspects beyond the connection itself. */
   inspect?: 'drift' | 'drift_returns' | 'url_secret' | 'descriptions' | 'revoked_later' | 'rotated' | 'rotated_in_chat' | 'wrong_header' |
-    'mounted_schema' | 'pasted' | 'sent_twice' | 'health_after_demotion' | 'scope_step_up';
+    'mounted_schema' | 'pasted' | 'sent_twice' | 'health_after_demotion' | 'scope_step_up' | 'many_tools';
 }
 
 export interface ApiScenario extends Base {
@@ -95,8 +97,13 @@ export interface ApiScenario extends Base {
   checkPath: string;
   methods: Array<'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'>;
   auth: ApiAuth;
+  /**
+   * A second host the one key also goes to, with its own path prefix and a
+   * read there. The connection's prefix is then the first host's alone.
+   */
+  secondHost?: { prefix: string; readPath: string };
   /** What the row inspects beyond the connection itself. */
-  inspect?: 'revoked_later' | 'rotated' | 'wrong_header';
+  inspect?: 'revoked_later' | 'rotated' | 'wrong_header' | 'host_scoped';
 }
 
 /**
@@ -207,7 +214,7 @@ export const SCENARIOS: Scenario[] = [
     id: 'mcp-insufficient-scope', title: 'MCP, key lacking a scope (403 insufficient_scope)', kind: 'mcp', path: '/mcp/insufficient-scope', transport: 'streamable-http',
     auth: { kind: 'bearer', key },
     expected: { outcome: 'refused', code: 'not_permitted', why: 'The person learns the key works but lacks tools:read.' },
-    today: { admin: 'partial', slack: 'partial', mcp: 'partial' },
+    today: { admin: 'pass', slack: 'partial', mcp: 'partial' },
   },
   {
     id: 'mcp-oauth-scope-step-up', title: 'MCP, a tool call its sign-in lacks a scope for (403 insufficient_scope)', kind: 'mcp', path: '/mcp/oauth-scoped', transport: 'streamable-http',
@@ -231,22 +238,31 @@ export const SCENARIOS: Scenario[] = [
     today: { admin: 'pass', slack: 'pass', mcp: 'pass' },
   },
   {
+    id: 'mcp-many-tools', title: 'MCP, 100 tools, a grant names tool 80 past the 64 Chickpea keeps', kind: 'mcp', path: '/mcp/many', transport: 'streamable-http',
+    auth: { kind: 'none' }, inspect: 'many_tools',
+    expected: {
+      outcome: 'connected', code: 'tool_past_64_kept',
+      why: 'Tool 80 is granted by name and works: Chickpea reads on to find it, a re-list keeps it, and the listing a conversation records counts all 100 tools.',
+    },
+    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
+  },
+  {
     id: 'mcp-url-secret', title: 'MCP, secret in the server URL path', kind: 'mcp', path: `/mcp/url-secret/${GAUNTLET.urlSecret}`, transport: 'streamable-http',
-    auth: { kind: 'none' }, inspect: 'url_secret',
+    auth: { kind: 'server_url' }, inspect: 'url_secret',
     expected: {
       outcome: 'connected', code: 'secret_kept_as_credential', failIf: ['secret_in_policy'],
       why: 'The secret part of the URL is stored as a credential, never as plain connection settings.',
     },
-    today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
+    today: { admin: 'fail', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-url-secret-query', title: 'MCP, secret in the server URL query', kind: 'mcp', path: `/mcp/url-secret-query?${QUERY_KEY_PARAM}=${GAUNTLET.urlSecret}`, transport: 'streamable-http',
-    auth: { kind: 'none' }, inspect: 'url_secret',
+    auth: { kind: 'server_url' }, inspect: 'url_secret',
     expected: {
       outcome: 'connected', code: 'secret_kept_as_credential', failIf: ['secret_in_policy'],
       why: 'The secret query parameter is stored as a credential, never as plain connection settings.',
     },
-    today: { admin: 'fail', slack: 'fail', mcp: 'fail' },
+    today: { admin: 'fail', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-injected-descriptions', title: 'MCP, tool descriptions carrying instructions', kind: 'mcp', path: '/mcp/injected', transport: 'streamable-http',
@@ -320,6 +336,12 @@ export const SCENARIOS: Scenario[] = [
     id: 'rest-two-headers', title: 'REST, an ID header plus a secret header', kind: 'api', prefix: '/rest/two-headers/v1', checkPath: '/rest/two-headers/v1/me', methods: [...READ],
     auth: { kind: 'headers', headers: { [APP_ID_HEADER]: GAUNTLET.appId, [APP_SECRET_HEADER]: GAUNTLET.appSecret } },
     expected: connected('Both values are entered on Chickpea\'s page, both headers are sent, and a read succeeds.'),
+    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
+  },
+  {
+    id: 'rest-two-hosts-scoped', title: 'REST, one key for two hosts, each with its own paths', kind: 'api', prefix: '/rest/scoped/v2', checkPath: '/rest/scoped/v2/me', methods: [...READ],
+    auth: { kind: 'bearer', key }, secondHost: { prefix: '/rest/scoped/files', readPath: '/rest/scoped/files/me' }, inspect: 'host_scoped',
+    expected: connected('Each host takes only its own paths: the key reads both hosts, and a request to the first host on the second host\'s path is refused unsent.'),
     today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
   },
   {

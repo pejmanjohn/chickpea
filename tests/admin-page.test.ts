@@ -5683,7 +5683,38 @@ test('opening Schedules revalidates work created after the Agent editor opened',
   assert.match(harness.app.innerHTML, /Fresh schedule from Slack/);
 });
 
-test('Agent Schedules explains that private DM schedules stay in Slack even when no Channel schedules exist', async () => {
+// Defect caught (PROMO-11): Admin couldn't pause or delete a person's own DM schedule.
+test('Agent Schedules shows the viewer\'s own DM schedule as Your DM, with its controls', async () => {
+  const harness = runAdminPageHarness({
+    initialPath: '/admin/agents/agent_release',
+    agentSchedules: [{
+      id: 'routine_my_dm',
+      name: 'Morning digest',
+      contentAccess: 'private',
+      status: 'active',
+      version: 3,
+      cadence: { triggerKind: 'schedule', scheduleInput: '0 9 * * 1-5', timezone: 'America/Los_Angeles' },
+      channelLabel: null,
+      workspaceId: null,
+      channelId: null,
+      directMessage: true,
+      nextRunAt: 1_785_168_000_000,
+      lastFinishedAt: null,
+      actions: { pause: true, resume: false, delete: true },
+    }],
+  });
+  await flushAsync();
+  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'profile-tab', 'data-tab': 'schedules' }) });
+  await flushAsync();
+
+  const html = harness.app.innerHTML;
+  assert.match(html, /class="agent-schedule-name"[^>]*>Morning digest/);
+  assert.match(html, /agent-schedule-channel">Your DM</);
+  assert.match(html, /aria-label="Pause Morning digest"/);
+  assert.match(html, /aria-label="Delete Morning digest"/);
+});
+
+test('Agent Schedules explains that a DM schedule shows only to its person, even when no schedules exist', async () => {
   const harness = runAdminPageHarness({
     initialPath: '/admin/agents/agent_release',
     agentSchedules: [],
@@ -5694,7 +5725,7 @@ test('Agent Schedules explains that private DM schedules stay in Slack even when
   await flushAsync();
 
   assert.match(harness.app.innerHTML, /No scheduled work/);
-  assert.match(harness.app.innerHTML, /Private DM schedules are not shown here\. Manage them in the Chickpea DM where they were created\./);
+  assert.match(harness.app.innerHTML, /A schedule that posts to someone's DM shows here only for them\./);
   assert.doesNotMatch(harness.app.innerHTML, /id="ptab-schedules"[^>]*>Schedules<span class="ptab-count">/);
 });
 
@@ -5772,7 +5803,7 @@ test('Agent Schedules is a compact controllable flat list with authoritative ref
   assert.match(initial, /aria-label="Pause Daily launch readiness digest/);
   assert.match(initial, /aria-label="Resume Weekly customer summary"/);
   assert.match(initial, /aria-label="Delete One-time migration reminder"/);
-  assert.match(initial, /Private DM schedules are not shown here\. Manage them in the Chickpea DM where they were created\./);
+  assert.match(initial, /A schedule that posts to someone's DM shows here only for them\./);
   assert.match(initial, /id="ptab-schedules"[^>]*>Schedules<span class="ptab-count">4<\/span>/);
   assert.doesNotMatch(initial, /SECRET_PROMPT_MUST_NOT_RENDER|SECRET_DESCRIPTION_MUST_NOT_RENDER|SECRET_RUNS_AS_MUST_NOT_RENDER|SECRET_HISTORY_MUST_NOT_RENDER|C_RAW_MUST_NOT_RENDER|member_pause/);
   assert.doesNotMatch(initial, /Runs as:|Connections:|Create schedule|Edit timing|data-action="agent-schedule-reassign"/);
@@ -12539,6 +12570,7 @@ test('the Google file picker lists chosen files by name, stages files found by n
     search: (q) => q === 'budget' ? { results: [
       { link: SHEET_LINK('budget'), name: 'Budget 2026', kind: 'spreadsheet', chosen: true },
       { link: SHEET_LINK('forecast'), name: 'Budget forecast', kind: 'spreadsheet', chosen: false },
+      { link: SHEET_LINK('notes'), name: 'Budget notes', kind: 'spreadsheet', chosen: false },
       // Chosen on the server under a link this picker did not list it by.
       { link: DRIVE_LINK('budgetcopy'), name: 'Budget copy', kind: 'file', chosen: true },
     ] } : { results: [] },
@@ -12566,20 +12598,94 @@ test('the Google file picker lists chosen files by name, stages files found by n
     path: '/admin/api/agents/agent_conn/connections/connection_sheets/files/search', method: 'POST',
     body: { workspaceId: 'T_DESIGN', query: 'budget' },
   }], 'what was typed travels in the body, never the URL');
-  assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${SHEET_LINK('budget')}" disabled>Added</button>`));
+  assert.doesNotMatch(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${SHEET_LINK('budget')}"`), 'a chosen file is not offered again');
+  assert.doesNotMatch(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${DRIVE_LINK('budgetcopy')}"`), 'nor one chosen under another link');
   assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${SHEET_LINK('forecast')}">Add</button>`));
-  assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${DRIVE_LINK('budgetcopy')}" disabled>Added</button>`));
   click({ target: actionTarget({ 'data-action': 'connection-account-files-add', 'data-file-link': SHEET_LINK('forecast') }) });
   assert.match(picker(), new RegExp(`href="${SHEET_LINK('forecast')}"[^>]*>Budget forecast</a>`));
+  assert.doesNotMatch(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${SHEET_LINK('forecast')}"`));
+  assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${SHEET_LINK('notes')}">Add</button>`), 'another match stays to add');
+  assert.match(picker(), /id="google-files-search-input"[^>]* value="budget"/);
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-add', 'data-file-link': SHEET_LINK('notes') }) });
+  assert.doesNotMatch(picker(), /data-action="connection-account-files-add"/, 'adding the last match clears the search');
+  assert.match(picker(), /id="google-files-search-input"[^>]* value=""/);
+  typeFileSearch(harness, 'budget');
+  await flushAsync();
+  assert.match(picker(), /<p class="hint">Every file that matches is already chosen\.<\/p>/);
   click({ target: actionTarget({ 'data-action': 'connection-account-files-remove', 'data-file-link': SHEET_LINK('gone') }) });
   assert.doesNotMatch(picker(), /Old plan/);
 
   click({ target: actionTarget({ 'data-action': 'connection-account-files-save' }) });
   await flushAsync();
   assert.deepEqual(routes.requests.filter(({ method }) => method === 'PUT').map(({ body }) => body), [{
-    workspaceId: 'T_DESIGN', choice: { mode: 'only', add: [SHEET_LINK('forecast')], remove: [SHEET_LINK('gone')] },
+    workspaceId: 'T_DESIGN', choice: { mode: 'only', add: [SHEET_LINK('forecast'), SHEET_LINK('notes')], remove: [SHEET_LINK('gone')] },
   }]);
   assert.match(harness.app.innerHTML, /File access saved\. Conn Profile can use 3 files from Google Sheets\./);
+});
+
+test('a file added from a pasted link shows once, in the chosen list, and the search box empties', async () => {
+  const sheets = googleFileRow('connection_sheets', 'googlesheets', 'Google Sheets', { fileMode: 'only', fileCount: 0 });
+  const routes = googleFilesRoutes({
+    files: { mode: 'only', files: [], limit: 256, canSearch: true, alsoReachedThrough: [] },
+    search: (q) => q === SHEET_LINK('dates')
+      ? { results: [{ link: SHEET_LINK('dates'), name: 'Sales dates', kind: 'spreadsheet', chosen: false }] }
+      : { results: [] },
+  });
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: googleFileConnections([sheets]), googleFilesFetch: routes.fetch,
+  });
+  const click = await openConnections(harness);
+  const picker = () => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', 'data-connection-id="connection_sheets"');
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-open', 'data-connection-id': sheets.account.id }) });
+  await flushAsync();
+  typeFileSearch(harness, SHEET_LINK('dates'));
+  await flushAsync();
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-add', 'data-file-link': SHEET_LINK('dates') }) });
+  assert.equal(picker().match(/Sales dates/g)?.length, 1, 'the file shows once');
+  assert.match(picker(), new RegExp(`data-action="connection-account-files-remove" data-file-link="${SHEET_LINK('dates')}"`));
+  assert.doesNotMatch(picker(), /data-action="connection-account-files-add"/);
+  assert.match(picker(), /id="google-files-search-input"[^>]* value=""/);
+
+  typeFileSearch(harness, SHEET_LINK('dates'));
+  await flushAsync();
+  assert.match(picker(), /<p class="hint">That file is already chosen\.<\/p>/);
+  assert.equal(picker().match(/Sales dates/g)?.length, 1);
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-remove', 'data-file-link': SHEET_LINK('dates') }) });
+  assert.match(picker(), new RegExp(`data-action="connection-account-files-add" data-file-link="${SHEET_LINK('dates')}">Add</button>`), 'a removed file is offered again');
+  assert.doesNotMatch(picker(), /already chosen/);
+});
+
+test('a file chosen under another link can be removed and found again, and saves as that one file', async () => {
+  const sheets = googleFileRow('connection_sheets', 'googlesheets', 'Google Sheets', { fileMode: 'only', fileCount: 1 });
+  const routes = googleFilesRoutes({
+    files: {
+      mode: 'only', limit: 256, canSearch: true, alsoReachedThrough: [],
+      files: [{ link: DRIVE_LINK('plan'), name: 'Plan', kind: 'file', byAgent: false }],
+    },
+    // Saved without its kind, the file is listed by its Drive link; search finds it by its Sheets link.
+    search: () => ({ results: [{ link: SHEET_LINK('plan'), name: 'Plan', kind: 'spreadsheet', chosen: true }] }),
+  });
+  const harness = runAdminPageHarness({
+    agents: [connectionsAgent()], connectionAccounts: googleFileConnections([sheets]), googleFilesFetch: routes.fetch,
+  });
+  const click = await openConnections(harness);
+  const picker = () => htmlChunkWith(harness.app.innerHTML, 'class="connection-account-row connection-account-row-attached"', 'data-connection-id="connection_sheets"');
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-open', 'data-connection-id': sheets.account.id }) });
+  await flushAsync();
+  typeFileSearch(harness, 'plan');
+  await flushAsync();
+  assert.match(picker(), /<p class="hint">That file is already chosen\.<\/p>/);
+  assert.doesNotMatch(picker(), /data-action="connection-account-files-add"/);
+
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-remove', 'data-file-link': DRIVE_LINK('plan') }) });
+  assert.doesNotMatch(picker(), /already chosen/, 'a removed file is not called chosen');
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-add', 'data-file-link': SHEET_LINK('plan') }) });
+  assert.equal(picker().match(/>Plan</g)?.length, 1, 'the file shows once');
+  click({ target: actionTarget({ 'data-action': 'connection-account-files-save' }) });
+  await flushAsync();
+  assert.deepEqual(routes.requests.filter(({ method }) => method === 'PUT').map(({ body }) => body), [{
+    workspaceId: 'T_DESIGN', choice: { mode: 'only', add: [SHEET_LINK('plan')], remove: [DRIVE_LINK('plan')] },
+  }], 'the server removes before it adds, so the file stays chosen');
 });
 
 test('an empty Only choice keeps files the Agent creates, the hint waits for Only, and Slides takes a link', async () => {
@@ -20388,6 +20494,7 @@ test('a custom server\'s picker keeps a granted tool the server no longer lists,
 
   const { harness, click, change } = await open({ at: 1_800_000_000_000, total: 2 });
   assert.match(harness.app.innerHTML, /2 of 3 selected/);
+  assert.doesNotMatch(harness.app.innerHTML, /Showing \d+ of/, 'a complete listing needs no count');
   assert.match(harness.app.innerHTML, /data-tool="drift_beta" checked/);
   assert.match(harness.app.innerHTML, /drift_beta<\/span><span class="tool-desc">Not listed by the server now</);
   assert.doesNotMatch(harness.app.innerHTML, /data-tool="drift_delta" checked/);
@@ -20409,6 +20516,8 @@ test('a custom server\'s picker keeps a granted tool the server no longer lists,
     assert.match(incomplete.harness.app.innerHTML, /data-tool="drift_beta" checked/);
     assert.doesNotMatch(incomplete.harness.app.innerHTML, /Not listed by the server now/,
       'a listing that stopped early, or kept fewer tools than it counted, may have missed the tool');
+    // U11-2: the person sees that the server has more tools than the picker shows.
+    assert.match(incomplete.harness.app.innerHTML, toolsListed.more ? /Showing 2 of at least 70 tools\./ : /Showing 2 of 70 tools\./);
   }
 });
 

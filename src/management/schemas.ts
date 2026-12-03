@@ -104,6 +104,7 @@ export const vMcpConnection = v.strictObject({
   presetId: v.optional(vid),
   guide: v.pipe(v.optional(vot(CONNECTION_GUIDE_MAX_LENGTH)), v.description(connectionGuideDescription)),
   keyQueryParam: v.pipe(v.optional(vKeyQueryParam), v.description('A key in the URL query, such as key: its parameter name, with authMode bearer and no headerNames.')),
+  keyFormat: v.pipe(v.optional(v.picklist(['server_url'])), v.description('server_url when the service gives each person a server URL that holds their secret, such as https://mcp.example.com/s/…/mcp: url is then only the server\'s address without the secret part, with authMode bearer and no headerNames, and the person pastes the whole URL on the setup page request_setup gives, never in chat.')),
 });
 export const vApiConnection = v.strictObject({
   id: vid,
@@ -132,6 +133,10 @@ export const vApiConnection = v.strictObject({
   keyParts: v.pipe(
     v.optional(v.pipe(v.array(vKeyPart), v.minLength(2), v.maxLength(4))),
     v.description('2 to 4 values the API takes together, such as an app ID and a secret: each a label people see and the header it goes in (with an optional prefix) or its queryParam. Replaces headerName, headerValuePrefix and keyQueryParam.'),
+  ),
+  hostPaths: v.pipe(
+    v.optional(v.pipe(v.array(v.strictObject({ host: vt(253), pathPrefixes: va(vt(2_000), 100) })), v.minLength(1), v.maxLength(10))),
+    v.description('Each host with the path prefixes only it takes, when hosts take different paths; allowedHosts and pathPrefixes then list every host and every prefix.'),
   ),
 });
 const vRepository = v.pipe(

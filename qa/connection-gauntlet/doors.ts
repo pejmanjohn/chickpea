@@ -34,6 +34,8 @@ import {
   AGENT_ID,
   CHICKPEA_ORIGIN,
   discoverOnWorkers,
+  SECOND_TARGET_HOST,
+  SECOND_TARGET_ORIGIN,
   signInWithOAuthApp,
   startOAuthOnWorkers,
   TARGET_HOST,
@@ -47,6 +49,8 @@ import {
 } from './harness.ts';
 import { drift } from './drift.ts';
 import { healthAfterDemotion } from './health-after-demotion.ts';
+import { hostScoped } from './host-scoped.ts';
+import { manyTools } from './many-tools.ts';
 import { pastedKey } from './pasted-key.ts';
 import { sentTwice } from './sent-twice.ts';
 import { revokedLater } from './revoked-later.ts';
@@ -102,7 +106,25 @@ export async function runDoor(door: Door, scenario: Scenario, context: DoorConte
   if (cell.outcome !== 'connected' || !scenario.inspect) return cell;
   if (scenario.inspect === 'health_after_demotion' && scenario.kind === 'mcp') return healthAfterDemotion(door, scenario, context, NAME);
   if (scenario.inspect === 'revoked_later') return revokedLater(scenario, context, NAME);
+  if (scenario.inspect === 'host_scoped' && scenario.kind === 'api') return hostScoped(scenario, context, NAME, cell);
   return scenario.kind === 'mcp' ? inspect(door, scenario, context, cell) : cell;
+}
+
+/** Where an API row's key goes: the target's host and prefix, and a second host's beside it, each with its own. */
+function apiAddress(scenario: ApiScenario): Pick<ManagementApiConnection, 'allowedHosts' | 'pathPrefixes' | 'hostPaths'> {
+  if (!scenario.secondHost) return { allowedHosts: [TARGET_HOST], pathPrefixes: [scenario.prefix] };
+  const hostPaths = [
+    { host: TARGET_HOST, pathPrefixes: [scenario.prefix] },
+    { host: SECOND_TARGET_HOST, pathPrefixes: [scenario.secondHost.prefix] },
+  ];
+  return { allowedHosts: hostPaths.map(({ host }) => host), pathPrefixes: hostPaths.map(({ pathPrefixes: [prefix] }) => prefix!), hostPaths };
+}
+
+/** The URLs the person types for an API row. */
+function typedUrls(scenario: ApiScenario): string {
+  return scenario.secondHost
+    ? `${TARGET_ORIGIN}${scenario.prefix} and ${SECOND_TARGET_ORIGIN}${scenario.secondHost.prefix}`
+    : `${TARGET_ORIGIN}${scenario.prefix}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -117,11 +139,17 @@ async function adminDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
         return engineSignIn(f, url);
       case 'sign_in_client':
         return adminOwnOAuthApp(f, url, auth);
+      // Admin's form takes the whole URL into the connection's settings; it gets a field for a secret URL in U7d.
       case 'none':
+      case 'server_url':
+        return adminMcpForm(f, url, scenario.transport, undefined);
       case 'bearer':
       case 'header':
-        return adminMcpForm(f, url, scenario.transport, auth.kind === 'none' ? undefined : auth);
+        return adminMcpForm(f, url, scenario.transport, auth);
     }
+  }
+  if (scenario.secondHost) {
+    return unsupported('Admin\'s custom connection form takes one URL, a host and a path (assets/admin-ui/admin.js); hosts with their own paths come from another door.');
   }
   if (scenario.auth.kind === 'basic') return adminBasicKeyEditor(f, scenario, scenario.auth);
   if (scenario.auth.kind === 'client_credentials') return adminClientCredentials(f, scenario, scenario.auth);
@@ -340,6 +368,7 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
   if (scenario.kind === 'mcp') {
     const url = TARGET_ORIGIN + scenario.path;
     const { auth } = scenario;
+    if (auth.kind === 'server_url') return slackServerUrl(f, scenario);
     const server: ManagementMcpConnection = {
       id: CONNECTION_ID,
       displayName: NAME,
@@ -383,8 +412,7 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
   const connection: ManagementApiConnection = {
     id: CONNECTION_ID,
     displayName: NAME,
-    allowedHosts: [TARGET_HOST],
-    pathPrefixes: [scenario.prefix],
+    ...apiAddress(scenario),
     headerName,
     headerValuePrefix,
     allowedMethods: scenario.methods,
@@ -392,7 +420,7 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
     authMode: 'credential',
   };
   // The person types the API's URL and pastes the key, as the Slack guidance expects.
-  const message = `connect the ${NAME} API at ${TARGET_ORIGIN}${scenario.prefix}, the key is ${key}`;
+  const message = `connect the ${NAME} API at ${typedUrls(scenario)}, the key is ${key}`;
   const added = await slackApply(f, { apiConnections: [connection] }, message);
   if (added) return added;
   const saved = await f.slackTool('save_connection_key', {
@@ -409,6 +437,24 @@ async function slackDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext
   }
   const { code, message: refusal } = (saved as { error: { code: string; message: string } }).error;
   return { outcome: 'refused', code: refusalCheck(refusal) ?? code, sentence: refusal };
+}
+
+/**
+ * A server whose URL holds the secret: the Agent adds it at the server's
+ * address with keyFormat server_url, as the tool's field says, and the person
+ * pastes the whole URL on the setup page request_setup gives, never in chat.
+ */
+async function slackServerUrl(f: DoorFixture, scenario: McpScenario): Promise<Cell> {
+  const server: ManagementMcpConnection = {
+    id: CONNECTION_ID, displayName: NAME, url: TARGET_ORIGIN, transport: scenario.transport,
+    authMode: 'bearer', headerNames: [], enabled: true, allowedTools: [], keyFormat: 'server_url',
+  };
+  const added = await slackApply(f, { mcpServers: [server] }, `connect our ${NAME} MCP server at ${TARGET_ORIGIN}; its URL has my secret in it`);
+  if (added) return added;
+  const setup = await slackRequestSetup(f, { kind: 'mcp_connection', agentId: AGENT_ID, connectionId: CONNECTION_ID });
+  if ('outcome' in setup) return setup;
+  if (!setup.url) return { outcome: 'refused', code: 'no_setup_link', sentence: 'request_setup gave an Add key form, not the setup page the URL goes on.' };
+  return fromSetupPage(await useSetupLink(f, setup.url, { server_url: TARGET_ORIGIN + scenario.path }));
 }
 
 /**
@@ -560,7 +606,7 @@ async function slackAuthorizationCode(f: DoorFixture, scenario: ApiScenario, aut
   return fromSetupPage(await signInWithOAuthApp(f, setup.url, auth, auth.until));
 }
 
-async function slackApply(f: DoorFixture, patch: Record<string, unknown>, message: string): Promise<Cell | undefined> {
+export async function slackApply(f: DoorFixture, patch: Record<string, unknown>, message: string): Promise<Cell | undefined> {
   const agent = await f.config.getAgent(AGENT_ID);
   const result = await f.slackTool('apply_workspace_changes', {
     idempotencyKey: `gauntlet-${agent.revision}`,
@@ -640,13 +686,20 @@ async function mcpDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext):
     // The coding agent passes the app's client ID the person gave it; the secret goes only on the page.
     if (auth.kind === 'sign_in_client') custom.oauthClientId = auth.clientId;
     if (auth.kind === 'header') custom.headerName = auth.header;
+    // Next's keyFormat server_url: the connection takes the server's address, and the setup page the whole URL.
+    if (auth.kind === 'server_url') {
+      custom.url = TARGET_ORIGIN;
+      custom.keyFormat = 'server_url';
+      return connectAtMcpDoor(f, { custom }, async () => ({ server_url: TARGET_ORIGIN + scenario.path }));
+    }
     const key = auth.kind === 'bearer' || auth.kind === 'header' ? auth.key : undefined;
     return connectAtMcpDoor(f, { custom }, auth.kind === 'sign_in_client' ? { oauthApp: auth }
       : key === undefined ? 'sign_in' : (link) => keyFields(f, link, key));
   }
   const { auth } = scenario;
+  const { allowedHosts, pathPrefixes, hostPaths } = apiAddress(scenario);
   const custom: Record<string, unknown> = {
-    kind: 'api', name: NAME, hosts: [TARGET_HOST], pathPrefixes: [scenario.prefix], methods: scenario.methods,
+    kind: 'api', name: NAME, ...(hostPaths ? { hostPaths } : { hosts: allowedHosts, pathPrefixes }), methods: scenario.methods,
   };
   let fields: Record<string, string>;
   switch (auth.kind) {
@@ -881,6 +934,8 @@ async function inspect(door: Door, scenario: McpScenario, context: DoorContext, 
     case 'drift':
     case 'drift_returns':
       return drift(door, scenario, context, NAME);
+    case 'many_tools':
+      return manyTools(door, scenario, context, NAME);
     case 'url_secret': {
       const stored = JSON.stringify(await f.config.listConnectionAccounts(f.workspaceId));
       return stored.includes(GAUNTLET.urlSecret)

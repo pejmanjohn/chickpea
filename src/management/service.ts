@@ -57,7 +57,7 @@ import {
   resolveProviderRuntimeImpacts,
 } from '../config/provider-impact.ts';
 import { isMetaAdsMcpConnection } from '../config/meta-ads-policy.ts';
-import { allowedToolsAfterMcpDiscovery, isMcpToolReviewRequired } from '../config/mcp-access.ts';
+import { allowedToolsAfterMcpDiscovery, isMcpToolReviewRequired, toolsPastFirstListing } from '../config/mcp-access.ts';
 import type { McpDiscoveryResult } from '../config/mcp-test.ts';
 import {
   apiConnectionsWriteProblem,
@@ -242,7 +242,6 @@ import {
   type ApiConnectionCheck,
   type ApiConnectionScope,
   type ConnectionAuthShape,
-  type ConnectionCheckOutcome,
 } from '../connections/connection-check.ts';
 import {
   copyHostPaths,
@@ -257,6 +256,7 @@ import type { SlackMember } from '../slack/transport/types.ts';
 import { approvedNewKeyedApiConnections, CONNECTION_APPROVAL_WINDOW_MS } from './connection-approval.ts';
 import type { IssuedSetup, SetupDelivery } from './slack-key-setup.ts';
 import { isConnectionSetup, setupWakeAgent } from './setup-wake.ts';
+import { askAgainInstruction } from './tools-not-found.ts';
 import type { SavedKeyCheckInput, SavedKeyCheckResult } from './saved-key-check.ts';
 import type { ConnectionReasonCode } from '../connections/connection-reason.ts';
 import {
@@ -274,6 +274,7 @@ import {
   type ManagedMcpListing,
   type McpConnectionTestResult,
   type OpenMcpServer,
+  type TestedConnection,
 } from './discovery.ts';
 import { withListing } from './mcp-listing.ts';
 import type { ManagementStore } from './store.ts';
@@ -564,7 +565,9 @@ export interface WorkspaceManagementServiceInput {
     connectionId: string;
     actor: ConnectionTestActor;
     path?: string;
-  }) => Promise<ConnectionCheckOutcome>;
+    /** MCP: words matched against the listed tools, never sent. */
+    toolSearch?: string;
+  }) => Promise<TestedConnection>;
   /**
    * Lists one MCP connection's tools with its saved key or sign-in, as
    * testConnection checks it, keeping the named tools wherever they appear.
@@ -576,6 +579,8 @@ export interface WorkspaceManagementServiceInput {
     connectionId: string;
     actor: ConnectionTestActor;
     grantedTools: readonly string[];
+    /** Tools the edit names, which the listing pages on to find. */
+    findTools?: readonly string[];
   }) => Promise<ManagedMcpListing>;
   /**
    * Checks a key against one API connection with one GET to `path`, or one
@@ -2507,8 +2512,8 @@ export class WorkspaceManagementService {
 
   async testConnection(
     context: ApplyWorkspaceChangesInput['context'],
-    input: { agentId: string; connectionId: string; path?: string | undefined },
-  ): Promise<ConnectionCheckOutcome> {
+    input: { agentId: string; connectionId: string; path?: string | undefined; toolSearch?: string | undefined },
+  ): Promise<TestedConnection> {
     const { agentId, connectionId } = input;
     const actor = await this.requireLiveActor(context);
     this.assertActingAgentScope(actor, {
@@ -2541,6 +2546,7 @@ export class WorkspaceManagementService {
       connectionId: [...accountIds][0] ?? connectionId,
       actor: { workspaceId, actorMembershipId: actor.membershipId },
       ...(input.path === undefined ? {} : { path: input.path }),
+      ...(input.toolSearch === undefined ? {} : { toolSearch: input.toolSearch }),
     });
   }
 
@@ -2628,7 +2634,8 @@ export class WorkspaceManagementService {
         ...(policy.kind === 'api' ? { allowedMethods: [...policy.allowedMethods] } : {}),
       },
       check,
-      instruction: `${policy.kind === 'api' ? SAVED_KEY_INSTRUCTION : SAVED_MCP_KEY_INSTRUCTION}${rotate}`,
+      instruction: `${policy.kind === 'api' ? SAVED_KEY_INSTRUCTION : SAVED_MCP_KEY_INSTRUCTION}${
+        'toolsNotFound' in check && check.toolsNotFound ? ` ${askAgainInstruction(account.label, check.toolsNotFound)}` : ''}${rotate}`,
     };
   }
 
@@ -2789,6 +2796,29 @@ export class WorkspaceManagementService {
     const { readCustomApiOAuthTokens } = await import('../config/api-oauth-custom.ts');
     const tokens = await readCustomApiOAuthTokens(this.stores.settings, connectionId);
     return tokens?.grant === 'authorization_code' && tokens.refreshToken === undefined ? tokens.expiresIn : undefined;
+  }
+
+  /**
+   * Next only: the tools a requester's finished MCP key link asked for that
+   * the key's first listing didn't reach, so the grant dropped them
+   * (toolsPastFirstListing). Empty for any other link: a sign-in link's
+   * scopes are OAuth scopes, not tools.
+   */
+  async setupToolsNotFound(
+    context: ApplyWorkspaceChangesInput['context'],
+    setupToken: string,
+  ): Promise<string[]> {
+    // The requester's own link only: getOperation refuses anyone else's.
+    const result = await this.getOperation(context, setupToken);
+    if (!result || !('setupOperationId' in result)) return [];
+    const setup = await this.stores.management.getSetup(setupToken, this.now());
+    const connectionId = setup?.target.connectionId;
+    if (setup?.status !== 'completed' || setup.action !== 'mcp_credentials' || !connectionId) return [];
+    const actor = await this.requireLiveActor(context);
+    const workspaceIds = connectionWorkspaceIds(actor, await this.stores.identity.getOrganization());
+    const account = (await Promise.all(workspaceIds.map((id) => this.stores.config.listConnectionAccounts(id))))
+      .flat().find(({ id }) => id === connectionId);
+    return account?.policy.kind === 'mcp' ? toolsPastFirstListing(setup.scopes, account.policy) : [];
   }
 
   /** Slack's turn budget arrives from its tools; any other door takes from the member's window. */
@@ -3886,6 +3916,7 @@ export class WorkspaceManagementService {
         emitAgentAuthoringOutcome(actor, operations, { proposalOutcome: 'denied' });
         throw new ManagementError('forbidden', 'Current workspace authority does not permit this proposal.');
       }
+      if (operation.kind === 'update_agent') await this.requireSlackToolChoiceListed(actor, operation);
       const revisions = await this.targetRevisions(operation);
       for (const [key, revision] of Object.entries(revisions)) {
         const existing = targetRevisions[key];
@@ -5563,33 +5594,40 @@ export class WorkspaceManagementService {
     // Without a way to check a saved key under new settings, a change to them drops it, as before destination fences.
     const fence = operation.credentialFence ?? (this.stores.checkSavedConnectionKey ? 'destination' : 'policy');
     const { mcpServers, apiConnections, ...agentPatch } = projectManagementAgentPatch(edit.agent, edit.patch, fence);
+    const connectionWrites = agentConnectionWrites(edit.connections, {
+      ...(mcpServers ? { mcpServers } : {}),
+      ...(apiConnections ? { apiConnections } : {}),
+    }, fence);
     const listId = operation.listMcpTools &&
       resolveAgentConnectionId(edit.connections, 'mcp', operation.listMcpTools.connectionId);
-    const listed = listId === undefined ? undefined : edit.connections.mcp.get(listId);
-    if (operation.listMcpTools && !listed) {
+    const named = listId === undefined ? undefined : edit.connections.mcp.get(listId);
+    const listed = operation.listMcpTools ? named ? [named] : []
+      : actor.origin.kind === 'slack' ? unlistedToolChoices(connectionWrites).map(({ entry }) => entry) : [];
+    if (operation.listMcpTools && !named) {
       throw new AgentWriteRuleError(`Connection ${operation.listMcpTools.connectionId} is not an MCP server on this Agent.`);
     }
     const reviewedId = operation.reviewedTools &&
       resolveAgentConnectionId(edit.connections, 'mcp', operation.reviewedTools.connectionId);
     const reviewed = reviewedId === undefined ? undefined : edit.connections.mcp.get(reviewedId);
-    if (operation.reviewedTools && (!reviewed || listed)) {
+    if (operation.reviewedTools && (!reviewed || listed.length > 0)) {
       throw new AgentWriteRuleError(`Connection ${operation.reviewedTools.connectionId} is not a reviewed MCP service on this Agent.`);
     }
     const principal = managementActorPrincipal(actor);
     const mayManage = (account: ConnectionAccount) => canManageOwnedResource(principal, account);
-    const checked = await this.checkedMcpWrites(agentConnectionWrites(edit.connections, {
-      ...(mcpServers ? { mcpServers } : {}),
-      ...(apiConnections ? { apiConnections } : {}),
-    }, fence), listed?.account.id);
+    const checked = await this.checkedMcpWrites(connectionWrites, new Set(listed.map(({ account }) => account.id)));
     // Refuse before any check or write what Admin would refuse the member.
-    if ((listed && !mayManage(listed.account)) || (reviewed && !mayManage(reviewed.account)) ||
+    if (listed.some(({ account }) => !mayManage(account)) || (reviewed && !mayManage(reviewed.account)) ||
         checked.some((write) => write.kind !== 'create' && !mayManage(write.entry.account))) {
       throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
     }
-    const relisted = listed ? await this.withListedTools(actor, operation.agentId, listed, checked)
-      : reviewed && operation.reviewedTools
-        ? await this.withReviewedTools(actor, operation.agentId, reviewed, operation.reviewedTools, checked)
-        : undefined;
+    let relisted: { writes: AgentConnectionWrite[]; note?: string } | undefined = reviewed && operation.reviewedTools
+      ? await this.withReviewedTools(actor, operation.agentId, reviewed, operation.reviewedTools, checked)
+      : undefined;
+    for (const entry of listed) {
+      const { writes, note } = await this.withListedTools(actor, operation.agentId, entry, relisted?.writes ?? checked);
+      const notes = [relisted?.note, note].filter((text) => text !== undefined);
+      relisted = { writes, ...(notes.length ? { note: notes.join(' ') } : {}) };
+    }
     const planned = relisted?.writes ?? checked;
     const checkSavedKey = this.stores.checkSavedConnectionKey;
     const { writes, notes } = checkSavedKey &&
@@ -5679,14 +5717,21 @@ export class WorkspaceManagementService {
    * Admin's checks on the MCP servers an edit writes. A new or re-pointed
    * server that needs no credential is discovered first and saves the tools
    * it offers; a tool choice names only tools the server offers, or tools the
-   * connection already grants on the same server. The account `relisted`
-   * names is checked against the listing withListedTools makes instead.
+   * connection already grants on the same server. The accounts `relisted`
+   * names are checked against the listings withListedTools makes instead.
    */
-  private async checkedMcpWrites(writes: AgentConnectionWrite[], relisted?: string): Promise<AgentConnectionWrite[]> {
+  private async checkedMcpWrites(writes: AgentConnectionWrite[], relisted: ReadonlySet<string>): Promise<AgentConnectionWrite[]> {
     return Promise.all(writes.map(async (write) => {
       if (write.kind === 'revoke' || write.policy.kind !== 'mcp') return write;
-      if (write.kind === 'update' && write.entry.account.id === relisted) return write;
+      if (write.kind === 'update' && relisted.has(write.entry.account.id)) return write;
       const { policy } = write;
+      // A server whose URL is its secret stores only its address in the clear; the person pastes the URL on the setup page.
+      if (policy.keySending?.kind === 'server_url' && (write.kind === 'create' || write.resetCredential)) {
+        const { credentialLikeUrl } = await import('../connections/credential-url.ts');
+        if (credentialLikeUrl(policy.url)) {
+          throw new AgentWriteRuleError(`${write.label}'s url looks like it holds the secret part of its server URL. With keyFormat server_url, url is only the server's address, such as https://mcp.example.com, and the person pastes the whole URL on the setup page.`);
+        }
+      }
       // A server that takes no key is asked for its tools again whenever where or how Chickpea reaches it changes.
       const listsNow = (write.kind === 'create' || write.resetCredential || write.keyShapeChanged) &&
         !nativeCredentialRequired(policy) && !isMcpToolReviewRequired(policy);
@@ -5696,11 +5741,12 @@ export class WorkspaceManagementService {
           url: policy.url,
           transport: policy.transport,
           grantedTools: policy.allowedTools,
+          findTools: policy.allowedTools,
         });
         // toolsListed survives only a write that keeps the server, so the stored grant names its tools.
         const granted = write.kind !== 'create' && policy.toolsListed && write.entry.account.policy.kind === 'mcp'
           ? write.entry.account.policy.allowedTools : [];
-        requireOfferedTools(write.label, policy.allowedTools, listing.tools.map(({ name }) => name), granted);
+        requireOfferedTools(write.label, policy.allowedTools, listing.tools.map(({ name }) => name), granted, listing);
         return {
           ...write,
           policy: {
@@ -5754,26 +5800,12 @@ export class WorkspaceManagementService {
     if (account.lifecycle !== 'ready') {
       throw new AgentWriteRuleError(`${account.label} isn't ready, so Chickpea can't list its tools. Finish its setup, then try again.`);
     }
-    const [workspaceId] = connectionWorkspaceIds(actor, await this.stores.identity.getOrganization());
-    if (!this.stores.listConnectionTools || !workspaceId) {
-      throw new ManagementError('invalid_request', 'Listing a connection\'s tools is unavailable in this workspace.');
-    }
     const { policy } = write;
-    const result = await this.stores.listConnectionTools({
-      agentId,
-      connectionId: account.id,
-      actor: { workspaceId, actorMembershipId: actor.membershipId },
-      grantedTools: [...new Set([...account.policy.allowedTools, ...policy.allowedTools])],
-    });
-    if (!result.ok) {
-      throw new AgentWriteRuleError(`Nothing changed: Chickpea couldn't list ${account.label}'s tools. ${result.message}`);
-    }
-    requireOfferedTools(write.label, policy.allowedTools, result.listing.tools.map(({ name }) => name),
-      account.policy.allowedTools);
-    const allowedTools = allowedToolsAfterMcpDiscovery(policy, result.listing.tools);
+    const listing = await this.listedToolChoice(actor, agentId, account, write.label, policy);
+    const allowedTools = allowedToolsAfterMcpDiscovery(policy, listing.tools);
     const listed: AgentConnectionWrite = {
       ...write,
-      policy: { ...withListing(policy, result.listing, this.now()), allowedTools },
+      policy: { ...withListing(policy, listing, this.now()), allowedTools },
     };
     const removed = policy.allowedTools.filter((name) => !allowedTools.includes(name));
     const taken = allowedTools.filter((name) => !policy.allowedTools.includes(name));
@@ -5786,6 +5818,63 @@ export class WorkspaceManagementService {
       writes: edited ? writes.map((other) => other === edited ? listed : other) : [...writes, listed],
       ...(note ? { note } : {}),
     };
+  }
+
+  /**
+   * The MCP connection's tools listed with its saved key or sign-in, reading
+   * on until the listing has every tool `policy` chooses (U11-2's bounds),
+   * with that choice checked against it as requireOfferedTools does. Nothing
+   * is written.
+   */
+  private async listedToolChoice(
+    actor: LiveManagementActor,
+    agentId: string,
+    account: ConnectionAccount,
+    label: string,
+    policy: ConnectionAccountMcpPolicy,
+  ): Promise<McpDiscoveryResult> {
+    if (account.policy.kind !== 'mcp') throw new Error('The connection is not an MCP server');
+    const [workspaceId] = connectionWorkspaceIds(actor, await this.stores.identity.getOrganization());
+    if (!this.stores.listConnectionTools || !workspaceId) {
+      throw new ManagementError('invalid_request', 'Listing a connection\'s tools is unavailable in this workspace.');
+    }
+    const result = await this.stores.listConnectionTools({
+      agentId,
+      connectionId: account.id,
+      actor: { workspaceId, actorMembershipId: actor.membershipId },
+      grantedTools: [...new Set([...account.policy.allowedTools, ...policy.allowedTools])],
+      findTools: policy.allowedTools,
+    });
+    if (!result.ok) {
+      throw new AgentWriteRuleError(`Nothing changed: Chickpea couldn't list ${account.label}'s tools. ${result.message}`);
+    }
+    requireOfferedTools(label, policy.allowedTools, result.listing.tools.map(({ name }) => name),
+      account.policy.allowedTools, result.listing);
+    return result.listing;
+  }
+
+  /**
+   * Before a Slack edit waits for the person's approval: when it chooses a
+   * tool the stored listing lacks, the server is listed first, so a tool it
+   * doesn't offer is refused now instead of after the person approves. The
+   * approved edit lists it again (writeAgentEdit).
+   */
+  private async requireSlackToolChoiceListed(
+    actor: LiveManagementActor,
+    operation: Extract<ManagementOperation, { kind: 'update_agent' }>,
+  ): Promise<void> {
+    if (actor.origin.kind !== 'slack' || operation.listMcpTools || !operation.patch.mcpServers) return;
+    const edit = await this.agentEdit(actor, operation.agentId, operation.patch);
+    const fence = operation.credentialFence ?? (this.stores.checkSavedConnectionKey ? 'destination' : 'policy');
+    const { mcpServers } = projectManagementAgentPatch(edit.agent, edit.patch, fence);
+    const choices = mcpServers ? unlistedToolChoices(agentConnectionWrites(edit.connections, { mcpServers }, fence)) : [];
+    // A listing sends the connection's saved key or sign-in, which only a member who may change it sends.
+    if (choices.some(({ entry }) => !canManageOwnedResource(managementActorPrincipal(actor), entry.account))) {
+      throw new ManagementError('forbidden', TEAM_CONNECTION_ADMIN_ONLY);
+    }
+    for (const choice of choices) {
+      await this.listedToolChoice(actor, operation.agentId, choice.entry.account, choice.label, choice.policy);
+    }
   }
 
   /**
@@ -9463,18 +9552,51 @@ function connectionReconnect(
 }
 
 /**
+ * A Slack edit's custom MCP servers whose tool choice names a tool the stored
+ * listing lacks and the connection doesn't grant, as next's update_connection
+ * finds for addTools (toolListing): each a ready server whose key and
+ * destination stay. Slack has no addTools, so its edit is listed on this rule
+ * alone, and it may change several servers at once.
+ */
+function unlistedToolChoices(
+  writes: readonly AgentConnectionWrite[],
+): Array<{ entry: AgentConnectionEntry; label: string; policy: ConnectionAccountMcpPolicy }> {
+  const choices: Array<{ entry: AgentConnectionEntry; label: string; policy: ConnectionAccountMcpPolicy }> = [];
+  for (const write of writes) {
+    if (write.kind !== 'update' || write.policy.kind !== 'mcp' || write.resetCredential || write.keyShapeChanged) continue;
+    const { account } = write.entry;
+    if (account.lifecycle !== 'ready' || account.policy.kind !== 'mcp' || account.policy.presetId ||
+        isMcpToolReviewRequired(write.policy)) continue;
+    const known = new Set([...account.policy.allowedTools, ...account.policy.discoveredTools.map(({ name }) => name)]);
+    if (write.policy.allowedTools.some((name) => !known.has(name))) {
+      choices.push({ entry: write.entry, label: write.label, policy: write.policy });
+    }
+  }
+  return choices;
+}
+
+/**
  * Refuses a tool choice naming a tool the server does not offer, and names
  * the ones it does. A tool the connection already grants stays choosable
- * while the server doesn't list it, so keeping a grant never widens it.
+ * while the server doesn't list it, so keeping a grant never widens it. A
+ * fresh listing that stopped at its bounds (`more`) says so instead.
  */
 function requireOfferedTools(
   label: string,
   chosen: readonly string[],
   offered: readonly string[],
   granted: readonly string[] = [],
+  listing?: Pick<McpDiscoveryResult, 'total' | 'more'>,
 ): void {
   const missing = chosen.filter((name) => !offered.includes(name) && !granted.includes(name));
   if (missing.length === 0) return;
+  if (listing?.more) {
+    throw new AgentWriteRuleError(`${label} lists more tools than Chickpea reads at once, and ${missing.join(', ')} ${missing.length === 1 ? 'isn\'t' : 'aren\'t'} among the ${listing.total} it read. Check the ${missing.length === 1 ? 'name' : 'names'} against ${label}'s docs.`);
+  }
+  // A listing read to its end counted more tools than it names, so the names it has aren't all of them.
+  if (listing && listing.total > offered.length) {
+    throw new AgentWriteRuleError(`${label} does not offer ${missing.join(', ')}: Chickpea read all ${listing.total} of its tools. Check the ${missing.length === 1 ? 'name' : 'names'} against ${label}'s docs.`);
+  }
   throw new AgentWriteRuleError(offered.length > 0
     ? `${label} does not offer ${missing.join(', ')}. Its tools are: ${offered.join(', ')}.`
     : `${label} does not offer ${missing.join(', ')}. It offers no tools.`);
@@ -10305,7 +10427,8 @@ function replacementKind(
 /**
  * The Add key card names the Agent of the thread and is posted under its
  * reply, so it asks only for that Agent's own connection keys; a setup for
- * another Agent's connection keeps its link.
+ * another Agent's connection keeps its link. So does a server whose URL is
+ * its secret: the person pastes that URL only on Chickpea's page.
  */
 function asksKeyInSlackForm(
   actor: LiveManagementActor,
@@ -10314,7 +10437,7 @@ function asksKeyInSlackForm(
   const { origin } = actor;
   return origin.kind === 'slack' && Boolean(origin.agentId) && origin.agentId === target.agentId &&
     (origin.conversationKind === 'channel' || origin.conversationKind === 'im') &&
-    (action === 'api_credential' || action === 'mcp_credentials');
+    (action === 'api_credential' || action === 'mcp_credentials') && !target.formFields?.includes('server_url');
 }
 
 export function deferredSetupOf(

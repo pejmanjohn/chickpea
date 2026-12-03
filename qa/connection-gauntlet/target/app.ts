@@ -153,6 +153,10 @@ const modernOnlyServer = () => modernOnly ??= import('@modelcontextprotocol/serv
     return server;
   }, { legacy: 'reject' }));
 
+/** 100 tools, 25 to a page, on the official server SDK (many.ts). Loaded on first use. */
+let many: Promise<{ fetch(request: Request): Promise<Response> }> | undefined;
+const manyServer = () => many ??= import('./many.ts').then(({ manyToolsServer }) => manyToolsServer());
+
 /** `revocable` is a dynamic-registration server whose sign-in /control/revoke stops renewing. */
 const OAUTH_VARIANTS = ['dcr', 'cimd', 'preregistered', 'legacy', 'revocable'] as const;
 type OAuthVariant = typeof OAUTH_VARIANTS[number];
@@ -166,13 +170,14 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     service: 'chickpea-connection-gauntlet',
     mcp: [
       '/mcp/open', '/mcp/bearer', '/mcp/x-api-key', '/mcp/insufficient-scope', '/mcp/drift', '/mcp/injected',
-      '/mcp/revocable', '/mcp/revocable-header', '/mcp/bad-pattern', '/mcp/modern-only',
+      '/mcp/revocable', '/mcp/revocable-header', '/mcp/bad-pattern', '/mcp/modern-only', '/mcp/many', '/mcp/many-v2',
       '/mcp/url-secret/<secret>', `/mcp/url-secret-query?${QUERY_KEY_PARAM}=<secret>`, '/mcp/sse-only/sse',
       ...OAUTH_VARIANTS.map((variant) => `/mcp/oauth-${variant}`), '/mcp/oauth-scoped',
     ],
     rest: [
       '/rest/bearer/v1/me', '/rest/x-api-key/v1/me', '/rest/query-key/v1/me', '/rest/basic/v1/me',
-      '/rest/basic-key/v1/me', '/rest/two-headers/v1/me', '/rest/client-credentials/v1/me', '/rest/authcode/v1/me',
+      '/rest/basic-key/v1/me', '/rest/two-headers/v1/me', '/rest/scoped/v2/me', '/rest/scoped/reports/me', '/rest/scoped/files/me',
+      '/rest/client-credentials/v1/me', '/rest/authcode/v1/me',
       '/rest/authcode-short/oauth/authorize', '/rest/authcode-renewing/oauth/authorize', '/rest/token-elsewhere/oauth/authorize',
       '/rest/iss-mismatch/oauth/authorize',
       '/rest/graphql', '/rest/rate-limited/v1/me', '/rest/server-error/v1/me', '/rest/error-200/v1/me',
@@ -223,6 +228,9 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
   app.all('/mcp/injected', (c) => streamable(c, INJECTED_TOOLS));
   app.all('/mcp/bad-pattern', (c) => streamable(c, PATTERN_TOOLS));
   app.all('/mcp/modern-only', async (c) => (await modernOnlyServer()).fetch(c.req.raw));
+  app.all('/mcp/many', async (c) => (await manyServer()).fetch(c.req.raw));
+  // The same 100 tools at a second address, for a destination change between two servers that page.
+  app.all('/mcp/many-v2', async (c) => (await manyServer()).fetch(c.req.raw));
   // `key` works until /control/revoke revokes it; `rotatedKey` always works; `limitedKey` lacks a scope.
   const revocable = async (c: Context, header: 'authorization' | 'x-api-key') => {
     const sent = header === 'authorization'
@@ -416,6 +424,10 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     ? undefined : unauthorized(c, 'Send your username and password with HTTP Basic.', 'Basic realm="gauntlet"'));
   rest('/rest/basic-key/v1', 'basic-key', (c) => basicMatches(c, GAUNTLET.key, undefined)
     ? undefined : unauthorized(c, 'Send your key as the HTTP Basic username, with no password.', 'Basic realm="gauntlet"'));
+  // One key for two hosts, each with its own paths: the person's API host (two prefixes) and its upload host (U6b-6).
+  rest('/rest/scoped/v2', 'scoped-api', (c) => bearer(c, GAUNTLET.key));
+  rest('/rest/scoped/reports', 'scoped-reports', (c) => bearer(c, GAUNTLET.key));
+  rest('/rest/scoped/files', 'scoped-files', (c) => bearer(c, GAUNTLET.key));
   rest('/rest/two-headers/v1', 'two-headers', (c) =>
     c.req.header(APP_ID_HEADER) === GAUNTLET.appId && c.req.header(APP_SECRET_HEADER) === GAUNTLET.appSecret
       ? undefined : unauthorized(c, `Send ${APP_ID_HEADER} and ${APP_SECRET_HEADER}.`));

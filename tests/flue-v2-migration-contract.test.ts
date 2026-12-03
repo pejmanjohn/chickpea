@@ -40,7 +40,7 @@ interface DurableObjectMigration {
 
 interface AuthoredWranglerConfig {
   compatibility_date?: string;
-  observability?: { traces?: { enabled?: boolean } };
+  observability?: { redact_query_string?: boolean; traces?: { enabled?: boolean } };
   durable_objects?: { bindings?: Array<{ name: string; class_name: string }> };
   containers?: Array<{ class_name?: string }>;
   migrations?: DurableObjectMigration[];
@@ -146,7 +146,7 @@ test('application and verification sources contain no removed beta runtime surfa
   assert.doesNotMatch(app, /app\.route\(['"]\/agents/);
 });
 
-test('authored Cloudflare reset preserves app state, replaces beta Flue classes, and enables traces', async () => {
+test('authored Cloudflare reset preserves app state, replaces beta Flue classes, enables traces, and redacts query strings', async () => {
   const { rawConfig } = await experimental_readRawConfig({
     config: path.join(ROOT, 'wrangler.jsonc'),
   });
@@ -176,11 +176,12 @@ test('authored Cloudflare reset preserves app state, replaces beta Flue classes,
   assert.equal(destructive.includes('Sandbox'), false);
   assert.equal(destructive.includes('ContainerProxy'), false);
   assert.equal(config.observability?.traces?.enabled, true);
+  assert.equal(config.observability?.redact_query_string, true);
   assert.ok((config.compatibility_date ?? '') >= '2026-04-01');
 });
 
 test(
-  'generated Cloudflare artifact contains fresh Flue 2 bindings, no workflows, and enabled traces',
+  'generated Cloudflare artifact contains fresh Flue 2 bindings, no workflows, enabled traces, and redacted query strings',
   // A build left by a lane deploy or an earlier commit is not this source's.
   { skip: staleBuildReason(ROOT) ?? false },
   async () => {
@@ -188,7 +189,7 @@ test(
     const config = JSON.parse(await readFile(configPath, 'utf8')) as {
       main?: string;
       compatibility_date?: string;
-      observability?: { traces?: { enabled?: boolean } };
+      observability?: { redact_query_string?: boolean; traces?: { enabled?: boolean } };
       durable_objects?: { bindings?: Array<{ name: string; class_name: string }> };
       containers?: Array<{ class_name?: string }>;
       workflows?: unknown[];
@@ -214,6 +215,7 @@ test(
     );
     assert.deepEqual(config.workflows ?? [], []);
     assert.equal(config.observability?.traces?.enabled, true);
+    assert.equal(config.observability?.redact_query_string, true);
     assert.ok((config.compatibility_date ?? '') >= '2026-04-01');
 
     const reset = (config.migrations ?? []).find((migration) => migration.tag === 'v6');

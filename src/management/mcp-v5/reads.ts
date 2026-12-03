@@ -2,9 +2,10 @@ import type { z } from 'zod';
 
 import { AGENT_ID_PATTERN, CHICKPEA_AGENT_ID } from '../../config/agent-id.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
+import { addToolsNote } from '../tools-not-found.ts';
 import { mcpToolDeclaredRead } from '../../config/mcp-tool-policy.ts';
 import { resolveConnectorCatalogPreset } from '../../config/presets.ts';
-import { keySendingOf } from '../../connections/key-sending.ts';
+import { copyHostPaths, keySendingOf } from '../../connections/key-sending.ts';
 import type { PlatformEnv } from '../../config/state-backend.ts';
 import type { GithubConnection } from '../../config/github-app.ts';
 import type { CustomAgentConfig, McpConnectionConfig, RepositoryGrant } from '../../config/types.ts';
@@ -355,8 +356,9 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
       status: laneStatus('api', api.id, api.enabled),
       ...(api.presetId ? {} : {
         custom: {
-          hosts: [...api.allowedHosts],
-          pathPrefixes: [...api.pathPrefixes],
+          // Each host with its own prefixes; every host with every prefix would misstate where the key goes.
+          ...(api.hostPaths ? { hostPaths: copyHostPaths(api.hostPaths) }
+            : { hosts: [...api.allowedHosts], pathPrefixes: [...api.pathPrefixes] }),
           methods: [...api.allowedMethods],
           ...(api.guide ? { guide: api.guide } : {}),
           // A key in the query goes in no header, and key parts each name their own.
@@ -440,9 +442,12 @@ function toolMarks(
 }
 
 /** Where a custom MCP server's key goes, as its snapshot says; getAgent reads a header's stored prefix. */
-function mcpKeyHeader(mcp: AgentConnectionView['mcpServers'][number]): { headerName?: string; headerValuePrefix?: string; keyQueryParam?: string } {
-  // A key in the query goes in no header.
+function mcpKeyHeader(mcp: AgentConnectionView['mcpServers'][number]): {
+  headerName?: string; headerValuePrefix?: string; keyQueryParam?: string; keyFormat?: 'server_url';
+} {
+  // A key in the query, or a URL that holds the secret, goes in no header.
   if (mcp.keyQueryParam !== undefined) return { keyQueryParam: mcp.keyQueryParam };
+  if (mcp.keyFormat === 'server_url') return { keyFormat: 'server_url' };
   if (mcp.authMode === 'bearer') return { headerName: 'Authorization', headerValuePrefix: 'Bearer ' };
   const [header] = mcp.headerNames;
   return mcp.authMode === 'none' && header !== undefined ? { headerName: header, headerValuePrefix: '' } : {};
@@ -1016,6 +1021,10 @@ async function readSetupStatus(
   const signInNotice = lasts === undefined
     ? undefined
     : (await import('../../connections/connection-reason.ts')).signInLastsText(target.targetLabel, lasts);
+  // The tools a key link asked for that the key's first listing didn't reach: the coding agent adds them again.
+  const notFound = surface === 'next' && status === 'done' && connection?.kind === 'custom_mcp'
+    ? await deps.service.setupToolsNotFound(context, setupToken)
+    : [];
   return {
     status,
     what: target.targetLabel,
@@ -1033,6 +1042,9 @@ async function readSetupStatus(
       : {}),
     ...(connection ? { connection } : {}),
     ...(reason ? { reason } : {}),
+    ...(notFound.length > 0 && connection
+      ? { toolsNotFound: { tools: notFound, nextStep: addToolsNote(connection.name, notFound) } }
+      : {}),
   };
 }
 

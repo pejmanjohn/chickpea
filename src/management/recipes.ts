@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
-import { CONNECTION_GUIDE_MAX_LENGTH } from '../config/agent-write-rules.ts';
+import { CONNECTION_GUIDE_MAX_LENGTH, MAX_HOST_PATHS } from '../config/agent-write-rules.ts';
 import { GITHUB_OWNER_PATTERN } from '../config/github-app.ts';
 import { MODEL_EFFORTS } from '../config/model-effort.ts';
 import { PLATFORM_NOT_OFFERED_TEXT, type ModelReadiness } from '../config/model-readiness.ts';
@@ -13,6 +13,7 @@ import {
   hasDisallowedControlCharacter,
   isRecord,
 } from '../security/content-validation.ts';
+import { copyHostPaths } from '../connections/key-sending.ts';
 import { apiConnectionsAfterWrite, mcpConnectionsAfterWrite } from './agent-connections.ts';
 import { canonicalJson } from './contracts.ts';
 import { zSkillImportSource, zSkillName } from './schemas.ts';
@@ -24,6 +25,8 @@ import {
 } from './types.ts';
 
 const WORKSPACE_RECIPE_SCHEMA_VERSION = 2 as const;
+/** Version 3 adds an API's hostPaths. An export is version 3 only when it carries them, so older importers still take the rest. */
+const HOST_PATHS_RECIPE_SCHEMA_VERSION = 3 as const;
 
 const recipeText = (max: number) => z.string().min(1).max(max);
 const recipeOptionalText = (max: number) => z.string().max(max);
@@ -64,6 +67,10 @@ const recipeApiRequirementSchema = z.strictObject({
   oauthAppType: z.enum(['workspace-internal', 'external']).exactOptional(),
   presetId: recipeId.exactOptional(),
   guide: recipeOptionalText(CONNECTION_GUIDE_MAX_LENGTH).exactOptional(),
+  hostPaths: z.array(z.strictObject({
+    host: recipeText(253),
+    pathPrefixes: z.array(recipeText(2_000)).min(1).max(100),
+  })).min(1).max(MAX_HOST_PATHS).exactOptional(),
 });
 const recipeRepositoryRequirementSchema = z.union([
   z.strictObject({
@@ -82,7 +89,7 @@ const recipeRepositoryRequirementSchema = z.union([
 const workspaceRecipeSchema = z.strictObject({
   // Version 2 added description, editPolicy, modelEffort, skill provenance, and
   // all-repositories grants. A version 1 recipe is a valid version 2 recipe.
-  schemaVersion: z.literal([1, WORKSPACE_RECIPE_SCHEMA_VERSION]),
+  schemaVersion: z.literal([1, WORKSPACE_RECIPE_SCHEMA_VERSION, HOST_PATHS_RECIPE_SCHEMA_VERSION]),
   name: recipeText(240),
   agents: z.array(z.strictObject({
     symbol: recipeId.regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/),
@@ -98,7 +105,12 @@ const workspaceRecipeSchema = z.strictObject({
     apiRequirements: z.array(recipeApiRequirementSchema).max(50),
     repositoryRequirements: z.array(recipeRepositoryRequirementSchema).max(100),
   })).min(1).max(100),
-});
+}).refine((recipe) => recipe.schemaVersion === HOST_PATHS_RECIPE_SCHEMA_VERSION || !recipeHasHostPaths(recipe),
+  'hostPaths needs schemaVersion 3.');
+
+function recipeHasHostPaths(recipe: { agents: ReadonlyArray<{ apiRequirements: ReadonlyArray<{ hostPaths?: unknown }> }> }): boolean {
+  return recipe.agents.some(({ apiRequirements }) => apiRequirements.some(({ hostPaths }) => hostPaths !== undefined));
+}
 
 export type WorkspaceRecipe = z.infer<typeof workspaceRecipeSchema>;
 type WorkspaceRecipeAgent = WorkspaceRecipe['agents'][number];
@@ -152,10 +164,11 @@ export async function exportWorkspaceRecipe(
   if (input.agentIds?.some((id) => !selected.some((agent) => agent.id === id))) {
     throw new ManagementError('invalid_request', 'One or more recipe Agents were not found.');
   }
+  const agents = selected.map((agent, index) => exportAgent(agent, `agent_${index + 1}`));
   return parseWorkspaceRecipe({
-    schemaVersion: WORKSPACE_RECIPE_SCHEMA_VERSION,
+    schemaVersion: recipeHasHostPaths({ agents }) ? HOST_PATHS_RECIPE_SCHEMA_VERSION : WORKSPACE_RECIPE_SCHEMA_VERSION,
     name: selected.length === 1 ? selected[0]!.name : 'Chickpea workspace recipe',
-    agents: selected.map((agent, index) => exportAgent(agent, `agent_${index + 1}`)),
+    agents,
   } satisfies WorkspaceRecipe);
 }
 
@@ -475,6 +488,7 @@ function exportAgent(agent: CustomAgentConfig, symbol: string): WorkspaceRecipeA
       ...(connection.oauthAppType ? { oauthAppType: connection.oauthAppType } : {}),
       ...(connection.presetId ? { presetId: connection.presetId } : {}),
       ...(connection.guide ? { guide: connection.guide } : {}),
+      ...(connection.hostPaths ? { hostPaths: copyHostPaths(connection.hostPaths) } : {}),
     })),
     repositoryRequirements: agent.repositories.map((repository) => repository.allRepos
       ? { id: repository.id, owner: repository.accountLogin, allRepos: true as const, enabled: repository.enabled }

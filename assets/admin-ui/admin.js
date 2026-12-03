@@ -8359,7 +8359,7 @@
       (schedules.error ? 'role="alert" aria-live="assertive"' : 'role="status" aria-live="polite"') + '>' +
       esc(schedules.error || schedules.notice || "") +
       (schedules.error ? ' <button type="button" class="btn btn-soft btn-sm" data-action="agent-schedules-retry">Retry</button>' : "") + '</p>';
-    var privacyNote = '<p class="hint agent-schedule-privacy-note">Private DM schedules are not shown here. Manage them in the Chickpea DM where they were created.</p>';
+    var privacyNote = '<p class="hint agent-schedule-privacy-note">A schedule that posts to someone\'s DM shows here only for them.</p>';
     if (!schedules.schedules.length) {
       return live + '<div class="empty"><p class="field-label">No scheduled work</p><p class="hint">Ask this Agent in Slack to schedule a recurring or one-time task.</p></div>' + privacyNote;
     }
@@ -8383,7 +8383,8 @@
         ? '<button type="button" id="agent-schedule-delete-' + esc(entry.id) + '" class="btn btn-ghost btn-sm agent-schedule-delete" data-action="agent-schedule-delete-open" data-schedule-id="' + esc(entry.id) + '" aria-label="Delete ' + esc(name) + '"' + (schedules.busy ? " disabled" : "") + '>Delete</button>'
         : "";
       var meta = '<span class="agent-schedule-meta-item">' + esc(agentScheduleCadence(entry)) + '</span>' +
-        (channel ? '<span class="agent-schedule-separator" aria-hidden="true">&middot;</span><span class="agent-schedule-meta-item agent-schedule-channel">#' + esc(channel) + '</span>' : "") +
+        (entry.directMessage ? '<span class="agent-schedule-separator" aria-hidden="true">&middot;</span><span class="agent-schedule-meta-item agent-schedule-channel">Your DM</span>'
+          : channel ? '<span class="agent-schedule-separator" aria-hidden="true">&middot;</span><span class="agent-schedule-meta-item agent-schedule-channel">#' + esc(channel) + '</span>' : "") +
         '<span class="agent-schedule-separator" aria-hidden="true">&middot;</span><span class="agent-schedule-meta-item">' + esc(agentScheduleTime(entry)) + '</span>';
       return '<article class="agent-schedule-row"><div class="agent-schedule-copy"><div class="agent-schedule-heading">' +
         '<span class="agent-schedule-name">' + esc(name) + '</span><span class="agent-schedule-status agent-schedule-status-' + scheduleStatus.css + '">' + esc(scheduleStatus.label) + '</span></div>' +
@@ -9967,13 +9968,20 @@
   }
 
   // Search can name a chosen file by another link than the one it is listed by here.
+  // Once a saved file is removed, that file may be the one search still calls chosen.
   function googleFileAdded(picker, result) {
     return picker.files.some(function (file) { return file.link === result.link; }) ||
-      (!!result.chosen && !picker.saved[result.link]);
+      (!!result.chosen && !picker.saved[result.link] && !googleFileRemovals(picker).length);
   }
 
   function googleFileAdds(picker) {
     return picker.files.filter(function (file) { return !picker.saved[file.link]; });
+  }
+
+  function googleFileRemovals(picker) {
+    return Object.keys(picker.saved).filter(function (link) {
+      return !picker.files.some(function (file) { return file.link === link; });
+    });
   }
 
   function googleFileAddBlocked(picker) {
@@ -9986,7 +9994,16 @@
     var result = picker.results.find(function (candidate) { return candidate.link === link; });
     if (!result || googleFileAdded(picker, result)) return;
     picker.files.push({ link: result.link, name: result.name, kind: result.kind, byAgent: false });
+    if (!googleFileMatches(picker).length) {
+      picker.query = "";
+      picker.results = [];
+    }
     render();
+  }
+
+  // A chosen file shows once, in the chosen list, so search offers only files not chosen yet.
+  function googleFileMatches(picker) {
+    return picker.results.filter(function (result) { return !googleFileAdded(picker, result); });
   }
 
   function removeGoogleFile(link) {
@@ -9999,12 +10016,10 @@
   function saveGoogleFilePicker() {
     var picker = state.googleFilePicker;
     if (!picker || picker.busy || picker.loading || picker.loadFailed) return;
-    var staged = {};
-    picker.files.forEach(function (file) { staged[file.link] = true; });
     var choice = picker.mode === "all" ? { mode: "all" } : {
       mode: "only",
       add: googleFileAdds(picker).map(function (file) { return file.link; }),
-      remove: Object.keys(picker.saved).filter(function (link) { return !staged[link]; })
+      remove: googleFileRemovals(picker)
     };
     var entry = attachedConnectionEntry(picker.accountId);
     var connector = entry ? connectionAccountDisplayName(entry.account) : "Google";
@@ -10046,22 +10061,24 @@
   function googleFileRowHtml(picker, file, action) {
     var name = esc(file.name || "Untitled");
     var opens = action === "remove" && /^https:\/\/(?:docs|drive)\.google\.com\//.test(file.link);
-    var added = action === "add" && googleFileAdded(picker, file);
     return '<div class="google-file-row"><span class="google-file-copy">' +
       (opens ? '<a class="google-file-name" href="' + esc(file.link) + '" target="_blank" rel="noopener noreferrer">' + name + '</a>' : '<span class="google-file-name">' + name + '</span>') +
       (file.byAgent ? '<span class="google-file-tag">Created by this Agent</span>' : '') +
       (file.unavailable ? '<span class="google-file-note">' + esc("This Google account can't open it anymore") + '</span>' : '') + '</span>' +
       '<span class="notion-page-kind">' + esc(GOOGLE_FILE_KINDS[file.kind] || "File") + '</span>' +
       (action === "add"
-        ? '<button type="button" class="btn btn-soft btn-sm" data-action="connection-account-files-add" data-file-link="' + esc(file.link) + '"' + (added || googleFileAddBlocked(picker) ? " disabled" : "") + '>' + (added ? "Added" : "Add") + '</button>'
+        ? '<button type="button" class="btn btn-soft btn-sm" data-action="connection-account-files-add" data-file-link="' + esc(file.link) + '"' + (googleFileAddBlocked(picker) ? " disabled" : "") + '>Add</button>'
         : '<button type="button" class="btn btn-ghost btn-sm" data-action="connection-account-files-remove" data-file-link="' + esc(file.link) + '"' + (picker.busy ? " disabled" : "") + '>Remove</button>') + '</div>';
   }
 
   function googleFileFinderHtml(picker) {
+    var matches = googleFileMatches(picker);
     var status = picker.searching ? '<p class="hint">Searching&hellip;</p>'
       : picker.searchError ? '<p class="field-error" role="alert">' + esc(picker.searchError) + '</p>'
       : picker.linkRefused === "unavailable" ? '<p class="hint">' + esc("This Google account can't open that file.") + '</p>'
       : picker.linkRefused === "not_a_file" ? '<p class="hint">' + esc("That link isn't a " + picker.noun + ".") + '</p>'
+      : picker.results.length && !matches.length
+        ? '<p class="hint">' + (picker.results.length === 1 ? "That file is already chosen." : "Every file that matches is already chosen.") + '</p>'
       : picker.query.trim() && !picker.results.length
         ? '<p class="hint">' + esc(picker.canSearch ? "No files match." : "Paste a link to a " + picker.noun + ".") + '</p>'
         : "";
@@ -10070,7 +10087,7 @@
     return '<div class="google-file-finder"><input class="input" id="google-files-search-input" type="text" autocomplete="off" placeholder="' +
       esc(picker.canSearch ? "Search files or paste a link" : "Paste a link to a " + picker.noun) + '" value="' + esc(picker.query) +
       '" data-action="connection-account-files-search" aria-label="Find a file"' + (picker.busy ? " disabled" : "") + '>' + batchFull + status +
-      (picker.results.length ? '<div class="google-file-list">' + picker.results.map(function (result) {
+      (matches.length ? '<div class="google-file-list">' + matches.map(function (result) {
         return googleFileRowHtml(picker, result, "add");
       }).join("") + '</div>' : '') + '</div>';
   }
@@ -10806,8 +10823,10 @@
     var unlistedTools = metaAds || bugsnag || entry.account.policy.toolAccessMode === 'review' ? [] : entry.account.policy.allowedTools.filter(function (name) {
       return (!ceiling.length || ceiling.indexOf(name) >= 0) && !offeredTools.some(function (tool) { return tool.name === name; });
     }).map(function (name) { return { name: name, notListed: listingComplete }; });
+    // A server with more tools than the picker shows says how many it has, or at least has.
+    var listedCount = !metaAds && !bugsnag && !ceiling.length && !listingComplete ? { shown: offeredTools.length, total: toolsListed.total, more: !!toolsListed.more } : null;
     state.customMcpToolEditor = { accountId: accountId, revision: entry.account.revision, metaAds: metaAds, bugsnag: bugsnag, accountIds: accountIds.join(', '),
-      tools: offeredTools.concat(unlistedTools),
+      tools: offeredTools.concat(unlistedTools), listedCount: listedCount,
       selectedTools: entry.account.policy.allowedTools.slice(), busy: false, error: '' };
     if (metaAds) {
       // A grant can name a tool the picker hides; Save must not send it back.
@@ -10851,9 +10870,14 @@
     var editor = state.customMcpToolEditor;
     if (!editor || editor.accountId !== entry.account.id) return '';
     return '<div class="skill-form"><h3>Choose access</h3>' + customMcpToolRefreshHtml(entry, editor) +
-      (editor.notice ? '<div class="callout" role="status"><span>' + esc(editor.notice) + '</span></div>' : '') + (editor.metaAds ? '<div class="field"><label class="field-label" for="meta-ads-account-ids">Ad account IDs</label><input id="meta-ads-account-ids" class="input mono" data-action="meta-ads-account-ids" value="' + esc(editor.accountIds) + '"><p class="hint">Copy the ad account IDs from Ads Manager, separated by commas. Tools are restricted to these accounts.</p></div>' : '') + (editor.bugsnag ? '<p class="hint">Investigation tools are suggested first; editing tools are optional. Selected tools can access every project available to your BugSnag account. Error severity changes are not supported.</p>' : '') + customMcpToolChoices(editor) +
+      (editor.notice ? '<div class="callout" role="status"><span>' + esc(editor.notice) + '</span></div>' : '') + (editor.metaAds ? '<div class="field"><label class="field-label" for="meta-ads-account-ids">Ad account IDs</label><input id="meta-ads-account-ids" class="input mono" data-action="meta-ads-account-ids" value="' + esc(editor.accountIds) + '"><p class="hint">Copy the ad account IDs from Ads Manager, separated by commas. Tools are restricted to these accounts.</p></div>' : '') + (editor.bugsnag ? '<p class="hint">Investigation tools are suggested first; editing tools are optional. Selected tools can access every project available to your BugSnag account. Error severity changes are not supported.</p>' : '') + customMcpListedCountHtml(editor.listedCount) + customMcpToolChoices(editor) +
       (editor.error ? '<div class="err" role="alert">' + esc(editor.error) + '</div>' : '') +
       '<div class="skill-form-actions"><button class="btn btn-ghost btn-sm" data-action="custom-mcp-tools-cancel"' + (editor.busy ? ' disabled' : '') + '>Cancel</button><button class="btn btn-primary btn-sm" data-action="custom-mcp-tools-save"' + (editor.busy ? ' disabled' : '') + '>Save tool access</button></div></div>';
+  }
+
+  function customMcpListedCountHtml(count) {
+    if (!count) return '';
+    return '<p class="hint">Showing ' + count.shown + ' of ' + (count.more ? 'at least ' : '') + count.total + ' tools.</p>';
   }
 
   function refreshCustomMcpTools() {

@@ -37,6 +37,8 @@ function driftServer() {
     tools: V2, fails: undefined as string | undefined, listings: [] as Array<readonly string[]>,
     /** The grant each open-server listing before an edit saves was asked to keep. */
     openListings: [] as Array<readonly string[] | undefined>,
+    /** The tools each open-server listing was asked to read on for. */
+    openFinds: [] as Array<readonly string[] | undefined>,
     /** Runs while Chickpea lists the server, before the listing answers. */
     whileListing: undefined as (() => Promise<void>) | undefined,
   };
@@ -58,6 +60,7 @@ async function harness(t: TestContext, suffix: string, policy: Partial<Connectio
     testConnection: async () => ({ kind: 'ok', tools: drift.server.tools.map((name) => ({ name })) }),
     discoverMcpServer: async (server) => {
       drift.server.openListings.push(server.grantedTools);
+      drift.server.openFinds.push(server.findTools);
       return { ok: true, tools: drift.server.tools.map((name) => ({ name })), total: drift.server.tools.length };
     },
   });
@@ -338,6 +341,7 @@ test('an open server listed for an edit to its URL is asked to keep the tools th
   drift.tools = V1;
   structured(await update({ url: 'https://mcp.drift.example/v2' }));
   assert.deepEqual(drift.openListings, [V1]);
+  assert.deepEqual(drift.openFinds, [V1], 'and to read on until it finds them (U11-2)');
   assert.deepEqual(drift.listings, [], 'a destination change lists through the open-server check, not the saved-key listing');
   const after = await stored();
   assert.deepEqual(after.policy.kind === 'mcp' && after.policy.allowedTools, V1);

@@ -31,9 +31,12 @@ import {
   carriedKeyFields,
   copyHostPaths,
   copyKeySending,
+  hostPathsFitLegacyFields,
+  hostPathsLegacyFields,
   isHeaderPart,
   keyPartsOf,
   keyQueryParamOf,
+  keySendingOf,
   movesOneKeyBetweenFamilies,
   queryKeySending,
 } from '../connections/key-sending.ts';
@@ -111,7 +114,7 @@ const API_OBSERVED_FIELDS = [
  * legacy fields still say what it stands for (connections/key-sending.ts).
  */
 export type ManagementMcpConnection = Pick<McpConnectionConfig, typeof MCP_CLIENT_FIELDS[number]> &
-  Partial<Pick<McpConnectionConfig, 'credentialValuePrefix' | 'keySending'>> & KeyQueryParamField;
+  Partial<Pick<McpConnectionConfig, 'credentialValuePrefix' | 'keySending'>> & KeyQueryParamField & ServerUrlKeyField;
 /** An API connection as a management write gives it; `keySending`, `hostPaths`, `oauthServer` and `oauthGrant` as for MCP. */
 export type ManagementApiConnection = Pick<ApiConnectionConfig, typeof API_CLIENT_FIELDS[number]> &
   Partial<Pick<ApiConnectionConfig, 'keySending' | 'hostPaths' | 'oauthServer' | 'oauthGrant'>> & KeyQueryParamField &
@@ -119,6 +122,8 @@ export type ManagementApiConnection = Pick<ApiConnectionConfig, typeof API_CLIEN
 
 /** Shown by snapshots; a write stores it as keySending. */
 type KeyQueryParamField = { keyQueryParam?: string };
+/** An MCP server whose URL is its secret, which the person pastes on the setup page: shown by snapshots, stored as keySending. */
+type ServerUrlKeyField = { keyFormat?: 'server_url' };
 
 /** A key part as snapshots show it and a write gives it; stored as keySending parts. A write's `keyParts: []` is one key again. */
 export type ManagementKeyPart = { label: string; header?: string; prefix?: string; queryParam?: string };
@@ -155,13 +160,17 @@ export function managementApiConnection(connection: ManagementApiConnection): Ma
   return withTrimmedGuide(pickDefined(connection, API_CLIENT_FIELDS));
 }
 
-/** As a snapshot shows it, with its key's query parameter. */
+/** As a snapshot shows it, with its key's query parameter, or that its URL holds the secret. */
 export function snapshotMcpConnection(connection: McpConnectionConfig): ManagementMcpConnection {
   const keyQueryParam = keyQueryParamOf(connection);
-  return { ...managementMcpConnection(connection), ...(keyQueryParam === undefined ? {} : { keyQueryParam }) };
+  return {
+    ...managementMcpConnection(connection),
+    ...(keyQueryParam === undefined ? {} : { keyQueryParam }),
+    ...(keySendingOf(connection).kind === 'server_url' ? { keyFormat: 'server_url' as const } : {}),
+  };
 }
 
-/** As a snapshot shows it, with its key's query parameter or its key parts. */
+/** As a snapshot shows it, with its key's query parameter or its key parts, and each host's own path prefixes. */
 export function snapshotApiConnection(connection: ApiConnectionConfig): ManagementApiConnection {
   const keyQueryParam = keyQueryParamOf(connection);
   const keyParts = keyPartsOf(connection)?.map(managementKeyPart);
@@ -169,6 +178,7 @@ export function snapshotApiConnection(connection: ApiConnectionConfig): Manageme
     ...managementApiConnection(connection),
     ...(keyQueryParam === undefined ? {} : { keyQueryParam }),
     ...(keyParts ? { keyParts } : {}),
+    ...(connection.hostPaths ? { hostPaths: copyHostPaths(connection.hostPaths) } : {}),
     // A custom sign-in's server and grant, which get_agent names; a write that resends them keeps them.
     ...(isCustomSignIn(connection) && connection.oauthServer ? { oauthServer: copyOAuthServer(connection.oauthServer) } : {}),
     ...(isCustomSignIn(connection) && connection.oauthGrant ? { oauthGrant: connection.oauthGrant } : {}),
@@ -197,8 +207,15 @@ function namedApiKeySending({ keyQueryParam, keyParts, ...rest }: ManagementApiC
   return { ...rest, headerName: 'Authorization', keySending: queryKeySending(keyQueryParam) };
 }
 
-/** namedApiKeySending for an MCP server. */
-function namedMcpKeySending({ keyQueryParam, ...rest }: ManagementMcpConnection): ManagementMcpConnection {
+/** namedApiKeySending for an MCP server, and keyFormat server_url as the keySending it stands for. */
+function namedMcpKeySending({ keyQueryParam, keyFormat, ...rest }: ManagementMcpConnection): ManagementMcpConnection {
+  if (keyFormat === 'server_url') {
+    if (keyQueryParam !== undefined || rest.authMode !== 'bearer' || rest.headerNames.length > 0 || rest.credentialValuePrefix ||
+        (rest.keySending && rest.keySending.kind !== 'server_url')) {
+      throw new AgentWriteRuleError(`Connection ${rest.id}'s URL is its secret, which the person pastes on the setup page, so its authMode is bearer with no headerNames or keyQueryParam.`);
+    }
+    return { ...rest, keySending: { kind: 'server_url' } };
+  }
   if (keyQueryParam === undefined) return rest;
   if (rest.authMode !== 'bearer' || rest.headerNames.length > 0 || rest.credentialValuePrefix || rest.keySending) {
     throw queryKeyRefusal(rest.id, keyQueryParam, 'authMode is bearer with no headerNames');
@@ -299,13 +316,26 @@ export function apiConnectionsAfterWrite(
     const carryFrom = given.keyParts?.length === 0 && previous
       ? { ...(previous.hostPaths ? { hostPaths: previous.hostPaths } : {}) }
       : previous;
-    const policy = { ...picked, ...carriedKeyFields(picked, input, carryFrom), ...carriedSignInFields(picked, input, previous) };
+    const policy = inHostPathsOrder({ ...picked, ...carriedKeyFields(picked, input, carryFrom), ...carriedSignInFields(picked, input, previous) });
     const kept = apiConnectionStateKept(previous, policy) ??
       (previous && fence === 'destination' && sameApiCredentialDestination(previous, policy)
         ? pickDefined(previous, API_OBSERVED_FIELDS)
         : undefined);
     return { ...(kept ?? API_CONNECTION_AWAITING_CREDENTIAL), ...policy };
   });
+}
+
+/**
+ * The connection with its hosts and prefixes in its hostPaths' order, so the
+ * first host is the one every check reads (connections/connection-check.ts).
+ * Only when they already say what hostPaths stands for: a write that
+ * contradicts it is left for the write rules to refuse.
+ */
+function inHostPathsOrder<Connection extends ManagementApiConnection>(connection: Connection): Connection {
+  const { hostPaths } = connection;
+  return hostPaths && hostPathsFitLegacyFields(connection, hostPaths)
+    ? { ...connection, ...hostPathsLegacyFields(hostPaths) }
+    : connection;
 }
 
 /** A new API connection, or one whose credential policy changed, waits for its credential. */
@@ -626,8 +656,9 @@ export function setupConnectionTarget(
     : undefined;
 }
 
-/** The one setup form field an MCP connection's credential goes in. */
+/** The one setup form field an MCP connection's credential goes in: for a server whose URL is its secret, that URL. */
 export function mcpCredentialField(policy: ConnectionAccountMcpPolicy): string {
+  if (keySendingOf(policy).kind === 'server_url') return 'server_url';
   return policy.credentialHeaderName ? `header:${policy.credentialHeaderName}` : 'bearerToken';
 }
 

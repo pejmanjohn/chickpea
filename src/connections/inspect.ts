@@ -31,8 +31,8 @@ import {
 import { MAX_MCP_TOOLS } from '../config/mcp-limits.ts';
 import { discoverOriginAuthorizationServer } from '../config/oauth-registered-client.ts';
 import { mcpClientSdk, mcpOAuthSdk } from '../config/mcp-sdk.ts';
-import { createMcpGuardedFetch, validateMcpUrl, type McpGuardedFetchOptions } from '../config/mcp-url.ts';
-import { hasCredentialLikeContent } from '../security/content-validation.ts';
+import { createMcpGuardedFetch, validateMcpUrl, withoutStandaloneMcpStream, type McpGuardedFetchOptions } from '../config/mcp-url.ts';
+import { credentialLikeUrl } from './credential-url.ts';
 import { BASIC_PREFIX } from './key-sending.ts';
 import type { OpenApiDigest } from './openapi-digest.ts';
 import {
@@ -179,9 +179,6 @@ const MAX_TITLE = 160;
 const MAX_ISSUER = 300;
 const MAX_SCOPES = 20;
 const SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]{1,64}$/;
-/** Query parameter names that carry a credential, such as api_key, apiKey, token or sig. */
-const KEY_LIKE_PARAMETER =
-  /(?:^|[^a-z])(?:api[-_]?key|key|token|access[-_]?token|secret|password|passwd|pwd|auth|authorization|sig|signature|credentials?|code)s?(?:$|[^a-z])/i;
 
 export const INSPECT_URL_REFUSAL =
   'That address looks like it carries a key or token, so Chickpea didn\'t contact it. Ask the person for the address without the secret part; a key goes through Chickpea\'s setup page, never in a URL.';
@@ -195,36 +192,6 @@ export function admitInspectionUrl(raw: string): InspectionAdmission {
   const validated = validateMcpUrl(raw.trim());
   if (!validated.ok) return { ok: false, refusal: `Chickpea didn't contact that address: ${validated.reason}` };
   return credentialLikeUrl(validated.url) ? { ok: false, refusal: INSPECT_URL_REFUSAL } : { ok: true, url: validated.url };
-}
-
-export function credentialLikeUrl(raw: string): boolean {
-  if (hasCredentialLikeContent(raw)) return true;
-  const url = new URL(raw);
-  for (const [name, value] of url.searchParams) {
-    // authToken reads as auth_Token, so a camelCase name meets the same rule.
-    if (KEY_LIKE_PARAMETER.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2'))) return true;
-    if (opaqueSegment(value)) return true;
-  }
-  return url.pathname.split('/').some((segment) => opaqueSegment(segment));
-}
-
-/**
- * Long enough and random enough to be a token: one long run; a number or hex
- * string of 16 or more, as random bytes print, which no word, date or version
- * reaches; or a mixed letter-and-digit run in a long segment. An ID people
- * read mixes in letters past f, so a 17-character one such as appAbC123dEf456Gh
- * passes, while a UUID, which vendors' MCP URLs carry as their access, doesn't.
- */
-function opaqueSegment(raw: string): boolean {
-  let segment: string;
-  try {
-    segment = decodeURIComponent(raw);
-  } catch {
-    segment = raw;
-  }
-  const runs = segment.split(/[^A-Za-z0-9]+/);
-  if (runs.some((run) => run.length >= 32 || (run.length >= 16 && /\d/.test(run) && /^[0-9A-Fa-f]+$/.test(run)))) return true;
-  return segment.length >= 20 && runs.some((run) => run.length >= 8 && /\d/.test(run) && /[A-Za-z]/.test(run));
 }
 
 /** Inspect a URL `admitInspectionUrl` admitted. Never throws for what the server does. */
@@ -323,7 +290,7 @@ class Probe {
     const controller = new AbortController();
     const guarded = this.fetch(controller.signal, true);
     // The SDK's errors keep the status but drop the headers that say why. Only
-    // requests count: the stream the SDK opens with a GET may refuse first.
+    // requests count.
     const seen: { failed: McpHttpAnswer | undefined } = { failed: undefined };
     const fetch: typeof globalThis.fetch = async (request, init) => {
       const response = await guarded(request, init);
@@ -335,7 +302,7 @@ class Probe {
       }
       return byteLimited(response, MAX_MCP_ANSWER_BYTES);
     };
-    const transport = new sdk.StreamableHTTPClientTransport(new URL(this.url), { fetch });
+    const transport = new sdk.StreamableHTTPClientTransport(new URL(this.url), { fetch: withoutStandaloneMcpStream(fetch) });
     const client = new sdk.Client({ name: 'chickpea', version: '1' }, {
       jsonSchemaValidator: new sdk.CfWorkerJsonSchemaValidator(),
     });

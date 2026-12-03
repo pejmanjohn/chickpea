@@ -368,7 +368,7 @@ test('a turn whose token endpoint refuses the app turns the connection off, forg
   await f.settings.deleteSetting((await keys())[2]!);
   const { turnCustomSignInToken } = await import('../src/connections/connection-token.ts');
   const token = turnCustomSignInToken({
-    agentId: AGENT, connection: { id: ready.id, headerName: 'Authorization', headerValuePrefix: 'Bearer ' },
+    agentId: AGENT, connection: { id: ready.id, headerName: 'Authorization', headerValuePrefix: 'Bearer ', oauthGrant: 'client_credentials' },
     config: f.config, settings: f.settings, workspaceId, actorMembershipId: f.owner.membership.id,
     mounted: async () => true, fetchFn: tokens.fetchFn,
   });
@@ -441,11 +441,13 @@ test('a turn\'s token is never given once the connection is no longer the one th
   const { turnCustomSignInToken } = await import('../src/connections/connection-token.ts');
   const before = tokens.sent.length;
   const token = turnCustomSignInToken({
-    agentId: AGENT, connection: { id: ready.id, headerName: 'Authorization' },
+    agentId: AGENT, connection: { id: ready.id, headerName: 'Authorization', oauthGrant: 'client_credentials' },
     config: f.config, settings: f.settings, workspaceId, actorMembershipId: f.owner.membership.id,
     mounted: async () => false, fetchFn: tokens.fetchFn,
   });
   assert.equal(token.prefix, 'Bearer ', 'a connection that names no prefix sends "Bearer ", as its checks do');
-  await assert.rejects(token.current(), (error: Error & { failure?: string }) => error.failure === 'not_usable');
+  // No person signs in to client credentials: what it lacks is the app.
+  await assert.rejects(token.current(), (error: Error & { failure?: string; signsIn?: boolean }) =>
+    error.failure === 'not_usable' && error.signsIn === false);
   assert.deepEqual([token.sent, tokens.sent.length], [[], before]);
 });

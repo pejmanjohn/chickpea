@@ -1,6 +1,6 @@
 {
   "name": "chickpea",
-  "version": "0.1.45",
+  "version": "0.1.46",
   "private": true,
   "description": "Self-hosted, model-agnostic AI agent for Slack.",
   "license": "Apache-2.0",
@@ -89,6 +89,10 @@
     "#chickpea-assets": {
       "workerd": "./src/assets/read.cloudflare.ts",
       "default": "./src/assets/read.node.ts"
+    },
+    "#secret-egress-binding": {
+      "workerd": "./src/secret-egress/binding.cloudflare.ts",
+      "default": "./src/secret-egress/binding.node.ts"
     }
   },
   "engines": {

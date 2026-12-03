@@ -84,6 +84,7 @@ import {
 } from '../config/mcp-oauth-clients.ts';
 import {
   allowedToolsAfterMcpDiscovery,
+  toolsPastFirstListing,
   isMcpToolReviewRequired,
 } from '../config/mcp-access.ts';
 import { keptToolPolicies } from '../config/mcp-tool-policy.ts';
@@ -144,6 +145,7 @@ import {
 import type { IdentityStore } from '../identity/types.ts';
 import { markConnectionAccountReady } from './connection-credential.ts';
 import { checkMcpListing, withListing } from './mcp-listing.ts';
+import { askAgainOnPage } from './tools-not-found.ts';
 import type { TypedKeyCheck, TypedKeySave } from './typed-key.ts';
 import type { UsageStore } from '../usage/types.ts';
 import { MANAGED_CONNECTOR_CATALOG, type ManagedConnectorCatalog } from '../connections/catalog/index.ts';
@@ -2851,7 +2853,7 @@ export async function completeFormAction(
       throw new Error('target_changed');
     }
     const policy = account.policy;
-    const credential = setupCredential(policy, fields, mcpCredentialField(policy));
+    const credential = await setupServerUrl(policy, setupCredential(policy, fields, mcpCredentialField(policy)));
     const validated = validateMcpUrl(policy.url);
     if (!validated.ok) throw new SetupCheckFailedError(mcpFailureReason(new McpBlockedUrlError(validated.reason)));
     const [server] = projectEffectiveMcpConnections([{
@@ -3065,6 +3067,7 @@ async function setupWakeFor(
       connector: result.connector ?? setup.target.targetLabel,
       completion,
       connectorTools: setup.action !== 'api_credential' && setup.action !== 'api_oauth',
+      toolsNotFound: await setupToolsNotFound(setup, dependencies),
     }),
   };
 }
@@ -3652,6 +3655,8 @@ async function renderSetupSummary(
       ? basicSetupFields(input.destination.basic)
       : input.destination?.kind === 'api' && input.destination.parts
         ? keyPartSetupFields(input.destination.parts, input.destination.layout ?? '')
+      : input.destination?.kind === 'mcp' && input.destination.serverUrl
+        ? serverUrlSetupField(input.destination.origin)
       // A key that goes in the query is a key, whatever header its legacy fields name.
       : (setup.target.formFields ?? []).map((field) => setupField(field, input.destination?.queryParam === undefined ? undefined : 'Key')).join('');
   const heading = replacesKey(setup)
@@ -4503,10 +4508,21 @@ function checkScopeOf(policy: ConnectionAccountApiPolicy): ApiConnectionScope {
   };
 }
 
+/**
+ * The tools a finished MCP key setup asked for that its key's first listing
+ * didn't reach, so the grant dropped them (toolsPastFirstListing). None for a
+ * sign-in: its link's scopes are OAuth scopes, not tools.
+ */
+async function setupToolsNotFound(setup: ManagementSetupRecord, dependencies: SetupDependencies): Promise<string[]> {
+  if (setup.action !== 'mcp_credentials') return [];
+  const entry = await setupConnectionEntry(setup, dependencies);
+  return entry?.account.policy.kind === 'mcp' ? toolsPastFirstListing(setup.scopes, entry.account.policy) : [];
+}
+
 async function terminalPage(
   c: Context,
   setup: ManagementSetupRecord,
-  dependencies: Pick<SetupDependencies, 'management' | 'settings'>,
+  dependencies: SetupDependencies,
 ): Promise<Response> {
   const { management } = dependencies;
   if (setup.action === 'managed_connection') {
@@ -4524,12 +4540,16 @@ async function terminalPage(
     const lastsNotice = lasts === undefined
       ? ''
       : `<p class="warning">${escapeHtml(signInLastsText(setup.target.targetLabel, lasts))}</p>`;
+    const notFound = await setupToolsNotFound(setup, dependencies);
+    const notFoundNotice = notFound.length > 0
+      ? `<p class="warning">${escapeHtml(askAgainOnPage(setup.target.targetLabel, notFound))}</p>`
+      : '';
     return c.html(renderSetupPanelPage({
       title: 'Setup complete',
       surface: 'setup-complete',
       content: setup.action === 'api_credential' || setup.action === 'mcp_credentials'
-        ? `<h1>Key saved</h1><p>${unchecked ? 'This connection allows no reads, so Chickpea couldn&#39;t check the key. ' : ''}${next} You can close this window.</p>`
-        : `<h1>Connected</h1><p>${agent ? `${escapeHtml(agent)} is continuing in Slack.` : 'This setup is complete.'} You can close this window.</p>${lastsNotice}`,
+        ? `<h1>Key saved</h1><p>${unchecked ? 'This connection allows no reads, so Chickpea couldn&#39;t check the key. ' : ''}${next} You can close this window.</p>${notFoundNotice}`
+        : `<h1>Connected</h1><p>${agent ? `${escapeHtml(agent)} is continuing in Slack.` : 'This setup is complete.'} You can close this window.</p>${lastsNotice}${notFoundNotice}`,
     }));
   }
   return unavailablePage(c);
@@ -4818,7 +4838,14 @@ type SetupDestination =
     /** The parts' layout (keyPartsLayout), which the form posts back so a submit after they change is refused. */
     layout?: string;
   }
-  | { kind: 'mcp'; origin: string; basic?: readonly KeyField[]; queryParam?: string };
+  | {
+    kind: 'mcp';
+    origin: string;
+    basic?: readonly KeyField[];
+    queryParam?: string;
+    /** The server's URL is its secret: the page takes that URL in place of a key. */
+    serverUrl?: true;
+  };
 
 /** One of the values a connection that sends key parts asks for, and where it goes. */
 interface KeyPartField extends KeyField {
@@ -4841,7 +4868,31 @@ async function setupDestination(
   if (policy?.kind !== 'mcp') return undefined;
   // The key goes only to the server's own origin: discovery and every call refuse a cross-origin redirect.
   const validated = validateMcpUrl(policy.url);
-  return validated.ok ? { kind: 'mcp', origin: new URL(validated.url).origin, ...basicFields(policy), ...queryParamField(policy) } : undefined;
+  return validated.ok
+    ? {
+        kind: 'mcp', origin: new URL(validated.url).origin, ...basicFields(policy), ...queryParamField(policy),
+        ...(keySendingOf(policy).kind === 'server_url' ? { serverUrl: true as const } : {}),
+      }
+    : undefined;
+}
+
+/** The input for a server URL that holds the secret, and where Chickpea sends it. */
+function serverUrlSetupField(origin: string): string {
+  return `<label>Server URL<input type="password" name="server_url" required autocomplete="off"></label><p>${escapeHtml(`Paste the whole server URL the service gave you, including its secret part. Chickpea keeps it with your keys and sends requests only to ${origin}.`)}</p>`;
+}
+
+/**
+ * A server URL that holds the secret, as the page took it: in the one form it
+ * is stored and sent in, and only on the connection's own server. Any other
+ * key as typed.
+ */
+async function setupServerUrl(policy: ConnectionAccount['policy'] & { kind: 'mcp' }, typed: TypedKey): Promise<TypedKey> {
+  if (keySendingOf(policy).kind !== 'server_url') return typed;
+  if (typeof typed !== 'string') throw new Error('invalid_form');
+  const { admitServerUrl } = await import('../connections/server-url.ts');
+  const admitted = admitServerUrl(typed, policy.url);
+  if (!admitted.ok) throw new SetupFieldsError(admitted.message);
+  return admitted.url;
 }
 
 /** The query parameter the key goes in, which the page names so the person knows how it is sent. */
@@ -4895,7 +4946,7 @@ function basicSetupFields(fields: readonly KeyField[]): string {
 
 function destinationRows(destination: SetupDestination): string {
   if (destination.kind === 'mcp') {
-    return `<div><dt>Key sent only to</dt><dd>${escapeHtml(destination.origin)}</dd></div>${queryParamRow(destination)}`;
+    return `<div><dt>${destination.serverUrl ? 'Server URL used only at' : 'Key sent only to'}</dt><dd>${escapeHtml(destination.origin)}</dd></div>${queryParamRow(destination)}`;
   }
   const { connection } = destination;
   const methods = connection.allowedMethods.map((method) => method.toUpperCase());

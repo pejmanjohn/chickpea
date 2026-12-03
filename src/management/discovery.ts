@@ -73,7 +73,14 @@ export interface TestManagedConnectionInput {
   connectionCheck?: ConnectionCheckOptions;
   /** MCP: the tools the listing keeps wherever they appear; absent, the ones the connection grants. */
   grantedTools?: readonly string[];
+  /** MCP: tools a grant names, which the listing pages on to find (mcp-test.ts). A check names none. */
+  findTools?: readonly string[];
+  /** MCP: words matched against the listed tools here, never sent (mcp-test.ts). */
+  toolSearch?: string;
 }
+
+/** A test's outcome; an MCP server that listed its tools also says how many, and for a search, what matched. */
+export type TestedConnection = ConnectionCheckOutcome & Partial<Omit<McpDiscoveryResult, 'tools'>>;
 
 export type McpConnectionTestResult =
   | ({ ok: true } & McpDiscoveryResult)
@@ -86,6 +93,8 @@ export interface OpenMcpServer {
   transport: 'streamable-http' | 'sse';
   /** The tools the connection grants, which its listing keeps wherever they appear. */
   grantedTools?: readonly string[];
+  /** Tools the write names, which the listing pages on to find. */
+  findTools?: readonly string[];
 }
 
 const NOT_FOUND = 'The connection was not found.';
@@ -96,10 +105,10 @@ const NOT_FOUND = 'The connection was not found.';
  * never another member's.
  */
 export async function testManagedConnection(
-  input: TestManagedConnectionInput,
-): Promise<ConnectionCheckOutcome> {
+  input: Omit<TestManagedConnectionInput, 'findTools'>,
+): Promise<TestedConnection> {
   const checked = await checkManagedConnection(input);
-  return 'listing' in checked ? { kind: 'ok', tools: checked.listing.tools } : checked;
+  return 'listing' in checked ? { kind: 'ok', ...checked.listing } : checked;
 }
 
 /** A listing of one MCP connection's tools with its saved key or sign-in, or why there is none. */
@@ -238,6 +247,8 @@ async function checkManagedConnection(
   const checked = await checkMcpListing({
     id: server.id, url: server.url, transport: server.transport, ...request, authorizeRequest,
     grantedTools: input.grantedTools ?? server.allowedTools,
+    ...(input.findTools ? { findTools: input.findTools } : {}),
+    ...(input.toolSearch === undefined ? {} : { toolSearch: input.toolSearch }),
   }, { discoverMcp: (target) => discoverMcpTools(target, undefined, input.createGuardedFetch) });
   if (checked.kind === 'ok') return { kind: 'ok', listing: checked.listing };
   if (server.authMode !== 'oauth' || checked.reason.code !== 'not_permitted') return checked;
@@ -542,6 +553,7 @@ export async function discoverOpenMcpServer(input: {
       transport: input.server.transport,
       headers: {},
       ...(input.server.grantedTools ? { grantedTools: input.server.grantedTools } : {}),
+      ...(input.server.findTools ? { findTools: input.server.findTools } : {}),
     }, undefined, input.createGuardedFetch);
     return { ok: true, ...result };
   } catch (error) {

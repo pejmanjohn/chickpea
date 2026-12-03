@@ -497,7 +497,7 @@
   },
   {
    "name": "test_connection",
-   "description": "Check that one of an editable Agent's saved connections works, with its saved credential. An API connection gets one GET to `path` on its first host; without `path`, the GET or HEAD it was last saved with, or else a GET to its first path prefix. `path` must be inside the connection, for example /v1/me. An MCP connection lists its tools. Returns kind: ok, key_rejected (401), not_permitted (403), path_not_found (404), unreachable (network error, timeout or 5xx) or inconclusive, with the HTTP status and a short redacted detail; an MCP ok also lists its tools. Nothing is written and the credential is never returned. After request_setup, call it only once get_operation reports the setup completed. As Chickpea, asked to check or read from another Agent's connection, call it with that Agent's agentId: you can't use that Agent's own tools. Say what it found, and that they can ask that Agent for real data.",
+   "description": "Check that one of an editable Agent's saved connections works, with its saved credential. An API connection gets one GET to `path` on its first host; without `path`, the GET or HEAD it was last saved with, or else a GET to its first path prefix. `path` must be inside the connection, for example /v1/me. An MCP connection lists its tools. Returns kind: ok, key_rejected (401), not_permitted (403), path_not_found (404), unreachable (network error, timeout or 5xx) or inconclusive, with the HTTP status and a short redacted detail; an MCP ok also lists the tools Chickpea keeps, up to 64, and `total`, how many tools the server listed (with `more` true, at least that many). Nothing is written and the credential is never returned. After request_setup, call it only once get_operation reports the setup completed. As Chickpea, asked to check or read from another Agent's connection, call it with that Agent's agentId: you can't use that Agent's own tools. Say what it found, and that they can ask that Agent for real data.",
    "eager_input_streaming": true,
    "input_schema": {
     "type": "object",
@@ -2399,6 +2399,13 @@
                  "type": "string",
                  "pattern": "^[A-Za-z0-9_.-]{1,64}$",
                  "description": "A key in the URL query, such as key: its parameter name, with authMode bearer and no headerNames."
+                },
+                "keyFormat": {
+                 "enum": [
+                  "server_url"
+                 ],
+                 "type": "string",
+                 "description": "server_url when the service gives each person a server URL that holds their secret, such as https://mcp.example.com/s/…/mcp: url is then only the server's address without the secret part, with authMode bearer and no headerNames, and the person pastes the whole URL on the setup page request_setup gives, never in chat."
                 }
                },
                "required": [
@@ -2586,6 +2593,36 @@
                  "minItems": 2,
                  "maxItems": 4,
                  "description": "2 to 4 values the API takes together, such as an app ID and a secret: each a label people see and the header it goes in (with an optional prefix) or its queryParam. Replaces headerName, headerValuePrefix and keyQueryParam."
+                },
+                "hostPaths": {
+                 "type": "array",
+                 "items": {
+                  "type": "object",
+                  "properties": {
+                   "host": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
+                   },
+                   "pathPrefixes": {
+                    "type": "array",
+                    "items": {
+                     "type": "string",
+                     "minLength": 1,
+                     "maxLength": 2000
+                    },
+                    "maxItems": 100
+                   }
+                  },
+                  "required": [
+                   "host",
+                   "pathPrefixes"
+                  ],
+                  "additionalProperties": false
+                 },
+                 "minItems": 1,
+                 "maxItems": 10,
+                 "description": "Each host with the path prefixes only it takes, when hosts take different paths; allowedHosts and pathPrefixes then list every host and every prefix."
                 }
                },
                "required": [
@@ -3958,6 +3995,13 @@
                  "type": "string",
                  "pattern": "^[A-Za-z0-9_.-]{1,64}$",
                  "description": "A key in the URL query, such as key: its parameter name, with authMode bearer and no headerNames."
+                },
+                "keyFormat": {
+                 "enum": [
+                  "server_url"
+                 ],
+                 "type": "string",
+                 "description": "server_url when the service gives each person a server URL that holds their secret, such as https://mcp.example.com/s/…/mcp: url is then only the server's address without the secret part, with authMode bearer and no headerNames, and the person pastes the whole URL on the setup page request_setup gives, never in chat."
                 }
                },
                "required": [
@@ -4145,6 +4189,36 @@
                  "minItems": 2,
                  "maxItems": 4,
                  "description": "2 to 4 values the API takes together, such as an app ID and a secret: each a label people see and the header it goes in (with an optional prefix) or its queryParam. Replaces headerName, headerValuePrefix and keyQueryParam."
+                },
+                "hostPaths": {
+                 "type": "array",
+                 "items": {
+                  "type": "object",
+                  "properties": {
+                   "host": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
+                   },
+                   "pathPrefixes": {
+                    "type": "array",
+                    "items": {
+                     "type": "string",
+                     "minLength": 1,
+                     "maxLength": 2000
+                    },
+                    "maxItems": 100
+                   }
+                  },
+                  "required": [
+                   "host",
+                   "pathPrefixes"
+                  ],
+                  "additionalProperties": false
+                 },
+                 "minItems": 1,
+                 "maxItems": 10,
+                 "description": "Each host with the path prefixes only it takes, when hosts take different paths; allowedHosts and pathPrefixes then list every host and every prefix."
                 }
                },
                "required": [
@@ -4513,6 +4587,13 @@
                  "type": "string",
                  "pattern": "^[A-Za-z0-9_.-]{1,64}$",
                  "description": "A key in the URL query, such as key: its parameter name, with authMode bearer and no headerNames."
+                },
+                "keyFormat": {
+                 "enum": [
+                  "server_url"
+                 ],
+                 "type": "string",
+                 "description": "server_url when the service gives each person a server URL that holds their secret, such as https://mcp.example.com/s/…/mcp: url is then only the server's address without the secret part, with authMode bearer and no headerNames, and the person pastes the whole URL on the setup page request_setup gives, never in chat."
                 }
                },
                "required": [
@@ -4700,6 +4781,36 @@
                  "minItems": 2,
                  "maxItems": 4,
                  "description": "2 to 4 values the API takes together, such as an app ID and a secret: each a label people see and the header it goes in (with an optional prefix) or its queryParam. Replaces headerName, headerValuePrefix and keyQueryParam."
+                },
+                "hostPaths": {
+                 "type": "array",
+                 "items": {
+                  "type": "object",
+                  "properties": {
+                   "host": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
+                   },
+                   "pathPrefixes": {
+                    "type": "array",
+                    "items": {
+                     "type": "string",
+                     "minLength": 1,
+                     "maxLength": 2000
+                    },
+                    "maxItems": 100
+                   }
+                  },
+                  "required": [
+                   "host",
+                   "pathPrefixes"
+                  ],
+                  "additionalProperties": false
+                 },
+                 "minItems": 1,
+                 "maxItems": 10,
+                 "description": "Each host with the path prefixes only it takes, when hosts take different paths; allowedHosts and pathPrefixes then list every host and every prefix."
                 }
                },
                "required": [
