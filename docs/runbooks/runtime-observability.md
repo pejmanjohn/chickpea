@@ -284,6 +284,20 @@ change it, and records written before then keep their query strings until
 they expire. Search and filter on the path, never on a query value; an empty
 search for a query value proves nothing.
 
+A secret in a URL's path, such as an MCP server whose URL is its key, needs
+more than that setting. A Worker with a `SECRET_EGRESS` service binding (Chickpea
+Cloud, and the Amber and Cobalt lanes; Core's `wrangler.jsonc` declares none)
+sends every guarded MCP request's last hop through `<worker>-egress`, a script
+with telemetry off ([contract](../../contracts/secret-egress.json)). Every
+check still runs in the main Worker. Those requests have no outbound fetch span
+on either script; the main Worker's trace shows a `jsRpcSession` and
+`jsRpcCall` (`send`) with no arguments, and `chickpea.mcp.http` lines are
+unchanged. A request the egress could not send fails with exactly
+`egress_fetch_failed:<class>` (`invalid`, `scheme`, `dns`, `tls`, `timeout`,
+`other`, or `unavailable` when the egress itself can't be reached), never the
+URL. Most network failures still arrive as Cloudflare's own answers (530, 526,
+403), not as thrown errors.
+
 Classify behavior as product, verifier, environment, or unknown separately from
 telemetry gaps. Before adding diagnostics, state exactly what retained evidence
 cannot establish. Start with existing structured errors and logging facilities;

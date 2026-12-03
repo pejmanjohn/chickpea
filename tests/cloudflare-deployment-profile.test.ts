@@ -198,6 +198,8 @@ test('amber, cobalt, and violet resolve distinct Worker, D1, and stamped schema 
       CHICKPEA_DEPLOY_SCHEMA_GENERATION: 'd1:0003_client_assertion_expiry;do:v12',
       CHICKPEA_DEPLOY_STATE_MODE: 'disposable',
     });
+    // Amber and Cobalt run Chickpea Cloud's path through their own egress script; Violet keeps self-hosted's.
+    assert.deepEqual(config.services ?? [], target === 'violet' ? [] : [{ binding: 'SECRET_EGRESS', service: `chickpea-${target}-live-egress` }]);
   }
 
   assert.equal(new Set(tuples.map((tuple) => tuple.workerName)).size, 3);
@@ -260,6 +262,30 @@ test('QA targets force test telemetry for disposable and permanent artifacts', a
     () => assertCloudflareQATelemetryEnvironment(' test ', 'cobalt'),
     /CHICKPEA_TELEMETRY_ENVIRONMENT=test/,
   );
+});
+
+// Defect caught: a lane bound to another lane's egress script, or a lane that runs the direct path bound to one.
+test('a lane may bind only its own secret egress script', async () => {
+  for (const target of ['amber', 'violet'] as const) {
+    const config = await authoredConfig();
+    const env = { CHICKPEA_DEPLOY_TARGET: target };
+    applyCloudflareDeploymentProfile(config, env);
+    assert.equal(readCloudflareDeploymentTargetTuple(config, env)?.target, target);
+    config.services = [{ binding: 'SECRET_EGRESS', service: 'chickpea-cobalt-live-egress' }];
+    assert.throws(() => readCloudflareDeploymentTargetTuple(config, env), target === 'amber'
+      ? /SECRET_EGRESS at most once, to chickpea-amber-live-egress/ : /no SECRET_EGRESS/);
+  }
+  const amber = await authoredConfig();
+  applyCloudflareDeploymentProfile(amber, { CHICKPEA_DEPLOY_TARGET: 'amber' });
+  amber.services.push({ binding: 'SECRET_EGRESS', service: 'chickpea-amber-live-egress' });
+  assert.throws(() => readCloudflareDeploymentTargetTuple(amber, { CHICKPEA_DEPLOY_TARGET: 'amber' }), /SECRET_EGRESS at most once/);
+  const violet = await authoredConfig();
+  applyCloudflareDeploymentProfile(violet, { CHICKPEA_DEPLOY_TARGET: 'violet' });
+  violet.services = [{ binding: 'SECRET_EGRESS', service: 'chickpea-violet-live-egress' }];
+  assert.throws(() => readCloudflareDeploymentTargetTuple(violet, { CHICKPEA_DEPLOY_TARGET: 'violet' }), /no SECRET_EGRESS/);
+  const production = await authoredConfig();
+  applyCloudflareDeploymentProfile(production, {});
+  assert.equal(production.services, undefined, 'the ordinary Worker binds no egress');
 });
 
 test('standalone profiles refuse the parked Enterprise deployment names', async () => {

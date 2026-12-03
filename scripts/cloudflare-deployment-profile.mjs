@@ -11,6 +11,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { QA_TARGETS } from '../src/config/qa-targets.ts';
+import { SECRET_EGRESS_BINDING, SECRET_EGRESS_SCRIPT_SUFFIX } from '../src/secret-egress/contract.ts';
 
 export const CORE_DEPLOYMENT_PROFILE = 'core';
 export const SANDBOX_DEPLOYMENT_PROFILE = 'sandbox';
@@ -23,6 +24,12 @@ const TARGET_DEFINITIONS = Object.freeze(Object.fromEntries(
     authDatabaseName: `chickpea-auth-db-${target}-live`,
   })]),
 ));
+/**
+ * The lanes that send MCP requests through their own secret egress script, as
+ * Chickpea Cloud does (contracts/secret-egress.json), so the batch smoke runs
+ * that path. Violet keeps the direct path, as self-hosted Core does.
+ */
+export const SECRET_EGRESS_TARGETS = Object.freeze(['amber', 'cobalt']);
 const TARGET_VAR = 'CHICKPEA_DEPLOY_TARGET';
 const TARGET_AUTH_DB_ID_VAR = 'CHICKPEA_DEPLOY_AUTH_DB_ID';
 const TARGET_SCHEMA_GENERATION_VAR = 'CHICKPEA_DEPLOY_SCHEMA_GENERATION';
@@ -69,6 +76,10 @@ export function assertCloudflareQATelemetryEnvironment(value, target) {
     );
   }
   return QA_TELEMETRY_ENVIRONMENT;
+}
+
+function secretEgressScript(workerName) {
+  return `${workerName}${SECRET_EGRESS_SCRIPT_SUFFIX}`;
 }
 
 function trimmed(value) {
@@ -294,6 +305,13 @@ export function readCloudflareDeploymentTargetTuple(config, env = process.env) {
   if (immutableDatabaseId && databaseId !== immutableDatabaseId) {
     failures.push(`immutable AUTH_DB ID ${immutableDatabaseId}`);
   }
+  const egress = (config.services ?? []).filter((service) => service?.binding === SECRET_EGRESS_BINDING);
+  if (!SECRET_EGRESS_TARGETS.includes(requestedTarget)) {
+    if (egress.length > 0) failures.push(`no ${SECRET_EGRESS_BINDING}`);
+  } else if (egress.length > 1
+    || egress.some((service) => service.service !== secretEgressScript(definition.workerName) || service.entrypoint !== undefined)) {
+    failures.push(`${SECRET_EGRESS_BINDING} at most once, to ${secretEgressScript(definition.workerName)}`);
+  }
   const expectedStateMode = immutableDatabaseId ? 'permanent' : 'disposable';
   if (stateMode !== expectedStateMode) failures.push(`${expectedStateMode} state mode`);
   try {
@@ -401,6 +419,12 @@ export function applyCloudflareDeploymentProfile(config, env = process.env, opti
       [TARGET_STATE_MODE_VAR]: selected.stateMode,
       [TELEMETRY_ENVIRONMENT_VAR]: QA_TELEMETRY_ENVIRONMENT,
     };
+    if (SECRET_EGRESS_TARGETS.includes(selected.target)) {
+      config.services = [
+        ...(config.services ?? []).filter((service) => service?.binding !== SECRET_EGRESS_BINDING),
+        { binding: SECRET_EGRESS_BINDING, service: secretEgressScript(selected.workerName) },
+      ];
+    }
   } else if (typeof overrideName === 'string' && overrideName.length > 0) {
     // Wrangler applies this name during Deploy-button builds. Applying it at
     // Vite config time too lets the plugin derive a matching, collision-safe

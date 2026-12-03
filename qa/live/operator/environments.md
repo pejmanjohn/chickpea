@@ -94,6 +94,13 @@
    that checkout's own wrapper from there, so no `cd <worktree> &&` chaining
    is needed.
 
+   Amber and Cobalt bind `SECRET_EGRESS` to their own `<worker>-egress`
+   script, as Chickpea Cloud does, so their custom MCP requests leave the way
+   production's do. The guarded deploy puts that script up after the D1
+   migrations and before the Worker upload, in the same lease; a failure stops
+   before the Worker changes, and a rerun resumes. Violet binds none and keeps
+   self-hosted Core's direct fetch.
+
    Standing provider keys come from the operator's lane secrets file,
    `~/.chickpea/qa-secrets.env` (override the path with
    `CHICKPEA_LANE_SECRETS_FILE`). It is an owner-only dotenv file outside

@@ -1421,6 +1421,34 @@ if (!deployArgs.includes('--dry-run') && !upgradeContext) {
   }
 }
 
+// Amber and Cobalt bind their own secret egress script, as Chickpea Cloud does
+// (contracts/secret-egress.json). Cloudflare refuses a version that binds a
+// missing script, so the egress deploys first, inside the lease D1 runs in: a
+// failure stops before the Worker changes, and a rerun resumes.
+if (selectedEnvironmentTarget) {
+  try {
+    const egress = await import('./lib/secret-egress-deploy.mjs');
+    const service = egress.secretEgressService(builtArtifact.config);
+    if (service) {
+      process.stdout.write(`Deploying the secret egress script ${service} before the Worker...\n`);
+      const status = egress.deploySecretEgress({
+        wranglerBin,
+        projectRoot,
+        mainConfigPath: builtArtifact.configPath,
+        mainConfig: builtArtifact.config,
+        providerArgs: deploymentResourceArgs(),
+      });
+      if (status !== 0) {
+        console.error(`The secret egress script ${service} did not deploy, so the Worker was not changed. Rerun the deploy to resume.`);
+        process.exit(status);
+      }
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
+
 let preparedSecrets;
 try {
   if (deploymentAuthority) {
