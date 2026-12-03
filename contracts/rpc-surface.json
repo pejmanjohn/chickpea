@@ -5996,11 +5996,13 @@
             "clientId": "string",
             "holderLabel": "string",
             "kind": "\"external_client\"",
-            "membershipId": "string"
+            "membershipId": "string",
+            "name?": "string"
           }
         },
         {
           "object": {
+            "holderLabel?": "string",
             "kind": "\"member\"",
             "label": "string",
             "membershipId": "string"
@@ -10834,6 +10836,8 @@
         },
         "limit?": "number",
         "organizationId": "string",
+        "publicChannelOnly?": "boolean",
+        "ready?": "boolean",
         "scopes": {
           "array": "#BoardScopeFilter"
         },

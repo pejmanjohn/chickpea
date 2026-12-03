@@ -272,6 +272,7 @@ export const FIVE_ZERO_TOOLS = {
     input: board.listBoardTasksInput,
     output: board.listBoardTasksOutput,
     frozen: 'absent',
+    text: async (output) => (await import('./board.ts')).listText(output),
     run: async (deps, args) => (await import('./board.ts')).listBoardTasks(deps, args),
   }),
   get_board_task: tool({
@@ -280,6 +281,7 @@ export const FIVE_ZERO_TOOLS = {
     input: board.getBoardTaskInput,
     output: board.getBoardTaskOutput,
     frozen: 'absent',
+    text: async (output) => (await import('./board.ts')).taskText(output),
     run: async (deps, args) => (await import('./board.ts')).getBoardTask(deps, args),
   }),
   create_board_task: tool({
@@ -289,15 +291,17 @@ export const FIVE_ZERO_TOOLS = {
     output: board.boardTaskChangeOutput,
     write: writeHints({ destructive: false }),
     frozen: 'absent',
+    text: async (output) => (await import('./board.ts')).changeText(output),
     run: async (deps, args) => (await import('./board.ts')).createBoardTask(deps, args),
   }),
   claim_board_task: tool({
     title: 'Claim a work board task',
-    description: 'Take a work board task so no one else does: one by taskId, or without it the oldest ready task you can see that matches channelId, labels or assignee. Returns the whole task, or claimed false when none is ready. The claim lapses after leaseSeconds without a write. Applies at once.',
+    description: 'Take a work board task so no one else does: one by taskId, or without it the oldest ready task you can see that matches channelId, labels or assignee, by default one unassigned or assigned to you. Returns the task without its body, which get_board_task reads, or claimed false when none is ready. The claim lapses after leaseSeconds without a write. Applies at once.',
     input: board.claimBoardTaskInput,
     output: board.claimBoardTaskOutput,
     write: writeHints({ destructive: false }),
     frozen: 'absent',
+    text: async (output) => (await import('./board.ts')).claimText(output),
     run: async (deps, args) => (await import('./board.ts')).claimBoardTask(deps, args),
   }),
   update_board_task: tool({
@@ -307,6 +311,7 @@ export const FIVE_ZERO_TOOLS = {
     output: board.boardTaskChangeOutput,
     write: writeHints({ destructive: true }),
     frozen: 'absent',
+    text: async (output) => (await import('./board.ts')).changeText(output),
     run: async (deps, args) => (await import('./board.ts')).updateBoardTask(deps, args),
   }),
   ask_board_task: tool({
@@ -316,6 +321,7 @@ export const FIVE_ZERO_TOOLS = {
     output: board.boardTaskChangeOutput,
     write: writeHints({ destructive: true }),
     frozen: 'absent',
+    text: async (output) => (await import('./board.ts')).changeText(output),
     run: async (deps, args) => (await import('./board.ts')).askBoardTask(deps, args),
   }),
   complete_board_task: tool({
@@ -325,6 +331,7 @@ export const FIVE_ZERO_TOOLS = {
     output: board.boardTaskChangeOutput,
     write: writeHints({ destructive: true }),
     frozen: 'absent',
+    text: async (output) => (await import('./board.ts')).changeText(output),
     run: async (deps, args) => (await import('./board.ts')).completeBoardTask(deps, args),
   }),
   propose_agent: tool({

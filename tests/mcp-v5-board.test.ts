@@ -6,15 +6,15 @@ import { createMcpHandler } from '@modelcontextprotocol/server';
 
 import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts';
 import { BoardStoreUpdatingError } from '../src/board/errors.ts';
-import { SqliteBoardStore } from '../src/board/store.ts';
+import { SqliteBoardStore, type BoardLimits } from '../src/board/store.ts';
 import type { BoardActor, BoardStore, BoardTaskId } from '../src/board/types.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
-import { getBoardTask, type BoardTiming } from '../src/management/mcp-v5/board.ts';
+import { BOARD_RESULT_BYTES, getBoardTask, type BoardTiming } from '../src/management/mcp-v5/board.ts';
 import { FIVE_ZERO_TOOLS, servedToolNames } from '../src/management/mcp-v5/tools.ts';
 import { FROZEN_MCP_SURFACE, NEXT_ONLY_NAMES, nextOnlyNameIn } from '../src/management/mcp-v5/surface.ts';
 import type { ManagementActorContext } from '../src/management/types.ts';
 import type { SlackChannel } from '../src/slack/transport/types.ts';
-import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
+import { createFixtureAgent, createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 
 type ToolResult = {
   content: Array<{ type: string; text: string }>;
@@ -25,8 +25,8 @@ type Task = Record<string, unknown> & {
   taskId: string;
   state: string;
   where: { kind: string; channelId?: string };
-  holder?: { name: string; you: boolean };
-  createdBy: { name: string; you: boolean };
+  holder?: { name: string; holderLabel?: string; you: boolean };
+  createdBy: { name: string; holderLabel?: string; you: boolean };
 };
 type Who = 'owner' | 'member';
 
@@ -41,7 +41,14 @@ interface Slack {
   channels: Record<string, Omit<SlackChannel, 'id'>>;
   /** The Channels Slack shows each person in, or unavailable. */
   directory: Record<Who, string[]> | 'unavailable';
+  /** Slack listed only part of each person's Channels. */
+  truncated: boolean;
+  /** Channels Slack cannot answer for. */
+  failing: Set<string>;
   reads: string[];
+  /** Lookups running now, and the most at once. */
+  inFlight: number;
+  mostInFlight: number;
 }
 
 function slack(): Slack {
@@ -57,7 +64,11 @@ function slack(): Slack {
       owner: ['C_ENG', 'C_OPS', 'G_SECRET', 'C_GROUP', 'C_SHARED', 'D_OWNER'],
       member: ['C_ENG', 'G_SECRET', 'C_GROUP', 'C_SHARED'],
     },
+    truncated: false,
+    failing: new Set(),
     reads: [],
+    inFlight: 0,
+    mostInFlight: 0,
   };
 }
 
@@ -65,9 +76,13 @@ function slack(): Slack {
  * One workspace with an Owner and, by default, a Member (the fixture's Admin,
  * demoted). `board` wraps the store each test reads, to fail it on purpose.
  */
-async function world(t: TestContext, suffix: string, options: { admin?: boolean; board?: (store: BoardStore) => BoardStore } = {}) {
+async function world(
+  t: TestContext,
+  suffix: string,
+  options: { admin?: boolean; board?: (store: BoardStore) => BoardStore; limits?: Partial<BoardLimits> } = {},
+) {
   const share = slack();
-  const store = new SqliteBoardStore(':memory:');
+  const store = new SqliteBoardStore(':memory:', options.limits ? { limits: options.limits } : {});
   t.after(() => store.close());
   const ids = new Map<string, Who>();
   const f = await createManagementAdapterFixture(suffix, () => ({
@@ -75,9 +90,16 @@ async function world(t: TestContext, suffix: string, options: { admin?: boolean;
     slackFacts: async () => ({
       async lookupChannel(channelId: string) {
         share.reads.push(`lookup:${channelId}`);
-        const channel = share.channels[channelId];
-        if (!channel) throw new Error('channel_not_found');
-        return { id: channelId, ...channel };
+        share.inFlight += 1;
+        share.mostInFlight = Math.max(share.mostInFlight, share.inFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          const channel = share.channels[channelId];
+          if (!channel || share.failing.has(channelId)) throw new Error('slack down');
+          return { id: channelId, ...channel };
+        } finally {
+          share.inFlight -= 1;
+        }
       },
       async listMemberChannels() {
         return new Set(Object.keys(share.channels));
@@ -88,7 +110,7 @@ async function world(t: TestContext, suffix: string, options: { admin?: boolean;
       if (share.directory === 'unavailable') throw new Error('slack down');
       const who = ids.get(actor.membershipId)!;
       return {
-        truncated: false,
+        truncated: share.truncated,
         channels: share.directory[who].map((id) => ({
           id,
           name: share.channels[id]?.name ?? id,
@@ -199,18 +221,20 @@ test('a task goes from create to claim, progress and complete, and its timeline 
   assert.equal(claim.claimed, true);
   const claimed = claim.task as Task;
   assert.equal(claimed.state, 'claimed');
-  assert.deepEqual(claimed.holder, { name: 'Claude Code on my laptop', you: true });
+  assert.deepEqual(claimed.holder, { name: 'Admin', holderLabel: 'Claude Code on my laptop', you: true });
   assert.ok(typeof claimed.leaseExpiresAt === 'string');
 
   const seenByOwner = ok(await get(w, 'owner', task.taskId)).task as Task;
-  assert.deepEqual(seenByOwner.holder, { name: 'Claude Code on my laptop', you: false }, 'others see the label, never an ID');
+  assert.deepEqual(seenByOwner.holder, { name: 'Admin', holderLabel: 'Claude Code on my laptop', you: false },
+    'others see the name and the label, never an ID');
 
   ok(await w.member('update_board_task', {
     taskId: task.taskId, action: 'progress', text: 'Found the race', percent: 40, data: { pr: 'https://example.test/pr/1' }, idempotencyKey: w.key(),
   }));
   const done = ok(await w.member('complete_board_task', { taskId: task.taskId, outcome: 'Fixed in PR 1.', idempotencyKey: w.key() }));
   assert.equal((done.task as Task).state, 'done');
-  assert.equal((done.task as Task).outcome, 'Fixed in PR 1.');
+  assert.equal((done.task as Task).outcome, undefined, 'a write returns no outcome; get_board_task does');
+  assert.equal((ok(await get(w, 'member', task.taskId)).task as Task).outcome, 'Fixed in PR 1.');
 
   const all = ok(await get(w, 'member', task.taskId)) as { messages: Array<{ seq: number; kind: string; data?: unknown }>; lastSeq: number };
   assert.deepEqual(all.messages.map(({ seq, kind }) => [seq, kind]), [[1, 'claim'], [2, 'progress'], [3, 'outcome']]);
@@ -338,10 +362,11 @@ test('ask_board_task asks on a task tied to a Slack thread and refuses one that 
   });
   ok(await w.member('claim_board_task', { taskId: bound.id, idempotencyKey: w.key() }));
   const asked = ok(await w.member('ask_board_task', { taskId: bound.id, question: 'Which name?', idempotencyKey: w.key() }));
-  const task = asked.task as Task & { question?: { text: string; questionId: string }; slackUrl?: string };
+  const task = asked.task as Task & { slackUrl?: string };
   assert.equal(task.state, 'needs_input');
-  assert.equal(task.question?.text, 'Which name?');
-  assert.match(task.question!.questionId, /^bq_/);
+  const question = (ok(await get(w, 'member', bound.id)).task as Task & { question?: { text: string; questionId: string } }).question;
+  assert.equal(question?.text, 'Which name?');
+  assert.match(question!.questionId, /^bq_/);
   assert.equal(task.slackUrl, 'https://slack.com/archives/C_ENG/p1800000000000100');
   assert.ok(typeof task.waitingUntil === 'string');
 
@@ -421,7 +446,7 @@ test('a create replay shows its task only if the caller sees it now (S4)', async
   assert.ok(!JSON.stringify(replay).includes(task.taskId));
 });
 
-test('dependsOn names only tasks the caller sees, and a Channel task only its own Channel\'s', async (t) => {
+test('dependsOn names only tasks the caller sees, in the same place: your own on your own, a Channel\'s on that Channel\'s (S7)', async (t) => {
   const w = await world(t, 'depends');
   const ownersPersonal = await create(w, 'owner', { title: 'Owner only' });
   const refusal = await w.member('create_board_task', { title: 'x', dependsOn: [ownersPersonal.taskId], idempotencyKey: w.key() });
@@ -434,7 +459,11 @@ test('dependsOn names only tasks the caller sees, and a Channel task only its ow
     title: 'x', channelId: 'C_ENG', dependsOn: [mine.taskId], idempotencyKey: w.key(),
   })).code, 'invalid_input', 'a Channel task never names a personal task');
   const eng = await create(w, 'member', { channelId: 'C_ENG' });
-  ok(await w.member('create_board_task', { title: 'Mine waits on eng', dependsOn: [eng.taskId, mine.taskId], idempotencyKey: w.key() }));
+  assert.equal(refused(await w.member('create_board_task', { title: 'Mine waits on eng', dependsOn: [eng.taskId], idempotencyKey: w.key() })).code,
+    'invalid_input', 'a personal task never names a Channel task, whose state it would keep telling after its owner left the Channel');
+  const both = ok(await w.member('create_board_task', { title: 'Mine waits on mine', dependsOn: [mine.taskId], idempotencyKey: w.key() })).task as Task;
+  assert.deepEqual(both.blockedBy, [mine.taskId]);
+  ok(await w.member('create_board_task', { title: 'eng waits on eng', channelId: 'C_ENG', dependsOn: [eng.taskId], idempotencyKey: w.key() }));
 });
 
 test('only the holder, the creator, or an Owner or Admin releases, cancels or fails a task', async (t) => {
@@ -457,7 +486,7 @@ test('only the holder, the creator, or an Owner or Admin releases, cancels or fa
   ok(await w.member('claim_board_task', { taskId: held.taskId, idempotencyKey: w.key() }));
   const cancelled = ok(await w.owner('update_board_task', { taskId: held.taskId, action: 'cancel', reason: 'Not needed', idempotencyKey: w.key() }));
   assert.equal((cancelled.task as Task).state, 'cancelled');
-  assert.equal((cancelled.task as Task).reason, 'Not needed');
+  assert.equal((ok(await get(w, 'owner', held.taskId)).task as Task).reason, 'Not needed');
 
   const adminWorld = await world(t, 'override-admin', { admin: true });
   const ownersTask = await create(adminWorld, 'owner', { channelId: 'C_ENG' });
@@ -485,6 +514,237 @@ test('a store mid-update answers a clean, retryable refusal', async (t) => {
     assert.equal(error.retryable, true);
     assert.match(String(error.message), /updating/);
   }
+});
+
+// Review round 1.
+
+test('a claim of the next task never takes, or writes to, a task in a Channel that went shared or was never public (M1)', async (t) => {
+  const w = await world(t, 'claim-scopes');
+  const eng = await create(w, 'owner', { channelId: 'C_ENG' });
+  const { task: unknown } = await w.store.createTask({
+    organizationId: w.organizationId, actor: w.actor('owner'), idempotencyKey: 'seed-unknown', at: Date.now() - 1_000,
+    scope: { kind: 'channel', workspaceId: w.workspaceId, channelId: 'C_ENG' }, sourceVisibility: 'unknown', title: 'Unknown source',
+  });
+  w.share.channels.C_ENG!.shared = true;
+  const none = ok(await w.member('claim_board_task', { idempotencyKey: w.key() }));
+  assert.equal(none.claimed, false);
+  for (const taskId of [eng.taskId, unknown.id]) {
+    const row = (await w.store.getTask(w.organizationId, taskId as BoardTaskId, Date.now()))!;
+    assert.deepEqual([row.lifecycle.state, row.messageCount], ['open', 0], 'the row is untouched');
+  }
+  delete w.share.channels.C_ENG!.shared;
+  const taken = ok(await w.member('claim_board_task', { idempotencyKey: w.key() }));
+  assert.equal((taken.task as Task).taskId, eng.taskId, 'the public task, never the older one of unknown source');
+  assert.equal(ok(await w.member('claim_board_task', { idempotencyKey: w.key() })).claimed, false);
+});
+
+test('every board result fits 28,000 bytes, and reading forward by lastSeq reaches every message (M2)', async (t) => {
+  const w = await world(t, 'budget');
+  const wide = (length: number) => '界'.repeat(length);
+  const labels = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`${wide(60)}${index}`, wide(256)]));
+  const data = { blob: wide(7_980) };
+  const fits = (result: ToolResult, what: string) => {
+    const bytes = result.content.reduce((sum, { text }) => sum + Buffer.byteLength(text), 0) + Buffer.byteLength(JSON.stringify(result.structuredContent));
+    assert.ok(bytes <= BOARD_RESULT_BYTES, `${what}: ${bytes} bytes`);
+    return result;
+  };
+  const created = fits(await w.member('create_board_task', {
+    title: wide(200), body: wide(20_000), labels, channelId: 'C_ENG', idempotencyKey: w.key(),
+  }), 'create');
+  const taskId = (ok(created).task as Task).taskId;
+  fits(await w.member('claim_board_task', { taskId, holderLabel: wide(200), idempotencyKey: w.key() }), 'claim');
+  for (let index = 0; index < 49; index += 1) {
+    fits(await w.member('update_board_task', { taskId, action: 'progress', text: wide(4_000), data, idempotencyKey: w.key() }), 'progress');
+  }
+  fits(await w.member('complete_board_task', { taskId, outcome: wide(20_000), data, idempotencyKey: w.key() }), 'complete');
+  for (let index = 0; index < 50; index += 1) {
+    await w.store.createTask({
+      organizationId: w.organizationId, actor: w.actor('member'), idempotencyKey: `wide-${index}`, at: Date.now(),
+      scope: { kind: 'channel', workspaceId: w.workspaceId, channelId: 'C_ENG' }, sourceVisibility: 'public', title: wide(200), labels,
+    });
+  }
+  const listed = ok(fits(await w.member('list_board_tasks', { limit: 50 }), 'list')) as { tasks: Task[]; nextCursor?: string; nextStep: string };
+  assert.ok(listed.tasks.length >= 1 && listed.nextCursor, 'a page that fits, with the rest after its cursor');
+  assert.match(listed.nextStep, new RegExp(`cursor ${listed.nextCursor}`));
+  const second = ok(fits(await w.member('list_board_tasks', { limit: 50, cursor: listed.nextCursor }), 'list page 2')) as { tasks: Task[] };
+  assert.ok(!second.tasks.some(({ taskId: id }) => listed.tasks.some((task) => task.taskId === id)), 'no task twice');
+
+  const newest = ok(fits(await get(w, 'member', taskId, { limit: 50 }), 'get newest')) as { task: Task; messages: Array<{ seq: number }>; lastSeq: number };
+  assert.equal(newest.lastSeq, 51, 'the newest message stays');
+  assert.equal(newest.task.truncated, true);
+  const seen: number[] = [];
+  let sinceSeq = 0;
+  for (let reads = 0; reads < 60 && sinceSeq < 51; reads += 1) {
+    const page = ok(fits(await get(w, 'member', taskId, { sinceSeq, limit: 50 }), `get from ${sinceSeq}`)) as { messages: Array<{ seq: number }>; lastSeq: number };
+    seen.push(...page.messages.map(({ seq }) => seq));
+    assert.ok(page.lastSeq > sinceSeq, 'each read moves on');
+    sinceSeq = page.lastSeq;
+  }
+  assert.deepEqual(seen, Array.from({ length: 51 }, (_, index) => index + 1), 'every message, once, in order');
+
+  const { task: bound } = await w.store.createTask({
+    organizationId: w.organizationId, actor: w.actor('member'), idempotencyKey: 'wide-bound', at: Date.now(),
+    scope: { kind: 'channel', workspaceId: w.workspaceId, channelId: 'C_ENG' }, sourceVisibility: 'public', title: wide(200), labels,
+    slackBinding: { workspaceId: w.workspaceId, channelId: 'C_ENG', threadTs: '1800000000.000100' },
+  });
+  fits(await w.member('claim_board_task', { taskId: bound.id, idempotencyKey: w.key() }), 'claim bound');
+  fits(await w.member('ask_board_task', { taskId: bound.id, question: wide(4_000), idempotencyKey: w.key() }), 'ask');
+  fits(await get(w, 'member', bound.id), 'get asked');
+});
+
+test('credential-like text is redacted before it is stored and again on the way out (S1)', async (t) => {
+  const w = await world(t, 'redact');
+  // Built at run time: GitHub push protection rejects a token-shaped literal, even a fake one.
+  const anthropic = ['sk', 'ant', 'api03', 'A'.repeat(40)].join('-');
+  const github = `ghp_${'b'.repeat(36)}`;
+  const slackBot = ['xoxb', '1'.repeat(12), 'c'.repeat(24)].join('-');
+  const created = ok(await w.member('create_board_task', {
+    title: `Rotate ${anthropic}`, body: `Leaked ${github}`, labels: { key: slackBot }, channelId: 'C_ENG', idempotencyKey: w.key(),
+  })).task as Task;
+  ok(await w.member('claim_board_task', { taskId: created.taskId, holderLabel: `bot ${slackBot}`, idempotencyKey: w.key() }));
+  ok(await w.member('update_board_task', {
+    taskId: created.taskId, action: 'note', text: `token ${github}`, data: { nested: { list: [anthropic] }, [slackBot]: 1 }, idempotencyKey: w.key(),
+  }));
+  ok(await w.member('complete_board_task', { taskId: created.taskId, outcome: `Done with ${anthropic}`, idempotencyKey: w.key() }));
+  const raw = [anthropic, github, slackBot];
+  const stored = JSON.stringify([
+    await w.store.getTask(w.organizationId, created.taskId as BoardTaskId, Date.now()),
+    await w.store.listMessages(w.organizationId, created.taskId as BoardTaskId),
+  ]);
+  for (const secret of raw) assert.ok(!stored.includes(secret), 'never stored');
+  assert.ok(stored.includes('[credential redacted]'));
+  const shown = JSON.stringify(await get(w, 'owner', created.taskId));
+  for (const secret of raw) assert.ok(!shown.includes(secret), 'never returned');
+
+  const { task: seeded } = await w.store.createTask({
+    organizationId: w.organizationId, actor: w.actor('member'), idempotencyKey: 'seed-secret', at: Date.now(),
+    scope: { kind: 'channel', workspaceId: w.workspaceId, channelId: 'C_ENG' }, sourceVisibility: 'public',
+    title: `Seeded ${github}`, body: anthropic, labels: { k: slackBot },
+  });
+  for (const result of [await get(w, 'member', seeded.id), await w.member('list_board_tasks', {})]) {
+    const text = JSON.stringify(result);
+    for (const secret of raw) assert.ok(!text.includes(secret), 'a row stored before redaction is redacted on read');
+  }
+});
+
+test('ready lists filter in SQL, and a page with more after it says so (S2)', async (t) => {
+  const w = await world(t, 'ready-page');
+  const blocker = await create(w, 'member', { title: 'Blocker' });
+  ok(await w.member('claim_board_task', { taskId: blocker.taskId, idempotencyKey: w.key() }));
+  const ready = await create(w, 'member', { title: 'Ready' });
+  for (let index = 0; index < 3; index += 1) await create(w, 'member', { title: `Waits ${index}`, dependsOn: [blocker.taskId] });
+  const page = ok(await w.member('list_board_tasks', { state: 'ready', limit: 2 })) as { tasks: Task[]; nextCursor?: string; nextStep: string };
+  assert.deepEqual(page.tasks.map(({ taskId }) => taskId), [ready.taskId]);
+  assert.equal(page.nextCursor, undefined);
+  const first = ok(await w.member('list_board_tasks', { limit: 1 })) as { nextCursor?: string; nextStep: string };
+  assert.ok(first.nextCursor);
+  assert.ok(first.nextStep.includes(first.nextCursor), 'the nextStep names the cursor');
+  const text = (await w.member('list_board_tasks', { limit: 1 })).content.map(({ text: block }) => block).join('\n');
+  assert.ok(!text.includes('Waits') && !text.includes('Ready'), 'the text block carries handles, not task text');
+});
+
+test('a Channel Slack cannot answer for hides its tasks and marks the list incomplete; lookups run six at a time (S3)', async (t) => {
+  const w = await world(t, 'standing');
+  const eng = await create(w, 'member', { channelId: 'C_ENG' });
+  const mine = await create(w, 'member');
+  w.share.failing.add('C_ENG');
+  const page = await listed(w, 'member');
+  assert.deepEqual(page.tasks.map(({ taskId }) => taskId), [mine.taskId]);
+  assert.equal(page.complete, false, 'never complete while a lookup failed');
+  assert.equal(refused(await w.member('create_board_task', { title: 'x', channelId: 'C_ENG', idempotencyKey: w.key() })).code, 'slack_unavailable');
+  const claim = ok(await w.member('claim_board_task', { scope: 'channel', idempotencyKey: w.key() }));
+  assert.equal(claim.claimed, false);
+  assert.match(String(claim.nextStep), /could not confirm 1 of your Channels/);
+  assert.equal((await w.store.getTask(w.organizationId, eng.taskId as BoardTaskId, Date.now()))!.lifecycle.state, 'open');
+  w.share.failing.clear();
+
+  const many = Array.from({ length: 45 }, (_, index) => `C_MANY${index}`);
+  for (const channelId of many) {
+    w.share.channels[channelId] = { name: channelId.toLowerCase(), private: false, member: true, archived: false };
+    await w.store.createTask({
+      organizationId: w.organizationId, actor: w.actor('member'), idempotencyKey: `many-${channelId}`, at: Date.now(),
+      scope: { kind: 'channel', workspaceId: w.workspaceId, channelId }, sourceVisibility: 'public', title: channelId,
+    });
+  }
+  (w.share.directory as Record<Who, string[]>).member = many;
+  w.share.mostInFlight = 0;
+  assert.equal((await listed(w, 'member', { scope: 'channel', limit: 50 })).tasks.length, 45);
+  assert.ok(w.share.mostInFlight <= 6 && w.share.mostInFlight > 1, `${w.share.mostInFlight} lookups at once`);
+});
+
+test('a bare claim takes only an unassigned task or the caller\'s own (S4)', async (t) => {
+  const w = await world(t, 'claim-assignee');
+  const ownersOwn = await create(w, 'owner', { channelId: 'C_ENG', assignee: 'me' });
+  assert.equal(ok(await w.member('claim_board_task', { idempotencyKey: w.key() })).claimed, false);
+  assert.equal((ok(await w.owner('claim_board_task', { idempotencyKey: w.key() })).task as Task).taskId, ownersOwn.taskId);
+});
+
+test('a holderLabel sits beside the verified name and never replaces it (S5)', async (t) => {
+  const w = await world(t, 'names');
+  const task = await create(w, 'owner', { channelId: 'C_ENG' });
+  const claimed = ok(await w.member('claim_board_task', { taskId: task.taskId, holderLabel: 'Alice', idempotencyKey: w.key() })).task as Task;
+  assert.deepEqual(claimed.holder, { name: 'Admin', holderLabel: 'Alice', you: true });
+  const note = ok(await w.member('update_board_task', { taskId: task.taskId, action: 'note', text: 'hi', holderLabel: 'Owner', idempotencyKey: w.key() }));
+  assert.ok(note);
+  const seen = ok(await get(w, 'owner', task.taskId)) as { messages: Array<{ author: Task['holder'] }> };
+  assert.deepEqual(seen.messages.map(({ author }) => author), [
+    { name: 'Admin', holderLabel: 'Alice', you: false },
+    { name: 'Admin', holderLabel: 'Owner', you: false },
+  ]);
+  assert.deepEqual((await create(w, 'member')).createdBy, { name: 'Admin', you: true }, 'no label, no holderLabel');
+});
+
+test('caps on open tasks refuse with a way forward (S8)', async (t) => {
+  const w = await world(t, 'caps', { limits: { openTasksPerScope: 1 } });
+  await create(w, 'member');
+  const refusal = refused(await w.member('create_board_task', { title: 'One more', idempotencyKey: w.key() }));
+  assert.equal(refusal.code, 'not_allowed');
+  assert.match(String(refusal.message), /already has 1 open tasks/);
+  assert.match(String(refusal.nextStep), /Complete or cancel/);
+});
+
+test('an Agent assignee is one the caller can use (S9)', async (t) => {
+  const w = await world(t, 'agents');
+  await createFixtureAgent(w.f, 'agent_board_research');
+  const assigned = await create(w, 'owner', { assignee: 'agent_board_research' });
+  assert.deepEqual(assigned.assignee, { kind: 'agent', agentId: 'agent_board_research' });
+  for (const [tool, args] of [
+    ['create_board_task', { title: 'x', assignee: 'agent_nobody', idempotencyKey: w.key() }],
+    ['list_board_tasks', { assignee: 'agent_nobody' }],
+    ['claim_board_task', { assignee: 'agent_nobody', idempotencyKey: w.key() }],
+  ] as const) {
+    const refusal = refused(await w.owner(tool, args));
+    assert.equal(refusal.code, 'not_found', tool);
+    assert.match(String(refusal.nextStep), /list_agents/);
+  }
+});
+
+test('refusals say what happened: a lapsed claim\'s retry, the claim cap, Slack down, a truncated directory', async (t) => {
+  const w = await world(t, 'wording');
+  const task = await create(w, 'member', { channelId: 'C_ENG' });
+  const key = w.key();
+  ok(await w.member('claim_board_task', { taskId: task.taskId, idempotencyKey: key }));
+  ok(await w.member('update_board_task', { taskId: task.taskId, action: 'release', idempotencyKey: w.key() }));
+  const lapsed = refused(await w.member('claim_board_task', { taskId: task.taskId, idempotencyKey: key }));
+  assert.equal(lapsed.code, 'not_allowed');
+  assert.equal(lapsed.nextStep, 'Claim it again with a new idempotencyKey.');
+
+  const many = Array.from({ length: 41 }, (_, index) => `C_CAP${index}`);
+  for (const channelId of many) w.share.channels[channelId] = { name: channelId.toLowerCase(), private: false, member: true, archived: false };
+  (w.share.directory as Record<Who, string[]>).member = many;
+  assert.match(String(refused(await w.member('claim_board_task', { idempotencyKey: w.key() })).message), /\(39\)/);
+  assert.match(String(refused(await w.member('claim_board_task', { scope: 'channel', idempotencyKey: w.key() })).message), /\(40\)/);
+
+  (w.share.directory as Record<Who, string[]>).member = ['C_ENG'];
+  w.share.truncated = true;
+  const truncated = refused(await w.member('create_board_task', { title: 'x', channelId: '#elsewhere', idempotencyKey: w.key() }));
+  assert.equal(truncated.code, 'slack_unavailable');
+  assert.match(String(truncated.message), /only some of your Channels/);
+
+  w.share.directory = 'unavailable';
+  assert.equal(refused(await w.member('claim_board_task', { idempotencyKey: w.key() })).code, 'slack_unavailable');
+  const mine = await create(w, 'member');
+  assert.equal((ok(await w.member('claim_board_task', { scope: 'personal', idempotencyKey: w.key() })).task as Task).taskId, mine.taskId);
 });
 
 // The surface.

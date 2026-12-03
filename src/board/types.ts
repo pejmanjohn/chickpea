@@ -26,8 +26,16 @@ export type BoardScope =
  * `holderLabel` is client-chosen session/display metadata only, never a security boundary.
  */
 export type BoardActor =
-  | { readonly kind: 'member'; readonly membershipId: string; readonly label: string }
-  | { readonly kind: 'external_client'; readonly membershipId: string; readonly holderLabel: string; readonly clientId: string }
+  /** `label` is the verified member's name; `holderLabel`, when given, names their session beside it. */
+  | { readonly kind: 'member'; readonly membershipId: string; readonly label: string; readonly holderLabel?: string }
+  /** `name` is the verified member's name; `holderLabel` is only what the session calls itself. */
+  | {
+      readonly kind: 'external_client';
+      readonly membershipId: string;
+      readonly holderLabel: string;
+      readonly clientId: string;
+      readonly name?: string;
+    }
   | { readonly kind: 'agent'; readonly agentId: string; readonly label: string }
   | { readonly kind: 'system'; readonly label: string };
 
@@ -241,6 +249,10 @@ export interface ClaimBoardTaskInput extends BoardMutationBase {
 
 /** Narrows a list or a claim of the next task: each field given must match. */
 export interface BoardTaskFilter {
+  /**
+   * Only tasks with this assignee. A claim of the next task without one takes
+   * only an unassigned task or one assigned to its own actor.
+   */
   readonly assignee?: BoardAssignee;
   /** Every label named, with that value. */
   readonly labels?: Readonly<Record<string, string>>;
@@ -302,6 +314,10 @@ export interface ListBoardTasksInput extends BoardTaskFilter {
   /** Required: a caller names exactly the scopes it may see. */
   readonly scopes: readonly BoardScopeFilter[];
   readonly states?: readonly BoardTaskState[];
+  /** Only tasks open now with every task they wait on done. */
+  readonly ready?: boolean;
+  /** Only personal tasks and Channel tasks created public: what a member may ever see. */
+  readonly publicChannelOnly?: boolean;
   readonly limit?: number;
   readonly cursor?: string;
   readonly at: number;
