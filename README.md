@@ -329,7 +329,7 @@ What you can connect, 105 presets in all. 47 run through a single Composio key; 
     <th colspan="5" align="left">Native · bring your own</th>
   </tr>
   <tr>
-    <td colspan="5">Any service with an HTTP API or a remote MCP server. Bearer tokens, custom headers, HTTP Basic auth, and MCP sign-in with your own OAuth app supported.</td>
+    <td colspan="5">Any service with an HTTP API or a remote MCP server. Bearer tokens, custom headers, HTTP Basic auth, keys in the query string, API keys in two to four parts, MCP server URLs that hold a secret, MCP sign-in with your own OAuth app, and OAuth for custom REST APIs (a person's sign-in or client credentials) supported.</td>
   </tr>
 </table>
 
