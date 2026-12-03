@@ -1,4 +1,5 @@
 import type { ApiConnectionCheck } from '../connections/connection-check.ts';
+import { askAgainInstruction } from './tools-not-found.ts';
 import type { ManagementSetupRecord } from './types.ts';
 
 /**
@@ -77,6 +78,8 @@ export function setupWakeNote(input: {
   completion: SetupWakeCompletion;
   /** A catalog or managed connector, reached through its tools rather than a connection request. */
   connectorTools: boolean;
+  /** Chosen tools the first listing didn't reach (toolsPastFirstListing). */
+  toolsNotFound?: readonly string[];
 }): string {
   const { person, connector, completion } = input;
   const where = completion.kind === 'key' && completion.via === 'slack_form'
@@ -102,6 +105,7 @@ export function setupWakeNote(input: {
   return [
     `Chickpea note, not typed by ${person}: ${finished}`,
     `Test it now with ${read}, then reply here with what you found and what you will do next for their request. Do not write to the service to test it.`,
+    ...input.toolsNotFound?.length ? [askAgainInstruction(connector, input.toolsNotFound)] : [],
   ].join('\n\n');
 }
 

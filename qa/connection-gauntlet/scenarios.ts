@@ -244,7 +244,7 @@ export const SCENARIOS: Scenario[] = [
       outcome: 'connected', code: 'tool_past_64_kept',
       why: 'Tool 80 is granted by name and works: Chickpea reads on to find it, a re-list keeps it, and the listing a conversation records counts all 100 tools.',
     },
-    today: { admin: 'unsupported', slack: 'fail', mcp: 'pass' },
+    today: { admin: 'unsupported', slack: 'pass', mcp: 'pass' },
   },
   {
     id: 'mcp-url-secret', title: 'MCP, secret in the server URL path', kind: 'mcp', path: `/mcp/url-secret/${GAUNTLET.urlSecret}`, transport: 'streamable-http',

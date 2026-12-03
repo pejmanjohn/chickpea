@@ -84,6 +84,7 @@ import {
 } from '../config/mcp-oauth-clients.ts';
 import {
   allowedToolsAfterMcpDiscovery,
+  toolsPastFirstListing,
   isMcpToolReviewRequired,
 } from '../config/mcp-access.ts';
 import { keptToolPolicies } from '../config/mcp-tool-policy.ts';
@@ -144,6 +145,7 @@ import {
 import type { IdentityStore } from '../identity/types.ts';
 import { markConnectionAccountReady } from './connection-credential.ts';
 import { checkMcpListing, withListing } from './mcp-listing.ts';
+import { askAgainOnPage } from './tools-not-found.ts';
 import type { TypedKeyCheck, TypedKeySave } from './typed-key.ts';
 import type { UsageStore } from '../usage/types.ts';
 import { MANAGED_CONNECTOR_CATALOG, type ManagedConnectorCatalog } from '../connections/catalog/index.ts';
@@ -3065,6 +3067,7 @@ async function setupWakeFor(
       connector: result.connector ?? setup.target.targetLabel,
       completion,
       connectorTools: setup.action !== 'api_credential' && setup.action !== 'api_oauth',
+      toolsNotFound: await setupToolsNotFound(setup, dependencies),
     }),
   };
 }
@@ -4505,10 +4508,21 @@ function checkScopeOf(policy: ConnectionAccountApiPolicy): ApiConnectionScope {
   };
 }
 
+/**
+ * The tools a finished MCP key setup asked for that its key's first listing
+ * didn't reach, so the grant dropped them (toolsPastFirstListing). None for a
+ * sign-in: its link's scopes are OAuth scopes, not tools.
+ */
+async function setupToolsNotFound(setup: ManagementSetupRecord, dependencies: SetupDependencies): Promise<string[]> {
+  if (setup.action !== 'mcp_credentials') return [];
+  const entry = await setupConnectionEntry(setup, dependencies);
+  return entry?.account.policy.kind === 'mcp' ? toolsPastFirstListing(setup.scopes, entry.account.policy) : [];
+}
+
 async function terminalPage(
   c: Context,
   setup: ManagementSetupRecord,
-  dependencies: Pick<SetupDependencies, 'management' | 'settings'>,
+  dependencies: SetupDependencies,
 ): Promise<Response> {
   const { management } = dependencies;
   if (setup.action === 'managed_connection') {
@@ -4526,12 +4540,16 @@ async function terminalPage(
     const lastsNotice = lasts === undefined
       ? ''
       : `<p class="warning">${escapeHtml(signInLastsText(setup.target.targetLabel, lasts))}</p>`;
+    const notFound = await setupToolsNotFound(setup, dependencies);
+    const notFoundNotice = notFound.length > 0
+      ? `<p class="warning">${escapeHtml(askAgainOnPage(setup.target.targetLabel, notFound))}</p>`
+      : '';
     return c.html(renderSetupPanelPage({
       title: 'Setup complete',
       surface: 'setup-complete',
       content: setup.action === 'api_credential' || setup.action === 'mcp_credentials'
-        ? `<h1>Key saved</h1><p>${unchecked ? 'This connection allows no reads, so Chickpea couldn&#39;t check the key. ' : ''}${next} You can close this window.</p>`
-        : `<h1>Connected</h1><p>${agent ? `${escapeHtml(agent)} is continuing in Slack.` : 'This setup is complete.'} You can close this window.</p>${lastsNotice}`,
+        ? `<h1>Key saved</h1><p>${unchecked ? 'This connection allows no reads, so Chickpea couldn&#39;t check the key. ' : ''}${next} You can close this window.</p>${notFoundNotice}`
+        : `<h1>Connected</h1><p>${agent ? `${escapeHtml(agent)} is continuing in Slack.` : 'This setup is complete.'} You can close this window.</p>${lastsNotice}${notFoundNotice}`,
     }));
   }
   return unavailablePage(c);

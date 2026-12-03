@@ -187,6 +187,7 @@ export const NEXT_ONLY_NAMES: readonly string[] = [
   'authorization_code',
   'oauthAuthorizationUrl',
   'signInNotice',
+  'toolsNotFound',
   // U11-2: test_connection's tool search, and explain_agent's count of the Agent's tools. `matches` is a plain word;
   // toolsOnServer, which both also give, is U7a-2's.
   'toolSearch',

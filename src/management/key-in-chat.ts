@@ -7,7 +7,7 @@
  */
 import { resolveConnectionAccountSecret } from '../config/connector-secrets.ts';
 import { ConnectionAccountRevisionConflictError } from '../config/errors.ts';
-import { allowedToolsAfterMcpDiscovery } from '../config/mcp-access.ts';
+import { allowedToolsAfterMcpDiscovery, toolsPastFirstListing } from '../config/mcp-access.ts';
 import { McpBlockedUrlError } from '../config/mcp-errors.ts';
 import { validateMcpUrl } from '../config/mcp-url.ts';
 import { mcpKeyRequest, resolveConnectionAccountMcpSecrets } from '../config/profile-mcp.ts';
@@ -223,7 +223,12 @@ async function checkMcpKeyToSave(
     ...withListing(policy, check.listing, Date.now()),
     allowedTools: allowedToolsAfterMcpDiscovery(policy, check.listing.tools),
   };
-  return { ok: true, check: listedTools(listed.allowedTools), policy: listed };
+  const notFound = toolsPastFirstListing(policy.allowedTools, listed);
+  return {
+    ok: true,
+    check: { ...listedTools(listed.allowedTools), ...notFound.length ? { toolsNotFound: notFound } : {} },
+    policy: listed,
+  };
 }
 
 /**

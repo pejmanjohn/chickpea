@@ -170,7 +170,7 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
     service: 'chickpea-connection-gauntlet',
     mcp: [
       '/mcp/open', '/mcp/bearer', '/mcp/x-api-key', '/mcp/insufficient-scope', '/mcp/drift', '/mcp/injected',
-      '/mcp/revocable', '/mcp/revocable-header', '/mcp/bad-pattern', '/mcp/modern-only', '/mcp/many',
+      '/mcp/revocable', '/mcp/revocable-header', '/mcp/bad-pattern', '/mcp/modern-only', '/mcp/many', '/mcp/many-v2',
       '/mcp/url-secret/<secret>', `/mcp/url-secret-query?${QUERY_KEY_PARAM}=<secret>`, '/mcp/sse-only/sse',
       ...OAUTH_VARIANTS.map((variant) => `/mcp/oauth-${variant}`), '/mcp/oauth-scoped',
     ],
@@ -229,6 +229,8 @@ export function createGauntletTarget(state: TargetState = memoryTargetState()): 
   app.all('/mcp/bad-pattern', (c) => streamable(c, PATTERN_TOOLS));
   app.all('/mcp/modern-only', async (c) => (await modernOnlyServer()).fetch(c.req.raw));
   app.all('/mcp/many', async (c) => (await manyServer()).fetch(c.req.raw));
+  // The same 100 tools at a second address, for a destination change between two servers that page.
+  app.all('/mcp/many-v2', async (c) => (await manyServer()).fetch(c.req.raw));
   // `key` works until /control/revoke revokes it; `rotatedKey` always works; `limitedKey` lacks a scope.
   const revocable = async (c: Context, header: 'authorization' | 'x-api-key') => {
     const sent = header === 'authorization'

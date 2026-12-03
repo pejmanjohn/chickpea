@@ -2,6 +2,7 @@ import type { z } from 'zod';
 
 import { AGENT_ID_PATTERN, CHICKPEA_AGENT_ID } from '../../config/agent-id.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
+import { addToolsNote } from '../tools-not-found.ts';
 import { mcpToolDeclaredRead } from '../../config/mcp-tool-policy.ts';
 import { resolveConnectorCatalogPreset } from '../../config/presets.ts';
 import { copyHostPaths, keySendingOf } from '../../connections/key-sending.ts';
@@ -1020,6 +1021,10 @@ async function readSetupStatus(
   const signInNotice = lasts === undefined
     ? undefined
     : (await import('../../connections/connection-reason.ts')).signInLastsText(target.targetLabel, lasts);
+  // The tools a key link asked for that the key's first listing didn't reach: the coding agent adds them again.
+  const notFound = surface === 'next' && status === 'done' && connection?.kind === 'custom_mcp'
+    ? await deps.service.setupToolsNotFound(context, setupToken)
+    : [];
   return {
     status,
     what: target.targetLabel,
@@ -1037,6 +1042,9 @@ async function readSetupStatus(
       : {}),
     ...(connection ? { connection } : {}),
     ...(reason ? { reason } : {}),
+    ...(notFound.length > 0 && connection
+      ? { toolsNotFound: { tools: notFound, nextStep: addToolsNote(connection.name, notFound) } }
+      : {}),
   };
 }
 

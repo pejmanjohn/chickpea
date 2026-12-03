@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowedToolsAfterMcpDiscovery, isMcpToolReviewRequired } from '../src/config/mcp-access.ts';
+import { allowedToolsAfterMcpDiscovery, isMcpToolReviewRequired, toolsPastFirstListing } from '../src/config/mcp-access.ts';
 import type { McpConnectionToolInfo } from '../src/config/types.ts';
 const tool = (name: string, fingerprint = 'a'.repeat(64)): McpConnectionToolInfo => ({ name,
   inputSchema: { propertyNames: ['account_id'], accountFields: [{ name: 'account_id', type: 'string', required: true }], ambiguous: false, fingerprint },
@@ -59,4 +59,16 @@ test('review mode keeps its own rule with a listing recorded, by the predicate a
     assert.deepEqual(allowedToolsAfterMcpDiscovery({ ...policy, allowedTools: ['stable', 'removed'], discoveredTools: prior, toolsListed: listed },
       [tool('stable')]), ['stable'], JSON.stringify(policy));
   }
+});
+
+// Defect caught (X8): a first key save dropped a granted tool past the 64 it read without naming it.
+test('the tools a first listing with pages unread dropped are named; none for a listing read to its end, or in review mode', () => {
+  const listed = (more: boolean) => ({ at: 1, total: 75, ...more ? { more: true as const } : {} });
+  const after = { allowedTools: ['many_003'], discoveredTools: named('many_002', 'many_003') };
+  assert.deepEqual(toolsPastFirstListing(['many_003', 'many_080', 'many_080'], { ...after, toolsListed: listed(true) }), ['many_080']);
+  assert.deepEqual(toolsPastFirstListing(['many_003', 'many_080'], { ...after, toolsListed: listed(false) }), []);
+  assert.deepEqual(toolsPastFirstListing(['many_003', 'many_080'], { ...after }), []);
+  assert.deepEqual(toolsPastFirstListing(['many_003', 'many_080'], { ...after, toolsListed: listed(true), toolAccessMode: 'review' }), []);
+  // Defect caught (X8 fix round 1 review): a tool the listing read and the person removed later was named as not reached.
+  assert.deepEqual(toolsPastFirstListing(['many_002', 'many_003', 'many_080'], { ...after, toolsListed: listed(true) }), ['many_080']);
 });
