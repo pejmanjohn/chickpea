@@ -703,6 +703,23 @@ test('caps on open tasks refuse with a way forward (S8)', async (t) => {
   assert.match(String(refusal.nextStep), /Complete or cancel/);
 });
 
+test('a task at its message cap refuses more notes with its own way forward, and still completes (S8)', async (t) => {
+  const w = await world(t, 'message-cap', { limits: { messagesPerTask: 3 } });
+  const task = await create(w, 'member');
+  ok(await w.member('claim_board_task', { taskId: task.taskId, idempotencyKey: w.key() }));
+  for (let i = 0; i < 2; i += 1) {
+    ok(await w.member('update_board_task', { taskId: task.taskId, action: 'note', text: 'n', idempotencyKey: w.key() }));
+  }
+  const refusal = refused(await w.member('update_board_task', { taskId: task.taskId, action: 'note', text: 'n', idempotencyKey: w.key() }));
+  assert.equal(refusal.code, 'not_allowed');
+  assert.match(String(refusal.message), /already has 3 messages/);
+  assert.equal(
+    refusal.nextStep,
+    'Finish this task with complete_board_task, or cancel it with update_board_task, then go on in a new task with create_board_task.',
+  );
+  ok(await w.member('complete_board_task', { taskId: task.taskId, idempotencyKey: w.key() }));
+});
+
 test('an Agent assignee is one the caller can use (S9)', async (t) => {
   const w = await world(t, 'agents');
   await createFixtureAgent(w.f, 'agent_board_research');

@@ -930,7 +930,9 @@ function refuse(error: BoardError, call?: 'claim'): never {
       return fail('invalid_input', 'That task is already closed.');
     case 'board_limit_exceeded':
       return fail('not_allowed', error.message, {
-        nextStep: 'Complete or cancel tasks with update_board_task or complete_board_task, then try again.',
+        nextStep: error.details.limit === 'messages'
+          ? 'Finish this task with complete_board_task, or cancel it with update_board_task, then go on in a new task with create_board_task.'
+          : 'Complete or cancel tasks with update_board_task or complete_board_task, then try again.',
       });
     case 'board_idempotency_conflict':
       return fail('key_reused', error.message);

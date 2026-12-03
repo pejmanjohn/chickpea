@@ -105,6 +105,13 @@ export interface BoardLimits {
 
 export const BOARD_LIMITS: BoardLimits = { openTasksPerOrganization: 2_000, openTasksPerScope: 500, messagesPerTask: 1_000 };
 
+/**
+ * Writes that add work count against a task's message cap. Closing and
+ * handing back always fit, so a task at its cap can still be closed and free
+ * its open-task slot.
+ */
+const MESSAGE_CAPPED: ReadonlySet<BoardTransition['kind']> = new Set(['claim', 'progress', 'note', 'ask']);
+
 /** What one task mutation writes besides the lifecycle. */
 interface MutationStep {
   readonly kind: BoardMessageKind;
@@ -570,7 +577,7 @@ export class BoardStoreLogic {
       return { task: this.views([task], input.at)[0]!, replayed: true };
     }
     if (step.transition.kind === 'claim') this.requireReady(task);
-    this.requireMessageRoom(task.id);
+    if (MESSAGE_CAPPED.has(step.transition.kind)) this.requireMessageRoom(task.id);
     const next = applyTransition(task.lifecycle, step.transition, input.at);
     this.writeLifecycle(task, next.lifecycle, input.at, step.transition.kind === 'claim');
     if (task.lifecycle.state === 'needs_input' && next.lifecycle.state !== 'needs_input') {
@@ -689,11 +696,14 @@ export class BoardStoreLogic {
     }
   }
 
-  /** A caller's write fits under the task's cap on messages; the store's own system messages always fit. */
+  /** A caller's write that adds work fits under the task's cap on messages; the store's own system messages always fit. */
   private requireMessageRoom(taskId: BoardTaskId): void {
     const count = Number(this.db.get('SELECT COUNT(*) AS count FROM board_messages WHERE task_id = ?', taskId)?.count ?? 0);
     if (count >= this.limits.messagesPerTask) {
-      throw limitExceeded(`The task already has ${this.limits.messagesPerTask} messages. Complete it, or create a new task to go on.`);
+      throw limitExceeded(
+        `The task already has ${this.limits.messagesPerTask} messages. Complete it, or create a new task to go on.`,
+        { limit: 'messages' },
+      );
     }
   }
 
@@ -1261,8 +1271,8 @@ function invalid(message: string): BoardError {
   return new BoardError('board_invalid_input', message);
 }
 
-function limitExceeded(message: string): BoardError {
-  return new BoardError('board_limit_exceeded', message);
+function limitExceeded(message: string, details?: Record<string, string>): BoardError {
+  return new BoardError('board_limit_exceeded', message, details);
 }
 
 function idempotencyConflict(): BoardError {

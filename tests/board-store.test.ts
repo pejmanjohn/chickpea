@@ -933,3 +933,43 @@ test('the store caps open tasks per organization and per scope, and messages per
   rejectsWith('board_limit_exceeded', () => note('note-c'));
   assert.equal(note('note-b').replayed, true, 'a retry of a write already made still answers');
 });
+
+test('a task at its message cap refuses more work but still closes, hands back, and takes its answer (S8)', () => {
+  const logic = new BoardStoreLogic(openStateDb(':memory:'), { limits: { openTasksPerOrganization: 10, openTasksPerScope: 2, messagesPerTask: 3 } });
+  const OWNER: BoardActor = { kind: 'member', membershipId: 'mem_owner', label: 'Owner' };
+  const base = (taskId: BoardTaskId, actor: BoardActor = ALICE) => ({ organizationId: ORG, taskId, actor, idempotencyKey: key(), at: T0 });
+  const note = (taskId: BoardTaskId) => logic.updateTask({ ...base(taskId), action: 'note', text: 'n' });
+  const fill = (taskId: BoardTaskId) => {
+    logic.claimTask(base(taskId));
+    note(taskId);
+    note(taskId);
+  };
+  const refusedAtCap = (fn: () => unknown) => assert.throws(fn, (error: unknown) =>
+    error instanceof BoardError && error.code === 'board_limit_exceeded' && error.details.limit === 'messages');
+
+  const done = create(logic);
+  const handedBack = create(logic);
+  rejectsWith('board_limit_exceeded', () => create(logic));
+  fill(done.id);
+  refusedAtCap(() => note(done.id));
+  refusedAtCap(() => logic.updateTask({ ...base(done.id), action: 'progress', text: 'p' }));
+  refusedAtCap(() => logic.askTask({ ...base(done.id), question: 'Which region?' }));
+  assert.equal(logic.completeTask(base(done.id)).task.lifecycle.state, 'done', 'the holder completes it');
+  const failed = create(logic);
+
+  logic.claimTask(base(handedBack.id));
+  note(handedBack.id);
+  const asked = logic.askTask({ ...base(handedBack.id), question: 'Which region?' }).task;
+  assert.ok(asked.lifecycle.state === 'needs_input');
+  const answered = logic.answerTask({ ...base(handedBack.id, BOB), questionId: asked.lifecycle.question.id, answer: 'eu-west' }).task;
+  assert.equal(answered.lifecycle.state, 'claimed', 'an answer to its last ask still lands');
+  refusedAtCap(() => note(handedBack.id));
+  assert.equal(logic.updateTask({ ...base(handedBack.id), action: 'release' }).task.lifecycle.state, 'open');
+  refusedAtCap(() => logic.claimTask(base(handedBack.id, BOB)));
+  assert.equal(logic.updateTask({ ...base(handedBack.id, OWNER), action: 'cancel', override: true }).task.lifecycle.state, 'cancelled');
+
+  fill(failed.id);
+  assert.equal(logic.updateTask({ ...base(failed.id, OWNER), action: 'fail', text: 'Too long', override: true }).task.lifecycle.state, 'failed');
+  create(logic);
+  create(logic);
+});
