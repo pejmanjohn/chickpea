@@ -33,7 +33,7 @@ Result delivery retries only an explicit Slack rate limit within the occurrence 
 
 ## Privacy boundary
 
-Private DM schedules stay in Slack. Shared Admin Schedules APIs filter for Channel destinations before ordering, pagination, counts, and serialization. Private routine definitions, owners, timestamps, health, runs, events, sessions, usage, and control surfaces are absent. The Agent Schedules tab shows only the static note that DM schedules are not displayed there.
+A private DM schedule belongs to the person whose DM it posts to. Shared Admin Schedules APIs filter for Channel destinations before ordering, pagination, counts, and serialization. Private routine definitions, owners, timestamps, health, runs, events, sessions, usage, and control surfaces are absent from them. The Agent Schedules tab shows a DM schedule only to that person, as "Your DM", with Pause, Resume and Delete. Everyone else, an Owner included, sees only the note that a schedule that posts to someone's DM shows there only for them.
 
 This is an omission boundary, not redaction after retrieval. It prevents private schedule existence from affecting shared counts or pagination.
 
