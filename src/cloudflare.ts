@@ -2,9 +2,9 @@ import { GatewayInboxConflictError } from './slack/gateway/inbox.ts';
 import { armUnfinishedAgentAppMoves, continueAgentAppSwitch, withAgentAppExecution } from './slack/agent-apps/index.ts';
 import { GATEWAY_HTTP_SETTING, parseHttpDeliveryState, verifyHttpDelivery, httpDeliveryReceipt, HttpDeliveryError } from './slack/gateway/http-delivery.ts';
 import { GATEWAY_BINDING_SETTING } from './slack/gateway/client.ts';
-import type { GatewayAdmissionResult, GatewayInboundDelivery, GatewayWorkspaceBinding } from './slack/gateway/protocol.ts';
+import type { GatewayAdmissionResult, GatewayInboundDelivery, GatewayInteractionReceipt, GatewayWorkspaceBinding } from './slack/gateway/protocol.ts';
 import type { AgentAppBot } from './slack/agent-app-bots.ts';
-import { gatewayUiReceiptNow, isKeyFormDelivery } from './slack/gateway/ui-receipt.ts';
+import { gatewayUiReceiptNow, isBoardAnswerDelivery, isKeyFormDelivery } from './slack/gateway/ui-receipt.ts';
 import { scheduleActionRpcResult } from './management/slack-schedule-rpc.ts';
 import {
   DurableObject,
@@ -2463,6 +2463,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       const value = await verifyHttpDelivery({...input, binding, state, keyring:loadCredentialKeyring(this.env as PlatformEnv)});
       if (value.kind === 'gateway.delivery') observed = {delivery:value.delivery!, issuedAt:value.issuedAt};
       const keyForm = value.kind === 'gateway.delivery' ? await loadKeyFormFor(value.delivery!) : undefined;
+      const boardAnswer = value.kind === 'gateway.delivery' ? await this.boardAnswerReceiptFor(value.delivery!) : undefined;
       // Crypto yields. Recheck the exact settings and installation in the owning
       // state turn, with no await between authorization and insertion.
       let admissionError: unknown;
@@ -2477,7 +2478,9 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
             installation.botUserId !== binding.botUserId) throw new HttpDeliveryError(409, 'delivery_binding_rejected');
         if (value.kind === 'gateway.challenge') return 'verified' as const;
         // A modal click or submission is answered in the receipt from its stored card.
-        const receipt = keyForm
+        const receipt = boardAnswer
+          ? boardAnswer(stores)
+          : keyForm
           ? keyForm.keyFormReceiptNow(value.delivery!, stores)
           : gatewayUiReceiptNow(value.delivery!, stores.uiSurfaces);
         const outcome = receipt ?? stores.gatewayInbox.admit(value.delivery!);
@@ -2514,13 +2517,36 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     }
   }
 
+  /**
+   * A Work Board Answer click or form is answered in the receipt from this
+   * store's own board and identity, read synchronously in the admitting turn.
+   * A board that cannot load answers nothing: the delivery is admitted, and
+   * its processing says why.
+   */
+  private async boardAnswerReceiptFor(
+    delivery: GatewayInboundDelivery,
+  ): Promise<((stores: TagStateStores) => GatewayInteractionReceipt | undefined) | undefined> {
+    if (!isBoardAnswerDelivery(delivery)) return undefined;
+    const loader = this.call((stores) => stores.board);
+    if (!loader.ok) return undefined;
+    try {
+      const [{ boardAnswerReceiptNow }, board] = await Promise.all([import('./slack/board-ask-modal.ts'), loader.value()]);
+      return (stores) => boardAnswerReceiptNow(delivery, { board, identity: stores.identity });
+    } catch {
+      return undefined;
+    }
+  }
+
   async admitGatewayDelivery(
     delivery: Parameters<TagStateRpc['admitGatewayDelivery']>[0],
   ): ReturnType<TagStateRpc['admitGatewayDelivery']> {
     const keyForm = await loadKeyFormFor(delivery);
+    const boardAnswer = await this.boardAnswerReceiptFor(delivery);
     const result = this.call((stores): GatewayAdmissionResult => {
       if (parseHttpDeliveryState(stores.settings.getSetting(GATEWAY_HTTP_SETTING))?.mode === 'http') throw new Error('Socket delivery is disabled.');
-      const receipt = keyForm
+      const receipt = boardAnswer
+        ? boardAnswer(stores)
+        : keyForm
         ? keyForm.keyFormReceiptNow(delivery, stores)
         : gatewayUiReceiptNow(delivery, stores.uiSurfaces);
       return receipt ?? stores.gatewayInbox.admit(delivery);

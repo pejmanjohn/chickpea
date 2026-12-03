@@ -1,3 +1,4 @@
+import { BOARD_ANSWER_CALLBACK_ID, isBoardAnswerAction } from '../../board/slack-marker.ts';
 import { isModalControl, modalForClick, readViewSubmission, viewSubmissionSurfaceId } from '../ui/modals.ts';
 import { isKeyFormAction, KEY_FORM_CALLBACK_ID, parseUiControl, type UiSurfaceRecord } from '../ui/surface.ts';
 import type { GatewayInboundDelivery, GatewayInteractionReceipt } from './protocol.ts';
@@ -10,7 +11,7 @@ import type { GatewayInboundDelivery, GatewayInteractionReceipt } from './protoc
  * including a click whose modal cannot open, is admitted as usual.
  */
 export function gatewayReceiptSurfaceId(delivery: GatewayInboundDelivery): { surfaceId: string | undefined } | undefined {
-  if (isKeyFormDelivery(delivery)) return undefined;
+  if (isKeyFormDelivery(delivery) || isBoardAnswerDelivery(delivery)) return undefined;
   if (delivery.kind === 'interaction.view_submission') return { surfaceId: viewSubmissionSurfaceId(delivery) };
   if (delivery.kind !== 'interaction.ui_action') return undefined;
   const control = parseUiControl(delivery);
@@ -52,6 +53,12 @@ export function gatewayUiReceiptNow(
   const target = gatewayReceiptSurfaceId(delivery);
   if (!target) return undefined;
   return gatewayUiReceipt(delivery, target.surfaceId ? surfaces.get(target.surfaceId) : undefined);
+}
+
+/** A Work Board question's Answer click or form, which board-ask-modal.ts answers at receipt. */
+export function isBoardAnswerDelivery(delivery: GatewayInboundDelivery): boolean {
+  return delivery.kind === 'interaction.ui_action' ? isBoardAnswerAction(delivery.actionId)
+    : delivery.kind === 'interaction.view_submission' && delivery.callbackId === BOARD_ANSWER_CALLBACK_ID;
 }
 
 export function isKeyFormDelivery(delivery: GatewayInboundDelivery): boolean {

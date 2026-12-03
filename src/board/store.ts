@@ -35,6 +35,7 @@ import {
   type BoardOutboxRow,
   type BoardOutboxStatus,
   type BoardPurgeResult,
+  type BoardQuestion,
   type BoardScope,
   type BoardScopeFilter,
   type BoardSlackBinding,
@@ -293,23 +294,24 @@ export class BoardStoreLogic {
     return rows.map(eventFromRow);
   }
 
-  /** When the next post the drain delivers is due. An ask post waits for the ask modal (PR 4), so it never wakes the drain. */
+  /** When the next post the drain delivers is due. */
   nextOutboxDueAt(): number | undefined {
     const due = this.db.get(
-      `SELECT MIN(next_attempt_at) AS due FROM board_outbox WHERE status = 'pending' AND ${DRAINED_KINDS_SQL}`,
+      `SELECT MIN(next_attempt_at) AS due FROM board_outbox WHERE status = 'pending'`,
     )?.due;
     return typeof due === 'number' ? due : undefined;
   }
 
   /**
-   * Card and completion posts due by `at`, each with its task as it is now.
-   * Oldest first, and a task's card before its other posts due at the same
-   * time, so a card that opens a thread posts before the reply that needs it.
+   * Card, ask and completion posts due by `at`, each with its task as it is
+   * now. Oldest first, and a task's card before its other posts due at the
+   * same time, so a card that opens a thread posts before the replies that
+   * need it.
    */
   listDueOutbox(at: number, limit?: number): BoardOutboxDelivery[] {
     requireTime(at);
     const rows = this.db.all(
-      `SELECT * FROM board_outbox WHERE status = 'pending' AND ${DRAINED_KINDS_SQL} AND next_attempt_at <= ?
+      `SELECT * FROM board_outbox WHERE status = 'pending' AND next_attempt_at <= ?
        ORDER BY next_attempt_at ASC, CASE kind WHEN 'card' THEN 0 ELSE 1 END ASC, rowid ASC LIMIT ?`,
       at,
       boundedLimit(limit, OUTBOX_DEFAULT_LIMIT, OUTBOX_MAX_LIMIT),
@@ -373,6 +375,7 @@ export class BoardStoreLogic {
           this.db.run(`UPDATE board_outbox SET thread_ts = ? WHERE task_id = ? AND thread_ts = ''`, threadTs, row.taskId);
         }
       }
+      if (row.kind === 'ask_post') this.keepAskMessage(row.taskId, askQuestionId(found), input.postedMessageTs);
       return this.db.run(
         `UPDATE board_outbox SET status = 'delivered', posted_message_ts = ?, attempts = attempts + 1,
            settled_at = ?, updated_at = ?
@@ -796,6 +799,23 @@ export class BoardStoreLogic {
     return true;
   }
 
+  /**
+   * The question a task still waits on keeps the message that asks it, so an
+   * Answer click is checked against that message. Like the binding, not a
+   * change to the task: updated_at stays.
+   */
+  private keepAskMessage(taskId: BoardTaskId, questionId: string, askMessageTs: string): void {
+    const found = this.db.get(`SELECT question_json AS question FROM board_tasks WHERE id = ? AND state = 'needs_input'`, taskId)?.question;
+    if (typeof found !== 'string') return;
+    const question = parseJson<BoardQuestion>(found);
+    if (question.id !== questionId || question.askMessageTs !== undefined) return;
+    this.db.run(
+      `UPDATE board_tasks SET question_json = ? WHERE id = ? AND state = 'needs_input'`,
+      JSON.stringify({ ...question, askMessageTs }),
+      taskId,
+    );
+  }
+
   /** A task that stops waiting on its question never posts it. */
   private cancelPendingAsks(taskId: BoardTaskId, at: number): void {
     this.db.run(
@@ -1111,9 +1131,6 @@ const CLAIMABLE_SQL = `(state = 'open' OR (state = 'claimed' AND lease_expires_a
 /** Every dependency is done; a missing one blocks, as blockedBy says. */
 const READY_SQL = `NOT EXISTS (SELECT 1 FROM json_each(board_tasks.depends_on_json) AS d
   WHERE NOT EXISTS (SELECT 1 FROM board_tasks AS dep WHERE dep.id = d.value AND dep.state = 'done'))`;
-
-/** The posts the drain delivers. An ask post waits for the ask modal (PR 4) and stays pending until then. */
-const DRAINED_KINDS_SQL = `kind IN ('card', 'complete_post')`;
 
 /** Every label one JSON parameter names, with its value. */
 const LABELS_MATCH_SQL = `NOT EXISTS (SELECT 1 FROM json_each(?) AS want WHERE NOT EXISTS (
