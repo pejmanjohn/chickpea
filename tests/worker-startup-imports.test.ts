@@ -57,6 +57,8 @@ const LAZY_MODULES: Record<string, string> = {
   'src/slack/ui/card-set-message.ts': 'a card click redraw or an update_card call (channels/slack.ts, slack/ui/agent-card-redraw.ts)',
   'src/slack/ui/agent-card-redraw.ts': "update_card's first call (agents/slack-thread.ts)",
   'src/slack/funding-refusal-reply.ts': 'an out-of-usage reply or an Ask an Owner click (slack/run-turn.ts, channels/slack.ts)',
+  'src/board/store.ts': "the Work Board's first call: boardExecute, the alarm's retention sweep, a restore, or a board port (state/tag-state-stores.ts, config/state-backend.ts)",
+  'src/board/lifecycle.ts': 'the Work Board store (board/store.ts)',
   'src/slack/answer-release.ts': "a turn's shadow of the host answer release, with its latency log (slack/run-turn.ts), or the host release itself",
   'src/slack/host-release-relay.ts': "a reply's relay while host answer release is on (slack/agent-view-presentation.ts)",
   'src/routines/pause-notice.ts': "a routine's out-of-usage pause, or the good run after it (routines/execution.ts)",

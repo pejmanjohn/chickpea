@@ -158,7 +158,7 @@ export function stateStoreHostFunctions(store: {
     async chickpeaHostCancelPendingWork(request) {
       const local = stores(request);
       const at = Date.now();
-      const { agents, agentsUnaddressable, occurrences, ...cancelled } = cancelStatePendingWork(local, at);
+      const { agents, agentsUnaddressable, occurrences, ...cancelled } = await cancelStatePendingWork(local, at);
       // This store's own Work and usage records, through their async views.
       await settleCancelledOccurrences(occurrences, store.env as PlatformEnv, {
         workStore: promisify(local.work, { close: () => undefined }),

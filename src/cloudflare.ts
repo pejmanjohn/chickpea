@@ -432,6 +432,9 @@ import {
   type WorkRpcResponse,
   type WorkStore,
 } from './work/types.ts';
+import { resolveRunBodyRetentionDays } from './work/retention.ts';
+import { BoardError } from './board/errors.ts';
+import type { BoardExecuteRequest, BoardExecuteResponse } from './board/types.ts';
 import { runRoutineHeartbeat as runSharedRoutineHeartbeat } from './routines/heartbeat.ts';
 
 // The generated default captures model and tool content. Register the native
@@ -2256,6 +2259,21 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.call((stores) => stores.work.execute(request));
   }
 
+  async boardExecute(
+    request: BoardExecuteRequest,
+  ): Promise<StateRpcResult<BoardExecuteResponse>> {
+    const loader = this.call((stores) => stores.board);
+    if (!loader.ok) return loader;
+    let board: Awaited<ReturnType<typeof loader.value>>;
+    try {
+      board = await loader.value();
+    } catch (error) {
+      console.error('[chickpea] Work Board store failed to load', error instanceof Error ? error.name : typeof error);
+      return { ok: false, error: { code: 'internal', message: 'The work board could not load.' } };
+    }
+    return this.call(() => board.execute(request));
+  }
+
   async runtimeDrainStatus(): Promise<StateRpcResult<RuntimeDrainStatus>> {
     return this.call((stores) => {
       const categories = {
@@ -2887,6 +2905,11 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     if (this.lastRetentionSweepAt === undefined ||
         retentionStartedAt - this.lastRetentionSweepAt >= RETENTION_SWEEP_INTERVAL_MS) {
       stores.management.cleanupRetention(retentionStartedAt, 250);
+      try {
+        (await stores.board()).purgeExpiredBodies(retentionStartedAt, resolveRunBodyRetentionDays(runBodyRetentionEnv(this.env)));
+      } catch (error) {
+        console.warn('[chickpea] Work Board retention sweep failed', error instanceof Error ? error.name : typeof error);
+      }
       this.lastRetentionSweepAt = retentionStartedAt;
       // A move to or from an Agent's own app cut off before its job was armed, or whose job spent every try, is
       // armed again here, so it finishes without a person, and so is a live app that no longer matches its Agent;
@@ -3660,6 +3683,12 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
           ...err.details,
         });
       }
+      if (err instanceof BoardError) {
+        return rpcError('board', err.message, {
+          ...err.details,
+          boardCode: err.code,
+        });
+      }
       if (err instanceof SlackPresentationStateError) {
         return rpcError('slack_presentation', err.message, {
           presentationCode: err.code,
@@ -3670,6 +3699,11 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       return rpcError('internal', message);
     }
   }
+}
+
+function runBodyRetentionEnv(env: unknown): Record<string, string | undefined> {
+  const days = (env as { TAG_RUN_BODY_RETENTION_DAYS?: unknown }).TAG_RUN_BODY_RETENTION_DAYS;
+  return { TAG_RUN_BODY_RETENTION_DAYS: typeof days === 'string' ? days : undefined };
 }
 
 function runnerSlackCredentials(

@@ -5,6 +5,9 @@ import {
   withConnectionSecretCustody,
 } from '../config/connection-secret-store.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
+import { lazyBoardStore } from '../board/lazy.ts';
+import { installBoardSchema } from '../board/schema.ts';
+import type { BoardStoreLogic } from '../board/store.ts';
 import { onboardingJourneyStart } from '../config/onboarding-state.ts';
 import { SettingsStoreLogic } from '../config/settings-store.ts';
 import { SnapshotStoreLogic } from '../config/snapshot-store.ts';
@@ -30,6 +33,7 @@ import { UiSurfaceStoreLogic } from '../slack/ui/surface-store.ts';
 import { UsageStoreLogic } from '../usage/store.ts';
 import { WorkStoreLogic } from '../work/store.ts';
 import { InstallationObjectInventoryLogic } from './object-inventory.ts';
+import { attachStateDb } from './schema-lifecycle.ts';
 import type { StateDb } from './state-db.ts';
 
 /** Every store of the Cloudflare state Durable Object (`TagStateStore`), over its one database. */
@@ -49,6 +53,11 @@ export interface TagStateStores {
   routines: RoutineStoreLogic;
   usage: UsageStoreLogic;
   work: WorkStoreLogic;
+  /**
+   * The Work Board's tasks, timeline, event log and Slack outbox (src/board),
+   * loaded on first use; its tables install with the other stores'.
+   */
+  board: () => Promise<BoardStoreLogic>;
   management: ManagementStoreLogic;
   /** Test runs, over the management table and the usage store (management/test-runs.ts). */
   testRuns: TestRunStoreLogic;
@@ -105,6 +114,7 @@ export function buildTagStateStores(
     routines: new RoutineStoreLogic(db, Date.now, objectInventory),
     usage: new UsageStoreLogic(db),
     management: new ManagementStoreLogic(db),
+    board: boardLoader(db),
     connectionSecretCustody: connectionSecretCustody(env),
   } as Omit<TagStateStores, 'work' | 'testRuns'>;
   return {
@@ -136,8 +146,21 @@ export function localGatewayAppStores(stores: TagStateStores): AppStores {
     routines: promiseBackedStatePort(stores.routines),
     usage: promiseBackedStatePort(stores.usage),
     work: promiseBackedStatePort(stores.work),
+    board: lazyBoardStore(stores.board),
     management: promiseBackedStatePort(stores.management),
   } as unknown as AppStores;
+}
+
+function boardLoader(db: StateDb): () => Promise<BoardStoreLogic> {
+  installBoardSchema(db);
+  let loading: Promise<BoardStoreLogic> | undefined;
+  return () => loading ??= import('../board/store.ts').then(
+    ({ BoardStoreLogic }) => new BoardStoreLogic(attachStateDb(db)),
+    (error: unknown) => {
+      loading = undefined;
+      throw error;
+    },
+  );
 }
 
 /** This state store's own settings, as a public store port that keeps connection secrets encrypted. */

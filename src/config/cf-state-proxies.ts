@@ -115,6 +115,22 @@ import { turnReads } from './turn-reads.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
 import { type AgentAppBot, agentAppBots } from '../slack/agent-app-bots.ts';
 import { withStoreFallback } from './store-fallback.ts';
+import { BoardError, BoardStoreUpdatingError, type BoardErrorCode } from '../board/errors.ts';
+import type {
+  AnswerBoardTaskInput,
+  AskBoardTaskInput,
+  BoardExecuteRequest,
+  BoardExecuteResponse,
+  BoardStore,
+  BoardTaskId,
+  ClaimBoardTaskInput,
+  CompleteBoardTaskInput,
+  CreateBoardTaskInput,
+  FailBoardAskPostInput,
+  ListBoardEventsInput,
+  ListBoardTasksInput,
+  UpdateBoardTaskInput,
+} from '../board/types.ts';
 import {
   ManagementError,
   type ManagementRpcRequest,
@@ -415,7 +431,7 @@ const REPLAY_SAFE_STATE_METHODS = new Set([
 /** Kinds sent through a store's `*Execute` RPC. */
 const EXECUTE_STATE_METHODS = new Set([
   'identityExecute', 'managementExecute', 'memoryExecute', 'routinesExecute', 'routinesDayPost', 'usageExecute',
-  'workExecute', 'uiSurfaceExecute',
+  'workExecute', 'uiSurfaceExecute', 'boardExecute',
 ]);
 const READ_EXECUTE_KIND = /^(get|list|find|count|has|latest|next)_/;
 const REPLAY_SAFE_EXECUTE_KINDS = new Set([
@@ -605,6 +621,12 @@ function unwrap<T>(result: StateRpcResult<T>): T {
       const workCode = workDetails.workCode ?? 'work_state_error';
       delete workDetails.workCode;
       throw new WorkStateError(workCode, message, workDetails);
+    }
+    case 'board': {
+      const boardDetails = { ...(details ?? {}) };
+      const boardCode = (boardDetails.boardCode ?? 'board_state_error') as BoardErrorCode;
+      delete boardDetails.boardCode;
+      throw new BoardError(boardCode, message, boardDetails);
     }
     case 'slack_presentation':
       throw new SlackPresentationStateError(
@@ -3573,4 +3595,121 @@ export class CfTestRunStore implements TestRunStore {
   async stepResult(query: TestRunStepQuery) {
     return orUndefined(await rpcVia(this.stub, 'testRunStepResult', (stub) => stub.testRunStepResult(query)));
   }
+}
+
+/**
+ * The Work Board over the state store's `boardExecute`. A store still on code
+ * from before the board ran nothing, so the caller reports a temporary
+ * `updating` refusal; a dropped call may have committed, so it fails as any
+ * other disconnected write does (a read replays first, by its `get_`/`list_`
+ * kind).
+ */
+export class CfBoardStore implements BoardStore {
+  constructor(private readonly stub: TagStateStubSource) {}
+
+  async getTask(organizationId: string, taskId: BoardTaskId, at: number) {
+    const response = await this.execute({ kind: 'get_task', organizationId, taskId, at });
+    if (response.kind !== 'task') throw unexpectedBoardResponse();
+    return orUndefined(response.task);
+  }
+
+  async listTasks(input: ListBoardTasksInput) {
+    const response = await this.execute({ kind: 'list_tasks', input });
+    if (response.kind !== 'task_page') throw unexpectedBoardResponse();
+    return response.page;
+  }
+
+  async listMessages(organizationId: string, taskId: BoardTaskId, limit?: number) {
+    const response = await this.execute({
+      kind: 'list_messages',
+      organizationId,
+      taskId,
+      ...(limit === undefined ? {} : { limit }),
+    });
+    if (response.kind !== 'messages') throw unexpectedBoardResponse();
+    return response.messages;
+  }
+
+  async listEvents(input: ListBoardEventsInput) {
+    const response = await this.execute({ kind: 'list_events', input });
+    if (response.kind !== 'events') throw unexpectedBoardResponse();
+    return response.events;
+  }
+
+  async nextOutboxDueAt() {
+    const response = await this.execute({ kind: 'get_next_outbox_due_at' });
+    if (response.kind !== 'due_at') throw unexpectedBoardResponse();
+    return orUndefined(response.dueAt);
+  }
+
+  async createTask(input: CreateBoardTaskInput) {
+    return this.mutation({ kind: 'create_task', input });
+  }
+
+  async claimTask(input: ClaimBoardTaskInput) {
+    return this.mutation({ kind: 'claim_task', input });
+  }
+
+  async updateTask(input: UpdateBoardTaskInput) {
+    return this.mutation({ kind: 'update_task', input });
+  }
+
+  async askTask(input: AskBoardTaskInput) {
+    return this.mutation({ kind: 'ask_task', input });
+  }
+
+  async answerTask(input: AnswerBoardTaskInput) {
+    return this.mutation({ kind: 'answer_task', input });
+  }
+
+  async completeTask(input: CompleteBoardTaskInput) {
+    return this.mutation({ kind: 'complete_task', input });
+  }
+
+  async failAskPost(input: FailBoardAskPostInput) {
+    return this.mutation({ kind: 'fail_ask_post', input });
+  }
+
+  async cancelPendingOutbox(at: number) {
+    const response = await this.execute({ kind: 'cancel_pending_outbox', at });
+    if (response.kind !== 'count') throw unexpectedBoardResponse();
+    return response.count;
+  }
+
+  async purgeExpiredBodies(at: number, retentionDays?: number) {
+    const response = await this.execute({
+      kind: 'purge_expired_bodies',
+      at,
+      ...(retentionDays === undefined ? {} : { retentionDays }),
+    });
+    if (response.kind !== 'purge') throw unexpectedBoardResponse();
+    return response.result;
+  }
+
+  private async mutation(request: BoardExecuteRequest) {
+    const response = await this.execute(request);
+    if (response.kind !== 'mutation') throw unexpectedBoardResponse();
+    return response.result;
+  }
+
+  private async execute(request: BoardExecuteRequest): Promise<BoardExecuteResponse> {
+    try {
+      return await rpcVia(this.stub, 'boardExecute', (stub) => withStoreFallback(
+        'boardExecute',
+        () => stub.boardExecute(request),
+        async (reason) => {
+          if (reason === 'method_missing') throw new BoardStoreUpdatingError();
+          throw new StateStoreDisconnectedError(reason);
+        },
+      ), request.kind);
+    } catch (error) {
+      // A store on older board code ran nothing for a kind it does not know.
+      if (error instanceof BoardError && error.code === 'board_unknown_operation') throw new BoardStoreUpdatingError();
+      throw error;
+    }
+  }
+}
+
+function unexpectedBoardResponse(): Error {
+  return new Error('Unexpected Work Board state response');
 }

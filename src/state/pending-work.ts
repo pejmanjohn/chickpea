@@ -30,6 +30,8 @@ export interface StatePendingWorkCancellation {
   readonly routineNotices: number;
   /** Management receipts closed unsent. */
   readonly managementReceipts: number;
+  /** Work Board Slack posts (task cards, asks, outcomes) closed unsent. Absent from a store on older code. */
+  readonly boardPosts?: number;
   /**
    * Flue instances of dispatched, unsettled turns and attempts asked to
    * abort, and test runs whose instance the call erased.
@@ -57,20 +59,23 @@ export interface CancelledOccurrence {
 
 /**
  * Park every pending turn, skip every unfinished routine occurrence and
- * close every undelivered notice and receipt in one installation's state
+ * close every undelivered notice, receipt and board post in one installation's state
  * store. Returns the counts, the Flue submissions to abort and the skipped
  * occurrences whose attempts must settle (`settleCancelledOccurrences`).
  * Safe to repeat.
  */
-export function cancelStatePendingWork(
-  stores: Pick<TagStateStores, 'turnJobs' | 'routines' | 'management'>,
+export async function cancelStatePendingWork(
+  stores: Pick<TagStateStores, 'turnJobs' | 'routines' | 'management' | 'board'>,
   at: number,
-): Omit<StatePendingWorkCancellation, 'alarmCleared' | 'agentsStopped' | 'agentsNotStopped'> & {
+): Promise<Omit<StatePendingWorkCancellation, 'alarmCleared' | 'agentsStopped' | 'agentsNotStopped'> & {
   readonly agents: readonly AgentStopTarget[];
   /** Dispatched turns with no submission to abort: their stored dispatch does not read. */
   readonly agentsUnaddressable: number;
   readonly occurrences: readonly CancelledOccurrence[];
-} {
+}> {
+  // First: a board that fails to load stops the restore before any turn
+  // loses the Flue submission it would abort.
+  const boardPosts = (await stores.board()).cancelPendingOutbox(at);
   const turns = stores.turnJobs.cancelPendingWork();
   // Skipped exactly as a refused installation's occurrences are: the host
   // cancels only while it keeps the installation suspended, and a member's
@@ -85,6 +90,7 @@ export function cancelStatePendingWork(
     routineRuns: routines.runs,
     routineNotices: routines.notices,
     managementReceipts,
+    boardPosts,
     agents: [
       ...turns.dispatched.map((target) => ({ kind: 'slack_agent' as const, target })),
       ...routines.dispatched.map((target) => ({ kind: 'routine_agent' as const, target })),
