@@ -435,11 +435,15 @@ export interface BoardStore {
   listTasks(input: ListBoardTasksInput): Promise<BoardTaskPage>;
   listMessages(organizationId: string, taskId: BoardTaskId, limit?: number, afterSeq?: number): Promise<readonly BoardMessage[]>;
   listEvents(input: ListBoardEventsInput): Promise<readonly BoardEvent[]>;
-  /** When the next post the drain delivers is due; an ask post waits for its modal (PR 4) and never counts. */
+  /** When the next post the drain delivers is due. */
   nextOutboxDueAt(): Promise<number | undefined>;
-  /** Card and completion posts due by `at`, oldest first and a card before its task's other posts. */
+  /** Card, ask and completion posts due by `at`, oldest first and a card before its task's other posts. */
   listDueOutbox(at: number, limit?: number): Promise<readonly BoardOutboxDelivery[]>;
-  /** 1 when the row settled `delivered`, 0 when a later arming had already replaced the one delivered. */
+  /**
+   * 1 when the row settled `delivered`, 0 when a later arming had already
+   * replaced the one delivered. An ask post's message becomes its question's
+   * `askMessageTs` while the task still waits on that question.
+   */
   recordOutboxDelivery(input: RecordBoardOutboxDeliveryInput): Promise<number>;
   /** 1 when the row took the retry or settled `failed`, 0 when a later arming had replaced it. */
   recordOutboxRetry(input: RecordBoardOutboxRetryInput): Promise<number>;

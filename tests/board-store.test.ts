@@ -1013,16 +1013,16 @@ test('a task waits only on tasks in its own scope, whichever caller creates it',
   }));
 });
 
-test('the drain lists due cards and completions, never ask posts, and a delivery settles only its own arming', () => {
+test('the drain lists due cards, then asks and completions, and a delivery settles only its own arming', () => {
   const { logic, db } = board();
   const task = create(logic, { slackBinding: THREAD });
   logic.claimTask({ organizationId: ORG, taskId: task.id, actor: ALICE_CODE, idempotencyKey: key(), at: T0 + 1 });
   logic.askTask({ organizationId: ORG, taskId: task.id, actor: ALICE_CODE, idempotencyKey: key(), at: T0 + 2, question: 'Which region?' });
   assert.equal(rows(db, `SELECT kind FROM board_outbox WHERE kind = 'ask_post' AND status = 'pending'`).length, 1);
   const due = logic.listDueOutbox(T0 + 10);
-  assert.deepEqual(due.map(({ row }) => row.kind), ['card'], 'the ask post waits for its modal');
+  assert.deepEqual(due.map(({ row }) => row.kind), ['card', 'ask_post'], 'the card before the question in its thread');
   assert.equal(due[0]!.task.effectiveState, 'needs_input', 'the card draws the task as it is now');
-  assert.equal(logic.nextOutboxDueAt(), T0 + 2, 'only the card wakes the drain');
+  assert.equal(logic.nextOutboxDueAt(), T0 + 2);
 
   const card = due[0]!.row;
   logic.answerTask({ organizationId: ORG, taskId: task.id, actor: BOB, idempotencyKey: key(), at: T0 + 3, questionId: (due[0]!.task.lifecycle as { question: { id: string } }).question.id, answer: 'eu' });
@@ -1033,7 +1033,7 @@ test('the drain lists due cards and completions, never ask posts, and a delivery
   const again = logic.listDueOutbox(T0 + 10)[0]!.row;
   assert.equal(again.revision, card.revision + 1);
   assert.equal(logic.recordOutboxDelivery({ outboxId: again.id, revision: again.revision, at: T0 + 5, postedMessageTs: '1800000000.000200' }), 1);
-  assert.deepEqual(logic.listDueOutbox(T0 + 10), []);
+  assert.deepEqual(logic.listDueOutbox(T0 + 10), [], 'the answer withdrew the question nobody saw');
   assert.equal(logic.nextOutboxDueAt(), undefined);
   rejectsWith('board_invalid_input', () => logic.recordOutboxDelivery({ outboxId: again.id, revision: again.revision, at: T0, postedMessageTs: 'not-a-ts' }));
   rejectsWith('board_outbox_not_found', () => logic.recordOutboxDelivery({ outboxId: 'bo_missing' as typeof again.id, revision: 1, at: T0, postedMessageTs: '1800000000.000300' }));

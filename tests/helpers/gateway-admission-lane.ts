@@ -18,7 +18,7 @@ import type { SlackCanonicalAdmissionInput } from '../../src/slack/claim-store.t
 import type { GatewayDeploymentClient } from '../../src/slack/gateway/client.ts';
 import { GATEWAY_HTTP_SETTING, parseHttpDeliveryState } from '../../src/slack/gateway/http-delivery.ts';
 import type { GatewayInboundDelivery } from '../../src/slack/gateway/protocol.ts';
-import { gatewayUiReceiptNow } from '../../src/slack/gateway/ui-receipt.ts';
+import { gatewayUiReceiptNow, isBoardAnswerDelivery } from '../../src/slack/gateway/ui-receipt.ts';
 import { receiptRunnerWake } from '../../src/slack/receipt-runner-wake.ts';
 import { admissionAgentInstance } from '../../src/slack/admission-agent-wake.ts';
 import { wakeSlackAgentObject } from '../../src/agents/turn-input.ts';
@@ -60,7 +60,7 @@ const stateMethod = (name: string) => {
 };
 const ReceiptProbe = vm.runInNewContext(
   ts.transpileModule(
-    `class ReceiptProbe { ${['admitGatewayDelivery', 'wakeRunnerAtReceipt', 'sendRunnerWake', 'runnerMode', 'admitToRunner', 'wakeAgentAtHandoff']
+    `class ReceiptProbe { ${['admitGatewayDelivery', 'boardAnswerReceiptFor', 'wakeRunnerAtReceipt', 'sendRunnerWake', 'runnerMode', 'admitToRunner', 'wakeAgentAtHandoff']
       .map(stateMethod).join('\n')} }\nReceiptProbe`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
   ).outputText,
@@ -72,6 +72,7 @@ const ReceiptProbe = vm.runInNewContext(
     parseHttpDeliveryState,
     gatewayUiReceiptNow,
     loadKeyFormFor: async () => undefined,
+    isBoardAnswerDelivery,
     receiptRunnerWake,
     threadRunnerStub,
     slackTurnExecutor: (env: Record<string, unknown>) => slackTurnExecutor(env, {}),

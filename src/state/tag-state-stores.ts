@@ -58,6 +58,13 @@ export interface TagStateStores {
    * loaded on first use; its tables install with the other stores'.
    */
   board: () => Promise<BoardStoreLogic>;
+  /**
+   * Runs after each board write through this store's own ports
+   * (localGatewayAppStores), such as an answer saved from the gateway's inbox:
+   * the write may arm a Slack post, and the state Durable Object arms its
+   * alarm for it, as it does for a write by RPC.
+   */
+  afterBoardWrite?: () => Promise<void>;
   management: ManagementStoreLogic;
   /** Test runs, over the management table and the usage store (management/test-runs.ts). */
   testRuns: TestRunStoreLogic;
@@ -75,7 +82,7 @@ export interface TagStateStores {
 export function buildTagStateStores(
   db: StateDb,
   env: PlatformEnv,
-  options: { gatewayLeaseOwner: string },
+  options: { gatewayLeaseOwner: string; afterBoardWrite?: () => Promise<void> },
 ): TagStateStores {
   const installationBinding = new InstallationBindingLogic(db, env);
   const objectInventory = new InstallationObjectInventoryLogic(db, env);
@@ -115,6 +122,7 @@ export function buildTagStateStores(
     usage: new UsageStoreLogic(db),
     management: new ManagementStoreLogic(db),
     board: boardLoader(db),
+    ...(options.afterBoardWrite ? { afterBoardWrite: options.afterBoardWrite } : {}),
     connectionSecretCustody: connectionSecretCustody(env),
   } as Omit<TagStateStores, 'work' | 'testRuns'>;
   return {
@@ -146,7 +154,7 @@ export function localGatewayAppStores(stores: TagStateStores): AppStores {
     routines: promiseBackedStatePort(stores.routines),
     usage: promiseBackedStatePort(stores.usage),
     work: promiseBackedStatePort(stores.work),
-    board: lazyBoardStore(stores.board),
+    board: lazyBoardStore(stores.board, stores.afterBoardWrite),
     management: promiseBackedStatePort(stores.management),
   } as unknown as AppStores;
 }

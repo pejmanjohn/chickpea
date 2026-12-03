@@ -342,6 +342,7 @@ import {
   uiSurfaceRecord,
 } from '../slack/ui/host-surfaces.ts';
 import { cardOfSlot, cardSettlementsOf } from '../slack/ui/card-set.ts';
+import { BOARD_ANSWER_CALLBACK_ID, isBoardAnswerAction } from '../board/slack-marker.ts';
 import {
   isKeyFormAction,
   KEY_FORM_CALLBACK_ID,
@@ -942,21 +943,24 @@ function handleAgentAppSlackInteractions(
     }
     const submission = parseSlackUiViewSubmission(payload);
     if (!submission) return;
-    // A modal is opened from a card, and its submission carries the same rule.
-    const cardId = submission.callbackId === KEY_FORM_CALLBACK_ID
+    // A modal is opened from a card, and its submission carries the same rule. A Work Board question's form names
+    // its question's message, which must be this app's bot's own.
+    const boardAnswer = submission.callbackId === BOARD_ANSWER_CALLBACK_ID ? await import('../slack/board-ask-modal.ts') : undefined;
+    const asked = boardAnswer?.parseBoardAnswerMetadata(submission.privateMetadata);
+    const cardId = boardAnswer ? undefined : submission.callbackId === KEY_FORM_CALLBACK_ID
       ? (await import('../slack/ui/key-card.ts')).parseKeyFormMetadata(submission.privateMetadata)?.cardId
       : viewSubmissionSurfaceId(submission);
     const card = cardId ? await readUiSurface(execution.stores!, cardId) : undefined;
-    const refused = await agentAppCardRefused(
-      card, card?.messageTs ? { channelId: card.channelId, messageTs: card.messageTs, threadTs: card.threadTs } : undefined, bot,
-    );
+    const place = asked ? { channelId: asked.channelId, messageTs: asked.messageTs, threadTs: asked.threadTs }
+      : card?.messageTs ? { channelId: card.channelId, messageTs: card.messageTs, threadTs: card.threadTs } : undefined;
+    const refused = await agentAppCardRefused(card, place, bot);
     if (!refused) return receiveSlackUiViewSubmission(c, submission, platformEnv, context);
     // Only a read that failed: the modal stays open with what the person typed, and says it was not sent.
     const ack = slackInteractionAckOf(platformEnv);
-    if (!cardId || !refused.unread || (ack && !ack.claim())) return;
-    const field = submission.callbackId === KEY_FORM_CALLBACK_ID
-      ? (await import('../slack/ui/key-card.ts')).keyFieldBlockId(cardId)
-      : formFieldBlockId(cardId, 0);
+    if (!(cardId || asked) || !refused.unread || (ack && !ack.claim())) return;
+    const field = boardAnswer ? boardAnswer.BOARD_ANSWER_BLOCK_ID : submission.callbackId === KEY_FORM_CALLBACK_ID
+      ? (await import('../slack/ui/key-card.ts')).keyFieldBlockId(cardId!)
+      : formFieldBlockId(cardId!, 0);
     return Response.json({ response_action: 'errors', errors: { [field]: UNSENT_ANSWER_TEXT } });
   };
 }
@@ -2653,6 +2657,10 @@ async function handleSlackUiAction(input: SlackUiContext & { action: SlackUiActi
     const keyForm = await import('../slack/key-form.ts');
     return keyForm.explainKeyCardClick(keyForm.keyFormContextOf(input), action);
   }
+  // A Work Board question's Answer button: host code answers it, never an Agent's turn.
+  if (isBoardAnswerAction(action.actionId)) {
+    return (await import('../slack/board-ask-modal.ts')).explainBoardAnswerClick(input, action);
+  }
   const control = parseUiControl(action);
   // Link buttons also send block_actions, and so does choosing a value in a
   // form's field (in a message or a modal); only Submit answers a form.
@@ -2903,6 +2911,9 @@ async function handleSlackUiViewSubmission(
   if (submission.callbackId === KEY_FORM_CALLBACK_ID) {
     const keyForm = await import('../slack/key-form.ts');
     return keyForm.saveKeyFromForm(keyForm.keyFormContextOf(input), submission);
+  }
+  if (submission.callbackId === BOARD_ANSWER_CALLBACK_ID) {
+    return (await import('../slack/board-ask-modal.ts')).saveBoardAnswer(input, submission);
   }
   const surfaceId = viewSubmissionSurfaceId(submission);
   if (!surfaceId || !stores.slackState.executeUiSurface) return;
@@ -3166,17 +3177,25 @@ async function openDirectSlackUiModal(
   appId: string,
   platformEnv: PlatformEnv | undefined,
 ): Promise<boolean> {
-  const context = parseUiControl(action) ? await directSlackUiContext(action.workspaceId, appId, platformEnv) : undefined;
+  const context = parseUiControl(action) || isBoardAnswerAction(action.actionId)
+    ? await directSlackUiContext(action.workspaceId, appId, platformEnv)
+    : undefined;
   return context ? openSlackUiModal(action, context) : false;
+}
+
+async function surfaceModalForClick(action: SlackUiAction, context: SlackUiContext): Promise<Record<string, unknown> | undefined> {
+  const control = parseUiControl(action);
+  if (!control) return undefined;
+  return isKeyFormAction(action.actionId)
+    ? (await import('../slack/key-form.ts')).keyFormForClick(action, context.stores)
+    : modalForClick(action, await readUiSurface(context.stores, control.surfaceId));
 }
 
 async function openSlackUiModal(action: SlackUiAction, context: SlackUiContext): Promise<boolean> {
   try {
-    const control = parseUiControl(action);
-    if (!control) return false;
-    const view = isKeyFormAction(action.actionId)
-      ? await (await import('../slack/key-form.ts')).keyFormForClick(action, context.stores)
-      : modalForClick(action, await readUiSurface(context.stores, control.surfaceId));
+    const view = isBoardAnswerAction(action.actionId)
+      ? await (await import('../slack/board-ask-modal.ts')).boardAnswerFormForClick(action, context.stores)
+      : await surfaceModalForClick(action, context);
     if (!view) return false;
     await context.client.views.open({
       trigger_id: action.triggerId,
@@ -3220,6 +3239,14 @@ async function receiveSlackUiViewSubmission(
       }));
     });
   }
+  if (submission.callbackId === BOARD_ANSWER_CALLBACK_ID) {
+    const { answerBoardFormSubmission } = await import('../slack/board-ask-modal.ts');
+    return answerBoardFormSubmission(submission, platformEnv, pendingContext, (context) => {
+      detach(c, handleSlackUiViewSubmission({ ...context, submission }).catch((error) => {
+        console.error('[chickpea] Work Board answer failed:', error instanceof Error ? error.name : 'unknown');
+      }));
+    });
+  }
   const surfaceId = viewSubmissionSurfaceId(submission);
   const [context, surface] = await Promise.all([
     pendingContext,
@@ -3236,7 +3263,7 @@ async function receiveSlackUiViewSubmission(
 }
 
 function opensModal(action: SlackUiAction): boolean {
-  return isModalControl(parseUiControl(action)) || isKeyFormAction(action.actionId);
+  return isModalControl(parseUiControl(action)) || isKeyFormAction(action.actionId) || isBoardAnswerAction(action.actionId);
 }
 
 type GatewayUiExecution = {

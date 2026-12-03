@@ -1,10 +1,11 @@
 import type { WebClient } from '@slack/web-api';
 
-import { BOARD_BLOCK_ID_PREFIX } from '../board/slack-marker.ts';
+import { BOARD_ANSWER_ACTION_ID, BOARD_ANSWER_VALUE_PATTERN, BOARD_BLOCK_ID_PREFIX } from '../board/slack-marker.ts';
 import type {
   BoardActor,
   BoardOutboxDelivery,
   BoardOutboxRow,
+  BoardQuestion,
   BoardSlackSpeaker,
   BoardStore,
   BoardTaskState,
@@ -23,7 +24,7 @@ import {
 } from './installation-execution.ts';
 import type { SlackSpeaker } from './speaker.ts';
 import { checkSlackBlocks } from './ui/block-kit-limits.ts';
-import { clampDisplay, escapeMrkdwn, mrkdwn } from './ui/text.ts';
+import { clampDisplay, escapeMrkdwn, mrkdwn, plain } from './ui/text.ts';
 
 /**
  * The Work Board's Slack projection: one plain Block Kit status card per
@@ -31,7 +32,9 @@ import { clampDisplay, escapeMrkdwn, mrkdwn } from './ui/text.ts';
  * and one thread reply when the task completes. Every message carries a
  * `chickpea.board.v1.` block, which reads as the Work board's own text, never
  * an Agent's (thread-context.ts). The card is not a UI surface: it has no
- * buttons and no expiry. Ask posts wait for the ask modal (PR 4).
+ * buttons and no expiry. A question posts its own card in the thread, whose
+ * Answer button opens a form host code answers (board-ask-modal.ts); a
+ * question Slack never takes goes back to the task's holder.
  */
 
 /** The deliveries one drain takes; the rest wait for the next. */
@@ -46,13 +49,19 @@ const TITLE_CHARS = 200;
 const LINE_CHARS = 300;
 const FALLBACK_TITLE_CHARS = 150;
 const LABELS_SHOWN = 10;
+/** Room for the question's heading line in its section. */
+const QUESTION_TEXT = 2_700;
+/** Room for an icon before a question's heading. */
+const LEAD_ROOM = 24;
+const ANSWER_PREVIEW = 1_500;
 const SOMEONE = 'A Chickpea member';
+const FAILURE_CODE = /^[a-z][a-z0-9_]{2,63}$/;
 
 type MaybePromise<T> = T | Promise<T>;
 
 /** The store calls a drain makes: the state store's own logic in the alarm, the Node store on Node. */
 export type BoardOutboxPort = {
-  [K in 'listDueOutbox' | 'recordOutboxDelivery' | 'recordOutboxRetry']: (
+  [K in 'listDueOutbox' | 'recordOutboxDelivery' | 'recordOutboxRetry' | 'failAskPost']: (
     ...args: Parameters<BoardStore[K]>
   ) => MaybePromise<Awaited<ReturnType<BoardStore[K]>>>;
 };
@@ -164,18 +173,23 @@ async function deliver(
     const binding = task.slackBinding;
     const earlier = posted.get(task.id);
     const threadTs = binding?.threadTs || row.threadTs || earlier?.threadTs || undefined;
-    if (row.kind === 'complete_post') {
-      // The card opens a thread it has not posted yet; the reply waits for it, unless the card gave up.
+    if (row.kind !== 'card') {
+      // The card opens a thread it has not posted yet; a reply waits for it, unless the card gave up.
       const cardGaveUp = cardClosed === true || cardsClosed.has(task.id);
       if (!threadTs) throw new BoardDeliveryRefusal(cardGaveUp ? 'card_not_posted' : 'thread_not_open', !cardGaveUp);
-      // Retention emptied it: a late post with no outcome says nothing worth a notification.
+      // Retention emptied it: a late post with no text says nothing worth a notification.
       if (row.payload === undefined) throw new BoardDeliveryRefusal('payload_purged', false);
-    } else if (row.kind !== 'card') {
-      throw new BoardDeliveryRefusal('kind_not_delivered', false);
     }
+    // A question posts only while the task still waits on it: one answered, expired or withdrawn meanwhile asks nobody.
+    const question = row.kind === 'ask_post' ? openQuestion(task, row.payload) : undefined;
+    if (row.kind === 'ask_post' && !question) throw new BoardDeliveryRefusal('question_not_open', false);
     const kept = binding?.speaker ?? earlier?.speaker;
     const { client, speaker } = await postingBot(deps, { ...row, threadTs: threadTs ?? '' }, kept);
-    const message = row.kind === 'card' ? boardCardMessage(task) : boardCompletionMessage(task, row.payload ?? {});
+    const message = row.kind === 'card'
+      ? boardCardMessage(task)
+      : question
+        ? boardAskMessage(task, question, { is: 'open' })
+        : boardCompletionMessage(task, row.payload ?? {});
     const check = checkSlackBlocks(message.blocks, { text: message.text });
     if (!check.ok) throw new BoardDeliveryRefusal('block_check', false);
     let postedMessageTs: string;
@@ -215,6 +229,11 @@ async function deliver(
     // Slack's Retry-After may not be whole milliseconds; the store takes whole ones.
     const delay = Math.max(Math.ceil(failure.retryAfterMs ?? 0), Math.min(RETRY_BASE_MS * 2 ** row.attempts, RETRY_MAX_MS));
     console.warn('[chickpea] Work Board post not delivered', { kind: row.kind, code: failure.code, terminal });
+    if (row.kind === 'ask_post' && terminal) {
+      // Nobody can answer a question Slack never showed: the task goes back to its holder, and its card redraws.
+      await deps.store.failAskPost({ outboxId: row.id, at, failureCode: FAILURE_CODE.test(failure.code) ? failure.code : 'delivery_failed' });
+      return 'failed';
+    }
     const settled = await deps.store.recordOutboxRetry({ outboxId: row.id, revision: row.revision, at, nextAttemptAt: at + delay, terminal });
     if (row.kind === 'card' && terminal && settled === 1) cardsClosed.add(task.id);
     return terminal ? 'failed' : 'retried';
@@ -341,8 +360,101 @@ export function boardCompletionMessage(task: BoardTaskView, payload: Readonly<Re
   return { text: `Done: ${shown(task.title, FALLBACK_TITLE_CHARS)}`, blocks };
 }
 
+/** The question an ask post asks, while its task still waits on exactly that one. */
+function openQuestion(task: BoardTaskView, payload: Readonly<Record<string, unknown>> | undefined): BoardQuestion | undefined {
+  const { lifecycle } = task;
+  return lifecycle.state === 'needs_input' && task.effectiveState === 'needs_input' &&
+    lifecycle.question.id === payload?.questionId && lifecycle.question.text
+    ? lifecycle.question
+    : undefined;
+}
+
+/** A question's card: open with its Answer button, answered, or closed without one. */
+export type BoardAskState =
+  | { readonly is: 'open' }
+  | { readonly is: 'answered'; readonly by: BoardActor; readonly answer: string }
+  | { readonly is: 'closed'; readonly why: BoardAskClosed };
+
+/** Why a question takes no answer: its task closed, it expired, or it was answered or withdrawn elsewhere. */
+export type BoardAskClosed = 'task_closed' | 'expired' | 'not_open';
+
+const CLOSED_LINES: Record<BoardAskClosed, string> = {
+  task_closed: 'This question is closed: its task is closed.',
+  expired: 'This question expired without an answer.',
+  not_open: 'This question is no longer open.',
+};
+
+/** What the Answer button carries: which task and which question, nothing a click could widen. */
+export interface BoardAnswerRef {
+  readonly taskId: string;
+  readonly questionId: string;
+}
+
+export function boardAnswerValue(ref: BoardAnswerRef): string {
+  return `${ref.taskId}:${ref.questionId}`;
+}
+
+export function parseBoardAnswerValue(value: string | null | undefined): BoardAnswerRef | undefined {
+  const match = value ? BOARD_ANSWER_VALUE_PATTERN.exec(value) : null;
+  return match ? { taskId: match[1]!, questionId: match[2]! } : undefined;
+}
+
+/**
+ * A question's card in the task's thread: who asked, the question, and the
+ * task it is for. Open, it has one Answer button; answered or closed, the
+ * same message is edited to say so, without one.
+ */
+export function boardAskMessage(
+  task: Pick<BoardTaskView, 'id' | 'title'>,
+  question: Pick<BoardQuestion, 'id' | 'text' | 'askedBy'>,
+  state: BoardAskState,
+): BoardSlackMessage {
+  const id = `${BOARD_BLOCK_ID_PREFIX}ask.${task.id}`;
+  const icon = state.is === 'open' ? ':raising_hand:' : state.is === 'answered' ? ':white_check_mark:' : ':no_entry_sign:';
+  const blocks: Array<Record<string, unknown>> = [
+    { type: 'section', block_id: id, text: mrkdwn(boardQuestionText(`${icon} `, question)) },
+  ];
+  if (state.is === 'open') {
+    blocks.push({
+      type: 'actions',
+      block_id: `${id}.actions`,
+      elements: [{
+        type: 'button',
+        action_id: BOARD_ANSWER_ACTION_ID,
+        text: plain('Answer', 75),
+        style: 'primary',
+        value: boardAnswerValue({ taskId: task.id, questionId: question.id }),
+      }],
+    });
+  } else if (state.is === 'answered') {
+    blocks.push({ type: 'section', block_id: `${id}.answer`, text: mrkdwn(`*Answered by ${actorName(state.by)}*\n${fitted(state.answer, ANSWER_PREVIEW)}`) });
+  } else {
+    blocks.push({ type: 'context', block_id: `${id}.status`, elements: [mrkdwn(CLOSED_LINES[state.why])] });
+  }
+  blocks.push({ type: 'context', block_id: `${id}.meta`, elements: [mrkdwn(`Work board task: ${shown(task.title, TITLE_CHARS)}`)] });
+  const title = shown(task.title, FALLBACK_TITLE_CHARS);
+  const text = state.is === 'open'
+    ? `Question on ${title}: ${shown(question.text, FALLBACK_TITLE_CHARS)}`
+    : state.is === 'answered' ? `Answered: question on ${title}` : `Closed: question on ${title}`;
+  return { text, blocks };
+}
+
+/**
+ * Who asked, then the question, within a section's room however long the
+ * asker's name escapes to: the question gives way, never the cap. The room
+ * leaves out `lead` (a card's icon, at most LEAD_ROOM), so the card and the
+ * answer form show the same question.
+ */
+export function boardQuestionText(lead: string, question: Pick<BoardQuestion, 'text' | 'askedBy'>): string {
+  const heading = `*Question from ${actorName(question.askedBy)}*`;
+  const asked = question.text.trim()
+    ? fitted(question.text, Math.min(QUESTION_TEXT, SECTION_TEXT - LEAD_ROOM - heading.length - 1))
+    : '_The question is no longer stored._';
+  return `${lead.slice(0, LEAD_ROOM)}${heading}\n${asked}`;
+}
+
 /** Who acted, by the verified name the board keeps; a session's own label only beside it. */
-function actorName(actor: BoardActor): string {
+export function actorName(actor: BoardActor): string {
   switch (actor.kind) {
     case 'member':
       return shown(actor.holderLabel ? `${actor.label} (${actor.holderLabel})` : actor.label, 120);
@@ -357,7 +469,7 @@ function actorName(actor: BoardActor): string {
 }
 
 /** One line of text a person or an Agent wrote: no credentials, no markup, no pings, within `most`. */
-function shown(text: string, most: number): string {
+export function shown(text: string, most: number): string {
   return escapeMrkdwn(plainLine(text, most));
 }
 
@@ -367,7 +479,7 @@ function plainLine(text: string, most: number): string {
 }
 
 /** Longer text with its line breaks, escaped, within `most` characters once escaped. */
-function fitted(text: string, most: number): string {
+export function fitted(text: string, most: number): string {
   let raw = redactCredentialLikeContent(text).trim();
   let escaped = escapeMrkdwn(raw);
   while (escaped.length > most && raw.length > 0) {

@@ -8,6 +8,8 @@ import { test, type TestContext } from 'node:test';
 import { Hono, type ExecutionContext } from 'hono';
 
 import { createAdminRoutes } from '../src/admin/routes.ts';
+import { BOARD_ANSWER_ACTION_ID, BOARD_ANSWER_CALLBACK_ID, BOARD_BLOCK_ID_PREFIX } from '../src/board/slack-marker.ts';
+import type { BoardActor, BoardTaskView } from '../src/board/types.ts';
 import type { RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import type { DeliveredMessage } from '@flue/runtime';
 import { slackTenantInstructions } from '../src/agents/shared-prefix-layout.ts';
@@ -47,6 +49,8 @@ import {
   withAgentAppExecution,
 } from '../src/slack/agent-apps/index.ts';
 import { START_APP_ACTION } from '../src/slack/agent-apps/pages.ts';
+import { BOARD_ANSWER_BLOCK_ID } from '../src/slack/board-ask-modal.ts';
+import { drainBoardOutbox, type BoardProjectionDeps } from '../src/slack/board-projection.ts';
 import { clearAdmissionMembershipsForTests } from '../src/slack/agent-apps/place.ts';
 import { readAppSecrets, saveConfigurationToken, writeAppSecrets } from '../src/slack/agent-apps/secrets.ts';
 import { agentAppFollow } from '../src/slack/agent-apps/service.ts';
@@ -5148,4 +5152,123 @@ test("upload_skills in an Agent app's own DM reads the person's skill file as th
   assert.deepEqual(h.calls.slice(before).filter(({ method }) => method.startsWith('files.')).map(({ method, token }) => [method, token]),
     [['files.info', AGENT_BOT], ['files.download', AGENT_BOT]]);
   assert.ok(result.ok && JSON.stringify(result.result).includes('box-count'), JSON.stringify(result));
+}));
+
+// A Work Board question asked in the app Agent's thread: its Answer button and form come to the bot that posted it.
+
+/** A Channel task waiting on one question, whose card and question are posted in `threadTs` as `posted` returns them. */
+async function boardQuestionIn(h: Harness, threadTs: string, posted: [card: string, question: string], title: string) {
+  const owner = (await h.stores.identity.resolveSlackIdentity(TEAM, 'U1'))!;
+  const organizationId = owner.membership.organizationId;
+  const holder: BoardActor = {
+    kind: 'external_client', membershipId: owner.membership.id, holderLabel: 'Claude Code', clientId: 'client_cc', name: 'Owner',
+  };
+  const at = Date.now();
+  const { task } = await h.stores.board.createTask({
+    organizationId, actor: { kind: 'agent', agentId: 'agent_support', label: 'Support' }, idempotencyKey: `${title}:create`, at,
+    scope: { kind: 'channel', workspaceId: TEAM, channelId: 'C1' }, sourceVisibility: 'public', title,
+    slackBinding: { workspaceId: TEAM, channelId: 'C1', threadTs },
+  });
+  await h.stores.board.claimTask({ organizationId, taskId: task.id, actor: holder, idempotencyKey: `${title}:claim`, at: at + 1 });
+  await h.stores.board.askTask({ organizationId, taskId: task.id, actor: holder, idempotencyKey: `${title}:ask`, at: at + 2, question: 'Which region first?' });
+  const replies = [...posted];
+  const client = {
+    chat: {
+      postMessage: async () => ({ ok: true, ts: replies.shift() }),
+      update: async (args: { ts: string }) => ({ ok: true, ts: args.ts }),
+    },
+  };
+  const deps: BoardProjectionDeps = {
+    store: h.stores.board,
+    resolveInstallation: async (workspaceId) => ({ workspaceId, client } as never),
+    threadAgent: async () => undefined,
+    postSpeaker: async () => ({ kind: 'chickpea_as_agent' }),
+    agentAppBot: async () => undefined,
+    now: () => at + 3,
+  };
+  await drainBoardOutbox(deps);
+  const asked = (await h.stores.board.getTask(organizationId, task.id, Date.now()))!;
+  assert.equal(asked.lifecycle.state, 'needs_input');
+  const question = (asked.lifecycle as Extract<BoardTaskView['lifecycle'], { state: 'needs_input' }>).question;
+  assert.equal(question.askMessageTs, posted[1]);
+  return { organizationId, task: asked, question, askTs: posted[1] };
+}
+
+function answerPress(task: BoardTaskView, questionId: string, askTs: string, threadTs: string) {
+  return {
+    type: 'block_actions', api_app_id: AGENT_APP, team: { id: TEAM }, user: { id: 'U1' }, trigger_id: 'trigger-1',
+    container: { type: 'message', channel_id: 'C1', message_ts: askTs, is_ephemeral: false },
+    channel: { id: 'C1' }, message: { ts: askTs, thread_ts: threadTs },
+    actions: [{
+      type: 'button', action_id: BOARD_ANSWER_ACTION_ID, block_id: `${BOARD_BLOCK_ID_PREFIX}ask.${task.id}.actions`,
+      value: `${task.id}:${questionId}`, action_ts: '1900000000.000060',
+    }],
+    state: { values: {} },
+  };
+}
+
+function answerForm(privateMetadata: string, answer: string, viewId = 'V1') {
+  return {
+    type: 'view_submission', api_app_id: AGENT_APP, team: { id: TEAM }, user: { id: 'U1' },
+    view: {
+      id: viewId, callback_id: BOARD_ANSWER_CALLBACK_ID, private_metadata: privateMetadata,
+      state: { values: { [BOARD_ANSWER_BLOCK_ID]: { answer: { type: 'plain_text_input', value: answer } } } },
+    },
+  };
+}
+
+test("an Answer on a Work Board question the app Agent's bot asked in its thread opens the form and saves the answer, all as that bot", async (t) => withHarness(t, async (h) => {
+  const threadTs = '1900000200.000050';
+  const { organizationId, task, question, askTs } = await boardQuestionIn(h, threadTs, ['1900000200.000100', '1900000200.000300'], 'Pick a region');
+  // Support's bot posted the question in the thread, as Slack shows it.
+  h.hold('C1', { ts: threadTs, user: 'U1', text: `<@${AGENT_BOT_USER}> pick a region` });
+  h.hold('C1', { ts: askTs, user: AGENT_BOT_USER, text: 'Question on Pick a region', thread_ts: threadTs });
+
+  h.calls.length = 0;
+  assert.equal((await h.deliver('interactions', answerPress(task, question.id, askTs, threadTs), { settle: true })).status, 200);
+  const opened = h.calls.find(({ method }) => method === 'views.open');
+  assert.ok(opened, 'the press opens the form');
+  assert.ok(h.calls.every(({ token }) => token === AGENT_BOT), "the press is handled with the Agent's own bot");
+  const view = JSON.parse(opened.body.get('view')!) as { callback_id: string; private_metadata: string };
+  assert.equal(view.callback_id, BOARD_ANSWER_CALLBACK_ID);
+  assert.equal(JSON.parse(view.private_metadata).threadTs, threadTs);
+
+  h.calls.length = 0;
+  const sent = await h.deliver('interactions', answerForm(view.private_metadata, 'eu first'), { settle: true });
+  assert.deepEqual([sent.status, await sent.text()], [200, ''], 'the form closes');
+  const read = h.calls.find(({ method }) => method === 'conversations.replies' || method === 'conversations.history');
+  assert.deepEqual([read?.method, read?.body.get('ts'), read?.body.get('latest')], ['conversations.replies', threadTs, askTs],
+    "the question is read back in its thread, where Slack keeps a reply");
+  const answered = (await h.stores.board.getTask(organizationId, task.id, Date.now()))!;
+  assert.equal(answered.lifecycle.state, 'claimed', 'the answer is saved and resumes the task');
+  const answer = (await h.stores.board.listMessages(organizationId, task.id)).find(({ kind }) => kind === 'answer');
+  assert.equal(answer?.text, 'eu first');
+  assert.deepEqual(answer?.author, { kind: 'member', membershipId: h.ownerMembershipId, label: 'Owner' });
+  const redraw = h.calls.find(({ method }) => method === 'chat.update');
+  assert.deepEqual([redraw?.token, redraw?.body.get('channel'), redraw?.body.get('ts')], [AGENT_BOT, 'C1', askTs],
+    "the question's card is edited in place by the bot that posted it");
+  assert.match(redraw?.body.get('blocks') ?? '', /Answered by Owner/);
+  assert.ok(h.calls.every(({ token }) => token === AGENT_BOT), "the save is handled with the Agent's own bot");
+}));
+
+test("an Answer on a Work Board question another bot posted is refused on the app Agent's app, both the press and the form", async (t) => withHarness(t, async (h) => {
+  const threadTs = '1900000300.000050';
+  const { organizationId, task, question, askTs } = await boardQuestionIn(h, threadTs, ['1900000300.000100', '1900000300.000300'], 'Pick a region');
+  // Chickpea's own bot posted this question: only Chickpea's app takes its presses.
+  h.hold('C1', { ts: threadTs, user: 'U1', text: 'pick a region' });
+  h.hold('C1', { ts: askTs, user: 'UBOT', text: 'Question on Pick a region', thread_ts: threadTs });
+
+  h.calls.length = 0;
+  assert.equal((await h.deliver('interactions', answerPress(task, question.id, askTs, threadTs), { settle: true })).status, 200);
+  assert.equal(h.calls.some(({ method }) => method === 'views.open'), false, 'no form opens');
+  assert.equal(h.calls.some(({ method }) => method.startsWith('chat.')), false, 'and nothing is said or edited');
+
+  const metadata = JSON.stringify({ taskId: task.id, questionId: question.id, workspaceId: TEAM, channelId: 'C1', messageTs: askTs, threadTs });
+  h.calls.length = 0;
+  const sent = await h.deliver('interactions', answerForm(metadata, 'us first'), { settle: true });
+  assert.equal(sent.status, 200);
+  assert.ok(h.calls.some(({ method, body }) => method === 'conversations.replies' && body.get('ts') === threadTs), 'the question is read back');
+  assert.equal(h.calls.some(({ method }) => method === 'chat.update' || method === 'users.info'), false, 'nothing is checked or edited further');
+  assert.equal((await h.stores.board.getTask(organizationId, task.id, Date.now()))!.lifecycle.state, 'needs_input', 'nothing is saved');
+  assert.equal((await h.stores.board.listMessages(organizationId, task.id)).some(({ kind }) => kind === 'answer'), false);
 }));

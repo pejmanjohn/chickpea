@@ -487,11 +487,13 @@ memory change never fails it) takes the same correction, with
 the failure notice as the final. A stream already retired for its age keeps
 its prefix, and the notice posts as a new reply.
 
-### Work Board cards and completions
+### Work Board cards, questions and completions
 
 A Work Board task tied to a Slack thread has one plain Block Kit status card
-there, and one thread reply when it completes (`src/slack/board-projection.ts`).
-Neither is a UI surface: no buttons, no expiry, no persona.
+there, one thread reply for each question its holder asks, and one thread
+reply when it completes (`src/slack/board-projection.ts`). None is a UI
+surface: no stored surface, no expiry, no persona. Only a question's card has
+a button.
 
 - The first post picks the bot. Where an Agent owns the thread and its own
   app's bot is in the Channel (`hostPostSpeaker`), that bot posts; otherwise
@@ -508,9 +510,25 @@ Neither is a UI surface: no buttons, no expiry, no persona.
   and the thread record read it as the Work board's app text, never as an
   Agent's reply and never as a person's.
 
+- A question's card carries one Answer button
+  (`chickpea.host.v1.board_answer.0`). It is posted by the task's kept bot,
+  after the status card, so a click reaches the bot that posted it: Chickpea's
+  bot directly or through the gateway, or the Agent app's own bot. Host code
+  answers the click with a form (`chickpea.ui.v1.board_answer`,
+  `src/slack/board-ask-modal.ts`) opened by that same bot; no Agent turn
+  starts, and plain replies in the thread still go to the thread's Agent.
+- After an answer, the bot that received the form edits the question's card
+  in place with `chat.update`: same `ts`, the button gone, and "Answered by"
+  the verified member's name with the answer. A question that expired, or
+  whose task closed, is edited the same way to say so, the next time someone
+  presses Answer. Refusals go to the person alone with `chat.postEphemeral`.
+- A question Slack never takes goes back to the task's holder, and the status
+  card redraws as In progress.
+
 To verify, read the exact card back after its post and after a claim: same
 `ts`, same sender, no new message, and the completion as one reply in the
-thread from the same bot.
+thread from the same bot. For a question, read its card back after the post
+and after an answer: same `ts`, same sender, no button, and no new message.
 
 ### A card set redraws the answer it rides in
 

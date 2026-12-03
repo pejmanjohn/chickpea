@@ -50,6 +50,7 @@ const LAZY_MODULES: Record<string, string> = {
   'src/slack/channel-creation/service.ts': "create_slack_channel's first call (slack/channel-creation/runtime.ts)",
   'src/management/slack-key-setup.ts': "an Add key setup's issue, its approval-time setups, or a pasted-key check (management/service.ts)",
   'src/slack/key-form.ts': 'an Add key card, click or form (channels/slack.ts, cloudflare.ts, slack/run-turn.ts)',
+  'src/slack/board-ask-modal.ts': "a Work Board question's Answer click or form (channels/slack.ts, cloudflare.ts, slack/gateway/node-runtime.ts)",
   'src/connections/connection-reason.ts': "a failed connection check (connections/connection-check.ts) or a key setup page (management/setup-routes.ts)",
   'src/connections/inspect.ts': "inspect_connection's first call, or connect_service's check of a custom MCP server (management/service.ts, live-service.ts, mcp-v5/connections.ts)",
   'src/connections/openapi-digest.ts': "the first OpenAPI document inspect_connection reads (connections/inspect.ts)",
@@ -59,7 +60,7 @@ const LAZY_MODULES: Record<string, string> = {
   'src/slack/funding-refusal-reply.ts': 'an out-of-usage reply or an Ask an Owner click (slack/run-turn.ts, channels/slack.ts)',
   'src/board/store.ts': "the Work Board's first call: boardExecute, the alarm's retention sweep, a restore, or a board port (state/tag-state-stores.ts, config/state-backend.ts)",
   'src/board/lifecycle.ts': 'the Work Board store (board/store.ts)',
-  'src/slack/board-projection.ts': "a Work Board Slack post coming due: the state store's alarm or the Node relay (cloudflare.ts, slack/node-turn-relay.ts)",
+  'src/slack/board-projection.ts': "a Work Board Slack post coming due, or a question's Answer click or form: the state store's alarm or the Node relay (cloudflare.ts, slack/node-turn-relay.ts, slack/board-ask-modal.ts)",
   'src/agents/board-tools.ts': "a Slack Agent's first create_board_task or list_board_tasks call (agents/board-tool-mount.ts)",
   'src/slack/answer-release.ts': "a turn's shadow of the host answer release, with its latency log (slack/run-turn.ts), or the host release itself",
   'src/slack/host-release-relay.ts': "a reply's relay while host answer release is on (slack/agent-view-presentation.ts)",
@@ -117,7 +118,7 @@ const LAZY_MODULES: Record<string, string> = {
  * down when a change moves modules behind import(). scripts/worker-closure.mjs
  * holds the built artifact to the growth rule alone.
  */
-const STARTUP_SOURCE_CEILING_BYTES = 10_574_926 + 64 * 1024;
+const STARTUP_SOURCE_CEILING_BYTES = 10_650_913 + 64 * 1024;
 
 function isModule(node: string, module: string): boolean {
   return node === module || node.startsWith(module + '/');

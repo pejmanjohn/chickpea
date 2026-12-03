@@ -182,6 +182,7 @@ test('a write that lands while the card posts keeps the card\'s message, so the 
   const racing: BoardProjectionDeps['store'] = {
     listDueOutbox: (...args) => logic.listDueOutbox(...args),
     recordOutboxRetry: (input) => logic.recordOutboxRetry(input),
+    failAskPost: (input) => logic.failAskPost(input),
     recordOutboxDelivery: (input) => {
       // A claim commits between Slack's answer and the settle.
       logic.claimTask({ organizationId: ORG, taskId: task.id, actor: ALICE, idempotencyKey: 'racing-claim', at: T0 + 500 });
