@@ -144,7 +144,7 @@ export const proposeAgentChangeInput = z.strictObject({
   continues: zContinues,
 });
 
-const zIdempotencyKey = zText(256).describe('Any unique string. Reuse it only to retry this exact call.');
+export const zIdempotencyKey = zText(256).describe('Any unique string. Reuse it only to retry this exact call.');
 
 /**
  * `create_agent`'s input. The Create button `propose_agent` returns sends

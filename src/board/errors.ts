@@ -15,6 +15,8 @@ export type BoardErrorCode =
   | 'board_question_mismatch'
   | 'board_outbox_not_found'
   | 'board_state_error'
+  /** A cap on open tasks or a task's messages is reached; closing tasks makes room. */
+  | 'board_limit_exceeded'
   /** The store runs code that predates the request's kind; the proxy reports it as updating. */
   | 'board_unknown_operation';
 

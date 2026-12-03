@@ -9,6 +9,7 @@ import {
   applyTransition,
   blockedBy,
   effectiveState,
+  isTerminal,
   leaseMs,
   sameActor,
   type BoardTransition,
@@ -38,12 +39,14 @@ import {
   type BoardStore,
   type BoardTask,
   type BoardTaskId,
+  type BoardTaskFilter,
   type BoardTaskLifecycle,
   type BoardTaskMode,
   type BoardTaskPage,
   type BoardTaskState,
   type BoardTaskView,
   type ClaimBoardTaskInput,
+  type ClaimNextBoardTaskInput,
   type CompleteBoardTaskInput,
   type CreateBoardTaskInput,
   type FailBoardAskPostInput,
@@ -58,6 +61,7 @@ const MAX_LABEL = 200;
 const MAX_TITLE = 200;
 const MAX_BODY = 20_000;
 const MAX_TEXT = 4_000;
+const MAX_DATA = 8_000;
 const MAX_KEY = 256;
 const MAX_LABELS = 20;
 const MAX_LABEL_KEY = 64;
@@ -86,7 +90,27 @@ const ASK_CANCELLED_TEXT = 'The question was never posted to Slack, so the task 
 export interface BoardStoreOptions {
   /** Days of inactivity before a task's bodies are purged; the run-body rule's 30 by default. */
   readonly retentionDays?: number;
+  /** Lower caps, for tests. */
+  readonly limits?: Partial<BoardLimits>;
 }
+
+/** How much one organization keeps open at once, and how long one task's timeline grows. */
+export interface BoardLimits {
+  /** Tasks not yet done, cancelled or failed, in one organization. */
+  readonly openTasksPerOrganization: number;
+  /** Tasks not yet closed in one Channel, or one person's own. */
+  readonly openTasksPerScope: number;
+  readonly messagesPerTask: number;
+}
+
+export const BOARD_LIMITS: BoardLimits = { openTasksPerOrganization: 2_000, openTasksPerScope: 500, messagesPerTask: 1_000 };
+
+/**
+ * Writes that add work count against a task's message cap. Closing and
+ * handing back always fit, so a task at its cap can still be closed and free
+ * its open-task slot.
+ */
+const MESSAGE_CAPPED: ReadonlySet<BoardTransition['kind']> = new Set(['claim', 'progress', 'note', 'ask']);
 
 /** What one task mutation writes besides the lifecycle. */
 interface MutationStep {
@@ -118,12 +142,14 @@ interface TaskMutationInput {
  */
 export class BoardStoreLogic {
   private readonly retentionDays: number;
+  private readonly limits: BoardLimits;
 
   constructor(
     private readonly db: StateDb,
     options: BoardStoreOptions = {},
   ) {
     this.retentionDays = retentionDaysOf(options.retentionDays ?? DEFAULT_RUN_BODY_RETENTION_DAYS);
+    this.limits = { ...BOARD_LIMITS, ...options.limits };
     installBoardSchema(db);
   }
 
@@ -134,7 +160,10 @@ export class BoardStoreLogic {
       case 'list_tasks':
         return { kind: 'task_page', page: this.listTasks(request.input) };
       case 'list_messages':
-        return { kind: 'messages', messages: this.listMessages(request.organizationId, request.taskId, request.limit) };
+        return {
+          kind: 'messages',
+          messages: this.listMessages(request.organizationId, request.taskId, request.limit, request.afterSeq),
+        };
       case 'list_events':
         return { kind: 'events', events: this.listEvents(request.input) };
       case 'get_next_outbox_due_at':
@@ -143,6 +172,8 @@ export class BoardStoreLogic {
         return { kind: 'mutation', result: this.createTask(request.input) };
       case 'claim_task':
         return { kind: 'mutation', result: this.claimTask(request.input) };
+      case 'claim_next_task':
+        return { kind: 'claim_next', result: this.claimNextTask(request.input) ?? null };
       case 'update_task':
         return { kind: 'mutation', result: this.updateTask(request.input) };
       case 'ask_task':
@@ -184,11 +215,20 @@ export class BoardStoreLogic {
       where.push(`${EFFECTIVE_STATE_SQL} IN (SELECT value FROM json_each(?))`);
       params.push(input.at, input.at, JSON.stringify(input.states));
     }
+    if (input.ready === true) {
+      // Open now, as the effective state says, and waiting on nothing: the view's `ready`.
+      where.push(`${EFFECTIVE_STATE_SQL} = 'open'`, READY_SQL);
+      params.push(input.at, input.at);
+    }
+    if (input.publicChannelOnly === true) where.push(PUBLIC_SQL);
     if (input.cursor !== undefined) {
       const cursor = parseCursor(input.cursor);
       where.push('(updated_at < ? OR (updated_at = ? AND id < ?))');
       params.push(cursor.updatedAt, cursor.updatedAt, cursor.id);
     }
+    const filter = filterSql(input);
+    where.push(...filter.where);
+    params.push(...filter.params);
     const rows = this.db.all(
       `SELECT * FROM board_tasks WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT ?`,
       ...params,
@@ -202,17 +242,19 @@ export class BoardStoreLogic {
     };
   }
 
-  /** The newest messages, oldest first. A task outside the organization has none. */
-  listMessages(organizationId: string, taskId: BoardTaskId, limit?: number): BoardMessage[] {
+  /**
+   * Oldest first, each with its `seq`: the newest, or with `afterSeq` the
+   * first after it. A task outside the organization has none.
+   */
+  listMessages(organizationId: string, taskId: BoardTaskId, limit?: number, afterSeq?: number): BoardMessage[] {
+    const most = boundedLimit(limit, MESSAGES_DEFAULT_LIMIT, MESSAGES_MAX_LIMIT);
+    if (afterSeq !== undefined && (!Number.isSafeInteger(afterSeq) || afterSeq < 0)) throw invalid('afterSeq is a sequence number.');
     if (!this.findTask(organizationId, taskId)) return [];
-    const rows = this.db.all(
-      `SELECT * FROM (
-         SELECT *, rowid AS position FROM board_messages WHERE task_id = ?
-         ORDER BY created_at DESC, rowid DESC LIMIT ?
-       ) ORDER BY created_at ASC, position ASC`,
-      taskId,
-      boundedLimit(limit, MESSAGES_DEFAULT_LIMIT, MESSAGES_MAX_LIMIT),
-    );
+    // A task's messages are only ever appended, so a message's place in write order never changes.
+    const numbered = 'SELECT *, ROW_NUMBER() OVER (ORDER BY rowid) AS seq FROM board_messages WHERE task_id = ?';
+    const rows = afterSeq === undefined
+      ? this.db.all(`SELECT * FROM (${numbered}) ORDER BY seq DESC LIMIT ?`, taskId, most).reverse()
+      : this.db.all(`SELECT * FROM (${numbered}) WHERE seq > ? ORDER BY seq ASC LIMIT ?`, taskId, afterSeq, most);
     return rows.map(messageFromRow);
   }
 
@@ -252,6 +294,7 @@ export class BoardStoreLogic {
         idempotencyKey,
       );
       if (existing) return { task: this.views([taskFromRow(existing)], input.at)[0]!, replayed: true };
+      this.requireRoomFor(input.organizationId, input.scope);
       const missing = this.missingTasks(input.organizationId, fields.dependsOn);
       if (missing.length > 0) {
         throw new BoardError('board_dependency_invalid', 'A dependency is not a task in this organization.', {
@@ -296,71 +339,56 @@ export class BoardStoreLogic {
   }
 
   claimTask(input: ClaimBoardTaskInput): BoardMutationResult {
-    return this.mutate(input, () => ({
-      kind: 'claim',
-      transition: { kind: 'claim', actor: input.actor, leaseMs: leaseMs(input.leaseSeconds) },
-      event: 'task.claimed',
-      summary: 'Task claimed',
-      card: true,
-    }));
+    return this.mutate(input, () => claimStep(input.actor, leaseMs(input.leaseSeconds)));
+  }
+
+  /**
+   * Claims the oldest ready task in `scopes` that matches the filter, in one
+   * transaction, or nothing when none is. Only a personal task or one created
+   * in a public Channel, and without an assignee filter only an unassigned
+   * task or the actor's own. The key's earlier claim answers a retry by that
+   * task's own replay rule, whatever is ready now.
+   */
+  claimNextTask(input: ClaimNextBoardTaskInput): BoardMutationResult | undefined {
+    validateMutationBase(input);
+    const lease = leaseMs(input.leaseSeconds);
+    const scopes = scopesParam(input.scopes);
+    const filter = filterSql(input);
+    if (input.assignee === undefined) {
+      const own = ownAssignee(input.actor);
+      filter.where.push(`(assignee_kind = 'unassigned'${own ? ' OR (assignee_kind = ? AND assignee_id = ?)' : ''})`);
+      if (own) filter.params.push(own.kind, assigneeId(own));
+    }
+    const idempotencyKey = callerKey(input.actor, input.idempotencyKey);
+    return this.db.transaction(() => {
+      // One probe of the messages' idempotency index: the key is the caller's own, so it names one claim at most.
+      // CROSS JOIN keeps SQLite on that order; it would otherwise walk the organization's tasks.
+      const earlier = this.db.get(
+        `SELECT m.task_id AS id FROM board_messages AS m
+         CROSS JOIN board_tasks AS t ON t.id = m.task_id
+         WHERE m.idempotency_key = ? AND t.organization_id = ? LIMIT 1`,
+        idempotencyKey,
+        input.organizationId,
+      );
+      const next = earlier ?? this.db.get(
+        `SELECT id FROM board_tasks
+         WHERE organization_id = ? AND ${SCOPE_MATCH_SQL} AND ${PUBLIC_SQL} AND ${CLAIMABLE_SQL} AND ${READY_SQL}${filter.where.map((clause) => ` AND ${clause}`).join('')}
+         ORDER BY created_at ASC, rowid ASC LIMIT 1`,
+        input.organizationId,
+        scopes,
+        input.at,
+        input.at,
+        ...filter.params,
+      );
+      if (!next) return undefined;
+      return this.mutateIn({ ...input, taskId: String(next.id) as BoardTaskId }, () => claimStep(input.actor, lease));
+    });
   }
 
   updateTask(input: UpdateBoardTaskInput): BoardMutationResult {
     const text = optionalText(input.text, 'text', MAX_TEXT);
-    return this.mutate(input, () => {
-      switch (input.action) {
-        case 'progress': {
-          if (text === undefined) throw invalid('Progress needs text.');
-          const percent = input.percent;
-          if (percent !== undefined && (!Number.isInteger(percent) || percent < 0 || percent > 100)) {
-            throw invalid('percent is a whole number from 0 to 100.');
-          }
-          return {
-            kind: 'progress',
-            transition: {
-              kind: 'progress',
-              actor: input.actor,
-              progress: { text, ...(percent === undefined ? {} : { percent }), at: input.at },
-            },
-            text,
-            ...(percent === undefined ? {} : { data: { percent } }),
-            event: 'task.progress',
-            summary: 'Progress updated',
-            card: false,
-          };
-        }
-        case 'note':
-          if (text === undefined) throw invalid('A note needs text.');
-          return { kind: 'note', transition: { kind: 'note', actor: input.actor }, text, event: 'task.note', summary: 'Note added', card: false };
-        case 'release':
-          return {
-            kind: 'release',
-            transition: { kind: 'release', actor: input.actor },
-            ...(text === undefined ? {} : { text }),
-            event: 'task.released',
-            summary: 'Task released',
-            card: true,
-          };
-        case 'cancel':
-        case 'fail':
-          return {
-            kind: input.action,
-            transition: {
-              kind: input.action,
-              actor: input.actor,
-              ...(text === undefined ? {} : { reason: text }),
-              override: input.override === true,
-            },
-            ...(text === undefined ? {} : { text }),
-            event: input.action === 'cancel' ? 'task.cancelled' : 'task.failed',
-            summary: input.action === 'cancel' ? 'Task cancelled' : 'Task failed',
-            ...(input.override === true ? { detail: { override: true } } : {}),
-            card: true,
-          };
-        default:
-          throw invalid('The action is progress, note, release, cancel or fail.');
-      }
-    });
+    const data = optionalData(input.data);
+    return this.mutate(input, () => withData(data, updateStep(input, text)));
   }
 
   askTask(input: AskBoardTaskInput): BoardMutationResult {
@@ -400,7 +428,8 @@ export class BoardStoreLogic {
 
   completeTask(input: CompleteBoardTaskInput): BoardMutationResult {
     const outcome = optionalText(input.outcome, 'outcome', MAX_BODY);
-    return this.mutate(input, () => ({
+    const data = optionalData(input.data);
+    return this.mutate(input, () => withData(data, {
       kind: 'outcome',
       transition: { kind: 'complete', actor: input.actor, ...(outcome === undefined ? {} : { outcome }) },
       ...(outcome === undefined ? {} : { text: outcome }),
@@ -473,9 +502,11 @@ export class BoardStoreLogic {
 
   /**
    * After `retentionDays` without activity, a task keeps its title and
-   * lifecycle but loses its body, outcome, reason, progress and question
-   * text, its messages' text and data, and its outbox payloads. Events older than the window are
-   * deleted. Bounded per call; a task active again later is purged again.
+   * lifecycle but loses its body, outcome, reason, progress, question text,
+   * labels and idempotency keys, its messages' text, data and idempotency
+   * keys, and its outbox payloads. A purged create key is free again, so a
+   * late retry creates a new task. Events older than the window are deleted.
+   * Bounded per call; a task active again later is purged again.
    */
   purgeExpiredBodies(at: number, retentionDays: number = this.retentionDays): BoardPurgeResult {
     requireTime(at);
@@ -521,41 +552,48 @@ export class BoardStoreLogic {
   private mutate(input: TaskMutationInput, plan: () => MutationStep): BoardMutationResult {
     validateMutationBase(input);
     requireId(input.taskId, 'taskId');
+    return this.db.transaction(() => this.mutateIn(input, plan));
+  }
+
+  /** One task mutation, inside the caller's transaction, on input already validated. */
+  private mutateIn(input: TaskMutationInput, plan: () => MutationStep): BoardMutationResult {
     const idempotencyKey = callerKey(input.actor, input.idempotencyKey);
-    return this.db.transaction(() => {
-      const task = this.requireTask(input.organizationId, input.taskId);
-      const replay = this.db.get(
-        'SELECT kind FROM board_messages WHERE task_id = ? AND idempotency_key = ?',
-        task.id,
-        idempotencyKey,
-      );
-      const step = plan();
-      if (replay) {
-        if (replay.kind !== step.kind) throw idempotencyConflict();
-        // A claim replays only while it still holds: a caller never reads a hold it lost as its own.
-        if (step.kind === 'claim' && !holds(task.lifecycle, input.actor, input.at)) {
-          throw new BoardError('board_task_not_held', 'That claim no longer holds the task. Claim it again with a new key.');
-        }
-        return { task: this.views([task], input.at)[0]!, replayed: true };
+    const task = this.requireTask(input.organizationId, input.taskId);
+    const replay = this.db.get(
+      'SELECT kind FROM board_messages WHERE task_id = ? AND idempotency_key = ?',
+      task.id,
+      idempotencyKey,
+    );
+    const step = plan();
+    if (replay) {
+      if (replay.kind !== step.kind) throw idempotencyConflict();
+      // A claim replays only while it still holds: a caller never reads a hold it lost, or a closed task, as its own.
+      if (step.kind === 'claim' && isTerminal(task.lifecycle.state)) {
+        throw new BoardError('board_task_closed', 'The task is already closed.', { state: task.lifecycle.state });
       }
-      if (step.transition.kind === 'claim') this.requireReady(task);
-      const next = applyTransition(task.lifecycle, step.transition, input.at);
-      this.writeLifecycle(task, next.lifecycle, input.at, step.transition.kind === 'claim');
-      if (task.lifecycle.state === 'needs_input' && next.lifecycle.state !== 'needs_input') {
-        this.cancelPendingAsks(task.id, input.at);
+      if (step.kind === 'claim' && !holds(task.lifecycle, input.actor, input.at)) {
+        throw new BoardError('board_task_not_held', 'That claim no longer holds the task. Claim it again with a new key.');
       }
-      if (next.superseded) {
-        this.appendEvent(task, 'task.released', SYSTEM_ACTOR, 'Hold lapsed', input.at, {
-          reason: next.superseded.reason,
-          holder: actorPrincipal(next.superseded.holder),
-        });
-      }
-      this.appendMessage(task.id, input.actor, step.kind, step.text ?? null, step.data ?? null, idempotencyKey, input.at);
-      this.appendEvent(task, step.event, input.actor, step.summary, input.at, step.detail);
-      if (step.card) this.armCard(task, input.at);
-      if (step.outbox) this.enqueueOutbox(task, step.outbox.kind, step.outbox.key, step.outbox.payload, input.at);
-      return { task: this.view(task.organizationId, task.id, input.at), replayed: false };
-    });
+      return { task: this.views([task], input.at)[0]!, replayed: true };
+    }
+    if (step.transition.kind === 'claim') this.requireReady(task);
+    if (MESSAGE_CAPPED.has(step.transition.kind)) this.requireMessageRoom(task.id);
+    const next = applyTransition(task.lifecycle, step.transition, input.at);
+    this.writeLifecycle(task, next.lifecycle, input.at, step.transition.kind === 'claim');
+    if (task.lifecycle.state === 'needs_input' && next.lifecycle.state !== 'needs_input') {
+      this.cancelPendingAsks(task.id, input.at);
+    }
+    if (next.superseded) {
+      this.appendEvent(task, 'task.released', SYSTEM_ACTOR, 'Hold lapsed', input.at, {
+        reason: next.superseded.reason,
+        holder: actorPrincipal(next.superseded.holder),
+      });
+    }
+    this.appendMessage(task.id, input.actor, step.kind, step.text ?? null, step.data ?? null, idempotencyKey, input.at);
+    this.appendEvent(task, step.event, input.actor, step.summary, input.at, step.detail);
+    if (step.card) this.armCard(task, input.at);
+    if (step.outbox) this.enqueueOutbox(task, step.outbox.kind, step.outbox.key, step.outbox.payload, input.at);
+    return { task: this.view(task.organizationId, task.id, input.at), replayed: false };
   }
 
   /**
@@ -563,9 +601,7 @@ export class BoardStoreLogic {
    * lapsed hold, as its own guard spells out.
    */
   private writeLifecycle(task: BoardTask, next: BoardTaskLifecycle, at: number, claim: boolean): void {
-    const guard = claim
-      ? `(state = 'open' OR (state = 'claimed' AND lease_expires_at <= ?) OR (state = 'needs_input' AND input_expires_at <= ?))`
-      : 'state = ? AND updated_at = ?';
+    const guard = claim ? CLAIMABLE_SQL : 'state = ? AND updated_at = ?';
     const guardParams: SqlParam[] = claim ? [at, at] : [task.lifecycle.state, task.updatedAt];
     const columns = lifecycleColumns(next);
     const changes = this.db.run(
@@ -628,6 +664,47 @@ export class BoardStoreLogic {
       at,
       taskId,
     );
+  }
+
+  /** A new task fits under the organization's and its scope's caps on open tasks. */
+  private requireRoomFor(organizationId: string, scope: BoardScope): void {
+    const open = `state IN ('open', 'claimed', 'needs_input')`;
+    const inOrganization = Number(this.db.get(
+      `SELECT COUNT(*) AS count FROM board_tasks WHERE organization_id = ? AND ${open}`,
+      organizationId,
+    )?.count ?? 0);
+    if (inOrganization >= this.limits.openTasksPerOrganization) {
+      throw limitExceeded(`The workspace already has ${this.limits.openTasksPerOrganization} open tasks. Complete or cancel some first.`);
+    }
+    const inScope = Number((scope.kind === 'channel'
+      ? this.db.get(
+        `SELECT COUNT(*) AS count FROM board_tasks
+         WHERE organization_id = ? AND scope_kind = 'channel' AND channel_id = ? AND workspace_id = ? AND ${open}`,
+        organizationId,
+        scope.channelId,
+        scope.workspaceId,
+      )
+      : this.db.get(
+        `SELECT COUNT(*) AS count FROM board_tasks
+         WHERE organization_id = ? AND scope_kind = 'personal' AND owner_membership_id = ? AND ${open}`,
+        organizationId,
+        scope.ownerMembershipId,
+      ))?.count ?? 0);
+    if (inScope >= this.limits.openTasksPerScope) {
+      const where = scope.kind === 'channel' ? 'That Channel' : 'Your own board';
+      throw limitExceeded(`${where} already has ${this.limits.openTasksPerScope} open tasks. Complete or cancel some first.`);
+    }
+  }
+
+  /** A caller's write that adds work fits under the task's cap on messages; the store's own system messages always fit. */
+  private requireMessageRoom(taskId: BoardTaskId): void {
+    const count = Number(this.db.get('SELECT COUNT(*) AS count FROM board_messages WHERE task_id = ?', taskId)?.count ?? 0);
+    if (count >= this.limits.messagesPerTask) {
+      throw limitExceeded(
+        `The task already has ${this.limits.messagesPerTask} messages. Complete it, or create a new task to go on.`,
+        { limit: 'messages' },
+      );
+    }
   }
 
   private requireReady(task: BoardTask): void {
@@ -849,6 +926,115 @@ const SCOPE_MATCH_SQL = `EXISTS (SELECT 1 FROM json_each(?) AS s WHERE
   OR (scope_kind = 'personal' AND json_extract(s.value, '$.kind') = 'personal'
     AND owner_membership_id = json_extract(s.value, '$.ownerMembershipId')))`;
 
+/** What a member may ever see: a personal task, or one created in a public Channel. */
+const PUBLIC_SQL = `(scope_kind = 'personal' OR source_visibility = 'public')`;
+
+/** Free to claim at the two bound times: open, or held by a hold that lapsed. */
+const CLAIMABLE_SQL = `(state = 'open' OR (state = 'claimed' AND lease_expires_at <= ?) OR (state = 'needs_input' AND input_expires_at <= ?))`;
+
+/** Every dependency is done; a missing one blocks, as blockedBy says. */
+const READY_SQL = `NOT EXISTS (SELECT 1 FROM json_each(board_tasks.depends_on_json) AS d
+  WHERE NOT EXISTS (SELECT 1 FROM board_tasks AS dep WHERE dep.id = d.value AND dep.state = 'done'))`;
+
+/** Every label one JSON parameter names, with its value. */
+const LABELS_MATCH_SQL = `NOT EXISTS (SELECT 1 FROM json_each(?) AS want WHERE NOT EXISTS (
+  SELECT 1 FROM json_each(board_tasks.labels_json) AS have WHERE have.key = want.key AND have.value = want.value))`;
+
+/** A filter's clauses: two parameters for an assignee, one for any number of labels. */
+function filterSql(filter: BoardTaskFilter): { where: string[]; params: SqlParam[] } {
+  const where: string[] = [];
+  const params: SqlParam[] = [];
+  if (filter.assignee !== undefined) {
+    const assignee = validAssignee(filter.assignee);
+    where.push('assignee_kind = ? AND assignee_id IS ?');
+    params.push(assignee.kind, assigneeId(assignee));
+  }
+  const labels = filter.labels === undefined ? [] : validLabels(filter.labels);
+  if (labels.length > 0) {
+    where.push(LABELS_MATCH_SQL);
+    params.push(JSON.stringify(Object.fromEntries(labels)));
+  }
+  return { where, params };
+}
+
+function updateStep(input: UpdateBoardTaskInput, text: string | undefined): MutationStep {
+  switch (input.action) {
+    case 'progress': {
+      if (text === undefined) throw invalid('Progress needs text.');
+      const percent = input.percent;
+      if (percent !== undefined && (!Number.isInteger(percent) || percent < 0 || percent > 100)) {
+        throw invalid('percent is a whole number from 0 to 100.');
+      }
+      return {
+        kind: 'progress',
+        transition: {
+          kind: 'progress',
+          actor: input.actor,
+          progress: { text, ...(percent === undefined ? {} : { percent }), at: input.at },
+        },
+        text,
+        ...(percent === undefined ? {} : { data: { percent } }),
+        event: 'task.progress',
+        summary: 'Progress updated',
+        card: false,
+      };
+    }
+    case 'note':
+      if (text === undefined) throw invalid('A note needs text.');
+      return { kind: 'note', transition: { kind: 'note', actor: input.actor }, text, event: 'task.note', summary: 'Note added', card: false };
+    case 'release':
+      return {
+        kind: 'release',
+        transition: { kind: 'release', actor: input.actor, override: input.override === true },
+        ...(text === undefined ? {} : { text }),
+        event: 'task.released',
+        summary: 'Task released',
+        ...(input.override === true ? { detail: { override: true } } : {}),
+        card: true,
+      };
+    case 'cancel':
+    case 'fail':
+      return {
+        kind: input.action,
+        transition: {
+          kind: input.action,
+          actor: input.actor,
+          ...(text === undefined ? {} : { reason: text }),
+          override: input.override === true,
+        },
+        ...(text === undefined ? {} : { text }),
+        event: input.action === 'cancel' ? 'task.cancelled' : 'task.failed',
+        summary: input.action === 'cancel' ? 'Task cancelled' : 'Task failed',
+        ...(input.override === true ? { detail: { override: true } } : {}),
+        card: true,
+      };
+    default:
+      throw invalid('The action is progress, note, release, cancel or fail.');
+  }
+}
+
+/** The assignee that names the actor itself: a member's membership or an Agent. */
+function ownAssignee(actor: BoardActor): BoardAssignee | undefined {
+  switch (actor.kind) {
+    case 'member':
+    case 'external_client':
+      return { kind: 'member', membershipId: actor.membershipId };
+    case 'agent':
+      return { kind: 'agent', agentId: actor.agentId };
+    case 'system':
+      return undefined;
+  }
+}
+
+function claimStep(actor: BoardActor, lease: number): MutationStep {
+  return { kind: 'claim', transition: { kind: 'claim', actor, leaseMs: lease }, event: 'task.claimed', summary: 'Task claimed', card: true };
+}
+
+/** A step whose timeline message also keeps the caller's data, beside the store's own. */
+function withData(data: Record<string, unknown> | undefined, step: MutationStep): MutationStep {
+  return data === undefined ? step : { ...step, data: { ...data, ...step.data } };
+}
+
 function scopesParam(scopes: readonly BoardScopeFilter[]): string {
   if (!Array.isArray(scopes) || scopes.length === 0 || scopes.length > MAX_SCOPES) {
     throw invalid(`List names 1 to ${MAX_SCOPES} scopes.`);
@@ -1031,6 +1217,7 @@ function messageFromRow(row: Record<string, unknown>): BoardMessage {
   return {
     id: String(row.id) as BoardMessageId,
     taskId: String(row.task_id) as BoardTaskId,
+    ...(typeof row.seq === 'number' ? { seq: row.seq } : {}),
     author: parseJson<BoardActor>(row.author_json),
     kind: String(row.kind) as BoardMessageKind,
     ...(text === undefined ? {} : { text }),
@@ -1084,6 +1271,10 @@ function invalid(message: string): BoardError {
   return new BoardError('board_invalid_input', message);
 }
 
+function limitExceeded(message: string, details?: Record<string, string>): BoardError {
+  return new BoardError('board_limit_exceeded', message, details);
+}
+
 function idempotencyConflict(): BoardError {
   return new BoardError(
     'board_idempotency_conflict',
@@ -1131,11 +1322,13 @@ function validateActor(actor: BoardActor): void {
     case 'member':
       requireId(actor.membershipId, 'actor.membershipId');
       requireText(actor.label, 'actor.label', MAX_LABEL);
+      optionalText(actor.holderLabel, 'actor.holderLabel', MAX_LABEL);
       return;
     case 'external_client':
       requireId(actor.membershipId, 'actor.membershipId');
       requireText(actor.holderLabel, 'actor.holderLabel', MAX_LABEL);
       requireId(actor.clientId, 'actor.clientId');
+      optionalText(actor.name, 'actor.name', MAX_LABEL);
       return;
     case 'agent':
       requireId(actor.agentId, 'actor.agentId');
@@ -1154,6 +1347,31 @@ function validateMutationBase(input: Omit<TaskMutationInput, 'taskId'>): void {
   validateActor(input.actor);
   requireText(input.idempotencyKey, 'idempotencyKey', MAX_KEY);
   requireTime(input.at);
+}
+
+function validLabels(labels: Readonly<Record<string, string>>): Array<[string, string]> {
+  if (typeof labels !== 'object' || labels === null || Array.isArray(labels)) throw invalid('labels is an object.');
+  const entries = Object.entries(labels);
+  if (entries.length > MAX_LABELS) throw invalid(`A task has at most ${MAX_LABELS} labels.`);
+  for (const [key, value] of entries) {
+    requireText(key, 'A label name', MAX_LABEL_KEY);
+    requireText(value, 'A label value', MAX_LABEL_VALUE);
+  }
+  return entries;
+}
+
+function validAssignee(assignee: BoardAssignee): BoardAssignee {
+  if (assignee?.kind === 'agent') requireId(assignee.agentId, 'assignee.agentId');
+  else if (assignee?.kind === 'member') requireId(assignee.membershipId, 'assignee.membershipId');
+  else if (assignee?.kind !== 'unassigned') throw invalid('assignee.kind is unassigned, agent or member.');
+  return assignee;
+}
+
+function optionalData(data: unknown): Record<string, unknown> | undefined {
+  if (data === undefined) return undefined;
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) throw invalid('data is an object.');
+  if (JSON.stringify(data).length > MAX_DATA) throw invalid(`data is at most ${MAX_DATA} characters of JSON.`);
+  return data as Record<string, unknown>;
 }
 
 function validateCreate(input: CreateBoardTaskInput): {
@@ -1178,18 +1396,8 @@ function validateCreate(input: CreateBoardTaskInput): {
   if (input.mode !== undefined && !MODES.includes(input.mode)) throw invalid('mode is live or practice.');
   const title = requireText(input.title, 'title', MAX_TITLE).trim();
   const body = optionalText(input.body, 'body', MAX_BODY);
-  const labels = input.labels ?? {};
-  if (typeof labels !== 'object' || labels === null || Array.isArray(labels)) throw invalid('labels is an object.');
-  const entries = Object.entries(labels);
-  if (entries.length > MAX_LABELS) throw invalid(`A task has at most ${MAX_LABELS} labels.`);
-  for (const [key, value] of entries) {
-    requireText(key, 'A label name', MAX_LABEL_KEY);
-    requireText(value, 'A label value', MAX_LABEL_VALUE);
-  }
-  const assignee = input.assignee ?? { kind: 'unassigned' as const };
-  if (assignee.kind === 'agent') requireId(assignee.agentId, 'assignee.agentId');
-  else if (assignee.kind === 'member') requireId(assignee.membershipId, 'assignee.membershipId');
-  else if (assignee.kind !== 'unassigned') throw invalid('assignee.kind is unassigned, agent or member.');
+  const entries = validLabels(input.labels ?? {});
+  const assignee = validAssignee(input.assignee ?? { kind: 'unassigned' });
   const dependsOn = input.dependsOn ?? [];
   if (!Array.isArray(dependsOn) || dependsOn.length > MAX_DEPENDS_ON) {
     throw invalid(`A task depends on at most ${MAX_DEPENDS_ON} tasks.`);

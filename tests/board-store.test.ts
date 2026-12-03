@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { BOARD_ASK_TTL_MS, BOARD_LEASE_DEFAULT_SECONDS } from '../src/board/lifecycle.ts';
 import { BOARD_SCHEMA } from '../src/board/schema.ts';
 import { BoardError, BoardStoreUpdatingError, type BoardErrorCode } from '../src/board/errors.ts';
-import { BoardStoreLogic, SqliteBoardStore } from '../src/board/store.ts';
+import { BOARD_LIMITS, BoardStoreLogic, SqliteBoardStore } from '../src/board/store.ts';
 import type { BoardActor, BoardExecuteRequest, BoardTaskId, BoardTaskView, CreateBoardTaskInput } from '../src/board/types.ts';
 import {
   CfBoardStore,
@@ -630,6 +630,132 @@ test('lists bind a few parameters at the 40-scope limit and never show another m
   for (const { params } of lists) assert.ok(params.length <= 10, `${params.length} parameters`);
 });
 
+// ── Claim the next task (PR 2) ─────────────────────────────────────────────
+
+function count(db: StateDb, table: string): number {
+  return Number(db.get(`SELECT COUNT(*) AS count FROM ${table}`)!.count);
+}
+
+test('claim_next_task claims the oldest ready task in its scopes that matches, and writes nothing when none does', () => {
+  const { logic, db } = board();
+  const ci = create(logic, { labels: { area: 'ci' }, at: T0 });
+  const blocked = create(logic, { labels: { area: 'ci' }, dependsOn: [ci.id], at: T0 + 1 });
+  const web = create(logic, { labels: { area: 'web' }, assignee: { kind: 'agent', agentId: 'agent_oncall' }, at: T0 + 2 });
+  create(logic, { actor: BOB, scope: { kind: 'personal', organizationId: ORG, ownerMembershipId: 'mem_bob' }, sourceVisibility: 'private', at: T0 - 1 });
+  const next = (actor: BoardActor, at: number, filter: { labels?: Record<string, string>; assignee?: { kind: 'agent'; agentId: string } } = {}) =>
+    logic.claimNextTask({ organizationId: ORG, actor, idempotencyKey: key(), at, scopes: [CHANNEL], leaseSeconds: 60, ...filter });
+
+  assert.equal(next(ALICE, T0 + 10, { labels: { area: 'ci' } })!.task.id, ci.id, 'oldest first; another member\'s personal task is outside the scopes');
+  const before = [count(db, 'board_messages'), count(db, 'board_events'), count(db, 'board_outbox')];
+  assert.equal(next(ALICE, T0 + 20, { labels: { area: 'ci' } }), undefined, 'the dependant waits');
+  assert.deepEqual([count(db, 'board_messages'), count(db, 'board_events'), count(db, 'board_outbox')], before);
+  assert.equal(next(BOB, T0 + 30, { assignee: { kind: 'agent', agentId: 'agent_oncall' } })!.task.id, web.id);
+
+  const lapsed = next(BOB, T0 + 10 + 61 * 1_000, { labels: { area: 'ci' } })!;
+  assert.equal(lapsed.task.id, ci.id, 'a lapsed hold is free again');
+  assert.deepEqual(logic.listEvents({ organizationId: ORG, scopes: [CHANNEL], taskId: ci.id }).map(({ type }) => type),
+    ['task.created', 'task.claimed', 'task.released', 'task.claimed']);
+  logic.completeTask({ organizationId: ORG, actor: BOB, idempotencyKey: key(), at: T0 + 100_000, taskId: ci.id });
+  assert.equal(next(ALICE, T0 + 100_001)!.task.id, blocked.id);
+  rejectsWith('board_invalid_input', () => logic.claimNextTask({ organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0, scopes: [] }));
+});
+
+test('a claim_next_task retry returns its task while the caller holds it, and refuses once it does not', () => {
+  const { logic } = board();
+  const task = create(logic);
+  const again = create(logic, { at: T0 + 1 });
+  const claim = { organizationId: ORG, actor: ALICE, idempotencyKey: 'next-1', at: T0 + 5, scopes: [CHANNEL] };
+  assert.equal(logic.claimNextTask(claim)!.replayed, false);
+  const replay = logic.claimNextTask({ ...claim, at: T0 + 6 })!;
+  assert.deepEqual([replay.task.id, replay.replayed], [task.id, true]);
+  assert.equal(logic.claimNextTask({ ...claim, actor: ALICE_CODE, at: T0 + 7 })!.task.id, task.id, 'the same member from another client');
+  assert.equal(logic.claimNextTask({ ...claim, actor: BOB, at: T0 + 8 })!.task.id, again.id, 'a key is its caller\'s own');
+  logic.updateTask({ organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0 + 9, taskId: task.id, action: 'release' });
+  rejectsWith('board_task_not_held', () => logic.claimNextTask({ ...claim, at: T0 + 10 }));
+  logic.claimTask({ organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0 + 11, taskId: task.id });
+  logic.updateTask({ organizationId: ORG, actor: ALICE, idempotencyKey: 'note-1', at: T0 + 12, taskId: task.id, action: 'note', text: 'n' });
+  rejectsWith('board_idempotency_conflict', () => logic.claimNextTask({ ...claim, idempotencyKey: 'note-1', at: T0 + 13 }));
+});
+
+test('replaying a claim on a task closed since says it is closed', () => {
+  const { logic } = board();
+  const task = create(logic);
+  const claim = { organizationId: ORG, actor: ALICE, idempotencyKey: 'claim-1', at: T0, taskId: task.id };
+  logic.claimTask(claim);
+  logic.completeTask({ organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0 + 1, taskId: task.id });
+  rejectsWith('board_task_closed', () => logic.claimTask({ ...claim, at: T0 + 2 }));
+  rejectsWith('board_task_closed', () => logic.claimNextTask({ ...claim, scopes: [CHANNEL], at: T0 + 2 }));
+});
+
+test('claim_next_task binds a few parameters at the 40-scope limit with every filter', () => {
+  const { logic } = board();
+  const task = create(logic, { labels: { area: 'ci', team: 'infra' }, assignee: { kind: 'member', membershipId: 'mem_alice' } });
+  const decoys = Array.from({ length: 39 }, (_, index) => ({ kind: 'channel', workspaceId: 'T_BOARD', channelId: `C_${index}` }) as const);
+  const trace = recordingDb(logicDb(logic));
+  const claimer = new BoardStoreLogic(attachStateDb(trace.db));
+  const claimed = claimer.claimNextTask({
+    organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0, scopes: [...decoys, CHANNEL], leaseSeconds: 600,
+    assignee: { kind: 'member', membershipId: 'mem_alice' }, labels: { area: 'ci', team: 'infra' },
+  });
+  assert.equal(claimed!.task.id, task.id);
+  const selects = trace.statements.filter(({ sql }) => /^SELECT (m\.task_id AS )?id FROM board_(tasks|messages)/.test(sql.trim()));
+  assert.equal(selects.length, 2, 'the key\'s earlier claim, then the next ready task');
+  for (const { params } of selects) assert.ok(params.length <= 15, `${params.length} parameters`);
+  for (const { params } of trace.statements) assert.ok(params.length < 100);
+  rejectsWith('board_invalid_input', () => logic.claimNextTask({
+    organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0, scopes: [...decoys, CHANNEL, CHANNEL],
+  }));
+});
+
+test('an override release frees someone else\'s live hold and says so; with no hold there is nothing to release', () => {
+  const { logic } = board();
+  const task = create(logic);
+  logic.claimTask({ organizationId: ORG, actor: BOB, idempotencyKey: key(), at: T0, taskId: task.id });
+  const release = { organizationId: ORG, actor: ALICE, at: T0 + 1, taskId: task.id, action: 'release' } as const;
+  rejectsWith('board_task_not_held', () => logic.updateTask({ ...release, idempotencyKey: key() }));
+  assert.equal(logic.updateTask({ ...release, idempotencyKey: key(), override: true }).task.effectiveState, 'open');
+  const released = logic.listEvents({ organizationId: ORG, scopes: [CHANNEL], taskId: task.id }).at(-1)!;
+  assert.deepEqual([released.type, released.detail], ['task.released', { override: true }]);
+  rejectsWith('board_task_not_held', () => logic.updateTask({ ...release, idempotencyKey: key(), override: true, at: T0 + 2 }));
+});
+
+test('messages carry their place in the timeline; afterSeq reads what follows, and a write keeps the caller\'s data', () => {
+  const { logic } = board();
+  const task = create(logic);
+  logic.claimTask({ organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0, taskId: task.id });
+  // Written later but stamped earlier: write order, not the clock, places it.
+  logic.updateTask({
+    organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0 - 5, taskId: task.id, action: 'progress', text: 'Half', percent: 50,
+    data: { branch: 'fix/ci', percent: 1 },
+  });
+  logic.completeTask({ organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0 + 1, taskId: task.id, outcome: 'Done', data: { pr: 7 } });
+  const all = logic.listMessages(ORG, task.id);
+  assert.deepEqual(all.map(({ seq, kind }) => [seq, kind]), [[1, 'claim'], [2, 'progress'], [3, 'outcome']]);
+  assert.deepEqual(all[1]!.data, { branch: 'fix/ci', percent: 50 }, 'the store\'s own fields win');
+  assert.deepEqual(all[2]!.data, { pr: 7 });
+  assert.deepEqual(logic.listMessages(ORG, task.id, 1).map(({ seq }) => seq), [3], 'the newest, without afterSeq');
+  assert.deepEqual(logic.listMessages(ORG, task.id, 1, 1).map(({ seq }) => seq), [2]);
+  assert.deepEqual(logic.listMessages(ORG, task.id, undefined, 3), []);
+  rejectsWith('board_invalid_input', () => logic.listMessages(ORG, task.id, undefined, -1));
+  rejectsWith('board_invalid_input', () => logic.updateTask({
+    organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0, taskId: task.id, action: 'note', text: 'x', data: { big: 'x'.repeat(9_000) },
+  }));
+});
+
+test('lists filter by assignee and by every label named', () => {
+  const { logic } = board();
+  const mine = create(logic, { assignee: { kind: 'member', membershipId: 'mem_alice' }, labels: { area: 'ci', team: 'infra' } });
+  const agents = create(logic, { assignee: { kind: 'agent', agentId: 'agent_oncall' }, labels: { area: 'ci' }, at: T0 + 1 });
+  const nobody = create(logic, { at: T0 + 2 });
+  const ids = (filter: Parameters<BoardStoreLogic['listTasks']>[0] extends infer I ? Partial<I> : never) =>
+    logic.listTasks({ organizationId: ORG, scopes: [CHANNEL], at: T0 + 3, ...filter }).tasks.map(({ id }) => id);
+  assert.deepEqual(ids({ assignee: { kind: 'member', membershipId: 'mem_alice' } }), [mine.id]);
+  assert.deepEqual(ids({ assignee: { kind: 'unassigned' } }), [nobody.id]);
+  assert.deepEqual(ids({ labels: { area: 'ci' } }), [agents.id, mine.id]);
+  assert.deepEqual(ids({ labels: { area: 'ci', team: 'infra' } }), [mine.id]);
+  assert.deepEqual(ids({ labels: { area: 'web' } }), []);
+});
+
 // ── The Cloudflare proxy ──────────────────────────────────────────────────
 
 /** A stub whose `boardExecute` answers as TagStateStore.call does, over a real store. */
@@ -651,7 +777,7 @@ test('read kinds replay after a disconnect and mutation kinds never do', () => {
   for (const kind of ['get_task', 'list_tasks', 'list_messages', 'list_events', 'get_next_outbox_due_at']) {
     assert.equal(replaySafeStateRpc('boardExecute', kind), true, kind);
   }
-  for (const kind of ['create_task', 'claim_task', 'update_task', 'ask_task', 'answer_task', 'complete_task', 'fail_ask_post', 'cancel_pending_outbox', 'purge_expired_bodies']) {
+  for (const kind of ['create_task', 'claim_task', 'claim_next_task', 'update_task', 'ask_task', 'answer_task', 'complete_task', 'fail_ask_post', 'cancel_pending_outbox', 'purge_expired_bodies']) {
     assert.equal(replaySafeStateRpc('boardExecute', kind), false, kind);
   }
 });
@@ -704,13 +830,146 @@ test('a store on older code refuses as updating; a dropped or rejected call fail
 
 test('a kind the store does not know refuses as updating through the proxy, having run nothing', async () => {
   const { logic, db } = board();
-  rejectsWith('board_unknown_operation', () => logic.execute({ kind: 'claim_next_task' } as unknown as BoardExecuteRequest));
+  rejectsWith('board_unknown_operation', () => logic.execute({ kind: 'reopen_task' } as unknown as BoardExecuteRequest));
   const store = new CfBoardStore(envelopeStub(logic));
   const execute = (store as unknown as { execute(request: unknown): Promise<unknown> }).execute.bind(store);
-  await assert.rejects(execute({ kind: 'claim_next_task', organizationId: ORG }), BoardStoreUpdatingError);
+  await assert.rejects(execute({ kind: 'reopen_task', organizationId: ORG }), BoardStoreUpdatingError);
   assert.deepEqual(rows(db, 'SELECT id FROM board_tasks'), []);
 });
 
 function logicDb(logic: BoardStoreLogic): StateDb {
   return (logic as unknown as { db: StateDb }).db;
 }
+
+test('the proxy claims the next task, and answers undefined when none is ready', async () => {
+  const { logic } = board();
+  const store = new CfBoardStore(envelopeStub(logic));
+  const claim = { organizationId: ORG, actor: ALICE, at: T0, scopes: [CHANNEL] };
+  assert.equal(await store.claimNextTask({ ...claim, idempotencyKey: key() }), undefined);
+  const task = create(logic);
+  assert.equal((await store.claimNextTask({ ...claim, idempotencyKey: key() }))!.task.id, task.id);
+  assert.deepEqual((await store.listMessages(ORG, task.id, 5, 0)).map(({ seq }) => seq), [1]);
+});
+
+test('claim_next_task takes only a personal task or one created public, and never writes to one it skips (M1)', () => {
+  const { logic, db } = board();
+  for (const sourceVisibility of ['unknown', 'private'] as const) create(logic, { sourceVisibility, at: T0 - 10 });
+  const before = [count(db, 'board_messages'), count(db, 'board_events')];
+  assert.equal(logic.claimNextTask({ organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0, scopes: [CHANNEL] }), undefined);
+  assert.deepEqual([count(db, 'board_messages'), count(db, 'board_events')], before, 'nothing written');
+  const shown = create(logic, { at: T0 - 5 });
+  const personal = create(logic, {
+    scope: { kind: 'personal', organizationId: ORG, ownerMembershipId: 'mem_alice' }, sourceVisibility: 'private', at: T0 - 1,
+  });
+  const scopes = [CHANNEL, { kind: 'personal', ownerMembershipId: 'mem_alice' } as const];
+  assert.equal(logic.claimNextTask({ organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0, scopes })!.task.id, shown.id);
+  assert.equal(logic.claimNextTask({ organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0, scopes })!.task.id, personal.id,
+    'a personal task is private by nature, and its owner claims it');
+});
+
+test('claim_next_task without an assignee takes an unassigned task or the actor\'s own, never someone else\'s (S4)', () => {
+  const { logic } = board();
+  const bobs = create(logic, { assignee: { kind: 'member', membershipId: 'mem_bob' }, at: T0 - 3 });
+  create(logic, { assignee: { kind: 'agent', agentId: 'agent_oncall' }, at: T0 - 2 });
+  const alices = create(logic, { assignee: { kind: 'member', membershipId: 'mem_alice' }, at: T0 - 1 });
+  const free = create(logic, { at: T0 });
+  const next = (actor: BoardActor) => logic.claimNextTask({ organizationId: ORG, actor, idempotencyKey: key(), at: T0 + 1, scopes: [CHANNEL] })?.task.id;
+  assert.equal(next(ALICE_CODE), alices.id, 'her own, from any client, before the newer unassigned one');
+  assert.equal(next(ALICE), free.id);
+  assert.equal(next(ALICE), undefined, 'Bob\'s and the Agent\'s wait for them');
+  assert.equal(next(BOB), bobs.id);
+  assert.equal(logic.claimNextTask({
+    organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0 + 1, scopes: [CHANNEL], assignee: { kind: 'agent', agentId: 'agent_oncall' },
+  })!.task.assignee.kind, 'agent', 'an explicit assignee filter still names anyone');
+});
+
+test('lists read ready tasks and only public sources in SQL, so a page is never empty ahead of them (S2)', () => {
+  const { logic } = board();
+  const blocker = create(logic, { at: T0 });
+  const ready = create(logic, { at: T0 + 1 });
+  for (let at = T0 + 2; at < T0 + 6; at += 1) create(logic, { dependsOn: [blocker.id], at });
+  create(logic, { sourceVisibility: 'unknown', at: T0 + 10 });
+  logic.claimTask({ organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0 + 11, taskId: blocker.id });
+  const page = logic.listTasks({ organizationId: ORG, scopes: [CHANNEL], ready: true, publicChannelOnly: true, limit: 2, at: T0 + 20 });
+  assert.deepEqual(page.tasks.map(({ id }) => id), [ready.id]);
+  assert.equal(page.nextCursor, undefined);
+  const lapsed = logic.listTasks({ organizationId: ORG, scopes: [CHANNEL], ready: true, publicChannelOnly: true, at: T0 + 11 + DAY });
+  assert.deepEqual(lapsed.tasks.map(({ id }) => id).sort(), [blocker.id, ready.id].sort(), 'a lapsed hold reads ready, as the view says');
+  assert.equal(logic.listTasks({ organizationId: ORG, scopes: [CHANNEL], at: T0 + 20 }).tasks.length, 7, 'without the flags, every task');
+});
+
+test('a claim_next_task retry finds its key\'s claim by the messages\' idempotency index (S6)', () => {
+  const { logic } = board();
+  for (let at = T0; at < T0 + 5; at += 1) create(logic, { at });
+  const trace = recordingDb(logicDb(logic));
+  const claimer = new BoardStoreLogic(attachStateDb(trace.db));
+  claimer.claimNextTask({ organizationId: ORG, actor: ALICE, idempotencyKey: 'replay-plan', at: T0 + 10, scopes: [CHANNEL] });
+  const replay = trace.statements.find(({ sql }) => sql.trim().startsWith('SELECT m.task_id AS id FROM board_messages'))!;
+  const plan = logicDb(logic).all(`EXPLAIN QUERY PLAN ${replay.sql}`, ...replay.params).map(({ detail }) => String(detail));
+  assert.ok(plan.some((detail) => /SEARCH m USING INDEX idx_board_messages_idempotency/.test(detail)), plan.join(' | '));
+  assert.ok(!plan.some((detail) => /^SCAN/.test(detail)), plan.join(' | '));
+});
+
+test('the store caps open tasks per organization and per scope, and messages per task (S8)', () => {
+  assert.deepEqual(BOARD_LIMITS, { openTasksPerOrganization: 2_000, openTasksPerScope: 500, messagesPerTask: 1_000 });
+  const logic = new BoardStoreLogic(openStateDb(':memory:'), { limits: { openTasksPerOrganization: 4, openTasksPerScope: 2, messagesPerTask: 3 } });
+  const first = create(logic);
+  create(logic);
+  rejectsWith('board_limit_exceeded', () => create(logic));
+  const ops = { kind: 'channel', workspaceId: 'T_BOARD', channelId: 'C_OPS' } as const;
+  create(logic, { scope: ops });
+  logic.claimTask({ organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0, taskId: first.id });
+  logic.completeTask({ organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0 + 1, taskId: first.id });
+  create(logic, { at: T0 + 2 });
+  create(logic, { scope: ops, at: T0 + 3 });
+  rejectsWith('board_limit_exceeded', () => create(logic, { scope: { kind: 'personal', organizationId: ORG, ownerMembershipId: 'mem_alice' }, sourceVisibility: 'private' }));
+  assert.equal(create(logic, { organizationId: 'org_other' }).organizationId, 'org_other', 'each organization counts its own');
+
+  const task = create(logic, { organizationId: 'org_notes' });
+  const note = (idempotencyKey: string) => logic.updateTask({ organizationId: 'org_notes', actor: ALICE, idempotencyKey, at: T0 + 5, taskId: task.id, action: 'note', text: 'n' });
+  logic.claimTask({ organizationId: 'org_notes', actor: ALICE, idempotencyKey: key(), at: T0 + 4, taskId: task.id });
+  note('note-a');
+  note('note-b');
+  rejectsWith('board_limit_exceeded', () => note('note-c'));
+  assert.equal(note('note-b').replayed, true, 'a retry of a write already made still answers');
+});
+
+test('a task at its message cap refuses more work but still closes, hands back, and takes its answer (S8)', () => {
+  const logic = new BoardStoreLogic(openStateDb(':memory:'), { limits: { openTasksPerOrganization: 10, openTasksPerScope: 2, messagesPerTask: 3 } });
+  const OWNER: BoardActor = { kind: 'member', membershipId: 'mem_owner', label: 'Owner' };
+  const base = (taskId: BoardTaskId, actor: BoardActor = ALICE) => ({ organizationId: ORG, taskId, actor, idempotencyKey: key(), at: T0 });
+  const note = (taskId: BoardTaskId) => logic.updateTask({ ...base(taskId), action: 'note', text: 'n' });
+  const fill = (taskId: BoardTaskId) => {
+    logic.claimTask(base(taskId));
+    note(taskId);
+    note(taskId);
+  };
+  const refusedAtCap = (fn: () => unknown) => assert.throws(fn, (error: unknown) =>
+    error instanceof BoardError && error.code === 'board_limit_exceeded' && error.details.limit === 'messages');
+
+  const done = create(logic);
+  const handedBack = create(logic);
+  rejectsWith('board_limit_exceeded', () => create(logic));
+  fill(done.id);
+  refusedAtCap(() => note(done.id));
+  refusedAtCap(() => logic.updateTask({ ...base(done.id), action: 'progress', text: 'p' }));
+  refusedAtCap(() => logic.askTask({ ...base(done.id), question: 'Which region?' }));
+  assert.equal(logic.completeTask(base(done.id)).task.lifecycle.state, 'done', 'the holder completes it');
+  const failed = create(logic);
+
+  logic.claimTask(base(handedBack.id));
+  note(handedBack.id);
+  const asked = logic.askTask({ ...base(handedBack.id), question: 'Which region?' }).task;
+  assert.ok(asked.lifecycle.state === 'needs_input');
+  const answered = logic.answerTask({ ...base(handedBack.id, BOB), questionId: asked.lifecycle.question.id, answer: 'eu-west' }).task;
+  assert.equal(answered.lifecycle.state, 'claimed', 'an answer to its last ask still lands');
+  refusedAtCap(() => note(handedBack.id));
+  assert.equal(logic.updateTask({ ...base(handedBack.id), action: 'release' }).task.lifecycle.state, 'open');
+  refusedAtCap(() => logic.claimTask(base(handedBack.id, BOB)));
+  assert.equal(logic.updateTask({ ...base(handedBack.id, OWNER), action: 'cancel', override: true }).task.lifecycle.state, 'cancelled');
+
+  fill(failed.id);
+  assert.equal(logic.updateTask({ ...base(failed.id, OWNER), action: 'fail', text: 'Too long', override: true }).task.lifecycle.state, 'failed');
+  create(logic);
+  create(logic);
+});

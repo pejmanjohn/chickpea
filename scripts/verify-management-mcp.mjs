@@ -11,7 +11,19 @@ const REMOVED_RESOURCE_URIS = [
   'chickpea://workspace',
 ];
 /** Tools only the next surface lists; a frozen deployment leaves them out. */
-const NEXT_ONLY_TOOL_NAMES = ['list_schedule_runs', 'preview_schedule', 'test_connection', 'inspect_connection'];
+const NEXT_ONLY_TOOL_NAMES = [
+  'list_schedule_runs',
+  'list_board_tasks',
+  'get_board_task',
+  'create_board_task',
+  'claim_board_task',
+  'update_board_task',
+  'ask_board_task',
+  'complete_board_task',
+  'preview_schedule',
+  'test_connection',
+  'inspect_connection',
+];
 const MANAGEMENT_MCP_TOOL_NAMES = [
   'get_account',
   'get_workspace',
@@ -31,6 +43,13 @@ const MANAGEMENT_MCP_TOOL_NAMES = [
   'list_connected_apps',
   'list_agent_runs',
   'get_agent_run',
+  'list_board_tasks',
+  'get_board_task',
+  'create_board_task',
+  'claim_board_task',
+  'update_board_task',
+  'ask_board_task',
+  'complete_board_task',
   'propose_agent',
   'propose_agent_change',
   'get_creation_status',

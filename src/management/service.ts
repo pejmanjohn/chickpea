@@ -39,6 +39,7 @@ import type { ConfigAgentPatch, ConfigStore } from '../config/store.ts';
 import type { TestRunStore } from './test-run-types.ts';
 import type { RunHistorySources } from './run-history-sources.ts';
 import type { SlackChannel } from '../slack/transport/types.ts';
+import type { BoardStore } from '../board/types.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ModelReadiness } from '../config/model-readiness.ts';
@@ -716,6 +717,7 @@ export interface WorkspaceManagementServiceInput {
    * stays out of Worker startup; a deployment without them has no run history.
    */
   runHistory?: () => Promise<RunHistorySources>;
+  board?: BoardStore;
   now?: () => number;
   randomId?: () => string;
   randomCapability?: () => string;
@@ -4646,15 +4648,26 @@ export class WorkspaceManagementService {
     const sources = await this.stores.runHistory?.();
     if (!sources) return undefined;
     const user = await this.stores.identity.getUser(context.userId);
-    let facts: Promise<PrivateAgentPlacementFacts> | undefined;
     return {
       sources,
       ...(user?.slackUserId ? { slackUserId: user.slackUserId } : {}),
-      slackChannel: async (channelId) => {
-        if (!user?.slackTeamId) return undefined;
-        facts ??= this.slackFactsFor(user.slackTeamId).then(oneLookupPerChannel);
-        return (await facts).lookupChannel(channelId).catch(() => undefined);
-      },
+      slackChannel: this.channelReader(user?.slackTeamId),
+    };
+  }
+
+  /** As runHistory, for the Work Board's tools (mcp-v5/board.ts), which decide what each call shows. */
+  async workBoard(context: ManagementActorContext) {
+    const { role } = await this.requireLiveActor(context, { cleanupRetention: false });
+    const user = await this.stores.identity.getUser(context.userId);
+    return this.stores.board && { board: this.stores.board, role, user, slackChannel: this.channelReader(user?.slackTeamId) };
+  }
+
+  private channelReader(teamId: string | undefined) {
+    let facts: Promise<PrivateAgentPlacementFacts> | undefined;
+    return async (channelId: string): Promise<SlackChannel | undefined> => {
+      if (!teamId) return undefined;
+      facts ??= this.slackFactsFor(teamId).then(oneLookupPerChannel);
+      return (await facts).lookupChannel(channelId).catch(() => undefined);
     };
   }
 

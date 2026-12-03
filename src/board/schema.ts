@@ -64,6 +64,9 @@ export const BOARD_SCHEMA: readonly string[] = [
     ON board_messages (task_id, created_at ASC)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS ux_board_messages_idempotency
     ON board_messages (task_id, idempotency_key) WHERE idempotency_key IS NOT NULL`,
+  // A claim of the next task finds its key's earlier claim in one probe, however many tasks the organization has.
+  `CREATE INDEX IF NOT EXISTS idx_board_messages_idempotency
+    ON board_messages (idempotency_key) WHERE idempotency_key IS NOT NULL`,
   `CREATE TABLE IF NOT EXISTS board_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     organization_id TEXT NOT NULL,

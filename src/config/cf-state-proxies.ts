@@ -124,6 +124,7 @@ import type {
   BoardStore,
   BoardTaskId,
   ClaimBoardTaskInput,
+  ClaimNextBoardTaskInput,
   CompleteBoardTaskInput,
   CreateBoardTaskInput,
   FailBoardAskPostInput,
@@ -3619,12 +3620,13 @@ export class CfBoardStore implements BoardStore {
     return response.page;
   }
 
-  async listMessages(organizationId: string, taskId: BoardTaskId, limit?: number) {
+  async listMessages(organizationId: string, taskId: BoardTaskId, limit?: number, afterSeq?: number) {
     const response = await this.execute({
       kind: 'list_messages',
       organizationId,
       taskId,
       ...(limit === undefined ? {} : { limit }),
+      ...(afterSeq === undefined ? {} : { afterSeq }),
     });
     if (response.kind !== 'messages') throw unexpectedBoardResponse();
     return response.messages;
@@ -3648,6 +3650,12 @@ export class CfBoardStore implements BoardStore {
 
   async claimTask(input: ClaimBoardTaskInput) {
     return this.mutation({ kind: 'claim_task', input });
+  }
+
+  async claimNextTask(input: ClaimNextBoardTaskInput) {
+    const response = await this.execute({ kind: 'claim_next_task', input });
+    if (response.kind !== 'claim_next') throw unexpectedBoardResponse();
+    return orUndefined(response.result);
   }
 
   async updateTask(input: UpdateBoardTaskInput) {
