@@ -10,8 +10,13 @@ export type BoardSource = {
 /**
  * The board port, loading the store on its first call. The board's SQL stays
  * out of what a Worker loads at startup; its tables install with the rest.
+ * `afterWrite` runs after each task write that went through, so a process
+ * with no alarm (Node) can wake the drain that posts its Slack card.
  */
-export function lazyBoardStore(load: () => Promise<BoardSource>): BoardStore & { close(): void } {
+export function lazyBoardStore(
+  load: () => Promise<BoardSource>,
+  afterWrite?: () => void,
+): BoardStore & { close(): void } {
   let loading: Promise<BoardSource> | undefined;
   let loaded: BoardSource | undefined;
   let closed = false;
@@ -26,20 +31,28 @@ export function lazyBoardStore(load: () => Promise<BoardSource>): BoardStore & {
       throw error;
     },
   );
+  const written = async <T>(write: Promise<T>): Promise<T> => {
+    const result = await write;
+    afterWrite?.();
+    return result;
+  };
   return {
     getTask: async (...args) => (await store()).getTask(...args),
     listTasks: async (...args) => (await store()).listTasks(...args),
     listMessages: async (...args) => (await store()).listMessages(...args),
     listEvents: async (...args) => (await store()).listEvents(...args),
     nextOutboxDueAt: async () => (await store()).nextOutboxDueAt(),
-    createTask: async (...args) => (await store()).createTask(...args),
-    claimTask: async (...args) => (await store()).claimTask(...args),
-    claimNextTask: async (...args) => (await store()).claimNextTask(...args),
-    updateTask: async (...args) => (await store()).updateTask(...args),
-    askTask: async (...args) => (await store()).askTask(...args),
-    answerTask: async (...args) => (await store()).answerTask(...args),
-    completeTask: async (...args) => (await store()).completeTask(...args),
-    failAskPost: async (...args) => (await store()).failAskPost(...args),
+    listDueOutbox: async (...args) => (await store()).listDueOutbox(...args),
+    recordOutboxDelivery: async (...args) => (await store()).recordOutboxDelivery(...args),
+    recordOutboxRetry: async (...args) => (await store()).recordOutboxRetry(...args),
+    createTask: (...args) => written(store().then((source) => source.createTask(...args))),
+    claimTask: (...args) => written(store().then((source) => source.claimTask(...args))),
+    claimNextTask: (...args) => written(store().then((source) => source.claimNextTask(...args))),
+    updateTask: (...args) => written(store().then((source) => source.updateTask(...args))),
+    askTask: (...args) => written(store().then((source) => source.askTask(...args))),
+    answerTask: (...args) => written(store().then((source) => source.answerTask(...args))),
+    completeTask: (...args) => written(store().then((source) => source.completeTask(...args))),
+    failAskPost: (...args) => written(store().then((source) => source.failAskPost(...args))),
     cancelPendingOutbox: async (...args) => (await store()).cancelPendingOutbox(...args),
     purgeExpiredBodies: async (...args) => (await store()).purgeExpiredBodies(...args),
     close: () => {

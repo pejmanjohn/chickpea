@@ -47,7 +47,7 @@ const moduleStatement = (name: string) => {
   return statement.getText(source);
 };
 const compiled = ts.transpileModule(
-  `${['RELAY_BATCH_WINDOW_MS', 'KEEP_WARM_WINDOW_MS', 'KEEP_WARM_TICK_MS', 'RETENTION_SWEEP_INTERVAL_MS', 'earliestDefined'].map(moduleStatement).join('\n')}
+  `${['RELAY_BATCH_WINDOW_MS', 'KEEP_WARM_WINDOW_MS', 'KEEP_WARM_TICK_MS', 'RETENTION_SWEEP_INTERVAL_MS', 'earliestDefined', 'drainCloudflareBoardOutbox'].map(moduleStatement).join('\n')}
 class StateStoreProbe { boot = { call() {} };
 ${[
     'alarm', 'drainRelayAlarm', 'deliverStopNotices', 'admitSlackTurn', 'afterSlackAdmission', 'armAlarmNoLaterThan', 'setAlarmNoLaterThan', 'admissionWakeAt',
@@ -125,6 +125,7 @@ function newProbe(costs: PartCosts, duringDrain?: (armAt: (at: number) => void) 
   };
   let gatewayDrains = 0;
   let moveSweeps = 0;
+  const warnings: string[] = [];
   const timers = new ScriptedTimers(() => clock);
   const ProbeClass = vm.runInNewContext(compiled, {
     Date: { now: () => clock },
@@ -137,7 +138,8 @@ function newProbe(costs: PartCosts, duringDrain?: (armAt: (at: number) => void) 
     cloudflareWorkerVersionId: () => undefined,
     applyThreadRunnerTurnOp: () => null,
     ALARM_ADMISSION_RECHECK_MS: 2_000,
-    console: { warn() {} },
+    // The vm has no module loader: the board drain's import of its projection fails, and says so here.
+    console: { warn: (message: string) => { warnings.push(message); } },
     startRelayAlarmMetrics: () => startRelayAlarmMetrics(() => clock),
     emitRelayAlarm: (metrics: RelayAlarmMetrics) =>
       emitRelayAlarm(metrics, () => clock, { info: (record) => records.push(record as LogRecord) }),
@@ -188,6 +190,8 @@ function newProbe(costs: PartCosts, duringDrain?: (armAt: (at: number) => void) 
     gatewayDrains: () => gatewayDrains,
     /** How many times the alarm re-armed unfinished Agent app moves. */
     moveSweeps: () => moveSweeps,
+    /** How many times the Work Board drain warned: in the vm, each is a projection import it tried. */
+    boardDrainWarnings: () => warnings.filter((message) => message === '[chickpea] Work Board outbox drain failed').length,
     /** The platform fires the alarm: it is cleared, then alarm() runs. */
     async fire() {
       alarm = null;
@@ -210,6 +214,8 @@ function idleStore(costs: PartCosts, options: {
   lastHumanTurnAt?: number;
   newestEnqueuedAt?: number | undefined;
   nextOutboxDueAt?: number;
+  /** A Work Board post due later. */
+  boardDueAt?: number;
   /** A test run whose instance is not erased yet: the alarm looks again every 10 seconds. */
   testRunUnerased?: boolean;
   duringDrain?: (armAt: (at: number) => void) => void;
@@ -222,7 +228,11 @@ function idleStore(costs: PartCosts, options: {
   let cleanupChecks = 0;
   store.probe.env = options.env ?? {};
   if (options.lastHumanTurnAt !== undefined) store.probe.lastHumanTurnAt = options.lastHumanTurnAt;
-  store.probe.createAlarmIdentityResolver = () => async () => ({ client: {} });
+  let slackClients = 0;
+  store.probe.createAlarmIdentityResolver = () => async () => {
+    slackClients += 1;
+    return { client: {} };
+  };
   store.probe.stores = {
     management: {
       cleanupRetention() {
@@ -231,6 +241,7 @@ function idleStore(costs: PartCosts, options: {
       },
       nextOutboxDueAt: () => options.nextOutboxDueAt,
     },
+    board: async () => ({ nextOutboxDueAt: () => options.boardDueAt }),
     turnJobs: {
       listPendingByThread: () => [],
       hasPending: () => false,
@@ -252,7 +263,14 @@ function idleStore(costs: PartCosts, options: {
       eraseExpired: () => 0,
     },
   };
-  return { ...store, reads: () => reads, sweeps: () => sweeps, cleanupChecks: () => cleanupChecks };
+  return {
+    ...store,
+    reads: () => reads,
+    sweeps: () => sweeps,
+    cleanupChecks: () => cleanupChecks,
+    /** How many times a drain resolved a Slack client: one per Slack call it could make. */
+    slackClients: () => slackClients,
+  };
 }
 
 /**
@@ -491,6 +509,28 @@ test('an idle alarm inside the window re-arms the tick and says so; outside it, 
     assert.equal(outside.records[0]?.keepWarm, false, `${name}: not a keep-warm firing`);
     assert.equal(outside.records[0]?.rearmed, false, `${name}: nothing re-armed`);
   }
+});
+
+test('an idle alarm re-arms for the Work Board\'s next Slack post, beside the receipts\'', async () => {
+  const board = idleStore(QUIET, { boardDueAt: NOW + 7_000, nextOutboxDueAt: NOW + 9_000 });
+  await board.fire();
+  assert.deepEqual(board.writes, [NOW + 7_000]);
+  const none = idleStore(QUIET);
+  await none.fire();
+  assert.deepEqual(none.writes, [], 'an empty board arms nothing');
+});
+
+test('an idle alarm over an empty Work Board loads no projection, calls no Slack and arms nothing', async () => {
+  const empty = idleStore(QUIET);
+  await empty.fire();
+  assert.equal(empty.boardDrainWarnings(), 0, 'no projection import was tried');
+  assert.equal(empty.slackClients(), 0);
+  assert.deepEqual(empty.writes, []);
+  // The same probe sees a due post's import: the vm cannot load it, so the drain warns and re-arms for the post.
+  const due = idleStore(QUIET, { boardDueAt: NOW - 1 });
+  await due.fire();
+  assert.equal(due.boardDrainWarnings(), 1);
+  assert.deepEqual(due.writes, [NOW - 1]);
 });
 
 test('a due time earlier than the tick wins, and a tick never moves an armed alarm later', async () => {

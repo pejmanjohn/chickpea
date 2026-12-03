@@ -19,7 +19,7 @@
   "get_agent_run": "ce844f3960e0f1e7052d544baf5a96e430a6529845779838e9ac75e6843e7407",
   "list_board_tasks": "db5d6d66daccc29aaf2c29903698ba2b7f01d27973da70034ce5acc1fb22ae7b",
   "get_board_task": "fd4a20e6d7011d1eea2a3fa75fef830ab35215a03c8823379342b19d7dc5f7a5",
-  "create_board_task": "254f5563ea415a6ad40d86aa01d6ada343fa72a6824863f763ce935470c4c8e8",
+  "create_board_task": "858c123ef536c74313e5aae2f65191bf04be1818d1d48ff52bb7f8028695a1d1",
   "claim_board_task": "01f5a9e2d770dfe983c74c3e49ee93f4eb1660db4253ac4159a7c020b60a4bf7",
   "update_board_task": "4bfcf174372daf6371f289657eb3d5a6380a135f77c056f8d72b50c960af9581",
   "ask_board_task": "91da225a6ab5ed201fac7d52fe047987eff92255f0e3810b53d77ce705ca232e",

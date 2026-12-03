@@ -234,6 +234,26 @@ test('a scheduled run mounts what a live turn mounts, apart from the run table e
   });
 });
 
+test('the work board tools mount only on a live Channel turn, and only with CHICKPEA_BOARD_ENABLED=1', async () => {
+  const BOARD = ['create_board_task', 'list_board_tasks'];
+  await withAgentStores(async () => {
+    const channel = plan();
+    const dm = plan({ channelId: 'DPARITY', threadTs: SAVED_THREAD, dm: true });
+    const off = await live(channel, 'channel');
+    assert.deepEqual(BOARD.filter((tool) => off.tools.includes(tool)), [], 'off by default: the tool list is unchanged');
+    await withEnv({ CHICKPEA_BOARD_ENABLED: '1' }, async () => {
+      const on = await live(channel, 'channel');
+      assert.deepEqual(BOARD.filter((tool) => on.tools.includes(tool)), BOARD);
+      assert.deepEqual(on.tools.filter((tool) => !off.tools.includes(tool)).sort(), [...BOARD].sort(), 'and nothing else changes');
+      const inDm = await live(dm, 'im');
+      assert.deepEqual(BOARD.filter((tool) => inDm.tools.includes(tool)), [], 'never in a DM');
+      const scheduled = await routine(channel, scheduleSignal());
+      assert.deepEqual(BOARD.filter((tool) => scheduled.tools.includes(tool)), [], 'never on a scheduled run');
+      assert.deepEqual(parityGaps(on.tools, scheduled.tools), NO_GAPS, 'the run table names them');
+    });
+  });
+});
+
 test('a live tool the run table does not classify fails the parity check', () => {
   const liveTools = ['read', 'read_slack_list', 'manage_scheduled_work', 'brand_new_live_tool'];
   const scheduled = ['read', 'read_slack_list', 'submit_routine_result'];

@@ -720,6 +720,58 @@ test('a task at its message cap refuses more notes with its own way forward, and
   ok(await w.member('complete_board_task', { taskId: task.taskId, idempotencyKey: w.key() }));
 });
 
+test('a claim of a task at its message cap tells a non-holder who can close it', async (t) => {
+  const w = await world(t, 'claim-cap', { limits: { messagesPerTask: 3 } });
+  const task = await create(w, 'owner', { channelId: 'C_ENG' });
+  ok(await w.owner('claim_board_task', { taskId: task.taskId, idempotencyKey: w.key() }));
+  ok(await w.owner('update_board_task', { taskId: task.taskId, action: 'note', text: 'n', idempotencyKey: w.key() }));
+  ok(await w.owner('update_board_task', { taskId: task.taskId, action: 'release', idempotencyKey: w.key() }));
+  const refusal = refused(await w.member('claim_board_task', { taskId: task.taskId, idempotencyKey: w.key() }));
+  assert.equal(refusal.code, 'not_allowed');
+  assert.match(String(refusal.message), /message limit/);
+  assert.doesNotMatch(String(refusal.nextStep), /complete_board_task/, 'a non-holder cannot complete it');
+  assert.match(String(refusal.nextStep), /creator, or an Owner or Admin/);
+});
+
+test('postToSlack posts a public Channel task\'s card as a new thread, and a personal task refuses it', async (t) => {
+  const w = await world(t, 'post-to-slack');
+  const task = await create(w, 'member', { channelId: 'C_ENG', postToSlack: true });
+  assert.equal(task.slackUrl, undefined, 'no thread until Slack posts the card');
+  const [due] = await w.store.listDueOutbox(Date.now() + 1);
+  assert.deepEqual([due?.row.kind, due?.row.channelId, due?.row.threadTs], ['card', 'C_ENG', '']);
+  await w.store.recordOutboxDelivery({
+    outboxId: due!.row.id, revision: due!.row.revision, at: Date.now(), postedMessageTs: '1800000000.000500', speaker: { kind: 'installation' },
+  });
+  const shown = ok(await get(w, 'member', task.taskId)).task as Task & { slackUrl?: string };
+  assert.equal(shown.slackUrl, 'https://slack.com/archives/C_ENG/p1800000000000500', 'the card\'s message is the thread');
+
+  const before = (await w.store.listDueOutbox(Date.now() + 1)).length;
+  const refusal = refused(await w.member('create_board_task', { title: 'Mine', postToSlack: true, idempotencyKey: w.key() }));
+  assert.equal(refusal.code, 'invalid_input');
+  assert.match(String(refusal.message), /Only a Channel task posts to Slack/);
+  assert.equal((await w.store.listDueOutbox(Date.now() + 1)).length, before, 'nothing armed');
+  const quiet = await create(w, 'member', { channelId: 'C_ENG' });
+  assert.ok(!(await w.store.listDueOutbox(Date.now() + 1)).some(({ task: armed }) => armed.id === quiet.taskId), 'without postToSlack nothing posts');
+});
+
+test('postToSlack refuses up front when Chickpea\'s bot is not in the Channel, and writes no task', async (t) => {
+  const w = await world(t, 'post-without-bot');
+  // Slack shows the member in the public Channel, but conversations.info, read by Chickpea's bot, says the bot is not.
+  w.share.channels.C_QUIET = { name: 'quiet', private: false, member: false, archived: false };
+  (w.share.directory as Record<Who, string[]>).member.push('C_QUIET');
+  const refusal = refused(await w.member('create_board_task', {
+    title: 'Fix the flaky deploy check', channelId: 'C_QUIET', postToSlack: true, idempotencyKey: w.key(),
+  }));
+  assert.equal(refusal.code, 'not_allowed');
+  assert.match(String(refusal.message), /Chickpea is not in that Channel/);
+  assert.match(String(refusal.nextStep), /invite @Chickpea .* or leave out postToSlack/);
+  assert.deepEqual((await listed(w, 'member', { channelId: 'C_QUIET' })).tasks, [], 'no task was written');
+  assert.deepEqual(await w.store.listDueOutbox(Date.now() + 1), [], 'nothing armed');
+  // Without a card the task needs no bot in the Channel.
+  const quiet = await create(w, 'member', { channelId: 'C_QUIET' });
+  assert.equal(quiet.state, 'open');
+});
+
 test('an Agent assignee is one the caller can use (S9)', async (t) => {
   const w = await world(t, 'agents');
   await createFixtureAgent(w.f, 'agent_board_research');

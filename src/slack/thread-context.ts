@@ -8,6 +8,7 @@ import { isSlackContextMessageSubtype } from './message-subtypes.ts';
 import {
   boundedDisplayName, slackFileSummaries, slackMessageText, type SlackFileSummary,
 } from './message-text.ts';
+import { isBoardPost } from '../board/slack-marker.ts';
 
 /**
  * Who wrote a context row, derived by the host from Slack's author fields:
@@ -260,10 +261,12 @@ function slackContextAuthor(
 ): Pick<SlackContextMessage, 'userId' | 'role' | 'authorName'> | undefined {
   const appId = message.app_id ?? message.bot_profile?.app_id;
   const postingName = boundedDisplayName(message.username) ?? boundedDisplayName(message.bot_profile?.name);
-  if (self.botUserId !== undefined && message.user === self.botUserId) {
-    return { userId: message.user ?? 'agent', role: 'agent', ...(postingName ? { authorName: postingName } : {}) };
-  }
-  if ((message.user && self.siblingBotUserIds?.includes(message.user)) || (appId && self.siblingAppIds?.includes(appId))) {
+  const ownBot = (self.botUserId !== undefined && message.user === self.botUserId) ||
+    Boolean(message.user && self.siblingBotUserIds?.includes(message.user)) ||
+    Boolean(appId && self.siblingAppIds?.includes(appId));
+  if (ownBot) {
+    // A Work Board post is host text: no Agent wrote it, and its words came from whoever wrote the task.
+    if (isBoardPost(message.blocks)) return { userId: message.user ?? 'board', role: 'app', authorName: 'Work board' };
     return { userId: message.user ?? 'agent', role: 'agent', ...(postingName ? { authorName: postingName } : {}) };
   }
   // Slackbot (reminders, workflow notices) is Slack's own bot, not a person.

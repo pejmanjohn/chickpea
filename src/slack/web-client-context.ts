@@ -46,6 +46,7 @@ import {
   threadFileRecordsFromRecord,
   type ThreadFileRecord,
 } from './thread-files.ts';
+import { isBoardPost } from '../board/slack-marker.ts';
 import type { SlackPublicContextEntry } from '../config/types.ts';
 import { type AgentAppBot, agentAppSiblings } from './agent-app-bots.ts';
 import type { NormalizedSlackTurn, SlackCoAddressed } from './types.ts';
@@ -263,8 +264,8 @@ export async function hydrateSlackPublicHandoffFallback(
         }
         const message = toContextMessage(raw, self);
         if (!message?.text.trim() || !isSlackContentMessageSubtype(raw.subtype)) return [];
-        // Without the bot's id, every bot row is taken to be the previous owner, as before.
-        const role = message.role === 'app' && !options.botUserId ? 'agent' : message.role ?? 'human';
+        // Without the bot's id, every bot row is taken to be the previous owner, as before; a board post never is.
+        const role = message.role === 'app' && !options.botUserId && !isBoardPost(raw.blocks) ? 'agent' : message.role ?? 'human';
         // An Agent app's bot posts only as its Agent; the installation's bot
         // posts for every other Agent, so its rows stay the previous owner's.
         const appId = raw.app_id ?? raw.bot_profile?.app_id;

@@ -240,6 +240,12 @@ export interface CreateBoardTaskInput extends BoardMutationBase {
   readonly dependsOn?: readonly BoardTaskId[];
   /** A bound task gets one converging Slack status card in its thread. */
   readonly slackBinding?: Pick<BoardSlackBinding, 'workspaceId' | 'channelId' | 'threadTs'>;
+  /**
+   * A Channel task with no thread yet: its card opens a new thread in the
+   * Channel, and that message's ts becomes the binding's `threadTs` once
+   * Slack posts it. Until then the task reads with no `slackBinding`.
+   */
+  readonly postToSlack?: boolean;
 }
 
 export interface ClaimBoardTaskInput extends BoardMutationBase {
@@ -300,6 +306,34 @@ export interface CompleteBoardTaskInput extends BoardMutationBase {
   readonly outcome?: string;
   /** Structured detail kept on the timeline message. */
   readonly data?: Readonly<Record<string, unknown>>;
+}
+
+/** A due outbox row with its task as it is now: what one delivery renders. */
+export interface BoardOutboxDelivery {
+  readonly row: BoardOutboxRow;
+  readonly task: BoardTaskView;
+  /** A post waiting on its card's thread, whose card settled failed or cancelled: no thread will open for it. */
+  readonly cardClosed?: true;
+}
+
+/** Slack took a post or an update. Settles the row only while `revision` is still its arming. */
+export interface RecordBoardOutboxDeliveryInput {
+  readonly outboxId: BoardOutboxId;
+  readonly revision: number;
+  readonly at: number;
+  /** The message the post made, or the card message the update edited. */
+  readonly postedMessageTs: string;
+  /** The bot that posted, kept on the task's binding at its first post so every later edit uses it. */
+  readonly speaker?: BoardSlackSpeaker;
+}
+
+/** Slack did not take a delivery: try again at `nextAttemptAt`, or settle `failed` when `terminal`. */
+export interface RecordBoardOutboxRetryInput {
+  readonly outboxId: BoardOutboxId;
+  readonly revision: number;
+  readonly at: number;
+  readonly nextAttemptAt: number;
+  readonly terminal: boolean;
 }
 
 export interface FailBoardAskPostInput {
@@ -368,6 +402,9 @@ export type BoardExecuteRequest =
     }
   | { readonly kind: 'list_events'; readonly input: ListBoardEventsInput }
   | { readonly kind: 'get_next_outbox_due_at' }
+  | { readonly kind: 'list_due_outbox'; readonly at: number; readonly limit?: number }
+  | { readonly kind: 'record_outbox_delivery'; readonly input: RecordBoardOutboxDeliveryInput }
+  | { readonly kind: 'record_outbox_retry'; readonly input: RecordBoardOutboxRetryInput }
   | { readonly kind: 'create_task'; readonly input: CreateBoardTaskInput }
   | { readonly kind: 'claim_task'; readonly input: ClaimBoardTaskInput }
   | { readonly kind: 'claim_next_task'; readonly input: ClaimNextBoardTaskInput }
@@ -385,6 +422,7 @@ export type BoardExecuteResponse =
   | { readonly kind: 'messages'; readonly messages: readonly BoardMessage[] }
   | { readonly kind: 'events'; readonly events: readonly BoardEvent[] }
   | { readonly kind: 'due_at'; readonly dueAt: number | null }
+  | { readonly kind: 'outbox'; readonly deliveries: readonly BoardOutboxDelivery[] }
   | { readonly kind: 'mutation'; readonly result: BoardMutationResult }
   /** A claim of the next task: null when none was ready. */
   | { readonly kind: 'claim_next'; readonly result: BoardMutationResult | null }
@@ -397,7 +435,14 @@ export interface BoardStore {
   listTasks(input: ListBoardTasksInput): Promise<BoardTaskPage>;
   listMessages(organizationId: string, taskId: BoardTaskId, limit?: number, afterSeq?: number): Promise<readonly BoardMessage[]>;
   listEvents(input: ListBoardEventsInput): Promise<readonly BoardEvent[]>;
+  /** When the next post the drain delivers is due; an ask post waits for its modal (PR 4) and never counts. */
   nextOutboxDueAt(): Promise<number | undefined>;
+  /** Card and completion posts due by `at`, oldest first and a card before its task's other posts. */
+  listDueOutbox(at: number, limit?: number): Promise<readonly BoardOutboxDelivery[]>;
+  /** 1 when the row settled `delivered`, 0 when a later arming had already replaced the one delivered. */
+  recordOutboxDelivery(input: RecordBoardOutboxDeliveryInput): Promise<number>;
+  /** 1 when the row took the retry or settled `failed`, 0 when a later arming had replaced it. */
+  recordOutboxRetry(input: RecordBoardOutboxRetryInput): Promise<number>;
   createTask(input: CreateBoardTaskInput): Promise<BoardMutationResult>;
   claimTask(input: ClaimBoardTaskInput): Promise<BoardMutationResult>;
   /** Undefined when no task in the scopes is ready and matches. */

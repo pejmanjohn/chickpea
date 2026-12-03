@@ -29,12 +29,16 @@ import {
   type BoardMessageId,
   type BoardMessageKind,
   type BoardMutationResult,
+  type BoardOutboxDelivery,
   type BoardOutboxId,
   type BoardOutboxKind,
+  type BoardOutboxRow,
+  type BoardOutboxStatus,
   type BoardPurgeResult,
   type BoardScope,
   type BoardScopeFilter,
   type BoardSlackBinding,
+  type BoardSlackSpeaker,
   type BoardSourceVisibility,
   type BoardStore,
   type BoardTask,
@@ -52,6 +56,8 @@ import {
   type FailBoardAskPostInput,
   type ListBoardEventsInput,
   type ListBoardTasksInput,
+  type RecordBoardOutboxDeliveryInput,
+  type RecordBoardOutboxRetryInput,
   type UpdateBoardTaskInput,
 } from './types.ts';
 
@@ -74,11 +80,15 @@ const MESSAGES_DEFAULT_LIMIT = 50;
 const MESSAGES_MAX_LIMIT = 200;
 const EVENTS_DEFAULT_LIMIT = 100;
 const EVENTS_MAX_LIMIT = 500;
+const OUTBOX_DEFAULT_LIMIT = 20;
+const OUTBOX_MAX_LIMIT = 100;
+const MAX_SLACK_TS = 64;
 const PURGE_TASK_BATCH = 100;
 const PRUNE_EVENT_BATCH = 1_000;
 /** Durable Object SQLite binds at most 100 parameters per statement. */
 const IN_CHUNK = 90;
 const FAILURE_CODE = /^[a-z][a-z0-9_]{2,63}$/;
+const SLACK_TS = /^\d{1,12}\.\d{1,8}$/;
 
 const STATES: readonly BoardTaskState[] = ['open', 'claimed', 'needs_input', 'done', 'cancelled', 'failed'];
 const VISIBILITIES: readonly BoardSourceVisibility[] = ['public', 'private', 'unknown'];
@@ -168,6 +178,12 @@ export class BoardStoreLogic {
         return { kind: 'events', events: this.listEvents(request.input) };
       case 'get_next_outbox_due_at':
         return { kind: 'due_at', dueAt: this.nextOutboxDueAt() ?? null };
+      case 'list_due_outbox':
+        return { kind: 'outbox', deliveries: this.listDueOutbox(request.at, request.limit) };
+      case 'record_outbox_delivery':
+        return { kind: 'count', count: this.recordOutboxDelivery(request.input) };
+      case 'record_outbox_retry':
+        return { kind: 'count', count: this.recordOutboxRetry(request.input) };
       case 'create_task':
         return { kind: 'mutation', result: this.createTask(request.input) };
       case 'claim_task':
@@ -277,9 +293,124 @@ export class BoardStoreLogic {
     return rows.map(eventFromRow);
   }
 
+  /** When the next post the drain delivers is due. An ask post waits for the ask modal (PR 4), so it never wakes the drain. */
   nextOutboxDueAt(): number | undefined {
-    const due = this.db.get(`SELECT MIN(next_attempt_at) AS due FROM board_outbox WHERE status = 'pending'`)?.due;
+    const due = this.db.get(
+      `SELECT MIN(next_attempt_at) AS due FROM board_outbox WHERE status = 'pending' AND ${DRAINED_KINDS_SQL}`,
+    )?.due;
     return typeof due === 'number' ? due : undefined;
+  }
+
+  /**
+   * Card and completion posts due by `at`, each with its task as it is now.
+   * Oldest first, and a task's card before its other posts due at the same
+   * time, so a card that opens a thread posts before the reply that needs it.
+   */
+  listDueOutbox(at: number, limit?: number): BoardOutboxDelivery[] {
+    requireTime(at);
+    const rows = this.db.all(
+      `SELECT * FROM board_outbox WHERE status = 'pending' AND ${DRAINED_KINDS_SQL} AND next_attempt_at <= ?
+       ORDER BY next_attempt_at ASC, CASE kind WHEN 'card' THEN 0 ELSE 1 END ASC, rowid ASC LIMIT ?`,
+      at,
+      boundedLimit(limit, OUTBOX_DEFAULT_LIMIT, OUTBOX_MAX_LIMIT),
+    ).map(outboxFromRow);
+    const tasks = new Map<string, BoardTask>();
+    for (const row of rows) {
+      if (!tasks.has(row.taskId)) {
+        const task = this.findTask(row.organizationId, row.taskId);
+        if (task) tasks.set(task.id, task);
+      }
+    }
+    const views = new Map(this.views([...tasks.values()], at).map((view) => [view.id, view]));
+    return rows.flatMap((row) => {
+      const task = views.get(row.taskId);
+      if (!task) return [];
+      const waiting = row.kind !== 'card' && !row.threadTs;
+      return [waiting && this.cardClosed(row.taskId) ? { row, task, cardClosed: true as const } : { row, task }];
+    });
+  }
+
+  /** Whether the task's card settled without posting: failed, or cancelled. A later write re-arms it. */
+  private cardClosed(taskId: BoardTaskId): boolean {
+    const status = this.db.get(`SELECT status FROM board_outbox WHERE task_id = ? AND kind = 'card'`, taskId)?.status;
+    return status === 'failed' || status === 'cancelled';
+  }
+
+  /**
+   * Slack took a delivery. The task's binding keeps the bot that first posted,
+   * the card's message once it exists, and the thread a card opened, even
+   * when a later write re-armed the row meanwhile: the next delivery then
+   * edits that card instead of posting another. The row settles `delivered`
+   * only while `revision` is still its arming. Returns 1 when it settled.
+   */
+  recordOutboxDelivery(input: RecordBoardOutboxDeliveryInput): number {
+    requireId(input.outboxId, 'outboxId');
+    requireRevision(input.revision);
+    requireTime(input.at);
+    requireSlackTs(input.postedMessageTs, 'postedMessageTs');
+    if (input.speaker !== undefined) validSpeaker(input.speaker);
+    return this.db.transaction(() => {
+      const found = this.db.get('SELECT * FROM board_outbox WHERE id = ?', input.outboxId);
+      if (!found) throw new BoardError('board_outbox_not_found', 'No board post has that ID.');
+      const row = outboxFromRow(found);
+      const stored = this.storedBinding(row.taskId);
+      if (stored) {
+        const card = row.kind === 'card' ? input.postedMessageTs : undefined;
+        const threadTs = stored.threadTs || card || '';
+        const cardMessageTs = stored.cardMessageTs ?? card;
+        const speaker = stored.speaker ?? input.speaker;
+        const binding: StoredBinding = {
+          workspaceId: stored.workspaceId,
+          channelId: stored.channelId,
+          threadTs,
+          ...(cardMessageTs ? { cardMessageTs } : {}),
+          ...(speaker ? { speaker } : {}),
+        };
+        // Not a change to the task: updated_at, which writes compare and set on, stays.
+        this.db.run('UPDATE board_tasks SET slack_binding_json = ? WHERE id = ?', JSON.stringify(binding), row.taskId);
+        if (!stored.threadTs && threadTs) {
+          // The card opened the thread: every post waiting on it goes there.
+          this.db.run(`UPDATE board_outbox SET thread_ts = ? WHERE task_id = ? AND thread_ts = ''`, threadTs, row.taskId);
+        }
+      }
+      return this.db.run(
+        `UPDATE board_outbox SET status = 'delivered', posted_message_ts = ?, attempts = attempts + 1,
+           settled_at = ?, updated_at = ?
+         WHERE id = ? AND revision = ? AND status = 'pending'`,
+        input.postedMessageTs,
+        input.at,
+        input.at,
+        input.outboxId,
+        input.revision,
+      ).changes;
+    });
+  }
+
+  /**
+   * Slack did not take a delivery: the row tries again at `nextAttemptAt`, or
+   * settles `failed` when `terminal`, only while `revision` is still its
+   * arming. A later write's re-arm already reset its attempts. Returns 1 when
+   * the row took it.
+   */
+  recordOutboxRetry(input: RecordBoardOutboxRetryInput): number {
+    requireId(input.outboxId, 'outboxId');
+    requireRevision(input.revision);
+    requireTime(input.at);
+    requireTime(input.nextAttemptAt);
+    if (typeof input.terminal !== 'boolean') throw invalid('terminal is true or false.');
+    return this.db.run(
+      `UPDATE board_outbox SET attempts = attempts + 1, next_attempt_at = ?, updated_at = ?,
+         status = CASE WHEN ? = 1 THEN 'failed' ELSE status END,
+         settled_at = CASE WHEN ? = 1 THEN ? ELSE settled_at END
+       WHERE id = ? AND revision = ? AND status = 'pending'`,
+      input.nextAttemptAt,
+      input.at,
+      input.terminal ? 1 : 0,
+      input.terminal ? 1 : 0,
+      input.at,
+      input.outboxId,
+      input.revision,
+    ).changes;
   }
 
   // ── Mutations ───────────────────────────────────────────────────────────
@@ -299,6 +430,13 @@ export class BoardStoreLogic {
       if (missing.length > 0) {
         throw new BoardError('board_dependency_invalid', 'A dependency is not a task in this organization.', {
           missing: missing.join(','),
+        });
+      }
+      // Whoever sees a task sees every task it waits on: each is in the same place, whichever caller writes.
+      const elsewhere = this.tasksOutside(input.scope, fields.dependsOn);
+      if (elsewhere.length > 0) {
+        throw new BoardError('board_dependency_invalid', 'A task waits only on tasks in its own Channel, or its owner\'s own tasks.', {
+          elsewhere: elsewhere.join(','),
         });
       }
       const id = `bt_${randomUUID()}` as BoardTaskId;
@@ -324,7 +462,7 @@ export class BoardStoreLogic {
         fields.assignee.kind,
         assigneeId(fields.assignee),
         JSON.stringify(fields.dependsOn),
-        input.slackBinding ? JSON.stringify(pickBinding(input.slackBinding)) : null,
+        fields.binding ? JSON.stringify(fields.binding) : null,
         idempotencyKey,
         JSON.stringify(input.actor),
         input.at,
@@ -370,15 +508,18 @@ export class BoardStoreLogic {
         idempotencyKey,
         input.organizationId,
       );
+      // A task at its message cap takes no claim, so it never stands in front of younger ready tasks.
       const next = earlier ?? this.db.get(
         `SELECT id FROM board_tasks
          WHERE organization_id = ? AND ${SCOPE_MATCH_SQL} AND ${PUBLIC_SQL} AND ${CLAIMABLE_SQL} AND ${READY_SQL}${filter.where.map((clause) => ` AND ${clause}`).join('')}
+           AND (SELECT COUNT(*) FROM board_messages AS m WHERE m.task_id = board_tasks.id) < ?
          ORDER BY created_at ASC, rowid ASC LIMIT 1`,
         input.organizationId,
         scopes,
         input.at,
         input.at,
         ...filter.params,
+        this.limits.messagesPerTask,
       );
       if (!next) return undefined;
       return this.mutateIn({ ...input, taskId: String(next.id) as BoardTaskId }, () => claimStep(input.actor, lease));
@@ -773,7 +914,7 @@ export class BoardStoreLogic {
    * update can never overtake a card post still retrying.
    */
   private armCard(task: BoardTask, at: number): void {
-    const binding = task.slackBinding;
+    const binding = this.postTarget(task);
     if (!binding) return;
     this.db.run(
       `INSERT INTO board_outbox (
@@ -803,7 +944,7 @@ export class BoardStoreLogic {
     payload: Record<string, unknown>,
     at: number,
   ): void {
-    const binding = task.slackBinding;
+    const binding = this.postTarget(task);
     if (!binding) return;
     this.db.run(
       `INSERT INTO board_outbox (
@@ -824,6 +965,41 @@ export class BoardStoreLogic {
       at,
       at,
     );
+  }
+
+  /**
+   * Where a task's posts go: its thread, or for a card still to open one its
+   * Channel, with an empty `threadTs` until Slack posts the card.
+   */
+  private postTarget(task: BoardTask): StoredBinding | undefined {
+    if (task.slackBinding) return task.slackBinding;
+    return task.scope.kind === 'channel' ? this.storedBinding(task.id) : undefined;
+  }
+
+  /** The binding as stored, with a thread still to open read as an empty `threadTs`. */
+  private storedBinding(taskId: BoardTaskId): StoredBinding | undefined {
+    const json = this.db.get('SELECT slack_binding_json AS binding FROM board_tasks WHERE id = ?', taskId)?.binding;
+    if (typeof json !== 'string') return undefined;
+    const binding = parseJson<Partial<BoardSlackBinding>>(json);
+    return { ...binding, threadTs: binding.threadTs ?? '' } as StoredBinding;
+  }
+
+  /** Dependencies that are not in `scope`: another Channel's tasks, or another person's own. */
+  private tasksOutside(scope: BoardScope, ids: readonly BoardTaskId[]): BoardTaskId[] {
+    const outside: BoardTaskId[] = [];
+    for (const chunk of chunks(ids)) {
+      for (const row of this.db.all(
+        `SELECT id, scope_kind, workspace_id, channel_id, owner_membership_id FROM board_tasks
+         WHERE id IN (${chunk.map(() => '?').join(', ')})`,
+        ...chunk,
+      )) {
+        const same = scope.kind === 'channel'
+          ? row.scope_kind === 'channel' && row.workspace_id === scope.workspaceId && row.channel_id === scope.channelId
+          : row.scope_kind === 'personal' && row.owner_membership_id === scope.ownerMembershipId;
+        if (!same) outside.push(String(row.id) as BoardTaskId);
+      }
+    }
+    return outside;
   }
 
   private findTask(organizationId: string, taskId: BoardTaskId): BoardTask | undefined {
@@ -935,6 +1111,9 @@ const CLAIMABLE_SQL = `(state = 'open' OR (state = 'claimed' AND lease_expires_a
 /** Every dependency is done; a missing one blocks, as blockedBy says. */
 const READY_SQL = `NOT EXISTS (SELECT 1 FROM json_each(board_tasks.depends_on_json) AS d
   WHERE NOT EXISTS (SELECT 1 FROM board_tasks AS dep WHERE dep.id = d.value AND dep.state = 'done'))`;
+
+/** The posts the drain delivers. An ask post waits for the ask modal (PR 4) and stays pending until then. */
+const DRAINED_KINDS_SQL = `kind IN ('card', 'complete_post')`;
 
 /** Every label one JSON parameter names, with its value. */
 const LABELS_MATCH_SQL = `NOT EXISTS (SELECT 1 FROM json_each(?) AS want WHERE NOT EXISTS (
@@ -1082,7 +1261,9 @@ function taskFromRow(row: Record<string, unknown>): BoardTask {
   const organizationId = String(row.organization_id);
   const scope = scopeFromRow(row);
   const body = optionalString(row.body);
-  const binding = row.slack_binding_json === null ? undefined : parseJson<BoardSlackBinding>(row.slack_binding_json);
+  const stored = row.slack_binding_json === null ? undefined : parseJson<Partial<BoardSlackBinding>>(row.slack_binding_json);
+  // A card still to open its thread has no thread to show yet.
+  const binding = stored?.threadTs ? stored as BoardSlackBinding : undefined;
   return {
     id: String(row.id) as BoardTaskId,
     organizationId,
@@ -1241,8 +1422,30 @@ function eventFromRow(row: Record<string, unknown>): BoardEvent {
   };
 }
 
-function pickBinding(binding: NonNullable<CreateBoardTaskInput['slackBinding']>): BoardSlackBinding {
-  return { workspaceId: binding.workspaceId, channelId: binding.channelId, threadTs: binding.threadTs };
+/** A binding as the store keeps it: `threadTs` is empty while a card is still to open the thread. */
+type StoredBinding = BoardSlackBinding;
+
+function outboxFromRow(row: Record<string, unknown>): BoardOutboxRow {
+  const posted = optionalString(row.posted_message_ts);
+  return {
+    id: String(row.id) as BoardOutboxId,
+    organizationId: String(row.organization_id),
+    taskId: String(row.task_id) as BoardTaskId,
+    kind: String(row.kind) as BoardOutboxKind,
+    idempotencyKey: String(row.idempotency_key),
+    ...(row.payload_json === null ? {} : { payload: parseJson<Record<string, unknown>>(row.payload_json) }),
+    status: String(row.status) as BoardOutboxStatus,
+    revision: Number(row.revision),
+    attempts: Number(row.attempts),
+    nextAttemptAt: Number(row.next_attempt_at),
+    workspaceId: String(row.workspace_id),
+    channelId: String(row.channel_id),
+    threadTs: String(row.thread_ts),
+    ...(posted === undefined ? {} : { postedMessageTs: posted }),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+    ...(row.settled_at === null ? {} : { settledAt: Number(row.settled_at) }),
+  };
 }
 
 function parseJson<T>(value: unknown): T {
@@ -1292,6 +1495,23 @@ function requireTime(value: unknown): asserts value is number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
     throw invalid('The time is invalid.');
   }
+}
+
+function requireRevision(value: unknown): asserts value is number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw invalid('revision is a positive whole number.');
+}
+
+function requireSlackTs(value: unknown, field: string): asserts value is string {
+  if (typeof value !== 'string' || value.length > MAX_SLACK_TS || !SLACK_TS.test(value)) throw invalid(`${field} is a Slack message ts.`);
+}
+
+function validSpeaker(speaker: BoardSlackSpeaker): void {
+  if (speaker?.kind === 'installation') return;
+  if (speaker?.kind === 'agent_app') {
+    requireId(speaker.agentId, 'speaker.agentId');
+    return;
+  }
+  throw invalid('speaker.kind is installation or agent_app.');
 }
 
 function requireText(value: unknown, field: string, max: number): string {
@@ -1380,6 +1600,7 @@ function validateCreate(input: CreateBoardTaskInput): {
   labels: Record<string, string>;
   assignee: BoardAssignee;
   dependsOn: BoardTaskId[];
+  binding?: Partial<BoardSlackBinding>;
 } {
   validateMutationBase(input);
   const scope = input.scope;
@@ -1415,11 +1636,22 @@ function validateCreate(input: CreateBoardTaskInput): {
       throw invalid('A Slack thread binding is in the task\'s own Channel.');
     }
   }
+  if (input.postToSlack !== undefined && typeof input.postToSlack !== 'boolean') throw invalid('postToSlack is true or false.');
+  if (input.postToSlack === true) {
+    if (scope.kind !== 'channel') throw invalid('Only a Channel task posts to Slack.');
+    if (binding !== undefined) throw invalid('A task tied to a Slack thread already posts there.');
+  }
   return {
     title,
     ...(body === undefined ? {} : { body }),
     labels: Object.fromEntries(entries),
     assignee,
     dependsOn: [...dependsOn],
+    ...(binding !== undefined
+      ? { binding: { workspaceId: binding.workspaceId, channelId: binding.channelId, threadTs: binding.threadTs } }
+      : input.postToSlack === true && scope.kind === 'channel'
+        // No threadTs until Slack posts the card that opens the thread.
+        ? { binding: { workspaceId: scope.workspaceId, channelId: scope.channelId } }
+        : {}),
   };
 }
