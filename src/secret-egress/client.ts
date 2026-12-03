@@ -77,7 +77,8 @@ export function createSecretEgressFetch(
       try {
         return await (await held.session).send(request.url, init);
       } catch (error) {
-        if (!(error instanceof Error && FROM_ENDED_REQUEST.test(error.message))) throw error;
+        // An aborted request is over: its session was released already, and nothing more is sent for it.
+        if (signal.aborted || !(error instanceof Error && FROM_ENDED_REQUEST.test(error.message))) throw error;
         if (current === held) current = undefined;
         release(held);
         held = acquire();

@@ -282,6 +282,8 @@ test('a lane may bind only its own secret egress script', async () => {
   // An artifact the profile never touched would run the direct path on a lane meant to run Cloud's.
   amber.services = [];
   assert.throws(() => readCloudflareDeploymentTargetTuple(amber, { CHICKPEA_DEPLOY_TARGET: 'amber' }), /one SECRET_EGRESS/);
+  amber.services = [{ binding: 'SECRET_EGRESS', service: 'chickpea-amber-live-egress', environment: 'production' }];
+  assert.throws(() => readCloudflareDeploymentTargetTuple(amber, { CHICKPEA_DEPLOY_TARGET: 'amber' }), /one SECRET_EGRESS/);
   const violet = await authoredConfig();
   applyCloudflareDeploymentProfile(violet, { CHICKPEA_DEPLOY_TARGET: 'violet' });
   violet.services = [{ binding: 'SECRET_EGRESS', service: 'chickpea-violet-live-egress' }];

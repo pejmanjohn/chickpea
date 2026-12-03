@@ -309,7 +309,8 @@ export function readCloudflareDeploymentTargetTuple(config, env = process.env) {
   if (!SECRET_EGRESS_TARGETS.includes(requestedTarget)) {
     if (egress.length > 0) failures.push(`no ${SECRET_EGRESS_BINDING}`);
   } else if (egress.length !== 1
-    || egress.some((service) => service.service !== secretEgressScript(definition.workerName) || service.entrypoint !== undefined)) {
+    || egress.some((service) => service.service !== secretEgressScript(definition.workerName)
+      || service.entrypoint !== undefined || service.environment !== undefined)) {
     failures.push(`one ${SECRET_EGRESS_BINDING}, to ${secretEgressScript(definition.workerName)}`);
   }
   const expectedStateMode = immutableDatabaseId ? 'permanent' : 'disposable';

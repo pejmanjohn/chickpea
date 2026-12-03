@@ -1519,6 +1519,24 @@ try {
   process.exit(1);
 }
 
+// The secrets file exists from here until the upload ends, and the egress
+// deploy below runs for a while with it on disk: an interrupt removes it.
+let activeChild;
+let cleanedSecrets = false;
+function cleanupSecrets() {
+  if (cleanedSecrets) return;
+  cleanedSecrets = true;
+  removeSecretsFile(preparedSecrets);
+}
+process.once('exit', cleanupSecrets);
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.once(signal, () => {
+    cleanupSecrets();
+    activeChild?.kill(signal);
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  });
+}
+
 // Amber and Cobalt bind their own secret egress script, as Chickpea Cloud does
 // (contracts/secret-egress.json). Cloudflare refuses a version that binds a
 // missing script, so the egress deploys first, after every recheck and inside
@@ -1560,22 +1578,7 @@ const child = spawn(
   ],
   { cwd: projectRoot, stdio: ['inherit', 'pipe', 'inherit'] },
 );
-let activeChild = child;
-
-let cleanedSecrets = false;
-function cleanupSecrets() {
-  if (cleanedSecrets) return;
-  cleanedSecrets = true;
-  removeSecretsFile(preparedSecrets);
-}
-process.once('exit', cleanupSecrets);
-for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-  process.once(signal, () => {
-    cleanupSecrets();
-    activeChild.kill(signal);
-    process.exit(signal === 'SIGINT' ? 130 : 143);
-  });
-}
+activeChild = child;
 
 let deployedUrl = '';
 let deployedVersionId = '';

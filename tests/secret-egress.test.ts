@@ -280,6 +280,40 @@ test('a session from a request that has ended is replaced, and the request goes 
   assert.deepEqual(sent, [1, 2, 2], 'and the new session carries what follows');
 });
 
+// Defect caught: a request its caller gave up on sent anyway by the retry, on a session nothing then releases.
+test('a request aborted before the ended session refuses it is not sent on a new one', async () => {
+  const sent: number[] = [];
+  let opened = 0;
+  let refuse: (() => void) | undefined;
+  const binding: SecretEgressBinding = {
+    async open() {
+      const session = ++opened;
+      return {
+        send() {
+          if (session > 1 || sent.length === 0) {
+            sent.push(session);
+            return Promise.resolve(new Response('ok'));
+          }
+          return new Promise<Response>((_resolve, reject) => {
+            refuse = () => reject(new Error('Cannot perform I/O on behalf of a different request. (I/O type: Client)'));
+          });
+        },
+      };
+    },
+  };
+  const send = createSecretEgressFetch(binding);
+  assert.equal(await (await send(new Request(PATH_URL))).text(), 'ok');
+  const controller = new AbortController();
+  const aborted = send(new Request(PATH_URL, { signal: controller.signal }));
+  await nextTick();
+  controller.abort();
+  await assert.rejects(aborted, { name: 'AbortError' });
+  refuse?.();
+  await nextTick();
+  assert.deepEqual(sent, [1], 'nothing went out for the aborted request');
+  assert.equal(opened, 1);
+});
+
 // Defect caught: the egress's own failure class lost, or anything beyond it passed on.
 test('the egress\'s failure arrives as its fixed message alone, and keeps the session', async () => {
   const egress = fakeEgress((url, init) => sendThroughEgress(url, init, (async () => {

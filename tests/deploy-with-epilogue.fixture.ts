@@ -288,6 +288,12 @@ export function createHarness() {
           process.stderr.write('✘ [ERROR] A request to the Cloudflare API failed.\\n');
           process.exit(1);
         }
+        if (process.env.DEPLOY_TEST_EGRESS_INTERRUPT === '1') {
+          // Ctrl-C reaches the whole foreground group: the deploy script and this child.
+          process.kill(process.ppid, 'SIGINT');
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          process.exit(130);
+        }
         process.stdout.write('Uploaded ' + JSON.parse(readFileSync(configPath, 'utf8')).name + ' (0.50 sec)\\nNo deploy targets\\n');
         process.exit(0);
       }

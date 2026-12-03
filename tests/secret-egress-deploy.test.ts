@@ -4,7 +4,8 @@
  * deploy puts the egress up first, inside the lane's lease.
  */
 import assert from 'node:assert/strict';
-import { realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
@@ -43,6 +44,8 @@ test('a lane deploys its own egress script, telemetry off, inside the lease and 
   const upload = invoked.findIndex(isWorkerUpload);
   const complete = invoked.indexOf('environment-complete-lease:true');
   assert.ok(begin >= 0 && begin < d1 && d1 < egress && egress < upload && upload < complete, invoked.join('\n'));
+  const lastRecheck = invoked.findLastIndex((entry) => entry.startsWith('environment-preflight:'));
+  assert.ok(lastRecheck >= 0 && lastRecheck < egress, 'the egress deploys only after the lane\'s last recheck');
   assert.equal(invoked.filter(isEgressDeploy).length, 1);
 
   const args = JSON.parse(invoked[egress]!.slice('wrangler:'.length)) as string[];
@@ -103,4 +106,22 @@ test('an Amber artifact without the binding is refused before any lane mutation'
   assert.match(result.stderr, /one SECRET_EGRESS, to chickpea-amber-live-egress/);
   const invoked = commands(harness.logPath);
   assert.ok(!invoked.some((entry) => entry.startsWith('environment-begin') || entry.startsWith('wrangler:["deploy"')));
+});
+
+// Defect caught: the temporary Worker secrets file left on disk when the deploy is interrupted while the egress deploys.
+test('an interrupt while the egress deploys leaves no secrets file behind', (context) => {
+  const harness = createHarness();
+  const temp = realpathSync(mkdtempSync(path.join(tmpdir(), 'egress-interrupt-')));
+  context.after(() => { rmSync(harness.root, { recursive: true, force: true }); rmSync(temp, { recursive: true, force: true }); });
+  writeCutoverArtifact(harness, { target: 'amber', databaseId: 'test-database-id' });
+  const operatorFile = path.join(temp, 'operator-secrets.json');
+  writeFileSync(operatorFile, JSON.stringify({ LANE_PROVIDER_KEY: 'synthetic-value' }), { mode: 0o600 });
+  const result = runHarness(harness, ['--skip-build'], {
+    ...LANE_ENV, DEPLOY_TEST_EGRESS_INTERRUPT: '1', TMPDIR: temp, CHICKPEA_DEPLOY_SECRETS_FILE: operatorFile,
+  });
+  assert.notEqual(result.status, 0);
+  const invoked = commands(harness.logPath);
+  assert.ok(invoked.some(isEgressDeploy), 'the egress deploy began');
+  assert.ok(!invoked.some(isWorkerUpload), 'no Worker upload');
+  assert.deepEqual(readdirSync(temp).filter((name) => name.startsWith('chickpea-deploy-secrets-')), []);
 });
