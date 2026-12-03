@@ -308,6 +308,10 @@ function verifyBuildArtifacts(expectedProfile = resolveCloudflareDeploymentProfi
     'built artifact enables Workers Traces for metadata-only Flue spans',
   );
   check(
+    config.observability?.redact_query_string === true,
+    'built artifact keeps query strings out of Workers Logs and traces',
+  );
+  check(
     hasScheduledComposition(readFileSync(join(artifactRoot, config.main), 'utf8')) &&
       bundle.includes('chickpea-slack-v2') &&
       bundle.includes('chickpea-routine-intent-v2') &&

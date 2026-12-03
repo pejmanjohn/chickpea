@@ -270,6 +270,20 @@ Consult current [Workers Logs](https://developers.cloudflare.com/workers/observa
 and [Traces](https://developers.cloudflare.com/workers/observability/traces/)
 documentation rather than assuming a fixed allowance or temporary access state.
 
+`wrangler.jsonc` sets `observability.redact_query_string: true`, and
+`npm run deploy` and `verify:cf-smoke` refuse a config without it. The setting
+asks Cloudflare to remove the query string from request URLs in Workers Logs
+and traces, because a URL can carry a one-time value, such as a sign-in's
+`code`, or a key some APIs take as a query parameter. A lane check on
+2026-12-02 found no query string in the inbound request's invocation record,
+on any of its log lines, or in its root span, and an empty `url.query` on
+outbound fetch spans, whatever the parameter's name. It does not remove a
+URL's path. It is a setting on the Worker, not on a version: a Worker gets it
+at its next `npm run deploy`, the receipt-based `npm run upgrade` does not
+change it, and records written before then keep their query strings until
+they expire. Search and filter on the path, never on a query value; an empty
+search for a query value proves nothing.
+
 Classify behavior as product, verifier, environment, or unknown separately from
 telemetry gaps. Before adding diagnostics, state exactly what retained evidence
 cannot establish. Start with existing structured errors and logging facilities;

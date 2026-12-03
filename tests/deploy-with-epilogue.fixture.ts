@@ -523,6 +523,7 @@ export function writeCutoverArtifact(
     compatibilityDate?: string;
     publicGlobalFetch?: boolean;
     tracing?: boolean;
+    redactQueryString?: boolean;
     cloudflareTracer?: boolean;
     sandboxCommandRedaction?: boolean;
     agentViewArtifact?: boolean;
@@ -563,7 +564,11 @@ export function writeCutoverArtifact(
     compatibility_flags: options.publicGlobalFetch === false
       ? ['nodejs_compat']
       : ['nodejs_compat', 'global_fetch_strictly_public'],
-    observability: { enabled: true, traces: { enabled: options.tracing ?? true } },
+    observability: {
+      enabled: true,
+      ...(options.redactQueryString === false ? {} : { redact_query_string: true }),
+      traces: { enabled: options.tracing ?? true },
+    },
     ...(options.versionMetadata === false
       ? {}
       : { version_metadata: { binding: 'CF_VERSION_METADATA' } }),

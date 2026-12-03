@@ -682,11 +682,12 @@ test('preflight rejects unexpected or protected destructive class operations', (
   assert.match(protectedResult.stderr, /protected classes.*TagStateStore/);
 });
 
-test('preflight rejects missing bindings, missing content-free tracing, and stale dates', (context) => {
+test('preflight rejects missing bindings, missing content-free tracing, kept query strings, and stale dates', (context) => {
   const missingState = createHarness();
   const missingRunner = createHarness();
   const missingVersionMetadata = createHarness();
   const tracingDisabled = createHarness();
+  const queryStringsKept = createHarness();
   const missingTracer = createHarness();
   const missingSandboxRedaction = createHarness();
   const stale = createHarness();
@@ -696,6 +697,7 @@ test('preflight rejects missing bindings, missing content-free tracing, and stal
     rmSync(missingRunner.root, { recursive: true, force: true });
     rmSync(missingVersionMetadata.root, { recursive: true, force: true });
     rmSync(tracingDisabled.root, { recursive: true, force: true });
+    rmSync(queryStringsKept.root, { recursive: true, force: true });
     rmSync(missingTracer.root, { recursive: true, force: true });
     rmSync(missingSandboxRedaction.root, { recursive: true, force: true });
     rmSync(stale.root, { recursive: true, force: true });
@@ -705,6 +707,7 @@ test('preflight rejects missing bindings, missing content-free tracing, and stal
   writeCutoverArtifact(missingRunner, { missingBinding: 'SLACK_THREAD_RUNNER' });
   writeCutoverArtifact(missingVersionMetadata, { versionMetadata: false });
   writeCutoverArtifact(tracingDisabled, { tracing: false });
+  writeCutoverArtifact(queryStringsKept, { redactQueryString: false });
   writeCutoverArtifact(missingTracer, { cloudflareTracer: false });
   writeCutoverArtifact(missingSandboxRedaction, { sandboxCommandRedaction: false });
   writeCutoverArtifact(stale, { compatibilityDate: '2026-03-31' });
@@ -718,6 +721,10 @@ test('preflight rejects missing bindings, missing content-free tracing, and stal
   );
   const tracingDisabledResult = runHarness(
     tracingDisabled,
+    ['--skip-build', '--preflight-only'],
+  );
+  const queryStringsKeptResult = runHarness(
+    queryStringsKept,
     ['--skip-build', '--preflight-only'],
   );
   const missingTracerResult = runHarness(missingTracer, ['--skip-build', '--preflight-only']);
@@ -739,6 +746,8 @@ test('preflight rejects missing bindings, missing content-free tracing, and stal
   assert.match(versionMetadataResult.stderr, /CF_VERSION_METADATA Worker version binding/);
   assert.equal(tracingDisabledResult.status, 1);
   assert.match(tracingDisabledResult.stderr, /enabled Workers Traces/);
+  assert.equal(queryStringsKeptResult.status, 1);
+  assert.match(queryStringsKeptResult.stderr, /"redact_query_string": true under observability in wrangler\.jsonc/);
   assert.equal(missingTracerResult.status, 1);
   assert.match(missingTracerResult.stderr, /content-free Cloudflare tracing/);
   assert.equal(missingSandboxRedactionResult.status, 1);
