@@ -81,13 +81,13 @@ data, and explain that problem rather than telling the user to wait indefinitely
 Some releases add Durable Object migrations; v0.1.27 adds two, on every
 installation: `v10` for coding workers and `v11` for per-thread Slack turn
 runners. v0.1.28 through v0.1.43 add none. v0.1.44 adds `v12`, on every
-installation, for an Agent's test runs. v0.1.45 adds none. A deploy applies
-every migration the installation lacks, so an update from v0.1.26 or earlier
-to v0.1.44 or later applies `v10`, `v11` and `v12`. Once the deploy applies
-them, Cloudflare refuses `wrangler rollback` and dashboard rollbacks to any
-version from before that release. Recovery from a bad update then means
-deploying a newer or fixed release forward. Tell the user this before
-deploying such a release.
+installation, for an Agent's test runs. v0.1.45 and v0.1.46 add none. A deploy
+applies every migration the installation lacks, so an update from v0.1.26 or
+earlier to v0.1.44 or later applies `v10`, `v11` and `v12`. Once the deploy
+applies them, Cloudflare refuses `wrangler rollback` and dashboard rollbacks to
+any version from before that release. Recovery from a bad update then means
+deploying a newer or fixed release forward. Tell the user this before deploying
+such a release.
 
 v0.1.27 also makes per-thread runners the default turn executor; nothing to
 configure. If new Slack turns misbehave after the update, redeploy with
@@ -176,6 +176,30 @@ failed replies on v0.1.33 until you update again. Prefer deploying a fixed
 release forward to rolling back across v0.1.34.
 
 ## 3. Deploy to the same Worker
+
+v0.1.46 adds more ways to connect a custom service. A custom API can send its
+key as a named query parameter, send two to four values together, each to its
+own header or query parameter, or limit one key to each host's own paths. A
+custom REST API can sign in with OAuth, by client credentials or with an OAuth
+app the person registers with the service. That app's redirect URI is
+`<origin>/oauth/api/callback`, which the setup page shows. An MCP server whose
+URL holds its secret keeps the URL with the installation's keys, pasted only on
+Chickpea's setup page. Chickpea finds a tool named past the first 64 an MCP
+server lists, and an Agent can stage and publish an approved daily budget
+change on an active Meta Ads campaign. Connected coding agents and apps see the
+new management MCP tools and fields after they reconnect or start a new
+session. Leave `CHICKPEA_MCP_SURFACE` unset: any value other than `next` serves
+clients other than Claude and Claude Code the older frozen surface, without
+them. The release's `wrangler.jsonc` adds `observability.redact_query_string`,
+so `release.json`'s `workerConfiguration` digest changes. Keep that line, and
+the release's other observability settings, as step 2 describes. The first
+`npm run deploy` turns the setting on for the live Worker, and the deploy
+refuses a configuration without it. The setting keeps query strings out of the
+Worker's logs and traces, but not URL paths, so a secret in an MCP server's URL
+path can still appear in the installation's own Cloudflare traces. There is no
+D1 or Durable Object migration, and the storage contract is unchanged. Updating
+needs no other step. There is no rollback path: recovery means deploying a
+fixed release forward.
 
 v0.1.45 adds more ways to connect a custom service. A custom MCP server can
 sign in with an OAuth app the person registers with the service, a service

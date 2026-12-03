@@ -1,5 +1,5 @@
 {
-  "release": "0.1.44",
+  "release": "0.1.45",
   "scenario": "1a82f30af43d346d22923dac6cdbb7c2cad0b07391e419d42cc4787ec8699565",
   "ddl": [
     "CREATE TABLE app_settings (\n        key TEXT PRIMARY KEY,\n        value TEXT NOT NULL,\n        updated_at INTEGER NOT NULL\n      )",
@@ -14,7 +14,7 @@
     "CREATE INDEX config_agent_thread_routes_agent_idx ON config_agent_thread_routes(agent_id)",
     "CREATE TABLE config_connection_accounts (\n        id TEXT PRIMARY KEY,\n        workspace_id TEXT NOT NULL,\n        revision INTEGER NOT NULL,\n        owner_kind TEXT NOT NULL,\n        owner_membership_id TEXT,\n        created_by_membership_id TEXT NOT NULL,\n        provider_id TEXT NOT NULL,\n        label TEXT NOT NULL,\n        purpose TEXT,\n        identity_json TEXT,\n        policy_json TEXT NOT NULL,\n        secret_ref_id TEXT NOT NULL,\n        lifecycle TEXT NOT NULL,\n        created_at INTEGER NOT NULL,\n        updated_at INTEGER NOT NULL\n      )",
     "CREATE INDEX config_connection_accounts_workspace_idx ON config_connection_accounts(workspace_id)",
-    "CREATE TABLE config_agent_connection_bindings (\n        agent_id TEXT NOT NULL,\n        connection_account_id TEXT NOT NULL,\n        provider_id TEXT NOT NULL,\n        allowed_capabilities_json TEXT NOT NULL,\n        resource_constraints_json TEXT NOT NULL DEFAULT '{}',\n        enabled INTEGER NOT NULL,\n        created_at INTEGER NOT NULL,\n        updated_at INTEGER NOT NULL,\n        PRIMARY KEY (agent_id, connection_account_id),\n        FOREIGN KEY (agent_id) REFERENCES config_agents(id),\n        FOREIGN KEY (connection_account_id) REFERENCES config_connection_accounts(id)\n      )",
+    "CREATE TABLE config_agent_connection_bindings (\n        agent_id TEXT NOT NULL,\n        connection_account_id TEXT NOT NULL,\n        provider_id TEXT NOT NULL,\n        allowed_capabilities_json TEXT NOT NULL,\n        resource_constraints_json TEXT NOT NULL DEFAULT '{}',\n        enabled INTEGER NOT NULL,\n        created_at INTEGER NOT NULL,\n        updated_at INTEGER NOT NULL,\n        resource_labels_json TEXT,\n        PRIMARY KEY (agent_id, connection_account_id),\n        FOREIGN KEY (agent_id) REFERENCES config_agents(id),\n        FOREIGN KEY (connection_account_id) REFERENCES config_connection_accounts(id)\n      )",
     "CREATE TABLE config_agent_schedule_references (\n        schedule_id TEXT PRIMARY KEY,\n        agent_id TEXT NOT NULL,\n        workspace_id TEXT NOT NULL,\n        channel_id TEXT NOT NULL,\n        destination_kind TEXT NOT NULL DEFAULT 'channel',\n        destination_binding_digest TEXT,\n        created_by_membership_id TEXT NOT NULL,\n        runs_as_membership_id TEXT NOT NULL,\n        authority_receipt_id TEXT NOT NULL,\n        required_connection_account_ids_json TEXT NOT NULL,\n        connection_pause_account_ids_json TEXT NOT NULL DEFAULT '[]',\n        connection_pause_preserves_state INTEGER NOT NULL DEFAULT 0,\n        state TEXT NOT NULL,\n        revision INTEGER NOT NULL,\n        created_at INTEGER NOT NULL,\n        updated_at INTEGER NOT NULL, bound_routine_version INTEGER,\n        FOREIGN KEY (agent_id) REFERENCES config_agents(id)\n      )",
     "CREATE INDEX config_agent_schedule_references_agent_idx ON config_agent_schedule_references(agent_id)",
     "CREATE TABLE config_agent_archive_snapshots (\n        agent_id TEXT PRIMARY KEY,\n        channel_grants_json TEXT NOT NULL,\n        paused_schedule_ids_json TEXT NOT NULL,\n        created_at INTEGER NOT NULL,\n        FOREIGN KEY (agent_id) REFERENCES config_agents(id) ON DELETE CASCADE\n      )",
@@ -47,7 +47,7 @@
         "id": "agent_chickpea",
         "agent_kind": "system",
         "revision": 1,
-        "credential_incarnation": "agent_efb884dd2c4c4be8bbade3a123262e9e",
+        "credential_incarnation": "agent_4a06290c56564ab7a41e47738ece7633",
         "name": "Chickpea",
         "description": "Your workspace assistant and Agent administrator.",
         "instructions": "You are Chickpea, the built-in workspace assistant. Help with general questions, explain how Chickpea works, and administer the workspace only through authorized tools. Suggest a user Agent when work should become specialized, reusable, or recurring. Be direct and concise, and never invent facts or expose secrets.",
@@ -84,8 +84,8 @@
         "archived_at": null,
         "model": "anthropic/claude-sonnet-4-5",
         "skills_json": "[{\"name\":\"weekly-digest\",\"description\":\"Write the weekly digest.\",\"instructions\":\"# Weekly digest\\nList three highlights from the week.\",\"enabled\":true,\"suggestedSkillId\":\"suggested_weekly_digest\"},{\"name\":\"imported-checklist\",\"description\":\"Run the imported checklist.\",\"instructions\":\"# Checklist\\nConfirm each item before replying.\",\"enabled\":false,\"importSource\":{\"repository\":\"example-org/scenario-skills\",\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"path\":\"skills/checklist/SKILL.md\",\"contentSha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}}]",
-        "mcp_servers_json": "[{\"id\":\"mcp_scenario_tracker\",\"displayName\":\"Scenario Tracker\",\"url\":\"https://Tracker.Example.com\",\"transport\":\"streamable-http\",\"authMode\":\"bearer\",\"headerNames\":[\"X-Workspace\"],\"enabled\":true,\"lifecycleStatus\":\"ready\",\"statusText\":\"Connected\",\"discoveredTools\":[{\"name\":\"search_issues\",\"title\":\"Search issues\",\"description\":\"Search synthetic tracker issues.\",\"readOnlyHint\":true,\"inputSchema\":{\"propertyNames\":[\"query\",\"account_id\"],\"accountFields\":[{\"name\":\"account_id\",\"type\":\"string\",\"required\":false}],\"ambiguous\":false,\"fingerprint\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"}},{\"name\":\"create_issue\",\"description\":\"Create a synthetic issue.\"}],\"toolAccessMode\":\"review\",\"toolPolicies\":{\"search_issues\":{\"effect\":\"read\"},\"create_issue\":{\"effect\":\"write\",\"argumentConstraints\":{\"project\":[\"SCN\"]}}},\"allowedTools\":[\"search_issues\",\"create_issue\"],\"lastCheckedAt\":1792080000000,\"identity\":{\"workspaceName\":\"Example Workspace\",\"accountName\":\"scenario-bot\"},\"presetId\":\"preset_scenario_tracker\",\"credentialRef\":\"connection_72fb1fca41564745811700e89038889c\"},{\"id\":\"mcp_scenario_docs\",\"displayName\":\"Scenario Docs\",\"url\":\"https://docs.example.com/mcp/\",\"transport\":\"sse\",\"authMode\":\"oauth\",\"headerNames\":[],\"enabled\":true,\"lifecycleStatus\":\"pending\",\"statusText\":\"Reconnect required\",\"discoveredTools\":[{\"name\":\"read_page\"}],\"allowedTools\":[\"read_page\"],\"oauthScope\":\"docs.read\",\"oauthAttemptId\":\"6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b\",\"credentialRef\":\"connection_47d58253772743ed885420aeb0875a7b\"},{\"id\":\"mcp_scenario_feed\",\"displayName\":\"Scenario Feed\",\"url\":\"https://feed.example.com/mcp\",\"transport\":\"streamable-http\",\"authMode\":\"none\",\"headerNames\":[\"X-Feed-Key\"],\"credentialHeaderName\":\"X-Feed-Key\",\"credentialValuePrefix\":\"Key \",\"credentialOptional\":true,\"enabled\":false,\"lifecycleStatus\":\"pending\",\"statusText\":\"Not tested\",\"discoveredTools\":[],\"toolAccessMode\":\"auto\",\"allowedTools\":[],\"credentialRef\":\"connection_b183c50ed6cc4e6fbd051d6302021ed4\"}]",
-        "api_connections_json": "[{\"id\":\"api_scenario_weather\",\"displayName\":\"Scenario Weather\",\"allowedHosts\":[\"api.weather.example.com\"],\"pathPrefixes\":[\"/v1/\"],\"headerName\":\"Authorization\",\"headerValuePrefix\":\"Bearer \",\"allowedMethods\":[\"GET\"],\"enabled\":true,\"authMode\":\"credential\",\"lifecycleStatus\":\"ready\",\"statusText\":\"Connected\",\"presetId\":\"preset_scenario_weather\",\"credentialRef\":\"connection_ee730aa6e0584f3eb05b4fe95f00d8b4\",\"readyRevision\":2},{\"id\":\"api_scenario_calendar\",\"displayName\":\"Scenario Calendar\",\"allowedHosts\":[\"calendar.example.com\"],\"pathPrefixes\":[\"/calendar/v3/\"],\"headerName\":\"Authorization\",\"allowedMethods\":[\"GET\",\"POST\"],\"enabled\":true,\"authMode\":\"oauth\",\"oauthProvider\":\"google\",\"oauthScopes\":[\"https://calendar.example.com/auth/calendar.readonly\"],\"oauthAppType\":\"external\",\"lifecycleStatus\":\"ready\",\"statusText\":\"Connected\",\"identity\":{\"accountName\":\"scenario@example.com\"},\"credentialRef\":\"connection_0fad4cffae094b56b9778888199c3369\"},{\"id\":\"api_scenario_legacy\",\"displayName\":\"Scenario Legacy\",\"allowedHosts\":[\"legacy.example.com\"],\"pathPrefixes\":[\"/\"],\"headerName\":\"X-Api-Key\",\"allowedMethods\":[\"GET\"],\"enabled\":false,\"credentialRef\":\"connection_808e87f3328948ef8c9e9b2f0541620e\"}]",
+        "mcp_servers_json": "[{\"id\":\"mcp_scenario_tracker\",\"displayName\":\"Scenario Tracker\",\"url\":\"https://Tracker.Example.com\",\"transport\":\"streamable-http\",\"authMode\":\"bearer\",\"headerNames\":[\"X-Workspace\"],\"enabled\":true,\"lifecycleStatus\":\"ready\",\"statusText\":\"Connected\",\"discoveredTools\":[{\"name\":\"search_issues\",\"title\":\"Search issues\",\"description\":\"Search synthetic tracker issues.\",\"readOnlyHint\":true,\"inputSchema\":{\"propertyNames\":[\"query\",\"account_id\"],\"accountFields\":[{\"name\":\"account_id\",\"type\":\"string\",\"required\":false}],\"ambiguous\":false,\"fingerprint\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"}},{\"name\":\"create_issue\",\"description\":\"Create a synthetic issue.\"}],\"toolAccessMode\":\"review\",\"toolPolicies\":{\"search_issues\":{\"effect\":\"read\"},\"create_issue\":{\"effect\":\"write\",\"argumentConstraints\":{\"project\":[\"SCN\"]}}},\"allowedTools\":[\"search_issues\",\"create_issue\"],\"lastCheckedAt\":1792080000000,\"identity\":{\"workspaceName\":\"Example Workspace\",\"accountName\":\"scenario-bot\"},\"presetId\":\"preset_scenario_tracker\",\"credentialRef\":\"connection_61140b2ee2d4454eb22e57bacab34f2f\"},{\"id\":\"mcp_scenario_docs\",\"displayName\":\"Scenario Docs\",\"url\":\"https://docs.example.com/mcp/\",\"transport\":\"sse\",\"authMode\":\"oauth\",\"headerNames\":[],\"enabled\":true,\"lifecycleStatus\":\"pending\",\"statusText\":\"Reconnect required\",\"discoveredTools\":[{\"name\":\"read_page\"}],\"allowedTools\":[\"read_page\"],\"oauthScope\":\"docs.read\",\"oauthAttemptId\":\"6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b\",\"credentialRef\":\"connection_fafa5e2a7df44813a5409d7cf4a1cdfa\"},{\"id\":\"mcp_scenario_feed\",\"displayName\":\"Scenario Feed\",\"url\":\"https://feed.example.com/mcp\",\"transport\":\"streamable-http\",\"authMode\":\"none\",\"headerNames\":[\"X-Feed-Key\"],\"credentialHeaderName\":\"X-Feed-Key\",\"credentialValuePrefix\":\"Key \",\"credentialOptional\":true,\"enabled\":false,\"lifecycleStatus\":\"pending\",\"statusText\":\"Not tested\",\"discoveredTools\":[],\"toolAccessMode\":\"auto\",\"allowedTools\":[],\"credentialRef\":\"connection_6c56ec27989f4b508137f7d84d675941\"}]",
+        "api_connections_json": "[{\"id\":\"api_scenario_weather\",\"displayName\":\"Scenario Weather\",\"allowedHosts\":[\"api.weather.example.com\"],\"pathPrefixes\":[\"/v1/\"],\"headerName\":\"Authorization\",\"headerValuePrefix\":\"Bearer \",\"allowedMethods\":[\"GET\"],\"enabled\":true,\"authMode\":\"credential\",\"lifecycleStatus\":\"ready\",\"statusText\":\"Connected\",\"presetId\":\"preset_scenario_weather\",\"credentialRef\":\"connection_503dbca0338442d8bac9668dd8882dc2\",\"readyRevision\":2},{\"id\":\"api_scenario_calendar\",\"displayName\":\"Scenario Calendar\",\"allowedHosts\":[\"calendar.example.com\"],\"pathPrefixes\":[\"/calendar/v3/\"],\"headerName\":\"Authorization\",\"allowedMethods\":[\"GET\",\"POST\"],\"enabled\":true,\"authMode\":\"oauth\",\"oauthProvider\":\"google\",\"oauthScopes\":[\"https://calendar.example.com/auth/calendar.readonly\"],\"oauthAppType\":\"external\",\"lifecycleStatus\":\"ready\",\"statusText\":\"Connected\",\"identity\":{\"accountName\":\"scenario@example.com\"},\"credentialRef\":\"connection_245ba8774a194d3885e195c4d25b9b98\"},{\"id\":\"api_scenario_legacy\",\"displayName\":\"Scenario Legacy\",\"allowedHosts\":[\"legacy.example.com\"],\"pathPrefixes\":[\"/\"],\"headerName\":\"X-Api-Key\",\"allowedMethods\":[\"GET\"],\"enabled\":false,\"credentialRef\":\"connection_14b033e0106140a39a3de29887d46772\"}]",
         "repositories_json": "[{\"id\":\"repo_scenario_app\",\"installationId\":4242,\"accountLogin\":\"example-org\",\"fullName\":\"example-org/scenario-app\",\"enabled\":true},{\"id\":\"repo_scenario_all\",\"installationId\":null,\"accountLogin\":\"example-user\",\"fullName\":\"example-user/*\",\"allRepos\":true,\"enabled\":false}]",
         "model_effort": "high",
         "website_logins_json": "[{\"loginId\":\"login_scenario_portal\",\"level\":\"act\",\"enabled\":true},{\"loginId\":\"login_scenario_reports\",\"level\":\"check\",\"enabled\":false}]",
@@ -567,7 +567,8 @@
         "resource_constraints_json": "{}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_concierge",
@@ -577,7 +578,8 @@
         "resource_constraints_json": "{}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_researcher",
@@ -587,7 +589,8 @@
         "resource_constraints_json": "{}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_concierge",
@@ -597,7 +600,8 @@
         "resource_constraints_json": "{}",
         "enabled": 0,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_researcher",
@@ -607,7 +611,8 @@
         "resource_constraints_json": "{\"labels\":[\"label_reports\"]}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_researcher",
@@ -617,7 +622,8 @@
         "resource_constraints_json": "{}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_concierge",
@@ -627,7 +633,8 @@
         "resource_constraints_json": "{\"googleFiles\":[\"gfjwgzlomfzgs32covsgozluknugkzlugaydambqgaydambqgaydambqgaydambqgayecyq\",\"gfjwgzlomfzgs32xmvsww3dzkjsxa33sorptambqgaydambqgaydambqgaydambninsa\"]}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": "{\"googleFiles\":{\"gfjwgzlomfzgs32covsgozluknugkzlugaydambqgaydambqgaydambqgaydambqgayecyq\":{\"name\":\"Scenario Budget\",\"mimeType\":\"application/vnd.google-apps.spreadsheet\",\"checkedAt\":1792080000000},\"gfjwgzlomfzgs32xmvsww3dzkjsxa33sorptambqgaydambqgaydambqgaydambninsa\":{\"name\":\"Weekly report\",\"mimeType\":\"application/vnd.google-apps.spreadsheet\",\"byAgent\":true}}}"
       },
       {
         "agent_id": "agent_scenario_researcher",
@@ -637,7 +644,8 @@
         "resource_constraints_json": "{}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_researcher",
@@ -647,7 +655,8 @@
         "resource_constraints_json": "{}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_researcher",
@@ -657,7 +666,8 @@
         "resource_constraints_json": "{}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_researcher",
@@ -667,7 +677,8 @@
         "resource_constraints_json": "{}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_researcher",
@@ -677,7 +688,8 @@
         "resource_constraints_json": "{}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_researcher",
@@ -687,7 +699,8 @@
         "resource_constraints_json": "{}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_researcher",
@@ -697,7 +710,8 @@
         "resource_constraints_json": "{}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_researcher",
@@ -707,7 +721,8 @@
         "resource_constraints_json": "{}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_researcher",
@@ -717,7 +732,8 @@
         "resource_constraints_json": "{}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       },
       {
         "agent_id": "agent_scenario_concierge",
@@ -727,7 +743,8 @@
         "resource_constraints_json": "{\"notionPages\":[\"6d4f2b3c-8e5a-4f7b-8c9d-1e2f3a4b5c6d\"]}",
         "enabled": 1,
         "created_at": 1792083600000,
-        "updated_at": 1792083600000
+        "updated_at": 1792083600000,
+        "resource_labels_json": null
       }
     ],
     "config_agent_schedule_references": [
@@ -2494,6 +2511,20 @@
             "gfjwgzlomfzgs32covsgozluknugkzlugaydambqgaydambqgaydambqgaydambqgayecyq",
             "gfjwgzlomfzgs32xmvsww3dzkjsxa33sorptambqgaydambqgaydambqgaydambninsa"
           ]
+        },
+        "resourceLabels": {
+          "googleFiles": {
+            "gfjwgzlomfzgs32covsgozluknugkzlugaydambqgaydambqgaydambqgaydambqgayecyq": {
+              "checkedAt": 1792080000000,
+              "mimeType": "application/vnd.google-apps.spreadsheet",
+              "name": "Scenario Budget"
+            },
+            "gfjwgzlomfzgs32xmvsww3dzkjsxa33sorptambqgaydambqgaydambqgaydambninsa": {
+              "byAgent": true,
+              "mimeType": "application/vnd.google-apps.spreadsheet",
+              "name": "Weekly report"
+            }
+          }
         },
         "updatedAt": 1792083600000
       },
