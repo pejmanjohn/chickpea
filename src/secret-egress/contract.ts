@@ -24,10 +24,14 @@ export function secretEgressFailureMessage(failure: SecretEgressFailure): string
   return `egress_fetch_failed:${failure}`;
 }
 
-/** The failure a message names, if it is one of the fixed messages. */
+/**
+ * The failure a message names, if it is a fixed message. A class this build
+ * doesn't know, which a newer egress may add, reads as `other`.
+ */
 export function secretEgressFailureIn(message: string): SecretEgressFailure | undefined {
-  const named = /^egress_fetch_failed:([a-z]+)$/.exec(message)?.[1];
-  return SECRET_EGRESS_FAILURES.find((failure) => failure === named);
+  const named = /^egress_fetch_failed:([a-z_]+)$/.exec(message)?.[1];
+  if (named === undefined) return undefined;
+  return SECRET_EGRESS_FAILURES.find((failure) => failure === named) ?? 'other';
 }
 
 /** A request as it crosses the binding: plain data, so nothing but these fields goes. */

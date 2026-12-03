@@ -31,9 +31,12 @@ test('a lane deploys its own egress script, telemetry off, inside the lease and 
   const harness = createHarness();
   context.after(() => rmSync(harness.root, { recursive: true, force: true }));
   writeCutoverArtifact(harness, { target: 'amber', databaseId: 'test-database-id', secretEgress: 'chickpea-amber-live-egress' });
-  const result = runHarness(harness, ['--skip-build', '--profile', 'lane-account', '--env', 'amber'], LANE_ENV);
+  const result = runHarness(harness, ['--skip-build', '--profile', 'lane-account', '--env', 'amber'], {
+    ...LANE_ENV, WRANGLER_CI_OVERRIDE_NAME: 'chickpea-amber-live',
+  });
   assert.equal(result.status, 0, result.stderr);
   const invoked = commands(harness.logPath);
+  assert.ok(invoked.includes('egress-override-name:unset'), 'the egress keeps its own name, never the main Worker\'s');
   const begin = invoked.indexOf('environment-begin:amber');
   const d1 = invoked.findIndex((entry) => entry.includes('"migrations","apply"'));
   const egress = invoked.findIndex(isEgressDeploy);
@@ -56,6 +59,8 @@ test('a lane deploys its own egress script, telemetry off, inside the lease and 
     preview_urls: false,
     observability: { enabled: false, logs: { enabled: false, invocation_logs: false }, traces: { enabled: false } },
     logpush: false,
+    tail_consumers: [],
+    streaming_tail_consumers: [],
     upload_source_maps: false,
   });
   assert.match(result.stdout, /Deploying the secret egress script chickpea-amber-live-egress before the Worker/);
@@ -82,20 +87,20 @@ test('an artifact bound to another Worker\'s egress is refused before any lane m
   writeCutoverArtifact(harness, { target: 'amber', databaseId: 'test-database-id', secretEgress: 'chickpea-cobalt-live-egress' });
   const result = runHarness(harness, ['--skip-build'], LANE_ENV);
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /SECRET_EGRESS at most once, to chickpea-amber-live-egress/);
+  assert.match(result.stderr, /one SECRET_EGRESS, to chickpea-amber-live-egress/);
   const invoked = commands(harness.logPath);
   assert.ok(!invoked.some((entry) => entry.startsWith('environment-begin')));
   assert.ok(!invoked.some((entry) => entry.includes('"migrations","apply"') || entry.startsWith('wrangler:["deploy"')));
 });
 
-// Defect caught: a deploy whose artifact binds no egress (a release tag from before D3-3) putting one up anyway.
-test('a lane artifact without the binding deploys no egress', (context) => {
+// Defect caught: an Amber artifact the profile never touched, which would run the direct path while the smoke passes.
+test('an Amber artifact without the binding is refused before any lane mutation', (context) => {
   const harness = createHarness();
   context.after(() => rmSync(harness.root, { recursive: true, force: true }));
-  writeCutoverArtifact(harness, { target: 'amber', databaseId: 'test-database-id' });
+  writeCutoverArtifact(harness, { target: 'amber', databaseId: 'test-database-id', secretEgress: false });
   const result = runHarness(harness, ['--skip-build'], LANE_ENV);
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /one SECRET_EGRESS, to chickpea-amber-live-egress/);
   const invoked = commands(harness.logPath);
-  assert.ok(!invoked.some(isEgressDeploy));
-  assert.ok(invoked.some(isWorkerUpload));
+  assert.ok(!invoked.some((entry) => entry.startsWith('environment-begin') || entry.startsWith('wrangler:["deploy"')));
 });

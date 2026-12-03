@@ -6,6 +6,9 @@
  * Requests that come close together, as one MCP client's do, share one
  * session, so they count as one call on the binding. A session closes once
  * nothing has used it for a while, and one that failed is never used again.
+ * A session lives as long as the request that opened it, or for a Durable
+ * Object as long as the object; a later request that finds it gone opens
+ * another, since nothing was sent on it.
  *
  * An AbortSignal can't cross the binding, so the request's signal is kept
  * here. Before the answer, an abort stops the wait and cancels the answer's
@@ -27,6 +30,8 @@ import {
 export const SECRET_EGRESS_SESSION_IDLE_MS = 60_000;
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+/** workerd's refusal of a stub kept from a request that has ended. It refuses before anything is sent. */
+const FROM_ENDED_REQUEST = /^Cannot perform I\/O on behalf of a different request\b/;
 
 interface Held {
   session: Promise<SecretEgressSession>;
@@ -65,14 +70,29 @@ export function createSecretEgressFetch(
   return async (request) => {
     const { signal } = request;
     signal.throwIfAborted();
-    const held = acquire();
+    const init = await initOf(request);
+    let held = acquire();
     let releaseNow = true;
+    const send = async (): Promise<Response> => {
+      try {
+        return await (await held.session).send(request.url, init);
+      } catch (error) {
+        if (!(error instanceof Error && FROM_ENDED_REQUEST.test(error.message))) throw error;
+        if (current === held) current = undefined;
+        release(held);
+        held = acquire();
+        return (await held.session).send(request.url, init);
+      }
+    };
     try {
-      const init = await initOf(request);
-      const response = await unlessAborted(held.session.then((session) => session.send(request.url, init)), signal);
+      const response = await unlessAborted(send(), signal);
       if (response.body === null || NULL_BODY_STATUSES.has(response.status)) return response;
       releaseNow = false;
-      return withBodyEnding(response, signal, () => release(held));
+      return withBodyEnding(response, signal, (failed) => {
+        // A body that broke without an abort may be the session's own failure: the next request opens another.
+        if (failed && current === held) current = undefined;
+        release(held);
+      });
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       const failure = error instanceof Error ? secretEgressFailureIn(error.message) : undefined;
@@ -86,7 +106,8 @@ export function createSecretEgressFetch(
 }
 
 function close(held: Held): void {
-  void held.session.then((session) => (session as { [Symbol.dispose]?: () => void })[Symbol.dispose]?.(), () => undefined);
+  // A session from an ended request refuses even this; it is gone already.
+  void held.session.then((session) => (session as { [Symbol.dispose]?: () => void })[Symbol.dispose]?.()).catch(() => undefined);
 }
 
 async function initOf(request: Request): Promise<SecretEgressInit> {
@@ -110,15 +131,15 @@ function unlessAborted(answer: Promise<Response>, signal: AbortSignal): Promise<
 }
 
 /** The answer with a body that ends the upstream request when it is cancelled or the signal aborts, and says when it is done. */
-function withBodyEnding(response: Response, signal: AbortSignal, ended: () => void): Response {
+function withBodyEnding(response: Response, signal: AbortSignal, ended: (failed: boolean) => void): Response {
   const reader = response.body!.getReader();
   let open = true;
   const onAbort = () => { void reader.cancel(signal.reason).catch(() => undefined); };
-  const finish = () => {
+  const finish = (failed = false) => {
     if (!open) return;
     open = false;
     signal.removeEventListener('abort', onAbort);
-    ended();
+    ended(failed);
   };
   signal.addEventListener('abort', onAbort, { once: true });
   if (signal.aborted) onAbort();
@@ -134,7 +155,7 @@ function withBodyEnding(response: Response, signal: AbortSignal, ended: () => vo
           controller.enqueue(chunk.value);
         }
       } catch {
-        finish();
+        finish(!signal.aborted);
         controller.error(signal.aborted ? signal.reason : new TypeError(secretEgressFailureMessage('other')));
       }
     },

@@ -37,6 +37,8 @@ export function secretEgressConfig(mainConfig, projectRoot) {
       traces: { enabled: false },
     },
     logpush: false,
+    tail_consumers: [],
+    streaming_tail_consumers: [],
     upload_source_maps: false,
   };
 }
@@ -52,10 +54,13 @@ export function deploySecretEgress({ wranglerBin, projectRoot, mainConfigPath, m
   mkdirSync(path.dirname(configPath), { recursive: true });
   writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
   const profile = providerArgs.indexOf('--profile');
+  // Wrangler renames whatever it deploys to WRANGLER_CI_OVERRIDE_NAME, which a lane deploy may set to the main
+  // Worker's name: the egress would be uploaded over the main Worker.
+  const { WRANGLER_CI_OVERRIDE_NAME: _mainWorkerName, ...env } = process.env;
   const result = spawn(
     process.execPath,
     [wranglerBin, 'deploy', '--config', configPath, ...(profile >= 0 ? providerArgs.slice(profile, profile + 2) : [])],
-    { cwd: projectRoot, stdio: 'inherit' },
+    { cwd: projectRoot, stdio: 'inherit', env },
   );
   if (result.error) return 1;
   return result.status ?? 1;

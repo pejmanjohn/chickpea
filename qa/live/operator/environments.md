@@ -99,7 +99,8 @@
    production's do. The guarded deploy puts that script up after the D1
    migrations and before the Worker upload, in the same lease; a failure stops
    before the Worker changes, and a rerun resumes. Violet binds none and keeps
-   self-hosted Core's direct fetch.
+   self-hosted Core's direct fetch. Retiring Amber or Cobalt leaves its
+   egress script behind; delete it with the lane's Worker.
 
    Standing provider keys come from the operator's lane secrets file,
    `~/.chickpea/qa-secrets.env` (override the path with

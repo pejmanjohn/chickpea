@@ -308,9 +308,9 @@ export function readCloudflareDeploymentTargetTuple(config, env = process.env) {
   const egress = (config.services ?? []).filter((service) => service?.binding === SECRET_EGRESS_BINDING);
   if (!SECRET_EGRESS_TARGETS.includes(requestedTarget)) {
     if (egress.length > 0) failures.push(`no ${SECRET_EGRESS_BINDING}`);
-  } else if (egress.length > 1
+  } else if (egress.length !== 1
     || egress.some((service) => service.service !== secretEgressScript(definition.workerName) || service.entrypoint !== undefined)) {
-    failures.push(`${SECRET_EGRESS_BINDING} at most once, to ${secretEgressScript(definition.workerName)}`);
+    failures.push(`one ${SECRET_EGRESS_BINDING}, to ${secretEgressScript(definition.workerName)}`);
   }
   const expectedStateMode = immutableDatabaseId ? 'permanent' : 'disposable';
   if (stateMode !== expectedStateMode) failures.push(`${expectedStateMode} state mode`);

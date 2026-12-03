@@ -287,9 +287,11 @@ search for a query value proves nothing.
 A secret in a URL's path, such as an MCP server whose URL is its key, needs
 more than that setting. A Worker with a `SECRET_EGRESS` service binding (Chickpea
 Cloud, and the Amber and Cobalt lanes; Core's `wrangler.jsonc` declares none)
-sends every guarded MCP request's last hop through `<worker>-egress`, a script
-with telemetry off ([contract](../../contracts/secret-egress.json)). Every
-check still runs in the main Worker. Those requests have no outbound fetch span
+sends the last hop of every request through the MCP connection guard to
+`<worker>-egress`, a script with telemetry off
+([contract](../../contracts/secret-egress.json)): MCP servers, their OAuth
+discovery and token requests, client metadata documents, and web page reads.
+Every check still runs in the main Worker. Those requests have no outbound fetch span
 on either script; the main Worker's trace shows a `jsRpcSession` and
 `jsRpcCall` (`send`) with no arguments, and `chickpea.mcp.http` lines are
 unchanged. A request the egress could not send fails with exactly

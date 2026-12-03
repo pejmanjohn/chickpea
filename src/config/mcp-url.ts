@@ -126,6 +126,10 @@ export function sameMcpServerUrl(left: string, right: string): boolean {
  * DNS API, so that lane retains the literal/hostname guard and relies on the
  * platform fetch implementation for address routing while still enforcing the
  * redirect and origin rules here.
+ *
+ * Create one per request, turn or check, not one for the isolate: with a
+ * SECRET_EGRESS binding it holds a session, and outside a Durable Object a
+ * session ends with the request that opened it.
  */
 export function createMcpGuardedFetch(options: McpGuardedFetchOptions = {}): typeof fetch {
   const globalFetch = globalThis.fetch;

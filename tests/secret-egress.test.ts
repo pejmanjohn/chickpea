@@ -128,7 +128,7 @@ test('the egress interface is the one contracts/secret-egress.json pins', () => 
     assert.equal(message, contract.failureMessage.replace('<failure>', failure));
     assert.equal(secretEgressFailureIn(message), failure);
   }
-  assert.equal(secretEgressFailureIn('egress_fetch_failed:nope'), undefined);
+  assert.equal(secretEgressFailureIn('egress_fetch_failed:nope'), 'other', 'a class a newer egress adds is still its own answer');
   assert.equal(secretEgressFailureIn(`fetch failed: ${PATH_URL}`), undefined);
 
   // Self-hosted Core keeps the direct fetch: its own config binds no egress.
@@ -238,11 +238,46 @@ test('a session closes once idle, and one that failed is never used again', asyn
   assert.ok(failure instanceof TypeError, 'read as "no answer arrived", as fetch\'s own failure is');
   assert.equal(failure.message, 'egress_fetch_failed:unavailable');
   assertNoSecret(errorText(failure), 'the session failure');
+  assert.equal(flaky.log.opened, 1, 'a session that broke mid-call is not retried: the request may have gone out');
   await nextTick();
   assert.equal(flaky.log.disposed, 1, 'the failed session is closed');
   broken = false;
   assert.equal(await (await viaFlaky(new Request(PATH_URL))).text(), 'ok');
   assert.equal(flaky.log.opened, 2, 'and a new one carries the next request');
+});
+
+// Defect caught: a guarded fetch kept for the isolate failing every second request, because workerd ends a session
+// with the request that opened it (measured: evidence/D3-3/stub-lifetime).
+test('a session from a request that has ended is replaced, and the request goes out once', async () => {
+  const sent: number[] = [];
+  let opened = 0;
+  let disposeRefused = 0;
+  const binding: SecretEgressBinding = {
+    async open() {
+      const session = ++opened;
+      return {
+        async send(url: string) {
+          if (session === 1 && sent.length > 0) {
+            throw new Error('Cannot perform I/O on behalf of a different request. I/O objects (such as streams, request/response bodies, and others) created in the context of one request handler cannot be accessed from a different request\'s handler. (I/O type: Client)');
+          }
+          sent.push(session);
+          return new Response(`ok ${url === PATH_URL}`);
+        },
+        [Symbol.dispose]() {
+          if (session === 1) { disposeRefused += 1; throw new Error('Cannot perform I/O on behalf of a different request.'); }
+        },
+      } as SecretEgressSession & Disposable;
+    },
+  };
+  const send = createSecretEgressFetch(binding);
+  assert.equal(await (await send(new Request(PATH_URL))).text(), 'ok true');
+  assert.equal(await (await send(new Request(PATH_URL))).text(), 'ok true', 'the later request works');
+  assert.deepEqual(sent, [1, 2], 'each request went out once, the later one on a new session');
+  assert.equal(opened, 2);
+  await nextTick();
+  assert.equal(disposeRefused, 1, 'the ended session was let go, and its refusal to close went nowhere');
+  assert.equal(await (await send(new Request(PATH_URL))).text(), 'ok true');
+  assert.deepEqual(sent, [1, 2, 2], 'and the new session carries what follows');
 });
 
 // Defect caught: the egress's own failure class lost, or anything beyond it passed on.
@@ -259,6 +294,28 @@ test('the egress\'s failure arrives as its fixed message alone, and keeps the se
     assertNoSecret(errorText(error), 'the failure');
   }
   assert.equal(egress.log.opened, 1, 'an upstream failure is not the session\'s');
+});
+
+// Defect caught: a class a newer egress adds read as a dead session, or a session whose stream broke handed out again.
+test('a failure class this Worker does not know keeps the session, and a body that breaks drops it', async () => {
+  const newer = fakeEgress(() => { throw new Error('egress_fetch_failed:ratelimited'); });
+  const viaNewer = createSecretEgressFetch(newer.binding);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await assert.rejects(viaNewer(new Request(PATH_URL)), { name: 'TypeError', message: 'egress_fetch_failed:other' });
+  }
+  assert.equal(newer.log.opened, 1, 'the egress answered, so its session stands');
+
+  let breakBody = true;
+  const egress = fakeEgress(() => breakBody
+    ? new Response(new ReadableStream({ pull() { throw new Error(`session lost while reading ${PATH_URL}`); } }))
+    : new Response('ok'));
+  const send = createSecretEgressFetch(egress.binding);
+  const broken = await (await send(new Request(PATH_URL))).text().then(() => assert.fail('it failed'), (error: unknown) => error as Error);
+  assert.equal(broken.message, 'egress_fetch_failed:other');
+  assertNoSecret(errorText(broken), 'the body failure');
+  breakBody = false;
+  assert.equal(await (await send(new Request(PATH_URL))).text(), 'ok');
+  assert.equal(egress.log.opened, 2, 'the next request opened another session');
 });
 
 // Defect caught: a stream buffered until it ends, or one the client drops left running upstream.

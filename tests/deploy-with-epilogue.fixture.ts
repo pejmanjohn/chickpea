@@ -283,6 +283,7 @@ export function createHarness() {
       if (args[0] === 'deploy' && args[args.indexOf('--config') + 1]?.endsWith(path.join('secret-egress', 'wrangler.json'))) {
         const configPath = args[args.indexOf('--config') + 1];
         appendLog(process.env.DEPLOY_TEST_LOG, 'egress-config:' + readFileSync(configPath, 'utf8').replace(/\\s+/g, '') + '\\n');
+        appendLog(process.env.DEPLOY_TEST_LOG, 'egress-override-name:' + (process.env.WRANGLER_CI_OVERRIDE_NAME ?? 'unset') + '\\n');
         if (process.env.DEPLOY_TEST_EGRESS_FAIL === '1') {
           process.stderr.write('✘ [ERROR] A request to the Cloudflare API failed.\\n');
           process.exit(1);
@@ -544,8 +545,8 @@ export function writeCutoverArtifact(
     profile?: 'core' | 'sandbox';
     workerName?: string;
     target?: 'amber' | 'cobalt' | 'violet';
-    /** The SECRET_EGRESS service binding the build gives Amber and Cobalt, to this script. */
-    secretEgress?: string;
+    /** The SECRET_EGRESS service binding, to this script; Amber and Cobalt get their own unless false. */
+    secretEgress?: string | false;
     sandboxBinding?: { name: string; class_name: string };
     sandboxContainer?: {
       class_name: string;
@@ -571,6 +572,8 @@ export function writeCutoverArtifact(
     max_instances: 25,
   };
   const target = options.target;
+  const secretEgress = options.secretEgress ?? (target === 'amber' || target === 'cobalt'
+    ? `${options.workerName ?? `chickpea-${target}-live`}-egress` : undefined);
   const config = {
     name: options.workerName ?? (target ? `chickpea-${target}-live` : 'chickpea'),
     main: 'index.js',
@@ -626,7 +629,7 @@ export function writeCutoverArtifact(
       migrations_dir: '../../migrations/better-auth',
     }],
     workflows: [],
-    ...(options.secretEgress ? { services: [{ binding: 'SECRET_EGRESS', service: options.secretEgress }] } : {}),
+    ...(secretEgress ? { services: [{ binding: 'SECRET_EGRESS', service: secretEgress }] } : {}),
     ...(profile === 'sandbox'
       ? { containers: [sandboxContainer], r2_buckets: [{ binding: 'BACKUP_BUCKET' }] }
       : {}),
