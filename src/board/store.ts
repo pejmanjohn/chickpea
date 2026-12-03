@@ -324,8 +324,16 @@ export class BoardStoreLogic {
     const views = new Map(this.views([...tasks.values()], at).map((view) => [view.id, view]));
     return rows.flatMap((row) => {
       const task = views.get(row.taskId);
-      return task ? [{ row, task }] : [];
+      if (!task) return [];
+      const waiting = row.kind !== 'card' && !row.threadTs;
+      return [waiting && this.cardClosed(row.taskId) ? { row, task, cardClosed: true as const } : { row, task }];
     });
+  }
+
+  /** Whether the task's card settled without posting: failed, or cancelled. A later write re-arms it. */
+  private cardClosed(taskId: BoardTaskId): boolean {
+    const status = this.db.get(`SELECT status FROM board_outbox WHERE task_id = ? AND kind = 'card'`, taskId)?.status;
+    return status === 'failed' || status === 'cancelled';
   }
 
   /**

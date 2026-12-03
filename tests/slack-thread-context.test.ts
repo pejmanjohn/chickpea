@@ -807,6 +807,24 @@ test('legacy handoff fallback makes one request, excludes the trigger, and degra
   assert.deepEqual(failed, []);
 });
 
+test('legacy handoff fallback never reads a Work Board post as the previous Agent\'s, even without the bot\'s id', async () => {
+  const card = [{ type: 'section', block_id: 'chickpea.board.v1.card.bt_00000000-0000-4000-8000-000000000001', text: { type: 'mrkdwn', text: '*Fix it*' } }];
+  const client = {
+    conversations: {
+      replies: async () => ({
+        messages: [
+          { bot_id: 'B_CHICKPEA', text: 'Work board task: Fix it (open)', blocks: card, ts: '1001.0000' },
+          { bot_id: 'B_CHICKPEA', text: 'Looking', ts: '1002.0000' },
+        ],
+      }),
+    },
+  };
+  assert.deepEqual(await hydrateSlackPublicHandoffFallback(client as never, threadTurn({ messageTs: '2000.0000' }), 'agent_previous'), [
+    { messageTs: '1001.0000', role: 'app', text: 'Work board task: Fix it (open)\n*Fix it*' },
+    { messageTs: '1002.0000', role: 'agent', agentId: 'agent_previous', text: 'Looking' },
+  ]);
+});
+
 test('legacy handoff fallback draws on the shared read budget and labels other apps', async () => {
   let calls = 0;
   const client = {

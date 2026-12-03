@@ -3030,7 +3030,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         }
       };
       metrics.retentionMs = retentionMs;
-      const { ledgerDrain, presentationRepairs, scheduleActions, cleanupPending } = await whileDispatching(async () => {
+      const { ledgerDrain, presentationRepairs, scheduleActions, cleanupPending, boardDueAt } = await whileDispatching(async () => {
         const ledgerDrain = await timed('ledgerMs', () => drainLedgerRuns(
           stores,
           this.env as PlatformEnv,
@@ -3055,8 +3055,8 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
           drainCloudflareScheduleActions(stores, this.env as PlatformEnv));
         await timed('receiptsMs', () =>
           drainCloudflareManagementReceipts(stores, this.env as PlatformEnv, resolveInstallation, this.presentationRunnerOf));
-        await drainCloudflareBoardOutbox(stores, this.env as PlatformEnv, resolveInstallation);
-        return { ledgerDrain, presentationRepairs, scheduleActions, cleanupPending };
+        const boardDueAt = await drainCloudflareBoardOutbox(stores, this.env as PlatformEnv, resolveInstallation);
+        return { ledgerDrain, presentationRepairs, scheduleActions, cleanupPending, boardDueAt };
       });
       const turnRetry = gatewayNeedsRetry || stores.gatewayInbox.hasPending() ||
         stores.turnJobs.hasPending('ledger') || cleanupPending ||
@@ -3064,7 +3064,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         (runnerMode && stores.turnJobs.hasPending('legacy'))
         ? Date.now() + runDriverRetryDelayMs(ledgerDrain, RELAY_RETRY_BACKOFF_MS)
         : undefined;
-      const outboxRetry = earliestDefined(stores.management.nextOutboxDueAt(), await nextBoardOutboxDueAt(stores));
+      const outboxRetry = earliestDefined(stores.management.nextOutboxDueAt(), boardDueAt);
       const keepWarmAt = this.keepWarmTickAt();
       // An instance that does not answer costs a step its bounds; turns keep being handed over meanwhile.
       if (testRunPass) await whileDispatching(() => testRunPass);
@@ -3218,7 +3218,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         this.alarmAdmissionWake?.();
       });
     }
-    const { presentationRepairs, scheduleActions } = await whileDispatching(async () => {
+    const { presentationRepairs, scheduleActions, boardDueAt } = await whileDispatching(async () => {
       const ledgerDrain = await drainLedgerRuns(
         stores,
         this.env as PlatformEnv,
@@ -3235,8 +3235,8 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       );
       const scheduleActions = await drainCloudflareScheduleActions(stores, this.env as PlatformEnv);
       await drainCloudflareManagementReceipts(stores, this.env as PlatformEnv, resolveInstallation, this.presentationRunnerOf);
-      await drainCloudflareBoardOutbox(stores, this.env as PlatformEnv, resolveInstallation);
-      return { presentationRepairs, scheduleActions };
+      const boardDueAt = await drainCloudflareBoardOutbox(stores, this.env as PlatformEnv, resolveInstallation);
+      return { presentationRepairs, scheduleActions, boardDueAt };
     });
     needsRetry ||= stores.turnJobs.hasPending('legacy') ||
       stores.turnJobs.hasPending('ledger') ||
@@ -3247,7 +3247,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     const turnRetry = turnDrain.budgetExhausted
       ? Date.now() + ALARM_YIELD_REARM_MS
       : needsRetry ? Date.now() + identityRetryDelayMs : undefined;
-    const outboxRetry = earliestDefined(stores.management.nextOutboxDueAt(), await nextBoardOutboxDueAt(stores));
+    const outboxRetry = earliestDefined(stores.management.nextOutboxDueAt(), boardDueAt);
     if (testRunPass) await whileDispatching(() => testRunPass);
     const nextWake = earliestDefined(
       turnRetry,
@@ -3861,24 +3861,26 @@ async function drainTerminalPresentationRepairs(
   });
 }
 
-/** When the Work Board's next Slack post is due; a board that cannot load waits for its next write. */
-async function nextBoardOutboxDueAt(stores: TagStateStores): Promise<number | undefined> {
-  return (await stores.board().catch(() => undefined))?.nextOutboxDueAt();
-}
-
-/** The Work Board's due Slack posts; the projection loads only when one is due. A failure waits for the next alarm. */
+/**
+ * Delivers the Work Board's due Slack posts and returns when its next post is
+ * due, for the alarm to re-arm; the projection loads only when one is due. A
+ * board that cannot load returns nothing and waits for its next write.
+ */
 async function drainCloudflareBoardOutbox(
   stores: TagStateStores,
   env: PlatformEnv,
   resolveInstallation: SlackInstallationExecutionResolver,
-): Promise<void> {
+): Promise<number | undefined> {
+  let board: Awaited<ReturnType<TagStateStores['board']>> | undefined;
   try {
-    const board = await stores.board();
-    if ((board.nextOutboxDueAt() ?? Infinity) > Date.now()) return;
+    board = await stores.board();
+    const due = board.nextOutboxDueAt();
+    if ((due ?? Infinity) > Date.now()) return due;
     await (await import('./slack/board-projection.ts')).drainHostBoardOutbox({ store: board, resolveInstallation, env, config: stores.config });
   } catch (error) {
     console.warn('[chickpea] Work Board outbox drain failed', error instanceof Error ? error.name : typeof error);
   }
+  return board?.nextOutboxDueAt();
 }
 
 async function drainCloudflareManagementReceipts(

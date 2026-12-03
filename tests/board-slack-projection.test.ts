@@ -113,7 +113,7 @@ function slack() {
   return {
     calls,
     runs,
-    fail: (code: string) => failures.push(Object.assign(new Error(code), { data: { error: code } })),
+    fail: (code: string, extra: Record<string, unknown> = {}) => failures.push(Object.assign(new Error(code), { data: { error: code } }, extra)),
     resolveInstallation: async (workspaceId: string, run?: SlackRunSpeaker) => {
       runs.push(run);
       return { workspaceId, client: run?.speaker?.kind === 'own_bot' ? app : installation } as unknown as SlackInstallationExecutionContext;
@@ -255,6 +255,60 @@ test('Slack\'s temporary refusals back off and retry; a lasting one or the last 
   assert.equal(logic.nextOutboxDueAt(), undefined);
 });
 
+test('a card Slack refuses because Chickpea\'s bot left the Channel settles failed at once, never retrying', async () => {
+  const logic = store();
+  const fake = slack();
+  const task = createBound(logic);
+  assert.deepEqual(await drainBoardOutbox(deps(logic, fake)), { delivered: 1, retried: 0, failed: 0 });
+  // Removed from the Channel after the card posted: the next edit is refused.
+  logic.claimTask({ organizationId: ORG, taskId: task.id, actor: ALICE, idempotencyKey: key(), at: T0 + 2_000 });
+  fake.fail('not_in_channel');
+  assert.deepEqual(await drainBoardOutbox(deps(logic, fake, { at: () => T0 + 3_000 })), { delivered: 0, retried: 0, failed: 1 });
+  assert.equal(logic.nextOutboxDueAt(), undefined, 'nothing waits to try again');
+});
+
+test('a Retry-After that is not whole milliseconds still schedules the retry', async () => {
+  const logic = store();
+  const fake = slack();
+  createBound(logic);
+  fake.fail('ratelimited', { retryAfterMs: 45_000.4 });
+  assert.deepEqual(await drainBoardOutbox(deps(logic, fake)), { delivered: 0, retried: 1, failed: 0 });
+  assert.equal(logic.nextOutboxDueAt(), T0 + 1_000 + 45_001);
+});
+
+test('a completion whose card never posted its thread settles failed on its first pass, not after every retry', async () => {
+  const logic = store();
+  const fake = slack();
+  const postToSlack = (title: string) => {
+    const task = logic.createTask({
+      organizationId: ORG, actor: ALICE, idempotencyKey: key(), at: T0, scope: CHANNEL, sourceVisibility: 'public', title, postToSlack: true,
+    }).task;
+    logic.claimTask({ organizationId: ORG, taskId: task.id, actor: ALICE, idempotencyKey: key(), at: T0 });
+    logic.completeTask({ organizationId: ORG, taskId: task.id, actor: ALICE, idempotencyKey: key(), at: T0, outcome: 'Juniper' });
+    return task;
+  };
+  // In one drain: the card gives up first, so the reply behind it does too.
+  postToSlack('Pick the release name');
+  fake.fail('not_in_channel');
+  assert.deepEqual(await drainBoardOutbox(deps(logic, fake)), { delivered: 0, retried: 0, failed: 2 });
+  assert.equal(fake.calls.length, 1, 'only the card asked Slack');
+  assert.equal(logic.nextOutboxDueAt(), undefined);
+
+  // Across drains: the reply was waiting when its card settled failed.
+  const later = postToSlack('Pick the codename');
+  fake.fail('ratelimited');
+  assert.deepEqual(await drainBoardOutbox(deps(logic, fake, { at: () => T0 + 10 ** 6 })), { delivered: 0, retried: 2, failed: 0 });
+  const db = (logic as unknown as { db: { run(sql: string, ...args: unknown[]): unknown } }).db;
+  // As recordOutboxRetry leaves a card's last attempt.
+  db.run(`UPDATE board_outbox SET status = 'failed' WHERE task_id = ? AND kind = 'card'`, later.id);
+  const [waiting] = logic.listDueOutbox(T0 + 2 * 10 ** 6);
+  assert.deepEqual([waiting?.row.kind, waiting?.cardClosed], ['complete_post', true]);
+  const calls = fake.calls.length;
+  assert.deepEqual(await drainBoardOutbox(deps(logic, fake, { at: () => T0 + 2 * 10 ** 6 })), { delivered: 0, retried: 0, failed: 1 });
+  assert.equal(fake.calls.length, calls, 'no Slack call');
+  assert.equal(logic.nextOutboxDueAt(), undefined);
+});
+
 test('a completion whose outcome retention purged settles failed without posting; a card renders from the task alone', async () => {
   const logic = store();
   const fake = slack();
@@ -300,6 +354,9 @@ test('cards and completions keep credentials, markup and pings out, and fit Bloc
   logic.updateTask({ organizationId: ORG, taskId: task.id, actor: { ...ALICE, holderLabel: '@here'.padEnd(200, '!') }, idempotencyKey: key(), at: T0, action: 'progress', text: '&'.repeat(4_000) });
   const card = boardCardMessage(logic.getTask(ORG, task.id, T0)!);
   assert.deepEqual(checkSlackBlocks(card.blocks, { text: card.text }), { ok: true, issues: [] });
+  const labels = card.blocks.find(({ block_id }) => String(block_id).endsWith('.labels')) as { elements: Array<{ text: string }> };
+  assert.doesNotMatch(labels.elements[0]!.text, /&(?!amp;|lt;|gt;)/, 'the cut never splits an escape');
+  assert.match(labels.elements[0]!.text, /…$/, 'the labels line was cut');
   const serialized = JSON.stringify(card);
   assert.doesNotMatch(serialized, new RegExp(FAKE_KEY));
   assert.doesNotMatch(serialized, /<!channel>/);

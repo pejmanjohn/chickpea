@@ -124,10 +124,11 @@ export interface BoardDrainResult {
 export async function drainBoardOutbox(deps: BoardProjectionDeps): Promise<BoardDrainResult> {
   const now = deps.now ?? Date.now;
   const result: BoardDrainResult = { delivered: 0, retried: 0, failed: 0 };
-  // The batch's task views predate its own posts: a card's thread and bot carry to its task's later rows.
-  const posted = new Map<string, Posted>();
+  // The batch's task views predate its own posts: a card's thread and bot carry to its task's later rows,
+  // and a card that gave up tells its task's later rows no thread will open.
+  const batch: Batch = { posted: new Map(), cardsClosed: new Set() };
   for (const delivery of await deps.store.listDueOutbox(now(), BOARD_DRAIN_BATCH)) {
-    const outcome = await deliver(deps, delivery, now, posted);
+    const outcome = await deliver(deps, delivery, now, batch);
     result[outcome] += 1;
   }
   return result;
@@ -139,6 +140,13 @@ interface Posted {
   speaker: BoardSlackSpeaker;
 }
 
+/** What one drain's deliveries learned, by task ID. */
+interface Batch {
+  posted: Map<string, Posted>;
+  /** Tasks whose card settled failed in this batch. */
+  cardsClosed: Set<string>;
+}
+
 class BoardDeliveryRefusal extends Error {
   constructor(readonly code: string, readonly transient: boolean) {
     super(code);
@@ -148,17 +156,18 @@ class BoardDeliveryRefusal extends Error {
 
 async function deliver(
   deps: BoardProjectionDeps,
-  { row, task }: BoardOutboxDelivery,
+  { row, task, cardClosed }: BoardOutboxDelivery,
   now: () => number,
-  posted: Map<string, Posted>,
+  { posted, cardsClosed }: Batch,
 ): Promise<keyof BoardDrainResult> {
   try {
     const binding = task.slackBinding;
     const earlier = posted.get(task.id);
     const threadTs = binding?.threadTs || row.threadTs || earlier?.threadTs || undefined;
     if (row.kind === 'complete_post') {
-      // The card opens a thread it has not posted yet; the reply waits for it.
-      if (!threadTs) throw new BoardDeliveryRefusal('thread_not_open', true);
+      // The card opens a thread it has not posted yet; the reply waits for it, unless the card gave up.
+      const cardGaveUp = cardClosed === true || cardsClosed.has(task.id);
+      if (!threadTs) throw new BoardDeliveryRefusal(cardGaveUp ? 'card_not_posted' : 'thread_not_open', !cardGaveUp);
       // Retention emptied it: a late post with no outcome says nothing worth a notification.
       if (row.payload === undefined) throw new BoardDeliveryRefusal('payload_purged', false);
     } else if (row.kind !== 'card') {
@@ -203,9 +212,11 @@ async function deliver(
     const failure = failureOf(error);
     const terminal = !failure.transient || row.attempts + 1 >= BOARD_OUTBOX_MAX_ATTEMPTS;
     const at = now();
-    const delay = Math.max(failure.retryAfterMs ?? 0, Math.min(RETRY_BASE_MS * 2 ** row.attempts, RETRY_MAX_MS));
+    // Slack's Retry-After may not be whole milliseconds; the store takes whole ones.
+    const delay = Math.max(Math.ceil(failure.retryAfterMs ?? 0), Math.min(RETRY_BASE_MS * 2 ** row.attempts, RETRY_MAX_MS));
     console.warn('[chickpea] Work Board post not delivered', { kind: row.kind, code: failure.code, terminal });
-    await deps.store.recordOutboxRetry({ outboxId: row.id, revision: row.revision, at, nextAttemptAt: at + delay, terminal });
+    const settled = await deps.store.recordOutboxRetry({ outboxId: row.id, revision: row.revision, at, nextAttemptAt: at + delay, terminal });
+    if (row.kind === 'card' && terminal && settled === 1) cardsClosed.add(task.id);
     return terminal ? 'failed' : 'retried';
   }
 }
@@ -255,7 +266,7 @@ function failureOf(error: unknown): { code: string; transient: boolean; retryAft
   return {
     code,
     transient: retryable || isTransientSlackApiError(code),
-    ...(typeof retryAfterMs === 'number' ? { retryAfterMs } : {}),
+    ...(typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) ? { retryAfterMs } : {}),
   };
 }
 
@@ -309,7 +320,8 @@ export function boardCardMessage(task: BoardTaskView): BoardSlackMessage {
     blocks.push({
       type: 'context',
       block_id: `${id}.labels`,
-      elements: [mrkdwn(clampDisplay(labels.map(([key, value]) => `${shown(key, 64)}: ${shown(value, 64)}`).join(' · '), LINE_CHARS * 2))],
+      // Cut before escaping, so a cut never lands inside an escape such as &amp;.
+      elements: [mrkdwn(fitted(labels.map(([key, value]) => `${plainLine(key, 64)}: ${plainLine(value, 64)}`).join(' · '), LINE_CHARS * 2))],
     });
   }
   blocks.push({ type: 'context', block_id: `${id}.meta`, elements: [mrkdwn(`Work board task · created by ${actorName(task.createdBy)}`)] });
@@ -346,7 +358,12 @@ function actorName(actor: BoardActor): string {
 
 /** One line of text a person or an Agent wrote: no credentials, no markup, no pings, within `most`. */
 function shown(text: string, most: number): string {
-  return escapeMrkdwn(clampDisplay(redactCredentialLikeContent(text), most));
+  return escapeMrkdwn(plainLine(text, most));
+}
+
+/** One line with no credentials, within `most`, not yet escaped. */
+function plainLine(text: string, most: number): string {
+  return clampDisplay(redactCredentialLikeContent(text), most);
 }
 
 /** Longer text with its line breaks, escaped, within `most` characters once escaped. */

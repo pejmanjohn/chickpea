@@ -321,7 +321,6 @@ for (const { withPendingTurn, testRun } of [
         if (!testRun) await storageProbe.enqueueTurn({ id: 'during-drain' });
       },
       drainCloudflareBoardOutbox: async () => undefined,
-      nextBoardOutboxDueAt: async () => undefined,
       runDriverRetryDelayMs: (_drain: object, retryDelay: number) => retryDelay,
       slackTurnExecutor: () => 'alarm',
       sandboxTurnReaders: () => () => [],
@@ -542,7 +541,6 @@ async function alarmHarness(initial: AlarmJob[], hooks: {
       return {};
     },
     drainCloudflareBoardOutbox: async () => { record.events.push('tick:board'); },
-    nextBoardOutboxDueAt: async () => undefined,
     drainCloudflareManagementReceipts: async () => {
       record.events.push('tick:receipts');
       await hooks.duringChores?.(jobs, async () => {

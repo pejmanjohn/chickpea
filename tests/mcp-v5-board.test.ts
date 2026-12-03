@@ -754,6 +754,24 @@ test('postToSlack posts a public Channel task\'s card as a new thread, and a per
   assert.ok(!(await w.store.listDueOutbox(Date.now() + 1)).some(({ task: armed }) => armed.id === quiet.taskId), 'without postToSlack nothing posts');
 });
 
+test('postToSlack refuses up front when Chickpea\'s bot is not in the Channel, and writes no task', async (t) => {
+  const w = await world(t, 'post-without-bot');
+  // Slack shows the member in the public Channel, but conversations.info, read by Chickpea's bot, says the bot is not.
+  w.share.channels.C_QUIET = { name: 'quiet', private: false, member: false, archived: false };
+  (w.share.directory as Record<Who, string[]>).member.push('C_QUIET');
+  const refusal = refused(await w.member('create_board_task', {
+    title: 'Fix the flaky deploy check', channelId: 'C_QUIET', postToSlack: true, idempotencyKey: w.key(),
+  }));
+  assert.equal(refusal.code, 'not_allowed');
+  assert.match(String(refusal.message), /Chickpea is not in that Channel/);
+  assert.match(String(refusal.nextStep), /invite @Chickpea .* or leave out postToSlack/);
+  assert.deepEqual((await listed(w, 'member', { channelId: 'C_QUIET' })).tasks, [], 'no task was written');
+  assert.deepEqual(await w.store.listDueOutbox(Date.now() + 1), [], 'nothing armed');
+  // Without a card the task needs no bot in the Channel.
+  const quiet = await create(w, 'member', { channelId: 'C_QUIET' });
+  assert.equal(quiet.state, 'open');
+});
+
 test('an Agent assignee is one the caller can use (S9)', async (t) => {
   const w = await world(t, 'agents');
   await createFixtureAgent(w.f, 'agent_board_research');

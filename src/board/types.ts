@@ -312,6 +312,8 @@ export interface CompleteBoardTaskInput extends BoardMutationBase {
 export interface BoardOutboxDelivery {
   readonly row: BoardOutboxRow;
   readonly task: BoardTaskView;
+  /** A post waiting on its card's thread, whose card settled failed or cancelled: no thread will open for it. */
+  readonly cardClosed?: true;
 }
 
 /** Slack took a post or an update. Settles the row only while `revision` is still its arming. */

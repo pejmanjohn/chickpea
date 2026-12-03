@@ -118,6 +118,8 @@ interface Board {
   directory(): Promise<Directory | undefined>;
   /** Slack's word on one Channel now, from Chickpea's app: once a call, at most LOOKUPS_AT_ONCE at a time. */
   standing(channelId: string): Promise<Standing>;
+  /** Whether Chickpea's bot is in the Channel, from the same lookup as `standing`; false when Slack could not say. */
+  chickpeaIn(channelId: string): Promise<boolean>;
   /** Whether the caller may use the Agent: one they edit or one shared with them, not archived. */
   usableAgent(agentId: string): Promise<boolean>;
 }
@@ -128,9 +130,17 @@ async function openBoard(deps: FiveZeroDeps): Promise<Board> {
   if (!found) fail('temporarily_unavailable', 'This deployment has no work board.');
   const name = found.user?.displayName?.trim();
   let directory: Promise<Directory | undefined> | undefined;
-  const standings = new Map<string, Promise<Standing>>();
+  const lookups = new Map<string, Promise<SlackChannel | undefined>>();
   const slot = limiter(LOOKUPS_AT_ONCE);
   let agents: Promise<ReadonlySet<string>> | undefined;
+  const lookup = (channelId: string): Promise<SlackChannel | undefined> => {
+    let channel = lookups.get(channelId);
+    if (!channel) {
+      channel = slot(() => found.slackChannel(channelId)).catch(() => undefined);
+      lookups.set(channelId, channel);
+    }
+    return channel;
+  };
   return {
     caller: {
       organizationId: context.organizationId,
@@ -145,13 +155,11 @@ async function openBoard(deps: FiveZeroDeps): Promise<Board> {
       channels: new Map(listed.channels.flatMap(({ id, name: channelName, isPrivate }) => isPrivate ? [] : [[id, channelName] as const])),
       truncated: listed.truncated,
     }),
-    standing(channelId) {
-      let standing = standings.get(channelId);
-      if (!standing) {
-        standing = slot(() => found.slackChannel(channelId)).then((channel) => standingOf(channelId, channel), () => 'unavailable' as const);
-        standings.set(channelId, standing);
-      }
-      return standing;
+    async standing(channelId) {
+      return standingOf(channelId, await lookup(channelId));
+    },
+    async chickpeaIn(channelId) {
+      return (await lookup(channelId))?.member === true;
     },
     async usableAgent(agentId) {
       agents ??= deps.service.inspectWorkspace(context).then((snapshot) => new Set([
@@ -447,6 +455,12 @@ export async function createBoardTask(
     });
   }
   const scope = input.channelId === undefined ? personalScope(caller) : await namedChannel(board, input.channelId);
+  // Only a bot in the Channel can post there; refuse now, not after a task whose card never shows.
+  if (input.postToSlack === true && scope.kind === 'channel' && !await board.chickpeaIn(scope.channelId)) {
+    fail('not_allowed', 'Chickpea is not in that Channel, so it cannot post the task\'s card there.', {
+      nextStep: 'Ask the person to invite @Chickpea to the Channel, then try again, or leave out postToSlack to put the task on the board without a card.',
+    });
+  }
   // Each task it waits on is one the caller sees, in the same place: your own on your own, a Channel's on that Channel's.
   // Whoever sees the task then sees every task it waits on, and a blockedBy never says how a task they lost sight of stands.
   await Promise.all((input.dependsOn ?? []).map(async (taskId) => {
