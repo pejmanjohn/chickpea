@@ -38,10 +38,8 @@ import {
 import { scopeInstallationEnv, splitInstallationObjectName } from '../src/config/installation-scope.ts';
 import {
   beginOnboardingJourney,
-  parseOnboardingJourney,
   readOnboardingJourney,
   selectOnboardingProvider,
-  settleOnboardingGithubStep,
   startOnboardingTry,
 } from '../src/config/onboarding-state.ts';
 import { rotateInstallationModelCredential } from '../src/config/model-credential-refs.ts';
@@ -1057,68 +1055,39 @@ async function onboardingAtTry(t: TestContext) {
     expectedRevision: provider.revision, agentId: 'agent_chickpea', modelId: 'anthropic/claude-sonnet-5', slackUserId: 'UONBOARD', tryStartedAt: 300,
   });
   const read = async (env: Record<string, unknown> | undefined) =>
-    await (await admin.request(env, '/admin/api/onboarding')).json() as { stage: string; revision: string; githubConnectPath?: string };
-  const settle = (env: Record<string, unknown> | undefined, expectedRevision: string) =>
-    admin.request(env, '/admin/api/onboarding/github', { method: 'POST', body: JSON.stringify({ expectedRevision }) });
-  return { ...admin, read, settle };
+    await (await admin.request(env, '/admin/api/onboarding')).json() as Record<string, unknown> & { stage: string; revision: string };
+  return { ...admin, read };
 }
 
-test('hosted onboarding stops at Connect GitHub after the model while the host can connect; settling it moves on to Try', async (t) => {
-  platform(t);
-  configureHostedGithubConnect({ path: '/github/connect' });
-  const { settings, read, settle } = await onboardingAtTry(t);
-  const before = await read(ENV_A);
-  assert.equal(before.stage, 'connect_github');
-  assert.equal(before.githubConnectPath, '/github/connect');
-  assert.equal((await settle(ENV_A, 'stale')).status, 409);
-  const settled = await settle(ENV_A, before.revision);
-  assert.equal(settled.status, 200);
-  const after = await settled.json() as { stage: string; revision: string; githubConnectPath?: string };
-  assert.equal(after.stage, 'try');
-  assert.equal(after.githubConnectPath, '/github/connect', 'the rail keeps five steps');
-  assert.equal((await readOnboardingJourney(settings))?.journey.githubStepAt !== undefined, true, 'persisted as the other stages are');
-  assert.equal((await read(ENV_A)).stage, 'try');
-  // Settling again changes nothing.
-  const again = await settle(ENV_A, after.revision);
-  assert.equal((await again.json() as { revision: string }).revision, after.revision);
-});
-
-test('without a host connect path, and on standalone, onboarding goes from the model straight to Try', async (t) => {
+test('onboarding has no Connect GitHub step: Connect agent follows the model whether or not the host can connect', async (t) => {
   platform(t);
   const hosted = await onboardingAtTry(t);
-  const plain = await hosted.read(ENV_A);
-  assert.equal(plain.stage, 'try');
-  assert.equal('githubConnectPath' in plain, false);
-  assert.equal((await hosted.settle(ENV_A, plain.revision)).status, 404);
-  configureHostedGithubConnect({ path: '/github/connect' });
-  const standalone = await hosted.read(undefined);
-  assert.equal(standalone.stage, 'try');
-  assert.equal('githubConnectPath' in standalone, false);
-  assert.equal((await hosted.settle(undefined, standalone.revision)).status, 404);
-  assert.equal((await readOnboardingJourney(hosted.settings))?.journey.githubStepAt, undefined);
+  for (const connectPath of [undefined, '/github/connect']) {
+    if (connectPath) configureHostedGithubConnect({ path: connectPath });
+    for (const env of [ENV_A, undefined]) {
+      const view = await hosted.read(env);
+      assert.equal(view.stage, 'connect_agent', `${connectPath ?? 'no connect path'}, ${env ? 'hosted' : 'standalone'}`);
+      assert.equal('githubConnectPath' in view, false);
+    }
+  }
+  const before = await readOnboardingJourney(hosted.settings);
+  const retired = await hosted.request(ENV_A, '/admin/api/onboarding/github', { method: 'POST', body: JSON.stringify({ expectedRevision: before!.revision }) });
+  assert.equal(retired.status, 404);
+  assert.equal((await readOnboardingJourney(hosted.settings))?.revision, before!.revision, 'nothing is written');
 });
 
-test('settling the GitHub step before the model is a conflict, not a server error', async (t) => {
+test('a return from the host\'s GitHub connect with a stale ?github=connected simply opens onboarding', async (t) => {
   platform(t);
   configureHostedGithubConnect({ path: '/github/connect' });
-  const admin = hostedAdmin(t);
-  const begun = await beginOnboardingJourney(admin.settings, 100);
-  const provider = await selectOnboardingProvider(admin.settings, { expectedRevision: begun.revision, workspaceId: 'TONBOARD', providerId: 'anthropic' });
-  const early = await admin.request(ENV_A, '/admin/api/onboarding/github', { method: 'POST', body: JSON.stringify({ expectedRevision: provider.revision }) });
-  assert.equal(early.status, 409);
-  assert.deepEqual(await early.json(), { error: 'onboarding_try_required' });
-  assert.equal((await readOnboardingJourney(admin.settings))?.revision, provider.revision, 'nothing is written');
-});
-
-test('a Member cannot settle the onboarding GitHub step', async (t) => {
-  platform(t);
-  configureHostedGithubConnect({ path: '/github/connect' });
-  const { settings } = await onboardingAtTry(t);
-  const before = await readOnboardingJourney(settings);
-  const member = hostedAdmin(t, [], { principal: memberPrincipal() });
-  const refused = await member.request(ENV_A, '/admin/api/onboarding/github', { method: 'POST', body: JSON.stringify({ expectedRevision: before!.revision }) });
-  assert.equal(refused.status, 403);
-  assert.equal((await refused.json() as { error: string }).error, 'forbidden');
+  const hosted = await onboardingAtTry(t);
+  const page = await hosted.request(ENV_A, '/admin/onboarding?github=connected');
+  assert.equal(page.status, 200);
+  const config = JSON.parse((await page.text()).match(/<script id="chickpea-admin-config" type="application\/json">([\s\S]*?)<\/script>/)![1]!) as {
+    onboarding: { initial: { stage: string }; steps: Array<{ id: string }> } & Record<string, unknown>;
+  };
+  assert.equal(config.onboarding.initial.stage, 'connect_agent');
+  assert.equal('githubConnectPath' in config.onboarding, false);
+  assert.equal(config.onboarding.steps.some((step) => step.id === ('github' as string)), false);
 });
 
 /** An Owner's onboarding at Choose model, signed in as a Slack user of the workspace, and a request that starts Try. */
@@ -1154,51 +1123,20 @@ async function onboardingAtModel(t: TestContext, env: Record<string, unknown> | 
   return { ...admin, startTry };
 }
 
-test('a hosted journey that reached Try with no GitHub step offered stays at Try once the host can connect', async (t) => {
+test('starting Try settles the retired GitHub step at once, offered or not, so an older Worker never stops there', async (t) => {
   platform(t);
   useDeploymentKeyring(t);
   // Nothing here reaches a provider or GitHub.
   t.mock.method(globalThis, 'fetch', async () => { throw new Error('no network in this test'); });
-  const hosted = await onboardingAtModel(t, ENV_A);
-  assert.equal((await hosted.startTry()).stage, 'try');
-  const journey = (await readOnboardingJourney(hosted.settings))!.journey;
-  assert.equal(journey.githubStepAt, journey.tryStartedAt, 'the step not offered is settled when Try starts');
-  // The host installs its connect path later: the journey stays at Try.
-  configureHostedGithubConnect({ path: '/github/connect' });
-  const later = await (await hosted.request(ENV_A, '/admin/api/onboarding')).json() as { stage: string; githubConnectPath?: string };
-  assert.equal(later.stage, 'try');
-  assert.equal(later.githubConnectPath, '/github/connect');
-  // A host that offers the step when Try starts stops there instead.
-  const offered = await onboardingAtModel(t, ENV_A);
-  assert.equal((await offered.startTry()).stage, 'connect_github');
-  assert.equal((await readOnboardingJourney(offered.settings))!.journey.githubStepAt, undefined);
-  // Standalone never records the step.
-  const standalone = await onboardingAtModel(t, undefined);
-  assert.equal((await standalone.startTry()).stage, 'try');
-  assert.equal((await readOnboardingJourney(standalone.settings))!.journey.githubStepAt, undefined);
-});
-
-test('the GitHub step is part of the journey: it follows the model, and choosing a provider again resets it', async () => {
-  const settings = new SqliteSettingsStore(':memory:');
-  try {
-    const begun = await beginOnboardingJourney(settings, 100);
-    await assert.rejects(settleOnboardingGithubStep(settings, begun.revision, 400), /before choosing a model/);
-    const provider = await selectOnboardingProvider(settings, { expectedRevision: begun.revision, workspaceId: 'T1', providerId: 'anthropic' });
-    const trying = await startOnboardingTry(settings, {
-      expectedRevision: provider.revision, agentId: 'agent_chickpea', modelId: 'anthropic/claude-sonnet-5', slackUserId: 'U1', tryStartedAt: 300,
-    });
-    const settled = await settleOnboardingGithubStep(settings, trying.revision, 400);
-    assert.equal(settled.journey.githubStepAt, 400);
-    assert.equal((await settleOnboardingGithubStep(settings, settled.revision, 500)).revision, settled.revision, 'once recorded it stays');
-    const again = await startOnboardingTry(settings, {
-      expectedRevision: settled.revision, agentId: 'agent_chickpea', modelId: 'anthropic/claude-sonnet-5', slackUserId: 'U1', tryStartedAt: 600,
-      githubStepNotOffered: true,
-    });
-    assert.equal(again.journey.githubStepAt, 400, 'starting Try again keeps it');
-    assert.throws(() => parseOnboardingJourney(JSON.stringify({ version: 2, state: 'active', startedAt: 100, githubStepAt: 400 })), /invalid/);
-    const reselected = await selectOnboardingProvider(settings, { expectedRevision: again.revision, workspaceId: 'T1', providerId: 'openai' });
-    assert.equal(reselected.journey.githubStepAt, undefined);
-  } finally {
-    settings.close();
+  for (const [name, connectPath, env] of [
+    ['hosted, no connect path', undefined, ENV_A],
+    ['hosted, a connect path', '/github/connect', ENV_A],
+    ['standalone', undefined, undefined],
+  ] as const) {
+    if (connectPath) configureHostedGithubConnect({ path: connectPath });
+    const hosted = await onboardingAtModel(t, env);
+    assert.equal((await hosted.startTry()).stage, 'connect_agent', name);
+    const journey = (await readOnboardingJourney(hosted.settings))!.journey;
+    assert.equal(journey.githubStepAt, journey.tryStartedAt, name);
   }
 });

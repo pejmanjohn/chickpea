@@ -440,12 +440,15 @@ test('while paused, a new Agent in a workspace with the setting on gets a user g
   assert.equal((await reconciler().retry('agent_later')).slackPresence?.errorCode, AWAITING_OWN_APP, 'once allowed, a new Agent waits for its own app again');
 });
 
-test('while paused, onboarding leaves out the Slack apps step', async (t) => {
-  configureAgentSlackApps(hostWith(false));
+test('paused or not, onboarding has no Slack apps step: the bar is the same either way', async (t) => {
   t.after(() => configureAgentSlackApps(undefined));
-  assert.equal((await hostedSignUpOnboardingSteps()).some((step) => step.id === 'slack_apps'), false);
-  configureAgentSlackApps(hostWith(undefined));
-  assert.equal((await hostedSignUpOnboardingSteps()).some((step) => step.id === 'slack_apps'), true);
+  const bars = [];
+  for (const mayCreateApps of [false, undefined, true]) {
+    configureAgentSlackApps(hostWith(mayCreateApps));
+    bars.push((await hostedSignUpOnboardingSteps()).map((step) => step.id));
+  }
+  assert.deepEqual(bars, [bars[0], bars[0], bars[0]]);
+  assert.ok(bars[0]!.includes('agent') && !bars[0]!.some((id) => String(id).includes('slack_apps')));
 });
 
 // Defect caught: a host that says nothing, or says yes, treated as a pause, or as anything but what it was before.

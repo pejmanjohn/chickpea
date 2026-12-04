@@ -41,6 +41,8 @@ import type { RunHistorySources } from './run-history-sources.ts';
 import type { SlackChannel } from '../slack/transport/types.ts';
 import type { BoardStore } from '../board/types.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
+import { recordOnboardingMilestone, type OnboardingMilestone } from '../config/onboarding-setup.ts';
+import { readOnboardingJourney } from '../config/onboarding-state.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ModelReadiness } from '../config/model-readiness.ts';
 import { modelDefaultInstallation } from '../config/model-choices.ts';
@@ -968,6 +970,27 @@ export class WorkspaceManagementService {
         ? `Revoked ${name}, the client you are using now. Its access ends within 15 minutes; then it must sign in to Chickpea again.`
         : `Revoked ${name}. It can no longer renew its access to Chickpea, and the access it holds ends within 15 minutes. To use it again, sign in to Chickpea from it.`,
     };
+  }
+
+  /**
+   * Records an onboarding milestone the caller's coding agent reached, for the
+   * onboarding tab's setup companion. Only an MCP caller who is the person the
+   * active journey belongs to, once setup has started, moves it: a teammate's
+   * coding agent never moves the Owner's page. Costs one settings read
+   * otherwise. The caller swallows failures; a tool never fails on this.
+   */
+  async noteOnboardingMilestone(
+    context: ApplyWorkspaceChangesInput['context'],
+    milestone: OnboardingMilestone,
+  ): Promise<void> {
+    const settings = this.stores.settings;
+    if (!settings || context.origin.kind !== 'mcp') return;
+    const journey = (await readOnboardingJourney(settings))?.journey;
+    if (journey?.state !== 'active' || !journey.tryStartedAt || !journey.trySlackUserId) return;
+    const user = await this.stores.identity.getUser(context.userId);
+    if (!user || user.slackUserId !== journey.trySlackUserId ||
+        (journey.selectedWorkspaceId && user.slackTeamId !== journey.selectedWorkspaceId)) return;
+    await recordOnboardingMilestone(settings, milestone, this.now());
   }
 
   private async ownMcpClients(context: ApplyWorkspaceChangesInput['context']): Promise<{

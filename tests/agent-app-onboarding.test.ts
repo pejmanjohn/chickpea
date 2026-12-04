@@ -14,8 +14,6 @@ import {
   parseOnboardingJourney,
   readOnboardingJourney,
   selectOnboardingProvider,
-  settleOnboardingGithubStep,
-  settleOnboardingSlackAppsStep,
   startOnboardingTry,
 } from '../src/config/onboarding-state.ts';
 import { invalidateProviderKeyCache } from '../src/config/provider-keys.ts';
@@ -25,16 +23,17 @@ import type { CustomAgentConfig } from '../src/config/types.ts';
 import { SqliteIdentityStore } from '../src/identity/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import { type AgentSlackAppsHost, configureAgentSlackApps } from '../src/slack/agent-apps/host.ts';
-import { AGENT_SLACK_APPS_SETTING_KEY } from '../src/slack/agent-apps/setting.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
 import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
+import { V0146_JOURNEYS } from './helpers/onboarding-journeys.ts';
 import { useDeploymentKeyring } from './helpers/deployment-keyring.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
 /**
- * Hosted onboarding's optional Slack apps step: offered after the model and
- * before Connect GitHub, to the Owner only, where the host offers each Agent
- * its own Slack app.
+ * Hosted onboarding's optional Slack apps and Connect GitHub steps are
+ * retired: Connect agent follows the model wherever the host offers either.
+ * Journeys stored at those steps still read, and starting Try still writes
+ * both of their fields for an older Worker in a canary.
  */
 
 const TOKEN = 'agent-app-onboarding-token';
@@ -49,7 +48,7 @@ const HOST: AgentSlackAppsHost = {
 const GITHUB_APP = { appId: '900100', appSlug: 'chickpea-test', privateKeyPem: '-----BEGIN PRIVATE KEY-----\nkey\n-----END PRIVATE KEY-----', botUserId: 900_200 };
 
 type Env = Record<string, unknown> | null;
-type View = { stage: string; revision: string; slackFreePlan?: boolean; githubConnectPath?: string };
+type View = { stage: string; revision: string } & Record<string, unknown>;
 
 function principal(role: AuthPrincipal['role'], ids: Partial<AuthPrincipal> = {}): AuthPrincipal {
   return {
@@ -87,13 +86,13 @@ function admin(t: TestContext, as: { role?: AuthPrincipal['role']; agents?: Cust
     ...init, headers: { ...testAdminHeaders(TOKEN), 'content-type': 'application/json', ...init.headers },
   }, env ?? undefined);
   const read = async (env: Env = HOSTED) => await (await request('/admin/api/onboarding', {}, env)).json() as View;
-  const settle = (expectedRevision: string, env: Env = HOSTED) =>
-    request('/admin/api/onboarding/slack-apps', { method: 'POST', body: JSON.stringify({ expectedRevision }) }, env);
-  return { store, settings, request, read, settle };
+  const retired = (path: 'slack-apps' | 'github', expectedRevision: string, env: Env = HOSTED) =>
+    request(`/admin/api/onboarding/${path}`, { method: 'POST', body: JSON.stringify({ expectedRevision }) }, env);
+  return { store, settings, request, read, retired };
 }
 
-/** A journey whose Owner chose the model while the step was offered: Try has started, the step is still open. */
-async function atSlackApps(t: TestContext, as: Parameters<typeof admin>[1] = {}) {
+/** A journey whose Owner chose the model: Try has started. */
+async function atTry(t: TestContext, as: Parameters<typeof admin>[1] = {}) {
   const hosted = admin(t, as);
   await hosted.store.ensureWorkspaceInstallation({
     workspaceId: TEAM, teamId: TEAM, appId: 'AONBOARD', botUserId: 'UONBOARDBOT',
@@ -108,111 +107,26 @@ async function atSlackApps(t: TestContext, as: Parameters<typeof admin>[1] = {})
 }
 
 const journey = async (settings: SqliteSettingsStore) => (await readOnboardingJourney(settings))!.journey;
-const turnOn = (settings: SqliteSettingsStore) =>
-  settings.setSetting(AGENT_SLACK_APPS_SETTING_KEY, JSON.stringify({ mode: 'own_app', changedBy: 'UOWNER', changedAt: 200 }));
 
-test('the Owner meets Slack apps after the model and before Connect GitHub; Skip for now records it, moves on and changes nothing else', async (t) => {
+test('Connect agent follows the model wherever the host offers Agent apps or GitHub, for every role and standalone', async (t) => {
   host(t, { github: true });
-  const { settings, read, settle } = await atSlackApps(t);
-  const before = await read();
-  assert.equal(before.stage, 'slack_apps');
-  assert.equal('slackFreePlan' in before, false, 'nothing known about the plan, so no line');
-  assert.equal((await settle('stale')).status, 409);
-  const skipped = await settle(before.revision);
-  assert.equal(skipped.status, 200);
-  assert.equal((await skipped.json() as View).stage, 'connect_github');
-  const stored = await journey(settings);
-  assert.ok(stored.slackAppsStepAt, 'the skip is recorded');
-  assert.equal(stored.githubStepAt, undefined, 'Connect GitHub is still to come');
-  assert.equal(await settings.getSetting(AGENT_SLACK_APPS_SETTING_KEY), undefined, 'the setting stays off');
-  assert.equal((await read()).stage, 'connect_github');
-  const after = await read();
-  assert.equal((await (await settle(after.revision)).json() as View).revision, after.revision, 'settling again changes nothing');
-});
-
-test('with no Connect GitHub to offer, the step leads to Try and settles GitHub as starting Try would have', async (t) => {
-  host(t);
-  const { settings, read, settle } = await atSlackApps(t);
-  assert.equal(await journey(settings).then((stored) => stored.githubStepAt), undefined, 'waits for the open step');
-  const skipped = await (await settle((await read()).revision)).json() as View;
-  assert.equal(skipped.stage, 'try');
-  const stored = await journey(settings);
-  assert.equal(stored.githubStepAt, stored.slackAppsStepAt);
-  // The host installs its connect path later: the journey stays at Try.
-  host(t, { github: true });
-  assert.equal((await read()).stage, 'try');
-});
-
-test('a workspace whose Owner already turned the setting on reads the step as done', async (t) => {
-  host(t, { github: true });
-  const { settings, read } = await atSlackApps(t);
-  await turnOn(settings);
-  assert.equal((await read()).stage, 'connect_github');
-  assert.ok((await journey(settings)).slackAppsStepAt, 'recorded, so turning it off later never brings the step back');
-  await settings.setSetting(AGENT_SLACK_APPS_SETTING_KEY, JSON.stringify({ mode: 'shared', changedBy: 'UOWNER', changedAt: 300 }));
-  assert.equal((await read()).stage, 'connect_github');
-});
-
-test('the step is not offered, and cannot be settled, where the host offers no Agent apps, to anyone but the Owner, or standalone', async (t) => {
-  host(t, { port: false, github: true });
-  const unported = await atSlackApps(t);
-  const plain = await unported.read();
-  assert.equal(plain.stage, 'connect_github');
-  assert.equal((await unported.settle(plain.revision)).status, 404);
-
-  host(t, { github: true });
-  for (const role of ['admin', 'member'] as const) {
-    const other = await atSlackApps(t, { role });
-    const view = await other.read();
-    if (role === 'admin') assert.equal(view.stage, 'connect_github');
-    const refused = await other.settle((await readOnboardingJourney(other.settings))!.revision);
-    assert.equal(refused.status, 403, role);
-    assert.equal((await journey(other.settings)).slackAppsStepAt, undefined, `${role}: nothing written`);
+  for (const role of ['owner', 'admin'] as const) {
+    const view = await (await atTry(t, { role })).read();
+    assert.equal(view.stage, 'connect_agent', role);
+    assert.equal('slackFreePlan' in view, false, `${role}: no Slack apps step line`);
+    assert.equal('githubConnectPath' in view, false, `${role}: no GitHub step path`);
   }
-  const owner = await atSlackApps(t, { principal: principal('owner', { machine: true, authenticatorKind: 'personal_token' }) });
-  assert.equal((await owner.settle((await readOnboardingJourney(owner.settings))!.revision)).status, 403, "an Owner's personal token is not the Owner");
-
-  const standalone = await atSlackApps(t);
-  const view = await standalone.read(null);
-  assert.equal(view.stage, 'try');
-  assert.equal((await standalone.settle(view.revision, null)).status, 404);
+  assert.equal((await (await atTry(t)).read(null)).stage, 'connect_agent', 'standalone');
 });
 
-test('settling the step before the model is a conflict, and writes nothing', async (t) => {
-  host(t);
-  const hosted = admin(t);
-  const begun = await beginOnboardingJourney(hosted.settings, 100);
-  const provider = await selectOnboardingProvider(hosted.settings, { expectedRevision: begun.revision, workspaceId: TEAM, providerId: 'anthropic' });
-  const early = await hosted.settle(provider.revision);
-  assert.equal(early.status, 409);
-  assert.deepEqual(await early.json(), { error: 'onboarding_try_required' });
-  assert.equal((await readOnboardingJourney(hosted.settings))?.revision, provider.revision);
-});
-
-function agent(id: string, presence: Partial<NonNullable<CustomAgentConfig['slackPresence']>>, lifecycle: CustomAgentConfig['lifecycle'] = 'active'): CustomAgentConfig {
-  return {
-    id, kind: 'user', revision: 1, name: id, instructions: 'Help.', enabled: true, lifecycle,
-    editPolicy: 'creator_and_admins', configurationGeneration: 1,
-    slackPresence: {
-      requestedHandle: id, normalizedHandle: id, desiredState: 'active', health: 'healthy',
-      avatar: { kind: 'generated', revision: 1, seed: id }, ...presence,
-    } as NonNullable<CustomAgentConfig['slackPresence']>,
-    skills: [], mcpServers: [], apiConnections: [], repositories: [],
-  };
-}
-
-test("the free-plan line shows only where Chickpea already knows: Slack refused an Agent a handle for the workspace's plan", async (t) => {
-  host(t);
-  const refused = agent('support', { health: 'needs_attention', errorCode: 'paid_plan_required' });
-  assert.equal((await (await atSlackApps(t, { agents: [refused] })).read()).slackFreePlan, true);
-  for (const agents of [
-    [],
-    [agent('sales', { userGroupId: 'S1' })],
-    [agent('policy', { health: 'needs_attention', errorCode: 'user_group_policy_denied' })],
-    [agent('old', { health: 'needs_attention', errorCode: 'paid_plan_required' }, 'archived')],
-  ]) {
-    assert.equal('slackFreePlan' in await (await atSlackApps(t, { agents })).read(), false, JSON.stringify(agents.map((a) => a.id)));
+test('the retired steps cannot be settled, and pressing one writes nothing', async (t) => {
+  host(t, { github: true });
+  const hosted = await atTry(t);
+  const before = await hosted.read();
+  for (const path of ['slack-apps', 'github'] as const) {
+    assert.equal((await hosted.retired(path, before.revision)).status, 404, path);
   }
+  assert.equal((await readOnboardingJourney(hosted.settings))?.revision, before.revision);
 });
 
 /** An Owner (or another role) at Choose model, signed in as a Slack user of the workspace, and the request that starts Try. */
@@ -221,7 +135,7 @@ async function atModel(t: TestContext, role: AuthPrincipal['role'], env: Env = H
   const usage = new SqliteUsageStore(':memory:');
   t.after(() => { identity.close(); usage.close(); invalidateProviderKeyCache(); });
   invalidateProviderKeyCache();
-  const person = await createSlackOwner(identity, { teamId: TEAM, userId: 'UONBOARD', suffix: `slack-apps-${role}` });
+  const person = await createSlackOwner(identity, { teamId: TEAM, userId: 'UONBOARD', suffix: `onboarding-${role}` });
   const hosted = admin(t, {
     identity,
     principal: principal(role, { userId: person.user.id, membershipId: person.membership.id, organizationId: person.membership.organizationId }),
@@ -230,7 +144,7 @@ async function atModel(t: TestContext, role: AuthPrincipal['role'], env: Env = H
     workspaceId: TEAM, teamId: TEAM, appId: 'AONBOARD', botUserId: 'UONBOARDBOT',
     gatewayBindingId: 'onboarding-gateway-binding', transportMode: 'gateway', runtimeContract: 'chickpea-v1',
   });
-  await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'slack-apps-onboarding-test-key' }, { env: env ?? undefined, settings: hosted.settings, usage });
+  await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'onboarding-test-key' }, { env: env ?? undefined, settings: hosted.settings, usage });
   const begun = await beginOnboardingJourney(hosted.settings, 100);
   const provider = await selectOnboardingProvider(hosted.settings, { expectedRevision: begun.revision, workspaceId: TEAM, providerId: 'anthropic' });
   const workspace = await (await hosted.request('/admin/api/workspace-model-default', {}, env)).json() as { workspaceDefault: { revision: number } };
@@ -242,121 +156,84 @@ async function atModel(t: TestContext, role: AuthPrincipal['role'], env: Env = H
   return { stage: (await tried.json() as View).stage, journey: await journey(hosted.settings) };
 }
 
-test('choosing the model opens the step for the Owner; where it is not offered, its time is set as Try starts', async (t) => {
+test('choosing the model goes to Connect agent and writes both retired step fields at Try, whatever the host offers', async (t) => {
   useDeploymentKeyring(t);
   t.mock.method(globalThis, 'fetch', async () => { throw new Error('no network in this test'); });
-  host(t);
-  const owner = await atModel(t, 'owner');
-  assert.equal(owner.stage, 'slack_apps');
-  assert.equal(owner.journey.slackAppsStepAt, undefined);
-  assert.equal(owner.journey.githubStepAt, undefined, 'GitHub, not offered, is settled with the open step');
-
-  const other = await atModel(t, 'admin');
-  assert.equal(other.stage, 'try');
-  assert.equal(other.journey.slackAppsStepAt, other.journey.tryStartedAt);
-  assert.equal(other.journey.githubStepAt, other.journey.tryStartedAt);
-
-  host(t, { port: false });
-  const unported = await atModel(t, 'owner');
-  assert.equal(unported.stage, 'try');
-  assert.equal(unported.journey.slackAppsStepAt, unported.journey.tryStartedAt);
-
-  host(t);
-  const standalone = await atModel(t, 'owner', null);
-  assert.equal(standalone.stage, 'try');
-  assert.equal(standalone.journey.slackAppsStepAt, undefined, 'standalone never records the step');
+  const cases: Array<[string, () => void, AuthPrincipal['role'], Env]> = [
+    ['Owner with Agent apps and GitHub', () => host(t, { github: true }), 'owner', HOSTED],
+    ['Admin with Agent apps', () => host(t), 'admin', HOSTED],
+    ['Owner with no Agent apps', () => host(t, { port: false }), 'owner', HOSTED],
+    ['standalone', () => host(t), 'owner', null],
+  ];
+  for (const [name, configure, role, env] of cases) {
+    configure();
+    const started = await atModel(t, role, env);
+    assert.equal(started.stage, 'connect_agent', name);
+    assert.equal(started.journey.slackAppsStepAt, started.journey.tryStartedAt, `${name}: an older Worker reads Slack apps as settled`);
+    assert.equal(started.journey.githubStepAt, started.journey.tryStartedAt, `${name}: and Connect GitHub too`);
+  }
 });
 
-test('a journey stored before the step existed reads as this build expects', async (t) => {
+test('a journey v0.1.46 stored at or past either retired step lands on Connect agent, and reading leaves it as stored', async (t) => {
   host(t, { github: true });
-  // Stored by an older build: Try started and Connect GitHub settled.
-  const past = await atSlackApps(t);
-  const raw = JSON.parse((await readOnboardingJourney(past.settings))!.revision) as Record<string, unknown>;
-  delete raw.slackAppsStepAt;
-  raw.githubStepAt = 400;
-  await past.settings.setSetting(ONBOARDING_JOURNEY_KEY, JSON.stringify(raw));
-  assert.equal(parseOnboardingJourney(JSON.stringify(raw)).slackAppsStepAt, 400, 'past GitHub means past the step before it');
-  assert.equal((await past.read()).stage, 'try', 'a journey that reached Try is never sent back');
-
-  // Stored by an older build at Connect GitHub: the step before it is still open.
-  const atGithub = await atSlackApps(t);
-  assert.equal((await atGithub.read()).stage, 'slack_apps');
-
-  // What an older build reads from this build's journey: the same fields, and one it does not know.
-  const settled = await settleOnboardingSlackAppsStep(atGithub.settings, (await readOnboardingJourney(atGithub.settings))!.revision, { githubStepNotOffered: false, at: 500 });
-  const stored = JSON.parse(settled.revision) as Record<string, unknown>;
-  delete stored.slackAppsStepAt;
-  const { slackAppsStepAt: _known, ...rest } = settled.journey;
-  assert.deepEqual(parseOnboardingJourney(JSON.stringify(stored)), rest);
+  for (const [name, stored] of Object.entries(V0146_JOURNEYS)) {
+    const hosted = await atTry(t);
+    const raw = { ...JSON.parse(stored) as Record<string, unknown>, selectedWorkspaceId: TEAM };
+    await hosted.settings.setSetting(ONBOARDING_JOURNEY_KEY, JSON.stringify(raw));
+    const view = await hosted.read();
+    assert.equal(view.stage, 'connect_agent', name);
+    assert.equal(view.revision, JSON.stringify(raw), `${name}: the revision is the stored text`);
+    assert.equal(await hosted.settings.getSetting(ONBOARDING_JOURNEY_KEY), JSON.stringify(raw), `${name}: nothing rewritten`);
+  }
 });
 
 test('a journey an older build stored before the model, or finished, is where it was', async (t) => {
   host(t, { github: true });
   const stored = async (raw: Record<string, unknown>) => {
-    const hosted = await atSlackApps(t);
+    const hosted = await atTry(t);
     await hosted.settings.setSetting(ONBOARDING_JOURNEY_KEY, JSON.stringify(raw));
     return hosted;
   };
   const early = await stored({ version: 2, state: 'active', startedAt: 100, selectedWorkspaceId: TEAM, selectedProviderId: 'anthropic' });
-  const atModel = await early.read();
-  assert.equal(atModel.stage, 'choose_model');
-  assert.equal((await early.settle(atModel.revision)).status, 409, 'the step waits for the model');
-  assert.equal((await journey(early.settings)).slackAppsStepAt, undefined);
+  assert.equal((await early.read()).stage, 'choose_model');
 
   const tried = { version: 2, state: 'complete', startedAt: 100, agentId: 'agent_chickpea', selectedWorkspaceId: TEAM, selectedProviderId: 'anthropic',
     selectedModelId: 'anthropic/claude-sonnet-5', trySlackUserId: 'UONBOARD', tryStartedAt: 300, completedAt: 500 };
-  // Finished past Connect GitHub, and finished while still at it: neither is reopened, and settling writes nothing.
-  for (const raw of [{ ...tried, githubStepAt: 400 }, tried]) {
+  for (const raw of [{ ...tried, githubStepAt: 400 }, { ...tried, slackAppsStepAt: 350 }, tried]) {
     const done = await stored(raw);
-    const view = await done.read();
-    assert.equal(view.stage, 'complete');
-    assert.equal(((await (await done.settle(view.revision)).json()) as View).stage, 'complete');
+    assert.equal((await done.read()).stage, 'complete');
     assert.equal(await done.settings.getSetting(ONBOARDING_JOURNEY_KEY), JSON.stringify(raw), 'stored as the older build left it');
   }
 });
 
-test('the step is part of the journey: it follows the model, Connect GitHub settles it too, and choosing a provider again resets it', async () => {
+test('a journey still reads the retired fields: one with them and no Try is invalid, and a new provider clears them', async () => {
   const settings = new SqliteSettingsStore(':memory:');
   try {
+    assert.throws(() => parseOnboardingJourney(JSON.stringify({ version: 2, state: 'active', startedAt: 100, slackAppsStepAt: 400 })), /invalid/);
+    assert.throws(() => parseOnboardingJourney(JSON.stringify({ version: 2, state: 'active', startedAt: 100, githubStepAt: 400 })), /invalid/);
     const begun = await beginOnboardingJourney(settings, 100);
-    await assert.rejects(settleOnboardingSlackAppsStep(settings, begun.revision, { githubStepNotOffered: false, at: 400 }), /before choosing a model/);
     const provider = await selectOnboardingProvider(settings, { expectedRevision: begun.revision, workspaceId: 'T1', providerId: 'anthropic' });
     const trying = await startOnboardingTry(settings, {
       expectedRevision: provider.revision, agentId: 'agent_chickpea', modelId: 'anthropic/claude-sonnet-5', slackUserId: 'U1', tryStartedAt: 300,
     });
-    const settled = await settleOnboardingSlackAppsStep(settings, trying.revision, { githubStepNotOffered: false, at: 400 });
-    assert.equal(settled.journey.slackAppsStepAt, 400);
-    assert.equal((await settleOnboardingSlackAppsStep(settings, settled.revision, { githubStepNotOffered: true, at: 500 })).revision, settled.revision, 'once recorded it stays');
-    const github = await settleOnboardingGithubStep(settings, settled.revision, 600);
-    assert.equal(github.journey.slackAppsStepAt, 400);
-    const reselected = await selectOnboardingProvider(settings, { expectedRevision: github.revision, workspaceId: 'T1', providerId: 'openai' });
-    assert.equal(reselected.journey.slackAppsStepAt, undefined);
-    // GitHub settled by someone the step was never offered to settles it as well.
-    const again = await startOnboardingTry(settings, {
-      expectedRevision: (await selectOnboardingProvider(settings, { expectedRevision: reselected.revision, workspaceId: 'T1', providerId: 'anthropic' })).revision,
-      agentId: 'agent_chickpea', modelId: 'anthropic/claude-sonnet-5', slackUserId: 'U1', tryStartedAt: 700,
-    });
-    assert.equal((await settleOnboardingGithubStep(settings, again.revision, 800)).journey.slackAppsStepAt, 800);
-    assert.throws(() => parseOnboardingJourney(JSON.stringify({ version: 2, state: 'active', startedAt: 100, slackAppsStepAt: 400 })), /invalid/);
+    assert.deepEqual([trying.journey.slackAppsStepAt, trying.journey.githubStepAt], [300, 300]);
+    const reselected = await selectOnboardingProvider(settings, { expectedRevision: trying.revision, workspaceId: 'T1', providerId: 'openai' });
+    assert.deepEqual([reselected.journey.slackAppsStepAt, reselected.journey.githubStepAt], [undefined, undefined]);
   } finally {
     settings.close();
   }
 });
 
-// Defect caught: onboarding offering to turn on what the host does not let Chickpea do now, or the pause hiding the
-// Slack apps section an Owner still needs for the apps that exist.
-test('while the host pauses creating Agent apps, the Owner passes the step, cannot settle it, and Admin still offers the section', async (t) => {
+test('while the host pauses creating Agent apps, Admin still offers the section, and the bar has no Slack apps step', async (t) => {
   host(t, { github: true });
   configureAgentSlackApps({ ...HOST, mayCreateApps: false });
-  const { read, settle, request } = await atSlackApps(t);
-  const view = await read();
-  assert.equal(view.stage, 'connect_github');
-  assert.equal((await settle(view.revision)).status, 403);
+  const { request } = await atTry(t);
   const page = await request('/admin/onboarding');
   assert.equal(page.status, 200);
   const config = JSON.parse((await page.text()).match(/<script id="chickpea-admin-config" type="application\/json">([\s\S]*?)<\/script>/)![1]!) as {
-    agentSlackAppsOffered: boolean; onboarding: { steps: Array<{ id: string }> };
+    agentSlackAppsOffered: boolean; onboarding: { steps: Array<{ id: string }>; githubConnectPath?: unknown };
   };
   assert.equal(config.agentSlackAppsOffered, true, 'the section that serves the apps that exist is still offered');
-  assert.deepEqual(config.onboarding.steps.map((step) => step.id), ['slack', 'provider', 'model', 'github', 'try']);
+  assert.deepEqual(config.onboarding.steps.map((step) => step.id), ['slack', 'provider', 'model', 'agent', 'try']);
+  assert.equal('githubConnectPath' in config.onboarding, false);
 });

@@ -17,7 +17,7 @@ import {
 } from '../../src/admin/page.ts';
 import { onboardingSteps } from '../../src/admin/onboarding-steps.ts';
 
-const steps = onboardingSteps({ selfHosted: false, onChickpeaModels: false, githubOffered: true, slackAppsOffered: true });
+const steps = onboardingSteps({ selfHosted: false, onChickpeaModels: false });
 
 export const JOURNEY_PAGE_CASES: ReadonlyArray<readonly [string, () => string]> = [
   ['plain', () => renderSlackJourneyPage({ surface: 's', eyebrow: 'Eyebrow', title: 'Title', body: '<p>b</p>' })],

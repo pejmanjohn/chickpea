@@ -120,18 +120,23 @@ export function adminUiConfig(input: {
 /** A step in a journey page's bar: onboarding's own steps, or a journey's labels. */
 type JourneyStep = Pick<OnboardingStep, 'label' | 'note'> & { id?: OnboardingStepId };
 
-/** The same step bar Admin's script paints, so the server's first paint already shows every step. */
-function onboardingOrientationHtml(steps: readonly JourneyStep[], current: number, githubDone: boolean): string {
+/**
+ * The same step bar Admin's script paints, so the server's first paint
+ * already shows every step. A skipped Connect agent step reads Skipped once
+ * the journey is past it.
+ */
+function onboardingOrientationHtml(steps: readonly JourneyStep[], current: number, agentSkipped: boolean): string {
   const items = steps.map((step, index) => {
-    const done = index < current || (githubDone && step.id === 'github');
-    const active = !done && index === current;
-    return `<li class="${done ? 'complete' : active ? 'active' : ''}"${active ? ' aria-current="step"' : ''}>${onboardingStepText(step, done)}</li>`;
+    const skipped = agentSkipped && step.id === 'agent' && index < current;
+    const done = !skipped && index < current;
+    const active = !done && !skipped && index === current;
+    const className = skipped ? 'skipped' : done ? 'complete' : active ? 'active' : '';
+    return `<li class="${className}"${active ? ' aria-current="step"' : ''}>${onboardingStepText(step, done ? 'Done' : skipped ? 'Skipped' : step.note)}</li>`;
   }).join('');
   return `<ol class="onboarding-orientation" role="list" aria-label="Onboarding progress">${items}</ol>`;
 }
 
-function onboardingStepText(step: JourneyStep, done: boolean): string {
-  const note = done ? 'Done' : step.note;
+function onboardingStepText(step: JourneyStep, note: string | undefined): string {
   return `<span class="onboarding-step-label">${escapeHtml(step.label)}</span>${note ? `<span class="onboarding-step-note">${escapeHtml(note)}</span>` : ''}`;
 }
 
@@ -150,8 +155,6 @@ export interface AdminFirstRun {
 
 export interface AdminOnboardingPage {
   initial: Readonly<Record<string, unknown>> | null;
-  githubConnectPath: string | null;
-  githubReturned?: boolean;
 }
 
 export function renderAdminPage(
@@ -160,8 +163,6 @@ export function renderAdminPage(
     workspaceAdminUi?: boolean;
     installationOwner?: boolean;
     agentSlackAppsOffered?: boolean;
-    /** The host does not let Chickpea create Agents' Slack apps now, so onboarding leaves out the Slack apps step. */
-    agentSlackAppsPaused?: boolean;
     browserSetupOffered?: boolean;
     websiteLoginsOffered?: boolean;
     websiteLoginsRemoveOnly?: boolean;
@@ -189,24 +190,19 @@ export function renderAdminPage(
   const onChickpeaModels = options.billingOffered === true && options.installationOwner === true;
   const onboarding = options.onboarding && {
     initial: options.onboarding.initial,
-    githubConnectPath: options.onboarding.githubConnectPath,
-    steps: onboardingSteps({
-      selfHosted,
-      onChickpeaModels,
-      githubOffered: options.onboarding.githubConnectPath !== null,
-      slackAppsOffered: options.agentSlackAppsOffered === true && options.agentSlackAppsPaused !== true,
-    }),
+    steps: onboardingSteps({ selfHosted, onChickpeaModels }),
     scenes: onboardingScenesHtml(),
   };
-  const githubReturned = options.onboarding?.githubReturned === true && onboarding?.initial?.stage === 'connect_github';
   const onboardingProgress = onboarding && onboardingOrientationHtml(
     onboarding.steps,
     onboardingStepIndex(onboarding.steps, onboarding.initial?.stage, onChickpeaModels),
-    githubReturned,
+    onboarding.initial?.connectAgentSkipped === true,
   );
-  const onboardingScene = onboarding && onboardingSceneHtml(onboardingSceneId({
-    stage: onboarding.initial?.stage, onChickpeaModels, githubConnected: githubReturned,
-  }));
+  const companionApp = (onboarding?.initial?.companion as { app?: unknown } | undefined)?.app;
+  const onboardingScene = onboarding && onboardingSceneHtml(
+    onboardingSceneId({ stage: onboarding.initial?.stage, onChickpeaModels }),
+    typeof companionApp === 'string' ? companionApp : null,
+  );
   // No referrer policy: the browser default sends other sites only Admin's
   // origin, never a path. `same-origin` or `no-referrer` would also send
   // `Origin: null` on cross-origin form POSTs, such as the GitHub App manifest
@@ -557,7 +553,7 @@ export function renderSlackManualSetupPage(input: {
     : state === 'awaiting_app_creation'
       ? `${createPanel}${finishPanel}${credentialsPanel}`
       : `<section class="onboarding-panel" data-manual-step-panel="create"><p class="onboarding-eyebrow">Manual setup</p><h1 class="onboarding-title" tabindex="-1">Continue shared setup</h1><p class="onboarding-lede">The app is ready. Continue with the encrypted Slack installation and Owner verification.</p><div class="onboarding-actions"><a class="btn btn-primary" href="/admin/setup">Continue setup</a></div></section>`;
-  return `<!doctype html><html lang="en" data-slack-manual-setup-state="${escapeHtml(state)}" data-slack-setup-state="${escapeHtml(state)}" data-manual-initial-step="${initialStep}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Chickpea · Manual Slack setup</title>${CHICKPEA_FAVICON_HTML}<style>${SLACK_MANUAL_SETUP_CSS}</style></head><body><main class="onboarding-shell"><div class="onboarding-shell-inner"><div class="onboarding-brand-row">${AUTH_BRAND_HTML}<span class="onboarding-environment">private setup</span></div>${onboardingOrientationHtml(onboardingSteps({ selfHosted: true, onChickpeaModels: false, githubOffered: false }), 0, false)}<div class="onboarding-stage" aria-live="polite">${panels}</div></div></main><script src="/admin/setup/manual/client.js" defer></script></body></html>`;
+  return `<!doctype html><html lang="en" data-slack-manual-setup-state="${escapeHtml(state)}" data-slack-setup-state="${escapeHtml(state)}" data-manual-initial-step="${initialStep}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Chickpea · Manual Slack setup</title>${CHICKPEA_FAVICON_HTML}<style>${SLACK_MANUAL_SETUP_CSS}</style></head><body><main class="onboarding-shell"><div class="onboarding-shell-inner"><div class="onboarding-brand-row">${AUTH_BRAND_HTML}<span class="onboarding-environment">private setup</span></div>${onboardingOrientationHtml(onboardingSteps({ selfHosted: true, onChickpeaModels: false }), 0, false)}<div class="onboarding-stage" aria-live="polite">${panels}</div></div></main><script src="/admin/setup/manual/client.js" defer></script></body></html>`;
 }
 
 function manualSlackInstruction(
