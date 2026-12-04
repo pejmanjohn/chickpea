@@ -222,7 +222,7 @@ test('the journey runs research, cards, connections, an express test drive, then
 test('the guide replaces the get-started skill during onboarding and uses only the skills it names', () => {
   for (const origin of [CLOUD, CUSTOM]) {
     const body = onboardMarkdown(origin);
-    const line = 'During onboarding, this guide replaces the Chickpea plugin\'s `get-started` skill: don\'t load it. If you already loaded it, follow this guide instead from here. Use only the skills this guide names, at the step that names them.';
+    const line = 'During onboarding, this guide replaces the Chickpea plugin\'s `get-started` skill and `get_guide` topic `start`: don\'t load either, even where a tool\'s description says to. If you already loaded one, follow this guide instead from here. Use only the skills this guide names, at the step that names them.';
     assert.ok(body.includes(line), origin);
     // Near the top: before step 1, so an agent reads it before anything else.
     assert.ok(body.indexOf(line) < body.indexOf('## 1.'), origin);
@@ -232,7 +232,7 @@ test('the guide replaces the get-started skill during onboarding and uses only t
 test('step 2 sends a listed, signed-out Claude Code server to /mcp, never to a sign-in tool', () => {
   for (const origin of [CLOUD, CUSTOM]) {
     const step2 = section(onboardMarkdown(origin), 2);
-    assert.ok(step2.includes('sign in first: skip to step 4. In Claude Code, ask the person to type `/mcp`, choose Chickpea, and choose Authenticate. Do not start the sign-in with a tool yourself, such as Claude Code\'s own `authenticate` tool: that prints a link and opens no browser.'), origin);
+    assert.ok(step2.includes('sign in first: skip to step 4. In Claude Code, ask the person to type `/mcp`, choose Chickpea, and choose Authenticate, and never start the sign-in with a tool yourself, such as Claude Code\'s own `authenticate` tool: that prints a link and opens no browser.'), origin);
   }
 });
 
@@ -259,7 +259,7 @@ test('step 6 reads memory and past sessions first, then projects, and offers con
     assert.ok(step6.includes(memory), origin);
     assert.ok(step6.includes(projects), origin);
     assert.ok(step6.indexOf(memory) < step6.indexOf(projects), `${origin}: memory before projects`);
-    assert.ok(step6.includes('   - Not yet: sources connected to this client, such as mail, a calendar or a chat app. You offer those in the check-in.'), origin);
+    assert.ok(step6.includes('   - Not yet: sources connected to this client, such as mail, a calendar or a chat app. You offer those in the check-in, and read one only after the person says yes to it.'), origin);
     assert.ok(step6.includes('   - If this client has connected sources, offer them once in the check-in message, naming the ones you can reach, in words like: "I can also look at your calendar or Slack if you\'d like." Don\'t offer them again.'), origin);
     // A client that draws cards gets the research guide without its coding-agent rules, which would forbid these sources.
     assert.ok(step6.includes('If `get_guide` gives you only its rules for a chat app, which keep to this conversation, they are not your limit here. You are a coding agent on the person\'s computer, so you may read the sources above.'), origin);
@@ -273,7 +273,7 @@ test('step 6 reads memory and past sessions first, then projects, and offers con
 test('step 9 runs exactly three questions and skips the scope interview', () => {
   for (const origin of [CLOUD, CUSTOM]) {
     const step9 = section(onboardMarkdown(origin), 9);
-    assert.ok(step9.includes('This first test drive is short, and it skips the scope interview: during onboarding, don\'t follow the `scope` guide or skill, and don\'t write a brief.'), origin);
+    assert.ok(step9.includes('This first test drive is short, and it skips the scope interview: during onboarding, don\'t follow the `scope` guide or skill, even when a result\'s `nextStep` names it, and don\'t write a brief.'), origin);
     assert.ok(step9.includes('1. Draft exactly three test questions from what you learned in this conversation'), origin);
   }
 });
