@@ -122,72 +122,72 @@ for (const rejection of ['channel_not_found', 'is_archived', 'not_in_channel', '
         handle: fakeHandle({ reply: successfulReply() }),
       };
       const input = { env: {}, store, occurrenceId: fixture.run.id, attempt: fixture.attempt.attempt };
+      if (rejection === 'ratelimited') {
+        // Refused before Slack took it: the claim is released for a later heartbeat.
+        assert.equal(await executeRoutineOccurrence(input, deps), 'resumable');
+        const run = await store.getRun(fixture.run.id);
+        assert.deepEqual([run?.status, run?.deliveryStatus, run?.deliveryAttempts], ['running', 'none', 1]);
+        assert.equal(run?.flueAgentSettlement?.outcome, 'completed');
+        assert.equal((await store.getRoutine(fixture.routine.id))?.state, 'active');
+        assert.equal(posts, 1);
+        return;
+      }
       assert.equal(await executeRoutineOccurrence(input, deps), 'completed');
       const run = await store.getRun(fixture.run.id);
       const routine = await store.getRoutine(fixture.routine.id);
       assert.equal(run?.flueAgentSettlement?.outcome, 'completed');
       assert.equal(run?.status, 'failed');
       assert.equal(run?.deliveryStatus, 'failed');
-      assert.equal(run?.failureClass, rejection === 'ratelimited' ? 'slack_rate_limited' : 'channel_destination_unavailable');
-      assert.equal(routine?.state, rejection === 'ratelimited' ? 'active' : 'paused');
+      assert.equal(run?.failureClass, 'channel_destination_unavailable');
+      assert.equal(routine?.state, 'paused');
       assert.equal(await store.getRecoveryDelivery(fixture.run.id), undefined);
       assert.equal(await executeRoutineOccurrence(input, deps), 'superseded');
-      assert.equal(posts, 1);
+      assert.equal(posts, 1, 'the channel that refused the result is sent no notice');
     } finally { store.close(); }
   });
 }
 
-test('three exhausted Slack rate limits pause recurring work through the failure policy', async () => {
+test('Slack rate limits defer a saved result\'s post, which retries delivery only and never pauses the schedule', async () => {
   const store = new SqliteRoutineStore(':memory:', () => NOW);
   let posts = 0;
-  let notices = 0;
+  let reads = 0;
   const client = new WebClient('xoxb-test', {
     retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, slackApiUrl: 'https://slack.invalid/api/',
-    fetch: async (_url, init) => {
-      const text = new URLSearchParams(String(init?.body ?? '')).get('text') ?? '';
-      if (text.includes('paused scheduled work')) {
-        notices += 1;
-        return Response.json({ ok: true, channel: 'C_TEST', ts: '1785153600.000002' });
-      }
+    fetch: async () => {
       posts += 1;
-      return Response.json({ ok: false, error: 'ratelimited' },
-        { status: 429, headers: { 'retry-after': '120' } });
+      return posts < 3
+        ? Response.json({ ok: false, error: 'ratelimited' }, { status: 429, headers: { 'retry-after': '120' } })
+        : Response.json({ ok: true, channel: 'C_TEST', ts: '1785153600.000003' });
     },
   });
   try {
     const fixture = await admittedFixture(store, 'repeated_rate_limit');
     const base = dependencies();
+    const handle = fakeHandle({ reply: successfulReply() });
+    const read = handle.read.bind(handle);
     const deps = { ...base,
       resolveAccess: async (...args: Parameters<typeof base.resolveAccess>) => ({ ...await base.resolveAccess(...args), client }),
-      handle: fakeHandle({ reply: successfulReply() }),
+      handle: { ...handle, read: async (...args: Parameters<typeof read>) => { reads += 1; return read(...args); } },
     };
-    for (let index = 0; index < 3; index += 1) {
-      const run = index === 0 ? fixture.run : await store.createOccurrence({
-        runId: `rrun_repeated_rate_limit_${index}`, idempotencyKey: `rate-limit:${index}`,
-        routineId: fixture.routine.id, routineVersion: fixture.routine.version,
-        scheduledFor: NOW + index, triggerSource: 'schedule', queuedAt: NOW, deadlineAt: NOW + 60_000,
-      });
-      const attempt = index === 0 ? fixture.attempt : await store.startAdmissionAttempt({
-        occurrenceId: run.id, owner: 'heartbeat', invokeStartedAt: NOW, leaseUntil: NOW + 30_000,
-      });
-      assert.equal(await executeRoutineOccurrence({ env: {}, store, occurrenceId: run.id, attempt: attempt.attempt }, deps), 'completed');
-      const saved = await store.getRun(run.id);
-      assert.equal(saved?.flueAgentSettlement?.outcome, 'completed');
-      assert.equal(saved?.failureClass, 'slack_rate_limited');
-      const routine = await store.getRoutine(fixture.routine.id);
-      assert.equal(routine?.consecutiveFailures, index + 1);
-      assert.equal(routine?.state, index === 2 ? 'paused' : 'active');
-      if (index === 2) {
-        assert.equal(routine?.pausedReason, 'consecutive_failures');
-        assert.equal((await store.getRecoveryDelivery(run.id))?.status, 'accepted');
-      }
-    }
-    assert.equal(posts, 3);
-    assert.equal(notices, 1);
+    const input = { env: {}, store, occurrenceId: fixture.run.id, attempt: fixture.attempt.attempt };
+    assert.equal(await executeRoutineOccurrence(input, deps), 'resumable');
+    assert.equal(await executeRoutineOccurrence(input, deps), 'resumable');
+    assert.equal(await executeRoutineOccurrence(input, deps), 'completed');
+    const run = await store.getRun(fixture.run.id);
+    assert.deepEqual([run?.status, run?.deliveryStatus, run?.deliveryAttempts], ['succeeded', 'delivered', 3]);
+    const routine = await store.getRoutine(fixture.routine.id);
+    assert.deepEqual([routine?.state, routine?.consecutiveFailures], ['active', 0]);
+    assert.equal(reads, 1, 'the model ran once');
+    assert.equal(posts, 3, 'three tries of one post, and no notice');
+    assert.equal(run?.noticeDeliveryStatus, 'none');
+    const events = await store.listRecoveryEvents({ occurrenceId: run!.id });
+    assert.deepEqual(events.map(({ stage, reason, outcome }) => `${stage}:${reason}:${outcome}`), [
+      'delivery:slack_rate_limited:deferred', 'delivery:slack_rate_limited:deferred', 'delivery:completed:recovered',
+    ]);
   } finally { store.close(); }
 });
 
-test('a Slack outage while a run checks its Channel counts toward the pause; Slack refusing access disables', async () => {
+test('a Slack outage while a run checks its Channel defers it, then misses it without pausing; Slack refusing access disables', async () => {
   const store = new SqliteRoutineStore(':memory:', () => NOW);
   try {
     const fixture = await admittedFixture(store, 'channel_check_outage');
@@ -207,11 +207,16 @@ test('a Slack outage while a run checks its Channel counts toward the pause; Sla
     };
     assert.equal(await executeRoutineOccurrence(
       { env: {}, store, occurrenceId: fixture.run.id, attempt: fixture.attempt.attempt }, deps,
-    ), 'completed');
+    ), 'resumable', 'an outage proves nothing about access: the run waits for a later heartbeat');
+    assert.equal((await store.getRun(fixture.run.id))?.status, 'admitting');
+    assert.equal(await executeRoutineOccurrence(
+      { env: {}, store, occurrenceId: fixture.run.id, attempt: fixture.attempt.attempt }, { ...deps, now: () => NOW + 120_000 },
+    ), 'completed', 'past its deadline the occurrence is missed');
     assert.equal((await store.getRun(fixture.run.id))?.failureClass, 'slack_rate_limited');
     const counted = await store.getRoutine(fixture.routine.id);
-    assert.equal(counted?.state, 'active', 'one outage never disables the routine');
-    assert.equal(counted?.consecutiveFailures, 1);
+    assert.equal(counted?.state, 'active', 'an outage never pauses or disables the routine');
+    assert.equal(counted?.consecutiveFailures, 0, 'nor counts toward a pause');
+    assert.equal((await store.listUnreportedOperatorIncidents()).length, 1, 'the operator hears of the missed run');
 
     conversationError = 'missing_scope';
     const run = await store.createOccurrence({
@@ -253,13 +258,13 @@ for (const outcome of ['delivered', 'failed', 'unknown', 'leased'] as const) {
         ...(outcome === 'delivered' ? { channelId: 'C_TEST', messageTs: '1785153600.000001' }
           : { failureClass: outcome === 'failed' ? 'slack_rate_limited' : 'delivery_unknown' }),
       });
-      let recoveryNotices = 0;
+      const posts: string[] = [];
       const client = new WebClient('xoxb-test', {
         retryConfig: { retries: 0 },
-        fetch: async (_url, init) => {
-          const text = new URLSearchParams(String(init?.body ?? '')).get('text') ?? '';
-          assert.match(text, /paused scheduled work/);
-          recoveryNotices += 1;
+        fetch: async (url, init) => {
+          // An unknown post is read back first: this channel holds none.
+          if (String(url).endsWith('conversations.history')) return Response.json({ ok: true, messages: [], has_more: false });
+          posts.push(new URLSearchParams(String(init?.body ?? '')).get('text') ?? String(init?.body ?? ''));
           return Response.json({ ok: true, channel: 'C_TEST', ts: '1785153600.000002' });
         },
       });
@@ -270,9 +275,13 @@ for (const outcome of ['delivered', 'failed', 'unknown', 'leased'] as const) {
       assert.equal(result, outcome === 'leased' ? 'resumable' : 'completed');
       const run = await store.getRun(fixture.run.id);
       assert.deepEqual(run?.flueAgentSettlement, saved);
-      assert.equal(run?.status, outcome === 'leased' ? 'running' : outcome === 'delivered' ? 'succeeded' : 'failed');
+      // A post read back as absent is retried, and delivers; only a refused one fails.
+      assert.equal(run?.status, outcome === 'leased' ? 'running' : outcome === 'failed' ? 'failed' : 'succeeded');
       if (outcome === 'failed') assert.equal(run?.failureClass, 'slack_rate_limited');
-      assert.equal(recoveryNotices, outcome === 'unknown' ? 1 : 0);
+      assert.equal(posts.length, outcome === 'delivered' || outcome === 'leased' ? 0 : 1, 'one post: the retried result or one notice');
+      if (outcome === 'unknown') assert.match(posts[0]!, /Routine result/);
+      if (outcome === 'failed') assert.doesNotMatch(posts[0]!, /review|resume/i, 'a missed run asks nothing of the reader');
+      assert.equal((await store.getRoutine(fixture.routine.id))?.state, 'active');
     } finally { store.close(); }
   });
 }
@@ -408,8 +417,8 @@ function dependencies(events: string[] = []) {
       memoryEpoch: 1,
       validateMemoryLease: async () => true,
       confirmMemory: async () => undefined,
-      matchesApartFromMemory: (dispatched: string) => dispatched === `Execute ${run.id}`,
     }),
+    prepareMemoryLease: async () => async () => true,
   };
 }
 
@@ -865,6 +874,8 @@ async function scheduledRunSettlement(
     accessChanged?: boolean;
     /** Records the run's usage here. */
     usage?: UsageStore;
+    /** Heartbeats the run waits through before it settles, and the clock each one moves to. */
+    waits?: number[];
   } = {},
 ) {
   const store = new SqliteRoutineStore(':memory:', () => NOW);
@@ -944,6 +955,10 @@ async function scheduledRunSettlement(
   if (input.deadlinePassesBeforeReattach) {
     assert.equal(await executeRoutineOccurrence(occurrence, deps), 'resumable');
     clock.at = NOW + 120_000;
+  }
+  for (const at of input.waits ?? []) {
+    assert.equal(await executeRoutineOccurrence(occurrence, deps), 'resumable');
+    clock.at = at;
   }
   assert.equal(await executeRoutineOccurrence(occurrence, deps), 'completed');
   return { run: await store.getRun(fixture.run.id), events, feeRuns, creditBacks, statusesAtCreditBack, messages };
@@ -1033,7 +1048,8 @@ test('a dispatched scheduled run whose deadline passes before it reattaches is c
   assert.deepEqual(creditBacks, [{ run: { installationId: 'inst_deadline_reattach', runId: 'submission_test' }, reason: 'timeout' }]);
   assert.deepEqual(statusesAtCreditBack, ['running'], 'credited back before the run turns failed, so a crash retries it');
   assert.equal(messages.length, 1);
-  assert.ok(messages[0]!.text.includes(`${run?.publicError} ${CREDITED_BACK}`), messages[0]!.text);
+  assert.match(messages[0]!.text, /could not be delivered\. Nothing is needed from you\./);
+  assert.ok(messages[0]!.text.includes(CREDITED_BACK), messages[0]!.text);
 });
 
 test('a scheduled run that ran out of usage, before or after a tool call, is not credited back', async (t) => {
@@ -1112,13 +1128,14 @@ test('a scheduled run at a daily limit fails spend-limited with its scope\'s not
   }
 });
 
-test('a scheduled run whose channel access changed after a tool call is not credited back', async (t) => {
+test('a scheduled run whose channel access changed after a tool call withholds its result and is not credited back', async (t) => {
   const { run, creditBacks, messages } = await scheduledRunSettlement(t, 'access_changed', {
     platformFunded: true,
     accessChanged: true,
     handle: () => readingHandle(async (options) => { options?.onEvent?.(TOOL_CALL); return successfulReply(); }),
   });
-  assert.deepEqual([run?.status, run?.failureClass], ['failed', 'unknown_external_outcome']);
+  assert.deepEqual([run?.status, run?.failureClass], ['failed', 'access_denied']);
+  assert.equal(messages.some(({ text }) => text.includes('Routine result')), false, 'the result is withheld');
   assert.deepEqual(creditBacks, []);
   assert.equal(JSON.stringify(messages).includes(CREDITED_BACK), false);
 });
@@ -1447,12 +1464,12 @@ test('a run\'s "needs attention" notice is the Agent\'s own message in its threa
   const run = await postingRun(t, 'history_notice', { kind: 'channel', channelId: 'C_TEST', threadTs: SCHEDULE_THREAD }, record);
   assert.equal(await run.execute(fakeHandle({ readError: new Error('provider down') })), 'completed');
   assert.equal(run.posts.length, 1);
-  assert.match(run.posts[0]?.text ?? '', /Routine needs attention/);
+  assert.match(run.posts[0]?.text ?? '', /Execution fixture[\s\S]*didn't finish/);
   const rows = await record.listSlackPublicContext('T_TEST', 'C_TEST', SCHEDULE_THREAD);
   assert.deepEqual(rows.map(({ messageTs, role, agentId }) => ({ messageTs, role, agentId })), [
     { messageTs: '1785153610.000100', role: 'agent', agentId: 'agent_default' },
   ]);
-  assert.match(rows[0]!.text, /^⚠️ \*\*Routine needs attention\*\*\n\*\*Execution fixture\*\*\n\n/);
+  assert.match(rows[0]!.text, /^⚠️ \*\*Execution fixture\*\*\n\n/);
 });
 
 test('when the thread record cannot take a run\'s post, the post stands and one line is logged', async (t) => {
@@ -1470,14 +1487,16 @@ test('when the thread record cannot take a run\'s post, the post stands and one 
 });
 
 test('a result Slack could not take is credited back only when Slack refused it for load', async (t) => {
+  // A rate limit retries delivery until its claims run out; a lost connection
+  // waits to read the post back until its window ends; a refusal fails at once.
   const cases = [
-    ['ratelimited', 'slack_rate_limited', 'chickpea'],
-    ['channel_not_found', 'channel_destination_unavailable', undefined],
-    ['unknown', 'delivery_unknown', undefined],
+    ['ratelimited', 'slack_rate_limited', 'chickpea', [NOW + 1, NOW + 1]],
+    ['channel_not_found', 'channel_destination_unavailable', undefined, []],
+    ['unknown', 'delivery_unknown', undefined, [NOW + 10 * 60_000]],
   ] as const;
-  for (const [rejection, failureClass, reason] of cases) {
+  for (const [rejection, failureClass, reason, waits] of cases) {
     const { run, creditBacks, messages } = await scheduledRunSettlement(t, `undelivered_${failureClass}`, {
-      platformFunded: true, rejection,
+      platformFunded: true, rejection, waits: [...waits],
     });
     assert.deepEqual([run?.status, run?.failureClass], ['failed', failureClass], rejection);
     assert.deepEqual(creditBacks.map((call) => call.reason), reason ? [reason] : [], rejection);
@@ -2180,6 +2199,7 @@ test('a Slack outage during the private-use check leaves a DM routine on; leavin
   const runOnce = async (
     suffix: string,
     slack: { channelInfo: (input: { channel: string }) => Promise<unknown>; memberChannels: string[] },
+    expected: 'completed' | 'resumable' = 'completed',
   ) => {
     const dir = mkdtempSync(join(tmpdir(), `chickpea-private-use-${suffix}-`));
     const path = join(dir, 'state.db');
@@ -2273,7 +2293,7 @@ test('a Slack outage during the private-use check leaves a DM routine on; leavin
           }),
         }),
       });
-      assert.equal(outcome, 'completed');
+      assert.equal(outcome, expected);
       return { run: await store.getRun(run.id), routine: await store.getRoutine(routine.id) };
     } finally {
       configStore.close();
@@ -2282,14 +2302,14 @@ test('a Slack outage during the private-use check leaves a DM routine on; leavin
     }
   };
 
+  // Slack not answering proves nothing: the run waits for a later heartbeat.
   const outage = await runOnce('outage', {
     channelInfo: async () => { throw new Error('slack_unreachable'); },
     memberChannels: ['G_ROOM'],
-  });
+  }, 'resumable');
   assert.equal(outage.routine?.state, 'active');
-  assert.equal(outage.routine?.consecutiveFailures, 1);
-  assert.equal(outage.run?.status, 'failed');
-  assert.equal(outage.run?.publicError, 'Current direct-message access could not be verified.');
+  assert.equal(outage.routine?.consecutiveFailures, 0);
+  assert.equal(outage.run?.status, 'admitting');
 
   const left = await runOnce('left', {
     channelInfo: async ({ channel }) => ({
@@ -2430,10 +2450,12 @@ test('a preparation failure posts one notice when fresh access can still reach t
     assert.equal(failed?.status, 'failed');
     assert.equal(failed?.failureClass, 'policy_denied');
     assert.equal(failed?.publicError, recordedTerminalError);
-    assert.equal(failed?.deliveryStatus, 'delivered');
+    // The notice has its own receipt; the result's columns stay empty.
+    assert.equal(failed?.noticeDeliveryStatus, 'delivered');
+    assert.equal(failed?.deliveryStatus, 'none');
     assert.equal(wonTerminalRace, true);
     assert.equal(posts.length, 1);
-    assert.match(String(posts[0]?.text), /Routine needs attention/);
+    assert.match(String(posts[0]?.text), /didn't finish/);
     assert.match(String(posts[0]?.text), /The recorded terminal failure won the race/);
     assert.doesNotMatch(String(posts[0]?.text), /Channel access changed while the routine was running/);
     assert.doesNotMatch(String(posts[0]?.text), /Inspect current state/);

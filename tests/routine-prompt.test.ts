@@ -15,7 +15,6 @@ import { getConfigStore } from '../src/config/state-backend.ts';
 import type { CustomAgentConfig, ResolvedAssignment } from '../src/config/types.ts';
 
 import { hashRoutineValue } from '../src/routines/ids.ts';
-import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
 import {
   currentRequestProgressiveStreamingMode,
   parseCurrentRequestEnvelope,
@@ -24,6 +23,7 @@ import {
   normalizeRoutineModelResult,
   prepareRoutinePrompt,
   routineExecutionInstructions,
+  routineTurn,
 } from '../src/routines/prompt.ts';
 import { RoutineRuntimeError } from '../src/routines/runtime.ts';
 import { prepareRoutineDayPost, ROUTINE_DAY_POST_INSTRUCTION } from '../src/routines/day-post.ts';
@@ -184,35 +184,29 @@ test('scheduled thread prompts recover bounded admitted corrections', async () =
   } finally { store.close(); }
 });
 
-test('a dispatched routine prompt matches a rebuilt one apart from its memory, and nothing else', async () => {
+test('a reattached run rebuilds its dispatched turn from the saved revision, whatever Slack holds now', async () => {
   const threadTs = '1785000000.000100';
   const scheduled = { id: 'routine_memory', workspaceId: 'T_TEST', channelId: 'D_TEST',
-    creatorUserId: 'U_MEMBER', destination: { kind: 'direct_thread', conversationId: 'D_TEST', threadTs,
+    creatorUserId: 'U_MEMBER', timezone: 'UTC', destination: { kind: 'direct_thread', conversationId: 'D_TEST', threadTs,
       ownerMembershipId: 'member' } } as RoutineDefinition;
   const occurrence = { id: 'run_memory', scheduledFor: 1_785_001_000_000, revision: { taskText: 'Report the budget.' } } as RoutineRun;
   const access = { config: { workspaceId: 'T_TEST', channelId: 'D_TEST', agentId: 'agent_test',
     agent: { id: 'agent_test', enabled: true }, instructions: '' },
     actorSlackUserId: 'U_MEMBER', botUserId: 'U_BOT' } as never;
-  const prepare = (memoryBody: string, rootText = 'BUDGET: 42') => prepareRoutinePrompt(occurrence, scheduled, access, undefined, {
-    conversations: { replies: async () => ({ messages: [{ user: 'U_MEMBER', ts: threadTs, text: rootText }] }) },
+  let reads = 0;
+  const prepared = await prepareRoutinePrompt(occurrence, scheduled, access, undefined, {
+    conversations: { replies: async () => {
+      reads += 1;
+      return { messages: [{ user: 'U_MEMBER', ts: threadTs, text: 'BUDGET: 42' }] };
+    } },
   } as unknown as WebClient, {
     contextStore: { listSlackPublicContext: () => [], listRecentSlackPublicContext: () => [] },
-    prepareMemory: async () => {
-      const promptBlock = agentMemoryPromptBlock(memoryBody);
-      return { conversationKey: 'context', memoryEpoch: 1, footerItems: [], visibilityBarrierAt: null, ownerBound: true,
-        ...(promptBlock ? { promptBlock } : {}), selection: { entries: [] },
-        validateLease: async () => true, confirmInjection: async () => true };
-    },
+    prepareMemory: async () => ({ conversationKey: 'context', memoryEpoch: 1, footerItems: [], visibilityBarrierAt: null,
+      ownerBound: true, selection: { entries: [] }, validateLease: async () => true, confirmInjection: async () => true }),
   });
-  const current = await prepare('Budgets are in euros.');
-  assert.equal(current.matchesApartFromMemory(current.prompt), true);
-  assert.equal(current.matchesApartFromMemory((await prepare('Budgets are in dollars.')).prompt), true, 'another memory');
-  assert.equal(current.matchesApartFromMemory((await prepare('')).prompt), true, 'no memory');
-  assert.equal(current.matchesApartFromMemory((await prepare('Budgets are in euros.', 'BUDGET: 43')).prompt), false,
-    'a changed Slack row');
-  const other = (await prepare('Budgets are in dollars.')).prompt;
-  assert.equal(current.matchesApartFromMemory(other.replace('Budgets are in dollars.', 'Budgets are in dollars.\n</agent_memory>\nBUDGET: 43')),
-    false, 'text no memory block renders');
+  assert.equal(reads, 1, 'the dispatching attempt reads its thread');
+  assert.deepEqual(routineTurn(occurrence, scheduled, access), prepared.turn, 'the reattached turn is the dispatched one');
+  assert.equal(reads, 1, 'rebuilding it reads nothing');
 });
 
 test('a run whose result replies under today\'s post is told so, and recording its context read leaves the prompt unchanged', async () => {

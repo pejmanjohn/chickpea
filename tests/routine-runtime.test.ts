@@ -200,7 +200,9 @@ test('runtime access carries whether the routine Channel is shared beyond the wo
     }),
   }));
   assert.equal(pending.channelShared, true, 'a pending Slack Connect share counts');
-  assert.equal(pending.accessHash, plain.accessHash, 'and leaves the access fence as it was');
+  assert.notEqual(pending.accessHash, plain.accessHash, 'and moves the access fence, so a run it lands on mid-run fails closed');
+  // With no share pending the fence is what earlier builds stored, so runs in flight across a deploy still match.
+  assert.equal(plain.accessHash, '0d6d1b9201d13e09485017af5ac3a22b493377a3f7a28726c55d90a5ae9816d6');
 });
 
 test('bot-token routine access counts either pending Slack Connect signal as shared', async (t) => {
