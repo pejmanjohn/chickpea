@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
-import { hostedSignUpOnboardingSteps, onboardingSteps } from '../src/admin/onboarding-steps.ts';
+import { hostedSignUpOnboardingSteps, onboardingStepIndex, onboardingSteps } from '../src/admin/onboarding-steps.ts';
 import { configureHostedGithub, configureHostedGithubConnect } from '../src/config/hosted-github.ts';
 import { configurePlatformBilling, type PlatformBillingPort } from '../src/config/platform-billing.ts';
 import { configureAgentSlackApps } from '../src/slack/agent-apps/host.ts';
@@ -10,30 +10,35 @@ const labels = (steps: ReadonlyArray<{ label: string }>) => steps.map((step) => 
 const ids = (steps: ReadonlyArray<{ id: string }>) => steps.map((step) => step.id);
 const notes = (steps: ReadonlyArray<{ note?: string }>) => steps.map((step) => step.note ?? null);
 
-test('standalone keeps its four steps and never offers GitHub', () => {
-  for (const githubOffered of [false, true]) {
-    const steps = onboardingSteps({ selfHosted: true, onChickpeaModels: false, githubOffered });
-    assert.deepEqual(labels(steps), ['Connect Slack', 'Choose provider', 'Choose model', 'Try Chickpea']);
-    assert.deepEqual(ids(steps), ['slack', 'provider', 'model', 'try']);
+test('on Chickpea\'s models the bar is the three steps of the sign-in pages', () => {
+  const steps = onboardingSteps({ selfHosted: false, onChickpeaModels: true });
+  assert.deepEqual(labels(steps), ['Add to Slack', 'Connect agent', 'First teammate']);
+  assert.deepEqual(ids(steps), ['slack', 'agent', 'try']);
+  assert.deepEqual(notes(steps), [null, 'Optional', null]);
+});
+
+test('with a provider and a model to choose there are five; standalone connects Slack instead of adding it', () => {
+  assert.deepEqual(labels(onboardingSteps({ selfHosted: false, onChickpeaModels: false })),
+    ['Add to Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate']);
+  const standalone = onboardingSteps({ selfHosted: true, onChickpeaModels: false });
+  assert.deepEqual(labels(standalone), ['Connect Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate']);
+  assert.deepEqual(notes(standalone), [null, null, null, 'Optional', null]);
+});
+
+test('Connect agent is its own step; the companion and Try are both the first teammate', () => {
+  const three = onboardingSteps({ selfHosted: false, onChickpeaModels: true });
+  const five = onboardingSteps({ selfHosted: true, onChickpeaModels: false });
+  assert.equal(onboardingStepIndex(three, 'connect_agent', true), 1);
+  assert.equal(onboardingStepIndex(three, 'agent_setup', true), 2);
+  assert.equal(onboardingStepIndex(three, 'try', true), 2);
+  assert.equal(onboardingStepIndex(three, 'choose_model', true), 0, 'on Chickpea\'s models setting up is still Add to Slack');
+  assert.equal(onboardingStepIndex(three, 'complete', true), 3);
+  assert.equal(onboardingStepIndex(five, 'choose_model', false), 2);
+  assert.equal(onboardingStepIndex(five, 'connect_agent', false), 3);
+  assert.equal(onboardingStepIndex(five, 'agent_setup', false), 4);
+  for (const retired of ['slack_apps', 'connect_github']) {
+    assert.equal(onboardingStepIndex(three, retired, true), 0, `${retired} is no step of this bar`);
   }
-});
-
-test('hosted starts at Add to Slack, drops the provider and model on Chickpea\'s models, and offers GitHub when the host can connect it', () => {
-  assert.deepEqual(labels(onboardingSteps({ selfHosted: false, onChickpeaModels: false, githubOffered: true })),
-    ['Add to Slack', 'Choose provider', 'Choose model', 'Connect GitHub', 'Try Chickpea']);
-  assert.deepEqual(labels(onboardingSteps({ selfHosted: false, onChickpeaModels: false, githubOffered: false })),
-    ['Add to Slack', 'Choose provider', 'Choose model', 'Try Chickpea']);
-  assert.deepEqual(ids(onboardingSteps({ selfHosted: false, onChickpeaModels: true, githubOffered: true })), ['slack', 'github', 'try']);
-  assert.deepEqual(labels(onboardingSteps({ selfHosted: false, onChickpeaModels: true, githubOffered: false })), ['Add to Slack', 'Try Chickpea']);
-});
-
-test('each step\'s bar says what it is for until it is done; the provider and model say nothing more than their labels', () => {
-  assert.deepEqual(notes(onboardingSteps({ selfHosted: false, onChickpeaModels: true, githubOffered: true })),
-    ['Your workspace', 'Optional', 'Say hi']);
-  assert.deepEqual(notes(onboardingSteps({ selfHosted: false, onChickpeaModels: false, githubOffered: true })),
-    ['Your workspace', null, null, 'Optional', 'Say hi']);
-  assert.deepEqual(notes(onboardingSteps({ selfHosted: true, onChickpeaModels: false, githubOffered: false })),
-    ['Your workspace', null, null, 'Say hi']);
 });
 
 const BILLING: PlatformBillingPort = {
@@ -45,41 +50,23 @@ const BILLING: PlatformBillingPort = {
 const APP = { appId: '900100', appSlug: 'chickpea-test', privateKeyPem: '-----BEGIN PRIVATE KEY-----\nkey\n-----END PRIVATE KEY-----', botUserId: 900_200 };
 const bindings = { list: async () => [], disconnect: async () => false, reportGone() {} };
 
-function host(t: TestContext, input: { billing: boolean; app: () => unknown }) {
+function host(t: TestContext, input: { billing: boolean }) {
   configurePlatformBilling(input.billing ? BILLING : undefined);
-  configureHostedGithub({ app: input.app, bindings });
+  configureHostedGithub({ app: () => APP, bindings });
   configureHostedGithubConnect({ path: '/github/connect' });
+  configureAgentSlackApps({ requestUrls: () => ({ events: 'https://h/e', interactions: 'https://h/i' }), redirectUri: 'https://h/cb', allowUrl: () => 'https://h/allow', addUrl: () => 'https://h/add' });
   t.after(() => {
     configurePlatformBilling(undefined);
     configureHostedGithub(undefined);
     configureHostedGithubConnect(undefined);
+    configureAgentSlackApps(undefined);
   });
 }
 
-test('the host\'s Add to Slack page reads the same plan the onboarding page will show', async (t) => {
-  host(t, { billing: true, app: () => APP });
-  assert.deepEqual(labels(await hostedSignUpOnboardingSteps()), ['Add to Slack', 'Connect GitHub', 'Try Chickpea']);
+test('the host\'s sign-in pages read the same bar, with no GitHub or Slack apps step whatever the host offers', async (t) => {
+  host(t, { billing: true });
+  assert.deepEqual(labels(await hostedSignUpOnboardingSteps()), ['Add to Slack', 'Connect agent', 'First teammate']);
   configurePlatformBilling(undefined);
   assert.deepEqual(labels(await hostedSignUpOnboardingSteps()),
-    ['Add to Slack', 'Choose provider', 'Choose model', 'Connect GitHub', 'Try Chickpea']);
-});
-
-test('a GitHub App that cannot be read leaves out the GitHub step instead of failing the page', async (t) => {
-  host(t, { billing: true, app: () => { throw new Error('secrets unavailable'); } });
-  assert.deepEqual(labels(await hostedSignUpOnboardingSteps()), ['Add to Slack', 'Try Chickpea']);
-  configureHostedGithubConnect(undefined);
-  assert.deepEqual(labels(await hostedSignUpOnboardingSteps()), ['Add to Slack', 'Try Chickpea']);
-});
-
-test('hosted offers Slack apps (optional) after the model and before Connect GitHub; standalone never', async (t) => {
-  assert.deepEqual(labels(onboardingSteps({ selfHosted: false, onChickpeaModels: false, githubOffered: true, slackAppsOffered: true })),
-    ['Add to Slack', 'Choose provider', 'Choose model', 'Slack apps', 'Connect GitHub', 'Try Chickpea']);
-  assert.deepEqual(notes(onboardingSteps({ selfHosted: false, onChickpeaModels: true, githubOffered: false, slackAppsOffered: true })),
-    ['Your workspace', 'Optional', 'Say hi']);
-  assert.deepEqual(ids(onboardingSteps({ selfHosted: true, onChickpeaModels: false, githubOffered: true, slackAppsOffered: true })), ['slack', 'provider', 'model', 'try']);
-  host(t, { billing: false, app: () => APP });
-  configureAgentSlackApps({ requestUrls: () => ({ events: 'https://h/e', interactions: 'https://h/i' }), redirectUri: 'https://h/cb', allowUrl: () => 'https://h/allow', addUrl: () => 'https://h/add' });
-  t.after(() => configureAgentSlackApps(undefined));
-  assert.deepEqual(labels(await hostedSignUpOnboardingSteps()),
-    ['Add to Slack', 'Choose provider', 'Choose model', 'Slack apps', 'Connect GitHub', 'Try Chickpea'], 'the person signing up is the Owner');
+    ['Add to Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate']);
 });

@@ -3291,7 +3291,6 @@ function runAdminPageHarness(
       options.selfHosted ?? true,
       (options.initialPath ?? '/admin/channels') === '/admin/onboarding' ? {
         initial: options.onboardingUnread === true || options.workspaceAdminUi === false ? null : options.onboarding ?? null,
-        githubConnectPath: options.selfHosted === false ? options.onboarding?.githubConnectPath ?? null : null,
       } : undefined,
       options.firstRun,
     ),
@@ -23161,7 +23160,7 @@ for (const clipboard of ['missing', 'reject', 'throw'] as const) {
 }
 
 test('the Admin shell keeps one status line outside #app, and one .sr-only rule hides it and every other screen-reader line', () => {
-  for (const page of [renderAdminPage(), renderAdminPage({ onboarding: { initial: null, githubConnectPath: null } })]) {
+  for (const page of [renderAdminPage(), renderAdminPage({ onboarding: { initial: null } })]) {
     assert.match(page, /<\/div>\s*<p id="admin-status" class="sr-only" role="status" aria-live="polite"><\/p>\s*<script id="chickpea-admin-config"/);
   }
   assert.deepEqual([...adminUiStylesheet().matchAll(/^([^{}\n]*\.sr-only[^{}\n]*)\{/gm)].map(([, selector]) => selector!.trim()), ['.sr-only']);

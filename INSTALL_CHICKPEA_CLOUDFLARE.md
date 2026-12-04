@@ -537,7 +537,8 @@ declines the connection, record that in the hand-over and continue.
 | --- | --- | --- |
 | Claude Code | terminal | `claude mcp add --transport http --scope user chickpea https://<deployment>/mcp`, then the person runs `claude mcp login chickpea` in their own terminal to sign in |
 | Codex | terminal | `codex mcp add chickpea --url https://<deployment>/mcp`; only if sign-in is still needed after it finishes, run `codex mcp login chickpea` |
-| Cursor | `.cursor/mcp.json` in the project, or `~/.cursor/mcp.json` for every project | `{"mcpServers":{"chickpea":{"url":"https://<deployment>/mcp"}}}` |
+| Grok Build | Grok Build's MCP server settings | `{"mcpServers":{"chickpea":{"url":"https://<deployment>/mcp"}}}` |
+| Antigravity | terminal | `agy mcp add chickpea https://<deployment>/mcp` |
 | VS Code | terminal, or `.vscode/mcp.json` | `code --add-mcp '{"name":"chickpea","type":"http","url":"https://<deployment>/mcp"}'` |
 | Windsurf | `~/.codeium/windsurf/mcp_config.json` | `{"mcpServers":{"chickpea":{"serverUrl":"https://<deployment>/mcp"}}}` |
 | Gemini CLI | terminal | `gemini mcp add --transport http chickpea https://<deployment>/mcp` |

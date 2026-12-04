@@ -291,8 +291,6 @@ async function harness(options: {
     billingOffered: options.billingOffered,
     onboarding: start.pathname === '/admin/onboarding' ? {
       initial: role === 'member' || options.onboardingUnread === true ? null : onboarding,
-      githubConnectPath: options.selfHosted ?? !options.billingOffered ? null : onboarding.githubConnectPath as string ?? null,
-      githubReturned: !(options.selfHosted ?? !options.billingOffered) && start.searchParams.get('github') === 'connected',
     } : undefined,
   });
   const script = serverHtml.match(/<script>([\s\S]*?)<\/script>/)?.[1];

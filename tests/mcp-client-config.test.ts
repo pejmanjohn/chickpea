@@ -4,7 +4,6 @@ import { test } from 'node:test';
 import { CONNECT_CLIENTS, claudeConnectorLink, connectPrompt } from '../src/management/connect.ts';
 import {
   MCP_CLIENT_IDS,
-  cursorInstallLink,
   mcpClientConfigs,
   mcpClientsPayload,
   vscodeInstallLink,
@@ -22,11 +21,12 @@ const MCP_URL = `${ORIGIN}/mcp`;
 const SECRET_MARKERS = ['xoxb', 'Bearer ', 'Authorization:', 'sk-', 'client_secret', 'api_key', 'apiKey'];
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
-test('the client table lists nine clients in the settled display order', () => {
+test('the client table lists ten clients in the settled display order', () => {
   assert.deepEqual([...MCP_CLIENT_IDS], [
     'claude-code',
     'codex',
-    'cursor',
+    'grok-build',
+    'antigravity',
     'vscode',
     'windsurf',
     'gemini-cli',
@@ -88,16 +88,12 @@ test('the Claude install link opens the pre-filled connector dialog for this dep
   );
 });
 
-test('the Cursor install link carries a base64 config for this deployment', () => {
-  const link = new URL(cursorInstallLink(MCP_URL));
-  assert.equal(link.origin + link.pathname, 'https://cursor.com/en/install-mcp');
-  assert.equal(link.searchParams.get('name'), 'chickpea');
-  const config = link.searchParams.get('config');
-  assert.ok(config, 'config parameter is present');
-  assert.deepEqual(JSON.parse(Buffer.from(config, 'base64').toString('utf8')), { url: MCP_URL });
-
-  const cursor = mcpClientConfigs(ORIGIN).find((client) => client.id === 'cursor')!;
-  assert.deepEqual(cursor.deepLink, { href: cursorInstallLink(MCP_URL), label: 'Add to Cursor' });
+test('Grok Build and Antigravity have no one-click install, and no card links to Cursor', () => {
+  const configs = new Map(mcpClientConfigs(ORIGIN).map((client) => [client.id, client]));
+  assert.equal(configs.get('grok-build')!.deepLink, undefined);
+  assert.equal(configs.get('antigravity')!.deepLink, undefined);
+  assert.equal(configs.get('antigravity')!.text, `agy mcp add chickpea ${MCP_URL}`);
+  assert.doesNotMatch(JSON.stringify(mcpClientsPayload(ORIGIN)), /cursor/i);
 });
 
 test('the VS Code install link carries a URL-encoded http config for this deployment', () => {
@@ -133,9 +129,14 @@ test('the payload carries no credential and no internal identifier', () => {
   assert.doesNotMatch(body, /token/i);
 });
 
+// packages/cli publishes on its own schedule and still offers Cursor, which
+// the server's table now lists as Grok Build. Any other gap is drift.
+const CLI_ONLY_CLIENTS = ['cursor'];
+
 test('the published CLI prints byte-identical snippets for every client it offers', () => {
   const configs = new Map(mcpClientConfigs(ORIGIN).map((client) => [client.id, client]));
-  for (const id of CLI_MCP_CLIENTS) {
+  assert.deepEqual(CLI_MCP_CLIENTS.filter((id) => !configs.has(id)), CLI_ONLY_CLIENTS);
+  for (const id of CLI_MCP_CLIENTS.filter((candidate) => !CLI_ONLY_CLIENTS.includes(candidate))) {
     const server = configs.get(id);
     assert.ok(server, `${id} exists in the server table`);
     assert.equal(cliClientConfig(ORIGIN, id).text, server.text, id);

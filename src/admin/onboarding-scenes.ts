@@ -5,9 +5,8 @@ export type OnboardingSceneId =
   | 'add-to-slack'
   | 'setting-up'
   | 'own-model'
-  | 'slack-apps'
-  | 'github'
-  | 'github-connected'
+  | 'connect-agent'
+  | 'agent-setup'
   | 'try'
   | 'ready';
 
@@ -25,9 +24,8 @@ export const ONBOARDING_SCENES: Readonly<Record<OnboardingSceneId, OnboardingSce
   'add-to-slack': { pose: 'moving-in', tone: 'apricot', caption: 'Bags packed. Where to?' },
   'setting-up': { pose: 'setup', tone: 'apricot', caption: 'Moving in…' },
   'own-model': { pose: 'setup', tone: 'gold', caption: 'Power me up!' },
-  'slack-apps': { pose: 'chat', tone: 'lilac', caption: 'Everyone gets a name tag.' },
-  github: { pose: 'coding', tone: 'sage', caption: 'Ready to read some code.' },
-  'github-connected': { pose: 'coding-done', tone: 'sage', caption: 'Code connected!' },
+  'connect-agent': { pose: 'coding', tone: 'sage', caption: 'Let’s build together.' },
+  'agent-setup': { pose: 'coding-done', tone: 'sage', caption: 'Your coding agent is on it.' },
   try: { pose: 'chat', tone: 'lilac', caption: 'Come say hi in Slack!' },
   ready: { pose: 'celebrate', tone: 'coral', caption: 'We did it!' },
 };
@@ -56,6 +54,7 @@ export const ONBOARDING_SCENE_CSS = `.onboarding-tone-gold { --tone: #f7e2ad; --
 .onboarding-orientation li::before { background: rgba(59, 50, 32, .1); border-radius: 99px; content: ""; height: 6px; margin-bottom: 6px; }
 .onboarding-orientation li.complete::before { background: #6fa25b; }
 .onboarding-orientation li.active::before { background: #dda033; }
+.onboarding-orientation li.skipped::before { background: rgba(59, 50, 32, .22); }
 .onboarding-orientation li.active, .onboarding-orientation li.complete { color: #3b3220; }
 .onboarding-step-label, .onboarding-step-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .onboarding-step-note { color: #6b5c42; font-size: .8125rem; font-weight: 600; }
@@ -87,16 +86,15 @@ const CONFETTI_PIECES = 18;
 export function onboardingSceneId(input: {
   stage: unknown;
   onChickpeaModels: boolean;
-  githubConnected: boolean;
 }): OnboardingSceneId {
   switch (input.stage) {
     case 'choose_provider':
     case 'choose_model':
       return input.onChickpeaModels ? 'setting-up' : 'own-model';
-    case 'slack_apps':
-      return 'slack-apps';
-    case 'connect_github':
-      return input.githubConnected ? 'github-connected' : 'github';
+    case 'connect_agent':
+      return 'connect-agent';
+    case 'agent_setup':
+      return 'agent-setup';
     case 'try':
       return 'try';
     case 'complete':
@@ -106,14 +104,22 @@ export function onboardingSceneId(input: {
   }
 }
 
-export function onboardingSceneHtml(id: OnboardingSceneId): string {
+/**
+ * The scene's caption. While the companion shows, an app Chickpea names in
+ * its own words takes the place of "Your coding agent".
+ */
+export function onboardingSceneCaption(id: OnboardingSceneId, app?: string | null): string {
+  return id === 'agent-setup' && app ? `${app} is on it.` : ONBOARDING_SCENES[id].caption;
+}
+
+export function onboardingSceneHtml(id: OnboardingSceneId, app?: string | null): string {
   const scene = ONBOARDING_SCENES[id];
   const confetti = id === 'ready'
     ? `<div class="onboarding-confetti" aria-hidden="true">${'<i></i>'.repeat(CONFETTI_PIECES)}</div>`
     : '';
   return `<aside class="onboarding-scene onboarding-tone-${scene.tone}" data-scene="${id}">${confetti}` +
     `<div class="onboarding-arch"><img class="onboarding-pose" src="/onboarding/pose-${scene.pose}.webp" alt="" width="512" height="512" decoding="async" draggable="false"></div>` +
-    `<p class="onboarding-caption">${escapeHtml(scene.caption)}</p></aside>`;
+    `<p class="onboarding-caption">${escapeHtml(onboardingSceneCaption(id, app))}</p></aside>`;
 }
 
 export function onboardingScenesHtml(): Record<OnboardingSceneId, string> {

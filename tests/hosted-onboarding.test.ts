@@ -230,8 +230,7 @@ async function json<T = Record<string, unknown>>(response: Response | Promise<Re
 
 interface OnboardingPageEntry {
   initial: Record<string, unknown> | null;
-  githubConnectPath: string | null;
-  steps: Array<{ id: string; label: string }>;
+  steps: Array<{ id: string; label: string; note?: string }>;
 }
 
 async function adminPageEntry(response: Response | Promise<Response>): Promise<{ html: string; onboarding: OnboardingPageEntry | undefined }> {
@@ -372,7 +371,7 @@ test('when the journey or Slack cannot be read, Admin and onboarding open as usu
   assert.deepEqual(await warnings(async () => {
     const page = await adminPageEntry(journeyUnread('/admin/onboarding'));
     assert.deepEqual(page.onboarding?.initial, null);
-    assert.deepEqual(page.onboarding?.steps.map(({ label }) => label), ['Add to Slack', 'Choose provider', 'Choose model', 'Try Chickpea']);
+    assert.deepEqual(page.onboarding?.steps.map(({ label }) => label), ['Add to Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate']);
   }), [['[chickpea] Onboarding state unavailable']]);
 });
 
@@ -384,22 +383,24 @@ test('the onboarding page arrives with the journey and its steps, painted as onb
     const admin = signup.admin(principal);
     const page = await adminPageEntry(admin('/admin/onboarding'));
     assert.deepEqual(page.onboarding?.initial, await json(admin('/admin/api/onboarding')), `${principal.role} gets the journey the API returns`);
-    assert.equal(page.onboarding?.githubConnectPath, null);
+    assert.equal(page.onboarding && 'githubConnectPath' in page.onboarding, false);
     assert.match(page.html, /<div id="app" class="frame onboarding-frame" aria-busy="true"><main class="onboarding-shell"><aside class="onboarding-scene [^"]+" data-scene="(setting-up|own-model)">[\s\S]*?<\/aside><div class="onboarding-shell-inner"><div class="onboarding-brand-row"><div class="onboarding-brand"><span class="avatar">/);
     assert.doesNotMatch(page.html, /Loading|cloudflare · workers|local · node|aria-label="Admin navigation"|class="topbar"/);
   }
   const owner = await adminPageEntry(signup.admin(await signup.ownerPrincipal())('/admin/onboarding'));
-  assert.deepEqual(owner.onboarding?.steps, [{ id: 'slack', label: 'Add to Slack', note: 'Your workspace' }, { id: 'try', label: 'Try Chickpea', note: 'Say hi' }],
-    'an Owner where the host sells Chickpea\'s models');
+  assert.deepEqual(owner.onboarding?.steps, [
+    { id: 'slack', label: 'Add to Slack' }, { id: 'agent', label: 'Connect agent', note: 'Optional' }, { id: 'try', label: 'First teammate' },
+  ], 'an Owner where the host sells Chickpea\'s models');
   const firstPaint = owner.html.slice(0, owner.html.indexOf('<script'));
   assert.ok(firstPaint.includes('</div><ol class="onboarding-orientation" role="list" aria-label="Onboarding progress">' +
-    '<li class="active" aria-current="step"><span class="onboarding-step-label">Add to Slack</span><span class="onboarding-step-note">Your workspace</span></li>' +
-    '<li class=""><span class="onboarding-step-label">Try Chickpea</span><span class="onboarding-step-note">Say hi</span></li></ol></div></main>'),
+    '<li class="active" aria-current="step"><span class="onboarding-step-label">Add to Slack</span></li>' +
+    '<li class=""><span class="onboarding-step-label">Connect agent</span><span class="onboarding-step-note">Optional</span></li>' +
+    '<li class=""><span class="onboarding-step-label">First teammate</span></li></ol></div></main>'),
     'the step bar is in the server\'s first paint, before the script runs');
   assert.match(firstPaint, /<main class="onboarding-shell"><aside class="onboarding-scene onboarding-tone-apricot" data-scene="setting-up">[\s\S]*<p class="onboarding-caption">Moving in…<\/p><\/aside>/,
     'so is Chickpea moving in');
   const admin = await adminPageEntry(signup.admin(principalFor('admin'))('/admin/onboarding'));
-  assert.deepEqual(admin.onboarding?.steps.map(({ id }) => id), ['slack', 'provider', 'model', 'try'], 'an Admin chooses no funding');
+  assert.deepEqual(admin.onboarding?.steps.map(({ id }) => id), ['slack', 'provider', 'model', 'agent', 'try'], 'an Admin chooses no funding');
   assert.deepEqual(host.chosen, [], 'opening the page sets nothing up');
 
   const plain = await adminPageEntry(signup.admin(await signup.ownerPrincipal())('/admin?slack=updated'));
@@ -407,7 +408,7 @@ test('the onboarding page arrives with the journey and its steps, painted as onb
   assert.match(plain.html, /<div id="app" class="frame primary-admin-shell" aria-busy="true">[\s\S]*Loading Chickpea&hellip;/);
 });
 
-test('the hosted journey runs Choose provider, Choose model and Try; finishing opens Admin as usual', async (t) => {
+test('the hosted journey runs Choose provider, Choose model, then Connect agent; finishing opens Admin as usual', async (t) => {
   await withProviders(async () => {
     const signup = await signUp(t);
     await signup.claim();
@@ -432,7 +433,7 @@ test('the hosted journey runs Choose provider, Choose model and Try; finishing o
     });
     assert.equal(trying.status, 200, await trying.clone().text());
     const tryStage = await trying.json() as { stage: string; revision: string };
-    assert.equal(tryStage.stage, 'try');
+    assert.equal(tryStage.stage, 'connect_agent', 'Try started: Connect agent comes first');
     assert.equal((await signup.config.getWorkspaceModelDefault(TEAM))?.modelId, model);
     assert.equal(await signup.config.getWorkspaceModelRole(TEAM, 'image'), undefined, 'on its own key, onboarding chooses no image model');
     // With a key and Chickpea answering on that model, Admin opens as usual.
@@ -470,7 +471,7 @@ test('Try finishes as soon as Chickpea\'s answer shows in the Owner\'s DM, befor
       : undefined,
   } as unknown as SlackStateStore;
   const admin = signup.admin(await signup.ownerPrincipal(), { work, slackState });
-  assert.equal((await json(admin('/admin/api/onboarding'))).stage, 'try', 'a stream showing only its plan is not a reply yet');
+  assert.equal((await json(admin('/admin/api/onboarding'))).stage, 'connect_agent', 'a stream showing only its plan is not a reply yet');
   acknowledgedByteLength = 24;
   assert.equal((await json(admin('/admin/api/onboarding'))).stage, 'complete');
   assert.equal((await signup.journey())?.journey.state, 'complete');
@@ -628,7 +629,7 @@ function hostPorts(t: TestContext) {
 const startOnPlatform = (as: ReturnType<Awaited<ReturnType<typeof signUp>>['admin']>) =>
   as('/admin/api/onboarding/platform', { method: 'POST' });
 
-test('where the host sells Chickpea\'s models, onboarding chooses them, Opus 5.5 and the default image model once, and goes straight to Try', async (t) => {
+test('where the host sells Chickpea\'s models, onboarding chooses them, Opus 5.5 and the default image model once, and goes straight to Connect agent', async (t) => {
   const host = hostPorts(t);
   const signup = await signUp(t);
   await signup.claim();
@@ -637,7 +638,7 @@ test('where the host sells Chickpea\'s models, onboarding chooses them, Opus 5.5
   const started = await startOnPlatform(admin);
   assert.equal(started.status, 200, await started.clone().text());
   const body = await started.json() as { stage: string; providerId: string; modelId: string; revision: string };
-  assert.equal(body.stage, 'try');
+  assert.equal(body.stage, 'connect_agent');
   assert.equal(body.providerId, 'anthropic');
   assert.equal(body.modelId, 'anthropic/claude-opus-5-5');
   assert.deepEqual(host.chosen, ['platform']);
@@ -655,7 +656,7 @@ test('where the host sells Chickpea\'s models, onboarding chooses them, Opus 5.5
   const anotherOwner = signup.admin(principalFor('owner', { userId: 'user_second_owner', membershipId: 'membership_second_owner' }));
   for (const as of [admin, anotherOwner]) {
     const again = await json<{ stage: string; revision: string }>(startOnPlatform(as));
-    assert.equal(again.stage, 'try');
+    assert.equal(again.stage, 'connect_agent');
     assert.equal(again.revision, revision);
   }
   assert.deepEqual(host.chosen, ['platform'], 'the host is asked once');
@@ -677,7 +678,7 @@ for (const [kept, modelId] of [
       workspaceId: TEAM, role: 'image', ...(modelId ? { modelId } : {}),
     }, 0);
     const started = await json<{ stage: string }>(startOnPlatform(signup.admin(await signup.ownerPrincipal())));
-    assert.equal(started.stage, 'try');
+    assert.equal(started.stage, 'connect_agent');
     assert.deepEqual(await signup.config.getWorkspaceModelRole(TEAM, 'image'), chosen);
   });
 }
@@ -693,7 +694,7 @@ test('setting up on Chickpea\'s models chooses no image model that Chickpea\'s m
   const admin = signup.admin(await signup.ownerPrincipal());
   const started = await startOnPlatform(admin);
   assert.equal(started.status, 200, await started.clone().text());
-  assert.equal((await started.json() as { stage: string }).stage, 'try');
+  assert.equal((await started.json() as { stage: string }).stage, 'connect_agent');
   assert.equal((await signup.config.getWorkspaceModelDefault(TEAM))?.modelId, 'anthropic/claude-opus-5-5');
   assert.equal(await signup.config.getWorkspaceModelRole(TEAM, 'image'), undefined);
 });
@@ -712,7 +713,7 @@ test('when the host cannot record Chickpea\'s models, onboarding changes nothing
   assert.equal((await signup.journey())!.revision, before);
   assert.deepEqual(await signup.config.getWorkspaceModelDefault(TEAM), defaultBefore);
   host.down = false;
-  assert.equal((await json(startOnPlatform(admin))).stage, 'try');
+  assert.equal((await json(startOnPlatform(admin))).stage, 'connect_agent');
   assert.deepEqual(host.chosen, ['platform', 'platform']);
   assert.equal((await signup.config.getWorkspaceModelDefault(TEAM))?.modelId, 'anthropic/claude-opus-5-5');
 });
@@ -911,8 +912,8 @@ test('standalone is unchanged: its state object starts nothing at an Owner claim
   assert.equal(onboarding.stage, 'connect_slack');
   const page = await adminPageEntry(app.request(`${ORIGIN}/admin/onboarding`, { headers: testAdminHeaders(TOKEN) }));
   assert.deepEqual(page.onboarding?.initial, onboarding);
-  assert.equal(page.onboarding?.githubConnectPath, null);
-  assert.deepEqual(page.onboarding?.steps.map(({ label }) => label), ['Connect Slack', 'Choose provider', 'Choose model', 'Try Chickpea']);
+  assert.equal(page.onboarding && 'githubConnectPath' in page.onboarding, false);
+  assert.deepEqual(page.onboarding?.steps.map(({ label }) => label), ['Connect Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate']);
   assert.match(page.html, /<span class="onboarding-environment">local · node<\/span>/, 'standalone keeps its label');
 });
 

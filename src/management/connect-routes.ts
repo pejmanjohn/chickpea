@@ -6,15 +6,18 @@ import {
   CONNECT_MARKDOWN_PATH,
   CONNECT_PAGE_PATH,
   MANAGED_SIGN_IN_RETURN_PATH,
+  ONBOARD_MARKDOWN_PATH,
   connectMarkdown,
   connectOrigin,
   connectPageHtml,
+  onboardMarkdown,
 } from './connect.ts';
 import { renderManagedSignInReturnPage } from './connector-landing-page.ts';
 
 /**
- * Public, unauthenticated connect surface: `GET /connect.md` for the coding
- * agent and `GET /connect` for the person. Both render from the request's
+ * Public, unauthenticated connect surface: `GET /connect.md` and
+ * `GET /onboard.md` for the coding agent and `GET /connect` for the person.
+ * Each renders from the request's
  * public origin so the URLs inside are real for this deployment. They work
  * before Slack setup is finished; the guide itself explains that `/mcp`
  * answers 404 until then. The managed sign-in return page lives here too:
@@ -38,6 +41,14 @@ export function createConnectRoutes(): Hono {
     publicHeaders(c);
     c.header('Content-Type', 'text/markdown; charset=utf-8');
     return c.body(connectMarkdown(origin, c.env as Record<string, unknown> | undefined));
+  });
+
+  app.get(ONBOARD_MARKDOWN_PATH, (c) => {
+    const origin = resolveOrigin(c);
+    if (!origin) return c.notFound();
+    publicHeaders(c);
+    c.header('Content-Type', 'text/markdown; charset=utf-8');
+    return c.body(onboardMarkdown(origin));
   });
 
   app.get(CONNECT_PAGE_PATH, (c) => {
