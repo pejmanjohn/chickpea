@@ -540,7 +540,7 @@ export function onboardMarkdown(origin: string): string {
     '',
     '## 7. Let the person say yes',
     '',
-    'If your client draws Chickpea\'s cards, a card is how the person says yes. When one shows, say one sentence about it and wait for them to press Create, Save, or Connect on the card. Never create, save, or confirm in text while a card is showing. Without a card, ask in text and follow the result\'s `nextStep` once they say yes.',
+    'If your client draws Chickpea\'s cards, a card is how the person says yes. When one shows, say one sentence about it and wait for them to press Create, Save, or Connect on the card. Never create, save, or confirm in text while a card is showing. Without a card, ask in text and follow the result\'s `nextStep` once they say yes. If the person asks for a change, call `propose_agent` again with it and show the new version: a yes to the earlier version is not a yes to this one.',
     '',
     '## 8. Connect its tools',
     '',

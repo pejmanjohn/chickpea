@@ -92,6 +92,12 @@ test('Antigravity finds a plugin\'s server with agy plugin list and signs in fro
   }
 });
 
+test('a changed proposal is shown again before it is created', () => {
+  for (const origin of [CLOUD, CUSTOM]) {
+    assert.match(section(onboardMarkdown(origin), 7), /If the person asks for a change, call `propose_agent` again with it and show the new version: a yes to the earlier version is not a yes to this one\./, origin);
+  }
+});
+
 test('the guide\'s install commands are the ones onboarding\'s Connect agent step shows', () => {
   for (const origin of [CLOUD, CUSTOM, LOCAL]) {
     const step3 = section(onboardMarkdown(origin), 3);
