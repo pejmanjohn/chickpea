@@ -87,9 +87,10 @@ interface NewClientGate {
  * pinned on Node, no redirect followed. The plugin adds a 5-second timeout,
  * a 5 KB JSON-only body and the MCP profile's required fields. A document
  * client is public or signs its token requests with a key published on its
- * own client ID's origin, redirects as a registered one must, and redirects
- * only to its own host or loopback; a refused new one is not kept. A native
- * app signs in only on loopback.
+ * own client ID's origin, and redirects as a registered one must; a refused
+ * new one is not kept. A document may list a redirect off its own host, but
+ * no request may use one: the code goes only to loopback or the client ID's
+ * host, which the consent page names. A native app signs in only on loopback.
  *
  * Better Auth is built per request, so the discovery, which caches documents
  * and budgets fetches per origin, is kept per transport for the isolate.
@@ -142,6 +143,7 @@ export function clientMetadataDiscovery(
         unreachable.delete(clientId);
         refused.delete(clientId);
         assertNativeAppOnLoopback(ctx, created);
+        assertRedirectOnNamedHost(ctx, created);
         return created;
       }
       const consentedByAnyone = Boolean(await ctx.context.adapter.findOne({
@@ -188,6 +190,7 @@ export function clientMetadataDiscovery(
       const refusal = client && registrationRefusal(client);
       if (refusal) throw refusal;
       assertNativeAppOnLoopback(ctx, client);
+      assertRedirectOnNamedHost(ctx, client);
       return client;
     },
   };
@@ -211,6 +214,48 @@ function assertNativeAppOnLoopback(ctx: ResolveContext, client: Client | null): 
     error: 'invalid_request',
     error_description: 'a native app signs in only through an HTTP redirect_uri on a loopback host (127.0.0.1, localhost or [::1], any port), not a web page that relays the code',
   });
+}
+
+/**
+ * Where Better Auth asks for a client while handling a request for a code:
+ * authorize, and consent and continue, which resume a signed authorization
+ * request. Each puts that request's parameters in `ctx.query` first.
+ */
+const AUTHORIZATION_PATHS: ReadonlySet<string> = new Set(['/oauth2/authorize', '/oauth2/consent', '/oauth2/continue']);
+
+/**
+ * The code goes only where the consent page says: this computer, or the
+ * client ID's host, which its Domain row names. A document may list other
+ * redirects, as Cursor's lists grok.com; no request may use one. A request
+ * for a code carries its redirect_uri in `ctx.query`, and a token request in
+ * `ctx.body`. Better Auth's schema lets an authorization request leave it
+ * out, so for such a client one that does is refused. A client whose every
+ * redirect is on its own host or loopback is not checked. This refuses the
+ * request, not the client, which still signs in on loopback or its own host.
+ */
+function assertRedirectOnNamedHost(ctx: ResolveContext, client: Client | null): void {
+  if (!client) return;
+  const clientHost = new URL(client.clientId).hostname;
+  if ((client.redirectUris ?? []).every((uri) => redirectsToNamedHost(uri, clientHost))) return;
+  const sent = [ctx.query, ctx.body].flatMap((parameters: unknown) => {
+    const value = typeof parameters === 'object' && parameters !== null
+      ? (parameters as Record<string, unknown>).redirect_uri
+      : undefined;
+    return value === undefined ? [] : [value];
+  });
+  const missing = sent.length === 0 && AUTHORIZATION_PATHS.has(ctx.path);
+  if (!missing && sent.every((value) => typeof value === 'string' && redirectsToNamedHost(value, clientHost))) return;
+  throw new APIError('BAD_REQUEST', {
+    error: 'invalid_request',
+    error_description: 'redirect_uri must be on the client ID\'s host or a subdomain of it, or on a loopback host, the only places the consent page says the code may go',
+  });
+}
+
+/** A redirect a registered client may use, on a loopback host or on `clientHost` or a subdomain of it. */
+function redirectsToNamedHost(uri: string, clientHost: string): boolean {
+  if (!validRedirectUri(uri)) return false;
+  const { hostname } = new URL(uri);
+  return isLoopbackHost(hostname) || hostname === clientHost || hostname.endsWith(`.${clientHost}`);
 }
 
 /**
@@ -278,9 +323,8 @@ async function assertPendingAdmitted(gate: NewClientGate): Promise<void> {
  * keys published on its client ID's exact origin. Better Auth would also take
  * keys on a trusted origin, and Chickpea trusts its own, so a document could
  * otherwise name keys served by Chickpea. Then dynamic registration's redirect
- * rules (validatePublicMcpClientRegistration), and redirects that stay on the
- * client ID's host or loopback, so the consent page's Domain row also names
- * where the code goes.
+ * rules (validatePublicMcpClientRegistration). A listed redirect may be off
+ * the client ID's host; assertRedirectOnNamedHost keeps every request off it.
  */
 function registrationRefusal(client: Client): APIError | undefined {
   const refuse = (description: string) => new APIError('BAD_REQUEST', { error: 'invalid_client', error_description: description });
@@ -299,16 +343,8 @@ function registrationRefusal(client: Client): APIError | undefined {
     default:
       return refuse('metadata document token_endpoint_auth_method must be "none" or "private_key_jwt"');
   }
-  const redirectUris = client.redirectUris ?? [];
-  if (!redirectUris.every(validRedirectUri)) {
+  if (!(client.redirectUris ?? []).every(validRedirectUri)) {
     return refuse('metadata document redirect_uris must be HTTPS, or HTTP on a loopback host, with no wildcard, credentials or fragment');
-  }
-  const clientHost = new URL(client.clientId).hostname;
-  if (!redirectUris.every((uri) => {
-    const { hostname } = new URL(uri);
-    return isLoopbackHost(hostname) || hostname === clientHost || hostname.endsWith(`.${clientHost}`);
-  })) {
-    return refuse('metadata document redirect_uris must be on the client ID\'s host or a subdomain of it, or on a loopback host');
   }
   return undefined;
 }
