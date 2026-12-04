@@ -499,7 +499,7 @@ export function onboardMarkdown(origin: string): string {
     '',
     `- Claude Code: ${claudeCodeSignIn} Otherwise: ${claudeCodeLoad}`,
     `- Codex: ${codexLoad} A new Codex thread loads the server; the thread already running does not. Restarting the app and reopening this thread also works and keeps the conversation.`,
-    '- Antigravity: Antigravity lists Chickpea with an Authenticate step. The browser shows Slack sign-in and Chickpea\'s consent page, then a code that the person pastes back into Antigravity. If Chickpea\'s tools are still not callable, a new conversation loads them.',
+    '- Antigravity: `agy mcp list` does not show servers that come with a plugin; `agy plugin list` shows the Chickpea plugin. Ask the person to type `/mcp`, choose Chickpea, and choose Authenticate. The browser shows Slack sign-in and Chickpea\'s consent page, then a code that the person pastes back into Antigravity. If Chickpea\'s tools are still not callable, a new conversation loads them.',
     '- Grok Build: Grok Build opens the browser sign-in when it first connects. If the tools are not callable after that, a new session loads them.',
     '- Any other client: use its own sign-in for remote servers, which discovers OAuth from the server. Most clients load a new server only in a new session or thread.',
     '',

@@ -85,6 +85,13 @@ test('Claude Code signs in from /mcp when Chickpea is already listed, never from
   }
 });
 
+test('Antigravity finds a plugin\'s server with agy plugin list and signs in from /mcp', () => {
+  for (const origin of [CLOUD, CUSTOM]) {
+    const step4 = section(onboardMarkdown(origin), 4);
+    assert.match(step4, /- Antigravity: `agy mcp list` does not show servers that come with a plugin; `agy plugin list` shows the Chickpea plugin\. Ask the person to type `\/mcp`, choose Chickpea, and choose Authenticate\./, origin);
+  }
+});
+
 test('the guide\'s install commands are the ones onboarding\'s Connect agent step shows', () => {
   for (const origin of [CLOUD, CUSTOM, LOCAL]) {
     const step3 = section(onboardMarkdown(origin), 3);
@@ -192,7 +199,7 @@ test('the guide states its limits, and reloads honestly before it claims anythin
   }
   assert.ok(step4.includes('`Continue my Chickpea setup from step 5 of https://app.chickpea.co/onboard.md.`'), 'a line to paste in the new session');
   assert.match(step4, /3\. Stop\. Do not say the connection works/);
-  assert.match(step4, /Authenticate step/);
+  assert.match(step4, /choose Chickpea, and choose Authenticate/);
 });
 
 test('the journey runs research, cards, connections, an express test drive, then Slack', () => {
