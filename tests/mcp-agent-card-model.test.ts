@@ -584,6 +584,24 @@ test('the proposal shows it by example: no labels, Needs only for a service, and
   assert.equal(words(needing.shown.blocks[2]), 'Needs [Stripe] [HubSpot] · you sign in after it\'s created');
 });
 
+test('the proposal\'s example answer shows as a person reads it, with no Markdown marks, here and beside its first answer', async (t) => {
+  const { call, card: agentCard, clock } = await harness(t, 'card-example-markdown');
+  const proposal = await call('propose_agent', {
+    ...PROPOSAL,
+    services: [],
+    promisedAnswer: '**Confirmed**: Acme Co is 41 days overdue.\n**Check next**: _Birch Ltd_, due `Friday`.',
+  });
+  await agentCard.result(proposal);
+  const plain = 'Confirmed: Acme Co is 41 days overdue.\nCheck next: Birch Ltd, due Friday.';
+  assert.deepEqual(agentCard.shown.blocks[0], { kind: 'exchange', ask: PROPOSAL.sampleAsk, answer: plain, agent: 'Invoice Chaser' });
+  await agentCard.press('create');
+  assert.equal((agentCard.state.view as { promised?: { answer: string } }).promised?.answer, plain, 'the promise beside its first answer is plain too');
+
+  const marksOnly = card(call, clock);
+  await marksOnly.result({ ...proposal, structuredContent: { ...proposal.structuredContent, proposal: { ...proposal.structuredContent.proposal, sampleExchange: { ask: 'A question?', answer: '** **' } } } });
+  assert.deepEqual(marksOnly.shown.blocks.map(words)[0], PROPOSAL.job, 'an answer of only marks shows the job');
+});
+
 test('the proposal says "handle is taken" only when another Agent has the handle', async (t) => {
   const { f, call, card: agentCard } = await harness(t, 'card-handle-taken');
   await createFixtureAgent(f, 'agent_billing', {

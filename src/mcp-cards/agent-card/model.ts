@@ -40,6 +40,7 @@ import {
 } from '../card-model.ts';
 import {
   checkingView,
+  plainText,
   presentFirstAnswer,
   stillAnswering,
   stillAnsweringOf,
@@ -855,11 +856,13 @@ function promiseOf(offer: Offer | undefined): Promised | undefined {
 
 /**
  * The proposal's question and promised answer, when it has both. A result is
- * untrusted, so one without them shows the job instead.
+ * untrusted, so one without them shows the job instead. The answer is
+ * written like the Agent's Slack replies, so it shows as a person reads it.
  */
 function exampleOf({ sampleExchange }: Proposal['proposal']): Promised | undefined {
   const { ask, answer }: Partial<Record<'ask' | 'answer', unknown>> = isRecord(sampleExchange) ? sampleExchange : {};
-  return typeof ask === 'string' && ask.trim() && typeof answer === 'string' && answer.trim() ? { ask, answer } : undefined;
+  const shown = typeof answer === 'string' ? plainText(answer).trim() : '';
+  return typeof ask === 'string' && ask.trim() && shown ? { ask, answer: shown } : undefined;
 }
 
 /** Admin can make this change, and the card has the Agent's page there to open. */
