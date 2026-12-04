@@ -89,7 +89,7 @@ test('Claude Code signs in from /mcp when Chickpea is already listed, never from
     assert.match(step4, /Do not start the sign-in with a tool yourself/, origin);
   }
   // A plugin loads into the running session; a server added with `claude mcp add` still needs a new one.
-  assert.match(section(onboardMarkdown(CLOUD), 4), /Otherwise: A plugin installed from the terminal loads into this session when the person types `\/reload-plugins`\. Ask them to type it, then type `\/mcp`, choose Chickpea, and choose Authenticate\. If their Claude Code has no `\/reload-plugins`, they exit and run `claude --continue`/);
+  assert.match(section(onboardMarkdown(CLOUD), 4), /Otherwise: A plugin installed from the terminal loads into this session when the person types `\/reload-plugins`\. Ask them to type it, then type `\/mcp`, choose Chickpea, and choose Authenticate\. If their Claude Code has no `\/reload-plugins`, or Chickpea's tools are still not callable after they sign in, a new session loads the plugin: they exit and run `claude --continue`/);
   assert.match(section(onboardMarkdown(CUSTOM), 4), /Otherwise: A server added from the terminal loads in a new Claude Code session/);
   assert.doesNotMatch(section(onboardMarkdown(CUSTOM), 4), /reload-plugins/);
 });

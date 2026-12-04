@@ -445,10 +445,10 @@ function onboardResumePaste(origin: string): string {
  * The guide `onboardPrompt` points at: the whole first-teammate journey, run
  * from the coding agent. Same voice as `/connect.md`. Two variants by
  * `pluginFor(origin)`: where a plugin build serves this origin the agent
- * installs it; on any other deployment it adds this origin's server directly, and skips both
- * when a client already reaches this origin, plugin or not. The onboarding
- * check-in and the express test drive limits live only here, so the playbook
- * and the plugin stay unchanged.
+ * installs it; on any other deployment it adds this origin's server directly,
+ * and skips both when a client already reaches this origin, plugin or not.
+ * The onboarding check-in and the express test drive limits live only here,
+ * so the playbook and the plugin stay unchanged.
  */
 export function onboardMarkdown(origin: string): string {
   const url = connectMcpUrl(origin);
@@ -490,7 +490,7 @@ export function onboardMarkdown(origin: string): string {
 
   const claudeCodeSignIn = 'If `/mcp` already lists Chickpea, because the plugin or server was there when this session started, ask the person to type `/mcp`, choose Chickpea, and choose Authenticate. Its tools work in this session right after. Do not start the sign-in with a tool yourself: that prints a link and opens no browser.';
   const claudeCodeLoad = viaPlugin
-    ? 'A plugin installed from the terminal loads into this session when the person types `/reload-plugins`. Ask them to type it, then type `/mcp`, choose Chickpea, and choose Authenticate. If their Claude Code has no `/reload-plugins`, they exit and run `claude --continue` in the same directory instead, which resumes this conversation with Chickpea loaded, then sign in from `/mcp` the same way.'
+    ? 'A plugin installed from the terminal loads into this session when the person types `/reload-plugins`. Ask them to type it, then type `/mcp`, choose Chickpea, and choose Authenticate. If their Claude Code has no `/reload-plugins`, or Chickpea\'s tools are still not callable after they sign in, a new session loads the plugin: they exit and run `claude --continue` in the same directory, which resumes this conversation with Chickpea loaded, then sign in from `/mcp` the same way if it still asks.'
     : `A server added from the terminal loads in a new Claude Code session. Ask the person to run \`claude mcp login ${MCP_SERVER_NAME}\` in a terminal, then exit and run \`claude --continue\` in the same directory, which resumes this conversation with Chickpea loaded.`;
   const codexLoad = viaPlugin
     ? `\`codex mcp login ${MCP_SERVER_NAME}\` at the end of the install opens the browser sign-in. Wait for it to print "Successfully logged in".`
