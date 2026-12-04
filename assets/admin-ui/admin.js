@@ -284,13 +284,12 @@
     onboarding: ONBOARDING_PAGE.initial,
     onboardingError: "",
     onboardingBusy: false,
-    onboardingSlackAppsOn: false,
     onboardingPlatformErrorCode: "",
     onboardingModelsError: false,
     onboardingProviderSelected: "",
     onboardingProviderKey: "",
     onboardingModelSelected: "",
-    onboardingGithubAccounts: null,
+    onboardingAgentClient: "",
     // Set from a just-completed connect (POST result carries team + botName);
     // drives the dismissable success toast in the connected funnel.
     slackToast: null,
@@ -1340,7 +1339,7 @@
       window.scrollTo(0, 0);
     }
     syncOnboardingActivity();
-    loadOnboardingGithubAccounts();
+    syncOnboardingTitle();
     leaveHostedSlackStep();
     startOnboardingOnChickpeaModels();
   }
@@ -1973,7 +1972,7 @@
   }
 
   function settingsRailHtml() {
-    var codingAgents = { id: "agents-clients", name: "MCP", meta: "Claude Code, Codex, Cursor" };
+    var codingAgents = { id: "agents-clients", name: "MCP", meta: "Claude Code, Codex, Antigravity" };
     var connectedApps = { id: "connected-apps", name: "Connected apps", meta: "Apps signed in as you" };
     // Members reach Settings only for their own coding-agent connection and apps.
     var sections = WORKSPACE_ADMIN_UI ? [
@@ -4466,9 +4465,58 @@
       '<div class="onboarding-actions onboarding-model-actions"><button type="button" class="btn btn-primary" data-action="onboarding-model-continue"' + (!state.onboardingModelSelected || state.onboardingBusy ? ' disabled' : '') + '>' + (state.onboardingBusy ? 'Selecting&hellip;' : 'Select Model') + '</button></div></section>';
   }
 
+  // The person's coding agent, in Chickpea's own words. The server names a
+  // known app; anything else reads as "your coding agent".
+  function onboardingAppName(capitalized) {
+    var app = state.onboarding && state.onboarding.companion && state.onboarding.companion.app;
+    if (app) return app;
+    return capitalized ? "Your coding agent" : "your coding agent";
+  }
+
+  function onboardingAppPill() {
+    var app = state.onboarding && state.onboarding.companion && state.onboarding.companion.app;
+    return "In " + (app || "your agent");
+  }
+
+  function onboardingTeammateLabel(teammate) {
+    return teammate.name + (teammate.handle ? " (@" + teammate.handle + ")" : "");
+  }
+
+  function onboardingTeammateMention(teammate) {
+    return teammate.handle ? "@" + teammate.handle : teammate.name;
+  }
+
+  // Slack links come from the server; only an https link is ever drawn.
+  function onboardingSlackUrl(teammate) {
+    var url = teammate && typeof teammate.slackUrl === "string" ? teammate.slackUrl : "";
+    return /^https:\/\//.test(url) ? url : "";
+  }
+
+  function onboardingAvatarHtml(teammate, className, size) {
+    var url = teammate && typeof teammate.avatarUrl === "string" ? teammate.avatarUrl : "";
+    if (!/^(https:\/\/|\/)/.test(url) || /^\/\//.test(url)) return "";
+    return '<img class="' + className + '" src="' + esc(url) + '" alt="" width="' + size + '" height="' + size + '">';
+  }
+
+  function onboardingConnectedServices(companion) {
+    return ((companion && companion.connections) || []).filter(function (connection) {
+      return connection.state === "connected";
+    }).map(function (connection) { return connection.service; });
+  }
+
+  function onboardingAnsweredText(answered) {
+    return answered + (answered === 1 ? " practice question" : " practice questions");
+  }
+
+  function onboardingListText(items) {
+    return items.length > 1 ? items.slice(0, -1).join(", ") + " and " + items[items.length - 1] : items[0] || "";
+  }
+
   function onboardingTryHtml(complete) {
     var workspace = state.onboarding && state.onboarding.workspace;
     var slackAppId = state.onboarding && state.onboarding.slackAppId;
+    var companion = state.onboarding && state.onboarding.companion;
+    if (complete && companion && companion.teammate) return onboardingReadyHtml(companion);
     if (!workspace || !slackAppId) return '<div class="empty"><p class="field-error">The Chickpea conversation is unavailable. Reconnect Slack and try again.</p></div>';
     var deepLink = slackAppDmHref(slackAppId, workspace.id);
     var slackLogo = '<span class="onboarding-slack-logo slack-logo-image" aria-hidden="true"></span>';
@@ -4479,27 +4527,221 @@
         '<div class="onboarding-actions onboarding-completion-actions"><button type="button" class="btn btn-primary" data-action="onboarding-open-dashboard">Open dashboard</button>' +
         '<a class="btn btn-soft" href="' + esc(deepLink) + '" target="_blank" rel="noopener noreferrer">' + slackLogo + 'Back to Slack</a></div></section>';
     }
+    var busy = state.onboardingBusy;
     return '<section class="onboarding-panel"><p class="onboarding-eyebrow">' + onboardingStepEyebrow() + '</p><h1 class="onboarding-title">Say hi to Chickpea in Slack</h1>' +
       '<p class="onboarding-lede">Chickpea is waiting for you in its direct messages.</p>' +
       '<div class="onboarding-paths">' +
       '<div class="onboarding-path onboarding-path-primary"><h2>Going to Slack now</h2><p>Opens your DM with Chickpea. Its hello is already there.</p>' +
       '<a class="btn btn-primary" href="' + esc(deepLink) + '" target="_blank" rel="noopener noreferrer">' + slackLogo + 'Open Slack</a></div>' +
       '<div class="onboarding-path"><h2>Already chatting?</h2><p>Chickpea is working. Pick up in the dashboard whenever you like.</p>' +
-      '<button type="button" class="btn btn-soft" data-action="onboarding-proceed-dashboard"' + (state.onboardingBusy ? ' disabled' : '') + '>' + (state.onboardingBusy ? 'Opening dashboard&hellip;' : 'Go to dashboard <span aria-hidden="true">&rarr;</span>') + '</button></div>' +
+      '<button type="button" class="btn btn-soft" data-action="onboarding-proceed-dashboard"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Opening dashboard&hellip;' : 'Go to dashboard <span aria-hidden="true">&rarr;</span>') + '</button></div>' +
       '</div>' +
       '<p class="onboarding-status" role="status">This page moves on when Chickpea replies</p>' +
-      (state.onboardingError ? '<div class="onboarding-actions"><span class="field-error" role="alert">' + esc(state.onboardingError) + '</span><button type="button" class="btn btn-soft" data-action="retry-onboarding">Check again</button></div>' : '') +
+      onboardingCheckErrorHtml() +
+      (state.onboarding.connectAgentSkipped ? '<button type="button" class="back-link" data-action="onboarding-connect-agent-back"' + (busy ? ' disabled' : '') + '>&larr; Connect a coding agent instead</button>' : '') +
       '</section>';
   }
 
-  // Hosted onboarding offers Connect GitHub (optional) between the model and
-  // Try Chickpea while the host can start its connect flow; standalone never.
-  function onboardingGithubConnectPath() {
-    return sameOriginPath(ONBOARDING_PAGE.githubConnectPath);
+  // A failed check stops the page's polling, so the error comes with the way
+  // to start it again.
+  function onboardingCheckErrorHtml() {
+    if (!state.onboardingError) return '';
+    return '<div class="onboarding-actions"><span class="field-error" role="alert">' + esc(state.onboardingError) + '</span><button type="button" class="btn btn-soft" data-action="retry-onboarding">Check again</button></div>';
+  }
+
+  // Ready, once the first teammate replied: only facts Chickpea holds.
+  function onboardingReadyHtml(companion) {
+    var teammate = companion.teammate;
+    var services = onboardingConnectedServices(companion);
+    var answered = companion.practice && companion.practice.state === "done" && typeof companion.practice.answered === "number" && companion.practice.answered > 0
+      ? companion.practice.answered : 0;
+    var facts = [];
+    if (services.length) facts.push("is connected to " + onboardingListText(services));
+    if (answered) facts.push("answered " + onboardingAnsweredText(answered));
+    var lede = onboardingTeammateLabel(teammate) + " " + (facts.length ? facts.join(" and ") : "is live in Slack") + ". " +
+      "Ask " + onboardingAppName(false) + " anytime to share it with a channel or add a schedule.";
+    var chips = services.slice();
+    if (answered) chips.push(onboardingAnsweredText(answered) + " answered");
+    if (companion.app) chips.push(companion.app + " linked");
+    var slackUrl = onboardingSlackUrl(teammate);
+    var slackLogo = '<span class="onboarding-slack-logo slack-logo-image" aria-hidden="true"></span>';
+    return '<section class="onboarding-panel"><span class="onboarding-success-badge">' + esc(teammate.name) + ' is live in Slack</span>' +
+      '<p class="onboarding-eyebrow">All set</p><h1 class="onboarding-title">' + esc(teammate.name) + ' is ready!</h1>' +
+      '<p class="onboarding-lede">' + esc(lede) + '</p>' +
+      '<div class="agent-card">' + onboardingAvatarHtml(teammate, "agent-card-avatar", 96) +
+      '<div><div class="agent-card-name"><strong>' + esc(teammate.name) + '</strong>' + (teammate.handle ? '<span>@' + esc(teammate.handle) + '</span>' : '') + '</div>' +
+      (chips.length ? '<div class="chips">' + chips.map(function (chip) { return '<span class="chip">' + esc(chip) + '</span>'; }).join("") + '</div>' : '') +
+      '</div></div>' +
+      '<div class="onboarding-actions onboarding-completion-actions"><button type="button" class="btn btn-primary" data-action="onboarding-open-dashboard">Open dashboard</button>' +
+      (slackUrl ? '<a class="btn btn-soft" href="' + esc(slackUrl) + '" target="_blank" rel="noopener noreferrer">' + slackLogo + 'Message ' + esc(onboardingTeammateMention(teammate)) + '</a>' : '') +
+      '</div></section>';
+  }
+
+  function onboardingAgentClients() {
+    var connectAgent = state.onboarding && state.onboarding.connectAgent;
+    return (connectAgent && Array.isArray(connectAgent.clients)) ? connectAgent.clients : [];
+  }
+
+  function selectedOnboardingAgentClient() {
+    var clients = onboardingAgentClients();
+    for (var index = 0; index < clients.length; index += 1) {
+      if (clients[index].id === state.onboardingAgentClient) return clients[index];
+    }
+    return clients[0] || null;
+  }
+
+  function onboardingCopyButtonHtml(copy, small) {
+    return '<button type="button" class="btn btn-soft' + (small ? ' btn-sm' : '') + '" data-action="onboarding-copy" data-copy="' + esc(copy) + '">Copy</button>';
+  }
+
+  // Mockup screen 3: one prompt, one Copy, the selected agent's alternate
+  // folded away, and a quiet way past the step.
+  function onboardingConnectAgentHtml() {
+    var connectAgent = state.onboarding.connectAgent || { prompt: "", clients: [] };
+    var selected = selectedOnboardingAgentClient();
+    var busy = state.onboardingBusy;
+    var tabs = onboardingAgentClients().map(function (client) {
+      var on = !!selected && client.id === selected.id;
+      return '<button type="button" class="mcp-client-tab' + (on ? ' on' : '') + '" role="tab" aria-selected="' + String(on) + '" data-action="onboarding-agent-tab" data-client="' + esc(client.id) + '">' + esc(client.title) + '</button>';
+    }).join("");
+    var commands = selected && Array.isArray(selected.commands) ? selected.commands : [];
+    var alternate = commands.length
+      ? '<details class="alt"><summary>' + esc(selected.alternateLabel) + '</summary>' + commands.map(function (command, index) {
+        return '<div class="command-box"><code>' + esc(command) + '</code>' + onboardingCopyButtonHtml("command-" + index, true) + '</div>';
+      }).join("") + '</details>'
+      : '';
+    return '<section class="onboarding-panel"><p class="onboarding-eyebrow">' + onboardingStepEyebrow() + ' &middot; Optional</p>' +
+      '<h1 class="onboarding-title">Connect your coding agent</h1>' +
+      '<p class="onboarding-lede">Paste this into your coding agent. It connects Chickpea and walks you through creating your first teammate.</p>' +
+      (tabs ? '<div class="mcp-client-tabs" role="tablist" aria-label="Coding agent">' + tabs + '</div>' : '') +
+      '<div class="command-box"><code>' + esc(connectAgent.prompt) + '</code>' + onboardingCopyButtonHtml("prompt", false) + '</div>' +
+      alternate +
+      onboardingCheckErrorHtml() +
+      '<div class="agent-foot"><p class="onboarding-status" role="status">Waiting for your coding agent</p>' +
+      '<button type="button" class="btn btn-ghost" data-action="onboarding-connect-agent-skip"' + (busy ? ' disabled' : '') + '>Skip for now</button></div></section>';
+  }
+
+  function onboardingCopyText(copy) {
+    var connectAgent = state.onboarding && state.onboarding.connectAgent;
+    if (!connectAgent) return "";
+    if (copy === "prompt") return connectAgent.prompt || "";
+    var match = /^command-(\d+)$/.exec(String(copy || ""));
+    var selected = selectedOnboardingAgentClient();
+    return match && selected && selected.commands ? selected.commands[Number(match[1])] || "" : "";
+  }
+
+  // The button says what happened in place, so an open alternate stays open.
+  function copyOnboardingText(button) {
+    var text = onboardingCopyText(button.getAttribute("data-copy"));
+    if (!text) return;
+    var show = function (label, copied) {
+      button.textContent = label;
+      button.classList[copied ? "add" : "remove"]("copied");
+      setTimeout(function () {
+        button.textContent = "Copy";
+        button.classList.remove("copied");
+      }, 2000);
+    };
+    var failed = function () { show("Copy failed", false); };
+    if (!navigator.clipboard || !navigator.clipboard.writeText) { failed(); return; }
+    try {
+      Promise.resolve(navigator.clipboard.writeText(text)).then(function () { show("Copied", true); }).catch(failed);
+    } catch (_) { failed(); }
+  }
+
+  function onboardingCheckRowHtml(row) {
+    var mark = row.mark === "done"
+      ? '<span class="check-done" aria-hidden="true">&#10003;</span>'
+      : row.mark === "active"
+        ? '<span class="check-active" aria-hidden="true"></span>'
+        : '<span class="check-pending" aria-hidden="true">' + row.number + '</span>';
+    var where = row.action || (row.where ? '<span class="where where-' + row.where + '">' + esc(row.whereLabel) + '</span>' : '');
+    return '<div class="onboarding-check-row' + (row.tone ? ' ' + row.tone : '') + '" role="listitem">' + mark +
+      '<div class="onboarding-check-copy"><strong>' + esc(row.title) + '</strong>' + (row.sub ? '<span>' + row.sub + '</span>' : '') + (row.inline || '') + '</div>' + where + '</div>';
+  }
+
+  function onboardingConnectFormHtml(connection, label) {
+    return '<form class="onboarding-connect-form" method="post" action="/admin/onboarding/connect" target="_blank">' +
+      '<input type="hidden" name="connection" value="' + esc(connection.ref) + '">' +
+      '<button type="submit" class="btn btn-primary btn-sm">' + esc(label) + '</button></form>';
+  }
+
+  // Mockup screen 4. Each row says where its step happens: in the coding
+  // agent, here, or in Slack. The page only reads; the coding agent leads.
+  function onboardingCompanionHtml() {
+    var companion = state.onboarding.companion || { app: null, drafted: false, teammate: null, connections: [], practice: { state: "unavailable" }, replied: false };
+    var app = onboardingAppName(false);
+    var App = onboardingAppName(true);
+    var teammate = companion.teammate;
+    var connections = Array.isArray(companion.connections) ? companion.connections : [];
+    var practice = companion.practice || { state: "unavailable" };
+    var rows = [];
+    var agentWhere = { where: "agent", whereLabel: onboardingAppPill() };
+    var done = { mark: "done", where: "done", whereLabel: "Done" };
+    rows.push(Object.assign({ title: "Connect " + app }, done));
+    if (teammate) {
+      rows.push(Object.assign({ title: "Draft & create teammate", sub: onboardingAvatarHtml(teammate, "mini-av", 32) + esc(onboardingTeammateLabel(teammate)) }, done));
+    } else {
+      rows.push(Object.assign({
+        title: "Draft & create teammate", mark: "active", tone: "is-active",
+        sub: esc(companion.drafted ? "A proposal is ready. Say yes in " + app + " to create it" : App + " is finding a job worth handing off")
+      }, agentWhere));
+    }
+    var waitingConnections = 0;
+    if (!connections.length && !teammate) {
+      rows.push({ title: "Connect tools", sub: esc("You’ll sign in here if " + app + " asks"), where: "here", whereLabel: "Here" });
+    }
+    connections.forEach(function (connection) {
+      if (connection.state === "connected") {
+        rows.push(Object.assign({ title: connection.service + " connected" }, done));
+        return;
+      }
+      waitingConnections += 1;
+      var again = connection.state === "needs_attention";
+      rows.push({
+        title: (again ? "Reconnect " : "Connect ") + connection.service, mark: "active", tone: "is-ask",
+        sub: esc((again ? "Sign in again so " : "Sign in here so ") + (teammate ? teammate.name : "your teammate") + " can use " + connection.service),
+        action: onboardingConnectFormHtml(connection, (again ? "Reconnect " : "Connect ") + connection.service)
+      });
+    });
+    if (practice.state !== "unavailable") {
+      if (practice.state === "done") {
+        var answered = typeof practice.answered === "number" && practice.answered > 0 ? practice.answered : 0;
+        rows.push(Object.assign({ title: "Test drive answers", sub: esc(answered ? onboardingAnsweredText(answered) + " answered" : "Practice questions answered") }, done));
+      } else if (practice.state === "running") {
+        rows.push(Object.assign({ title: "Test drive answers", sub: "Running practice questions", mark: "active", tone: "is-active" }, agentWhere));
+      } else {
+        rows.push(Object.assign({ title: "Test drive answers", sub: "Practice questions first" }, agentWhere));
+      }
+    }
+    var ready = !!teammate && waitingConnections === 0 && (practice.state === "unavailable" || practice.state === "done");
+    var slackUrl = onboardingSlackUrl(teammate);
+    var slackLogo = '<span class="onboarding-slack-logo slack-logo-image" aria-hidden="true"></span>';
+    if (ready && slackUrl) {
+      rows.push({
+        title: "Try it in Slack", mark: "active", tone: "is-active", where: "slack", whereLabel: "In Slack",
+        inline: '<a class="btn btn-soft btn-sm" href="' + esc(slackUrl) + '" target="_blank" rel="noopener noreferrer">' + slackLogo + 'Open ' + esc(onboardingTeammateMention(teammate)) + ' in Slack</a>'
+      });
+    } else {
+      rows.push({ title: "Try it in Slack", sub: esc(ready ? "Say hi to " + teammate.name + " in Slack" : "Say hi to your new teammate"), mark: ready ? "active" : "", tone: ready ? "is-active" : "", where: "slack", whereLabel: "In Slack" });
+    }
+    var number = 0;
+    var list = rows.map(function (row) {
+      number += 1;
+      row.number = number;
+      return onboardingCheckRowHtml(row);
+    }).join("");
+    return '<section class="onboarding-panel"><span class="onboarding-success-badge">' + esc(App) + ' connected</span>' +
+      '<h1 class="onboarding-title">Keep going in ' + esc(app) + '</h1>' +
+      '<p class="onboarding-lede">' + esc("Finish building your first teammate in " + app + ". Come back here only when a tool needs a sign-in.") + '</p>' +
+      '<div class="onboarding-check-list" role="list">' + list + '</div>' +
+      onboardingCheckErrorHtml() +
+      '<div class="agent-foot"><p class="onboarding-status" role="status">Syncing in the background</p>' +
+      '<button type="button" class="btn btn-ghost" data-action="onboarding-open-dashboard">Go to dashboard <span aria-hidden="true">&rarr;</span></button></div></section>';
   }
 
   var ONBOARDING_STAGE_STEPS = {
-    connect_slack: "slack", choose_provider: "provider", choose_model: "model", slack_apps: "slack_apps", connect_github: "github", try: "try"
+    connect_slack: "slack", choose_provider: "provider", choose_model: "model", connect_agent: "agent", agent_setup: "try", try: "try"
   };
   var CHICKPEA_MODELS_STAGE_STEPS = Object.assign({}, ONBOARDING_STAGE_STEPS, { choose_provider: "slack", choose_model: "slack" });
 
@@ -4514,146 +4756,6 @@
 
   function onboardingStepEyebrow() {
     return "Step " + (onboardingStepIndex() + 1) + " of " + ONBOARDING_PAGE.steps.length;
-  }
-
-  function onboardingGithubConnected() {
-    return !!state.onboarding && state.onboarding.stage === "connect_github" &&
-      (state.githubConnected || (state.onboardingGithubAccounts || []).length > 0);
-  }
-
-  function onboardingGithubHtml() {
-    var busy = state.onboardingBusy;
-    var error = state.onboardingError ? '<p class="field-error" role="alert">' + esc(state.onboardingError) + '</p>' : '';
-    if (onboardingGithubConnected()) {
-      return '<section class="onboarding-panel"><span class="onboarding-success-badge">' + esc(onboardingGithubAccountsText()) + '</span>' +
-        '<p class="onboarding-eyebrow">' + onboardingStepEyebrow() + '</p><h1 class="onboarding-title">GitHub is connected</h1>' +
-        '<p class="onboarding-lede">Agents can now work in the repositories you chose. You can change them anytime in Settings.</p>' + error +
-        '<div class="onboarding-actions"><button type="button" class="btn btn-primary" data-action="onboarding-github-next"' + (busy ? ' disabled' : '') + '>Next: try Chickpea</button></div></section>';
-    }
-    return '<section class="onboarding-panel"><p class="onboarding-eyebrow">' + onboardingStepEyebrow() + ' &middot; Optional</p>' +
-      '<h1 class="onboarding-title">Let Agents work on your code</h1>' +
-      '<p class="onboarding-lede">' + esc(GITHUB_INSTALL_COPY + " You can skip this and connect GitHub later in Settings.") + '</p>' + error +
-      '<div class="onboarding-actions">' + githubConnectFormHtml(onboardingGithubConnectPath(), "/admin/onboarding", "Connect GitHub", "btn-github", busy, githubMarkHtml()) +
-      '<button type="button" class="btn btn-ghost" data-action="onboarding-github-skip"' + (busy ? ' disabled' : '') + '>Skip for now</button></div></section>';
-  }
-
-  // Hosted onboarding offers Slack apps (optional) between the model and
-  // Connect GitHub. The server sends this stage only to the Owner where the
-  // host offers each Agent its own Slack app. Set it up opens Agents in
-  // Slack's token page inside this step.
-  function onboardingSlackAppsStep() {
-    return !!state.onboarding && state.onboarding.stage === "slack_apps";
-  }
-
-  // A small drawing of Slack: Support as its own app, or the same answer from the Chickpea app.
-  function onboardingSlackAppsMiniHtml(own) {
-    var workspace = (state.onboarding.workspace && state.onboarding.workspace.name) || "Slack";
-    var support = function (size) {
-      return '<img class="slack-apps-mini-av slack-apps-mini-av-' + size + '" src="/chickpea-avatars/agent-defaults/01-sage.png" alt="" width="26" height="26">';
-    };
-    var badge = '<span class="slack-apps-mini-badge">APP</span>';
-    var item = function (on, lead, label) {
-      return '<div class="slack-apps-mini-item' + (on ? ' on' : '') + '">' + lead + '<span>' + label + '</span></div>';
-    };
-    var hash = '<span class="slack-apps-mini-hash">#</span>';
-    return '<div class="slack-apps-mini" aria-hidden="true"><div class="slack-apps-mini-side">' +
-      '<div class="slack-apps-mini-ws">' + esc(workspace) + '</div><div class="slack-apps-mini-sec">Channels</div>' +
-      item(!own, hash, "help") + item(false, hash, "sales") +
-      '<div class="slack-apps-mini-sec">Apps</div>' + item(false, '<span class="slack-apps-mini-pea">' + peaMarkHtml() + '</span>', "Chickpea") +
-      (own ? item(true, support("small"), "Support") : '') + '</div>' +
-      '<div class="slack-apps-mini-pane"><div class="slack-apps-mini-head">' + (own ? support("small") + 'Support' + badge : hash + 'help') + '</div>' +
-      '<div class="slack-apps-mini-msg">' + support("large") + '<div><div class="slack-apps-mini-name">Support' + badge + '<span class="slack-apps-mini-time">9:14 AM</span></div>' +
-      '<div class="slack-apps-mini-text">Refunds take 5 to 7 business days. I opened a ticket for you.</div></div></div></div></div>';
-  }
-
-  function onboardingSlackAppsHtml() {
-    if (state.slackApps && state.slackApps.token.open) return '<section class="onboarding-panel">' + slackAppsTokenPageHtml() + '</section>';
-    var busy = state.onboardingBusy;
-    if (state.onboardingSlackAppsOn) {
-      return '<section class="onboarding-panel"><p class="onboarding-eyebrow">' + onboardingStepEyebrow() + ' &middot; Optional</p>' +
-        '<h1 class="onboarding-title">Make each Agent its own Slack app</h1>' +
-        '<p class="onboarding-success-badge" role="status">Done. Each new Agent gets its own Slack app.</p>' +
-        '<p class="hint">Chickpea couldn&rsquo;t open the next step. <button type="button" class="link-btn" data-action="onboarding-slack-apps-continue"' + (busy ? ' disabled' : '') + '>Try again</button></p></section>';
-    }
-    var error = state.onboardingError || (state.slackApps && state.slackApps.turnOnFailed) || "";
-    return '<section class="onboarding-panel"><p class="onboarding-eyebrow">' + onboardingStepEyebrow() + ' &middot; Optional</p>' +
-      '<h1 class="onboarding-title">Make each Agent its own Slack app</h1>' +
-      '<p class="onboarding-lede">Each Agent shows up in Slack like a teammate. It has its own name and picture, people can message it directly, and you add it to channels the way you add a person. Setup takes about a minute.</p>' +
-      '<div class="slack-apps-compare"><figure>' + onboardingSlackAppsMiniHtml(true) + '<figcaption>Its own Slack app</figcaption></figure>' +
-      '<figure>' + onboardingSlackAppsMiniHtml(false) + '<figcaption>Through the Chickpea app</figcaption></figure></div>' +
-      (state.onboarding.slackFreePlan === true ? '<p class="slack-apps-plan-note">Your workspace is on Slack&rsquo;s free plan, where this is the only way to give an Agent an @handle people can mention. Slack&rsquo;s free plan also limits how many apps a workspace can have.</p>' : '') +
-      (error ? '<p class="field-error" role="alert">' + esc(error) + '</p>' : '') +
-      '<div class="onboarding-actions"><button type="button" class="btn btn-primary" data-action="onboarding-slack-apps-set-up"' + (busy ? ' disabled' : '') + '>' +
-      (state.slackApps && state.slackApps.turnOnFailed ? 'Turn it on' : 'Set it up') + '</button>' +
-      '<button type="button" class="btn btn-ghost" data-action="onboarding-slack-apps-skip"' + (busy ? ' disabled' : '') + '>Skip for now</button></div>' +
-      '<p class="hint slack-apps-after">If you skip, your Agents answer through the Chickpea app. You can turn this on later under Destinations &rsaquo; Slack.</p></section>';
-  }
-
-  // With a token already stored, Set it up turns the setting on at once, as
-  // Destinations does; otherwise it opens the token page, whose accepted
-  // token turns the setting on.
-  function setUpOnboardingSlackApps() {
-    if (state.onboardingBusy || !onboardingSlackAppsStep()) return;
-    state.onboardingBusy = true;
-    state.onboardingError = "";
-    render();
-    var apps = slackAppsState();
-    api(SLACK_APPS_API).then(function (body) {
-      apps.data = body;
-      if (!body.token || !body.token.stored) {
-        state.onboardingBusy = false;
-        openSlackAppsToken(true);
-        return;
-      }
-      return postJson(SLACK_APPS_API + "/mode", "PUT", { mode: "own_app" }).then(function () {
-        state.onboardingBusy = false;
-        apps.turnOnFailed = false;
-        settleOnboardingSlackApps(true);
-      });
-    }).catch(function (error) {
-      state.onboardingBusy = false;
-      state.onboardingError = slackAppsUpdating(error) ? SLACK_APPS_UPDATING : "Chickpea couldn't start this. Try again.";
-      render();
-    });
-  }
-
-  // Skip for now, or the setting turned on: the journey moves on. Skipping
-  // changes nothing else. With the setting on, a failed write is tried once
-  // more, then the step shows as done, since it is, with a quiet retry.
-  function settleOnboardingSlackApps(settingOn) {
-    if (state.onboardingBusy || !onboardingSlackAppsStep()) return;
-    state.onboardingBusy = true;
-    state.onboardingError = "";
-    render();
-    var write = function () {
-      return postJson("/admin/api/onboarding/slack-apps", "POST", { expectedRevision: state.onboarding.revision });
-    };
-    (settingOn ? write().catch(write) : write()).then(function (body) {
-      state.onboarding = body;
-      state.onboardingBusy = false;
-      state.onboardingSlackAppsOn = false;
-      render();
-    }).catch(function (error) {
-      state.onboardingBusy = false;
-      if (settingOn) state.onboardingSlackAppsOn = true;
-      else state.onboardingError = onboardingMutationErrorText(error, "Could not load setup.");
-      render();
-    });
-  }
-
-  function githubMarkHtml() {
-    var logo = (CONNECTOR_LOGOS || {}).github;
-    return logo ? '<svg class="github-connect-mark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + logo.svg + '</svg>' : "";
-  }
-
-  function onboardingGithubAccountsText() {
-    var accounts = state.onboardingGithubAccounts || [];
-    if (!accounts.length) return "GitHub connected";
-    var names = accounts.map(function (account) { return account.accountLogin; });
-    var named = names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : names[0];
-    var counted = accounts.every(function (account) { return typeof account.repoCount === "number"; });
-    var count = accounts.reduce(function (total, account) { return total + (account.repoCount || 0); }, 0);
-    return "Connected to " + named + (counted ? " \u00b7 " + count + (count === 1 ? " repository" : " repositories") : "");
   }
 
   function onboardingMainHtml() {
@@ -4673,8 +4775,8 @@
     }
     if (state.onboarding.stage === "choose_provider") return onboardingProviderHtml();
     if (state.onboarding.stage === "choose_model") return onboardingModelHtml();
-    if (onboardingSlackAppsStep()) return onboardingSlackAppsHtml();
-    if (state.onboarding.stage === "connect_github" && onboardingGithubConnectPath()) return onboardingGithubHtml();
+    if (state.onboarding.stage === "connect_agent") return onboardingConnectAgentHtml();
+    if (state.onboarding.stage === "agent_setup") return onboardingCompanionHtml();
     if (state.onboarding.stage === "try") return onboardingTryHtml(false);
     return onboardingTryHtml(true);
   }
@@ -4682,12 +4784,14 @@
   function onboardingOrientationHtml() {
     var current = onboardingStepIndex();
     var steps = ONBOARDING_PAGE.steps;
-    var githubConnected = onboardingGithubConnected();
+    var stage = state.onboarding && state.onboarding.stage;
+    var skipped = !!state.onboarding && state.onboarding.connectAgentSkipped === true && (stage === "try" || stage === "complete");
     return '<ol class="onboarding-orientation" role="list" aria-label="Onboarding progress">' + steps.map(function (step, index) {
-      var done = index < current || (githubConnected && step.id === "github");
-      var active = !done && index === current;
-      var note = done ? "Done" : step.note;
-      return '<li class="' + (done ? "complete" : active ? "active" : "") + '"' + (active ? ' aria-current="step"' : '') + '><span class="onboarding-step-label">' + esc(step.label) + '</span>' +
+      var skippedStep = skipped && step.id === "agent";
+      var done = !skippedStep && index < current;
+      var active = !skippedStep && !done && index === current;
+      var note = skippedStep ? "Skipped" : done ? "Done" : step.note;
+      return '<li class="' + (skippedStep ? "skipped" : done ? "complete" : active ? "active" : "") + '"' + (active ? ' aria-current="step"' : '') + '><span class="onboarding-step-label">' + esc(step.label) + '</span>' +
         (note ? '<span class="onboarding-step-note">' + esc(note) + '</span>' : '') + '</li>';
     }).join("") + '</ol>';
   }
@@ -4696,16 +4800,56 @@
   function onboardingSceneId() {
     var stage = state.onboarding && state.onboarding.stage;
     if (stage === "choose_provider" || stage === "choose_model") return onboardingOnChickpeaModels() ? "setting-up" : "own-model";
-    if (stage === "slack_apps") return "slack-apps";
-    if (stage === "connect_github") return onboardingGithubConnected() ? "github-connected" : "github";
+    if (stage === "connect_agent") return "connect-agent";
+    if (stage === "agent_setup") return "agent-setup";
     if (stage === "try") return "try";
     if (stage === "complete") return "ready";
     return "add-to-slack";
   }
 
+  // The coding agent's scene names a known app: "Claude Code is on it."
+  function onboardingSceneHtml() {
+    var id = onboardingSceneId();
+    var html = (ONBOARDING_PAGE.scenes || {})[id] || "";
+    var app = state.onboarding && state.onboarding.companion && state.onboarding.companion.app;
+    if (id !== "agent-setup" || !app) return html;
+    return html.replace(/(<p class="onboarding-caption">)[^<]*(<\/p>)/, function (_, open, close) {
+      return open + esc(app + " is on it.") + close;
+    });
+  }
+
+  // The tab names what needs the person: a sign-in waiting here, or the
+  // teammate that is ready. Anywhere else it keeps the page's own title.
+  var ADMIN_DOCUMENT_TITLE = typeof document !== "undefined" && typeof document.title === "string" ? document.title : "";
+  var onboardingDocumentTitle = "";
+
+  function onboardingTitleFor() {
+    if (state.view !== "onboarding" || !state.onboarding) return "";
+    var companion = state.onboarding.companion;
+    if (state.onboarding.stage === "agent_setup" && companion && Array.isArray(companion.connections)) {
+      var waiting = companion.connections.find(function (connection) { return connection.state !== "connected"; });
+      if (waiting) return "Connect " + waiting.service + " · Chickpea";
+    }
+    if (state.onboarding.stage === "complete" && companion && companion.teammate) return companion.teammate.name + " is ready! · Chickpea";
+    return "";
+  }
+
+  function syncOnboardingTitle() {
+    if (typeof document === "undefined") return;
+    var title = onboardingTitleFor();
+    if (title) {
+      if (document.title !== title) document.title = title;
+      onboardingDocumentTitle = title;
+      return;
+    }
+    if (onboardingDocumentTitle) {
+      document.title = ADMIN_DOCUMENT_TITLE;
+      onboardingDocumentTitle = "";
+    }
+  }
+
   function onboardingShellHtml() {
-    var scenes = ONBOARDING_PAGE.scenes || {};
-    return '<main class="onboarding-shell">' + (scenes[onboardingSceneId()] || '') + '<div class="onboarding-shell-inner"><div class="onboarding-brand-row">' +
+    return '<main class="onboarding-shell">' + onboardingSceneHtml() + '<div class="onboarding-shell-inner"><div class="onboarding-brand-row">' +
       '<div class="onboarding-brand">' + peaMarkHtml() + wordmarkHtml() + '</div>' +
       (CONFIG.targetChip ? '<span class="onboarding-environment">' + esc(CONFIG.targetChip) + '</span>' : '') + '</div>' +
       onboardingOrientationHtml() + '<div class="onboarding-stage" aria-live="polite">' + onboardingMainHtml() + '</div></div></main>';
@@ -5611,20 +5755,17 @@
   // `why` is the one sentence a press that needed a token lands with.
   function openSlackAppsToken(turnOn, why) {
     var apps = slackAppsState();
-    var onboarding = state.view === "onboarding";
-    if (!onboarding) {
-      state.view = "channels";
-      state.channelScreen = "overview";
-      state.destinationTab = "connection";
-      state.profileScreen = "list";
-    }
+    state.view = "channels";
+    state.channelScreen = "overview";
+    state.destinationTab = "connection";
+    state.profileScreen = "list";
     // Only an Owner turning the setting on for the first time is told it happens once.
     var firstTime = !!turnOn && !(apps.data && apps.data.setting && apps.data.setting.changedAt);
     apps.token = { open: true, phase: "empty", error: "", turnOn: !!turnOn, firstTime: firstTime, why: why || "", connectedMode: "" };
     apps.turnOnFailed = false;
     render();
     focusSlackAppsTokenField();
-    if (!onboarding) revalidateCurrentVisibleResources({ navigation: true });
+    revalidateCurrentVisibleResources({ navigation: true });
   }
 
   // The page's one job is a paste: the field holds focus whenever the page
@@ -5646,14 +5787,7 @@
 
   function closeSlackAppsToken() {
     var apps = slackAppsState();
-    var connected = apps.token.phase === "success";
     apps.token = { open: false, phase: "empty", error: "", turnOn: false, why: "", connectedMode: "" };
-    // Opened from onboarding's Slack apps step: back to the step, or past it once a token was accepted.
-    if (state.view === "onboarding") {
-      if (connected) settleOnboardingSlackApps(true);
-      else render();
-      return;
-    }
     openDestination("connection");
   }
 
@@ -14111,7 +14245,7 @@
   function codingAgentsSettingsHtml() {
     var current = state.mcpClients;
     var head = '<div class="section-head"><div><h1 class="page-title">Coding agents</h1>' +
-      '<p class="hint">Connect Claude Code, Codex, Cursor, or any MCP client to manage this workspace’s Agents as you.</p></div></div>';
+      '<p class="hint">Connect Claude Code, Codex, Grok Build, Antigravity, or any MCP client to manage this workspace’s Agents as you.</p></div></div>';
     if (current.loading) return '<div class="coding-agents-page">' + head + '<p class="hint">Loading&hellip;</p></div>';
     if (current.error || !current.data) {
       return '<div class="coding-agents-page">' + head +
@@ -17601,9 +17735,22 @@
   var onboardingUnreadRequest = null;
   var onboardingPollRequest = false;
 
+  // While a coding agent connects or sets up the first teammate, every check
+  // reads the person's sign-ins from the auth database: start at 2 s, not 1 s.
+  var ONBOARDING_AGENT_POLL_BACKOFF = [
+    { beforeMs: 2 * 60 * 1000, everyMs: 2000 },
+    { beforeMs: 10 * 60 * 1000, everyMs: 5000 },
+    { beforeMs: Infinity, everyMs: 15000 }
+  ];
+  var ONBOARDING_POLLED_STAGES = { connect_agent: ONBOARDING_AGENT_POLL_BACKOFF, agent_setup: ONBOARDING_AGENT_POLL_BACKOFF, try: ONBOARDING_POLL_BACKOFF };
+  var onboardingPollStage = "";
+
   function onboardingResponseSignature(value) {
     if (!value) return "";
-    return [value.revision, value.stage, value.providerId, value.modelId, value.tryStartedAt, value.completedAt, value.agentId, value.slackAppId, value.redirectTo].join("|");
+    return [
+      value.revision, value.stage, value.providerId, value.modelId, value.tryStartedAt, value.completedAt, value.agentId, value.slackAppId, value.redirectTo,
+      value.connectAgentSkipped, JSON.stringify(value.connectAgent || null), JSON.stringify(value.companion || null)
+    ].join("|");
   }
 
   function loadOnboardingIfUnread() {
@@ -17640,19 +17787,25 @@
   }
 
   function syncOnboardingActivity() {
-    var shouldPoll = state.view === "onboarding" && state.onboarding &&
-      state.onboarding.stage === "try" && !state.onboardingError &&
-      (typeof document === "undefined" || document.visibilityState !== "hidden");
-    if (!shouldPoll) {
+    var stage = state.onboarding && state.onboarding.stage;
+    var backoff = state.view === "onboarding" && state.onboarding && !state.onboardingError &&
+      (typeof document === "undefined" || document.visibilityState !== "hidden") &&
+      Object.prototype.hasOwnProperty.call(ONBOARDING_POLLED_STAGES, stage) ? ONBOARDING_POLLED_STAGES[stage] : null;
+    if (!backoff) {
       if (onboardingPollTimer && typeof clearTimeout === "function") clearTimeout(onboardingPollTimer);
       onboardingPollTimer = null;
       onboardingPollStartedAt = 0;
+      onboardingPollStage = "";
       return;
     }
+    // Each stage starts at its fastest pace: a newly connected agent is when
+    // the next row is most likely to change.
+    if (onboardingPollStage !== stage) onboardingPollStartedAt = 0;
+    onboardingPollStage = stage;
     if (onboardingPollTimer || onboardingPollRequest || typeof setTimeout !== "function") return;
     if (!onboardingPollStartedAt) onboardingPollStartedAt = Date.now();
     var polling = Date.now() - onboardingPollStartedAt;
-    var delay = ONBOARDING_POLL_BACKOFF.find(function (step) { return polling < step.beforeMs; }).everyMs;
+    var delay = backoff.find(function (step) { return polling < step.beforeMs; }).everyMs;
     onboardingPollTimer = setTimeout(function () {
       onboardingPollTimer = null;
       onboardingPollRequest = true;
@@ -17760,20 +17913,33 @@
     });
   }
 
-  function settleOnboardingGithub() {
-    if (state.onboardingBusy || !state.onboarding || state.onboarding.stage !== "connect_github") return;
+  // Skip for now, or the way back. A journey changed in another window is
+  // read again and the press tried once more.
+  function settleOnboardingConnectAgent(skipped) {
+    if (state.onboardingBusy || !state.onboarding) return;
     state.onboardingBusy = true;
     state.onboardingError = "";
     render();
-    postJson("/admin/api/onboarding/github", "POST", {
-      expectedRevision: state.onboarding.revision
+    var post = function () {
+      return postJson("/admin/api/onboarding/connect-agent", "POST", {
+        expectedRevision: state.onboarding.revision,
+        skipped: skipped
+      });
+    };
+    post().catch(function (error) {
+      if (!error || error.message !== "onboarding_changed") throw error;
+      return loadOnboarding(false).then(function (body) {
+        if (!body) throw error;
+        if (body.stage === "complete" || body.connectAgentSkipped === skipped) return body;
+        return post();
+      });
     }).then(function (body) {
       state.onboarding = body;
       state.onboardingBusy = false;
       render();
     }).catch(function (error) {
       state.onboardingBusy = false;
-      state.onboardingError = onboardingMutationErrorText(error, "Could not load setup.");
+      state.onboardingError = onboardingMutationErrorText(error, skipped ? "Could not skip this step." : "Could not go back to this step.");
       render();
     });
   }
@@ -17797,19 +17963,6 @@
       state.onboardingPlatformErrorCode = error && error.payload && typeof error.payload.error === "string" ? error.payload.error : "";
       render();
     });
-  }
-
-  var onboardingGithubAccountsRequested = false;
-  function loadOnboardingGithubAccounts() {
-    if (onboardingGithubAccountsRequested || state.view !== "onboarding" || !state.onboarding ||
-        state.onboarding.stage !== "connect_github" || !onboardingGithubConnectPath()) return;
-    onboardingGithubAccountsRequested = true;
-    api("/admin/api/github/status").then(function (body) {
-      state.onboardingGithubAccounts = ((body && body.installations) || []).filter(function (installation) {
-        return installation.status === "active";
-      });
-      render();
-    }).catch(function () {});
   }
 
   function copyChannelPrompt() {
@@ -18418,7 +18571,7 @@
     if (action === "open-audit") { openAuditLogs("", "", ""); }
     // Brand-as-home: the reliable exit to the canonical Agent.
     if (action === "go-home") { openHome(); }
-    if (action === "retry-onboarding") { state.onboardingError = ""; loadOnboarding(true); }
+    if (action === "retry-onboarding") { state.onboardingError = ""; render(); loadOnboarding(true); }
     if (action === "onboarding-models-retry") { state.onboardingModelsError = false; render(); refreshData(); }
     if (action === "onboarding-provider-select" && !state.onboardingBusy) {
       state.onboardingProviderSelected = target.getAttribute("data-provider") || "cloudflare";
@@ -18436,10 +18589,13 @@
       render();
     }
     if (action === "onboarding-model-continue") { selectOnboardingModel(); }
-    if (action === "onboarding-slack-apps-set-up") { setUpOnboardingSlackApps(); }
-    if (action === "onboarding-slack-apps-skip") { settleOnboardingSlackApps(); }
-    if (action === "onboarding-slack-apps-continue") { settleOnboardingSlackApps(true); }
-    if (action === "onboarding-github-skip" || action === "onboarding-github-next") { settleOnboardingGithub(); }
+    if (action === "onboarding-agent-tab") {
+      state.onboardingAgentClient = target.getAttribute("data-client") || "";
+      render();
+    }
+    if (action === "onboarding-copy") { copyOnboardingText(target); }
+    if (action === "onboarding-connect-agent-skip") { settleOnboardingConnectAgent(true); }
+    if (action === "onboarding-connect-agent-back") { settleOnboardingConnectAgent(false); }
     if (action === "onboarding-proceed-dashboard") { proceedFromOnboardingTry(); }
     if (action === "onboarding-open-dashboard") { enterProfiles(null); }
     if (action === "open-coding-agents") { openSettings("agents-clients"); }
@@ -20335,7 +20491,7 @@
   if (typeof window !== "undefined" && window.addEventListener) {
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState !== "hidden" && state.view === "onboarding" &&
-          state.onboarding && state.onboarding.stage === "try") {
+          state.onboarding && Object.prototype.hasOwnProperty.call(ONBOARDING_POLLED_STAGES, state.onboarding.stage)) {
         loadOnboarding(true).finally(syncOnboardingActivity);
         return;
       }

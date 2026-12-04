@@ -659,9 +659,6 @@ button, input, textarea, select { font: inherit; }
 .onboarding-lede { color: var(--text-2); font-size: 1.1875rem; line-height: 1.55; margin: 14px 0 0; max-width: 34em; text-wrap: pretty; }
 .onboarding-actions { align-items: center; display: flex; flex-wrap: wrap; gap: 14px; margin-top: 30px; }
 .onboarding-actions .btn { border-radius: 16px; font-size: 1.0625rem; min-height: 56px; padding: 12px 24px; }
-.btn-github { background: #24292f; box-shadow: 0 3px 0 #0d1117; color: #fff; }
-.btn-github:hover:not(:disabled) { background: #32383f; }
-.btn-github:active:not(:disabled) { box-shadow: 0 .5px 0 #0d1117; transform: translateY(2px); }
 .onboarding-progress { background: var(--well); border: 1px solid var(--line); border-radius: 999px; height: 10px; margin-top: 28px; max-width: 420px; overflow: hidden; }
 .onboarding-progress i { animation: onboarding-progress 1.6s ease-in-out infinite; background: linear-gradient(90deg, #e58d4e, var(--ember)); border-radius: 999px; display: block; height: 100%; width: 40%; }
 @keyframes onboarding-progress {
@@ -678,9 +675,9 @@ button, input, textarea, select { font: inherit; }
   .onboarding-confetti { display: none; }
   .onboarding-progress i { animation: none; width: 62%; }
   .onboarding-status::before { animation: none; }
+  .check-active::after { animation: none; }
 }
 .onboarding-slack-logo { display: inline-block; flex: 0 0 auto; height: 23px; margin-right: 7px; width: 23px; }
-.github-connect-mark { flex: 0 0 auto; height: 20px; margin-right: 9px; width: 20px; }
 .onboarding-instructions { display: grid; gap: 32px; margin-top: 32px; }
 .onboarding-instruction { display: grid; gap: 13px; }
 .onboarding-instruction-title { align-items: center; color: var(--text); display: grid; font-size: 1.125rem; font-weight: 700; gap: 12px; grid-template-columns: 36px minmax(0, 1fr); line-height: 1.35; margin: 0; }
@@ -696,12 +693,6 @@ button, input, textarea, select { font: inherit; }
 .onboarding-shot-events { aspect-ratio: 1.25; position: relative; }
 .onboarding-shot-events img { height: auto; left: 0; position: absolute; top: -7%; width: 100%; }
 .onboarding-shot-wide { margin-left: 53px; width: min(920px, calc(100% - 53px)); }
-.onboarding-check-list { display: grid; gap: 10px; margin-top: 26px; }
-.onboarding-check-row { align-items: center; background: white; border: 1px solid var(--line); border-radius: 14px; display: grid; gap: 13px; grid-template-columns: 34px minmax(0, 1fr); padding: 13px 14px; }
-.onboarding-check-copy strong { display: block; font-size: .875rem; }
-.onboarding-check-copy span { color: var(--text-2); display: block; font-size: .8125rem; line-height: 1.4; margin-top: 2px; }
-.onboarding-check-icon { background: var(--ok-solid); border-radius: 50%; color: white; display: grid; font-size: .75rem; height: 20px; place-items: center; width: 20px; }
-.onboarding-check-pending { background: #faedca; border-radius: 50%; color: var(--ember-deep); display: grid; font-family: var(--mono); font-size: .75rem; font-weight: 700; height: 30px; place-items: center; width: 30px; }
 .onboarding-recovery-note { background: #faedca; border-radius: 14px; color: var(--text-2); font-size: .9375rem; line-height: 1.5; margin-top: 24px; padding: 16px 18px; }
 .onboarding-recovery-note strong { color: var(--text); display: block; margin-bottom: 3px; }
 .onboarding-guide-actions { align-items: center; border-top: 1px solid var(--line); display: flex; gap: 16px; justify-content: space-between; margin-top: 36px; padding-top: 22px; }
@@ -744,7 +735,7 @@ button, input, textarea, select { font: inherit; }
 .onboarding-provider-config .input { background: var(--bg); min-height: 54px; }
 .onboarding-provider-secret-note { color: var(--text-3); font-size: .8125rem; margin: 0; }
 .onboarding-provider-ready { align-items: center; color: #36592a; display: flex; font-size: .875rem; font-weight: 700; gap: 9px; margin: 0; }
-.onboarding-provider-ready::before { background: var(--ok-solid); border-radius: 50%; color: white; content: "✓"; display: grid; flex: 0 0 auto; font-size: .6875rem; height: 20px; place-items: center; width: 20px; }
+.onboarding-provider-ready::before { background: var(--ok-solid); border-radius: 50%; color: white; content: "\2713"; display: grid; flex: 0 0 auto; font-size: .6875rem; height: 20px; place-items: center; width: 20px; }
 .onboarding-model-provider { align-items: center; background: var(--bg); border: 1px solid var(--line-strong); border-radius: 15px; display: flex; gap: 12px; justify-content: space-between; margin-top: 26px; padding: 20px 22px; }
 .onboarding-model-provider-identity { align-items: center; display: flex; font-weight: 700; gap: 10px; }
 .onboarding-model-provider .onboarding-provider-logo { height: 48px; width: 48px; }
@@ -779,35 +770,59 @@ button, input, textarea, select { font: inherit; }
 .onboarding-model-note .link-btn { font-size: inherit; font-weight: 700; }
 .onboarding-model-actions .btn-primary { min-width: 260px; }
 .onboarding-success-badge { align-items: center; background: var(--ok-tint); border-radius: 999px; color: #36592a; display: inline-flex; font-size: .9375rem; font-weight: 700; gap: 9px; margin-bottom: 18px; padding: 7px 14px 7px 8px; }
-.onboarding-success-badge::before { background: var(--ok-solid); border-radius: 50%; color: white; content: "✓"; display: grid; font-size: .75rem; height: 22px; place-items: center; width: 22px; }
-/* Slack apps (optional): a small drawing of Slack beside the step's buttons. */
-.slack-apps-compare { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 28px 0 0; }
-.slack-apps-compare figure { margin: 0; min-width: 0; }
-.slack-apps-compare figcaption { color: var(--text); font-size: .875rem; font-weight: 700; margin-top: 9px; text-align: center; }
-.slack-apps-plan-note { background: rgba(221, 160, 51, .16); border-radius: 14px; color: var(--text-2); font-size: .9375rem; line-height: 1.5; margin: 24px 0 0; max-width: 36em; padding: 12px 16px; }
-.slack-apps-plan-note + .onboarding-actions { margin-top: 20px; }
-.slack-apps-after { font-size: .875rem; line-height: 1.5; margin: 16px 0 0; max-width: 34em; }
-.slack-apps-mini { border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--card-shadow); display: grid; font-family: Lato, -apple-system, "Helvetica Neue", Helvetica, sans-serif; grid-template-columns: 38% 62%; height: 172px; overflow: hidden; }
-.slack-apps-mini-side { background: #4a154b; color: rgba(249, 237, 255, .78); font-size: 11px; min-width: 0; padding: 8px 6px; }
-.slack-apps-mini-ws { color: #fff; font-size: 12px; font-weight: 800; margin: 0 4px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.slack-apps-mini-sec { font-size: 10px; font-weight: 700; margin: 6px 4px 2px; opacity: .8; }
-.slack-apps-mini-item { align-items: center; border-radius: 5px; display: flex; gap: 5px; height: 19px; overflow: hidden; padding: 0 5px; white-space: nowrap; }
-.slack-apps-mini-item.on { background: rgba(249, 237, 255, .92); color: #39063a; font-weight: 700; }
-.slack-apps-mini-hash { display: inline-block; flex: none; opacity: .8; text-align: center; width: 12px; }
-.slack-apps-mini-pea, .slack-apps-mini-pea .avatar, .slack-apps-mini-pea .pea { display: block; flex: none; height: 13px; width: 13px; }
-.slack-apps-mini-av-small { border-radius: 3px; flex: none; height: 13px; width: 13px; }
-.slack-apps-mini-head .slack-apps-mini-av-small { border-radius: 4px; height: 16px; width: 16px; }
-.slack-apps-mini-av-large { border-radius: 5px; flex: none; height: 26px; width: 26px; }
-.slack-apps-mini-pane { background: #fff; color: #1d1c1d; display: flex; flex-direction: column; min-width: 0; }
-.slack-apps-mini-head { align-items: center; border-bottom: 1px solid #e8e8e8; display: flex; font-size: 12px; font-weight: 800; gap: 5px; height: 30px; padding: 0 10px; }
-.slack-apps-mini-msg { display: flex; gap: 7px; padding: 10px; }
-.slack-apps-mini-name { align-items: center; display: flex; font-size: 11.5px; font-weight: 800; gap: 4px; }
-.slack-apps-mini-time { color: #616061; font-size: 9.5px; font-weight: 400; }
-.slack-apps-mini-text { font-size: 11px; line-height: 1.4; margin-top: 1px; }
-.slack-apps-mini-badge { background: rgba(29, 28, 29, .13); border-radius: 3px; color: rgba(29, 28, 29, .7); font-size: 8px; font-weight: 700; letter-spacing: .02em; line-height: 1.5; padding: 0 3px; }
-@media (max-width: 960px) {
-  .slack-apps-compare { grid-template-columns: minmax(0, 1fr); }
-}
+.onboarding-success-badge::before { background: var(--ok-solid); border-radius: 50%; color: white; content: "\2713"; display: grid; font-size: .75rem; height: 22px; place-items: center; width: 22px; }
+/* Connect your coding agent: the client tabs, one prompt, and the selected
+   agent's alternate folded away. Tabs reuse Settings' .mcp-client-tab. */
+.onboarding-panel .mcp-client-tabs { margin-top: 24px; }
+.onboarding-panel .command-box { align-items: center; background: var(--well); border: 1px solid var(--line); border-radius: 12px; display: flex; gap: 12px; justify-content: space-between; margin-top: 12px; padding: 13px 13px 13px 16px; }
+.onboarding-panel .command-box code { color: var(--text-2); font-family: var(--mono); font-size: .8125rem; line-height: 1.65; min-width: 0; overflow-wrap: anywhere; }
+.onboarding-panel .command-box .btn { flex-shrink: 0; min-width: 76px; white-space: nowrap; }
+.onboarding-panel .command-box .btn.copied { color: var(--ok); }
+.alt { margin-top: 10px; }
+.alt summary { color: var(--text-2); cursor: pointer; display: inline-block; font-size: .875rem; font-weight: 600; list-style: none; text-decoration: underline; text-decoration-color: rgba(107, 92, 66, .35); text-underline-offset: 3px; }
+.alt summary::-webkit-details-marker { display: none; }
+.alt summary::after { content: "\203A"; display: inline-block; margin-left: 5px; text-decoration: none; transition: transform .15s; }
+.alt[open] summary::after { transform: rotate(90deg); }
+.alt summary:hover { color: var(--text); }
+.alt .command-box { margin-top: 8px; padding: 10px 10px 10px 13px; }
+.alt .command-box code { font-size: .75rem; }
+.agent-foot { align-items: center; display: flex; flex-wrap: wrap; gap: 6px 10px; justify-content: space-between; margin-top: 18px; }
+.agent-foot .onboarding-status { margin: 0; }
+.agent-foot .btn { border-radius: 12px; font-size: 1rem; margin-right: -12px; min-height: 44px; padding: 9px 12px; }
+.back-link { background: none; border: 0; color: var(--ember-press); cursor: pointer; font: inherit; font-size: .9375rem; font-weight: 600; margin-top: 16px; padding: 0; text-decoration: underline; text-underline-offset: 3px; }
+.back-link:hover { color: var(--ember-deep); }
+.back-link:disabled { cursor: default; opacity: .6; }
+/* The companion: one row per step, each saying where it happens. */
+.onboarding-check-list { display: grid; gap: 8px; margin-top: 22px; }
+.onboarding-check-row { align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 14px; display: grid; gap: 12px; grid-template-columns: 28px minmax(0, 1fr) auto; padding: 11px 14px; }
+.onboarding-check-row.is-active { border-color: rgba(221, 160, 51, .55); }
+.onboarding-check-row.is-ask { border-color: var(--ember); box-shadow: 0 0 0 3px var(--ember-tint); }
+.onboarding-check-copy { min-width: 0; }
+.onboarding-check-copy strong { color: var(--text); display: block; font-size: 1rem; font-weight: 700; }
+.onboarding-check-copy span { align-items: center; color: var(--text-2); display: flex; flex-wrap: wrap; font-size: .875rem; gap: 6px; line-height: 1.4; margin-top: 2px; }
+.onboarding-check-copy .btn { margin-top: 7px; max-width: 100%; white-space: nowrap; }
+.onboarding-check-copy .btn .onboarding-slack-logo { height: 17px; margin-right: 6px; width: 17px; }
+.onboarding-connect-form { display: contents; }
+.check-done, .check-pending, .check-active { border-radius: 50%; display: grid; height: 28px; place-items: center; width: 28px; }
+.check-done { background: var(--ok-solid); color: #fff; font-size: .8125rem; }
+.check-pending { background: #faedca; color: var(--ember-deep); font-family: var(--mono); font-size: .75rem; font-weight: 700; }
+.check-active { background: #faedca; box-shadow: inset 0 0 0 2px var(--ember); }
+.check-active::after { animation: onboarding-waiting 1.4s ease-in-out infinite; background: var(--ember); border-radius: 50%; content: ""; height: 9px; width: 9px; }
+.where { border-radius: 999px; font-size: .75rem; font-weight: 700; padding: 5px 10px; white-space: nowrap; }
+.where-done { background: var(--ok-tint); color: #36592a; }
+.where-agent { background: var(--well); color: var(--text-2); }
+.where-here { background: var(--ember-tint); color: var(--ember-deep); }
+.where-slack { background: #efe8f6; color: #5b4580; }
+.mini-av { border-radius: 4px; display: block; height: 18px; width: 18px; }
+/* Ready: the new teammate's card, with chips for facts Chickpea holds. */
+.agent-card { align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 16px; display: grid; gap: 14px; grid-template-columns: 56px minmax(0, 1fr); margin-top: 22px; max-width: 34em; padding: 14px 16px; }
+.agent-card:not(:has(> img)) { grid-template-columns: minmax(0, 1fr); }
+.agent-card > img { border-radius: 12px; display: block; height: 56px; width: 56px; }
+.agent-card-name { align-items: baseline; display: flex; flex-wrap: wrap; gap: 0 8px; }
+.agent-card-name strong { font-family: var(--display); font-size: 1.25rem; font-weight: 700; line-height: 1.2; }
+.agent-card-name span { color: var(--text-3); font-family: var(--mono); font-size: .8125rem; }
+.agent-card .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.agent-card .chip { background: var(--ok-tint); border-radius: 999px; color: #36592a; font-family: inherit; font-size: .75rem; font-weight: 700; padding: 3px 10px; }
 .onboarding-status { align-items: center; color: var(--text-2); display: flex; font-size: 1rem; font-weight: 600; gap: 12px; margin: 22px 0 0; min-height: 20px; }
 .onboarding-status::before { animation: onboarding-waiting 1.4s ease-in-out infinite; background: radial-gradient(circle, var(--ember) 4px, transparent 4.5px) 0 50% / 13px 10px repeat-x; content: ""; flex: none; height: 10px; width: 36px; }
 @keyframes onboarding-waiting {
@@ -826,6 +841,10 @@ button, input, textarea, select { font: inherit; }
   .onboarding-environment { display: none; }
   .onboarding-paths { grid-template-columns: minmax(0, 1fr); margin-top: 22px; }
   .onboarding-path { padding: 16px; }
+  .onboarding-panel .command-box { align-items: stretch; flex-direction: column; gap: 10px; }
+  .onboarding-panel .command-box .btn { width: 100%; }
+  .onboarding-check-row { gap: 10px; padding: 9px 11px; }
+  .onboarding-check-copy .btn { padding-inline: 9px; }
   .onboarding-provider-tabs { border: 0; gap: 8px; grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: visible; }
   .onboarding-provider-tab { border: 1px solid var(--line-strong); border-radius: 12px; }
   .onboarding-provider-tab + .onboarding-provider-tab { border-left: 1px solid var(--line-strong); }
@@ -2280,7 +2299,7 @@ details[open].advanced summary::before {
 .agent-advanced-card { margin-top: 7px; }
 .agent-advanced-card > summary { align-items: center; display: flex; font-weight: 750; gap: 9px; padding: 16px 18px; }
 .agent-advanced-card > summary::before { display: none; }
-.agent-advanced-card > summary::after { color: var(--text-3); content: "›"; font-size: 1.15rem; margin-left: auto; }
+.agent-advanced-card > summary::after { color: var(--text-3); content: "\203A"; font-size: 1.15rem; margin-left: auto; }
 .agent-advanced-card[open] > summary::after { transform: rotate(90deg); }
 .agent-kicker { color: var(--ember-deep); font-family: var(--mono); font-size: .6875rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
 .agent-model-row, .agent-advanced-row, .channel-agent-hero, .channel-try-card {
@@ -2552,7 +2571,7 @@ button.capability-pill { cursor: pointer; }
 .repo-group > summary::-webkit-details-marker { display: none; }
 .repo-group > summary::after {
   color: var(--text-3);
-  content: "›";
+  content: "\203A";
   font-size: 1.15rem;
   margin-left: auto;
   transform: rotate(90deg);
@@ -3146,8 +3165,8 @@ a.google-file-name:hover { color: var(--ember-press); text-decoration: underline
 .scheduled-capability { background: transparent; border-top: 1.5px solid var(--line-strong); margin-top: 2px; padding-top: 13px; }
 .scheduled-capability > summary { align-items: center; cursor: pointer; display: flex; gap: 10px; list-style: none; }
 .scheduled-capability > summary::-webkit-details-marker { display: none; }
-.scheduled-capability > summary::before { color: var(--text-3); content: "▸"; font-size: 0.72rem; }
-.scheduled-capability[open] > summary::before { content: "▾"; }
+.scheduled-capability > summary::before { color: var(--text-3); content: "\25B8"; font-size: 0.72rem; }
+.scheduled-capability[open] > summary::before { content: "\25BE"; }
 .scheduled-capability-summary { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
 .scheduled-capability-copy { background: var(--well); border-radius: 13px; margin-top: 10px; padding: 13px 15px; }
 .scheduled-capability-limits { border-top: 1px solid var(--line-strong); margin-top: 9px; padding-top: 8px; }

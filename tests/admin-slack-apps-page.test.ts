@@ -1013,27 +1013,19 @@ test("each row button's name says which Agent it is for", async () => {
 });
 
 /**
- * Hosted onboarding's optional Slack apps step, against a fake of onboarding's
- * API. `github` adds Connect GitHub after it, for six steps instead of five;
- * `chickpeaModels` is an Owner on Chickpea's models, whose bar has no provider
- * or model step.
+ * Hosted onboarding, which no longer has a Slack apps step, against a fake of
+ * onboarding's API at Connect agent. `chickpeaModels` is an Owner on
+ * Chickpea's models, whose bar has no provider or model step.
  */
-async function onboarding(options: {
-  github?: boolean; free?: boolean; api?: ApiState; offered?: boolean; chickpeaModels?: boolean;
-  /** Answers a request before the fake onboarding API does, such as a failure. */
-  fail?: (path: string, method: string) => FakeResponse | undefined;
-} = {}) {
-  const github = options.github !== false;
-  const world = { stage: options.offered === false ? 'connect_github' : 'slack_apps', rev: 1 };
+async function onboarding(options: { offered?: boolean; chickpeaModels?: boolean } = {}) {
   const view = () => ({
-    ...(github ? { githubConnectPath: '/github/connect' } : {}),
-    ...(world.stage === 'slack_apps' && options.free ? { slackFreePlan: true } : {}),
-    stage: world.stage, revision: `{"revision":${world.rev}}`, agentId: 'agent_chickpea', redirectTo: null,
+    stage: 'connect_agent', revision: '{"revision":1}', agentId: 'agent_chickpea', redirectTo: null,
     workspace: { id: 'TACME', name: 'Acme' }, channel: null, providerId: 'anthropic', modelId: 'anthropic/claude-sonnet-5',
-    models: [], slackAppId: 'AACME', tryStartedAt: 1_800_000_000_000, completedAt: null,
+    models: [], slackAppId: 'AACME', tryStartedAt: 1_800_000_000_000, completedAt: null, connectAgentSkipped: false,
+    connectAgent: { prompt: 'Connect to my Chickpea and set up my first Slack teammate using https://acme.example/onboard.md', clients: [] },
   });
-  const api = options.api ?? apiState({ setting: { mode: 'shared', changedBy: null, changedAt: null }, token: { stored: false }, agents: [] });
-  const page = await harness({
+  const api = apiState({ setting: { mode: 'shared', changedBy: null, changedAt: null }, token: { stored: false }, agents: [] });
+  return harness({
     ...(options.offered === undefined ? {} : { offered: options.offered }),
     api,
     path: '/admin/onboarding',
@@ -1041,25 +1033,11 @@ async function onboarding(options: {
       selfHosted: false, installationOwner: true, billingOffered: options.chickpeaModels === true,
       onboarding: { initial: view() },
     },
-    handle(path, method, body) {
-      const failed = options.fail?.(path, method);
-      if (failed) return failed;
+    handle(path, method) {
       if (path === '/admin/api/onboarding' && method === 'GET') return respond(view());
-      if (path === '/admin/api/onboarding/slack-apps' && method === 'POST') {
-        if ((body as { expectedRevision: string }).expectedRevision !== view().revision) return respond({ error: 'onboarding_changed' }, 409);
-        world.rev += 1;
-        world.stage = github ? 'connect_github' : 'try';
-        return respond(view());
-      }
-      if (path === '/admin/api/slack-apps/token' && method === 'PUT') {
-        api.token = { stored: true, pastedBy: 'UOWNER', pastedAt: 3 };
-        return respond({ token: api.token });
-      }
       return undefined;
     },
   });
-  const writes = () => page.requests.filter((request) => request.method !== 'GET').map((request) => `${request.method} ${request.path}`);
-  return { ...page, world, writes };
 }
 
 function stepBar(html: string): string[] {
@@ -1068,31 +1046,11 @@ function stepBar(html: string): string[] {
     .map((match) => `${match[2]} (${match[3] ?? ''}${match[1] ? `, ${match[1]}` : ''})`);
 }
 
-test('onboarding offers Slack apps after the model and before Connect GitHub, as in its six-step bar, with the words and picture of the step', async () => {
-  const page = await onboarding();
-  assert.deepEqual(stepBar(page.html()), [
-    'Add to Slack (Done, complete)', 'Choose provider (Done, complete)', 'Choose model (Done, complete)',
-    'Slack apps (Optional, active)', 'Connect GitHub (Optional)', 'Try Chickpea (Say hi)',
-  ]);
-  const text = page.text();
-  assert.match(page.html(), /<p class="onboarding-eyebrow">Step 4 of 6 &middot; Optional<\/p><h1 class="onboarding-title">Make each Agent its own Slack app<\/h1>/);
-  assert.match(text, /Each Agent shows up in Slack like a teammate\. It has its own name and picture, people can message it directly, and you add it to channels the way you add a person\. Setup takes about a minute\./);
-  assert.match(page.html(), /<figcaption>Its own Slack app<\/figcaption>[\s\S]*<figcaption>Through the Chickpea app<\/figcaption>/);
-  assert.equal((page.html().match(/<div class="slack-apps-mini" aria-hidden="true">/g) ?? []).length, 2, 'the picture is decorative; its captions say what it shows');
-  assert.match(page.html(), /data-action="onboarding-slack-apps-set-up">Set it up<\/button><button type="button" class="btn btn-ghost" data-action="onboarding-slack-apps-skip">Skip for now<\/button>/);
-  assert.match(text, /If you skip, your Agents answer through the Chickpea app\. You can turn this on later under Destinations &rsaquo; Slack\./);
-  assert.doesNotMatch(text, /free plan/, 'no line where the plan is not known');
-  assert.doesNotMatch(text, /TACME|AACME|agent_chickpea|revision|slack_apps/, 'no internal identifier on screen');
-  assert.deepEqual(page.writes(), [], 'opening the step changes nothing');
-});
-
-test('the step bar wraps a label instead of cutting it short from four steps up: the Owner on Chickpea\'s models has four, their own key five or six', async () => {
-  const four = await onboarding({ chickpeaModels: true });
-  assert.deepEqual(stepBar(four.html()), ['Add to Slack (Done, complete)', 'Slack apps (Optional, active)', 'Connect GitHub (Optional)', 'Try Chickpea (Say hi)']);
-  assert.match(four.html(), /Step 2 of 4 &middot; Optional/);
-  const five = await onboarding({ github: false });
-  assert.deepEqual(stepBar(five.html()).map((step) => step.split(' (')[0]), ['Add to Slack', 'Choose provider', 'Choose model', 'Slack apps', 'Try Chickpea']);
-  assert.match(five.html(), /Step 4 of 5 &middot; Optional/);
+test('the step bar wraps a label instead of cutting it short from four steps up: the Owner on Chickpea\'s models has three, their own key five', async () => {
+  const three = await onboarding({ chickpeaModels: true });
+  assert.deepEqual(stepBar(three.html()).map((step) => step.split(' (')[0]), ['Add to Slack', 'Connect agent', 'First teammate']);
+  const five = await onboarding();
+  assert.deepEqual(stepBar(five.html()).map((step) => step.split(' (')[0]), ['Add to Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate']);
   const css = readFileSync('assets/admin-ui/admin.css', 'utf8');
   // Three or fewer keep equal columns and one line; from four, each column is sized to its label, which wraps rather than being cut.
   assert.match(css, /\.onboarding-orientation \{ display: grid; gap: 10px; grid-auto-columns: minmax\(0, 1fr\);/);
@@ -1100,68 +1058,13 @@ test('the step bar wraps a label instead of cutting it short from four steps up:
   assert.match(css, /\.onboarding-orientation:has\(> li:nth-child\(4\)\) :is\(\.onboarding-step-label, \.onboarding-step-note\) \{ white-space: normal; \}/);
 });
 
-test("the free-plan line shows when onboarding knows the plan, above the buttons, and names no number", async () => {
-  const page = await onboarding({ free: true });
-  const line = /<p class="slack-apps-plan-note">([^<]*)<\/p>/.exec(page.html())?.[1];
-  assert.equal(line, 'Your workspace is on Slack&rsquo;s free plan, where this is the only way to give an Agent an @handle people can mention. Slack&rsquo;s free plan also limits how many apps a workspace can have.');
-  assert.doesNotMatch(line!, /\d/);
-  assert.ok(page.html().indexOf('slack-apps-plan-note') < page.html().indexOf('onboarding-slack-apps-set-up'));
-});
-
-test('Skip for now records the skip and moves on, and nothing else is written', async () => {
-  const page = await onboarding();
-  await page.click({ 'data-action': 'onboarding-slack-apps-skip' });
-  assert.deepEqual(page.writes(), ['POST /admin/api/onboarding/slack-apps']);
-  assert.deepEqual(page.requests.find((request) => request.method === 'POST')?.body, { expectedRevision: '{"revision":1}' });
-  assert.match(page.html(), /Step 5 of 6 &middot; Optional<\/p><h1 class="onboarding-title">Let Agents work on your code/);
-  assert.match(stepBar(page.html())[3]!, /^Slack apps \(Done, complete\)$/);
-});
-
-test('Set it up opens the token page inside onboarding; leaving it without a token comes back to the step', async () => {
-  const page = await onboarding();
-  await page.click({ 'data-action': 'onboarding-slack-apps-set-up' });
-  assert.equal(page.location.pathname, '/admin/onboarding', 'still onboarding, not Destinations');
-  assert.match(stepBar(page.html())[3]!, /^Slack apps \(Optional, active\)$/, 'the step bar stays');
-  assert.match(page.text(), /Let Chickpea create Slack apps for your Agents/);
-  assert.match(page.text(), /Slack needs one token from you\. You only do this once for Acme\./);
-  assert.match(page.html(), /data-action="slack-apps-token-back">&larr; Back<\/button>/);
-  assert.deepEqual(page.writes(), [], 'nothing turns on before a token is accepted');
-  await page.click({ 'data-action': 'slack-apps-token-back' });
-  assert.equal(page.location.pathname, '/admin/onboarding');
-  assert.match(page.html(), /<h1 class="onboarding-title">Make each Agent its own Slack app<\/h1>/);
-  assert.doesNotMatch(page.html(), /Connected workspace|destination-tabs/, 'not sent to Destinations');
-  assert.deepEqual(page.writes(), []);
-});
-
-test('an accepted token turns the setting on, and Continue moves to the next step with Slack apps done', async () => {
-  const page = await onboarding();
-  await page.click({ 'data-action': 'onboarding-slack-apps-set-up' });
-  await page.paste('xoxe-1-onboarding-token-0000');
-  await flush();
-  assert.equal(page.field.value, '', 'the field never holds the token');
-  assert.match(page.text(), /Connected\. From now on, each new Agent gets its own Slack app\./);
-  assert.equal(page.api.setting.mode, 'own_app');
-  await page.click({ 'data-action': 'slack-apps-token-back' });
-  assert.deepEqual(page.writes(), ['PUT /admin/api/slack-apps/token', 'PUT /admin/api/slack-apps/mode', 'POST /admin/api/onboarding/slack-apps']);
-  assert.match(page.html(), /Step 5 of 6 &middot; Optional<\/p><h1 class="onboarding-title">Let Agents work on your code/);
-  assert.match(stepBar(page.html())[3]!, /^Slack apps \(Done, complete\)$/);
-  assert.doesNotMatch(page.text(), /xoxe-1-onboarding/);
-});
-
-test('with a token already stored, Set it up turns the setting on and moves on without the token page', async () => {
-  const page = await onboarding({ api: apiState({ setting: { mode: 'shared', changedBy: null, changedAt: null }, agents: [] }) });
-  await page.click({ 'data-action': 'onboarding-slack-apps-set-up' });
-  assert.deepEqual(page.writes(), ['PUT /admin/api/slack-apps/mode', 'POST /admin/api/onboarding/slack-apps']);
-  assert.equal(page.api.setting.mode, 'own_app');
-  assert.doesNotMatch(page.html(), /Let Chickpea create Slack apps/);
-  assert.match(page.html(), /Let Agents work on your code/);
-});
-
-test('without the offer the step bar has no Slack apps step and the step never shows', async () => {
-  const page = await onboarding({ offered: false });
-  assert.deepEqual(stepBar(page.html()).map((step) => step.split(' (')[0]), ['Add to Slack', 'Choose provider', 'Choose model', 'Connect GitHub', 'Try Chickpea']);
-  assert.doesNotMatch(page.html(), /Make each Agent its own Slack app/);
-  assert.equal(page.requests.some((request) => request.path.startsWith('/admin/api/slack-apps')), false);
+test('onboarding has no Slack apps step, offered or not, and the step never shows', async () => {
+  for (const offered of [true, false]) {
+    const page = await onboarding({ offered });
+    assert.deepEqual(stepBar(page.html()).map((step) => step.split(' (')[0]), ['Add to Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate'], `offered: ${offered}`);
+    assert.doesNotMatch(page.html(), /Make each Agent its own Slack app/, `offered: ${offered}`);
+    assert.equal(page.requests.some((request) => request.path.startsWith('/admin/api/onboarding/slack-apps')), false, `offered: ${offered}`);
+  }
 });
 
 test('coming back to the window during or after the two minutes reads once and never restarts them', async () => {
@@ -1242,27 +1145,6 @@ test('a token Slack accepted whose setting did not turn on is never asked for ag
   assert.match(page.text(), /Each new Agent gets its own Slack app\./);
 });
 
-test('in onboarding, a token Slack accepted whose setting did not turn on returns to the step saying it is saved, and Turn it on sends only the setting', async () => {
-  let modeDown = true;
-  const page = await onboarding({ fail: (path) => (path === '/admin/api/slack-apps/mode' && modeDown ? respond({ error: 'internal_error' }, 500) : undefined) });
-  await page.click({ 'data-action': 'onboarding-slack-apps-set-up' });
-  await page.paste('xoxe-1-accepted-token-0000');
-  await flush();
-  assert.equal(page.location.pathname, '/admin/onboarding');
-  assert.doesNotMatch(page.text(), /Let Chickpea create Slack apps|couldn(&#39;|')t save the token/);
-  assert.match(page.html(), /<h1 class="onboarding-title">Make each Agent its own Slack app<\/h1>/);
-  assert.match(page.html(), /role="alert">Chickpea saved your Slack token, but couldn(&#39;|')t turn this on yet\.<\/p>/);
-  assert.match(page.html(), /data-action="onboarding-slack-apps-set-up">Turn it on<\/button>/);
-
-  modeDown = false;
-  await page.click({ 'data-action': 'onboarding-slack-apps-set-up' });
-  assert.deepEqual(page.writes(), ['PUT /admin/api/slack-apps/token', 'PUT /admin/api/slack-apps/mode', 'PUT /admin/api/slack-apps/mode', 'POST /admin/api/onboarding/slack-apps']);
-  assert.equal(tokenSends(page.requests).length, 1, 'the retry sends no token');
-  assert.equal(page.api.setting.mode, 'own_app');
-  assert.doesNotMatch(page.text(), /Let Chickpea create Slack apps/);
-  assert.match(page.html(), /Let Agents work on your code/);
-});
-
 const UPDATING = /role="alert">Chickpea is finishing an update, so try again in a minute\.<\/p>/;
 const updating = () => respond({ error: 'updating' }, 503);
 
@@ -1308,63 +1190,6 @@ test('a token Slack accepted while Chickpea finishes an update: Destinations say
   await page.click({ 'data-action': 'slack-apps-turn-on' });
   assert.equal(tokenSends(page.requests).length, 1, 'the retry sends no token');
   assert.match(page.text(), /Each new Agent gets its own Slack app\./);
-});
-
-test('in onboarding, a token Slack accepted while Chickpea finishes an update returns to the step saying so, and a retry still held says so again', async () => {
-  let held = 2;
-  const page = await onboarding({ fail: (path) => (path === '/admin/api/slack-apps/mode' && held-- > 0 ? updating() : undefined) });
-  await page.click({ 'data-action': 'onboarding-slack-apps-set-up' });
-  await page.paste('xoxe-1-accepted-token-0000');
-  await flush();
-  assert.equal(page.location.pathname, '/admin/onboarding');
-  assert.match(page.html(), UPDATING);
-  assert.match(page.html(), /data-action="onboarding-slack-apps-set-up">Turn it on<\/button>/);
-
-  await page.click({ 'data-action': 'onboarding-slack-apps-set-up' });
-  assert.match(page.html(), UPDATING);
-  assert.doesNotMatch(page.text(), /couldn(&#39;|')t start this|Let Chickpea create Slack apps/);
-
-  await page.click({ 'data-action': 'onboarding-slack-apps-set-up' });
-  assert.equal(tokenSends(page.requests).length, 1, 'no retry sends the token');
-  assert.equal(page.api.setting.mode, 'own_app');
-});
-
-test('with the setting on, a step write that fails is tried once more, then the step shows as done with a quiet retry', async () => {
-  let stepWrites = 0;
-  let stepDown = 2;
-  const page = await onboarding({
-    fail: (path) => {
-      if (path !== '/admin/api/onboarding/slack-apps') return undefined;
-      stepWrites += 1;
-      if (stepDown <= 0) return undefined;
-      stepDown -= 1;
-      return respond({ error: 'internal_error' }, 500);
-    },
-  });
-  await page.click({ 'data-action': 'onboarding-slack-apps-set-up' });
-  await page.paste('xoxe-1-onboarding-token-0000');
-  await flush();
-  await page.click({ 'data-action': 'slack-apps-token-back' });
-  assert.equal(stepWrites, 2, 'one retry');
-  assert.doesNotMatch(page.text(), /Could not load setup|Skip for now|Set it up/);
-  assert.match(page.html(), /role="status">Done\. Each new Agent gets its own Slack app\.<\/p>/);
-  assert.match(page.html(), /Chickpea couldn&rsquo;t open the next step\. <button type="button" class="link-btn" data-action="onboarding-slack-apps-continue">Try again<\/button>/);
-
-  await page.click({ 'data-action': 'onboarding-slack-apps-continue' });
-  assert.equal(stepWrites, 3);
-  assert.match(page.html(), /Let Agents work on your code/);
-  assert.equal(tokenSends(page.requests).length, 1);
-
-  stepWrites = 0;
-  stepDown = 1;
-  const once = await onboarding({ api: apiState({ setting: { mode: 'shared', changedBy: null, changedAt: null }, agents: [] }), fail: (path) => {
-    if (path !== '/admin/api/onboarding/slack-apps') return undefined;
-    stepWrites += 1;
-    return stepDown-- > 0 ? respond({ error: 'internal_error' }, 500) : undefined;
-  } });
-  await once.click({ 'data-action': 'onboarding-slack-apps-set-up' });
-  assert.equal(stepWrites, 2);
-  assert.match(once.html(), /Let Agents work on your code/, 'one failure is absorbed by the retry');
 });
 
 // Defects caught: a paused section that still offers a control that creates or changes an app (turning the setting on,

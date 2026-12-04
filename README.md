@@ -512,9 +512,9 @@ read-only call. Two places give you that prompt with the real address filled
 in, plus the exact snippet for every client:
 
 - **Settings → MCP** in Admin (`https://<your Chickpea>/admin/settings/agents-clients`).
-  The Coding agents page lists Claude Code, Codex, Cursor, VS Code, Windsurf,
-  Gemini CLI, the Claude app, ChatGPT, and a generic JSON block, each with a
-  Copy button, plus one-click **Add to Claude**, **Add to Cursor**, and **Add
+  The Coding agents page lists Claude Code, Codex, Grok Build, Antigravity,
+  VS Code, Windsurf, Gemini CLI, the Claude app, ChatGPT, and a generic JSON
+  block, each with a Copy button, plus one-click **Add to Claude** and **Add
   to VS Code**. Every member can open it.
 - **`https://<your Chickpea>/connect`**, a public page on your deployment, for
   anyone who is not signed in to Admin yet. It works before Slack setup is
