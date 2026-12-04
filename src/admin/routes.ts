@@ -111,6 +111,7 @@ import { createTeamAdminApi } from './team-api.ts';
 import { createConnectedAppsAdminApi } from './connected-apps-api.ts';
 import { readProposalApprovalStatus } from './proposal-status.ts';
 import { ENVIRONMENT_AUTHORITY_PATH, environmentAuthorityResponse } from './environment-authority.ts';
+import { ENVIRONMENT_ONBOARDING_PATH, environmentOnboardingResponse } from './environment-onboarding.ts';
 import { ENVIRONMENT_ROUTINE_DUE_PATH, environmentRoutineDueResponse } from './environment-routine-due.ts';
 import {
   ENVIRONMENT_MODELS_PATH,
@@ -2250,6 +2251,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     env: (c.env ?? {}) as PlatformEnv,
     readBody: () => c.req.text(),
     markDueNow: (routineId, now) => routines(c).markDueNow(routineId, now),
+  }));
+  app.post(ENVIRONMENT_ONBOARDING_PATH, (c) => environmentOnboardingResponse({
+    authorization: c.req.header('authorization'),
+    env: (c.env ?? {}) as PlatformEnv,
+    readBody: () => c.req.text(),
+    settings: settings(c),
   }));
   app.post(ENVIRONMENT_SEED_PATH, (c) => environmentSeedResponse({
     authorization: c.req.header('authorization'),
