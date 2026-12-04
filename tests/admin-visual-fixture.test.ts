@@ -19,13 +19,17 @@ import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { PROVIDER_KEY_SETTING_KEYS } from '../src/config/provider-keys.ts';
 import { testAdminAuthority } from './helpers/admin-auth.ts';
 
+type OnboardingVisualStage =
+  | 'choose_provider' | 'choose_model' | 'try'
+  | 'connect_agent' | 'agent_setup_drafting' | 'agent_setup_signin' | 'agent_setup_tested' | 'try_skipped' | 'ready';
+
 interface VisualFixture {
   address: string;
   adminToken: string;
   authStates: Record<string, { path: string }>;
   baseUrl: string;
   canonicalStates: Record<string, { path: string; actions: readonly string[] }>;
-  onboardingStage: 'choose_provider' | 'choose_model' | 'try' | null;
+  onboardingStage: OnboardingVisualStage | null;
   runtimeContract: 'legacy' | 'chickpea-v1';
   stateDbPath: string;
   stateDirectory: string;
@@ -37,7 +41,7 @@ interface VisualFixtureModule {
     host?: string;
     port?: number;
     runtimeContract?: 'legacy' | 'chickpea-v1';
-    onboardingStage?: 'choose_provider' | 'choose_model' | 'try';
+    onboardingStage?: OnboardingVisualStage;
     principalRole?: 'owner' | 'admin' | 'member';
     sandboxState?: string;
   }): Promise<VisualFixture>;
@@ -697,6 +701,48 @@ test('visual fixture renders every durable onboarding stage through the producti
       });
       assert.equal(state.status, 200);
       assert.equal((await state.json() as { stage: string }).stage, onboardingStage);
+    } finally {
+      await fixture.close();
+    }
+  }
+});
+
+test('visual fixture draws each plugin-first onboarding screen through the production page and API', async () => {
+  const { startAdminVisualFixture } = await loadFixtureModule();
+  const expected: Array<[OnboardingVisualStage, string, (view: Record<string, any>) => void]> = [
+    ['connect_agent', 'connect_agent', (view) => {
+      assert.equal(view.connectAgent.clients.map((client: { title: string }) => client.title).join(', '), 'Claude Code, Codex, Grok Build, Antigravity, Other');
+      assert.match(view.connectAgent.prompt, /\/onboard\.md$/);
+      assert.deepEqual(view.connectAgent.clients.find((client: { id: string }) => client.id === 'grok-build').commands, []);
+    }],
+    ['agent_setup_drafting', 'agent_setup', (view) => {
+      assert.equal(view.companion.teammate, null);
+      assert.equal(view.connectAgent, undefined);
+    }],
+    ['agent_setup_signin', 'agent_setup', (view) => assert.equal(view.companion.connections[0].state, 'pending')],
+    ['agent_setup_tested', 'agent_setup', (view) => assert.deepEqual(view.companion.practice, { state: 'done', answered: 3 })],
+    ['try_skipped', 'try', (view) => assert.equal(view.connectAgentSkipped, true)],
+    ['ready', 'complete', (view) => assert.equal(view.companion.teammate.name, 'Order Desk')],
+  ];
+  for (const [onboardingStage, stage, check] of expected) {
+    const fixture = await startAdminVisualFixture({ onboardingStage });
+    try {
+      const login = await fetch(
+        `${fixture.baseUrl}/__admin_visual_fixture/login?token=${encodeURIComponent(fixture.adminToken)}&destination=/admin/onboarding`,
+        { redirect: 'manual' },
+      );
+      const cookie = login.headers.get('set-cookie');
+      assert.ok(cookie);
+      const page = await fetch(`${fixture.baseUrl}/admin/onboarding`, { headers: { cookie } });
+      assert.equal(page.status, 200);
+      const config = JSON.parse((await page.text()).match(/<script id="chickpea-admin-config" type="application\/json">([\s\S]*?)<\/script>/)![1]!) as { onboarding: { initial: Record<string, any> } };
+      assert.equal(config.onboarding.initial.stage, stage, `${onboardingStage}: the page's first view`);
+      check(config.onboarding.initial);
+      const state = await fetch(`${fixture.baseUrl}/admin/api/onboarding`, { headers: { cookie } });
+      assert.equal(state.status, 200);
+      const view = await state.json() as Record<string, any>;
+      assert.equal(view.stage, stage, `${onboardingStage}: the API`);
+      check(view);
     } finally {
       await fixture.close();
     }
