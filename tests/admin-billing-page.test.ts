@@ -89,7 +89,8 @@ const CONNECT_AGENT = {
   ...TRY, stage: 'connect_agent', revision: 'revision_connect_agent', connectAgentSkipped: false,
   connectAgent: {
     prompt: 'Install the Chickpea plugin and set up my first Slack teammate using https://acme.example/onboard.md',
-    clients: [{ id: 'other', title: 'Other', alternateLabel: 'Or connect manually', commands: ['https://acme.example/mcp'] }],
+    alternateLabel: 'Or connect manually',
+    clients: [{ id: 'other', name: 'Any MCP agent', commands: ['https://acme.example/mcp'] }],
   },
 };
 

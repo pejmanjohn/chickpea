@@ -21,7 +21,7 @@ import { testAdminAuthority } from './helpers/admin-auth.ts';
 
 type OnboardingVisualStage =
   | 'choose_provider' | 'choose_model' | 'try'
-  | 'connect_agent' | 'agent_setup_drafting' | 'agent_setup_signin' | 'agent_setup_tested' | 'try_skipped' | 'ready';
+  | 'connect_agent' | 'connect_agent_plugin' | 'agent_setup_drafting' | 'agent_setup_signin' | 'agent_setup_tested' | 'try_skipped' | 'ready';
 
 interface VisualFixture {
   address: string;
@@ -711,12 +711,19 @@ test('visual fixture draws each plugin-first onboarding screen through the produ
   const { startAdminVisualFixture } = await loadFixtureModule();
   const expected: Array<[OnboardingVisualStage, string, (view: Record<string, any>) => void]> = [
     ['connect_agent', 'connect_agent', (view) => {
-      assert.equal(view.connectAgent.clients.map((client: { title: string }) => client.title).join(', '), 'Claude Code, Codex, Grok Build, Antigravity, Other');
+      assert.equal(view.connectAgent.clients.map((client: { name: string }) => client.name).join(', '), 'Claude Code, Codex, Grok Build, Antigravity, Any MCP agent');
       assert.match(view.connectAgent.prompt, /\/onboard\.md$/);
+      assert.equal(view.connectAgent.alternateLabel, 'Or connect manually');
       // Grok Build has no verified plugin or CLI command: its only copy box is the server URL.
       const grokCommands = view.connectAgent.clients.find((client: { id: string }) => client.id === 'grok-build').commands as string[];
       assert.equal(grokCommands.length, 1);
       assert.match(grokCommands[0]!, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    }],
+    // A deployment with a published plugin build: the prompt installs it, and its commands sit under the terminal disclosure.
+    ['connect_agent_plugin', 'connect_agent', (view) => {
+      assert.match(view.connectAgent.prompt, /^Install the Chickpea plugin and set up my first Slack teammate using https:\/\/app\.chickpea\.co\/onboard\.md$/);
+      assert.equal(view.connectAgent.alternateLabel, 'Or install from the terminal');
+      assert.equal(view.companion, undefined);
     }],
     ['agent_setup_drafting', 'agent_setup', (view) => {
       assert.equal(view.companion.teammate, null);

@@ -81,18 +81,11 @@ const VISUAL_ONBOARDING_TEAMMATE = Object.freeze({
 const visualCompanion = (fields) => Object.freeze({
   app: 'Claude Code', drafted: false, teammate: null, connections: [], practice: { state: 'waiting' }, replied: false, ...fields,
 });
-const VISUAL_CONNECT_AGENT = (origin) => ({
-  prompt: `Install the Chickpea plugin and set up my first Slack teammate using ${origin}/onboard.md`,
-  clients: [
-    { id: 'claude-code', title: 'Claude Code', alternateLabel: 'Or install in terminal first', commands: ['claude plugin marketplace add pejmanjohn/chickpea-plugin && claude plugin install chickpea@chickpea'] },
-    { id: 'codex', title: 'Codex', alternateLabel: 'Or install in terminal first', commands: ['codex plugin marketplace add pejmanjohn/chickpea-plugin && codex plugin add chickpea@chickpea && codex mcp login chickpea'] },
-    { id: 'grok-build', title: 'Grok Build', alternateLabel: 'Or connect manually', commands: [] },
-    { id: 'antigravity', title: 'Antigravity', alternateLabel: 'Or install in terminal first', commands: ['agy plugin install https://github.com/pejmanjohn/chickpea-plugin/tree/main/plugins/chickpea'] },
-    { id: 'other', title: 'Other', alternateLabel: 'Or connect manually', commands: [`${origin}/mcp`, 'npx skills add pejmanjohn/chickpea-plugin'] },
-  ],
-});
+// A deployment with a published plugin build, for the Connect agent step's plugin variant.
+const VISUAL_PLUGIN_ORIGIN = 'https://app.chickpea.co';
 export const VISUAL_ONBOARDING_STAGES = Object.freeze({
-  connect_agent: (view, origin) => (view.stage === 'connect_agent' ? {} : { stage: 'connect_agent', connectAgentSkipped: false, connectAgent: VISUAL_CONNECT_AGENT(origin) }),
+  connect_agent: (view, origin, connect) => (view.stage === 'connect_agent' ? {} : { stage: 'connect_agent', connectAgentSkipped: false, connectAgent: connect(origin) }),
+  connect_agent_plugin: (_view, _origin, connect) => ({ stage: 'connect_agent', connectAgentSkipped: false, connectAgent: connect(VISUAL_PLUGIN_ORIGIN), companion: undefined }),
   agent_setup_drafting: () => ({ stage: 'agent_setup', connectAgentSkipped: false, connectAgent: undefined, companion: visualCompanion({}) }),
   agent_setup_signin: () => ({
     stage: 'agent_setup', connectAgentSkipped: false, connectAgent: undefined,
@@ -109,10 +102,10 @@ export const VISUAL_ONBOARDING_STAGES = Object.freeze({
   }),
 });
 
-function visualOnboardingView(onboardingStage, view, origin) {
+function visualOnboardingView(onboardingStage, view, origin, connect) {
   const overlay = VISUAL_ONBOARDING_STAGES[onboardingStage];
   if (!overlay || !view || typeof view !== 'object') return view;
-  const next = { ...view, ...overlay(view, origin) };
+  const next = { ...view, ...overlay(view, origin, connect) };
   for (const key of Object.keys(next)) if (next[key] === undefined) delete next[key];
   return next;
 }
@@ -1042,6 +1035,7 @@ export async function startAdminVisualFixture(options = {}) {
     const { SqliteManagementStore } = await loadTsModule('src/management/store.ts');
     const { provisionSlackInteractionMember } = await loadTsModule('src/auth/slack-admission.ts');
     const onboardingState = await loadTsModule('src/config/onboarding-state.ts');
+    const { onboardingAgentConnect } = await loadTsModule('src/management/connect.ts');
     const { beginOnboardingJourney, selectOnboardingProvider, startOnboardingTry } = onboardingState;
     const { generateCredentialKeyring } = await loadTsModule('src/slack/credential-keyring.ts');
     const { writeSlackInstallationCredentials } = await loadTsModule('src/slack/installation-credentials.ts');
@@ -1353,7 +1347,7 @@ export async function startAdminVisualFixture(options = {}) {
       app.use('/admin/api/onboarding', async (c, next) => {
         await next();
         if (c.req.method !== 'GET' || c.req.path !== '/admin/api/onboarding' || c.res.status !== 200) return;
-        c.res = Response.json(visualOnboardingView(onboardingStage, await c.res.json(), baseUrl));
+        c.res = Response.json(visualOnboardingView(onboardingStage, await c.res.json(), baseUrl, onboardingAgentConnect));
       });
       app.use('/admin/onboarding', async (c, next) => {
         await next();
@@ -1364,7 +1358,7 @@ export async function startAdminVisualFixture(options = {}) {
         const island = /(<script id="chickpea-admin-config" type="application\/json">)([\s\S]*?)(<\/script>)/;
         c.res = new Response(html.replace(island, (_whole, open, json, close) => {
           const config = JSON.parse(json);
-          if (config.onboarding) config.onboarding.initial = visualOnboardingView(onboardingStage, config.onboarding.initial, baseUrl);
+          if (config.onboarding) config.onboarding.initial = visualOnboardingView(onboardingStage, config.onboarding.initial, baseUrl, onboardingAgentConnect);
           return open + JSON.stringify(config).replace(/</g, '\\u003c') + close;
         }), { status: 200, headers });
       });
