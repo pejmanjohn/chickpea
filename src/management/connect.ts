@@ -409,8 +409,9 @@ function onboardResumePaste(origin: string): string {
  * from the coding agent. Same voice as `/connect.md`. Two variants by
  * `pluginServes(origin)`: on Chickpea Cloud the agent installs the plugin; on
  * any other deployment it adds this origin's server directly, and skips both
- * when a client already reaches this origin, plugin or not. The express test
- * drive limits live only here, so the playbook and the plugin stay unchanged.
+ * when a client already reaches this origin, plugin or not. The onboarding
+ * check-in and the express test drive limits live only here, so the playbook
+ * and the plugin stay unchanged.
  */
 export function onboardMarkdown(origin: string): string {
   const url = connectMcpUrl(origin);
@@ -519,7 +520,24 @@ export function onboardMarkdown(origin: string): string {
     '',
     '## 6. Find the first teammate',
     '',
-    `Follow ${skill('research-my-work', 'research')}. Research the person's recent work on this machine first, then propose one teammate with \`propose_agent\`. Nothing is created until the person says yes.`,
+    'This first teammate comes from a real conversation: research, check in with the person, then propose. Expect a few back-and-forth messages before the proposal.',
+    '',
+    `Follow ${skill('research-my-work', 'research')}. It says how to research; this step adds where to look and when to check in. Look beyond the working directory, most recent first:`,
+    '',
+    '- The person\'s recent projects and repositories. Ask before you read outside the working directory.',
+    '- Your own past sessions, memory and notes with this person in this client: what they keep asking you to do, and what they fix by hand.',
+    '- Sources connected to this client, such as mail, a calendar or a chat app. Ask the person first, one source at a time, and say what you will look for. Read only what you need to find a chore. Skip any source they decline.',
+    '',
+    'If `get_guide` gives you only its rules for a chat app, which keep to this conversation, they are not your limit here. You are a coding agent on the person\'s computer, so you may read the sources above.',
+    '',
+    'Stop after about forty reads, most recent first, or once you hold two candidates with concrete evidence. If you started in the person\'s home folder, begin with the projects they changed most recently, not the whole folder. Never open a secret store, an environment file, a key file or a shell history file. Nothing you read goes to Chickpea, and the proposal names its sources without quoting them.',
+    '',
+    'Check in before you propose, even where the skill says to propose without asking. For this first teammate, this guide overrides that rule:',
+    '',
+    '- If you found good context, say in two or three lines what you found and where. Then ask one or two short questions, such as which of these chores costs them the most time, and who would ask the teammate in Slack: just them, in a DM, or their team, in a Channel. Wait for the answers.',
+    '- If you found little, interview the person: ask about three short questions in one message, about what they work on, which tools their team uses, and what they do over and over. Research again with the answers. That interview is the check-in, so don\'t ask a second round.',
+    '',
+    'Then propose one teammate with `propose_agent`, built from what you found and what the person told you. Nothing is created until the person says yes.',
     '',
     '## 7. Let the person say yes',
     '',
@@ -538,11 +556,15 @@ export function onboardMarkdown(origin: string): string {
     `3. Run and judge them by ${skill('test-drive', 'test-drive')}.`,
     '4. Fix what the answers show at most once: one round of changes, then rerun only the questions that went wrong. Leave anything else for later and say so.',
     '',
+    'If your client draws Chickpea\'s cards, `show_test_report` draws the test report card: each question with your verdict, opening to the teammate\'s answer. The person reads the answers on that card, so don\'t repeat them here. You judge them, say in a line or two what passed and what you would change, and propose that one round of fixes. Without cards, give each question with your verdict and a short note, one line each.',
+    '',
     'If `practice_agent` answers that this deployment has no practice runs (`test_run_unavailable`), say so in one line and go to step 10.',
     '',
     '## 10. Hand off to Slack',
     '',
-    'Give the person the teammate\'s Slack link, `links.slack` from `get_agent`, and ask them to say hi to it there. Tell them their onboarding tab finishes on its own once the teammate replies. Then stop. Sharing it with a Channel or adding a schedule can wait until they ask.',
+    'Tell the person where the teammate is, in these words or close to them: "Its hello is waiting in your direct message with the Chickpea app in Slack, under its name and picture. To talk to it, reply in the thread under that hello; a new message in that conversation goes to Chickpea, not to your teammate."',
+    '',
+    'Give them the Slack link, `links.slack` from `get_agent`, which opens that conversation, and ask them to say hi to the teammate in the thread. Later, they can reach it from Chickpea\'s Home tab in Slack by choosing Message next to its name. Tell them their onboarding tab finishes on its own once the teammate replies. Then stop. Sharing it with a Channel or adding a schedule can wait until they ask.',
     '',
   ].join('\n');
 }
