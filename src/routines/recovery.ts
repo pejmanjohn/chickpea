@@ -7,7 +7,8 @@
  */
 import { isStateStoreDisconnect } from '../config/cf-state-proxies.ts';
 import { installationRefusesWork } from '../config/installation-admission.ts';
-import { getSlackStateStore } from '../config/state-backend.ts';
+import { getSlackStateStore, type PlatformEnv } from '../config/state-backend.ts';
+import { withCreditedBack } from '../usage/run-settlement.ts';
 import { isCredentialKeyringUnavailable } from '../slack/credential-keyring.ts';
 import { isRetryableDependencyFailure } from '../slack/transport/types.ts';
 import { canonicalSlackReplyText } from '../slack/message-format.ts';
@@ -50,6 +51,7 @@ import { routineOccurrenceRunKey } from './schedule-signal.ts';
 import type { RoutineSideEffectTracker } from './side-effects.ts';
 import type {
   RoutineAgentSettlementV1,
+  RoutineDefinition,
   RoutineFailureClass,
   RoutineRun,
   RoutineStore,
@@ -552,6 +554,45 @@ interface NoticeInput {
 }
 
 /**
+ * The notice for a run that failed while preparing or reattaching. A
+ * reattached run has no dispatch-time visibility snapshot, so on `access_denied`
+ * in a Channel that is shared or public, fail closed and post nothing rather
+ * than leaking the schedule's name into a widened destination.
+ */
+export async function deliverPrepareFailureNotice(input: {
+  env: PlatformEnv;
+  store: RoutineStore;
+  run: RoutineRun;
+  routine: RoutineDefinition;
+  resolveAccess: (terminal: RoutineRun) => Promise<RoutineRuntimeAccess>;
+  threadRecord: RoutineThreadRecord;
+  publicError: string;
+  creditedBack: boolean;
+  now: () => number;
+}): Promise<void> {
+  if (await installationRefusesWork(input.env).catch(() => true)) return;
+  const terminalRun = await input.store.getRun(input.run.id);
+  if (!terminalRun) return;
+  const freshAccess = await input.resolveAccess(terminalRun).catch(() => undefined);
+  if (!freshAccess) return;
+  if (
+    input.run.flueAgentEnvelope &&
+    terminalRun.failureClass === 'access_denied' &&
+    input.routine.destination.kind === 'channel' &&
+    (freshAccess.channelShared === true || freshAccess.channelPrivate === false)
+  ) {
+    return;
+  }
+  await deliverOneNotice({
+    store: input.store,
+    runId: input.run.id,
+    access: freshAccess,
+    threadRecord: input.threadRecord,
+    now: input.now,
+  }, withCreditedBack(terminalRun.publicError ?? input.publicError, input.creditedBack));
+}
+
+/**
  * The failed occurrence's one notice, in its own destination. The paused
  * routine's recovery notice posts only when that notice did not reach it, as
  * recoveryNoticeAction decides for this observer and the heartbeat's sweep
@@ -587,6 +628,11 @@ async function deliverFailureNoticeBestEffort(input: NoticeInput, publicError: s
     // a private thread's owner hears through the recovery notice instead.
     if (!run || run.status !== 'failed' || run.failureClass === 'channel_destination_unavailable' ||
         run.failureClass === 'direct_thread_unavailable') return;
+    // If the pause sweep already claimed or posted a recovery notice while this
+    // observer was stalled, post nothing so the occurrence never gets two warnings.
+    const recovery = await input.store.getRecoveryDelivery(run.id);
+    if (recovery && (recovery.status === 'accepted' || recovery.status === 'unknown' ||
+        (recovery.status === 'pending' && recovery.claimedAt !== null))) return;
     const routine = await input.store.getRoutine(run.routineId);
     if (!routine) return;
     const notice = {

@@ -75,14 +75,16 @@ export function frozenConnectionsPermitted(
     const now = mcp.get(frozen.id);
     return !!now && frozen.url === now.url && frozen.transport === now.transport && frozen.authMode === now.authMode &&
       within(frozen.allowedTools, now.allowedTools) &&
-      within(scopes(frozen.oauthScope), scopes(now.oauthScope)) &&
+      scopesWithin(scopes(frozen.oauthScope), scopes(now.oauthScope)) &&
       limitsWithin(frozen.toolArgumentConstraints, now.toolArgumentConstraints, frozen.allowedTools);
   }) && plan.apiConnections.every((frozen) => {
     const now = api.get(frozen.id);
     return !!now && frozen.authMode === now.authMode && frozen.oauthProvider === now.oauthProvider &&
       frozen.oauthGrant === now.oauthGrant &&
-      within(frozen.allowedHosts, now.allowedHosts) && within(frozen.pathPrefixes, now.pathPrefixes) &&
-      within(frozen.allowedMethods, now.allowedMethods) && within(frozen.oauthScopes, now.oauthScopes);
+      within(frozen.allowedHosts, now.allowedHosts) &&
+      (now.pathPrefixes.length === 0 || (frozen.pathPrefixes.length > 0 && within(frozen.pathPrefixes, now.pathPrefixes))) &&
+      within(frozen.allowedMethods, now.allowedMethods) &&
+      scopesWithin(frozen.oauthScopes ?? [], now.oauthScopes ?? []);
   }) && (plan.managedConnections ?? []).every((frozen) => {
     const now = managed.get(frozen.id);
     return !!now && frozen.providerId === now.providerId && frozen.adapterId === now.adapterId &&
@@ -97,6 +99,10 @@ export function frozenConnectionsPermitted(
 
 function within(frozen: readonly string[] | undefined, now: readonly string[] | undefined): boolean {
   return (frozen ?? []).every((value) => (now ?? []).includes(value));
+}
+
+function scopesWithin(frozen: readonly string[], now: readonly string[]): boolean {
+  return (frozen.length === 0) === (now.length === 0) && within(frozen, now);
 }
 
 function scopes(scope: string | undefined): string[] {
