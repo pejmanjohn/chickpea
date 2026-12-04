@@ -483,9 +483,10 @@ test('a connection that needs the person asks here, in a form that posts its con
   assert.match(visibleText(stage), /Try it in Slack Say hi to your new teammate In Slack/, 'Slack waits for the sign-in');
   assert.equal(page.document.title, 'Connect Notion · Chickpea');
 
-  const again = runHarness({ onboarding: view('agent_setup', { companion: { ...signin, connections: [{ ref: CONNECTION_REF, service: 'Notion', state: 'needs_attention' }] } }) });
+  const again = runHarness({ onboarding: view('agent_setup', { companion: { ...signin, connections: [{ ref: CONNECTION_REF, service: 'Notion', state: 'needs_attention' }], practice: { state: 'unavailable' } } }) });
   await flushAsync();
   assert.match(panel(again.app.innerHTML), /<strong>Reconnect Notion<\/strong><span>Sign in again so Order Desk can use Notion<\/span>[\s\S]*>Reconnect Notion<\/button><\/form>/);
+  assert.doesNotMatch(again.app.innerHTML, /Open @order-desk in Slack/, 'with nothing else left, Slack still waits for the sign-in');
 });
 
 test('practice rows: running, done with or without a count, left out where practice runs are unavailable, and never a pass count', async () => {
