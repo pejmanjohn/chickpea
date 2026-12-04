@@ -713,7 +713,10 @@ test('visual fixture draws each plugin-first onboarding screen through the produ
     ['connect_agent', 'connect_agent', (view) => {
       assert.equal(view.connectAgent.clients.map((client: { title: string }) => client.title).join(', '), 'Claude Code, Codex, Grok Build, Antigravity, Other');
       assert.match(view.connectAgent.prompt, /\/onboard\.md$/);
-      assert.deepEqual(view.connectAgent.clients.find((client: { id: string }) => client.id === 'grok-build').commands, []);
+      // Grok Build has no verified plugin or CLI command: its only copy box is the server URL.
+      const grokCommands = view.connectAgent.clients.find((client: { id: string }) => client.id === 'grok-build').commands as string[];
+      assert.equal(grokCommands.length, 1);
+      assert.match(grokCommands[0]!, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
     }],
     ['agent_setup_drafting', 'agent_setup', (view) => {
       assert.equal(view.companion.teammate, null);
@@ -842,7 +845,7 @@ test('onboarding production routes keep setup mutations owner- or admin-only', a
   }
 });
 
-test('onboarding accepts a matching workspace-model conflict and advances to Try', async () => {
+test('onboarding accepts a matching workspace-model conflict and advances to Connect agent', async () => {
   const { startAdminVisualFixture } = await loadFixtureModule();
   const fixture = await startAdminVisualFixture({ onboardingStage: 'choose_model' });
   try {
@@ -869,7 +872,7 @@ test('onboarding accepts a matching workspace-model conflict and advances to Try
       agentId: string;
       slackAppId: string;
     };
-    assert.equal(body.stage, 'try');
+    assert.equal(body.stage, 'connect_agent');
     assert.equal(body.modelId, modelId);
     assert.equal(body.agentId, 'agent_chickpea');
     assert.equal(body.slackAppId, 'AVISUAL');

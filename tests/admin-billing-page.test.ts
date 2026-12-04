@@ -84,6 +84,14 @@ const TRY = {
   ...CHOOSE_PROVIDER, stage: 'try', revision: 'revision_try', agentId: 'agent_chickpea',
   providerId: 'anthropic', modelId: 'anthropic/claude-sonnet-5-5', tryStartedAt: 1_800_000_000_000,
 };
+/** Where the model step, or setup on Chickpea's models, leads: the optional Connect agent step. */
+const CONNECT_AGENT = {
+  ...TRY, stage: 'connect_agent', revision: 'revision_connect_agent', connectAgentSkipped: false,
+  connectAgent: {
+    prompt: 'Install the Chickpea plugin and set up my first Slack teammate using https://acme.example/onboard.md',
+    clients: [{ id: 'other', title: 'Other', alternateLabel: 'Or connect manually', commands: ['https://acme.example/mcp'] }],
+  },
+};
 
 function fakePort(
   initial: BillingSummary,
@@ -267,15 +275,10 @@ async function harness(options: {
         platformFailures -= 1;
         return response(options.platformFailureBody ?? { error: 'internal_error' }, 500);
       }
-      const github = onboarding.githubConnectPath ? { stage: 'connect_github', githubConnectPath: onboarding.githubConnectPath } : {};
-      onboarding = { ...TRY, modelId: 'anthropic/claude-opus-5-5', ...github };
+      onboarding = { ...CONNECT_AGENT, modelId: 'anthropic/claude-opus-5-5' };
       return response(onboarding);
     }
     if (path === '/admin/api/onboarding') return response(onboarding);
-    if (path === '/admin/api/onboarding/github') {
-      onboarding = { ...onboarding, stage: 'try', revision: 'revision_github_settled' };
-      return response(onboarding);
-    }
     if (path === '/admin/api/onboarding/provider') {
       onboarding = { ...onboarding, stage: 'choose_model', providerId: body.providerId, models: ['anthropic/claude-sonnet-5-5'] };
       return response(onboarding);
@@ -1227,14 +1230,16 @@ const STANDALONE_AT_CHOOSE_PROVIDER = '<ol class="onboarding-orientation" role="
   '<li class="complete"><span class="onboarding-step-label">Connect Slack</span><span class="onboarding-step-note">Done</span></li>' +
   '<li class="active" aria-current="step"><span class="onboarding-step-label">Choose provider</span></li>' +
   '<li class=""><span class="onboarding-step-label">Choose model</span></li>' +
-  '<li class=""><span class="onboarding-step-label">Try Chickpea</span><span class="onboarding-step-note">Say hi</span></li></ol>';
+  '<li class=""><span class="onboarding-step-label">Connect agent</span><span class="onboarding-step-note">Optional</span></li>' +
+  '<li class=""><span class="onboarding-step-label">First teammate</span></li></ol>';
 const STANDALONE_AT_TRY = '<ol class="onboarding-orientation" role="list" aria-label="Onboarding progress">' +
   '<li class="complete"><span class="onboarding-step-label">Connect Slack</span><span class="onboarding-step-note">Done</span></li>' +
   '<li class="complete"><span class="onboarding-step-label">Choose provider</span><span class="onboarding-step-note">Done</span></li>' +
   '<li class="complete"><span class="onboarding-step-label">Choose model</span><span class="onboarding-step-note">Done</span></li>' +
-  '<li class="active" aria-current="step"><span class="onboarding-step-label">Try Chickpea</span><span class="onboarding-step-note">Say hi</span></li></ol>';
+  '<li class="complete"><span class="onboarding-step-label">Connect agent</span><span class="onboarding-step-note">Done</span></li>' +
+  '<li class="active" aria-current="step"><span class="onboarding-step-label">First teammate</span></li></ol>';
 
-test('standalone keeps its four onboarding steps, byte for byte; hosted without Chickpea\'s models starts them at Add to Slack', async () => {
+test('standalone keeps its five onboarding steps, byte for byte; hosted without Chickpea\'s models starts them at Add to Slack', async () => {
   for (const [mode, selfHosted, first] of [['standalone', true, 'Connect Slack'], ['hosted without Chickpea\'s models', false, 'Add to Slack']] as const) {
     const firstStep = (bar: string) => bar.replace('>Connect Slack<', `>${first}<`);
     const choosing = await harness({ path: '/admin/onboarding', billingOffered: false, selfHosted });
@@ -1249,38 +1254,38 @@ const platformRequests = (requests: Array<{ path: string; method: string }>) =>
 const stepLabels = (html: string) =>
   [...progress(html).matchAll(/<span class="onboarding-step-label">([^<]*)<\/span>/g)].map((match) => match[1]);
 
-test('hosted onboarding on Chickpea\'s models goes from Add to Slack to Try Chickpea, setting up once', async () => {
+test('hosted onboarding on Chickpea\'s models goes from Add to Slack to Connect agent, setting up once', async () => {
   const page = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN });
   assert.equal(platformRequests(page.requests), 1);
-  assert.deepEqual(stepLabels(page.html()), ['Add to Slack', 'Try Chickpea']);
-  assert.match(progress(page.html()), /<li class="active" aria-current="step"><span class="onboarding-step-label">Try Chickpea<\/span><span class="onboarding-step-note">Say hi<\/span><\/li><\/ol>$/);
-  assert.match(page.html(), /<p class="onboarding-eyebrow">Step 2 of 2<\/p><h1 class="onboarding-title">Say hi to Chickpea in Slack<\/h1>/);
+  assert.deepEqual(stepLabels(page.html()), ['Add to Slack', 'Connect agent', 'First teammate']);
+  assert.match(progress(page.html()), /<li class="active" aria-current="step"><span class="onboarding-step-label">Connect agent<\/span><span class="onboarding-step-note">Optional<\/span><\/li><li class=""><span class="onboarding-step-label">First teammate<\/span><\/li><\/ol>$/);
+  assert.match(page.html(), /<p class="onboarding-eyebrow">Step 2 of 3 &middot; Optional<\/p><h1 class="onboarding-title">Connect your coding agent<\/h1>/);
   assert.doesNotMatch(page.html(), /Choose your model provider|Choose your model/);
 
   const reload = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, onboarding: TRY });
   assert.match(reload.html(), /Say hi to Chickpea in Slack/);
-  assert.deepEqual(stepLabels(reload.html()), ['Add to Slack', 'Try Chickpea']);
+  assert.deepEqual(stepLabels(reload.html()), ['Add to Slack', 'Connect agent', 'First teammate']);
   assert.equal(platformRequests(reload.requests), 0, 'a journey at Try sets nothing up again');
 });
 
 test('while Chickpea sets up, the page says it is moving into the workspace, as step 1, and nothing else asks again', async () => {
   const page = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, platformHeld: true });
-  assert.ok(page.html().includes('<section class="onboarding-panel"><p class="onboarding-eyebrow">Step 1 of 2</p><h1 class="onboarding-title">Setting up Chickpea in Acme</h1>' +
+  assert.ok(page.html().includes('<section class="onboarding-panel"><p class="onboarding-eyebrow">Step 1 of 3</p><h1 class="onboarding-title">Setting up Chickpea in Acme</h1>' +
     '<p class="onboarding-lede">Chickpea is unpacking in your workspace. This takes a few seconds.</p>' +
     '<div class="onboarding-progress" aria-hidden="true"><i></i></div></section>'));
   assert.match(page.html(), /data-scene="setting-up"[\s\S]*<p class="onboarding-caption">Moving in…<\/p>/);
   const unnamed = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, platformHeld: true, onboarding: { ...CHOOSE_PROVIDER, workspace: { id: 'TACME', name: null } } });
   assert.match(unnamed.html(), /<h1 class="onboarding-title">Setting up Chickpea&hellip;<\/h1>/, 'a workspace without a name is not named');
-  assert.deepEqual(stepLabels(page.html()), ['Add to Slack', 'Try Chickpea']);
+  assert.deepEqual(stepLabels(page.html()), ['Add to Slack', 'Connect agent', 'First teammate']);
   await page.click({ 'data-action': 'toggle-swap' });
   assert.equal(platformRequests(page.requests), 1, 'a render while it runs sends nothing more');
   page.releasePlatform();
   await flush();
-  assert.match(page.html(), /Say hi to Chickpea in Slack/);
+  assert.match(page.html(), /Connect your coding agent/);
   assert.equal(platformRequests(page.requests), 1);
 });
 
-test('setup that does not finish offers Try again, never the provider steps, and Try again reaches Try', async () => {
+test('setup that does not finish offers Try again, never the provider steps, and Try again reaches Connect agent', async () => {
   const page = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, platformFailures: 1 });
   assert.equal(platformRequests(page.requests), 1);
   assert.ok(page.html().includes('<section class="onboarding-panel"><p class="onboarding-eyebrow">Setup</p><h1 class="onboarding-title">Setup did not finish</h1>' +
@@ -1293,7 +1298,7 @@ test('setup that does not finish offers Try again, never the provider steps, and
 
   await page.click({ 'data-action': 'onboarding-platform-retry' });
   assert.equal(platformRequests(page.requests), 2);
-  assert.match(page.html(), /Say hi to Chickpea in Slack/);
+  assert.match(page.html(), /Connect your coding agent/);
 });
 
 test('the failed setup card names the route\'s error code, and shows no code line when the response has none', async () => {
@@ -1307,37 +1312,37 @@ test('the failed setup card names the route\'s error code, and shows no code lin
   assert.match(uncoded.html(), /Setup did not finish/);
   assert.doesNotMatch(uncoded.html(), /Code:/);
   await uncoded.click({ 'data-action': 'onboarding-platform-retry' });
-  assert.match(uncoded.html(), /Say hi to Chickpea in Slack/);
+  assert.match(uncoded.html(), /Connect your coding agent/);
 });
 
 test('a journey already past the provider step sets up the same way', async () => {
   const page = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, onboarding: { ...CHOOSE_PROVIDER, stage: 'choose_model', providerId: 'openai' } });
   assert.equal(platformRequests(page.requests), 1, 'a journey already past the provider sets up too');
-  assert.match(page.html(), /Say hi to Chickpea in Slack/);
+  assert.match(page.html(), /Connect your coding agent/);
 });
 
 
 test('on Chickpea\'s models the step bar is the same from the first paint to Chickpea is ready', async () => {
-  for (const [githubConnectPath, steps] of [[undefined, ['Add to Slack', 'Try Chickpea']]] as const) {
-    const github = githubConnectPath ? { githubConnectPath } : {};
-    const page = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, platformHeld: true, onboarding: { ...CHOOSE_PROVIDER, ...github } });
-    assert.match(page.renders[0]!, /Setting up Chickpea in Acme/, 'the first paint is already setting up');
-    assert.match(progress(page.renders[0]!), /<li class="active" aria-current="step"><span class="onboarding-step-label">Add to Slack<\/span><span class="onboarding-step-note">Your workspace<\/span><\/li>/,
-      'setting up belongs to adding Chickpea to Slack');
-    page.releasePlatform();
-    await flush();
-    assert.match(page.html(), new RegExp(`<p class="onboarding-eyebrow">Step ${steps.length} of ${steps.length}</p>`));
-    const ready = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, onboarding: { ...TRY, ...github, stage: 'complete' } });
-    for (const html of [...page.renders, ...ready.renders]) assert.deepEqual(stepLabels(html), steps);
-  }
+  const steps = ['Add to Slack', 'Connect agent', 'First teammate'];
+  const page = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, platformHeld: true, onboarding: CHOOSE_PROVIDER });
+  assert.match(page.renders[0]!, /Setting up Chickpea in Acme/, 'the first paint is already setting up');
+  assert.match(progress(page.renders[0]!), /<li class="active" aria-current="step"><span class="onboarding-step-label">Add to Slack<\/span><\/li>/,
+    'setting up belongs to adding Chickpea to Slack');
+  page.releasePlatform();
+  await flush();
+  assert.match(page.html(), /<p class="onboarding-eyebrow">Step 2 of 3 &middot; Optional<\/p>/);
+  const skipped = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, onboarding: { ...TRY, connectAgentSkipped: true } });
+  assert.match(skipped.html(), /<p class="onboarding-eyebrow">Step 3 of 3<\/p>/);
+  const ready = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, onboarding: { ...TRY, stage: 'complete' } });
+  for (const html of [...page.renders, ...skipped.renders, ...ready.renders]) assert.deepEqual(stepLabels(html), steps);
 });
 
 test('the boot\'s other requests never move a journey back once setup moved it on', async () => {
   const page = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, modelsHeld: true });
-  assert.match(page.html(), /Say hi to Chickpea in Slack/, 'setup finished before the boot\'s requests');
+  assert.match(page.html(), /Connect your coding agent/, 'setup finished before the boot\'s requests');
   page.releaseModels();
   await flush();
-  assert.match(page.html(), /Say hi to Chickpea in Slack/);
+  assert.match(page.html(), /Connect your coding agent/);
   assert.equal(page.requests.filter(({ path, method }) => method === 'GET' && path === '/admin/api/onboarding').length, 0,
     'the page carries the journey, so nothing asks for it again');
   assert.equal(platformRequests(page.requests), 1);
@@ -1365,7 +1370,7 @@ const stepBar = (html: string) => html.match(/<ol class="onboarding-orientation[
 const scene = (html: string) => html.match(/<aside class="onboarding-scene[\s\S]*?<\/aside>/)?.[0];
 
 test('the server paints the same scene and step bar the script paints first, at every stage and in every mode', async () => {
-  const stages = ['choose_provider', 'choose_model', 'try', 'complete'];
+  const stages = ['choose_provider', 'choose_model', 'connect_agent', 'agent_setup', 'try', 'try_skipped', 'complete'];
   const modes: Array<[string, { billingOffered: boolean; selfHosted?: boolean; github?: string }]> = [
     ['Chickpea\'s models with GitHub', { billingOffered: true, github: '/github/connect' }],
     ['Chickpea\'s models without GitHub', { billingOffered: true }],
@@ -1375,7 +1380,12 @@ test('the server paints the same scene and step bar the script paints first, at 
   for (const [mode, { billingOffered, selfHosted, github }] of modes) {
     for (const stage of stages) {
       for (const search of ['']) {
-        const onboarding = { ...TRY, stage, ...(github ? { githubConnectPath: github } : {}) };
+        const onboarding = {
+          ...(stage === 'connect_agent' ? CONNECT_AGENT : TRY),
+          ...(stage === 'try_skipped' ? { stage: 'try', connectAgentSkipped: true } : { stage }),
+          ...(stage === 'agent_setup' ? { companion: { app: 'Claude Code', drafted: false, teammate: null, connections: [], practice: { state: 'unavailable' }, replied: false } } : {}),
+          ...(github ? { githubConnectPath: github } : {}),
+        };
         const page = await harness({
           path: `/admin/onboarding${search}`, billingOffered, ...(selfHosted === undefined ? {} : { selfHosted }),
           summary: NO_PLAN, onboarding, platformHeld: true,

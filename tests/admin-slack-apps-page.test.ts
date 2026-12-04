@@ -1013,27 +1013,19 @@ test("each row button's name says which Agent it is for", async () => {
 });
 
 /**
- * Hosted onboarding's optional Slack apps step, against a fake of onboarding's
- * API. `github` adds Connect GitHub after it, for six steps instead of five;
- * `chickpeaModels` is an Owner on Chickpea's models, whose bar has no provider
- * or model step.
+ * Hosted onboarding, which no longer has a Slack apps step, against a fake of
+ * onboarding's API at Connect agent. `chickpeaModels` is an Owner on
+ * Chickpea's models, whose bar has no provider or model step.
  */
-async function onboarding(options: {
-  github?: boolean; free?: boolean; api?: ApiState; offered?: boolean; chickpeaModels?: boolean;
-  /** Answers a request before the fake onboarding API does, such as a failure. */
-  fail?: (path: string, method: string) => FakeResponse | undefined;
-} = {}) {
-  const github = options.github !== false;
-  const world = { stage: options.offered === false ? 'connect_github' : 'slack_apps', rev: 1 };
+async function onboarding(options: { offered?: boolean; chickpeaModels?: boolean } = {}) {
   const view = () => ({
-    ...(github ? { githubConnectPath: '/github/connect' } : {}),
-    ...(world.stage === 'slack_apps' && options.free ? { slackFreePlan: true } : {}),
-    stage: world.stage, revision: `{"revision":${world.rev}}`, agentId: 'agent_chickpea', redirectTo: null,
+    stage: 'connect_agent', revision: '{"revision":1}', agentId: 'agent_chickpea', redirectTo: null,
     workspace: { id: 'TACME', name: 'Acme' }, channel: null, providerId: 'anthropic', modelId: 'anthropic/claude-sonnet-5',
-    models: [], slackAppId: 'AACME', tryStartedAt: 1_800_000_000_000, completedAt: null,
+    models: [], slackAppId: 'AACME', tryStartedAt: 1_800_000_000_000, completedAt: null, connectAgentSkipped: false,
+    connectAgent: { prompt: 'Connect to my Chickpea and set up my first Slack teammate using https://acme.example/onboard.md', clients: [] },
   });
-  const api = options.api ?? apiState({ setting: { mode: 'shared', changedBy: null, changedAt: null }, token: { stored: false }, agents: [] });
-  const page = await harness({
+  const api = apiState({ setting: { mode: 'shared', changedBy: null, changedAt: null }, token: { stored: false }, agents: [] });
+  return harness({
     ...(options.offered === undefined ? {} : { offered: options.offered }),
     api,
     path: '/admin/onboarding',
@@ -1041,25 +1033,11 @@ async function onboarding(options: {
       selfHosted: false, installationOwner: true, billingOffered: options.chickpeaModels === true,
       onboarding: { initial: view() },
     },
-    handle(path, method, body) {
-      const failed = options.fail?.(path, method);
-      if (failed) return failed;
+    handle(path, method) {
       if (path === '/admin/api/onboarding' && method === 'GET') return respond(view());
-      if (path === '/admin/api/onboarding/slack-apps' && method === 'POST') {
-        if ((body as { expectedRevision: string }).expectedRevision !== view().revision) return respond({ error: 'onboarding_changed' }, 409);
-        world.rev += 1;
-        world.stage = github ? 'connect_github' : 'try';
-        return respond(view());
-      }
-      if (path === '/admin/api/slack-apps/token' && method === 'PUT') {
-        api.token = { stored: true, pastedBy: 'UOWNER', pastedAt: 3 };
-        return respond({ token: api.token });
-      }
       return undefined;
     },
   });
-  const writes = () => page.requests.filter((request) => request.method !== 'GET').map((request) => `${request.method} ${request.path}`);
-  return { ...page, world, writes };
 }
 
 function stepBar(html: string): string[] {
@@ -1068,11 +1046,11 @@ function stepBar(html: string): string[] {
     .map((match) => `${match[2]} (${match[3] ?? ''}${match[1] ? `, ${match[1]}` : ''})`);
 }
 
-test('the step bar wraps a label instead of cutting it short from four steps up: the Owner on Chickpea\'s models has four, their own key five or six', async () => {
-  const four = await onboarding({ chickpeaModels: true });
-  assert.deepEqual(stepBar(four.html()).map((step) => step.split(' (')[0]), ['Add to Slack', 'Slack apps', 'Connect GitHub', 'Try Chickpea']);
-  const five = await onboarding({ github: false });
-  assert.deepEqual(stepBar(five.html()).map((step) => step.split(' (')[0]), ['Add to Slack', 'Choose provider', 'Choose model', 'Slack apps', 'Try Chickpea']);
+test('the step bar wraps a label instead of cutting it short from four steps up: the Owner on Chickpea\'s models has three, their own key five', async () => {
+  const three = await onboarding({ chickpeaModels: true });
+  assert.deepEqual(stepBar(three.html()).map((step) => step.split(' (')[0]), ['Add to Slack', 'Connect agent', 'First teammate']);
+  const five = await onboarding();
+  assert.deepEqual(stepBar(five.html()).map((step) => step.split(' (')[0]), ['Add to Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate']);
   const css = readFileSync('assets/admin-ui/admin.css', 'utf8');
   // Three or fewer keep equal columns and one line; from four, each column is sized to its label, which wraps rather than being cut.
   assert.match(css, /\.onboarding-orientation \{ display: grid; gap: 10px; grid-auto-columns: minmax\(0, 1fr\);/);
@@ -1080,11 +1058,13 @@ test('the step bar wraps a label instead of cutting it short from four steps up:
   assert.match(css, /\.onboarding-orientation:has\(> li:nth-child\(4\)\) :is\(\.onboarding-step-label, \.onboarding-step-note\) \{ white-space: normal; \}/);
 });
 
-test('without the offer the step bar has no Slack apps step and the step never shows', async () => {
-  const page = await onboarding({ offered: false });
-  assert.deepEqual(stepBar(page.html()).map((step) => step.split(' (')[0]), ['Add to Slack', 'Choose provider', 'Choose model', 'Connect GitHub', 'Try Chickpea']);
-  assert.doesNotMatch(page.html(), /Make each Agent its own Slack app/);
-  assert.equal(page.requests.some((request) => request.path.startsWith('/admin/api/slack-apps')), false);
+test('onboarding has no Slack apps step, offered or not, and the step never shows', async () => {
+  for (const offered of [true, false]) {
+    const page = await onboarding({ offered });
+    assert.deepEqual(stepBar(page.html()).map((step) => step.split(' (')[0]), ['Add to Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate'], `offered: ${offered}`);
+    assert.doesNotMatch(page.html(), /Make each Agent its own Slack app/, `offered: ${offered}`);
+    assert.equal(page.requests.some((request) => request.path.startsWith('/admin/api/onboarding/slack-apps')), false, `offered: ${offered}`);
+  }
 });
 
 test('coming back to the window during or after the two minutes reads once and never restarts them', async () => {

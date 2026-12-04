@@ -150,9 +150,11 @@ type SlackChannelsFixture = {
   truncated?: boolean;
 };
 type OnboardingFixture = {
-  stage: 'connect_slack' | 'choose_provider' | 'choose_model' | 'connect_github' | 'try' | 'complete';
-  /** Hosted only: the host's connect path, which adds the optional GitHub step. */
+  stage: 'connect_slack' | 'choose_provider' | 'choose_model' | 'connect_agent' | 'try' | 'complete';
+  /** Hosted only: the host's connect path. Onboarding no longer has a GitHub step, so it must change nothing. */
   githubConnectPath?: string;
+  connectAgentSkipped?: boolean;
+  connectAgent?: { prompt: string; clients: Array<{ id: string; title: string; alternateLabel: string; commands: string[] }> };
   revision: string;
   workspace: { id: string; name: string | null } | null;
   channel: { id: string; name: string } | null;
@@ -749,7 +751,7 @@ function runAdminPageHarness(
   onboardingProviderPosts: Array<Record<string, unknown>>;
   onboardingTryPosts: Array<Record<string, unknown>>;
   onboardingCompletePosts: Array<Record<string, unknown>>;
-  onboardingGithubPosts: Array<Record<string, unknown>>;
+  onboardingConnectAgentPosts: Array<Record<string, unknown>>;
   githubAccountDisconnects: number[];
   slackBehaviorPuts: Array<Record<string, boolean>>;
   slackBehaviorGets(): number;
@@ -1058,7 +1060,7 @@ function runAdminPageHarness(
   const onboardingProviderPosts: Array<Record<string, unknown>> = [];
   const onboardingTryPosts: Array<Record<string, unknown>> = [];
   const onboardingCompletePosts: Array<Record<string, unknown>> = [];
-  const onboardingGithubPosts: Array<Record<string, unknown>> = [];
+  const onboardingConnectAgentPosts: Array<Record<string, unknown>> = [];
   const githubAccountDisconnects: number[] = [];
   const slackBehaviorPuts: Array<Record<string, boolean>> = [];
   let slackBehaviorGets = 0;
@@ -2773,7 +2775,7 @@ function runAdminPageHarness(
       }
       onboarding = {
         ...(onboarding ?? {}),
-        stage: onboarding?.githubConnectPath ? 'connect_github' : 'try',
+        stage: 'connect_agent',
         revision: JSON.stringify({ ...body, tryStartedAt: 1_800_000_000_000 }),
         workspace: onboarding?.workspace ?? { id: 'T_DESIGN', name: 'Acme Inc' },
         channel: null,
@@ -2783,20 +2785,24 @@ function runAdminPageHarness(
         agentId: 'agent_chickpea',
         tryStartedAt: 1_800_000_000_000,
         completedAt: null,
+        connectAgentSkipped: false,
+        connectAgent: {
+          prompt: 'Connect to my Chickpea and set up my first Slack teammate using https://admin.example.test/onboard.md',
+          clients: [{ id: 'other', title: 'Other', alternateLabel: 'Or connect manually', commands: ['https://admin.example.test/mcp'] }],
+        },
       };
       return Promise.resolve(jsonResponse(onboarding));
     }
-    if (path === '/admin/api/onboarding/github' && method === 'POST') {
+    if (path === '/admin/api/onboarding/connect-agent' && method === 'POST') {
       const body = JSON.parse(options?.body ?? '{}') as Record<string, unknown>;
-      onboardingGithubPosts.push(body);
-      if (!onboarding || onboarding.stage !== 'connect_github' || body.expectedRevision !== onboarding.revision) {
+      onboardingConnectAgentPosts.push(body);
+      if (!onboarding || body.expectedRevision !== onboarding.revision) {
         return Promise.resolve(jsonResponse({ error: 'onboarding_changed' }, 409));
       }
-      onboarding = {
-        ...onboarding,
-        stage: 'try',
-        revision: JSON.stringify({ githubStepAt: 1_800_000_001_000 }),
-      };
+      const { connectAgent: _connectAgent, ...rest } = onboarding;
+      onboarding = body.skipped === true
+        ? { ...rest, stage: 'try', connectAgentSkipped: true, revision: JSON.stringify({ connectAgentSkippedAt: 1_800_000_001_000 }) }
+        : { ...onboarding, connectAgentSkipped: false, revision: JSON.stringify({ connectAgentBackAt: 1_800_000_001_000 }) };
       return Promise.resolve(jsonResponse(onboarding));
     }
     if (path === '/admin/api/onboarding/complete' && method === 'POST') {
@@ -3348,7 +3354,7 @@ function runAdminPageHarness(
     onboardingProviderPosts,
     onboardingTryPosts,
     onboardingCompletePosts,
-    onboardingGithubPosts,
+    onboardingConnectAgentPosts,
     githubAccountDisconnects,
     slackBehaviorPuts,
     slackBehaviorGets: () => slackBehaviorGets,
@@ -15845,11 +15851,18 @@ test('onboarding skips channel publication, validates a provider, requires a mod
 
   assert.equal(harness.onboardingTryPosts.at(-1)?.modelId, 'anthropic/claude-sonnet-5-5');
   assert.equal(harness.onboardingTryPosts.at(-1)?.expectedDefaultRevision, 2);
-  assert.match(harness.app.innerHTML, /Try Chickpea/);
+  // A chosen model leads to the optional Connect agent step; Skip for now
+  // opens the Chickpea DM.
+  assert.match(harness.app.innerHTML, /<p class="onboarding-eyebrow">Step 4 of 5 &middot; Optional<\/p><h1 class="onboarding-title">Connect your coding agent<\/h1>/);
+  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'onboarding-connect-agent-skip' }) });
+  await flushAsync();
+  assert.deepEqual(harness.onboardingConnectAgentPosts.at(-1), { expectedRevision: JSON.stringify({ ...harness.onboardingTryPosts.at(-1), tryStartedAt: 1_800_000_000_000 }), skipped: true });
+  assert.match(harness.app.innerHTML, /<li class="skipped"><span class="onboarding-step-label">Connect agent<\/span><span class="onboarding-step-note">Skipped<\/span><\/li>/);
+  assert.match(harness.app.innerHTML, /Say hi to Chickpea in Slack/);
   assert.match(harness.app.innerHTML, /https:\/\/slack\.com\/app_redirect\?app=A_CHICKPEA&amp;team=T_DESIGN/);
   assert.match(harness.app.innerHTML, /<p class="onboarding-status" role="status">This page moves on when Chickpea replies<\/p>/);
   assert.match(harness.app.innerHTML, /data-action="onboarding-proceed-dashboard">Go to dashboard <span aria-hidden="true">&rarr;<\/span><\/button>/);
-  assert.match(harness.app.innerHTML, /Step 4 of 4/);
+  assert.match(harness.app.innerHTML, /Step 5 of 5/);
 });
 
 test('Try Chickpea offers both ways forward side by side: going to Slack now, or already chatting there', async () => {
@@ -15974,7 +15987,7 @@ test('Node onboarding sends OpenAI subscription setup through Settings and accep
   });
   await flushAsync();
   assert.equal(connected.onboardingTryPosts.at(-1)?.modelId, 'openai/gpt-5.6-sol');
-  assert.match(connected.app.innerHTML, /Say hi to Chickpea in Slack/);
+  assert.match(connected.app.innerHTML, /Connect your coding agent/);
 });
 
 test('subscription onboarding offers ChatGPT before API keys on Cloudflare', async () => {
@@ -22829,18 +22842,16 @@ function onboardingLabels(html: string): string[] {
 
 test('the step bar shows the same steps from the first paint to the end, whatever the journey\'s stage', async () => {
   const modes: Array<[string, Partial<Parameters<typeof runAdminPageHarness>[0]>, string | undefined, string[]]> = [
-    ['hosted with GitHub', HOSTED_ADMIN, '/github/connect', ['Add to Slack', 'Choose provider', 'Choose model', 'Connect GitHub', 'Try Chickpea']],
-    ['hosted without GitHub', HOSTED_ADMIN, undefined, ['Add to Slack', 'Choose provider', 'Choose model', 'Try Chickpea']],
-    ['standalone', {}, undefined, ['Connect Slack', 'Choose provider', 'Choose model', 'Try Chickpea']],
+    ['hosted with a GitHub connect path', HOSTED_ADMIN, '/github/connect', ['Add to Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate']],
+    ['hosted without GitHub', HOSTED_ADMIN, undefined, ['Add to Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate']],
+    ['standalone', {}, undefined, ['Connect Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate']],
   ];
   for (const [mode, base, githubConnectPath, steps] of modes) {
     const visits: Array<[string, OnboardingFixture, string]> = [
       ['choosing a provider', { ...onboardingAt('choose_model', githubConnectPath), stage: 'choose_provider', providerId: null, modelId: null }, ''],
       ['choosing a model', onboardingAt('choose_model', githubConnectPath), ''],
-      ...(githubConnectPath ? [
-        ['on the GitHub step', onboardingAt('connect_github', githubConnectPath), ''],
-        ['back from GitHub', onboardingAt('connect_github', githubConnectPath), '?github=connected'],
-      ] as Array<[string, OnboardingFixture, string]> : []),
+      ['on Connect agent', onboardingAt('connect_agent', githubConnectPath), ''],
+      ['on Try after Skip', { ...onboardingAt('try', githubConnectPath), connectAgentSkipped: true }, ''],
       ['on Try', onboardingAt('try', githubConnectPath), ''],
       ['when ready', onboardingAt('complete', githubConnectPath), ''],
     ];
@@ -22869,7 +22880,7 @@ test('the onboarding page paints its real step first, and a provider step waits 
   assert.ok(first.includes('<div class="onboarding-stage" aria-live="polite"><section class="onboarding-panel" aria-busy="true"></section></div>'), 'an empty panel until the providers load');
   assert.doesNotMatch(first, /Loading setup|onboarding-provider-tab/);
   await flushAsync();
-  assert.match(choosing.app.innerHTML, /<p class="onboarding-eyebrow">Step 2 of 4<\/p><h1 class="onboarding-title">Choose your model provider<\/h1>/);
+  assert.match(choosing.app.innerHTML, /<p class="onboarding-eyebrow">Step 2 of 5<\/p><h1 class="onboarding-title">Choose your model provider<\/h1>/);
   assert.match(choosing.app.innerHTML, /<span>Anthropic<\/span><span class="onboarding-provider-tab-status">Ready<\/span>/);
 
   const unread = runAdminPageHarness({ ...hostedOnboardingProviders, initialPath: '/admin/onboarding', onboarding: onboardingAt('try'), onboardingUnread: true });
@@ -22939,7 +22950,7 @@ test('hosted onboarding opens at Choose provider with Slack done, offering API k
   });
   await flushAsync();
   const html = harness.app.innerHTML;
-  assert.deepEqual(onboardingLabels(html), ['Add to Slack', 'Choose provider', 'Choose model', 'Connect GitHub', 'Try Chickpea']);
+  assert.deepEqual(onboardingLabels(html), ['Add to Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate']);
   assert.match(html, /<li class="complete"><span class="onboarding-step-label">Add to Slack<\/span><span class="onboarding-step-note">Done<\/span><\/li>/);
   assert.match(html, /<p class="onboarding-eyebrow">Step 2 of 5<\/p><h1 class="onboarding-title">Choose your model provider<\/h1>/);
   assert.deepEqual([...html.matchAll(/data-action="onboarding-provider-select" data-provider="([^"]+)"/g)].map((match) => match[1]),
@@ -22987,17 +22998,18 @@ test('standalone onboarding has no GitHub step, even with a connect path in its 
     onboarding: onboardingAt('choose_model', '/github/connect'),
   });
   await flushAsync();
-  assert.deepEqual(onboardingLabels(harness.app.innerHTML), ['Connect Slack', 'Choose provider', 'Choose model', 'Try Chickpea']);
-  assert.match(harness.app.innerHTML, /Step 3 of 4/);
+  assert.deepEqual(onboardingLabels(harness.app.innerHTML), ['Connect Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate']);
+  assert.match(harness.app.innerHTML, /Step 3 of 5/);
   harness.listeners.click?.({ target: actionTarget({ 'data-action': 'onboarding-model-continue' }) });
   await flushAsync();
-  assert.doesNotMatch(harness.app.innerHTML, /Let Agents work on your code|Skip for now|github-connect-form/);
+  assert.match(harness.app.innerHTML, /Connect your coding agent/);
+  assert.doesNotMatch(harness.app.innerHTML, /Let Agents work on your code|Connect GitHub|github-connect-form/);
   const hostedWithout = runAdminPageHarness({
     ...HOSTED_ADMIN, initialPath: '/admin/onboarding', ...hostedOnboardingProviders, onboarding: onboardingAt('try'),
   });
   await flushAsync();
-  assert.deepEqual(onboardingLabels(hostedWithout.app.innerHTML), ['Add to Slack', 'Choose provider', 'Choose model', 'Try Chickpea']);
-  assert.match(hostedWithout.app.innerHTML, /Step 4 of 4/);
+  assert.deepEqual(onboardingLabels(hostedWithout.app.innerHTML), ['Add to Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate']);
+  assert.match(hostedWithout.app.innerHTML, /Step 5 of 5/);
 });
 
 test('hosted GitHub load failures show the shipped sentence, never the server code', async () => {
