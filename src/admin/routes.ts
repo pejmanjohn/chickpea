@@ -11523,24 +11523,29 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
 
   /**
    * The viewer's teammate: an Agent they created, read by get_agent's own
-   * reader: the one onboarding recorded while it is still theirs and not
-   * archived. An Agent row keeps no creation time, so otherwise, with several,
-   * the first by ID is the one shown.
+   * reader, and where its hello landed in Slack, read from the hello's
+   * delivery record with no Slack call. The teammate is the one onboarding
+   * recorded while it is still theirs and not archived. An Agent row keeps no
+   * creation time, so otherwise, with several, the first by ID is the one shown.
    */
   const onboardingTeammate = async (
     c: Context,
     deps: ReturnType<typeof onboardingDeps>,
     setup: OnboardingSetup,
-  ): Promise<{ agentId: string; facts: CompanionTeammateFacts } | null> => {
+  ): Promise<{ agentId: string; facts: CompanionTeammateFacts; helloThread: CompanionFacts['helloThread'] } | null> => {
     const viewer = await deps.context();
     const mine = (await store(c).listUserAgents()).filter((agent) => agent.creatorMembershipId === viewer.membershipId &&
       agent.lifecycle !== 'archived' && agent.archivedAt === undefined);
     const own = mine.find((agent) => agent.id === setup.teammateAgentId) ?? mine[0];
     if (!own) return null;
     const { getAgent } = await import('../management/mcp-v5/reads.ts');
-    // Gone between the two reads, or no longer theirs to change: no teammate to show.
-    const facts = await getAgent(deps, { agentId: own.id }).catch(() => null);
-    return facts && { agentId: own.id, facts };
+    const [facts, helloThread] = await Promise.all([
+      // Gone between the two reads, or no longer theirs to change: no teammate to show.
+      getAgent(deps, { agentId: own.id }).catch(() => null),
+      // Without it the page links the Chickpea app and says where to reply.
+      deps.service.agentWelcomeThread(viewer, own.id).catch(() => undefined),
+    ]);
+    return facts && { agentId: own.id, facts, helloThread: helloThread ?? null };
   };
 
   /**
@@ -11566,11 +11571,15 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         actorMembershipId: viewer.membershipId,
         agentId: teammate.agentId,
       })).filter(({ practiceId }) => !practiceId.startsWith(PREVIEW_PRACTICE_ID_PREFIX));
-      return onboardingCompanion({ app, setup, teammate: teammate?.facts ?? null, practiceRuns, replied: input.replied });
+      return onboardingCompanion({
+        app, setup, teammate: teammate?.facts ?? null, helloThread: teammate?.helloThread ?? null, practiceRuns, replied: input.replied,
+      });
     } catch (error) {
       // Guidance only: the journey's own view never fails on it.
       console.warn('[chickpea] Onboarding companion unavailable', JSON.stringify({ error: error instanceof Error ? error.name : typeof error }));
-      return onboardingCompanion({ app: input.app ?? null, setup: { version: 1 }, teammate: null, practiceRuns: [], replied: input.replied });
+      return onboardingCompanion({
+        app: input.app ?? null, setup: { version: 1 }, teammate: null, helloThread: null, practiceRuns: [], replied: input.replied,
+      });
     }
   };
 

@@ -25,7 +25,7 @@ type Stage = 'connect_agent' | 'agent_setup' | 'try' | 'complete';
 interface Companion {
   app: string | null;
   drafted: boolean;
-  teammate: { name: string; handle: string | null; avatarUrl: string | null; slackUrl: string | null } | null;
+  teammate: { name: string; handle: string | null; avatarUrl: string | null; slackUrl: string | null; slackThread: boolean } | null;
   connections: Array<{ ref: string; service: string; state: 'pending' | 'connected' | 'needs_attention' }>;
   practice: { state: 'unavailable' | 'waiting' | 'running' | 'done'; answered?: number };
   replied: boolean;
@@ -87,7 +87,12 @@ const SCENES = {
 };
 
 const CONNECTION_REF = 'conn_4f9a2c7e1b';
-const TEAMMATE = { name: 'Order Desk', handle: 'order-desk', avatarUrl: '/chickpea-avatars/agent-defaults/01-sage.png', slackUrl: 'https://slack.com/app_redirect?app=A_ORDER&team=T_ACME' };
+const HELLO_THREAD_URL = 'https://slack.com/archives/D0HELLO/p1796371295028349?thread_ts=1796371295.028349&cid=D0HELLO';
+const HELLO_THREAD_HREF = HELLO_THREAD_URL.replaceAll('&', '&amp;');
+const TEAMMATE = { name: 'Order Desk', handle: 'order-desk', avatarUrl: '/chickpea-avatars/agent-defaults/01-sage.png', slackUrl: HELLO_THREAD_URL, slackThread: true };
+/** A teammate whose hello's place is unknown: the link opens the Chickpea app. */
+const APP_LINK_TEAMMATE = { ...TEAMMATE, slackUrl: 'https://slack.com/app_redirect?app=A_ORDER&team=T_ACME', slackThread: false };
+const REPLY_HINT = 'Reply in the thread under Order Desk\u2019s hello.';
 
 function companion(fields: Partial<Companion> = {}): Companion {
   return { app: 'Claude Code', drafted: false, teammate: null, connections: [], practice: { state: 'waiting' }, replied: false, ...fields };
@@ -512,7 +517,7 @@ test('practice rows: running, done with or without a count, left out where pract
   for (const text of [await at({ state: 'done', answered: 3 }), unavailable]) assert.doesNotMatch(text, /checks? passed|of 3|3\/3/);
 });
 
-test('with every step done, Try it in Slack opens the new teammate; a teammate with no tools skips the tools row', async () => {
+test('with every step done, Try it in Slack opens the hello\'s thread; a teammate with no tools skips the tools row', async () => {
   const tested = companion({
     drafted: true, teammate: TEAMMATE,
     connections: [{ ref: CONNECTION_REF, service: 'Notion', state: 'connected' }],
@@ -522,7 +527,8 @@ test('with every step done, Try it in Slack opens the new teammate; a teammate w
   await flushAsync();
   const stage = panel(page.app.innerHTML);
   assert.ok(stage.includes('<div class="onboarding-check-row is-active" role="listitem"><span class="check-active" aria-hidden="true"></span><div class="onboarding-check-copy"><strong>Try it in Slack</strong>' +
-    '<a class="btn btn-soft btn-sm" href="https://slack.com/app_redirect?app=A_ORDER&amp;team=T_ACME" target="_blank" rel="noopener noreferrer"><span class="onboarding-slack-logo slack-logo-image" aria-hidden="true"></span>Open @order-desk in Slack</a></div><span class="where where-slack">In Slack</span></div>'));
+    '<a class="btn btn-soft btn-sm" href="' + HELLO_THREAD_HREF + '" target="_blank" rel="noopener noreferrer"><span class="onboarding-slack-logo slack-logo-image" aria-hidden="true"></span>Open @order-desk in Slack</a></div><span class="where where-slack">In Slack</span></div>'));
+  assert.doesNotMatch(visibleText(stage), /Reply in the thread/, 'the link itself opens the thread');
   assert.equal(page.document.title, 'Chickpea · /admin', 'nothing waits for the person');
 
   const noTools = runHarness({ onboarding: view('agent_setup', { companion: companion({ teammate: TEAMMATE, practice: { state: 'unavailable' } }) }) });
@@ -534,6 +540,21 @@ test('with every step done, Try it in Slack opens the new teammate; a teammate w
   const unsafe = runHarness({ onboarding: view('agent_setup', { companion: companion({ teammate: { ...TEAMMATE, slackUrl: 'javascript:alert(1)', avatarUrl: '//evil.example/a.png' }, practice: { state: 'unavailable' } }) }) });
   await flushAsync();
   assert.doesNotMatch(unsafe.app.innerHTML, /javascript:|evil\.example/);
+});
+
+test('when the hello\'s place is unknown, the Slack link opens the Chickpea app and both screens say to reply under the hello', async () => {
+  const setup = runHarness({ onboarding: view('agent_setup', { companion: companion({ teammate: APP_LINK_TEAMMATE, practice: { state: 'unavailable' } }) }) });
+  await flushAsync();
+  assert.ok(panel(setup.app.innerHTML).includes('<strong>Try it in Slack</strong><span>' + REPLY_HINT + '</span>' +
+    '<a class="btn btn-soft btn-sm" href="https://slack.com/app_redirect?app=A_ORDER&amp;team=T_ACME" target="_blank" rel="noopener noreferrer">'));
+
+  const ready = runHarness({ onboarding: view('complete', { companion: companion({ teammate: APP_LINK_TEAMMATE, replied: true, practice: { state: 'unavailable' } }) }) });
+  await flushAsync();
+  assert.match(panel(ready.app.innerHTML), new RegExp('Message @order-desk</a></div><p class="hint onboarding-slack-hint">' + REPLY_HINT + '</p></section>'));
+
+  const linkless = runHarness({ onboarding: view('complete', { companion: companion({ teammate: { ...APP_LINK_TEAMMATE, slackUrl: null }, practice: { state: 'unavailable' } }) }) });
+  await flushAsync();
+  assert.doesNotMatch(panel(linkless.app.innerHTML), /Reply in the thread|Message @/, 'no hint without a link to follow it');
 });
 
 test('rows redraw when only the companion changes, at 2 s for two minutes, and stop while the tab is hidden', async () => {
@@ -605,7 +626,8 @@ test('Ready names the teammate from facts only, and the tab title follows it unt
     '<p class="onboarding-lede">Order Desk (@order-desk) is connected to Notion and answered 3 practice questions. Ask Claude Code anytime to share it with a channel or add a schedule.</p>'));
   assert.ok(stage.includes('<div class="agent-card"><img class="agent-card-avatar" src="/chickpea-avatars/agent-defaults/01-sage.png" alt="" width="96" height="96"><div><div class="agent-card-name"><strong>Order Desk</strong><span>@order-desk</span></div>' +
     '<div class="chips"><span class="chip">Notion</span><span class="chip">3 practice questions answered</span><span class="chip">Claude Code linked</span></div></div></div>'));
-  assert.match(stage, /data-action="onboarding-open-dashboard">Open dashboard<\/button><a class="btn btn-soft" href="https:\/\/slack\.com\/app_redirect\?app=A_ORDER&amp;team=T_ACME" target="_blank" rel="noopener noreferrer"><span class="onboarding-slack-logo slack-logo-image" aria-hidden="true"><\/span>Message @order-desk<\/a>/);
+  assert.ok(stage.includes('data-action="onboarding-open-dashboard">Open dashboard</button><a class="btn btn-soft" href="' + HELLO_THREAD_HREF + '" target="_blank" rel="noopener noreferrer"><span class="onboarding-slack-logo slack-logo-image" aria-hidden="true"></span>Message @order-desk</a></div></section>'),
+    'Message opens the hello\'s thread, with no hint to reply there');
   assert.doesNotMatch(visibleText(stage), /checks|read-only|passed/);
   assert.equal(page.document.title, 'Order Desk is ready! · Chickpea');
 
@@ -613,7 +635,7 @@ test('Ready names the teammate from facts only, and the tab title follows it unt
   await flushAsync();
   assert.equal(page.document.title, 'Chickpea · /admin', 'leaving onboarding restores the page title');
 
-  const bare = runHarness({ onboarding: view('complete', { companion: companion({ app: null, teammate: { name: 'Scout', handle: null, avatarUrl: null, slackUrl: null }, practice: { state: 'unavailable' } }) }) });
+  const bare = runHarness({ onboarding: view('complete', { companion: companion({ app: null, teammate: { name: 'Scout', handle: null, avatarUrl: null, slackUrl: null, slackThread: false }, practice: { state: 'unavailable' } }) }) });
   await flushAsync();
   const bareStage = panel(bare.app.innerHTML);
   assert.match(bareStage, /<p class="onboarding-lede">Scout is live in Slack\. Ask your coding agent anytime to share it with a channel or add a schedule\.<\/p>/);
@@ -627,18 +649,21 @@ test('no ID, revision, client ID or address shows as text on any of the new scre
     view('agent_setup', { companion: companion({ drafted: true, teammate: TEAMMATE, connections: [{ ref: CONNECTION_REF, service: 'Notion', state: 'pending' }], practice: { state: 'running', answered: 1 } }) }),
     { ...view('try'), connectAgentSkipped: true },
     view('complete', { companion: companion({ teammate: TEAMMATE, connections: [{ ref: CONNECTION_REF, service: 'Notion', state: 'connected' }], practice: { state: 'done', answered: 3 } }) }),
+    view('agent_setup', { companion: companion({ teammate: APP_LINK_TEAMMATE, practice: { state: 'unavailable' } }) }),
+    view('complete', { companion: companion({ teammate: APP_LINK_TEAMMATE, practice: { state: 'unavailable' } }) }),
   ];
   for (const screen of screens) {
     const page = runHarness({ onboarding: screen });
     await flushAsync();
     const stage = panel(page.app.innerHTML);
     const text = visibleText(stage);
-    assert.doesNotMatch(text, new RegExp(`${CONNECTION_REF}|A_ORDER|T_ACME|A_CHICKPEA|revision|stage|conn_`), screen.stage);
+    assert.doesNotMatch(text, new RegExp(`${CONNECTION_REF}|A_ORDER|T_ACME|A_CHICKPEA|D0HELLO|1796371295|revision|stage|conn_`), screen.stage);
     // The prompt and the commands are copy text the person pastes; nothing else is an address.
     const withoutCopyText = text.replace(PROMPT, '').replace(/https:\/\/app\.chickpea\.co\/mcp|https:\/\/github\.com\/pejmanjohn\/chickpea-plugin\S*/g, '');
     assert.doesNotMatch(withoutCopyText, /https?:\/\//, screen.stage);
-    assert.equal((stage.match(new RegExp(CONNECTION_REF, 'g')) ?? []).length, screen.stage === 'agent_setup' ? 1 : 0, 'the connection is named only in its hidden field');
-    if (screen.stage === 'agent_setup') assert.match(stage, new RegExp(`<input type="hidden" name="connection" value="${CONNECTION_REF}">`));
+    const asks = screen.stage === 'agent_setup' && (screen.companion?.connections ?? []).some(({ state }) => state === 'pending');
+    assert.equal((stage.match(new RegExp(CONNECTION_REF, 'g')) ?? []).length, asks ? 1 : 0, 'the connection is named only in its hidden field');
+    if (asks) assert.match(stage, new RegExp(`<input type="hidden" name="connection" value="${CONNECTION_REF}">`));
   }
 });
 

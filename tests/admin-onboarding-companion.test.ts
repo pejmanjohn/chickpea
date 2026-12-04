@@ -8,6 +8,7 @@ import { NodeBetterAuthBackend } from '../src/auth/better-auth-node.ts';
 import type { AuthPrincipal } from '../src/auth/types.ts';
 import { ONBOARDING_SETUP_KEY } from '../src/config/onboarding-setup.ts';
 import { ONBOARDING_JOURNEY_KEY, readOnboardingJourney } from '../src/config/onboarding-state.ts';
+import type { ManagementReceiptOutboxRecord } from '../src/management/types.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
 import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
 import { createFixtureAgent, createManagementAdapterFixture, type ManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
@@ -199,6 +200,67 @@ test('a recorded teammate someone else created is not the Owner\'s', async (t) =
   await teammate(f, 'agent_theirs', f.admin.membership.id);
   await f.settings.setSetting(ONBOARDING_SETUP_KEY, JSON.stringify({ version: 1, teammateAgentId: 'agent_theirs' }));
   assert.equal((await read()).companion.teammate.name, 'Mine');
+});
+
+/** Now, so retention keeps the delivered hellos. */
+const NOW = Date.now();
+
+/** The teammate's hello in the Owner's DM with Chickpea, delivered as `persona`. */
+async function deliverHello(f: ManagementAdapterFixture, input: {
+  outboxId: string; agentId: string; at: number; persona: 'agent' | 'chickpea'; deliveryRef: string; requesterMembershipId?: string;
+}): Promise<void> {
+  const welcome: ManagementReceiptOutboxRecord = {
+    outboxId: input.outboxId,
+    operationId: `op_${input.outboxId}`,
+    destination: { kind: 'initiator_dm', organizationId: f.owner.membership.organizationId, userId: f.owner.user.id },
+    receipt: {
+      kind: 'agent_created_welcome',
+      creationOperationId: `op_${input.outboxId}`,
+      agentId: input.agentId,
+      agentName: 'Order Desk',
+      requesterMembershipId: input.requesterMembershipId ?? f.owner.membership.id,
+      surface: 'direct',
+      persona: { name: 'Order Desk' },
+    },
+    status: 'pending',
+    attempts: 0,
+    nextAttemptAt: input.at,
+    createdAt: input.at,
+    updatedAt: input.at,
+  };
+  await f.management.putOutbox(welcome);
+  await f.management.claimDueOutbox(input.at, 1, input.at + 60_000);
+  await f.management.settleOutbox({
+    outboxId: input.outboxId, outcome: 'delivered', at: input.at + 1, deliveryRef: input.deliveryRef, deliveryPersona: input.persona,
+  });
+}
+
+test('Try it in Slack opens the teammate\'s hello thread once the hello went out as the teammate, from the stored delivery', async (t) => {
+  const { f, read } = await harness(t);
+  await teammate(f, 'agent_orders');
+  const appLink = 'https://slack.com/app_redirect?team=TTEST&app=ACOMPANION';
+  assert.deepEqual(
+    (({ slackUrl, slackThread }) => ({ slackUrl, slackThread }))((await read()).companion.teammate),
+    { slackUrl: appLink, slackThread: false },
+    'before the hello, the Chickpea app',
+  );
+
+  await deliverHello(f, { outboxId: 'hello_as_chickpea', agentId: 'agent_orders', at: NOW, persona: 'chickpea', deliveryRef: 'slack:D0HELLO:1796371200.000100' });
+  assert.equal((await read()).companion.teammate.slackThread, false, 'a hello posted as Chickpea hands no thread to the teammate');
+
+  await deliverHello(f, {
+    outboxId: 'hello_theirs', agentId: 'agent_orders', at: NOW + 10, persona: 'agent', deliveryRef: 'slack:D0HELLO:1796371250.000100',
+    requesterMembershipId: f.admin.membership.id,
+  });
+  assert.equal((await read()).companion.teammate.slackThread, false, 'another member\'s hello is not the Owner\'s');
+
+  await deliverHello(f, { outboxId: 'hello_other_agent', agentId: 'agent_other', at: NOW + 15, persona: 'agent', deliveryRef: 'slack:D0HELLO:1796371260.000100' });
+  assert.equal((await read()).companion.teammate.slackThread, false, 'another Agent\'s hello is not this teammate\'s');
+
+  await deliverHello(f, { outboxId: 'hello_as_agent', agentId: 'agent_orders', at: NOW + 20, persona: 'agent', deliveryRef: 'slack:D0HELLO:1796371295.028349' });
+  const companion = (await read()).companion;
+  assert.equal(companion.teammate.slackUrl, 'https://slack.com/archives/D0HELLO/p1796371295028349?thread_ts=1796371295.028349&cid=D0HELLO');
+  assert.equal(companion.teammate.slackThread, true);
 });
 
 test('another person\'s Agent is never the Owner\'s teammate', async (t) => {
