@@ -228,6 +228,35 @@ export async function prepareMemoryTurn(input: {
   }
 }
 
+/** The delivery lease alone, reading no memory or Slack history; failures act as prepareMemoryTurn's. */
+export async function prepareMemoryLease(input: {
+  turn: NormalizedSlackTurn;
+  platformEnv: PlatformEnv | undefined;
+  client: WebClient;
+  botToken?: string;
+  botUserId?: string;
+  assignment: ResolvedAssignment;
+  dependencies?: AgentMemoryRuntimeDependencies;
+}): Promise<() => Promise<boolean>> {
+  try {
+    if (await isWorkspaceManagementTurn(input)) {
+      return (await prepareWorkspaceManagementTurn(input, slackAgentContinuityKey(input.turn, input.assignment))).validateLease;
+    }
+    const state = input.dependencies?.state ?? getMemoryStateStore(input.platformEnv);
+    const runtime = await resolveAgentMemoryRuntime(input.turn, input.assignment, input.platformEnv, input.client,
+      state, undefined, input.botToken, input.botUserId, input.dependencies);
+    return async () => {
+      const valid = await deferredLeaseMetric(() => outsideTurnReads(() => validateAgentMemoryLease(input.turn, runtime)));
+      emitMemoryMetric('delivery_lease', { outcome: valid ? 'valid' : 'rejected' });
+      return valid;
+    };
+  } catch (error) {
+    if (isStateStoreDisconnect(error) || isRetryableDependencyFailure(error)) throw error;
+    emitMemoryMetric('quarantine', { reason: memoryErrorCode(error) });
+    return async () => false;
+  }
+}
+
 async function isWorkspaceManagementTurn(input: {
   turn: NormalizedSlackTurn;
   platformEnv: PlatformEnv | undefined;

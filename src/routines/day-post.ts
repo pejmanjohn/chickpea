@@ -64,7 +64,11 @@ export interface RoutinePostPlace {
   claimedAt: number;
   /** Today's posts this one replies under, earliest first; empty for the top level or the saved thread. */
   dayThreads: readonly string[];
-  metadata: { event_type: string; event_payload: { schedule_id: string; run_id: string; report_date: string } };
+  metadata: {
+    event_type: string;
+    /** `notice` marks a notice, which never settles whether the run's result posted. */
+    event_payload: { schedule_id: string; run_id: string; report_date: string; notice?: string };
+  };
 }
 
 type ReportDay = ReturnType<typeof routineReportDay>;
@@ -124,11 +128,13 @@ export async function claimRoutinePost(
 ): Promise<RoutinePostPlace | undefined> {
   const day = routineReportDay(input.routine.timezone, input.run.scheduledFor);
   const claimedAt = (input.now ?? Date.now)();
+  if (input.notice) return claimRoutineNotice(input, client, day, claimedAt);
   const claimed = await input.store.claimDelivery({
     occurrenceId: input.run.id,
     at: claimedAt,
     leaseUntil: claimedAt + ROUTINE_LIMITS.deliveryLeaseMs,
     reportDay: { from: day.from, to: day.to },
+    ...(input.routine.destination.threadTs ? { threadTs: input.routine.destination.threadTs } : {}),
   });
   if (claimed === 'busy') throw new RoutineDeliveryBusyError();
   if (claimed !== 'claimed') {
@@ -164,6 +170,43 @@ export async function claimRoutinePost(
     metadata: {
       event_type: SCHEDULED_POST_EVENT_TYPE,
       event_payload: { schedule_id: input.routine.id, run_id: input.run.id, report_date: day.reportDate },
+    },
+  };
+}
+
+/**
+ * The occurrence's one notice, under its own receipt: undefined, posting
+ * nothing, once the occurrence has one. It replies under the day's results
+ * as `placeRoutinePost` decides, and settles nothing it finds there.
+ */
+async function claimRoutineNotice(
+  input: ClaimedRoutineMessageInput,
+  client: WebClient,
+  day: ReportDay,
+  claimedAt: number,
+): Promise<RoutinePostPlace | undefined> {
+  const claimed = await input.store.claimNoticeDelivery({
+    occurrenceId: input.run.id,
+    at: claimedAt,
+    leaseUntil: claimedAt + ROUTINE_LIMITS.deliveryLeaseMs,
+    kind: input.noticeKind ?? (input.notice === 'stopped' ? 'stopped' : 'task_failed'),
+  });
+  if (claimed !== 'claimed') return undefined;
+  let dayThreads: string[] | 'unchanged' | 'unconfirmed';
+  try {
+    dayThreads = await placeRoutinePost(input, client, day);
+  } catch {
+    dayThreads = [];
+  }
+  return {
+    claimedAt,
+    dayThreads: Array.isArray(dayThreads) ? dayThreads : [],
+    metadata: {
+      event_type: SCHEDULED_POST_EVENT_TYPE,
+      event_payload: {
+        schedule_id: input.routine.id, run_id: input.run.id, report_date: day.reportDate,
+        notice: input.noticeKind ?? 'notice',
+      },
     },
   };
 }
@@ -224,21 +267,59 @@ export async function dayResults(
 }
 
 /**
- * Whether the earlier attempt `entry` reached Slack: its post's ts, found by
- * the metadata every scheduled post carries and posted as this run's
+ * Whether this run's own result reached Slack after its delivery's outcome
+ * went unknown (a lost acknowledgement, an expired lease): its post's ts,
+ * `absent` once a complete read after the settle window shows none, or
+ * `unavailable`. A result for a saved thread is looked for in that thread;
+ * one that may have replied under today's post, in those threads and then
+ * the channel's top level, where it lands when such a thread is gone.
+ */
+export async function readBackOwnPost(
+  input: ReadBackInput,
+  client: WebClient,
+): Promise<string | 'absent' | 'unavailable'> {
+  const day = routineReportDay(input.routine.timezone, input.run.scheduledFor);
+  const saved = input.run.deliveryThreadTs ?? input.routine.destination.threadTs;
+  let threads: string[] = [];
+  let topLevel = true;
+  if (saved) {
+    threads = [saved];
+    topLevel = false;
+  } else {
+    const results = await dayResults(input.store, input.run, input.routine, day).catch(() => undefined);
+    if (!results) return 'unavailable';
+    threads = results.flatMap(({ deliveryStatus, deliveryMessageTs }) =>
+      deliveryStatus === 'delivered' && deliveryMessageTs ? [deliveryMessageTs] : []);
+  }
+  return readBackScheduledPost(input, client, {
+    runId: input.run.id,
+    triggerSource: input.run.triggerSource,
+    scheduledFor: input.run.scheduledFor,
+    deliveryStatus: 'unknown',
+    deliveryMessageTs: null,
+    deliveryLeaseUntil: input.run.deliveryLeaseUntil,
+    changeKeyHash: null,
+  }, day.reportDate, { threads, topLevel });
+}
+
+/**
+ * Whether the attempt `entry` reached Slack: its post's ts, found by the
+ * metadata every scheduled post carries and posted as this run's
  * installation posts, within the attempt's claim window and a minute either
- * side. The run's own context read settles it when it covers that window;
- * otherwise one read of at most two pages. Absence counts only once the
- * attempt's post could no longer land; anything else is `unavailable`.
+ * side. The run's own context read settles the channel's top level when it
+ * covers that window; otherwise one read of at most two pages of each place
+ * the post may be. Absence counts only once the attempt's post could no
+ * longer land and every read was complete; anything else is `unavailable`.
  */
 async function readBackScheduledPost(
-  input: ClaimedRoutineMessageInput,
+  input: ReadBackInput,
   client: WebClient,
   entry: RoutineReportDateDelivery,
   reportDate: string,
+  places: { threads: readonly string[]; topLevel: boolean } = { threads: [], topLevel: true },
 ): Promise<string | 'absent' | 'unavailable'> {
   const now = input.now ?? Date.now;
-  let source: 'context' | 'history' = 'context';
+  let source: 'context' | 'history' | 'replies' = 'context';
   let pages = 0;
   let messages = 0;
   const settle = <T extends string>(found: T): T => {
@@ -254,44 +335,57 @@ async function readBackScheduledPost(
   const self = await postingIdentity(input);
   const payload = { schedule_id: input.routine.id, run_id: entry.runId, report_date: reportDate };
 
-  const reads = input.readBack?.contextReads ?? [];
+  // The context read saw the top level only.
+  const reads = places.topLevel ? input.readBack?.contextReads ?? [] : [];
   messages = reads.reduce((count, read) => count + read.messages.length, 0);
   const seen = scheduledPostIn(reads.flatMap((read) => read.messages), self, payload);
   if (seen !== undefined) return settle(seen);
-  if (reads.some((read) => settled(read.at) && covers(read, from, to))) return settle('absent');
+  const topLevelRead = reads.some((read) => settled(read.at) && covers(read, from, to));
+  if (topLevelRead && !places.threads.length) return settle('absent');
   if (!settled(now())) return settle('unavailable');
 
-  source = 'history';
   messages = 0;
   const gate = input.readBack?.gate() ?? UNGATED_SLACK_READS;
-  const window = {
-    channel: input.routine.channelId,
-    oldest: slackTs(from),
-    latest: slackTs(to),
-    inclusive: true,
-    include_all_metadata: true,
-    limit: gate.gated ? PACED_SLACK_READ_LIMIT : READ_BACK_PAGE_LIMIT,
-  };
-  let cursor: string | undefined;
-  while (pages < READ_BACK_MAX_PAGES) {
-    if (!(await gate.reserve('conversations.history')).ok) return settle('unavailable');
-    pages += 1;
-    let response: Awaited<ReturnType<WebClient['conversations']['history']>>;
-    try {
-      response = await client.conversations.history({ ...window, ...(cursor ? { cursor } : {}) });
-    } catch (error) {
-      if (isSlackRateLimitError(error)) await gate.rateLimited('conversations.history', slackRetryAfterMs(error));
-      return settle('unavailable');
+  const limit = gate.gated ? PACED_SLACK_READ_LIMIT : READ_BACK_PAGE_LIMIT;
+  const window = { channel: input.routine.channelId, oldest: slackTs(from), latest: slackTs(to), inclusive: true, include_all_metadata: true, limit };
+  const read = async (method: 'conversations.history' | 'conversations.replies', thread?: string) => {
+    let cursor: string | undefined;
+    for (let page = 0; page < READ_BACK_MAX_PAGES; page += 1) {
+      if (!(await gate.reserve(method)).ok) return 'unavailable' as const;
+      pages += 1;
+      let response: Awaited<ReturnType<WebClient['conversations']['history']>>;
+      try {
+        response = method === 'conversations.replies'
+          ? await client.conversations.replies({ ...window, ts: thread!, ...(cursor ? { cursor } : {}) })
+          : await client.conversations.history({ ...window, ...(cursor ? { cursor } : {}) });
+      } catch (error) {
+        if (isSlackRateLimitError(error)) await gate.rateLimited(method, slackRetryAfterMs(error));
+        return 'unavailable' as const;
+      }
+      if (!response.ok) return 'unavailable' as const;
+      const rows = response.messages ?? [];
+      messages += rows.length;
+      const found = scheduledPostIn(rows, self, payload);
+      if (found !== undefined) return found;
+      cursor = response.response_metadata?.next_cursor || undefined;
+      if (!response.has_more || !cursor) return 'absent' as const;
     }
-    if (!response.ok) return settle('unavailable');
-    const rows = response.messages ?? [];
-    messages += rows.length;
-    const found = scheduledPostIn(rows, self, payload);
-    if (found !== undefined) return settle(found);
-    cursor = response.response_metadata?.next_cursor || undefined;
-    if (!response.has_more || !cursor) return settle('absent');
+    return 'unavailable' as const;
+  };
+  let complete = true;
+  for (const thread of places.threads) {
+    source = 'replies';
+    const found = await read('conversations.replies', thread);
+    if (found === 'unavailable') complete = false;
+    else if (found !== 'absent') return settle(found);
   }
-  return settle('unavailable');
+  if (places.topLevel && !topLevelRead) {
+    source = 'history';
+    const found = await read('conversations.history');
+    if (found === 'unavailable') complete = false;
+    else if (found !== 'absent') return settle(found);
+  }
+  return settle(complete ? 'absent' : 'unavailable');
 }
 
 interface PostingIdentity {
@@ -301,8 +395,11 @@ interface PostingIdentity {
   appKnown: boolean;
 }
 
+/** What a read back needs of a run's delivery. */
+type ReadBackInput = Pick<ClaimedRoutineMessageInput, 'store' | 'run' | 'routine' | 'access' | 'threadRecord' | 'readBack' | 'now'>;
+
 /** The bots and apps whose posts are this run's installation's, as inbound admission knows them. */
-async function postingIdentity(input: ClaimedRoutineMessageInput): Promise<PostingIdentity> {
+async function postingIdentity(input: ReadBackInput): Promise<PostingIdentity> {
   const installation = await input.threadRecord?.getWorkspaceInstallation(input.routine.workspaceId)
     .catch(() => undefined);
   const siblings = input.access.siblingBots;
@@ -335,6 +432,7 @@ function scheduledPostIn(
     const message = (row ?? {}) as SlackHistoryRow;
     if (typeof message.ts !== 'string' || !message.ts ||
         message.metadata?.event_type !== SCHEDULED_POST_EVENT_TYPE ||
+        message.metadata.event_payload?.notice !== undefined ||
         !Object.entries(payload).every(([key, value]) => message.metadata?.event_payload?.[key] === value)) continue;
     const ours = postedBy(message, self);
     if (ours) return message.ts;

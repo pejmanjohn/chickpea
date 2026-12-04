@@ -79,6 +79,14 @@ export class RoutineAdmissionController {
       ) {
         summary.deferred += 1;
         continue;
+      } else if (
+        // Another heartbeat reads its agent; a saved result goes on to delivery.
+        run.status === 'running' &&
+        !run.flueAgentSettlement &&
+        (run.observationLeaseUntil ?? 0) > now
+      ) {
+        summary.deferred += 1;
+        continue;
       } else {
         summary.reconciled += 1;
       }

@@ -13,13 +13,16 @@ export const RoutineModelResultSchema = v.strictObject({
   outcome: v.picklist(['succeeded', 'no_op']),
   message: v.string(),
   changeKey: v.optional(v.string()),
+  /** `partial` when a source the task names was unavailable and the message says so. Omitted means complete. */
+  completeness: v.optional(v.picklist(['complete', 'partial'])),
 });
 
 export type RoutineModelResult = v.InferOutput<typeof RoutineModelResultSchema>;
 
 /** A scheduled report is read without anyone checking it first, so a gap must read as a gap. */
 export const ROUTINE_UNREAD_SOURCE_INSTRUCTION =
-  'When the saved task names a source, such as a Slack List, channel, canvas, document or connected service, and you could not read it or did not read it, report that source as unknown and say why. Never report an unread source as empty, as having nothing due, or as having nothing to report.';
+  'When the saved task names a source, such as a Slack List, channel, canvas, document or connected service, and you could not read it or did not read it, report that source as unknown and say why. Never report an unread source as empty, as having nothing due, or as having nothing to report. ' +
+  'If other sources still gave verified findings that are useful on their own, deliver them with outcome="succeeded" and completeness="partial": say which source was unavailable and how the gap affects what the reader can decide, and leave out any recommendation that depends on the missing evidence.';
 
 export function useRoutineResult(): void {
   useInstruction(ROUTINE_UNREAD_SOURCE_INSTRUCTION);

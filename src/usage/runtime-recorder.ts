@@ -656,13 +656,15 @@ export class RoutineUsageRecorder {
     unknownReason?: UsageUnknownReason;
     /** The attempt's Flue submission. */
     billingRunId?: string | undefined;
+    /** When the run's settlement was saved, so every observer of it records the same terminal. */
+    finishedAt?: number;
   }): Promise<void> {
     if (this.terminalInput) return;
     const usage = normalizeRoutineUsage(input.usage ?? null);
     const usageCompleteness: RecordUsageTerminalInput['usageCompleteness'] = usage
       ? 'complete'
       : 'not_reported';
-    const finishedAt = this.options.replaySettlementAt ?? this.now();
+    const finishedAt = this.options.replaySettlementAt ?? input.finishedAt ?? this.now();
     const terminal = {
       operationId: this.admission.operationId,
       executionId: this.options.executionId,
@@ -711,24 +713,26 @@ export class RoutineUsageRecorder {
     this.needsRepair ||= outcome !== 'recorded';
   }
 
+  /**
+   * A measurement another observer of the same run already wrote keeps its
+   * times, so overlapping observers write one terminal and never conflict.
+   */
   private async writeTerminal(): Promise<void> {
     let terminal = this.terminalInput!;
-    if (this.options.replaySettlementAt !== undefined) {
-      const detail = await this.options.store.getOperation(this.admission.operationId);
-      const original = detail?.measurements.find(
-        (measurement) => measurement.executionId === terminal.executionId,
-      );
-      if (original) {
-        terminal = {
-          ...terminal,
-          observedAt: original.observedAt,
-          finishedAt: original.observedAt,
-          ...(this.runExecutionId || original.runExecutionId
-            ? { runExecutionId: this.runExecutionId ?? original.runExecutionId }
-            : {}),
-        };
-        this.terminalInput = terminal;
-      }
+    const detail = await this.options.store.getOperation(this.admission.operationId);
+    const original = detail?.measurements.find(
+      (measurement) => measurement.executionId === terminal.executionId,
+    );
+    if (original) {
+      terminal = {
+        ...terminal,
+        observedAt: original.observedAt,
+        finishedAt: original.observedAt,
+        ...(this.runExecutionId || original.runExecutionId
+          ? { runExecutionId: this.runExecutionId ?? original.runExecutionId }
+          : {}),
+      };
+      this.terminalInput = terminal;
     }
     await this.options.store.recordTerminal(terminal);
   }

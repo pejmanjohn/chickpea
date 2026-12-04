@@ -473,7 +473,9 @@ export async function resolveRoutineRuntimeAccess(
       botUserId: installationBotUserId,
       channelId: facts.id,
       channelPrivate: facts.private,
-      channelShared: facts.shared || facts.externallyShared || facts.organizationShared,
+      // A pending Slack Connect share counts, as below. With none pending the
+      // hash is what earlier builds stored, so runs in flight keep matching.
+      channelShared: facts.shared || facts.externallyShared || facts.organizationShared || facts.pendingShared === true,
     }),
   );
   const accessHash = channelAccessHash(routineConfigHash(config));
