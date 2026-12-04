@@ -22,19 +22,13 @@ export interface OnboardingJourney {
   trySlackUserId?: string;
   tryStartedAt?: number;
   /**
-   * On a deployment serving many installations, when the optional Slack apps
-   * step after the model was settled: the time the Owner set it up or skipped
-   * it, or the time Try started when the step was not offered. Whenever
-   * `githubStepAt` is written this is too, so a journey stored before the step
-   * existed that carries `githubStepAt` reads this as settled at that time.
+   * Retired steps (Slack apps, then Connect GitHub) after the model. Starting
+   * Try still writes both, equal to `tryStartedAt`, so an older Worker in a
+   * canary that reads a journey this code wrote lands on Try rather than on a
+   * step this code no longer settles. Remove both, and that write, in the next
+   * release. A journey stored with only `githubStepAt` reads as both.
    */
   slackAppsStepAt?: number;
-  /**
-   * On a deployment serving many installations, when the optional Connect
-   * GitHub step after the model was settled: the time the person connected
-   * or skipped it, or the time Try started when the step was not offered.
-   * Read only there; standalone journeys never carry it.
-   */
   githubStepAt?: number;
   /** When the Owner chose "Skip for now" on Connect agent; absent while the step is open or after "Connect a coding agent instead". */
   connectAgentSkippedAt?: number;
@@ -122,15 +116,6 @@ export async function startOnboardingTry(
     modelId: string;
     slackUserId: string;
     tryStartedAt?: number;
-    /**
-     * Serving many installations with no Connect GitHub step to offer:
-     * settle the step now, so a connect path installed later never sends a
-     * journey that reached Try back to it. While the Slack apps step before
-     * it is still open, its settling settles this one instead.
-     */
-    githubStepNotOffered?: boolean;
-    /** Serving many installations with no Slack apps step to offer this person: settle it now. */
-    slackAppsStepNotOffered?: boolean;
   },
 ): Promise<OnboardingSnapshot> {
   const current = parseOnboardingJourney(input.expectedRevision);
@@ -146,55 +131,8 @@ export async function startOnboardingTry(
     selectedModelId,
     trySlackUserId: slackId(input.slackUserId, 'slackUserId'),
     tryStartedAt,
-    ...(input.slackAppsStepNotOffered && current.slackAppsStepAt === undefined ? { slackAppsStepAt: tryStartedAt } : {}),
-    ...(input.githubStepNotOffered && current.githubStepAt === undefined &&
-      (input.slackAppsStepNotOffered || current.slackAppsStepAt !== undefined) ? { githubStepAt: tryStartedAt } : {}),
-  });
-}
-
-/**
- * Records that the Owner set up Slack apps or skipped the optional step, so
- * the journey moves on. Once recorded it stays. With no Connect GitHub step to
- * offer, that step is settled now too, as starting Try would have.
- */
-export async function settleOnboardingSlackAppsStep(
-  settings: SettingsStore,
-  expectedRevision: string,
-  input: { githubStepNotOffered: boolean; at?: number },
-): Promise<OnboardingSnapshot> {
-  const current = parseOnboardingJourney(expectedRevision);
-  if (current.state !== 'active' || current.slackAppsStepAt !== undefined) {
-    return { journey: current, revision: expectedRevision };
-  }
-  if (!current.tryStartedAt) throw new Error('Onboarding cannot settle Slack apps before choosing a model.');
-  const at = validTime(input.at ?? Date.now());
-  return writeJourney(settings, expectedRevision, {
-    ...current,
-    slackAppsStepAt: at,
-    ...(input.githubStepNotOffered && current.githubStepAt === undefined ? { githubStepAt: at } : {}),
-  });
-}
-
-/**
- * Records that the person connected GitHub or skipped the optional step, so
- * the journey moves on to Try. It changes nothing else, and once recorded it
- * stays.
- */
-export async function settleOnboardingGithubStep(
-  settings: SettingsStore,
-  expectedRevision: string,
-  at: number = Date.now(),
-): Promise<OnboardingSnapshot> {
-  const current = parseOnboardingJourney(expectedRevision);
-  if (current.state !== 'active' || current.githubStepAt !== undefined) {
-    return { journey: current, revision: expectedRevision };
-  }
-  if (!current.tryStartedAt) throw new Error('Onboarding cannot settle GitHub before choosing a model.');
-  const settledAt = validTime(at);
-  return writeJourney(settings, expectedRevision, {
-    ...current,
-    slackAppsStepAt: current.slackAppsStepAt ?? settledAt,
-    githubStepAt: settledAt,
+    slackAppsStepAt: tryStartedAt,
+    githubStepAt: tryStartedAt,
   });
 }
 

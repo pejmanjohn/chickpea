@@ -144,10 +144,11 @@ test('the manual Slack app guide shows standalone onboarding\'s step bar, at Con
     manifest: MANIFEST, manifestPrefillUrl: slackManifestPrefillUrl(MANIFEST),
   });
   assert.ok(html.includes('<ol class="onboarding-orientation" role="list" aria-label="Onboarding progress">' +
-    '<li class="active" aria-current="step"><span class="onboarding-step-label">Connect Slack</span><span class="onboarding-step-note">Your workspace</span></li>' +
+    '<li class="active" aria-current="step"><span class="onboarding-step-label">Connect Slack</span></li>' +
     '<li class=""><span class="onboarding-step-label">Choose provider</span></li>' +
     '<li class=""><span class="onboarding-step-label">Choose model</span></li>' +
-    '<li class=""><span class="onboarding-step-label">Try Chickpea</span><span class="onboarding-step-note">Say hi</span></li></ol>'));
+    '<li class=""><span class="onboarding-step-label">Connect agent</span><span class="onboarding-step-note">Optional</span></li>' +
+    '<li class=""><span class="onboarding-step-label">First teammate</span></li></ol>'));
   assert.doesNotMatch(html, /onboarding-step-dot|Add to Slack|Connect GitHub/, 'no hosted step reaches standalone');
   assert.match(html, /\.onboarding-orientation li::before \{[^}]*height: 6px;/);
 });
@@ -288,13 +289,13 @@ test('a Slack journey page can carry the onboarding step bar and a success badge
   const base = { surface: 'add-to-slack', eyebrow: 'Step 2 of 3', title: 'Now add Chickpea to Slack', body: '<p>Body</p>' };
   const html = renderSlackJourneyPage({
     ...base,
-    progress: { steps: onboardingSteps({ selfHosted: false, onChickpeaModels: true, githubOffered: true }), current: 'github' },
+    progress: { steps: onboardingSteps({ selfHosted: false, onChickpeaModels: true }), current: 'agent' },
     badge: 'Acme <Ops> & "Co"',
   });
   const progress = '<ol class="onboarding-orientation" role="list" aria-label="Onboarding progress">' +
     '<li class="complete"><span class="onboarding-step-label">Add to Slack</span><span class="onboarding-step-note">Done</span></li>' +
-    '<li class="active" aria-current="step"><span class="onboarding-step-label">Connect GitHub</span><span class="onboarding-step-note">Optional</span></li>' +
-    '<li class=""><span class="onboarding-step-label">Try Chickpea</span><span class="onboarding-step-note">Say hi</span></li></ol>';
+    '<li class="active" aria-current="step"><span class="onboarding-step-label">Connect agent</span><span class="onboarding-step-note">Optional</span></li>' +
+    '<li class=""><span class="onboarding-step-label">First teammate</span></li></ol>';
   const badge = '<div class="auth-badge"><span class="auth-badge-logo slack-logo-image" aria-hidden="true"></span><p>Acme &lt;Ops&gt; &amp; &quot;Co&quot;</p><span class="auth-badge-check" aria-hidden="true">&#10003;</span></div>';
   assert.ok(html.includes(`</div>${progress}${badge}<p class="auth-eyebrow">Step 2 of 3</p>`), 'brand row, steps, badge, then the eyebrow');
   const style = html.slice(html.indexOf('<style>'), html.indexOf('</style>'));
@@ -339,14 +340,14 @@ test('a host can put a small same-origin link in the journey badge, after the wo
 });
 
 test('the shell step bar marks every step done before the current one, and none after', () => {
-  const steps = onboardingSteps({ selfHosted: false, onChickpeaModels: false, githubOffered: true });
-  const states = (current: 'slack' | 'github') => {
+  const steps = onboardingSteps({ selfHosted: false, onChickpeaModels: false });
+  const states = (current: 'slack' | 'agent') => {
     const html = renderSlackJourneyPage({ surface: 'add-to-slack', eyebrow: 'Step 1 of 5', title: 'Add', body: '', progress: { steps, current } });
     return [...html.matchAll(/<li class="([^"]*)"( aria-current="step")?><span class="onboarding-step-label">([^<]+)<\/span>(?:<span class="onboarding-step-note">([^<]+)<\/span>)?<\/li>/g)]
       .map((match) => `${match[1] || 'pending'}:${match[3]}:${match[4] ?? ''}`);
   };
-  assert.deepEqual(states('slack'), ['active:Add to Slack:Your workspace', 'pending:Choose provider:', 'pending:Choose model:', 'pending:Connect GitHub:Optional', 'pending:Try Chickpea:Say hi']);
-  assert.deepEqual(states('github'), ['complete:Add to Slack:Done', 'complete:Choose provider:Done', 'complete:Choose model:Done', 'active:Connect GitHub:Optional', 'pending:Try Chickpea:Say hi']);
+  assert.deepEqual(states('slack'), ['active:Add to Slack:', 'pending:Choose provider:', 'pending:Choose model:', 'pending:Connect agent:Optional', 'pending:First teammate:']);
+  assert.deepEqual(states('agent'), ['complete:Add to Slack:Done', 'complete:Choose provider:Done', 'complete:Choose model:Done', 'active:Connect agent:Optional', 'pending:First teammate:']);
 });
 
 test('every Slack journey page sets its text in onboarding\'s Baloo 2 and Quicksand, served by Chickpea itself', async () => {
@@ -373,7 +374,7 @@ test('a link in a journey page\'s help text, as in a host\'s consent line, takes
 });
 
 test('a host\'s onboarding page can be a split screen: the scene on the left, brand, steps and the page on the right', () => {
-  const steps = onboardingSteps({ selfHosted: false, onChickpeaModels: true, githubOffered: true });
+  const steps = onboardingSteps({ selfHosted: false, onChickpeaModels: true });
   const html = renderSlackJourneyPage({
     surface: 'add-to-slack', eyebrow: 'Step 1 of 3', title: 'Now add Chickpea to Slack', body: '<p>Body</p>',
     progress: { steps, current: 'slack' }, badge: 'Violet', scene: 'add-to-slack',

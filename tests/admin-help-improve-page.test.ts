@@ -132,7 +132,7 @@ async function harness(t: TestContext, options: {
     usageAdminUi: true, workspaceAdminUi: true, installationOwner: true,
     browserSetupOffered: false, websiteLoginsOffered: false, selfHosted: false, billingOffered: false,
     ...(options.offered ? { helpImprovePrivacyUrl: PRIVACY_URL } : {}),
-    ...(onboarding ? { onboarding: { initial: onboarding, githubConnectPath: null, githubReturned: false } } : {}),
+    ...(onboarding ? { onboarding: { initial: onboarding } } : {}),
   } as Parameters<typeof renderAdminPage>[0]);
   const script = serverHtml.match(/<script>([\s\S]*?)<\/script>/)?.[1];
   assert.ok(script);

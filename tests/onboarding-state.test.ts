@@ -165,6 +165,17 @@ async function journeyAtTry(settings: SqliteSettingsStore) {
   });
 }
 
+test('a journey this code starts at Try carries both retired step fields, for an older Worker in a canary', async () => {
+  const settings = new SqliteSettingsStore(':memory:');
+  const trying = await journeyAtTry(settings);
+  assert.equal(trying.journey.slackAppsStepAt, 300);
+  assert.equal(trying.journey.githubStepAt, 300);
+  const stored = JSON.parse((await settings.getSetting(ONBOARDING_JOURNEY_KEY))!);
+  assert.equal(stored.slackAppsStepAt, 300);
+  assert.equal(stored.githubStepAt, 300);
+  settings.close();
+});
+
 test('Skip for now and Connect a coding agent instead record and clear one time, and round-trip', async () => {
   const settings = new SqliteSettingsStore(':memory:');
   const trying = await journeyAtTry(settings);

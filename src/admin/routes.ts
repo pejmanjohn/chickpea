@@ -1,6 +1,6 @@
 import { planDependencies, planStatus, preparePlanConnection, pollPlanHandoff, completePlanHandoff, confirmPlanConnection, cancelPlanConnection, disconnectPlan, resolvePlanSession } from '../chatgpt-plan/connection.ts';
 import {
-  agentAppPresenceHooks, agentDmPlacementFacts, agentSlackAppsHost, agentSlackAppsMayCreate, readAgentSlackAppsSetting,
+  agentAppPresenceHooks, agentDmPlacementFacts, agentSlackAppsHost,
 } from '../slack/agent-apps/index.ts';
 import {
   type AgentSlackAppAdminDeps,
@@ -61,6 +61,7 @@ import {
   MANAGED_SIGN_IN_RETURN_PATH,
   connectOrigin,
   firstAgentPrompt,
+  onboardingAgentConnect,
 } from '../management/connect.ts';
 import {
   API_CONNECTION_AWAITING_CREDENTIAL,
@@ -76,7 +77,8 @@ import {
   type ManagementMcpConnection,
 } from '../management/agent-connections.ts';
 import type { SavedKeyCheckResult } from '../management/saved-key-check.ts';
-import { AgentWriteRuleError, ManagementError } from '../management/types.ts';
+import { AgentWriteRuleError, ManagementError, type ManagementActorContext } from '../management/types.ts';
+import type { WorkspaceManagementService } from '../management/service.ts';
 import { mcpClientsPayload } from '../management/mcp-client-config.ts';
 import { checkMcpListing, withListing } from '../management/mcp-listing.ts';
 import { channelLabelKey, createUsageAdminApi } from './usage-api.ts';
@@ -305,8 +307,7 @@ import {
   ONBOARDING_PROVIDER_IDS,
   readOnboardingJourney,
   selectOnboardingProvider,
-  settleOnboardingGithubStep,
-  settleOnboardingSlackAppsStep,
+  settleOnboardingConnectAgent,
   startOnboardingTry,
   type OnboardingProviderId,
   type OnboardingSnapshot,
@@ -583,6 +584,10 @@ import type { UsageStore } from '../usage/types.ts';
 import type { WorkStore } from '../work/types.ts';
 import { parseSlackThreadKey } from '../slack/thread-key.ts';
 import { hasShownOnboardingReply } from './onboarding-proof.ts';
+import { onboardingStage, onboardingTryStarted } from './onboarding-stage.ts';
+import { onboardingCompanion, type CompanionFacts, type CompanionTeammateFacts, type OnboardingCompanion } from './onboarding-companion.ts';
+import { readOnboardingSetup } from '../config/onboarding-setup.ts';
+import { PREVIEW_PRACTICE_ID_PREFIX } from '../management/test-runs.ts';
 import type {
   AuthControl,
   HumanIdentityDirectory,
@@ -1808,6 +1813,11 @@ const onboardingTrySchema = v.strictObject({
 
 const onboardingCompleteSchema = v.strictObject({
   expectedRevision: v.pipe(v.string(), v.minLength(1), v.maxLength(2_048)),
+});
+
+const onboardingConnectAgentSchema = v.strictObject({
+  expectedRevision: v.pipe(v.string(), v.minLength(1), v.maxLength(2_048)),
+  skipped: v.boolean(),
 });
 
 const sandboxSettingsSchema = v.object({
@@ -6898,7 +6908,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       usageAdminUi: usageAdminUi(c),
       installationOwner: isOwnerSession(principal),
       agentSlackAppsOffered: agentSlackAppsHost() !== undefined && isOwnerSession(principal),
-      agentSlackAppsPaused: agentSlackAppsPaused(),
       browserSetupOffered: standalone,
       websiteLoginsOffered: standalone || hostedWebsiteLoginsOffered(),
       websiteLoginsRemoveOnly: !standalone && hostedBrowserConfigured() && !hostedWebsiteLoginsOffered(),
@@ -6983,12 +6992,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     } catch {
       console.warn('[chickpea] Onboarding state unavailable');
     }
-    return adminPage(c, {
-      initial,
-      githubConnectPath: await onboardingGithubConnectPath(c),
-      githubReturned: deploymentTenancy(c.env as PlatformEnv | undefined) === 'installation' &&
-        c.req.query('github') === 'connected',
-    });
+    return adminPage(c, { initial });
   });
 
   app.post('/admin/logout', async (c) => {
@@ -11456,41 +11460,118 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
   };
 
-  // Serving many installations, onboarding offers Connect GitHub (optional)
-  // after the model while the host supplies a connect path; standalone never.
-  const onboardingGithubConnectPath = async (c: Context): Promise<string | null> =>
-    deploymentServesManyInstallations(c.env as PlatformEnv | undefined) ? hostedGithubConnectPath() : null;
-
-  // Serving many installations, onboarding offers Slack apps (optional) after
-  // the model where the host offers each Agent its own Slack app and lets
-  // Chickpea create them now, and only to the Owner signed in as themselves;
-  // standalone never.
-  const onboardingSlackAppsOffered = (c: Context): boolean =>
-    deploymentServesManyInstallations(c.env as PlatformEnv | undefined) &&
-    agentSlackAppsHost() !== undefined && !agentSlackAppsPaused() && isOwnerSession(principalByContext.get(c));
-
-  // Slack keeps no answer for a workspace's plan: an Agent it refused a handle
-  // because the plan is free is Chickpea's only record of it.
-  const slackFreePlanKnown = async (c: Context): Promise<boolean> =>
-    (await store(c).listUserAgents()).some((agent) => agent.lifecycle !== 'archived' &&
-      agent.slackPresence?.health === 'needs_attention' && agent.slackPresence.errorCode === 'paid_plan_required');
-
   const onboardingResponse = async (c: Context, snapshot: OnboardingSnapshot): Promise<Response> => {
     c.header('Cache-Control', 'no-store');
     return c.json(await onboardingView(c, snapshot));
   };
 
+  /** The signed-in viewer, as the management service reads them. */
+  const onboardingViewer = (c: Context): ManagementActorContext => {
+    const principal = principalByContext.get(c)!;
+    return {
+      userId: principal.userId,
+      membershipId: principal.membershipId,
+      organizationId: principal.organizationId,
+      origin: { kind: 'admin', sessionId: principal.correlationId },
+    };
+  };
+
+  /**
+   * The viewer's newest connected coding agent, from their own grants. A
+   * deployment that signs no MCP client in with Chickpea accounts has none,
+   * and a read that fails counts as none: the next poll reads again.
+   */
+  const onboardingConnectedApp = async (
+    service: WorkspaceManagementService,
+    viewer: ManagementActorContext,
+  ): Promise<CompanionFacts['app']> => {
+    let clients: Awaited<ReturnType<WorkspaceManagementService['listMcpClients']>>['clients'];
+    try {
+      ({ clients } = await service.listMcpClients(viewer));
+    } catch (error) {
+      if (!(error instanceof ManagementError)) {
+        console.warn('[chickpea] Onboarding could not read connected apps', JSON.stringify({ error: error instanceof Error ? error.name : typeof error }));
+      }
+      return null;
+    }
+    const newest = clients.reduce<typeof clients[number] | undefined>(
+      (latest, client) => !latest || client.connectedAt > latest.connectedAt ? client : latest,
+      undefined,
+    );
+    return newest ? { clientId: newest.clientId, name: newest.name ?? null } : null;
+  };
+
+  /** The management service and the 5.0 tools' deps, for the signed-in viewer. */
+  const onboardingDeps = (c: Context) => {
+    const viewer = onboardingViewer(c);
+    const origin = connectOrigin(requestOrigin(c));
+    const env = c.env as PlatformEnv | undefined;
+    return {
+      service: managementService(c),
+      context: async () => viewer,
+      ...(origin ? { baseUrl: origin } : {}),
+      ...(env ? { env } : {}),
+    };
+  };
+
+  /**
+   * The viewer's teammate: an Agent they created, read by get_agent's own
+   * reader. An Agent row keeps no creation time, so with several the first
+   * by ID is the one shown.
+   */
+  const onboardingTeammate = async (
+    c: Context,
+    deps: ReturnType<typeof onboardingDeps>,
+  ): Promise<{ agentId: string; facts: CompanionTeammateFacts } | null> => {
+    const viewer = await deps.context();
+    const own = (await store(c).listUserAgents()).find((agent) => agent.creatorMembershipId === viewer.membershipId &&
+      agent.lifecycle !== 'archived' && agent.archivedAt === undefined);
+    if (!own) return null;
+    const { getAgent } = await import('../management/mcp-v5/reads.ts');
+    // Gone between the two reads, or no longer theirs to change: no teammate to show.
+    const facts = await getAgent(deps, { agentId: own.id }).catch(() => null);
+    return facts && { agentId: own.id, facts };
+  };
+
+  /**
+   * The companion's rows, each read for the viewer and in order: the
+   * teammate once one exists, then the viewer's practice runs of it.
+   */
+  const onboardingCompanionView = async (
+    c: Context,
+    input: { app?: CompanionFacts['app']; replied: boolean },
+  ): Promise<OnboardingCompanion> => {
+    const deps = onboardingDeps(c);
+    const viewer = await deps.context();
+    try {
+      const [app, setup, teammate] = await Promise.all([
+        input.app !== undefined ? input.app : onboardingConnectedApp(deps.service, viewer),
+        readOnboardingSetup(settings(c)),
+        onboardingTeammate(c, deps),
+      ]);
+      const practiceStore = await deps.service.testRunStore(viewer);
+      const practiceRuns = !practiceStore ? null : !teammate ? [] : (await practiceStore.list({
+        organizationId: viewer.organizationId,
+        actorMembershipId: viewer.membershipId,
+        agentId: teammate.agentId,
+      })).filter(({ practiceId }) => !practiceId.startsWith(PREVIEW_PRACTICE_ID_PREFIX));
+      return onboardingCompanion({ app, setup, teammate: teammate?.facts ?? null, practiceRuns, replied: input.replied });
+    } catch (error) {
+      // Guidance only: the journey's own view never fails on it.
+      console.warn('[chickpea] Onboarding companion unavailable', JSON.stringify({ error: error instanceof Error ? error.name : typeof error }));
+      return onboardingCompanion({ app: input.app ?? null, setup: { version: 1 }, teammate: null, practiceRuns: [], replied: input.replied });
+    }
+  };
+
   async function onboardingView(c: Context, initial: OnboardingSnapshot) {
     let snapshot = initial;
     const { journey } = snapshot;
-    const githubConnectPath = await onboardingGithubConnectPath(c);
-    const githubStep = githubConnectPath ? { githubConnectPath } : {};
+    const connectAgentSkipped = journey.connectAgentSkippedAt !== undefined;
     if (journey.state === 'complete') {
       const installation = journey.selectedWorkspaceId
         ? await store(c).getWorkspaceInstallation(journey.selectedWorkspaceId)
         : undefined;
       return {
-        ...githubStep,
         stage: 'complete',
         revision: snapshot.revision,
         agentId: journey.agentId ?? null,
@@ -11507,13 +11588,15 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         slackAppId: installation?.appId ?? null,
         tryStartedAt: journey.tryStartedAt ?? null,
         completedAt: journey.completedAt ?? null,
+        connectAgentSkipped,
+        // A complete journey's last step is done, whether by the reply or by the person moving on.
+        companion: await onboardingCompanionView(c, { replied: true }),
       };
     }
 
     const slack = await onboardingSlackContext(c);
     if (!slack.connected || !slack.teamId) {
       return {
-        ...githubStep,
         stage: 'connect_slack',
         revision: snapshot.revision,
         agentId: null,
@@ -11526,18 +11609,18 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         slackAppId: null,
         tryStartedAt: null,
         completedAt: null,
+        connectAgentSkipped,
       };
     }
 
-    if (journey.selectedWorkspaceId && journey.selectedProviderId &&
-        journey.selectedModelId && journey.trySlackUserId && journey.tryStartedAt) {
+    if (onboardingTryStarted(journey)) {
       const presentations = slackState(c);
-      const delivered = await hasShownOnboardingReply(work(c), {
+      const replied = await hasShownOnboardingReply(work(c), {
           workspaceId: journey.selectedWorkspaceId,
           slackUserId: journey.trySlackUserId,
           tryStartedAt: journey.tryStartedAt,
         }, presentations.getRunPresentation?.bind(presentations));
-      if (delivered) {
+      if (replied) {
         try {
           snapshot = await completeOnboardingJourney(settings(c), snapshot.revision);
         } catch (error) {
@@ -11546,26 +11629,13 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           snapshot = raced;
         }
       }
-      let slackAppsStepOpen = snapshot.journey.state === 'active' && snapshot.journey.slackAppsStepAt === undefined &&
-        onboardingSlackAppsOffered(c);
-      // An Owner who already turned the setting on, here or under Destinations, has done the step.
-      if (slackAppsStepOpen && (await readAgentSlackAppsSetting(settings(c))).mode === 'own_app') {
-        try {
-          snapshot = await settleOnboardingSlackAppsStep(settings(c), snapshot.revision, { githubStepNotOffered: !githubConnectPath });
-        } catch (error) {
-          const raced = await readOnboardingJourney(settings(c));
-          if (!raced) throw error;
-          snapshot = raced;
-        }
-        slackAppsStepOpen = snapshot.journey.state === 'active' && snapshot.journey.slackAppsStepAt === undefined;
-      }
-      const stage = snapshot.journey.state === 'complete'
-        ? 'complete'
-        : slackAppsStepOpen ? 'slack_apps'
-        : githubConnectPath && snapshot.journey.githubStepAt === undefined ? 'connect_github' : 'try';
+      // Read lazily: an Owner who skipped, or a finished journey, needs no grant read.
+      const app = snapshot.journey.state === 'active' && snapshot.journey.connectAgentSkippedAt === undefined
+        ? await onboardingConnectedApp(managementService(c), onboardingViewer(c))
+        : null;
+      const stage = onboardingStage({ journey: snapshot.journey, slackConnected: true, replied, agentConnected: app !== null });
+      const origin = connectOrigin(requestOrigin(c));
       return {
-        ...githubStep,
-        ...(stage === 'slack_apps' && await slackFreePlanKnown(c) ? { slackFreePlan: true } : {}),
         stage,
         revision: snapshot.revision,
         agentId: journey.agentId ?? null,
@@ -11581,11 +11651,15 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         slackAppId: slack.appId ?? null,
         tryStartedAt: journey.tryStartedAt,
         completedAt: snapshot.journey.completedAt ?? null,
+        connectAgentSkipped: snapshot.journey.connectAgentSkippedAt !== undefined,
+        ...(stage === 'connect_agent' && origin ? { connectAgent: onboardingAgentConnect(origin) } : {}),
+        ...(stage === 'agent_setup' || stage === 'complete'
+          ? { companion: await onboardingCompanionView(c, { ...(stage === 'agent_setup' ? { app } : {}), replied }) }
+          : {}),
       };
     }
 
     return {
-      ...githubStep,
       stage: journey.selectedProviderId ? 'choose_model' : 'choose_provider',
       revision: snapshot.revision,
       agentId: journey.agentId ?? null,
@@ -11605,6 +11679,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       slackAppId: slack.appId ?? null,
       tryStartedAt: null,
       completedAt: null,
+      connectAgentSkipped,
     };
   }
 
@@ -11752,10 +11827,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       agentId: CHICKPEA_AGENT_ID,
       modelId: choice.modelId,
       slackUserId: actor.slackUserId,
-      githubStepNotOffered: deploymentServesManyInstallations(c.env as PlatformEnv | undefined) &&
-        !await onboardingGithubConnectPath(c),
-      slackAppsStepNotOffered: deploymentServesManyInstallations(c.env as PlatformEnv | undefined) &&
-        !onboardingSlackAppsOffered(c),
     });
     return onboardingResponse(c, started);
   };
@@ -11824,52 +11895,59 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
   });
 
-  // Connect GitHub (optional): a return from connecting, or Skip for now,
-  // moves the journey on to Try. Nothing about GitHub changes here.
-  app.post('/admin/api/onboarding/github', async (c) => {
-    const parsed = v.safeParse(onboardingCompleteSchema, await readJson(c.req));
+  // Connect agent (optional): Skip for now, or "Connect a coding agent
+  // instead" to take the Skip back. Nothing else about the journey changes.
+  app.post('/admin/api/onboarding/connect-agent', async (c) => {
+    const parsed = v.safeParse(onboardingConnectAgentSchema, await readJson(c.req));
     if (!parsed.success) return invalidRequest(c);
     try {
-      if (!await onboardingGithubConnectPath(c)) return c.json({ error: 'not_found' }, 404);
       const snapshot = await readOnboardingJourney(settings(c));
       if (!snapshot) return c.json({ error: 'onboarding_not_found' }, 404);
       if (snapshot.revision !== parsed.output.expectedRevision) {
         return c.json({ error: 'onboarding_changed' }, 409);
       }
       if (snapshot.journey.state === 'complete') return onboardingResponse(c, snapshot);
-      if (!snapshot.journey.tryStartedAt) {
+      if (!onboardingTryStarted(snapshot.journey)) {
         return c.json({ error: 'onboarding_try_required' }, 409);
       }
-      return onboardingResponse(c, await settleOnboardingGithubStep(settings(c), snapshot.revision));
+      return onboardingResponse(c, await settleOnboardingConnectAgent(settings(c), snapshot.revision, {
+        skipped: parsed.output.skipped,
+      }));
     } catch (error) {
       return internalError(c, error);
     }
   });
 
-  // Slack apps (optional): Set it up's accepted token, or Skip for now, moves
-  // the journey on. The setting itself changes only through its own API.
-  app.post('/admin/api/onboarding/slack-apps', async (c) => {
-    const parsed = v.safeParse(onboardingCompleteSchema, await readJson(c.req));
-    if (!parsed.success) return invalidRequest(c);
+  /**
+   * The companion's Connect button: a form post, so no setup link is ever on
+   * the page. A connection of the viewer's own teammate that still waits for
+   * them gets a link minted now, for the viewer, through reconnect_service's
+   * own call, and the tab goes there. Anything else goes back to onboarding.
+   */
+  app.post(ONBOARDING_CONNECT_FORM_PATH, async (c) => {
+    const back = () => {
+      c.header('Cache-Control', 'no-store');
+      return c.redirect('/admin/onboarding', 303);
+    };
     try {
-      if (!deploymentServesManyInstallations(c.env as PlatformEnv | undefined) || !agentSlackAppsHost()) {
-        return c.json({ error: 'not_found' }, 404);
-      }
-      if (!onboardingSlackAppsOffered(c)) return c.json({ error: 'forbidden' }, 403);
+      const form = await c.req.parseBody();
+      const ref = typeof form.connection === 'string' ? form.connection.trim() : '';
+      if (!ref || ref.length > 200) return back();
       const snapshot = await readOnboardingJourney(settings(c));
-      if (!snapshot) return c.json({ error: 'onboarding_not_found' }, 404);
-      if (snapshot.revision !== parsed.output.expectedRevision) {
-        return c.json({ error: 'onboarding_changed' }, 409);
-      }
-      if (snapshot.journey.state === 'complete') return onboardingResponse(c, snapshot);
-      if (!snapshot.journey.tryStartedAt) {
-        return c.json({ error: 'onboarding_try_required' }, 409);
-      }
-      return onboardingResponse(c, await settleOnboardingSlackAppsStep(settings(c), snapshot.revision, {
-        githubStepNotOffered: !await onboardingGithubConnectPath(c),
-      }));
-    } catch (error) {
-      return internalError(c, error);
+      if (snapshot?.journey.state !== 'active' || !onboardingTryStarted(snapshot.journey)) return back();
+      const deps = onboardingDeps(c);
+      const teammate = await onboardingTeammate(c, deps);
+      const waiting = teammate?.facts.connections.find((connection) => connection.connectionId === ref);
+      if (!teammate || (waiting?.status !== 'waiting_for_setup' && waiting?.status !== 'needs_attention')) return back();
+      const { reconnectService } = await import('../management/mcp-v5/connections.ts');
+      const result = await reconnectService(deps, { agentId: teammate.agentId, connectionId: ref }, 'next');
+      const url = result.setup?.url;
+      if (!url || !sameOrigin(url, requestOrigin(c))) return back();
+      c.header('Cache-Control', 'no-store');
+      c.header('Referrer-Policy', 'no-referrer');
+      return c.redirect(url, 303);
+    } catch {
+      return back();
     }
   });
 
@@ -13718,7 +13796,19 @@ function machinePrincipalAllowed(c: Context): boolean {
 }
 
 function isHumanAuthFormMutation(c: Context): boolean {
-  return c.req.method === 'POST' && c.req.path === '/admin/logout';
+  return c.req.method === 'POST' && (c.req.path === '/admin/logout' || c.req.path === ONBOARDING_CONNECT_FORM_PATH);
+}
+
+/** The companion's Connect form, which answers with a redirect to a setup link. */
+const ONBOARDING_CONNECT_FORM_PATH = '/admin/onboarding/connect';
+
+/** The Connect form only ever sends its tab to this deployment's own pages. */
+function sameOrigin(url: string, origin: string): boolean {
+  try {
+    return new URL(url).origin === new URL(origin).origin;
+  } catch {
+    return false;
+  }
 }
 
 async function inspectionWithinSignal(
@@ -15006,10 +15096,4 @@ function effectiveConfigResponse(config: EffectiveSlackConfig): object {
 function isAbortOrTimeoutError(error: unknown): boolean {
   return error instanceof Error &&
     (error.name === 'AbortError' || error.name === 'TimeoutError');
-}
-
-/** The host offers Agents' own Slack apps but does not let Chickpea create or change them now. */
-function agentSlackAppsPaused(): boolean {
-  const host = agentSlackAppsHost();
-  return host !== undefined && !agentSlackAppsMayCreate(host);
 }

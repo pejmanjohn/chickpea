@@ -1039,7 +1039,7 @@ async function onboarding(options: {
     path: '/admin/onboarding',
     page: {
       selfHosted: false, installationOwner: true, billingOffered: options.chickpeaModels === true,
-      onboarding: { initial: view(), githubConnectPath: github ? '/github/connect' : null },
+      onboarding: { initial: view() },
     },
     handle(path, method, body) {
       const failed = options.fail?.(path, method);
@@ -1447,18 +1447,18 @@ test('a Start or a turn-on the server refuses as paused reloads the section into
   assert.doesNotMatch(page.html(), /data-action="slack-apps-start"/);
 });
 
-test('paused, onboarding has no Slack apps step', async () => {
+test('onboarding has no Slack apps step, whatever the host offers', async () => {
   const initial = {
-    githubConnectPath: '/github/connect', stage: 'connect_github', revision: '{"revision":1}', agentId: 'agent_chickpea', redirectTo: null,
+    stage: 'try', revision: '{"revision":1}', agentId: 'agent_chickpea', redirectTo: null,
     workspace: { id: 'TACME', name: 'Acme' }, channel: null, providerId: 'anthropic', modelId: 'anthropic/claude-sonnet-5',
-    models: [], slackAppId: 'AACME', tryStartedAt: 1_800_000_000_000, completedAt: null,
+    models: [], slackAppId: 'AACME', tryStartedAt: 1_800_000_000_000, completedAt: null, connectAgentSkipped: false,
   };
-  const bar = (paused: boolean) => stepBar(renderAdminPage({
-    agentSlackAppsOffered: true, agentSlackAppsPaused: paused, selfHosted: false, installationOwner: true,
-    onboarding: { initial, githubConnectPath: '/github/connect' },
+  const bar = (agentSlackAppsOffered: boolean) => stepBar(renderAdminPage({
+    agentSlackAppsOffered, selfHosted: false, installationOwner: true, onboarding: { initial },
   })).map((step) => step.split(' (')[0]);
-  assert.ok(bar(false).includes('Slack apps'));
-  assert.deepEqual(bar(true), ['Add to Slack', 'Choose provider', 'Choose model', 'Connect GitHub', 'Try Chickpea']);
+  for (const offered of [true, false]) {
+    assert.deepEqual(bar(offered), ['Add to Slack', 'Choose provider', 'Choose model', 'Connect agent', 'First teammate'], String(offered));
+  }
 });
 
 // Defects caught: a row whose app Slack made before Allow offering no Cancel, so it can only be archived; an archive Slack

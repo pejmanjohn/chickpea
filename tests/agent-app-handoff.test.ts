@@ -534,9 +534,9 @@ test('every page shows its headline, the Agent and one action, and nothing inter
 test("the other Slack journey pages render exactly as before the Agent app pages joined the shared component", () => {
   const expected: Record<string, string> = {
     plain: '29d873fcc608500fb4246089b1003117502d62ea8ea17b2ae3c766f9d118a3f7',
-    everything: '615af7ddd417f439c7391c55b3c393aaf8fb54625e20ae71eeb10ea036fa7959',
+    everything: 'cacc84fa7b28e5d178737ce669e0b1cbe9752e5ca062f977a567ad8c171b63fc',
     'empty status': 'b7667c1bfe54adbcd95d6bf43fcbe6b1bbf5dadbb562c4a4554e1a8ea4059eb1',
-    scene: '7fd454e3dfd9875f1bbf1ff9c8a534a088a9013235ecdef8ee254ffc2a26aaeb',
+    scene: 'dc044af1f7353488944768d8b3473b4b74372ea606d2c0fbe26bc3f12bec31cf',
     handoff: '5076e904070d393c7cc65cfee74fa0086e4737f7db820eb4a8289d586103c593',
     'sign-in': '1641eda6244f49f3c6cbe92e723f752c73743fe93b2bb7f94d6130bb745470d1',
     'access denied': '65fbaae9b54663bcf0d4ee7fca8c24f83bcac56cf4318f10d6ba1ee602a055f2',
