@@ -83,6 +83,8 @@ export interface RoutineRuntimeAccess {
    * now. Absent for a direct-message routine.
    */
   channelShared?: boolean;
+  /** As Slack said just now. */
+  channelPrivate?: boolean;
   /** One-release bridge for v0.1.19 runs whose stored fence used the catalog revision. */
   legacyAccessHashForCatalogRevision?: (catalogRevision: string | undefined) => string;
   /** Bridge for runs dispatched while the fence covered how Slack writes the Agent's handle. */
@@ -504,6 +506,7 @@ export async function resolveRoutineRuntimeAccess(
       : {}),
     // A pending Slack Connect share counts, as it does for a Slack turn.
     channelShared: facts.shared || facts.externallyShared || facts.organizationShared || facts.pendingShared,
+    channelPrivate: facts.private,
   };
 }
 

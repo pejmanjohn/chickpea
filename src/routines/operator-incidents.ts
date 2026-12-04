@@ -5,9 +5,19 @@
  * never a message, prompt, task, name or tool payload.
  */
 import type { StateDb } from '../state/state-db.ts';
+import { isOpaqueRoutineId } from './ids.ts';
 import type { RoutineOperatorIncident, RoutineOperatorIncidentKind } from './recovery-types.ts';
 
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
+/** `occ:<occurrenceId>` or `repeat:<routineId>:<UTC day>`. */
+const INCIDENT_KEY = /^(occ:[A-Za-z0-9_-]{1,200}|repeat:[A-Za-z0-9_-]{1,200}:\d{4}-\d{2}-\d{2})$/;
+/** The latest time a JavaScript Date holds; a later one throws in toISOString. */
+export const MAX_ROUTINE_TIME_MS = 8_640_000_000_000_000;
+
+/** Whether `at` is a time the store can keep and print. */
+export function isRoutineTime(at: unknown): at is number {
+  return Number.isSafeInteger(at) && (at as number) >= 0 && (at as number) <= MAX_ROUTINE_TIME_MS;
+}
 
 export interface OperatorIncidentFields {
   incidentKey: string;
@@ -28,9 +38,12 @@ export interface OperatorIncidentFields {
 /** Insert the incident, or count one more sighting of it; returns the row. */
 export function upsertOperatorIncident(db: StateDb, fields: OperatorIncidentFields): RoutineOperatorIncident {
   const codes = [fields.failedStage, fields.resultStatus, fields.deliveryStatus, fields.scheduleState, fields.nextRecoveryStep];
-  if (!CODE.test(fields.kind) || codes.some((code) => code !== null && !CODE.test(code)) ||
+  if (!INCIDENT_KEY.test(fields.incidentKey) || !isOpaqueRoutineId(fields.routineId) ||
+      (fields.occurrenceId !== null && !isOpaqueRoutineId(fields.occurrenceId)) ||
+      !CODE.test(fields.kind) || codes.some((code) => code !== null && !CODE.test(code)) ||
       !fields.effectCategories.every((category) => CODE.test(category)) ||
-      ![fields.confirmedWrites, fields.uncertainWrites, fields.at].every((value) => Number.isSafeInteger(value) && value >= 0)) {
+      ![fields.confirmedWrites, fields.uncertainWrites].every((value) => Number.isSafeInteger(value) && value >= 0) ||
+      !isRoutineTime(fields.at)) {
     throw new Error('Routine operator incident is invalid.');
   }
   db.run(
@@ -86,4 +99,36 @@ export function rowToOperatorIncident(row: Record<string, unknown>): RoutineOper
     reportedAt: count(row.reported_at),
     reportedRevision: count(row.reported_revision),
   };
+}
+
+/**
+ * One body-free operator incident, logged as an error so a Workers deployment's
+ * error view shows it even where no operator webhook drains the store.
+ */
+export function emitRoutineOperatorIncidentTelemetry(
+  incident: RoutineOperatorIncident,
+  sink: Pick<Console, 'error'> = console,
+): void {
+  try {
+    sink.error({
+      component: 'routines',
+      event: 'routine.operator_incident',
+      incidentKey: incident.incidentKey,
+      kind: incident.kind,
+      routineId: incident.routineId,
+      occurrenceId: incident.occurrenceId,
+      failedStage: incident.failedStage,
+      resultStatus: incident.resultStatus,
+      deliveryStatus: incident.deliveryStatus,
+      confirmedWrites: incident.confirmedWrites,
+      uncertainWrites: incident.uncertainWrites,
+      effectCategories: incident.effectCategories,
+      scheduleState: incident.scheduleState,
+      nextRecoveryStep: incident.nextRecoveryStep,
+      attemptCount: incident.attemptCount,
+      revision: incident.revision,
+    });
+  } catch {
+    // Observability is best effort and must never change scheduling behavior.
+  }
 }

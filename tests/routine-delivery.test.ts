@@ -243,7 +243,7 @@ test('private routine results and failure notices stay in the originating thread
     message: 'Private result.', changeKeyHash: null, now: () => 1_000,
   }, client);
   await deliverRoutineFailureNotice({
-    store: store(events), run, routine: { ...directRoutine, state: 'paused' }, access,
+    store: store(events), run, routine: { ...directRoutine, state: 'paused', pausedReason: 'consecutive_failures' }, access,
     publicError: 'The private run stopped safely.', now: () => 2_000,
   }, client);
 
@@ -890,7 +890,7 @@ test('terminal notices point to safe history and share the same dedupe lease', a
     },
   });
   await deliverRoutineFailureNotice({
-    store: store(events), run, routine: { ...routine, state: 'paused' }, access,
+    store: store(events), run, routine: { ...routine, state: 'paused', pausedReason: 'consecutive_failures' }, access,
     publicError: 'The routine stopped safely.', now: () => 2_000,
   }, client);
   assert.match(posted, /I paused the schedule/);

@@ -339,21 +339,9 @@ import type {
   RoutineReportDateDelivery,
 } from '../routines/day-post-types.ts';
 import type {
-  ClaimRoutineNoticeDeliveryInput,
-  ClaimRoutineObservationInput,
-  ListRoutineRecoveryEventsInput,
-  MarkRoutineOperatorIncidentReportedInput,
-  RecordRoutineNoticeDeliveryInput,
-  RecordRoutineOperatorIncidentInput,
-  RecordRoutineRecoveryEventInput,
-  RecordedRoutineRecovery,
-  ReleaseRoutineObservationInput,
-  ResetRoutineDeliveryInput,
-  RoutineObservationClaim,
-  RoutineOperatorIncident,
-  RoutineRecoveryEvent,
   RoutineRecoveryRpcRequest,
   RoutineRecoveryRpcResponse,
+  RoutineRecoveryStore,
 } from '../routines/recovery-types.ts';
 
 /**
@@ -2872,6 +2860,27 @@ export class CfMemoryStateStore implements MemoryStateStore {
   }
 }
 
+/** Its recovery methods are defined on its prototype, each sent as the snake_case request kind of its name. */
+export interface CfRoutineStore extends RoutineRecoveryStore {}
+type RecoveryRead = (response: Record<string, unknown>) => unknown;
+const outcome: RecoveryRead = (r) => r.outcome;
+const run: RecoveryRead = (r) => r.run;
+/** Each recovery method's argument field, response kind, reading, and the previous build's answer. */
+const ROUTINE_RECOVERY_METHODS: Record<keyof RoutineRecoveryStore, [string, RoutineRecoveryRpcResponse['kind'], RecoveryRead, RoutineRecoveryRpcResponse?]> = {
+  claimRunningObservation: ['input', 'observation', outcome, { kind: 'observation', outcome: 'claimed' }],
+  renewRunningObservation: ['input', 'observation', outcome, { kind: 'observation', outcome: 'claimed' }],
+  releaseRunningObservation: ['input', 'released', () => undefined, { kind: 'released' }],
+  claimNoticeDelivery: ['input', 'notice_claim', outcome, { kind: 'notice_claim', outcome: 'superseded' }],
+  recordNoticeDelivery: ['input', 'run', run],
+  resetUnpostedDelivery: ['input', 'run', run],
+  recordRecoveryEvent: ['input', 'recovery_event', ({ event, incident }) => incident ? { event, incident } : { event }],
+  recordOperatorIncident: ['input', 'operator_incident', (r) => r.incident ?? Promise.reject(unexpectedRoutineResponse())],
+  listUnreportedOperatorIncidents: ['limit', 'operator_incidents', (r) => r.incidents, { kind: 'operator_incidents', incidents: [] }],
+  markOperatorIncidentReported: ['input', 'operator_incident', (r) => orUndefined(r.incident)],
+  listRecoveryEvents: ['input', 'recovery_events', (r) => r.events, { kind: 'recovery_events', events: [] }],
+  settleExpiredRuns: ['at', 'settled', (r) => r.count, { kind: 'settled', count: 0 }],
+};
+
 export class CfRoutineStore implements RoutineStore {
   constructor(private readonly stub: TagStateStubSource) {}
 
@@ -3157,66 +3166,48 @@ export class CfRoutineStore implements RoutineStore {
     return response.events;
   }
 
-  // A store on the previous build answers each fallback as that build behaved.
-  async claimRunningObservation(input: ClaimRoutineObservationInput): Promise<RoutineObservationClaim> {
-    return (await this.recovery({ kind: 'claim_running_observation', input }, 'observation', { kind: 'observation', outcome: 'claimed' })).outcome;
-  }
-  async renewRunningObservation(input: ClaimRoutineObservationInput): Promise<RoutineObservationClaim> {
-    return (await this.recovery({ kind: 'renew_running_observation', input }, 'observation', { kind: 'observation', outcome: 'claimed' })).outcome;
-  }
-  async releaseRunningObservation(input: ReleaseRoutineObservationInput): Promise<void> {
-    await this.recovery({ kind: 'release_running_observation', input }, 'released', { kind: 'released' });
-  }
-  async claimNoticeDelivery(input: ClaimRoutineNoticeDeliveryInput): Promise<'claimed' | 'superseded'> {
-    return (await this.recovery({ kind: 'claim_notice_delivery', input }, 'notice_claim', { kind: 'notice_claim', outcome: 'superseded' })).outcome;
-  }
-  async recordNoticeDelivery(input: RecordRoutineNoticeDeliveryInput): Promise<RoutineRun> {
-    return (await this.recovery({ kind: 'record_notice_delivery', input }, 'run')).run;
-  }
-  async resetUnpostedDelivery(input: ResetRoutineDeliveryInput): Promise<RoutineRun> {
-    return (await this.recovery({ kind: 'reset_unposted_delivery', input }, 'run')).run;
-  }
-  async recordRecoveryEvent(input: RecordRoutineRecoveryEventInput): Promise<RecordedRoutineRecovery> {
-    const { event, incident } = await this.recovery({ kind: 'record_recovery_event', input }, 'recovery_event');
-    return incident ? { event, incident } : { event };
-  }
-  async recordOperatorIncident(input: RecordRoutineOperatorIncidentInput): Promise<RoutineOperatorIncident> {
-    const { incident } = await this.recovery({ kind: 'record_operator_incident', input }, 'operator_incident');
-    if (!incident) throw unexpectedRoutineResponse();
-    return incident;
-  }
-  async listUnreportedOperatorIncidents(limit = 25): Promise<RoutineOperatorIncident[]> {
-    return (await this.recovery({ kind: 'list_unreported_operator_incidents', limit }, 'operator_incidents', { kind: 'operator_incidents', incidents: [] })).incidents;
-  }
-  async markOperatorIncidentReported(input: MarkRoutineOperatorIncidentReportedInput): Promise<RoutineOperatorIncident | undefined> {
-    return orUndefined((await this.recovery({ kind: 'mark_operator_incident_reported', input }, 'operator_incident')).incident);
-  }
-  async listRecoveryEvents(input: ListRoutineRecoveryEventsInput = {}): Promise<RoutineRecoveryEvent[]> {
-    return (await this.recovery({ kind: 'list_recovery_events', input }, 'recovery_events', { kind: 'recovery_events', events: [] })).events;
-  }
-  async settleExpiredRuns(at: number): Promise<number> {
-    return (await this.recovery({ kind: 'settle_expired_runs', at }, 'settled', { kind: 'settled', count: 0 })).count;
+  static {
+    for (const [name, [field, response, read, fallback]] of Object.entries(ROUTINE_RECOVERY_METHODS)) {
+      const kind = name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+      Object.defineProperty(CfRoutineStore.prototype, name, {
+        async value(this: CfRoutineStore, value: unknown) {
+          return read(await this.recovery({ kind, [field]: value } as RoutineRecoveryRpcRequest, response, fallback));
+        },
+      });
+    }
   }
 
   private async execute(request: RoutineRpcRequest): Promise<RoutineRpcResponse> {
     return rpcVia(this.stub,'routinesExecute', (stub) => stub.routinesExecute(request), request.kind);
   }
   /** `fallback` answers only for a store whose code lacks routinesRecovery; otherwise a failed call throws. */
-  private async recovery<K extends RoutineRecoveryRpcResponse['kind']>(
+  private async recovery(
     request: RoutineRecoveryRpcRequest,
-    kind: K,
-    fallback?: Extract<RoutineRecoveryRpcResponse, { kind: K }>,
-  ): Promise<Extract<RoutineRecoveryRpcResponse, { kind: K }>> {
-    const response = await rpcVia(this.stub, 'routinesRecovery', (stub) => withStoreFallback<StateRpcResult<RoutineRecoveryRpcResponse>>(
-      'routinesRecovery',
-      () => stub.routinesRecovery(request),
-      async (reason) => {
-        if (!fallback || reason !== 'method_missing') throw new Error(`The routine store could not answer ${request.kind}.`);
-        return { ok: true, value: fallback };
-      },
-    ), request.kind);
+    kind: RoutineRecoveryRpcResponse['kind'],
+    fallback?: RoutineRecoveryRpcResponse,
+  ): Promise<RoutineRecoveryRpcResponse> {
+    const response = await rpcVia(this.stub, 'routinesRecovery', (stub) => {
+      let failure: unknown;
+      return withStoreFallback<StateRpcResult<RoutineRecoveryRpcResponse>>(
+        'routinesRecovery',
+        async () => {
+          try {
+            return await stub.routinesRecovery(request);
+          } catch (error) {
+            failure = error;
+            throw error;
+          }
+        },
+        async (reason) => {
+          // Keep a dropped call's own error, so it replays or reads as a disconnect.
+          if (reason !== 'method_missing') throw failure;
+          if (!fallback) throw new Error(`The routine store could not answer ${request.kind}.`);
+          return { ok: true, value: fallback };
+        },
+      );
+    }, request.kind);
     if (response?.kind !== kind) throw unexpectedRoutineResponse();
-    return response as Extract<RoutineRecoveryRpcResponse, { kind: K }>;
+    return response;
   }
   private async dayPost(request: RoutineDayPostRpcRequest): Promise<RoutineDayPostRpcResponse> {
     return rpcVia(this.stub, 'routinesDayPost', (stub) => stub.routinesDayPost(request), request.kind);

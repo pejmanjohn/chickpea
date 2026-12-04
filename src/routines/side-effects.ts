@@ -17,14 +17,25 @@ import {
   runLedgerWrites,
 } from './side-effect-ledgers.ts';
 
-/** Chickpea's own tools that only read, or stage what the result posts. */
+/**
+ * Chickpea's own tools that only read, stage what the result posts (the host
+ * posts it), or change only Chickpea's own state for this run. Sandbox and
+ * workspace commands, browser actions, card updates, connector and MCP
+ * writes, and the ledgered Slack writes are not here.
+ */
 const READ_ONLY_TOOLS = new Set([
   'submit_routine_result',
   'read_slack_thread', 'read_slack_channel', 'read_slack_file', 'read_slack_list', 'read_slack_list_item',
   'read_slack_canvas', 'lookup_slack_user', 'discover_slack_channels',
   'web_search', 'read_web_page',
   'present_cards', 'present_chart', 'present_details', 'present_table',
+  'ask_user', 'offer_actions', 'request_form',
   'read_skill_resource', 'activate_skill',
+  'read', 'grep', 'glob',
+  'workspace', 'workspace_open', 'workspace_list', 'workspace_close', 'workspace_read', 'workspace_list_files',
+  'inspect_workspace', 'inspect_memory', 'inspect_routines', 'inspect_connection', 'get_operation',
+  'browser_open', 'browser_snapshot', 'browser_look', 'browser_screenshot', 'browser_recording',
+  'generate_image', 'recover_image', 'post_artifact', 'update_agent_memory',
 ]);
 
 /** A tool's own answer that it proposed the change, or did not make it. */

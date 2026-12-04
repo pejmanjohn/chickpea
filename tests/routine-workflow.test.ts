@@ -1048,7 +1048,8 @@ test('a dispatched scheduled run whose deadline passes before it reattaches is c
   assert.deepEqual(creditBacks, [{ run: { installationId: 'inst_deadline_reattach', runId: 'submission_test' }, reason: 'timeout' }]);
   assert.deepEqual(statusesAtCreditBack, ['running'], 'credited back before the run turns failed, so a crash retries it');
   assert.equal(messages.length, 1);
-  assert.match(messages[0]!.text, /could not be delivered\. Nothing is needed from you\./);
+  assert.match(messages[0]!.text, /timed out before it finished\. If this keeps happening, try shortening the task/);
+  assert.doesNotMatch(messages[0]!.text, /Nothing is needed from you/);
   assert.ok(messages[0]!.text.includes(CREDITED_BACK), messages[0]!.text);
 });
 
