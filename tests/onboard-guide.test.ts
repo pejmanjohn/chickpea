@@ -3,15 +3,15 @@ import { test } from 'node:test';
 
 import { createConnectRoutes } from '../src/management/connect-routes.ts';
 import {
-  CHICKPEA_PLUGIN,
   onboardMarkdown,
   onboardPrompt,
   onboardingAgentConnect,
-  pluginServes,
+  pluginFor,
 } from '../src/management/connect.ts';
 import { servedToolNames } from '../src/management/mcp-v5/tools.ts';
 
 const CLOUD = 'https://app.chickpea.co';
+const STAGING = 'https://staging.chickpea.co';
 const CUSTOM = 'https://chickpea.example.test';
 const LOCAL = 'http://localhost:8787';
 
@@ -28,7 +28,7 @@ async function guide(origin: string): Promise<Response> {
 }
 
 test('/onboard.md is public Markdown for every origin, with that origin substituted', async () => {
-  for (const origin of [CLOUD, CUSTOM, LOCAL]) {
+  for (const origin of [CLOUD, STAGING, CUSTOM, LOCAL]) {
     const response = await guide(origin);
     assert.equal(response.status, 200, origin);
     assert.equal(response.headers.get('content-type'), 'text/markdown; charset=utf-8');
@@ -42,18 +42,24 @@ test('/onboard.md is public Markdown for every origin, with that origin substitu
   }
 });
 
-test('only Chickpea Cloud\'s origin is served by the published plugin', () => {
-  assert.equal(CHICKPEA_PLUGIN.origin, CLOUD);
-  assert.equal(pluginServes(CLOUD), true);
-  for (const origin of [CUSTOM, LOCAL, 'https://staging.chickpea.co', 'http://app.chickpea.co']) {
-    assert.equal(pluginServes(origin), false, origin);
+test('a published plugin build serves Chickpea Cloud and its staging, each by its exact origin', () => {
+  assert.deepEqual(pluginFor(CLOUD), { repo: 'pejmanjohn/chickpea-plugin', marketplace: 'chickpea' });
+  assert.deepEqual(pluginFor(STAGING), { repo: 'pejmanjohn/chickpea-plugin-staging', marketplace: 'chickpea-staging' });
+  for (const origin of [CUSTOM, LOCAL, 'http://app.chickpea.co', 'http://staging.chickpea.co', `${CLOUD}/`, 'https://app.chickpea.co.evil.example', 'toString', '__proto__']) {
+    assert.equal(pluginFor(origin), undefined, origin);
   }
 });
 
-test('Cloud\'s guide installs the plugin; every other origin adds its own server and never the plugin', () => {
-  const cloud = onboardMarkdown(CLOUD);
-  assert.match(cloud, /^## 3\. Install the Chickpea plugin$/m);
-  assert.match(cloud, /asking you to install the Chickpea plugin and set up their first Slack teammate/);
+test('Cloud\'s and staging\'s guides install their own plugin build; every other origin adds its own server and never a plugin', () => {
+  for (const origin of [CLOUD, STAGING]) {
+    const body = onboardMarkdown(origin);
+    assert.match(body, /^## 3\. Install the Chickpea plugin$/m, origin);
+    assert.match(body, /asking you to install the Chickpea plugin and set up their first Slack teammate/, origin);
+    assert.ok(section(body, 3).includes(`The plugin connects this client to \`${origin}/mcp\``), origin);
+  }
+  const staging = section(onboardMarkdown(STAGING), 3);
+  assert.ok(staging.includes('`claude plugin marketplace add pejmanjohn/chickpea-plugin-staging && claude plugin install chickpea@chickpea-staging`'));
+  assert.doesNotMatch(staging, /chickpea-plugin(?!-staging)|chickpea@chickpea(?!-staging)/, 'staging never installs the production build');
 
   for (const origin of [CUSTOM, LOCAL]) {
     const body = onboardMarkdown(origin);
@@ -81,8 +87,11 @@ test('Claude Code signs in from /mcp when Chickpea is already listed, never from
     const step4 = section(onboardMarkdown(origin), 4);
     assert.match(step4, /- Claude Code: If `\/mcp` already lists Chickpea[^\n]*choose Authenticate\. Its tools work in this session right after\./, origin);
     assert.match(step4, /Do not start the sign-in with a tool yourself/, origin);
-    assert.match(step4, /Otherwise: A (plugin installed|server added) from the terminal loads in a new Claude Code session/, origin);
   }
+  // A plugin loads into the running session; a server added with `claude mcp add` still needs a new one.
+  assert.match(section(onboardMarkdown(CLOUD), 4), /Otherwise: A plugin installed from the terminal loads into this session when the person types `\/reload-plugins`\. Ask them to type it, then type `\/mcp`, choose Chickpea, and choose Authenticate\. If their Claude Code has no `\/reload-plugins`, or Chickpea's tools are still not callable after they sign in, a new session loads the plugin: they exit and run `claude --continue`/);
+  assert.match(section(onboardMarkdown(CUSTOM), 4), /Otherwise: A server added from the terminal loads in a new Claude Code session/);
+  assert.doesNotMatch(section(onboardMarkdown(CUSTOM), 4), /reload-plugins/);
 });
 
 test('Antigravity finds a plugin\'s server with agy plugin list and signs in from /mcp', () => {
@@ -99,7 +108,7 @@ test('a changed proposal is shown again before it is created', () => {
 });
 
 test('the guide\'s install commands are the ones onboarding\'s Connect agent step shows', () => {
-  for (const origin of [CLOUD, CUSTOM, LOCAL]) {
+  for (const origin of [CLOUD, STAGING, CUSTOM, LOCAL]) {
     const step3 = section(onboardMarkdown(origin), 3);
     for (const client of onboardingAgentConnect(origin).clients) {
       for (const command of client.commands) {
@@ -113,34 +122,44 @@ test('the Connect agent step shows the approved command sets on Cloud', () => {
   const connect = onboardingAgentConnect(CLOUD);
   assert.equal(connect.prompt, 'Install the Chickpea plugin and set up my first Slack teammate using https://app.chickpea.co/onboard.md');
   assert.equal(connect.prompt, onboardPrompt(CLOUD));
+  assert.equal(connect.alternateLabel, 'Or install from the terminal');
   assert.deepEqual(connect.clients, [
     {
       id: 'claude-code',
-      title: 'Claude Code',
-      alternateLabel: 'Or install in terminal first',
+      name: 'Claude Code',
       commands: ['claude plugin marketplace add pejmanjohn/chickpea-plugin && claude plugin install chickpea@chickpea'],
     },
     {
       id: 'codex',
-      title: 'Codex',
-      alternateLabel: 'Or install in terminal first',
+      name: 'Codex',
       commands: ['codex plugin marketplace add pejmanjohn/chickpea-plugin && codex plugin add chickpea@chickpea && codex mcp login chickpea'],
     },
-    // No Grok Build binary confirmed a plugin or MCP command, so the tab gives the URL only.
-    { id: 'grok-build', title: 'Grok Build', alternateLabel: 'Or connect manually', commands: ['https://app.chickpea.co/mcp'] },
+    // No Grok Build binary confirmed a plugin or MCP command, so it gets the URL only.
+    { id: 'grok-build', name: 'Grok Build', commands: ['https://app.chickpea.co/mcp'] },
     {
       id: 'antigravity',
-      title: 'Antigravity',
-      alternateLabel: 'Or install in terminal first',
+      name: 'Antigravity',
       commands: ['agy plugin install https://github.com/pejmanjohn/chickpea-plugin/tree/main/plugins/chickpea'],
     },
     {
       id: 'other',
-      title: 'Other',
-      alternateLabel: 'Or connect manually',
+      name: 'Any MCP agent',
       commands: ['https://app.chickpea.co/mcp', 'npx skills add pejmanjohn/chickpea-plugin'],
     },
   ]);
+});
+
+test('staging\'s Connect agent step installs the staging build from its own marketplace', () => {
+  const connect = onboardingAgentConnect(STAGING);
+  assert.equal(connect.prompt, 'Install the Chickpea plugin and set up my first Slack teammate using https://staging.chickpea.co/onboard.md');
+  assert.equal(connect.alternateLabel, 'Or install from the terminal');
+  assert.deepEqual(Object.fromEntries(connect.clients.map((client) => [client.id, client.commands])), {
+    'claude-code': ['claude plugin marketplace add pejmanjohn/chickpea-plugin-staging && claude plugin install chickpea@chickpea-staging'],
+    codex: ['codex plugin marketplace add pejmanjohn/chickpea-plugin-staging && codex plugin add chickpea@chickpea-staging && codex mcp login chickpea'],
+    'grok-build': ['https://staging.chickpea.co/mcp'],
+    antigravity: ['agy plugin install https://github.com/pejmanjohn/chickpea-plugin-staging/tree/main/plugins/chickpea'],
+    other: ['https://staging.chickpea.co/mcp', 'npx skills add pejmanjohn/chickpea-plugin-staging'],
+  });
 });
 
 test('every other origin gets direct commands, no plugin, and a prompt that installs nothing', () => {
@@ -148,9 +167,9 @@ test('every other origin gets direct commands, no plugin, and a prompt that inst
     const connect = onboardingAgentConnect(origin);
     assert.equal(connect.prompt, `Connect to my Chickpea and set up my first Slack teammate using ${origin}/onboard.md`);
     assert.doesNotMatch(connect.prompt, /plugin/i);
+    assert.equal(connect.alternateLabel, 'Or connect manually');
     assert.deepEqual(connect.clients.map((client) => client.id), ['claude-code', 'codex', 'grok-build', 'antigravity', 'other']);
     for (const client of connect.clients) {
-      assert.equal(client.alternateLabel, 'Or connect manually', client.id);
       assert.ok(client.commands.length > 0, client.id);
       for (const command of client.commands) {
         assert.ok(command.includes(`${origin}/mcp`), `${client.id}: ${command}`);
@@ -176,8 +195,9 @@ test('every tool the guide names is served by both MCP surfaces', () => {
 });
 
 test('the guide carries no credential, identifier, or address outside the origin and the plugin repository', () => {
-  for (const origin of [CLOUD, CUSTOM, LOCAL]) {
+  for (const origin of [CLOUD, STAGING, CUSTOM, LOCAL]) {
     const body = onboardMarkdown(origin);
+    const build = pluginFor(origin);
     for (const marker of SECRET_MARKERS) assert.ok(!body.includes(marker), `${origin}: ${marker}`);
     assert.doesNotMatch(body, UUID);
     assert.doesNotMatch(body, BARE_HEX_32);
@@ -185,7 +205,7 @@ test('the guide carries no credential, identifier, or address outside the origin
     assert.ok(urls.length > 0);
     for (const url of urls) {
       assert.ok(
-        url.startsWith(`${origin}/`) || url.startsWith('https://github.com/pejmanjohn/chickpea-plugin/'),
+        url.startsWith(`${origin}/`) || (build !== undefined && url.startsWith(`https://github.com/${build.repo}/`)),
         `${origin}: ${url}`,
       );
     }

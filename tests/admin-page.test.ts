@@ -154,7 +154,7 @@ type OnboardingFixture = {
   /** Hosted only: the host's connect path. Onboarding no longer has a GitHub step, so it must change nothing. */
   githubConnectPath?: string;
   connectAgentSkipped?: boolean;
-  connectAgent?: { prompt: string; clients: Array<{ id: string; title: string; alternateLabel: string; commands: string[] }> };
+  connectAgent?: { prompt: string; alternateLabel: string; clients: Array<{ id: string; name: string; commands: string[] }> };
   revision: string;
   workspace: { id: string; name: string | null } | null;
   channel: { id: string; name: string } | null;
@@ -2788,7 +2788,8 @@ function runAdminPageHarness(
         connectAgentSkipped: false,
         connectAgent: {
           prompt: 'Connect to my Chickpea and set up my first Slack teammate using https://admin.example.test/onboard.md',
-          clients: [{ id: 'other', title: 'Other', alternateLabel: 'Or connect manually', commands: ['https://admin.example.test/mcp'] }],
+          alternateLabel: 'Or connect manually',
+          clients: [{ id: 'other', name: 'Any MCP agent', commands: ['https://admin.example.test/mcp'] }],
         },
       };
       return Promise.resolve(jsonResponse(onboarding));

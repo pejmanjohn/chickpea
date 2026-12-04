@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { test } from 'node:test';
 
+import { onboardingAgentConnect } from '../src/management/connect.ts';
 import { adminUiStylesheet, renderAdminPageWithInlineAssets as renderAdminPage } from './helpers/admin-ui.ts';
 
 // Plugin-first onboarding, as the Admin script draws it from the onboarding
@@ -48,28 +49,8 @@ interface View {
 
 const ORIGIN = 'https://app.chickpea.co';
 const PROMPT = `Install the Chickpea plugin and set up my first Slack teammate using ${ORIGIN}/onboard.md`;
-const CONNECT_AGENT = {
-  prompt: PROMPT,
-  clients: [
-    {
-      id: 'claude-code', title: 'Claude Code', alternateLabel: 'Or install in terminal first',
-      commands: ['claude plugin marketplace add pejmanjohn/chickpea-plugin && claude plugin install chickpea@chickpea'],
-    },
-    {
-      id: 'codex', title: 'Codex', alternateLabel: 'Or install in terminal first',
-      commands: ['codex plugin marketplace add pejmanjohn/chickpea-plugin && codex plugin add chickpea@chickpea && codex mcp login chickpea'],
-    },
-    { id: 'grok-build', title: 'Grok Build', alternateLabel: 'Or connect manually', commands: [] },
-    {
-      id: 'antigravity', title: 'Antigravity', alternateLabel: 'Or install in terminal first',
-      commands: ['agy plugin install https://github.com/pejmanjohn/chickpea-plugin/tree/main/plugins/chickpea'],
-    },
-    {
-      id: 'other', title: 'Other', alternateLabel: 'Or connect manually',
-      commands: [`${ORIGIN}/mcp`, 'npx skills add pejmanjohn/chickpea-plugin'],
-    },
-  ],
-};
+// The server's own step on Chickpea Cloud, which has a published plugin build.
+const CONNECT_AGENT = onboardingAgentConnect(ORIGIN);
 
 // The server's three steps on Chickpea's models, and a stand-in scene per stage.
 const STEPS = [
@@ -320,7 +301,7 @@ function runHarness(options: HarnessOptions) {
 
 const panel = (html: string) => html.slice(html.indexOf('<div class="onboarding-stage"'));
 
-test('Connect your coding agent: client tabs, one prompt with one Copy, the selected agent\'s alternate folded away, and Skip', async () => {
+test('Connect your coding agent: one prompt with one Copy, the agents it works with, every client\'s commands under one disclosure, and Skip', async () => {
   const page = runHarness({ onboarding: view('connect_agent') });
   await flushAsync();
   const html = page.app.innerHTML;
@@ -328,42 +309,49 @@ test('Connect your coding agent: client tabs, one prompt with one Copy, the sele
   assert.deepEqual(stepBar(html), ['Add to Slack (complete, Done)', 'Connect agent (active, Optional)', 'First teammate (next)']);
   const stage = panel(html);
   assert.ok(stage.includes('<p class="onboarding-eyebrow">Step 2 of 3 &middot; Optional</p><h1 class="onboarding-title">Connect your coding agent</h1>'));
-  assert.ok(stage.includes('<div class="mcp-client-tabs" role="tablist" aria-label="Coding agent">'));
-  assert.deepEqual([...stage.matchAll(/role="tab" aria-selected="(true|false)" data-action="onboarding-agent-tab" data-client="([^"]+)">([^<]+)</g)].map((match) => [match[2], match[3], match[1]]), [
-    ['claude-code', 'Claude Code', 'true'],
-    ['codex', 'Codex', 'false'],
-    ['grok-build', 'Grok Build', 'false'],
-    ['antigravity', 'Antigravity', 'false'],
-    ['other', 'Other', 'false'],
-  ]);
-  assert.ok(stage.includes(`<div class="command-box"><code>${PROMPT}</code><button type="button" class="btn btn-soft" data-action="onboarding-copy" data-copy="prompt">Copy</button></div>`));
+  assert.doesNotMatch(stage, /role="tab|mcp-client-tab|onboarding-agent-tab|data-client=/, 'no client tabs');
+  assert.ok(stage.includes(`<div class="command-box onboarding-agent-prompt"><code>${PROMPT}</code><button type="button" class="btn btn-soft" data-action="onboarding-copy" data-copy="prompt">Copy</button></div>`));
   assert.equal((stage.match(/data-copy="prompt"/g) ?? []).length, 1, 'one Copy for the prompt');
-  assert.equal((stage.match(/<details/g) ?? []).length, 1, 'one alternate, for the selected agent');
-  assert.ok(stage.includes('<details class="alt"><summary>Or install in terminal first</summary><div class="command-box"><code>claude plugin marketplace add pejmanjohn/chickpea-plugin &amp;&amp; claude plugin install chickpea@chickpea</code>'));
+
+  const worksWith = stage.match(/<div class="onboarding-works-with">([\s\S]*?)<\/div>/)?.[1] ?? '';
+  assert.match(worksWith, /^<span>Works with<\/span>/);
+  const marks = [...worksWith.matchAll(/<span class="onboarding-works-with-agent"><svg viewBox="[\d. ]+" fill="currentColor" aria-hidden="true" focusable="false">((?:<path d="[^"]+"\/>)+)<\/svg>([^<]+)<\/span>/g)];
+  assert.deepEqual(marks.map((match) => match[2]), ['Claude Code', 'Codex', 'Grok Build', 'Antigravity', 'Any MCP agent']);
+  assert.equal(worksWith.replace(/<span class="onboarding-works-with-agent">[\s\S]*?<\/span>/g, ''), '<span>Works with</span>', 'nothing else in the row');
+  assert.doesNotMatch(worksWith, /fill="#|style=|<image|href=/, 'single-color marks, nothing loaded');
+  assert.ok(stage.indexOf('onboarding-agent-prompt') < stage.indexOf('onboarding-works-with'), 'the row sits under the prompt');
+
+  assert.equal((stage.match(/<details/g) ?? []).length, 1, 'one disclosure for every client');
+  const details = stage.match(/<details class="alt onboarding-agent-commands"><summary>Or install from the terminal<\/summary>([\s\S]*?)<\/details>/)?.[1];
+  assert.ok(details, 'the disclosure, closed, under its label');
+  const clients = [...details.matchAll(/<div class="onboarding-agent-client"><p class="onboarding-agent-client-name">([^<]+)<\/p>((?:<div class="command-box">[\s\S]*?<\/div>)+)<\/div>/g)]
+    .map((match) => [match[1], [...match[2]!.matchAll(/<code>([^<]*)<\/code><button type="button" class="btn btn-soft btn-sm" data-action="onboarding-copy" data-copy="([^"]+)">Copy<\/button>/g)].map((box) => [box[2], box[1]!.replaceAll('&amp;', '&')])]);
+  assert.deepEqual(clients, [
+    ['Claude Code', [['command-claude-code-0', 'claude plugin marketplace add pejmanjohn/chickpea-plugin && claude plugin install chickpea@chickpea']]],
+    ['Codex', [['command-codex-0', 'codex plugin marketplace add pejmanjohn/chickpea-plugin && codex plugin add chickpea@chickpea && codex mcp login chickpea']]],
+    // Grok Build has no verified plugin or CLI command: the server URL only.
+    ['Grok Build', [['command-grok-build-0', `${ORIGIN}/mcp`]]],
+    ['Antigravity', [['command-antigravity-0', 'agy plugin install https://github.com/pejmanjohn/chickpea-plugin/tree/main/plugins/chickpea']]],
+    ['Any MCP agent', [['command-other-0', `${ORIGIN}/mcp`], ['command-other-1', 'npx skills add pejmanjohn/chickpea-plugin']]],
+  ]);
+  assert.ok(stage.indexOf('onboarding-works-with') < stage.indexOf('<details'), 'the disclosure sits under the row');
   assert.ok(stage.includes('<div class="agent-foot"><p class="onboarding-status" role="status">Waiting for your coding agent</p><button type="button" class="btn btn-ghost" data-action="onboarding-connect-agent-skip">Skip for now</button></div>'));
   assert.doesNotMatch(stage, /Next, paste|Copy and switch|onboarding\.md|plugin\.json/);
   assert.equal(page.document.title, 'Chickpea · /admin', 'the page keeps its own title');
 });
 
-test('each tab shows its own alternate: Grok Build has none, Other offers the manual address and the skills', async () => {
-  const page = runHarness({ onboarding: view('connect_agent') });
+test('a deployment without a plugin build folds its direct commands under Or connect manually', async () => {
+  const origin = 'https://chickpea.example.test';
+  const page = runHarness({ onboarding: view('connect_agent', { connectAgent: onboardingAgentConnect(origin) }) });
   await flushAsync();
-  const alternates: Record<string, string> = {};
-  for (const client of ['codex', 'grok-build', 'antigravity', 'other']) {
-    page.click({ 'data-action': 'onboarding-agent-tab', 'data-client': client });
-    const stage = panel(page.app.innerHTML);
-    assert.match(stage, new RegExp(`aria-selected="true" data-action="onboarding-agent-tab" data-client="${client}"`));
-    assert.equal((stage.match(/aria-selected="true"/g) ?? []).length, 1, client);
-    assert.equal((stage.match(/data-copy="prompt"/g) ?? []).length, 1, `${client}: still one prompt`);
-    alternates[client] = stage.match(/<details class="alt">[\s\S]*?<\/details>/)?.[0] ?? '';
-  }
-  assert.match(alternates.codex!, /<summary>Or install in terminal first<\/summary>[\s\S]*codex mcp login chickpea/);
-  assert.equal(alternates['grok-build'], '', 'Grok Build has no install commands, so no alternate');
-  assert.match(alternates.antigravity!, /agy plugin install https:\/\/github\.com\/pejmanjohn\/chickpea-plugin\/tree\/main\/plugins\/chickpea/);
-  assert.match(alternates.other!, /<summary>Or connect manually<\/summary><div class="command-box"><code>https:\/\/app\.chickpea\.co\/mcp<\/code>[\s\S]*data-copy="command-0"[\s\S]*npx skills add pejmanjohn\/chickpea-plugin<\/code>[\s\S]*data-copy="command-1"/);
+  const stage = panel(page.app.innerHTML);
+  assert.match(stage, /<details class="alt onboarding-agent-commands"><summary>Or connect manually<\/summary>/);
+  assert.doesNotMatch(stage, /plugin install|plugin add|npx skills/);
+  assert.ok(stage.includes(`<code>agy mcp add chickpea ${origin}/mcp</code><button type="button" class="btn btn-soft btn-sm" data-action="onboarding-copy" data-copy="command-antigravity-0">Copy</button>`));
+  assert.match(stage, /<div class="onboarding-works-with">/, 'the same agents, whatever the deployment');
 });
 
-test('Copy copies exactly the prompt or the command and says so on the button, without redrawing the page', async () => {
+test('Copy copies exactly the prompt or that client\'s command and says so on the button, without redrawing the page', async () => {
   const page = runHarness({ onboarding: view('connect_agent') });
   await flushAsync();
   const renders = page.renders.length;
@@ -372,12 +360,27 @@ test('Copy copies exactly the prompt or the command and says so on the button, w
   assert.deepEqual(page.copies, [PROMPT]);
   assert.equal(prompt.textContent, 'Copied');
   assert.ok(prompt.classList.has('copied'));
-  assert.equal(page.renders.length, renders, 'an open alternate stays open');
+  assert.equal(page.renders.length, renders, 'an open disclosure stays open');
 
-  page.click({ 'data-action': 'onboarding-agent-tab', 'data-client': 'other' });
-  page.click({ 'data-action': 'onboarding-copy', 'data-copy': 'command-1' });
-  await flushAsync();
-  assert.deepEqual(page.copies, [PROMPT, 'npx skills add pejmanjohn/chickpea-plugin']);
+  const expected = [PROMPT];
+  for (const client of CONNECT_AGENT.clients) {
+    for (const [index, command] of client.commands.entries()) {
+      const button = page.click({ 'data-action': 'onboarding-copy', 'data-copy': `command-${client.id}-${index}` });
+      await flushAsync();
+      expected.push(command);
+      assert.equal(button.textContent, 'Copied', `${client.id} ${index}`);
+    }
+  }
+  assert.deepEqual(page.copies, expected);
+  assert.equal(page.renders.length, renders);
+
+  // A key the page never drew copies nothing.
+  for (const copy of ['command-0', 'command-codex-1', 'command-cursor-0', 'command-codex-']) {
+    const button = page.click({ 'data-action': 'onboarding-copy', 'data-copy': copy });
+    await flushAsync();
+    assert.equal(button.textContent, 'Copy', copy);
+  }
+  assert.deepEqual(page.copies, expected);
 
   for (const clipboard of ['missing', 'reject'] as const) {
     const failing = runHarness({ onboarding: view('connect_agent'), clipboard });

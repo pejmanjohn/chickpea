@@ -182,19 +182,43 @@ export function firstAgentPrompt(origin: string): string {
   return `${connectPrompt(origin)}, then help me create my first Chickpea Agent.`;
 }
 
-/** The published Chickpea plugin, and the one deployment its bundled server points at. */
-export const CHICKPEA_PLUGIN = Object.freeze({
-  repo: 'pejmanjohn/chickpea-plugin',
-  origin: 'https://app.chickpea.co',
-});
+/** A published build of the Chickpea plugin: its GitHub repository and marketplace name. */
+export interface PluginBuild {
+  repo: string;
+  marketplace: string;
+}
 
 /**
- * Whether installing the published plugin connects to this deployment. On any
- * other origin it would connect the person's agent to Chickpea Cloud instead,
- * so `/onboard.md` and onboarding's commands add this origin's server directly.
+ * The published plugin builds, by the deployment each one's bundled server
+ * points at. Every build names its plugin and its MCP server `chickpea`. The
+ * staging repository is private, so its commands work only where git can
+ * read it.
  */
-export function pluginServes(origin: string): boolean {
-  return origin === CHICKPEA_PLUGIN.origin;
+const PLUGIN_BUILDS: ReadonlyMap<string, PluginBuild> = new Map<string, PluginBuild>([
+  ['https://app.chickpea.co', Object.freeze({ repo: 'pejmanjohn/chickpea-plugin', marketplace: 'chickpea' })],
+  ['https://staging.chickpea.co', Object.freeze({ repo: 'pejmanjohn/chickpea-plugin-staging', marketplace: 'chickpea-staging' })],
+]);
+
+/**
+ * The plugin build that connects to this deployment, if one is published.
+ * Without one, installing a plugin would connect the person's agent to
+ * another deployment, so `/onboard.md` and onboarding's commands add this
+ * origin's server directly.
+ */
+export function pluginFor(origin: string): PluginBuild | undefined {
+  return PLUGIN_BUILDS.get(origin);
+}
+
+const PLUGIN_NAME = 'chickpea';
+
+/** Every command that installs a plugin build. Each client's command is one line here. */
+function pluginCommands({ repo, marketplace }: PluginBuild) {
+  return {
+    claudeCode: `claude plugin marketplace add ${repo} && claude plugin install ${PLUGIN_NAME}@${marketplace}`,
+    codex: `codex plugin marketplace add ${repo} && codex plugin add ${PLUGIN_NAME}@${marketplace} && codex mcp login ${MCP_SERVER_NAME}`,
+    antigravity: `agy plugin install https://github.com/${repo}/tree/main/plugins/${PLUGIN_NAME}`,
+    skills: `npx skills add ${repo}`,
+  };
 }
 
 export function onboardGuideUrl(origin: string): string {
@@ -203,7 +227,7 @@ export function onboardGuideUrl(origin: string): string {
 
 /** The one line onboarding's Connect agent step copies. */
 export function onboardPrompt(origin: string): string {
-  return pluginServes(origin)
+  return pluginFor(origin)
     ? `Install the Chickpea plugin and set up my first Slack teammate using ${onboardGuideUrl(origin)}`
     : `Connect to my Chickpea and set up my first Slack teammate using ${onboardGuideUrl(origin)}`;
 }
@@ -212,19 +236,25 @@ export type OnboardingAgentClientId = 'claude-code' | 'codex' | 'grok-build' | '
 
 export interface OnboardingAgentClient {
   id: OnboardingAgentClientId;
-  /** Tab label. */
-  title: string;
-  alternateLabel: 'Or install in terminal first' | 'Or connect manually';
+  /** The client's name, above its commands. */
+  name: string;
   /** One copy box each. */
   commands: string[];
 }
 
-const ONBOARDING_AGENT_TITLES: Record<OnboardingAgentClientId, string> = {
+export interface OnboardingAgentConnect {
+  prompt: string;
+  /** The disclosure that holds every client's commands. */
+  alternateLabel: 'Or install from the terminal' | 'Or connect manually';
+  clients: OnboardingAgentClient[];
+}
+
+const ONBOARDING_AGENT_NAMES: Record<OnboardingAgentClientId, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
   'grok-build': 'Grok Build',
   antigravity: 'Antigravity',
-  other: 'Other',
+  other: 'Any MCP agent',
 };
 
 function connectSnippet(id: string, url: string): string {
@@ -234,34 +264,41 @@ function connectSnippet(id: string, url: string): string {
 }
 
 /**
- * Onboarding's Connect agent step: the prompt and, per tab, what the person
- * can run instead. `/onboard.md` renders its install commands from the same
+ * Onboarding's Connect agent step: the one prompt, and what each client can
+ * run instead. `/onboard.md` renders its install commands from the same
  * table, so the page and the guide cannot drift. Grok Build has no published
  * plugin command, so it gets the server URL only.
  */
-export function onboardingAgentConnect(origin: string): { prompt: string; clients: OnboardingAgentClient[] } {
+export function onboardingAgentConnect(origin: string): OnboardingAgentConnect {
   const url = connectMcpUrl(origin);
-  const { repo } = CHICKPEA_PLUGIN;
-  const manual = (id: OnboardingAgentClientId, commands: string[]): OnboardingAgentClient =>
-    ({ id, title: ONBOARDING_AGENT_TITLES[id], alternateLabel: 'Or connect manually', commands });
-  const plugin = (id: OnboardingAgentClientId, command: string): OnboardingAgentClient =>
-    ({ id, title: ONBOARDING_AGENT_TITLES[id], alternateLabel: 'Or install in terminal first', commands: [command] });
-  const clients = pluginServes(origin)
-    ? [
-        plugin('claude-code', `claude plugin marketplace add ${repo} && claude plugin install chickpea@chickpea`),
-        plugin('codex', `codex plugin marketplace add ${repo} && codex plugin add chickpea@chickpea && codex mcp login ${MCP_SERVER_NAME}`),
-        manual('grok-build', [url]),
-        plugin('antigravity', `agy plugin install https://github.com/${repo}/tree/main/plugins/chickpea`),
-        manual('other', [url, `npx skills add ${repo}`]),
-      ]
-    : [
-        manual('claude-code', [connectSnippet('claude-code', url)]),
-        manual('codex', [connectSnippet('codex', url)]),
-        manual('grok-build', [url]),
-        manual('antigravity', [connectSnippet('antigravity', url)]),
-        manual('other', [url]),
-      ];
-  return { prompt: onboardPrompt(origin), clients };
+  const build = pluginFor(origin);
+  const client = (id: OnboardingAgentClientId, commands: string[]): OnboardingAgentClient =>
+    ({ id, name: ONBOARDING_AGENT_NAMES[id], commands });
+  if (build) {
+    const plugin = pluginCommands(build);
+    return {
+      prompt: onboardPrompt(origin),
+      alternateLabel: 'Or install from the terminal',
+      clients: [
+        client('claude-code', [plugin.claudeCode]),
+        client('codex', [plugin.codex]),
+        client('grok-build', [url]),
+        client('antigravity', [plugin.antigravity]),
+        client('other', [url, plugin.skills]),
+      ],
+    };
+  }
+  return {
+    prompt: onboardPrompt(origin),
+    alternateLabel: 'Or connect manually',
+    clients: [
+      client('claude-code', [connectSnippet('claude-code', url)]),
+      client('codex', [connectSnippet('codex', url)]),
+      client('grok-build', [url]),
+      client('antigravity', [connectSnippet('antigravity', url)]),
+      client('other', [url]),
+    ],
+  };
 }
 
 /**
@@ -407,16 +444,16 @@ function onboardResumePaste(origin: string): string {
 /**
  * The guide `onboardPrompt` points at: the whole first-teammate journey, run
  * from the coding agent. Same voice as `/connect.md`. Two variants by
- * `pluginServes(origin)`: on Chickpea Cloud the agent installs the plugin; on
- * any other deployment it adds this origin's server directly, and skips both
- * when a client already reaches this origin, plugin or not. The onboarding
- * check-in and the express test drive limits live only here, so the playbook
- * and the plugin stay unchanged.
+ * `pluginFor(origin)`: where a plugin build serves this origin the agent
+ * installs it; on any other deployment it adds this origin's server directly,
+ * and skips both when a client already reaches this origin, plugin or not.
+ * The onboarding check-in and the express test drive limits live only here,
+ * so the playbook and the plugin stay unchanged.
  */
 export function onboardMarkdown(origin: string): string {
   const url = connectMcpUrl(origin);
   const admin = `${origin}${ADMIN_PATH}`;
-  const viaPlugin = pluginServes(origin);
+  const viaPlugin = pluginFor(origin) !== undefined;
   const { clients } = onboardingAgentConnect(origin);
   const commands = (id: OnboardingAgentClientId) => clients.find((client) => client.id === id)!.commands;
   const code = (text: string) => `\`${text}\``;
@@ -453,7 +490,7 @@ export function onboardMarkdown(origin: string): string {
 
   const claudeCodeSignIn = 'If `/mcp` already lists Chickpea, because the plugin or server was there when this session started, ask the person to type `/mcp`, choose Chickpea, and choose Authenticate. Its tools work in this session right after. Do not start the sign-in with a tool yourself: that prints a link and opens no browser.';
   const claudeCodeLoad = viaPlugin
-    ? 'A plugin installed from the terminal loads in a new Claude Code session. Ask the person to exit and run `claude --continue` in the same directory, which resumes this conversation with Chickpea loaded, then sign in from `/mcp` by choosing Chickpea.'
+    ? 'A plugin installed from the terminal loads into this session when the person types `/reload-plugins`. Ask them to type it, then type `/mcp`, choose Chickpea, and choose Authenticate. If their Claude Code has no `/reload-plugins`, or Chickpea\'s tools are still not callable after they sign in, a new session loads the plugin: they exit and run `claude --continue` in the same directory, which resumes this conversation with Chickpea loaded, then sign in from `/mcp` the same way if it still asks.'
     : `A server added from the terminal loads in a new Claude Code session. Ask the person to run \`claude mcp login ${MCP_SERVER_NAME}\` in a terminal, then exit and run \`claude --continue\` in the same directory, which resumes this conversation with Chickpea loaded.`;
   const codexLoad = viaPlugin
     ? `\`codex mcp login ${MCP_SERVER_NAME}\` at the end of the install opens the browser sign-in. Wait for it to print "Successfully logged in".`
