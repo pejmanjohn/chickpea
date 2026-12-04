@@ -24,6 +24,11 @@
       "version": 16,
       "sha256": "6a7e8144c5769bac9e1781dd8bcff1457f733aa9b7dc6b9dbef84c9efd2e1823",
       "released": true
+    },
+    {
+      "version": 17,
+      "sha256": "e81990fe3b0119c6498ecb9e123d19d42ab812816e58984e78c57aa618b79b8f",
+      "released": false
     }
   ],
   "connect-card": [
