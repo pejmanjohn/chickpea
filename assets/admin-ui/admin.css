@@ -799,7 +799,8 @@ button, input, textarea, select { font: inherit; }
 .onboarding-check-copy { min-width: 0; }
 .onboarding-check-copy strong { color: var(--text); display: block; font-size: 1rem; font-weight: 700; }
 .onboarding-check-copy span { align-items: center; color: var(--text-2); display: flex; flex-wrap: wrap; font-size: .875rem; gap: 6px; line-height: 1.4; margin-top: 2px; }
-.onboarding-check-copy .btn { margin-top: 7px; }
+.onboarding-check-copy .btn { margin-top: 7px; max-width: 100%; white-space: nowrap; }
+.onboarding-check-copy .btn .onboarding-slack-logo { height: 17px; margin-right: 6px; width: 17px; }
 .onboarding-connect-form { display: contents; }
 .check-done, .check-pending, .check-active { border-radius: 50%; display: grid; height: 28px; place-items: center; width: 28px; }
 .check-done { background: var(--ok-solid); color: #fff; font-size: .8125rem; }
@@ -842,6 +843,7 @@ button, input, textarea, select { font: inherit; }
   .onboarding-panel .command-box { align-items: stretch; flex-direction: column; gap: 10px; }
   .onboarding-panel .command-box .btn { width: 100%; }
   .onboarding-check-row { gap: 10px; padding: 9px 11px; }
+  .onboarding-check-copy .btn { padding-inline: 9px; }
   .onboarding-provider-tabs { border: 0; gap: 8px; grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: visible; }
   .onboarding-provider-tab { border: 1px solid var(--line-strong); border-radius: 12px; }
   .onboarding-provider-tab + .onboarding-provider-tab { border-left: 1px solid var(--line-strong); }
