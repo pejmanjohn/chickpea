@@ -4492,6 +4492,12 @@
     return /^https:\/\//.test(url) ? url : "";
   }
 
+  // A link to the Chickpea app lands in its DM, where a new message reaches
+  // Chickpea, not the teammate; only a reply under the hello reaches it.
+  function onboardingSlackHint(teammate) {
+    return onboardingSlackUrl(teammate) && teammate.slackThread !== true ? "Reply in the thread under " + teammate.name + "\u2019s hello." : "";
+  }
+
   function onboardingAvatarHtml(teammate, className, size) {
     var url = teammate && typeof teammate.avatarUrl === "string" ? teammate.avatarUrl : "";
     if (!/^(https:\/\/|\/)/.test(url) || /^\/\//.test(url)) return "";
@@ -4564,6 +4570,7 @@
     if (answered) chips.push(onboardingAnsweredText(answered) + " answered");
     if (companion.app) chips.push(companion.app + " linked");
     var slackUrl = onboardingSlackUrl(teammate);
+    var slackHint = onboardingSlackHint(teammate);
     var slackLogo = '<span class="onboarding-slack-logo slack-logo-image" aria-hidden="true"></span>';
     return '<section class="onboarding-panel"><span class="onboarding-success-badge">' + esc(teammate.name) + ' is live in Slack</span>' +
       '<p class="onboarding-eyebrow">All set</p><h1 class="onboarding-title">' + esc(teammate.name) + ' is ready!</h1>' +
@@ -4574,7 +4581,7 @@
       '</div></div>' +
       '<div class="onboarding-actions onboarding-completion-actions"><button type="button" class="btn btn-primary" data-action="onboarding-open-dashboard">Open dashboard</button>' +
       (slackUrl ? '<a class="btn btn-soft" href="' + esc(slackUrl) + '" target="_blank" rel="noopener noreferrer">' + slackLogo + 'Message ' + esc(onboardingTeammateMention(teammate)) + '</a>' : '') +
-      '</div></section>';
+      '</div>' + (slackHint ? '<p class="hint onboarding-slack-hint">' + esc(slackHint) + '</p>' : '') + '</section>';
   }
 
   function onboardingAgentClients() {
@@ -4720,6 +4727,7 @@
     if (ready && slackUrl) {
       rows.push({
         title: "Try it in Slack", mark: "active", tone: "is-active", where: "slack", whereLabel: "In Slack",
+        sub: esc(onboardingSlackHint(teammate)),
         inline: '<a class="btn btn-soft btn-sm" href="' + esc(slackUrl) + '" target="_blank" rel="noopener noreferrer">' + slackLogo + 'Open ' + esc(onboardingTeammateMention(teammate)) + ' in Slack</a>'
       });
     } else {

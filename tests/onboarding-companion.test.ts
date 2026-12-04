@@ -9,6 +9,7 @@ const NOTHING_YET: CompanionFacts = {
   app: { clientId: CLAUDE_CODE, name: 'Claude Code' },
   setup: { version: 1 },
   teammate: null,
+  helloThread: null,
   practiceRuns: [],
   replied: false,
 };
@@ -49,6 +50,7 @@ test('the teammate and each of its connections become rows, without the turned-o
     handle: 'orders',
     avatarUrl: TEAMMATE.avatarUrl,
     slackUrl: TEAMMATE.links!.slack,
+    slackThread: false,
   });
   assert.deepEqual(companion.connections, [
     { ref: 'connection_shopify', service: 'Shopify', state: 'pending' },
@@ -56,8 +58,26 @@ test('the teammate and each of its connections become rows, without the turned-o
     { ref: 'connection_notion', service: 'Notion', state: 'needs_attention' },
   ]);
   const bare = onboardingCompanion({ ...NOTHING_YET, teammate: { name: 'Bare', connections: [] } });
-  assert.deepEqual(bare.teammate, { name: 'Bare', handle: null, avatarUrl: null, slackUrl: null });
+  assert.deepEqual(bare.teammate, { name: 'Bare', handle: null, avatarUrl: null, slackUrl: null, slackThread: false });
   assert.deepEqual(onboardingCompanion(NOTHING_YET).connections, []);
+});
+
+test('with the hello\'s place known, the Slack link opens the hello\'s thread instead of the Chickpea app', () => {
+  const companion = onboardingCompanion({
+    ...NOTHING_YET,
+    teammate: TEAMMATE,
+    helloThread: { channelId: 'D0HELLO', messageTs: '1796371295.028349' },
+  });
+  // Without thread_ts, Slack opens the DM, where a new message reaches Chickpea.
+  assert.equal(companion.teammate!.slackUrl, 'https://slack.com/archives/D0HELLO/p1796371295028349?thread_ts=1796371295.028349&cid=D0HELLO');
+  assert.equal(companion.teammate!.slackThread, true);
+
+  const linkless = onboardingCompanion({
+    ...NOTHING_YET,
+    teammate: { name: 'Bare', connections: [] },
+    helloThread: { channelId: 'D0HELLO', messageTs: '1796371295.028349' },
+  });
+  assert.equal(linkless.teammate!.slackThread, true, 'the hello\'s thread needs no app link');
 });
 
 test('the test drive row follows listed runs, and practicedAt keeps it done after the hour', () => {
