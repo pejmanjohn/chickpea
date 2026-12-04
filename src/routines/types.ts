@@ -6,6 +6,12 @@ import type { AuditEvent, AuditEventFilter } from '../audit/types.ts';
 import type { ProviderAuthRoute } from '../config/runtime-model.ts';
 import type { SourceVisibility } from '../work/types.ts';
 import type { RoutineDayPostStore, RoutineDeliveryClaim, RoutineReportDay } from './day-post-types.ts';
+import type {
+  RoutineNoticeDeliveryStatus,
+  RoutineNoticeKind,
+  RoutineRecoveryStore,
+  RoutineSideEffectSummary,
+} from './recovery-types.ts';
 
 export type RoutineState = 'pending_authority' | 'active' | 'paused' | 'disabled' | 'completed';
 type RoutineTriggerKind = 'schedule' | 'once';
@@ -347,6 +353,18 @@ export interface RoutineRun {
   traceId: string | null;
   revision: RoutineDefinitionContent | null;
   revisionHash: string;
+  // Recovery state (recovery-types.ts); absent on rows an older store returned.
+  observationOwner?: string | null;
+  observationLeaseUntil?: number | null;
+  sideEffects?: RoutineSideEffectSummary | null;
+  /** The one notice; `delivery*` is the result's. */
+  noticeDeliveryStatus?: RoutineNoticeDeliveryStatus;
+  noticeDeliveryLeaseUntil?: number | null;
+  noticeDeliveryChannelId?: string | null;
+  noticeDeliveryMessageTs?: string | null;
+  noticeKind?: RoutineNoticeKind | null;
+  deliveryAttempts?: number;
+  deliveryThreadTs?: string | null;
 }
 
 export interface CreateRoutineOccurrenceInput {
@@ -469,6 +487,7 @@ interface RoutineAgentCompletedResultV1 {
   artifacts?: SlackArtifactReceipt[];
   /** Added with scheduled posts' cards and buttons; earlier builds never write it. */
   components?: RoutineResultComponentsV1;
+  completeness?: 'complete' | 'partial';
 }
 
 /**
@@ -490,6 +509,7 @@ export type RoutineAgentSettlementV1 =
       outcome: 'completed';
       settledAt: number;
       result: RoutineAgentCompletedResultV1;
+      sideEffects?: RoutineSideEffectSummary;
     }
   | {
       schemaVersion: 1;
@@ -499,6 +519,7 @@ export type RoutineAgentSettlementV1 =
       publicError: string;
       toolCallCount: number;
       usage: RoutineAgentUsageV1 | null;
+      sideEffects?: RoutineSideEffectSummary;
     };
 
 export interface StartRoutineAdmissionInput {
@@ -605,6 +626,7 @@ export interface ClaimRoutineDeliveryInput {
   leaseUntil: number;
   /** `busy` while another run of the routine holds a lease within this day. */
   reportDay?: RoutineReportDay;
+  threadTs?: string;
 }
 
 export interface RecordRoutineDeliveryInput {
@@ -738,7 +760,7 @@ export interface MarkRoutineScheduleActionReceiptQueuedInput {
   at: number;
 }
 
-export interface RoutineStore extends RoutineDayPostStore {
+export interface RoutineStore extends RoutineDayPostStore, RoutineRecoveryStore {
   reserveScheduleAction(input: ReserveRoutineScheduleActionInput): Promise<RoutineScheduleAction>;
   getScheduleAction(actionId: string): Promise<RoutineScheduleAction | undefined>;
   claimScheduleAction(input: ClaimRoutineScheduleActionInput): Promise<ClaimRoutineScheduleActionResult>;

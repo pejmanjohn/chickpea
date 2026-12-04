@@ -338,6 +338,23 @@ import type {
   RoutineDeliveryClaim,
   RoutineReportDateDelivery,
 } from '../routines/day-post-types.ts';
+import type {
+  ClaimRoutineNoticeDeliveryInput,
+  ClaimRoutineObservationInput,
+  ListRoutineRecoveryEventsInput,
+  MarkRoutineOperatorIncidentReportedInput,
+  RecordRoutineNoticeDeliveryInput,
+  RecordRoutineOperatorIncidentInput,
+  RecordRoutineRecoveryEventInput,
+  RecordedRoutineRecovery,
+  ReleaseRoutineObservationInput,
+  ResetRoutineDeliveryInput,
+  RoutineObservationClaim,
+  RoutineOperatorIncident,
+  RoutineRecoveryEvent,
+  RoutineRecoveryRpcRequest,
+  RoutineRecoveryRpcResponse,
+} from '../routines/recovery-types.ts';
 
 /**
  * Cloudflare backends for the four public store interfaces: thin async proxies
@@ -433,13 +450,16 @@ const REPLAY_SAFE_STATE_METHODS = new Set([
 
 /** Kinds sent through a store's `*Execute` RPC. */
 const EXECUTE_STATE_METHODS = new Set([
-  'identityExecute', 'managementExecute', 'memoryExecute', 'routinesExecute', 'routinesDayPost', 'usageExecute',
+  'identityExecute', 'managementExecute', 'memoryExecute', 'routinesExecute', 'routinesDayPost', 'routinesRecovery', 'usageExecute',
   'workExecute', 'uiSurfaceExecute', 'boardExecute',
 ]);
 const READ_EXECUTE_KIND = /^(get|list|find|count|has|latest|next)_/;
 const REPLAY_SAFE_EXECUTE_KINDS = new Set([
   'summarize', 'retention_status', 'export_summary',
   'put_agent_memory', // gated on the expected revision
+  // A routine observer's lease: the same owner claims, renews or releases it again.
+  'claim_running_observation', 'renew_running_observation', 'release_running_observation',
+  'mark_operator_incident_reported', // gated on the reported revision
   // Interactive surfaces: write-once inserts and status moves out of `open`.
   // A claim is not: a replay would tell the claimer it lost.
   'put_surface', 'bind_surface_message', 'close_surface', 'resolve_surface', 'supersede_surfaces',
@@ -3137,8 +3157,66 @@ export class CfRoutineStore implements RoutineStore {
     return response.events;
   }
 
+  // A store on the previous build answers each fallback as that build behaved.
+  async claimRunningObservation(input: ClaimRoutineObservationInput): Promise<RoutineObservationClaim> {
+    return (await this.recovery({ kind: 'claim_running_observation', input }, 'observation', { kind: 'observation', outcome: 'claimed' })).outcome;
+  }
+  async renewRunningObservation(input: ClaimRoutineObservationInput): Promise<RoutineObservationClaim> {
+    return (await this.recovery({ kind: 'renew_running_observation', input }, 'observation', { kind: 'observation', outcome: 'claimed' })).outcome;
+  }
+  async releaseRunningObservation(input: ReleaseRoutineObservationInput): Promise<void> {
+    await this.recovery({ kind: 'release_running_observation', input }, 'released', { kind: 'released' });
+  }
+  async claimNoticeDelivery(input: ClaimRoutineNoticeDeliveryInput): Promise<'claimed' | 'superseded'> {
+    return (await this.recovery({ kind: 'claim_notice_delivery', input }, 'notice_claim', { kind: 'notice_claim', outcome: 'superseded' })).outcome;
+  }
+  async recordNoticeDelivery(input: RecordRoutineNoticeDeliveryInput): Promise<RoutineRun> {
+    return (await this.recovery({ kind: 'record_notice_delivery', input }, 'run')).run;
+  }
+  async resetUnpostedDelivery(input: ResetRoutineDeliveryInput): Promise<RoutineRun> {
+    return (await this.recovery({ kind: 'reset_unposted_delivery', input }, 'run')).run;
+  }
+  async recordRecoveryEvent(input: RecordRoutineRecoveryEventInput): Promise<RecordedRoutineRecovery> {
+    const { event, incident } = await this.recovery({ kind: 'record_recovery_event', input }, 'recovery_event');
+    return incident ? { event, incident } : { event };
+  }
+  async recordOperatorIncident(input: RecordRoutineOperatorIncidentInput): Promise<RoutineOperatorIncident> {
+    const { incident } = await this.recovery({ kind: 'record_operator_incident', input }, 'operator_incident');
+    if (!incident) throw unexpectedRoutineResponse();
+    return incident;
+  }
+  async listUnreportedOperatorIncidents(limit = 25): Promise<RoutineOperatorIncident[]> {
+    return (await this.recovery({ kind: 'list_unreported_operator_incidents', limit }, 'operator_incidents', { kind: 'operator_incidents', incidents: [] })).incidents;
+  }
+  async markOperatorIncidentReported(input: MarkRoutineOperatorIncidentReportedInput): Promise<RoutineOperatorIncident | undefined> {
+    return orUndefined((await this.recovery({ kind: 'mark_operator_incident_reported', input }, 'operator_incident')).incident);
+  }
+  async listRecoveryEvents(input: ListRoutineRecoveryEventsInput = {}): Promise<RoutineRecoveryEvent[]> {
+    return (await this.recovery({ kind: 'list_recovery_events', input }, 'recovery_events', { kind: 'recovery_events', events: [] })).events;
+  }
+  async settleExpiredRuns(at: number): Promise<number> {
+    return (await this.recovery({ kind: 'settle_expired_runs', at }, 'settled', { kind: 'settled', count: 0 })).count;
+  }
+
   private async execute(request: RoutineRpcRequest): Promise<RoutineRpcResponse> {
     return rpcVia(this.stub,'routinesExecute', (stub) => stub.routinesExecute(request), request.kind);
+  }
+  /** `fallback` answers only for a store whose code lacks routinesRecovery; otherwise a failed call throws. */
+  private async recovery<K extends RoutineRecoveryRpcResponse['kind']>(
+    request: RoutineRecoveryRpcRequest,
+    kind: K,
+    fallback?: Extract<RoutineRecoveryRpcResponse, { kind: K }>,
+  ): Promise<Extract<RoutineRecoveryRpcResponse, { kind: K }>> {
+    const response = await rpcVia(this.stub, 'routinesRecovery', (stub) => withStoreFallback<StateRpcResult<RoutineRecoveryRpcResponse>>(
+      'routinesRecovery',
+      () => stub.routinesRecovery(request),
+      async (reason) => {
+        if (!fallback || reason !== 'method_missing') throw new Error(`The routine store could not answer ${request.kind}.`);
+        return { ok: true, value: fallback };
+      },
+    ), request.kind);
+    if (response?.kind !== kind) throw unexpectedRoutineResponse();
+    return response as Extract<RoutineRecoveryRpcResponse, { kind: K }>;
   }
   private async dayPost(request: RoutineDayPostRpcRequest): Promise<RoutineDayPostRpcResponse> {
     return rpcVia(this.stub, 'routinesDayPost', (stub) => stub.routinesDayPost(request), request.kind);
