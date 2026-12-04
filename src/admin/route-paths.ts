@@ -14,6 +14,7 @@ export const ADMIN_ROUTE_PATHS: readonly string[] = [
   '/setup/*',
   '/connect',
   '/connect.md',
+  '/onboard.md',
   '/connect-chatgpt.md',
   '/managed-connections/return',
   '/oauth/callback',

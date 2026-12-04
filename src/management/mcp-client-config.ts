@@ -6,8 +6,8 @@
  * sentence, and the server name. This module reuses those verbatim so the
  * Settings page, `/connect.md`, and the CLI never drift, and adds the two
  * hosted clients (the Claude app and ChatGPT) that take a bare URL rather
- * than a configuration file, plus the one-click install links Claude, Cursor,
- * and VS Code publish.
+ * than a configuration file, plus the one-click install links Claude and
+ * VS Code publish.
  *
  * Pure: no I/O, no store, no request. Everything here is derived from the
  * public origin, so nothing rendered may carry a secret or an internal id.
@@ -41,7 +41,8 @@ export interface McpClientConfig {
 export const MCP_CLIENT_IDS = Object.freeze([
   'claude-code',
   'codex',
-  'cursor',
+  'grok-build',
+  'antigravity',
   'vscode',
   'windsurf',
   'gemini-cli',
@@ -55,7 +56,8 @@ export type McpClientId = typeof MCP_CLIENT_IDS[number];
 const TITLES: Record<McpClientId, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
-  cursor: 'Cursor',
+  'grok-build': 'Grok Build',
+  antigravity: 'Antigravity',
   vscode: 'VS Code',
   windsurf: 'Windsurf',
   'gemini-cli': 'Gemini CLI',
@@ -69,21 +71,6 @@ const HOSTED_NOTES: Record<'claude-ai' | 'chatgpt', string> = {
   'claude-ai': 'Add to Claude opens Claude\'s Add custom connector dialog with this URL filled in. Click Add, then Connect, and sign in with Slack. Claude Code signed in with the same claude.ai account gets it too. On a Team or Enterprise plan, an Owner adds it once under Organization settings → Connectors, and each member clicks Connect.',
   chatgpt: 'Settings → Connectors (Developer mode) → Create, then paste this URL and sign in with Slack.',
 };
-
-function base64(value: string): string {
-  // workerd and Node both provide btoa; the payload is ASCII JSON.
-  return btoa(value);
-}
-
-/**
- * Cursor's published one-click install link. `config` is base64 of the single
- * server entry (no wrapping `mcpServers`), `name` is the server name.
- * Scheme form: cursor://anysphere.cursor-deeplink/mcp/install?name=…&config=…
- */
-export function cursorInstallLink(url: string): string {
-  const config = base64(JSON.stringify({ url }));
-  return `https://cursor.com/en/install-mcp?name=${encodeURIComponent(MCP_SERVER_NAME)}&config=${encodeURIComponent(config)}`;
-}
 
 /**
  * VS Code's published one-click install link. `config` is the URL-encoded
@@ -100,7 +87,7 @@ function connectClient(id: string) {
   return client;
 }
 
-/** The nine client cards, in display order, for one deployment origin. */
+/** The ten client cards, in display order, for one deployment origin. */
 export function mcpClientConfigs(origin: string): McpClientConfig[] {
   const url = connectMcpUrl(origin);
   return MCP_CLIENT_IDS.map((id) => {
@@ -117,7 +104,6 @@ export function mcpClientConfigs(origin: string): McpClientConfig[] {
       text: client.snippet(url),
       note: client.login,
     };
-    if (id === 'cursor') config.deepLink = { href: cursorInstallLink(url), label: 'Add to Cursor' };
     if (id === 'vscode') config.deepLink = { href: vscodeInstallLink(url), label: 'Add to VS Code' };
     return config;
   });

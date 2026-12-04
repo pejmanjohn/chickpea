@@ -165,7 +165,7 @@ test('an operator pin outranks every request header', async () => {
 
 test('an origin that does not validate renders nothing at all', async () => {
   for (const host of ['chickpea.example.test"', 'chickpea example.test', 'chickpea.example.test/mcp']) {
-    for (const path of ['/connect.md', '/connect', '/connect-chatgpt.md']) {
+    for (const path of ['/connect.md', '/onboard.md', '/connect', '/connect-chatgpt.md']) {
       const response = await connectMd(`https://good.example.test${path}`, { 'x-forwarded-host': host });
       assert.equal(response.status, 404, `${path} with host ${host}`);
     }
@@ -179,7 +179,7 @@ test('the guide names every supported client and proves the connection before cl
     assert.ok(body.includes(`### ${client.title}`), `section for ${client.title}`);
     assert.ok(body.includes(client.snippet(`${ORIGIN}/mcp`)), `snippet for ${client.title}`);
   }
-  for (const title of ['Claude app', 'Claude Code', 'Codex', 'Cursor', 'VS Code', 'Windsurf', 'Gemini CLI', 'Any other MCP client']) {
+  for (const title of ['Claude app', 'Claude Code', 'Codex', 'Grok Build', 'Antigravity', 'VS Code', 'Windsurf', 'Gemini CLI', 'Any other MCP client']) {
     assert.ok(body.includes(title), title);
   }
   // The catch-all client's configuration is a plain remote-server JSON block.
@@ -238,7 +238,7 @@ test('step 4 is a list that reports Tested as pending and stops', async () => {
   const step4 = guideStep(await (await connectMd(`${ORIGIN}/connect.md`)).text(), 4);
   const items = step4.split('\n').filter((line) => /^\d\. /.test(line));
   assert.equal(items.length, 5, step4);
-  assert.match(items[0]!, /Cursor, VS Code, or Windsurf.*go to step 5 in this conversation/);
+  assert.match(items[0]!, /If your client is VS Code or Windsurf.*go to step 5 in this conversation/);
   assert.match(items[1]!, /Report the three step 5 lines now, with Tested as pending/);
   assert.match(items.at(-1)!, /^5\. Stop\. Do not open the new session or thread yourself\. If an install guide sent you here, go back to it/);
 });
