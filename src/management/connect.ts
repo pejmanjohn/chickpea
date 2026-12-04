@@ -450,6 +450,7 @@ export function onboardMarkdown(origin: string): string {
         `Use the server name ${code(MCP_SERVER_NAME)} unless it is already taken, and keep every other server the person has configured. No skills are needed: \`get_guide\` serves this deployment's own playbook, which always matches its tools.`,
       ];
 
+  const claudeCodeSignIn = 'If `/mcp` already lists Chickpea, because the plugin or server was there when this session started, ask the person to type `/mcp`, choose Chickpea, and choose Authenticate. Its tools work in this session right after. Do not start the sign-in with a tool yourself: that prints a link and opens no browser.';
   const claudeCodeLoad = viaPlugin
     ? 'A plugin installed from the terminal loads in a new Claude Code session. Ask the person to exit and run `claude --continue` in the same directory, which resumes this conversation with Chickpea loaded, then sign in from `/mcp` by choosing Chickpea.'
     : `A server added from the terminal loads in a new Claude Code session. Ask the person to run \`claude mcp login ${MCP_SERVER_NAME}\` in a terminal, then exit and run \`claude --continue\` in the same directory, which resumes this conversation with Chickpea loaded.`;
@@ -484,6 +485,7 @@ export function onboardMarkdown(origin: string): string {
     'Check before you install or add anything:',
     '',
     `- If you can call Chickpea's tools now, call \`get_workspace\`. If its \`adminUrl\` starts with ${code(admin)}, or your client's MCP configuration shows ${code(url)}, you are connected to this deployment: skip to step 5. If they name another address, tell the person that Chickpea in this client points at a different deployment, then continue with step 3 under a server name that is not taken. From then on, use only the tools of the server at ${code(url)}.`,
+    `- If your client lists a server at ${code(url)} but its tools still need sign-in, sign in first: skip to step 4.`,
     `- If you are Claude Code and \`/mcp\` lists \`claude.ai Chickpea\`, the person added Chickpea in the Claude app and it reaches this session. When the check above shows it is this deployment, use it and skip to step 5. Do not add a server at the same URL, because it would replace the connector and need its own sign-in.`,
     '- If this client has the Chickpea plugin\'s skills, such as `research-my-work` and `test-drive`, use them where this guide names them. They carry the same steps in more detail.',
     '',
@@ -495,7 +497,7 @@ export function onboardMarkdown(origin: string): string {
     '',
     'How each client signs in and loads a new server:',
     '',
-    `- Claude Code: ${claudeCodeLoad}`,
+    `- Claude Code: ${claudeCodeSignIn} Otherwise: ${claudeCodeLoad}`,
     `- Codex: ${codexLoad} A new Codex thread loads the server; the thread already running does not. Restarting the app and reopening this thread also works and keeps the conversation.`,
     '- Antigravity: Antigravity lists Chickpea with an Authenticate step. The browser shows Slack sign-in and Chickpea\'s consent page, then a code that the person pastes back into Antigravity. If Chickpea\'s tools are still not callable, a new conversation loads them.',
     '- Grok Build: Grok Build opens the browser sign-in when it first connects. If the tools are not callable after that, a new session loads them.',

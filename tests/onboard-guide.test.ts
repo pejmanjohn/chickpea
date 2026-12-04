@@ -69,9 +69,19 @@ test('a client that already reaches this origin skips the install and uses the p
   for (const origin of [CLOUD, CUSTOM]) {
     const step2 = section(onboardMarkdown(origin), 2);
     assert.ok(step2.includes(`If its \`adminUrl\` starts with \`${origin}/admin\`, or your client's MCP configuration shows \`${origin}/mcp\`, you are connected to this deployment: skip to step 5.`), origin);
+    assert.ok(step2.includes(`- If your client lists a server at \`${origin}/mcp\` but its tools still need sign-in, sign in first: skip to step 4.`), origin);
     // A connector the person added in the Claude app may reach another deployment.
     assert.match(step2, /`claude\.ai Chickpea`.*When the check above shows it is this deployment, use it and skip to step 5/);
     assert.match(step2, /such as `research-my-work` and `test-drive`, use them/);
+  }
+});
+
+test('Claude Code signs in from /mcp when Chickpea is already listed, never from a tool', () => {
+  for (const origin of [CLOUD, CUSTOM]) {
+    const step4 = section(onboardMarkdown(origin), 4);
+    assert.match(step4, /- Claude Code: If `\/mcp` already lists Chickpea[^\n]*choose Authenticate\. Its tools work in this session right after\./, origin);
+    assert.match(step4, /Do not start the sign-in with a tool yourself/, origin);
+    assert.match(step4, /Otherwise: A (plugin installed|server added) from the terminal loads in a new Claude Code session/, origin);
   }
 });
 
