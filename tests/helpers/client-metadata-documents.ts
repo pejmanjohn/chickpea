@@ -99,8 +99,24 @@ export const PUBLIC_CLIENT_DOCUMENTS = {
   },
 } as const;
 
-/** Cursor's document, which lists a redirect on grok.com beside its own. */
+/**
+ * Antigravity's document as fetched on 2026-12-03: one HTTPS redirect on its
+ * own host, a page that shows the code for the person to paste back.
+ */
+export const ANTIGRAVITY_DOCUMENT = {
+  url: 'https://antigravity.google/oauth/client-metadata.json',
+  served: {
+    body: fixture('antigravity.json'),
+    headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=60, stale-if-error=86400' },
+  },
+  redirect: 'https://antigravity.google/oauth-callback',
+} as const;
+
+/** Cursor's document as fetched on 2026-12-03, which lists a redirect on grok.com beside its own and loopback. */
 export const CURSOR_DOCUMENT = { url: 'https://cursor.com/oauth/mcp-client.json', body: fixture('cursor.json') } as const;
+
+/** Grok's document as fetched on 2026-12-03, which lists a redirect on console.x.ai beside its own and loopback. */
+export const GROK_DOCUMENT = { url: 'https://grok.com/oauth/mcp-client.json', body: fixture('grok.json') } as const;
 
 export type ServedDocument = string | { body: string; status?: number; headers?: Record<string, string> } | (() => never);
 

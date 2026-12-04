@@ -11,8 +11,8 @@ import { NodeBetterAuthBackend } from '../src/auth/better-auth-node.ts';
 import type { ClientMetadataFetch } from '../src/auth/mcp-client-metadata.ts';
 import { mountMcpOAuthBrowserRoutes, renderMcpConsentPage } from '../src/auth/mcp-oauth-routes.ts';
 import {
-  CHATGPT_DOCUMENT, CLAUDE_DOCUMENTS, CODEX_DOCUMENT, CURSOR_DOCUMENT, JWT_BEARER, PUBLIC_CLIENT_DOCUMENTS,
-  assertionSigner, metadataDocumentServer, type ServedDocument,
+  ANTIGRAVITY_DOCUMENT, CHATGPT_DOCUMENT, CLAUDE_DOCUMENTS, CODEX_DOCUMENT, CURSOR_DOCUMENT, GROK_DOCUMENT, JWT_BEARER,
+  PUBLIC_CLIENT_DOCUMENTS, assertionSigner, metadataDocumentServer, type ServedDocument,
 } from './helpers/client-metadata-documents.ts';
 
 const ORIGIN = 'https://chickpea.example.test';
@@ -39,9 +39,9 @@ const documentAt = (url: string, fields: Record<string, unknown> = {}) => JSON.s
   ...JSON.parse(strangerDocument), client_id: url, redirect_uris: [`${new URL(url).origin}/callback`], ...fields,
 });
 
-const OWN_HOST_REDIRECTS_ONLY = {
-  error: 'invalid_client',
-  error_description: 'metadata document redirect_uris must be on the client ID\'s host or a subdomain of it, or on a loopback host',
+const NAMED_HOST_REDIRECTS_ONLY = {
+  error: 'invalid_request',
+  error_description: 'redirect_uri must be on the client ID\'s host or a subdomain of it, or on a loopback host, the only places the consent page says the code may go',
 };
 
 /** Every public client's document this suite serves, each with a redirect its app signs in on. */
@@ -51,6 +51,7 @@ const PUBLIC_CLIENTS: ReadonlyArray<{ url: string; served: string | { body: stri
   // As Codex CLI 0.160.1 asks: a port of its own on a redirect its document lists without one.
   { url: CODEX_DOCUMENT.url, served: CODEX_DOCUMENT.body, redirect: 'http://127.0.0.1:52247/callback' },
   ...Object.values(PUBLIC_CLIENT_DOCUMENTS),
+  ANTIGRAVITY_DOCUMENT,
   { url: STRANGER, served: strangerDocument, redirect: STRANGER_CALLBACK },
 ];
 
@@ -157,11 +158,12 @@ async function fixture(t: TestContext, options: {
   }
 
   const verifier = randomBytes(32).toString('base64url');
-  function authorize(clientId: string, redirectUri: string, {
+  /** An authorization request, which names no redirect_uri when `redirectUri` is undefined. */
+  function authorize(clientId: string, redirectUri: string | undefined, {
     signedIn = true, headers = {} as Record<string, string>, prompt = undefined as string | undefined, post = false,
   } = {}) {
     const query = new URLSearchParams({
-      response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
+      response_type: 'code', client_id: clientId, ...(redirectUri === undefined ? {} : { redirect_uri: redirectUri }),
       scope: 'chickpea:workspace', state: 'client-state', resource: RESOURCE,
       code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
       ...(prompt ? { prompt } : {}),
@@ -500,11 +502,14 @@ test('a native app signs in by its document only on loopback: VS Code\'s port wo
     'a refused redirect leaves the document\'s client in place');
 });
 
-/** `signed`, a consent page's query, with `changes` applied and signed again as Better Auth signs it. */
-async function resigned(signed: URLSearchParams, changes: Record<string, string>, secret: string): Promise<string> {
+/** `signed`, a consent page's query, with `changes` applied (null removes one) and signed again as Better Auth signs it. */
+async function resigned(signed: URLSearchParams, changes: Record<string, string | null>, secret: string): Promise<string> {
   const params = new URLSearchParams(signed);
   params.delete('sig');
-  for (const [name, value] of Object.entries(changes)) params.set(name, value);
+  for (const [name, value] of Object.entries(changes)) {
+    if (value === null) params.delete(name);
+    else params.set(name, value);
+  }
   const canonical = new URLSearchParams([...params.entries()].sort(([a, x], [b, y]) => a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0));
   params.set('sig', await makeSignature(canonical.toString(), secret));
   return params.toString();
@@ -720,37 +725,157 @@ test('a metadata document may list only the redirects dynamic registration accep
   assert.deepEqual(f.clients(), [], 'a refused document leaves no client behind');
 });
 
-test('a metadata document may redirect only to its own host, a subdomain of it, or loopback', async (t) => {
+test('a request may redirect only to the client ID\'s host, a subdomain of it, or loopback, whatever else its document lists', async (t) => {
   const elsewhere = 'https://apps.example.org/oauth/elsewhere.json';
   const parent = 'https://apps.example.org/oauth/parent.json';
   const subdomain = 'https://apps.example.org/oauth/subdomain.json';
   const host = metadataDocumentServer({
     [CURSOR_DOCUMENT.url]: CURSOR_DOCUMENT.body,
+    [GROK_DOCUMENT.url]: GROK_DOCUMENT.body,
     [elsewhere]: documentAt(elsewhere, { redirect_uris: ['https://elsewhere.example.net/callback'] }),
     [parent]: documentAt(parent, { redirect_uris: ['https://example.org/callback'] }),
     [subdomain]: documentAt(subdomain, { redirect_uris: ['https://login.apps.example.org/callback', 'http://127.0.0.1/callback'] }),
   });
   const f = await fixture(t, { fetchClientMetadataResource: host.fetch });
   for (const [clientId, redirect] of [
-    // Cursor lists a redirect on grok.com beside its own.
-    [CURSOR_DOCUMENT.url, 'https://www.cursor.com/agents/mcp/oauth/callback'],
+    // Cursor's document lists grok.com's code relay beside its own callbacks, and Grok's lists console.x.ai's.
+    [CURSOR_DOCUMENT.url, 'https://grok.com/connectors-oauth-exchange-code/'],
+    [GROK_DOCUMENT.url, 'https://console.x.ai/connectors-oauth-exchange-code/'],
     [elsewhere, 'https://elsewhere.example.net/callback'],
     [parent, 'https://example.org/callback'],
   ] as const) {
+    // Signed out, the first lookup stores the client; signed in, the stored client answers.
     for (const signedIn of [false, true]) {
       const response = await f.authorize(clientId, redirect, { signedIn });
-      assert.equal(response.status, 400, `${clientId} signed ${signedIn ? 'in' : 'out'}`);
-      assert.deepEqual(await response.json(), OWN_HOST_REDIRECTS_ONLY, clientId);
+      assert.equal(response.status, 400, `${redirect} signed ${signedIn ? 'in' : 'out'}`);
+      assert.equal(response.headers.get('location'), null, 'the browser never goes there');
+      assert.deepEqual(await response.json(), NAMED_HOST_REDIRECTS_ONLY, redirect);
     }
   }
-  assert.deepEqual(f.clients(), [], 'a refused document leaves no client behind');
+  assert.deepEqual(f.clients().map((client) => client.clientId).sort(), [CURSOR_DOCUMENT.url, GROK_DOCUMENT.url, elsewhere, parent].sort(),
+    'a refused request leaves its document\'s client in place');
 
-  for (const redirect of ['https://login.apps.example.org/callback', 'http://127.0.0.1:50115/callback']) {
-    const consent = new URL((await f.authorize(subdomain, redirect)).headers.get('location')!, ORIGIN);
+  const consent = new URL((await f.authorize(CURSOR_DOCUMENT.url, 'http://127.0.0.1:8787/callback')).headers.get('location')!, ORIGIN);
+  const page = await (await f.browser.request(`${ORIGIN}${consent.pathname}${consent.search}`, { headers: { cookie: f.cookie } })).text();
+  assert.ok(page.includes('<dt>App</dt><dd>Cursor <span class="note">(name provided by the app)</span></dd><dt>Domain</dt><dd>cursor.com</dd>'),
+    'consent names the host the code may go to, and the name the document gives');
+
+  for (const [clientId, redirect] of [
+    [CURSOR_DOCUMENT.url, 'https://www.cursor.com/agents/mcp/oauth/callback'],
+    [CURSOR_DOCUMENT.url, 'https://www.cursor.com/bot/mcp/oauth/callback'],
+    [CURSOR_DOCUMENT.url, 'http://127.0.0.1:8787/callback'],
+    [CURSOR_DOCUMENT.url, 'http://localhost:8787/callback'],
+    [GROK_DOCUMENT.url, 'https://grok.com/connectors-oauth-exchange-code/'],
+    [GROK_DOCUMENT.url, 'http://127.0.0.1:8787/callback'],
+    [subdomain, 'https://login.apps.example.org/callback'],
+    [subdomain, 'http://127.0.0.1:50115/callback'],
+  ] as const) {
+    const login = new URL((await f.authorize(clientId, redirect, { signedIn: false })).headers.get('location')!, ORIGIN);
+    assert.equal(login.pathname, '/auth/mcp/login', `${redirect} signed out goes to Slack sign-in`);
+    const consent = new URL((await f.authorize(clientId, redirect)).headers.get('location')!, ORIGIN);
     assert.equal(consent.pathname, '/auth/mcp/consent', redirect);
     const callback = await f.approve(consent.toString());
     assert.equal(`${callback.origin}${callback.pathname}`, redirect);
+    const exchanged = await f.exchange(clientId, redirect, callback.searchParams.get('code')!);
+    assert.equal(exchanged.status, 200, `${redirect}, named again in the token request's body: ${await exchanged.clone().text()}`);
   }
+});
+
+test('an authorization request for a client whose document lists a redirect off its host must name its redirect_uri', async (t) => {
+  const host = metadataDocumentServer({ [CURSOR_DOCUMENT.url]: CURSOR_DOCUMENT.body, [CLAUDE]: CLAUDE_DOCUMENTS.claude.body });
+  const f = await fixture(t, { fetchClientMetadataResource: host.fetch });
+  for (const signedIn of [false, true]) {
+    const refused = await f.authorize(CURSOR_DOCUMENT.url, undefined, { signedIn });
+    assert.equal(refused.status, 400, `signed ${signedIn ? 'in' : 'out'}`);
+    assert.equal(refused.headers.get('location'), null);
+    assert.deepEqual(await refused.json(), NAMED_HOST_REDIRECTS_ONLY);
+  }
+  // Better Auth's own rule, for a client this check leaves alone: an authorization request without one gets no code.
+  for (const signedIn of [false, true]) {
+    const unnamed = new URL((await f.authorize(CLAUDE, undefined, { signedIn })).headers.get('location') ?? '/', ORIGIN);
+    assert.equal(unnamed.origin, ORIGIN, `signed ${signedIn ? 'in' : 'out'}`);
+    assert.equal(unnamed.searchParams.get('error'), 'invalid_redirect');
+    assert.equal(unnamed.searchParams.get('code'), null);
+  }
+});
+
+test('consent and continue give no code for a signed query changed to leave the client ID\'s host or to drop its redirect_uri', async (t) => {
+  const f = await fixture(t, { fetchClientMetadataResource: metadataDocumentServer({ [CURSOR_DOCUMENT.url]: CURSOR_DOCUMENT.body }).fetch });
+  const loopback = 'http://127.0.0.1:8787/callback';
+  const relay = 'https://grok.com/connectors-oauth-exchange-code/';
+  const consent = new URL((await f.authorize(CURSOR_DOCUMENT.url, loopback)).headers.get('location')!, ORIGIN);
+  const post = (path: string, body: Record<string, unknown>) => f.handler(new Request(`${ORIGIN}${path}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', cookie: f.cookie, origin: ORIGIN }, body: JSON.stringify(body),
+  }));
+
+  const altered = new URLSearchParams(consent.searchParams);
+  altered.set('redirect_uri', relay);
+  const forged = await post('/api/auth/oauth2/consent', { accept: true, oauth_query: altered.toString() });
+  assert.equal(forged.status, 400, 'authorize signs only a query it accepted');
+  assert.equal((await forged.json() as { error: string }).error, 'invalid_signature');
+
+  // Signed as only Chickpea can sign, as a second line behind authorize.
+  for (const changes of [{ redirect_uri: relay }, { redirect_uri: null }]) {
+    const signed = await resigned(consent.searchParams, changes, f.secret);
+    for (const [path, body] of [
+      ['/api/auth/oauth2/consent', { accept: true, oauth_query: signed }],
+      ['/api/auth/oauth2/continue', { postLogin: true, oauth_query: signed }],
+    ] as const) {
+      const response = await post(path, body);
+      const text = await response.text();
+      assert.equal(response.status, 400, `${path} ${JSON.stringify(changes)}: ${text}`);
+      assert.deepEqual(JSON.parse(text), NAMED_HOST_REDIRECTS_ONLY, path);
+    }
+  }
+  const callback = await f.approve(consent.toString());
+  assert.equal(`${callback.origin}${callback.pathname}`, loopback, 'the query authorize signed still gets its code');
+});
+
+test('a token request may name only a redirect on the client ID\'s host or loopback, and a refused one spends nothing', async (t) => {
+  const f = await fixture(t, { fetchClientMetadataResource: metadataDocumentServer({ [CURSOR_DOCUMENT.url]: CURSOR_DOCUMENT.body }).fetch });
+  const loopback = 'http://127.0.0.1:8787/callback';
+  const relay = 'https://grok.com/connectors-oauth-exchange-code/';
+  const code = (await f.approve((await f.authorize(CURSOR_DOCUMENT.url, loopback)).headers.get('location')!)).searchParams.get('code')!;
+  const relayed = await f.exchange(CURSOR_DOCUMENT.url, relay, code);
+  assert.equal(relayed.status, 400);
+  assert.deepEqual(await relayed.json(), NAMED_HOST_REDIRECTS_ONLY);
+  const exchanged = await f.exchange(CURSOR_DOCUMENT.url, loopback, code);
+  assert.equal(exchanged.status, 200, `the code bound to loopback still redeems: ${await exchanged.clone().text()}`);
+  const { refresh_token: refreshToken } = await exchanged.json() as { refresh_token: string };
+  assert.equal((await f.refresh(CURSOR_DOCUMENT.url, refreshToken)).status, 200, 'renewal names no redirect');
+
+  // No authorization request carries its redirect anywhere else: authorize answers GET only, and takes no pushed request.
+  const posted = await f.authorize(CURSOR_DOCUMENT.url, relay, { post: true, headers: { origin: ORIGIN } });
+  assert.equal(posted.status, 404);
+  const pushed = await f.handler(new Request(`${ORIGIN}/api/auth/oauth2/authorize?${new URLSearchParams({
+    client_id: CURSOR_DOCUMENT.url, request_uri: 'urn:ietf:params:oauth:request_uri:pushed',
+  })}`, { headers: { cookie: f.cookie } }));
+  const location = new URL(pushed.headers.get('location') ?? '/', ORIGIN);
+  assert.equal(location.origin, ORIGIN);
+  assert.equal(location.searchParams.get('error'), 'request_uri_not_supported');
+});
+
+test('a stored client standing in for its unreachable document still keeps every request on its host or loopback', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-30T00:00:00.000Z') });
+  const served: Record<string, ServedDocument> = { [CURSOR_DOCUMENT.url]: CURSOR_DOCUMENT.body };
+  const host = metadataDocumentServer(served);
+  const f = await fixture(t, { fetchClientMetadataResource: host.fetch });
+  const loopback = 'http://127.0.0.1:8787/callback';
+  assert.ok((await f.approve((await f.authorize(CURSOR_DOCUMENT.url, loopback)).headers.get('location')!)).searchParams.get('code'));
+
+  served[CURSOR_DOCUMENT.url] = { body: 'Service Unavailable', status: 503, headers: { 'content-type': 'text/plain' } };
+  t.mock.timers.tick(6 * 60_000);
+  const fetched = host.requests.length;
+  for (const redirect of ['https://grok.com/connectors-oauth-exchange-code/', undefined]) {
+    t.mock.timers.tick(2_000);
+    const refused = await f.authorize(CURSOR_DOCUMENT.url, redirect);
+    assert.equal(refused.status, 400, String(redirect));
+    assert.deepEqual(await refused.json(), NAMED_HOST_REDIRECTS_ONLY, String(redirect));
+  }
+  assert.equal(host.requests.length, fetched + 2, 'each lookup asked for the document and could not reach it');
+  t.mock.timers.tick(2_000);
+  const consent = new URL((await f.authorize(CURSOR_DOCUMENT.url, loopback)).headers.get('location')!, ORIGIN);
+  assert.equal(consent.pathname, '/auth/mcp/consent', 'the stored client stands in on loopback');
 });
 
 test('a stored public client whose document turns to private_key_jwt is updated in place, and its public renewal stops', async (t) => {
