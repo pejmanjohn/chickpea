@@ -167,6 +167,7 @@ function runHarness(options: HarnessOptions) {
   const clock = { now: 1_800_000_000_000 };
   let journey = options.onboarding;
   let connectAgentPosts = 0;
+  let failingReads = 0;
 
   const document = {
     title: 'Chickpea · /admin',
@@ -187,7 +188,13 @@ function runHarness(options: HarnessOptions) {
     const method = init?.method ?? 'GET';
     const body = init?.body ? JSON.parse(init.body) as unknown : undefined;
     fetchCalls.push({ path, method, body });
-    if (path === '/admin/api/onboarding' && method === 'GET') return Promise.resolve(jsonResponse(journey));
+    if (path === '/admin/api/onboarding' && method === 'GET') {
+      if (failingReads > 0) {
+        failingReads -= 1;
+        return Promise.resolve(jsonResponse({ error: 'unavailable' }, 503));
+      }
+      return Promise.resolve(jsonResponse(journey));
+    }
     if (path === '/admin/api/onboarding/connect-agent' && method === 'POST') {
       connectAgentPosts += 1;
       const post = body as { expectedRevision: string; skipped: boolean };
@@ -280,6 +287,7 @@ function runHarness(options: HarnessOptions) {
     timers,
     clock,
     setJourney(next: View) { journey = next; },
+    failReads(count: number) { failingReads = count; },
     click(attributes: Record<string, string>) {
       const target = actionTarget(attributes);
       fire('click', target);
@@ -422,7 +430,7 @@ test('a skip that meets a journey changed in another window reads it again and t
   twice.click({ 'data-action': 'onboarding-connect-agent-skip' });
   await flushAsync();
   assert.equal(twice.connectAgentPosts().length, 2, 'one retry, never a loop');
-  assert.match(twice.app.innerHTML, /<p class="field-error" role="alert">Setup changed in another window\. Refresh to continue from the latest step\.<\/p>/);
+  assert.match(twice.app.innerHTML, /<span class="field-error" role="alert">Setup changed in another window\. Refresh to continue from the latest step\.<\/span>/);
   assert.match(twice.app.innerHTML, /data-action="onboarding-connect-agent-skip">Skip for now<\/button>/, 'Skip stays available');
 
   const settled = runHarness({ onboarding: view('connect_agent', { revision: 'stale' }) });
@@ -563,6 +571,23 @@ test('Connect your coding agent polls every 2 s and moves to the companion when 
   const trying = runHarness({ onboarding: view('try') });
   await flushAsync();
   assert.deepEqual(trying.scheduledPolls(), [1000]);
+});
+
+test('a failed check says so and offers Check again, which starts the checks again even when nothing changed', async () => {
+  const retry = /<span class="field-error" role="alert">[^<]+<\/span><button type="button" class="btn btn-soft" data-action="retry-onboarding">Check again<\/button>/;
+  for (const stage of ['connect_agent', 'agent_setup'] as const) {
+    const page = runHarness({ onboarding: view(stage) });
+    await flushAsync();
+    page.failReads(1);
+    await page.poll();
+    assert.deepEqual(page.scheduledPolls(), [], `${stage}: a failed check stops the polling`);
+    assert.match(panel(page.app.innerHTML), retry, stage);
+
+    page.click({ 'data-action': 'retry-onboarding' });
+    await flushAsync();
+    assert.doesNotMatch(page.app.innerHTML, /field-error/, `${stage}: the same journey clears the error`);
+    assert.deepEqual(page.scheduledPolls(), [2000], `${stage}: and the page checks again`);
+  }
 });
 
 test('Ready names the teammate from facts only, and the tab title follows it until onboarding is left', async () => {

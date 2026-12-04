@@ -4537,9 +4537,16 @@
       '<button type="button" class="btn btn-soft" data-action="onboarding-proceed-dashboard"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Opening dashboard&hellip;' : 'Go to dashboard <span aria-hidden="true">&rarr;</span>') + '</button></div>' +
       '</div>' +
       '<p class="onboarding-status" role="status">This page moves on when Chickpea replies</p>' +
-      (state.onboardingError ? '<div class="onboarding-actions"><span class="field-error" role="alert">' + esc(state.onboardingError) + '</span><button type="button" class="btn btn-soft" data-action="retry-onboarding">Check again</button></div>' : '') +
+      onboardingCheckErrorHtml() +
       (state.onboarding.connectAgentSkipped ? '<button type="button" class="back-link" data-action="onboarding-connect-agent-back"' + (busy ? ' disabled' : '') + '>&larr; Connect a coding agent instead</button>' : '') +
       '</section>';
+  }
+
+  // A failed check stops the page's polling, so the error comes with the way
+  // to start it again.
+  function onboardingCheckErrorHtml() {
+    if (!state.onboardingError) return '';
+    return '<div class="onboarding-actions"><span class="field-error" role="alert">' + esc(state.onboardingError) + '</span><button type="button" class="btn btn-soft" data-action="retry-onboarding">Check again</button></div>';
   }
 
   // Ready, once the first teammate replied: only facts Chickpea holds.
@@ -4553,7 +4560,7 @@
     if (answered) facts.push("answered " + onboardingAnsweredText(answered));
     var lede = onboardingTeammateLabel(teammate) + " " + (facts.length ? facts.join(" and ") : "is live in Slack") + ". " +
       "Ask " + onboardingAppName(false) + " anytime to share it with a channel or add a schedule.";
-    var chips = services.map(function (service) { return service; });
+    var chips = services.slice();
     if (answered) chips.push(onboardingAnsweredText(answered) + " answered");
     if (companion.app) chips.push(companion.app + " linked");
     var slackUrl = onboardingSlackUrl(teammate);
@@ -4609,7 +4616,7 @@
       (tabs ? '<div class="mcp-client-tabs" role="tablist" aria-label="Coding agent">' + tabs + '</div>' : '') +
       '<div class="command-box"><code>' + esc(connectAgent.prompt) + '</code>' + onboardingCopyButtonHtml("prompt", false) + '</div>' +
       alternate +
-      (state.onboardingError ? '<p class="field-error" role="alert">' + esc(state.onboardingError) + '</p>' : '') +
+      onboardingCheckErrorHtml() +
       '<div class="agent-foot"><p class="onboarding-status" role="status">Waiting for your coding agent</p>' +
       '<button type="button" class="btn btn-ghost" data-action="onboarding-connect-agent-skip"' + (busy ? ' disabled' : '') + '>Skip for now</button></div></section>';
   }
@@ -4628,18 +4635,15 @@
     var text = onboardingCopyText(button.getAttribute("data-copy"));
     if (!text) return;
     var show = function (label, copied) {
-      if (!button || !("textContent" in button)) return;
       button.textContent = label;
-      if (button.classList) button.classList[copied ? "add" : "remove"]("copied");
-      if (typeof setTimeout === "function") {
-        setTimeout(function () {
-          button.textContent = "Copy";
-          if (button.classList) button.classList.remove("copied");
-        }, 2000);
-      }
+      button.classList[copied ? "add" : "remove"]("copied");
+      setTimeout(function () {
+        button.textContent = "Copy";
+        button.classList.remove("copied");
+      }, 2000);
     };
     var failed = function () { show("Copy failed", false); };
-    if (typeof navigator === "undefined" || !navigator.clipboard || !navigator.clipboard.writeText) { failed(); return; }
+    if (!navigator.clipboard || !navigator.clipboard.writeText) { failed(); return; }
     try {
       Promise.resolve(navigator.clipboard.writeText(text)).then(function () { show("Copied", true); }).catch(failed);
     } catch (_) { failed(); }
@@ -4731,6 +4735,7 @@
       '<h1 class="onboarding-title">Keep going in ' + esc(app) + '</h1>' +
       '<p class="onboarding-lede">' + esc("Finish building your first teammate in " + app + ". Come back here only when a tool needs a sign-in.") + '</p>' +
       '<div class="onboarding-check-list" role="list">' + list + '</div>' +
+      onboardingCheckErrorHtml() +
       '<div class="agent-foot"><p class="onboarding-status" role="status">Syncing in the background</p>' +
       '<button type="button" class="btn btn-ghost" data-action="onboarding-open-dashboard">Go to dashboard <span aria-hidden="true">&rarr;</span></button></div></section>';
   }
@@ -18566,7 +18571,7 @@
     if (action === "open-audit") { openAuditLogs("", "", ""); }
     // Brand-as-home: the reliable exit to the canonical Agent.
     if (action === "go-home") { openHome(); }
-    if (action === "retry-onboarding") { state.onboardingError = ""; loadOnboarding(true); }
+    if (action === "retry-onboarding") { state.onboardingError = ""; render(); loadOnboarding(true); }
     if (action === "onboarding-models-retry") { state.onboardingModelsError = false; render(); refreshData(); }
     if (action === "onboarding-provider-select" && !state.onboardingBusy) {
       state.onboardingProviderSelected = target.getAttribute("data-provider") || "cloudflare";
