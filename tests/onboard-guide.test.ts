@@ -206,12 +206,12 @@ test('the journey runs research, cards, connections, an express test drive, then
   const body = onboardMarkdown(CLOUD);
   assert.match(section(body, 6), /Follow the `research-my-work` skill, or `get_guide` with topic `research` when this client has no such skill\./);
   assert.match(section(body, 9), /Run and judge them by the `test-drive` skill, or `get_guide` with topic `test-drive` when this client has no such skill\./);
-  assert.match(section(body, 6), /propose one teammate with `propose_agent`/);
+  assert.match(section(body, 6), /Propose one teammate with `propose_agent`/);
   assert.match(section(body, 7), /a card is how the person says yes/);
   assert.match(section(body, 7), /Never create, save, or confirm in text while a card is showing\./);
   assert.match(section(body, 8), /call `connect_service`/);
   const step9 = section(body, 9);
-  assert.match(step9, /Draft three test questions/);
+  assert.match(step9, /Draft exactly three test questions/);
   assert.match(step9, /ask once whether to run them/);
   assert.match(step9, /at most once: one round of changes/);
   assert.match(step9, /`test_run_unavailable`.*go to step 10/);
@@ -219,29 +219,62 @@ test('the journey runs research, cards, connections, an express test drive, then
   assert.match(section(body, 10), /onboarding tab finishes on its own once the teammate replies/);
 });
 
-test('step 6 checks in with good context and interviews with little, overriding the skill', () => {
+test('the guide replaces the get-started skill during onboarding and uses only the skills it names', () => {
   for (const origin of [CLOUD, CUSTOM]) {
-    const step6 = section(onboardMarkdown(origin), 6);
-    assert.ok(step6.includes('research, check in with the person, then propose.'), origin);
-    assert.ok(step6.includes('Check in before you propose, even where the skill says to propose without asking. For this first teammate, this guide overrides that rule:'), origin);
-    assert.ok(step6.includes('- If you found good context, say in two or three lines what you found and where. Then ask one or two short questions, such as which of these chores costs them the most time, and who would ask the teammate in Slack: just them, in a DM, or their team, in a Channel. Wait for the answers.'), origin);
-    assert.ok(step6.includes('- If you found little, interview the person: ask about three short questions in one message, about what they work on, which tools their team uses, and what they do over and over. Research again with the answers. That interview is the check-in, so don\'t ask a second round.'), origin);
-    assert.ok(step6.includes('Then propose one teammate with `propose_agent`, built from what you found and what the person told you.'), origin);
+    const body = onboardMarkdown(origin);
+    const line = 'During onboarding, this guide replaces the Chickpea plugin\'s `get-started` skill: don\'t load it. If you already loaded it, follow this guide instead from here. Use only the skills this guide names, at the step that names them.';
+    assert.ok(body.includes(line), origin);
+    // Near the top: before step 1, so an agent reads it before anything else.
+    assert.ok(body.indexOf(line) < body.indexOf('## 1.'), origin);
   }
 });
 
-test('step 6 looks beyond the folder, asks before each connected source, and stops at about forty reads', () => {
+test('step 2 sends a listed, signed-out Claude Code server to /mcp, never to a sign-in tool', () => {
+  for (const origin of [CLOUD, CUSTOM]) {
+    const step2 = section(onboardMarkdown(origin), 2);
+    assert.ok(step2.includes('sign in first: skip to step 4. In Claude Code, ask the person to type `/mcp`, choose Chickpea, and choose Authenticate. Do not start the sign-in with a tool yourself, such as Claude Code\'s own `authenticate` tool: that prints a link and opens no browser.'), origin);
+  }
+});
+
+test('step 6 researches first, then checks in, then proposes, overriding the skill', () => {
   for (const origin of [CLOUD, CUSTOM]) {
     const step6 = section(onboardMarkdown(origin), 6);
-    assert.ok(step6.includes('- The person\'s recent projects and repositories. Ask before you read outside the working directory.'), origin);
-    assert.ok(step6.includes('- Your own past sessions, memory and notes with this person in this client: what they keep asking you to do, and what they fix by hand.'), origin);
-    assert.ok(step6.includes('- Sources connected to this client, such as mail, a calendar or a chat app. Ask the person first, one source at a time, and say what you will look for. Read only what you need to find a chore. Skip any source they decline.'), origin);
+    assert.ok(step6.includes('Do these in order, even where a skill says otherwise: for this first teammate, this guide overrides it.'), origin);
+    const research = '1. Research first, before you ask the person anything about their work. Follow ';
+    const checkIn = '2. Check in: say what you found, then ask. If you found good context, say in two or three lines what you found and where. Then ask one or two short questions, such as which of these chores costs them the most time, and who would ask the teammate in Slack: just them, in a DM, or their team, in a Channel. Wait for the answers.';
+    const connected = '3. If the person says yes to a connected source, read it before you propose: one source at a time, saying what you will look for. Read only what you need to find a chore. Skip any source they decline.';
+    const propose = '4. Propose one teammate with `propose_agent`, built from what you found and what the person told you. Nothing is created until the person says yes.';
+    const positions = [research, checkIn, connected, propose].map((text) => step6.indexOf(text));
+    for (const [index, position] of positions.entries()) assert.ok(position >= 0, `${origin}: item ${index + 1}`);
+    assert.deepEqual(positions, [...positions].sort((a, b) => a - b), origin);
+    assert.ok(step6.includes('   - If you found little, interview the person instead: ask about three short questions in one message, about what they work on, which tools their team uses, and what they do over and over. Research again with the answers. That interview is the check-in, so don\'t ask a second round.'), origin);
+  }
+});
+
+test('step 6 reads memory and past sessions first, then projects, and offers connected sources once in the check-in', () => {
+  for (const origin of [CLOUD, CUSTOM]) {
+    const step6 = section(onboardMarkdown(origin), 6);
+    const memory = '   - Your own memory and past sessions with this person, in whatever form this client keeps them: for example Claude Code\'s memory files and session transcripts for each project, or Codex\'s memories and past sessions. Look for what they keep asking you to do and what they fix by hand.';
+    const projects = '   - Then the person\'s recent projects and repositories. Ask before you read outside the working directory.';
+    assert.ok(step6.includes(memory), origin);
+    assert.ok(step6.includes(projects), origin);
+    assert.ok(step6.indexOf(memory) < step6.indexOf(projects), `${origin}: memory before projects`);
+    assert.ok(step6.includes('   - Not yet: sources connected to this client, such as mail, a calendar or a chat app. You offer those in the check-in.'), origin);
+    assert.ok(step6.includes('   - If this client has connected sources, offer them once in the check-in message, naming the ones you can reach, in words like: "I can also look at your calendar or Slack if you\'d like." Don\'t offer them again.'), origin);
     // A client that draws cards gets the research guide without its coding-agent rules, which would forbid these sources.
     assert.ok(step6.includes('If `get_guide` gives you only its rules for a chat app, which keep to this conversation, they are not your limit here. You are a coding agent on the person\'s computer, so you may read the sources above.'), origin);
     assert.ok(step6.includes('Stop after about forty reads, most recent first, or once you hold two candidates with concrete evidence.'), origin);
     assert.ok(step6.includes('If you started in the person\'s home folder, begin with the projects they changed most recently, not the whole folder.'), origin);
     assert.ok(step6.includes('Never open a secret store, an environment file, a key file or a shell history file.'), origin);
     assert.ok(step6.includes('Nothing you read goes to Chickpea, and the proposal names its sources without quoting them.'), origin);
+  }
+});
+
+test('step 9 runs exactly three questions and skips the scope interview', () => {
+  for (const origin of [CLOUD, CUSTOM]) {
+    const step9 = section(onboardMarkdown(origin), 9);
+    assert.ok(step9.includes('This first test drive is short, and it skips the scope interview: during onboarding, don\'t follow the `scope` guide or skill, and don\'t write a brief.'), origin);
+    assert.ok(step9.includes('1. Draft exactly three test questions from what you learned in this conversation'), origin);
   }
 });
 
