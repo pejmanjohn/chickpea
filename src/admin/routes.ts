@@ -587,7 +587,7 @@ import { parseSlackThreadKey } from '../slack/thread-key.ts';
 import { hasShownOnboardingReply } from './onboarding-proof.ts';
 import { onboardingStage, onboardingTryStarted } from './onboarding-stage.ts';
 import { onboardingCompanion, type CompanionFacts, type CompanionTeammateFacts, type OnboardingCompanion } from './onboarding-companion.ts';
-import { readOnboardingSetup } from '../config/onboarding-setup.ts';
+import { readOnboardingSetup, type OnboardingSetup } from '../config/onboarding-setup.ts';
 import { PREVIEW_PRACTICE_ID_PREFIX } from '../management/test-runs.ts';
 import type {
   AuthControl,
@@ -11523,16 +11523,19 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
 
   /**
    * The viewer's teammate: an Agent they created, read by get_agent's own
-   * reader. An Agent row keeps no creation time, so with several the first
-   * by ID is the one shown.
+   * reader: the one onboarding recorded while it is still theirs and not
+   * archived. An Agent row keeps no creation time, so otherwise, with several,
+   * the first by ID is the one shown.
    */
   const onboardingTeammate = async (
     c: Context,
     deps: ReturnType<typeof onboardingDeps>,
+    setup: OnboardingSetup,
   ): Promise<{ agentId: string; facts: CompanionTeammateFacts } | null> => {
     const viewer = await deps.context();
-    const own = (await store(c).listUserAgents()).find((agent) => agent.creatorMembershipId === viewer.membershipId &&
+    const mine = (await store(c).listUserAgents()).filter((agent) => agent.creatorMembershipId === viewer.membershipId &&
       agent.lifecycle !== 'archived' && agent.archivedAt === undefined);
+    const own = mine.find((agent) => agent.id === setup.teammateAgentId) ?? mine[0];
     if (!own) return null;
     const { getAgent } = await import('../management/mcp-v5/reads.ts');
     // Gone between the two reads, or no longer theirs to change: no teammate to show.
@@ -11551,10 +11554,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     const deps = onboardingDeps(c);
     const viewer = await deps.context();
     try {
+      const reading = readOnboardingSetup(settings(c));
       const [app, setup, teammate] = await Promise.all([
         input.app !== undefined ? input.app : onboardingConnectedApp(deps.service, viewer),
-        readOnboardingSetup(settings(c)),
-        onboardingTeammate(c, deps),
+        reading,
+        reading.then((setup) => onboardingTeammate(c, deps, setup)),
       ]);
       const practiceStore = await deps.service.testRunStore(viewer);
       const practiceRuns = !practiceStore ? null : !teammate ? [] : (await practiceStore.list({
@@ -11943,7 +11947,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const snapshot = await readOnboardingJourney(settings(c));
       if (snapshot?.journey.state !== 'active' || !onboardingTryStarted(snapshot.journey)) return back();
       const deps = onboardingDeps(c);
-      const teammate = await onboardingTeammate(c, deps);
+      const teammate = await onboardingTeammate(c, deps, await readOnboardingSetup(settings(c)));
       const waiting = teammate?.facts.connections.find((connection) => connection.connectionId === ref);
       if (!teammate || (waiting?.status !== 'waiting_for_setup' && waiting?.status !== 'needs_attention')) return back();
       const { reconnectService } = await import('../management/mcp-v5/connections.ts');

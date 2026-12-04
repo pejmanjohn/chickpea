@@ -9,14 +9,18 @@ import type { FiveZeroDeps } from './reads.ts';
  */
 const MILESTONE_OF_RESULT: Readonly<Record<string, (result: unknown) => OnboardingMilestone | undefined>> = {
   propose_agent: (result) => isRecord(result) && isRecord(result.create) && result.create.tool === 'create_agent'
-    ? 'drafted'
+    ? { kind: 'drafted' }
+    : undefined,
+  create_agent: (result) => isRecord(result) && result.status === 'done' && isRecord(result.agent) &&
+      typeof result.agent.agentId === 'string'
+    ? { kind: 'created', agentId: result.agent.agentId }
     : undefined,
   practice_agent: answeredRun,
   get_practice_run: answeredRun,
 };
 
 function answeredRun(result: unknown): OnboardingMilestone | undefined {
-  return isRecord(result) && result.status === 'answered' ? 'practiced' : undefined;
+  return isRecord(result) && result.status === 'answered' ? { kind: 'practiced' } : undefined;
 }
 
 export function onboardingMilestoneOf(tool: string, result: unknown): OnboardingMilestone | undefined {

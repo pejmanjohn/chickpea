@@ -175,6 +175,32 @@ test('a connected coding agent opens the companion, named in Chickpea\'s words, 
   assert.doesNotMatch(JSON.stringify(companion), /\/setup\/|token|secret_/i, 'no setup link or secret in the companion');
 });
 
+test('the teammate onboarding recorded is shown over an older Agent of the Owner\'s, until it is archived', async (t) => {
+  const { f, read, connectForm } = await harness(t);
+  // Sorts before agent_orders, as an Agent the Owner made before onboarding might.
+  await createFixtureAgent(f, 'agent_aaa_older', { name: 'Older Agent' });
+  await teammate(f, 'agent_orders');
+  assert.equal((await read()).companion.teammate.name, 'Older Agent', 'unrecorded: the first by ID, as before');
+  assert.equal((await connectForm('orders-shop')).headers.get('location'), '/admin/onboarding');
+
+  await f.settings.setSetting(ONBOARDING_SETUP_KEY, JSON.stringify({ version: 1, draftedAt: 400, teammateAgentId: 'agent_orders' }));
+  const companion = (await read()).companion;
+  assert.equal(companion.teammate.name, 'Order Desk');
+  assert.deepEqual(companion.connections.map(({ ref }: { ref: string }) => ref).sort(), ['orders-mail', 'orders-shop']);
+  assert.ok((await connectForm('orders-shop')).headers.get('location')?.startsWith(`${ORIGIN}/setup/`), 'its Connect button works');
+
+  await f.config.archiveAgent('agent_orders');
+  assert.equal((await read()).companion.teammate.name, 'Older Agent', 'archived: back to the first by ID');
+});
+
+test('a recorded teammate someone else created is not the Owner\'s', async (t) => {
+  const { f, read } = await harness(t);
+  await createFixtureAgent(f, 'agent_zzz_mine', { name: 'Mine' });
+  await teammate(f, 'agent_theirs', f.admin.membership.id);
+  await f.settings.setSetting(ONBOARDING_SETUP_KEY, JSON.stringify({ version: 1, teammateAgentId: 'agent_theirs' }));
+  assert.equal((await read()).companion.teammate.name, 'Mine');
+});
+
 test('another person\'s Agent is never the Owner\'s teammate', async (t) => {
   const { f, read } = await harness(t);
   await teammate(f, 'agent_theirs', f.admin.membership.id);

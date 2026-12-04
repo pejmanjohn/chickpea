@@ -23,15 +23,40 @@ test('an absent, unreadable, or other-version value reads as empty', async () =>
   }
   await settings.setSetting(ONBOARDING_SETUP_KEY, '{"version":1,"draftedAt":"soon","practicedAt":-1,"proposal":"x"}');
   assert.deepEqual(await readOnboardingSetup(settings), { version: 1 }, 'fields that are not times are dropped');
+  for (const teammateAgentId of [7, '', 'Agent One', '../x', 'a'.repeat(129)]) {
+    await settings.setSetting(ONBOARDING_SETUP_KEY, JSON.stringify({ version: 1, draftedAt: 5, teammateAgentId }));
+    assert.deepEqual(await readOnboardingSetup(settings), { version: 1, draftedAt: 5 }, `teammate ${String(teammateAgentId)} is not an Agent ID`);
+  }
+  settings.close();
+});
+
+test('a value stored before teammates were recorded reads as it did', async () => {
+  const settings = new SqliteSettingsStore(':memory:');
+  await settings.setSetting(ONBOARDING_SETUP_KEY, '{"version":1,"draftedAt":1000,"practicedAt":3000}');
+  assert.deepEqual(await readOnboardingSetup(settings), { version: 1, draftedAt: 1_000, practicedAt: 3_000 });
+  await recordOnboardingMilestone(settings, { kind: 'created', agentId: 'agent_orders' });
+  assert.deepEqual(await readOnboardingSetup(settings), {
+    version: 1, draftedAt: 1_000, practicedAt: 3_000, teammateAgentId: 'agent_orders',
+  });
+  settings.close();
+});
+
+test('the first teammate created is kept, and only an Agent ID is stored for it', async () => {
+  const settings = new SqliteSettingsStore(':memory:');
+  await assert.rejects(recordOnboardingMilestone(settings, { kind: 'created', agentId: 'Not An ID' }), /teammate ID is invalid/);
+  assert.equal(await settings.getSetting(ONBOARDING_SETUP_KEY), undefined);
+  await recordOnboardingMilestone(settings, { kind: 'created', agentId: 'agent_first' }, 1_000);
+  await recordOnboardingMilestone(settings, { kind: 'created', agentId: 'agent_second' }, 2_000);
+  assert.equal(await settings.getSetting(ONBOARDING_SETUP_KEY), '{"version":1,"teammateAgentId":"agent_first"}');
   settings.close();
 });
 
 test('each milestone is set once and stores a time and nothing else', async () => {
   const settings = new SqliteSettingsStore(':memory:');
-  await recordOnboardingMilestone(settings, 'drafted', 1_000);
-  await recordOnboardingMilestone(settings, 'drafted', 2_000);
-  await recordOnboardingMilestone(settings, 'practiced', 3_000);
-  await recordOnboardingMilestone(settings, 'practiced', 4_000);
+  await recordOnboardingMilestone(settings, { kind: 'drafted' }, 1_000);
+  await recordOnboardingMilestone(settings, { kind: 'drafted' }, 2_000);
+  await recordOnboardingMilestone(settings, { kind: 'practiced' }, 3_000);
+  await recordOnboardingMilestone(settings, { kind: 'practiced' }, 4_000);
   assert.deepEqual(await readOnboardingSetup(settings), { version: 1, draftedAt: 1_000, practicedAt: 3_000 });
   assert.equal(await settings.getSetting(ONBOARDING_SETUP_KEY), '{"version":1,"draftedAt":1000,"practicedAt":3000}');
   settings.close();
@@ -40,7 +65,7 @@ test('each milestone is set once and stores a time and nothing else', async () =
 test('an unreadable value is replaced by the first milestone', async () => {
   const settings = new SqliteSettingsStore(':memory:');
   await settings.setSetting(ONBOARDING_SETUP_KEY, 'garbage');
-  await recordOnboardingMilestone(settings, 'practiced', 7_000);
+  await recordOnboardingMilestone(settings, { kind: 'practiced' }, 7_000);
   assert.deepEqual(await readOnboardingSetup(settings), { version: 1, practicedAt: 7_000 });
   settings.close();
 });
@@ -54,7 +79,7 @@ test('a lost race rereads once, then stops without throwing', async () => {
       return false;
     },
   }) as SqliteSettingsStore;
-  await recordOnboardingMilestone(losing, 'drafted', 1_000);
+  await recordOnboardingMilestone(losing, { kind: 'drafted' }, 1_000);
   assert.equal(patches, 2, 'one write, one reread and write, then it stops');
   assert.equal(await settings.getSetting(ONBOARDING_SETUP_KEY), undefined);
 
@@ -70,7 +95,7 @@ test('a lost race rereads once, then stops without throwing', async () => {
       return settings.applySettingsPatch(patch);
     },
   }) as SqliteSettingsStore;
-  await recordOnboardingMilestone(racing, 'drafted', 1_000);
+  await recordOnboardingMilestone(racing, { kind: 'drafted' }, 1_000);
   assert.deepEqual(await readOnboardingSetup(settings), { version: 1, draftedAt: 500 });
   settings.close();
 });
