@@ -490,7 +490,7 @@ export function onboardMarkdown(origin: string): string {
 
   const claudeCodeSignIn = 'If `/mcp` already lists Chickpea, because the plugin or server was there when this session started, ask the person to type `/mcp`, choose Chickpea, and choose Authenticate. Its tools work in this session right after. Do not start the sign-in with a tool yourself: that prints a link and opens no browser.';
   const claudeCodeLoad = viaPlugin
-    ? 'A plugin installed from the terminal loads in a new Claude Code session. Ask the person to exit and run `claude --continue` in the same directory, which resumes this conversation with Chickpea loaded, then sign in from `/mcp` by choosing Chickpea.'
+    ? 'A plugin installed from the terminal loads into this session when the person types `/reload-plugins`. Ask them to type it, then type `/mcp`, choose Chickpea, and choose Authenticate. If their Claude Code has no `/reload-plugins`, they exit and run `claude --continue` in the same directory instead, which resumes this conversation with Chickpea loaded, then sign in from `/mcp` the same way.'
     : `A server added from the terminal loads in a new Claude Code session. Ask the person to run \`claude mcp login ${MCP_SERVER_NAME}\` in a terminal, then exit and run \`claude --continue\` in the same directory, which resumes this conversation with Chickpea loaded.`;
   const codexLoad = viaPlugin
     ? `\`codex mcp login ${MCP_SERVER_NAME}\` at the end of the install opens the browser sign-in. Wait for it to print "Successfully logged in".`

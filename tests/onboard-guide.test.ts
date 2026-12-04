@@ -87,8 +87,11 @@ test('Claude Code signs in from /mcp when Chickpea is already listed, never from
     const step4 = section(onboardMarkdown(origin), 4);
     assert.match(step4, /- Claude Code: If `\/mcp` already lists Chickpea[^\n]*choose Authenticate\. Its tools work in this session right after\./, origin);
     assert.match(step4, /Do not start the sign-in with a tool yourself/, origin);
-    assert.match(step4, /Otherwise: A (plugin installed|server added) from the terminal loads in a new Claude Code session/, origin);
   }
+  // A plugin loads into the running session; a server added with `claude mcp add` still needs a new one.
+  assert.match(section(onboardMarkdown(CLOUD), 4), /Otherwise: A plugin installed from the terminal loads into this session when the person types `\/reload-plugins`\. Ask them to type it, then type `\/mcp`, choose Chickpea, and choose Authenticate\. If their Claude Code has no `\/reload-plugins`, they exit and run `claude --continue`/);
+  assert.match(section(onboardMarkdown(CUSTOM), 4), /Otherwise: A server added from the terminal loads in a new Claude Code session/);
+  assert.doesNotMatch(section(onboardMarkdown(CUSTOM), 4), /reload-plugins/);
 });
 
 test('Antigravity finds a plugin\'s server with agy plugin list and signs in from /mcp', () => {
