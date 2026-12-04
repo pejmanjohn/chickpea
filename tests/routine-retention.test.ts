@@ -92,7 +92,7 @@ async function startRun(
   return (await store.getRun(run.id))!;
 }
 
-test('maintenance expires ambiguous leases and hard deadlines without retrying work', async () => {
+test('maintenance leaves an expired delivery lease to its own read back, and the heartbeat backstop settles a run no observer reached only after its window', async () => {
   let now = START;
   const store = new SqliteRoutineStore(':memory:', () => now);
   try {
@@ -107,29 +107,58 @@ test('maintenance expires ambiguous leases and hard deadlines without retrying w
 
     const deliveryCleanup = await store.cleanupRetention();
     assert.equal(deliveryCleanup.deliveryLeasesReconciled, 1);
-    assert.equal((await store.getRun(deliveryRun.id))?.status, 'failed');
-    assert.equal((await store.getRun(deliveryRun.id))?.deliveryStatus, 'unknown');
-    assert.equal((await store.getRoutine(deliveryRoutine.id))?.state, 'paused');
-    assert.equal((await store.getRoutine(deliveryRoutine.id))?.pausedReason, 'delivery_unknown');
+    const reading = await store.getRun(deliveryRun.id);
+    assert.deepEqual([reading?.status, reading?.deliveryStatus], ['running', 'unknown'], 'left for the heartbeat to read back');
+    assert.ok(reading?.deliveryLeaseUntil, 'its lease window is kept for the read back');
+    assert.equal((await store.getRoutine(deliveryRoutine.id))?.state, 'active');
+
+    // No observer settled it: one delivery lease after its window, the heartbeat's backstop does, without pausing.
+    now = deliveryRun.deadlineAt + ROUTINE_LIMITS.deliveryLeaseMs + 1;
+    await store.cleanupRetention();
+    assert.equal((await store.getRun(deliveryRun.id))?.status, 'running', 'maintenance alone settles no running run');
+    assert.equal(await store.settleExpiredRuns(now), 1);
+    const settled = await store.getRun(deliveryRun.id);
+    assert.equal(settled?.status, 'failed');
+    assert.equal(settled?.deliveryStatus, 'unknown');
+    assert.equal((await store.getRoutine(deliveryRoutine.id))?.state, 'active');
     assert.equal(
       (await store.listAuditEvents({ subjectId: deliveryRoutine.id }))
         .filter((event) => event.eventType === 'routine.auto_paused').length,
-      1,
+      0,
     );
+    const [incident] = await store.listUnreportedOperatorIncidents();
+    assert.deepEqual([incident?.incidentKey, incident?.kind, incident?.nextRecoveryStep],
+      [`occ:${deliveryRun.id}`, 'delivery_failed_after_recovery', 'notice_not_sent']);
 
     const deadlineRoutine = await createRoutine(store, 'routine_deadline', now);
-    const deadlineRun = await startRun(
-      store,
-      deadlineRoutine,
-      'rrun_deadline',
-      now,
-      now + 100,
-    );
+    const deadlineRun = await startRun(store, deadlineRoutine, 'rrun_deadline', now, now + 100);
     now += 100 + ROUTINE_LIMITS.deliveryLeaseMs + 1;
-    const deadlineCleanup = await store.cleanupRetention();
-    assert.equal(deadlineCleanup.deadlineRunsReconciled, 1);
-    assert.equal((await store.getRun(deadlineRun.id))?.failureClass, 'unknown_external_outcome');
-    assert.equal((await store.getRoutine(deadlineRoutine.id))?.pausedReason, 'unknown_external_outcome');
+    assert.equal(await store.settleExpiredRuns(now), 1);
+    // It could have written nothing: no ledger names a write and its plan mounts no write tool.
+    assert.equal((await store.getRun(deadlineRun.id))?.failureClass, 'deadline_exceeded');
+    assert.equal((await store.getRoutine(deadlineRoutine.id))?.state, 'active');
+  } finally {
+    store.close();
+  }
+});
+
+test('the heartbeat backstop pauses a run no observer reached when its ledgers hold a Slack write that may have happened', async () => {
+  let now = START;
+  const db = openStateDb(':memory:');
+  const settings = new SettingsStoreLogic(db, () => now);
+  const store = promisify(new RoutineStoreLogic(db, () => now), { close: () => db.close() }) as unknown as SqliteRoutineStore;
+  try {
+    const routine = await createRoutine(store, 'routine_ledger_backstop', now);
+    const run = await startRun(store, routine, 'rrun_ledger_backstop', now, now + 100);
+    settings.setSetting(`slack_lists.writes.v1:occurrence:${run.id}`, JSON.stringify({
+      schemaVersion: 1, workspaceId: 'T_TEST',
+      entries: [{ toolCallId: 'call_1', operation: 'create_item', inputSha256: 'a'.repeat(64), status: 'pending' }],
+    }));
+    now += 100 + ROUTINE_LIMITS.deliveryLeaseMs + 1;
+    assert.equal(await store.settleExpiredRuns(now), 1);
+    assert.equal((await store.getRun(run.id))?.failureClass, 'unknown_external_outcome');
+    assert.equal((await store.getRoutine(routine.id))?.pausedReason, 'unknown_external_outcome');
+    assert.equal((await store.listUnreportedOperatorIncidents())[0]?.kind, 'uncertain_external_effect');
   } finally {
     store.close();
   }
@@ -226,6 +255,31 @@ test("maintenance deletes a deleted run's Slack write ledgers, receipts and reco
     for (const key of [...kept('rrun_recent_settings'), 'slack_lists.writes.v1:turn_live']) {
       assert.equal(settings.getSetting(key), '{"status":"pending"}', key);
     }
+  } finally {
+    store.close();
+  }
+});
+
+test('the heartbeat runs the expired-run backstop after maintenance, and a store without it still heartbeats', async () => {
+  const { RoutineScheduler } = await import('../src/routines/scheduler.ts');
+  const { RoutineAdmissionController } = await import('../src/routines/admission.ts');
+  let now = START;
+  const store = new SqliteRoutineStore(':memory:', () => now);
+  try {
+    const routine = await createRoutine(store, 'routine_heartbeat_backstop', now);
+    const run = await startRun(store, routine, 'rrun_heartbeat_backstop', now, now + 100);
+    now += 100 + ROUTINE_LIMITS.deliveryLeaseMs + 1;
+    const admissions = new RoutineAdmissionController(store, { execute: async () => 'completed' });
+    const sink = { info: () => {} };
+    const result = await new RoutineScheduler(store, admissions, sink, () => now).heartbeat(now, 'heartbeat-backstop');
+    assert.equal(result.maintenance.deadlineRunsReconciled, 1);
+    assert.equal((await store.getRun(run.id))?.failureClass, 'deadline_exceeded');
+
+    const older = new Proxy(store, {
+      get: (target, key, receiver) => key === 'settleExpiredRuns' ? undefined : Reflect.get(target, key, receiver),
+    });
+    await new RoutineScheduler(older, new RoutineAdmissionController(older, { execute: async () => 'completed' }), sink, () => now)
+      .heartbeat(now, 'heartbeat-older-store');
   } finally {
     store.close();
   }

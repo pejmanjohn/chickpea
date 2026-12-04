@@ -2800,6 +2800,21 @@
             ]
           }
         },
+        "routinesRecovery": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#RoutineRecoveryRpcRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#RoutineRecoveryRpcResponse"
+            ]
+          },
+          "fallback": true
+        },
         "runtimeDrainStatus": {
           "params": [],
           "returns": {
@@ -7033,7 +7048,24 @@
         "at": "number",
         "leaseUntil": "number",
         "occurrenceId": "string",
-        "reportDay?": "#RoutineReportDay"
+        "reportDay?": "#RoutineReportDay",
+        "threadTs?": "string"
+      }
+    },
+    "ClaimRoutineNoticeDeliveryInput": {
+      "object": {
+        "at": "number",
+        "kind": "#RoutineNoticeKind",
+        "leaseUntil": "number",
+        "occurrenceId": "string"
+      }
+    },
+    "ClaimRoutineObservationInput": {
+      "object": {
+        "at": "number",
+        "leaseUntil": "number",
+        "occurrenceId": "string",
+        "owner": "string"
       }
     },
     "ClaimRoutineRecoveryDeliveryInput": {
@@ -10920,6 +10952,14 @@
         }
       }
     },
+    "ListRoutineRecoveryEventsInput": {
+      "object": {
+        "limit?": "number",
+        "occurrenceId?": "string",
+        "routineId?": "string",
+        "since?": "number"
+      }
+    },
     "ListRoutineReportDateDeliveriesInput": {
       "object": {
         "channelId": "string",
@@ -13710,6 +13750,13 @@
         "updatedAt": "number"
       }
     },
+    "MarkRoutineOperatorIncidentReportedInput": {
+      "object": {
+        "at": "number",
+        "incidentKey": "string",
+        "revision": "number"
+      }
+    },
     "MarkRoutineScheduleActionReceiptQueuedInput": {
       "object": {
         "actionId": "string",
@@ -15719,6 +15766,45 @@
         }
       }
     },
+    "RecordRoutineNoticeDeliveryInput": {
+      "object": {
+        "at": "number",
+        "channelId?": "string",
+        "messageTs?": "string",
+        "occurrenceId": "string",
+        "outcome": {
+          "union": [
+            "\"delivered\"",
+            "\"failed\"",
+            "\"unknown\""
+          ]
+        }
+      }
+    },
+    "RecordRoutineOperatorIncidentInput": {
+      "object": {
+        "at": "number",
+        "confirmedWrites": "number",
+        "deliveryStatus": "string",
+        "effectCategories": {
+          "array": "string"
+        },
+        "failedStage": "string",
+        "kind": {
+          "union": [
+            "\"delivery_failed_after_recovery\"",
+            "\"platform_fault_paused\"",
+            "\"uncertain_external_effect\""
+          ]
+        },
+        "nextRecoveryStep": "string",
+        "occurrenceId": "string",
+        "resultStatus": "string",
+        "routineId": "string",
+        "scheduleState": "string",
+        "uncertainWrites": "number"
+      }
+    },
     "RecordRoutineRecoveryDeliveryInput": {
       "object": {
         "at": "number",
@@ -15731,6 +15817,16 @@
             "\"unknown\""
           ]
         }
+      }
+    },
+    "RecordRoutineRecoveryEventInput": {
+      "object": {
+        "at": "number",
+        "occurrenceId": "string",
+        "outcome": "#RoutineRecoveryOutcome",
+        "reason": "string",
+        "routineId": "string",
+        "stage": "#RoutineRecoveryStage"
       }
     },
     "RecordRunResponseInput": {
@@ -15984,6 +16080,12 @@
         "occurrenceId": "string"
       }
     },
+    "ReleaseRoutineObservationInput": {
+      "object": {
+        "occurrenceId": "string",
+        "owner": "string"
+      }
+    },
     "ReleaseRunLeaseInput": {
       "object": {
         "fencingToken": "number",
@@ -16143,6 +16245,12 @@
         "expiresAt": "number",
         "issuedAt": "number",
         "locatorHash": "string"
+      }
+    },
+    "ResetRoutineDeliveryInput": {
+      "object": {
+        "at": "number",
+        "occurrenceId": "string"
       }
     },
     "ResolveRoutineAdmissionInput": {
@@ -16434,6 +16542,12 @@
             "string"
           ]
         },
+        "completeness?": {
+          "union": [
+            "\"complete\"",
+            "\"partial\""
+          ]
+        },
         "components?": "#RoutineResultComponentsV1",
         "message": "string",
         "status": {
@@ -16495,6 +16609,7 @@
             "publicError": "string",
             "schemaVersion": "1",
             "settledAt": "number",
+            "sideEffects?": "#RoutineSideEffectSummary",
             "toolCallCount": "number",
             "usage": {
               "union": [
@@ -16509,7 +16624,8 @@
             "outcome": "\"completed\"",
             "result": "#RoutineAgentCompletedResultV1",
             "schemaVersion": "1",
-            "settledAt": "number"
+            "settledAt": "number",
+            "sideEffects?": "#RoutineSideEffectSummary"
           }
         }
       ]
@@ -16891,6 +17007,95 @@
         "scheduleActionsDeleted": "number"
       }
     },
+    "RoutineNoticeKind": {
+      "union": [
+        "\"blocked\"",
+        "\"missed\"",
+        "\"stopped\"",
+        "\"task_failed\"",
+        "\"uncertain_delivery\"",
+        "\"uncertain_effect\""
+      ]
+    },
+    "RoutineObservationClaim": {
+      "union": [
+        "\"claimed\"",
+        "\"held\"",
+        "\"superseded\""
+      ]
+    },
+    "RoutineOperatorIncident": {
+      "object": {
+        "attemptCount": "number",
+        "confirmedWrites": "number",
+        "deliveryStatus": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "effectCategories": {
+          "array": "string"
+        },
+        "failedStage": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "firstSeenAt": "number",
+        "incidentKey": "string",
+        "kind": "#RoutineOperatorIncidentKind",
+        "lastSeenAt": "number",
+        "nextRecoveryStep": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "occurrenceId": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "reportedAt": {
+          "union": [
+            "null",
+            "number"
+          ]
+        },
+        "reportedRevision": {
+          "union": [
+            "null",
+            "number"
+          ]
+        },
+        "resultStatus": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "revision": "number",
+        "routineId": "string",
+        "scheduleState": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "uncertainWrites": "number"
+      }
+    },
+    "RoutineOperatorIncidentKind": {
+      "union": [
+        "\"delivery_failed_after_recovery\"",
+        "\"platform_fault_paused\"",
+        "\"repeated_recoveries\"",
+        "\"uncertain_external_effect\""
+      ]
+    },
     "RoutineOutputPolicy": {
       "union": [
         "\"post\"",
@@ -16930,6 +17135,183 @@
         "\"definitive_failure\"",
         "\"pending\"",
         "\"unknown\""
+      ]
+    },
+    "RoutineRecoveryEvent": {
+      "object": {
+        "createdAt": "number",
+        "id": "string",
+        "occurrenceId": "string",
+        "outcome": "#RoutineRecoveryOutcome",
+        "reason": "string",
+        "routineId": "string",
+        "stage": "#RoutineRecoveryStage"
+      }
+    },
+    "RoutineRecoveryOutcome": {
+      "union": [
+        "\"deferred\"",
+        "\"failed\"",
+        "\"reconciled\"",
+        "\"recovered\"",
+        "\"retried\""
+      ]
+    },
+    "RoutineRecoveryRpcRequest": {
+      "union": [
+        {
+          "object": {
+            "at": "number",
+            "kind": "\"settle_expired_runs\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ClaimRoutineObservationInput",
+            "kind": "\"claim_running_observation\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ClaimRoutineObservationInput",
+            "kind": "\"renew_running_observation\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ReleaseRoutineObservationInput",
+            "kind": "\"release_running_observation\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ClaimRoutineNoticeDeliveryInput",
+            "kind": "\"claim_notice_delivery\""
+          }
+        },
+        {
+          "object": {
+            "input": "#RecordRoutineNoticeDeliveryInput",
+            "kind": "\"record_notice_delivery\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ResetRoutineDeliveryInput",
+            "kind": "\"reset_unposted_delivery\""
+          }
+        },
+        {
+          "object": {
+            "input": "#RecordRoutineRecoveryEventInput",
+            "kind": "\"record_recovery_event\""
+          }
+        },
+        {
+          "object": {
+            "input": "#RecordRoutineOperatorIncidentInput",
+            "kind": "\"record_operator_incident\""
+          }
+        },
+        {
+          "object": {
+            "input": "#MarkRoutineOperatorIncidentReportedInput",
+            "kind": "\"mark_operator_incident_reported\""
+          }
+        },
+        {
+          "object": {
+            "input": "#ListRoutineRecoveryEventsInput",
+            "kind": "\"list_recovery_events\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"list_unreported_operator_incidents\"",
+            "limit": "number"
+          }
+        }
+      ]
+    },
+    "RoutineRecoveryRpcResponse": {
+      "union": [
+        {
+          "object": {
+            "count": "number",
+            "kind": "\"settled\""
+          }
+        },
+        {
+          "object": {
+            "event": "#RoutineRecoveryEvent",
+            "incident?": "#RoutineOperatorIncident",
+            "kind": "\"recovery_event\""
+          }
+        },
+        {
+          "object": {
+            "events": {
+              "array": "#RoutineRecoveryEvent"
+            },
+            "kind": "\"recovery_events\""
+          }
+        },
+        {
+          "object": {
+            "incident": {
+              "union": [
+                "#RoutineOperatorIncident",
+                "null"
+              ]
+            },
+            "kind": "\"operator_incident\""
+          }
+        },
+        {
+          "object": {
+            "incidents": {
+              "array": "#RoutineOperatorIncident"
+            },
+            "kind": "\"operator_incidents\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"notice_claim\"",
+            "outcome": {
+              "union": [
+                "\"claimed\"",
+                "\"superseded\""
+              ]
+            }
+          }
+        },
+        {
+          "object": {
+            "kind": "\"observation\"",
+            "outcome": "#RoutineObservationClaim"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"released\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"run\"",
+            "run": "#RoutineRun"
+          }
+        }
+      ]
+    },
+    "RoutineRecoveryStage": {
+      "union": [
+        "\"access\"",
+        "\"delivery\"",
+        "\"memory_lease\"",
+        "\"observation\"",
+        "\"readback\""
       ]
     },
     "RoutineReportDateDelivery": {
@@ -17713,6 +18095,7 @@
           ]
         },
         "deadlineAt": "number",
+        "deliveryAttempts?": "number",
         "deliveryChannelId": {
           "union": [
             "null",
@@ -17738,6 +18121,12 @@
             "\"leased\"",
             "\"none\"",
             "\"unknown\""
+          ]
+        },
+        "deliveryThreadTs?": {
+          "union": [
+            "null",
+            "string"
           ]
         },
         "failureClass": {
@@ -17799,6 +18188,7 @@
                 "publicError": "string",
                 "schemaVersion": "1",
                 "settledAt": "number",
+                "sideEffects?": "#RoutineSideEffectSummary",
                 "toolCallCount": "number",
                 "usage": {
                   "union": [
@@ -17813,7 +18203,8 @@
                 "outcome": "\"completed\"",
                 "result": "#RoutineAgentCompletedResultV1",
                 "schemaVersion": "1",
-                "settledAt": "number"
+                "settledAt": "number",
+                "sideEffects?": "#RoutineSideEffectSummary"
               }
             }
           ]
@@ -17840,6 +18231,56 @@
         },
         "missedSlotCount": "number",
         "model": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "noticeDeliveryChannelId?": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "noticeDeliveryLeaseUntil?": {
+          "union": [
+            "null",
+            "number"
+          ]
+        },
+        "noticeDeliveryMessageTs?": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
+        "noticeDeliveryStatus?": {
+          "union": [
+            "\"delivered\"",
+            "\"failed\"",
+            "\"leased\"",
+            "\"none\"",
+            "\"unknown\""
+          ]
+        },
+        "noticeKind?": {
+          "union": [
+            "\"blocked\"",
+            "\"missed\"",
+            "\"stopped\"",
+            "\"task_failed\"",
+            "\"uncertain_delivery\"",
+            "\"uncertain_effect\"",
+            "null"
+          ]
+        },
+        "observationLeaseUntil?": {
+          "union": [
+            "null",
+            "number"
+          ]
+        },
+        "observationOwner?": {
           "union": [
             "null",
             "string"
@@ -17911,6 +18352,12 @@
           ]
         },
         "scheduledFor": "number",
+        "sideEffects?": {
+          "union": [
+            "#RoutineSideEffectSummary",
+            "null"
+          ]
+        },
         "skipReason": {
           "union": [
             "null",
@@ -18193,6 +18640,18 @@
         "body": "string",
         "kind": "\"signal\"",
         "type": "\"schedule\""
+      }
+    },
+    "RoutineSideEffectSummary": {
+      "object": {
+        "categories": {
+          "array": "string"
+        },
+        "confirmedWrites": "number",
+        "uncertainCategories?": {
+          "array": "string"
+        },
+        "uncertainWrites": "number"
       }
     },
     "RoutineState": {
