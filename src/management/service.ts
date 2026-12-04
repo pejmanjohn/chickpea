@@ -973,11 +973,12 @@ export class WorkspaceManagementService {
   }
 
   /**
-   * Records an onboarding milestone the caller's coding agent reached, for the
-   * onboarding tab's setup companion. Only an MCP caller who is the person the
-   * active journey belongs to, once setup has started, moves it: a teammate's
-   * coding agent never moves the Owner's page. Costs one settings read
-   * otherwise. The caller swallows failures; a tool never fails on this.
+   * Records an onboarding milestone the caller's coding agent reached, or the
+   * teammate it created, for the onboarding tab's setup companion. Only an MCP
+   * caller who is the person the active journey belongs to, once setup has
+   * started, moves it: another member's coding agent never moves the Owner's
+   * page. Costs one settings read otherwise. The caller swallows failures; a
+   * tool never fails on this.
    */
   async noteOnboardingMilestone(
     context: ApplyWorkspaceChangesInput['context'],

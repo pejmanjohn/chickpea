@@ -21,6 +21,11 @@ const PROPOSAL = {
   promisedAnswer: 'Two customers are overdue.',
 };
 
+/** create_agent's arguments for a teammate; each key is its own creation. */
+function creation(name: string, handle: string): Record<string, unknown> {
+  return { name, handle, instructions: `Help as ${name}.`, idempotencyKey: `create-${handle}` };
+}
+
 type Who = 'owner' | 'admin';
 
 async function harness(t: TestContext, options: { failingSettings?: boolean } = {}) {
@@ -83,6 +88,25 @@ test('the journey\'s Owner drafting a teammate records drafted, once', async (t)
   assert.deepEqual(await readOnboardingSetup(f.settings), { version: 1, draftedAt: FIXTURE_NOW });
 });
 
+test('the journey\'s Owner creating a teammate records its ID, and a second creation does not displace it', async (t) => {
+  const { f, callAs } = await harness(t);
+  await seedJourney(f);
+  const first = structured(await callAs('owner', 'create_agent', creation('Invoice Chaser', 'invoices'))).structuredContent;
+  assert.equal(first.status, 'done', JSON.stringify(first));
+  const second = structured(await callAs('owner', 'create_agent', creation('Order Desk', 'orders'))).structuredContent;
+  assert.equal(second.status, 'done', JSON.stringify(second));
+  assert.notEqual(second.agent.agentId, first.agent.agentId);
+  assert.deepEqual(await readOnboardingSetup(f.settings), { version: 1, teammateAgentId: first.agent.agentId });
+});
+
+test('another member\'s creation records nothing', async (t) => {
+  const { f, callAs } = await harness(t);
+  await seedJourney(f);
+  const created = structured(await callAs('admin', 'create_agent', creation('Invoice Chaser', 'invoices'))).structuredContent;
+  assert.equal(created.status, 'done', JSON.stringify(created));
+  assert.equal(await f.settings.getSetting(ONBOARDING_SETUP_KEY), undefined);
+});
+
 test('another member, a complete journey, or no journey records nothing', async (t) => {
   const member = await harness(t);
   await seedJourney(member.f);
@@ -118,17 +142,31 @@ test('the hook changes no byte of the result, and a failing settings store does 
   assert.notEqual(structured(withNote).isError, true);
   assert.equal(withNote, withoutNote);
   assert.equal(withFailure, withoutNote);
+
+  const created = await noted.callAs('owner', 'create_agent', creation('Invoice Chaser', 'invoices'));
+  const createdUnnoted = await unnoted.callAs('owner', 'create_agent', creation('Invoice Chaser', 'invoices'));
+  const createdFailing = await failing.callAs('owner', 'create_agent', creation('Invoice Chaser', 'invoices'));
+  assert.ok((await readOnboardingSetup(noted.f.settings)).teammateAgentId, 'the creation recorded');
+  assert.equal(structured(created).structuredContent.status, 'done');
+  assert.equal(created, createdUnnoted);
+  assert.equal(createdFailing, createdUnnoted);
 });
 
-test('only a draft to create and an answered practice run are milestones', () => {
-  assert.equal(onboardingMilestoneOf('propose_agent', { proposal: {}, create: { tool: 'create_agent', arguments: {} } }), 'drafted');
+test('only a draft to create, a created Agent, and an answered practice run are milestones', () => {
+  assert.deepEqual(onboardingMilestoneOf('propose_agent', { proposal: {}, create: { tool: 'create_agent', arguments: {} } }), { kind: 'drafted' });
   assert.equal(onboardingMilestoneOf('propose_agent', { proposal: {} }), undefined);
+  assert.deepEqual(onboardingMilestoneOf('create_agent', { status: 'done', agent: { agentId: 'agent_orders', name: 'Order Desk' } }),
+    { kind: 'created', agentId: 'agent_orders' });
+  for (const status of ['similar_agent_exists', 'needs_confirmation', 'unchanged']) {
+    assert.equal(onboardingMilestoneOf('create_agent', { status, agent: { agentId: 'agent_orders', name: 'Order Desk' } }), undefined, status);
+  }
+  assert.equal(onboardingMilestoneOf('create_agent', { status: 'done' }), undefined, 'no Agent in the result');
   for (const tool of ['practice_agent', 'get_practice_run']) {
-    assert.equal(onboardingMilestoneOf(tool, { status: 'answered', runToken: 'r' }), 'practiced', tool);
+    assert.deepEqual(onboardingMilestoneOf(tool, { status: 'answered', runToken: 'r' }), { kind: 'practiced' }, tool);
     assert.equal(onboardingMilestoneOf(tool, { status: 'running', runToken: 'r' }), undefined, tool);
     assert.equal(onboardingMilestoneOf(tool, { status: 'failed', runToken: 'r' }), undefined, tool);
   }
-  for (const tool of ['create_agent', 'list_practice_runs', 'get_account', 'toString', '__proto__']) {
+  for (const tool of ['create_agent', 'update_agent', 'list_practice_runs', 'get_account', 'toString', '__proto__']) {
     assert.equal(onboardingMilestoneOf(tool, { status: 'answered', create: { tool: 'create_agent' } }), undefined, tool);
   }
 });
