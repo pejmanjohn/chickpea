@@ -735,7 +735,7 @@ button, input, textarea, select { font: inherit; }
 .onboarding-provider-config .input { background: var(--bg); min-height: 54px; }
 .onboarding-provider-secret-note { color: var(--text-3); font-size: .8125rem; margin: 0; }
 .onboarding-provider-ready { align-items: center; color: #36592a; display: flex; font-size: .875rem; font-weight: 700; gap: 9px; margin: 0; }
-.onboarding-provider-ready::before { background: var(--ok-solid); border-radius: 50%; color: white; content: "✓"; display: grid; flex: 0 0 auto; font-size: .6875rem; height: 20px; place-items: center; width: 20px; }
+.onboarding-provider-ready::before { background: var(--ok-solid); border-radius: 50%; color: white; content: "\2713"; display: grid; flex: 0 0 auto; font-size: .6875rem; height: 20px; place-items: center; width: 20px; }
 .onboarding-model-provider { align-items: center; background: var(--bg); border: 1px solid var(--line-strong); border-radius: 15px; display: flex; gap: 12px; justify-content: space-between; margin-top: 26px; padding: 20px 22px; }
 .onboarding-model-provider-identity { align-items: center; display: flex; font-weight: 700; gap: 10px; }
 .onboarding-model-provider .onboarding-provider-logo { height: 48px; width: 48px; }
@@ -770,7 +770,7 @@ button, input, textarea, select { font: inherit; }
 .onboarding-model-note .link-btn { font-size: inherit; font-weight: 700; }
 .onboarding-model-actions .btn-primary { min-width: 260px; }
 .onboarding-success-badge { align-items: center; background: var(--ok-tint); border-radius: 999px; color: #36592a; display: inline-flex; font-size: .9375rem; font-weight: 700; gap: 9px; margin-bottom: 18px; padding: 7px 14px 7px 8px; }
-.onboarding-success-badge::before { background: var(--ok-solid); border-radius: 50%; color: white; content: "✓"; display: grid; font-size: .75rem; height: 22px; place-items: center; width: 22px; }
+.onboarding-success-badge::before { background: var(--ok-solid); border-radius: 50%; color: white; content: "\2713"; display: grid; font-size: .75rem; height: 22px; place-items: center; width: 22px; }
 /* Connect your coding agent: the client tabs, one prompt, and the selected
    agent's alternate folded away. Tabs reuse Settings' .mcp-client-tab. */
 .onboarding-panel .mcp-client-tabs { margin-top: 24px; }
@@ -781,7 +781,7 @@ button, input, textarea, select { font: inherit; }
 .alt { margin-top: 10px; }
 .alt summary { color: var(--text-2); cursor: pointer; display: inline-block; font-size: .875rem; font-weight: 600; list-style: none; text-decoration: underline; text-decoration-color: rgba(107, 92, 66, .35); text-underline-offset: 3px; }
 .alt summary::-webkit-details-marker { display: none; }
-.alt summary::after { content: "›"; display: inline-block; margin-left: 5px; text-decoration: none; transition: transform .15s; }
+.alt summary::after { content: "\203A"; display: inline-block; margin-left: 5px; text-decoration: none; transition: transform .15s; }
 .alt[open] summary::after { transform: rotate(90deg); }
 .alt summary:hover { color: var(--text); }
 .alt .command-box { margin-top: 8px; padding: 10px 10px 10px 13px; }
@@ -2299,7 +2299,7 @@ details[open].advanced summary::before {
 .agent-advanced-card { margin-top: 7px; }
 .agent-advanced-card > summary { align-items: center; display: flex; font-weight: 750; gap: 9px; padding: 16px 18px; }
 .agent-advanced-card > summary::before { display: none; }
-.agent-advanced-card > summary::after { color: var(--text-3); content: "›"; font-size: 1.15rem; margin-left: auto; }
+.agent-advanced-card > summary::after { color: var(--text-3); content: "\203A"; font-size: 1.15rem; margin-left: auto; }
 .agent-advanced-card[open] > summary::after { transform: rotate(90deg); }
 .agent-kicker { color: var(--ember-deep); font-family: var(--mono); font-size: .6875rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
 .agent-model-row, .agent-advanced-row, .channel-agent-hero, .channel-try-card {
@@ -2571,7 +2571,7 @@ button.capability-pill { cursor: pointer; }
 .repo-group > summary::-webkit-details-marker { display: none; }
 .repo-group > summary::after {
   color: var(--text-3);
-  content: "›";
+  content: "\203A";
   font-size: 1.15rem;
   margin-left: auto;
   transform: rotate(90deg);
@@ -3165,8 +3165,8 @@ a.google-file-name:hover { color: var(--ember-press); text-decoration: underline
 .scheduled-capability { background: transparent; border-top: 1.5px solid var(--line-strong); margin-top: 2px; padding-top: 13px; }
 .scheduled-capability > summary { align-items: center; cursor: pointer; display: flex; gap: 10px; list-style: none; }
 .scheduled-capability > summary::-webkit-details-marker { display: none; }
-.scheduled-capability > summary::before { color: var(--text-3); content: "▸"; font-size: 0.72rem; }
-.scheduled-capability[open] > summary::before { content: "▾"; }
+.scheduled-capability > summary::before { color: var(--text-3); content: "\25B8"; font-size: 0.72rem; }
+.scheduled-capability[open] > summary::before { content: "\25BE"; }
 .scheduled-capability-summary { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
 .scheduled-capability-copy { background: var(--well); border-radius: 13px; margin-top: 10px; padding: 13px 15px; }
 .scheduled-capability-limits { border-top: 1px solid var(--line-strong); margin-top: 9px; padding-top: 8px; }
