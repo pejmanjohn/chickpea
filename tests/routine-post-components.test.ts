@@ -19,7 +19,6 @@ import type { EffectiveSlackConfig } from '../src/config/effective-config.ts';
 import { closeNodeStateStores, resolveStores, type AppStores } from '../src/config/state-backend.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import type { CustomAgentConfig } from '../src/config/types.ts';
-import { CHANNEL_ROUTINE_UNKNOWN_OUTCOME_NOTICE } from '../src/routines/delivery.ts';
 import { executeRoutineOccurrence } from '../src/routines/execution.ts';
 import { routineDestinationBindingDigest } from '../src/routines/ids.ts';
 import { prepareRoutinePrompt } from '../src/routines/prompt.ts';
@@ -339,7 +338,8 @@ async function runOccurrence(f: Fixture, input: {
         threadRecord: f.stores.config,
         resolveCredential: async () => null,
         resolveAccess: async (_run: RoutineRun, saved: RoutineDefinition) => {
-          const access = (resolves += 1) > 1 && input.respoken ? input.respoken : input.access;
+          // The run's start and its pre-delivery check see the access it began with; a respeak sees `respoken`.
+          const access = (resolves += 1) > 2 && input.respoken ? input.respoken : input.access;
           return {
             config: { ...config, workspaceId: saved.workspaceId, channelId: saved.channelId },
             accessHash: 'a'.repeat(64), botToken: 'xoxb-test', botUserId: 'UBOT', client: clientFor(access),
@@ -357,6 +357,8 @@ async function runOccurrence(f: Fixture, input: {
             validateLease: async () => true, confirmInjection: async () => true,
           }),
         }),
+        // The lease for a bot that speaks other than the prompt's, as live access at delivery may.
+        prepareMemoryLease: async () => async () => true,
         handle,
       },
     );
@@ -613,18 +615,18 @@ test('a post Slack refuses for its blocks posts once more as its text alone, and
   assert.equal(f.jobs[0]!.turn.threadTs, text.ts);
 }));
 
-test('a post refused again as text alone fails as an unconfirmed delivery, as before; a post with nothing to leave out is not posted again', async () => withFixture(async (f) => {
+test('a post refused again as text alone is left unconfirmed for its read back, never posted a third time; a post with nothing to leave out is not posted again', async () => withFixture(async (f) => {
   // Slack refuses every post of the result, and takes the notice that follows.
   const refuseResult = (blocks: Array<Record<string, unknown>>) => JSON.stringify(blocks).includes('Spend reached') ? 'invalid_blocks' : undefined;
   const twice = routineSlack({ refuseBlocks: refuseResult });
   const run = await runOccurrence(f, { id: 'rrun_refused_twice', slack: twice, data: { ...result('succeeded'), ...CHART_ONLY } });
-  assert.equal(run.status, 'failed');
+  // The run waits to read its post back: nothing is paused and no one is told yet.
+  assert.equal(run.status, 'running');
   assert.equal(run.failureClass, 'delivery_unknown');
   assert.equal(run.deliveryStatus, 'unknown');
   assert.deepEqual(twice.refusedBlocks.map((types) => types.includes('data_visualization')), [true, false],
     'the post, then its text alone, and never a third');
-  assert.deepEqual(twice.posts.map(({ text }) => text), [CHANNEL_ROUTINE_UNKNOWN_OUTCOME_NOTICE],
-    'the schedule pauses and the Channel is told, as for any unconfirmed delivery');
+  assert.deepEqual(twice.posts, [], 'no notice while the post can still be read back');
   assert.deepEqual(await f.turnSurfaces('occurrence:rrun_refused_twice'), []);
 
   const plain = routineSlack({ refuseBlocks: refuseResult });

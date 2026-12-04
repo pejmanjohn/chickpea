@@ -75,8 +75,8 @@ function executionDependencies(now: () => number) {
       memoryEpoch: 1,
       validateMemoryLease: async () => true,
       confirmMemory: async () => undefined,
-      matchesApartFromMemory: (dispatched: string) => dispatched === `Execute ${run.id}`,
     }),
+    prepareMemoryLease: async () => async () => true,
   };
 }
 
@@ -322,8 +322,9 @@ test('a private once occurrence reattaches a legacy catalog hash and delivers to
     assert.equal(completed?.deliveryStatus, 'delivered');
     assert.equal((await fixture.store.getRoutine(fixture.routine.id))?.state, 'completed');
     assert.equal(redispatches, 0);
-    assert.equal(userChecks, 2);
-    assert.equal(dmChecks, 2);
+    // Each attempt checks live access, and the result checks it again just before posting.
+    assert.equal(userChecks, 3);
+    assert.equal(dmChecks, 3);
     assert.equal(posts.length, 1);
     assert.equal(posts[0]?.channel, destination.conversationId);
     assert.equal(posts[0]?.thread_ts, destination.threadTs);
@@ -960,8 +961,9 @@ test('a one-time job first claimed after its admission grace fails and posts the
     assert.equal(missed?.publicError, 'The routine occurrence expired before execution began.');
     assert.equal(dispatches, 0);
     assert.equal(posts.length, 1);
-    assert.match(String(posts[0]?.text), /Routine needs attention/);
-    assert.match(String(posts[0]?.text), /The routine occurrence expired before execution began\./);
+    // A missed run says so, asks nothing of the reader, and promises no retry.
+    assert.match(String(posts[0]?.text), /could not be delivered\. Nothing is needed from you\./);
+    assert.doesNotMatch(String(posts[0]?.text), /retry|resume|review/i);
     assert.equal((await store.getRoutine(routine.id))?.state, 'completed');
 
     now += 60_000;

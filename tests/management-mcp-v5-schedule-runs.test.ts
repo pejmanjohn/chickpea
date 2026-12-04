@@ -352,7 +352,8 @@ test('each run says whether it posted, replied in the day\'s thread, posted noth
   const [top, reply, notice, lost] = h.slack.messages();
   assert.equal(reply?.thread_ts, top?.ts, 'delivery replied under the day\'s post');
   assert.equal(h.slack.messages().length, 4, 'the repeat posted nothing');
-  assert.deepEqual([failed.deliveryStatus, failed.deliveryMessageTs], ['delivered', notice?.ts], 'the failure posted its notice');
+  assert.deepEqual([failed.noticeDeliveryStatus, failed.noticeDeliveryMessageTs], ['delivered', notice?.ts], 'the failure posted its notice');
+  assert.equal(failed.deliveryStatus, 'none', 'under its own receipt, never the result\'s');
   assert.equal(unconfirmed.deliveryStatus, 'unknown');
 
   const listed = structured(await h.owner('list_schedule_runs', { scheduleId: routine.id, limit: 50 }));

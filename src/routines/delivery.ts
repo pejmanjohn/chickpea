@@ -12,7 +12,6 @@ import {
   appendSlackReplyFooter,
   buildSlackAdminUrl,
   canonicalSlackReplyText,
-  escapeSlackControlCharacters,
   renderSlackArtifactMessage,
   renderSlackMessage,
   type RenderedSlackMessage,
@@ -52,6 +51,7 @@ import { isDisplaySurface } from '../slack/ui/surface.ts';
 import { definiteContentRejection } from '../slack/agent-view-presentation.ts';
 import type { RoutinePostComponents } from './post-components.ts';
 import type { RoutinePostPlace, RoutineReadBack } from './day-post.ts';
+import type { RoutineNoticeKind } from './recovery-types.ts';
 
 const ROUTINE_SLACK_TIMEOUT_MS = 10_000;
 const DEFINITIVE_DIRECT_THREAD_ERRORS = new Set([
@@ -100,16 +100,19 @@ export async function drainRoutinePauseNotices(
   } = {},
 ): Promise<{ scanned: number; settled: number }> {
   const pending = await input.store.listPendingRecoveryDeliveries(input.limit ?? 25);
+  const now = dependencies.now ?? Date.now;
+  const { sweepRunNotice } = await import('./recovery-window.ts');
   let settled = 0;
   for (const notice of pending) {
     const run = await input.store.getRun(notice.occurrenceId);
     const routine = run ? await input.store.getRoutine(run.routineId) : undefined;
     if (!run || !routine || !eligibleRecoveryNotice(routine, notice)) {
-      if (await settleRecoveryNoticeWithoutPosting(
-        input.store,
-        notice.occurrenceId,
-        (dependencies.now ?? Date.now)(),
-      )) settled += 1;
+      if (await settleRecoveryNoticeWithoutPosting(input.store, notice.occurrenceId, now())) settled += 1;
+      continue;
+    }
+    const swept = await sweepRunNotice(input.store, run, now());
+    if (swept !== 'post') {
+      if (swept) settled += 1;
       continue;
     }
     try {
@@ -129,20 +132,14 @@ export async function drainRoutinePauseNotices(
       } else {
         const current = await input.store.getRecoveryDelivery(notice.occurrenceId);
         if (current?.status === 'pending' && current.claimedAt === null) {
-          await input.store.deferRecoveryDelivery({
-            occurrenceId: notice.occurrenceId,
-            at: (dependencies.now ?? Date.now)(),
-          });
+          await input.store.deferRecoveryDelivery({ occurrenceId: notice.occurrenceId, at: now() });
         }
       }
     } catch {
       // Access is resolved before claiming the notice, so a transient preflight
       // failure stays pending for a later scheduled heartbeat. Moving it to the
       // back prevents one unavailable identity from starving newer notices.
-      await input.store.deferRecoveryDelivery({
-        occurrenceId: notice.occurrenceId,
-        at: (dependencies.now ?? Date.now)(),
-      }).catch(() => undefined);
+      await input.store.deferRecoveryDelivery({ occurrenceId: notice.occurrenceId, at: now() }).catch(() => undefined);
     }
   }
   return { scanned: pending.length, settled };
@@ -174,9 +171,36 @@ export async function deliverRoutineResult(
     components?: { value: RoutineResultComponentsV1; state: () => SlackStateStore };
     beforePost?: () => Promise<void>;
     readBack?: RoutineReadBack;
+    retryRateLimited?: boolean;
   },
   client: WebClient = input.access.client ?? createRoutineSlackClient(requiredRoutineBotToken(input.access)),
 ): Promise<RoutineDeliveryReceipt | undefined> {
+  const { message, completedFiles, footer, post } = await routineResultPost(input);
+  const rendered = completedFiles.length > 0
+    ? renderSlackArtifactMessage(message, 'markdown', {
+      ...footer,
+      includeConfigureLink: false,
+      scheduled: true,
+    }, completedFiles, post?.extras?.fallbackText || undefined)
+    : renderRoutineDelivery(message, footer, post?.extras);
+  return deliverRoutineSlackMessage({
+    ...input,
+    approvedOutput: canonicalSlackReplyText(input.message, 'markdown'),
+    // As a reply's record does: the note on a file Slack did not take, and the files it shares.
+    recordedPost: { text: canonicalSlackReplyText(message, 'markdown'), ...recordedArtifactFiles(completedFiles) },
+    unfurlArtifacts: completedFiles.length > 0,
+    // What the refused components said rides in the text, as it does beside files.
+    ...(completedFiles.length === 0 && post?.extras
+      ? { textOnly: renderRoutineDelivery(
+          post.extras.fallbackText ? `${message}\n\n${post.extras.fallbackText}` : message, footer,
+        ) }
+      : {}),
+    ...routineAfterDelivered(input, post, message),
+  }, rendered, client);
+}
+
+/** The result's text, files, footer and components as its post carries them. */
+export async function routineResultPost(input: Parameters<typeof deliverRoutineResult>[0]) {
   const files = selectDeliverableArtifacts(input.artifacts, {
     workspaceId: input.routine.workspaceId,
     agentId: input.access.config.agentId,
@@ -192,28 +216,17 @@ export async function deliverRoutineResult(
     : input.message;
   const footer = routineReplyFooter(input.access, input.routine);
   const post = await routinePostComponents(input, message, completedFiles.length > 0);
-  const rendered = completedFiles.length > 0
-    ? renderSlackArtifactMessage(message, 'markdown', {
-      ...footer,
-      includeConfigureLink: false,
-      scheduled: true,
-    }, completedFiles, post?.extras?.fallbackText || undefined)
-    : renderRoutineDelivery(message, footer, post?.extras);
-  const approvedOutput = canonicalSlackReplyText(input.message, 'markdown');
+  return { message, completedFiles, footer, post };
+}
+
+/** Once the post exists, the surfaces of its buttons and forms are recorded under it. */
+export function routineAfterDelivered(
+  input: Parameters<typeof deliverRoutineResult>[0],
+  post: RoutinePostComponents | undefined,
+  message: string,
+): { afterDelivered?: (posted: RoutinePosted) => Promise<void> } {
   const surfaceState = input.components?.state;
-  return deliverRoutineSlackMessage({
-    ...input,
-    approvedOutput,
-    // As a reply's record does: the note on a file Slack did not take, and the files it shares.
-    recordedPost: { text: canonicalSlackReplyText(message, 'markdown'), ...recordedArtifactFiles(completedFiles) },
-    unfurlArtifacts: completedFiles.length > 0,
-    // What the refused components said rides in the text, as it does beside files.
-    ...(completedFiles.length === 0 && post?.extras
-      ? { textOnly: renderRoutineDelivery(
-          post.extras.fallbackText ? `${message}\n\n${post.extras.fallbackText}` : message, footer,
-        ) }
-      : {}),
-    ...(post?.surfaces.length && surfaceState
+  return post?.surfaces.length && surfaceState
       ? {
           afterDelivered: async (posted: RoutinePosted) => {
             // A post Slack refused carried the display components; what posts under it still stands.
@@ -233,8 +246,7 @@ export async function deliverRoutineResult(
             });
           },
         }
-      : {}),
-  }, rendered, client);
+      : {};
 }
 
 /**
@@ -285,6 +297,10 @@ function routineSurfaceMessenger(posted: RoutinePosted, channel: string, threadT
   };
 }
 
+/**
+ * The occurrence's one notice: what happened, and what, if anything, the
+ * reader can do (notice-copy.ts). Undefined when it already has its notice.
+ */
 export async function deliverRoutineFailureNotice(
   input: {
     store: RoutineStore;
@@ -299,29 +315,15 @@ export async function deliverRoutineFailureNotice(
   },
   client: WebClient = input.access.client ?? createRoutineSlackClient(requiredRoutineBotToken(input.access)),
 ): Promise<RoutineDeliveryReceipt | undefined> {
-  const direct = input.routine.destination.kind === 'direct_thread';
-  const text = [
-    `⚠️ **Routine needs attention**`,
-    `**${escapeSlackControlCharacters(input.routine.name)}**`,
-    '',
-    escapeSlackControlCharacters(input.publicError),
-    ...(input.routine.state === 'paused'
-      ? [direct
-          ? 'Automatic scheduling is paused until you review and resume it in this DM.'
-          : 'Automatic scheduling is paused until a channel member reviews and resumes it.']
-      : input.routine.state === 'disabled'
-        ? [direct
-            ? 'This routine was disabled because its current private scheduling authority is no longer eligible.'
-            : 'This routine was disabled because its current channel authority is no longer eligible.']
-        : []),
-  ].join('\n');
+  const { routineNoticeCopy } = await import('./notice-copy.ts');
+  const copy = routineNoticeCopy(input.run, input.routine, input.publicError);
   const stopped = input.routine.state === 'paused' || input.routine.state === 'disabled';
   return deliverRoutineSlackMessage(
     {
-      ...input, changeKeyHash: null, approvedOutput: canonicalSlackReplyText(text, 'markdown'),
-      notice: stopped ? 'stopped' : 'failure',
+      ...input, changeKeyHash: null, approvedOutput: canonicalSlackReplyText(copy.text, 'markdown'),
+      notice: stopped ? 'stopped' : 'failure', noticeKind: copy.kind,
     },
-    routineNotice(text, input.routine, input.run, input.access),
+    routineNotice(copy.text, input.routine, input.run, input.access),
     client,
   );
 }
@@ -352,7 +354,7 @@ export interface ClaimedRoutineMessageInput {
   recordedPost?: Omit<SlackPublicDelivery, 'messageTs'>;
   unfurlArtifacts?: boolean;
   workLifecycle?: ShadowWorkLifecycle;
-  /** Fresh access, for one more post when the Agent's own bot is no longer there. */
+  /** Checked access for one more post when the Agent's own bot is gone; a throw posts nothing. */
   respeak?: () => Promise<RoutineRuntimeAccess>;
   /**
    * The post without its components, sent once in its place when Slack
@@ -363,8 +365,11 @@ export interface ClaimedRoutineMessageInput {
   afterDelivered?: (posted: RoutinePosted) => Promise<void>;
   /** Just before it posts; never when nothing is posted. */
   beforePost?: () => Promise<void>;
-  /** A notice, not the run's result (day-post.ts). */
+  /** A notice, not the run's result (day-post.ts), under the notice receipt. */
   notice?: 'failure' | 'stopped';
+  noticeKind?: RoutineNoticeKind;
+  /** A result rate-limited before Slack took it releases its claim. */
+  retryRateLimited?: boolean;
   readBack?: RoutineReadBack;
   now?: () => number;
   sleep?: (delayMs: number) => Promise<void>;
@@ -391,6 +396,14 @@ export class RoutineDeliveryBusyError extends Error {
   constructor() {
     super('Another run of this routine is posting for the same report date.');
     this.name = 'RoutineDeliveryBusyError';
+  }
+}
+
+/** Nothing posted, claim released: rate-limited, speaker unverified, or the lease would lapse. */
+export class RoutineDeliveryDeferredError extends Error {
+  constructor(readonly reason: 'slack_rate_limited' | 'speaker_unverified' | 'lease_lapsed' = 'slack_rate_limited') {
+    super('Slack did not take the scheduled post yet.');
+    this.name = 'RoutineDeliveryDeferredError';
   }
 }
 
@@ -433,9 +446,17 @@ async function postClaimedRoutineMessage(
     renderedPayload: JSON.stringify({ method: 'slack_chat_post_message', payload }),
   });
 
+  const releaseUnposted = async (safeFailureCode: string) => {
+    await input.store.releaseDelivery({ occurrenceId: input.run.id }).catch(() => undefined);
+    await input.workLifecycle?.afterDelivery({ attemptId: workAttemptId, outcome: 'failed', safeFailureCode });
+  };
   const rejectDelivery = async (failureClass: RoutineDeliveryFailureClass): Promise<never> => {
     const outcome = failureClass === 'delivery_unknown' ? 'unknown' : 'failed';
-    await recordFailedDelivery(input.store, input.run.id, outcome, now(), failureClass);
+    if (failureClass === 'slack_rate_limited' && input.retryRateLimited && !input.notice) {
+      await releaseUnposted(failureClass);
+      throw new RoutineDeliveryDeferredError();
+    }
+    await recordFailedDelivery(input, outcome, now(), failureClass);
     await input.workLifecycle?.afterDelivery({
       attemptId: workAttemptId,
       outcome,
@@ -451,6 +472,11 @@ async function postClaimedRoutineMessage(
   let postedAs = input.access;
   let respeak = input.access.speaker?.kind === 'own_bot' ? input.respeak : undefined;
   while (true) {
+    // Never post past the claim's lease.
+    if (!input.notice && now() + ROUTINE_SLACK_TIMEOUT_MS > claimedAt + ROUTINE_LIMITS.deliveryLeaseMs) {
+      await releaseUnposted('delivery_lease_lapsed');
+      throw new RoutineDeliveryDeferredError('lease_lapsed');
+    }
     try {
       response = await poster.chat.postMessage(payload);
       break;
@@ -462,14 +488,19 @@ async function postClaimedRoutineMessage(
         continue;
       }
       if (respeak && BOT_NOT_THERE_ERRORS.has(slackPlatformErrorCode(error) ?? '')) {
-        const fresh = await respeak().catch(() => undefined);
+        const speakAgain = respeak;
         respeak = undefined;
-        if (fresh) {
-          payload = payloadFor(fresh);
-          poster = routineSlackClient(fresh);
-          postedAs = fresh;
-          continue;
+        let fresh: RoutineRuntimeAccess;
+        try {
+          fresh = await speakAgain();
+        } catch (refusal) {
+          await releaseUnposted('delivery_speaker_refused');
+          throw refusal;
         }
+        payload = payloadFor(fresh);
+        poster = routineSlackClient(fresh);
+        postedAs = fresh;
+        continue;
       }
       if (textOnly && definiteContentRejection(error)) {
         // Nothing was posted, so the text alone goes once under the same claim.
@@ -507,7 +538,7 @@ async function postClaimedRoutineMessage(
       outcome: 'unknown',
       safeFailureCode: 'delivery_receipt_incomplete',
     });
-    await recordFailedDelivery(input.store, input.run.id, 'unknown', now());
+    await recordFailedDelivery(input, 'unknown', now());
     throw new RoutineRuntimeError(
       'delivery_unknown',
       'Slack delivery returned an incomplete receipt; Chickpea did not retry it.',
@@ -573,21 +604,23 @@ export async function recordRoutinePost(
 }
 
 async function recordRoutineDelivered(
-  input: Pick<ClaimedRoutineMessageInput, 'store' | 'run' | 'changeKeyHash' | 'workLifecycle'>,
+  input: Pick<ClaimedRoutineMessageInput, 'store' | 'run' | 'changeKeyHash' | 'workLifecycle' | 'notice'>,
   workAttemptId: string | undefined,
   channelId: string,
   messageTs: string,
   now: () => number,
 ): Promise<RoutineDeliveryReceipt> {
   try {
-    await input.store.recordDelivery({
-      occurrenceId: input.run.id,
-      outcome: 'delivered',
-      at: now(),
-      channelId,
-      messageTs,
-      changeKeyHash: input.changeKeyHash,
-    });
+    await (input.notice
+      ? input.store.recordNoticeDelivery({ occurrenceId: input.run.id, outcome: 'delivered', at: now(), channelId, messageTs })
+      : input.store.recordDelivery({
+          occurrenceId: input.run.id,
+          outcome: 'delivered',
+          at: now(),
+          channelId,
+          messageTs,
+          changeKeyHash: input.changeKeyHash,
+        }));
     await input.workLifecycle?.afterDelivery({
       attemptId: workAttemptId,
       outcome: 'delivered',
@@ -599,8 +632,9 @@ async function recordRoutineDelivered(
       outcome: 'unknown',
       safeFailureCode: 'delivery_receipt_persist_unknown',
     });
+    // The post is in Slack: the run reads it back once its lease ends.
     throw new RoutineRuntimeError(
-      'unknown_external_outcome',
+      'delivery_unknown',
       'The Slack result was posted but its receipt could not be recorded.',
     );
   }
@@ -782,19 +816,20 @@ function requiredRoutineBotToken(access: RoutineRuntimeAccess): string {
 }
 
 async function recordFailedDelivery(
-  store: RoutineStore,
-  occurrenceId: string,
+  input: Pick<ClaimedRoutineMessageInput, 'store' | 'run' | 'notice'>,
   outcome: 'unknown' | 'failed',
   at: number,
   failureClass?: RoutineDeliveryFailureClass,
 ): Promise<void> {
   try {
-    await store.recordDelivery({
-      occurrenceId,
-      outcome,
-      at,
-      ...(failureClass ? { failureClass } : {}),
-    });
+    await (input.notice
+      ? input.store.recordNoticeDelivery({ occurrenceId: input.run.id, outcome, at })
+      : input.store.recordDelivery({
+          occurrenceId: input.run.id,
+          outcome,
+          at,
+          ...(failureClass ? { failureClass } : {}),
+        }));
   } catch {
     // The outward attempt is already terminal. Never turn state-write failure
     // into a blind second Slack post.

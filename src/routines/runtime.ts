@@ -83,6 +83,8 @@ export interface RoutineRuntimeAccess {
    * now. Absent for a direct-message routine.
    */
   channelShared?: boolean;
+  /** As Slack said just now. */
+  channelPrivate?: boolean;
   /** One-release bridge for v0.1.19 runs whose stored fence used the catalog revision. */
   legacyAccessHashForCatalogRevision?: (catalogRevision: string | undefined) => string;
   /** Bridge for runs dispatched while the fence covered how Slack writes the Agent's handle. */
@@ -473,7 +475,9 @@ export async function resolveRoutineRuntimeAccess(
       botUserId: installationBotUserId,
       channelId: facts.id,
       channelPrivate: facts.private,
-      channelShared: facts.shared || facts.externallyShared || facts.organizationShared,
+      // A pending Slack Connect share counts, as below. With none pending the
+      // hash is what earlier builds stored, so runs in flight keep matching.
+      channelShared: facts.shared || facts.externallyShared || facts.organizationShared || facts.pendingShared === true,
     }),
   );
   const accessHash = channelAccessHash(routineConfigHash(config));
@@ -502,6 +506,7 @@ export async function resolveRoutineRuntimeAccess(
       : {}),
     // A pending Slack Connect share counts, as it does for a Slack turn.
     channelShared: facts.shared || facts.externallyShared || facts.organizationShared || facts.pendingShared,
+    channelPrivate: facts.private,
   };
 }
 

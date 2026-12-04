@@ -26,6 +26,7 @@ import type {
   RoutineRun,
   RoutineStore,
 } from '../src/routines/types.ts';
+import type { RecordRoutineNoticeDeliveryInput } from '../src/routines/recovery-types.ts';
 import type { SlackStateStore } from '../src/slack/claim-store.ts';
 import { SlackTransportError } from '../src/slack/transport/types.ts';
 import { SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../src/slack/ui/display-tools.ts';
@@ -72,6 +73,12 @@ function store(events: string[]): RoutineStore {
     listReportDateDeliveries: async () => [],
     recordDelivery: async (input: RecordRoutineDeliveryInput) => {
       events.push(`record:${input.outcome}:${input.messageTs ?? ''}:${input.failureClass ?? ''}`);
+      return run;
+    },
+    // A notice takes the occurrence's own notice receipt, never the result's.
+    claimNoticeDelivery: async () => { events.push('claim-notice'); return 'claimed'; },
+    recordNoticeDelivery: async (input: RecordRoutineNoticeDeliveryInput) => {
+      events.push(`notice:${input.outcome}:${input.messageTs ?? ''}`);
       return run;
     },
   } as unknown as RoutineStore;
@@ -236,7 +243,7 @@ test('private routine results and failure notices stay in the originating thread
     message: 'Private result.', changeKeyHash: null, now: () => 1_000,
   }, client);
   await deliverRoutineFailureNotice({
-    store: store(events), run, routine: { ...directRoutine, state: 'paused' }, access,
+    store: store(events), run, routine: { ...directRoutine, state: 'paused', pausedReason: 'consecutive_failures' }, access,
     publicError: 'The private run stopped safely.', now: () => 2_000,
   }, client);
 
@@ -255,7 +262,8 @@ test('private routine results and failure notices stay in the originating thread
   assert.equal(successBlocks.filter((block: { type: string }) => block.type === 'context').length, 1);
   assert.doesNotMatch(requests[0]!.blocks!, /Routine completed|Daily|✅|2026|PDT/);
   assert.match(requests[0]!.blocks!, /\| Scheduled/);
-  assert.match(requests[1]?.text ?? '', /review and resume it in this DM/);
+  assert.match(requests[1]?.text ?? '', /I paused the schedule\. Ask me here to resume it once the cause is fixed\./);
+  assert.deepEqual(events, ['claim', 'record:delivered:1785000000.0001:', 'claim-notice', 'notice:delivered:1785000000.0002']);
 });
 
 test('delivery derives its lease from one clock read', async () => {
@@ -394,7 +402,7 @@ test('a definitive private failure-notice rejection carries the terminal thread 
     (error: unknown) => error instanceof RoutineRuntimeError &&
       error.failureClass === 'direct_thread_unavailable',
   );
-  assert.deepEqual(events, ['claim', 'record:failed::direct_thread_unavailable']);
+  assert.deepEqual(events, ['claim-notice', 'notice:failed:']);
 });
 
 test('unknown private-thread Slack errors remain ambiguous and never fall back', async () => {
@@ -882,15 +890,15 @@ test('terminal notices point to safe history and share the same dedupe lease', a
     },
   });
   await deliverRoutineFailureNotice({
-    store: store(events), run, routine: { ...routine, state: 'paused' }, access,
+    store: store(events), run, routine: { ...routine, state: 'paused', pausedReason: 'consecutive_failures' }, access,
     publicError: 'The routine stopped safely.', now: () => 2_000,
   }, client);
-  assert.match(posted, /Automatic scheduling is paused/);
+  assert.match(posted, /I paused the schedule/);
   assert.doesNotMatch(blocks, /rrun_test|!routines show|`routine_test`/);
   assert.match(blocks, /View schedule/);
   assert.doesNotMatch(blocks, /audit-logs/);
   assert.match(blocks, /anthropic\/claude-sonnet-4/);
-  assert.deepEqual(events, ['claim', 'record:delivered:1785000000.000200:']);
+  assert.deepEqual(events, ['claim-notice', 'notice:delivered:1785000000.000200']);
 });
 
 test('routine render is durable before Slack and the receipt settles the same Work attempt', async () => {

@@ -7,7 +7,6 @@ import { prepareRoutineDayPost, ROUTINE_DAY_POST_INSTRUCTION, type RoutineReadBa
 import {
   deliverRoutineFailureNotice,
   deliverRoutineResult,
-  RoutineDeliveryBusyError,
   type RoutineThreadRecord,
 } from '../src/routines/delivery.ts';
 import { hashRoutineValue } from '../src/routines/ids.ts';
@@ -304,7 +303,7 @@ test('runs that could not read back owe later runs nothing, so the first with a 
   }
 });
 
-test('a run that posted nothing fails without pausing its schedule', async () => {
+test('a run whose post is unknown, or that posted nothing, fails without pausing its schedule', async () => {
   const h = await harness();
   const refused = await h.run('run_now');
   await h.settle(refused, 'failed', 'delivery_unknown');
@@ -316,7 +315,8 @@ test('a run that posted nothing fails without pausing its schedule', async () =>
   h.slack.failNextPost('lost');
   await assert.rejects(h.deliver(uncertain, 'Daily brief', 'k1'), isDeliveryUnknown);
   await h.settle(uncertain, 'failed', 'delivery_unknown');
-  assert.equal((await h.store.getRoutine(h.routine.id))?.state, 'paused', 'a post that may have landed still pauses it');
+  // Without an external write that may have happened, the next run is safe: it reads the post back.
+  assert.equal((await h.store.getRoutine(h.routine.id))?.state, 'active', 'a post that may have landed does not pause it');
 });
 
 test('an earlier attempt is not proven absent while its post could still land', async () => {
@@ -547,7 +547,7 @@ test('the first run after local midnight starts a new top-level post', async () 
   assert.deepEqual(posts.map((post) => JSON.parse(post.metadata ?? '{}').event_payload.report_date), ['2026-12-01', '2026-12-02']);
 });
 
-test('overlapping runs of one report date take turns, and the result does not reply under the notice', async () => {
+test('a notice in flight never holds back a result of its report date, and the result does not reply under it', async () => {
   const h = await harness();
   const failed = await h.run();
   await h.settle(failed, 'failed', 'tool_failed');
@@ -555,14 +555,16 @@ test('overlapping runs of one report date take turns, and the result does not re
   const notice = h.notice(failed);
   await h.slack.posting();
 
+  // The notice holds its own receipt, not the report date's result claim.
   h.at(MORNING + 1_000);
   const rerun = await h.run('run_now');
-  await assert.rejects(h.deliver(rerun, 'Daily brief', 'k1'), (error: unknown) => error instanceof RoutineDeliveryBusyError);
-  assert.equal((await h.store.getRun(rerun.id))?.deliveryStatus, 'none', 'the refused run claims nothing');
+  await h.deliver(rerun, 'Daily brief', 'k1');
+  assert.equal((await h.store.getRun(rerun.id))?.deliveryStatus, 'delivered');
+  assert.equal((await h.store.getRun(failed.id))?.noticeDeliveryStatus, 'leased');
 
   release();
   await notice;
-  await h.deliver(rerun, 'Daily brief', 'k1');
+  assert.equal((await h.store.getRun(failed.id))?.deliveryStatus, 'none', "the notice never took the failed run's result columns");
   assert.deepEqual(h.slack.posts().map((post) => post.thread_ts), [undefined, undefined]);
 });
 

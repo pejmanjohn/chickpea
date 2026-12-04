@@ -36,7 +36,7 @@ export async function deliverRoutinePauseNotice(
   const [previous] = await pauseSkips(input.store, input.run, 1);
   // Inside a pause only the run whose notice was posted, or may have been,
   // leaves the runs after it silent (`none`); a notice Slack refused posts again.
-  if (previous && previous.deliveryStatus !== 'failed') return undefined;
+  if (previous && pauseNoticeOf(previous).status !== 'failed') return undefined;
   const at = formatRoutineTime(input.run.scheduledFor, input.routine.timezone);
   const why = PAUSE_REASONS[dailyLimitScopeOfText(input.run.publicError) ?? 'usage'];
   const text = [
@@ -45,7 +45,10 @@ export async function deliverRoutinePauseNotice(
     `It didn't run at ${at} because ${why} Until then I'll skip runs without posting again.`,
   ].join('\n');
   return deliverRoutineSlackMessage(
-    { ...input, changeKeyHash: null, approvedOutput: canonicalSlackReplyText(text, 'markdown'), notice: 'stopped' },
+    {
+      ...input, changeKeyHash: null, approvedOutput: canonicalSlackReplyText(text, 'markdown'),
+      notice: 'stopped', noticeKind: 'stopped',
+    },
     routineNotice(text, input.routine, input.run, input.access),
     routineSlackClient(input.access),
   );
@@ -72,8 +75,8 @@ export async function closeRoutinePauseNotice(
   },
 ): Promise<void> {
   const skipped = await pauseSkips(input.store, input.run);
-  const notice = skipped.findLast(({ deliveryStatus }) => deliveryStatus === 'delivered');
-  if (!notice?.deliveryChannelId || !notice.deliveryMessageTs) return;
+  const notice = skipped.map(pauseNoticeOf).findLast(({ status }) => status === 'delivered');
+  if (!notice?.channelId || !notice.messageTs) return;
   const client = routineSlackClient(input.access);
   const runs = skipped.length === 1 ? '1 run' : `${skipped.length} runs`;
   const text = [
@@ -83,16 +86,27 @@ export async function closeRoutinePauseNotice(
   ].join('\n');
   const rendered = routineNotice(text, input.routine, input.run, input.access);
   await client.chat.update({
-    channel: notice.deliveryChannelId,
-    ts: notice.deliveryMessageTs,
+    channel: notice.channelId,
+    ts: notice.messageTs,
     text: rendered.text,
     ...(rendered.blocks ? { blocks: rendered.blocks } : {}),
   } as unknown as Parameters<WebClient['chat']['update']>[0]);
   await recordRoutinePost(input.threadRecord, input.routine, input.access.config.agentId, {
-    channelId: notice.deliveryChannelId,
-    messageTs: notice.deliveryMessageTs,
+    channelId: notice.channelId,
+    messageTs: notice.messageTs,
     text: canonicalSlackReplyText(text, 'markdown'),
   });
+}
+
+/**
+ * A skipped run's pause notice. It has its own columns; a run an earlier
+ * build failed posted its notice through its result columns, which are read
+ * when its notice columns are empty.
+ */
+function pauseNoticeOf(run: RoutineRun): { status: string; channelId: string | null; messageTs: string | null } {
+  return run.noticeDeliveryStatus && run.noticeDeliveryStatus !== 'none'
+    ? { status: run.noticeDeliveryStatus, channelId: run.noticeDeliveryChannelId ?? null, messageTs: run.noticeDeliveryMessageTs ?? null }
+    : { status: run.deliveryStatus, channelId: run.deliveryChannelId, messageTs: run.deliveryMessageTs };
 }
 
 /**
