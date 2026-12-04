@@ -1282,14 +1282,6 @@ test('while Chickpea sets up, the page says it is moving into the workspace, as 
   assert.equal(platformRequests(page.requests), 1);
 });
 
-test('with Connect GitHub offered, it is the step between Add to Slack and Try Chickpea', async () => {
-  const github = { ...CHOOSE_PROVIDER, githubConnectPath: '/github/connect' };
-  const page = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, onboarding: github });
-  assert.deepEqual(stepLabels(page.html()), ['Add to Slack', 'Connect GitHub', 'Try Chickpea']);
-  assert.match(progress(page.html()), /<li class="active" aria-current="step"><span class="onboarding-step-label">Connect GitHub<\/span><span class="onboarding-step-note">Optional<\/span><\/li>/);
-  assert.match(page.html(), /Let Agents work on your code/);
-});
-
 test('setup that does not finish offers Try again, never the provider steps, and Try again reaches Try', async () => {
   const page = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, platformFailures: 1 });
   assert.equal(platformRequests(page.requests), 1);
@@ -1327,8 +1319,8 @@ test('a journey already past the provider step sets up the same way', async () =
 });
 
 
-test('on Chickpea\'s models the step bar is the same from the first paint to Chickpea is ready, with or without GitHub', async () => {
-  for (const [githubConnectPath, steps] of [[undefined, ['Add to Slack', 'Try Chickpea']], ['/github/connect', ['Add to Slack', 'Connect GitHub', 'Try Chickpea']]] as const) {
+test('on Chickpea\'s models the step bar is the same from the first paint to Chickpea is ready', async () => {
+  for (const [githubConnectPath, steps] of [[undefined, ['Add to Slack', 'Try Chickpea']]] as const) {
     const github = githubConnectPath ? { githubConnectPath } : {};
     const page = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, platformHeld: true, onboarding: { ...CHOOSE_PROVIDER, ...github } });
     assert.match(page.renders[0]!, /Setting up Chickpea in Acme/, 'the first paint is already setting up');
@@ -1336,10 +1328,6 @@ test('on Chickpea\'s models the step bar is the same from the first paint to Chi
       'setting up belongs to adding Chickpea to Slack');
     page.releasePlatform();
     await flush();
-    if (githubConnectPath) {
-      assert.match(page.html(), /Let Agents work on your code/);
-      await page.click({ 'data-action': 'onboarding-github-skip' });
-    }
     assert.match(page.html(), new RegExp(`<p class="onboarding-eyebrow">Step ${steps.length} of ${steps.length}</p>`));
     const ready = await harness({ path: '/admin/onboarding', billingOffered: true, summary: NO_PLAN, onboarding: { ...TRY, ...github, stage: 'complete' } });
     for (const html of [...page.renders, ...ready.renders]) assert.deepEqual(stepLabels(html), steps);
@@ -1379,7 +1367,7 @@ const stepBar = (html: string) => html.match(/<ol class="onboarding-orientation[
 const scene = (html: string) => html.match(/<aside class="onboarding-scene[\s\S]*?<\/aside>/)?.[0];
 
 test('the server paints the same scene and step bar the script paints first, at every stage and in every mode', async () => {
-  const stages = ['choose_provider', 'choose_model', 'connect_github', 'try', 'complete'];
+  const stages = ['choose_provider', 'choose_model', 'try', 'complete'];
   const modes: Array<[string, { billingOffered: boolean; selfHosted?: boolean; github?: string }]> = [
     ['Chickpea\'s models with GitHub', { billingOffered: true, github: '/github/connect' }],
     ['Chickpea\'s models without GitHub', { billingOffered: true }],
@@ -1388,7 +1376,7 @@ test('the server paints the same scene and step bar the script paints first, at 
   ];
   for (const [mode, { billingOffered, selfHosted, github }] of modes) {
     for (const stage of stages) {
-      for (const search of stage === 'connect_github' ? ['', '?github=connected'] : ['']) {
+      for (const search of ['']) {
         const onboarding = { ...TRY, stage, ...(github ? { githubConnectPath: github } : {}) };
         const page = await harness({
           path: `/admin/onboarding${search}`, billingOffered, ...(selfHosted === undefined ? {} : { selfHosted }),

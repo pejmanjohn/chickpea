@@ -228,12 +228,18 @@ const MCP_CLIENTS_FIXTURE = {
       note: 'Codex opens the browser sign-in for you.',
     },
     {
-      id: 'cursor',
-      title: 'Cursor',
+      id: 'grok-build',
+      title: 'Grok Build',
       language: 'json',
       text: `{\n  "chickpea": { "url": "${MCP_ORIGIN}/mcp" }\n}`,
-      note: 'Cursor asks you to sign in the first time it calls a tool.',
-      deepLink: { href: 'https://cursor.com/en/install-mcp?name=chickpea&config=eyJ1cmwifQ', label: 'Add to Cursor' },
+      note: 'Add a remote MCP server in Grok Build\'s settings.',
+    },
+    {
+      id: 'antigravity',
+      title: 'Antigravity',
+      language: 'bash',
+      text: `agy mcp add chickpea ${MCP_ORIGIN}/mcp`,
+      note: 'Antigravity opens the browser sign-in and asks you to paste a code back.',
     },
     {
       id: 'vscode',
@@ -15875,8 +15881,6 @@ test('every onboarding step shows Chickpea in its own scene beside the step, wit
   const captionOf = (html: string) => html.match(/<p class="onboarding-caption">([^<]*)<\/p>/)?.[1];
   const visits: Array<[string, Partial<Parameters<typeof runAdminPageHarness>[0]>, OnboardingFixture, string, string, string]> = [
     ['hosted own key, choosing a provider', HOSTED_ADMIN, { ...onboardingAt('choose_model', '/github/connect'), stage: 'choose_provider', providerId: null, modelId: null }, '', 'own-model', 'Power me up!'],
-    ['hosted, GitHub offered', HOSTED_ADMIN, onboardingAt('connect_github', '/github/connect'), '', 'github', 'Ready to read some code.'],
-    ['hosted, back from GitHub', HOSTED_ADMIN, onboardingAt('connect_github', '/github/connect'), '?github=connected', 'github-connected', 'Code connected!'],
     ['hosted, Try', HOSTED_ADMIN, onboardingAt('try', '/github/connect'), '', 'try', 'Come say hi in Slack!'],
     ['hosted, ready', HOSTED_ADMIN, onboardingAt('complete', '/github/connect'), '', 'ready', 'We did it!'],
     ['standalone, choosing a model', {}, onboardingAt('choose_model'), '', 'own-model', 'Power me up!'],
@@ -21294,7 +21298,7 @@ test('Coding agents settings gives every member the MCP setup copy for their cli
   );
   assert.match(harness.app.innerHTML, /claude mcp add --transport http chickpea https:\/\/chickpea\.example\/mcp/);
   assert.match(harness.app.innerHTML, /Run <code>\/mcp<\/code> inside Claude Code, choose <code>chickpea<\/code>/);
-  for (const title of ['Codex', 'Cursor', 'VS Code', 'Claude app (web, Desktop, Cowork)']) {
+  for (const title of ['Codex', 'Grok Build', 'Antigravity', 'VS Code', 'Claude app (web, Desktop, Cowork)']) {
     assert.ok(harness.app.innerHTML.includes(`>${title}</button>`));
   }
   assert.equal(harness.locationPath(), '/admin/settings/agents-clients');
@@ -21309,17 +21313,16 @@ test('MCP is a Settings rail entry and each client keeps its own install link', 
   assert.match(rail, /data-section="providers"/);
   assert.match(
     rail,
-    /data-action="settings-section" data-section="agents-clients"[^>]*>(<span class="chan-name">MCP<\/span><span class="chan-meta">Claude Code, Codex, Cursor<\/span>)/,
+    /data-action="settings-section" data-section="agents-clients"[^>]*>(<span class="chan-name">MCP<\/span><span class="chan-meta">Claude Code, Codex, Antigravity<\/span>)/,
   );
-  assert.doesNotMatch(harness.app.innerHTML, /Add to Cursor/);
+  assert.match(harness.app.innerHTML, /Connect Claude Code, Codex, Grok Build, Antigravity, or any MCP client/);
+  assert.doesNotMatch(harness.app.innerHTML, /Cursor/);
 
   const click = harness.listeners.click!;
-  click({ target: actionTarget({ 'data-action': 'mcp-client-pick', 'data-client': 'cursor' }) });
+  click({ target: actionTarget({ 'data-action': 'mcp-client-pick', 'data-client': 'antigravity' }) });
   await flushAsync();
-  assert.match(
-    harness.app.innerHTML,
-    /<a class="btn btn-primary" href="https:\/\/cursor\.com\/en\/install-mcp\?name=chickpea&amp;config=eyJ1cmwifQ" target="_blank" rel="noopener noreferrer">Add to Cursor<\/a>/,
-  );
+  assert.match(harness.app.innerHTML, /agy mcp add chickpea https:\/\/chickpea\.example\/mcp/);
+  assert.doesNotMatch(harness.app.innerHTML, /mcp-client-deeplink/, 'a client without a deep link shows none');
   assert.doesNotMatch(harness.app.innerHTML, /claude mcp add --transport http/);
 
   click({ target: actionTarget({ 'data-action': 'mcp-client-pick', 'data-client': 'vscode' }) });
@@ -22894,117 +22897,6 @@ test('hosted pages carry no deployment environment label; standalone keeps it on
   assert.match(standalone.app.innerHTML, /<span class="onboarding-environment">local · node<\/span><\/div><ol class="onboarding-orientation/);
 });
 
-test('hosted onboarding offers Connect GitHub (optional) after the model; Skip for now goes to Try and changes nothing else', async () => {
-  const harness = runAdminPageHarness({
-    ...HOSTED_ADMIN, initialPath: '/admin/onboarding', ...hostedOnboardingProviders,
-    onboarding: onboardingAt('choose_model', '/github/connect'),
-  });
-  await flushAsync();
-  assert.deepEqual(onboardingLabels(harness.app.innerHTML), ['Add to Slack', 'Choose provider', 'Choose model', 'Connect GitHub', 'Try Chickpea']);
-  assert.match(harness.app.innerHTML, /<p class="onboarding-eyebrow">Step 3 of 5<\/p>/);
-  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'onboarding-model-continue' }) });
-  await flushAsync();
-
-  const step = harness.app.innerHTML;
-  assert.match(step, /<li class="active" aria-current="step"><span class="onboarding-step-label">Connect GitHub<\/span><span class="onboarding-step-note">Optional<\/span><\/li>/);
-  assert.match(step, /<p class="onboarding-eyebrow">Step 4 of 5 &middot; Optional<\/p><h1 class="onboarding-title">Let Agents work on your code<\/h1>/);
-  assert.ok(step.includes(`<p class="onboarding-lede">${STRING_1} You can skip this and connect GitHub later in Settings.</p>`), 'strings 1 and 22');
-  assert.match(step, /<form class="github-connect-form" method="post" action="\/github\/connect"><input type="hidden" name="next" value="\/admin\/onboarding"><button type="submit" class="btn btn-github"><svg class="github-connect-mark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 \.297c[^"]*"\/><\/svg>Connect GitHub<\/button><\/form>/,
-    'the GitHub mark leads GitHub\'s own dark button');
-  assert.match(adminUiStylesheet(), /\.github-connect-mark \{/);
-  assert.match(adminUiStylesheet(), /\.btn-github \{ background: #24292f;/);
-  assert.match(step, /data-action="onboarding-github-skip">Skip for now<\/button>/);
-  assert.doesNotMatch(step, /Say hi to Chickpea in Slack/);
-
-  const before = harness.fetchCalls.length;
-  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'onboarding-github-skip' }) });
-  await flushAsync();
-  assert.equal(harness.onboardingGithubPosts.length, 1);
-  assert.equal(harness.onboardingGithubPosts[0]?.expectedRevision, harness.onboardingTryPosts.length ? JSON.stringify({ ...harness.onboardingTryPosts[0], tryStartedAt: 1_800_000_000_000 }) : undefined);
-  const skipCalls = harness.fetchCalls.slice(before).filter(({ method }) => method !== 'GET');
-  assert.deepEqual(skipCalls, [{ path: '/admin/api/onboarding/github', method: 'POST' }], 'nothing else is written');
-  assert.match(harness.app.innerHTML, /<p class="onboarding-eyebrow">Step 5 of 5<\/p><h1 class="onboarding-title">Say hi to Chickpea in Slack<\/h1>/);
-  assert.doesNotMatch(harness.app.innerHTML, /GitHub connected\./, 'a skip is not a connect');
-});
-
-test('a connect started in hosted onboarding returns to the GitHub step, connected, and waits for Next', async () => {
-  const harness = runAdminPageHarness({
-    ...HOSTED_ADMIN, initialPath: '/admin/onboarding', initialSearch: '?github=connected', ...hostedOnboardingProviders,
-    onboarding: onboardingAt('connect_github', '/github/connect'),
-    githubStatus: hostedGithubStatus({ installations: [hostedGithubStatus().installations![0]!] }),
-  });
-  await flushAsync();
-  await flushAsync();
-  harness.focusWindow();
-  await flushAsync();
-  assert.equal(harness.onboardingGithubPosts.length, 0, 'nothing moves on until Next');
-  const step = harness.app.innerHTML;
-  assert.ok(step.includes('<section class="onboarding-panel"><span class="onboarding-success-badge">Connected to acme · 3 repositories</span>' +
-    '<p class="onboarding-eyebrow">Step 4 of 5</p><h1 class="onboarding-title">GitHub is connected</h1>' +
-    '<p class="onboarding-lede">Agents can now work in the repositories you chose. You can change them anytime in Settings.</p>' +
-    '<div class="onboarding-actions"><button type="button" class="btn btn-primary" data-action="onboarding-github-next">Next: try Chickpea</button></div>'));
-  assert.doesNotMatch(step, /github-connect-form|Skip for now|GitHub connected\./);
-  assert.match(step, /<li class="complete"><span class="onboarding-step-label">Connect GitHub<\/span><span class="onboarding-step-note">Done<\/span><\/li><li class=""><span class="onboarding-step-label">Try Chickpea<\/span>/,
-    'the GitHub step shows done while it waits');
-  assert.equal(harness.settingsGetCalls.filter((path) => path === '/admin/api/github/status').length, 1, 'the accounts are read once');
-  assert.ok(harness.historyReplaces.every((path) => !path.includes('github=')));
-
-  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'onboarding-github-next' }) });
-  await flushAsync();
-  assert.equal(harness.onboardingGithubPosts.length, 1);
-  assert.match(harness.app.innerHTML, /<p class="onboarding-eyebrow">Step 5 of 5<\/p>/);
-  assert.doesNotMatch(harness.app.innerHTML, /GitHub connected\./, 'the notice belongs to the GitHub step');
-});
-
-test('the GitHub step shows a connection the host already holds, so a reload after connecting still waits for Next', async () => {
-  const [acme, , suspended] = hostedGithubStatus().installations!;
-  const reloaded = runAdminPageHarness({
-    ...HOSTED_ADMIN, initialPath: '/admin/onboarding', ...hostedOnboardingProviders,
-    onboarding: onboardingAt('connect_github', '/github/connect'),
-    githubStatus: hostedGithubStatus({ installations: [acme!] }),
-  });
-  await flushAsync();
-  assert.match(reloaded.app.innerHTML, /<span class="onboarding-success-badge">Connected to acme · 3 repositories<\/span>[\s\S]*<h1 class="onboarding-title">GitHub is connected<\/h1>/);
-  assert.doesNotMatch(reloaded.app.innerHTML, /github-connect-form|Skip for now/);
-  assert.equal(reloaded.onboardingGithubPosts.length, 0, 'nothing moves on until Next');
-
-  const suspendedOnly = runAdminPageHarness({
-    ...HOSTED_ADMIN, initialPath: '/admin/onboarding', ...hostedOnboardingProviders,
-    onboarding: onboardingAt('connect_github', '/github/connect'),
-    githubStatus: hostedGithubStatus({ installations: [suspended!] }),
-  });
-  await flushAsync();
-  assert.match(suspendedOnly.app.innerHTML, /Let Agents work on your code[\s\S]*github-connect-form/, 'a suspended account is not a connection');
-
-  const atTry = runAdminPageHarness({
-    ...HOSTED_ADMIN, initialPath: '/admin/onboarding', ...hostedOnboardingProviders,
-    onboarding: onboardingAt('try', '/github/connect'),
-    githubStatus: hostedGithubStatus({ installations: [acme!] }),
-  });
-  await flushAsync();
-  assert.equal(atTry.settingsGetCalls.filter((path) => path === '/admin/api/github/status').length, 0, 'only the GitHub step reads GitHub');
-});
-
-test('the connected GitHub step names the accounts it can read, and says GitHub connected otherwise', async () => {
-  const [acme, octo, suspended] = hostedGithubStatus().installations!;
-  const cases: Array<[string, Parameters<typeof runAdminPageHarness>[0] & object, string]> = [
-    ['two active accounts', { githubStatus: hostedGithubStatus() }, 'Connected to acme and octo · 4 repositories'],
-    ['one repository', { githubStatus: hostedGithubStatus({ installations: [octo!, suspended!] }) }, 'Connected to octo · 1 repository'],
-    ['an unknown count', { githubStatus: hostedGithubStatus({ installations: [{ ...acme!, repoCount: null }] }) }, 'Connected to acme'],
-    ['no active account', { githubStatus: hostedGithubStatus({ installations: [suspended!] }) }, 'GitHub connected'],
-    ['a failed read', { settingsLoadFetch: (path) => path === '/admin/api/github/status' ? Promise.resolve(jsonResponse({ error: 'internal_error' }, 500)) : undefined }, 'GitHub connected'],
-    ['a read still loading', { settingsLoadFetch: (path) => path === '/admin/api/github/status' ? new Promise<FakeResponse>(() => {}) : undefined }, 'GitHub connected'],
-  ];
-  for (const [label, fixture, pill] of cases) {
-    const harness = runAdminPageHarness({
-      ...HOSTED_ADMIN, initialPath: '/admin/onboarding', initialSearch: '?github=connected', ...hostedOnboardingProviders,
-      onboarding: onboardingAt('connect_github', '/github/connect'), ...fixture,
-    });
-    await flushAsync();
-    assert.ok(harness.app.innerHTML.includes(`<span class="onboarding-success-badge">${pill}</span>`), label);
-  }
-});
-
 test('the GitHub connected notice never follows onboarding past its step', async () => {
   for (const stage of ['try', 'complete'] as const) {
     const harness = runAdminPageHarness({
@@ -23134,22 +23026,6 @@ test('hosted Add repositories opens the one active account directly, never a sus
   assert.match(harness.app.innerHTML, /aria-label="Manage repositories for acme"/);
   assert.doesNotMatch(harness.app.innerHTML, /repo-account-choices/);
   assert.deepEqual(harness.githubRepoCalls, [`/admin/api/github/installations/${HOSTED_GITHUB_ORG}/repos?q=&page=1`]);
-});
-
-test('a Next that fails shows its error on the connected GitHub step and keeps Next', async () => {
-  const harness = runAdminPageHarness({
-    ...HOSTED_ADMIN, initialPath: '/admin/onboarding', initialSearch: '?github=connected', ...hostedOnboardingProviders,
-    onboarding: onboardingAt('connect_github', '/github/connect'),
-    settingsLoadFetch: (path, method) => path === '/admin/api/onboarding/github' && method === 'POST'
-      ? Promise.resolve(jsonResponse({ error: 'internal_error' }, 500))
-      : undefined,
-  });
-  await flushAsync();
-  harness.listeners.click?.({ target: actionTarget({ 'data-action': 'onboarding-github-next' }) });
-  await flushAsync();
-  const posts = harness.fetchCalls.filter(({ path, method }) => path === '/admin/api/onboarding/github' && method === 'POST');
-  assert.equal(posts.length, 1);
-  assert.match(harness.app.innerHTML, /GitHub is connected[\s\S]*<p class="field-error" role="alert">Could not load setup\.<\/p><div class="onboarding-actions"><button type="button" class="btn btn-primary" data-action="onboarding-github-next">Next: try Chickpea<\/button>/);
 });
 
 // ---- The first visit: the welcome on Agents ---------------------------------
