@@ -493,13 +493,14 @@ test('a connection that needs the person asks here, in a form that posts its con
   assert.ok(stage.includes('<div class="onboarding-check-row is-ask" role="listitem"><span class="check-active" aria-hidden="true"></span><div class="onboarding-check-copy"><strong>Connect Notion</strong><span>Sign in here so Order Desk can use Notion</span></div>' +
     `<form class="onboarding-connect-form" method="post" action="/admin/onboarding/connect" target="_blank"><input type="hidden" name="connection" value="${CONNECTION_REF}"><button type="submit" class="btn btn-primary btn-sm">Connect Notion</button></form></div>`));
   assert.match(stage, /<strong>Gmail connected<\/strong><\/div><span class="where where-done">Done<\/span>/);
-  assert.match(visibleText(stage), /Try it in Slack Say hi to your new teammate In Slack/, 'Slack waits for the sign-in');
-  assert.equal(page.document.title, 'Connect Notion · Chickpea');
+  assert.match(visibleText(stage), /Try it in Slack Open @order-desk in Slack In Slack/, 'the hello is in Slack while the sign-in waits');
+  assert.ok(stage.indexOf('<strong>Connect Notion</strong>') < stage.indexOf('<strong>Try it in Slack</strong>'), 'Slack stays the last row');
+  assert.equal(page.document.title, 'Connect Notion · Chickpea', 'the tab still names the sign-in');
 
   const again = runHarness({ onboarding: view('agent_setup', { companion: { ...signin, connections: [{ ref: CONNECTION_REF, service: 'Notion', state: 'needs_attention' }], practice: { state: 'unavailable' } } }) });
   await flushAsync();
   assert.match(panel(again.app.innerHTML), /<strong>Reconnect Notion<\/strong><span>Sign in again so Order Desk can use Notion<\/span>[\s\S]*>Reconnect Notion<\/button><\/form>/);
-  assert.doesNotMatch(again.app.innerHTML, /Open @order-desk in Slack/, 'with nothing else left, Slack still waits for the sign-in');
+  assert.match(again.app.innerHTML, /Open @order-desk in Slack/, 'a sign-in to repeat does not hide the hello');
 });
 
 test('practice rows: running, done with or without a count, left out where practice runs are unavailable, and never a pass count', async () => {
@@ -540,6 +541,24 @@ test('with every step done, Try it in Slack opens the hello\'s thread; a teammat
   const unsafe = runHarness({ onboarding: view('agent_setup', { companion: companion({ teammate: { ...TEAMMATE, slackUrl: 'javascript:alert(1)', avatarUrl: '//evil.example/a.png' }, practice: { state: 'unavailable' } }) }) });
   await flushAsync();
   assert.doesNotMatch(unsafe.app.innerHTML, /javascript:|evil\.example/);
+});
+
+test('Try it in Slack opens the hello as soon as the teammate has a link, while practice waits, runs, or was refused', async () => {
+  for (const practice of [{ state: 'waiting' }, { state: 'running', answered: 1 }] as Companion['practice'][]) {
+    const page = runHarness({ onboarding: view('agent_setup', { companion: companion({ drafted: true, teammate: TEAMMATE, practice }) }) });
+    await flushAsync();
+    const stage = panel(page.app.innerHTML);
+    assert.ok(stage.includes('<div class="onboarding-check-row is-active" role="listitem"><span class="check-active" aria-hidden="true"></span><div class="onboarding-check-copy"><strong>Try it in Slack</strong>' +
+      '<a class="btn btn-soft btn-sm" href="' + HELLO_THREAD_HREF + '" target="_blank" rel="noopener noreferrer"><span class="onboarding-slack-logo slack-logo-image" aria-hidden="true"></span>Open @order-desk in Slack</a></div><span class="where where-slack">In Slack</span></div>'), practice.state);
+    const text = visibleText(stage);
+    assert.match(text, practice.state === 'running' ? /Test drive answers Running practice questions In Claude Code/ : /Test drive answers Practice questions first In Claude Code/, 'the practice row keeps its own state');
+    assert.ok(text.indexOf('Test drive answers') < text.indexOf('Try it in Slack'), 'practice, then Slack');
+    assert.equal(page.document.title, 'Chickpea · /admin', 'only a sign-in or Ready names the tab');
+  }
+
+  const linkless = runHarness({ onboarding: view('agent_setup', { companion: companion({ teammate: { ...TEAMMATE, slackUrl: null }, practice: { state: 'waiting' } }) }) });
+  await flushAsync();
+  assert.match(visibleText(panel(linkless.app.innerHTML)), /Try it in Slack Say hi to your new teammate In Slack/, 'no link yet, nothing to open');
 });
 
 test('when the hello\'s place is unknown, the Slack link opens the Chickpea app and both screens say to reply under the hello', async () => {
