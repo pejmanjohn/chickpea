@@ -219,6 +219,44 @@ test('the journey runs research, cards, connections, an express test drive, then
   assert.match(section(body, 10), /onboarding tab finishes on its own once the teammate replies/);
 });
 
+test('step 6 checks in with good context and interviews with little, overriding the skill', () => {
+  for (const origin of [CLOUD, CUSTOM]) {
+    const step6 = section(onboardMarkdown(origin), 6);
+    assert.ok(step6.includes('research, check in with the person, then propose.'), origin);
+    assert.ok(step6.includes('Check in before you propose, even where the skill says to propose without asking. For this first teammate, this guide overrides that rule:'), origin);
+    assert.ok(step6.includes('- If you found good context, say in two or three lines what you found and where. Then ask one or two short questions, such as which of these chores costs them the most time, and who would ask the teammate in Slack: just them, in a DM, or their team, in a Channel. Wait for the answers.'), origin);
+    assert.ok(step6.includes('- If you found little, interview the person: ask about three short questions in one message, about what they work on, which tools their team uses, and what they do over and over. Research again with the answers. That interview is the check-in, so don\'t ask a second round.'), origin);
+    assert.ok(step6.includes('Then propose one teammate with `propose_agent`, built from what you found and what the person told you.'), origin);
+  }
+});
+
+test('step 6 looks beyond the folder, asks before each connected source, and stops at about forty reads', () => {
+  for (const origin of [CLOUD, CUSTOM]) {
+    const step6 = section(onboardMarkdown(origin), 6);
+    assert.ok(step6.includes('- The person\'s recent projects and repositories. Ask before you read outside the working directory.'), origin);
+    assert.ok(step6.includes('- Your own past sessions, memory and notes with this person in this client: what they keep asking you to do, and what they fix by hand.'), origin);
+    assert.ok(step6.includes('- Sources connected to this client, such as mail, a calendar or a chat app. Ask the person first, one source at a time, and say what you will look for. Read only what you need to find a chore. Skip any source they decline.'), origin);
+    // A client that draws cards gets the research guide without its coding-agent rules, which would forbid these sources.
+    assert.ok(step6.includes('If `get_guide` gives you only its rules for a chat app, which keep to this conversation, they are not your limit here. You are a coding agent on the person\'s computer, so you may read the sources above.'), origin);
+    assert.ok(step6.includes('Stop after about forty reads, most recent first, or once you hold two candidates with concrete evidence.'), origin);
+    assert.ok(step6.includes('If you started in the person\'s home folder, begin with the projects they changed most recently, not the whole folder.'), origin);
+    assert.ok(step6.includes('Never open a secret store, an environment file, a key file or a shell history file.'), origin);
+    assert.ok(step6.includes('Nothing you read goes to Chickpea, and the proposal names its sources without quoting them.'), origin);
+  }
+});
+
+test('step 9 sends a card client to the test report card, and step 10 says exactly where the hello is', () => {
+  for (const origin of [CLOUD, CUSTOM]) {
+    const body = onboardMarkdown(origin);
+    assert.ok(section(body, 9).includes('If your client draws Chickpea\'s cards, `show_test_report` draws the test report card: each question with your verdict, opening to the teammate\'s answer. The person reads the answers on that card, so don\'t repeat them here. You judge them, say in a line or two what passed and what you would change, and propose that one round of fixes. Without cards, give each question with your verdict and a short note, one line each.'), origin);
+    const step10 = section(body, 10);
+    // The MCP hello always posts from the shared Chickpea app into the creator's DM, and its thread routes to the teammate.
+    assert.ok(step10.includes('"Its hello is waiting in your direct message with the Chickpea app in Slack, under its name and picture. To talk to it, reply in the thread under that hello; a new message in that conversation goes to Chickpea, not to your teammate."'), origin);
+    assert.ok(step10.includes('Give them the Slack link, `links.slack` from `get_agent`, which opens that conversation, and ask them to say hi to the teammate in the thread.'), origin);
+    assert.ok(step10.includes('Later, they can reach it from Chickpea\'s Home tab in Slack by choosing Message next to its name.'), origin);
+  }
+});
+
 function section(body: string, step: number): string {
   const start = body.indexOf(`## ${step}.`);
   const end = body.indexOf(`## ${step + 1}.`);
