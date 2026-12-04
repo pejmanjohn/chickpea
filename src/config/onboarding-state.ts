@@ -36,6 +36,8 @@ export interface OnboardingJourney {
    * Read only there; standalone journeys never carry it.
    */
   githubStepAt?: number;
+  /** When the Owner chose "Skip for now" on Connect agent; absent while the step is open or after "Connect a coding agent instead". */
+  connectAgentSkippedAt?: number;
   completedAt?: number;
 }
 
@@ -107,6 +109,7 @@ export async function selectOnboardingProvider(
   delete journey.tryStartedAt;
   delete journey.slackAppsStepAt;
   delete journey.githubStepAt;
+  delete journey.connectAgentSkippedAt;
   delete journey.completedAt;
   return writeJourney(settings, input.expectedRevision, journey);
 }
@@ -195,6 +198,28 @@ export async function settleOnboardingGithubStep(
   });
 }
 
+/**
+ * Records the Owner's choice on the optional Connect agent step: "Skip for
+ * now" (`skipped`) or "Connect a coding agent instead" (not `skipped`). A
+ * choice already recorded, or a complete journey, writes nothing.
+ */
+export async function settleOnboardingConnectAgent(
+  settings: SettingsStore,
+  expectedRevision: string,
+  input: { skipped: boolean; at?: number },
+): Promise<OnboardingSnapshot> {
+  const current = parseOnboardingJourney(expectedRevision);
+  if (current.state !== 'active') return { journey: current, revision: expectedRevision };
+  if (!current.tryStartedAt) throw new Error('Onboarding cannot settle Connect agent before choosing a model.');
+  if (input.skipped === (current.connectAgentSkippedAt !== undefined)) {
+    return { journey: current, revision: expectedRevision };
+  }
+  const journey: OnboardingJourney = { ...current };
+  if (input.skipped) journey.connectAgentSkippedAt = validTime(input.at ?? Date.now());
+  else delete journey.connectAgentSkippedAt;
+  return writeJourney(settings, expectedRevision, journey);
+}
+
 export async function completeOnboardingJourney(
   settings: SettingsStore,
   expectedRevision: string,
@@ -257,6 +282,7 @@ export function parseOnboardingJourney(raw: string): OnboardingJourney {
     ...(isTime(value.slackAppsStepAt) ? { slackAppsStepAt: value.slackAppsStepAt }
       : isTime(value.githubStepAt) ? { slackAppsStepAt: value.githubStepAt } : {}),
     ...(isTime(value.githubStepAt) ? { githubStepAt: value.githubStepAt } : {}),
+    ...(isTime(value.connectAgentSkippedAt) ? { connectAgentSkippedAt: value.connectAgentSkippedAt } : {}),
     ...(isTime(value.completedAt) ? { completedAt: value.completedAt } : {}),
   };
   const hasAnyChannel = Boolean(journey.selectedChannelId || journey.selectedChannelName);
@@ -278,6 +304,7 @@ export function parseOnboardingJourney(raw: string): OnboardingJourney {
       (journey.selectedModelId && !journey.tryStartedAt) ||
       (journey.githubStepAt !== undefined && !journey.tryStartedAt) ||
       (journey.slackAppsStepAt !== undefined && !journey.tryStartedAt) ||
+      (journey.connectAgentSkippedAt !== undefined && !journey.tryStartedAt) ||
       (journey.state === 'complete' && (!journey.tryStartedAt || !journey.completedAt))) {
     throw new Error('Stored onboarding journey is invalid.');
   }

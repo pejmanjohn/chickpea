@@ -8,9 +8,11 @@ import {
   parseOnboardingJourney,
   readOnboardingJourney,
   selectOnboardingProvider,
+  settleOnboardingConnectAgent,
   startOnboardingTry,
 } from '../src/config/onboarding-state.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
+import { V0146_JOURNEYS } from './helpers/onboarding-journeys.ts';
 
 test('onboarding journey is resumable and completes monotonically', async () => {
   const settings = new SqliteSettingsStore(':memory:');
@@ -131,4 +133,93 @@ test('onboarding v2 rejects the old application schema instead of dual-reading i
     () => parseOnboardingJourney('{"version":1,"state":"active","startedAt":100}'),
     /invalid/,
   );
+});
+
+test('a journey v0.1.46 stored at any old step position still reads, and keeps its stored text', async () => {
+  for (const [name, stored] of Object.entries(V0146_JOURNEYS)) {
+    const settings = new SqliteSettingsStore(':memory:');
+    await settings.setSetting(ONBOARDING_JOURNEY_KEY, stored);
+    const snapshot = await readOnboardingJourney(settings);
+    assert.equal(snapshot?.revision, stored, name);
+    assert.equal(snapshot?.journey.tryStartedAt, 300, name);
+    assert.equal(snapshot?.journey.connectAgentSkippedAt, undefined, name);
+    assert.equal(await settings.getSetting(ONBOARDING_JOURNEY_KEY), stored, `${name}: reading writes nothing`);
+    settings.close();
+  }
+  assert.equal(parseOnboardingJourney(V0146_JOURNEYS['a lone githubStepAt']).slackAppsStepAt, 320, 'a lone githubStepAt reads as both');
+});
+
+async function journeyAtTry(settings: SqliteSettingsStore) {
+  const begun = await beginOnboardingJourney(settings, 100);
+  const providerSelected = await selectOnboardingProvider(settings, {
+    expectedRevision: begun.revision,
+    workspaceId: 'T123',
+    providerId: 'anthropic',
+  });
+  return startOnboardingTry(settings, {
+    expectedRevision: providerSelected.revision,
+    agentId: 'agent_chickpea',
+    modelId: 'anthropic/claude-sonnet-5',
+    slackUserId: 'U123',
+    tryStartedAt: 300,
+  });
+}
+
+test('Skip for now and Connect a coding agent instead record and clear one time, and round-trip', async () => {
+  const settings = new SqliteSettingsStore(':memory:');
+  const trying = await journeyAtTry(settings);
+
+  const skipped = await settleOnboardingConnectAgent(settings, trying.revision, { skipped: true, at: 400 });
+  assert.equal(skipped.journey.connectAgentSkippedAt, 400);
+  assert.equal((await readOnboardingJourney(settings))?.journey.connectAgentSkippedAt, 400, 'round-trips through storage');
+
+  const again = await settleOnboardingConnectAgent(settings, skipped.revision, { skipped: true, at: 500 });
+  assert.equal(again.revision, skipped.revision, 'a second Skip writes nothing');
+
+  const back = await settleOnboardingConnectAgent(settings, skipped.revision, { skipped: false });
+  assert.equal(back.journey.connectAgentSkippedAt, undefined);
+  assert.equal((await readOnboardingJourney(settings))?.revision, back.revision);
+  assert.equal((await settleOnboardingConnectAgent(settings, back.revision, { skipped: false })).revision, back.revision);
+
+  await assert.rejects(
+    () => settleOnboardingConnectAgent(settings, trying.revision, { skipped: true }),
+    /concurrently/,
+    'a stale revision is refused',
+  );
+
+  const completed = await completeOnboardingJourney(settings, back.revision, 600);
+  assert.equal((await settleOnboardingConnectAgent(settings, completed.revision, { skipped: true })).revision, completed.revision,
+    'a complete journey is left alone');
+  settings.close();
+});
+
+test('Connect agent cannot be skipped before the model, and a new provider choice clears a Skip', async () => {
+  const settings = new SqliteSettingsStore(':memory:');
+  const begun = await beginOnboardingJourney(settings, 100);
+  await assert.rejects(() => settleOnboardingConnectAgent(settings, begun.revision, { skipped: true }), /before choosing a model/);
+  assert.throws(
+    () => parseOnboardingJourney(JSON.stringify({ ...JSON.parse(begun.revision), connectAgentSkippedAt: 400 })),
+    /invalid/,
+    'a Skip without Try is not a journey this code writes',
+  );
+
+  const trying = await startOnboardingTry(settings, {
+    expectedRevision: (await selectOnboardingProvider(settings, {
+      expectedRevision: begun.revision, workspaceId: 'T123', providerId: 'anthropic',
+    })).revision,
+    agentId: 'agent_chickpea',
+    modelId: 'anthropic/claude-sonnet-5',
+    slackUserId: 'U123',
+    tryStartedAt: 300,
+  });
+  const skipped = await settleOnboardingConnectAgent(settings, trying.revision, { skipped: true, at: 400 });
+  const reselected = await selectOnboardingProvider(settings, {
+    expectedRevision: skipped.revision,
+    workspaceId: 'T123',
+    providerId: 'openai',
+  });
+  assert.equal(reselected.journey.connectAgentSkippedAt, undefined);
+  assert.equal(reselected.journey.slackAppsStepAt, undefined);
+  assert.equal(reselected.journey.githubStepAt, undefined);
+  settings.close();
 });
