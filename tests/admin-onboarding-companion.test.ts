@@ -228,6 +228,9 @@ test('Try it in Slack opens the teammate\'s hello thread once the hello went out
   });
   assert.equal((await read()).companion.teammate.slackThread, false, 'another member\'s hello is not the Owner\'s');
 
+  await deliverHello(f, { outboxId: 'hello_other_agent', agentId: 'agent_other', at: NOW + 15, persona: 'agent', deliveryRef: 'slack:D0HELLO:1796371260.000100' });
+  assert.equal((await read()).companion.teammate.slackThread, false, 'another Agent\'s hello is not this teammate\'s');
+
   await deliverHello(f, { outboxId: 'hello_as_agent', agentId: 'agent_orders', at: NOW + 20, persona: 'agent', deliveryRef: 'slack:D0HELLO:1796371295.028349' });
   const companion = (await read()).companion;
   assert.equal(companion.teammate.slackUrl, 'https://slack.com/archives/D0HELLO/p1796371295028349?thread_ts=1796371295.028349&cid=D0HELLO');

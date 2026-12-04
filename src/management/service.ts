@@ -4816,12 +4816,13 @@ export class WorkspaceManagementService {
    * their DM with Chickpea, read from its delivery record. Only a hello
    * posted as the Agent counts: its thread is the one handed to the Agent,
    * so a reply there reaches it, while a new DM message reaches Chickpea.
+   * Onboarding polls it, so it only reads.
    */
   async agentWelcomeThread(
     context: ApplyWorkspaceChangesInput['context'],
     agentId: string,
   ): Promise<{ channelId: string; messageTs: string } | undefined> {
-    const actor = await this.requireLiveActor(context);
+    const actor = await this.requireLiveActor(context, { cleanupRetention: false });
     const welcomes = await this.stores.management.execute({
       kind: 'list_direct_agent_creation_welcomes',
       userId: actor.userId,
