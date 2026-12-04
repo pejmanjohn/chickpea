@@ -194,7 +194,7 @@ export interface PluginBuild {
  * staging repository is private, so its commands work only where git can
  * read it.
  */
-const PLUGIN_BUILDS: ReadonlyMap<string, PluginBuild> = new Map([
+const PLUGIN_BUILDS: ReadonlyMap<string, PluginBuild> = new Map<string, PluginBuild>([
   ['https://app.chickpea.co', Object.freeze({ repo: 'pejmanjohn/chickpea-plugin', marketplace: 'chickpea' })],
   ['https://staging.chickpea.co', Object.freeze({ repo: 'pejmanjohn/chickpea-plugin-staging', marketplace: 'chickpea-staging' })],
 ]);
