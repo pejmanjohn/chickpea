@@ -4721,13 +4721,13 @@
         rows.push(Object.assign({ title: "Test drive answers", sub: "Practice questions first" }, agentWhere));
       }
     }
-    // The hello is in Slack once the teammate exists, so its link shows then,
-    // whatever the other rows say: a refused or failed practice run never
-    // finishes, and a sign-in can wait while the person says hi.
+    // The hello's link does not wait for practice: a refused or failed run
+    // never finishes. It does wait for a sign-in, which the person finishes
+    // here: a reply in Slack ends onboarding, and Ready has no Connect button.
     var ready = !!teammate && waitingConnections === 0 && (practice.state === "unavailable" || practice.state === "done");
     var slackUrl = onboardingSlackUrl(teammate);
     var slackLogo = '<span class="onboarding-slack-logo slack-logo-image" aria-hidden="true"></span>';
-    if (slackUrl) {
+    if (slackUrl && waitingConnections === 0) {
       rows.push({
         title: "Try it in Slack", mark: "active", tone: "is-active", where: "slack", whereLabel: "In Slack",
         sub: esc(onboardingSlackHint(teammate)),
