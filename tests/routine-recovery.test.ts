@@ -966,7 +966,41 @@ for (const [name, widened, admitted] of [
     assert.equal(h.slack.posts.length, 0);
     assert.notEqual((await h.store.getRoutine(h.routine.id))?.state, 'active');
   });
+
+  test(`a reattached observer posts no notice when its Channel became ${name}`, async (t) => {
+    const h = await harness(t, `reattach_widened_${name.split(' ')[0]}`, { access: admitted });
+    assert.equal(await h.execute({ readError: () => new DOMException('The read was interrupted.', 'AbortError') }), 'resumable');
+    h.clock.at += ROUTINE_LIMITS.observationLeaseMs + 1;
+    h.accessScript.push(widened, widened);
+    assert.equal(await h.execute(), 'completed');
+    const run = await h.current();
+    assert.deepEqual([run.status, run.failureClass], ['failed', 'access_denied']);
+    assert.equal(h.slack.calls.posts, 0, 'nothing leaks into the wider Channel on reattach');
+    assert.equal(h.slack.posts.length, 0);
+  });
 }
+
+test('a stalled observer posts no second warning once the pause sweep already posted the recovery notice', async (t) => {
+  const h = await harness(t, 'stalled_after_sweep');
+  const at = h.clock.at;
+  await h.store.transitionRun({
+    occurrenceId: h.run.id, from: ['admitting'], to: 'failed', at, failureClass: 'unknown_external_outcome', publicError: 'Synthetic.',
+  });
+  h.clock.at = at + ROUTINE_LIMITS.deliveryLeaseMs + 1;
+  assert.deepEqual(
+    await drainRoutinePauseNotices({ store: h.store, env: {} }, { resolveAccess: async () => h.access(), now: () => h.clock.at }),
+    { scanned: 1, settled: 1 },
+  );
+  assert.equal(h.slack.notices().length, 1);
+  const { deliverOneNotice } = await import('../src/routines/recovery.ts');
+  const threadRecord = {
+    getWorkspaceInstallation: async () => undefined,
+    putSlackPublicContext: async () => undefined,
+    putAgentThreadRoute: async () => undefined,
+  } as never;
+  await deliverOneNotice({ store: h.store, runId: h.run.id, access: h.access(), threadRecord, now: () => h.clock.at }, 'Synthetic.');
+  assert.equal(h.slack.notices().length, 1, 'no second warning after the sweep already posted');
+});
 
 test('a result whose own bot left mid-post does not respeak once the memory lease stops holding, and its notice speaks as live access', async (t) => {
   const h = await harness(t, 'respeak_lease');
@@ -1014,8 +1048,8 @@ function teamConnection(id: string, policy: Record<string, unknown>): EffectiveC
     scope: 'team',
   } as unknown as EffectiveConnectionAccount;
 }
-const apiConnection = (methods: string[], hosts = ['api.example.com']) => teamConnection('crm_api', {
-  kind: 'api', allowedHosts: hosts, pathPrefixes: ['/v1'], headerName: 'authorization', headerValuePrefix: 'Bearer ',
+const apiConnection = (methods: string[], hosts = ['api.example.com'], pathPrefixes: string[] = ['/v1']) => teamConnection('crm_api', {
+  kind: 'api', allowedHosts: hosts, pathPrefixes, headerName: 'authorization', headerValuePrefix: 'Bearer ',
   allowedMethods: methods, authMode: 'credential',
 });
 const mcpConnection = (tools: string[], extra: Record<string, unknown> = {}) => teamConnection('crm_mcp', {
@@ -1057,6 +1091,15 @@ test("a frozen plan's connections stay permitted only while live grants are at l
   assert.equal(permitted([mcpConnection(['update_deal'], constrained(['sales']))], [mcpConnection(['update_deal'], constrained(['sales', 'renewals']))]), true);
   assert.equal(permitted([mcpConnection(['get_deal'], { authMode: 'oauth', oauthScope: 'deals.read deals.write' })],
     [mcpConnection(['get_deal'], { authMode: 'oauth', oauthScope: 'deals.read' })]), false, 'an OAuth scope removed');
+  assert.equal(permitted([mcpConnection(['get_deal'], { authMode: 'oauth' })],
+    [mcpConnection(['get_deal'], { authMode: 'oauth', oauthScope: 'deals.read' })]), false, 'an OAuth scope narrowed from unset');
+  // API path prefixes: empty means whole host.
+  assert.equal(permitted([apiConnection(['GET'], ['api.example.com'], [])],
+    [apiConnection(['GET'], ['api.example.com'], ['/v1/read'])]), false, 'whole host narrowed to a prefix');
+  assert.equal(permitted([apiConnection(['GET'], ['api.example.com'], ['/v1'])],
+    [apiConnection(['GET'], ['api.example.com'], ['/v1/read'])]), false, 'prefix narrowed');
+  assert.equal(permitted([apiConnection(['GET'], ['api.example.com'], ['/v1/read'])],
+    [apiConnection(['GET'], ['api.example.com'], [])]), true, 'prefix widened to whole host');
   // Managed capabilities and resources.
   assert.equal(permitted([managedConnection(['hubspot.read_deals', 'hubspot.update_deal'])], [managedConnection(['hubspot.read_deals'])]), false);
   assert.equal(permitted([managedConnection(['hubspot.read_deals'])], [managedConnection([])]), false, 'every capability removed');

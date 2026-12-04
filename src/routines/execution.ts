@@ -339,19 +339,12 @@ async function executeObservedOccurrence(
       terminalFailure = true;
     }
     if (terminalFailure && access) {
-      const terminalRun = await input.store.getRun(current.id);
-      if (terminalRun) {
-        const freshAccess = await resolveAccess(terminalRun, routine, input.env).catch(() => undefined);
-        if (freshAccess) {
-          await recovery.deliverOneNotice({
-            store: input.store,
-            runId: current.id,
-            access: freshAccess,
-            threadRecord: dependencies.threadRecord ?? getConfigStore(input.env),
-            now,
-          }, withCreditedBack(terminalRun.publicError ?? failure.publicError, creditedBack));
-        }
-      }
+      await recovery.deliverPrepareFailureNotice({
+        env: input.env, store: input.store, run: current, routine,
+        resolveAccess: (terminal) => resolveAccess(terminal, routine, input.env),
+        threadRecord: dependencies.threadRecord ?? getConfigStore(input.env),
+        publicError: failure.publicError, creditedBack, now,
+      });
     }
     if (terminalFailure) {
       await recovery.reportOperatorIncident(input.store, current.id,
