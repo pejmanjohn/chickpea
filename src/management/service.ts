@@ -4812,6 +4812,30 @@ export class WorkspaceManagementService {
   }
 
   /**
+   * Where the hello of an Agent the viewer created outside Slack landed in
+   * their DM with Chickpea, read from its delivery record. Only a hello
+   * posted as the Agent counts: its thread is the one handed to the Agent,
+   * so a reply there reaches it, while a new DM message reaches Chickpea.
+   */
+  async agentWelcomeThread(
+    context: ApplyWorkspaceChangesInput['context'],
+    agentId: string,
+  ): Promise<{ channelId: string; messageTs: string } | undefined> {
+    const actor = await this.requireLiveActor(context);
+    const welcomes = await this.stores.management.execute({
+      kind: 'list_direct_agent_creation_welcomes',
+      userId: actor.userId,
+      agentId,
+      requesterMembershipId: actor.membershipId,
+    });
+    const welcome = welcomes.kind === 'outbox_batch' ? welcomes.outbox[0] : undefined;
+    if (!welcome || welcome.status !== 'delivered' || !('kind' in welcome.receipt) ||
+        welcome.receipt.kind !== 'agent_created_welcome' || welcome.receipt.deliveryPersona !== 'agent') return undefined;
+    const delivery = /^slack:(D[A-Z0-9]+):(\d{1,12}\.\d{1,9})$/.exec(welcome.deliveryRef ?? '');
+    return delivery ? { channelId: delivery[1]!, messageTs: delivery[2]! } : undefined;
+  }
+
+  /**
    * Whether an Agent edit would wait for the person's confirmation on this
    * door, decided by the same policy the change would meet. Applies nothing.
    */
