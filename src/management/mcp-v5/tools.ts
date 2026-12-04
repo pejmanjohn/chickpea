@@ -19,6 +19,7 @@ import {
 } from './conventions.ts';
 import { checkAgent, testConnection } from './check.ts';
 import { explainAgent } from './explain.ts';
+import { noteOnboardingMilestone } from './onboarding-milestones.ts';
 import { proposeAgent, proposeAgentChange } from './proposals.ts';
 import * as removals from './removals.ts';
 import * as connections from './connections.ts';
@@ -955,6 +956,7 @@ export function registerFiveZeroTool(
       const parsed = definition.output.safeParse(await definition.run(deps, args, { cardHost: cardHost(), surface }));
       if (!parsed.success) throw new OutputRejected(parsed.error.issues.map((issue) => issue.path.join('.')));
       emitManagementMetric('tool.call', { surface: 'mcp', tool: name, outcome: 'success', durationMs: Date.now() - startedAt });
+      await noteOnboardingMilestone(deps, name, parsed.data);
       // Whatever the tool, a card host's model never gets a confirm token.
       const confirms = (parsed.data as { status?: unknown }).status === 'needs_confirmation';
       if (definition.cardOnly) {
