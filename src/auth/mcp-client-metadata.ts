@@ -217,11 +217,12 @@ function assertNativeAppOnLoopback(ctx: ResolveContext, client: Client | null): 
 }
 
 /**
- * Where Better Auth asks for a client while handling a request for a code:
- * authorize, and consent and continue, which resume a signed authorization
- * request. Each puts that request's parameters in `ctx.query` first.
+ * Where Better Auth asks for a client while handling a request for a code.
+ * Consent and continue resume a signed authorization request by running the
+ * authorize endpoint again, so they ask under this path too, with that
+ * request's parameters in `ctx.query`.
  */
-const AUTHORIZATION_PATHS: ReadonlySet<string> = new Set(['/oauth2/authorize', '/oauth2/consent', '/oauth2/continue']);
+const AUTHORIZATION_PATH = '/oauth2/authorize';
 
 /**
  * The code goes only where the consent page says: this computer, or the
@@ -237,13 +238,10 @@ function assertRedirectOnNamedHost(ctx: ResolveContext, client: Client | null): 
   if (!client) return;
   const clientHost = new URL(client.clientId).hostname;
   if ((client.redirectUris ?? []).every((uri) => redirectsToNamedHost(uri, clientHost))) return;
-  const sent = [ctx.query, ctx.body].flatMap((parameters: unknown) => {
-    const value = typeof parameters === 'object' && parameters !== null
-      ? (parameters as Record<string, unknown>).redirect_uri
-      : undefined;
-    return value === undefined ? [] : [value];
-  });
-  const missing = sent.length === 0 && AUTHORIZATION_PATHS.has(ctx.path);
+  const sent = [ctx.query, ctx.body]
+    .map((parameters: Record<string, unknown> | undefined) => parameters?.redirect_uri)
+    .filter((value) => value !== undefined);
+  const missing = sent.length === 0 && ctx.path === AUTHORIZATION_PATH;
   if (!missing && sent.every((value) => typeof value === 'string' && redirectsToNamedHost(value, clientHost))) return;
   throw new APIError('BAD_REQUEST', {
     error: 'invalid_request',
