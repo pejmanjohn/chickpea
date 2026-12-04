@@ -774,14 +774,14 @@ button, input, textarea, select { font: inherit; }
 .onboarding-success-badge::before { background: var(--ok-solid); border-radius: 50%; color: white; content: "\2713"; display: grid; font-size: .75rem; height: 22px; place-items: center; width: 22px; }
 /* Connect your coding agent: one prompt for every agent, the agents it works
    with, and each client's own commands folded under one disclosure. */
-.onboarding-panel .onboarding-agent-prompt { margin-top: 24px; }
+.onboarding-panel .command-box.onboarding-agent-prompt { margin-top: 24px; }
 .onboarding-works-with { align-items: center; color: var(--text-2); display: flex; flex-wrap: wrap; font-size: .8125rem; font-weight: 600; gap: 6px 14px; margin-top: 12px; }
 .onboarding-works-with-agent { align-items: center; display: inline-flex; gap: 6px; white-space: nowrap; }
 .onboarding-works-with-agent svg { flex: none; height: 16px; width: 16px; }
 .alt.onboarding-agent-commands { margin-top: 16px; }
 .onboarding-agent-client { margin-top: 14px; }
 .onboarding-agent-client-name { color: var(--text); font-size: .8125rem; font-weight: 700; margin: 0; }
-.onboarding-agent-client .command-box { margin-top: 6px; }
+.alt .onboarding-agent-client .command-box { margin-top: 6px; }
 .onboarding-panel .command-box { align-items: center; background: var(--well); border: 1px solid var(--line); border-radius: 12px; display: flex; gap: 12px; justify-content: space-between; margin-top: 12px; padding: 13px 13px 13px 16px; }
 .onboarding-panel .command-box code { color: var(--text-2); font-family: var(--mono); font-size: .8125rem; line-height: 1.65; min-width: 0; overflow-wrap: anywhere; }
 .onboarding-panel .command-box .btn { flex-shrink: 0; min-width: 76px; white-space: nowrap; }
