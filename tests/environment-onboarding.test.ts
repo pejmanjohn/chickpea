@@ -54,6 +54,7 @@ test('the onboarding restart answers only the lane seed token on a QA target', a
 
 test('a restart starts an active journey after the model step and clears setup milestones', async () => {
   const settings = await completedLane();
+  const earlier = (await readOnboardingJourney(settings))!.journey;
   const response = await call(settings);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
@@ -70,6 +71,9 @@ test('a restart starts an active journey after the model step and clears setup m
     selectedModelId: 'openai/gpt-6.1-terra',
     trySlackUserId: 'U123',
     tryStartedAt: NOW,
+    // Step fields an earlier journey settled are settled again at the restart.
+    ...(earlier.slackAppsStepAt !== undefined ? { slackAppsStepAt: NOW } : {}),
+    ...(earlier.githubStepAt !== undefined ? { githubStepAt: NOW } : {}),
   });
   assert.equal(await settings.getSetting('onboarding.setup.v1'), undefined);
 });
