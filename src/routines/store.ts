@@ -2239,12 +2239,15 @@ export class RoutineStoreLogic {
     });
   }
 
-  /** The first saved settlement stands; an overlapping observer gets it back and continues with it. */
+  /** The first saved settlement stands; an older build's differing one still conflicts. */
   recordAgentSettlement(input: RecordRoutineAgentSettlementInput): RoutineRun {
     validateAgentSettlement(input.settlement);
     return this.db.transaction(() => {
       const run = required(this.getRun(input.occurrenceId), 'Routine occurrence was not found.');
-      if (run.flueAgentSettlement) return run;
+      if (run.flueAgentSettlement) {
+        if (sameJson(run.flueAgentSettlement, input.settlement) || input.settlement.sideEffects !== undefined) return run;
+        throw routineError('routine_run_settlement_conflict', 'Routine agent settlement conflicts.');
+      }
       if (run.status !== 'running' || !run.flueAgentEnvelope) {
         throw routineError('routine_run_transition_invalid', 'Routine agent settlement was superseded.');
       }
@@ -3770,8 +3773,9 @@ export class RoutineStoreLogic {
     }
     // Only an external write that may or may not have happened makes the
     // next run unsafe. An unconfirmed post alone leaves the schedule on.
+    const effects = run.sideEffects ?? run.flueAgentSettlement?.sideEffects;
     if (failureClass === 'unknown_external_outcome' ||
-        (failureClass === 'delivery_unknown' && (run.sideEffects?.uncertainWrites ?? 0) > 0)) {
+        (failureClass === 'delivery_unknown' && (effects?.uncertainWrites ?? 0) > 0)) {
       this.pauseRoutineForUnknownOutcome(run, failureClass, at);
       return;
     }

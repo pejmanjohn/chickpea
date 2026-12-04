@@ -65,22 +65,34 @@ export function routineNoticeCopy(
     };
   }
   if (failure === 'delivery_unknown' && reported) {
+    // After a retry, posting once more could repeat a post Slack took without saying so.
+    const unconfirmed = (run.deliveryAttempts ?? 0) > 1
+      ? 'Slack did not confirm that it was posted. I stopped retrying so you do not get a duplicate.'
+      : 'Slack did not confirm that it was posted, so I did not post it again.';
     return {
       kind: 'uncertain_delivery',
       text: lines(`⚠️ **${name}**`,
-        `I finished the report scheduled for ${at}, but Slack did not confirm that it was posted, so I did not post it again. ` +
+        `I finished the report scheduled for ${at}, but ${unconfirmed} ` +
         `If you don't see it ${here}, ask me to run it again. ${next}${credit}`),
+    };
+  }
+  // The task ran out of time while it worked; a run that never started is Chickpea's miss, below.
+  if (failure === 'deadline_exceeded' && run.flueAgentSettlement && !reported) {
+    return {
+      kind: 'missed',
+      text: lines(`⚠️ **${name}**`,
+        `The run scheduled for ${at} timed out before it finished. If this keeps happening, try shortening the task or narrowing what it covers. ${next}${credit}`),
     };
   }
   if (failure && MISSED.has(failure)) {
     return {
       kind: 'missed',
-      text: lines(`⚠️ **${name}**`, `The run scheduled for ${at} could not be delivered. Nothing is needed from you. ${next}${credit}`),
+      text: lines(`⚠️ **${name}**`, reported
+        ? `I finished the report scheduled for ${at}, but couldn't deliver it in time. Nothing is needed from you. ${next}${credit}`
+        : `The run scheduled for ${at} could not be delivered. Nothing is needed from you. ${next}${credit}`),
     };
   }
-  const paused = routine.state === 'paused'
-    ? `After three failed runs in a row, I paused the schedule. Ask me ${here} to resume it once the cause is fixed.`
-    : next;
+  const paused = routine.state === 'paused' ? pausedCopy(routine.pausedReason, here) : next;
   return {
     kind: 'task_failed',
     text: lines(`⚠️ **${name}**`, `The run scheduled for ${at} didn't finish: ${escapeSlackControlCharacters(publicError)} ${paused}`),
@@ -113,6 +125,27 @@ function blockerCopy(failure: RoutineFailureClass, direct: boolean, publicError:
       return 'The original thread can no longer receive replies. Ask me here to list your private schedules.';
     default:
       return undefined;
+  }
+}
+
+/** Why the schedule is paused, as its pause recorded it. */
+function pausedCopy(reason: string | null | undefined, here: string): string {
+  switch (reason) {
+    case 'consecutive_failures':
+      return `After three failed runs in a row, I paused the schedule. Ask me ${here} to resume it once the cause is fixed.`;
+    case 'unknown_external_outcome':
+    case 'delivery_unknown':
+      return `I paused the schedule because a change it made could not be confirmed. Check whether it went through, then ask me ${here} to resume it.`;
+    case 'credential_unavailable':
+    case 'creator_ineligible':
+    case 'channel_ineligible':
+    case 'assignment_missing':
+    case 'access_denied':
+    case 'channel_destination_unavailable':
+    case 'direct_thread_unavailable':
+      return `I paused the schedule until its access is restored. Reconnect or restore it, then ask me ${here} to resume it.`;
+    default:
+      return 'This schedule is paused.';
   }
 }
 

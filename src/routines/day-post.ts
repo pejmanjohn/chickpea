@@ -73,6 +73,14 @@ export interface RoutinePostPlace {
 
 type ReportDay = ReturnType<typeof routineReportDay>;
 
+/** Another attempt of this run holds, or has finished, its delivery: this one posts nothing. */
+export class RoutineDeliverySupersededError extends Error {
+  constructor() {
+    super('Another attempt of this run holds its delivery.');
+    this.name = 'RoutineDeliverySupersededError';
+  }
+}
+
 /**
  * Prepares a run's prompt for its report date. The line saying the result
  * replies under today's post is said once: a resumed run keeps what its
@@ -138,6 +146,11 @@ export async function claimRoutinePost(
   });
   if (claimed === 'busy') throw new RoutineDeliveryBusyError();
   if (claimed !== 'claimed') {
+    // An overlapping attempt holds or finished the delivery: a race, not a post whose outcome went unknown.
+    const current = await input.store.getRun(input.run.id).catch(() => undefined);
+    if (current?.deliveryStatus === 'leased' || current?.deliveryStatus === 'delivered') {
+      throw new RoutineDeliverySupersededError();
+    }
     throw new RoutineRuntimeError(
       'delivery_unknown',
       'The routine result already has a delivery attempt that requires inspection.',
@@ -233,13 +246,19 @@ async function placeRoutinePost(
   for (const entry of posted.length || input.notice ? [] : results) {
     const found = await readBackScheduledPost(input, client, entry, day.reportDate);
     if (found === 'unavailable') return 'unconfirmed';
-    await store.reconcileDelivery(found === 'absent'
-      ? { occurrenceId: entry.runId, at: now(), outcome: 'failed' }
-      : { occurrenceId: entry.runId, at: now(), outcome: 'delivered', channelId: routine.channelId, messageTs: found });
-    if (found !== 'absent') {
-      posted.push({ ...entry, deliveryStatus: 'delivered', deliveryMessageTs: found });
-      break;
+    if (found === 'absent') {
+      // An earlier run still inside its window posts again itself: only its delivery returns to none.
+      const earlier = await store.getRun(entry.runId);
+      const reset = earlier?.status === 'running' &&
+        await store.resetUnpostedDelivery({ occurrenceId: entry.runId, at: now() }).then(() => true, () => false);
+      if (!reset) await store.reconcileDelivery({ occurrenceId: entry.runId, at: now(), outcome: 'failed' });
+      continue;
     }
+    await store.reconcileDelivery({
+      occurrenceId: entry.runId, at: now(), outcome: 'delivered', channelId: routine.channelId, messageTs: found.messageTs,
+    });
+    posted.push({ ...entry, deliveryStatus: 'delivered', deliveryMessageTs: found.messageTs });
+    break;
   }
   const latestChangeKey = posted.findLast((entry) => entry.changeKeyHash !== null)?.changeKeyHash;
   if (!input.notice && input.changeKeyHash !== null && input.changeKeyHash === latestChangeKey) return 'unchanged';
@@ -266,9 +285,15 @@ export async function dayResults(
     (run.triggerSource === 'run_now' || entry.scheduledFor === run.scheduledFor));
 }
 
+/** A run's own post found in Slack, and today's post it replied under, if it did. */
+export interface RoutineFoundPost {
+  messageTs: string;
+  dayThreadTs?: string;
+}
+
 /**
  * Whether this run's own result reached Slack after its delivery's outcome
- * went unknown (a lost acknowledgement, an expired lease): its post's ts,
+ * went unknown (a lost acknowledgement, an expired lease): its post,
  * `absent` once a complete read after the settle window shows none, or
  * `unavailable`. A result for a saved thread is looked for in that thread;
  * one that may have replied under today's post, in those threads and then
@@ -277,7 +302,7 @@ export async function dayResults(
 export async function readBackOwnPost(
   input: ReadBackInput,
   client: WebClient,
-): Promise<string | 'absent' | 'unavailable'> {
+): Promise<RoutineFoundPost | 'absent' | 'unavailable'> {
   const day = routineReportDay(input.routine.timezone, input.run.scheduledFor);
   const saved = input.run.deliveryThreadTs ?? input.routine.destination.threadTs;
   let threads: string[] = [];
@@ -291,7 +316,7 @@ export async function readBackOwnPost(
     threads = results.flatMap(({ deliveryStatus, deliveryMessageTs }) =>
       deliveryStatus === 'delivered' && deliveryMessageTs ? [deliveryMessageTs] : []);
   }
-  return readBackScheduledPost(input, client, {
+  const found = await readBackScheduledPost(input, client, {
     runId: input.run.id,
     triggerSource: input.run.triggerSource,
     scheduledFor: input.run.scheduledFor,
@@ -300,16 +325,20 @@ export async function readBackOwnPost(
     deliveryLeaseUntil: input.run.deliveryLeaseUntil,
     changeKeyHash: null,
   }, day.reportDate, { threads, topLevel });
+  if (typeof found === 'string') return found;
+  // Found under one of today's posts; a saved thread is the routine's own destination.
+  return !saved && found.thread ? { messageTs: found.messageTs, dayThreadTs: found.thread } : { messageTs: found.messageTs };
 }
 
 /**
- * Whether the attempt `entry` reached Slack: its post's ts, found by the
- * metadata every scheduled post carries and posted as this run's
- * installation posts, within the attempt's claim window and a minute either
- * side. The run's own context read settles the channel's top level when it
- * covers that window; otherwise one read of at most two pages of each place
- * the post may be. Absence counts only once the attempt's post could no
- * longer land and every read was complete; anything else is `unavailable`.
+ * Whether the attempt `entry` reached Slack: its post's ts (and the thread
+ * it was read in, when it replied under one), found by the metadata every
+ * scheduled post carries and posted as this run's installation posts,
+ * within the attempt's claim window and a minute either side. The run's own
+ * context read settles the channel's top level when it covers that window;
+ * otherwise one read of at most two pages of each place the post may be.
+ * Absence counts only once the attempt's post could no longer land and every
+ * read was complete; anything else is `unavailable`.
  */
 async function readBackScheduledPost(
   input: ReadBackInput,
@@ -317,13 +346,13 @@ async function readBackScheduledPost(
   entry: RoutineReportDateDelivery,
   reportDate: string,
   places: { threads: readonly string[]; topLevel: boolean } = { threads: [], topLevel: true },
-): Promise<string | 'absent' | 'unavailable'> {
+): Promise<{ messageTs: string; thread?: string } | 'absent' | 'unavailable'> {
   const now = input.now ?? Date.now;
   let source: 'context' | 'history' | 'replies' = 'context';
   let pages = 0;
   let messages = 0;
-  const settle = <T extends string>(found: T): T => {
-    const outcome = found === 'absent' || found === 'unavailable' ? found : 'found';
+  const settle = <T extends { messageTs: string } | 'absent' | 'unavailable'>(found: T): T => {
+    const outcome = typeof found === 'string' ? found : 'found';
     console.info('[chickpea] scheduled post read back', JSON.stringify({ source, outcome, pages, messages }));
     return found;
   };
@@ -339,7 +368,7 @@ async function readBackScheduledPost(
   const reads = places.topLevel ? input.readBack?.contextReads ?? [] : [];
   messages = reads.reduce((count, read) => count + read.messages.length, 0);
   const seen = scheduledPostIn(reads.flatMap((read) => read.messages), self, payload);
-  if (seen !== undefined) return settle(seen);
+  if (seen !== undefined) return settle(seen === 'unavailable' ? seen : { messageTs: seen });
   const topLevelRead = reads.some((read) => settled(read.at) && covers(read, from, to));
   if (topLevelRead && !places.threads.length) return settle('absent');
   if (!settled(now())) return settle('unavailable');
@@ -348,7 +377,7 @@ async function readBackScheduledPost(
   const gate = input.readBack?.gate() ?? UNGATED_SLACK_READS;
   const limit = gate.gated ? PACED_SLACK_READ_LIMIT : READ_BACK_PAGE_LIMIT;
   const window = { channel: input.routine.channelId, oldest: slackTs(from), latest: slackTs(to), inclusive: true, include_all_metadata: true, limit };
-  const read = async (method: 'conversations.history' | 'conversations.replies', thread?: string) => {
+  const read = async (method: 'conversations.history' | 'conversations.replies', thread?: string): Promise<string | 'absent' | 'unavailable'> => {
     let cursor: string | undefined;
     for (let page = 0; page < READ_BACK_MAX_PAGES; page += 1) {
       if (!(await gate.reserve(method)).ok) return 'unavailable' as const;
@@ -377,13 +406,13 @@ async function readBackScheduledPost(
     source = 'replies';
     const found = await read('conversations.replies', thread);
     if (found === 'unavailable') complete = false;
-    else if (found !== 'absent') return settle(found);
+    else if (found !== 'absent') return settle({ messageTs: found, thread });
   }
   if (places.topLevel && !topLevelRead) {
     source = 'history';
     const found = await read('conversations.history');
     if (found === 'unavailable') complete = false;
-    else if (found !== 'absent') return settle(found);
+    else if (found !== 'absent') return settle({ messageTs: found });
   }
   return settle(complete ? 'absent' : 'unavailable');
 }

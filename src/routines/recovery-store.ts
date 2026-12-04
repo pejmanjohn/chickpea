@@ -6,8 +6,14 @@
  */
 import { isOpaqueRoutineId } from './ids.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
-import { deliveryRecoveryDeadlineAt } from './recovery-window.ts';
-import { readOperatorIncident, rowToOperatorIncident, upsertOperatorIncident } from './operator-incidents.ts';
+import { deliveryRecoveryDeadlineAt, ROUTINE_CUSTOMER_BLOCKERS } from './recovery-window.ts';
+import {
+  emitRoutineOperatorIncidentTelemetry,
+  isRoutineTime,
+  readOperatorIncident,
+  rowToOperatorIncident,
+  upsertOperatorIncident,
+} from './operator-incidents.ts';
 import type {
   ClaimRoutineNoticeDeliveryInput,
   ClaimRoutineObservationInput,
@@ -198,7 +204,7 @@ export function resetUnpostedDelivery(store: RecoveryStore, input: ResetRoutineD
 export function recordRecoveryEvent(store: RecoveryStore, input: RecordRoutineRecoveryEventInput): RecordedRoutineRecovery {
   if (!isOpaqueRoutineId(input.occurrenceId) || !isOpaqueRoutineId(input.routineId) ||
       !STAGES.has(input.stage) || !OUTCOMES.has(input.outcome) || !CODE.test(input.reason) ||
-      !Number.isSafeInteger(input.at) || input.at < 0) {
+      !isRoutineTime(input.at)) {
     throw invalid('routine_recovery_event_invalid', 'Routine recovery event is invalid.');
   }
   return store.db.transaction(() => {
@@ -280,7 +286,7 @@ export function markOperatorIncidentReported(
   input: MarkRoutineOperatorIncidentReportedInput,
 ): RoutineOperatorIncident | undefined {
   if (typeof input.incidentKey !== 'string' || input.incidentKey.length < 1 || input.incidentKey.length > 300 ||
-      !Number.isSafeInteger(input.revision) || input.revision < 1 || !Number.isSafeInteger(input.at)) {
+      !Number.isSafeInteger(input.revision) || input.revision < 1 || !isRoutineTime(input.at)) {
     throw invalid('routine_incident_invalid', 'Routine operator incident report is invalid.');
   }
   store.db.run(
@@ -321,8 +327,9 @@ export function listRecoveryEvents(store: RecoveryStore, input: ListRoutineRecov
  * The heartbeat's backstop for running occurrences no observer settled. Each
  * waits until one delivery lease after its recovery window, so an observer
  * always gets the first chance to post its one notice. A saved result that
- * was delivered succeeds; otherwise the run fails without a notice, and its
- * operator incident says none was sent. Returns how many it settled.
+ * was delivered succeeds; otherwise the run fails without a notice, and,
+ * unless the customer clears its cause, its operator incident (stored and
+ * logged) says none was sent. Returns how many it settled.
  */
 export function settleExpiredRuns(store: BackstopStore, at: number): number {
   if (!Number.isSafeInteger(at)) throw invalid('routine_maintenance_invalid', 'Routine maintenance time is invalid.');
@@ -346,7 +353,9 @@ function settleExpiredRun(store: BackstopStore, occurrenceId: string, at: number
     store.transitionRun({ occurrenceId, from: ['running'], to: 'succeeded', at });
     return true;
   }
-  const uncertain = settlement ? (run.sideEffects?.uncertainWrites ?? 0) > 0 : unsettledWritesUncertain(store, run);
+  // A settlement an older store saved keeps its summary only in its JSON.
+  const effects = run.sideEffects ?? settlement?.sideEffects;
+  const uncertain = settlement ? (effects?.uncertainWrites ?? 0) > 0 : unsettledWritesUncertain(store, run);
   const failure = settlement?.outcome === 'completed'
     ? { failureClass: 'delivery_unknown' as const, publicError: 'Chickpea finished this run but could not confirm its Slack post, and did not post it again.' }
     : settlement
@@ -355,8 +364,9 @@ function settleExpiredRun(store: BackstopStore, occurrenceId: string, at: number
         ? { failureClass: 'unknown_external_outcome' as const, publicError: 'The routine stopped after an external change Chickpea could not confirm.' }
         : { failureClass: 'deadline_exceeded' as const, publicError: 'The routine did not finish before its deadline.' };
   const failed = store.transitionRun({ occurrenceId, from: ['running'], to: 'failed', at, ...failure });
-  const effects = run.sideEffects ?? settlement?.sideEffects;
-  upsertOperatorIncident(store.db, {
+  // A blocker the customer clears is not Chickpea's to investigate.
+  if (ROUTINE_CUSTOMER_BLOCKERS.has(failure.failureClass)) return true;
+  const incident = upsertOperatorIncident(store.db, {
     incidentKey: `occ:${run.id}`,
     kind: uncertain || failure.failureClass === 'unknown_external_outcome' ? 'uncertain_external_effect' : 'delivery_failed_after_recovery',
     routineId: run.routineId,
@@ -371,6 +381,7 @@ function settleExpiredRun(store: BackstopStore, occurrenceId: string, at: number
     nextRecoveryStep: 'notice_not_sent',
     at,
   });
+  emitRoutineOperatorIncidentTelemetry(incident);
   return true;
 }
 

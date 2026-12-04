@@ -111,7 +111,6 @@ import {
 } from '../slack/artifact-receipts.ts';
 import {
   resolveRoutineRuntimeAccess,
-  routineAccessMatches,
   RoutineAgentAppUnavailableError,
   RoutineRuntimeError,
   type RoutineRuntimeAccess,
@@ -299,11 +298,12 @@ async function executeObservedOccurrence(
     if (isCredentialKeyringUnavailable(error)) return 'resumable';
     // Slack or a store that did not answer proves nothing about access: the
     // occurrence waits for a later heartbeat while it can still deliver.
-    if (recovery.isTransientVerification(error) && now() < recovery.deliveryRecoveryDeadlineAt(current)) {
+    const unverified = recovery.isTransientVerification(error);
+    if (unverified && now() < recovery.deliveryRecoveryDeadlineAt(current)) {
       await recovery.recordRecovery(input.store, current, 'access', recovery.transientReason(error), 'deferred', now());
       return 'resumable';
     }
-    const failure = runtimeFailure(error, false);
+    const failure = runtimeFailure(unverified ? recovery.accessUnverifiedFailure() : error, false);
     // Its Agent's app is away from the DM it posts in: this occurrence is skipped and the schedule stays on.
     const agentAppAway = error instanceof RoutineAgentAppUnavailableError && current.status === 'admitting';
     // A skip would use up a one-time schedule: it waits for the app until its deadline.
@@ -348,11 +348,17 @@ async function executeObservedOccurrence(
             runId: current.id,
             access: freshAccess,
             threadRecord: dependencies.threadRecord ?? getConfigStore(input.env),
+            now,
           }, withCreditedBack(terminalRun.publicError ?? failure.publicError, creditedBack));
         }
       }
     }
-    if (terminalFailure) await recovery.reportOperatorIncident(input.store, current.id, current.status === 'running' ? 'execution' : 'admission', now());
+    if (terminalFailure) {
+      await recovery.reportOperatorIncident(input.store, current.id,
+        current.flueAgentSettlement?.outcome === 'completed' ? 'authorization'
+          : current.status === 'running' ? 'execution' : 'admission',
+        now());
+    }
     return 'completed';
   }
   if (prepared.run.flueAgentSettlement) {
@@ -575,7 +581,7 @@ async function prepareExecution(
   const access = input.access;
   const settingsStore = input.settingsStore;
   if (input.run.flueAgentEnvelope) {
-    assertRoutineReattachmentAttribution(input.run, input.run.flueAgentEnvelope, access);
+    (await import('./reattachment.ts')).assertRoutineReattachmentAttribution(input.run, input.run.flueAgentEnvelope, access);
     if (access.actorMembershipId) await recordAttemptSpeaker(settingsStore, input.run, input.run.flueAgentEnvelope, access);
   }
   const usageStore = dependencies.usageStore ?? getUsageStore(input.env);
@@ -622,6 +628,10 @@ async function prepareExecution(
     undefined,
     dayPost,
   );
+  // Quarantined memory could never deliver.
+  if (prompt?.quarantined) {
+    throw new RoutineRuntimeError('access_denied', 'Channel access changed while the routine was running.');
+  }
   const attemptId = input.admission.attemptId;
   if (!attemptId) throw new Error('Routine attempt identity is unavailable.');
   const startedAt = input.run.startedAt ?? now();
@@ -889,27 +899,6 @@ function executionPrompt(envelope: RoutineAgentDispatchEnvelope): string {
   return envelope.schemaVersion === 1 ? envelope.message : envelope.message.body;
 }
 
-export function assertRoutineReattachmentAttribution(
-  run: RoutineRun,
-  envelope: RoutineAgentDispatchEnvelope,
-  access: RoutineRuntimeAccess,
-): void {
-  const runtimePlan = executionInitialData(envelope).runtimePlan;
-  const admittedAgentId = runtimePlan.agentId;
-  if (
-    !run.resolvedAgentId ||
-    !run.resolvedAccessHash ||
-    run.resolvedAgentId !== admittedAgentId ||
-    access.config.agentId !== admittedAgentId ||
-    !routineAccessMatches(access, run.resolvedAccessHash, runtimePlan.modelAttribution?.catalogRevision)
-  ) {
-    throw new RoutineRuntimeError(
-      'access_denied',
-      'Channel access changed while the routine was running.',
-    );
-  }
-}
-
 async function createRoutineShadowLifecycle(
   input: {
     run: RoutineRun;
@@ -1008,6 +997,7 @@ async function finalizeSettlement(
     prepared.run = await prepared.store.getRun(prepared.run.id) ?? prepared.run;
     let failure: RoutineRuntimeError | undefined;
     let failedStage: IncidentStage = 'delivery';
+    let checkedAccess: RoutineRuntimeAccess | undefined;
     // Today's post already says this: nothing is posted, as for post_on_change.
     let unchanged = false;
     let recovered = false;
@@ -1019,6 +1009,7 @@ async function finalizeSettlement(
       if (delivery.kind === 'failed') {
         failure = delivery.failure;
         failedStage = delivery.stage;
+        checkedAccess = delivery.access;
       }
     }
     if (unchanged || settlement.result.status !== 'succeeded') {
@@ -1059,7 +1050,10 @@ async function finalizeSettlement(
     });
     captureScheduledRun(prepared, status);
     if (failure) {
-      await recovery.deliverOneNotice(noticeInput(prepared), failure.publicError);
+      const access = failedStage === 'authorization'
+        ? await recovery.authorizationNoticeAccess(prepared, checkedAccess)
+        : checkedAccess ?? prepared.access;
+      if (access) await recovery.deliverOneNotice({ ...noticeInput(prepared), access }, failure.publicError);
       await recovery.reportOperatorIncident(prepared.store, prepared.run.id, failedStage, at);
     } else {
       await closePauseNoticeBestEffort(prepared);
@@ -1129,6 +1123,7 @@ function noticeInput(prepared: PreparedExecution) {
     access: prepared.access,
     ...(prepared.workLifecycle ? { workLifecycle: prepared.workLifecycle } : {}),
     threadRecord: prepared.threadRecord,
+    now: prepared.clock,
   };
 }
 

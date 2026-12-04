@@ -100,16 +100,19 @@ export async function drainRoutinePauseNotices(
   } = {},
 ): Promise<{ scanned: number; settled: number }> {
   const pending = await input.store.listPendingRecoveryDeliveries(input.limit ?? 25);
+  const now = dependencies.now ?? Date.now;
+  const { sweepRunNotice } = await import('./recovery-window.ts');
   let settled = 0;
   for (const notice of pending) {
     const run = await input.store.getRun(notice.occurrenceId);
     const routine = run ? await input.store.getRoutine(run.routineId) : undefined;
     if (!run || !routine || !eligibleRecoveryNotice(routine, notice)) {
-      if (await settleRecoveryNoticeWithoutPosting(
-        input.store,
-        notice.occurrenceId,
-        (dependencies.now ?? Date.now)(),
-      )) settled += 1;
+      if (await settleRecoveryNoticeWithoutPosting(input.store, notice.occurrenceId, now())) settled += 1;
+      continue;
+    }
+    const swept = await sweepRunNotice(input.store, run, now());
+    if (swept !== 'post') {
+      if (swept) settled += 1;
       continue;
     }
     try {
@@ -129,20 +132,14 @@ export async function drainRoutinePauseNotices(
       } else {
         const current = await input.store.getRecoveryDelivery(notice.occurrenceId);
         if (current?.status === 'pending' && current.claimedAt === null) {
-          await input.store.deferRecoveryDelivery({
-            occurrenceId: notice.occurrenceId,
-            at: (dependencies.now ?? Date.now)(),
-          });
+          await input.store.deferRecoveryDelivery({ occurrenceId: notice.occurrenceId, at: now() });
         }
       }
     } catch {
       // Access is resolved before claiming the notice, so a transient preflight
       // failure stays pending for a later scheduled heartbeat. Moving it to the
       // back prevents one unavailable identity from starving newer notices.
-      await input.store.deferRecoveryDelivery({
-        occurrenceId: notice.occurrenceId,
-        at: (dependencies.now ?? Date.now)(),
-      }).catch(() => undefined);
+      await input.store.deferRecoveryDelivery({ occurrenceId: notice.occurrenceId, at: now() }).catch(() => undefined);
     }
   }
   return { scanned: pending.length, settled };
@@ -357,7 +354,7 @@ export interface ClaimedRoutineMessageInput {
   recordedPost?: Omit<SlackPublicDelivery, 'messageTs'>;
   unfurlArtifacts?: boolean;
   workLifecycle?: ShadowWorkLifecycle;
-  /** Fresh access, for one more post when the Agent's own bot is no longer there. */
+  /** Checked access for one more post when the Agent's own bot is gone; a throw posts nothing. */
   respeak?: () => Promise<RoutineRuntimeAccess>;
   /**
    * The post without its components, sent once in its place when Slack
@@ -402,10 +399,10 @@ export class RoutineDeliveryBusyError extends Error {
   }
 }
 
-/** Rate-limited before Slack took it: nothing posted, claim released. */
+/** Nothing posted, claim released: rate-limited, speaker unverified, or the lease would lapse. */
 export class RoutineDeliveryDeferredError extends Error {
-  constructor() {
-    super('Slack rate-limited the scheduled post before accepting it.');
+  constructor(readonly reason: 'slack_rate_limited' | 'speaker_unverified' | 'lease_lapsed' = 'slack_rate_limited') {
+    super('Slack did not take the scheduled post yet.');
     this.name = 'RoutineDeliveryDeferredError';
   }
 }
@@ -449,11 +446,14 @@ async function postClaimedRoutineMessage(
     renderedPayload: JSON.stringify({ method: 'slack_chat_post_message', payload }),
   });
 
+  const releaseUnposted = async (safeFailureCode: string) => {
+    await input.store.releaseDelivery({ occurrenceId: input.run.id }).catch(() => undefined);
+    await input.workLifecycle?.afterDelivery({ attemptId: workAttemptId, outcome: 'failed', safeFailureCode });
+  };
   const rejectDelivery = async (failureClass: RoutineDeliveryFailureClass): Promise<never> => {
     const outcome = failureClass === 'delivery_unknown' ? 'unknown' : 'failed';
     if (failureClass === 'slack_rate_limited' && input.retryRateLimited && !input.notice) {
-      await input.store.releaseDelivery({ occurrenceId: input.run.id }).catch(() => undefined);
-      await input.workLifecycle?.afterDelivery({ attemptId: workAttemptId, outcome: 'failed', safeFailureCode: failureClass });
+      await releaseUnposted(failureClass);
       throw new RoutineDeliveryDeferredError();
     }
     await recordFailedDelivery(input, outcome, now(), failureClass);
@@ -472,6 +472,11 @@ async function postClaimedRoutineMessage(
   let postedAs = input.access;
   let respeak = input.access.speaker?.kind === 'own_bot' ? input.respeak : undefined;
   while (true) {
+    // Never post past the claim's lease.
+    if (!input.notice && now() + ROUTINE_SLACK_TIMEOUT_MS > claimedAt + ROUTINE_LIMITS.deliveryLeaseMs) {
+      await releaseUnposted('delivery_lease_lapsed');
+      throw new RoutineDeliveryDeferredError('lease_lapsed');
+    }
     try {
       response = await poster.chat.postMessage(payload);
       break;
@@ -483,14 +488,19 @@ async function postClaimedRoutineMessage(
         continue;
       }
       if (respeak && BOT_NOT_THERE_ERRORS.has(slackPlatformErrorCode(error) ?? '')) {
-        const fresh = await respeak().catch(() => undefined);
+        const speakAgain = respeak;
         respeak = undefined;
-        if (fresh) {
-          payload = payloadFor(fresh);
-          poster = routineSlackClient(fresh);
-          postedAs = fresh;
-          continue;
+        let fresh: RoutineRuntimeAccess;
+        try {
+          fresh = await speakAgain();
+        } catch (refusal) {
+          await releaseUnposted('delivery_speaker_refused');
+          throw refusal;
         }
+        payload = payloadFor(fresh);
+        poster = routineSlackClient(fresh);
+        postedAs = fresh;
+        continue;
       }
       if (textOnly && definiteContentRejection(error)) {
         // Nothing was posted, so the text alone goes once under the same claim.

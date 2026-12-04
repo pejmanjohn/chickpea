@@ -338,7 +338,8 @@ async function runOccurrence(f: Fixture, input: {
         threadRecord: f.stores.config,
         resolveCredential: async () => null,
         resolveAccess: async (_run: RoutineRun, saved: RoutineDefinition) => {
-          const access = (resolves += 1) > 1 && input.respoken ? input.respoken : input.access;
+          // The run's start and its pre-delivery check see the access it began with; a respeak sees `respoken`.
+          const access = (resolves += 1) > 2 && input.respoken ? input.respoken : input.access;
           return {
             config: { ...config, workspaceId: saved.workspaceId, channelId: saved.channelId },
             accessHash: 'a'.repeat(64), botToken: 'xoxb-test', botUserId: 'UBOT', client: clientFor(access),
@@ -356,6 +357,8 @@ async function runOccurrence(f: Fixture, input: {
             validateLease: async () => true, confirmInjection: async () => true,
           }),
         }),
+        // The lease for a bot that speaks other than the prompt's, as live access at delivery may.
+        prepareMemoryLease: async () => async () => true,
         handle,
       },
     );

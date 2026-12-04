@@ -68,7 +68,8 @@ from `delivery_*` when its notice columns are empty.
 admitting -> running (envelope frozen, observation lease claimed)
 running: observer holds lease (90 s, renewed every 30 s during the read)
   agent replies -> settlement saved once (idempotent, first wins)
-  -> pre-delivery authorization (live access + attribution + memory lease)
+  -> pre-delivery authorization (memory not quarantined, live access,
+     attribution and privacy fence, connection grants, memory lease)
        transient  -> resumable until deliveryRecoveryDeadlineAt
        revoked    -> failed (exact class), brief withheld, one blocker notice
        authorized -> deliver result
@@ -93,10 +94,20 @@ to post the one notice; the backstop records an incident with
 
 Reattach rebuilds the turn from `run.revision` and the frozen runtime plan;
 it reads no Slack history and builds no prompt. The prompt-equality gate is
-removed. The pre-delivery check gates the post; the post still speaks as the
-attempt's own access and respeaks once if that bot is gone, as before. Transient errors in live access or the memory lease (`slack_rate_limited`,
-retryable dependency, state store disconnect, keyring unavailable) defer the
-run until its deadline instead of failing it.
+removed. The pre-delivery check gates the post, and the post speaks as the
+live access that check returned. If that bot is gone, the post respeaks once,
+only as access that passes the same check; a revoked or unverifiable speaker
+posts nothing and releases the claim. The memory lease is checked for the bot
+that speaks now. A run dispatched with quarantined memory
+(`memoryEpoch = MAX_SAFE_INTEGER`) is never delivered by any observer, and a
+quarantined prompt is not dispatched. Every connection the frozen plan mounted
+must still be granted at least as widely (tools, argument values, hosts,
+paths, methods, capabilities, resources, OAuth scopes). Transient errors in
+live access or the memory lease (`slack_rate_limited`, retryable dependency,
+state store disconnect, keyring unavailable) defer the run until its recovery
+window ends; past it the run fails as `slack_rate_limited`, which never counts
+toward a pause. A post that could outlast its claim's lease gives the claim
+back unposted.
 
 ## Side effects
 
@@ -129,16 +140,23 @@ failures (`tool_failed`, `result_invalid`, `policy_denied`,
 | recovered (readback found, retry posted, transient cleared) | none | active | `repeated_recoveries` at 3 recovered occurrences in 24 h |
 | delivery unconfirmed after the window | finished, not confirmed, no duplicate posted, ask to rerun, next run time | active | `delivery_failed_after_recovery` |
 | missed (deadline, platform failure), no uncertain writes | could not be delivered, nothing needed, next run time | active | `delivery_failed_after_recovery` |
-| customer blocker | the blocker, the action, what it unlocks | paused or disabled | none |
+| customer blocker (including `credential_unavailable`) | the blocker, the action, what it unlocks | paused or disabled | none |
 | uncertain consequential write | what to check before resuming | paused | `uncertain_external_effect` |
 | third task failure in a row | the error, paused, how to resume | paused | `platform_fault_paused` |
 
 No delayed-delivery heads-up is sent: it would break the one-notice and
 silent-recovery guarantees. A destination that just refused the result
 (`channel_destination_unavailable`, `direct_thread_unavailable`) gets no
-in-place notice; a private thread's owner hears through the recovery DM. `routine_recovery_deliveries` posts only when
-no notice reached the run's own destination (a DM thread that cannot take a
-reply, or a notice Slack refused); a delivered or ambiguous notice settles it.
+in-place notice; a private thread's owner hears through the recovery DM.
+A result withheld at its pre-delivery check is noticed only as live access:
+nothing is sent while the installation is refused or its Slack connection is
+gone, or once the Channel became shared or public. `routine_recovery_deliveries`
+posts only when no notice reached the run's own destination (a DM thread that
+cannot take a reply, a notice Slack refused, or one no observer claimed within
+a delivery lease of the run ending); a delivered or ambiguous notice settles
+it, and one still leased, or not yet claimed inside that lease, waits. The
+run's observer and the heartbeat's sweep decide this with one rule
+(`recoveryNoticeAction`).
 
 ## Tradeoffs
 

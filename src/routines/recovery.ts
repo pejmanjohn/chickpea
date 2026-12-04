@@ -6,12 +6,15 @@
  * operator incidents. Loaded on first use (routines/execution.ts).
  */
 import { isStateStoreDisconnect } from '../config/cf-state-proxies.ts';
+import { installationRefusesWork } from '../config/installation-admission.ts';
 import { getSlackStateStore } from '../config/state-backend.ts';
 import { isCredentialKeyringUnavailable } from '../slack/credential-keyring.ts';
 import { isRetryableDependencyFailure } from '../slack/transport/types.ts';
 import { canonicalSlackReplyText } from '../slack/message-format.ts';
 import { recordedArtifactFiles } from '../slack/public-context.ts';
 import type { ShadowWorkLifecycle } from '../work/lifecycle.ts';
+import { parseRoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
+import { readBackOwnPost, RoutineDeliverySupersededError, type RoutineFoundPost } from './day-post.ts';
 import {
   deliverRoutineFailureNotice,
   deliverRoutineRecoveryNotice,
@@ -25,21 +28,23 @@ import {
   routineSlackClient,
   type RoutineThreadRecord,
 } from './delivery.ts';
-import {
-  assertRoutineReattachmentAttribution,
-  postDeliveryTaskFee,
-  type PreparedExecution,
-} from './execution.ts';
+import { postDeliveryTaskFee, type PreparedExecution } from './execution.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
+import { emitRoutineOperatorIncidentTelemetry } from './operator-incidents.ts';
 import type {
-  RoutineOperatorIncident,
   RoutineOperatorIncidentKind,
   RoutineRecoveryEvent,
   RoutineRecoveryOutcome,
   RoutineRecoveryStage,
   RoutineSideEffectSummary,
 } from './recovery-types.ts';
-import { deliveryRecoveryDeadlineAt } from './recovery-window.ts';
+import { assertRoutineReattachmentAttribution } from './reattachment.ts';
+import {
+  deliveryRecoveryDeadlineAt,
+  recoveryNoticeAction,
+  ROUTINE_CUSTOMER_BLOCKERS,
+  settleRecoveryNoticeByRunNotice,
+} from './recovery-window.ts';
 import { RoutineRuntimeError, type RoutineRuntimeAccess } from './runtime.ts';
 import { routineOccurrenceRunKey } from './schedule-signal.ts';
 import type { RoutineSideEffectTracker } from './side-effects.ts';
@@ -57,15 +62,33 @@ export type IncidentStage = 'admission' | 'execution' | 'authorization' | 'deliv
 type SavedResultDelivery =
   | { kind: 'resumable' }
   | { kind: 'delivered' | 'unchanged'; recovered: boolean }
-  | { kind: 'failed'; failure: RoutineRuntimeError; stage: IncidentStage; recovered: boolean };
+  | {
+      kind: 'failed';
+      failure: RoutineRuntimeError;
+      stage: IncidentStage;
+      recovered: boolean;
+      /** Live access as the pre-delivery check saw it, when it resolved: the notice speaks with it. */
+      access?: RoutineRuntimeAccess;
+    };
+
+const ACCESS_CHANGED = 'Channel access changed while the routine was running.';
+
+/** Live access could not be checked before the run's recovery window ended: Chickpea's miss, not its task's. */
+export function accessUnverifiedFailure(): RoutineRuntimeError {
+  return new RoutineRuntimeError(
+    'slack_rate_limited',
+    'Chickpea could not verify access to post this run before its recovery window ended.',
+  );
+}
 
 /**
  * Deliver a saved result, once, inside its recovery window. A post whose
  * outcome went unknown is read back first: found, it is reconciled; proven
  * absent, it is posted again (at most ROUTINE_LIMITS.maxDeliveryAttempts
  * claims); otherwise the run waits, and never posts blind. Live access, the
- * run's attribution and its memory lease are checked just before posting:
- * an outage waits, a revocation withholds the result.
+ * run's attribution and its memory lease are checked just before posting,
+ * and the post speaks as that live access: an outage waits, a revocation
+ * withholds the result.
  */
 export async function deliverSavedResult(
   prepared: PreparedExecution,
@@ -79,6 +102,20 @@ export async function deliverSavedResult(
   let run = prepared.run;
   let recovered = false;
   let retriedFromUnknown = false;
+  // An answer that did not come waits while the window is open; past it, the run fails without blaming its task.
+  const unverified = async (
+    authorization: Extract<DeliveryAuthorization, { kind: 'transient' }>,
+  ): Promise<SavedResultDelivery> => {
+    if (open()) {
+      await recordRecovery(store, run, authorization.stage, authorization.reason, 'deferred', clock());
+      return { kind: 'resumable' };
+    }
+    return { kind: 'failed', stage: 'authorization', recovered, failure: accessUnverifiedFailure() };
+  };
+  const revoked = (authorization: Extract<DeliveryAuthorization, { kind: 'revoked' }>): SavedResultDelivery => ({
+    kind: 'failed', stage: 'authorization', recovered, failure: authorization.failure,
+    ...(authorization.access ? { access: authorization.access } : {}),
+  });
   if (run.deliveryStatus === 'delivered') return { kind: 'delivered', recovered };
   if (run.deliveryStatus === 'leased') {
     // A concurrent post may still be in flight. Keep its lease intact.
@@ -88,14 +125,14 @@ export async function deliverSavedResult(
     });
   }
   if (run.deliveryStatus === 'unknown') {
-    const { readBackOwnPost } = await import('./day-post.ts');
     const found = await readBackOwnPost(resultDeliveryInput(prepared, settlement, prepared.access, submissionId), routineSlackClient(prepared.access))
       .catch(() => 'unavailable' as const);
-    if (found !== 'absent' && found !== 'unavailable') {
+    if (typeof found === 'object') {
+      // The post is in Slack: its receipt is kept whatever live access says now.
       run = prepared.run = await store.reconcileDelivery({
-        occurrenceId: run.id, at: clock(), outcome: 'delivered', channelId: prepared.routine.channelId, messageTs: found,
+        occurrenceId: run.id, at: clock(), outcome: 'delivered', channelId: prepared.routine.channelId, messageTs: found.messageTs,
       });
-      await reconcileRoutineResult(resultDeliveryInput(prepared, settlement, prepared.access, submissionId), found);
+      await reconcileRoutineResult(prepared, settlement, submissionId, found);
       await recordRecovery(store, run, 'readback', 'ack_lost', 'reconciled', clock());
       return { kind: 'delivered', recovered: true };
     }
@@ -131,38 +168,51 @@ export async function deliverSavedResult(
     };
   }
   const authorization = await authorizeDelivery(prepared);
-  if (authorization.kind === 'transient') {
-    if (open()) {
-      await recordRecovery(store, run, authorization.stage, authorization.reason, 'deferred', clock());
-      return { kind: 'resumable' };
-    }
-    return {
-      kind: 'failed', stage: 'authorization', recovered,
-      failure: new RoutineRuntimeError('slack_rate_limited', 'Chickpea could not verify access to post this run before its delivery window ended.'),
-    };
-  }
-  if (authorization.kind === 'revoked') {
-    return { kind: 'failed', stage: 'authorization', recovered, failure: authorization.failure };
-  }
-  // The check gates the post; the post speaks as this attempt's access does, and
-  // respeaks once if that bot is no longer there (a Channel's access does not fence the speaker).
+  if (authorization.kind === 'transient') return unverified(authorization);
+  if (authorization.kind === 'revoked') return revoked(authorization);
+  // The post speaks as the access just checked. If that bot is no longer
+  // there, it respeaks once, only as access that passes the same check.
+  let speaking = authorization.access;
+  let respoken: DeliveryAuthorization | undefined;
+  const respeak = async () => {
+    respoken = await authorizeDelivery(prepared);
+    if (respoken.kind === 'authorized') return speaking = respoken.access;
+    throw respoken.kind === 'revoked' ? respoken.failure : new RoutineDeliveryDeferredError('speaker_unverified');
+  };
   let failure: RoutineRuntimeError | undefined;
+  let failedStage: IncidentStage = 'delivery';
   let unchanged = false;
   try {
     unchanged = await deliverRoutineResult({
-      ...resultDeliveryInput(prepared, settlement, prepared.access, submissionId),
+      ...resultDeliveryInput(prepared, settlement, speaking, submissionId, respeak),
       // A retry after an unknown post leaves the Work ledger's own record of that post as it is.
       ...(prepared.workLifecycle && !retriedFromUnknown ? { workLifecycle: prepared.workLifecycle } : {}),
       retryRateLimited: open() && (run.deliveryAttempts ?? 0) + 1 < ROUTINE_LIMITS.maxDeliveryAttempts,
-    }, prepared.access.client) === undefined;
+    }, speaking.client) === undefined;
   } catch (error) {
+    const refusal = respoken as DeliveryAuthorization | undefined;
+    if (refusal?.kind === 'revoked' && error === refusal.failure) return revoked(refusal);
+    if (refusal?.kind === 'transient' && error instanceof RoutineDeliveryDeferredError) return unverified(refusal);
+    // An overlapping attempt holds or finished this run's delivery: it settles the run.
+    if (error instanceof RoutineDeliverySupersededError) return { kind: 'resumable' };
     // Another run of the report date is posting: post after it.
     if (error instanceof RoutineDeliveryBusyError) {
       if (open()) return { kind: 'resumable' };
       failure = new RoutineRuntimeError('internal_error', 'Another run of this schedule was still posting when its delivery window ended.');
     } else if (error instanceof RoutineDeliveryDeferredError) {
-      await recordRecovery(store, run, 'delivery', 'slack_rate_limited', 'deferred', clock());
-      return { kind: 'resumable' };
+      // Nothing was posted and the claim was released: post again while the window is open.
+      if (open()) {
+        await recordRecovery(store, run, 'delivery', error.reason, 'deferred', clock());
+        return { kind: 'resumable' };
+      }
+      if (error.reason === 'speaker_unverified') {
+        failure = accessUnverifiedFailure();
+        failedStage = 'authorization';
+      } else {
+        failure = error.reason === 'slack_rate_limited'
+          ? routineDeliveryFailure('slack_rate_limited')
+          : new RoutineRuntimeError('internal_error', 'Slack did not take the scheduled post within its delivery window.');
+      }
     } else if (!(error instanceof RoutineRuntimeError)) {
       throw error;
     } else if (error.failureClass === 'delivery_unknown' && open()) {
@@ -179,7 +229,7 @@ export async function deliverSavedResult(
   if (run.deliveryStatus === 'delivered') return { kind: 'delivered', recovered };
   const prior = run.failureClass;
   return {
-    kind: 'failed', stage: 'delivery', recovered,
+    kind: 'failed', stage: failedStage, recovered, access: speaking,
     failure: failure ?? routineDeliveryFailure(
       prior === 'direct_thread_unavailable' || prior === 'channel_destination_unavailable' ||
       prior === 'slack_rate_limited' ? prior : 'delivery_unknown',
@@ -192,6 +242,7 @@ function resultDeliveryInput(
   settlement: Extract<RoutineAgentSettlementV1, { outcome: 'completed' }>,
   access: RoutineRuntimeAccess,
   submissionId: string | undefined,
+  respeak?: () => Promise<RoutineRuntimeAccess>,
 ) {
   return {
     store: prepared.store, run: prepared.run, routine: prepared.routine,
@@ -202,7 +253,7 @@ function resultDeliveryInput(
       ? { components: { value: settlement.result.components, state: () => getSlackStateStore(prepared.env) } }
       : {}),
     threadRecord: prepared.threadRecord,
-    respeak: prepared.resolveAccess,
+    ...(respeak ? { respeak } : {}),
     beforePost: () => postDeliveryTaskFee(prepared, submissionId),
     readBack: prepared.dayPost,
     now: prepared.clock,
@@ -211,23 +262,40 @@ function resultDeliveryInput(
 
 /**
  * Settle a result the run's read back found in Slack after its acknowledgement
- * was lost, as its post would have: its thread record and its components'
- * surfaces. Best effort; the post stands either way.
+ * was lost, as its post would have: its thread record, under the thread it
+ * actually replied in, and, only if live access still allows the run to
+ * deliver, its components' surfaces and thread route. Best effort; the post
+ * stands either way.
  */
 async function reconcileRoutineResult(
-  input: Parameters<typeof deliverRoutineResult>[0],
-  messageTs: string,
+  prepared: PreparedExecution,
+  settlement: Extract<RoutineAgentSettlementV1, { outcome: 'completed' }>,
+  submissionId: string | undefined,
+  found: RoutineFoundPost,
 ): Promise<void> {
   try {
+    const input = resultDeliveryInput(prepared, settlement, prepared.access, submissionId);
     const { message, completedFiles, post } = await routineResultPost(input);
-    await recordRoutinePost(input.threadRecord, input.routine, input.access.config.agentId, {
+    await recordRoutinePost(input.threadRecord, {
+      workspaceId: input.routine.workspaceId,
+      destination: { threadTs: found.dayThreadTs ?? input.routine.destination.threadTs },
+    }, input.access.config.agentId, {
       channelId: input.routine.channelId,
-      messageTs,
+      messageTs: found.messageTs,
       text: canonicalSlackReplyText(input.message, 'markdown'),
       ...recordedArtifactFiles(completedFiles),
     });
-    await routineAfterDelivered(input, post, message).afterDelivered?.({
-      messageTs, client: routineSlackClient(input.access), access: input.access, textOnly: false,
+    const afterDelivered = routineAfterDelivered(input, post, message).afterDelivered;
+    if (!afterDelivered) return;
+    // Its buttons post and its thread routes as live access allows now, never as the run's first access.
+    const authorization = await authorizeDelivery(prepared);
+    if (authorization.kind !== 'authorized') return;
+    await afterDelivered({
+      messageTs: found.messageTs,
+      client: routineSlackClient(authorization.access),
+      access: authorization.access,
+      textOnly: false,
+      ...(found.dayThreadTs ? { dayThreadTs: found.dayThreadTs } : {}),
     });
   } catch {
     console.warn('[chickpea] a scheduled post read back was not recorded in its thread');
@@ -237,39 +305,74 @@ async function reconcileRoutineResult(
 type DeliveryAuthorization =
   | { kind: 'authorized'; access: RoutineRuntimeAccess }
   | { kind: 'transient'; stage: 'access' | 'memory_lease'; reason: string }
-  | { kind: 'revoked'; failure: RoutineRuntimeError };
+  | { kind: 'revoked'; failure: RoutineRuntimeError; access?: RoutineRuntimeAccess };
 
 /**
- * Whether the saved result may still be posted: live access as Slack and the
- * store say now, the run's admitted attribution and privacy fence, and the
- * memory delivery lease. Reads no Slack history. An answer that did not come
- * is transient; a definite one that differs withholds the result.
+ * Whether the saved result may still be posted: the run's memory was not
+ * quarantined, live access as Slack and the store say now, the run's admitted
+ * attribution, privacy fence and connection grants, and the memory delivery
+ * lease for the bot that speaks now. Reads no Slack history. An answer that
+ * did not come is transient; a definite one that differs withholds the result.
  */
 async function authorizeDelivery(prepared: PreparedExecution): Promise<DeliveryAuthorization> {
+  // Dispatched with its memory quarantined: no observer, first or reattached, may deliver it.
+  if (parseRoutineExecutionInitialData(prepared.envelope.initialData).runtimePlan.memoryEpoch === Number.MAX_SAFE_INTEGER) {
+    return { kind: 'revoked', failure: new RoutineRuntimeError('access_denied', ACCESS_CHANGED) };
+  }
   let access: RoutineRuntimeAccess;
   try {
     access = await prepared.resolveAccess();
   } catch (error) {
-    if (isTransientVerification(error) || !(error instanceof RoutineRuntimeError)) {
-      return { kind: 'transient', stage: 'access', reason: transientReason(error) };
-    }
-    return { kind: 'revoked', failure: error };
+    if (isTransientVerification(error)) return { kind: 'transient', stage: 'access', reason: transientReason(error) };
+    return {
+      kind: 'revoked',
+      failure: error instanceof RoutineRuntimeError
+        ? error
+        : new RoutineRuntimeError('internal_error', 'Chickpea could not verify access to post this run.'),
+    };
   }
   try {
     assertRoutineReattachmentAttribution(prepared.run, prepared.envelope, access);
   } catch (error) {
-    return { kind: 'revoked', failure: error as RoutineRuntimeError };
+    return {
+      kind: 'revoked', access,
+      failure: error instanceof RoutineRuntimeError ? error : new RoutineRuntimeError('access_denied', ACCESS_CHANGED),
+    };
   }
   try {
-    const validate = prepared.prompt?.validateMemoryLease ?? await prepared.prepareMemoryLease(access);
+    // The prompt's lease answers for the bot it was taken for; any other speaker is checked afresh.
+    const sameSpeaker = prepared.prompt !== undefined &&
+      access.botUserId === prepared.access.botUserId && access.client === prepared.access.client;
+    const validate = sameSpeaker ? prepared.prompt!.validateMemoryLease : await prepared.prepareMemoryLease(access);
     if (!(await validate())) {
-      return { kind: 'revoked', failure: new RoutineRuntimeError('access_denied', 'Channel access changed while the routine was running.') };
+      return { kind: 'revoked', access, failure: new RoutineRuntimeError('access_denied', ACCESS_CHANGED) };
     }
   } catch (error) {
     if (isTransientVerification(error)) return { kind: 'transient', stage: 'memory_lease', reason: transientReason(error) };
-    return { kind: 'revoked', failure: new RoutineRuntimeError('access_denied', 'Channel access changed while the routine was running.') };
+    return { kind: 'revoked', access, failure: new RoutineRuntimeError('access_denied', ACCESS_CHANGED) };
   }
   return { kind: 'authorized', access };
+}
+
+/**
+ * The access the notice of a result withheld at its pre-delivery check speaks
+ * with: live access, never the access the run began with. None, so nothing
+ * reaches Slack, while the installation is refused or its Slack connection is
+ * gone, or once the destination became more visible than the run was
+ * admitted for (a private Channel made public, an unshared one shared, a DM
+ * its owner can no longer use), where even the schedule's name would leak.
+ */
+export async function authorizationNoticeAccess(
+  prepared: PreparedExecution,
+  checked: RoutineRuntimeAccess | undefined,
+): Promise<RoutineRuntimeAccess | undefined> {
+  if (await installationRefusesWork(prepared.env).catch(() => true)) return undefined;
+  const access = checked ?? await prepared.resolveAccess().catch(() => undefined);
+  if (!access) return undefined;
+  const admitted = prepared.access;
+  const widened = (admitted.channelShared !== true && access.channelShared === true) ||
+    (admitted.channelPrivate === true && access.channelPrivate === false);
+  return widened ? undefined : access;
 }
 
 /** A verification Slack or a store did not answer: it proves nothing about access. */
@@ -313,15 +416,20 @@ export class RoutineObservation {
     return outcome;
   }
 
-  /** Renew the lease while the agent is read, which may take minutes. */
+  /**
+   * Renew the lease while the agent is read, which may take minutes. It renews
+   * at once first: a reattaching observer claimed before it prepared.
+   */
   renewWhile(): void {
     if (!this.claimed || this.timer) return;
-    this.timer = setInterval(() => {
+    const renew = () => {
       const at = this.now();
       void this.store.renewRunningObservation({
         occurrenceId: this.occurrenceId, owner: this.owner, at, leaseUntil: at + ROUTINE_LIMITS.observationLeaseMs,
       }).catch(() => undefined);
-    }, ROUTINE_LIMITS.observationRenewMs);
+    };
+    renew();
+    this.timer = setInterval(renew, ROUTINE_LIMITS.observationRenewMs);
     // Renewal never keeps a Node process alive on its own: a read that never ends lets its lease lapse.
     (this.timer as { unref?: () => void }).unref?.();
   }
@@ -355,6 +463,9 @@ export async function summarizeSideEffects(
   }
 }
 
+/** A recovery step's reason is an enum code, never text: checked before it is logged or kept. */
+const RECOVERY_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+
 export async function recordRecovery(
   store: RoutineStore,
   run: Pick<RoutineRun, 'id' | 'routineId'>,
@@ -363,9 +474,10 @@ export async function recordRecovery(
   outcome: RoutineRecoveryOutcome,
   at: number,
 ): Promise<void> {
+  if (!RECOVERY_CODE.test(reason)) return;
   const event = { occurrenceId: run.id, routineId: run.routineId, stage, reason, outcome, at };
-  emitRoutineRecoveryTelemetry({ ...event, createdAt: at });
   const recorded = await store.recordRecoveryEvent(event).catch(() => undefined);
+  emitRoutineRecoveryTelemetry({ ...event, createdAt: at });
   if (recorded?.incident) emitRoutineOperatorIncidentTelemetry(recorded.incident);
 }
 
@@ -378,10 +490,6 @@ export async function recordCompletedRecovery(prepared: PreparedExecution, recov
   }
 }
 
-const CUSTOMER_BLOCKERS = new Set<RoutineFailureClass>([
-  'creator_ineligible', 'channel_ineligible', 'assignment_missing', 'access_denied',
-  'channel_destination_unavailable', 'direct_thread_unavailable', 'spend_limited',
-]);
 const PLATFORM_MISSES = new Set<RoutineFailureClass>([
   'deadline_exceeded', 'slack_rate_limited', 'delivery_unknown', 'internal_error',
   'workflow_interrupted', 'admission_unknown', 'capacity_limited',
@@ -401,7 +509,7 @@ export async function reportOperatorIncident(
   try {
     const run = await store.getRun(occurrenceId);
     const failure = run?.failureClass;
-    if (!run || run.status !== 'failed' || !failure || CUSTOMER_BLOCKERS.has(failure)) return;
+    if (!run || run.status !== 'failed' || !failure || ROUTINE_CUSTOMER_BLOCKERS.has(failure)) return;
     const routine = await store.getRoutine(run.routineId);
     const effects = run.sideEffects ?? run.flueAgentSettlement?.sideEffects;
     const kind: Exclude<RoutineOperatorIncidentKind, 'repeated_recoveries'> | undefined =
@@ -434,56 +542,45 @@ export async function reportOperatorIncident(
   }
 }
 
+interface NoticeInput {
+  store: RoutineStore;
+  runId: string;
+  access: RoutineRuntimeAccess;
+  workLifecycle?: ShadowWorkLifecycle;
+  threadRecord: RoutineThreadRecord;
+  now?: () => number;
+}
+
 /**
  * The failed occurrence's one notice, in its own destination. The paused
- * routine's recovery notice posts only when that notice did not reach it:
- * a delivered or possibly delivered notice settles it, so the run never
- * posts twice.
+ * routine's recovery notice posts only when that notice did not reach it, as
+ * recoveryNoticeAction decides for this observer and the heartbeat's sweep
+ * alike: a delivered or possibly delivered notice settles it, and one that
+ * may still post leaves it to the sweep, so the run never posts twice.
  */
-export async function deliverOneNotice(
-  input: {
-    store: RoutineStore;
-    runId: string;
-    access: RoutineRuntimeAccess;
-    workLifecycle?: ShadowWorkLifecycle;
-    threadRecord: RoutineThreadRecord;
-  },
-  publicError: string,
-): Promise<void> {
+export async function deliverOneNotice(input: NoticeInput, publicError: string): Promise<void> {
+  const now = input.now ?? Date.now;
   await deliverFailureNoticeBestEffort(input, publicError);
   try {
     const run = await input.store.getRun(input.runId);
     const recovery = run ? await input.store.getRecoveryDelivery(run.id) : undefined;
     if (!run || !recovery || recovery.status !== 'pending' || recovery.claimedAt !== null) return;
-    if (run.noticeDeliveryStatus === 'delivered' || run.noticeDeliveryStatus === 'unknown') {
-      if (await input.store.claimRecoveryDelivery({ occurrenceId: run.id, at: Date.now() }) !== 'claimed') return;
-      await input.store.recordRecoveryDelivery({
-        occurrenceId: run.id,
-        at: Date.now(),
-        ...(run.noticeDeliveryStatus === 'delivered' && run.noticeDeliveryMessageTs
-          ? { outcome: 'accepted' as const, messageTs: run.noticeDeliveryMessageTs }
-          : { outcome: 'unknown' as const }),
-      });
+    const action = recoveryNoticeAction(run, now());
+    if (action === 'settle') {
+      await settleRecoveryNoticeByRunNotice(input.store, run, now());
       return;
     }
+    if (action === 'wait') return;
     const routine = await input.store.getRoutine(run.routineId);
     if (!routine) return;
-    await deliverRoutineRecoveryNotice({ store: input.store, run, routine, access: input.access }, input.access.client);
+    await deliverRoutineRecoveryNotice({ store: input.store, run, routine, access: input.access, now }, input.access.client);
   } catch {
     // The durable root-notice claim prevents a duplicate if this outward result is ambiguous.
   }
 }
 
-async function deliverFailureNoticeBestEffort(
-  input: {
-    store: RoutineStore;
-    runId: string;
-    access: RoutineRuntimeAccess;
-    workLifecycle?: ShadowWorkLifecycle;
-    threadRecord: RoutineThreadRecord;
-  },
-  publicError: string,
-): Promise<void> {
+async function deliverFailureNoticeBestEffort(input: NoticeInput, publicError: string): Promise<void> {
+  const now = input.now ?? Date.now;
   try {
     const run = await input.store.getRun(input.runId);
     // A destination that just refused the result cannot take its notice either:
@@ -499,6 +596,7 @@ async function deliverFailureNoticeBestEffort(
       access: input.access,
       ...(input.workLifecycle ? { workLifecycle: input.workLifecycle } : {}),
       threadRecord: input.threadRecord,
+      now,
     };
     await (run.failureClass === 'spend_limited'
       ? (await import('./pause-notice.ts')).deliverRoutinePauseNotice(notice)
@@ -516,6 +614,7 @@ async function deliverFailureNoticeBestEffort(
           run,
           routine,
           access: input.access,
+          now,
         }, input.access.client);
       })().catch(() => undefined);
     }
@@ -542,36 +641,3 @@ function emitRoutineRecoveryTelemetry(
     // Observability is best effort and must never change scheduling behavior.
   }
 }
-
-/**
- * One body-free operator incident, logged as an error so a Workers deployment's
- * error view shows it even where no operator webhook drains the store.
- */
-function emitRoutineOperatorIncidentTelemetry(
-  incident: RoutineOperatorIncident,
-  sink: Pick<Console, 'error'> = console,
-): void {
-  try {
-    sink.error({
-      component: 'routines',
-      event: 'routine.operator_incident',
-      incidentKey: incident.incidentKey,
-      kind: incident.kind,
-      routineId: incident.routineId,
-      occurrenceId: incident.occurrenceId,
-      failedStage: incident.failedStage,
-      resultStatus: incident.resultStatus,
-      deliveryStatus: incident.deliveryStatus,
-      confirmedWrites: incident.confirmedWrites,
-      uncertainWrites: incident.uncertainWrites,
-      effectCategories: incident.effectCategories,
-      scheduleState: incident.scheduleState,
-      nextRecoveryStep: incident.nextRecoveryStep,
-      attemptCount: incident.attemptCount,
-      revision: incident.revision,
-    });
-  } catch {
-    // Observability is best effort and must never change scheduling behavior.
-  }
-}
-

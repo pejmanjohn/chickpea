@@ -29,6 +29,8 @@ export interface PreparedRoutinePrompt {
   /** The memory the prompt carries, for List admission. */
   memoryPromptBlock?: string;
   memoryEpoch: number;
+  /** Its lease never validates. */
+  quarantined?: true;
   confirmMemory(): Promise<void>;
   validateMemoryLease(): Promise<boolean>;
 }
@@ -136,6 +138,7 @@ export async function prepareRoutinePrompt(
     context,
     ...(memory.promptBlock ? { memoryPromptBlock: memory.promptBlock } : {}),
     memoryEpoch: memory.memoryEpoch,
+    ...(memory.quarantined ? { quarantined: true as const } : {}),
     confirmMemory: async () => {
       await memory.confirmInjection();
     },

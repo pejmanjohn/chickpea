@@ -942,8 +942,8 @@ test("a result the Agent's bot can no longer post, because it left the Channel m
   await assertStillOn(store);
   assert.deepEqual(
     fake.calls.filter((call) => call.endsWith('chat.postMessage')),
-    [`${AGENT_BOT}:chat.postMessage`, `${CHICKPEA_BOT}:chat.postMessage`],
-    "the app's bot is refused once, then Chickpea's bot posts",
+    [`${CHICKPEA_BOT}:chat.postMessage`],
+    "the post speaks as live access checked just before it, so the departed bot is never tried",
   );
   assert.deepEqual(fake.posts.map((post) => [post.bot, post.payload.text, post.payload.username]), [[CHICKPEA_BOT, 'Done.', 'Support']]);
 });
