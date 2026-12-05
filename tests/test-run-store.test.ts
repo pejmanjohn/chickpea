@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { onboardingCompanion } from '../src/admin/onboarding-companion.ts';
 import { deriveRuntimePlanInstanceId, parseRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import {
   installTestRunSchema,
@@ -686,4 +687,24 @@ test('a listing holds only the caller\'s own runs of that Agent they can still r
     store.admit({ ...admission(installation, { question: `Preview ${run}` }), newPracticeId: `pv_preview${run}` }, NOON + 11_000 + run);
   }
   assert.deepEqual(store.list(query, NOON + 20_000), listed);
+});
+
+test('a rerun after a fix lists as its own run of the same question, which onboarding\'s companion counts once', () => {
+  const installation = hostedInstallation('inst_test_store_rerun');
+  const store = testRuns(installation);
+  const ask = (question: string, at: number) => {
+    const request = admission(installation, { question });
+    assert.equal(store.admit(request, at).kind, 'admitted');
+    answerWith(installation, request.testRunId, 'Answered.', [], at);
+    return request;
+  };
+  const first = ask('Did order 1 ship?', NOON);
+  ask('Did order 2 ship?', NOON + 1_000);
+  ask('Who approves a refund?', NOON + 2_000);
+  // Past the repeat window, as after an edit: the same question runs again.
+  ask('Did order 2 ship?', NOON + 2_000 + PRACTICE_REPEAT_MS + 1);
+  const listed = store.list({ organizationId: first.organizationId, actorMembershipId: first.actorMembershipId, agentId: first.agentId }, NOON + 10 * 60_000);
+  assert.deepEqual(listed.map(({ status }) => status), ['answered', 'answered', 'answered', 'answered']);
+  const companion = onboardingCompanion({ app: null, setup: { version: 1 }, teammate: null, helloThread: null, practiceRuns: listed, replied: false });
+  assert.deepEqual(companion.practice, { state: 'done', answered: 3 });
 });

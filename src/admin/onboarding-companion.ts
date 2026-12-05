@@ -1,5 +1,6 @@
 import { returnAppName } from '../auth/mcp-client-name.ts';
 import type { OnboardingSetup } from '../config/onboarding-setup.ts';
+import type { PracticeRunListing } from '../management/test-run-types.ts';
 
 /**
  * The setup companion onboarding shows while the Owner works in their coding
@@ -47,7 +48,7 @@ export interface CompanionFacts {
    * The viewer's practice runs of the teammate that are still listed (an
    * hour at most), or null where this deployment serves no practice runs.
    */
-  practiceRuns: ReadonlyArray<{ status: 'admitted' | 'running' | 'answered' | 'failed'; questionDigest?: string | null }> | null;
+  practiceRuns: ReadonlyArray<Pick<PracticeRunListing, 'status' | 'question'>> | null;
   replied: boolean;
 }
 
@@ -101,16 +102,14 @@ function slackLink(
  * after an hour, so `practicedAt` alone keeps the row done after that.
  * Chickpea never stores a verdict, so the count is answers, not passes. A
  * rerun after a fix asks the same question again, so the count is distinct
- * questions answered; a run with no digest counts on its own.
+ * questions answered.
  */
 function practiceState(
   runs: CompanionFacts['practiceRuns'],
   setup: OnboardingSetup,
 ): OnboardingCompanion['practice'] {
   if (runs === null) return { state: 'unavailable' };
-  const answered = new Set(runs
-    .filter(({ status }) => status === 'answered')
-    .map(({ questionDigest }, index) => questionDigest ?? index)).size;
+  const answered = new Set(runs.filter(({ status }) => status === 'answered').map(({ question }) => question)).size;
   const count = answered > 0 ? { answered } : {};
   if (runs.some(({ status }) => status === 'admitted' || status === 'running')) return { state: 'running', ...count };
   if (setup.practicedAt !== undefined || answered > 0) return { state: 'done', ...count };
