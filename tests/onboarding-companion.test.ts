@@ -5,6 +5,8 @@ import { onboardingCompanion, type CompanionFacts, type CompanionTeammateFacts }
 
 const CLAUDE_CODE = 'https://claude.ai/oauth/claude-code-client-metadata';
 
+type Run = NonNullable<CompanionFacts['practiceRuns']>[number];
+
 const NOTHING_YET: CompanionFacts = {
   app: { clientId: CLAUDE_CODE, name: 'Claude Code' },
   setup: { version: 1 },
@@ -85,10 +87,14 @@ test('the test drive row follows listed runs, and practicedAt keeps it done afte
   assert.deepEqual(practice({ practiceRuns: null }), { state: 'unavailable' });
   assert.deepEqual(practice({ practiceRuns: null, setup: { version: 1, practicedAt: 9 } }), { state: 'unavailable' });
   assert.deepEqual(practice({ practiceRuns: [] }), { state: 'waiting' });
-  assert.deepEqual(practice({ practiceRuns: [{ status: 'admitted' }] }), { state: 'running' });
-  assert.deepEqual(practice({ practiceRuns: [{ status: 'answered' }, { status: 'running' }] }), { state: 'running', answered: 1 });
-  assert.deepEqual(practice({ practiceRuns: [{ status: 'answered' }, { status: 'answered' }, { status: 'failed' }] }), { state: 'done', answered: 2 });
-  assert.deepEqual(practice({ practiceRuns: [{ status: 'failed' }] }), { state: 'waiting' }, 'a failed run is not an answer');
+  const run = (status: Run['status'], question = 'Q1?'): Run => ({ status, question });
+  assert.deepEqual(practice({ practiceRuns: [run('admitted')] }), { state: 'running' });
+  assert.deepEqual(practice({ practiceRuns: [run('answered'), run('running', 'Q2?')] }), { state: 'running', answered: 1 });
+  assert.deepEqual(practice({ practiceRuns: [run('answered'), run('answered', 'Q2?'), run('failed', 'Q3?')] }), { state: 'done', answered: 2 });
+  assert.deepEqual(practice({ practiceRuns: [run('failed')] }), { state: 'waiting' }, 'a failed run is not an answer');
+  // Three questions, one rerun after a fix: three answered, not four.
+  assert.deepEqual(practice({ practiceRuns: [run('answered', 'Q2?'), run('answered', 'Q3?'), run('answered', 'Q2?'), run('answered')] }), { state: 'done', answered: 3 }, 'a rerun is the same question');
+  assert.deepEqual(practice({ practiceRuns: [run('answered'), run('failed')] }), { state: 'done', answered: 1 }, 'a rerun that failed takes nothing from the answer before it');
   assert.deepEqual(practice({ practiceRuns: [], setup: { version: 1, practicedAt: 9 } }), { state: 'done' }, 'after the hour, practicedAt alone');
 });
 
@@ -97,7 +103,7 @@ test('practice never counts as the Slack reply', () => {
     ...NOTHING_YET,
     teammate: TEAMMATE,
     setup: { version: 1, draftedAt: 5, practicedAt: 9 },
-    practiceRuns: [{ status: 'answered' }],
+    practiceRuns: [{ status: 'answered', question: 'Did order 42 ship?' }],
   });
   assert.equal(companion.practice.state, 'done');
   assert.equal(companion.replied, false);
@@ -109,7 +115,7 @@ test('no field carries a token or a setup link', () => {
     ...NOTHING_YET,
     teammate: TEAMMATE,
     setup: { version: 1, draftedAt: 5, practicedAt: 9 },
-    practiceRuns: [{ status: 'answered' }],
+    practiceRuns: [{ status: 'answered', question: 'Did order 42 ship?' }],
   });
   const body = JSON.stringify(companion);
   assert.doesNotMatch(body, /\/setup\/|token|secret|xox|Bearer|runToken|clientId/i);
