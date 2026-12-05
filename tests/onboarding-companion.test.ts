@@ -89,6 +89,10 @@ test('the test drive row follows listed runs, and practicedAt keeps it done afte
   assert.deepEqual(practice({ practiceRuns: [{ status: 'answered' }, { status: 'running' }] }), { state: 'running', answered: 1 });
   assert.deepEqual(practice({ practiceRuns: [{ status: 'answered' }, { status: 'answered' }, { status: 'failed' }] }), { state: 'done', answered: 2 });
   assert.deepEqual(practice({ practiceRuns: [{ status: 'failed' }] }), { state: 'waiting' }, 'a failed run is not an answer');
+  // Three questions, one rerun after a fix: three answered, not four.
+  const asked = (questionDigest: string) => ({ status: 'answered' as const, questionDigest });
+  assert.deepEqual(practice({ practiceRuns: [asked('q1'), asked('q2'), asked('q3'), asked('q2')] }), { state: 'done', answered: 3 }, 'a rerun is the same question');
+  assert.deepEqual(practice({ practiceRuns: [asked('q1'), { status: 'answered', questionDigest: null }, { status: 'answered', questionDigest: null }] }), { state: 'done', answered: 3 }, 'a run with no digest counts on its own');
   assert.deepEqual(practice({ practiceRuns: [], setup: { version: 1, practicedAt: 9 } }), { state: 'done' }, 'after the hour, practicedAt alone');
 });
 
