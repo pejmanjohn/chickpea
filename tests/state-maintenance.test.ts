@@ -104,7 +104,22 @@ test('turn retention computes the bound-plan ID list outside the terminal-row sc
   } finally { db.close(); }
 });
 
-test('real maintenance queries use all seven indexes and skip routine runtime schema probes', () => {
+test('the host\'s per-minute unreported incident read seeks its partial index, without a sort', async () => {
+  const db = openStateDb(':memory:');
+  try {
+    const trace = recordingDb(db);
+    const routines = new RoutineStoreLogic(trace.db);
+    trace.statements.length = 0;
+    await routines.listUnreportedOperatorIncidents(25);
+    const reads = trace.statements.filter(({ sql }) => /FROM routine_operator_incidents/.test(sql));
+    assert.equal(reads.length, 1);
+    const plan = db.all(`EXPLAIN QUERY PLAN ${reads[0]!.sql}`, ...reads[0]!.params).map((row) => String(row.detail)).join('\n');
+    assert.match(plan, /routine_operator_incidents_unreported_idx/);
+    assert.doesNotMatch(plan, /TEMP B-TREE/);
+  } finally { db.close(); }
+});
+
+test('real maintenance queries use every maintenance index and skip routine runtime schema probes', () => {
   const db = openStateDb(':memory:');
   try {
     const trace = recordingDb(db);
