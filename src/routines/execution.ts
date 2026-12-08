@@ -532,7 +532,7 @@ async function executeObservedOccurrence(
         settlement,
       });
     } catch (error) {
-      // A run the deadline sweep already ended refuses the settlement, but its model use was spent.
+      // A run that ended under its observer (an installation refusal) refuses the settlement, but its model use was spent.
       await recordUsage(prepared, settlement, receipt?.submissionId);
       throw error;
     }

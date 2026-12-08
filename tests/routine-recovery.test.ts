@@ -682,6 +682,12 @@ test('a run ended under its observer still records the usage the observer spent'
   await assert.rejects(observer.outcome, { code: 'routine_run_transition_invalid' });
   const operation = await h.usage.getOperation(h.run.id);
   assert.equal(operation?.measurements.length, 1, 'the attempt recorded its terminal usage');
+  const [measurement] = operation!.measurements;
+  assert.deepEqual(
+    [measurement!.inputTokens, measurement!.outputTokens, measurement!.totalTokens, measurement!.billingRunId],
+    [120, 40, 160, SUBMISSION],
+    'with the tokens the model reported, billed to its submission',
+  );
   assert.deepEqual(h.persistenceErrors, []);
 });
 
