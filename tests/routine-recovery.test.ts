@@ -158,6 +158,7 @@ type StreamEvent = Record<string, unknown>;
 interface Harness {
   store: SqliteRoutineStore;
   settings: SqliteSettingsStore;
+  usage: SqliteUsageStore;
   slack: ReturnType<typeof fakeSlack>;
   clock: { at: number };
   run: RoutineRun;
@@ -343,7 +344,7 @@ async function harness(t: TestContext, suffix: string, options: {
   };
 
   return {
-    store, settings, slack, clock, routine, attempt: admission.attempt, dispatches, reads, prompts,
+    store, settings, usage, slack, clock, routine, attempt: admission.attempt, dispatches, reads, prompts,
     persistenceErrors, accessScript, leaseScript, leasesFor, records, access: baseAccess, observe,
     run: created,
     execute: (options) => observe(options).outcome,
@@ -664,6 +665,24 @@ test('a run that misses its deadline with no uncertain write sends one factual u
   const incidents = await h.store.listUnreportedOperatorIncidents();
   assert.deepEqual(incidents.map(({ kind, failedStage, resultStatus }) => [kind, failedStage, resultStatus]),
     [['delivery_failed_after_recovery', 'execution', 'deadline_exceeded']]);
+});
+
+// 8b. Something else ends a run while its observer still reads it. The
+// store refuses the observer's settlement, and the model use the observer
+// spent is still recorded.
+test('a run ended under its observer still records the usage the observer spent', async (t) => {
+  const h = await harness(t, 'ended');
+  const observer = h.observe({ immediate: false });
+  await observer.control.reading;
+  await h.store.transitionRun({
+    occurrenceId: h.run.id, from: ['running'], to: 'failed', at: h.clock.at,
+    failureClass: 'workflow_interrupted', publicError: 'Synthetic.',
+  });
+  observer.control.finish();
+  await assert.rejects(observer.outcome, { code: 'routine_run_transition_invalid' });
+  const operation = await h.usage.getOperation(h.run.id);
+  assert.equal(operation?.measurements.length, 1, 'the attempt recorded its terminal usage');
+  assert.deepEqual(h.persistenceErrors, []);
 });
 
 // 9. Verified Slack List writes are confirmed, never uncertain; one external

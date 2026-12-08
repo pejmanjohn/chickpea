@@ -526,10 +526,16 @@ async function executeObservedOccurrence(
     // The settlement is saved before anything is recorded or posted from it.
     // Observers that overlap read the same reply: the first saved settlement
     // stands, and an observer that lost the race continues with it.
-    prepared.run = await input.store.recordAgentSettlement({
-      occurrenceId: prepared.run.id,
-      settlement,
-    });
+    try {
+      prepared.run = await input.store.recordAgentSettlement({
+        occurrenceId: prepared.run.id,
+        settlement,
+      });
+    } catch (error) {
+      // A run the deadline sweep already ended refuses the settlement, but its model use was spent.
+      await recordUsage(prepared, settlement, receipt?.submissionId);
+      throw error;
+    }
     const saved = prepared.run.flueAgentSettlement ?? settlement;
     const own = JSON.stringify(saved) === JSON.stringify(settlement);
     await recordUsage(prepared, saved, receipt?.submissionId);
