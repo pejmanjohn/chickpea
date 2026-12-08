@@ -16,6 +16,7 @@ export const MAINTENANCE_INDEXES = [
   'slack_run_presentations_hard_expiry_idx',
   'turn_jobs_pending_idx',
   'routine_runs_delivery_lease_idx',
+  'routine_runs_notice_lease_idx',
   'routine_runs_status_finished_idx',
   'routine_confirmations_consumed_idx',
 ] as const;

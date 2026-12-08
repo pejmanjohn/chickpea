@@ -2793,6 +2793,12 @@ export class RoutineStoreLogic {
       `CREATE INDEX IF NOT EXISTS routine_operator_incidents_seen_idx
        ON routine_operator_incidents (last_seen_at, incident_key)`,
     );
+    // The host reads unreported incidents every minute; reported history stays out of that read.
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS routine_operator_incidents_unreported_idx
+       ON routine_operator_incidents (last_seen_at, incident_key)
+       WHERE reported_revision IS NULL OR reported_revision < revision`,
+    );
     addColumnIfMissing(this.db, 'routine_revisions', 'save_surface', 'TEXT');
     for (const [name, definition] of [
       ['authority_binding_version', 'INTEGER'],
@@ -2863,6 +2869,11 @@ export class RoutineStoreLogic {
       `CREATE INDEX IF NOT EXISTS routine_runs_delivery_lease_idx
        ON routine_runs (delivery_lease_until, id)
        WHERE delivery_status = 'leased' AND delivery_lease_until IS NOT NULL`,
+    );
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS routine_runs_notice_lease_idx
+       ON routine_runs (notice_delivery_lease_until, id)
+       WHERE notice_delivery_status = 'leased' AND notice_delivery_lease_until IS NOT NULL`,
     );
     // Status seeks bound recovery to active runs; finished_at bounds retention
     // without revisiting the rest of the terminal history on every heartbeat.
