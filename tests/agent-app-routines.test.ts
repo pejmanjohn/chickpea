@@ -653,6 +653,7 @@ async function storedChannelSchedule(t: TestContext) {
         visibilityBarrierAt: null, ownerBound: true, validateLease: async () => true, confirmInjection: async () => true,
       }),
     }),
+    prepareMemoryLease: async () => async () => true,
     handle: handle(answer, dispatches),
   });
   return { store, start, execute };
@@ -911,24 +912,22 @@ test("a Channel only the Agent's bot is in is not turned off when the app's side
   );
 });
 
-test("a run whose app token Slack does not answer once fails without turning off a Channel only the Agent's bot is in", async (t) => {
+test("a run whose app token Slack does not answer once waits for the next heartbeat, then posts, without turning off a Channel only the Agent's bot is in", async (t) => {
   withHost(t);
   const fake = slack({ chickpeaChannels: [], appChannels: [CHANNEL], appInfoUnanswered: 1 });
   const { store, start, execute } = await storedChannelSchedule(t);
   const first = await start();
-  assert.equal(await execute(first, appPresence(), fake, { text: 'First.' }), 'completed');
-  const failed = await store.getRun(first.id);
-  assert.equal(failed?.status, 'failed');
-  assert.equal(failed?.failureClass, 'slack_rate_limited');
+  assert.equal(await execute(first, appPresence(), fake, { text: 'First.' }), 'resumable');
+  assert.equal((await store.getRun(first.id))?.status, 'admitting', 'nothing failed');
   const routine = await store.getRoutine('routine_channel');
   assert.equal(routine?.state, 'active', 'the schedule stays on');
   assert.equal(routine?.disabledReason, null);
-  assert.equal(routine?.consecutiveFailures, 1, 'it counts toward the failures that pause it');
-  assert.equal(fake.posts.length, 0, "nothing posts");
+  assert.equal(routine?.consecutiveFailures, 0, 'an outage never counts toward a pause');
+  assert.equal(fake.posts.length, 0, 'nothing posts');
 
-  const second = await start();
-  assert.equal(await execute(second, appPresence(), fake, { text: 'Second.' }), 'completed');
-  assert.deepEqual(fake.posts.map((post) => [post.bot, post.payload.text]), [[AGENT_BOT, 'Second.']]);
+  assert.equal(await execute(first, appPresence(), fake, { text: 'First.' }), 'completed');
+  assert.equal((await store.getRun(first.id))?.status, 'succeeded');
+  assert.deepEqual(fake.posts.map((post) => [post.bot, post.payload.text]), [[AGENT_BOT, 'First.']]);
 });
 
 test("a result the Agent's bot can no longer post, because it left the Channel mid-run, posts as Chickpea under the Agent's name", async (t) => {
@@ -943,8 +942,8 @@ test("a result the Agent's bot can no longer post, because it left the Channel m
   await assertStillOn(store);
   assert.deepEqual(
     fake.calls.filter((call) => call.endsWith('chat.postMessage')),
-    [`${AGENT_BOT}:chat.postMessage`, `${CHICKPEA_BOT}:chat.postMessage`],
-    "the app's bot is refused once, then Chickpea's bot posts",
+    [`${CHICKPEA_BOT}:chat.postMessage`],
+    "the post speaks as live access checked just before it, so the departed bot is never tried",
   );
   assert.deepEqual(fake.posts.map((post) => [post.bot, post.payload.text, post.payload.username]), [[CHICKPEA_BOT, 'Done.', 'Support']]);
 });

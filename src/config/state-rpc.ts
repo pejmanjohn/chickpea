@@ -74,6 +74,7 @@ import type {
 import type { MemoryRpcRequest, MemoryRpcResponse } from '../memory/types.ts';
 import type { RoutineRpcRequest, RoutineRpcResponse } from '../routines/types.ts';
 import type { RoutineDayPostRpcRequest, RoutineDayPostRpcResponse } from '../routines/day-post-types.ts';
+import type { RoutineRecoveryRpcRequest, RoutineRecoveryRpcResponse } from '../routines/recovery-types.ts';
 import type { UsageRpcRequest, UsageRpcResponse } from '../usage/types.ts';
 import type { WorkRpcRequest, WorkRpcResponse } from '../work/types.ts';
 import type { BoardExecuteRequest, BoardExecuteResponse } from '../board/types.ts';
@@ -762,6 +763,7 @@ export interface TagStateRpc {
   // -- routines + scheduled-work audit ------------------------------------
   routinesExecute(request: RoutineRpcRequest): Promise<StateRpcResult<RoutineRpcResponse>>;
   routinesDayPost(request: RoutineDayPostRpcRequest): Promise<StateRpcResult<RoutineDayPostRpcResponse>>;
+  routinesRecovery(request: RoutineRecoveryRpcRequest): Promise<StateRpcResult<RoutineRecoveryRpcResponse>>;
   // -- usage observability ------------------------------------------------
   usageExecute(request: UsageRpcRequest): Promise<StateRpcResult<UsageRpcResponse>>;
   // -- canonical Work ledger ----------------------------------------------

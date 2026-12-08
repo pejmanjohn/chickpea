@@ -8,18 +8,19 @@ import { ROUTINE_RESULT_DATA_NAME } from '../src/agents/routine-execution.ts';
 import type { EffectiveSlackConfig } from '../src/config/effective-config.ts';
 import { closeNodeStateStores } from '../src/config/state-backend.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
-import { prepareMemoryTurn } from '../src/memory/runtime.ts';
+import { prepareMemoryLease, prepareMemoryTurn } from '../src/memory/runtime.ts';
 import { SqliteMemoryStateStore } from '../src/memory/store.ts';
 import { executeRoutineOccurrence } from '../src/routines/execution.ts';
-import { prepareRoutinePrompt } from '../src/routines/prompt.ts';
+import { prepareRoutineMemoryLease, prepareRoutinePrompt } from '../src/routines/prompt.ts';
 import { agentRoutineDeletion, SqliteRoutineStore } from '../src/routines/store.ts';
 import type { RoutineDefinition, RoutineRun } from '../src/routines/types.ts';
 
 /**
  * A routine's memory lease checks access only, as a Slack turn's does: memory
  * another run saves while a routine runs, or between its attempts, never fails
- * the run. The prompt a resumed attempt rebuilds must still match the one its
- * model ran on apart from memory. These run the real prompt and memory lease.
+ * the run. A resumed attempt keeps the prompt its model ran on: it rebuilds
+ * nothing from Slack, so new channel messages cannot fail it. These run the
+ * real prompt and memory lease.
  */
 
 const NOW = Date.UTC(2026, 10, 12, 1, 28);
@@ -45,6 +46,7 @@ interface Harness {
   configStore: SqliteConfigStore;
   history: Array<Record<string, unknown>>;
   posts: string[];
+  historyReads: number[];
   attempt(read: AgentInstanceHandle['read']): Promise<string>;
   run(): Promise<RoutineRun | undefined>;
 }
@@ -80,6 +82,7 @@ async function harness(t: TestContext, suffix: string): Promise<Harness> {
 
   const history: Array<Record<string, unknown>> = [];
   const posts: string[] = [];
+  const historyReads: number[] = [];
   const slack = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = input instanceof Request ? input : new Request(String(input), init);
     const method = new URL(request.url).pathname.split('/').at(-1)!;
@@ -89,6 +92,7 @@ async function harness(t: TestContext, suffix: string): Promise<Harness> {
       posts.push(body.startsWith('{') ? body : form.get('text') ?? '');
       return Response.json({ ok: true, channel: CHANNEL, ts: '1794450000.000100' });
     }
+    if (method === 'conversations.history') historyReads.push(1);
     return Response.json(
       method === 'conversations.history' ? { ok: true, messages: history }
         : method === 'conversations.replies' ? { ok: true, messages: [] }
@@ -126,6 +130,7 @@ async function harness(t: TestContext, suffix: string): Promise<Harness> {
     occurrenceId: occurrence.id, owner: 'heartbeat', invokeStartedAt: NOW, leaseUntil: NOW + 30_000,
   });
   const receipt: DispatchReceipt = { submissionId: 'submission_rmem', acceptedAt: new Date(NOW).toISOString(), uid: 'uid_rmem' };
+  const memoryDependencies = { state: memory, config: configStore, identity: {} as never };
   const attempt = async (read: AgentInstanceHandle['read']) => executeRoutineOccurrence(
     { env: {}, store, occurrenceId: occurrence.id, attempt: admission.attempt },
     {
@@ -141,14 +146,15 @@ async function harness(t: TestContext, suffix: string): Promise<Harness> {
       codingWorkspaceConfigured: async () => false,
       preparePrompt: (run, saved, access, env) => prepareRoutinePrompt(run, saved, access, env, client, {
         contextStore: { listSlackPublicContext: () => [], listRecentSlackPublicContext: () => [] },
-        prepareMemory: (input) => prepareMemoryTurn({
-          ...input, dependencies: { state: memory, config: configStore, identity: {} as never },
-        }),
+        prepareMemory: (input) => prepareMemoryTurn({ ...input, dependencies: memoryDependencies }),
+      }),
+      prepareMemoryLease: (run, saved, access, env) => prepareRoutineMemoryLease(run, saved, access, env, {
+        prepareLease: (input) => prepareMemoryLease({ ...input, dependencies: memoryDependencies }),
       }),
       handle: { id: 'routineagent_rmem', dispatch: async () => receipt, read, abort: async () => {} },
     },
   );
-  return { memory, configStore, history, posts, attempt, run: () => store.getRun(occurrence.id) };
+  return { memory, configStore, history, posts, historyReads, attempt, run: () => store.getRun(occurrence.id) };
 }
 
 function result(): AgentReply {
@@ -207,15 +213,16 @@ test('a routine resumed after its first memory was saved delivers its result', a
   assert.ok(h.posts[0]?.includes(RESULT));
 });
 
-test('a routine resumed after its Channel history changed still fails: only memory may differ', async (t) => {
+test('a routine resumed after its Channel history changed delivers its result without reading the Channel again', async (t) => {
   const h = await harness(t, 'history');
   assert.equal(await h.attempt(async () => interrupted()), 'resumable');
+  const dispatchedReads = h.historyReads.length;
   h.history.push({ ts: '1794446000.000100', user: MEMBER, text: 'A synthetic note posted between attempts.' });
   assert.equal(await h.attempt(async () => result()), 'completed');
   const run = await h.run();
-  assert.equal(run?.status, 'failed');
-  assert.equal(run?.publicError, 'Channel access changed while the routine was running.');
-  assert.equal(h.posts.some((post) => post.includes(RESULT)), false, 'the result never posts');
+  assert.equal(run?.status, 'succeeded', `the result delivers: ${run?.publicError ?? ''}`);
+  assert.equal(h.posts.filter((post) => post.includes(RESULT)).length, 1, 'the result posts once');
+  assert.equal(h.historyReads.length, dispatchedReads, 'the resumed attempt read no Channel history');
 });
 
 test('a routine whose Channel grant stops being active while it runs still fails closed', async (t) => {

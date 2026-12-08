@@ -4,7 +4,7 @@ import type { RoutineModelResult } from '../agents/routine-result.ts';
 import { getConfigStore, getSlackStateStore, type PlatformEnv } from '../config/state-backend.ts';
 import { assembleRetainedSlackContext } from '../slack/public-context.ts';
 import { resolvedAssignmentFromEffectiveConfig } from '../config/effective-config.ts';
-import { agentMemoryPromptBlock, prepareMemoryTurn } from '../memory/runtime.ts';
+import { prepareMemoryLease, prepareMemoryTurn } from '../memory/runtime.ts';
 import { createSlackWebClient } from '../slack/run-turn.ts';
 import { resolveSlackContextNames } from '../slack/context-names.ts';
 import { sharesSlackAppReadBudget } from '../slack/read-budget.ts';
@@ -29,30 +29,10 @@ export interface PreparedRoutinePrompt {
   /** The memory the prompt carries, for List admission. */
   memoryPromptBlock?: string;
   memoryEpoch: number;
+  /** Its lease never validates. */
+  quarantined?: true;
   confirmMemory(): Promise<void>;
   validateMemoryLease(): Promise<boolean>;
-  /**
-   * Whether a prompt an earlier attempt dispatched is this one apart from its
-   * memory. Memory saved between attempts never fails the run; any other
-   * difference, such as the Slack rows it carries, still does.
-   */
-  matchesApartFromMemory(dispatched: string): boolean;
-}
-
-/** Stands in for a memory body, so a prompt can be compared without one. */
-const MEMORY_SLOT = '\u0000memory\u0000';
-
-function matchesApartFromMemory(dispatched: string, render: (memoryBlock?: string) => string): boolean {
-  if (dispatched === render()) return true;
-  const block = agentMemoryPromptBlock(MEMORY_SLOT) ?? '';
-  const shell = render(block);
-  const at = shell.indexOf(MEMORY_SLOT);
-  const tail = shell.length - at - MEMORY_SLOT.length;
-  if (at < 0 || at !== shell.lastIndexOf(MEMORY_SLOT) || dispatched.length < at + tail) return false;
-  const body = dispatched.slice(at, dispatched.length - tail);
-  // Only a body the memory block itself renders: never a fence or other prompt text.
-  return shell.replace(MEMORY_SLOT, () => body) === dispatched &&
-    agentMemoryPromptBlock(body) === block.replace(MEMORY_SLOT, () => body);
 }
 
 interface NormalizedRoutineResult {
@@ -60,6 +40,7 @@ interface NormalizedRoutineResult {
   message: string;
   changeKeyHash: string | null;
   suppressedAsNoOp: boolean;
+  completeness?: 'partial';
 }
 
 export function routineExecutionInstructions(
@@ -108,31 +89,7 @@ export async function prepareRoutinePrompt(
   /** See prepareRoutineDayPost. */
   dayPost: { instruction?: string; contextClient?: WebClient } = {},
 ): Promise<PreparedRoutinePrompt> {
-  const revision = run.revision;
-  if (!revision) {
-    throw new RoutineRuntimeError('result_invalid', 'The saved routine revision is unavailable.');
-  }
-  const directDestination = routine.destination.kind === 'direct_thread'
-    ? routine.destination
-    : undefined;
-  const direct = directDestination !== undefined;
-  const turn: NormalizedSlackTurn = {
-    workspaceId: routine.workspaceId,
-    channelId: routine.channelId,
-    eventId: run.id,
-    text: revision.taskText,
-    userId: access.actorSlackUserId ?? routine.creatorUserId,
-    ...(access.actorMembershipId ? { actorMembershipId: access.actorMembershipId } : {}),
-    // The due time doubles as the synthetic Slack coordinate. The schedule
-    // signal repeats it as a host attribute so admission can bind the envelope
-    // below to exactly this occurrence.
-    messageTs: scheduleSignalMessageTs(run.scheduledFor),
-    threadTs: routine.destination.threadTs ?? scheduleSignalMessageTs(run.scheduledFor),
-    source: direct ? 'dm_message' : 'app_mention',
-    ...(direct ? { channelType: 'im' } : {}),
-    requesterTimezone: routine.timezone,
-    contextMode: routine.destination.threadTs ? 'thread' : 'channel_history',
-  };
+  const turn = routineTurn(run, routine, access);
   // Routine reads draw on the same per-workspace Slack budget as turns.
   const hydrateContext = dependencies.hydrateContext ??
     ((readClient: WebClient, readTurn: NormalizedSlackTurn, options?: { maxMessages?: number }) =>
@@ -181,12 +138,68 @@ export async function prepareRoutinePrompt(
     context,
     ...(memory.promptBlock ? { memoryPromptBlock: memory.promptBlock } : {}),
     memoryEpoch: memory.memoryEpoch,
+    ...(memory.quarantined ? { quarantined: true as const } : {}),
     confirmMemory: async () => {
       await memory.confirmInjection();
     },
     validateMemoryLease: memory.validateLease,
-    matchesApartFromMemory: (dispatched) => matchesApartFromMemory(dispatched, render),
   };
+}
+
+/**
+ * The occurrence's turn, from its saved revision: the same for every attempt,
+ * so a run reattaching to its dispatched envelope rebuilds it without reading
+ * Slack.
+ */
+export function routineTurn(
+  run: RoutineRun,
+  routine: RoutineDefinition,
+  access: Pick<RoutineRuntimeAccess, 'actorSlackUserId' | 'actorMembershipId'>,
+): NormalizedSlackTurn {
+  const revision = run.revision;
+  if (!revision) {
+    throw new RoutineRuntimeError('result_invalid', 'The saved routine revision is unavailable.');
+  }
+  const direct = routine.destination.kind === 'direct_thread';
+  return {
+    workspaceId: routine.workspaceId,
+    channelId: routine.channelId,
+    eventId: run.id,
+    text: revision.taskText,
+    userId: access.actorSlackUserId ?? routine.creatorUserId,
+    ...(access.actorMembershipId ? { actorMembershipId: access.actorMembershipId } : {}),
+    // The due time doubles as the synthetic Slack coordinate. The schedule
+    // signal repeats it as a host attribute so admission can bind the envelope
+    // to exactly this occurrence.
+    messageTs: scheduleSignalMessageTs(run.scheduledFor),
+    threadTs: routine.destination.threadTs ?? scheduleSignalMessageTs(run.scheduledFor),
+    source: direct ? 'dm_message' : 'app_mention',
+    ...(direct ? { channelType: 'im' } : {}),
+    requesterTimezone: routine.timezone,
+    contextMode: routine.destination.threadTs ? 'thread' : 'channel_history',
+  };
+}
+
+/**
+ * The memory delivery lease alone, for a run delivering a result it already
+ * has: no Slack history is read and no prompt is built.
+ */
+export async function prepareRoutineMemoryLease(
+  run: RoutineRun,
+  routine: RoutineDefinition,
+  access: RoutineRuntimeAccess,
+  env: PlatformEnv | undefined,
+  dependencies: { prepareLease?: typeof prepareMemoryLease } = {},
+): Promise<() => Promise<boolean>> {
+  const client = access.client ?? createSlackWebClient(requiredRoutineBotToken(access));
+  return (dependencies.prepareLease ?? prepareMemoryLease)({
+    turn: routineTurn(run, routine, access),
+    assignment: resolvedAssignmentFromEffectiveConfig(access.config),
+    platformEnv: env,
+    client,
+    ...(access.botToken ? { botToken: access.botToken } : {}),
+    botUserId: access.botUserId,
+  });
 }
 
 function requiredRoutineBotToken(access: RoutineRuntimeAccess): string {
@@ -233,5 +246,6 @@ export function normalizeRoutineModelResult(
     message,
     changeKeyHash,
     suppressedAsNoOp: false,
+    ...(result.completeness === 'partial' ? { completeness: 'partial' as const } : {}),
   };
 }

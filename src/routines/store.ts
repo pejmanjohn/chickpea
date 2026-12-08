@@ -17,6 +17,7 @@ import {
 } from './ids.ts';
 import { splitInstallationObjectName } from '../config/installation-scope.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
+import type { RoutineRecoveryStore, RoutineSideEffectSummary } from './recovery-types.ts';
 import type {
   ListRoutineReportDateDeliveriesInput,
   ReconcileRoutineDeliveryInput,
@@ -289,6 +290,10 @@ interface RunRow {
   trace_id: string | null;
   revision_json: string | null;
   revision_hash: string;
+  observation_owner?: string | null; observation_lease_until?: number | null; side_effects_json?: string | null;
+  notice_delivery_status?: NonNullable<RoutineRun['noticeDeliveryStatus']> | null; notice_kind?: RoutineRun['noticeKind'];
+  notice_delivery_lease_until?: number | null; notice_delivery_channel_id?: string | null;
+  notice_delivery_message_ts?: string | null; delivery_attempts?: number | null; delivery_thread_ts?: string | null;
 }
 
 interface AdmissionRow {
@@ -312,13 +317,12 @@ const TERMINAL_RUN_STATUSES = new Set<RoutineRunStatus>([
   'cancelled',
   'superseded',
 ]);
+// Pause after three in a row. A rate limit, a missed deadline or an unconfirmed post never pauses.
 const ATTRIBUTABLE_FAILURES = new Set<RoutineRun['failureClass']>([
   'credential_unavailable',
   'policy_denied',
-  'deadline_exceeded',
   'tool_failed',
   'result_invalid',
-  'slack_rate_limited',
 ]);
 const ACCESS_FAILURES = new Set<RoutineRun['failureClass']>([
   'creator_ineligible',
@@ -1219,24 +1223,19 @@ export class RoutineStoreLogic {
       const occurrenceId = String(row.id);
       const run = this.getRun(occurrenceId);
       if (!run) continue;
+      // Its lease's end stays for the run's read back; a failed run's was an older build's notice.
       this.recordDelivery({ occurrenceId, outcome: 'unknown', at });
-      if (run.status === 'running') {
-        this.transitionRun({
-          occurrenceId,
-          from: ['running'],
-          to: 'failed',
-          at,
-          failureClass: 'delivery_unknown',
-          publicError: 'The Slack delivery lease expired with an unknown outcome; Chickpea did not retry it.',
-        });
-      } else {
-        this.pauseRoutineForUnknownOutcome(run, 'delivery_unknown', at);
-      }
       deliveryLeasesReconciled += 1;
     }
+    this.db.run(
+      `UPDATE routine_runs SET notice_delivery_status = 'unknown'
+       WHERE notice_delivery_status = 'leased' AND notice_delivery_lease_until IS NOT NULL
+         AND notice_delivery_lease_until <= ?`,
+      at,
+    );
 
     let deadlineRunsReconciled = 0;
-    // Admission settles an expired queued one-time occurrence instead.
+    // Admission settles an expired queued one-time occurrence; settleExpiredRuns a running one.
     const expiredRuns = this.db.all(
       `SELECT id, status FROM routine_runs
        WHERE (
@@ -1244,15 +1243,11 @@ export class RoutineStoreLogic {
        ) OR (
          status = 'admitting' AND deadline_at + ? < ?
            AND (admission_lease_until IS NULL OR admission_lease_until <= ?)
-       ) OR (
-         status = 'running' AND deadline_at + ? < ?
        )
        ORDER BY deadline_at, id`,
       at,
       ROUTINE_LIMITS.admissionGraceMs,
       at,
-      at,
-      ROUTINE_LIMITS.deliveryLeaseMs,
       at,
     );
     for (const row of expiredRuns) {
@@ -1277,15 +1272,6 @@ export class RoutineStoreLogic {
           at,
           failureClass: 'admission_unknown',
           publicError: 'Routine admission did not reach a safely reconcilable state.',
-        });
-      } else if (status === 'running') {
-        this.transitionRun({
-          occurrenceId,
-          from: ['running'],
-          to: 'failed',
-          at,
-          failureClass: 'unknown_external_outcome',
-          publicError: 'The routine exceeded its deadline and may require external-result inspection.',
         });
       }
       deadlineRunsReconciled += 1;
@@ -1317,6 +1303,8 @@ export class RoutineStoreLogic {
       retentionCutoff,
     ).changes;
     const auditEventsDeleted = this.audit.deleteBefore('scheduled_work', retentionCutoff);
+    this.db.run('DELETE FROM routine_recovery_events WHERE created_at < ?', at - ROUTINE_LIMITS.recoveryEventRetentionMs);
+    this.db.run('DELETE FROM routine_operator_incidents WHERE last_seen_at < ?', at - ROUTINE_LIMITS.operatorIncidentRetentionMs);
     return {
       confirmationsPurged,
       reservationsPurged,
@@ -2251,21 +2239,23 @@ export class RoutineStoreLogic {
     });
   }
 
+  /** The first saved settlement stands; an older build's differing one still conflicts. */
   recordAgentSettlement(input: RecordRoutineAgentSettlementInput): RoutineRun {
     validateAgentSettlement(input.settlement);
     return this.db.transaction(() => {
       const run = required(this.getRun(input.occurrenceId), 'Routine occurrence was not found.');
       if (run.flueAgentSettlement) {
-        if (sameJson(run.flueAgentSettlement, input.settlement)) return run;
+        if (sameJson(run.flueAgentSettlement, input.settlement) || input.settlement.sideEffects !== undefined) return run;
         throw routineError('routine_run_settlement_conflict', 'Routine agent settlement conflicts.');
       }
       if (run.status !== 'running' || !run.flueAgentEnvelope) {
         throw routineError('routine_run_transition_invalid', 'Routine agent settlement was superseded.');
       }
       this.db.run(
-        `UPDATE routine_runs SET flue_agent_settlement_json = ?
+        `UPDATE routine_runs SET flue_agent_settlement_json = ?, side_effects_json = ?
          WHERE id = ? AND status = 'running' AND flue_agent_settlement_json IS NULL`,
         JSON.stringify(input.settlement),
+        input.settlement.sideEffects ? JSON.stringify(input.settlement.sideEffects) : null,
         input.occurrenceId,
       );
       return required(this.getRun(input.occurrenceId), 'Routine agent settlement was not readable.');
@@ -2354,7 +2344,8 @@ export class RoutineStoreLogic {
       !Number.isSafeInteger(input.leaseUntil) ||
       input.leaseUntil <= input.at ||
       input.leaseUntil > input.at + ROUTINE_LIMITS.deliveryLeaseMs ||
-      (input.reportDay !== undefined && !isReportDay(input.reportDay))
+      (input.reportDay !== undefined && !isReportDay(input.reportDay)) ||
+      (input.threadTs !== undefined && !/^\d{1,20}\.\d{1,12}$/.test(input.threadTs))
     ) {
       throw routineError('routine_delivery_invalid', 'Routine delivery claim is invalid.');
     }
@@ -2369,9 +2360,11 @@ export class RoutineStoreLogic {
         run.routineId, day.from, day.to, run.id,
       )) return 'busy';
       this.db.run(
-        `UPDATE routine_runs SET delivery_status = 'leased', delivery_lease_until = ?
+        `UPDATE routine_runs SET delivery_status = 'leased', delivery_lease_until = ?,
+           delivery_attempts = delivery_attempts + 1, delivery_thread_ts = COALESCE(?, delivery_thread_ts)
          WHERE id = ? AND status IN ('running', 'failed') AND delivery_status = 'none'`,
         input.leaseUntil,
+        input.threadTs ?? null,
         run.id,
       );
       return this.getRun(run.id)?.deliveryStatus === 'leased' ? 'claimed' : 'superseded';
@@ -2760,9 +2753,52 @@ export class RoutineStoreLogic {
       ['resolved_authority_receipt_id', 'TEXT'],
       ['resolved_runs_as_membership_id', 'TEXT'],
       ['provider_auth_route', 'TEXT'],
+      ['observation_owner', 'TEXT'], ['observation_lease_until', 'INTEGER'], ['side_effects_json', 'TEXT'],
+      ['notice_delivery_status', "TEXT NOT NULL DEFAULT 'none'"], ['notice_delivery_lease_until', 'INTEGER'],
+      ['notice_delivery_channel_id', 'TEXT'], ['notice_delivery_message_ts', 'TEXT'], ['notice_kind', 'TEXT'],
+      ['delivery_attempts', 'INTEGER NOT NULL DEFAULT 0'], ['delivery_thread_ts', 'TEXT'],
     ] as const) {
       addColumnIfMissing(this.db, 'routine_runs', name, definition);
     }
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS routine_recovery_events (
+        id TEXT PRIMARY KEY, occurrence_id TEXT NOT NULL, routine_id TEXT NOT NULL,
+        stage TEXT NOT NULL, reason TEXT NOT NULL, outcome TEXT NOT NULL, created_at INTEGER NOT NULL
+      )`,
+    );
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS routine_recovery_events_routine_idx
+       ON routine_recovery_events (routine_id, created_at)`,
+    );
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS routine_recovery_events_occurrence_idx
+       ON routine_recovery_events (occurrence_id, created_at)`,
+    );
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS routine_recovery_events_created_idx
+       ON routine_recovery_events (created_at)`,
+    );
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS routine_operator_incidents (
+        incident_key TEXT PRIMARY KEY, kind TEXT NOT NULL, routine_id TEXT NOT NULL, occurrence_id TEXT,
+        failed_stage TEXT, result_status TEXT, delivery_status TEXT,
+        confirmed_writes INTEGER NOT NULL DEFAULT 0, uncertain_writes INTEGER NOT NULL DEFAULT 0,
+        effect_categories_json TEXT NOT NULL DEFAULT '[]', schedule_state TEXT, next_recovery_step TEXT,
+        attempt_count INTEGER NOT NULL DEFAULT 1, revision INTEGER NOT NULL DEFAULT 1,
+        first_seen_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL,
+        reported_at INTEGER, reported_revision INTEGER
+      )`,
+    );
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS routine_operator_incidents_seen_idx
+       ON routine_operator_incidents (last_seen_at, incident_key)`,
+    );
+    // The host reads unreported incidents every minute; reported history stays out of that read.
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS routine_operator_incidents_unreported_idx
+       ON routine_operator_incidents (last_seen_at, incident_key)
+       WHERE reported_revision IS NULL OR reported_revision < revision`,
+    );
     addColumnIfMissing(this.db, 'routine_revisions', 'save_surface', 'TEXT');
     for (const [name, definition] of [
       ['authority_binding_version', 'INTEGER'],
@@ -2833,6 +2869,11 @@ export class RoutineStoreLogic {
       `CREATE INDEX IF NOT EXISTS routine_runs_delivery_lease_idx
        ON routine_runs (delivery_lease_until, id)
        WHERE delivery_status = 'leased' AND delivery_lease_until IS NOT NULL`,
+    );
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS routine_runs_notice_lease_idx
+       ON routine_runs (notice_delivery_lease_until, id)
+       WHERE notice_delivery_status = 'leased' AND notice_delivery_lease_until IS NOT NULL`,
     );
     // Status seeks bound recovery to active runs; finished_at bounds retention
     // without revisiting the rest of the terminal history on every heartbeat.
@@ -3741,8 +3782,11 @@ export class RoutineStoreLogic {
       );
       return;
     }
-    // A run whose claim was released posted nothing.
-    if (failureClass === 'unknown_external_outcome' || (failureClass === 'delivery_unknown' && run.deliveryStatus !== 'none')) {
+    // Only an external write that may or may not have happened makes the
+    // next run unsafe. An unconfirmed post alone leaves the schedule on.
+    const effects = run.sideEffects ?? run.flueAgentSettlement?.sideEffects;
+    if (failureClass === 'unknown_external_outcome' ||
+        (failureClass === 'delivery_unknown' && (effects?.uncertainWrites ?? 0) > 0)) {
       this.pauseRoutineForUnknownOutcome(run, failureClass, at);
       return;
     }
@@ -3974,6 +4018,23 @@ export class RoutineStoreLogic {
 }
 
 /** Deletes an Agent's live routines for ConfigStoreLogic, which cannot import this module. */
+/** Recovery methods load their side on first use (recovery-store.ts), as cloudflare.ts routinesRecovery does. */
+export interface RoutineStoreLogic extends RoutineRecoveryStore {}
+const RECOVERY_METHODS: Record<keyof RoutineRecoveryStore, true> = {
+  claimRunningObservation: true, renewRunningObservation: true, releaseRunningObservation: true,
+  claimNoticeDelivery: true, recordNoticeDelivery: true, resetUnpostedDelivery: true, recordRecoveryEvent: true,
+  recordOperatorIncident: true, listUnreportedOperatorIncidents: true, markOperatorIncidentReported: true,
+  listRecoveryEvents: true, settleExpiredRuns: true,
+};
+for (const name of Object.keys(RECOVERY_METHODS)) {
+  Object.defineProperty(RoutineStoreLogic.prototype, name, {
+    async value(this: RoutineStoreLogic, ...args: unknown[]) {
+      const side = await import('./recovery-store.ts') as unknown as Record<string, (...a: unknown[]) => unknown>;
+      return side[name]!(this, ...args);
+    },
+  });
+}
+
 export const agentRoutineDeletion = (db: StateDb): AgentRoutineDeletion => new RoutineStoreLogic(db);
 
 /** Node backend: target-neutral routine logic over node:sqlite. */
@@ -4172,8 +4233,10 @@ function validateAgentSettlement(settlement: RecordRoutineAgentSettlementInput['
       (result.changeKeyHash !== null && !/^[a-f0-9]{64}$/.test(result.changeKeyHash)) ||
       typeof result.suppressedAsNoOp !== 'boolean' ||
       !Number.isSafeInteger(result.toolCallCount) || result.toolCallCount < 0 ||
-      !validArtifactReceipts(result.artifacts)
+      !validArtifactReceipts(result.artifacts) ||
+      (result.completeness !== undefined && !['complete', 'partial'].includes(result.completeness))
     )) ||
+    (settlement.sideEffects !== undefined && !validSideEffects(settlement.sideEffects)) ||
     (settlement.outcome !== 'completed' && (
       !settlement.failureClass ||
       !validatePublicRoutineError(settlement.publicError) ||
@@ -4197,6 +4260,13 @@ function validArtifactReceipts(value: unknown): boolean {
   } catch {
     return false;
   }
+}
+
+function validSideEffects(effects: RoutineSideEffectSummary): boolean {
+  const codes = (values: unknown) => Array.isArray(values) && values.length <= 16 &&
+    values.every((category) => typeof category === 'string' && /^[a-z][a-z0-9_]{0,31}$/.test(category));
+  return [effects.confirmedWrites, effects.uncertainWrites].every((value) => Number.isSafeInteger(value) && value >= 0) &&
+    codes(effects.categories) && (effects.uncertainCategories === undefined || codes(effects.uncertainCategories));
 }
 
 function validAgentUsage(usage: RoutineAgentUsageV1): boolean {
@@ -4469,6 +4539,13 @@ function rowToRun(row: RunRow): RoutineRun {
     traceId: row.trace_id,
     revision: row.revision_json ? JSON.parse(row.revision_json) as RoutineDefinitionContent : null,
     revisionHash: row.revision_hash,
+    observationOwner: row.observation_owner ?? null, observationLeaseUntil: row.observation_lease_until ?? null,
+    sideEffects: row.side_effects_json ? JSON.parse(row.side_effects_json) as RoutineSideEffectSummary : null,
+    noticeDeliveryStatus: row.notice_delivery_status ?? 'none', noticeKind: row.notice_kind ?? null,
+    noticeDeliveryLeaseUntil: row.notice_delivery_lease_until ?? null,
+    noticeDeliveryChannelId: row.notice_delivery_channel_id ?? null,
+    noticeDeliveryMessageTs: row.notice_delivery_message_ts ?? null,
+    deliveryAttempts: row.delivery_attempts ?? 0, deliveryThreadTs: row.delivery_thread_ts ?? null,
   };
 }
 

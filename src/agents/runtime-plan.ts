@@ -1428,7 +1428,7 @@ function compileSkills(skills: readonly SkillConfig[] | undefined): RuntimePlanS
   return [...byName.values()].sort(compareBy('name'));
 }
 
-function compileMcpConnections(
+export function compileMcpConnections(
   connections: readonly McpConnectionConfig[] | undefined,
 ): RuntimePlanMcpConnectionV2[] {
   return (connections ?? [])
@@ -1472,7 +1472,7 @@ function constrainableMcpTools(connection: McpConnectionConfig): string[] {
   return isMetaAdsMcpConnection(connection) ? metaAdsRuntimeAllowedTools(connection) : connection.allowedTools;
 }
 
-function compileApiConnections(
+export function compileApiConnections(
   connections: readonly ApiConnectionConfig[] | undefined,
 ): RuntimePlanApiConnectionV2[] {
   return (connections ?? [])
@@ -1504,7 +1504,7 @@ function compileApiConnections(
     .sort(compareBy('id'));
 }
 
-function compileManagedConnections(
+export function compileManagedConnections(
   connections: ReturnType<typeof projectEffectiveManagedConnections>,
 ): RuntimePlanManagedConnectionV2[] {
   return connections

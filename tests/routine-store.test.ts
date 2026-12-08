@@ -1543,7 +1543,7 @@ test('occurrence uniqueness, admission attempts, and atomic legacy begin prevent
   }
 });
 
-test('attributable failures auto-pause at three while unknown outcomes pause immediately', async () => {
+test('attributable failures auto-pause at three, an uncertain external write pauses at once, and an unconfirmed post alone never pauses', async () => {
   const store = new SqliteRoutineStore(':memory:', () => CREATED_AT);
   try {
     let routine = await confirmDraft(store, createDraft(), 'failures');
@@ -1595,7 +1595,7 @@ test('attributable failures auto-pause at three while unknown outcomes pause imm
       occurrenceId: unknownRun.id, flueRunId: 'run_channel_unknown_notice',
       startedAt: CREATED_AT + 42,
     });
-    // Its post went out and its outcome is unknown; a run that posted nothing does not pause.
+    // Its post went out and its outcome is unknown, but it wrote nothing else: the next run is safe.
     await store.claimDelivery({ occurrenceId: unknownRun.id, at: CREATED_AT + 42, leaseUntil: CREATED_AT + 60_000 });
     await store.recordDelivery({ occurrenceId: unknownRun.id, outcome: 'unknown', at: CREATED_AT + 43 });
     await store.transitionRun({
@@ -1603,11 +1603,26 @@ test('attributable failures auto-pause at three while unknown outcomes pause imm
       failureClass: 'delivery_unknown',
       publicError: 'The Slack delivery outcome could not be confirmed.',
     });
+    assert.equal((await store.getRoutine(unknownRoutine.id))?.state, 'active');
+    assert.equal(await store.getRecoveryDelivery(unknownRun.id), undefined);
+
+    const writeRun = await store.createOccurrence({
+      runId: 'rrun_channel_uncertain_write', idempotencyKey: 'channel-uncertain-write',
+      routineId: unknownRoutine.id, routineVersion: unknownRoutine.version,
+      scheduledFor: NEXT_RUN + 11, triggerSource: 'run_now', requestedBy: 'U_MEMBER',
+      queuedAt: CREATED_AT + 50, deadlineAt: CREATED_AT + 15 * 60 * 1_000,
+    });
+    await store.startAdmissionAttempt({
+      occurrenceId: writeRun.id, owner: 'manual', leaseUntil: CREATED_AT + 120_000, invokeStartedAt: CREATED_AT + 51,
+    });
+    await store.beginOccurrence({ occurrenceId: writeRun.id, flueRunId: 'run_channel_uncertain_write', startedAt: CREATED_AT + 52 });
+    await store.transitionRun({
+      occurrenceId: writeRun.id, from: ['running'], to: 'failed', at: CREATED_AT + 53,
+      failureClass: 'unknown_external_outcome',
+      publicError: 'The routine stopped after an external change Chickpea could not confirm.',
+    });
     assert.equal((await store.getRoutine(unknownRoutine.id))?.state, 'paused');
-    assert.equal(
-      (await store.getRecoveryDelivery(unknownRun.id))?.failureClass,
-      'delivery_unknown',
-    );
+    assert.equal((await store.getRecoveryDelivery(writeRun.id))?.failureClass, 'unknown_external_outcome');
   } finally {
     store.close();
   }
@@ -1730,17 +1745,16 @@ test('a recurring private routine reserves one content-free root notice when fai
       occurrenceId: unknownRun.id, flueRunId: 'run_private_unknown_notice',
       startedAt: CREATED_AT + 42,
     });
-    // Its post went out and its outcome is unknown; a run that posted nothing does not pause.
-    await store.claimDelivery({ occurrenceId: unknownRun.id, at: CREATED_AT + 42, leaseUntil: CREATED_AT + 60_000 });
-    await store.recordDelivery({ occurrenceId: unknownRun.id, outcome: 'unknown', at: CREATED_AT + 43 });
+    // An external write that may have happened pauses at once, with one content-free root notice.
     await store.transitionRun({
       occurrenceId: unknownRun.id, from: ['running'], to: 'failed', at: CREATED_AT + 43,
-      failureClass: 'delivery_unknown',
-      publicError: 'The Slack delivery outcome could not be confirmed.',
+      failureClass: 'unknown_external_outcome',
+      publicError: 'The routine stopped after an external change Chickpea could not confirm.',
     });
+    assert.equal((await store.getRoutine(unknownRoutine.id))?.state, 'paused');
     assert.equal(
       (await store.getRecoveryDelivery(unknownRun.id))?.failureClass,
-      'delivery_unknown',
+      'unknown_external_outcome',
     );
   } finally {
     config.close();

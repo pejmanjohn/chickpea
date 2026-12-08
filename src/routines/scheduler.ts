@@ -20,7 +20,9 @@ export class RoutineScheduler {
 
   async heartbeat(now: number, owner: string): Promise<RoutineHeartbeatResult> {
     const startedAt = this.clock();
-    const maintenance = await this.store.cleanupRetention();
+    const cleaned = await this.store.cleanupRetention();
+    const settled = await Promise.resolve().then(() => this.store.settleExpiredRuns(now)).catch(() => 0);
+    const maintenance = { ...cleaned, deadlineRunsReconciled: cleaned.deadlineRunsReconciled + settled };
     let claimError: unknown;
     let claims: RoutineDueClaimBatch = { runs: [], scannedCount: 0, deferredCount: 0 };
     try {

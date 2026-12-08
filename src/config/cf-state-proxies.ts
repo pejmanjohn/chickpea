@@ -338,6 +338,11 @@ import type {
   RoutineDeliveryClaim,
   RoutineReportDateDelivery,
 } from '../routines/day-post-types.ts';
+import type {
+  RoutineRecoveryRpcRequest,
+  RoutineRecoveryRpcResponse,
+  RoutineRecoveryStore,
+} from '../routines/recovery-types.ts';
 
 /**
  * Cloudflare backends for the four public store interfaces: thin async proxies
@@ -433,13 +438,16 @@ const REPLAY_SAFE_STATE_METHODS = new Set([
 
 /** Kinds sent through a store's `*Execute` RPC. */
 const EXECUTE_STATE_METHODS = new Set([
-  'identityExecute', 'managementExecute', 'memoryExecute', 'routinesExecute', 'routinesDayPost', 'usageExecute',
+  'identityExecute', 'managementExecute', 'memoryExecute', 'routinesExecute', 'routinesDayPost', 'routinesRecovery', 'usageExecute',
   'workExecute', 'uiSurfaceExecute', 'boardExecute',
 ]);
 const READ_EXECUTE_KIND = /^(get|list|find|count|has|latest|next)_/;
 const REPLAY_SAFE_EXECUTE_KINDS = new Set([
   'summarize', 'retention_status', 'export_summary',
   'put_agent_memory', // gated on the expected revision
+  // A routine observer's lease: the same owner claims, renews or releases it again.
+  'claim_running_observation', 'renew_running_observation', 'release_running_observation',
+  'mark_operator_incident_reported', // gated on the reported revision
   // Interactive surfaces: write-once inserts and status moves out of `open`.
   // A claim is not: a replay would tell the claimer it lost.
   'put_surface', 'bind_surface_message', 'close_surface', 'resolve_surface', 'supersede_surfaces',
@@ -2852,6 +2860,27 @@ export class CfMemoryStateStore implements MemoryStateStore {
   }
 }
 
+/** Its recovery methods are defined on its prototype, each sent as the snake_case request kind of its name. */
+export interface CfRoutineStore extends RoutineRecoveryStore {}
+type RecoveryRead = (response: Record<string, unknown>) => unknown;
+const outcome: RecoveryRead = (r) => r.outcome;
+const run: RecoveryRead = (r) => r.run;
+/** Each recovery method's argument field, response kind, reading, and the previous build's answer. */
+const ROUTINE_RECOVERY_METHODS: Record<keyof RoutineRecoveryStore, [string, RoutineRecoveryRpcResponse['kind'], RecoveryRead, RoutineRecoveryRpcResponse?]> = {
+  claimRunningObservation: ['input', 'observation', outcome, { kind: 'observation', outcome: 'claimed' }],
+  renewRunningObservation: ['input', 'observation', outcome, { kind: 'observation', outcome: 'claimed' }],
+  releaseRunningObservation: ['input', 'released', () => undefined, { kind: 'released' }],
+  claimNoticeDelivery: ['input', 'notice_claim', outcome, { kind: 'notice_claim', outcome: 'superseded' }],
+  recordNoticeDelivery: ['input', 'run', run],
+  resetUnpostedDelivery: ['input', 'run', run],
+  recordRecoveryEvent: ['input', 'recovery_event', ({ event, incident }) => incident ? { event, incident } : { event }],
+  recordOperatorIncident: ['input', 'operator_incident', (r) => r.incident ?? Promise.reject(unexpectedRoutineResponse())],
+  listUnreportedOperatorIncidents: ['limit', 'operator_incidents', (r) => r.incidents, { kind: 'operator_incidents', incidents: [] }],
+  markOperatorIncidentReported: ['input', 'operator_incident', (r) => orUndefined(r.incident)],
+  listRecoveryEvents: ['input', 'recovery_events', (r) => r.events, { kind: 'recovery_events', events: [] }],
+  settleExpiredRuns: ['at', 'settled', (r) => r.count, { kind: 'settled', count: 0 }],
+};
+
 export class CfRoutineStore implements RoutineStore {
   constructor(private readonly stub: TagStateStubSource) {}
 
@@ -3137,8 +3166,48 @@ export class CfRoutineStore implements RoutineStore {
     return response.events;
   }
 
+  static {
+    for (const [name, [field, response, read, fallback]] of Object.entries(ROUTINE_RECOVERY_METHODS)) {
+      const kind = name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+      Object.defineProperty(CfRoutineStore.prototype, name, {
+        async value(this: CfRoutineStore, value: unknown) {
+          return read(await this.recovery({ kind, [field]: value } as RoutineRecoveryRpcRequest, response, fallback));
+        },
+      });
+    }
+  }
+
   private async execute(request: RoutineRpcRequest): Promise<RoutineRpcResponse> {
     return rpcVia(this.stub,'routinesExecute', (stub) => stub.routinesExecute(request), request.kind);
+  }
+  /** `fallback` answers only for a store whose code lacks routinesRecovery; otherwise a failed call throws. */
+  private async recovery(
+    request: RoutineRecoveryRpcRequest,
+    kind: RoutineRecoveryRpcResponse['kind'],
+    fallback?: RoutineRecoveryRpcResponse,
+  ): Promise<RoutineRecoveryRpcResponse> {
+    const response = await rpcVia(this.stub, 'routinesRecovery', (stub) => {
+      let failure: unknown;
+      return withStoreFallback<StateRpcResult<RoutineRecoveryRpcResponse>>(
+        'routinesRecovery',
+        async () => {
+          try {
+            return await stub.routinesRecovery(request);
+          } catch (error) {
+            failure = error;
+            throw error;
+          }
+        },
+        async (reason) => {
+          // Keep a dropped call's own error, so it replays or reads as a disconnect.
+          if (reason !== 'method_missing') throw failure;
+          if (!fallback) throw new Error(`The routine store could not answer ${request.kind}.`);
+          return { ok: true, value: fallback };
+        },
+      );
+    }, request.kind);
+    if (response?.kind !== kind) throw unexpectedRoutineResponse();
+    return response;
   }
   private async dayPost(request: RoutineDayPostRpcRequest): Promise<RoutineDayPostRpcResponse> {
     return rpcVia(this.stub, 'routinesDayPost', (stub) => stub.routinesDayPost(request), request.kind);

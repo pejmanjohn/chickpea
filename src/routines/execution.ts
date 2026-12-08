@@ -3,7 +3,6 @@ import {
   init,
   type AgentInstanceHandle,
   type AgentReply,
-  type ConversationStreamChunk,
   type DispatchReceipt,
 } from '@flue/runtime';
 import * as v from 'valibot';
@@ -33,6 +32,7 @@ import {
   isInstallationRefusal,
 } from '../config/installation-admission.ts';
 import { isCredentialKeyringUnavailable } from '../slack/credential-keyring.ts';
+import type { NormalizedSlackTurn } from '../slack/types.ts';
 import { resolveModelCredentialAttribution } from '../config/model-credential-refs.ts';
 import { dailyLimitOf, isCreditsExhausted, postRunFee } from '../config/platform-funding.ts';
 import { qualifiesAsTask } from '../usage/run-fees.ts';
@@ -52,7 +52,6 @@ import { runGrantsWebsiteLogins } from '../browser/capability.ts';
 import {
   getConfigStore,
   getSettingsStore,
-  getSlackStateStore,
   getUsageStore,
   getWorkStore,
   type PlatformEnv,
@@ -81,15 +80,10 @@ import { shadowRunExecutionId, type ShadowWorkLifecycle } from '../work/lifecycl
 import type { RunExecutionRecord, RunId } from '../work/types.ts';
 import type { WorkStore } from '../work/types.ts';
 import type { UsageStore } from '../usage/types.ts';
-import {
-  deliverRoutineFailureNotice,
-  deliverRoutineRecoveryNotice,
-  deliverRoutineResult,
-  routineDeliveryFailure,
-  RoutineDeliveryBusyError,
-  type RoutineThreadRecord,
-} from './delivery.ts';
+import type { RoutineThreadRecord } from './delivery.ts';
 import type { RoutineReadBack } from './day-post.ts';
+import type { IncidentStage, RoutineObservation } from './recovery.ts';
+import type { RoutineSideEffectTracker } from './side-effects.ts';
 import {
   CREDITS_EXHAUSTED_TEXT,
   dailyLimitText,
@@ -97,8 +91,10 @@ import {
 } from '../slack/web-client-presenter.ts';
 import {
   normalizeRoutineModelResult,
+  prepareRoutineMemoryLease,
   prepareRoutinePrompt,
   routineExecutionInstructions,
+  routineTurn,
   type PreparedRoutinePrompt,
 } from './prompt.ts';
 import {
@@ -115,7 +111,6 @@ import {
 } from '../slack/artifact-receipts.ts';
 import {
   resolveRoutineRuntimeAccess,
-  routineAccessMatches,
   RoutineAgentAppUnavailableError,
   RoutineRuntimeError,
   type RoutineRuntimeAccess,
@@ -153,6 +148,10 @@ interface RoutineExecutionDependencies {
   resolveAccess?: typeof resolveRoutineRuntimeAccess;
   resolveModel?: typeof resolveRuntimeModel;
   preparePrompt?: typeof prepareRoutinePrompt;
+  /** The memory delivery lease of a run that reattached without building its prompt. */
+  prepareMemoryLease?: typeof prepareRoutineMemoryLease;
+  /** This observer's lease owner; production mints one per attempt. */
+  observerId?: string;
   /** Focused seam: whether the Agent's coding workspace is configured, before the live binding check. */
   codingWorkspaceConfigured?: (
     assignment: RoutineRuntimeAccess['config'],
@@ -176,13 +175,19 @@ interface RoutineExecutionDependencies {
   threadRecord?: RoutineThreadRecord;
 }
 
-interface PreparedExecution {
+export interface PreparedExecution {
   env: PlatformEnv;
   store: RoutineStore;
   run: RoutineRun;
   routine: RoutineDefinition;
   access: RoutineRuntimeAccess;
-  prompt: PreparedRoutinePrompt;
+  /** Built only when this attempt dispatched the run; a reattached run keeps its frozen envelope. */
+  prompt: PreparedRoutinePrompt | undefined;
+  turn: NormalizedSlackTurn;
+  settings: SettingsStore;
+  clock: () => number;
+  /** The memory delivery lease against `access`, for a run without its prompt. */
+  prepareMemoryLease(access: RoutineRuntimeAccess): Promise<() => Promise<boolean>>;
   envelope: RoutineAgentDispatchEnvelope;
   receipt: RoutineAgentReceiptV1 | null;
   usageRecorder?: RoutineUsageRecorder;
@@ -235,6 +240,38 @@ export async function executeRoutineOccurrence(
   }
   if (refused) await abortRefusedAttempt(current, admission, dependencies.handle);
 
+  // One heartbeat reads a dispatched run at a time; a reattached one claims
+  // its lease before preparing anything, a dispatching one once it is running.
+  // Recovery loads on first use: the lease, delivery recovery and notices (recovery.ts).
+  const recovery = await import('./recovery.ts');
+  const observation = new recovery.RoutineObservation(input.store, current.id, now, dependencies.observerId);
+  if (current.status === 'running' && !current.flueAgentSettlement && !refused) {
+    const claim = await observation.claim();
+    if (claim !== 'claimed') return claim === 'held' ? 'resumable' : 'superseded';
+  }
+  try {
+    return await executeObservedOccurrence(input, dependencies, {
+      current, routine, admission, refused, observation, now, recovery,
+    });
+  } finally {
+    await observation.release();
+  }
+}
+
+async function executeObservedOccurrence(
+  input: { env: PlatformEnv; store: RoutineStore; occurrenceId: string; attempt: number },
+  dependencies: RoutineExecutionDependencies,
+  context: {
+    current: RoutineRun;
+    routine: RoutineDefinition;
+    admission: RoutineAdmissionAttempt;
+    refused: boolean;
+    observation: RoutineObservation;
+    now: () => number;
+    recovery: typeof import('./recovery.ts');
+  },
+): Promise<RoutineExecutionOutcome> {
+  const { current, routine, admission, refused, observation, now, recovery } = context;
   let prepared: PreparedExecution;
   let access: RoutineRuntimeAccess | undefined;
   const resolveAccess = dependencies.resolveAccess ?? resolveRoutineRuntimeAccess;
@@ -259,33 +296,21 @@ export async function executeRoutineOccurrence(
     // The deployment keyring not loading is transient: the occurrence waits
     // for a later heartbeat, and nothing is failed, paused or posted for it.
     if (isCredentialKeyringUnavailable(error)) return 'resumable';
-    const failure = runtimeFailure(error, false);
+    // Slack or a store that did not answer proves nothing about access: the
+    // occurrence waits for a later heartbeat while it can still deliver.
+    const unverified = recovery.isTransientVerification(error);
+    if (unverified && now() < recovery.deliveryRecoveryDeadlineAt(current)) {
+      await recovery.recordRecovery(input.store, current, 'access', recovery.transientReason(error), 'deferred', now());
+      return 'resumable';
+    }
+    const failure = runtimeFailure(unverified ? recovery.accessUnverifiedFailure() : error, false);
     // Its Agent's app is away from the DM it posts in: this occurrence is skipped and the schedule stays on.
     const agentAppAway = error instanceof RoutineAgentAppUnavailableError && current.status === 'admitting';
     // A skip would use up a one-time schedule: it waits for the app until its deadline.
     if (agentAppAway && current.triggerSource === 'once' && routine.triggerKind === 'once' && now() < current.deadlineAt) {
       return 'resumable';
     }
-    if (!agentAppAway && [
-      'assignment_missing',
-      'creator_ineligible',
-      'channel_ineligible',
-      'credential_unavailable',
-    ].includes(failure.failureClass)) {
-      await Promise.all([
-        markRoutineAuthorityNeedsAttention(routine.id, input.env).catch(() => undefined),
-        input.store.control({
-          routineId: routine.id,
-          expectedVersion: routine.version,
-          action: 'pause',
-          actorId: routine.creatorUserId,
-          actorClass: 'system',
-          reasonCode: failure.failureClass,
-          idempotencyKey:
-            `routine:authority-pause:${routine.id}:${routine.version}:${failure.failureClass}`,
-        }).catch(() => undefined),
-      ]);
-    }
+    if (!agentAppAway) await pauseForAuthorityFailure(routine, failure.failureClass, input.env, input.store);
     const creditedBack = await creditBackFailedRun(
       hostedRun(input.env, admission.flueAgentReceipt?.submissionId),
       creditBackReason(failure.failureClass, { funding: planFunding(undefined) }),
@@ -314,18 +339,18 @@ export async function executeRoutineOccurrence(
       terminalFailure = true;
     }
     if (terminalFailure && access) {
-      const terminalRun = await input.store.getRun(current.id);
-      if (terminalRun) {
-        const freshAccess = await resolveAccess(terminalRun, routine, input.env).catch(() => undefined);
-        if (freshAccess) {
-          await deliverFailureNoticeBestEffort({
-            store: input.store,
-            runId: current.id,
-            access: freshAccess,
-            threadRecord: dependencies.threadRecord ?? getConfigStore(input.env),
-          }, withCreditedBack(terminalRun.publicError ?? failure.publicError, creditedBack));
-        }
-      }
+      await recovery.deliverPrepareFailureNotice({
+        env: input.env, store: input.store, run: current, routine,
+        resolveAccess: (terminal) => resolveAccess(terminal, routine, input.env),
+        threadRecord: dependencies.threadRecord ?? getConfigStore(input.env),
+        publicError: failure.publicError, creditedBack, now,
+      });
+    }
+    if (terminalFailure) {
+      await recovery.reportOperatorIncident(input.store, current.id,
+        current.flueAgentSettlement?.outcome === 'completed' ? 'authorization'
+          : current.status === 'running' ? 'execution' : 'admission',
+        now());
     }
     return 'completed';
   }
@@ -339,17 +364,26 @@ export async function executeRoutineOccurrence(
       prepared.persistence.emit();
     }
   }
+  if (!observation.claimed && !refused) {
+    const claim = await observation.claim();
+    if (claim !== 'claimed') return claim === 'held' ? 'resumable' : 'superseded';
+  }
 
   // The agent module carries the whole turn runtime (Flue, provider SDKs,
   // the sandbox shell). Loading it here, when a routine actually runs, keeps
   // it out of the Worker's startup graph for every Admin and Slack request.
   const { ChickpeaRoutineExecution } = await import('../agents/routine-execution.ts');
+  const { RoutineSideEffectTracker } = await import('./side-effects.ts');
   const handle = dependencies.handle ?? init(ChickpeaRoutineExecution, {
     id: prepared.envelope.instanceId,
     ...(prepared.receipt?.uid ? { uid: prepared.receipt.uid } : {}),
   });
   let receipt = prepared.receipt;
-  const toolCalls = new ToolCallCounter('submit_routine_result');
+  const { runtimePlan } = executionInitialData(prepared.envelope);
+  let tracker: RoutineSideEffectTracker | undefined = receipt
+    ? new RoutineSideEffectTracker(receipt.submissionId, runtimePlan)
+    : undefined;
+  const sideEffects = () => recovery.summarizeSideEffects(tracker, prepared);
   let modelSettled = false;
   // Why the attempt ended without a result to post: refused, or an outage.
   let withoutResult: SkipReason | undefined;
@@ -388,17 +422,17 @@ export async function executeRoutineOccurrence(
         at: now(),
       });
       receipt = recorded.flueAgentReceipt ?? checkpoint;
+      tracker = new RoutineSideEffectTracker(receipt.submissionId, runtimePlan);
     }
     await prepared.workLifecycle?.markInvoked();
 
-    const { runtimePlan } = executionInitialData(prepared.envelope);
     review = await startRunReview(input.env, {
       surface: 'routine',
       // Fails closed: a Channel routine is copied only once Slack said its Channel is unshared.
       sharedChannel: prepared.routine.destination.kind !== 'direct_thread' && prepared.access.channelShared !== false,
       grantsWebsiteLogins: runGrantsWebsiteLogins(runtimePlan, prepared.access.config.agent.websiteLogins),
       ...(runtimePlan.websiteLogins ? { planWebsiteLogins: runtimePlan.websiteLogins } : {}),
-      settings: () => dependencies.settingsStore ?? getSettingsStore(input.env),
+      settings: () => prepared.settings,
     });
     const remainingMs = prepared.run.deadlineAt - now();
     if (remainingMs <= 0) {
@@ -409,12 +443,14 @@ export async function executeRoutineOccurrence(
       );
     }
     const { submissionId } = receipt;
+    const observer = tracker!;
     let reply: AgentReply;
+    observation.renewWhile();
     try {
       reply = await handle.read(receipt as DispatchReceipt, {
         signal: AbortSignal.timeout(remainingMs),
         onEvent: (event) => {
-          toolCalls.observe(event);
+          observer.observe(event);
           review?.ingest(event, submissionId);
         },
       });
@@ -428,6 +464,8 @@ export async function executeRoutineOccurrence(
         );
       }
       throw error;
+    } finally {
+      observation.stopRenewing();
     }
 
     settledUsage = routineUsageFromAgentReply(reply, prepared.access.config.model);
@@ -437,16 +475,7 @@ export async function executeRoutineOccurrence(
       flueSubmissionRef: opaqueId('fluesubmission', reply.submissionId),
     });
     modelSettled = true;
-    if (
-      !prepared.prompt.matchesApartFromMemory(executionPrompt(prepared.envelope)) ||
-      !(await prepared.prompt.validateMemoryLease())
-    ) {
-      throw new RoutineRuntimeError(
-        toolCalls.count > 0 ? 'unknown_external_outcome' : 'access_denied',
-        'Channel access changed while the routine was running.',
-      );
-    }
-    await prepared.prompt.confirmMemory();
+    await prepared.prompt?.confirmMemory();
     const result = await routineResult(reply, prepared.run, prepared.routine);
     if (prepared.sandboxUnavailableFallback) {
       result.message = result.message
@@ -457,17 +486,20 @@ export async function executeRoutineOccurrence(
       schemaVersion: 1,
       outcome: 'completed',
       settledAt: now(),
-      result: { ...result, toolCallCount: toolCalls.count, usage: settledUsage },
+      result: { ...result, toolCallCount: observer.toolCallCount, usage: settledUsage },
+      sideEffects: await sideEffects(),
     };
   } catch (error) {
-    const toolCallCount = toolCalls.count;
+    const toolCallCount = tracker?.toolCallCount ?? 0;
+    const effects = await sideEffects();
     failureCause = runtimeFailure(error, false).failureClass;
     // A model request the installation's admission refused, or the deployment
     // keyring not loading, ended the attempt: not the routine's failure.
     withoutResult = isInstallationRefusal(error) ? REFUSED_SKIP
       : isCredentialKeyringUnavailable(error) ? KEYRING_UNAVAILABLE_SKIP
       : undefined;
-    const failure = withoutResult ?? runtimeFailure(error, toolCallCount > 0);
+    // Only a write that may or may not have happened makes the outcome unknown.
+    const failure = withoutResult ?? runtimeFailure(error, effects.uncertainWrites > 0);
     settlement = {
       schemaVersion: 1,
       outcome: error instanceof AgentRunError && error.outcome === 'aborted' ? 'aborted' : 'failed',
@@ -476,12 +508,13 @@ export async function executeRoutineOccurrence(
       publicError: failure.publicError,
       toolCallCount,
       usage: settledUsage,
+      sideEffects: effects,
     };
     if (!modelSettled) {
       await prepared.workLifecycle?.settleExecution({
         ...(withoutResult === REFUSED_SKIP
           ? refusedExecutionSettlement(receipt !== null)
-          : toolCallCount > 0
+          : effects.uncertainWrites > 0
             ? { outcome: 'ambiguous' as const, rawStatus: 'flue_ambiguous' }
             : { outcome: 'failed' as const, rawStatus: 'flue_failed' }),
         safeFailureCode: routineLifecycleFailureCode(failure.failureClass),
@@ -489,19 +522,31 @@ export async function executeRoutineOccurrence(
       });
     }
   }
-  await recordUsage(prepared, settlement, receipt?.submissionId);
   try {
-    prepared.run = await input.store.recordAgentSettlement({
-      occurrenceId: prepared.run.id,
-      settlement,
-    });
+    // The settlement is saved before anything is recorded or posted from it.
+    // Observers that overlap read the same reply: the first saved settlement
+    // stands, and an observer that lost the race continues with it.
+    try {
+      prepared.run = await input.store.recordAgentSettlement({
+        occurrenceId: prepared.run.id,
+        settlement,
+      });
+    } catch (error) {
+      // A run that ended under its observer (an installation refusal) refuses the settlement, but its model use was spent.
+      await recordUsage(prepared, settlement, receipt?.submissionId);
+      throw error;
+    }
+    const saved = prepared.run.flueAgentSettlement ?? settlement;
+    const own = JSON.stringify(saved) === JSON.stringify(settlement);
+    await recordUsage(prepared, saved, receipt?.submissionId);
     // Refused while the attempt ran: the settlement is kept, the occurrence
     // is skipped, and nothing is posted or counted against the routine.
+    if (!own) withoutResult = undefined;
     withoutResult ??= await installationRefusesWork(input.env) ? REFUSED_SKIP : undefined;
     if (withoutResult) return await skipWithoutResult(prepared, withoutResult, now());
-    const finalized = await finalizeSettlement(prepared, settlement, now(), receipt?.submissionId, failureCause);
-    // Last, after the result and any failure or pause notice reached Slack.
-    if (finalized === 'completed') await review?.finish(routineRunReviewEnding(prepared, settlement));
+    const finalized = await finalizeSettlement(prepared, saved, now(), receipt?.submissionId, own ? failureCause : undefined);
+    // Last, after the result and any notice reached Slack.
+    if (finalized === 'completed') await review?.finish(routineRunReviewEnding(prepared, saved));
     return finalized;
   } finally {
     await prepared.usageRecorder?.repairAfterTerminal();
@@ -525,7 +570,8 @@ async function prepareExecution(
   const now = dependencies.now ?? Date.now;
   // Checked only once live access resolves, so an occurrence that expired
   // before it began still reaches its destination with the failure notice.
-  if (input.run.deadlineAt <= now() && !input.run.flueAgentSettlement) {
+  // A dispatched one goes on: it stops its agent and settles what it did.
+  if (input.run.deadlineAt <= now() && !input.run.flueAgentSettlement && !input.run.flueAgentEnvelope) {
     throw new RoutineRuntimeError(
       'deadline_exceeded',
       'The routine occurrence expired before execution began.',
@@ -534,7 +580,7 @@ async function prepareExecution(
   const access = input.access;
   const settingsStore = input.settingsStore;
   if (input.run.flueAgentEnvelope) {
-    assertRoutineReattachmentAttribution(input.run, input.run.flueAgentEnvelope, access);
+    (await import('./reattachment.ts')).assertRoutineReattachmentAttribution(input.run, input.run.flueAgentEnvelope, access);
     if (access.actorMembershipId) await recordAttemptSpeaker(settingsStore, input.run, input.run.flueAgentEnvelope, access);
   }
   const usageStore = dependencies.usageStore ?? getUsageStore(input.env);
@@ -569,7 +615,10 @@ async function prepareExecution(
     ...(input.run.flueAgentEnvelope ? { dispatchedPrompt: executionPrompt(input.run.flueAgentEnvelope) } : {}),
     now,
   });
-  const prompt = await (dependencies.preparePrompt ?? prepareRoutinePrompt)(
+  // Only the attempt that dispatches builds the prompt. A reattached run keeps
+  // its frozen envelope: it reads no Slack history and builds nothing, so a
+  // channel edit, a new message or a spent read budget cannot change it.
+  const prompt = input.run.flueAgentEnvelope ? undefined : await (dependencies.preparePrompt ?? prepareRoutinePrompt)(
     input.run,
     input.routine,
     access,
@@ -578,6 +627,10 @@ async function prepareExecution(
     undefined,
     dayPost,
   );
+  // Quarantined memory could never deliver.
+  if (prompt?.quarantined) {
+    throw new RoutineRuntimeError('access_denied', 'Channel access changed while the routine was running.');
+  }
   const attemptId = input.admission.attemptId;
   if (!attemptId) throw new Error('Routine attempt identity is unavailable.');
   const startedAt = input.run.startedAt ?? now();
@@ -617,12 +670,12 @@ async function prepareExecution(
       routine: input.routine,
       run: input.run,
       access,
-      prompt,
+      prompt: prompt!,
       attemptId,
       parts,
       ...(access.actorMembershipId
         ? { principal: await (await import('./principal-attributes.ts'))
-            .routinePrincipalAttributes(input.store, input.run, input.routine, access, prompt, startedAt) }
+            .routinePrincipalAttributes(input.store, input.run, input.routine, access, prompt!, startedAt) }
         : {}),
     });
     sandboxUnavailableFallback = parts.sandboxUnavailableFallback;
@@ -710,6 +763,12 @@ async function prepareExecution(
     routine: input.routine,
     access,
     prompt,
+    turn: prompt?.turn ?? routineTurn(run, input.routine, access),
+    settings: settingsStore,
+    clock: now,
+    prepareMemoryLease: (current) => (dependencies.prepareMemoryLease ?? prepareRoutineMemoryLease)(
+      run, input.routine, current, input.env,
+    ),
     envelope,
     env: input.env,
     receipt: input.admission.flueAgentReceipt ?? null,
@@ -839,27 +898,6 @@ function executionPrompt(envelope: RoutineAgentDispatchEnvelope): string {
   return envelope.schemaVersion === 1 ? envelope.message : envelope.message.body;
 }
 
-function assertRoutineReattachmentAttribution(
-  run: RoutineRun,
-  envelope: RoutineAgentDispatchEnvelope,
-  access: RoutineRuntimeAccess,
-): void {
-  const runtimePlan = executionInitialData(envelope).runtimePlan;
-  const admittedAgentId = runtimePlan.agentId;
-  if (
-    !run.resolvedAgentId ||
-    !run.resolvedAccessHash ||
-    run.resolvedAgentId !== admittedAgentId ||
-    access.config.agentId !== admittedAgentId ||
-    !routineAccessMatches(access, run.resolvedAccessHash, runtimePlan.modelAttribution?.catalogRevision)
-  ) {
-    throw new RoutineRuntimeError(
-      'access_denied',
-      'Channel access changed while the routine was running.',
-    );
-  }
-}
-
 async function createRoutineShadowLifecycle(
   input: {
     run: RoutineRun;
@@ -953,56 +991,27 @@ async function finalizeSettlement(
   submissionId: string | undefined,
   cause?: RoutineFailureClass,
 ): Promise<RoutineExecutionOutcome> {
+  const recovery = await import('./recovery.ts');
   if (settlement.outcome === 'completed') {
     prepared.run = await prepared.store.getRun(prepared.run.id) ?? prepared.run;
     let failure: RoutineRuntimeError | undefined;
+    let failedStage: IncidentStage = 'delivery';
+    let checkedAccess: RoutineRuntimeAccess | undefined;
     // Today's post already says this: nothing is posted, as for post_on_change.
     let unchanged = false;
+    let recovered = false;
     if (settlement.result.status === 'succeeded') {
-      if (prepared.run.deliveryStatus === 'leased') {
-        // A concurrent post may still be in flight. Keep its lease intact.
-        if ((prepared.run.deliveryLeaseUntil ?? Infinity) > at) return 'resumable';
-        prepared.run = await prepared.store.recordDelivery({
-          occurrenceId: prepared.run.id, outcome: 'unknown', at, failureClass: 'delivery_unknown',
-        });
+      const delivery = await recovery.deliverSavedResult(prepared, settlement, submissionId);
+      if (delivery.kind === 'resumable') return 'resumable';
+      unchanged = delivery.kind === 'unchanged';
+      recovered = delivery.recovered;
+      if (delivery.kind === 'failed') {
+        failure = delivery.failure;
+        failedStage = delivery.stage;
+        checkedAccess = delivery.access;
       }
-      if (prepared.run.deliveryStatus === 'none') {
-        try {
-          unchanged = await deliverRoutineResult({
-            store: prepared.store, run: prepared.run, routine: prepared.routine,
-            access: prepared.access, message: settlement.result.message,
-            changeKeyHash: settlement.result.changeKeyHash,
-            ...(settlement.result.artifacts ? { artifacts: settlement.result.artifacts } : {}),
-            ...(settlement.result.components
-              ? { components: { value: settlement.result.components, state: () => getSlackStateStore(prepared.env) } }
-              : {}),
-            ...(prepared.workLifecycle ? { workLifecycle: prepared.workLifecycle } : {}),
-            threadRecord: prepared.threadRecord,
-            respeak: prepared.resolveAccess,
-            beforePost: () => postDeliveryTaskFee(prepared, submissionId),
-            readBack: prepared.dayPost,
-          }, prepared.access.client) === undefined;
-        } catch (error) {
-          // Another run of the report date is posting: post after it.
-          if (error instanceof RoutineDeliveryBusyError) return 'resumable';
-          if (!(error instanceof RoutineRuntimeError)) throw error;
-          failure = error;
-        }
-        prepared.run = await prepared.store.getRun(prepared.run.id) ?? prepared.run;
-      }
-      if (unchanged) {
-        await prepared.workLifecycle?.settleWithoutDelivery({ terminalDisposition: 'no_op' });
-      } else if (prepared.run.deliveryStatus === 'delivered') {
-        // The receipt is authoritative even if a later bookkeeping callback failed.
-        failure = undefined;
-      } else if (!failure) {
-        const cause = prepared.run.failureClass;
-        failure = routineDeliveryFailure(
-          cause === 'direct_thread_unavailable' || cause === 'channel_destination_unavailable' ||
-          cause === 'slack_rate_limited' ? cause : 'delivery_unknown',
-        );
-      }
-    } else {
+    }
+    if (unchanged || settlement.result.status !== 'succeeded') {
       await prepared.workLifecycle?.settleWithoutDelivery({ terminalDisposition: 'no_op' });
     }
     if (failure) {
@@ -1013,6 +1022,9 @@ async function finalizeSettlement(
           toolCallCount: settlement.result.toolCallCount,
         }),
       );
+      if (failedStage === 'authorization') {
+        await pauseForAuthorityFailure(prepared.routine, failure.failureClass, prepared.env, prepared.store);
+      }
     }
     const usage = settlement.result.usage;
     const status = failure ? 'failed' : unchanged ? 'no_op' : settlement.result.status;
@@ -1036,8 +1048,16 @@ async function finalizeSettlement(
       suppressedAsNoOp: unchanged || settlement.result.suppressedAsNoOp,
     });
     captureScheduledRun(prepared, status);
-    if (failure) await deliverPauseNoticeBestEffort(prepared);
-    else await closePauseNoticeBestEffort(prepared);
+    if (failure) {
+      const access = failedStage === 'authorization'
+        ? await recovery.authorizationNoticeAccess(prepared, checkedAccess)
+        : checkedAccess ?? prepared.access;
+      if (access) await recovery.deliverOneNotice({ ...noticeInput(prepared), access }, failure.publicError);
+      await recovery.reportOperatorIncident(prepared.store, prepared.run.id, failedStage, at);
+    } else {
+      await closePauseNoticeBestEffort(prepared);
+      await recovery.recordCompletedRecovery(prepared, recovered, at);
+    }
     return 'completed';
   }
   const creditedBack = await creditBackFailedRun(
@@ -1068,15 +1088,42 @@ async function finalizeSettlement(
     usageCompleteness: settlement.usage?.completeness ?? 'not_reported',
   });
   captureScheduledRun(prepared, 'failed');
-  await deliverFailureNoticeBestEffort({
+  await recovery.deliverOneNotice(noticeInput(prepared), withCreditedBack(settlement.publicError, creditedBack));
+  await recovery.reportOperatorIncident(prepared.store, prepared.run.id, 'execution', at);
+  return 'completed';
+}
+
+/** A failure that ends the routine's own authority pauses it for a person to restore. */
+async function pauseForAuthorityFailure(
+  routine: RoutineDefinition,
+  failureClass: RoutineFailureClass,
+  env: PlatformEnv,
+  store: RoutineStore,
+): Promise<void> {
+  if (!['assignment_missing', 'creator_ineligible', 'channel_ineligible', 'credential_unavailable'].includes(failureClass)) return;
+  await Promise.all([
+    markRoutineAuthorityNeedsAttention(routine.id, env).catch(() => undefined),
+    store.control({
+      routineId: routine.id,
+      expectedVersion: routine.version,
+      action: 'pause',
+      actorId: routine.creatorUserId,
+      actorClass: 'system',
+      reasonCode: failureClass,
+      idempotencyKey: `routine:authority-pause:${routine.id}:${routine.version}:${failureClass}`,
+    }).catch(() => undefined),
+  ]);
+}
+
+function noticeInput(prepared: PreparedExecution) {
+  return {
     store: prepared.store,
     runId: prepared.run.id,
     access: prepared.access,
     ...(prepared.workLifecycle ? { workLifecycle: prepared.workLifecycle } : {}),
     threadRecord: prepared.threadRecord,
-  }, withCreditedBack(settlement.publicError, creditedBack));
-  await deliverPauseNoticeBestEffort(prepared);
-  return 'completed';
+    now: prepared.clock,
+  };
 }
 
 /**
@@ -1084,7 +1131,7 @@ async function finalizeSettlement(
  * before its first model request, so its finished output is delivered
  * whatever the post answers.
  */
-async function postDeliveryTaskFee(prepared: PreparedExecution, submissionId: string | undefined): Promise<void> {
+export async function postDeliveryTaskFee(prepared: PreparedExecution, submissionId: string | undefined): Promise<void> {
   const run = hostedRun(prepared.env, submissionId);
   if (!run || !qualifiesAsTask({ kind: 'scheduled' }, { kind: 'post' })) return;
   await postRunFee({ ...run, tier: 'task', agentId: prepared.access.config.agentId });
@@ -1118,7 +1165,8 @@ function routineRunReviewEnding(
     runId: run.canonicalRunId ?? run.id,
     agentId: prepared.access.config.agentId,
     ...(returned ? { model: returned.id.includes('/') ? returned.id : `${returned.provider}/${returned.id}` } : {}),
-    ...slackRunReviewConversation({ userId: 'routine', text: prepared.prompt.turn.text }, prepared.prompt.context),
+    // A reattached run carries no Slack rows: it read none.
+    ...slackRunReviewConversation({ userId: 'routine', text: prepared.turn.text }, prepared.prompt?.context),
     ...(completed?.message ? { answer: completed.message } : {}),
     outcome,
     ...(failureClass && outcome !== 'succeeded' && outcome !== 'no_op'
@@ -1135,6 +1183,8 @@ async function recordUsage(
 ): Promise<void> {
   const usage = settlement.outcome === 'completed' ? settlement.result.usage : settlement.usage;
   await prepared.usageRecorder?.recordTerminal({
+    // Every observer of one settlement records the same terminal, so none conflicts.
+    finishedAt: settlement.settledAt,
     status: settlement.outcome === 'completed' ? 'completed' : 'failed',
     ...(usage && usage.inputTokens !== null && usage.outputTokens !== null && usage.totalTokens !== null
       ? { usage: {
@@ -1318,32 +1368,6 @@ function responseMetadata(reply: AgentReply): ChickpeaResponseMetadata | undefin
     },
     ...(returnedModel ? { returnedModel } : {}),
   };
-}
-
-class ToolCallCounter {
-  private readonly ids = new Set<string>();
-  constructor(private readonly terminalToolName: string) {}
-  get count(): number { return this.ids.size; }
-
-  observe(event: ConversationStreamChunk): void {
-    if (event.type === 'tool-input') this.add(event.toolName, event.toolCallId);
-    if (event.type === 'conversation-reset') {
-      for (const message of event.snapshot.messages) this.observeMessage(message.parts);
-    }
-    if (event.type === 'message-appended') this.observeMessage(event.message.parts);
-  }
-
-  private observeMessage(parts: Array<{ type: string; toolName?: string; toolCallId?: string }>): void {
-    for (const part of parts) {
-      if (part.type === 'dynamic-tool' && part.toolName && part.toolCallId) {
-        this.add(part.toolName, part.toolCallId);
-      }
-    }
-  }
-
-  private add(name: string, id: string): void {
-    if (name !== this.terminalToolName) this.ids.add(id);
-  }
 }
 
 function boundedReceipt(receipt: DispatchReceipt): RoutineAgentReceiptV1 {
@@ -1614,52 +1638,6 @@ async function skipWithoutResult(
   return 'completed';
 }
 
-async function deliverFailureNoticeBestEffort(
-  input: {
-    store: RoutineStore;
-    runId: string;
-    access: RoutineRuntimeAccess;
-    workLifecycle?: ShadowWorkLifecycle;
-    threadRecord: RoutineThreadRecord;
-  },
-  publicError: string,
-): Promise<void> {
-  try {
-    const run = await input.store.getRun(input.runId);
-    if (!run || run.status !== 'failed' || run.deliveryStatus !== 'none') return;
-    const routine = await input.store.getRoutine(run.routineId);
-    if (!routine) return;
-    const notice = {
-      store: input.store,
-      run,
-      routine,
-      access: input.access,
-      ...(input.workLifecycle ? { workLifecycle: input.workLifecycle } : {}),
-      threadRecord: input.threadRecord,
-    };
-    await (run.failureClass === 'spend_limited'
-      ? (await import('./pause-notice.ts')).deliverRoutinePauseNotice(notice)
-      : deliverRoutineFailureNotice({ ...notice, publicError }, input.access.client));
-  } catch (error) {
-    if (error instanceof RoutineRuntimeError &&
-        error.failureClass === 'direct_thread_unavailable') {
-      await (async () => {
-        const run = await input.store.getRun(input.runId);
-        if (!run) return;
-        const routine = await input.store.getRoutine(run.routineId);
-        if (!routine) return;
-        await deliverRoutineRecoveryNotice({
-          store: input.store,
-          run,
-          routine,
-          access: input.access,
-        }, input.access.client);
-      })().catch(() => undefined);
-    }
-    // The failed occurrence remains available through its authorized management surface.
-  }
-}
-
 /** A run that succeeds after an out-of-usage pause edits the pause's notice. */
 async function closePauseNoticeBestEffort(prepared: PreparedExecution): Promise<void> {
   try {
@@ -1667,21 +1645,6 @@ async function closePauseNoticeBestEffort(prepared: PreparedExecution): Promise<
     await closeRoutinePauseNotice(prepared);
   } catch {
     console.warn('[chickpea] A routine\'s out-of-usage notice could not be edited');
-  }
-}
-
-async function deliverPauseNoticeBestEffort(prepared: PreparedExecution): Promise<void> {
-  try {
-    const run = await prepared.store.getRun(prepared.run.id);
-    if (!run || !(await prepared.store.getRecoveryDelivery(run.id))) return;
-    await deliverRoutineRecoveryNotice({
-      store: prepared.store,
-      run,
-      routine: prepared.routine,
-      access: prepared.access,
-    }, prepared.access.client);
-  } catch {
-    // The durable root-notice claim prevents a duplicate if this outward result is ambiguous.
   }
 }
 
