@@ -93,7 +93,7 @@ export function ChickpeaTestTurn({ id }: AgentProps) {
               resolveEnv: resolveAgentPlatformEnv, pageRead: webTurn.pageRead, familyGuidance: true,
             });
             useSlackRunComponents(plan, principal, {
-              table: writeTable, display: writeDisplay, scheduledSurface: writeSurface,
+              table: writeTable, display: writeDisplay, scheduledSurface: writeSurface, practiceUpdateCard: hasCards,
             }, resolveAgentPlatformEnv);
             if (hasCards) {
               // The outcome shows on the captured card, as a redraw would show it in Slack.
