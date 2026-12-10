@@ -37,6 +37,8 @@ Docs: `/admin/`, `/admin/tour/`, `/admin/sign-in-and-roles/`, `/admin/usage/`. R
 - Usage once split one channel across two rows and showed internal IDs instead of names. Check for one row per channel and readable Agent and schedule names.
 - Usage leaves out routing classification calls and DM-delivered schedules, so a missing row for those is correct.
 - Do not reload right after Save, which aborts the request.
+- With the inline description editor focused, a Save changes click can send nothing, because leaving the field re-renders the save bar first. Leave the field or take a fresh snapshot, then click Save, and confirm one PATCH in the network list.
+- To prove a second change in one page session is saved, keep the editing tab open across both saves and read the result in a freshly opened second tab. Wrap `fetch` with an init script to keep each PATCH body.
 - The New Agent form re-renders once after it loads. Fill it from a snapshot taken after it settles; element ids from the first snapshot time out.
 - Disconnect and schedule Delete use native confirm dialogs; answer them with the lane browser's dialog tool. The extension fallback cannot press them, and its tabs report hidden, so override visibility and use form input there.
 - A row that changes size a second after load is a re-render, not a late font. The Connections tab must show a loading hint and then account rows, never the old gallery.
