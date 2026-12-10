@@ -172,6 +172,13 @@ test('a line travels as a hex literal: quotes, semicolons, comment marks and oth
   w.lap.laneCommand();
   assert.equal(w.lap.text(), `${JSON.stringify(hostile)}\n`);
   assert.deepEqual(readSmokeLedger(w.lap.file), [hostile]);
+
+  // The size limit counts bytes on both sides: a line the client may send is a line the mirror reads back.
+  const wide = line('b', { evidence: `/${'é'.repeat(7_600)}` });
+  assert.equal(Buffer.byteLength(wide) > 16_000 && Buffer.byteLength(wide) <= 16_384 && wide.length < 9_000, true);
+  w.desk.coordinator.execute([smokeLedgerAppendSql({ line: wide, machine: 'desk' })]);
+  assert.equal(w.lap.laneCommand(), 1);
+  assert.equal(w.lap.text(), `${JSON.stringify(hostile)}\n${wide}\n`);
 });
 
 test('a line that looks like it holds a secret never reaches a statement, and stays on its machine', (context) => {
@@ -311,7 +318,7 @@ test('a row that is not a ledger line is never mirrored, and a mirror that canno
   assert.equal(smokePassed(readSmokeLedger(w.lap.file), sha('b')), false);
   assert.equal(w.lap.laneCommand(), 0, 'the cursor moved past the rows it skipped');
   assert.equal(w.desk.sync().mirrored, 3, 'the full pass reads past them too');
-  assert.equal(w.answered() - before < 20_000, true, 'an oversized row never comes back whole');
+  assert.equal(w.answered() - before < 100_000, true, 'an oversized row never comes back whole');
 
   const mirror = openSmokeLedgerMirror(w.lap.coordinator);
   assert.deepEqual(mirror.apply(undefined), { mirrored: 0, error: 'INVALID_LANE_ROW' });

@@ -79,14 +79,18 @@ export function projectLaneTable(table, options = {}) {
   return { ...projection, baselinesChanged };
 }
 
-/** One call reads the lanes and the next page of the shared smoke ledger, so the mirror costs a lane command no round trip. */
-export function syncLanes(coordinator, options = {}) {
+/**
+ * One call reads the lanes and the next page of the shared smoke ledger, so
+ * the mirror costs a lane command no round trip. `onLedger` hears what the
+ * mirror did as soon as it ran, so a sync that then refuses has still said it.
+ */
+export function syncLanes(coordinator, options = {}, onLedger = () => {}) {
   const status = laneStatusSql();
   const mirror = openSmokeLedgerMirror(coordinator);
   const answers = coordinator.execute(mirror ? [...status, mirror.sql] : status);
-  const ledger = mirror ? mirror.apply(answers[status.length]) : { mirrored: 0 };
+  if (mirror) onLedger(mirror.apply(answers[status.length]));
   const table = parseLaneStatus(answers.slice(0, status.length));
-  return { table, ...projectLaneTable(table, options), ledger };
+  return { table, ...projectLaneTable(table, options) };
 }
 
 export function leaveSharedLeases(options = {}, { setAside = false } = {}) {

@@ -170,17 +170,18 @@ export function renderLaneStatus(view) {
   return `${table.map((row) => row.map((cell, column) => cell.padEnd(widths[column])).join('  ').trimEnd()).join('\n')}\n`;
 }
 
-/** What a lane sync did with the shared smoke ledger, as stderr lines. Empty when it added nothing and nothing went wrong. */
-export function describeLedgerMirror({ mirrored, error }) {
-  return (mirrored ? `lanes: the shared smoke ledger added ${mirrored} line${mirrored === 1 ? '' : 's'} to this machine's ledger\n` : '')
-    + (error ? `lanes: the shared smoke ledger was not mirrored to this machine (${error}); npm run env -- lanes ledger-sync shows why\n` : '');
+/** For `syncLanes`: says on `warn` what a sync did with the shared smoke ledger. Silent when it added nothing and nothing went wrong. */
+export function ledgerReporter(warn) {
+  return ({ mirrored, error }) => {
+    if (mirrored) warn(`lanes: the shared smoke ledger added ${mirrored} line${mirrored === 1 ? '' : 's'} to this machine's ledger\n`);
+    if (error) warn(`lanes: the shared smoke ledger was not mirrored to this machine (${error}); npm run env -- lanes ledger-sync shows why\n`);
+  };
 }
 
 export function readSharedStatus(coordinator, options, cacheFile, warn = () => {}) {
   let leases;
   try {
-    const { table, ledger } = syncLanes(coordinator, options);
-    warn(describeLedgerMirror(ledger));
+    const { table } = syncLanes(coordinator, options, ledgerReporter(warn));
     leases = laneStatusView(table);
     try { writeFileSync(cacheFile, `${JSON.stringify({ readAt: Date.now(), leases })}\n`, { mode: 0o600 }); } catch {}
   } catch (error) {
@@ -199,8 +200,7 @@ export function syncCommand(coordinator, options, { rebuild = false, warn = () =
       if (error?.code !== 'LANE_IMPORT_CLAIM_HELD') throw error;
     }
   }
-  const result = syncLanes(coordinator, { ...options, convert: true, ...(setAside?.aside ? { replacesRegistry: true } : {}) });
-  warn(describeLedgerMirror(result.ledger));
+  const result = syncLanes(coordinator, { ...options, convert: true, ...(setAside?.aside ? { replacesRegistry: true } : {}) }, ledgerReporter(warn));
   return {
     synced: true,
     authority: result.authority,
@@ -329,12 +329,15 @@ export function laneWaitAdapter(coordinator, { warn = () => {}, selector = 'any'
   const unusable = new Set();
   let synced;
   let announced;
+  // A wait polls. The command's first sync has said so if the ledger cannot be written, and each poll says only what it added.
+  const reportAdded = ledgerReporter(warn);
+  const onLedger = ({ mirrored }) => reportAdded({ mirrored });
   // The lane whose row names this worktree as holder. Only one can: a worktree holds one lane at a time.
   const ownRow = (registryOptions) => synced.table.lanes
     .find(({ lease }) => namesWorktree(lease, registryOptions, resolveEnvironmentWorktree(registryOptions))) ?? null;
   return {
     readStatus(registryOptions) {
-      synced = syncLanes(coordinator, registryOptions);
+      synced = syncLanes(coordinator, registryOptions, onLedger);
       const status = readEnvironmentStatus(registryOptions);
       const rows = new Map(synced.table.lanes.map((row) => [row.lease.lane, row]));
       // An acquire that landed before this machine recorded it. `claim` finishes it, so the wait offers that lane and no other.
@@ -342,7 +345,7 @@ export function laneWaitAdapter(coordinator, { warn = () => {}, selector = 'any'
       if (own && unusable.has(own)) {
         // The release after the failed takeover did not land. Until it does, this worktree is offered nothing else.
         if (leaseCall(coordinator.execute, 'release', { lane: own, nonce: rows.get(own).lease.nonce }).ok) {
-          synced = syncLanes(coordinator, registryOptions);
+          synced = syncLanes(coordinator, registryOptions, onLedger);
           for (const row of synced.table.lanes) rows.set(row.lease.lane, row);
           own = null;
         }

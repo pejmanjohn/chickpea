@@ -417,8 +417,8 @@ handover's retirement and the other operator docs follow in their own changes.
 - The `smoke_ledger` table is used as step 1 made it. It has no digest column,
   so the insert adds a line only when no row holds that exact line. One
   statement decides that, so two machines that send one line leave one row.
-- A lane command reads at most 50 new ledger lines, in the same call that reads
-  the lanes. A cursor file beside the local ledger names the last row this
+- Each read of the lanes carries at most 50 new ledger lines in the same call.
+  `wait-claim` reads once per poll. A cursor file beside the local ledger names the last row this
   machine has, that row's digest, and the file's length. When that row is gone
   or changed, the table was restored. When the file is shorter, the file was.
   Either way the mirror reads the table again from the start. It compares lines

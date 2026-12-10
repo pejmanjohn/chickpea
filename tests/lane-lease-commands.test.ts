@@ -234,10 +234,15 @@ test('a registry that still decides claims, beside a coordinator file, refuses c
   assert.equal(environmentRegistryAuthority(w.desk.options), 'host');
   const notes = join(w.parent, 'notes.md');
   writeFileSync(notes, 'Chrome: signed in.');
+  mkdirSync(dirname(ledgerOf(w.lap)), { recursive: true });
+  writeFileSync(ledgerOf(w.lap), `${smokeLine('a')}\n`, { mode: 0o600 });
+  assert.equal((await w.lap.cli(['lanes', 'ledger-sync', '--import'])).json().uploaded, 1);
   for (const command of [['claim', 'amber'], ['wait-claim', 'amber', '--timeout-ms', '0', '--poll-ms', '250'], ['restamp', 'amber'], ['reclaim', 'amber'],
     ['hold', 'amber', '--for', '10m', '--reason', 'wait'], ['notes', 'amber', '--file', notes]]) {
     const refused = await w.desk.cli(command);
     assert.deepEqual([refused.code, refused.error()], [2, { error: 'AMBIGUOUS_ENVIRONMENT_AUTHORITY', details: { next: 'npm run env -- sync' } }], command.join(' '));
+    // The sync that the refusal follows mirrored the ledger, and a command that refuses has still said so.
+    assert.equal(refused.stderr.includes("the shared smoke ledger added 1 line to this machine's ledger"), command[0] === 'claim', command.join(' '));
   }
   assert.deepEqual((await w.desk.cli(['notes', 'amber', '--file', notes, '--force', '--reason', 'before this machine syncs'])).json(),
     { target: 'amber', notes: 'set', forced: true }, 'a forced notes write names no lease, so it needs no synced registry');
@@ -1540,4 +1545,19 @@ test('a ledger this machine cannot write never stops a lane command, and the com
     assert.equal(told.code, 0, told.stderr);
     assert.match(told.stderr, notMirrored, command.join(' '));
   }
+});
+
+test('a wait reads the ledger once per poll, and says what each read added', async (context) => {
+  const w = await shared(context);
+  const lines = Array.from({ length: 120 }, (_, index) => JSON.stringify({ ...JSON.parse(smokeLine('a')), durationMs: index }));
+  mkdirSync(dirname(ledgerOf(w.desk)), { recursive: true });
+  writeFileSync(ledgerOf(w.desk), `${lines.join('\n')}\n`, { mode: 0o600 });
+  assert.equal((await w.desk.cli(['lanes', 'ledger-sync', '--import'])).json().uploaded, 120);
+  const waited = await w.lap.cli(['wait-claim', 'amber', '--timeout-ms', '0', '--poll-ms', '250']);
+  assert.equal(waited.code, 0, waited.stderr);
+  const mirrored = readFileSync(ledgerOf(w.lap), 'utf8').split('\n').filter(Boolean);
+  assert.deepEqual(mirrored, lines.slice(0, mirrored.length));
+  assert.equal(waited.stderr.split("the shared smoke ledger added 50 lines to this machine's ledger").length - 1, mirrored.length / 50,
+    'every read that added lines said so');
+  assert.equal(mirrored.length >= 100, true, 'the command read the table more than once');
 });

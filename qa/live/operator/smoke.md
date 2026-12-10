@@ -83,7 +83,8 @@ does not add a line it already holds, and no command changes or removes a row.
 
 Every `env` command except `sync --leave` and the `lanes` ones syncs this
 machine with the lease table. In the same call it reads the next lines of the
-shared ledger, at most 50 per command. It appends the ones the local file lacks, in table order. It
+shared ledger, at most 50 per read. `wait-claim` reads once per poll, and
+every other command reads once. It appends the ones the local file lacks, in table order. It
 never rewrites or reorders the file. When it cannot write the ledger, the
 command still runs and says so on stderr. `readSmokeLedger` and `smokePassed`
 still read only the local file.

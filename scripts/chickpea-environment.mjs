@@ -26,13 +26,13 @@ import { createLaneCoordinator, leaseCall } from './lib/lane-lease.mjs';
 import {
   claimLane,
   consumeLostLease,
-  describeLedgerMirror,
   describeTakeover,
   forceReleaseLane,
   holdLane,
   importLanes,
   initLanes,
   laneWaitAdapter,
+  ledgerReporter,
   publishLaneReceipt,
   readLaneNotes,
   readLanesStatus,
@@ -203,12 +203,11 @@ export async function runEnvironmentCli(argv, io = {}) {
     if (coordinator && !['lanes', 'sync', 'status'].includes(parsed.command)) {
       const readOnly = ['target', 'capabilities'].includes(parsed.command);
       try {
-        synced = syncLanes(coordinator, options);
+        synced = syncLanes(coordinator, options, ledgerReporter(stderr));
       } catch (error) {
         if (!readOnly || !['LANE_COORDINATOR_UNAVAILABLE', 'LANE_COORDINATOR_BUSY'].includes(error?.code)) throw error;
         stderr(`lanes: the shared table did not answer (${error.code}); this view is the last one this machine read\n`);
       }
-      if (synced) stderr(describeLedgerMirror(synced.ledger));
       // A forced notes write names no lease, so it needs no registry that follows the table.
       if (synced?.authority !== 'shared' && (['claim', 'wait-claim', 'restamp', 'reclaim', 'hold'].includes(parsed.command)
         || (parsed.command === 'notes' && !parsed.flags.force))) {
