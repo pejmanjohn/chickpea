@@ -4193,7 +4193,7 @@ test('Where it works can remove an Agent Channel grant', async () => {
   assert.match(harness.app.innerHTML, /Agent removed from #eng-releases/);
   assert.ok(isSuccessNotice(harness.app.innerHTML, 'Agent removed from #eng-releases.'), 'removing is a success, not a warning');
   assert.match(harness.app.innerHTML, /Make Release Profile mentionable/);
-  assert.match(harness.app.innerHTML, /Only the creator can DM this Agent/);
+  assert.match(harness.app.innerHTML, /Only its creator can DM this Agent/);
 });
 
 test('Agent editor omits internal diagnostic disclosures and their requests', async () => {
@@ -4629,7 +4629,8 @@ test('Agent Slack destination explains every derived DM audience without control
   const cases = [
     ['workspace_members', 'All workspace members can DM this Agent'],
     ['private_channel_members', 'Members of its private channels can DM this Agent'],
-    ['creator_only', 'Only the creator can DM this Agent'],
+    ['creator_only', 'Only its creator can DM this Agent'],
+    ['creator_and_admins', 'Only its creator, Owners, and Admins can DM this Agent'],
     ['unavailable', 'DM access unavailable'],
   ] as const;
   for (const [audience, label] of cases) {
@@ -4639,7 +4640,7 @@ test('Agent Slack destination explains every derived DM audience without control
         ...releaseAgent,
         whereItWorks: {
           privateUseAudience: audience,
-          channels: audience === 'creator_only' ? [] : [{
+          channels: audience === 'creator_only' || audience === 'creator_and_admins' ? [] : [{
             workspaceId: 'T_DESIGN', channelId: 'C0EXR3L9T',
             channelName: 'eng-releases', status: 'active',
           }],
@@ -4651,11 +4652,41 @@ test('Agent Slack destination explains every derived DM audience without control
     assert.match(audienceHtml, new RegExp(label + '\\.'));
     assert.doesNotMatch(audienceHtml, /<strong|<svg|<button|<select|memberCount|member roster|workspace member can use|Slack Connect/i);
     const audienceStart = harness.app.innerHTML.indexOf('class="hint agent-private-use-audience"');
-    const channelsEnd = audience === 'creator_only'
+    const channelsEnd = audience === 'creator_only' || audience === 'creator_and_admins'
       ? harness.app.innerHTML.indexOf('class="agent-channel-empty"')
       : harness.app.innerHTML.indexOf('class="agent-placement-body"');
     assert.ok(channelsEnd !== -1 && channelsEnd < audienceStart, 'The DM notice must follow the channel content');
   }
+});
+
+test('in no Channel, its creator chooses who can DM the Agent and saves it with the Agent; others see the note', async () => {
+  const unplaced = (canChangeUnplacedDmAccess: boolean) => ({
+    ...releaseAgent,
+    unplacedDmAccess: 'creator_and_admins',
+    canChangeUnplacedDmAccess,
+    whereItWorks: { privateUseAudience: 'creator_and_admins', channels: [] },
+  });
+  const creator = runAdminPageHarness({ initialPath: '/admin/agents/agent_release', agents: [unplaced(true)] });
+  await flushAsync();
+  const control = creator.app.innerHTML.match(/<div class="agent-unplaced-dm-access">[\s\S]*?<\/select>/)?.[0] ?? '';
+  assert.match(control, /<label class="field-label" for="p-unplaced-dm-access">Who can DM it until it joins a channel<\/label><small class="hint">After it joins a channel, the channel decides\.<\/small>/);
+  assert.match(control, /<option value="creator_and_admins" selected>Me, Owners, and Admins<\/option><option value="creator_only">Only me<\/option>/);
+  assert.doesNotMatch(creator.app.innerHTML, /role="note">[^<]*DM this Agent/, 'the control replaces the note');
+  creator.listeners.change!({ target: valueTarget({ 'data-action': 'profile-unplaced-dm-access' }, 'creator_only') });
+  creator.listeners.click!({ target: actionTarget({ 'data-action': 'save-profile' }) });
+  await flushAsync();
+  assert.equal(creator.agentPatchBodies[0]?.body.unplacedDmAccess, 'creator_only');
+  assert.equal(creator.agentPatchBodies[0]?.body.expectedRevision, 1);
+
+  const other = runAdminPageHarness({ initialPath: '/admin/agents/agent_release', agents: [unplaced(false)] });
+  await flushAsync();
+  assert.doesNotMatch(other.app.innerHTML, /profile-unplaced-dm-access/);
+  assert.match(other.app.innerHTML, /role="note">Only its creator, Owners, and Admins can DM this Agent\.<\/p>/);
+  other.listeners.input!({ target: inputTarget({ 'data-action': 'profile-handle' }, 'release-help') });
+  other.listeners.click!({ target: actionTarget({ 'data-action': 'save-profile' }) });
+  await flushAsync();
+  assert.equal(other.agentPatchBodies[0]?.body.handle, 'release-help');
+  assert.equal('unplacedDmAccess' in (other.agentPatchBodies[0]?.body ?? {}), false, 'only its creator sends it');
 });
 
 test('saving an Agent reloads its detail-scoped DM audience after the roster refresh', async () => {

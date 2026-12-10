@@ -12575,13 +12575,22 @@
     if (!draft.id) return "";
     var audience = draft.whereItWorks && draft.whereItWorks.privateUseAudience;
     if (!audience) return "";
+    var unplaced = audience === "creator_only" || audience === "creator_and_admins";
+    if (unplaced && draft.canChangeUnplacedDmAccess) {
+      return '<div class="agent-unplaced-dm-access"><span class="agent-unplaced-dm-access-copy"><label class="field-label" for="p-unplaced-dm-access">Who can DM it until it joins a channel</label><small class="hint">After it joins a channel, the channel decides.</small></span>' +
+        '<span class="select-wrap agent-unplaced-dm-access-select"><select class="input" id="p-unplaced-dm-access" data-action="profile-unplaced-dm-access">' +
+        '<option value="creator_and_admins"' + (draft.unplacedDmAccess === "creator_and_admins" ? " selected" : "") + '>Me, Owners, and Admins</option>' +
+        '<option value="creator_only"' + (draft.unplacedDmAccess !== "creator_and_admins" ? " selected" : "") + '>Only me</option></select>' + icon("chevron-down", "select-caret") + '</span></div>';
+    }
     var title = "DM access unavailable";
     if (audience === "workspace_members") {
       title = "All workspace members can DM this Agent";
     } else if (audience === "private_channel_members") {
       title = "Members of its private channels can DM this Agent";
     } else if (audience === "creator_only") {
-      title = "Only the creator can DM this Agent";
+      title = "Only its creator can DM this Agent";
+    } else if (audience === "creator_and_admins") {
+      title = "Only its creator, Owners, and Admins can DM this Agent";
     }
     return '<p class="hint agent-private-use-audience" role="note">' + title + '.</p>';
   }
@@ -17367,6 +17376,8 @@
       // Agent's name when none was given), so it can differ from the handle.
       handle: (agent.slackPresence && (agent.slackPresence.normalizedHandle || agent.slackPresence.requestedHandle)) || handleFromAgentName(agent.name),
       editPolicy: agent.editPolicy || "creator_and_admins",
+      unplacedDmAccess: agent.unplacedDmAccess === "creator_and_admins" ? "creator_and_admins" : "creator_only",
+      canChangeUnplacedDmAccess: agent.canChangeUnplacedDmAccess === true,
       lifecycle: agent.lifecycle || (agent.enabled ? "active" : "archived"),
       slackPresence: agent.slackPresence ? JSON.parse(JSON.stringify(agent.slackPresence)) : null,
       slackPresenceRecovery: agent.slackPresenceRecovery || null,
@@ -20022,6 +20033,12 @@
         : "creator_and_admins";
       markProfileDirty();
     }
+    if (action === "profile-unplaced-dm-access" && state.profileDraft) {
+      state.profileDraft.unplacedDmAccess = target.value === "creator_and_admins"
+        ? "creator_and_admins"
+        : "creator_only";
+      markProfileDirty();
+    }
     if (action === "replacement-default-agent") {
       state.profileReplacementDefaultAgentId = target.value || "";
     }
@@ -22440,6 +22457,7 @@
       body.modelEffort = (draft.model && draft.modelEffort) || null;
       if (draft.kind !== "system") body.imageModel = draft.imageModel || null;
       body.expectedRevision = Number.isInteger(draft.revision) ? draft.revision : 1;
+      if (draft.canChangeUnplacedDmAccess) body.unplacedDmAccess = draft.unplacedDmAccess;
       var resetMcp = (draft.removedConnections || []).map(function (entry) { return entry.id; });
       var resetApi = (draft.removedApiConnections || []).map(function (entry) { return entry.id; });
       if (resetMcp.length || resetApi.length) {
