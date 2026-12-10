@@ -114,12 +114,14 @@ test('env --help prints the command list; no arguments prints it as an error', a
 
 test('schema-advance reads the named checkout\'s contract and takes no --to', async (context) => {
   const empty = mkdtempSync(join(tmpdir(), 'chickpea-not-a-checkout-'));
-  context.after(() => rmSync(empty, { recursive: true, force: true }));
+  const root = mkdtempSync(join(tmpdir(), 'chickpea-env-root-'));
+  context.after(() => { rmSync(empty, { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }); });
   // The runner's own contract is valid; an empty --worktree must not borrow it.
+  // The empty --root keeps this host's own lane registry, which may follow shared leases, out of the answer.
   const run = cli();
-  assert.equal(await runEnvironmentCli(['schema-advance', 'amber', '--worktree', empty], run.io), 2);
+  assert.equal(await runEnvironmentCli(['schema-advance', 'amber', '--worktree', empty, '--root', root], run.io), 2);
   assert.match(run.stderr.join(''), /INVALID_LOCAL_CONTRACT/);
   const legacy = cli();
-  assert.equal(await runEnvironmentCli(['schema-advance', 'amber', '--to', 'd1:0002;do:v11'], legacy.io), 2);
+  assert.equal(await runEnvironmentCli(['schema-advance', 'amber', '--to', 'd1:0002;do:v11', '--root', root], legacy.io), 2);
   assert.match(legacy.stderr.join(''), /INVALID_ARGUMENT/);
 });

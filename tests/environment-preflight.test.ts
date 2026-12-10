@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import test from 'node:test';
 // @ts-expect-error Executable environment modules intentionally have no declarations.
@@ -260,13 +261,16 @@ test('any-lane selection skips an occupied workspace and Node reservations stay 
 });
 
 test('Node installation CLI validates arguments and launches the reserved release with isolated environment', async (context) => {
+  // An empty registry root, so this host's own lane registry (which may follow shared leases) never answers first.
+  const root = mkdtempSync(join(tmpdir(), 'chickpea-env-root-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
   for (const args of [
     ['install-start', 'amber'],
     ['install-start', 'amber', '--runtime-env', '/private/runtime.json', '--profile', 'unrelated'],
     ['install-reconcile', 'amber', '--runtime-env', '/private/runtime.json'],
   ]) {
     let error = '';
-    const status = await runEnvironmentCli(args, { stderr: (value: string) => { error += value; } });
+    const status = await runEnvironmentCli([...args, '--root', root], { stderr: (value: string) => { error += value; } });
     assert.equal(status, 2);
     assert.match(error, /INVALID_ARGUMENT/);
   }
