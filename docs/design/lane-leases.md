@@ -44,7 +44,7 @@ npm run env -- release <lane> --force --reason ...  # evict a live holder on pur
 
 ```text
 lane    holder                          idle   takeable   ready on
-amber   desktop  t3-4fd4 (fix/routing)  4m     in 26m     desktop, laptop
+amber   desktop  wt-12ab (fix/routing)  4m     in 26m     desktop, laptop
 cobalt  free                                              desktop  (laptop: verify-only, no Docker)
 violet  laptop   chickpea-2 (main)      41m    now        laptop   (desktop: Slack signed out)
 ```
@@ -63,8 +63,8 @@ Each fact has one authority.
    target, source revision, claim nonce, schema generation and baseline digest
    into the serving version's bindings (`CHICKPEA_ENV_CLAIM_NONCE`,
    `deploymentMetadataFromBindings` at `environment-preflight.mjs:2178`). The
-   lease nonce becomes that claim nonce, so the Worker names the lease that
-   deployed it.
+   lease nonce, a UUID as `validateClaim` requires, becomes that claim nonce, so
+   the Worker names the lease that deployed it.
 3. **Each machine owns its local fences and evidence.** `~/.chickpea/environments`
    keeps its v2 format and its worktree, HEAD, intent, receipt and target-lock
    checks. It stops deciding who owns a lane and becomes a projection of the
@@ -105,16 +105,20 @@ worktree, branch, HEAD), `renewed_at`, `progress_at`, `expires_at`, `phase`,
 
 | Operation | Condition, evaluated in D1 | Effect |
 | --- | --- | --- |
-| acquire | `nonce IS NULL`, or `now > expires_at + grace` | `epoch + 1`, new nonce, `expires_at = now + idle_ttl` |
+| acquire | `nonce IS NULL` and `now >= expires_at`, or `now > expires_at + grace` | `epoch + 1`, new nonce, `progress_at = now`, `expires_at = now + idle_ttl`, `phase = idle` |
 | renew | epoch and nonce match | `expires_at = max(expires_at, min(now + idle_ttl, progress_at + progress_cap))` |
-| restamp | match | renew, and set `progress_at = now` |
-| hold | match | `expires_at = now + D` with D at most 2 h, `progress_at = now`, reason recorded |
-| checkpoint | match | renew, set `progress_at = now`, `phase = mutating`, grant the step window, write the intent summary |
-| commit | match | store the deploy receipt, clear the intent |
-| release | match | `nonce = NULL` |
-| force | none | `epoch + 1`, `nonce = NULL` |
+| restamp | match | `progress_at = now`, then renew |
+| hold | match | `progress_at = now`, `expires_at = max(expires_at, now + D)` with D at most 2 h, reason recorded |
+| checkpoint | match, and `now < expires_at + grace` | `progress_at = now`, `phase = mutating`, `expires_at = max(expires_at, now + window)`, intent summary written |
+| commit | match | store the deploy receipt, clear the intent, `phase = idle`, then renew |
+| release | match | `nonce = NULL`, and `expires_at = now` unless `phase = mutating`, in which case the open window keeps blocking the next acquire |
+| force | `phase` is not `mutating`, or `now > expires_at + grace` | `epoch + 1`, `nonce = NULL`, `phase = idle`, `expires_at = now`. With `--now` the condition is dropped, and the command warns that a step may still be running |
 
-Zero rows back means `HELD` for acquire and `LEASE_LOST` for everything else.
+`progress_at` and `expires_at` are `NOT NULL`, so no comparison sees a NULL.
+Every operation also returns `live`, computed in the same statement as
+`expires_at + grace > now`. Zero rows back means `HELD` for acquire and
+`LEASE_LOST` for everything else, and so does `live = false` for anything that
+touches the lane (a deploy step, a Slack or Admin action, an OAuth grant).
 Policy numbers live in a `meta` table, so they change without a new checkout.
 Starting values: idle TTL 30 min, grace 60 s, progress cap 4 h, hold cap 2 h,
 and step windows of 10 min for D1 migrations, 5 min for the egress script and
@@ -130,11 +134,11 @@ cannot keep a lane. Only deploy steps, restamp and hold count as progress. Any
 other renewal cannot push expiry more than 4 hours past the last progress, so
 an agent looping on readbacks cannot keep a lane forever.
 
-Past the progress cap, a renew still returns the holder's row, but with its old
-`expires_at`, so the lane is takeable while the holder can still read it.
-Read-only work may go on until someone takes the lane. Mutation always goes
-through a checkpoint, which either grants a fresh window or returns
-`LEASE_LOST`.
+Past the progress cap, a renew still returns the holder's row with its old
+`expires_at` and `live = false`. The lane is takeable, and the holder stops
+touching it. A `wait-claim` that reuses its own claim gets the same answer.
+A restamp or `hold` that lands before someone else acquires makes the lease
+live again. A checkpoint requires a live lease.
 
 **Expiry is lazy.** An expired lease that nobody took still belongs to its
 holder, and its next command renews it under the same epoch. `wait-claim any`
@@ -149,6 +153,7 @@ only when every other usable lane is busy.
 | Thread looping on read-only lane commands | Takeable 4 h after its last progress |
 | Working but quiet (long local suite, due-time wait) | Declares it with `hold --for` |
 | Process hung inside a deploy step | The wrapper kills the step at its window; takeable after window plus grace |
+| Thread alive and making progress (deploying, restamping, chaining holds) | Keeps the lane. That is work, not a stuck thread. `env status` shows the chain, and `release --force` ends it on purpose |
 | Worktree deleted on the same machine | Provable locally, so that machine takes the lane at once. Replaces `reclaim --adopt-orphan` |
 | Scripted runner (batch smoke) exited | Its lease records the runner's pid. A command on the same machine that sees the pid gone (`ESRCH`) takes the lane at once |
 
@@ -169,8 +174,11 @@ Two machines never mutate one lane at once. There are four layers.
    `wrangler deploy`, readback, commit. A holder that wakes after its lease was
    taken gets zero rows at its next checkpoint and exits before the provider
    call. A machine with no network gets no checkpoint and mutates nothing.
-2. **Server-granted windows.** A checkpoint sets `expires_at` to the step's
-   window, so nobody can acquire before window plus grace on the server clock.
+2. **Server-granted windows.** A checkpoint extends `expires_at` to at least the
+   end of the step's window, so nobody can acquire before window plus grace on
+   the server clock. A release during a mutating step keeps that `expires_at`,
+   and a force refuses while the window is open, so an open window always
+   blocks the next acquire.
    The wrapper kills the step's child before the window ends, measured from
    when the checkpoint request was sent. It measures elapsed time on both the
    wall clock and the monotonic clock and uses the larger, because the
@@ -180,7 +188,9 @@ Two machines never mutate one lane at once. There are four layers.
    If the machine sleeps inside a step for longer than its window, the child
    and the parent's overdue kill timer resume together, and the child can make
    one or more calls before the kill lands. Any Worker version it activates
-   carries the superseded nonce in its stamp. Every run brackets its
+   carries the superseded nonce in its stamp. Step 2 stamps the egress script's
+   upload the same way, and hydrate checks it. A late D1 migration only advances
+   the schema, which hydrate adopts and newer code reads. Every run brackets its
    cases with `attest`, which fails with `DEPLOY_RECEIPT_LIVE_MISMATCH` when the
    serving version is not the holder's receipt
    (`environment-preflight.mjs:1127`). A late write costs one redeploy and can
@@ -189,8 +199,8 @@ Two machines never mutate one lane at once. There are four layers.
    and the live Worker.
 
 Browser actions cannot be fenced by tooling. The skill rule is that a verifier
-renews after any pause before touching the lane, and `LEASE_LOST` means stop
-without cleanup.
+renews after any pause before touching the lane, and `LEASE_LOST`, or
+`live = false`, means stop without cleanup.
 
 **Clock skew.** Every lease comparison uses `unixepoch('subsec')` inside the
 `UPDATE`. A client never compares a local timestamp with a lease timestamp. It
@@ -261,7 +271,8 @@ Each lane gets `ready`, `verify-only` (it can grade what the lane serves but not
 deploy, for example a sandbox lane without Docker) or `unusable`, with reasons,
 valid for an hour. `wait-claim any` filters to lanes ready here and prefers free
 over expired. With `--verify-only` it also accepts verify-only lanes, for a run
-that grades what a lane already serves. Just before acquiring, it reruns the fast probes for the chosen lane, so a
+that grades what a lane already serves. Such a run checks out the serving
+revision, because `attest` requires HEAD to match it. Just before acquiring, it reruns the fast probes for the chosen lane, so a
 revoked session is caught before the lease is taken. When the only free lanes
 are unusable here, it names the fix and keeps waiting. `REGISTRY_MISSING`
 cannot happen, because every `env` command syncs from the rows and no machine
@@ -306,7 +317,7 @@ Other lanes are never blocked.
 | Simultaneous acquire from two machines | One `UPDATE` matches. The loser tries its next usable lane |
 | Local registry corrupt | `env sync --rebuild` moves it aside and rebuilds it from the rows and live Workers |
 | Shared row corrupt | Restored with D1 Time Travel, or `<setup> qa-lane sync` reinserts the registration and hydrate re-derives the rest |
-| Borrowed lane (install reservation), holder dies | Not takeable by expiry. Past the reservation deadline (4 h) any machine may take it for `install-restore` only |
+| Borrowed lane (install reservation), holder dies | Not takeable by expiry. Restoring needs the reservation's local evidence and installer paths, so the lane waits for the reserving machine. After 4 h, `env status` shows it as a stranded install for the maintainer. The install commands checkpoint the lease like a deploy, so a returning installer cannot overlap anyone. Other lanes are unaffected |
 | A 4th lane | `<setup> qa-lane add`. Machines see the row and treat it as unusable until its browser profile is signed in there |
 | A 3rd machine | `<setup> qa-host`. A Linux arm64 machine that cannot build the amd64 image is offered core-profile lanes only |
 
@@ -319,14 +330,15 @@ Each step rolls forward and is useful alone.
    while it holds no claims. Nothing reads them yet.
 1. **Core (T1).** The lease client and SQL builders, tested against local
    SQLite through `wrangler d1 execute --local`. A read-only shared
-   `env status`, the readiness cache with the in-tab `auth.test` probe, SSH
-   keychain detection, and a reserved palette of eight lane names with browser
-   ports derived from the palette index. Claims on the authority host
+   `env status`, the readiness cache with the in-tab `auth.test` probe, and SSH
+   keychain detection. Claims on the authority host
    shadow-write the row and log any disagreement. The live probe settles the
    remaining outside facts below.
 2. **Core (T3).** Enforcement. Claim, wait-claim, restamp and release go through
    the table. This step also ships hydrate, the deploy wrapper's checkpoints and
-   windows, and intent and receipt publication. The live check is a two-machine
+   windows, intent and receipt publication, and the reserved palette of eight
+   lane names with browser ports derived from the palette index, which widens
+   the registry's accepted lane set. The live check is a two-machine
    rehearsal:
    - contention on one lane;
    - `kill -STOP` on the holder mid-build, a takeover, then `kill -CONT`, which
@@ -356,8 +368,8 @@ Each step rolls forward and is useful alone.
   `npm run deploy -- --worktree <pinned>` path. The runner holds the lease,
   opens one window around the child wrapper and kills it at the window's end.
   The local claim's `expiresAt` is that same instant.
-- Checkouts older than step 1 reject a registry that names a fourth lane, so
-  pins must pass step 1 before a fourth lane exists.
+- Checkouts older than step 2 reject a registry that names a fourth lane, so
+  pins must pass step 2 before a fourth lane exists.
 
 ## Facts checked, and facts still to probe
 
