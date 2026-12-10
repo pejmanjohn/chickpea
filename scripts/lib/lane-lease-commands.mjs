@@ -1,7 +1,7 @@
 /**
  * The `npm run env` commands that go through the shared lease table
  * (docs/design/lane-leases.md, migration step 2): `claim`, `wait-claim`,
- * `restamp`, `release`, `reclaim`, `hold`, `sync`, `status` and
+ * `restamp`, `release`, `reclaim`, `hold`, `sync`, `status`, `notes` and
  * `lanes init|import|status`.
  */
 import { randomUUID } from 'node:crypto';
@@ -24,16 +24,20 @@ import {
 import { EnvironmentWaitError } from './environment-wait.mjs';
 import { hydrateLane } from './lane-hydrate.mjs';
 import {
+  LANE_RECORD_COLUMN_SQL,
   LANE_TABLES,
   LANE_TRIGGERS,
   acquireLease,
   importLaneSql,
+  laneNotesReadSql,
+  laneNotesSql,
   laneSchemaSql,
   laneStatementProbeSql,
   laneTriggerSql,
   leaseCall,
   leaseSql,
   machineLabel,
+  parseLaneNotes,
   parseLeaseRows,
   readLease,
   readinessSql,
@@ -46,6 +50,7 @@ const UNUSABLE_LANE_ERRORS = Object.freeze(['LANE_IDENTITY_MISMATCH', 'LANE_OBSE
 
 export function initLanes(coordinator) {
   coordinator.execute(laneSchemaSql());
+  if (coordinator.execute([LANE_RECORD_COLUMN_SQL.present])[0][0]?.present !== 1) coordinator.execute([LANE_RECORD_COLUMN_SQL.add]);
   for (const trigger of laneTriggerSql()) coordinator.execute([trigger]);
   coordinator.execute(laneStatementProbeSql());
   const [objects, meta] = coordinator.execute([
@@ -443,6 +448,36 @@ export function releaseLane(coordinator, lane, options, warn) {
   }));
   if (taken) throw new EnvironmentRegistryError('LEASE_LOST', { lane, reason: 'taken' });
   return result;
+}
+
+/** A table made before lane notes has no column for them until `lanes init` runs again. */
+function notesCall(coordinator, sql) {
+  try {
+    return coordinator.execute([sql])[0];
+  } catch (error) {
+    if (error?.code === 'LANE_COORDINATOR_UNAVAILABLE' && /no such column: record/u.test(error.details?.reason ?? '')) {
+      throw new EnvironmentRegistryError('LANE_NOTES_NOT_INITIALIZED', { next: 'npm run env -- lanes init' });
+    }
+    throw error;
+  }
+}
+
+export function readLaneNotes(coordinator) {
+  return parseLaneNotes(notesCall(coordinator, laneNotesReadSql()));
+}
+
+/**
+ * The worktree that holds the lane writes its notes under its lease. With a
+ * reason, any machine writes them whoever holds the lane.
+ */
+export function setLaneNotes(coordinator, lane, { text, reason }, options) {
+  const notes = text.replace(/\r\n?/gu, '\n').trim() || null;
+  const forced = reason !== undefined;
+  const rows = notesCall(coordinator, laneNotesSql(forced
+    ? { lane, notes, actor: { ...laneActor(options), reason } }
+    : { lane, notes, nonce: heldClaim(lane, options).leaseNonce }));
+  if (rows.length === 0) throw forced ? new EnvironmentRegistryError('TARGET_NOT_REGISTERED', { target: lane }) : lost(coordinator, lane, options);
+  return { target: lane, notes: notes === null ? 'cleared' : 'set', forced };
 }
 
 export function forceReleaseLane(coordinator, lane, { now: evenIfMutating = false, reason }, options) {

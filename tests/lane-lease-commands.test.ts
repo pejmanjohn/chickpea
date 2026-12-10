@@ -20,9 +20,9 @@ import {
   // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
 } from '../scripts/lib/environment-registry.mjs';
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
-import { readRegisteredLanes } from '../scripts/lib/environment-capabilities.mjs';
+import { CAPABILITY_SECTION_END, NOTES_SECTION_BEGIN, NOTES_SECTION_END, readRegisteredLanes } from '../scripts/lib/environment-capabilities.mjs';
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
-import { createLaneCoordinator, leaseSql } from '../scripts/lib/lane-lease.mjs';
+import { createLaneCoordinator, laneSchemaSql, laneTriggerSql, leaseSql } from '../scripts/lib/lane-lease.mjs';
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
 import { holdLane, readLanesStatus, recordLaneReadiness, releaseLane, renderLaneStatus, restampLane } from '../scripts/lib/lane-lease-commands.mjs';
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
@@ -232,11 +232,15 @@ test('a registry that still decides claims, beside a coordinator file, refuses c
   const w = world(context);
   await initAndImport(w);
   assert.equal(environmentRegistryAuthority(w.desk.options), 'host');
+  const notes = join(w.parent, 'notes.md');
+  writeFileSync(notes, 'Chrome: signed in.');
   for (const command of [['claim', 'amber'], ['wait-claim', 'amber', '--timeout-ms', '0', '--poll-ms', '250'], ['restamp', 'amber'], ['reclaim', 'amber'],
-    ['hold', 'amber', '--for', '10m', '--reason', 'wait']]) {
+    ['hold', 'amber', '--for', '10m', '--reason', 'wait'], ['notes', 'amber', '--file', notes]]) {
     const refused = await w.desk.cli(command);
     assert.deepEqual([refused.code, refused.error()], [2, { error: 'AMBIGUOUS_ENVIRONMENT_AUTHORITY', details: { next: 'npm run env -- sync' } }], command.join(' '));
   }
+  assert.deepEqual((await w.desk.cli(['notes', 'amber', '--file', notes, '--force', '--reason', 'before this machine syncs'])).json(),
+    { target: 'amber', notes: 'set', forced: true }, 'a forced notes write names no lease, so it needs no synced registry');
   assert.equal(w.row('amber')!.nonce, null, 'nothing was acquired');
   assert.equal(claimOf(w.desk, 'amber'), null, 'and nothing was claimed locally');
   const converted = await w.desk.cli(['sync']);
@@ -661,9 +665,11 @@ test('without a coordinator file the commands keep today\'s local-only behavior'
   assert.equal((await w.desk.cli(['release', 'amber'], undefined, local)).code, 0);
   assert.equal(claimOf(w.desk, 'amber'), null, 'a released lane is unclaimed, with no sentinel');
   assert.equal(environmentRegistryAuthority(w.desk.options), 'host');
+  const notes = join(w.parent, 'notes.md');
+  writeFileSync(notes, 'notes');
   for (const command of [
     ['lanes', 'status'], ['sync'], ['hold', 'amber', '--for', '10m', '--reason', 'wait'], ['release', 'amber', '--force', '--reason', 'x'],
-    ['lanes', 'ledger-sync'], ['lanes', 'ledger-sync', '--import'],
+    ['lanes', 'ledger-sync'], ['lanes', 'ledger-sync', '--import'], ['notes', 'amber', '--file', notes], ['notes', 'amber', '--file', notes, '--force', '--reason', 'x'],
   ]) {
     assert.deepEqual((await w.desk.cli(command, undefined, local)).error(), { error: 'LANE_COORDINATOR_NOT_CONFIGURED' }, command.join(' '));
   }
@@ -1377,6 +1383,20 @@ const smokeLine = (letter: string, result = 'pass') => JSON.stringify({
   evidence: '/private/run',
 });
 
+/** `capabilities` takes no --worktree, so it does not go through a machine's `cli`. */
+async function writeMatrix(machine: Machine) {
+  const matrixPath = join(machine.home, 'lane-capabilities.md');
+  let stderr = '';
+  const code = await runEnvironmentCli(['capabilities', 'all', '--write', '--root', machine.root], {
+    ...machine.io, stdout: () => {}, stderr: (value: string) => { stderr += value; },
+    capabilityOptions: {
+      matrixPath, runWrangler: async () => ({ status: 1, stdout: '', stderr: '' }), readModels: async () => undefined,
+      env: { CHICKPEA_LANE_CREDENTIALS_DIR: join(machine.home, 'no-credentials') },
+    },
+  });
+  return { code, stderr, matrixPath, text: readFileSync(matrixPath, 'utf8') };
+}
+
 test('lanes ledger-sync --import backfills the shared smoke ledger, and every command that reads the table mirrors it', async (context) => {
   const w = await shared(context);
   mkdirSync(dirname(ledgerOf(w.desk)), { recursive: true });
@@ -1403,11 +1423,88 @@ test('lanes ledger-sync --import backfills the shared smoke ledger, and every co
   assert.deepEqual((w.db.prepare('SELECT core_sha, result, machine FROM smoke_ledger ORDER BY id').all() as Row[]).map((row) => `${String(row.core_sha)[0]}:${row.result}:${row.machine}`),
     ['a:pass:desk', 'b:fail:desk', 'c:pass:lap']);
 
-  for (const command of [['lanes', 'status', '--import'], ['status', '--import'], ['lanes', 'ledger-sync', '--force']]) {
+  for (const command of [['lanes', 'status', '--import'], ['status', '--import'], ['lanes', 'ledger-sync', '--force'], ['claim', 'cobalt', '--file', 'x']]) {
     assert.deepEqual((await w.lap.cli(command)).error(), { error: 'INVALID_ARGUMENT' }, command.join(' '));
   }
   w.setDown(true);
   const before = readFileSync(ledgerOf(w.lap), 'utf8');
   assert.equal((await w.lap.cli(['lanes', 'ledger-sync', '--import'])).error().error, 'LANE_COORDINATOR_UNAVAILABLE');
   assert.equal(readFileSync(ledgerOf(w.lap), 'utf8'), before);
+});
+
+test('env notes writes a lane\'s shared notes under its lease or by force, and each machine renders them beside its own table', async (context) => {
+  const w = await shared(context);
+  const file = (name: string, text: string) => { writeFileSync(join(w.parent, name), text); return join(w.parent, name); };
+  assert.equal((await w.desk.cli(['claim', 'amber'])).code, 0);
+  const set = await w.desk.cli(['notes', 'amber', '--file', file('amber.md', 'GitHub App: granted 2026-12-01.\r\nChrome: signed in.\n\n')]);
+  assert.equal(set.code, 0, set.stderr);
+  assert.deepEqual(set.json(), { target: 'amber', notes: 'set', forced: false });
+
+  assert.deepEqual((await w.lap.cli(['notes', 'amber', '--file', file('lap.md', 'from a machine that does not hold amber')])).error(), { error: 'CLAIM_REQUIRED' });
+  assert.deepEqual((await w.lap.cli(['notes', 'cobalt', '--file', file('cobalt.md', 'Sandbox image rebuilt 2026-12-09.'), '--force'])).error(), { error: 'INVALID_ARGUMENT' });
+  assert.deepEqual((await w.lap.cli(['notes', 'cobalt', '--force', '--reason', 'no file'])).error(), { error: 'INVALID_ARGUMENT' });
+  const forced = await w.lap.cli(['notes', 'cobalt', '--file', join(w.parent, 'cobalt.md'), '--force', '--reason', 'nobody holds cobalt']);
+  assert.deepEqual(forced.json(), { target: 'cobalt', notes: 'set', forced: true });
+  assert.deepEqual(w.log().filter((entry) => entry.includes(':notes@')), ['amber:notes@1', 'cobalt:notes@0']);
+  assert.equal(JSON.parse(String(w.row('cobalt')!.actor)).reason, 'nobody holds cobalt');
+  assert.equal(claimOf(w.desk, 'amber').leaseNonce, w.row('amber')!.nonce, 'the holder still holds amber');
+
+  const section = `${NOTES_SECTION_BEGIN}\n\n## Amber\n\nGitHub App: granted 2026-12-01.\nChrome: signed in.\n\n## Cobalt\n\nSandbox image rebuilt 2026-12-09.\n\n${NOTES_SECTION_END}`;
+  writeFileSync(join(w.lap.home, 'lane-capabilities.md'), '# Lane capability matrix (private)\n\nThis machine has no Docker.\n');
+  const lap = await writeMatrix(w.lap);
+  assert.equal(lap.code, 0, lap.stderr);
+  assert.equal(lap.text.endsWith(`${CAPABILITY_SECTION_END}\n\n${section}\n\nThis machine has no Docker.\n`), true, lap.text);
+  const desk = await writeMatrix(w.desk);
+  assert.equal(desk.text.endsWith(`${CAPABILITY_SECTION_END}\n\n${section}\n`), true, desk.text);
+  assert.match(desk.text, /\| Amber \|.*claimed by feature\/preflight/u, 'the generated table is this machine\'s own view');
+  assert.match(lap.text, /\| Amber \|.*not held here/u);
+
+  assert.deepEqual((await w.desk.cli(['notes', 'amber', '--file', file('empty.md', ' \n')])).json(), { target: 'amber', notes: 'cleared', forced: false });
+  assert.equal((await writeMatrix(w.lap)).text.includes('## Amber'), false);
+  assert.equal((await w.desk.cli(['release', 'amber'])).code, 0);
+  assert.deepEqual((await w.desk.cli(['notes', 'amber', '--file', join(w.parent, 'amber.md')])).error(), { error: 'CLAIM_REQUIRED' }, 'a released lane takes notes only by force');
+  await w.lap.cli(['notes', 'cobalt', '--file', join(w.parent, 'empty.md'), '--force', '--reason', 'moved to the runbook']);
+  const cleared = await writeMatrix(w.lap);
+  assert.equal(cleared.text.includes(NOTES_SECTION_BEGIN), false);
+  assert.equal(cleared.text.endsWith(`${CAPABILITY_SECTION_END}\n\nThis machine has no Docker.\n`), true, cleared.text);
+
+  w.setDown(true);
+  writeFileSync(lap.matrixPath, lap.text);
+  const offline = await writeMatrix(w.lap);
+  assert.equal(offline.code, 0);
+  assert.match(offline.stderr, /lanes: the shared notes could not be read \(LANE_COORDINATOR_UNAVAILABLE\); the file keeps the notes it has\n/u);
+  assert.equal(offline.text.includes(section), true, 'a table that does not answer never empties the notes a file has');
+});
+
+test('a table made before lane notes: every lane command still runs, notes name the fix, and lanes init adds the column once', async (context) => {
+  const w = world(context);
+  const before = laneSchemaSql().map((sql: string) => sql.replace('record TEXT, ', ''));
+  assert.notDeepEqual(before, laneSchemaSql());
+  for (const sql of [...before, ...laneTriggerSql()]) w.db.exec(sql);
+  const columns = () => (w.db.prepare("SELECT name FROM pragma_table_info('lanes')").all() as Row[]).map((row) => row.name).filter((name) => name === 'record');
+  assert.equal((await w.desk.cli(['lanes', 'import'])).code, 0);
+  assert.equal((await w.desk.cli(['sync'])).code, 0);
+  assert.equal((await w.lap.cli(['sync'])).code, 0);
+  const claimed = await w.desk.cli(['claim', 'amber']);
+  assert.equal(claimed.code, 0, claimed.stderr);
+  assert.deepEqual(columns(), []);
+
+  const notes = join(w.parent, 'amber.md');
+  writeFileSync(notes, 'GitHub App: granted.');
+  const early = { error: 'LANE_NOTES_NOT_INITIALIZED', details: { next: 'npm run env -- lanes init' } };
+  assert.deepEqual((await w.desk.cli(['notes', 'amber', '--file', notes])).error(), early);
+  assert.deepEqual((await w.lap.cli(['notes', 'amber', '--file', notes, '--force', '--reason', 'x'])).error(), early);
+  const matrix = await writeMatrix(w.desk);
+  assert.equal(matrix.code, 0);
+  assert.match(matrix.stderr, /the shared notes could not be read \(LANE_NOTES_NOT_INITIALIZED\)/u);
+  assert.equal(matrix.text.includes(CAPABILITY_SECTION_END), true);
+
+  const held = JSON.stringify(w.row('amber'));
+  assert.equal((await w.lap.cli(['lanes', 'init'])).code, 0);
+  assert.deepEqual(columns(), ['record']);
+  assert.equal(JSON.stringify({ ...w.row('amber'), record: undefined }), held, 'adding the column changes no row');
+  assert.equal((await w.lap.cli(['lanes', 'init'])).code, 0, 'a second init finds the column and adds nothing');
+  assert.deepEqual(columns(), ['record']);
+  assert.deepEqual((await w.desk.cli(['notes', 'amber', '--file', notes])).json(), { target: 'amber', notes: 'set', forced: false });
+  assert.equal((await writeMatrix(w.lap)).text.includes('## Amber\n\nGitHub App: granted.'), true);
 });

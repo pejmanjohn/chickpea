@@ -449,6 +449,13 @@ matrix (lane-capabilities.md in `~/.chickpea/environments/`). Keep hand-written
 notes, such as GitHub App grants, fixtures, and Chrome sign-in, outside that
 section, and keep lane-specific values out of this repository.
 
+On a machine with shared lane leases, a lane's notes are shared. Write them to
+a file and run `npm run env -- notes <lane> --file FILE` from the worktree that
+holds the lane. From any other place, add `--force --reason <text>`. An empty
+file clears the notes. `--write` then renders every lane's notes into a second
+marked section of the same file on each machine. Text outside both sections
+stays on its machine. Notes that hold a token or an address are refused.
+
 | Column | Source |
 | --- | --- |
 | Deploy profile (`core`, `sandbox`, or `mixed` during a split deployment) and live version | Wrangler: the serving version's `SANDBOX` binding. A core deploy over a sandbox Worker is refused, so use `npm run deploy:sandbox` there. A live version that differs from the registry is shown next to it. |

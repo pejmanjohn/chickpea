@@ -39,6 +39,7 @@ const LANE_POLICY_DEFAULTS = Object.freeze({
 const SCHEMA_VERSION = 1;
 const CALL_TIMEOUT_MS = 15_000;
 const LEDGER_LINE_BYTES = 16 * 1024;
+const NOTES_BYTES = 16 * 1024;
 const LOCK_WAIT_MS = 15_000;
 const LOCK_STALE_MS = 120_000;
 
@@ -50,6 +51,7 @@ const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 const NUMERIC_NOW = /^[0-9]{1,12}(?:\.[0-9]{1,6})?$/u;
 const CREDENTIAL_CLASS = /^[a-z]{1,32}$/u;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u;
+const CONTROL_EXCEPT_NEWLINE_AND_TAB = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u;
 // `sk-` also ends ordinary words, so it counts only where no lowercase letter precedes it. An address needs a lettered domain.
 const SECRET_TEXT = /xox[a-z]-[A-Za-z0-9-]+|xoxe[.-][A-Za-z0-9.-]+|(?<![a-z])sk-[A-Za-z0-9_-]{8,}|gh[opusr]_[A-Za-z0-9]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|[^\s@]+@[^\s@]+\.[A-Za-z]{2,}/gu;
 const PHASES = Object.freeze(['idle', 'mutating']);
@@ -228,6 +230,38 @@ export function parseLedgerRows(rows) {
   return rows.map(({ id, line }) => ({ id, line }));
 }
 
+/**
+ * A lane's hand-written notes, kept in the row's shared record. The holder
+ * writes them by its nonce. Without a nonce the write is forced, from any
+ * machine, and the log keeps who forced it and why. `notes: null` clears them.
+ */
+export function laneNotesSql({ lane, notes, nonce, actor }, now = DEFAULT_NOW_SQL) {
+  now = nowSql(now);
+  const forced = nonce === undefined;
+  if (forced && !label(actor?.reason, 256)) throw invalid('reason');
+  return `UPDATE lanes SET record = json_set(COALESCE(record, '{}'), '$.notes', ${sqlText(laneNotes(notes))}), `
+    + `op = 'notes', actor = ${forced ? sqlJson(laneActor(actor)) : 'holder'}, updated_at = ${now} `
+    + `WHERE lane = ${sqlText(laneName(lane))}${forced ? '' : ` AND nonce = ${sqlText(leaseNonce(nonce))}`} RETURNING lane`;
+}
+
+export function laneNotesReadSql() {
+  return "SELECT lane, json_extract(record, '$.notes') AS notes FROM lanes ORDER BY lane";
+}
+
+export function parseLaneNotes(rows) {
+  if (!Array.isArray(rows) || rows.some((row) => typeof row?.lane !== 'string' || !LANE.test(row.lane))) throw fail('INVALID_LANE_ROW');
+  return rows.map(({ lane, notes }) => ({ lane, notes: typeof notes === 'string' && notes.trim() !== '' ? notes : null }));
+}
+
+/**
+ * The `record` column came after the first schema, and SQLite has no
+ * `ADD COLUMN IF NOT EXISTS`. `lanes init` asks first, then adds it once.
+ */
+export const LANE_RECORD_COLUMN_SQL = Object.freeze({
+  present: "SELECT count(*) AS present FROM pragma_table_info('lanes') WHERE name = 'record'",
+  add: 'ALTER TABLE lanes ADD COLUMN record TEXT',
+});
+
 /** Idempotent, and safe to send as one batch: no statement holds a `;`. */
 export function laneSchemaSql() {
   return [
@@ -238,7 +272,7 @@ export function laneSchemaSql() {
       + 'renewed_at REAL, progress_at REAL NOT NULL DEFAULT 0, expires_at REAL NOT NULL DEFAULT 0, '
       + "phase TEXT NOT NULL DEFAULT 'idle' CHECK (phase IN ('idle', 'mutating')), intent TEXT, hold_reason TEXT, "
       + 'registration TEXT, baseline TEXT, receipt TEXT, op TEXT NOT NULL, actor TEXT, updated_at REAL NOT NULL, '
-      + 'CHECK ((nonce IS NULL) = (holder IS NULL)))',
+      + 'record TEXT, CHECK ((nonce IS NULL) = (holder IS NULL)))',
     'CREATE TABLE IF NOT EXISTS lease_log ('
       + 'id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, lane TEXT NOT NULL, op TEXT NOT NULL, '
       + 'epoch INTEGER NOT NULL, nonce TEXT, holder TEXT, actor TEXT, phase TEXT NOT NULL, expires_at REAL NOT NULL)',
@@ -293,6 +327,8 @@ export function laneStatementProbeSql() {
     smokeLedgerAppendSql({
       line: JSON.stringify({ coreSha: '0'.repeat(40), lane: lease.lane, result: 'fail' }), machine: actor.hostname,
     }),
+    laneNotesSql({ ...lease, notes: 'probe' }),
+    laneNotesSql({ lane: lease.lane, notes: null, actor: { ...actor, reason: 'probe' } }),
   ].map((sql) => `EXPLAIN QUERY PLAN ${sql}`);
 }
 
@@ -743,6 +779,14 @@ function ledgerEntry(line) {
   rejectSecretLikeFields(entry);
   rejectSecretText(line);
   return entry;
+}
+
+function laneNotes(notes) {
+  if (notes === null) return null;
+  if (typeof notes !== 'string' || notes.trim() === '' || Buffer.byteLength(notes, 'utf8') > NOTES_BYTES
+    || CONTROL_EXCEPT_NEWLINE_AND_TAB.test(notes)) throw invalid('notes');
+  rejectSecretText(notes);
+  return notes;
 }
 
 function laneActor(actor) {
