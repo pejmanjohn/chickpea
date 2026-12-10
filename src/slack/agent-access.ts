@@ -1,4 +1,10 @@
-import type { AgentChannelGrant, CustomAgentConfig } from '../config/types.ts';
+import {
+  unplacedDmAccessOf,
+  type AgentChannelGrant,
+  type AgentUnplacedDmAccess,
+  type CustomAgentConfig,
+} from '../config/types.ts';
+import type { OrganizationRole } from '../identity/types.ts';
 import type { SlackConversationKind } from './thread-key.ts';
 import {
   SlackTransportError,
@@ -9,7 +15,7 @@ import {
 export type PrivateAgentAudience =
   | 'workspace_members'
   | 'private_channel_members'
-  | 'creator_only'
+  | AgentUnplacedDmAccess
   | 'unavailable';
 
 export type PrivateAgentAccessResult = {
@@ -20,6 +26,7 @@ export type PrivateAgentAccessResult = {
 export interface PrivateAgentActor {
   fullMember: boolean;
   membershipId?: string;
+  role?: OrganizationRole;
   slackUserId?: string;
 }
 
@@ -134,7 +141,7 @@ export async function resolvePrivateAgentAudience(
 ): Promise<PrivateAgentAudience> {
   if (!agentIsEligible(input.agent)) return 'unavailable';
   const grants = activeAgentGrants(input);
-  if (grants.length === 0) return 'creator_only';
+  if (grants.length === 0) return unplacedDmAccessOf(input.agent);
   if (!input.transport) return 'unavailable';
   const facts = await collectTargetedFacts(grants.map(({ channelId }) => channelId), input.transport);
   return audienceForPlacement(placementState(grants, facts));
@@ -314,7 +321,6 @@ function audienceForPlacement(placement: PlacementState): PrivateAgentAudience {
   if (placement.verifiedPublicChannelIds.size > 0) return 'workspace_members';
   if (placement.unavailable) return 'unavailable';
   if (placement.verifiedPrivateChannelIds.size > 0) return 'private_channel_members';
-  if (placement.activeGrantCount === 0) return 'creator_only';
   return 'unavailable';
 }
 
@@ -361,14 +367,22 @@ function evaluateAccess(
   }
   if (placement.activeGrantCount === 0) {
     return {
-      status: actor.fullMember && Boolean(agent.creatorMembershipId) &&
-          agent.creatorMembershipId === actor.membershipId
-        ? 'allowed'
-        : 'denied',
-      audience: 'creator_only',
+      status: mayDmUnplacedAgent(agent, actor) ? 'allowed' : 'denied',
+      audience: unplacedDmAccessOf(agent),
     };
   }
   return { status: 'unavailable', audience: 'unavailable' };
+}
+
+/** Whether a person may DM a user Agent that has no active Channel grant. A missing role is no Owner or Admin. */
+export function mayDmUnplacedAgent(
+  agent: Pick<CustomAgentConfig, 'creatorMembershipId' | 'unplacedDmAccess'>,
+  actor: Pick<PrivateAgentActor, 'fullMember' | 'membershipId' | 'role'>,
+): boolean {
+  if (!actor.fullMember) return false;
+  if (agent.creatorMembershipId && agent.creatorMembershipId === actor.membershipId) return true;
+  return unplacedDmAccessOf(agent) === 'creator_and_admins' &&
+    (actor.role === 'owner' || actor.role === 'admin');
 }
 
 export function logUnavailableFacts(

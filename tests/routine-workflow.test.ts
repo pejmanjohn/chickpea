@@ -2287,6 +2287,7 @@ test('a Slack outage during the private-use check leaves a DM routine on; leavin
               agent, model: config.model, modelAttribution: config.modelAttribution,
             },
             actorSlackUserId: 'U_DIRECT',
+            actorRole: 'member',
             effectiveConnections: [],
           }),
           installationExecution: async () => ({

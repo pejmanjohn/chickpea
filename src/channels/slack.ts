@@ -1281,7 +1281,7 @@ function privateAgentActor(
   return {
     fullMember: actor.routing.fullMember,
     slackUserId,
-    ...(actor.principal ? { membershipId: actor.principal.membershipId } : {}),
+    ...(actor.principal ? { membershipId: actor.principal.membershipId, role: actor.principal.role } : {}),
   };
 }
 

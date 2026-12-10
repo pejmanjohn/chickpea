@@ -5574,7 +5574,7 @@ export class WorkspaceManagementService {
       workspaceId,
       grants,
       // Only full Slack members are provisioned, and every run asks Slack again.
-      actor: { fullMember: true, membershipId: actor.membershipId, slackUserId: user.slackUserId },
+      actor: { fullMember: true, membershipId: actor.membershipId, role: actor.role, slackUserId: user.slackUserId },
       transport: facts,
     })).status;
   }
@@ -5614,7 +5614,7 @@ export class WorkspaceManagementService {
       workspaceId,
       grants,
       // Only full Slack members are provisioned, and every run asks Slack again.
-      actor: { fullMember: true, membershipId: actor.membershipId, slackUserId: user.slackUserId },
+      actor: { fullMember: true, membershipId: actor.membershipId, role: actor.role, slackUserId: user.slackUserId },
       transport: facts,
     });
     return usable

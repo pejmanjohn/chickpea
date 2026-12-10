@@ -325,6 +325,7 @@ export async function resolveRoutineRuntimeAccess(
       actor: {
         fullMember: true,
         membershipId: authority.reference.runsAsMembershipId,
+        role: authority.actorRole,
         slackUserId: actorSlackUserId,
       },
       transport: await agentDmPlacementFacts(

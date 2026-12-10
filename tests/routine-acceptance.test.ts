@@ -249,6 +249,7 @@ test('a private once occurrence reattaches a legacy catalog hash and delivers to
           },
         },
         actorSlackUserId,
+        actorRole: 'member',
         effectiveConnections: [],
       }),
       installationExecution: async () => ({

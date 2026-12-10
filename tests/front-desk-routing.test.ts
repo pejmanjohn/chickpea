@@ -166,6 +166,18 @@ test('an untagged root DM reaches Chickpea with the Agents this person may use, 
   });
 });
 
+test('an Owner\'s root DM lists another member\'s Agent in no Channel once its creator opens it to Owners and Admins', async () => {
+  await withFrontDeskLane(async ({ stores, gateway, jobs, enqueueTurn }) => {
+    const hr = await stores.config.getAgent('agent_hr');
+    await stores.config.updateAgent(hr.id, { unplacedDmAccess: 'creator_and_admins' }, hr.revision);
+    await processGatewaySlackEnvelope(directMessage('Ev1', '1793440000.000100', 'When is payroll?'),
+      undefined, gateway, { stores, enqueueTurn });
+    assert.deepEqual(jobs[0]!.assignment.frontDesk?.agents.map(({ id }) => id), [
+      'agent_hr', 'agent_research', 'agent_support',
+    ]);
+  });
+});
+
 test('a root DM delivered again after its admission failed still reaches Chickpea with its list', async () => {
   await withFrontDeskLane(async ({ stores, gateway, jobs, enqueueTurn }) => {
     let failed = false;

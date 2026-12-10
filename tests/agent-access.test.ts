@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { AgentChannelGrant, CustomAgentConfig } from '../src/config/types.ts';
+import type { AgentChannelGrant, AgentUnplacedDmAccess, CustomAgentConfig } from '../src/config/types.ts';
 import {
   listPrivatelyUsableAgents,
   resolvePrivateAgentAccess,
   resolvePrivateAgentAudience,
   resolveTurnAgentAccess,
+  type PrivateAgentActor,
 } from '../src/slack/agent-access.ts';
 import { agentAppPlacementFacts } from '../src/slack/agent-apps/index.ts';
 import {
@@ -149,25 +150,46 @@ test('private-only access is the union of current placed-Channel membership', as
   }), { status: 'denied', audience: 'private_channel_members' });
 });
 
-test('exact no-placement access is creator-only and does not include an admin', async () => {
-  const selected = agent('unplaced', { creatorMembershipId: 'creator' });
-  const slack = transport();
+test('with no Channel, the creator may DM an Agent, and Owners and Admins only when it is open to them', async () => {
+  const askers = {
+    creator: { ...fullMember, membershipId: 'creator', role: 'member' },
+    owner: { ...fullMember, membershipId: 'owner', role: 'owner' },
+    admin: { ...fullMember, membershipId: 'admin', role: 'admin' },
+    member: { ...fullMember, membershipId: 'member', role: 'member' },
+    'admin who is no full member': { ...fullMember, fullMember: false, membershipId: 'admin', role: 'admin' },
+    'creator who is no full member': { ...fullMember, fullMember: false, membershipId: 'creator', role: 'member' },
+    'asker without a role': { ...fullMember, membershipId: 'admin' },
+  } satisfies Record<string, PrivateAgentActor>;
+  const allowed: Record<'absent' | AgentUnplacedDmAccess, ReadonlyArray<keyof typeof askers>> = {
+    absent: ['creator'],
+    creator_only: ['creator'],
+    creator_and_admins: ['creator', 'owner', 'admin'],
+  };
+  for (const [setting, expected] of Object.entries(allowed) as Array<[keyof typeof allowed, readonly string[]]>) {
+    const selected = agent('unplaced', {
+      creatorMembershipId: 'creator',
+      ...(setting === 'absent' ? {} : { unplacedDmAccess: setting }),
+    });
+    const audience = setting === 'absent' ? 'creator_only' : setting;
+    assert.equal(await resolvePrivateAgentAudience({ agent: selected, workspaceId: 'T1', grants: [] }), audience);
+    for (const [asker, actor] of Object.entries(askers)) {
+      assert.deepEqual(await resolvePrivateAgentAccess({
+        agent: selected, workspaceId: 'T1', grants: [], actor, transport: transport(),
+      }), { status: expected.includes(asker) ? 'allowed' : 'denied', audience }, `${asker} under ${setting}`);
+    }
+  }
+});
 
-  assert.deepEqual(await resolvePrivateAgentAccess({
-    agent: selected,
-    workspaceId: 'T1',
-    grants: [],
-    actor: { ...fullMember, membershipId: 'creator' },
-    transport: slack,
-  }), { status: 'allowed', audience: 'creator_only' });
-
-  assert.deepEqual(await resolvePrivateAgentAccess({
-    agent: selected,
-    workspaceId: 'T1',
-    grants: [],
-    actor: { ...fullMember, membershipId: 'admin' },
-    transport: slack,
-  }), { status: 'denied', audience: 'creator_only' });
+test('an Agent without a creator answers no one in a DM while it is in no Channel', async () => {
+  const { creatorMembershipId: _creator, ...creatorless } = agent('fixtures');
+  for (const actor of [
+    { ...fullMember, membershipId: 'owner', role: 'owner' },
+    { ...fullMember, membershipId: '', role: 'member' },
+  ] satisfies PrivateAgentActor[]) {
+    assert.deepEqual(await resolvePrivateAgentAccess({
+      agent: creatorless, workspaceId: 'T1', grants: [], actor, transport: transport(),
+    }), { status: 'denied', audience: 'creator_only' });
+  }
 });
 
 test('a creator outside every placed private Channel is denied', async () => {
@@ -366,6 +388,22 @@ test('directory access filters workspace, grant, and Agent lifecycle state', asy
     grants: [],
     transport: transport(),
   }), 'unavailable');
+});
+
+test('the directory lists an Agent open to Owners and Admins for an Admin, and not for a Member', async () => {
+  const open = agent('open', { creatorMembershipId: 'creator', unplacedDmAccess: 'creator_and_admins' });
+  const closed = agent('closed', { creatorMembershipId: 'creator' });
+  const listed = async (role: PrivateAgentActor['role']) => (await listPrivatelyUsableAgents({
+    agents: [open, closed],
+    workspaceId: 'T1',
+    grants: [],
+    actor: { ...fullMember, ...(role ? { role } : {}) },
+    transport: transport(),
+  })).agents.map(({ id }) => id);
+  assert.deepEqual(await listed('admin'), ['open']);
+  assert.deepEqual(await listed('owner'), ['open']);
+  assert.deepEqual(await listed('member'), []);
+  assert.deepEqual(await listed(undefined), []);
 });
 
 test('directory access excludes guests and Slack Connect actors without reading Slack facts', async () => {
@@ -664,6 +702,16 @@ test('in a group DM only an Agent every workspace member may use answers, whoeve
   assert.deepEqual(await resolveTurnAgentAccess({
     agent: creatorOnly, workspaceId: 'T1', grants: [], actor: creator, transport: transport(), conversation: 'mpim',
   }), { status: 'denied', audience: 'creator_only' });
+  const openToAdmins = agent('open', { creatorMembershipId: 'creator', unplacedDmAccess: 'creator_and_admins' });
+  const admin = { ...fullMember, membershipId: 'admin', role: 'admin' } as const;
+  assert.deepEqual(await resolveTurnAgentAccess({
+    agent: openToAdmins, workspaceId: 'T1', grants: [], actor: admin, transport: transport(), conversation: 'im',
+  }), { status: 'allowed', audience: 'creator_and_admins' });
+  for (const actor of [admin, creator]) {
+    assert.deepEqual(await resolveTurnAgentAccess({
+      agent: openToAdmins, workspaceId: 'T1', grants: [], actor, transport: transport(), conversation: 'mpim',
+    }), { status: 'denied', audience: 'creator_and_admins' });
+  }
 
   const privateOnly = agent('private');
   const calls: string[] = [];
