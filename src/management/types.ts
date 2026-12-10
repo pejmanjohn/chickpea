@@ -1472,9 +1472,19 @@ export interface ProposeSkillImportInput {
   skillName?: string;
 }
 
+/**
+ * A caller's check that the Agent a skill change starts from is the one it
+ * read; it refuses by throwing. The service runs it after a retry's replay
+ * lookup, on the Agent it computes the change from, and writes at that
+ * Agent's revision, so a change that passes compares and sets against the
+ * caller's read.
+ */
+export type AgentReadCheck = (agent: Pick<CustomAgentConfig, 'id' | 'name' | 'revision'>) => void;
+
 export interface ImportSkillInput extends ProposeSkillImportInput {
   /** Set only after the requester explicitly chooses to replace different content. */
   replaceExisting?: boolean;
+  checkRead?: AgentReadCheck;
 }
 
 export interface ManageAgentSkillInput {
@@ -1484,6 +1494,7 @@ export interface ManageAgentSkillInput {
   action: ManageAgentSkillAction;
   skillName: string;
   idempotencyKey: string;
+  checkRead?: AgentReadCheck;
 }
 
 export type ManageAgentSkillResult = {
@@ -1564,6 +1575,7 @@ export interface UploadSkillsInput {
   /** MCP only, with import_skill's meaning: replace same-name skills whose content differs. Slack refuses it. */
   replaceExisting?: boolean;
   idempotencyKey: string;
+  checkRead?: AgentReadCheck;
 }
 
 export interface UploadedSkillReceipt {
@@ -1573,7 +1585,7 @@ export interface UploadedSkillReceipt {
   /** Package files left out; only the instructions are installed. */
   omittedPaths?: string[];
   warnings?: string[];
-  /** An unchanged skill the person had turned off; the upload leaves it off. */
+  /** An unchanged or replaced skill the person had turned off; the upload leaves it off. */
   disabled?: true;
 }
 

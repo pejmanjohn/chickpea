@@ -1082,6 +1082,7 @@ export class WorkspaceManagementService {
           agent.name,
           partial,
           metadata,
+          existing.enabled,
         ),
         import: { ...metadata, replacedExisting: false },
       };
@@ -1132,7 +1133,7 @@ export class WorkspaceManagementService {
       operationId: applied.operationId,
       activation: applied.activation,
       undoAvailable,
-      presentation: skillImportReceiptPresentation(metadata, agent.name, undoAvailable),
+      presentation: skillImportReceiptPresentation(metadata, agent.name, undoAvailable, importedSkill.enabled),
       ...(outcome.links ? { links: outcome.links } : {}),
       import: metadata,
     };
@@ -1176,6 +1177,7 @@ export class WorkspaceManagementService {
     const replay = await this.stores.management.getRequest(operationId);
     // A Slack replay replans both ways rather than judging the message again.
     if (replay) return await this.replaySkillUpload(actor, agent, replay, resolution, slack ? [false, true] : [replaceExisting], slack);
+    input.checkRead?.(agent);
 
     let plan = planSkillUpload(agent.skills, resolution, replaceExisting);
     // A replacement keeps the count, so the cap is known before the metered judgment.
@@ -1444,6 +1446,7 @@ export class WorkspaceManagementService {
         outcome: 'updated',
       });
     }
+    input.checkRead?.(agent);
 
     const change = skillActionChange(agent, input.action, input.skillName);
     if (change.kind !== 'change') {
@@ -1662,14 +1665,14 @@ export class WorkspaceManagementService {
       operationId: result.operationId,
       activation: result.activation,
       undoAvailable,
-      presentation: skillImportReceiptPresentation(metadata, agent.name, undoAvailable),
+      presentation: skillImportReceiptPresentation(metadata, agent.name, undoAvailable, changedSkill.enabled),
       ...(links ? { links } : {}),
       import: metadata,
     };
   }
 
   private async resolveSkillImportCandidate(
-    input: ProposeSkillImportInput,
+    input: ImportSkillInput,
     continuationTool: 'propose_skill_import' | 'import_skill',
   ): Promise<
     | Extract<ProposeSkillImportResult, { status: 'selection_required' }>
@@ -1701,6 +1704,7 @@ export class WorkspaceManagementService {
       target: { kind: 'agent', id: agentId },
     });
     const agent = await this.requireEditableAgent(actor, agentId);
+    input.checkRead?.(agent);
 
     const parsedSource = parseSkillSource(input.source);
     if (parsedSource?.skillFilter && input.skillName && parsedSource.skillFilter !== input.skillName) {
@@ -1770,14 +1774,14 @@ export class WorkspaceManagementService {
     if (!immutableResolution) {
       throw new ManagementError('invalid_state', 'The skill source was not resolved to an immutable commit. No change was made.');
     }
+    const existingIndex = agent.skills.findIndex(({ name }) => name === skill.name);
     const importedSkill: SkillConfig = {
       name: skill.name,
       description: skill.description,
       instructions: skill.instructions,
-      enabled: true,
+      enabled: agent.skills[existingIndex]?.enabled ?? true,
       importSource: skillImportSource(`${resolution.owner}/${resolution.repo}`, resolution.ref, skill.path, skill)!,
     };
-    const existingIndex = agent.skills.findIndex(({ name }) => name === skill.name);
     const skills = existingIndex >= 0
       ? agent.skills.map((existing, index) => index === existingIndex ? importedSkill : existing)
       : [...agent.skills, importedSkill];
@@ -10668,31 +10672,36 @@ function formatSkillImportReceipt(
   metadata: { name: string; replacedExisting: boolean; omittedPaths?: string[]; warnings?: string[] },
   agentName: string,
   undoAvailable: boolean,
+  enabled: boolean,
   escape: PresentationEscape,
 ): string {
   const partial = Boolean(metadata.omittedPaths?.length || metadata.warnings?.length);
   const headline = partial
     ? `Instructions ${metadata.replacedExisting ? 'replaced' : 'imported'} for skill \`${escape(metadata.name)}\``
     : `${metadata.replacedExisting ? 'Replaced' : 'Installed'} skill \`${escape(metadata.name)}\``;
-  return `${headline} on ${escape(agentName)}. It’s active from the next message.${formatSkillImportDisclosures(metadata, escape)}${undoAvailable ? ' You can undo this change.' : ''}`;
+  const state = enabled ? 'It’s active from the next message.' : 'It’s still turned off. Turn it on in Admin to use it.';
+  return `${headline} on ${escape(agentName)}. ${state}${formatSkillImportDisclosures(metadata, escape)}${undoAvailable ? ' You can undo this change.' : ''}`;
 }
 
 function skillImportReceiptPresentation(
   metadata: { name: string; replacedExisting: boolean; omittedPaths?: string[]; warnings?: string[] },
   agentName: string,
   undoAvailable: boolean,
+  enabled: boolean,
 ): ManagementPresentation {
   return {
     slack: formatSkillImportReceipt(
       metadata,
       agentName,
       undoAvailable,
+      enabled,
       escapeSlackControlCharacters,
     ),
     markdown: formatSkillImportReceipt(
       metadata,
       agentName,
       undoAvailable,
+      enabled,
       plainPresentationText,
     ),
   };
@@ -10703,13 +10712,14 @@ function skillAlreadyInstalledPresentation(
   agentName: string,
   partial: boolean,
   metadata: { omittedPaths?: string[]; warnings?: string[] },
+  enabled: boolean,
 ): ManagementPresentation {
   const text = (escape: PresentationEscape) =>
     `${partial ? 'Instructions for skill' : 'Skill'} \`${escape(skillName)}\` ${
       partial ? 'are' : 'is'
     } already installed on ${
       escape(agentName)
-    }. No changes were made.${formatSkillImportDisclosures(metadata, escape)}`;
+    }.${enabled ? '' : ' It’s turned off. Turn it on in Admin to use it.'} No changes were made.${formatSkillImportDisclosures(metadata, escape)}`;
   return {
     slack: text(escapeSlackControlCharacters),
     markdown: text(plainPresentationText),
@@ -11423,12 +11433,23 @@ function planSkillUpload(
       : existing.description === uploaded.description && existing.instructions === uploaded.instructions
         ? 'unchanged'
         : replaceExisting ? 'replaced' : 'conflicts';
+    const keptOff = (disposition === 'unchanged' || disposition === 'replaced') && existing?.enabled === false;
     plan[disposition].push({
       ...uploadedSkillReceipt(candidate),
-      ...(disposition === 'unchanged' && existing?.enabled === false ? { disabled: true as const } : {}),
+      ...(keptOff ? { disabled: true as const } : {}),
     });
     if (disposition === 'added') plan.skills.push(uploaded);
-    if (disposition === 'replaced') plan.skills[index] = uploaded;
+    // New text edits the skill in place, as Admin's editor does: it stays on or
+    // off, and an imported skill keeps the record of where its first copy came
+    // from. A built-in suggestion's ID goes, so Admin shows the new text as the
+    // person's own skill rather than as that suggestion.
+    if (disposition === 'replaced' && existing) {
+      plan.skills[index] = {
+        ...uploaded,
+        enabled: existing.enabled,
+        ...(existing.importSource ? { importSource: existing.importSource } : {}),
+      };
+    }
   }
   return plan;
 }
@@ -11490,7 +11511,7 @@ function formatSkillUploadReceipt(
   if (plan.added.length) lines.push(`Added ${count(plan.added)} to ${agent}: ${names(plan.added)}.`);
   if (plan.replaced.length) lines.push(`Replaced ${count(plan.replaced)} on ${agent}: ${names(plan.replaced)}.`);
   if (plan.unchanged.length) lines.push(`Already installed with the same content: ${names(plan.unchanged)}.`);
-  const off = plan.unchanged.filter(({ disabled }) => disabled);
+  const off = [...plan.replaced, ...plan.unchanged].filter(({ disabled }) => disabled);
   if (off.length) lines.push(`Still turned off: ${names(off)}. Turn ${off.length === 1 ? 'it' : 'them'} on in Admin to use ${off.length === 1 ? 'it' : 'them'}.`);
   if (plan.conflicts.length) {
     lines.push(`Left unchanged because ${agent} already has a skill with the same name and different content: ${names(plan.conflicts)}.`);
@@ -11513,9 +11534,15 @@ function formatSkillUploadReceipt(
     const more = plan.issues.length - SKILL_UPLOAD_ISSUES_SHOWN;
     lines.push(more === 1 ? '1 more file was left out.' : `${more} more files were left out.`);
   }
-  lines.push(application.status === 'updated'
-    ? `${plan.added.length + plan.replaced.length === 1 ? 'The skill is' : 'The skills are'} active from the next message.${application.undoAvailable ? ' You can undo this change.' : ''}`
-    : 'No changes were made.');
+  if (application.status === 'unchanged') lines.push('No changes were made.');
+  else {
+    const live = plan.added.length + plan.replaced.filter(({ disabled }) => !disabled).length;
+    const ending = [
+      ...live ? [`${live === 1 ? 'The skill is' : 'The skills are'} active from the next message.`] : [],
+      ...application.undoAvailable ? ['You can undo this change.'] : [],
+    ];
+    if (ending.length) lines.push(ending.join(' '));
+  }
   return lines.join('\n');
 }
 

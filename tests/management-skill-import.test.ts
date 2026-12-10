@@ -10,7 +10,7 @@ import {
   type SlackManagementSignal,
 } from '../src/management/slack-tools.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
-import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
+import { createFixtureAgent, createManagementAdapterFixture, ownerMcpContext } from './helpers/management-adapter-fixture.ts';
 import { slackTurnSignal } from './helpers/slack-turn-signal.ts';
 
 function resolution(
@@ -797,6 +797,46 @@ test('an ask saying undo turns a skill-change undo into a proposal; the person s
     assert.equal(undone.ok, true);
     assert.equal((undone as { ok: true; result: { status: string } }).result.status, 'completed');
     assert.deepEqual(await skillNames(), []);
+  } finally {
+    f.close();
+  }
+});
+
+test('importing over a skill the person turned off leaves it off, and the receipt and its replay say so', async () => {
+  const f = await createManagementAdapterFixture('skill-import-replace-off', {
+    resolveSkillImport: async (source) => resolution(source, [{
+      name: 'changelog',
+      description: 'Write a changelog entry.',
+      instructions: 'Summarize merged changes for people.',
+      hasScripts: false,
+      path: 'changelog',
+      sourceUrl: 'https://github.com/acme/skills/tree/2222222222222222222222222222222222222222/changelog',
+    }]),
+  });
+  try {
+    const agent = await createFixtureAgent(f, 'agent_changelog', {
+      skills: [{ name: 'changelog', description: 'Write a changelog entry.', instructions: 'Summarize merged changes.', enabled: false }],
+    });
+    const args = {
+      context: ownerMcpContext(f),
+      agentId: agent.id,
+      source: 'acme/skills',
+      replaceExisting: true,
+      idempotencyKey: 'replace-changelog',
+      guideVersion: AGENT_AUTHORING_GUIDE_VERSION,
+    };
+    const replaced = await f.service.importSkill(args);
+    assert.ok(replaced.status === 'installed', JSON.stringify(replaced));
+    assert.equal(replaced.presentation.markdown,
+      'Replaced skill `changelog` on Research. It’s still turned off. Turn it on in Admin to use it. You can undo this change.');
+    const [skill] = (await f.config.getAgent(agent.id)).skills;
+    assert.deepEqual([skill?.enabled, skill?.instructions], [false, 'Summarize merged changes for people.']);
+    const replayed = await f.service.importSkill(args);
+    assert.deepEqual('presentation' in replayed && replayed.presentation, replaced.presentation);
+    const again = await f.service.importSkill({ ...args, replaceExisting: false, idempotencyKey: 'import-again' });
+    assert.equal(again.status, 'already_installed', 'the same text again is installed already, and stays off');
+    assert.equal('presentation' in again && again.presentation.markdown,
+      'Skill `changelog` is already installed on Research. It’s turned off. Turn it on in Admin to use it. No changes were made.');
   } finally {
     f.close();
   }

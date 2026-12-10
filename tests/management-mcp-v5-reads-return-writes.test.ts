@@ -124,6 +124,7 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
       agentId: out('agentId'),
       source: followUp('get_agent says a skill came from GitHub (from: github), not where from, so there is no source to import it from again.'),
       skillName: out('skills.name'),
+      version: out('version'),
       replaceExisting: REPLACE,
       idempotencyKey: IDEMPOTENCY,
     },
@@ -135,13 +136,14 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
       'files.name': writeOnly('A file\'s name says how Chickpea reads it; the skills in it are in skills.'),
       'files.text': out('skills.text'),
       'files.base64': writeOnly('An archive\'s bytes; the skills in it are in skills, with their text.'),
+      version: out('version'),
       replaceExisting: REPLACE,
       idempotencyKey: IDEMPOTENCY,
     },
   },
   set_agent_skill: {
     read: 'get_agent',
-    fields: { agentId: out('agentId'), skill: out('skills.name'), action: out('skills.enabled'), idempotencyKey: IDEMPOTENCY },
+    fields: { agentId: out('agentId'), version: out('version'), skill: out('skills.name'), action: out('skills.enabled'), idempotencyKey: IDEMPOTENCY },
   },
   connect_service: {
     read: 'get_agent',

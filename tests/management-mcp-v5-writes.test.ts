@@ -877,3 +877,175 @@ test('create_agent with Channels where each new Agent is its own Slack app keeps
   assert.deepEqual(created.warnings ?? [], []);
   assert.deepEqual((await f.config.listAgentChannelGrants(teamId, 'C_SUPPORT')).map(({ status }) => status), ['pending']);
 });
+
+const CHANGELOG_COMMIT = '2222222222222222222222222222222222222222';
+
+/** A public repository holding one skill, changelog, with the text `instructions` returns when it is read. */
+function changelogRepository(instructions: () => string, onRead: () => Promise<void> = async () => {}) {
+  const reads: string[] = [];
+  const resolveSkillImport: NonNullable<WorkspaceManagementServiceInput['resolveSkillImport']> = async (source) => {
+    reads.push(`${source.owner}/${source.repo}`);
+    await onRead();
+    return {
+      owner: source.owner,
+      repo: source.repo,
+      ref: CHANGELOG_COMMIT,
+      source: { visibility: 'public', access: 'anonymous' },
+      skills: [{
+        name: 'changelog',
+        description: 'Write a changelog entry.',
+        instructions: instructions(),
+        hasScripts: false,
+        path: 'changelog',
+        sourceUrl: `https://github.com/acme/skills/tree/${CHANGELOG_COMMIT}/changelog`,
+      }],
+      total: 1,
+      capped: false,
+      skipped: 0,
+    };
+  };
+  return { reads, resolveSkillImport };
+}
+
+function skillFile(name: string, description: string, body: string) {
+  return { name: 'SKILL.md', text: `---\nname: ${name}\ndescription: ${description}\n---\n${body}` };
+}
+
+const CITE = { name: 'cite', description: 'Cite sources.', instructions: 'Cite two.\n', enabled: true };
+
+test('each skill write refuses a stale version as update_agent does, writing nothing, and replays its retry after the Agent moved on', async (t) => {
+  let upstream = 'Summarize merged changes.';
+  const repository = changelogRepository(() => upstream);
+  const { f, call } = await harness(t, 'skill-version', { overrides: { resolveSkillImport: repository.resolveSkillImport } });
+  await createFixtureAgent(f, 'agent_research', { skills: [CITE] });
+  const read = await version(call, 'agent_research');
+  const moved = structured(await call('update_agent', {
+    agentId: 'agent_research', version: read, description: 'Finds sources.', idempotencyKey: 'move',
+  }));
+  const before = await f.config.getAgent('agent_research');
+  const asUpdateAgent = errorOf(await call('update_agent', {
+    agentId: 'agent_research', version: read, description: 'Other words.', idempotencyKey: 'stale-update',
+  }), 'changed_since_read');
+
+  const writes = {
+    set_agent_skill: { agentId: 'agent_research', skill: 'cite', action: 'turn_off' },
+    upload_skill_files: { agentId: 'agent_research', files: [skillFile('cite', 'Cite sources.', 'Cite three.\n')], replaceExisting: true },
+    import_skill_from_github: { agentId: 'agent_research', source: 'acme/skills' },
+  };
+  for (const [tool, args] of Object.entries(writes)) {
+    const refused = errorOf(await call(tool, { ...args, version: read, idempotencyKey: `stale-${tool}` }), 'changed_since_read');
+    assert.deepEqual(refused, asUpdateAgent, `${tool} refuses as update_agent does`);
+  }
+  assert.deepEqual(await f.config.getAgent('agent_research'), before, 'no stale write changed the Agent');
+  assert.deepEqual(repository.reads, [], 'a stale import is refused before it reads GitHub');
+
+  // Each result's version is the one its own write left, so the next write sends it.
+  const off = structured(await call('set_agent_skill', { ...writes.set_agent_skill, version: moved.version, idempotencyKey: 'off' }));
+  assert.equal(off.status, 'done');
+  assert.equal(off.version, await version(call, 'agent_research'));
+  const edited = structured(await call('upload_skill_files', { ...writes.upload_skill_files, version: off.version, idempotencyKey: 'edit' }));
+  assert.deepEqual([edited.status, edited.replaced], ['done', ['cite']]);
+  assert.equal(edited.version, await version(call, 'agent_research'));
+  const imported = structured(await call('import_skill_from_github', {
+    ...writes.import_skill_from_github, version: edited.version, idempotencyKey: 'import',
+  }));
+  assert.equal(imported.status, 'done');
+  assert.equal(imported.version, await version(call, 'agent_research'));
+  const [cite, changelog] = (await f.config.getAgent('agent_research')).skills;
+  assert.deepEqual(cite, { ...CITE, instructions: 'Cite three.\n', enabled: false }, 'the edited skill stays off');
+  assert.deepEqual([changelog?.name, changelog?.enabled, changelog?.importSource?.commit], ['changelog', true, CHANGELOG_COMMIT]);
+
+  // The Agent moves on; each retry, its version stale now, replays what it did and writes nothing.
+  structured(await call('update_agent', {
+    agentId: 'agent_research', version: imported.version, description: 'Finds more sources.', idempotencyKey: 'move-again',
+  }));
+  const settled = await f.config.getAgent('agent_research');
+  upstream = 'Summarize merged changes for people.';
+  assert.deepEqual(structured(await call('set_agent_skill', { ...writes.set_agent_skill, version: moved.version, idempotencyKey: 'off' })), off);
+  assert.deepEqual(structured(await call('upload_skill_files', { ...writes.upload_skill_files, version: off.version, idempotencyKey: 'edit' })), edited);
+  assert.deepEqual(structured(await call('import_skill_from_github', {
+    ...writes.import_skill_from_github, version: edited.version, idempotencyKey: 'import',
+  })), imported);
+  assert.deepEqual(await f.config.getAgent('agent_research'), settled, 'the retries wrote nothing');
+  assert.deepEqual(repository.reads, ['acme/skills'], 'the import\'s retry did not read GitHub again');
+
+  // A write that sends no version still applies.
+  assert.equal(structured(await call('set_agent_skill', { agentId: 'agent_research', skill: 'cite', action: 'turn_on', idempotencyKey: 'on' })).status, 'done');
+  assert.equal(structured(await call('upload_skill_files', {
+    agentId: 'agent_research', files: [skillFile('summarize', 'Summarize a thread.', 'Three bullets.\n')], idempotencyKey: 'add',
+  })).status, 'done');
+  assert.equal(structured(await call('import_skill_from_github', {
+    agentId: 'agent_research', source: 'acme/skills', replaceExisting: true, idempotencyKey: 'import-again',
+  })).status, 'done');
+  assert.deepEqual((await f.config.getAgent('agent_research')).skills.map(({ name, enabled, instructions }) => [name, enabled, instructions]), [
+    ['cite', true, 'Cite three.\n'],
+    ['changelog', true, 'Summarize merged changes for people.'],
+    ['summarize', true, 'Three bullets.\n'],
+  ]);
+  assertNoInternalIds(JSON.stringify({ off, edited, imported }), f);
+});
+
+test('an edit made while an import reads GitHub refuses the import, and the edit stands', async (t) => {
+  let edit = async () => {};
+  const repository = changelogRepository(() => 'Summarize merged changes.', () => edit());
+  const { f, call } = await harness(t, 'skill-race', { overrides: { resolveSkillImport: repository.resolveSkillImport } });
+  await createFixtureAgent(f, 'agent_research', { skills: [CITE] });
+  edit = async () => {
+    const current = await f.config.getAgent('agent_research');
+    await f.config.updateAgent('agent_research', { skills: [{ ...CITE, instructions: 'Cite three.\n' }] }, current.revision);
+  };
+  // The import is written at the revision its check passed on, so the edit refuses it rather than being overwritten.
+  const refused = errorOf(await call('import_skill_from_github', {
+    agentId: 'agent_research', source: 'acme/skills', version: await version(call, 'agent_research'), idempotencyKey: 'import',
+  }), 'invalid_input');
+  assert.match(refused.message as string, /did not complete.*retry with a new idempotency key/);
+  assert.deepEqual((await f.config.getAgent('agent_research')).skills, [{ ...CITE, instructions: 'Cite three.\n' }]);
+});
+
+test('replacing a skill keeps it on or off, an upload keeps where an imported one came from, and undo brings the skills back', async (t) => {
+  const repository = changelogRepository(() => 'Summarize merged changes for people.');
+  const { f, call } = await harness(t, 'skill-replace', { overrides: { resolveSkillImport: repository.resolveSkillImport } });
+  const importSource = {
+    repository: 'acme/skills',
+    commit: '1111111111111111111111111111111111111111',
+    path: 'changelog',
+    contentSha256: 'a'.repeat(64),
+  };
+  const skills = [
+    { ...CITE, enabled: false },
+    { name: 'changelog', description: 'Write a changelog entry.', instructions: 'Summarize merged changes.', enabled: false, importSource },
+    { name: 'tips', description: 'Share tips.', instructions: 'One tip.\n', enabled: true, suggestedSkillId: 'tips' },
+  ];
+  await createFixtureAgent(f, 'agent_research', { skills });
+
+  const uploaded = structured(await call('upload_skill_files', {
+    agentId: 'agent_research',
+    files: [
+      skillFile('cite', 'Cite sources.', 'Cite three.\n'),
+      { ...skillFile('changelog', 'Write a changelog entry.', 'Summarize merged changes, edited.\n'), name: 'changelog.md' },
+      { ...skillFile('tips', 'Share tips.', 'Two tips.\n'), name: 'tips.md' },
+    ],
+    replaceExisting: true,
+    version: await version(call, 'agent_research'),
+    idempotencyKey: 'replace',
+  }));
+  assert.deepEqual(uploaded.replaced, ['cite', 'changelog', 'tips']);
+  assert.deepEqual((await f.config.getAgent('agent_research')).skills, [
+    { ...CITE, instructions: 'Cite three.\n', enabled: false },
+    { ...skills[1], instructions: 'Summarize merged changes, edited.\n' },
+    { name: 'tips', description: 'Share tips.', instructions: 'Two tips.\n', enabled: true },
+  ]);
+  assert.equal(structured(await call('undo_change', { undoToken: uploaded.undoToken, idempotencyKey: 'undo-upload' })).status, 'done');
+  assert.deepEqual((await f.config.getAgent('agent_research')).skills, skills);
+
+  const imported = structured(await call('import_skill_from_github', {
+    agentId: 'agent_research', source: 'acme/skills', replaceExisting: true,
+    version: await version(call, 'agent_research'), idempotencyKey: 'import',
+  }));
+  assert.equal(imported.summary, 'Replaced the changelog skill.');
+  const changelog = (await f.config.getAgent('agent_research')).skills[1]!;
+  assert.deepEqual([changelog.enabled, changelog.instructions, changelog.importSource?.commit],
+    [false, 'Summarize merged changes for people.', CHANGELOG_COMMIT]);
+  assert.equal(structured(await call('undo_change', { undoToken: imported.undoToken, idempotencyKey: 'undo-import' })).status, 'done');
+  assert.deepEqual((await f.config.getAgent('agent_research')).skills, skills);
+});
