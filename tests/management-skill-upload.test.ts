@@ -283,3 +283,32 @@ test('a receipt names one added skill and one more left-out file in the singular
     assert.match(result.presentation.markdown, /^1 more file was left out\.$/m);
     assert.match(result.presentation.markdown, /^The skill is active from the next message\. You can undo this change\.$/m);
   }));
+
+test('a replaced skill stays on or off, and the receipt names the one that stays off', () =>
+  withManagementAdapterFixture('upload-replace-off', async (f) => {
+    const agent = await createFixtureAgent(f, 'agent_upload', { skills: KEPT });
+    const args = {
+      agentId: agent.id,
+      files: [
+        { name: 'house-style.md', text: skillMarkdown('house-style', KEPT[0]!.description, 'Use short, plain sentences.\n') },
+        { name: 'triage.md', text: skillMarkdown('triage', KEPT[1]!.description, 'Label and route each request.\n') },
+      ],
+      replaceExisting: true,
+      idempotencyKey: 'replace',
+    };
+    const result = await upload(f, args);
+    assert.deepEqual(result.replaced, [
+      { name: 'house-style', path: 'house-style.md' },
+      { name: 'triage', path: 'triage.md', disabled: true },
+    ]);
+    assert.equal(result.presentation.markdown, [
+      'Replaced 2 skills on Research: `house-style`, `triage`.',
+      'Still turned off: `triage`. Turn it on in Admin to use it.',
+      'The skill is active from the next message. You can undo this change.',
+    ].join('\n'));
+    assert.deepEqual((await f.config.getAgent(agent.id)).skills, [
+      { ...KEPT[0]!, instructions: 'Use short, plain sentences.\n' },
+      { ...KEPT[1]!, instructions: 'Label and route each request.\n' },
+    ]);
+    assert.deepEqual(await upload(f, args), result, 'a retry replays the same receipt');
+  }));

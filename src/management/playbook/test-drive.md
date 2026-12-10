@@ -42,7 +42,7 @@ Change nothing before a practice run has failed, even a change the person asked 
 
 - **How it answers** (it skips a source, guesses, or gets the format wrong): change its instructions with `update_agent`, sending the current `version` and the new `instructions`.
 - **A connection** (it can't reach the right data, or a tool is missing): `update_connection`, or `get_guide` topic `connect` for a new connection or a sign-in. Ask first, for any Agent, and say what will change.
-- **One of its skills:** `set_agent_skill` turns one on or off. To change what a skill says, see `get_guide` topic `edit`.
+- **One of its skills:** `set_agent_skill`, sending the current `version`, turns one on or off. To change what a skill says, see `get_guide` topic `edit`.
 - **Its memory,** when the fix is a fact it should always know: read it with `get_agent_memory`, then call `update_agent_memory` with that `version` and the whole text with the fact added. The new text replaces the old.
 - **A schedule's post:** how it reads goes in the instructions or a skill, which a direct message gets too. The task says only what to do, and changing it takes the person's yes.
 

@@ -271,6 +271,19 @@ function changedAgentId(applied: readonly ManagementItemOutcome[]): string | und
   return undefined;
 }
 
+/**
+ * The Agent version a stored change left, from its own outcome: the Agent as
+ * it is now may hold a later change the caller has not read.
+ */
+export async function agentVersionAfter(
+  deps: FiveZeroDeps,
+  context: ManagementActorContext,
+  operationId: string,
+): Promise<string | undefined> {
+  const stored = await priorResult(deps, context, operationId);
+  return stored && changedVersion(context, stored.outcomes.filter(({ disposition }) => disposition === 'applied'), 'agent');
+}
+
 function changedVersion(
   context: ManagementActorContext,
   applied: readonly ManagementItemOutcome[],

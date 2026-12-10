@@ -472,7 +472,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   import_skill_from_github: tool({
     title: 'Install a skill from GitHub',
-    description: 'Install one public GitHub skill (a SKILL.md and its folder) on an Agent, from the URL or owner/repo the person gave. Only instructions install, never scripts. A source with several skills returns needs_choice; a different skill with the same name is replaced only with replaceExisting. Applies at once, with undo.',
+    description: 'Install one public GitHub skill (a SKILL.md and its folder) on an Agent, from the URL or owner/repo the person gave. Only instructions install, never scripts. A source with several skills returns needs_choice; a different skill with the same name is replaced only with replaceExisting, and stays on or off as it was. Send the version get_agent returned. Applies at once, with undo.',
     input: schemas.importSkillFromGithubInput,
     output: schemas.importSkillFromGithubOutput,
     write: writeHints({ destructive: true, openWorld: true }),
@@ -480,7 +480,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   upload_skill_files: tool({
     title: 'Upload skill files',
-    description: 'Install skills on an Agent from files: SKILL.md or other markdown files with a name and description, as text, or .zip and .skill archives as base64. Only instructions install. Same-name skills with different content are listed in conflicts unless replaceExisting is true. Applies at once, with undo. For many files, npx chickpea-cli@latest skills upload.',
+    description: 'Install skills on an Agent from files: SKILL.md or other markdown files with a name and description, as text, or .zip and .skill archives as base64. Only instructions install. Same-name skills with different content are listed in conflicts unless replaceExisting is true; a replaced skill stays on or off as it was. Send the version get_agent returned. Applies at once, with undo. For many files, npx chickpea-cli@latest skills upload.',
     input: schemas.uploadSkillFilesInput,
     output: schemas.uploadSkillFilesOutput,
     write: writeHints({ destructive: true }),
@@ -488,7 +488,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   set_agent_skill: tool({
     title: 'Turn an Agent skill on, off or remove it',
-    description: 'Turn one of an Agent\'s skills on or off, or remove it. Every other skill stays as it is. Applies at once, and undo_change can reverse it.',
+    description: 'Turn one of an Agent\'s skills on or off, or remove it. Every other skill stays as it is. Send the version get_agent returned. Applies at once, and undo_change can reverse it.',
     input: schemas.setAgentSkillInput,
     output: schemas.changeResultOutput,
     write: writeHints({ destructive: true }),

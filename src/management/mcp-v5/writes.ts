@@ -5,6 +5,7 @@ import { defaultAgentAvatarFileNamed } from '../../slack/agent-presence/default-
 import { AGENT_AUTHORING_GUIDE_VERSION } from '../agent-authoring/index.ts';
 import {
   ManagementError,
+  type AgentReadCheck,
   type ApplyWorkspaceChangesResult,
   type ManageAgentSkillAction,
   type ManagementActorContext,
@@ -16,6 +17,7 @@ import {
 } from '../types.ts';
 import {
   agentSummary,
+  agentVersionAfter,
   applyChange,
   callOperationId,
   changeResult,
@@ -413,6 +415,19 @@ export async function saveChannelSettings(
   });
 }
 
+/**
+ * A skill write's version check. The service runs it after a retry's replay
+ * lookup, on the Agent it then writes at, so the write compares and sets
+ * against the version the caller read.
+ */
+function readCheck(context: ManagementActorContext, version: string | undefined): { checkRead?: AgentReadCheck } {
+  if (version === undefined) return {};
+  return {
+    checkRead: (agent) => requireVersion(
+      versionToken('agent', agent.id, agent.revision, context.organizationId), version, agent.name, 'get_agent'),
+  };
+}
+
 type ImportOutput = Out<typeof schemas.importSkillFromGithubOutput>;
 
 export async function importSkillFromGithub(
@@ -428,6 +443,7 @@ export async function importSkillFromGithub(
     guideVersion: AGENT_AUTHORING_GUIDE_VERSION,
     ...(input.skillName ? { skillName: input.skillName } : {}),
     ...(input.replaceExisting !== undefined ? { replaceExisting: input.replaceExisting } : {}),
+    ...readCheck(context, input.version),
   }));
   if (result.status === 'pending') proposedInstead();
   if (result.status === 'selection_required') {
@@ -438,7 +454,7 @@ export async function importSkillFromGithub(
       choose: result.candidates.map(({ name, description, sourceUrl }) => ({ name, description, sourceUrl })),
     };
   }
-  const { agent, version } = await agentSummary(deps, context, input.agentId);
+  const { agent } = await agentSummary(deps, context, input.agentId);
   const skill = { name: result.import.name, description: result.import.description, sourceUrl: result.import.sourceUrl };
   if (result.status === 'replacement_confirmation_required') {
     return {
@@ -456,6 +472,7 @@ export async function importSkillFromGithub(
     ...result.import.omittedPaths?.length ? [`Left out, because only instructions install: ${result.import.omittedPaths.join(', ')}.`] : [],
     ...result.import.warnings ?? [],
   ];
+  const version = await agentVersionAfter(deps, context, result.operationId);
   return {
     status: 'done',
     summary: `${result.import.replacedExisting ? 'Replaced' : 'Installed'} the ${skill.name} skill.`,
@@ -485,8 +502,10 @@ export async function uploadSkillFiles(
     files: input.files,
     idempotencyKey: input.idempotencyKey,
     ...(input.replaceExisting !== undefined ? { replaceExisting: input.replaceExisting } : {}),
+    ...readCheck(context, input.version),
   }));
-  const { agent, version } = await agentSummary(deps, context, input.agentId);
+  const { agent } = await agentSummary(deps, context, input.agentId);
+  const version = result.status === 'updated' ? await agentVersionAfter(deps, context, result.operationId) : undefined;
   const names = (skills: ReadonlyArray<{ name: string }>) => skills.map(({ name }) => name);
   const lists = {
     added: names(result.added),
@@ -505,7 +524,7 @@ export async function uploadSkillFiles(
       ? { nextStep: 'Some skills have the same name and different content. Ask the person; only if they want them replaced, call again with replaceExisting true and a new idempotencyKey.' }
       : {}),
     ...(agent ? { agent } : {}),
-    ...(changed && version ? { version } : {}),
+    ...(version ? { version } : {}),
     ...(changed && result.undoAvailable ? { undoToken: result.operationId } : {}),
     ...lists,
   };
@@ -535,12 +554,14 @@ export async function setAgentSkill(
     action,
     skillName: input.skill,
     idempotencyKey: input.idempotencyKey,
+    ...readCheck(context, input.version),
   }));
   if (result.status === 'pending') proposedInstead();
-  const { agent, version } = await agentSummary(deps, context, input.agentId);
+  const { agent } = await agentSummary(deps, context, input.agentId);
   if (result.status === 'unchanged') {
     return { status: 'unchanged', summary: result.presentation.markdown, ...(agent ? { agent } : {}) };
   }
+  const version = result.operationId ? await agentVersionAfter(deps, context, result.operationId) : undefined;
   return {
     status: 'done',
     summary: `${SKILL_DONE[action]} the ${input.skill} skill.`,

@@ -209,6 +209,7 @@ export const importSkillFromGithubInput = z.strictObject({
   skillName: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64).optional()
     .describe('A skill the person named alongside a repository or folder.'),
   replaceExisting: z.boolean().optional().describe('true only when the person wants a same-name skill replaced.'),
+  version: zAgentVersion.optional(),
   idempotencyKey: zIdempotencyKey,
 });
 export const uploadSkillFilesInput = z.strictObject({
@@ -221,12 +222,14 @@ export const uploadSkillFilesInput = z.strictObject({
   }).refine((file) => (file.text === undefined) !== (file.base64 === undefined), 'Send text or base64, not both.'))
     .min(1).max(MAX_UPLOAD_FILES),
   replaceExisting: z.boolean().optional().describe('true only when the person wants same-name skills replaced.'),
+  version: zAgentVersion.optional(),
   idempotencyKey: zIdempotencyKey,
 });
 export const setAgentSkillInput = z.strictObject({
   agentId: zAgentId,
   skill: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64).describe('A skill name from get_agent.'),
   action: z.enum(['turn_on', 'turn_off', 'remove']),
+  version: zAgentVersion.optional(),
   idempotencyKey: zIdempotencyKey,
 });
 export const saveScheduleInput = z.strictObject({
