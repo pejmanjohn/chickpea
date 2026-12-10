@@ -15474,6 +15474,24 @@
         "workspaceId": "string"
       }
     },
+    "PutRunStepsInput": {
+      "object": {
+        "moreSteps": "number",
+        "operationId": "string",
+        "read": {
+          "array": "string"
+        },
+        "source": {
+          "union": [
+            "\"history\"",
+            "\"stream\""
+          ]
+        },
+        "steps": {
+          "array": "#RunStep"
+        }
+      }
+    },
     "QuarantineRunInput": {
       "object": {
         "adminCredentialId": "string",
@@ -19075,6 +19093,55 @@
         "\"response_ready\"",
         "\"settled\""
       ]
+    },
+    "RunStep": {
+      "object": {
+        "kind": "\"tool\"",
+        "outcome": {
+          "union": [
+            "\"failed\"",
+            "\"ok\"",
+            "\"refused\"",
+            "\"unknown\""
+          ]
+        },
+        "reason?": {
+          "union": [
+            "\"failed\"",
+            "\"not_allowed\"",
+            "\"not_executed\"",
+            "\"unknown\""
+          ]
+        },
+        "service?": "string",
+        "tool": "string",
+        "wrote": {
+          "union": [
+            "\"no\"",
+            "\"unknown\"",
+            "\"yes\""
+          ]
+        }
+      }
+    },
+    "RunStepsRecord": {
+      "object": {
+        "moreSteps": "number",
+        "operationId": "string",
+        "read": {
+          "array": "string"
+        },
+        "source": {
+          "union": [
+            "\"history\"",
+            "\"stream\""
+          ]
+        },
+        "steps": {
+          "array": "#RunStep"
+        },
+        "writtenAt": "number"
+      }
     },
     "RunVisibilityRecord": {
       "object": {
@@ -25813,7 +25880,8 @@
             "number"
           ]
         },
-        "rawRetentionDays": "number"
+        "rawRetentionDays": "number",
+        "runStepsDeleted?": "number"
       }
     },
     "UsageRetentionStatus": {
@@ -25988,6 +26056,12 @@
         },
         {
           "object": {
+            "input": "#PutRunStepsInput",
+            "kind": "\"put_run_steps\""
+          }
+        },
+        {
+          "object": {
             "input": "#PutModelCredentialInput",
             "kind": "\"put_credential\""
           }
@@ -26008,6 +26082,12 @@
           "object": {
             "kind": "\"get_operation_by_run\"",
             "runId": "string"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"get_run_steps\"",
+            "operationId": "string"
           }
         },
         {
@@ -26159,6 +26239,23 @@
           "object": {
             "kind": "\"retention_status\"",
             "status": "#UsageRetentionStatus"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"run_steps\"",
+            "steps": {
+              "union": [
+                "#RunStepsRecord",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "object": {
+            "kind": "\"run_steps_written\"",
+            "written": "boolean"
           }
         },
         {

@@ -379,7 +379,8 @@ export interface UsageRetentionStatus {
 export interface UsageRetentionResult extends UsageRetentionStatus {
   operationsDeleted: number;
   measurementsDeleted: number;
-  runStepsDeleted: number;
+  /** Optional: a store from before run steps reports none. */
+  runStepsDeleted?: number;
   aggregateDaysDeleted: number;
   connectorAttemptsDeleted: number;
   connectorAggregateDaysDeleted: number;
