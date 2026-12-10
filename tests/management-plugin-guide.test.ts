@@ -113,17 +113,19 @@ test('each rule reports the line and the name it refuses', async (t) => {
   assert.deepEqual(guideFindings(text, vocabulary).filter(({ line }) => line === 6), [], 'without a topic, a guide may name any topic get_guide serves');
 });
 
-test('a word the skill\'s own files use is the skill\'s, but a tool name never is', async (t) => {
+test('a lowercase word the skill\'s own files use is the skill\'s, but a tool name or a camelCase field never is', async (t) => {
   const tools = path.join(temporaryDirectory(t), 'tools.json');
   writeFileSync(tools, JSON.stringify(await savedToolList(t, 'plugin_guide_own')));
   const plugin = pluginDirectory(t, {
-    'skills/own/SKILL.md': '# Own\n\nIts script prints `skip` for a server it leaves out.\nThen call `forecast_schedule`.\n',
-    'skills/own/scripts/list.mjs': 'console.log({ skip: "local" }); // forecast_schedule\n',
+    'skills/own/SKILL.md': '# Own\n\nIts script prints `skip` for a server it leaves out.\nThen call `forecast_schedule`.\nSend `agent.shoeSize`.\n',
+    'skills/own/scripts/list.mjs': 'console.log({ skip: "local", shoeSize: 9 }); // forecast_schedule\n',
   });
   const { code, stdout } = await verify([plugin, '--tools', tools]);
   assert.equal(code, 1);
+  const skill = path.join(plugin, 'plugins/chickpea/skills/own/SKILL.md');
   assert.deepEqual(stdout.slice(0, -1).map((line) => line.split(': ').slice(0, 2).join(': ')), [
-    `${path.join(plugin, 'plugins/chickpea/skills/own/SKILL.md')}:4: forecast_schedule`,
+    `${skill}:4: forecast_schedule`,
+    `${skill}:5: shoeSize`,
   ]);
 });
 

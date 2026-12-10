@@ -334,9 +334,10 @@ output. The check reads each `skills/<name>/SKILL.md` and applies the rules
 (`src/management/playbook/names.ts`). It lists the tools of the server in the
 plugin's `.mcp.json` through the CLI's saved session for that origin. Use
 `--origin <url>` for another server, or `--tools <file>` to read a saved
-`tools/list` result. A word that a skill's own files use, such as a field its
-bundled script prints, counts as that skill's word. A snake_case word never
-counts this way, so a tool name always comes from the server.
+`tools/list` result. An all-lowercase word that a skill's own files use, such
+as a label its bundled script prints, counts as that skill's word. A snake_case
+tool name or a camelCase field never counts this way, so those always come from
+the server.
 
 The check prints each name the server does not serve as
 `<file>:<line>: <name>: <reason>`, then one summary line, and exits non-zero

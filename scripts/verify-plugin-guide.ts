@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -70,15 +70,17 @@ function skillFiles(root: string): string[] {
 }
 
 /**
- * The words a skill's other files use, such as the fields its own script
- * prints: the skill defines those, not the server. A snake_case word never
- * comes whole from here, so no tool name passes this way.
+ * The all-lowercase words a skill's other files use, such as the labels its
+ * own script prints: the skill defines those, not the server. A snake_case
+ * tool name and a camelCase field or value never come whole from here, so
+ * those always come from the server.
  */
 function bundledWords(skill: string): string[] {
   return readdirSync(path.dirname(skill), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
     .map((entry) => path.join(entry.parentPath, entry.name))
-    .filter((file) => file !== skill && statSync(file).isFile())
-    .flatMap((file) => readFileSync(file, 'utf8').match(/[A-Za-z][A-Za-z0-9]*/g) ?? []);
+    .filter((file) => file !== skill)
+    .flatMap((file) => readFileSync(file, 'utf8').match(/\b[a-z][a-z0-9]*\b/g) ?? []);
 }
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
