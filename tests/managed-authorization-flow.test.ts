@@ -174,7 +174,7 @@ test('managed authorization isolates scoped setup flows for the same member', as
   }
 });
 
-test('a new Google Ads authorization and its Agent binding leave out the opt-in budget-change report', async () => {
+test('a new Google Ads authorization and its Agent binding include the budget-change report', async () => {
   const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
   const settings = new SqliteSettingsStore(':memory:');
   const authorized: string[][] = [];
@@ -238,19 +238,21 @@ test('a new Google Ads authorization and its Agent binding leave out the opt-in 
         ...common, access, attemptScopeId: `setup_ads_${access}`,
       });
       assert.ok(attempt.allowedCapabilities.includes('ads.budgets.report'), access);
-      assert.equal(attempt.allowedCapabilities.includes('ads.budgets.changes'), false, access);
+      assert.ok(attempt.allowedCapabilities.includes('ads.budgets.changes'), access);
       assert.deepEqual(attempt.bindingCapabilities, attempt.allowedCapabilities, access);
     }
     assert.equal(authorized.length, 2);
-    assert.ok(authorized.every((capabilities) => !capabilities.includes('ads.budgets.changes')));
+    assert.ok(authorized.every((capabilities) => capabilities.includes('ads.budgets.changes')));
 
-    await assert.rejects(startManagedAuthorizationFlow(dependencies, {
+    const frozen = ['ads.customers.get', 'ads.budgets.changes'];
+    const { attempt } = await startManagedAuthorizationFlow(dependencies, {
       ...common,
       access: 'read',
       attemptScopeId: 'setup_ads_frozen',
-      capabilities: ['ads.customers.get', 'ads.budgets.changes'],
-    }), /target_changed/);
-    assert.equal(authorized.length, 2);
+      capabilities: frozen,
+    });
+    assert.deepEqual(attempt.allowedCapabilities, frozen);
+    assert.deepEqual(authorized.at(-1), frozen);
   } finally {
     config.close();
     settings.close();

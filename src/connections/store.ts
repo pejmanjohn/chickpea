@@ -1555,8 +1555,8 @@ export class ConnectionAccountService {
   }
 
   /**
-   * Add catalog read capabilities, opt-in ones included, to one Agent's ready
-   * managed connection: to the account's ceiling and to this Agent's binding.
+   * Add catalog read capabilities to one Agent's ready managed connection:
+   * to the account's ceiling and to this Agent's binding.
    * The actor needs the authority Admin's tool editor needs, and for a
    * personal connection must be its owner, since this widens what its sign-in
    * is used for. A write is refused on any sign-in: writes stay with Admin.

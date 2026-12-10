@@ -435,8 +435,8 @@ test('direct managed connector handoff fails before issuing a dead link when its
   }
 });
 
-test('a Google Ads setup link freezes every default capability but the opt-in budget-change report', async () => {
-  const f = await createManagementAdapterFixture('connector-ads-opt-in');
+test('a Google Ads setup link freezes every default capability, the budget-change report included', async () => {
+  const f = await createManagementAdapterFixture('connector-ads-defaults');
   const agent = await f.config.createAgent({
     id: 'agent_budget_brief',
     name: 'Budget Brief',
@@ -473,7 +473,7 @@ test('a Google Ads setup link freezes every default capability but the opt-in bu
     assert.equal(setup?.target.provider, 'googleads');
     assert.ok(setup?.scopes.includes('ads.budgets.report'));
     assert.ok(setup?.scopes.includes('ads.budgets.update_amount'));
-    assert.equal(setup?.scopes.includes('ads.budgets.changes'), false);
+    assert.ok(setup?.scopes.includes('ads.budgets.changes'));
   } finally {
     f.close();
   }
