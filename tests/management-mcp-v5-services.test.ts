@@ -134,12 +134,12 @@ test('a managed service lists its tools now, its writes as write with what they 
   assert.equal(service(await call('get_service', { service: 'freshdesk-managed' })).signIn, 'key');
 });
 
-test('a managed service lists only the tools connecting it grants, not an opt-in one', async (t) => {
-  const { call } = await harness(t, 'svc-opt-in');
+test('a managed service lists the tools connecting it grants, the Google Ads budget-change report among them', async (t) => {
+  const { call } = await harness(t, 'svc-ads-defaults');
   const ads = service(await call('get_service', { service: 'Google Ads' }));
   const names = ads.capabilities!.map(({ name }) => name);
   assert.ok(names.includes('google_ads_report_budgets'));
-  assert.equal(names.includes('google_ads_report_budget_changes'), false);
+  assert.ok(names.includes('google_ads_report_budget_changes'));
 });
 
 test('an MCP preset says its tools come after connecting, and how practice gets its reads: update_connection, or Admin for a reviewed one', async (t) => {

@@ -34,8 +34,9 @@ const OTHER = 'agent_other';
 const ADS = 'connection_ads_team';
 const OTHER_ADS = 'connection_ads_other';
 const REPORT = 'google_ads_report_budget_changes';
-/** What a read sign-in grants by default: every read but the opt-in change report. */
-const READS = MANAGED_CONNECTOR_CATALOG.capabilities('googleads', 'read').map(({ id }) => id);
+/** What a read sign-in granted before the change report was a default: every read but it. */
+const READS = MANAGED_CONNECTOR_CATALOG.capabilities('googleads', 'read').map(({ id }) => id)
+  .filter((id) => id !== 'ads.budgets.changes');
 const CUSTOMERS = {
   customerIds: [{
     handle: 'customer_synthetic', providerRef: '1234567890',
@@ -201,12 +202,12 @@ function addsLogged(t: TestContext): string[] {
 const WRITES_IN_ADMIN = 'Tools that change things are chosen on the Agent\'s page in Chickpea Admin when the connection was signed in to make changes; ' +
   'a connection signed in to read only needs a new connection signed in to make changes. Give the person links.admin from get_agent.';
 
-test('addTools grants a managed connection\'s opt-in report on its account and this Agent\'s binding only, and the next run mounts it', async (t) => {
+test('addTools grants a managed connection\'s missing report on its account and this Agent\'s binding only, and the next run mounts it', async (t) => {
   const { f, call, teamId } = await harness(t, 'add-report');
   const before = await stored(f, teamId);
   assert.equal((await mountedTools(f, teamId, AGENT)).includes(REPORT), false);
 
-  // The only read this Agent lacks is the opt-in report.
+  // The only read this Agent lacks is the report its connection predates.
   assert.deepEqual((await adsRow(call)).availableTools, [{ name: REPORT }]);
 
   const logged = addsLogged(t);

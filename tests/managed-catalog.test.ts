@@ -440,20 +440,16 @@ test('Google Ads campaign report alone takes exact campaign IDs and the Search l
   }
 });
 
-test('the Google Ads budget-change report is opt-in: listed by the catalog, left out of every default lane', async () => {
+test('the Google Ads budget-change report is a read every new connection gets, in both lanes', async () => {
   const changes = MANAGED_CONNECTOR_CATALOG.capability('ads.budgets.changes');
   assert.equal(changes?.toolName, 'google_ads_report_budget_changes');
   assert.equal(changes?.accessLane, 'read');
   assert.equal(changes?.effect, 'read');
-  assert.equal(changes?.optIn, true);
-  assert.ok(MANAGED_CONNECTOR_CATALOG.connector('googleads')?.capabilities.some(({ id }) => id === 'ads.budgets.changes'));
   for (const lane of ['read', 'write'] as const) {
     const ids = MANAGED_CONNECTOR_CATALOG.capabilities('googleads', lane).map(({ id }) => id);
     assert.ok(ids.includes('ads.budgets.report'), lane);
-    assert.equal(ids.includes('ads.budgets.changes'), false, lane);
+    assert.ok(ids.includes('ads.budgets.changes'), lane);
   }
-  assert.equal(MANAGED_CONNECTOR_CATALOG.list().flatMap(({ capabilities }) => capabilities)
-    .filter(({ optIn }) => optIn).map(({ id }) => id).join(), 'ads.budgets.changes');
 });
 
 test('the Google Ads budget-change schema takes a dated window, a bounded page, and a continuation string', async () => {

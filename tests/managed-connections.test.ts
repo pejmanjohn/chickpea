@@ -939,7 +939,7 @@ test('Google productivity tools execute reads and writes through the Agent runti
   }
 });
 
-test('a stored Google Ads account and binding that list the opt-in change report mount it, and an oversized report fails whole', async () => {
+test('a stored Google Ads account and binding that list the change report mount it, and an oversized report fails whole', async () => {
   const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
   const usage = new SqliteUsageStore(':memory:');
   const today = new Date().toISOString().slice(0, 10);

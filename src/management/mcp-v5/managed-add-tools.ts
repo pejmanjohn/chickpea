@@ -18,12 +18,11 @@ import { agentVersion, connectionRows, forManagedAgent, type FiveZeroDeps } from
 import type * as schemas from './schemas.ts';
 
 /**
- * The read tools a service Chickpea signs in to (a managed
- * connector) offers beyond what an Agent's connection of it has, opt-in ones
- * included, which get_agent lists as `availableTools` and update_connection's
- * addTools adds. A connection's tools are fixed when it signs in, and a
- * reconnect keeps them, so this is how one gets a read the catalog added
- * later. Tools that change things stay with Admin.
+ * The read tools a service Chickpea signs in to (a managed connector) offers
+ * beyond what an Agent's connection of it has, which get_agent lists as
+ * `availableTools` and update_connection's addTools adds. A connection's tools
+ * are fixed when it signs in, and a reconnect keeps them, so this is how one
+ * gets a read the catalog added later. Tools that change things stay with Admin.
  */
 
 type Row = ReturnType<typeof connectionRows>[number];
