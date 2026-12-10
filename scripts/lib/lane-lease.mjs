@@ -11,7 +11,7 @@
 import { spawnSync } from 'node:child_process';
 import { closeSync, constants, fstatSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -38,12 +38,14 @@ const LANE_POLICY_DEFAULTS = Object.freeze({
 });
 const SCHEMA_VERSION = 1;
 const CALL_TIMEOUT_MS = 15_000;
+const LEDGER_LINE_BYTES = 16 * 1024;
 const LOCK_WAIT_MS = 15_000;
 const LOCK_STALE_MS = 120_000;
 
 const LANE = /^[a-z][a-z0-9-]{0,31}$/u;
 const NONCE = /^[0-9a-f-]{36}$/u;
 const REVISION = /^[0-9a-f]{7,64}$/u;
+const COMMIT = /^[0-9a-f]{40}$/u;
 const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 const NUMERIC_NOW = /^[0-9]{1,12}(?:\.[0-9]{1,6})?$/u;
 const CREDENTIAL_CLASS = /^[a-z]{1,32}$/u;
@@ -199,6 +201,33 @@ export function readinessSql({ machine, hostname: host, lanes }, now = DEFAULT_N
   }).join(', ');
 }
 
+/**
+ * One smoke ledger line, added unless the table already holds that exact line.
+ * No statement updates or deletes a ledger row, so a rerun changes nothing.
+ * `machine` names the machine that sent the line, which is where a new run's
+ * evidence lives.
+ */
+export function smokeLedgerAppendSql({ line, machine }, now = DEFAULT_NOW_SQL) {
+  now = nowSql(now);
+  const entry = ledgerEntry(line);
+  if (!label(machine, 255)) throw invalid('machine');
+  return 'INSERT INTO smoke_ledger (at, core_sha, lane, result, machine, line) '
+    + `SELECT ${now}, ${sqlText(entry.coreSha)}, ${sqlText(entry.lane)}, '${entry.result}', ${sqlText(machine)}, new.line `
+    + `FROM (SELECT ${sqlText(line)} AS line) AS new `
+    + 'WHERE NOT EXISTS (SELECT 1 FROM smoke_ledger WHERE smoke_ledger.line = new.line) RETURNING id';
+}
+
+export function smokeLedgerReadSql({ from, limit }) {
+  return `SELECT id, line FROM smoke_ledger WHERE id >= ${sqlInteger(from, 'from')} ORDER BY id LIMIT ${sqlInteger(limit, 'limit')}`;
+}
+
+export function parseLedgerRows(rows) {
+  if (!Array.isArray(rows) || rows.some((row) => !Number.isSafeInteger(row?.id) || row.id < 1 || typeof row.line !== 'string')) {
+    throw fail('INVALID_LANE_ROW');
+  }
+  return rows.map(({ id, line }) => ({ id, line }));
+}
+
 /** Idempotent, and safe to send as one batch: no statement holds a `;`. */
 export function laneSchemaSql() {
   return [
@@ -261,6 +290,9 @@ export function laneStatementProbeSql() {
     ...Object.keys(leaseSql).map((operation) => leaseSql[operation](samples[operation])),
     importLaneSql({ lane: lease.lane, registration: {}, actor }),
     readinessSql({ ...actor, lanes: [{ lane: lease.lane, grade: 'ready', reasons: [] }] }),
+    smokeLedgerAppendSql({
+      line: JSON.stringify({ coreSha: '0'.repeat(40), lane: lease.lane, result: 'fail' }), machine: actor.hostname,
+    }),
   ].map((sql) => `EXPLAIN QUERY PLAN ${sql}`);
 }
 
@@ -479,13 +511,15 @@ export function createLaneCoordinator(options = {}) {
   };
   return Object.freeze({
     statusCache: paths.statusCache,
+    // The ledger this machine mirrors sits beside the coordinator file, so a fixture's coordinator never writes the home ledger.
+    smokeLedger: join(dirname(paths.config), 'verification', 'smoke-ledger.jsonl'),
     execute(statements) {
       // A batch is split on `;`, so a statement that holds one must travel alone.
       if (statements.length > 1 && statements.some((statement) => statement.includes(';'))) {
         throw fail('INVALID_LANE_ARGUMENT', { field: 'statements' });
       }
       // Concurrent Wrangler processes race on token refresh, so one runs at a time per machine.
-      return withCoordinatorLock(paths.lock, remaining(LOCK_WAIT_MS), () => parseWranglerOutput(
+      return withMachineLock(paths.lock, remaining(LOCK_WAIT_MS), () => parseWranglerOutput(
         runWrangler(
           ['d1', 'execute', config.databaseId, '--remote', '--json', '--command', statements.join(';\n')],
           { CLOUDFLARE_ACCOUNT_ID: config.accountId },
@@ -575,7 +609,7 @@ function failureText(result) {
  * Two waiters can both judge one lock stale and both proceed. That only lets
  * two Wrangler calls overlap; the conditional UPDATE still decides the lease.
  */
-function withCoordinatorLock(lockPath, waitMs, callback) {
+export function withMachineLock(lockPath, waitMs, callback, busyCode = 'LANE_COORDINATOR_BUSY') {
   const deadline = Date.now() + waitMs;
   for (;;) {
     try {
@@ -595,7 +629,7 @@ function withCoordinatorLock(lockPath, waitMs, callback) {
           if (unlinkError?.code === 'ENOENT') continue;
         }
       }
-      if (Date.now() >= deadline) throw fail('LANE_COORDINATOR_BUSY');
+      if (Date.now() >= deadline) throw fail(busyCode);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     }
   }
@@ -697,6 +731,18 @@ function validHolderFields(holder) {
     && label(holder.branch, 256)
     && typeof holder.head === 'string' && REVISION.test(holder.head)
     && (holder.pid === undefined || (Number.isSafeInteger(holder.pid) && holder.pid > 0));
+}
+
+/** A ledger line as the local file holds it: one line of JSON that names a commit, a lane and a result. */
+function ledgerEntry(line) {
+  if (typeof line !== 'string' || Buffer.byteLength(line, 'utf8') > LEDGER_LINE_BYTES || CONTROL.test(line)) throw invalid('line');
+  let entry;
+  try { entry = JSON.parse(line); } catch { throw invalid('line'); }
+  if (!isRecord(entry) || typeof entry.coreSha !== 'string' || !COMMIT.test(entry.coreSha)
+    || !label(entry.lane, 64) || !['pass', 'fail'].includes(entry.result)) throw invalid('line');
+  rejectSecretLikeFields(entry);
+  rejectSecretText(line);
+  return entry;
 }
 
 function laneActor(actor) {

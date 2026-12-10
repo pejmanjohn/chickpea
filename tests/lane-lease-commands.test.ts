@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
@@ -27,6 +27,10 @@ import { createLaneCoordinator, leaseSql } from '../scripts/lib/lane-lease.mjs';
 import { holdLane, readLanesStatus, recordLaneReadiness, releaseLane, renderLaneStatus, restampLane } from '../scripts/lib/lane-lease-commands.mjs';
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
 import { BACKGROUND_RENEWAL_INTERVAL_MS, renewLaneLease } from '../scripts/lib/lane-renewal.mjs';
+// @ts-expect-error Executable JavaScript modules intentionally have no declarations.
+import { SMOKE_CASES } from '../scripts/lib/smoke-cases.mjs';
+// @ts-expect-error Executable JavaScript modules intentionally have no declarations.
+import { readSmokeLedger, SMOKE_LEDGER_SCHEMA, smokePassed } from '../scripts/lib/smoke-ledger.mjs';
 import { baseline, fixture, git } from './environment-preflight.fixture.ts';
 
 type Row = Record<string, unknown>;
@@ -657,7 +661,10 @@ test('without a coordinator file the commands keep today\'s local-only behavior'
   assert.equal((await w.desk.cli(['release', 'amber'], undefined, local)).code, 0);
   assert.equal(claimOf(w.desk, 'amber'), null, 'a released lane is unclaimed, with no sentinel');
   assert.equal(environmentRegistryAuthority(w.desk.options), 'host');
-  for (const command of [['lanes', 'status'], ['sync'], ['hold', 'amber', '--for', '10m', '--reason', 'wait'], ['release', 'amber', '--force', '--reason', 'x']]) {
+  for (const command of [
+    ['lanes', 'status'], ['sync'], ['hold', 'amber', '--for', '10m', '--reason', 'wait'], ['release', 'amber', '--force', '--reason', 'x'],
+    ['lanes', 'ledger-sync'], ['lanes', 'ledger-sync', '--import'],
+  ]) {
     assert.deepEqual((await w.desk.cli(command, undefined, local)).error(), { error: 'LANE_COORDINATOR_NOT_CONFIGURED' }, command.join(' '));
   }
   assert.deepEqual(w.sent, []);
@@ -1359,4 +1366,48 @@ test('the secret screen refuses a token or an address, and lets ordinary words t
   assert.equal((await w.desk.cli(['release', 'amber'])).code, 0);
   const c1 = await w.desk.cli(['claim', 'amber'], undefined, { ...w.desk.io, machineLabel: 'desk\u009b2J' });
   assert.deepEqual([c1.code, c1.error().error], [2, 'INVALID_LANE_ARGUMENT'], 'a holder name with a control character never reaches the table');
+});
+
+const ledgerOf = (machine: Machine) => join(machine.home, 'verification', 'smoke-ledger.jsonl');
+const smokeLine = (letter: string, result = 'pass') => JSON.stringify({
+  schema: SMOKE_LEDGER_SCHEMA, coreSha: letter.repeat(40), lane: 'amber', profile: 'core',
+  workerVersion: '5504e066-9504-4924-9861-993392bf7a2f', result,
+  startedAt: '2026-12-10T05:00:00.000Z', finishedAt: '2026-12-10T05:09:00.000Z', durationMs: 540_000, deployMs: 60_000,
+  cases: SMOKE_CASES.map((entry: { id: string }) => ({ id: entry.id, result, category: result === 'pass' ? null : 'product', durationMs: 20_000 })),
+  evidence: '/private/run',
+});
+
+test('lanes ledger-sync --import backfills the shared smoke ledger, and every command that reads the table mirrors it', async (context) => {
+  const w = await shared(context);
+  mkdirSync(dirname(ledgerOf(w.desk)), { recursive: true });
+  writeFileSync(ledgerOf(w.desk), `${smokeLine('a')}\n${smokeLine('b', 'fail')}\n`, { mode: 0o600 });
+  const imported = await w.desk.cli(['lanes', 'ledger-sync', '--import']);
+  assert.equal(imported.code, 0, imported.stderr);
+  assert.deepEqual(imported.json(), { ledger: ledgerOf(w.desk), shared: 2, local: 2, mirrored: 0, uploaded: 2, refused: [], localOnly: 0 });
+  assert.equal(smokePassed(readSmokeLedger(ledgerOf(w.lap)), 'a'.repeat(40)), false, 'the lap has not read the table since');
+
+  assert.equal((await w.lap.cli(['status'])).code, 0);
+  assert.equal(readFileSync(ledgerOf(w.lap), 'utf8'), readFileSync(ledgerOf(w.desk), 'utf8'));
+  assert.equal(smokePassed(readSmokeLedger(ledgerOf(w.lap)), 'a'.repeat(40)), true);
+  assert.equal(smokePassed(readSmokeLedger(ledgerOf(w.lap)), 'b'.repeat(40)), false);
+
+  writeFileSync(ledgerOf(w.lap), `${readFileSync(ledgerOf(w.lap), 'utf8')}${smokeLine('c')}\n`);
+  assert.equal((await w.lap.cli(['lanes', 'ledger-sync'])).json().localOnly, 1, 'without --import the line stays here, and the count says so');
+  assert.equal((await w.lap.cli(['lanes', 'ledger-sync', '--import'])).json().uploaded, 1);
+  const claimed = await w.desk.cli(['claim', 'amber']);
+  assert.equal(claimed.code, 0, claimed.stderr);
+  assert.match(claimed.stderr, /lanes: the shared smoke ledger added 1 line to this machine's ledger\n/u);
+  assert.equal(readFileSync(ledgerOf(w.desk), 'utf8'), `${smokeLine('a')}\n${smokeLine('b', 'fail')}\n${smokeLine('c')}\n`);
+
+  assert.equal((await w.desk.cli(['lanes', 'ledger-sync', '--import'])).json().uploaded, 0, 'a rerun sends nothing');
+  assert.deepEqual((w.db.prepare('SELECT core_sha, result, machine FROM smoke_ledger ORDER BY id').all() as Row[]).map((row) => `${String(row.core_sha)[0]}:${row.result}:${row.machine}`),
+    ['a:pass:desk', 'b:fail:desk', 'c:pass:lap']);
+
+  for (const command of [['lanes', 'status', '--import'], ['status', '--import'], ['lanes', 'ledger-sync', '--force']]) {
+    assert.deepEqual((await w.lap.cli(command)).error(), { error: 'INVALID_ARGUMENT' }, command.join(' '));
+  }
+  w.setDown(true);
+  const before = readFileSync(ledgerOf(w.lap), 'utf8');
+  assert.equal((await w.lap.cli(['lanes', 'ledger-sync', '--import'])).error().error, 'LANE_COORDINATOR_UNAVAILABLE');
+  assert.equal(readFileSync(ledgerOf(w.lap), 'utf8'), before);
 });

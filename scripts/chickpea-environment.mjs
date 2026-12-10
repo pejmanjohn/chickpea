@@ -42,6 +42,7 @@ import {
 } from './lib/lane-lease-commands.mjs';
 import { leaveSharedLeases, syncLanes } from './lib/lane-projection.mjs';
 import { renewLaneLease } from './lib/lane-renewal.mjs';
+import { syncSmokeLedger } from './lib/smoke-ledger-shared.mjs';
 import {
   readEnvironmentCapabilities,
   renderCapabilityTable,
@@ -104,6 +105,9 @@ stop, and clean up nothing on the lane.
                                  Borrow a lane for a fresh install (qa/live/operator/environments.md).
   lanes init|import|status       The shared lane table: create it, upload this machine's lane
                                  records while no lane is claimed here, or read it.
+  lanes ledger-sync [--import]   Append the shared smoke ledger's lines that this machine's ledger
+                                 lacks. Every command that reads the table does a page of this.
+                                 --import first sends the local lines that the table lacks.
 
 Output is JSON on stdout; errors are JSON on stderr with an "error" code.
 `;
@@ -202,6 +206,9 @@ export async function runEnvironmentCli(argv, io = {}) {
       for (const lane of synced?.baselinesChanged ?? []) {
         stderr(`lanes: the shared baseline of ${lane} changed, and this machine now has it\n`);
       }
+      if (synced?.ledgerMirrored) {
+        stderr(`lanes: the shared smoke ledger added ${synced.ledgerMirrored} line${synced.ledgerMirrored === 1 ? '' : 's'} to this machine's ledger\n`);
+      }
       const lostLane = synced?.authority === 'shared' ? consumeLostLease(synced.table, parsed.flags.worktree ?? process.cwd()) : null;
       if (lostLane && !(parsed.command === 'release' && parsed.flags.force)) {
         throw new EnvironmentRegistryError('LEASE_LOST', { lane: lostLane, reason: 'taken' });
@@ -252,13 +259,16 @@ export async function runEnvironmentCli(argv, io = {}) {
       }
       result = migrateEnvironmentProviderAuthConfigsFromFile(parsed.flags.bindings, options);
     } else if (parsed.command === 'lanes') {
-      if (!['init', 'import', 'status'].includes(parsed.target)
-        || Object.keys(parsed.flags).some((flag) => !['root', 'worktree'].includes(flag))) {
+      const allowed = parsed.target === 'ledger-sync' ? ['root', 'worktree', 'import'] : ['root', 'worktree'];
+      if (!['init', 'import', 'status', 'ledger-sync'].includes(parsed.target)
+        || Object.keys(parsed.flags).some((flag) => !allowed.includes(flag))) {
         throw new EnvironmentRegistryError('INVALID_ARGUMENT');
       }
       result = parsed.target === 'init' ? initLanes(coordinator)
         : parsed.target === 'import' ? importLanes(coordinator, options)
-          : readLanesStatus(coordinator);
+          : parsed.target === 'ledger-sync'
+            ? syncSmokeLedger(coordinator, { importLocal: parsed.flags.import === true, ...(io.machineLabel ? { machine: io.machineLabel } : {}) })
+            : readLanesStatus(coordinator);
     } else if (parsed.command === 'sync') {
       if (parsed.target || Object.keys(parsed.flags).some((flag) => !['root', 'worktree', 'rebuild'].includes(flag))) {
         throw new EnvironmentRegistryError('INVALID_ARGUMENT');
@@ -521,7 +531,7 @@ function parseArgs(argv) {
       flags.verifyOnly = true;
       continue;
     }
-    if (['--force', '--now', '--rebuild', '--leave'].includes(value)) {
+    if (['--force', '--now', '--rebuild', '--leave', '--import'].includes(value)) {
       flags[value.slice(2)] = true;
       continue;
     }
@@ -569,6 +579,7 @@ function parseArgs(argv) {
     throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   }
   if ((flags.force || flags.now) && (positional[0] !== 'release' || !flags.force)) throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+  if (flags.import && positional[0] !== 'lanes') throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   if ((flags.rebuild || flags.leave) && positional[0] !== 'sync') throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   if (flags.for !== undefined && positional[0] !== 'hold') throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   if (flags.reason !== undefined && !(positional[0] === 'hold' || flags.force)) throw new EnvironmentRegistryError('INVALID_ARGUMENT');

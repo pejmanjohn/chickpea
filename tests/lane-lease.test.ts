@@ -458,7 +458,7 @@ test('the init probe plans every write statement and changes nothing', () => {
   const { execute, log, db } = shared();
   const probe = laneStatementProbeSql();
   assert.deepEqual(probe.map((sql: string) => / op = '([a-z]+)'/u.exec(sql)?.[1] ?? /INSERT INTO ([a-z]+)/u.exec(sql)?.[1]),
-    [...Object.keys(leaseSql), 'import', 'readiness']);
+    [...Object.keys(leaseSql), 'import', 'readiness', 'smoke']);
   // A free row with the probe's own lane name and epoch: a statement that ran would change it.
   execute([importLaneSql({ lane: 'probe', registration: { kept: true }, actor: ACTOR }, '0')]);
   const row = () => JSON.stringify(db.prepare("SELECT * FROM lanes WHERE lane = 'probe'").get());
@@ -466,6 +466,7 @@ test('the init probe plans every write statement and changes nothing', () => {
   execute(probe);
   assert.equal(row(), before);
   assert.deepEqual(log(), ['import@0', 'import@0']);
+  assert.equal(db.prepare('SELECT count(*) AS lines FROM smoke_ledger').get()?.lines, 0);
 });
 
 test('import refreshes a free lane, keeps a record it was not given, and never touches a held row', () => {

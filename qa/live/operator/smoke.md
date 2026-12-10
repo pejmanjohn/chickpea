@@ -74,6 +74,37 @@ subset.
 Readbacks, the timestamped deploy log, and `result.json` go to an owner-only
 run directory under `~/.chickpea/verification/smoke/`.
 
+### One ledger for every machine
+
+On a machine with shared lane leases (`~/.chickpea/lane-coordinator.json`), the
+ledger is shared. A run writes its line to the local file, then sends it to the
+`smoke_ledger` table of the lease database. The table only takes new lines. It
+does not add a line it already holds, and no command changes or removes a row.
+
+Every `env` command that reads the lease table also reads the next lines of
+the shared ledger, at most 50 per command. It appends the ones the local file
+lacks, in table order. It never rewrites or reorders the file. A pin check on
+one machine therefore sees a run from another machine after any `env` command
+there, for example `npm run env -- status`. `readSmokeLedger` and
+`smokePassed` still read only the local file.
+
+```sh
+npm run env -- lanes ledger-sync            # append every shared line this machine lacks
+npm run env -- lanes ledger-sync --import   # first send the local lines the table lacks
+```
+
+`ledger-sync` reads the whole table and prints `localOnly`, the number of
+local lines that the table lacks. Run it with `--import` in two cases:
+
+- once on a machine whose ledger is older than the shared table;
+- after a run that printed that the shared table did not take its line.
+
+A line that looks like it holds a secret is refused and stays on its machine.
+`--import` lists it under `refused` with its line number. A run with
+`--ledger FILE` or `--no-ledger` shares nothing. A line's `evidence` path names
+a directory on the machine that ran the smoke. Without the coordinator file,
+the ledger stays local.
+
 ## Not covered
 
 - A fresh Owner sign-in, because it needs the test account's Slack password and

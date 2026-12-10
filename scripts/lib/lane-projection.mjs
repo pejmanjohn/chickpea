@@ -16,6 +16,7 @@ import {
   readEnvironmentRegistry,
 } from './environment-registry.mjs';
 import { laneStatusSql, parseLaneStatus } from './lane-lease.mjs';
+import { openSmokeLedgerMirror } from './smoke-ledger-shared.mjs';
 
 const MACHINE_LOCAL_KEYS = Object.freeze(['evidenceRoot', 'claim', 'lastAttestation', 'installation', 'ownership', 'authorityOrigin']);
 
@@ -78,9 +79,14 @@ export function projectLaneTable(table, options = {}) {
   return { ...projection, baselinesChanged };
 }
 
+/** One call reads the lanes and the next page of the shared smoke ledger, so the mirror costs a lane command no round trip. */
 export function syncLanes(coordinator, options = {}) {
-  const table = readLaneTable(coordinator);
-  return { table, ...projectLaneTable(table, options) };
+  const status = laneStatusSql();
+  const mirror = openSmokeLedgerMirror(coordinator);
+  const answers = coordinator.execute(mirror ? [...status, mirror.sql] : status);
+  const ledgerMirrored = mirror ? mirror.apply(answers[status.length]) : 0;
+  const table = parseLaneStatus(answers.slice(0, status.length));
+  return { table, ...projectLaneTable(table, options), ledgerMirrored };
 }
 
 export function leaveSharedLeases(options = {}, { setAside = false } = {}) {
