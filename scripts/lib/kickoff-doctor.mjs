@@ -307,7 +307,10 @@ export async function probeLaneBrowser({ lane, registration, env = process.env, 
   }
   if (registration.workspaceId) {
     try {
-      const page = await probe.probePage({ port: status.port, url: `https://app.slack.com/client/${registration.workspaceId}`, settledWhen: probe.slackSettled(registration.workspaceId) });
+      const page = await probe.probePage({
+        port: status.port, url: `https://app.slack.com/client/${registration.workspaceId}`,
+        settledWhen: probe.slackSettled(registration.workspaceId), extract: probe.SLACK_TOKEN_TEAMS,
+      });
       result.slack = probe.slackSession(page, registration.workspaceId);
     } catch { result.slack = 'unknown'; }
   }

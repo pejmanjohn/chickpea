@@ -81,10 +81,18 @@ export function adminSession(page) {
   return 'unknown';
 }
 
-/** Slack keeps a signed-in browser on the workspace client; otherwise it redirects to sign in. */
+/** The workspaces whose client token the page holds, by ID only; the token never leaves the page. */
+export const SLACK_TOKEN_TEAMS = "(() => { try { const teams = JSON.parse(localStorage.getItem('localConfig_v2') || '{}').teams || {}; return Object.keys(teams).filter((id) => typeof teams[id].token === 'string'); } catch { return []; } })()";
+
+/**
+ * Signed in means the client holds this workspace's token, which is what the
+ * smoke's Slack tab waits for. The client address alone shows for a moment
+ * before Slack redirects a revoked session to sign in.
+ */
 export function slackSession(page, workspaceId) {
   const client = page.url.match(/^https:\/\/app\.slack\.com\/client\/([A-Z0-9]+)/u);
-  if (client) return client[1] === workspaceId ? 'signed_in' : 'other_workspace';
+  if (client && client[1] !== workspaceId) return 'other_workspace';
+  if (client && Array.isArray(page.extra) && page.extra.includes(workspaceId)) return 'signed_in';
   if (/signin|sign_in|get-started/iu.test(page.url) || /sign in to/iu.test(page.text)) return 'signed_out';
   return 'unknown';
 }
