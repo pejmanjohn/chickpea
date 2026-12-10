@@ -10,9 +10,11 @@ import { createHash } from 'node:crypto';
 import { addColumnIfMissing } from '../state/schema-links.ts';
 import type { StateDb } from '../state/state-db.ts';
 import type { UsageStoreLogic } from '../usage/store.ts';
+import type { UiSurfaceRecord } from '../slack/ui/surface.ts';
 import type {
   PracticeAsk,
   PracticeKeptResult,
+  PracticeLatest,
   PracticeRunListing,
   PracticeRunsQuery,
   PracticeTurn,
@@ -174,7 +176,7 @@ interface Caller {
 }
 
 type Conversation =
-  | { kind: 'open'; practiceId: string; turn: number; earlier: PracticeTurn[]; expired: number }
+  | { kind: 'open'; practiceId: string; turn: number; earlier: PracticeTurn[]; expired: number; captured: UiSurfaceRecord[] }
   | Extract<TestRunAdmission, { kind: 'ended' | 'in_progress' }>;
 
 /** Admitted or running: not settled yet. */
@@ -218,12 +220,22 @@ export class TestRunStoreLogic {
         row.settledAt >= at - PRACTICE_REPEAT_MS && row.planDigest === request.planDigest);
       if (repeat) return { kind: 'repeat', row: repeat };
       let conversation: Extract<Conversation, { kind: 'open' }> = {
-        kind: 'open', practiceId: request.newPracticeId, turn: 1, earlier: [], expired: 0,
+        kind: 'open', practiceId: request.newPracticeId, turn: 1, earlier: [], expired: 0, captured: [],
       };
       if (request.practiceId !== null) {
         const continued = this.conversation(request, request.practiceId, at);
         if (continued.kind !== 'open') return continued;
         conversation = continued;
+      }
+      // A press, settled against the latest answer the lifecycle read, lands in the transaction that starts the turn.
+      let question = request.question;
+      if (request.pressed) {
+        if (request.practiceId === null) return { kind: 'press_refused', reason: 'A press continues a practice conversation: send its practiceId.' };
+        if (conversation.turn !== request.pressed.turn + 1) {
+          return { kind: 'press_refused', reason: 'The conversation moved on since its latest answer was read. Read it again and press again.' };
+        }
+        conversation = { ...conversation, captured: request.pressed.captured };
+        question = request.pressed.question;
       }
       try {
         this.db.run(
@@ -239,12 +251,14 @@ export class TestRunStoreLogic {
           idempotencyKey,
           request.instanceId,
           request.planJson,
-          Object.keys(request.admitted).length > 0 ? JSON.stringify(request.admitted satisfies TestRunResult) : null,
+          Object.keys(request.admitted).length > 0 || conversation.captured.length > 0
+            ? JSON.stringify({ ...request.admitted, ...(conversation.captured.length ? { captured: conversation.captured } : {}) } satisfies TestRunResult)
+            : null,
           request.usage.operationId,
           at,
           conversation.practiceId,
           conversation.turn,
-          request.question,
+          question,
           request.questionDigest,
           request.planDigest,
         );
@@ -257,7 +271,13 @@ export class TestRunStoreLogic {
       }
       // The run starts at admission, on the clock its terminal is written by.
       this.usage.admitOperation({ ...request.usage, startedAt: at });
-      return { kind: 'admitted', row: this.require(request.testRunId), earlier: conversation.earlier, expired: conversation.expired };
+      return {
+        kind: 'admitted',
+        row: this.require(request.testRunId),
+        earlier: conversation.earlier,
+        expired: conversation.expired,
+        ...(conversation.captured.length ? { captured: conversation.captured } : {}),
+      };
     });
   }
 
@@ -290,6 +310,8 @@ export class TestRunStoreLogic {
     const since = turns.findLast(({ status }) => status === 'answered') ?? turns.find(({ turn }) => turn === 1);
     if (!since || !readable(since, at)) return { kind: 'ended' };
     const kept = turns.filter((row) => row.status === 'answered' && row.question !== null && readable(row, at));
+    // The components as the latest answer left them: a press settles one; update_card's outcome rides on it.
+    const captured = since.status === 'answered' ? since.result?.captured ?? [] : [];
     // Turns settle in order, so the ones gone or past their hour are the oldest; a failed one is never quoted anyway.
     const expired = last - turns.length + turns.filter((row) => row.status === 'answered' && !kept.includes(row)).length;
     return {
@@ -304,7 +326,14 @@ export class TestRunStoreLogic {
         ...(result?.moreSteps ? { moreSteps: result.moreSteps } : {}),
       })),
       expired,
+      captured,
     };
+  }
+
+  /** The conversation's latest turn and the components its answer left, for a press to settle against; else why the caller's conversation takes no turn now. */
+  latestCaptured(ask: Caller & PracticeAsk, practiceId: string, at: number): PracticeLatest {
+    const conversation = this.conversation(ask, practiceId, at);
+    return conversation.kind === 'open' ? { kind: 'open', turn: conversation.turn - 1, captured: conversation.captured } : conversation;
   }
 
   /** A follow-up's earlier turns its message left out for length, kept beside its outcome; written before its dispatch. */

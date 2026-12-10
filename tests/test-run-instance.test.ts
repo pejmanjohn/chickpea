@@ -183,3 +183,29 @@ test('a preview that asks a question settles with the question under the post, w
   const plain = await testRunSettlement(answered('No components.'), 'sub_1', undefined);
   assert.equal(plain.kind === 'answered' && 'components' in plain, false, 'an answer with none carries no list');
 });
+
+test('a turn that carried a pressed card and showed its outcome settles with that card settled, by you, and the other card still open', async () => {
+  const runKey = 'practice:inst_cards';
+  const pressedAt = Date.UTC(2026, 11, 9, 9, 30);
+  const captured = {
+    id: 'a'.repeat(32), namespace: 'ui', workspaceId: 'T1', channelId: 'test_abc', threadTs: '', conversationThreadTs: '', conversationKind: 'im',
+    agentId: 'agent_a', turnJobId: runKey, requesterUserId: 'U1',
+    spec: { kind: 'cards', cards: BUDGET_CARDS },
+    cardSettlements: { 1: { pick: { slot: 5, byUserId: 'U1', at: pressedAt }, outcome: { tone: 'done', text: 'Left at $25/day', at: pressedAt + 20_000, shown: true } } },
+    status: 'open', createdAt: pressedAt - 60_000, updatedAt: pressedAt + 20_000, expiresAt: pressedAt + 7 * 24 * 60 * 60_000,
+  };
+  const settled = await testRunSettlement(answered('Left Brand as it is.', { slackCapturedSurfaces: [[captured]] }), 'sub_1', undefined);
+  assert.equal(settled.kind, 'answered');
+  if (settled.kind !== 'answered') return;
+  const [cards] = settled.components!;
+  assert.equal(cards!.cards![0]!.state, 'open');
+  assert.deepEqual(cards!.cards![0]!.buttons, [{ label: 'Approve', opens: 'press' }, { label: 'Dismiss', opens: 'press' }], 'the other card keeps its buttons');
+  assert.deepEqual(cards!.cards![1], {
+    title: 'Brand', text: 'Lower to $20/day',
+    buttons: [{ label: 'Open', opens: 'link' }, { label: 'Approve', opens: 'press' }, { label: 'Dismiss', opens: 'press' }],
+    state: 'settled',
+    press: { button: 'Dismiss', by: { you: true }, at: new Date(pressedAt).toISOString() },
+    outcome: { tone: 'done', text: 'Left at $25/day', at: new Date(pressedAt + 20_000).toISOString(), shown: true },
+  });
+  assert.deepEqual(settled.captured, [captured], 'the set is carried to the next turn as it stands');
+});

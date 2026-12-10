@@ -1,6 +1,6 @@
 'use agent';
 
-import { useDataWriter, useDelivery, useInitialData, useInstruction, type AgentProps } from '@flue/runtime';
+import { useDataWriter, useDelivery, useInitialData, useInstruction, useTool, type AgentProps } from '@flue/runtime';
 import * as v from 'valibot';
 
 import { parseRuntimePlanV2, type RuntimePlanV2 } from './runtime-plan.ts';
@@ -14,6 +14,9 @@ import { MAX_MEMORY_BLOCK_BYTES } from './turn-input.ts';
 import type { AgentKind } from '../config/types.ts';
 import { practicePrincipal } from '../slack/run-principal.ts';
 import { SLACK_TABLE_PRESENTATION_DATA_NAME, SlackTablePresentationSchema } from '../slack/table-presentation.ts';
+import type { CapturedCardStore } from '../slack/ui/captured-card-store.ts';
+import { parseCapturedSurfaces, SLACK_CAPTURED_SURFACES_DATA_NAME } from '../slack/ui/captured-surfaces.ts';
+import { createUpdateCardTool } from '../slack/ui/card-outcome-tool.ts';
 import { SLACK_DISPLAY_COMPONENTS_DATA_NAME, SlackDisplayComponentsSchema } from '../slack/ui/display-tools.ts';
 import { SLACK_SCHEDULED_SURFACE_DATA_NAME, SlackScheduledSurfaceSchema } from '../slack/ui/interactive-tools.ts';
 import { ADVISORY_MEMORY_FINAL_CHECK } from '../slack/web-client-context.ts';
@@ -41,6 +44,11 @@ const TestTurnDataSchema = v.strictObject({
   })),
   /** A schedule's preview: its framing, and its scheduled run's end. */
   routine: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(8_000))),
+  /**
+   * Set by the state store alone: the conversation's components as surfaces,
+   * a press applied, so update_card can show an outcome on one of its cards.
+   */
+  captured: v.optional(v.array(v.unknown())),
 });
 
 export type TestTurnInitialData = Omit<v.InferOutput<typeof TestTurnDataSchema>, 'runtimePlan'> & {
@@ -56,9 +64,15 @@ export function parseTestTurnInitialData(value: unknown): TestTurnInitialData {
 
 /** One read-only practice run of an Agent on a question, as the caller, posting nowhere. */
 export function ChickpeaTestTurn({ id }: AgentProps) {
-  const { runtimePlan: plan, memoryBlock, requester, quotesEarlierTurns, slack, routine } = parseTestTurnInitialData(useInitialData());
+  const { runtimePlan: plan, memoryBlock, requester, quotesEarlierTurns, slack, routine, captured } = parseTestTurnInitialData(useInitialData());
   const principal = slack && practicePrincipal(plan, slack, requester, `practice:${id}`);
   const webTurn = useWebTurn(id);
+  // The conversation's earlier components, which this turn carries on and whose cards it can settle.
+  const writeCaptured = useDataWriter(SLACK_CAPTURED_SURFACES_DATA_NAME, { schema: v.array(v.unknown()) });
+  const carried = parseCapturedSurfaces([captured ?? []]);
+  const hasCards = carried.some(({ spec }) => spec.kind === 'cards');
+  let cardSets: CapturedCardStore | undefined;
+  const cardStore = async () => cardSets ??= new (await import('../slack/ui/captured-card-store.ts')).CapturedCardStore(carried, writeCaptured);
   // What the answer would carry in Slack, captured as a scheduled run's result carries it: shown to the caller, posted nowhere.
   const writeTable = useDataWriter(SLACK_TABLE_PRESENTATION_DATA_NAME, { schema: SlackTablePresentationSchema });
   const writeDisplay = useDataWriter(SLACK_DISPLAY_COMPONENTS_DATA_NAME, { schema: SlackDisplayComponentsSchema });
@@ -79,8 +93,16 @@ export function ChickpeaTestTurn({ id }: AgentProps) {
               resolveEnv: resolveAgentPlatformEnv, pageRead: webTurn.pageRead, familyGuidance: true,
             });
             useSlackRunComponents(plan, principal, {
-              table: writeTable, display: writeDisplay, scheduledSurface: writeSurface,
+              table: writeTable, display: writeDisplay, scheduledSurface: writeSurface, practiceUpdateCard: hasCards,
             }, resolveAgentPlatformEnv);
+            if (hasCards) {
+              // The outcome shows on the captured card, as a redraw would show it in Slack.
+              useTool(createUpdateCardTool({
+                store: cardStore,
+                scope: { workspaceId: plan.conversation.workspaceId, channelId: plan.conversation.channelId, threadTs: '', agentId: plan.agentId },
+                redraw: async () => true,
+              }));
+            }
           },
         }
       : {}),
@@ -88,6 +110,7 @@ export function ChickpeaTestTurn({ id }: AgentProps) {
   if (memoryBlock) useInstruction(`${memoryBlock}\n\n${ADVISORY_MEMORY_FINAL_CHECK}`);
   if (routine) useRoutineResult();
   useInstruction(routine ?? testTurnFraming(requester, quotesEarlierTurns === true));
+  if (hasCards) useInstruction(PRESSED_CARD_FRAMING);
   return testTurnSystemBase(slackAgentKind(plan.agentId));
 }
 
@@ -115,6 +138,11 @@ export function testTurnFraming({ name, timezone, askedAt }: TestTurnInitialData
         'What those reads returned is not included, so read again if you need it.'
       : 'There are no earlier messages.');
 }
+
+/** After the framing, when the conversation has cards a press can reach: what a press is here, and what to do about it. */
+export const PRESSED_CARD_FRAMING = 'A message that says a button was pressed on one of your earlier cards is the person pressing it in this ' +
+  'practice run, as they would in Slack. Act on it as far as reading goes, say in one sentence what you would do for real, and show ' +
+  'that outcome on the card with update_card, as you would in Slack; the person sees the card change. Nothing is actually changed.';
 
 /** "Monday, 9 November 2026, 14:05"; undefined for an unknown timezone. */
 function localTime(timezone: string, at: number): string | undefined {

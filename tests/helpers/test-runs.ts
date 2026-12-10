@@ -111,6 +111,8 @@ export class FakeTestRunInstances implements TestRunInstancePort {
   readonly erased = new Set<string>();
   /** What each instance's settlement read answers; unsettled by default. */
   readonly settlements = new Map<string, TestRunInstanceSettlement>();
+  /** What each settlement read was told the conversation's components were. */
+  readonly carried = new Map<string, readonly unknown[]>();
   dispatchFails = false;
   /** Erases that fail before one succeeds. */
   eraseFailures = 0;
@@ -153,7 +155,8 @@ export class FakeTestRunInstances implements TestRunInstancePort {
     if (this.settleOnAbort) this.settlements.set(instanceId, this.settleOnAbort);
   }
 
-  async settlement(instanceId: string): Promise<TestRunInstanceSettlement> {
+  async settlement(instanceId: string, _submissionId?: string, _plan?: unknown, carried?: readonly unknown[]): Promise<TestRunInstanceSettlement> {
+    this.carried.set(instanceId, carried ?? []);
     this.calls.push(['settlement', instanceId]);
     return this.settlements.get(instanceId) ?? this.settleEvery ?? { kind: 'unsettled' };
   }

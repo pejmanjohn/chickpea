@@ -11,7 +11,9 @@ import {
   PRACTICE_TURNS,
   TEST_RUN_WAKE_MS,
 } from '../src/management/test-runs.ts';
-import type { PracticeKeptResult, PracticeStep, TestRunAdmissionRequest } from '../src/management/test-run-types.ts';
+import { displaySurfaceId, type UiSurfaceRecord } from '../src/slack/ui/surface.ts';
+import { pressCaptured } from '../src/management/practice-press.ts';
+import type { PracticeKeptResult, PracticePress, PracticeStep, TestRunAdmission, TestRunAdmissionRequest } from '../src/management/test-run-types.ts';
 import { TestRunUsageRecorder } from '../src/usage/test-run-usage.ts';
 import { hostedInstallation, type HostedInstallation } from './helpers/installation-objects.ts';
 import { startRequest } from './helpers/test-runs.ts';
@@ -707,4 +709,98 @@ test('a rerun after a fix lists as its own run of the same question, which onboa
   assert.deepEqual(listed.map(({ status }) => status), ['answered', 'answered', 'answered', 'answered']);
   const companion = onboardingCompanion({ app: null, setup: { version: 1 }, teammate: null, helloThread: null, practiceRuns: listed, replied: false });
   assert.deepEqual(companion.practice, { state: 'done', answered: 3 });
+});
+
+/** The latest answer's card set, as settlement captures it: two recommendations, each with Approve and Dismiss. */
+function capturedCards(runKey: string, at: number): UiSurfaceRecord {
+  return {
+    id: displaySurfaceId(runKey, 0), namespace: 'ui', workspaceId: 'T_TEST', channelId: 'test_abc', threadTs: '', conversationThreadTs: '',
+    conversationKind: 'im', agentId: 'agent_tested', turnJobId: runKey, requesterUserId: '',
+    spec: { kind: 'cards', cards: { cards: [
+      { title: 'Spring sale', subtitle: 'Raise to $48/day', actions: [{ label: 'Approve' }, { label: 'Dismiss' }] },
+      { title: 'Brand', subtitle: 'Lower to $20/day', actions: [{ label: 'Approve' }, { label: 'Dismiss' }] },
+    ] } },
+    status: 'open', createdAt: at, updatedAt: at, expiresAt: at + 7 * 24 * 60 * 60_000,
+  };
+}
+
+/** A press as the lifecycle admits one: settled against the latest answer it read, then written in the turn's transaction. */
+function pressing(installation: HostedInstallation, options: Parameters<typeof admission>[1], press: PracticePress, at: number): TestRunAdmission {
+  const store = testRuns(installation);
+  const request = admission(installation, options);
+  if (request.practiceId === null) return { kind: 'press_refused', reason: 'A press continues a practice conversation: send its practiceId.' };
+  const latest = store.latestCaptured(request, request.practiceId, at);
+  if (latest.kind !== 'open') return latest;
+  const settled = pressCaptured(latest.captured, press, at);
+  if (!settled.ok) return { kind: 'press_refused', reason: settled.reason };
+  return store.admit({ ...request, pressed: { turn: latest.turn, captured: settled.captured, question: settled.question } }, at);
+}
+
+function answerWithCaptured(installation: HostedInstallation, testRunId: string, captured: UiSurfaceRecord[]): void {
+  const row = installation.stores.testRuns.get(testRunId)!;
+  const recorder = new TestRunUsageRecorder(installation.stores.usage.getOperation(row.usageOperationId)!.operation);
+  assert.equal(installation.stores.testRuns.settle(testRunId, {
+    status: 'answered', result: { reply: 'Two changes to approve.', read: [], steps: [], captured },
+    terminal: recorder.completed(undefined, row.createdAt, row.submissionId),
+  }), true);
+}
+
+// Defect caught: a press that starts a turn without settling its card, writes the caller's words as the question, or presses a card twice.
+test('a press on the latest answer\'s card settles that card alone, in the transaction that starts the turn, under the host\'s press text', () => {
+  const installation = hostedInstallation('inst_test_store_press');
+  const store = testRuns(installation);
+  const first = admission(installation, { question: 'Which budgets need a change?' });
+  assert.equal(store.admit(first, NOON).kind, 'admitted');
+  const runKey = `practice:${first.instanceId}`;
+  answerWithCaptured(installation, first.testRunId, [capturedCards(runKey, NOON)]);
+  const practiceId = store.get(first.testRunId)!.practiceId!;
+  const press = { byUserId: 'U_CALLER' };
+
+  const refusedFirst = pressing(installation, { question: 'press:2:Dismiss' }, { ...press, card: '2', button: 'Dismiss' }, NOON + 1_000);
+  assert.deepEqual(refusedFirst, { kind: 'press_refused', reason: 'A press continues a practice conversation: send its practiceId.' });
+  const wrong = pressing(installation, { practiceId, question: 'press:2:Open' }, { ...press, card: '2', button: 'Open' }, NOON + 1_000);
+  assert.deepEqual(wrong, { kind: 'press_refused', reason: 'No button "Open" on card 2. Its buttons are "Approve", "Dismiss".' });
+  const noCard = pressing(installation, { practiceId, question: 'press:Retargeting:Dismiss' }, { ...press, card: 'Retargeting', button: 'Dismiss' }, NOON + 1_000);
+  assert.equal(noCard.kind, 'press_refused');
+  assert.equal(store.list({ organizationId: first.organizationId, actorMembershipId: first.actorMembershipId, agentId: first.agentId }, NOON + 2_000).length, 1,
+    'a refused press writes no turn');
+
+  const pressed = pressing(installation, { practiceId, question: 'press:Brand:Dismiss' }, { ...press, card: 'Brand', button: 'Dismiss' }, NOON + 60_000);
+  assert.equal(pressed.kind, 'admitted');
+  if (pressed.kind !== 'admitted') return;
+  assert.equal(pressed.row.question, `Pressed "Dismiss" on the card "Brand" (cards ${displaySurfaceId(runKey, 0).slice(0, 8)}, card 2).`);
+  assert.equal(pressed.row.turn, 2);
+  assert.deepEqual(pressed.row.result?.captured, pressed.captured, 'the settled set rides on the new turn from admission, for its settlement to carry');
+  const [set] = pressed.captured!;
+  assert.deepEqual(set!.cardSettlements, { 1: { pick: { slot: 5, byUserId: 'U_CALLER', at: NOON + 60_000 } } }, 'card 2\'s Dismiss is slot 5; card 1 stays open');
+  assert.equal(set!.status, 'open', 'Spring sale still takes a press');
+  assert.equal(set!.requesterUserId, 'U_CALLER');
+  answerWithCaptured(installation, pressed.row.testRunId, pressed.captured!);
+
+  const again = pressing(installation, { practiceId, question: 'press:2:Approve' }, { ...press, card: '2', button: 'Approve' }, NOON + 120_000);
+  assert.deepEqual(again, { kind: 'press_refused', reason: 'Card 2 was already pressed.' });
+  const other = pressing(installation, { practiceId, question: 'press:spring sale:approve' }, { ...press, card: 'spring sale', button: 'approve' }, NOON + 120_000);
+  assert.equal(other.kind, 'admitted', 'the other card still takes its press, named in any case');
+  assert.equal(other.kind === 'admitted' && other.captured![0]!.status, 'resolved', 'every request card is settled');
+  assert.equal(other.kind === 'admitted' && other.row.turn, 3);
+
+  // A press settled against turn 2's answer lands after turn 3 answered: the conversation moved on, so nothing is written.
+  answerWithCaptured(installation, other.kind === 'admitted' ? other.row.testRunId : '', other.kind === 'admitted' ? other.captured! : []);
+  const stale = store.admit({
+    ...admission(installation, { practiceId, question: 'press:stale' }),
+    pressed: { turn: 2, captured: pressed.captured!, question: 'Pressed "Approve" on the card "Spring sale" (cards x, card 1).' },
+  }, NOON + 130_000);
+  assert.deepEqual(stale, { kind: 'press_refused', reason: 'The conversation moved on since its latest answer was read. Read it again and press again.' });
+});
+
+test('a schedule preview takes a press as a next turn, though it takes no follow-up question', () => {
+  const installation = hostedInstallation('inst_test_store_preview_press');
+  const store = testRuns(installation);
+  const preview = { ...admission(installation, { question: 'Preview of the schedule: budgets' }), newPracticeId: 'pv_preview_press' };
+  assert.equal(store.admit(preview, NOON).kind, 'admitted');
+  answerWithCaptured(installation, preview.testRunId, [capturedCards(`practice:${preview.instanceId}`, NOON)]);
+  const pressed = pressing(installation, { practiceId: 'pv_preview_press', question: 'press:1:Approve' }, { byUserId: 'U_CALLER', card: '1', button: 'Approve' }, NOON + 1_000);
+  assert.equal(pressed.kind, 'admitted');
+  assert.equal(pressed.kind === 'admitted' && pressed.row.practiceId, 'pv_preview_press');
+  assert.match(pressed.kind === 'admitted' ? pressed.row.question! : '', /^Pressed "Approve" on the card "Spring sale"/);
 });

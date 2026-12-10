@@ -5,6 +5,7 @@
  */
 import type { PlatformFundingRefusal } from '../config/platform-funding.ts';
 import type { AdmitUsageOperationInput, RecordUsageTerminalInput } from '../usage/types.ts';
+import type { UiSurfaceRecord } from '../slack/ui/surface.ts';
 import type { RunComponent } from './mcp-v5/run-components.ts';
 
 export type TestRunStatus = 'admitted' | 'running' | 'answered' | 'failed';
@@ -97,6 +98,12 @@ export interface TestRunResult {
   skills?: string[];
   /** What its answer would carry in Slack: cards, a chart, details, a table, a question, next steps or a form, as a real run would post them. */
   components?: RunComponent[];
+  /**
+   * The conversation's components as surfaces, carried from turn to turn with
+   * each press and outcome, so a press can be applied and update_card can find
+   * its set. Host-side only: never returned to a caller.
+   */
+  captured?: UiSurfaceRecord[];
   /** The plan's refusal, which a direct message would get in the same words. */
   funding?: PlatformFundingRefusal;
   /** A failure Chickpea credited back, as a direct message's is. */
@@ -146,6 +153,27 @@ export interface PracticeAsk {
   questionDigest: string;
 }
 
+/**
+ * A press on a component of the conversation's latest answer, in place of a
+ * question: a card by title or number and its button, a question's option,
+ * a next step, or a form's values, each by label. The host writes the turn's
+ * message, as it does for a press in Slack.
+ */
+export interface PracticePress {
+  card?: string | undefined;
+  button?: string | undefined;
+  option?: string | undefined;
+  nextStep?: string | undefined;
+  form?: Record<string, string> | undefined;
+  /** The caller, as Slack knows them: the one person who can press in a practice run. */
+  byUserId: string;
+}
+
+/** What a press settles against: the conversation's latest answered turn and its components, or why it takes no turn now. */
+export type PracticeLatest =
+  | { kind: 'open'; turn: number; captured: UiSurfaceRecord[] }
+  | Extract<TestRunAdmission, { kind: 'ended' | 'in_progress' }>;
+
 export interface TestRunAdmissionRequest extends PracticeAsk {
   testRunId: string;
   runToken: string;
@@ -163,6 +191,14 @@ export interface TestRunAdmissionRequest extends PracticeAsk {
   planDigest: string;
   /** What admission knows of the run, kept beside its outcome. */
   admitted: Pick<TestRunResult, 'ran' | 'partial' | 'off' | 'leftOut' | 'available' | 'fixes' | 'previewRan' | 'previewGaps'>;
+  /** A press in place of the question; the lifecycle settles it (practice-press.ts) into `pressed` before admission. */
+  press?: PracticePress;
+  /**
+   * The press as settled against the conversation's latest turn, `turn`: the
+   * store writes `question` as the turn's and refuses when the conversation
+   * moved on since.
+   */
+  pressed?: { turn: number; captured: UiSurfaceRecord[]; question: string };
 }
 
 /** An earlier answered turn of a practice conversation, as the store quotes it to the next. */
@@ -179,9 +215,12 @@ export type TestRunAdmission =
   /**
    * `earlier`: the conversation's answered turns still kept, oldest first;
    * none for a first question. `expired`: its oldest turns past their hour,
-   * whose text is gone, so nothing quotes them.
+   * whose text is gone, so nothing quotes them. `captured`: the
+   * conversation's components as they stand for this turn, a press applied.
    */
-  | { kind: 'admitted'; row: TestRunRow; earlier: PracticeTurn[]; expired: number }
+  | { kind: 'admitted'; row: TestRunRow; earlier: PracticeTurn[]; expired: number; captured?: UiSurfaceRecord[] }
+  /** The press names no component or button of the latest answer, or one already pressed; nothing was written. */
+  | { kind: 'press_refused'; reason: string }
   /** The same caller's key for the same ask: the stored run, before any check. */
   | { kind: 'replayed'; row: TestRunRow }
   /** The same ask, going now: that run. */
@@ -253,7 +292,8 @@ export interface TestRunStartRequest {
 export type TestRunStartResult =
   | { kind: 'admitted' | 'replayed' | 'running' | 'repeat'; run: TestRunView }
   | { kind: 'in_progress'; runToken?: string }
-  | { kind: 'ended' };
+  | { kind: 'ended' }
+  | { kind: 'press_refused'; reason: string };
 
 export interface TestRunQuery {
   organizationId: string;

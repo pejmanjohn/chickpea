@@ -21,6 +21,8 @@ export const previewScheduleOutput = z.strictObject({
   scheduleId: z.string(),
   idempotencyKey: z.string().describe('Send it with the same scheduleId to read this preview again.'),
   runToken: z.string().describe('get_practice_run with this runToken and step reads more of one step\'s raw result.'),
+  practiceId: z.string().optional()
+    .describe('Send it to practice_agent with press to press a button on one of this post\'s cards or components; a preview takes no follow-up question.'),
   reportDate: z.string().describe('The date its post would report on: the day it ran, YYYY-MM-DD in the schedule\'s time zone.'),
   verdict: z.enum(['would_post', 'would_reply_in_thread', 'would_post_nothing']).optional()
     .describe('Once done with a result: what a run started now would do with it. A scheduled run on a later day, or at a later ' +

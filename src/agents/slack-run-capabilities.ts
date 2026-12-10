@@ -269,6 +269,8 @@ export interface SlackRunComponentWriters {
   question?: (record: SlackInteractiveQuestion) => void;
   /** A scheduled run's ask_user, offer_actions or request_form, posted under its result. */
   scheduledSurface?: (spec: InteractiveSurfaceSpec) => void;
+  /** A practice turn that mounts update_card itself, over the cards it carries (agents/test-turn.ts); a first practice turn does not. */
+  practiceUpdateCard?: boolean;
 }
 
 /**
@@ -296,6 +298,7 @@ export function useSlackRunComponents(
       requestButtons: Boolean(clicks),
       history: replyDisplayHistory,
       ...(clicks ? { turnJobId: clicks.principal.runKey } : {}),
+      updateCard: clicks !== undefined && (clicks.principal.origin !== 'practice' || writers.practiceUpdateCard === true),
     });
     useTool(display.cards);
     useTool(display.chart);

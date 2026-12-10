@@ -1656,3 +1656,76 @@ test('a practice answer that presents two cards returns both with their buttons,
     'the instance was dispatched, read and erased: nothing else, nowhere else');
   assert.deepEqual(structured(await call('get_practice_run', { runToken: run.runToken })).components, [cards]);
 });
+
+// The customer's case: two recommendations, press Dismiss on one, see its outcome and date while the other card stays actionable.
+test('a press is a practice follow-up: Dismiss on one card settles it under the host\'s press text, the Agent\'s outcome and date show on it, and the other card keeps its buttons', async (t) => {
+  const { f, call, instances } = await harness(t, 'practice_press');
+  await seedAgent(f);
+  const spec = { cards: [
+    { title: 'Spring sale', subtitle: 'Raise to $48/day', actions: [{ label: 'Approve' }, { label: 'Dismiss' }] },
+    { title: 'Brand', subtitle: 'Lower to $20/day', actions: [{ label: 'Approve' }, { label: 'Dismiss' }] },
+  ] };
+  const open = (title: string, text: string) => ({ title, text, buttons: [{ label: 'Approve', opens: 'press' as const }, { label: 'Dismiss', opens: 'press' as const }], state: 'open' as const });
+  const cards = { kind: 'cards' as const, shows: 'post' as const, cards: [open('Spring sale', 'Raise to $48/day'), open('Brand', 'Lower to $20/day')] };
+  // What settlement captured of the first answer: the set under the id the model was told, as cards 1a2b3c4d.
+  const capturedSet = (patch: Record<string, unknown> = {}) => ({
+    id: 'c'.repeat(32), namespace: 'ui', workspaceId: f.owner.binding.slackTeamId, channelId: 'test_x', threadTs: '', conversationThreadTs: '',
+    conversationKind: 'im', agentId: 'agent_tested', turnJobId: 'practice:first', requesterUserId: '', spec: { kind: 'cards', cards: spec },
+    status: 'open', createdAt: 1, updatedAt: 1, expiresAt: Date.now() + 60 * 60_000, ...patch,
+  });
+  instances.settleEvery = { kind: 'answered', reply: 'Two changes to approve.', read: ['Metrics'], steps: [], components: [cards], captured: [capturedSet() as never] };
+  const first = structured(await call('practice_agent', { agentId: 'agent_tested', question: 'Which budgets need a change?' }));
+  assert.match(String(first.nextStep), /call practice_agent with this practiceId and press/);
+
+  assert.equal(errorOf(await call('practice_agent', { agentId: 'agent_tested', question: 'Why?', practiceId: first.practiceId, press: { card: '2', button: 'Dismiss' } })).code, 'invalid_input');
+  assert.equal(errorOf(await call('practice_agent', { agentId: 'agent_tested', press: { card: '2', button: 'Dismiss' } })).code, 'invalid_input', 'a press needs its conversation');
+  const wrong = errorOf(await call('practice_agent', { agentId: 'agent_tested', practiceId: first.practiceId, press: { card: '2', button: 'Open' } }));
+  assert.deepEqual([wrong.code, wrong.message], ['invalid_input', 'That press can\'t be made: No button "Open" on card 2. Its buttons are "Approve", "Dismiss".']);
+
+  // The Agent's reaction: it shows the outcome on the pressed card; the set comes back from its data with the pick and the outcome.
+  const pressedAt = () => (instances.dispatched.at(-1)!.initialData as { captured: Array<{ cardSettlements: Record<string, { pick: { at: number } }> }> }).captured[0]!.cardSettlements['1']!.pick.at;
+  instances.settleEvery = {
+    kind: 'answered', reply: 'Leaving Brand at $25/day, as asked.', read: [], steps: [{ kind: 'tool', tool: 'update_card', outcome: 'ok' }],
+    components: [{ ...cards, cards: [cards.cards[0]!, {
+      ...open('Brand', 'Lower to $20/day'), state: 'settled',
+      press: { button: 'Dismiss', by: { you: true }, at: '2026-12-09T09:30:00.000Z' },
+      outcome: { tone: 'done', text: 'Left at $25/day', at: '2026-12-09T09:30:20.000Z', shown: true },
+    }] }],
+  };
+  const pressed = structured(await call('practice_agent', { agentId: 'agent_tested', practiceId: first.practiceId, press: { card: 'Brand', button: 'Dismiss' } }));
+  assert.deepEqual([pressed.status, pressed.turn, pressed.practiceId], ['answered', 2, first.practiceId]);
+  assert.equal(pressed.question, 'Pressed "Dismiss" on the card "Brand" (cards cccccccc, card 2).', 'the host\'s press text stands as the turn\'s question');
+  const dispatch = instances.dispatched.at(-1)!;
+  assert.match(dispatch.message, /New question:\nPressed "Dismiss" on the card "Brand" \(cards cccccccc, card 2\)\.$/, 'the Agent reads the press as it would in Slack, after the earlier turn');
+  const data = parseTestTurnInitialData(dispatch.initialData) as { captured?: Array<Record<string, unknown>> };
+  assert.equal((data.captured![0]!.cardSettlements as Record<string, unknown>)['0'], undefined, 'Spring sale stays open');
+  assert.equal(typeof pressedAt(), 'number');
+  const [set] = pressed.components as Array<{ cards: Array<Record<string, unknown>> }>;
+  assert.equal(set!.cards[0]!.state, 'open');
+  assert.deepEqual(set!.cards[0]!.buttons, [{ label: 'Approve', opens: 'press' }, { label: 'Dismiss', opens: 'press' }], 'the other card stays actionable');
+  assert.equal(set!.cards[1]!.state, 'settled');
+  assert.deepEqual(set!.cards[1]!.outcome, { tone: 'done', text: 'Left at $25/day', at: '2026-12-09T09:30:20.000Z', shown: true });
+  assert.deepEqual(structured(await call('get_practice_run', { runToken: pressed.runToken })), pressed);
+});
+
+// Defect caught: a press while the conversation's last turn still runs was reported as the conversation having ended.
+test('a press while the conversation\'s last answer is still coming says so, with that run\'s token, not that the conversation ended', async (t) => {
+  const { f, call, instances } = await harness(t, 'practice_press_running');
+  await seedAgent(f);
+  const open = { title: 'Brand', text: 'Lower to $20/day', buttons: [{ label: 'Dismiss', opens: 'press' as const }], state: 'open' as const };
+  const captured = {
+    id: 'd'.repeat(32), namespace: 'ui', workspaceId: f.owner.binding.slackTeamId, channelId: 'test_x', threadTs: '', conversationThreadTs: '',
+    conversationKind: 'im', agentId: 'agent_tested', turnJobId: 'practice:first', requesterUserId: '',
+    spec: { kind: 'cards', cards: { cards: [{ title: 'Brand', subtitle: 'Lower to $20/day', actions: [{ label: 'Dismiss' }] }] } },
+    status: 'open', createdAt: 1, updatedAt: 1, expiresAt: Date.now() + 60 * 60_000,
+  };
+  instances.settleEvery = { kind: 'answered', reply: 'One change.', read: [], steps: [], components: [{ kind: 'cards', shows: 'post', cards: [open] }], captured: [captured as never] };
+  const first = structured(await call('practice_agent', { agentId: 'agent_tested', question: 'Which budgets need a change?' }));
+  instances.settleEvery = undefined;
+  const pressed = structured(await call('practice_agent', { agentId: 'agent_tested', practiceId: first.practiceId, press: { card: 'Brand', button: 'Dismiss' } }));
+  assert.equal(pressed.status, 'running');
+  const again = errorOf(await call('practice_agent', { agentId: 'agent_tested', practiceId: first.practiceId, press: { card: 'Brand', button: 'Dismiss' } }));
+  assert.equal(again.code, 'in_progress');
+  assert.match(String(again.message), /still being answered/);
+  assert.match(String(again.nextStep), new RegExp(`runToken ${pressed.runToken}`));
+});
