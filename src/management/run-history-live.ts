@@ -5,6 +5,8 @@ import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
 import type { IdentityStore } from '../identity/types.ts';
 import type { RoutineStore } from '../routines/types.ts';
+import type { SlackStateStore } from '../slack/claim-store.ts';
+import type { UiSurfaceRpcRequest } from '../slack/ui/surface-store.ts';
 import type { UsageStore } from '../usage/types.ts';
 import type { RunId, WorkStore } from '../work/types.ts';
 import type { RunCharge, RunHistorySources } from './run-history-sources.ts';
@@ -19,8 +21,14 @@ export function liveRunHistorySources(input: {
   usage: () => UsageStore;
   work: () => Pick<WorkStore, 'getRunVisibilities'>;
   routines: () => Pick<RoutineStore, 'getRun' | 'getRoutine' | 'listRuns' | 'listReportDateDeliveries'>;
+  /** The surfaces runs leave (cards and buttons); a deployment without it shows none. */
+  slackState?: () => Pick<SlackStateStore, 'executeUiSurface'>;
 }): RunHistorySources {
   const { env } = input;
+  const surfaces = async (request: UiSurfaceRpcRequest) => {
+    const response = await input.slackState?.().executeUiSurface?.(request);
+    return response?.kind === 'surfaces' ? response.surfaces : [];
+  };
   return {
     usage: {
       listOperations: (query) => input.usage().listOperations(query),
@@ -38,6 +46,9 @@ export function liveRunHistorySources(input: {
         ? { channelId: run.deliveryChannelId, messageTs: run.deliveryMessageTs }
         : undefined;
     },
+    turnSurfaces: (turnJobId) => surfaces({ kind: 'list_turn_surfaces', turnJobId }),
+    messageSurfaces: (workspaceId, channelId, messageTs) => surfaces({ kind: 'list_message_surfaces', workspaceId, channelId, messageTs }),
+    threadSurfaces: (scope, pressedBy) => surfaces({ kind: 'list_thread_surfaces', scope, ...(pressedBy === undefined ? {} : { pressedBy }) }),
     schedules: {
       getRoutine: (routineId) => input.routines().getRoutine(routineId),
       listRuns: (filter) => input.routines().listRuns(filter),

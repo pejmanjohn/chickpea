@@ -125,6 +125,12 @@ export interface UiSurfaceResolution {
    * the thread's owner is not on the card.
    */
   takenBy?: number;
+  /**
+   * The turn the answer started, by its TurnJob id, which is also the usage
+   * operation get_agent_run opens. Written with the claim, in the same
+   * transaction as the turn; absent on answers recorded before it was kept.
+   */
+  turnJobId?: string;
 }
 
 /** A press on a card's request button; the slot names the card and the button. */
@@ -132,6 +138,8 @@ export interface CardPick {
   slot: number;
   byUserId: string;
   at: number;
+  /** The turn the press started (see UiSurfaceResolution.turnJobId). */
+  turnJobId?: string;
 }
 
 export const CARD_OUTCOME_TONES = ['done', 'failed', 'info'] as const;
@@ -142,6 +150,8 @@ export interface CardOutcome {
   tone: CardOutcomeTone;
   text: string;
   at: number;
+  /** Whether Slack showed the redraw that carried it; absent on outcomes recorded before it was kept. */
+  shown?: boolean;
 }
 
 /** A settled card has a pick, an outcome, or both; its request buttons are gone. */

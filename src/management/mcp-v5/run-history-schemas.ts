@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { AGENT_ID_PATTERN } from '../../config/agent-id.ts';
+import { CARD_OUTCOME_TONES } from '../../slack/ui/surface.ts';
 
 /**
  * Inputs and outputs of list_agent_runs and get_agent_run. Strict, like every
@@ -30,8 +31,88 @@ export const listAgentRunsInput = z.strictObject({
 });
 
 export const getAgentRunInput = z.strictObject({
-  runId: zHandle.describe('A runId from list_agent_runs.'),
+  runId: zHandle.optional().describe('A runId from list_agent_runs, list_schedule_runs (agentRunId) or an earlier get_agent_run. Exactly one of runId and slackUrl.'),
+  slackUrl: z.string().min(1).max(2_048).optional()
+    .describe('A Slack message link, as Slack copies it: the run that posted that message, or that answered it. For a reply in a thread, the run that posted the reply.'),
 });
+
+/** The components a run can leave in Slack. The host chooses each one's widget; this names what the Agent asked for. */
+export const RUN_COMPONENT_KINDS = ['cards', 'question', 'next_steps', 'form', 'chart', 'details'] as const;
+export const RUN_COMPONENT_STATES = ['open', 'pressed', 'settled', 'expired', 'closed'] as const;
+
+const zWho = z.strictObject({
+  you: z.literal(true).optional().describe('You pressed it.'),
+  name: z.string().optional().describe('Who pressed it, named only in a Channel you are in, where the card already says so.'),
+}).describe('Who pressed it: you, a named member, or nobody named.');
+
+const zIsoTime = z.string().describe('ISO UTC.');
+
+export const zRunButton = z.strictObject({
+  label: z.string(),
+  opens: z.enum(['link', 'press']).describe('link: opens a URL. press: starts a run of the Agent.'),
+});
+
+export const zRunPress = z.strictObject({
+  button: z.string().optional().describe('The button or option pressed, by its label.'),
+  answer: z.string().optional()
+    .describe('A question\'s answer: the options chosen, a person, Channel or date, or that the person answered in their own words. A form reads submitted; its values are not shown.'),
+  by: zWho,
+  at: zIsoTime,
+  runId: z.string().optional().describe('The run the press started: get_agent_run reads it. Absent on a press from before Chickpea kept it.'),
+});
+
+export const zRunCardOutcome = z.strictObject({
+  tone: z.enum(CARD_OUTCOME_TONES),
+  text: z.string().describe('The Agent\'s words, quoted.'),
+  at: zIsoTime,
+  shown: z.boolean().optional().describe('Whether Slack showed it on the card. Absent when Chickpea did not record it.'),
+}).describe('What the Agent reported on the card with update_card.');
+
+export const zRunCard = z.strictObject({
+  title: z.string(),
+  text: z.string().optional().describe('Its subtitle, body and footnote, quoted.'),
+  buttons: z.array(zRunButton),
+  state: z.enum(RUN_COMPONENT_STATES)
+    .describe('open: its buttons still work. pressed: a button was pressed, no outcome yet. settled: the Agent reported an outcome. expired or closed: nothing was pressed, and the buttons no longer work.'),
+  press: zRunPress.optional(),
+  outcome: zRunCardOutcome.optional(),
+});
+
+/** One component a run left in Slack, as the same shape serves real, practice and preview runs. */
+export const zRunComponent = z.strictObject({
+  kind: z.enum(RUN_COMPONENT_KINDS).describe('cards: present_cards. question: ask_user. next_steps: offer_actions. form: request_form. chart and details: display only.'),
+  shows: z.enum(['post', 'thread']).describe('post: in the Agent\'s own message. thread: as a message under it.'),
+  title: z.string().optional().describe('The caption, question, form title, chart title or details title, quoted.'),
+  cards: z.array(zRunCard).optional(),
+  buttons: z.array(zRunButton).optional().describe('A question\'s options, the next steps offered, or a form\'s Submit.'),
+  state: z.enum(RUN_COMPONENT_STATES).optional().describe('For a question, next steps or form: open, pressed (answered), expired or closed.'),
+  press: zRunPress.optional().describe('The answer a question, next step or form got.'),
+});
+
+export const zRunComponents = z.union([
+  z.strictObject({
+    label: z.literal(SLACK_QUOTE_LABEL).describe('About every title, text and label below.'),
+    items: z.array(zRunComponent),
+    truncated: z.literal(true).optional()
+      .describe('Shortened to fit this result: card text was cut or left out, or later components were left out. Slack shows them in full.'),
+  }),
+  z.strictObject({ state: z.literal('not_kept') }),
+]).describe('What the run showed in Slack besides its words: cards and buttons, with each press and outcome. Kept about 37 days.');
+
+export const zStartedBy = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('message') }).describe('A person wrote to the Agent.'),
+  z.strictObject({ kind: z.literal('schedule') }).describe('A schedule ran.'),
+  z.strictObject({
+    kind: z.literal('press'),
+    label: z.literal(SLACK_QUOTE_LABEL),
+    component: z.enum(['cards', 'question', 'next_steps', 'form']),
+    title: z.string().optional().describe('The card\'s title, the question, or the form\'s title, quoted.'),
+    button: z.string().optional().describe('The button or option pressed, by its label, quoted.'),
+    answer: zRunPress.shape.answer,
+    by: zWho,
+    fromRunId: z.string().optional().describe('The run that posted the component; get_agent_run reads it and lists the component.'),
+  }).describe('Someone pressed a button, chose an option or submitted a form on a component an earlier run posted. ask quotes what the press told the Agent.'),
+]);
 
 const zOutcome = z.enum(['answered', 'failed', 'stopped', 'running', 'unknown']);
 
@@ -97,8 +178,10 @@ export const getAgentRunOutput = z.strictObject({
   seconds: z.number().int().nonnegative().optional(),
   charged: zCharged.optional(),
   model: z.string().optional(),
-  ask: zQuoted.optional().describe('What the person asked, quoted. A schedule run has none; list_schedules has its task.'),
+  startedBy: zStartedBy.optional().describe('How the run started: a message, a schedule, or a press on a component.'),
+  ask: zQuoted.optional().describe('What the person asked, quoted. For a press, what the press told the Agent. A schedule run has none; list_schedules has its task.'),
   reply: zQuoted.describe('The Agent\'s reply, quoted.'),
+  components: zRunComponents.optional(),
   slackUrl: z.string().optional(),
   nextStep: z.string(),
   note: z.string(),

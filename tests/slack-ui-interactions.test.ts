@@ -434,7 +434,9 @@ test('an ask_user button answer becomes a typed turn from the clicker and redraw
   const update = f.updates().at(-1)!;
   assert.match(JSON.stringify(update.blocks), /:white_check_mark: \*Staging\*, answered by <@U1>/);
   assert.ok(!hasActions(update));
-  assert.deepEqual((await f.read(surface.id))?.resolution?.values, ['0']);
+  const stored = await f.read(surface.id);
+  assert.deepEqual(stored?.resolution?.values, ['0']);
+  assert.equal(stored?.resolution?.turnJobId, f.jobs[1]!.id, 'the answer names the run it started');
 }));
 
 test('an option labelled Approve answers the question and never stamps an approval', async () => withFixture(async (f) => {
@@ -714,6 +716,8 @@ test('each card in a set claims on its own and redraws in the answer with who pi
   assert.equal(f.jobs.length, 2);
   assert.equal(f.jobs.at(-1)!.turn.text, `Pressed "Approve" on the card "Campaign A" (cards ${ref}, card 1).`);
   assert.equal(f.jobs.at(-1)!.turn.userId, 'U2');
+  assert.equal((await f.read(surface.id))?.cardSettlements?.[0]?.pick?.turnJobId, f.jobs.at(-1)!.id,
+    'the pick names the run the press started, written with the claim');
   const first = f.updates().at(-1)!;
   assert.equal(first.channel, 'C1');
   assert.equal(first.ts, CARD_TS);

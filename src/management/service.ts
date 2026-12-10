@@ -464,6 +464,7 @@ export interface WorkspaceManagementServiceInput {
     | 'listExternalIdentities'
     | 'getUser'
     | 'getOrganization'
+    | 'resolveSlackIdentity'
   >;
   config: Pick<
     ConfigStore,
@@ -4671,6 +4672,8 @@ export class WorkspaceManagementService {
     sources: RunHistorySources;
     slackUserId?: string;
     slackChannel(channelId: string): Promise<SlackChannel | undefined>;
+    /** A workspace member's display name by Slack user id; undefined for anyone not a member here. */
+    memberName(slackUserId: string): Promise<string | undefined>;
   } | undefined> {
     await this.requireLiveActor(context);
     const sources = await this.stores.runHistory?.();
@@ -4680,6 +4683,11 @@ export class WorkspaceManagementService {
       sources,
       ...(user?.slackUserId ? { slackUserId: user.slackUserId } : {}),
       slackChannel: this.channelReader(user?.slackTeamId),
+      memberName: async (slackUserId) => {
+        if (!user?.slackTeamId) return undefined;
+        const found = await this.stores.identity.resolveSlackIdentity(user.slackTeamId, slackUserId).catch(() => undefined);
+        return found?.user.displayName?.trim() || undefined;
+      },
     };
   }
 

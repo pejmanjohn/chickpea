@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { openStateDb } from '../src/state/node-state-db.ts';
+import { cardButtonIndex } from '../src/slack/ui/card-set.ts';
 import { parseGatewayFrameText } from '../src/slack/gateway/protocol.ts';
 import { checkSlackBlocks } from '../src/slack/ui/block-kit-limits.ts';
 import {
@@ -112,6 +113,30 @@ test('the surface store is write-once, first-wins, namespace-bound, and supersed
   now += 1;
   assert.equal(store.get('invalid'), undefined);
   assert.throws(() => store.put(record({ id: 'short' })), /id is invalid/);
+});
+
+test('a thread\'s surfaces are listed newest first, and by the TurnJob id a press was written with however old the surface', () => {
+  const store = new UiSurfaceStoreLogic(openStateDb(':memory:'), () => NOW);
+  const scope = { workspaceId: 'T1', channelId: 'C1', threadTs: '1.000001', agentId: 'agent_a' };
+  const cards = (id: string, turnJobId: string, createdAt: number) => store.put(record({
+    id, namespace: 'ui', turnJobId, createdAt, updatedAt: createdAt, expiresAt: NOW + 60_000,
+    spec: { kind: 'cards', cards: { cards: [{ title: 'A', actions: [{ label: 'Go' }] }, { title: 'B', actions: [{ label: 'Go' }] }] } },
+  }));
+  const oldest = cards('a'.repeat(32), 'msg:C1:1.000001', NOW - 50);
+  const decoy = cards('b'.repeat(32), 'msg:C1:1.000002', NOW - 40);
+  for (let index = 0; index < 25; index += 1) {
+    store.put(record({ id: `${index.toString(16).padStart(2, '0')}${'c'.repeat(30)}`, namespace: 'ui', turnJobId: `msg:C1:2.${String(index).padStart(6, '0')}`, createdAt: NOW - index, updatedAt: NOW - index, expiresAt: NOW + 60_000, spec: { kind: 'details', details: { title: 'D', markdown: 'm' } } }));
+  }
+  // The press's run id differs from the decoy's by one character where LIKE's wildcard would stand.
+  assert.equal(store.claim({ surfaceId: oldest.id, resolution: { byUserId: 'U1', at: NOW, choice: cardButtonIndex(0, 1), turnJobId: 'occurrence:run_1' } }, 'ui').claimed, true);
+  assert.equal(store.claim({ surfaceId: decoy.id, resolution: { byUserId: 'U1', at: NOW, choice: cardButtonIndex(0, 1), turnJobId: 'occurrence:runX1' } }, 'ui').claimed, true);
+  const newest = store.listForThread(scope);
+  assert.equal(newest.length, 20);
+  assert.ok(!newest.some((surface) => surface.id === oldest.id), 'the pressed set is past the twenty newest');
+  assert.deepEqual(store.listForThread(scope, 20, 'occurrence:run_1').map(({ id }) => id), [oldest.id]);
+  assert.deepEqual(store.listForThread(scope, 20, 'occurrence:runX1').map(({ id }) => id), [decoy.id]);
+  assert.deepEqual(store.listForThread(scope, 20, 'occurrence:run%'), []);
+  assert.deepEqual(store.listForThread(scope, 20, 'run_1'), [], 'the whole id, not a part of one');
 });
 
 // ── rendering and the limits checker ──────────────────────────────────────

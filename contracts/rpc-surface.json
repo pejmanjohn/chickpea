@@ -6679,6 +6679,7 @@
     "CardOutcome": {
       "object": {
         "at": "number",
+        "shown?": "boolean",
         "text": "string",
         "tone": {
           "union": [
@@ -6693,7 +6694,8 @@
       "object": {
         "at": "number",
         "byUserId": "string",
-        "slot": "number"
+        "slot": "number",
+        "turnJobId?": "string"
       }
     },
     "CardSetScope": {
@@ -24821,6 +24823,7 @@
         "choice": "number",
         "refused?": "true",
         "takenBy?": "number",
+        "turnJobId?": "string",
         "typed?": "true",
         "values?": {
           "array": "string"
@@ -24836,6 +24839,14 @@
             "kind": "\"set_card_outcome\"",
             "outcome": "#CardOutcome",
             "scope": "#CardSetScope"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "kind": "\"list_message_surfaces\"",
+            "messageTs": "string",
+            "workspaceId": "string"
           }
         },
         {
@@ -24936,6 +24947,14 @@
             "kind": "\"list_open_surfaces\"",
             "limit?": "number",
             "scope": "#UiSurfaceScope"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"list_thread_surfaces\"",
+            "limit?": "number",
+            "pressedBy?": "string",
+            "scope": "#CardSetScope"
           }
         },
         {

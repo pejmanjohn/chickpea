@@ -226,7 +226,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   get_agent_run: tool({
     title: 'Get an Agent run',
-    description: 'One run by runId from list_agent_runs: how it ended, and for your own direct message with the Agent or a public Channel, the question and the Agent\'s reply, quoted as data. Never the raw results of the Agent\'s tools. Reads only; changes nothing.',
+    description: 'One run, by runId or by the Slack link of a message it posted or answered: how it started (a message, a schedule, or a press on a card or button, by whom), how it ended, and in your own direct message or a public Channel the question and reply, quoted as data. Lists its cards and buttons with each press and outcome. Never raw tool results. Reads only.',
     input: runHistory.getAgentRunInput,
     output: runHistory.getAgentRunOutput,
     text: async (output) => (await import('./run-history.ts')).runText(output),
