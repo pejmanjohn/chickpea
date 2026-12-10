@@ -250,6 +250,7 @@ test('the Slack page classifier reads only the address, the visible text and whi
   assert.equal(slackSession({ url: 'https://slack.com/signin', text: 'Sign in to Slack' }, 'T0B123'), 'signed_out');
   assert.equal(slackSession({ url: 'https://app.slack.com/workspace-signin', text: 'Sign in to your workspace' }, 'T0B123'), 'signed_out');
   assert.equal(slackSession({ url: 'https://app.slack.com/', text: '' }, 'T0B123'), 'unknown');
+  assert.equal(slackSession({ url: 'https://app.slack.com/client/T0B123/C01', text: 'sign in to', extra: [] }, 'T0B123'), 'unknown', 'on the client the phrase can be a message; only the token speaks there');
 });
 
 test('a revoked Slack session that still shows the client address is not signed in', () => {

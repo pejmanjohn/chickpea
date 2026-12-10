@@ -89,7 +89,8 @@ export function slackSession(page, workspaceId) {
   const client = page.url.match(/^https:\/\/app\.slack\.com\/client\/([A-Z0-9]+)/u);
   if (client && client[1] !== workspaceId) return 'other_workspace';
   if (client && Array.isArray(page.extra) && page.extra.includes(workspaceId)) return 'signed_in';
-  if (/signin|sign_in|get-started/iu.test(page.url) || /sign in to/iu.test(page.text)) return 'signed_out';
+  // On the client's own address the phrase can be a message, so only the token speaks there.
+  if (/signin|sign_in|get-started/iu.test(page.url) || (!client && /sign in to/iu.test(page.text))) return 'signed_out';
   return 'unknown';
 }
 
@@ -175,8 +176,9 @@ export async function slackAuthTest({
       await sleep(1_000);
     }
     // A profile seeded from cookies gets its token only once the client has
-    // booted, so a client page counts as token-less only after the full wait.
-    return page.url.startsWith(`https://app.slack.com/client/${teamId}`) && !page.extra?.includes(teamId)
+    // booted, so a client page counts as token-less only when it has loaded
+    // and the full wait has passed.
+    return page.state === 'complete' && page.url.startsWith(`https://app.slack.com/client/${teamId}`) && !page.extra?.includes(teamId)
       ? { state: 'signed_out', detail: 'no_client_token' }
       : { state: 'unknown', detail: 'timeout' };
   } finally {

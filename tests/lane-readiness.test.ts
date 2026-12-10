@@ -107,13 +107,13 @@ test('a session that cannot reach the keychain is limited only in what needs it'
  * serialised, in a world that holds only the page's own globals. `crossed` is
  * every value that came back over the DevTools socket.
  */
-function tabOn(page: { url: string, text?: string, teams?: object | null, fetch: (target: string, init: any) => Promise<any> }) {
+function tabOn(page: { url: string, text?: string, teams?: object | null, readyState?: string, fetch: (target: string, init: any) => Promise<any> }) {
   const crossed: string[] = [];
   let closed = 0;
   const world = {
     localStorage: { getItem: (key: string) => (key === 'localConfig_v2' && page.teams ? JSON.stringify({ teams: page.teams }) : null) },
     location: { href: page.url, origin: new URL(page.url).origin },
-    document: { readyState: 'complete', body: { innerText: page.text ?? '' } },
+    document: { get readyState() { return page.readyState ?? 'complete'; }, body: { innerText: page.text ?? '' } },
     FormData: class { fields: Record<string, string> = {}; append(name: string, value: string) { this.fields[name] = value; } },
     fetch: page.fetch,
   };
@@ -127,14 +127,14 @@ function tabOn(page: { url: string, text?: string, teams?: object | null, fetch:
 
 function slackTab({ url = `https://app.slack.com/client/${TEAM}`, text = '', teams = { [TEAM]: { token: CLIENT_TOKEN } } as object | null, answer = { ok: true, team_id: TEAM } as unknown } = {}) {
   const requests: Array<{ target: string, token: string, credentials: string }> = [];
-  const page = { url, text, teams, fetch: async (target: string, init: any) => {
+  const page: { url: string, text: string, teams: object | null, readyState?: string, fetch: (target: string, init: any) => Promise<any> } = { url, text, teams, fetch: async (target: string, init: any) => {
     requests.push({ target, token: init.body.fields.token, credentials: init.credentials });
     if (answer instanceof Error) throw answer;
     return { json: async () => answer };
   } };
   const tab = tabOn(page);
   // A page that never settles is read until the probe's own deadline, kept short here.
-  const probe = (sleep: () => Promise<void> = async () => {}) => slackAuthTest({ port: 9331, teamId: TEAM, open: tab.open, sleep, timeoutMs: 60 });
+  const probe = (sleep: () => Promise<void> = async () => {}, timeoutMs = 60) => slackAuthTest({ port: 9331, teamId: TEAM, open: tab.open, sleep, timeoutMs });
   return { ...tab, page, requests, probe };
 }
 
@@ -174,7 +174,11 @@ test('a page without the workspace\'s client token is signed out, and Slack is n
   // A profile seeded from cookies holds no token until the client has booted: that is not signed out.
   const booting = slackTab({ teams: {} });
   let reads = 0;
-  assert.deepEqual(await booting.probe(async () => { reads += 1; if (reads === 5) booting.page.teams = { [TEAM]: { token: CLIENT_TOKEN } }; }), { state: 'signed_in' });
+  assert.deepEqual(await booting.probe(async () => { reads += 1; if (reads === 5) booting.page.teams = { [TEAM]: { token: CLIENT_TOKEN } }; }, 30_000), { state: 'signed_in' });
+  const loading = slackTab({ teams: {} });
+  loading.page.readyState = 'loading';
+  assert.deepEqual(await loading.probe(), { state: 'unknown', detail: 'timeout' }, 'a client still loading at the deadline is not yet token-less');
+  assert.deepEqual(await slackTab({ teams: {}, text: 'Ada: sign in to the staging console first' }).probe(), { state: 'signed_out', detail: 'no_client_token' }, 'a message with the sign-in phrase is not the sign-in page');
   assert.deepEqual(await slackTab({ url: 'https://example.test/offline', teams: null }).probe(), { state: 'unknown', detail: 'timeout' }, 'a tab that never reached Slack proves nothing');
   const redirected = slackTab({ url: 'https://slack.com/signin', text: 'Sign in to Slack', teams: null });
   assert.deepEqual(await redirected.probe(), { state: 'signed_out', detail: 'signin_page' });
@@ -348,11 +352,13 @@ test('the fast checks only look: a stopped lane browser is reported, never start
   };
   const pages = { adminAccount: async () => ({ state: 'signed_in' }), slackAuthTest: async () => ({ state: 'signed_in' }) };
   const registration = { workspaceId: TEAM };
-  assert.deepEqual(await probeLaneBrowser({ lane: 'amber', registration, env: {}, browserApi, pages }), { checks: { daemon: { state: 'stopped' } }, started: false });
+  // A directory that does not exist keeps the test off this machine's own lane credentials.
+  const env = { CHICKPEA_LANE_CREDENTIALS_DIR: '/nonexistent/lane-credentials' };
+  assert.deepEqual(await probeLaneBrowser({ lane: 'amber', registration, env, browserApi, pages }), { checks: { daemon: { state: 'stopped' } }, started: false });
   assert.deepEqual(calls, ['status'], 'looking is the default');
-  const started = await probeLaneBrowser({ lane: 'amber', registration, env: {}, start: true, browserApi, pages });
+  const started = await probeLaneBrowser({ lane: 'amber', registration, env, start: true, browserApi, pages });
   assert.equal(started.started, true, 'only a caller that asks, the kickoff doctor, starts one');
-  assert.deepEqual(started.checks.slack, { state: 'signed_in' });
+  assert.deepEqual(started.checks, { daemon: { state: 'running' }, admin: { state: 'not_probed' }, slack: { state: 'signed_in' } }, 'without the lane origin Admin is not probed');
 
   const asked: boolean[] = [];
   const fast = await probeLaneFast({

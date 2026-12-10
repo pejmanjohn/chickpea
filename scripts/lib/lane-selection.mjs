@@ -45,7 +45,7 @@ export function laneChooser({ selector, verifyOnly = false, readSession, readCac
       let entry = trusted(lane);
       if (!entry || accepts(entry.verdict)) {
         entry = await grade(lane.target, entry, session);
-        try { record({ [lane.target]: entry }, session); } catch (error) { say(`wait-claim: could not write the readiness cache: ${error.message}\n`); }
+        try { record({ [lane.target]: entry }, session, now()); } catch (error) { say(`wait-claim: could not write the readiness cache: ${error.message}\n`); }
       }
       if (accepts(entry.verdict)) return lane;
       declined.push({ target: lane.target, ...entry });
@@ -55,7 +55,7 @@ export function laneChooser({ selector, verifyOnly = false, readSession, readCac
   };
 }
 
-/** The chooser `wait-claim` uses on this machine. Tests replace any part through `overrides`. */
+/** The chooser the `env` executable injects: this machine's cache and probes. `overrides` replace any of them. */
 export function readinessChooser({ selector, verifyOnly, registryOptions = {}, env = process.env, warn, ...overrides }) {
   const file = readinessFile(registryOptions.root ?? defaultEnvironmentRoot(env));
   const probes = () => import('./lane-readiness-probe.mjs');
@@ -63,7 +63,7 @@ export function readinessChooser({ selector, verifyOnly, registryOptions = {}, e
     selector, verifyOnly, warn,
     readSession: async () => (await probes()).sessionCapability({ env }),
     readCache: () => readReadiness({ file }),
-    record: (lanes, session) => recordReadiness(lanes, { file, session }),
+    record: (lanes, session, at) => recordReadiness(lanes, { file, session, now: at }),
     grade: async (lane, cached, session) => (await probes()).gradeLane({ lane, cached, session, env, registryOptions }),
     ...overrides,
   });

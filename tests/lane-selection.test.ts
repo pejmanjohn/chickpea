@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
-import { laneChooser } from '../scripts/lib/lane-selection.mjs';
+import { laneChooser, readinessChooser } from '../scripts/lib/lane-selection.mjs';
 
 const NOW = Date.parse('2026-12-10T10:00:00.000Z');
 const SESSION = { keychain: 'unlocked', ssh: false };
@@ -109,4 +112,28 @@ test('a readiness cache that cannot be written is said once and never stops a cl
   });
   assert.deepEqual(await chooseLane(FREE.slice(0, 1)), { target: 'amber' });
   assert.match(warnings.join(''), /could not write the readiness cache: EACCES/);
+});
+
+test('the executable\'s chooser keeps its verdicts beside the registry and never extends a reused hour', async (context) => {
+  const home = mkdtempSync(join(tmpdir(), 'lane-selection-cache-'));
+  context.after(() => rmSync(home, { recursive: true, force: true }));
+  const file = join(home, 'lane-readiness.json');
+  const read = () => JSON.parse(readFileSync(file, 'utf8')).lanes.amber;
+  const seen: Array<object | null> = [];
+  const chooser = (now: number) => readinessChooser({
+    selector: 'any', registryOptions: { root: join(home, 'environments') }, warn: () => {}, now: () => now,
+    readSession: async () => SESSION,
+    // Only the probes are replaced: the cache is read and written as the executable does it.
+    grade: async (_lane: string, entry: { expiresAt: string } | null) => {
+      seen.push(entry);
+      return { ...READY, profile: 'core', checks: { daemon: { state: 'running' } }, ...(entry ? { notAfter: entry.expiresAt } : {}) };
+    },
+  });
+  assert.deepEqual(await chooser(NOW)([{ target: 'amber' }]), { target: 'amber' });
+  assert.equal(seen[0], null, 'no cache yet, so the lane is graded in full');
+  const first = read();
+  assert.equal(first.keychain, 'unlocked');
+  assert.deepEqual(await chooser(NOW + 50 * 60_000)([{ target: 'amber' }]), { target: 'amber' });
+  assert.equal((seen[1] as { expiresAt: string }).expiresAt, first.expiresAt, 'the second claim reads the first one\'s entry');
+  assert.equal(read().expiresAt, first.expiresAt, 'and its re-probe leaves the hour where the slow checks put it');
 });

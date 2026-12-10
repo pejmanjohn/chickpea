@@ -19,9 +19,9 @@ import * as environmentRegistryModule from '../scripts/lib/environment-registry.
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
 import { EnvironmentWaitError, waitForEnvironmentClaim } from '../scripts/lib/environment-wait.mjs';
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
-import { laneChooser } from '../scripts/lib/lane-selection.mjs';
+import { readinessChooser } from '../scripts/lib/lane-selection.mjs';
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
-import { runEnvironmentCli } from '../scripts/chickpea-environment.mjs';
+import { EXECUTABLE_IO, runEnvironmentCli } from '../scripts/chickpea-environment.mjs';
 
 const {
   createEnvironmentRegistry,
@@ -134,13 +134,13 @@ test('wait-claim acquires a healthy free lane and reuses only its exact matching
   }), rejectsWaitCode('WAIT_WORKTREE_ALREADY_CLAIMED'));
 });
 
-/** A lane chooser for `runEnvironmentCli` with no cache and no probe: a verdict per lane. */
+/** The executable's own lane chooser with its machine reads replaced: no cache, no probe, a verdict per lane. */
 function readiness(verdicts: Record<string, string>) {
   const graded: string[] = [];
   const reason = (verdict: string) => ({ check: 'slack', code: 'slack_signed_out', effect: verdict, text: 'Slack is signed out', fix: 'Sign in to Slack.' });
   return {
     graded,
-    laneChooser: (choice: object) => laneChooser({
+    laneChooser: (choice: object) => readinessChooser({
       ...choice,
       readSession: async () => ({ keychain: 'unlocked', ssh: false }),
       readCache: () => ({}),
@@ -215,6 +215,7 @@ test('a caller of the CLI that injects no chooser probes nothing and takes the f
   assert.equal(code, 0, 'only the executable reads this machine: a fixture lane is never graded against real browsers and credentials');
   assert.equal(JSON.parse(stdout).target, 'amber');
   assert.doesNotMatch(stderr, /on this machine/);
+  assert.equal(EXECUTABLE_IO.laneChooser, readinessChooser, 'and the executable does: npm run env -- wait-claim chooses by readiness');
 });
 
 test('the claim is guarded again after the chooser: a moved HEAD or a cancel during its probes claims nothing', async (t) => {
@@ -223,12 +224,13 @@ test('the claim is guarded again after the chooser: a moved HEAD or a cancel dur
   const options = { root: f.root, hostFingerprint: 'wait-test-host', worktreePath: f.first, timeoutMs: 0, pollMs: 250 };
   const unclaimed = () => readEnvironmentRegistry({ root: f.root, hostFingerprint: 'wait-test-host' }).targets.amber.claim === null;
 
+  const before = readFileSync(join(f.root, 'registry.json'), 'utf8');
   const controller = new AbortController();
   await assert.rejects(waitForEnvironmentClaim('any', {
     ...options, signal: controller.signal,
     chooseLane: async (free: Array<{ target: string }>) => { controller.abort(); return free[0]; },
   }), rejectsWaitCode('WAIT_CANCELLED'));
-  assert.ok(unclaimed());
+  assert.equal(readFileSync(join(f.root, 'registry.json'), 'utf8'), before, 'the lane was never claimed, not claimed and released');
 
   await assert.rejects(waitForEnvironmentClaim('any', {
     ...options,

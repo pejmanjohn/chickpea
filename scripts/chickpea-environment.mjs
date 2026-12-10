@@ -400,8 +400,12 @@ function numberFlag(input) {
   return value;
 }
 
+/**
+ * What only the executable injects: the chooser that probes this machine. A
+ * caller of runEnvironmentCli gets the first-free choice unless it passes one.
+ */
+export const EXECUTABLE_IO = Object.freeze({ laneChooser: readinessChooser });
+
 if (import.meta.url === `file://${process.argv[1]}`) {
-  // Only the executable probes this machine to choose a lane. A caller of
-  // runEnvironmentCli gets today's first-free choice unless it injects a chooser.
-  process.exitCode = await runEnvironmentCli(process.argv.slice(2), { laneChooser: readinessChooser });
+  process.exitCode = await runEnvironmentCli(process.argv.slice(2), EXECUTABLE_IO);
 }
