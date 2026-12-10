@@ -23,16 +23,19 @@ stays the readable receipt; a step says what Chickpea saw the tool do.
 | Practice run instance | one practice turn's transcript, read once at settlement into steps (`src/state/test-run-instance.ts:130`, `:180`) then erased (`:156`) | steps for one hour (`TEST_RUN_VISIBLE_MS`, `src/management/test-runs.ts:39`) | one hour |
 | Routine settlement | `toolCallCount` and `side_effects_json` counts and categories (`src/routines/side-effects.ts:113`) | counts only, no tool names | with the routine run |
 | Help-improve copies | scrubbed steps with inputs and outputs (`src/review/record.ts:33`) | never: a team read path, off by default | the host's |
-| Logs | `chickpea.mcp.http` with connection id and tool name, no run id (`src/config/mcp-telemetry.ts:6`); `chickpea.meta_ads.budget_edit` with phase and outcome (`src/config/meta-ads-budget-drafts.ts:121`) | no | the operator's log retention |
+| Logs | `chickpea.mcp.http` with connection id and tool name, no run id (`src/config/mcp-telemetry.ts:55`); `chickpea.meta_ads.budget_edit` with phase and outcome (`src/config/meta-ads-budget-drafts.ts:121`) | no | the operator's log retention |
 | `work.action_*` receipts | defined (`src/work/executor.ts:43`, `src/audit/store.ts:236`), read by Admin (`src/admin/work-api.ts:449`) | nothing to read: `recordStart` and `recordOutcome` have no caller outside the executor | n/a |
 
 So nothing answers "what did this run write" after the run, from the
-management service, by run id. The run's own code already reads the settled
-history once at the end: the review session falls back to it when no stream
-was observed (`src/review/capture.ts:184`, `src/slack/run-turn.ts:3109`),
-practice settlement always does (`test-run-instance.ts:130`), and a scheduled
-run watches the stream in `RoutineSideEffectTracker`
-(`src/routines/execution.ts:376`). The step summary is written there.
+management service, by run id. Two run kinds already watch their own tool
+calls. A scheduled run's `RoutineSideEffectTracker` watches each attempt's
+stream (`src/routines/execution.ts:376`), and practice settlement reads its
+settled history (`test-run-instance.ts:130`). An interactive turn does
+neither by default. Its review session exists only when Help-improve capture
+is on and the Channel is not shared (`src/review/capture.ts:83-88`). The
+turn's stream hook runs only for that session or for the answer-release
+shadow when turn latency is measured (`src/slack/run-turn.ts:2413`, `:590`),
+and the shadow keeps no tool calls.
 
 ## Proposal
 
@@ -46,19 +49,33 @@ run watches the stream in `RoutineSideEffectTracker`
 | `kind` | `tool` | `tool` or `skill` | call name |
 | `service` | yes | yes | the connection's `displayName`, the connector's catalog `label`, `Slack`, or `the web` (`src/agents/practice-steps.ts:210`, `:228`) |
 | `tool` | yes | yes | the tool's own name, by the Admin's `allowedTools` entry for MCP (`practice-steps.ts:216`) |
-| `outcome` | `ok`, `refused`, `failed`, `unknown` | same; `unknown` is new, for a call that started and never answered | Flue part state (`test-run-instance.ts:183`) |
-| `reason` | an enum, below | same | Chickpea's classification of the error or the tool's own answer |
-| `effect` | optional | optional | the connector capability's `effect` class (`src/connections/catalog/types.ts:7`); absent for MCP and API connections |
+| `outcome` | `ok`, `refused`, `failed`, `unknown` | `ok`, `refused`, `failed`: practice reads only settled calls (`test-run-instance.ts:185-186`), so its published enum keeps three values | Flue part state |
+| `reason` | when not `ok`, an enum, below | same | the call's state and Chickpea's own structured answers, never error text |
+| `wrote` | `yes`, `no`, `unknown` | never: these runs only read (`src/agents/slack-thread.ts:2408`) | the tracker's verdict, below |
 | `input` | never | yes, cut at 200 | |
 | `result` | never | yes, cut | |
 | `why` | never stored; the client sentence comes from `reason` | yes | |
 
-`reason` values: `not_allowed` (the connection or Agent does not allow the
-tool, argument, host or method), `needs_approval` (the tool proposed and did
-not act; the `NOT_EXECUTED` answers, `src/routines/side-effects.ts:42`),
-`declined`, `service_error` (the service answered an error), `unavailable`
-(network or timeout), `read_only_run`, `other`. A reason is an enum in storage
-and a fixed Chickpea sentence in output, never the tool's text.
+`reason` has four values:
+
+- `not_allowed`: Chickpea refused before the call. Read only from a
+  structured refusal in the output: a connection request's `sent: false`
+  with any reason but `failed` (`src/connections/response.ts:76`).
+- `not_executed`: the tool answered that it proposed the change or declined,
+  and did not act (`NOT_EXECUTED`, `src/routines/side-effects.ts:42`).
+- `failed`: the call answered an error, or a connection request answered
+  `ok: false` or `sent: false` with `failed`.
+- `unknown`: the call started and Chickpea never saw its answer.
+
+A `refused` step is `not_allowed` or `not_executed`; `failed` and `unknown`
+carry their own name. A failed call reaches the stream only as `errorText`
+(`src/review/collector.ts:80`), which can be the service's own words. The
+reason never reads it: an error is `failed` whatever it says, Chickpea's own
+MCP refusals included (`src/config/profile-mcp.ts:449`). There is no
+`read_only_run`: only practice runs and schedule previews read only
+(`surface === 'test'`, `slack-thread.ts:2408`), and they keep their own
+`why`. A reason is an enum in storage and a fixed Chickpea sentence in
+output.
 
 `get_agent_run` gains `steps: zRunStep[] | { state: 'not_kept' }`,
 `moreSteps`, and `read: string[]` (the services read, by name, as practice
@@ -69,16 +86,96 @@ output, so old clients read on; while the management surface freeze stands
 
 ### Which steps
 
-Write steps. A step is a write when the run's own side-effect rule says so
-(`readOnlyToolNames`, `src/routines/side-effects.ts:168`): not one of
-Chickpea's read-only tools (`:26`), not an MCP tool the Admin marked
-`readOnlyTools`, not a connector capability with `effect: 'read'`, not a
-connection request with `GET` or `HEAD` (`src/connections/request-tool.ts:30`).
-A ledgered Slack write (`src/routines/side-effect-ledgers.ts:52`) is a write.
-An MCP tool nobody marked is a write: the same conservative reading the
-tracker takes. The steps shown then count exactly what a schedule's
-settlement counts as `confirmedWrites + uncertainWrites`, so the two never
-disagree. Reads appear only as the `read` service list.
+Write steps: every call the side-effect tracker does not skip as a read
+(`side-effects.ts:133`). A call is a read when it is one of Chickpea's
+read-only tools (`:26`); an MCP tool in the plan's `readOnlyTools`, which a
+person marked as a read or, where no one marked it, whose server says it
+only reads (`src/agents/runtime-plan.ts:1447`,
+`src/config/mcp-tool-policy.ts:33`); a connector capability with
+`effect: 'read'` (`side-effects.ts:181`); or, after the fix below, a
+connection request with `GET` or `HEAD`. Reads appear only as the `read`
+service list. `update_card` is a write step, as the tracker counts it.
+
+**Connection requests.** The tracker has no `connection_request` handling
+today. It classes a call by tool name alone (`side-effects.ts:89`), so
+every request, `GET` included, counts as a write, and a refusal that sent
+nothing counts as confirmed. The implementation PR fixes the tracker in the
+same change, from the call's own input and output:
+
+- `GET` or `HEAD` is a read. The method comes from the input on
+  `tool-input`, as the review collector reads it
+  (`src/review/collector.ts:71`); none means `GET`, as the tool defaults
+  (`src/connections/request-tool.ts:158`). The tool refuses a `GET` or
+  `HEAD` that carries a method override (`:195`), so one that ran only read.
+- `sent: false` with any reason but `failed` is not executed: nothing left
+  Chickpea.
+- `sent: false` with `failed` is uncertain: the tool itself says nothing is
+  known about whether a write took effect (`:290`). So is `ok: false` with
+  an HTTP status.
+- Anything else that returned is a confirmed write.
+
+This changes a schedule's counts for API connections only. A failed schedule
+whose write got an HTTP error now reads as an unconfirmed change
+(`src/routines/execution.ts:502`).
+
+**`wrote`.** Each step carries the tracker's verdict on its call
+(`side-effects.ts:134-135`):
+
+- `yes`: it returned and did not say it held back. The tracker counts a
+  confirmed write.
+- `no`: it answered `not_executed`, or Chickpea refused it (`not_allowed`).
+  The tracker counts nothing.
+- `unknown`: it answered an error, or never answered. The tracker counts an
+  uncertain write.
+
+One refinement. An MCP tool in neither `readOnlyTools` nor `writeTools` has
+no person's mark and no server hint (`runtime-plan.ts:1447-1448`). The
+tracker counts its returned call as a confirmed write, the conservative
+reading for a schedule. Its step reads `wrote: 'unknown'`, "may have
+written", since nobody knows whether the tool writes. The tracker keeps its
+count: a schedule's failure class turns on uncertain writes
+(`execution.ts:502`), and this note does not change schedule outcomes for
+MCP tools.
+
+So the steps with `wrote: 'yes'` or `'unknown'` are exactly the calls the
+tracker counts in `confirmedWrites + uncertainWrites`, and those with
+`wrote: 'no'` are the calls it reads as not written. One exception: a
+schedule counts the ledgered Slack tools
+(`src/routines/side-effect-ledgers.ts:52`) from its run ledgers, not from
+their calls (`side-effects.ts:131-133`). Their steps keep the call's own
+state.
+
+### Recording
+
+- Interactive turns. v1 adds an unconditional stream observer to the
+  interactive turn, independent of Help-improve: the tracker itself, keyed
+  by the dispatched submission. The turn's stream hook
+  (`run-turn.ts:2413`) then always passes chunks. The module loads at the
+  turn's first use, as the routine path loads it (`execution.ts:376`), so
+  Worker startup does not. A live turn mounts Chickpea tools a schedule does
+  not, such as the management tools
+  (`src/agents/slack-run-capabilities.ts:214`). The implementation PR
+  classes each one, and a test fails on a mounted Chickpea tool that is
+  neither in `READ_ONLY_TOOLS` nor in the test's list of writes.
+- Schedules. The tracker already watches the stream. The row is written
+  after it summarizes.
+- Replayed settlements. A settlement saved by an earlier attempt is replayed
+  without its stream (`run-turn.ts:3105`). Only there does the row come from
+  the settled history, read as the review session reads it
+  (`readAgentHistoryBounded`, `run-turn.ts:3111`) and fed to the tracker
+  through its snapshot path (`side-effects.ts:101`). The replay is known
+  when the turn starts (`run-turn.ts:1589`), so the read starts then. It
+  sits outside the usage write budget, and the terminal does not wait for
+  it: a read that fails or is not back when the terminal is recorded is
+  dropped, and the run reads `not_kept`. No retry.
+
+The row is written with the usage terminal, on every ending
+(`run-turn.ts:2457`, `:2504`, `:1788`; `execution.ts:1185`), in the same
+bounded persist, and shares its budget: `usageWriteBudgetMs`, 100 ms by
+default and at most 250 (`src/usage/runtime-recorder.ts:23`, `:842`).
+Delivery waits no longer than that. A write still running past it goes on
+and is lost only if it fails (`runtime-recorder.ts:900`). A missing row
+reads `steps: { state: 'not_kept' }`.
 
 ### Storage
 
@@ -86,24 +183,32 @@ One table in the usage store, beside `usage_operations`, one row per run:
 
 | Column | Meaning |
 | --- | --- |
-| `operation_id` (PK) | the usage operation `get_agent_run` already opens (`src/management/mcp-v5/run-history.ts:490`) |
-| `started_at` | copied from the operation, for the purge |
+| `operation_id` (PK) | the usage operation `get_agent_run` already opens (`src/management/mcp-v5/run-history.ts:495`) |
 | `steps_json` | at most 25 write steps as above, each field bounded: service 60, tool 128, enums; under 8 KB |
 | `more_steps` | write calls past the 25 |
 | `read_json` | service names read, at most 20 |
 | `source` | `stream` or `history`, as review records keep it |
 | `written_at` | |
 
-Written once, at settlement, in the path that records the usage terminal
-(`src/slack/run-turn.ts:2991`, `src/routines/execution.ts` after the tracker
-summarizes), from the observed stream or else the settled history. First
-write wins; a reattached observer never replaces it. Practice runs keep their
-own table and hour. A new table only, so the migration rules hold
-(`docs/runbooks/releasing.md:23`). Purged with `usage_operations` at the
-90-day raw cutoff (`USAGE_RAW_RETENTION_DAYS`, `src/usage/retention.ts:1`;
-`src/usage/store.ts:1096`), and erased with the installation's state store.
-On a rolling deploy a held old store answers the new method through
-`withStoreFallback`: the row is dropped and the run reads `not_kept`.
+Keyed by `operation_id` alone, like `usage_measurements`
+(`src/usage/store.ts:1384`), which has no `installation_id` column either.
+Installations never share a usage store. A standalone deployment serves one;
+with installation tenancy, each installation's state Durable Object, which
+holds the usage store, is named after it (`src/config/state-rpc.ts:916-920`).
+So `getOperation` reads by `operation_id` with no installation filter
+(`store.ts:1307`), and the step row follows it. `get_agent_run` reaches the
+row only through an operation it opened and judged.
+
+First write wins (insert or ignore); a reattached observer or a replayed
+settlement never replaces it. Practice runs keep their own table and hour. A
+new table only, so the migration rules hold
+(`docs/runbooks/releasing.md:23`). Purged in the retention pass as
+`usage_measurements` is, by its operation's start, at the 90-day raw cutoff
+(`USAGE_RAW_RETENTION_DAYS`, `src/usage/retention.ts:1`; `store.ts:1089`),
+and erased with the installation's state store. On a rolling deploy a held
+old store answers the new method through `withStoreFallback`
+(`src/config/store-fallback.ts:16`): the row is dropped and the run reads
+`not_kept`.
 
 ### Visibility
 
@@ -158,46 +263,52 @@ Agent did write to the service.
 A connector-specific structured result, such as Meta's before and after
 budget, is not justified now. It would make the management layer parse one
 provider's answer, couple the run model to a connector, and repeat what the
-card outcome says. The one structured field kept is `effect`, which is
-catalog metadata about the capability, not provider data. If a later
+card outcome says. A catalog `effect` field is deferred too: Meta Ads, the
+motivating case, is an MCP connection (`src/config/meta-ads-policy.ts:10`),
+so a connector capability's effect class never reaches it. If a later
 connector needs a typed receipt, it declares an allowlisted field per
 capability in the catalog, and the step carries only that.
 
 ## Threats and failure modes
 
-- Exposure: a step holds a service label, a tool name, two enums and an
+- Exposure: a step holds a service label, a tool name, three enums and an
   order. No account id, owner, credential, Slack id, input or result.
 - Tool names that reveal sensitive operations: a name such as
   `terminate_employee` says more than the reply chose to. The step is shown
   only where the reply was already public to the caller. Residual risk,
-  accepted; question 2 below.
+  accepted; decision 2 below.
 - Injection in names: an MCP server names its tools. A stored tool name must
-  match `^[A-Za-z0-9_.:/-]{1,128}$` (as `src/config/mcp-telemetry.ts:30`),
+  match `^[A-Za-z0-9_.:/-]{1,128}$` (as `src/config/mcp-telemetry.ts:31`),
   else it is stored as `an MCP tool`. Service labels are Admin-set and cut at
   60 (`PRACTICE_NAME_CHARS`). Reasons are enums. The output keeps the quote
   label and `nextStep` that treat every word as data. No tool error text is
-  stored.
+  stored or read.
 - Write amplification: one bounded row per run, in the settlement path, no
-  write per call. Reads: one row by primary key per `get_agent_run`.
+  write per call. Reads: one row by primary key per `get_agent_run`. The
+  interactive observer keeps one small entry per tool call in memory.
 - Recording fails: the run does not fail and the reply is not held. The
-  write shares the usage write budget (`usageWriteBudgetMs`,
-  `run-turn.ts:402`, `:1593`) and is best-effort; a missing row reads
-  `steps: { state: 'not_kept' }`. A call whose answer was never seen is
-  `unknown`, never `ok`.
+  write shares the terminal's budget, above, and is best-effort; a missing
+  row reads `steps: { state: 'not_kept' }`. A call whose answer was never
+  seen is `unknown`, never `ok`.
 - Meaning of `ok`: the tool returned without error. For Meta Ads a stage
-  that returned `ok` has not published; the publish is its own step. The
-  note text says so: a step is Chickpea's observation of the call, the card
-  outcome is the Agent's reading of the business result. When they
-  disagree, the step is the one to trust.
-- Repeats: a retried turn is a new usage operation; a reattached schedule
-  observer never replays tools (scheduler-recovery note) and never overwrites
-  the first row.
+  that returned `ok` has not published; the publish is its own step. `ok`
+  with `wrote: 'unknown'` means the tool ran and no mark says whether it
+  writes. The note text says so: a step is Chickpea's observation of the
+  call, the card outcome is the Agent's reading of the business result. When
+  they disagree, the step is the one to trust.
+- Repeats: a retried attempt of a turn keeps its usage operation
+  (`run-turn.ts:951`, `:1585`), and a reattached schedule observer never
+  replays tools (scheduler-recovery note). Either way the first row stands.
 
 ## Alternatives rejected
 
 - Read the thread's transcript at query time: thread-level, not run-level;
   re-reads raw results the surface promises never to; wakes a Durable Object
   per read; gone at 30 days; practice and routine instances are erased.
+- Ride the Help-improve review session: off by default and never in shared
+  Channels, so most runs would have no steps.
+- Read the settled history after every turn: a Durable Object read per turn
+  for calls the stream already showed.
 - Wire the `work.action_*` receipts: two audit writes per call at call time;
   keyed to the Work ledger run and an opaque `actionClass`, `targetKind`,
   `flueCorrelation`, with no service or tool name; a separate retention;
@@ -211,21 +322,59 @@ capability in the catalog, and the step carries only that.
 - Logs or Help-improve copies as the read path: operator and team evidence,
   not a product surface, and copies are off by default.
 
-## Open questions
+## Decisions
 
-1. Should `update_card` appear as a write step, as the tracker counts it, or
-   be dropped because the card's own outcome shows it?
-2. Is tool-name exposure in public Channels acceptable at run visibility, or
-   should steps need the caller to be able to change the Agent, with the
-   card-press case served by `startedBy` alone?
-3. Per-step time: the settled history has no timestamps; only the observed
-   stream has durations. Order only in v1, or `durationMs` when the stream
-   was observed?
-4. Should the `read` service list ship with steps, or wait?
-5. Is `effect` worth a field now, or is it scope creep until a second
-   connector class needs it?
-6. The reason enum: are seven values right, and should `other` carry nothing
-   or a count of what fell into it for operators?
-7. `source: history` rows come from a read made after settlement; should a
-   run whose history read fails retry once at the next heartbeat, or stay
-   `not_kept`?
+1. `update_card` stays a write step. The tracker counts it, and the step
+   says Chickpea saw the card change; the card's text says what the Agent
+   claimed.
+2. Steps follow run visibility, as written above. The motivating case is the
+   person who pressed the card, who often cannot change the Agent.
+3. Order only in v1. Durations exist on stream chunks and on settled history
+   parts when Flue sets them (`src/review/collector.ts:75`, `:136`), but no
+   question asked of a run needs them.
+4. The `read` service list ships with steps. Practice already returns it
+   (`practice-steps.ts:51`).
+5. `effect` is deferred; see "Why not inputs or results".
+6. Four reason values, above. With `other` gone there is nothing to count.
+7. No retry. A run with no row reads `not_kept`.
+
+## Review
+
+An adversarial design review, required before T4 code, returned "proceed
+with changes" on 5f7e938. Each finding and its resolution:
+
+1. Nothing observes the interactive stream in a default installation; the
+   review session needs Help-improve on and an unshared Channel. Accepted.
+   v1 adds an unconditional, tracker-shaped observer (Recording). The
+   answer-release shadow also reads the stream when turn latency is
+   measured, but keeps no tool calls. A history-sourced row applies only to
+   replayed settlements.
+2. Budget. Accepted. The row shares the terminal's budget, 100 ms by default
+   and at most 250. The history read starts before the terminal, outside the
+   budget, and is dropped if not back in time. No retry.
+3. Every connection request counts as a write, `GET` included. Accepted. The
+   implementation PR gives the tracker `connection_request` handling. It
+   also reads `sent: false` and HTTP errors, which `wrote` needs. Shown steps
+   still equal what the tracker counts.
+4. `effect` never applies to Meta Ads, an MCP connection. Accepted; deferred.
+5. Key the table by installation and run, as `getOperation` scopes reads.
+   Not taken. `getOperation` does not filter by installation
+   (`store.ts:1307`): each installation has its own usage store
+   (`state-rpc.ts:916-920`). `usage_measurements`, the operation's other
+   child table, has no `installation_id`. An installation key would add a
+   column that no read or purge uses.
+6. The reason enum interprets error text. Accepted. Four values; an error is
+   `failed` whatever its text. `read_only_run` dropped: only practice runs
+   and schedule previews read only, and they keep `why`.
+7. A tool from an unmarked MCP server is shown as a write. Accepted with one
+   change. The tracker's state alone cannot say "may have written": it
+   counts an unmarked tool's returned call as confirmed. The step takes the
+   tracker's verdict and reads `unknown` for an unmarked tool; the tracker
+   keeps its count. `update_card` stays.
+8. Telemetry citation. Fixed: the event is built at `mcp-telemetry.ts:55`,
+   and the name pattern is at `:31`, not `:30`.
+
+Also corrected in this round: the interactive usage terminal is written at
+`run-turn.ts:2457`, not `:2991` (the classifier's recorder); a retried
+attempt keeps its usage operation, not a new one; the plan's `readOnlyTools`
+include server hints, not only Admin marks.
