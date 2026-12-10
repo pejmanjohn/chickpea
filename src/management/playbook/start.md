@@ -41,7 +41,7 @@ Call `propose_agent` with that draft and `continues: true`, since setup goes on 
   - the Channels it would answer in, if any;
   - anything in `issues` to settle first.
 
-  Offer at most two alternates, one line each. End by asking whether to create it. Make clear that only they can message it until it joins a Channel, and that it posts a welcome in each public Channel it joins.
+  Offer at most two alternates, one line each. End by asking whether to create it. Make clear that until it joins a Channel, only they and the workspace's Owners and Admins can message it, and that it posts a welcome in each public Channel it joins.
 
 If the person changes something, call `propose_agent` again with the new draft before you create anything.
 
