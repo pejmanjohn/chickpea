@@ -406,6 +406,21 @@ test('the directory lists an Agent open to Owners and Admins for an Admin, and n
   assert.deepEqual(await listed(undefined), []);
 });
 
+test('an Admin\'s directory lists teammates\' open Agents in no Channel after the ones they reach otherwise', async () => {
+  const admin = { ...fullMember, role: 'admin' as const };
+  const teammates = agent('a_teammate_draft', { creatorMembershipId: 'creator', unplacedDmAccess: 'creator_and_admins' });
+  const own = agent('b_own_draft', { creatorMembershipId: admin.membershipId, unplacedDmAccess: 'creator_and_admins' });
+  const published = agent('c_published');
+  const listed = await listPrivatelyUsableAgents({
+    agents: [teammates, own, published],
+    workspaceId: 'T1',
+    grants: [grant(published.id, 'C_PUBLIC')],
+    actor: admin,
+    transport: transport({ channels: { C_PUBLIC: channel('C_PUBLIC') } }),
+  });
+  assert.deepEqual(listed.agents.map(({ id }) => id), ['b_own_draft', 'c_published', 'a_teammate_draft']);
+});
+
 test('directory access excludes guests and Slack Connect actors without reading Slack facts', async () => {
   const calls: string[] = [];
   for (const actor of [

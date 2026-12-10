@@ -173,8 +173,8 @@ test('an Owner\'s root DM lists another member\'s Agent in no Channel once its c
     await processGatewaySlackEnvelope(directMessage('Ev1', '1793440000.000100', 'When is payroll?'),
       undefined, gateway, { stores, enqueueTurn });
     assert.deepEqual(jobs[0]!.assignment.frontDesk?.agents.map(({ id }) => id), [
-      'agent_hr', 'agent_research', 'agent_support',
-    ]);
+      'agent_research', 'agent_support', 'agent_hr',
+    ], 'listed after the Agents the Owner reaches otherwise');
   });
 });
 

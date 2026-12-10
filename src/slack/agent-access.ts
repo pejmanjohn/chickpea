@@ -199,18 +199,22 @@ export async function listPrivatelyUsableAgents(
     : undefined;
 
   const usable: CustomAgentConfig[] = [];
+  // Owners and Admins reach every open Agent still in no Channel. Listed last,
+  // teammates' unfinished Agents never push published ones out of a capped directory.
+  const reachedAsOwnerOrAdmin: CustomAgentConfig[] = [];
   const visibleChannels = new Map<string, string>();
   let incomplete = false;
   for (const agent of agents) {
     const placement = placements.get(agent.id)!;
     const { status } = evaluateAccess(agent, input.actor, placement, memberChannels);
     if (status === 'allowed') {
-      usable.push(agent);
+      const asOwnerOrAdmin = placement.activeGrantCount === 0 && agent.creatorMembershipId !== input.actor.membershipId;
+      (asOwnerOrAdmin ? reachedAsOwnerOrAdmin : usable).push(agent);
       const channelId = visibleChannelId(placement, memberChannels);
       if (channelId) visibleChannels.set(agent.id, channelId);
     } else if (status === 'unavailable') incomplete = true;
   }
-  return { agents: usable, incomplete, visibleChannels };
+  return { agents: [...usable, ...reachedAsOwnerOrAdmin], incomplete, visibleChannels };
 }
 
 /** From facts already read: a verified public Channel, else a verified private one the person is in. */
