@@ -14,7 +14,7 @@
  *     "startedAt": "ISO", "finishedAt": "ISO",
  *     "durationMs": 0, "deployMs": 0 | null,
  *     "cases": [{ "id": "dm-reply", "result": "pass" | "fail" | "blocked",
- *                 "category": null | "product" | "model" | "tool", "durationMs": 0 }],
+ *                 "category": null | "product" | "model" | "tool" | "lease", "durationMs": 0 }],
  *     "evidence": "/abs/private/run/dir"
  *   }
  */
@@ -26,7 +26,7 @@ import { SMOKE_CASES } from './smoke-cases.mjs';
 
 export const SMOKE_LEDGER_SCHEMA = 'chickpea-smoke-ledger/v1';
 export const CASE_RESULTS = Object.freeze(['pass', 'fail', 'blocked']);
-export const FAILURE_CATEGORIES = Object.freeze(['product', 'model', 'tool']);
+export const FAILURE_CATEGORIES = Object.freeze(['product', 'model', 'tool', 'lease']);
 
 export function defaultSmokeLedger(home = homedir()) {
   return path.join(home, '.chickpea', 'verification', 'smoke-ledger.jsonl');
