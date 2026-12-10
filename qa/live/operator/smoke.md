@@ -53,8 +53,10 @@ Each grade is mechanical.
 A failed case carries a category. `product` means Chickpea misbehaved,
 `model` means the model ignored an explicit request, and `tool` means the smoke
 or its environment failed. A case whose need did not pass is `blocked`. A case
-that could not renew the lane lease is `blocked` with category `lease`; it never
-touched the lane, and the run records a failed line.
+that could not renew the lane lease, or whose need could not, is `blocked` with
+category `lease`; it never touched the lane, and the run records a failed line.
+A run that lost its lease skips cleanup, so a case that passed before the loss
+can leave its disposable Agent or routine on the lane.
 
 The due-now hook, `POST /internal/environment/routine-due`, exists only on QA
 targets and answers only the lane seed token. It sets one active routine's next
