@@ -182,7 +182,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   list_schedules: tool({
     title: 'List schedules',
-    description: 'Schedules (routines) that make an Agent post on its own: where each posts, when it runs next, how its last run went, whether it is on, who it runs as, and its version. Filter by agentId, channelId or scheduleId. A person sees their own direct-message schedules, never anyone else\'s. Reads only; changes nothing.',
+    description: 'Schedules (routines) that make an Agent post on its own: where each posts, when it runs next, how its last run went, whether it is on, who it runs as, the connections it uses, and its version. Filter by agentId, channelId or scheduleId. A person sees their own direct-message schedules, never anyone else\'s. Reads only; changes nothing.',
     input: schemas.listSchedulesInput,
     output: schemas.listSchedulesOutput,
     run: (deps, args) => reads.listSchedules(deps, args),
