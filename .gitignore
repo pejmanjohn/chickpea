@@ -51,6 +51,7 @@ docs/design/*
 !docs/design/run-steps.md
 !docs/design/lane-leases.md
 !docs/design/unplaced-agent-dm-access.md
+!docs/design/sign-in-admission.md
 !docs/design/agent-first-admin-prototype/
 !docs/design/agent-first-admin-prototype/**
 !docs/runbooks/
