@@ -17,7 +17,7 @@ This note is T0.
 
 ## What changes day to day
 
-A verifier agent on any machine runs the commands it runs today:
+A verifier agent on any machine runs the commands it runs today, plus `hold`:
 
 ```sh
 npm run verify:live:kickoff
@@ -183,7 +183,7 @@ Two machines never mutate one lane at once. There are four layers.
    carries the superseded nonce in its stamp. Every run brackets its
    cases with `attest`, which fails with `DEPLOY_RECEIPT_LIVE_MISMATCH` when the
    serving version is not the holder's receipt
-   (`environment-preflight.mjs:956`). A late write costs one redeploy and can
+   (`environment-preflight.mjs:1127`). A late write costs one redeploy and can
    never be graded as the new holder's candidate.
 4. **Takeover trusts nothing local to the old holder.** It hydrates from the row
    and the live Worker.
