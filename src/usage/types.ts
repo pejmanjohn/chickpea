@@ -221,6 +221,9 @@ export interface PutRunStepsInput {
   source: RunStepSource;
 }
 
+/** What a run's tracker hands its usage recorder: the row without its key and source. */
+export type RunStepsSummary = Omit<PutRunStepsInput, 'operationId' | 'source'>;
+
 export interface RunStepsRecord extends PutRunStepsInput {
   writtenAt: number;
 }

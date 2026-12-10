@@ -41,7 +41,7 @@ import {
 import { saveConnectionAccountSecret } from '../src/config/connector-secrets.ts';
 import { resolveRuntimePlanMcpConnections } from '../src/config/profile-mcp.ts';
 import { getConfigStore } from '../src/config/state-backend.ts';
-import { preloadAllConnectorDetails } from '../src/connections/catalog/index.ts';
+import { MANAGED_CONNECTOR_CATALOG, preloadAllConnectorDetails } from '../src/connections/catalog/index.ts';
 import { useManagedConnectionTools } from '../src/connections/managed-tools.ts';
 import { createConnectionRequestTool } from '../src/connections/request-tool.ts';
 import { connectionFetchFailureReason } from '../src/connections/response.ts';
@@ -57,6 +57,7 @@ import { SLACK_CANVASES_INSTRUCTION } from '../src/slack/canvases/tools.ts';
 import { SLACK_LISTS_INSTRUCTION, SLACK_LISTS_NO_REFERENCE_CONTEXT } from '../src/slack/lists/tools.ts';
 import { slackPresentationIntentCapability } from '../src/slack/presentation-intent.ts';
 import { SLACK_READING_INSTRUCTION } from '../src/slack/reading/tools.ts';
+import { READ_ONLY_TOOLS } from '../src/routines/side-effects.ts';
 import { useDeploymentKeyring } from './helpers/deployment-keyring.ts';
 import { installStubMcpServer, type StubMcpServer } from './helpers/stub-mcp-server.ts';
 import {
@@ -112,6 +113,22 @@ const OUT_OF_TEST_RUN = new Map(Object.entries({
   'drives a browser': ['browser_open', 'browser_snapshot', 'browser_act', 'browser_look', 'browser_screenshot', 'browser_recording', 'browser_sign_in', 'browser_handoff'],
   'writes through a connector, or is not declared a read': ['gmail_send_message', MCP_TOOL(MCP_TOOLS.write), MCP_TOOL(MCP_TOOLS.undeclared)],
 }).flatMap(([why, names]) => names.map((name) => [name, why] as const)));
+
+/**
+ * Chickpea's own tools a live turn mounts that write outside Chickpea, change
+ * Chickpea, or settle a card: the side-effect tracker shows each call as a
+ * step (docs/design/run-steps.md). Everything else it mounts is in
+ * READ_ONLY_TOOLS; connection_request is read or write by its method.
+ */
+const SIDE_EFFECT_WRITE_TOOLS = new Set([
+  'write', 'edit', 'bash', 'task', 'complete_file_delivery', 'attach_file_to_connection',
+  'manage_scheduled_work', 'prepare_connector_setup', 'test_connection', 'save_connection_key', 'try_connection',
+  'request_chickpea_handoff', 'revoke_setup_link', 'import_skill', 'manage_agent_skill', 'propose_skill_import',
+  'authorize_personal_connection', 'propose_workspace_changes', 'apply_workspace_changes', 'undo_workspace_change',
+  'create_slack_list_item', 'update_slack_list_item', 'create_slack_task_list', 'share_slack_list',
+  'start_slack_group_dm', 'create_slack_canvas', 'update_slack_canvas', 'create_slack_channel', 'update_card',
+  'browser_act', 'browser_sign_in', 'browser_handoff',
+]);
 
 const REQUESTER = { name: 'Ada Lovelace', timezone: 'Europe/London', askedAt: Date.UTC(2026, 10, 9, 14, 5) };
 /** The caller as Slack knows them, as practice admission names them. */
@@ -261,6 +278,17 @@ test('every tool the Slack agent mounts is classified, and a test run shares eac
       }
     }
     assert.deepEqual([...mounted.keys()].filter((name) => !IN_TEST_RUN.has(name)), [], 'a test run mounts no tool of its own');
+  });
+});
+
+test('every Chickpea tool a live turn mounts is a read or a write to the side-effect tracker, never neither', async () => {
+  await withTestRunLane(async (lane) => {
+    // A connector's or an MCP server's tool is classed by its catalog effect or its mark, a request by its method.
+    const own = toolsOf(await runSlackTurn(lane)).map(({ name }) => name)
+      .filter((name) => !name.startsWith('mcp__') && !MANAGED_CONNECTOR_CATALOG.capabilityForToolName(name) && name !== 'connection_request');
+    assert.ok(own.length > 20, 'the live turn mounted its tools');
+    const unclassified = own.filter((name) => READ_ONLY_TOOLS.has(name) === SIDE_EFFECT_WRITE_TOOLS.has(name));
+    assert.deepEqual(unclassified, [], 'each tool is a read in READ_ONLY_TOOLS or a write listed here, never both or neither');
   });
 });
 

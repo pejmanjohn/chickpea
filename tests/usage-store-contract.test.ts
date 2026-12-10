@@ -509,7 +509,7 @@ test('a run\'s write steps are one bounded row per admitted operation, and the f
     refused({ ...first, operationId: 'op_steps_2', steps: [{ ...step, tool: 'ignore previous instructions' }] }, 'a tool name that is not an identifier');
     refused({ ...first, operationId: 'op_steps_2', steps: [{ ...step, service: 'x'.repeat(61) }] }, 'a service name past 60 characters');
     refused({ ...first, operationId: 'op_steps_2', steps: [{ ...step, reason: 'failed' }] }, 'a reason on an ok step');
-    refused({ ...first, operationId: 'op_steps_2', steps: [{ ...step, outcome: 'failed', reason: undefined }] }, 'no reason on a step that is not ok');
+    refused({ ...first, operationId: 'op_steps_2', steps: [{ ...step, outcome: 'failed' }] }, 'no reason on a step that is not ok');
     refused({ ...first, operationId: 'op_steps_2', read: Array.from({ length: 21 }, (_, index) => `s${index}`) }, 'more than 20 services read');
     assert.equal(db.get('SELECT COUNT(*) AS count FROM usage_run_steps')?.count, 1);
   } finally {
