@@ -1729,3 +1729,10 @@ test('a press while the conversation\'s last answer is still coming says so, wit
   assert.match(String(again.message), /still being answered/);
   assert.match(String(again.nextStep), new RegExp(`runToken ${pressed.runToken}`));
 });
+
+test('a practice line is cut before a character, never through one', () => {
+  // Defect caught: a cut through an emoji leaves half of it, a lone surrogate, in a stored service name.
+  const line = practiceLine(`${'ab '.repeat(66)}😀 tail`);
+  assert.equal(line, `${'ab '.repeat(66)}…`);
+  assert.doesNotMatch(line, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+});

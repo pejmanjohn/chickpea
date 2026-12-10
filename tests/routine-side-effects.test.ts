@@ -38,7 +38,7 @@ function stream(calls: readonly Call[]): ConversationStreamChunk[] {
 async function observed(calls: readonly Call[], plan: unknown = PLAN) {
   const tracker = new RoutineSideEffectTracker('sub_1', plan);
   for (const chunk of stream(calls)) tracker.observe(chunk);
-  return { tracker, summary: await tracker.summarize(NO_LEDGERS, 'run_1'), ...tracker.steps() };
+  return { tracker, summary: await tracker.summarize(NO_LEDGERS, 'run_1'), ...tracker.steps()! };
 }
 
 const verdicts = (steps: readonly RunStep[]) => steps.map(({ tool, outcome, reason, wrote }) => [tool, outcome, reason, wrote]);
@@ -154,24 +154,32 @@ test('a settled history read in place of the stream gives the same steps, and ne
       role: 'assistant', submissionId: 'sub_other', parts: [
         { type: 'dynamic-tool', toolCallId: 'x1', toolName: CRM('update_deal'), input: {}, state: 'output-available', output: {} },
       ],
+    }, {
+      // Defect caught: an earlier run's message with no submission stamp is counted as this run's write.
+      role: 'assistant', parts: [
+        { type: 'dynamic-tool', toolCallId: 'x2', toolName: CRM('update_deal'), input: {}, state: 'output-available', output: {} },
+      ],
     }],
   };
   const tracker = new RoutineSideEffectTracker('sub_1', PLAN);
   tracker.observeHistory(history);
-  assert.deepEqual(verdicts(tracker.steps().steps), [
+  assert.deepEqual(verdicts(tracker.steps()!.steps), [
     ['connection_request', 'ok', undefined, 'yes'],
     ['update_deal', 'failed', 'failed', 'unknown'],
     ['update_deal', 'unknown', 'unknown', 'unknown'],
   ]);
-  assert.deepEqual(tracker.steps().read, ['Acme CRM']);
+  assert.deepEqual(tracker.steps()!.read, ['Acme CRM']);
   // A snapshot that shows an earlier state of a call the stream already settled changes nothing.
   for (const chunk of stream([{ id: 'c3', tool: CRM('update_deal'), output: { ok: true } }])) tracker.observe(chunk);
-  assert.deepEqual(verdicts(tracker.steps().steps)[1], ['update_deal', 'failed', 'failed', 'unknown']);
+  assert.deepEqual(verdicts(tracker.steps()!.steps)[1], ['update_deal', 'failed', 'failed', 'unknown']);
 });
 
 test('a stream never observed leaves no steps, and no read-only tool of Chickpea\'s is a Slack ledgered write', async () => {
+  // Defect caught: an unobserved stream (a reattached observer's) is stored as a run that wrote nothing.
   const tracker = new RoutineSideEffectTracker('sub_1', PLAN);
-  assert.deepEqual(tracker.steps(), { steps: [], moreSteps: 0, read: [] });
+  assert.equal(tracker.steps(), undefined, 'nothing seen: no row, and the run reads not kept');
+  tracker.observe({ type: 'message-started', submissionId: 'sub_1', messageId: 'msg_1' } as unknown as ConversationStreamChunk);
+  assert.deepEqual(tracker.steps(), { steps: [], moreSteps: 0, read: [] }, 'a run seen to call nothing wrote nothing');
   for (const name of ['create_slack_list_item', 'start_slack_group_dm', 'create_slack_channel', 'update_card', 'connection_request']) {
     assert.equal(READ_ONLY_TOOLS.has(name), false, name);
   }

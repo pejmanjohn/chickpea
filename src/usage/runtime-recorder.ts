@@ -229,7 +229,7 @@ export class InteractiveUsageRecorder {
     // and that is the Agent's own outcome.
     for (const terminal of this.workerTerminals) await this.options.store.recordTerminal(terminal);
     const detail = await this.options.store.recordTerminal(this.terminalInput!);
-    await writeRunSteps(this.options.store, this.admission.operationId, this.options.runSteps?.(),
+    await writeRunSteps(this.options.store, this.admission.operationId, () => this.options.runSteps?.(),
       this.options.replaySettlementAt === undefined ? 'stream' : 'history');
     return detail;
   }
@@ -750,7 +750,7 @@ export class RoutineUsageRecorder {
       this.terminalInput = terminal;
     }
     await this.options.store.recordTerminal(terminal);
-    await writeRunSteps(this.options.store, this.admission.operationId, this.runSteps, 'stream');
+    await writeRunSteps(this.options.store, this.admission.operationId, () => this.runSteps, 'stream');
   }
 
   async repairAfterTerminal(): Promise<void> {
@@ -829,18 +829,20 @@ export async function recordRoutineTerminalWithoutRecorder(input: {
 
 /**
  * The run's steps row, after its terminal and inside the same persist. Best
- * effort: a failure is logged by error name and never decides the terminal,
- * the reply, or a repair. The store keeps the first row written.
+ * effort: a failure, the tracker's own included, is logged by error name and
+ * never decides the terminal, the reply, or a repair. The store keeps the
+ * first row written.
  */
 async function writeRunSteps(
   store: Pick<UsageStore, 'putRunSteps'>,
   operationId: string,
-  steps: RunStepsSummary | undefined,
+  steps: () => RunStepsSummary | undefined,
   source: RunStepSource,
 ): Promise<void> {
-  if (!steps) return;
   try {
-    await store.putRunSteps({ operationId, ...steps, source });
+    const summary = steps();
+    if (!summary) return;
+    await store.putRunSteps({ operationId, ...summary, source });
   } catch (error) {
     console.warn(`[usage] run steps persistence failed: ${error instanceof Error ? error.name : typeof error}`);
   }

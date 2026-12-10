@@ -2440,10 +2440,15 @@ async function runTurnAttempt(
             onConversationChunk: (chunk, submissionId) => {
               options.onConversationChunk?.(chunk, submissionId);
               reviewSession?.ingest(chunk, submissionId);
-              // A replayed settlement's steps come from its history, above.
+              // A replayed settlement's steps come from its history, above. The
+              // tracker never decides the turn: a chunk it cannot read is skipped.
               if (stepsTracking && !replaying) {
-                stepsTracker ??= new stepsTracking.RoutineSideEffectTracker(submissionId, runtimePlanDecision?.runtimePlan);
-                stepsTracker.observe(chunk);
+                try {
+                  stepsTracker ??= new stepsTracking.RoutineSideEffectTracker(submissionId, runtimePlanDecision?.runtimePlan);
+                  stepsTracker.observe(chunk);
+                } catch {
+                  // Its steps row may then be incomplete; the usage terminal and the reply are not.
+                }
               }
             },
             onWorkspaceMilestone: async (record) => {

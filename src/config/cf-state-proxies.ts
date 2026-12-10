@@ -456,6 +456,8 @@ const REPLAY_SAFE_EXECUTE_KINDS = new Set([
   'open_surface', 'settle_surface',
   // Sets one card's outcome, with its time, to the same value again.
   'set_card_outcome',
+  // A run's steps row: the first write wins, so a replay finds it and changes nothing.
+  'put_run_steps',
 ]);
 
 /**

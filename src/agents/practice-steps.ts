@@ -134,8 +134,11 @@ export function practiceName(name: string): string {
   return shortened(practiceLine(name), PRACTICE_NAME_CHARS);
 }
 
+/** At most `most` UTF-16 units, cut before a character rather than through one. */
 function shortened(line: string, most: number): string {
-  return line.length > most ? `${line.slice(0, most - 1)}…` : line;
+  if (line.length <= most) return line;
+  const end = /[\uD800-\uDBFF]/.test(line[most - 2] ?? '') ? most - 2 : most - 1;
+  return `${line.slice(0, end)}…`;
 }
 
 function skillStep(plan: RuntimePlanV2, call: PracticeToolCall): PracticeStep {

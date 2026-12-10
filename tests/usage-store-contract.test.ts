@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { estimateUsage } from '../src/usage/pricing/estimate.ts';
 import { SqliteUsageStore, UsageStateError, UsageStoreLogic } from '../src/usage/store.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
-import type { AdmitUsageOperationInput, RecordUsageTerminalInput } from '../src/usage/types.ts';
+import { RUN_STEP_UNNAMED_TOOL, type AdmitUsageOperationInput, type RecordUsageTerminalInput } from '../src/usage/types.ts';
 
 const START = Date.UTC(2026, 6, 28, 12);
 
@@ -507,11 +507,14 @@ test('a run\'s write steps are one bounded row per admitted operation, and the f
     const step = first.steps[0]!;
     refused({ ...first, operationId: 'op_steps_2', steps: Array.from({ length: 26 }, () => step) }, 'more than 25 steps');
     refused({ ...first, operationId: 'op_steps_2', steps: [{ ...step, tool: 'ignore previous instructions' }] }, 'a tool name that is not an identifier');
+    // Defect caught: the tracker's stand-in for such a name, `an MCP tool`, is refused with the row it is in.
+    store.admitOperation(operation('op_steps_unnamed'));
+    assert.equal(store.putRunSteps({ ...first, operationId: 'op_steps_unnamed', steps: [{ ...step, tool: RUN_STEP_UNNAMED_TOOL }] }), true, 'the stand-in name is stored');
     refused({ ...first, operationId: 'op_steps_2', steps: [{ ...step, service: 'x'.repeat(61) }] }, 'a service name past 60 characters');
     refused({ ...first, operationId: 'op_steps_2', steps: [{ ...step, reason: 'failed' }] }, 'a reason on an ok step');
     refused({ ...first, operationId: 'op_steps_2', steps: [{ ...step, outcome: 'failed' }] }, 'no reason on a step that is not ok');
     refused({ ...first, operationId: 'op_steps_2', read: Array.from({ length: 21 }, (_, index) => `s${index}`) }, 'more than 20 services read');
-    assert.equal(db.get('SELECT COUNT(*) AS count FROM usage_run_steps')?.count, 1);
+    assert.equal(db.get('SELECT COUNT(*) AS count FROM usage_run_steps')?.count, 2);
   } finally {
     db.close();
   }

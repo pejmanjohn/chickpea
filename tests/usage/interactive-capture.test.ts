@@ -162,6 +162,16 @@ test('the run\'s write steps are written with its terminal, from the stream or a
     assert.deepEqual(events.map(({ phase, outcome }) => [phase, outcome]), [['admission', 'recorded'], ['terminal', 'recorded']],
       'a steps write that fails never fails the terminal');
     assert.equal((await store.getOperation('msg:C_USAGE:2000.0004'))?.operation.status, 'completed');
+
+    // Defect caught: a tracker that throws while summarizing fails the terminal with it.
+    const tracking = new InteractiveUsageRecorder({
+      ...options('msg:C_USAGE:2000.0005', () => { throw new Error('tracker broke'); }), onPersistence: (event) => events.push(event),
+    });
+    await tracking.admit();
+    await tracking.recordSuccess(success());
+    assert.equal(events.filter(({ phase, outcome }) => phase === 'terminal' && outcome === 'recorded').length, 2, 'a tracker error never fails the terminal');
+    assert.equal((await store.getOperation('msg:C_USAGE:2000.0005'))?.operation.status, 'completed');
+    assert.equal(await store.getRunSteps('msg:C_USAGE:2000.0005'), undefined);
   } finally {
     store.close();
   }

@@ -132,7 +132,7 @@ export class RoutineSideEffectTracker {
         return;
       }
       case 'conversation-reset':
-        this.observeHistory(chunk.snapshot);
+        for (const message of chunk.snapshot.messages) this.#observeMessage(message);
         return;
       case 'message-appended':
         this.#observeMessage(chunk.message);
@@ -142,9 +142,13 @@ export class RoutineSideEffectTracker {
     }
   }
 
-  /** The settled history of a run whose stream was never observed, such as a replayed settlement. */
+  /**
+   * The settled history of a run whose stream was never observed, such as a
+   * replayed settlement. The history holds the conversation's earlier runs
+   * too, so only a message stamped with this run's submission is its own.
+   */
   observeHistory(snapshot: { messages: ReadonlyArray<{ submissionId?: string; parts: ReadonlyArray<Record<string, unknown>> }> }): void {
-    for (const message of snapshot.messages) this.#observeMessage(message);
+    for (const message of snapshot.messages) if (message.submissionId === this.submissionId) this.#observeMessage(message);
   }
 
   /** Reconcile the observed calls with the run's durable Slack ledgers. */
@@ -189,9 +193,12 @@ export class RoutineSideEffectTracker {
    * a ledgered Slack tool is counted from its ledger, and its step keeps the
    * call's own state. An MCP tool nobody marked is counted as a confirmed
    * write, the conservative reading for a schedule, and its step reads
-   * `unknown`: no mark says whether the tool writes.
+   * `unknown`: no mark says whether the tool writes. A stream never seen,
+   * such as a reattached observer's, has no steps to tell: undefined, and
+   * the run reads as not kept rather than as one that wrote nothing.
    */
-  steps(): RunStepsSummary {
+  steps(): RunStepsSummary | undefined {
+    if (!this.#observed) return undefined;
     const read = new Set<string>();
     const steps: RunStep[] = [];
     let moreSteps = 0;

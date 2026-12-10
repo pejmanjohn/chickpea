@@ -14,6 +14,7 @@ import {
   RUN_STEP_SERVICE_CHARS,
   RUN_STEP_SOURCES,
   RUN_STEP_TOOL_NAME,
+  RUN_STEP_UNNAMED_TOOL,
   RUN_STEP_WROTE,
   RUN_STEPS_JSON_BYTES,
   RUN_STEPS_MOST,
@@ -124,7 +125,8 @@ export function normalizePutRunSteps(input: PutRunStepsInput): PutRunStepsInput 
   if (!Number.isSafeInteger(input.moreSteps) || input.moreSteps < 0) invalid('More steps must be a non-negative count.');
   const steps: RunStep[] = input.steps.map((step) => {
     if (step.kind !== 'tool') invalid('A run step is a tool call.');
-    if (typeof step.tool !== 'string' || !RUN_STEP_TOOL_NAME.test(step.tool)) invalid('A run step\'s tool name is invalid.');
+    // The tracker's stand-in for a name that is not an identifier is the one stored name with spaces.
+    if (typeof step.tool !== 'string' || !(RUN_STEP_TOOL_NAME.test(step.tool) || step.tool === RUN_STEP_UNNAMED_TOOL)) invalid('A run step\'s tool name is invalid.');
     const outcome = enumValue(step.outcome, RUN_STEP_OUTCOMES, 'step outcome');
     const wrote = enumValue(step.wrote, RUN_STEP_WROTE, 'step wrote');
     if ((outcome === 'ok') !== (step.reason === undefined)) invalid('A step carries a reason exactly when its outcome is not ok.');
