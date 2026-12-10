@@ -391,9 +391,10 @@ Each step rolls forward and is useful alone.
   read-only commands still run. That check is one read of the row before the
   command acts. It detects a second holder and does not fence one, because a
   machine that follows the table can still acquire a free row while the host
-  registry's deploy runs. Only `env sync` on the host closes that. A registry
-  that follows the table refuses every lane command except `status`, `target`
-  and `capabilities` when the coordinator file is missing.
+  registry's deploy runs. Only `env sync` on the host closes that. When the
+  coordinator file is missing, a registry that follows the table refuses the
+  guarded deploy and every `env` command that claims, changes or releases a
+  lane. `status`, `target`, `capabilities` and `sync --leave` still run.
 - A row that names a worktree as holder is that worktree's lease, even when
   the machine never recorded the acquire. `claim` and `wait-claim` resume that
   lane and offer the worktree no other, and `release` gives the lease back by

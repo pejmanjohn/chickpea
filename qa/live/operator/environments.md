@@ -151,8 +151,11 @@
      row once before the command acts, so it detects a second holder and
      does not fence one. Release the local claims, then run `env sync`.
    - A registry that follows the table needs the coordinator file. Without
-     the file, the guarded deploy and every `env` command except `status`,
-     `target` and `capabilities` refuse with `SHARED_LEASE_REQUIRED`.
+     the file, the guarded deploy and the `env` commands that claim, change
+     or release a lane refuse with `SHARED_LEASE_REQUIRED`. `status`,
+     `target` and `capabilities` still show the local view, and
+     `sync --leave` still runs. `hold`, `sync` and `lanes` answer
+     `LANE_COORDINATOR_NOT_CONFIGURED`.
    - Convert the old registry host first. Until it runs `env sync`, a
      checkout there from before shared leases still claims from the local
      registry, and a lane that another machine holds through the table looks
