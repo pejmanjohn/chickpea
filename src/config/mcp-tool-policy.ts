@@ -37,29 +37,18 @@ export function mcpToolEffect(connection: Pick<McpConnectionConfig, 'toolPolicie
 }
 
 /**
- * Which marks make a tool a read. `person_or_server`: a person's mark, or,
- * where no one marked the tool, its server's read-only hint. `person`: a
- * person's mark only, as the management MCP's frozen surface still describes
- * a practice run (management/mcp-v5/surface.ts).
- */
-export type McpReadMarks = 'person_or_server' | 'person';
-
-/**
  * A tool a test run may call: one a person marked as a read, or, where no one
- * marked it and `marks` allows, one its server says only reads (readOnlyHint
- * true). A person's mark wins over the server's hint either way, except that
- * a server which says the tool changes things outranks a read mark, whichever
- * door set it and however long ago. A Meta Ads tool is also a reviewed read.
- * Every call a test run makes checks the default, which admits every tool
- * `person` admits.
+ * marked it, one its server says only reads (readOnlyHint true). A person's
+ * mark wins over the server's hint either way, except that a server which
+ * says the tool changes things outranks a read mark, whichever door set it
+ * and however long ago. A Meta Ads tool is also a reviewed read.
  */
 export function mcpToolDeclaredRead(
   connection: Pick<McpConnectionConfig, 'toolPolicies' | 'presetId' | 'url' | 'discoveredTools'>,
   name: string,
-  marks: McpReadMarks = 'person_or_server',
 ): boolean {
   const marked = connection.toolPolicies?.[name];
-  const read = marked ? marked.effect === 'read' : marks === 'person_or_server' && mcpServerSaysReads(connection, name);
+  const read = marked ? marked.effect === 'read' : mcpServerSaysReads(connection, name);
   return read && !mcpServerSaysWrites(connection, name) &&
     (!isMetaAdsMcpConnection(connection) || metaAdsToolEffect(name) === 'read');
 }

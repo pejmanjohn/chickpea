@@ -78,7 +78,7 @@ async function mcpFix(f: DoorFixture, scenario: McpScenario | ApiScenario, { key
     Array<{ connectionId: string; name: string }> | undefined)?.find((row) => row.name === name)?.connectionId;
   const changes = scenario.kind === 'api'
     ? { headerName: header, headerValuePrefix: '' }
-    // Next only: an MCP server's key header.
+    // An MCP server's key header.
     : { mcpKeyHeader: header };
   const result = await f.mcpTool('update_connection', {
     agentId: AGENT_ID, connectionId, version: await version(), changes, idempotencyKey: 'gauntlet-fix',

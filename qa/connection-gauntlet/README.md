@@ -65,7 +65,7 @@ Outcomes: `inspected`, `connected`, `saved_unverified` (in use without proof), `
 
 ## When a unit improves a door
 
-1. Change the door's adapter in `doors.ts` if the unit adds an input. For example, U2a's next-only `mcpTransport` on `connect_service` moved the `mcp-sse-only` row at the MCP door from `unsupported` to `pass`: the adapter sends it, and the frozen surface's schema still refuses it.
+1. Change the door's adapter in `doors.ts` if the unit adds an input. For example, U2a's `mcpTransport` on `connect_service` moved the `mcp-sse-only` row at the MCP door from `unsupported` to `pass`: the adapter sends it.
 2. Run `npm run gauntlet -- --check`. It lists every verdict that moved.
 3. Update `today` for the rows that moved, run `npm run gauntlet -- --write`, and commit the new `baseline.md`. The PR's diff of `baseline.md` is the unit's evidence.
 

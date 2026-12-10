@@ -559,8 +559,8 @@ test('MCP: a turn sends a server\'s query key in the query only, never as a bear
   }
 });
 
-// Defect caught: the MCP door's keyQueryParam stored as a header key, or named on the frozen surface.
-test('MCP door: connect_service takes keyQueryParam next-only, and get_agent names it', async () => {
+// Defect caught: the MCP door's keyQueryParam stored as a header key.
+test('MCP door: connect_service takes keyQueryParam, and get_agent names it', async () => {
   await run(async (f, sent) => {
     const agent = (await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!;
     const added = (await f.mcpTool('connect_service', {

@@ -29,7 +29,6 @@ import { classifyManagementOperation } from '../src/management/policy.ts';
 import { mcpSignInScope } from '../src/management/setup-routes.ts';
 import { setupWakeNote } from '../src/management/setup-wake.ts';
 import type { LiveManagementActor, ManagementOperation } from '../src/management/types.ts';
-import { nextOnlyNameIn } from '../src/management/mcp-v5/surface.ts';
 import { withEnv } from './helpers/env.ts';
 
 const CHALLENGE = 'Bearer error="insufficient_scope", scope="issues:write", resource_metadata="https://trackly.example/.well-known/oauth-protected-resource/mcp"';
@@ -118,8 +117,6 @@ test('a check of a sign-in that lacks a scope says the sign-in lacks it and how 
   assert.equal(reason.code, 'not_permitted');
   assert.match(reason.summary, /the sign-in is missing a permission: issues:write/);
   assert.match(reason.nextStep, /signs in again and also asks for issues:write/);
-  // check_agent shows it on the frozen surface too, which has no addScopes.
-  assert.equal(nextOnlyNameIn(`${reason.summary} ${reason.nextStep}`), undefined);
   assert.deepEqual(reason.evidence, keyReason.evidence);
   const other: ConnectionReason = { ...keyReason, code: 'rate_limited' };
   assert.equal(signInCheckReason(other), other);
@@ -399,12 +396,10 @@ test('any other 403 to a tool call keeps its usual path', async (t) => {
   assert.deepEqual(challenged, { named: false, other: false }, 'nothing is recorded');
 });
 
-test('reconnect_service takes addScopes on next only; the frozen surface keeps its 1.0.0 input', async () => {
-  const { FIVE_ZERO_TOOLS, servedTool } = await import('../src/management/mcp-v5/tools.ts');
-  const { FROZEN_MCP_SURFACE } = await import('../src/management/mcp-v5/surface.ts');
+test('reconnect_service takes addScopes, and still takes a 1.0.0 call without them', async () => {
+  const { FIVE_ZERO_TOOLS } = await import('../src/management/mcp-v5/tools.ts');
   const args = { agentId: 'agent_test', connectionId: 'trackly', addScopes: ['issues:write'] };
-  assert.equal(servedTool(FIVE_ZERO_TOOLS.reconnect_service, 'next')!.input.safeParse(args).success, true);
-  assert.equal(servedTool(FIVE_ZERO_TOOLS.reconnect_service, FROZEN_MCP_SURFACE)!.input.safeParse(args).success, false);
+  assert.equal(FIVE_ZERO_TOOLS.reconnect_service.input.safeParse(args).success, true);
   const { addScopes: _added, ...plain } = args;
-  assert.equal(servedTool(FIVE_ZERO_TOOLS.reconnect_service, FROZEN_MCP_SURFACE)!.input.safeParse(plain).success, true);
+  assert.equal(FIVE_ZERO_TOOLS.reconnect_service.input.safeParse(plain).success, true);
 });

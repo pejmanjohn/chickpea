@@ -1,5 +1,5 @@
 /**
- * preview_schedule (next only): one saved schedule, run once now as its real
+ * preview_schedule: one saved schedule, run once now as its real
  * run would run it, but as a practice run: read requests only, as the caller,
  * who must be the person it runs as. Its prompt, access checks and report
  * date are a scheduled run's own; the occurrence lives in memory only, so no
@@ -32,7 +32,6 @@ import { fail, versionToken } from './conventions.ts';
 import type { FiveZeroDeps } from './reads.ts';
 import { slackUrl } from './run-history.ts';
 import type { previewScheduleInput, previewScheduleOutput } from './schedule-preview-schemas.ts';
-import { practiceReadMarks } from './surface.ts';
 import {
   charged,
   practiceAvailable,
@@ -151,8 +150,7 @@ export async function previewSchedule(
   const dayPost = await prepareRoutineDayPost({ env, store: schedules, run, routine, access, now: timing.now });
   const prompt = await prepareRoutinePrompt(run, routine, access, env, undefined, seams.prompt, dayPost).catch(cannotRun);
 
-  const marks = practiceReadMarks('next');
-  const untestable = untestableConnections(parts.connections, marks);
+  const untestable = untestableConnections(parts.connections);
   const testRunId = `testrun_${token(20)}`;
   const coordinateToken = token(20).slice(0, 26);
   const installation = installationOwnershipOf(env);
@@ -164,7 +162,7 @@ export async function previewSchedule(
     ...(installation ? { installation } : {}),
     instructions: routineInstructions(routine, access),
     memoryEpoch: prompt.memoryEpoch,
-  }, marks);
+  });
   const { speakerBotUserId: _directMessageBot, ...facts } = practiceSlackFacts({
     workspaceId: routine.workspaceId, slackUserId: access.actorSlackUserId!, agent, question: routine.taskText,
     instructions: plan.instructions, memoryBlock: prompt.memoryPromptBlock,
@@ -199,7 +197,7 @@ export async function previewSchedule(
         },
         ...(untestable.length > 0 ? { partial: true as const } : {}),
         ...(routine.destination.kind === 'channel' && access.channelShared ? { previewGaps: [SHARED_CHANNEL_GAP] } : {}),
-        off: [PREVIEW_SLACK_OFF, ...practiceOff(parts, untestable, marks).slice(1)],
+        off: [PREVIEW_SLACK_OFF, ...practiceOff(parts, untestable).slice(1)],
         available: practiceAvailable(plan),
       },
       usage: TestRunUsageRecorder.admission({

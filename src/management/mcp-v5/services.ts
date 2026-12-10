@@ -5,7 +5,6 @@ import { composioHeader, MANAGED_CONNECTOR_CATALOG } from '../../connections/cat
 import { fail } from './conventions.ts';
 import { readWorkspace, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
-import { practiceReadMarks, type McpSurface } from './surface.ts';
 
 /**
  * `get_service` (F6): what one catalog service can do before anyone connects
@@ -29,9 +28,6 @@ const PRACTICE: Readonly<Record<Service['practice'], string>> = {
   get_only: 'A practice run sends it only GET and HEAD requests.',
 };
 
-/** needs_read_marks on the frozen surface, whose practice runs use a person's marks only (surface.ts `practiceReadMarks`). */
-const PRACTICE_NEEDS_PERSON_MARKS = 'Once someone connects it, get_agent lists its tools under tools, and a practice run leaves it out until update_connection marks the ones that only read with readTools. Mark only the tools the person confirms only read.';
-
 const REVIEWED_PRACTICE = 'Its tools are listed once someone connects it, and a practice run leaves it out until they are chosen on the Agent\'s page in Admin; it then uses the ones Chickpea knows only read.';
 /** Who marks a connection's tools, for a member: only an Owner or Admin changes a team account. */
 const MEMBER_MARKS = 'The person can mark the tools of their own account; only an Owner or Admin marks a team account\'s.';
@@ -39,7 +35,6 @@ const MEMBER_MARKS = 'The person can mark the tools of their own account; only a
 export async function getService(
   deps: FiveZeroDeps,
   input: Out<typeof schemas.getServiceInput>,
-  surface: McpSurface = 'next',
 ): Promise<Service> {
   const { snapshot } = await readWorkspace(deps);
   const preset = resolveConnectorCatalogPreset(input.service);
@@ -53,9 +48,7 @@ export async function getService(
   const owner = member
     ? 'the person connects their own account on Chickpea\'s page (only an Owner or Admin connects a team one)'
     : 'the person picks Personal or Team on Chickpea\'s page';
-  const practice = described.reviewed ? REVIEWED_PRACTICE
-    : described.practice === 'needs_read_marks' && practiceReadMarks(surface) === 'person' ? PRACTICE_NEEDS_PERSON_MARKS
-      : PRACTICE[described.practice];
+  const practice = described.reviewed ? REVIEWED_PRACTICE : PRACTICE[described.practice];
   return {
     service: preset.id,
     name: preset.name,

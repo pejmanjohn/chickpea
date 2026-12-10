@@ -2774,7 +2774,7 @@ export class WorkspaceManagementService {
   }
 
   /**
-   * Next only: the client ID of the OAuth app a custom API gets its token
+   * The client ID of the OAuth app a custom API gets its token
    * with, saved before its first token so the setup page asks only for the
    * secret. It is not a secret. It is bound to the token URL the policy names,
    * or its issuer, as the page will show them; an app already saved stays.
@@ -2801,7 +2801,7 @@ export class WorkspaceManagementService {
   }
 
   /**
-   * Next only: how long the sign-in a requester's finished setup link made
+   * How long the sign-in a requester's finished setup link made
    * lasts, in seconds, when the service gave it no refresh token, so it can't
    * renew (D2 B8). Undefined for any other link, or a sign-in that renews.
    */
@@ -2823,7 +2823,7 @@ export class WorkspaceManagementService {
   }
 
   /**
-   * Next only: the tools a requester's finished MCP key link asked for that
+   * The tools a requester's finished MCP key link asked for that
    * the key's first listing didn't reach, so the grant dropped them
    * (toolsPastFirstListing). Empty for any other link: a sign-in link's
    * scopes are OAuth scopes, not tools.
@@ -9602,7 +9602,7 @@ function connectionReconnect(
 
 /**
  * A Slack edit's custom MCP servers whose tool choice names a tool the stored
- * listing lacks and the connection doesn't grant, as next's update_connection
+ * listing lacks and the connection doesn't grant, as update_connection
  * finds for addTools (toolListing): each a ready server whose key and
  * destination stay. Slack has no addTools, so its edit is listed on this rule
  * alone, and it may change several servers at once.

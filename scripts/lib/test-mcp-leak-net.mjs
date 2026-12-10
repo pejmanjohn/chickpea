@@ -60,9 +60,8 @@ export const V4_TOOL_NAMES = Object.freeze([
 ]);
 
 /**
- * 4.x names a later contract serves again as 5.0 tools on the next surface
- * (src/management/mcp-v5/surface.ts), so naming one tells a client nothing
- * stale. The frozen surface's guard on next-only names still covers them.
+ * 4.x names a later contract serves again as 5.0 tools, so naming one tells
+ * a client nothing stale.
  */
 export const SERVED_AGAIN_TOOL_NAMES = Object.freeze(['test_connection']);
 

@@ -8,7 +8,7 @@ import {
   onboardingAgentConnect,
   pluginFor,
 } from '../src/management/connect.ts';
-import { servedToolNames } from '../src/management/mcp-v5/tools.ts';
+import { FIVE_ZERO_TOOL_NAMES } from '../src/management/mcp-v5/tools.ts';
 
 const CLOUD = 'https://app.chickpea.co';
 const STAGING = 'https://staging.chickpea.co';
@@ -179,18 +179,14 @@ test('every other origin gets direct commands, no plugin, and a prompt that inst
   }
 });
 
-test('every tool the guide names is served by both MCP surfaces', () => {
-  const frozen = new Set<string>(servedToolNames('directory-1.0'));
-  const next = new Set<string>(servedToolNames('next'));
+test('every tool the guide names is one the MCP server serves', () => {
+  const served = new Set<string>(FIVE_ZERO_TOOL_NAMES);
   for (const origin of [CLOUD, CUSTOM]) {
     const named = [...onboardMarkdown(origin).matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)]
       .map((match) => match[1]!)
       .filter((name) => !NOT_CHICKPEA_TOOLS.has(name));
     assert.ok(named.includes('get_account') && named.includes('propose_agent') && named.includes('connect_service'));
-    for (const name of named) {
-      assert.ok(frozen.has(name), `${name} is on directory-1.0`);
-      assert.ok(next.has(name), `${name} is on next`);
-    }
+    for (const name of named) assert.ok(served.has(name), name);
   }
 });
 

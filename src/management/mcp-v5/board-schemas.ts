@@ -4,7 +4,7 @@ import { AGENT_ID_PATTERN } from '../../config/agent-id.ts';
 import { zIdempotencyKey } from './schemas.ts';
 
 /**
- * Inputs and outputs of the Work Board's tools (board.ts), next only. Flat
+ * Inputs and outputs of the Work Board's tools (board.ts). Flat
  * inputs: a field that only some calls take is refused by a cross-field
  * rule, never by a top-level union. Strict outputs: no membership ID, store
  * key or outbox row rides along; a member other than the caller is a name.

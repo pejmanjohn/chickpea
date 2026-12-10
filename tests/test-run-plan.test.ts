@@ -153,8 +153,6 @@ test('an MCP tool counts as a read when a person marked it one, or no one marked
     assert.deepEqual(toolsOf(compileTestRunPlan(hinted, testConversation(lane))), [MCP_TOOLS.undeclared, MCP_TOOLS.read]);
     // With no hint and no mark, a tool is not a read.
     assert.deepEqual(toolsOf(compileTestRunPlan(parts, testConversation(lane))), [MCP_TOOLS.read]);
-    // A person's marks only, as the frozen MCP surface describes a practice run: the hint counts for nothing.
-    assert.deepEqual(toolsOf(compileTestRunPlan(hinted, testConversation(lane), 'person')), [MCP_TOOLS.read]);
 
     // Nothing declared a read: the connection drops out, account and all.
     const writesOnly = compileTestRunPlan(withPolicy({ toolPolicies: { [MCP_TOOLS.read]: { effect: 'write' } } }), testConversation(lane));

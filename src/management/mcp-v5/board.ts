@@ -39,7 +39,7 @@ import { slackDirectory, type FiveZeroDeps } from './reads.ts';
 import { slackUrl } from './run-history.ts';
 
 /**
- * The Work Board's tools (Phase 1a, next only). A caller sees their own
+ * The Work Board's tools (Phase 1a). A caller sees their own
  * personal tasks and the tasks of public Slack Channels Slack shows them in
  * now, never a private Channel, a group DM or anyone's DM, and an Owner or
  * Admin sees no more. Every call decides again from the verified caller,

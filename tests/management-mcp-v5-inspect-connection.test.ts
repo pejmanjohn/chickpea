@@ -9,7 +9,6 @@ import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts'
 import { createMcpGuardedFetch } from '../src/config/mcp-url.ts';
 import { inspectConnectionUrl } from '../src/connections/inspect.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
-import { FROZEN_MCP_SURFACE, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import { WORKSPACE_CONNECTION_INSPECTIONS } from '../src/management/service.ts';
 import { invokeWorkspaceManagementTool } from '../src/management/tool-adapter.ts';
 import {
@@ -19,8 +18,8 @@ import {
 } from './helpers/management-adapter-fixture.ts';
 
 /**
- * inspect_connection on both doors, and connect_service's next-only check of
- * a custom MCP server, against the gauntlet target in process.
+ * inspect_connection on both doors, and connect_service's check of a custom
+ * MCP server, against the gauntlet target in process.
  */
 
 const ORIGIN = 'https://gauntlet.inspect-door.example';
@@ -65,7 +64,7 @@ async function harness(t: TestContext, suffix: string, options: { member?: boole
       reasonCode: 'mcp_v5_test',
     });
   }
-  const as = (who: 'owner' | 'admin', surface: McpSurface = 'next') => {
+  const as = (who: 'owner' | 'admin') => {
     const person = who === 'owner' ? f.owner : f.admin;
     const principal: McpAuthenticatedPrincipal = {
       betterAuthUserId: person.binding.betterAuthUserId ?? `ba_${who}`,
@@ -76,7 +75,7 @@ async function harness(t: TestContext, suffix: string, options: { member?: boole
       clientId: `client_${suffix}`,
     };
     const handler = createMcpHandler(
-      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: 'https://chickpea.example.test', surface }),
+      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: 'https://chickpea.example.test' }),
       { legacy: 'stateless' },
     );
     return async (method: string, params: Record<string, unknown> = {}): Promise<ToolResult & { tools?: any[] }> => {
@@ -101,15 +100,11 @@ const connect = (custom: Record<string, unknown>, version: string, key = 'connec
   agentId: AGENT_ID, version, idempotencyKey: key, custom: { kind: 'mcp', name: 'Docs', ...custom },
 });
 
-test('next lists inspect_connection as a read that reaches the open world; the frozen surface neither lists nor runs it', async (t) => {
+test('inspect_connection is listed as a read that reaches the open world', async (t) => {
   const { as } = await harness(t, 'listing');
   const listed = (await as('owner')('tools/list')).tools!.find(({ name }) => name === 'inspect_connection');
   assert.deepEqual(listed?.annotations, { readOnlyHint: true, destructiveHint: false, openWorldHint: true });
   assert.match(listed.description, /sends no credential, and changes nothing/);
-  const frozen = as('owner', FROZEN_MCP_SURFACE);
-  assert.equal((await frozen('tools/list')).tools!.some(({ name }) => name === 'inspect_connection'), false);
-  const refused = await frozen('tools/call', { name: 'inspect_connection', arguments: { url: `${ORIGIN}/mcp/open` } });
-  assert.equal(refused.isError, true);
 });
 
 test('inspect_connection returns what is at the URL, with Chickpea\'s redirect URI for a sign-in', async (t) => {
@@ -265,17 +260,6 @@ test('a retried connect_service replays the add it made: no second check and no 
   const again = await call('connect_service', args);
   assert.equal(again.structuredContent?.status, 'needs_setup', JSON.stringify(again));
   assert.equal(looks(), 1, 'the replay takes no look');
-});
-
-test('the frozen surface keeps connect_service as it was: no check, and the link it always made', async (t) => {
-  const { as, version, sent } = await harness(t, 'frozen');
-  const frozen = as('owner', FROZEN_MCP_SURFACE);
-  const made = await frozen('tools/call', {
-    name: 'connect_service',
-    arguments: connect({ url: `${ORIGIN}/mcp/oauth-dcr`, auth: 'key' }, await version()),
-  });
-  assert.equal(made.structuredContent?.status, 'needs_setup', JSON.stringify(made));
-  assert.equal(sent.length, 0, 'the frozen surface contacts nothing before it makes the link');
 });
 
 test('connect_service checks nothing for a person who may not edit the Agent', async (t) => {

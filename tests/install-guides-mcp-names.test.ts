@@ -6,8 +6,7 @@ import { z } from 'zod';
 
 import { REMOVED_PROMPT_NAMES, REMOVED_RESOURCE_URIS, REMOVED_TOOL_NAMES } from '../src/management/mcp-v5/removed-v4.ts';
 import { changeResultOutput } from '../src/management/mcp-v5/schemas.ts';
-import { FROZEN_MCP_SURFACE } from '../src/management/mcp-v5/surface.ts';
-import { FIVE_ZERO_TOOLS, servedTool, servedToolNames } from '../src/management/mcp-v5/tools.ts';
+import { FIVE_ZERO_TOOL_NAMES, FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
 
 // The install guides tell the installing coding agent which management MCP
 // tools to call once it is connected. v0.1.44 shipped them naming tools that
@@ -19,9 +18,7 @@ const GUIDES = ['INSTALL_CHICKPEA_CLOUDFLARE.md', 'INSTALL_CHICKPEA_NODE.md'] as
 const CONNECT_HEADING = /^## (?:8\. )?Connect this coding agent$/m;
 const TEAMMATE_HEADING = /^## (?:9\. )?Create the first teammate$/m;
 
-const frozen = new Set<string>(servedToolNames(FROZEN_MCP_SURFACE));
-/** A guide serves every deployment, frozen or next, so it names only tools both serve. */
-const BOTH_SURFACES = new Set<string>(servedToolNames('next').filter((name) => frozen.has(name)));
+const SERVED = new Set<string>(FIVE_ZERO_TOOL_NAMES);
 const GONE_TOOLS = REMOVED_TOOL_NAMES.filter((name) => !(name in FIVE_ZERO_TOOLS));
 const CREATE_STATUSES = new Set<string>(changeResultOutput.shape.status.options);
 
@@ -56,12 +53,10 @@ function fieldOf(schema: z.ZodType, path: readonly string[]): boolean {
 }
 
 test('create_agent returns the change result these checks read its fields from', () => {
-  for (const surface of ['next', FROZEN_MCP_SURFACE] as const) {
-    assert.equal(servedTool(FIVE_ZERO_TOOLS.create_agent, surface)?.output, changeResultOutput, surface);
-    // The guides name these two arguments for the retry after similar_agent_exists.
-    for (const argument of ['createEvenIfSimilar', 'idempotencyKey']) {
-      assert.ok(fieldOf(servedTool(FIVE_ZERO_TOOLS.create_agent, surface)!.input, [argument]), `${surface} ${argument}`);
-    }
+  assert.equal(FIVE_ZERO_TOOLS.create_agent.output, changeResultOutput);
+  // The guides name these two arguments for the retry after similar_agent_exists.
+  for (const argument of ['createEvenIfSimilar', 'idempotencyKey']) {
+    assert.ok(fieldOf(FIVE_ZERO_TOOLS.create_agent.input, [argument]), argument);
   }
   assert.ok(fieldOf(changeResultOutput, ['agent', 'links', 'admin']));
   assert.ok(!fieldOf(changeResultOutput, ['links', 'admin']), 'a 4.x receipt path does not resolve');
@@ -77,13 +72,13 @@ for (const file of GUIDES) {
     for (const uri of REMOVED_RESOURCE_URIS) assert.ok(!text.includes(uri), `${uri} was removed in 5.0`);
   });
 
-  test(`${file}: the connect and first-teammate steps call only tools both surfaces serve`, async () => {
+  test(`${file}: the connect and first-teammate steps call only tools the server serves`, async () => {
     const text = await guide(file);
     const named = [CONNECT_HEADING, TEAMMATE_HEADING].flatMap((heading) => spans(section(text, heading)))
       .filter((span) => /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(span));
     assert.ok(named.length > 0, 'the steps name tools');
     for (const name of named) {
-      assert.ok(BOTH_SURFACES.has(name) || CREATE_STATUSES.has(name), `\`${name}\` is no tool both surfaces serve`);
+      assert.ok(SERVED.has(name) || CREATE_STATUSES.has(name), `\`${name}\` is no tool the server serves`);
     }
   });
 

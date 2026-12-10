@@ -39,7 +39,6 @@ import {
   type FiveZeroDeps,
 } from './reads.ts';
 import type * as schemas from './schemas.ts';
-import type { McpSurface } from './surface.ts';
 
 type Output = z.infer<typeof schemas.checkAgentOutput>;
 type Check = Output['checks'][number];
@@ -59,11 +58,10 @@ type SnapshotConnection = NonNullable<ManagementWorkspaceSnapshot['agents'][numb
 export async function checkAgent(
   deps: FiveZeroDeps,
   input: z.infer<typeof schemas.checkAgentInput>,
-  surface: McpSurface,
 ): Promise<Output> {
   const reading = await readAgentRun(deps, input);
   const groups = await Promise.all([
-    connectionChecks(deps, reading, surface),
+    connectionChecks(deps, reading),
     modelChecks(deps, reading),
     slackChecks(deps, reading),
     channelChecks(deps, reading),
@@ -192,19 +190,15 @@ function pendingKeyRemedy(code: string, kind: ConnectionRow['kind']): Remedy {
 
 const IN_ADMIN = 'on the Agent\'s Connections tab in Admin';
 
-/**
- * The next step for a remedy, through the fix the caller has: reconnect_service's
- * link, or Admin. Only next names update_connection's mcpAuth; every other
- * sentence names only what the frozen surface lists.
- */
-function remedyStep(remedy: Remedy, link: boolean, kind: ConnectionRow['kind'], surface: McpSurface): string {
+/** The next step for a remedy, through the fix the caller has: reconnect_service's link, or Admin. */
+function remedyStep(remedy: Remedy, link: boolean, kind: ConnectionRow['kind']): string {
   switch (remedy) {
     case 'new_key':
       return link ? 'reconnect_service gives the person a link to save a working key.' : `Whoever manages it saves a working key ${IN_ADMIN}.`;
     case 'sign_in':
       return link ? 'reconnect_service gives the person a link to sign in again.' : `Whoever manages it signs in again ${IN_ADMIN}.`;
     case 'switch_to_sign_in':
-      return link && surface === 'next' && kind === 'custom_mcp'
+      return link && kind === 'custom_mcp'
         ? 'Call update_connection with mcpAuth sign_in, which switches it to a sign-in in place, and send the person the link its result gives.'
         : `Whoever manages it chooses Sign in with OAuth ${IN_ADMIN}.`;
     case 'check_path':
@@ -223,7 +217,6 @@ function recordedReason(
   account: ConnectionAccount,
   kind: ConnectionRow['kind'],
   fix: McpErrorFix | undefined,
-  surface: McpSurface,
 ): { reason: NonNullable<ConnectionHealth['reason']>; since: number } | undefined {
   const found = connectionReason(account);
   const attention = found?.from === 'attention' ? attentionOf(account) : undefined;
@@ -234,7 +227,7 @@ function recordedReason(
       code,
       summary: found.summary,
       evidence: attention?.status === undefined ? {} : { status: attention.status },
-      nextStep: remedyStep(attention ? ATTENTION_REMEDY[attention.code] : pendingKeyRemedy(code, kind), fix !== undefined && 'tool' in fix, kind, surface),
+      nextStep: remedyStep(attention ? ATTENTION_REMEDY[attention.code] : pendingKeyRemedy(code, kind), fix !== undefined && 'tool' in fix, kind),
     },
     since: found.since,
   };
@@ -255,7 +248,7 @@ function connectionHealth(
 ): ConnectionHealth | undefined {
   const stored = records.accounts.get(row.connectionId);
   const fix = connectionFix(deps, agentId, role, row, snapshotAccount);
-  const recorded = stored && recordedReason(stored, row.kind, fix, 'next');
+  const recorded = stored && recordedReason(stored, row.kind, fix);
   const listed = stored?.policy.kind === 'mcp' ? stored.policy.toolsListed : undefined;
   const health: ConnectionHealth = {
     ...recorded ? { reason: recorded.reason, since: new Date(recorded.since).toISOString() } : {},
@@ -315,10 +308,9 @@ function storedRowText(
   stored: ConnectionAccount | undefined,
   records: HealthRecords,
   fix: McpErrorFix | undefined,
-  surface: McpSurface,
 ): Pick<Check, 'detail' | 'plain'> {
   const paused = row.status === 'needs_attention' && stored ? pausedSentence(records.paused.get(stored.id) ?? 0) : '';
-  const recorded = stored && recordedReason(stored, row.kind, fix, surface);
+  const recorded = stored && recordedReason(stored, row.kind, fix);
   const plain = recorded?.reason.summary ??
     (row.status === 'needs_attention' ? 'It needs to be reconnected.' : 'Its setup has not finished.');
   return { detail: [plain, paused, recorded?.reason.nextStep].filter(Boolean).join(' '), plain };
@@ -332,7 +324,7 @@ const CHECK_DETAIL: Readonly<Record<Exclude<ConnectionCheckOutcome['kind'], 'ok'
   inconclusive: ['unknown', 'The check could not tell whether it works.'],
 };
 
-async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading, surface: McpSurface): Promise<Check[]> {
+async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading): Promise<Check[]> {
   const accounts = reading.snapshotAgent.connections ?? [];
   const accountFor = (id: string) => accounts.find((account) => account.id === id || account.providerId === id);
   const rows = connectionRows(reading.snapshotAgent);
@@ -347,7 +339,7 @@ async function connectionChecks(deps: FiveZeroDeps, reading: AgentRunReading, su
     if (row.status === 'off') return { ...base, status: 'ok', detail: 'Turned off for this Agent.' };
     if (unready(row.status)) {
       const fix = connectionFix(deps, reading.agent.id, reading.actor.role, row, account);
-      const text = storedRowText(row, records.accounts.get(row.connectionId), records, fix, surface);
+      const text = storedRowText(row, records.accounts.get(row.connectionId), records, fix);
       return withFix({ ...base, status: row.status === 'needs_attention' ? 'failing' : 'warning', ...text }, fix);
     }
     // A catalog service gets its stored state only; no new call goes to it.

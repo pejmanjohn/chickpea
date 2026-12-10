@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 
 import { createMcpHandler } from '@modelcontextprotocol/server';
@@ -10,8 +9,7 @@ import { SqliteBoardStore, type BoardLimits } from '../src/board/store.ts';
 import type { BoardActor, BoardStore, BoardTaskId } from '../src/board/types.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { BOARD_RESULT_BYTES, getBoardTask, type BoardTiming } from '../src/management/mcp-v5/board.ts';
-import { FIVE_ZERO_TOOLS, servedToolNames } from '../src/management/mcp-v5/tools.ts';
-import { FROZEN_MCP_SURFACE, NEXT_ONLY_NAMES, nextOnlyNameIn } from '../src/management/mcp-v5/surface.ts';
+import { FIVE_ZERO_TOOL_NAMES, FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
 import type { ManagementActorContext } from '../src/management/types.ts';
 import type { SlackChannel } from '../src/slack/transport/types.ts';
 import { createFixtureAgent, createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
@@ -818,14 +816,9 @@ test('refusals say what happened: a lapsed claim\'s retry, the claim cap, Slack 
 
 // The surface.
 
-test('the board tools are next only, named as watched next-only names, with a key on every write', () => {
-  const frozen = servedToolNames(FROZEN_MCP_SURFACE);
-  const next = servedToolNames('next');
-  const fixture = readFileSync(new URL('./fixtures/mcp-v5/directory-1.0.json', import.meta.url), 'utf8');
+test('the board tools are listed, each taking a flat object, with a key on every write', () => {
   for (const name of BOARD_TOOLS) {
-    assert.ok(next.includes(name));
-    assert.ok(!frozen.includes(name));
-    assert.ok(NEXT_ONLY_NAMES.includes(name));
+    assert.ok(FIVE_ZERO_TOOL_NAMES.includes(name));
     const tool = FIVE_ZERO_TOOLS[name];
     const schema = tool.input.toJSONSchema() as { required?: string[]; properties: Record<string, unknown>; anyOf?: unknown };
     assert.equal(schema.anyOf, undefined, `${name} takes a flat object`);
@@ -833,9 +826,4 @@ test('the board tools are next only, named as watched next-only names, with a ke
     if (MUTATING.includes(name)) assert.ok(schema.required?.includes('idempotencyKey'), `${name} requires idempotencyKey`);
     assert.ok(tool.description.split(/\s+/).length <= 70, `${name}'s description stays short`);
   }
-  for (const name of ['taskId', 'dependsOn', 'questionId', 'sinceSeq', 'blockedBy', 'needs_input', 'holderLabel', 'leaseSeconds', 'postToSlack']) {
-    assert.ok(NEXT_ONLY_NAMES.includes(name), name);
-  }
-  assert.ok(!NEXT_ONLY_NAMES.includes('idempotencyKey'));
-  assert.equal(nextOnlyNameIn(fixture), undefined, 'the frozen surface names none of them, so watching them logs nothing false');
 });

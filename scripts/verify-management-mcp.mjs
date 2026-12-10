@@ -10,20 +10,6 @@ const REMOVED_RESOURCE_URIS = [
   'chickpea://guide/agent-authoring/v1',
   'chickpea://workspace',
 ];
-/** Tools only the next surface lists; a frozen deployment leaves them out. */
-const NEXT_ONLY_TOOL_NAMES = [
-  'list_schedule_runs',
-  'list_board_tasks',
-  'get_board_task',
-  'create_board_task',
-  'claim_board_task',
-  'update_board_task',
-  'ask_board_task',
-  'complete_board_task',
-  'preview_schedule',
-  'test_connection',
-  'inspect_connection',
-];
 const MANAGEMENT_MCP_TOOL_NAMES = [
   'get_account',
   'get_workspace',
@@ -168,11 +154,7 @@ async function main(rawBaseUrl) {
   }
   const listed = await mcpCall(base, token, 'tools/list', {});
   const names = listed?.tools?.map?.((tool) => tool?.name).filter(Boolean) ?? [];
-  // A deployment serving the frozen surface (src/management/mcp-v5/surface.ts) lists every tool but the next-only ones.
-  const frozenInventory = MANAGEMENT_MCP_TOOL_NAMES.filter((name) => !NEXT_ONLY_TOOL_NAMES.includes(name));
-  if (names.join(',') !== frozenInventory.join(',')) {
-    requireEqual(names.join(','), MANAGEMENT_MCP_TOOL_NAMES.join(','), 'MCP tool inventory');
-  }
+  requireEqual(names.join(','), MANAGEMENT_MCP_TOOL_NAMES.join(','), 'MCP tool inventory');
   const resources = (await mcpCall(base, token, 'resources/list', {}))?.resources ?? [];
   if (!resources.some((resource) => resource?.uri === DISCOVERY_GUIDE_URI)) {
     throw new Error('MCP resource inventory omitted the discovery guide.');

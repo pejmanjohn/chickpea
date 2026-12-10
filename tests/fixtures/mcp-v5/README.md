@@ -17,19 +17,13 @@ To see what changed, run the test on both commits with
 `CHICKPEA_CARD_HOST_TOOLS_OUT=<a file outside the repository>` and diff the
 two files.
 
-`directory-1.0.json` is the management MCP surface frozen for OpenAI's review
-of the ChatGPT plugin 1.0.0, as a deployment with
-`CHICKPEA_MCP_SURFACE=directory-1.0` serves it to each OpenAI and unknown
-client (`tests/helpers/mcp-surface.ts` names them): the `initialize` or
-`server/discover` result, every listing, each card's metadata and HTML
-digest, `get_guide` for each topic and for none, and the discovery guide.
-It is byte for byte what Core `66967f313`, which production served when the
-surface froze, serves those clients through its fetch handler, and the same
-as at `b7edfc320`, the commit OpenAI's tool scan ran against. Values of 1024 characters or more sit once
-under `shared`, by digest. `tests/management-mcp-surface-freeze.test.ts`
-checks the frozen surface against it byte for byte, and
-`tests/management-mcp-surface-superset.test.ts` checks that next still
-accepts every input it does. Never rewrite it: ship a change to next only
-(`src/management/mcp-v5/surface.ts`). To see what changed, run the freeze
-test with `CHICKPEA_MCP_SURFACE_OUT=<a file outside the repository>` and
-compare that file with this one.
+`directory-1.0.json` is the management MCP surface the ChatGPT plugin 1.0.0
+shipped with, and the floor installed plugins rely on: what Core `66967f313`
+served each OpenAI and unknown client through its fetch handler, the same as
+at `b7edfc320`, the commit OpenAI's tool scan ran against. It holds the
+`initialize` or `server/discover` result, every listing, each card's metadata
+and HTML digest, `get_guide` for each topic and for none, and the discovery
+guide. Values of 1024 characters or more sit once under `shared`, by digest.
+`tests/management-mcp-surface-superset.test.ts` checks that the surface still
+lists every tool it lists and accepts every input its schemas accept. Never
+rewrite it.

@@ -89,18 +89,13 @@ export const listSchedulesInput = z.strictObject({
   channelId: zText(128).optional().describe('A Slack channelId from list_slack_channels.'),
   scheduleId: zText(128).optional().describe('A scheduleId from an earlier list_schedules.'),
 });
-const getSetupStatusShape = {
-  setupToken: zText(128).describe('The setupToken a setup link came with.'),
-};
 /** The longest get_setup_status waits for a change, in seconds. */
 export const SETUP_STATUS_MAX_WAIT_SECONDS = 25;
 export const getSetupStatusInput = z.strictObject({
-  ...getSetupStatusShape,
+  setupToken: zText(128).describe('The setupToken a setup link came with.'),
   waitSeconds: z.number().int().min(0).max(SETUP_STATUS_MAX_WAIT_SECONDS).optional()
     .describe(`Up to ${SETUP_STATUS_MAX_WAIT_SECONDS}: wait this long for the link to change, such as the person finishing, and answer as soon as it does. A failed link waits too, for the person to try again; a done, cancelled or expired one answers at once. Omit or 0 answers at once.`),
 });
-/** As the frozen surface takes it: no waitSeconds. */
-export const getSetupStatusInputFrozen = z.strictObject(getSetupStatusShape);
 export const exportAgentsInput = z.strictObject({
   agentIds: z.array(zAgentId).max(100).optional().describe('Omit to export every Agent you can edit.'),
 });
@@ -308,7 +303,7 @@ const zOAuthClientId = z.string().min(1).max(MAX_OAUTH_CLIENT_ID_LENGTH)
   .refine((clientId) => OAUTH_CLIENT_CREDENTIAL_PATTERN.test(clientId), 'A client ID is printable text, as the service shows it.')
   .describe('MCP with sign_in, or an API with oauthGrant: the client ID of an OAuth app the person registered with the service, as inspect_connection\'s requires oauth_client asks, or to sign in with their own app. Never the app\'s client secret: the person types that on the setup page.');
 /**
- * Next only (U8): a custom API that gets its token from its own OAuth
+ * U8: a custom API that gets its token from its own OAuth
  * server, in place of a key. The URLs are checked in code
  * (config/api-oauth-custom-policy.ts), so the listed schema carries no
  * pattern.
@@ -341,7 +336,7 @@ const GRANT_NAMES_ONE_SERVER = 'Send oauthIssuer, or oauthTokenUrl (with oauthAu
 const signInUrlFitsGrant = (fields: Record<string, unknown>) =>
   fields.oauthAuthorizationUrl === undefined || fields.oauthGrant === undefined || fields.oauthGrant === 'authorization_code';
 const SIGN_IN_URL_FITS_GRANT = 'oauthAuthorizationUrl goes with oauthGrant authorization_code: with client_credentials no one signs in.';
-/** Next only: how a custom API sends its key, in place of a header and prefix; or that an MCP server's URL is its secret. */
+/** How a custom API sends its key, in place of a header and prefix; or that an MCP server's URL is its secret. */
 const zKeyFormat = z.enum(['basic', 'server_url'])
   .describe('API: basic for HTTP Basic auth, in place of headerName and headerValuePrefix. Chickpea\'s page asks the person for a username and a password or token and encodes them; a key the service takes as the username goes there, with no password. MCP: server_url for a server that gives each person a URL holding their secret, such as https://mcp.example.com/s/…/mcp: url is then only its address without the secret part, such as https://mcp.example.com, and Chickpea\'s page asks the person for the whole URL. Never ask for that URL yourself.');
 const KEY_FORMAT_ALONE = 'keyFormat basic sends Authorization with "Basic " itself, so leave out headerName and headerValuePrefix.';
@@ -350,7 +345,7 @@ const keyFormatAlone = (fields: { keyFormat?: unknown; headerName?: unknown; hea
 const SERVER_URL_ALONE = 'keyFormat server_url sends requests to the URL the person pastes, which holds the secret, so leave out headerName, headerValuePrefix, mcpKeyHeader, mcpKeyPrefix and keyQueryParam.';
 const serverUrlAlone = (fields: Record<string, unknown>) => fields.keyFormat !== 'server_url' ||
   ['headerName', 'headerValuePrefix', 'mcpKeyHeader', 'mcpKeyPrefix', 'keyQueryParam'].every((field) => fields[field] === undefined);
-/** Next only: the query parameter a custom connection's one key goes in. Checked in code, so the listed schema carries no pattern. */
+/** The query parameter a custom connection's one key goes in. Checked in code, so the listed schema carries no pattern. */
 const QUERY_PARAMETER = /^[A-Za-z0-9_.-]{1,64}$/;
 const zKeyQueryParam = z.string().min(1).max(64)
   .refine((name) => QUERY_PARAMETER.test(name), 'A query parameter name is letters, digits, "_", "." and "-".')
@@ -358,7 +353,7 @@ const zKeyQueryParam = z.string().min(1).max(64)
 const KEY_QUERY_PARAM_ALONE = 'keyQueryParam sends the key in the query itself, so leave out headerName, headerValuePrefix, keyFormat, mcpKeyHeader and mcpKeyPrefix.';
 const keyQueryParamAlone = (fields: Record<string, unknown>) => fields.keyQueryParam === undefined ||
   ['headerName', 'headerValuePrefix', 'keyFormat', 'mcpKeyHeader', 'mcpKeyPrefix'].every((field) => fields[field] === undefined);
-/** Next only: the keys a custom API takes together. Names are checked in code, so the listed schema carries no pattern. */
+/** The keys a custom API takes together. Names are checked in code, so the listed schema carries no pattern. */
 const zKeyPart = z.strictObject({
   label: z.string().min(1).max(40).describe('What the setup page calls this value, such as App ID or Secret key. Never the value itself.'),
   header: z.string().min(1).max(128).refine((header) => MCP_KEY_HEADER.test(header), 'A header name is letters, digits and "-".')
@@ -374,7 +369,7 @@ const zKeyParts = z.array(zKeyPart).min(2).max(4)
 const KEY_PARTS_ALONE = 'keyParts says where each value goes, so leave out headerName, headerValuePrefix, keyFormat, keyQueryParam and oauthGrant.';
 const keyPartsAlone = (fields: Record<string, unknown>) => fields.keyParts === undefined ||
   ['headerName', 'headerValuePrefix', 'keyFormat', 'keyQueryParam', 'oauthGrant'].every((field) => fields[field] === undefined);
-/** Next only: each host with its own path prefixes. Hosts and prefixes are checked in code (config/agent-write-rules.ts), so the listed schema carries no pattern. */
+/** Each host with its own path prefixes. Hosts and prefixes are checked in code (config/agent-write-rules.ts), so the listed schema carries no pattern. */
 const zHostPaths = z.array(z.strictObject({
   host: zText(253).describe('A host the key is sent to, such as upload.example.com.'),
   pathPrefixes: z.array(zText(512)).min(1).max(100).describe('The paths the key may call on this host alone, such as /api/2.0. "/" is the whole host.'),
@@ -398,20 +393,12 @@ const zCustomFields = {
   allowedTools: z.array(zText(120)).max(MAX_MCP_TOOLS).optional().describe('MCP: the tools the Agent may use; [] for all.'),
   guide: z.string().max(CONNECTION_GUIDE_MAX_LENGTH).optional().describe('Notes the Agent reads: endpoints and quirks. Never a key.'),
 };
-const zCustomShape = {
-  kind: z.enum(['api', 'mcp']),
-  ...zCustomFields,
-  name: zText(240).describe('What people call the connection, such as Statusboard API.'),
-  auth: z.enum(['key', 'sign_in', 'none']).optional()
-    .describe('MCP: key (the default) for a key in a header, sign_in for an OAuth sign-in, none for an open server.'),
-};
 type CustomFieldsGiven = { kind: 'api' | 'mcp'; hosts?: unknown; hostPaths?: unknown; url?: unknown };
-/** Next's hostPaths stands in for hosts; the frozen surface's schema refuses it, so its message names only hosts. */
+/** hostPaths stands in for hosts. */
 const customHasItsAddress = (custom: CustomFieldsGiven) => custom.kind === 'api'
   ? custom.hosts !== undefined || custom.hostPaths !== undefined
   : custom.url !== undefined;
-const CUSTOM_ADDRESS_MESSAGE = 'An api connection takes hosts; an mcp connection takes url.';
-const CUSTOM_ADDRESS_MESSAGE_NEXT = 'An api connection takes hosts, or hostPaths; an mcp connection takes url.';
+const CUSTOM_ADDRESS_MESSAGE = 'An api connection takes hosts, or hostPaths; an mcp connection takes url.';
 function customKindFields(custom: CustomFieldsGiven, context: z.RefinementCtx): void {
   const given = custom as Record<string, unknown>;
   // keyFormat server_url is an MCP server's; basic is an API's.
@@ -420,7 +407,11 @@ function customKindFields(custom: CustomFieldsGiven, context: z.RefinementCtx): 
   if (wrong.length) context.addIssue({ code: 'custom', message: `A custom ${custom.kind === 'api' ? 'API' : 'MCP'} connection has no ${wrong.join(' or ')}.` });
 }
 export const zCustomConnection = z.strictObject({
-  ...zCustomShape,
+  kind: z.enum(['api', 'mcp']),
+  ...zCustomFields,
+  name: zText(240).describe('What people call the connection, such as Statusboard API.'),
+  auth: z.enum(['key', 'sign_in', 'none']).optional()
+    .describe('MCP: key (the default) for a key in a header, sign_in for an OAuth sign-in, none for an open server.'),
   mcpTransport: z.enum(['streamable-http', 'sse']).optional()
     .describe('MCP: sse for a server that speaks only the older SSE transport, as inspect_connection reports; omit for Streamable HTTP.'),
   oauthScope: zOAuthScope.optional(),
@@ -437,7 +428,7 @@ export const zCustomConnection = z.strictObject({
   keyQueryParam: zKeyQueryParam.optional(),
   keyParts: zKeyParts.optional(),
   hostPaths: zHostPaths.optional(),
-}).refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE_NEXT).superRefine(customKindFields)
+}).refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE).superRefine(customKindFields)
   .refine(hostPathsAlone, HOST_PATHS_ALONE)
   .refine(hostPathsTakeAKey, HOST_PATHS_TAKE_A_KEY)
   .refine(keyFormatAlone, KEY_FORMAT_ALONE)
@@ -464,28 +455,20 @@ export const zCustomConnection = z.strictObject({
   .refine((custom) => (custom.mcpKeyHeader === undefined && custom.mcpKeyPrefix === undefined) ||
     ((custom.auth ?? 'key') === 'key' && custom.headerName === undefined && custom.headerValuePrefix === undefined),
   'mcpKeyHeader and mcpKeyPrefix go with auth key, in place of headerName and headerValuePrefix.');
-/** As the frozen surface takes it: no mcpTransport. */
-const zCustomConnectionFrozen = z.strictObject(zCustomShape)
-  .refine(customHasItsAddress, CUSTOM_ADDRESS_MESSAGE).superRefine(customKindFields);
-
 /** One flat object, not a union: MCP clients handle a bare anyOf poorly. */
-function connectService<Custom extends z.ZodType<{ kind: 'api' | 'mcp' }>>(custom: Custom) {
-  return z.strictObject({
-    agentId: zAgentId,
-    service: zText(128).optional().describe('A service from list_services, by service or name.'),
-    owner: z.enum(['team', 'me']).optional()
-      .describe('Usually left out: the person picks Personal or Team on Chickpea\'s page. Send it only when they already said: team is one account for everyone who uses the Agent (Owners and Admins only); me is their own.'),
-    custom: custom.optional().describe('Only for a service list_services lacks: a custom API or MCP connection.'),
-    checkPath: zCheckPath.optional(),
-    version: zAgentVersion.optional().describe('Required with custom: the version get_agent returned.'),
-    idempotencyKey: zIdempotencyKey,
-    continues: zContinues,
-  }).refine((input) => (input.service === undefined) !== (input.custom === undefined), 'Send service or custom, not both.')
-    .refine((input) => input.custom === undefined || input.version !== undefined, 'Send the version get_agent returned with custom.')
-    .refine((input) => input.checkPath === undefined || input.custom?.kind === 'api', 'checkPath is only for a custom API connection.');
-}
-export const connectServiceInput = connectService(zCustomConnection);
-export const connectServiceInputFrozen = connectService(zCustomConnectionFrozen);
+export const connectServiceInput = z.strictObject({
+  agentId: zAgentId,
+  service: zText(128).optional().describe('A service from list_services, by service or name.'),
+  owner: z.enum(['team', 'me']).optional()
+    .describe('Usually left out: the person picks Personal or Team on Chickpea\'s page. Send it only when they already said: team is one account for everyone who uses the Agent (Owners and Admins only); me is their own.'),
+  custom: zCustomConnection.optional().describe('Only for a service list_services lacks: a custom API or MCP connection.'),
+  checkPath: zCheckPath.optional(),
+  version: zAgentVersion.optional().describe('Required with custom: the version get_agent returned.'),
+  idempotencyKey: zIdempotencyKey,
+  continues: zContinues,
+}).refine((input) => (input.service === undefined) !== (input.custom === undefined), 'Send service or custom, not both.')
+  .refine((input) => input.custom === undefined || input.version !== undefined, 'Send the version get_agent returned with custom.')
+  .refine((input) => input.checkPath === undefined || input.custom?.kind === 'api', 'checkPath is only for a custom API connection.');
 
 export const inspectConnectionInput = z.strictObject({
   url: z.url().max(2_000)
@@ -506,7 +489,7 @@ const zConnectionReason = z.strictObject({
 const DIGEST_METHOD_NAMES = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE'] as const satisfies readonly DigestMethod[];
 const zMethodCounts = z.strictObject(Object.fromEntries(DIGEST_METHOD_NAMES.map((method) => [method, z.number().optional()])) as
   Record<DigestMethod, z.ZodOptional<z.ZodNumber>>);
-/** Next only, inside inspect_connection: an OpenAPI document's digest. A spec never becomes tools. */
+/** Inside inspect_connection: an OpenAPI document's digest. A spec never becomes tools. */
 const zOpenApiDigest = z.strictObject({
   title: z.string().optional(),
   servers: z.number(),
@@ -599,38 +582,27 @@ export const inspectConnectionOutput = z.strictObject({
   }).optional().describe('A custom block for connect_service: edit its name, and narrow an API\'s paths, before you send it.'),
   problems: z.array(zConnectionReason),
 });
-const reconnectServiceShape = {
+/** addScopes: a sign-in asks for more scopes (MCP step-up). */
+export const reconnectServiceInput = z.strictObject({
   agentId: zAgentId,
   connectionId: zConnectionId,
   checkPath: zCheckPath.optional(),
   continues: zContinues,
-};
-/** Next: a sign-in asks for more scopes (MCP step-up). */
-export const reconnectServiceInput = z.strictObject({
-  ...reconnectServiceShape,
   addScopes: z.array(z.string().min(1).max(64)).min(1).max(5).optional()
     .describe('MCP that signs in only: scopes the server said a call or check lacked, exactly as it named them. The link signs in again asking for them beside the ones the connection already has, and its current sign-in stays in use until the person finishes.'),
 });
-export const reconnectServiceInputFrozen = z.strictObject(reconnectServiceShape);
-const zConnectionChanges = {
-  ...zCustomFields,
-  readTools: z.array(zText(120)).max(MAX_MCP_TOOLS).optional()
-    .describe('MCP: allowed tools to mark as reads, ones that only look things up and change or send nothing. A test run calls only these. Mark a tool as a read only when the person confirms it only reads; never from its name alone.'),
-  writeTools: z.array(zText(120)).max(MAX_MCP_TOOLS).optional()
-    .describe('MCP: allowed tools to mark as writes. A tool named in neither keeps its mark.'),
-};
 const NAME_A_CHANGE = 'Name at least one field to change.';
-const updateConnectionIds = {
-  agentId: zAgentId,
-  connectionId: zConnectionId.describe('A custom_api or custom_mcp connectionId from get_agent, or a service\'s with tools, for readTools and writeTools only.'),
-  version: zAgentVersion,
-};
-/** Next: checkPath alone checks a saved key, so changes may be empty beside it. */
+/** checkPath alone checks a saved key, so changes may be empty beside it. */
 export const updateConnectionInput = z.strictObject({
-  ...updateConnectionIds,
+  agentId: zAgentId,
   connectionId: zConnectionId.describe('A custom_api or custom_mcp connectionId from get_agent, or a service\'s: one with tools for readTools and writeTools, one with availableTools or reviewedTools for addTools.'),
+  version: zAgentVersion,
   changes: z.strictObject({
-    ...zConnectionChanges,
+    ...zCustomFields,
+    readTools: z.array(zText(120)).max(MAX_MCP_TOOLS).optional()
+      .describe('MCP: allowed tools to mark as reads, ones that only look things up and change or send nothing. A test run calls only these. Mark a tool as a read only when the person confirms it only reads; never from its name alone.'),
+    writeTools: z.array(zText(120)).max(MAX_MCP_TOOLS).optional()
+      .describe('MCP: allowed tools to mark as writes. A tool named in neither keeps its mark.'),
     oauthScope: zOAuthScope.nullable().optional()
       .describe('MCP that signs in, or an API with oauthGrant: the OAuth scopes its sign-in or token asks for, separated by spaces; null for the server\'s default. A change signs it out; the result links to sign in again.'),
     mcpKeyHeader: zMcpKeyHeader.optional(),
@@ -664,13 +636,6 @@ export const updateConnectionInput = z.strictObject({
     .describe('API only: a read endpoint to check the key against, such as /v1/me; never the bare prefix. A saved key is checked there now, and a key that works is in use at once.'),
   idempotencyKey: zIdempotencyKey,
 }).refine((input) => Object.keys(input.changes).length > 0 || input.checkPath !== undefined, NAME_A_CHANGE);
-/** As the frozen surface takes it: no oauthScope, and at least one change. */
-export const updateConnectionInputFrozen = z.strictObject({
-  ...updateConnectionIds,
-  changes: z.strictObject(zConnectionChanges).refine((given) => Object.keys(given).length > 0, NAME_A_CHANGE),
-  checkPath: zCheckPath.optional(),
-  idempotencyKey: zIdempotencyKey,
-});
 export const removeConnectionInput = z.strictObject({ agentId: zAgentId, connectionId: zConnectionId, idempotencyKey: zIdempotencyKey });
 export const setAgentRepositoriesInput = z.strictObject({
   agentId: zAgentId,
@@ -748,26 +713,9 @@ export const listAgentsOutput = z.strictObject({
 
 const zSlackPresence = z.enum(['ready', 'joining', 'needs_attention', 'not_in_slack']);
 
-/** A connection's custom settings as the frozen surface lists them. */
-const zAgentConnectionCustom = {
-  hosts: z.array(z.string()).optional(),
-  pathPrefixes: z.array(z.string()).optional(),
-  methods: z.array(z.string()).optional(),
-  headerName: z.string().optional(),
-  url: z.string().optional(),
-  allowedTools: z.array(z.string()).optional(),
-  readTools: z.array(z.string()).optional().describe('MCP: allowed tools marked as reads. A test run calls only these.'),
-  writeTools: z.array(z.string()).optional().describe('MCP: allowed tools marked as writes. A tool in neither is unmarked.'),
-  guide: z.string().optional(),
-};
-const zCatalogTools = {
-  allowedTools: z.array(z.string()),
-  readTools: z.array(z.string()).optional(),
-  writeTools: z.array(z.string()).optional(),
-};
 const zServerReadTools = z.array(z.string()).optional()
   .describe('The readTools that only the server marks, by its readOnlyHint: no one marked them. A mark in update_connection replaces the server\'s.');
-/** Next only: the tools of one MCP connection the Agent can't use now, and why (connections/tool-states.ts). */
+/** The tools of one MCP connection the Agent can't use now, and why (connections/tool-states.ts). */
 const zToolStates = {
   blockedTools: z.array(z.strictObject({ name: z.string(), reason: z.enum(['not_listed', 'incompatible']) })).optional()
     .describe(`MCP, once ready: allowed tools the Agent can't call now. not_listed: the server's last full listing left it out. ${TOOL_STATE_NEXT_STEP.not_listed} incompatible: Chickpea's review no longer accepts its inputs. ${TOOL_STATE_NEXT_STEP.incompatible}`),
@@ -775,7 +723,7 @@ const zToolStates = {
     .describe(`MCP, once ready: tools the server lists that update_connection can't add. outside_ceiling: ${TOOL_STATE_NEXT_STEP.outside_ceiling} admin_only: ${TOOL_STATE_NEXT_STEP.admin_only}`),
 };
 
-/** Next only: a reviewed service's tools, as Chickpea's review lets update_connection change them (management/reviewed-tools.ts). */
+/** A reviewed service's tools, as Chickpea's review lets update_connection change them (management/reviewed-tools.ts). */
 const zReviewedTools = z.strictObject({
   allowedTools: z.array(z.string())
     .describe('The tools the Agent may use. Once the service is ready, the Agent calls each one not in blockedTools.'),
@@ -796,7 +744,7 @@ const zReviewedTools = z.strictObject({
     .describe('When Chickpea hasn\'t listed its tools in the last day: what to do before relying on availableTools.'),
 });
 
-/** Next only: what Chickpea recorded about one of get_agent's connections. */
+/** What Chickpea recorded about one of get_agent's connections. */
 const zConnectionHealth = z.strictObject({
   reason: zConnectionReason.optional()
     .describe('Why it is off, or why its saved key is not in use, as Chickpea recorded it, and what to do next.'),
@@ -812,69 +760,18 @@ const zConnectionHealth = z.strictObject({
   fix: zFix.optional().describe('What fixes it, as check_agent gives it.'),
 });
 
-function getAgent<Custom extends z.ZodRawShape, Tools extends z.ZodRawShape, Row extends z.ZodRawShape>(
-  custom: Custom,
-  tools: Tools,
-  row: Row,
-) {
-  return z.strictObject({
-    agentId: z.string(),
-    name: z.string(),
-    handle: z.string().optional(),
-    avatarUrl: zAvatarUrl,
-    description: z.string().optional(),
-    status: zAgentStatus,
-    version: zVersion,
-    instructions: z.string(),
-    whoCanEdit: zWhoCanEdit,
-    model: z.strictObject({
-      model: z.string().nullable(),
-      source: z.enum(['pinned', 'workspace_default']),
-      effort: z.string().nullable(),
-      imageModel: z.string().nullable(),
-      imageSource: z.enum(['pinned', 'workspace_default']),
-    }),
-    slack: z.strictObject({
-      presence: zSlackPresence,
-      problem: z.string().optional(),
-      ownApp: z.boolean(),
-      groupDms: z.enum(['yes', 'no', 'unknown']),
-    }),
-    skills: z.array(z.strictObject({
-      name: z.string(),
-      description: z.string(),
-      enabled: z.boolean(),
-      from: z.enum(['github', 'suggested', 'custom']),
-      text: z.string().nullable().optional()
-        .describe('With includeSkillText: its text, or the part from offset; null when it did not fit in this result.'),
-      size: z.number().int().optional().describe('With includeSkillText: the length of its whole text, in characters.'),
-      truncated: z.literal(true).optional().describe('text is not all of it; nextStep says how to read the rest.'),
-      nextOffset: z.number().int().optional().describe('Send it as offset, with this skill, for the next part.'),
-    })),
-    connections: z.array(z.strictObject({
-      connectionId: z.string(),
-      name: z.string(),
-      kind: z.enum(['service', 'custom_api', 'custom_mcp']),
-      owner: z.enum(['team', 'member']).optional(),
-      status: z.enum(['ready', 'waiting_for_setup', 'needs_attention', 'off']),
-      custom: z.strictObject(custom).optional(),
-      tools: z.strictObject(tools).optional()
-        .describe('A catalog MCP service: its tools and their marks, as custom has them. update_connection marks them.'),
-      ...row,
-    })),
-    websiteLogins: z.array(z.strictObject({ loginId: z.string(), site: z.string() })),
-    repositories: z.array(z.strictObject({ repository: z.string() })),
-    channels: z.array(z.strictObject({ channelId: z.string(), name: z.string().optional() }))
-      .describe('The Slack Channels it answers in, besides direct messages.'),
-    links: zLinks.optional(),
-    nextStep: z.string().optional().describe('With includeSkillText, when a skill\'s text is cut or left out: how to read the rest.'),
-  });
-}
-
-export const getAgentOutput = getAgent({
-  ...zAgentConnectionCustom,
-  readTools: zAgentConnectionCustom.readTools
+/** A custom connection's settings, as get_agent lists them. */
+const zAgentConnectionCustom = {
+  hosts: z.array(z.string()).optional(),
+  pathPrefixes: z.array(z.string()).optional(),
+  methods: z.array(z.string()).optional(),
+  headerName: z.string().optional(),
+  url: z.string().optional(),
+  allowedTools: z.array(z.string()).optional(),
+  readTools: z.array(z.string()).optional()
     .describe('MCP: allowed tools marked as reads, by a person or, where no one marked one, by its server\'s readOnlyHint. A test run calls only these.'),
+  writeTools: z.array(z.string()).optional().describe('MCP: allowed tools marked as writes. A tool in neither is unmarked.'),
+  guide: z.string().optional(),
   headerValuePrefix: z.string().optional()
     .describe('With headerName: the text Chickpea sends before the key, such as "Bearer "; "" for none.'),
   keyFormat: z.enum(['basic', 'server_url']).optional()
@@ -908,16 +805,71 @@ export const getAgentOutput = getAgent({
   toolsTotal: z.number().int().nonnegative().optional()
     .describe(`MCP, once ready: how many tools Chickpea kept from its server, used or not. It keeps at most ${MAX_MCP_TOOLS}.`),
   ...zToolStates,
-}, { ...zCatalogTools, serverReadTools: zServerReadTools, ...zToolStates }, {
-  availableTools: z.array(z.strictObject({ name: z.string() })).optional()
-    .describe('A ready service Chickpea signs in to: its tools that only read and that this Agent lacks, optional ones included. update_connection addTools adds one, once the person agrees.'),
-  connectionHealth: zConnectionHealth.optional()
-    .describe('What Chickpea recorded about it: why it is off or its saved key is not in use, since when, the schedules that wait on it, its MCP tool listing, and its fix. Absent when there is nothing to say.'),
-  reviewedTools: zReviewedTools.optional()
-    .describe('A service whose tools Chickpea\'s review chooses, such as Meta Ads: which tools the Agent may use and can call, and why it can\'t call or add the others. Its tools are not in custom.'),
+};
+
+export const getAgentOutput = z.strictObject({
+  agentId: z.string(),
+  name: z.string(),
+  handle: z.string().optional(),
+  avatarUrl: zAvatarUrl,
+  description: z.string().optional(),
+  status: zAgentStatus,
+  version: zVersion,
+  instructions: z.string(),
+  whoCanEdit: zWhoCanEdit,
+  model: z.strictObject({
+    model: z.string().nullable(),
+    source: z.enum(['pinned', 'workspace_default']),
+    effort: z.string().nullable(),
+    imageModel: z.string().nullable(),
+    imageSource: z.enum(['pinned', 'workspace_default']),
+  }),
+  slack: z.strictObject({
+    presence: zSlackPresence,
+    problem: z.string().optional(),
+    ownApp: z.boolean(),
+    groupDms: z.enum(['yes', 'no', 'unknown']),
+  }),
+  skills: z.array(z.strictObject({
+    name: z.string(),
+    description: z.string(),
+    enabled: z.boolean(),
+    from: z.enum(['github', 'suggested', 'custom']),
+    text: z.string().nullable().optional()
+      .describe('With includeSkillText: its text, or the part from offset; null when it did not fit in this result.'),
+    size: z.number().int().optional().describe('With includeSkillText: the length of its whole text, in characters.'),
+    truncated: z.literal(true).optional().describe('text is not all of it; nextStep says how to read the rest.'),
+    nextOffset: z.number().int().optional().describe('Send it as offset, with this skill, for the next part.'),
+  })),
+  connections: z.array(z.strictObject({
+    connectionId: z.string(),
+    name: z.string(),
+    kind: z.enum(['service', 'custom_api', 'custom_mcp']),
+    owner: z.enum(['team', 'member']).optional(),
+    status: z.enum(['ready', 'waiting_for_setup', 'needs_attention', 'off']),
+    custom: z.strictObject(zAgentConnectionCustom).optional(),
+    tools: z.strictObject({
+      allowedTools: z.array(z.string()),
+      readTools: z.array(z.string()).optional(),
+      writeTools: z.array(z.string()).optional(),
+      serverReadTools: zServerReadTools,
+      ...zToolStates,
+    }).optional()
+      .describe('A catalog MCP service: its tools and their marks, as custom has them. update_connection marks them.'),
+    availableTools: z.array(z.strictObject({ name: z.string() })).optional()
+      .describe('A ready service Chickpea signs in to: its tools that only read and that this Agent lacks, optional ones included. update_connection addTools adds one, once the person agrees.'),
+    connectionHealth: zConnectionHealth.optional()
+      .describe('What Chickpea recorded about it: why it is off or its saved key is not in use, since when, the schedules that wait on it, its MCP tool listing, and its fix. Absent when there is nothing to say.'),
+    reviewedTools: zReviewedTools.optional()
+      .describe('A service whose tools Chickpea\'s review chooses, such as Meta Ads: which tools the Agent may use and can call, and why it can\'t call or add the others. Its tools are not in custom.'),
+  })),
+  websiteLogins: z.array(z.strictObject({ loginId: z.string(), site: z.string() })),
+  repositories: z.array(z.strictObject({ repository: z.string() })),
+  channels: z.array(z.strictObject({ channelId: z.string(), name: z.string().optional() }))
+    .describe('The Slack Channels it answers in, besides direct messages.'),
+  links: zLinks.optional(),
+  nextStep: z.string().optional().describe('With includeSkillText, when a skill\'s text is cut or left out: how to read the rest.'),
 });
-/** As the frozen surface lists it. */
-export const getAgentOutputFrozen = getAgent(zAgentConnectionCustom, zCatalogTools, {});
 
 export const listServicesOutput = z.strictObject({
   services: z.array(z.strictObject({ service: z.string(), name: z.string(), description: z.string() })),
@@ -1019,7 +971,7 @@ export const listSchedulesOutput = z.strictObject({
   })),
 });
 
-const getSetupStatusOutputShape = {
+export const getSetupStatusOutput = z.strictObject({
   status: z.enum(['waiting', 'opened', 'signing_in', 'done', 'failed', 'cancelled', 'expired']),
   what: z.string(),
   expires: zWhen.optional(),
@@ -1030,9 +982,6 @@ const getSetupStatusOutputShape = {
     kind: z.enum(['service', 'custom_api', 'custom_mcp']),
     status: z.enum(['ready', 'waiting_for_setup', 'needs_attention', 'off']),
   }).optional().describe('The Agent\'s connection this link sets up, as it is now. ready means it works, even when it was set up another way and the link is still waiting.'),
-};
-export const getSetupStatusOutput = z.strictObject({
-  ...getSetupStatusOutputShape,
   reason: zConnectionReason.optional()
     .describe('failed: why the setup failed and what to do next. The person can try again on the same link while it lasts.'),
   signInNotice: z.string().optional()
@@ -1040,8 +989,6 @@ export const getSetupStatusOutput = z.strictObject({
   toolsNotFound: z.strictObject({ tools: z.array(z.string()), nextStep: z.string() }).optional()
     .describe('done: tools the link asked for that the server\'s first listing didn\'t reach, so the Agent can\'t use them yet. Do nextStep now: update_connection addTools reads further to find them.'),
 });
-/** As the frozen surface lists it: no reason, signInNotice or toolsNotFound. */
-export const getSetupStatusOutputFrozen = z.strictObject(getSetupStatusOutputShape);
 
 /** The recipe document as the service exports it: version 2, or 3 when a connection names hostPaths (recipes.ts). */
 export const exportAgentsOutput = z.looseObject({ schemaVersion: z.number() });
@@ -1382,62 +1329,51 @@ const zWhere = z.strictObject({
 });
 const zPerson = z.strictObject({ name: z.string().optional(), you: z.boolean() });
 
-/** explain_agent's result; `group` and `top` hold what next adds to each tool group and to the result. */
-function explainAgentResult<Group extends z.ZodRawShape, Top extends z.ZodRawShape>(group: Group, top: Top) {
-  return z.strictObject({
-    agent: zAgentName,
-    place: zWhere,
-    person: zPerson,
-    prompt: z.array(z.strictObject({
-      part: z.enum(['chickpea', 'instructions', 'skill', 'memory', 'connection_guide']),
-      title: z.string(),
-      /** What this part adds before anyone speaks. */
-      tokens: zTokens,
-      text: z.string().optional(),
-      /** A skill's or guide's full text, which loads only when the Agent uses it. */
-      whenUsed: z.strictObject({ tokens: zTokens }).optional(),
+/** explain_agent's result. */
+export const explainAgentOutput = z.strictObject({
+  agent: zAgentName,
+  place: zWhere,
+  person: zPerson,
+  prompt: z.array(z.strictObject({
+    part: z.enum(['chickpea', 'instructions', 'skill', 'memory', 'connection_guide']),
+    title: z.string(),
+    /** What this part adds before anyone speaks. */
+    tokens: zTokens,
+    text: z.string().optional(),
+    /** A skill's or guide's full text, which loads only when the Agent uses it. */
+    whenUsed: z.strictObject({ tokens: zTokens }).optional(),
+  })),
+  tools: z.array(z.strictObject({
+    group: z.string(),
+    connectionId: z.string().optional(),
+    tools: z.array(z.string()).describe('Tool names; * is every tool of another person\'s own account, which Chickpea does not name.'),
+    tokens: zTokens.describe('Counted once: connection_request, which every API connection uses, is in the Chickpea group.'),
+    missing: z.array(z.strictObject({
+      tool: z.string().describe('A tool name, or * for every tool of the group.'),
+      why: z.enum(['not_chosen', 'not_discovered', 'needs_attention', 'not_connected', 'not_set_up']),
+      detail: z.string().optional(),
     })),
-    tools: z.array(z.strictObject({
-      group: z.string(),
-      connectionId: z.string().optional(),
-      tools: z.array(z.string()).describe('Tool names; * is every tool of another person\'s own account, which Chickpea does not name.'),
-      tokens: zTokens.describe('Counted once: connection_request, which every API connection uses, is in the Chickpea group.'),
-      missing: z.array(z.strictObject({
-        tool: z.string().describe('A tool name, or * for every tool of the group.'),
-        why: z.enum(['not_chosen', 'not_discovered', 'needs_attention', 'not_connected', 'not_set_up']),
-        detail: z.string().optional(),
-      })),
-      ...group,
-    })),
-    model: z.strictObject({
-      model: z.string().nullable(),
-      source: z.enum(['pinned', 'workspace_default']),
-      effort: z.string().nullable(),
-      canRun: z.boolean(),
-      why: z.string().optional(),
-    }),
-    contextBudget: z.strictObject({
-      tokens: zTokens.describe('Tokens before anyone speaks: the prompt plus every tool definition.'),
-      top: z.array(z.strictObject({ what: z.string(), tokens: zTokens })).max(3),
-      estimate: z.string().describe('How the tokens were counted.'),
-    }),
-    ...top,
-  });
-}
-
-export const explainAgentOutput = explainAgentResult({
-  toolsOnServer: z.strictObject({
-    total: z.number().int().nonnegative(),
-    more: z.literal(true).optional(),
-  }).optional()
-    .describe(`An MCP server: how many tools it listed that Chickpea could use, the last time Chickpea listed them. Chickpea names at most ${MAX_MCP_TOOLS} of them, the granted ones first; a granted tool past those still loads. more: it lists more than Chickpea read, so it has at least total.`),
-}, {
+    toolsOnServer: z.strictObject({
+      total: z.number().int().nonnegative(),
+      more: z.literal(true).optional(),
+    }).optional()
+      .describe(`An MCP server: how many tools it listed that Chickpea could use, the last time Chickpea listed them. Chickpea names at most ${MAX_MCP_TOOLS} of them, the granted ones first; a granted tool past those still loads. more: it lists more than Chickpea read, so it has at least total.`),
+  })),
+  model: z.strictObject({
+    model: z.string().nullable(),
+    source: z.enum(['pinned', 'workspace_default']),
+    effort: z.string().nullable(),
+    canRun: z.boolean(),
+    why: z.string().optional(),
+  }),
+  contextBudget: z.strictObject({
+    tokens: zTokens.describe('Tokens before anyone speaks: the prompt plus every tool definition.'),
+    top: z.array(z.strictObject({ what: z.string(), tokens: zTokens })).max(3),
+    estimate: z.string().describe('How the tokens were counted.'),
+  }),
   functionCount: z.number().int().nonnegative()
     .describe('How many tools the Agent gives its model at the start of each message: every tool in tools, each of another person\'s own accounts counted by the tools it grants, and connection_request once. The activity and reply tools Chickpea adds for each message are not counted.'),
 });
-
-/** The result as the frozen surface serves it (tools.ts frozenExplain). */
-export const explainAgentOutputFrozen = explainAgentResult({}, {});
 
 /** A refusal as a card session gets it, as a result (card-host.ts `cardRefusal`). */
 export const cardRefusalOutput = z.strictObject({
@@ -1476,7 +1412,7 @@ export const checkAgentOutput = z.strictObject({
   nextStep: zCardNextStep,
 });
 
-// test_connection, next only.
+// test_connection.
 
 /** Every reason code a connection check gives (connections/connection-reason.ts). */
 export const CONNECTION_REASON_CODES = Object.keys({

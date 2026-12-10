@@ -1,6 +1,6 @@
 /**
  * A reviewed connector's tools as the plugin reads and changes them through
- * its review (next's get_agent reviewedTools and update_connection addTools
+ * its review (get_agent's reviewedTools and update_connection's addTools
  * and refreshTools, and Admin's Refresh tools), and the refusals those doors
  * share. Nothing at Worker startup loads it: a change imports it when it
  * runs, and get_agent's reviewedTools come from mcp-v5/check.ts.
@@ -34,7 +34,7 @@ import type { ManagedMcpListing } from './discovery.ts';
 import { withListing } from './mcp-listing.ts';
 import { AgentWriteRuleError, ManagementError } from './types.ts';
 
-/** What a coding agent does about a reviewed connector's tools, as next's get_agent says it. */
+/** What a coding agent does about a reviewed connector's tools, as get_agent says it. */
 export const REVIEWED_NEXT_STEP = {
   offered: 'update_connection addTools adds one once the person agrees: it lists the service again when needed, keeps every tool the Agent has, and limits the new one to the same ad accounts.',
   not_listed: 'The Agent can\'t call it now. refreshTools removes it, and adding it back later needs the person.',
@@ -54,7 +54,7 @@ export function listingStale(policy: Pick<ConnectionAccountMcpPolicy, 'toolsList
   return policy.toolsListed === undefined || now - policy.toolsListed.at > TOOL_LISTING_FRESH_MS;
 }
 
-/** A reviewed connector's tools as next's get_agent gives them, for the plugin to change through its review. */
+/** A reviewed connector's tools as get_agent gives them, for the plugin to change through its review. */
 export interface ReviewedToolsView {
   allowedTools: string[];
   availableTools?: Array<{ name: string; title?: string }>;
@@ -66,7 +66,7 @@ export interface ReviewedToolsView {
 }
 
 /**
- * A reviewed connector's tools for next's get_agent: what the Agent may use,
+ * A reviewed connector's tools for get_agent: what the Agent may use,
  * the read tools the plugin may add, why the others can't be called or
  * added, and for Meta Ads its ad accounts and access level. `nextStep` says
  * what to do when the stored listing is a day old or was never recorded.

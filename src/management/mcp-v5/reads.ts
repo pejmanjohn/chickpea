@@ -46,7 +46,6 @@ import {
 import { accountProfileId, fail, versionToken } from './conventions.ts';
 import type * as schemas from './schemas.ts';
 import { withSkillText } from './skill-text.ts';
-import type { McpSurface } from './surface.ts';
 
 /** What every 5.0 tool reads with: the service, the caller, and this deployment. */
 export interface FiveZeroDeps {
@@ -312,7 +311,7 @@ export function presenceProblem(errorCode: string | undefined): string {
 
 type ConnectionRow = Out<typeof schemas.getAgentOutput>['connections'][number];
 
-/** Next only: a custom API's own sign-in, as connect_service takes it: its grant, server and scopes. Never its app's secret. */
+/** A custom API's own sign-in, as connect_service takes it: its grant, server and scopes. Never its app's secret. */
 function customSignInFields(api: AgentConnectionView['apiConnections'][number]): Partial<NonNullable<ConnectionRow['custom']>> {
   if (api.authMode !== 'oauth' || api.oauthProvider !== 'custom') return {};
   const server = api.oauthServer;
@@ -386,7 +385,7 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
             ...toolMarks(mcp, discovered(mcp.id)),
             ...(mcp.guide ? { guide: mcp.guide } : {}),
             ...(mcp.authMode === 'oauth' && mcp.oauthScope ? { oauthScope: mcp.oauthScope } : {}),
-            // A reviewed server's tools are in next's reviewedTools.
+            // A reviewed server's tools are in reviewedTools.
             ...(status === 'ready' && !isMcpToolReviewRequired(mcp)
               ? { ...offeredTools(mcp, mcpStatus(mcp.id)), ...toolStates(mcpStatus(mcp.id)) } : {}),
           },
@@ -479,7 +478,7 @@ function toolStates(status: ManagementConnectionStatus | undefined): {
   blockedTools?: NonNullable<ManagementConnectionStatus['blockedTools']>;
   unavailableTools?: Array<{ name: string; reason: 'outside_ceiling' | 'admin_only' }>;
 } {
-  // A reviewed connector's other reasons are in next's reviewedTools, and its rows show no lists here.
+  // A reviewed connector's other reasons are in reviewedTools, and its rows show no lists here.
   const unavailable = status?.unavailableTools?.flatMap(({ name, reason }) =>
     reason === 'outside_ceiling' || reason === 'admin_only' ? [{ name, reason }] : []);
   return {
@@ -503,7 +502,6 @@ export function catalogConnection(agent: AgentConnectionView, connector: Connect
 export async function getAgent(
   deps: FiveZeroDeps,
   input: Out<typeof schemas.getAgentInput>,
-  surface: McpSurface = 'next',
 ): Promise<Out<typeof schemas.getAgentOutput>> {
   const { context, snapshot } = await readWorkspace(deps);
   const agent = requireAgent(snapshot, input.agentId);
@@ -541,13 +539,10 @@ export async function getAgent(
       enabled: skill.enabled,
       from: skill.importSource ? 'github' as const : skill.suggestedSkillId ? 'suggested' as const : 'custom' as const,
     })),
-    // The frozen surface names no MCP key header, connection health or managed tool to add, so it never pays for their reads.
-    connections: surface === 'next'
-      ? await (await import('./managed-add-tools.ts')).withAvailableManagedTools(
-        deps, context, agent,
-        await (await import('./check.ts')).withConnectionHealth(deps, context, agent, await withKeyHeaders(deps, context, agent, connectionRows(agent))),
-      )
-      : connectionRows(agent),
+    connections: await (await import('./managed-add-tools.ts')).withAvailableManagedTools(
+      deps, context, agent,
+      await (await import('./check.ts')).withConnectionHealth(deps, context, agent, await withKeyHeaders(deps, context, agent, connectionRows(agent))),
+    ),
     websiteLogins: (agent.websiteLogins ?? []).map(({ loginId, host }) => ({ loginId, site: host })),
     repositories: agent.repositories.map((grant) => ({
       repository: grant.allRepos ? `${grant.accountLogin}/*` : grant.fullName,
@@ -944,12 +939,11 @@ export async function getSetupStatus(
   deps: FiveZeroDeps,
   input: Out<typeof schemas.getSetupStatusInput>,
   timing: SetupStatusTiming = REAL_TIME,
-  surface: McpSurface = 'next',
 ): Promise<SetupStatus> {
   const context = await deps.context();
   const until = timing.now() + (input.waitSeconds ?? 0) * 1_000;
   let started = timing.now();
-  const first = await readSetupStatus(deps, context, input.setupToken, surface);
+  const first = await readSetupStatus(deps, context, input.setupToken);
   let read = timing.now() - started;
   const seen = setupStatusState(first);
   while (!SETTLED_SETUP.has(first.status)) {
@@ -958,7 +952,7 @@ export async function getSetupStatus(
     if (left <= 0) break;
     await timing.sleep(Math.min(SETUP_STATUS_POLL_MS, left));
     started = timing.now();
-    const next = await readSetupStatus(deps, context, input.setupToken, surface);
+    const next = await readSetupStatus(deps, context, input.setupToken);
     read = timing.now() - started;
     if (setupStatusState(next) !== seen) return next;
   }
@@ -974,8 +968,8 @@ function setupStatusState({ status, reason, connection }: SetupStatus): string {
 }
 
 /**
- * One read of a link. On next, a link that did not finish reads done once
- * the connection it was made for is ready, however it got there: through
+ * One read of a link. A link that did not finish reads done once the
+ * connection it was made for is ready, however it got there: through
  * another link, such as the one a retried connect_service handed out, or a
  * moment before the page marks this one done. A link made for a connection
  * that was already ready, to replace its key or sign-in, learns nothing from
@@ -987,7 +981,6 @@ async function readSetupStatus(
   deps: FiveZeroDeps,
   context: ManagementActorContext,
   setupToken: string,
-  surface: McpSurface,
 ): Promise<SetupStatus> {
   const result = await deps.service.getOperation(context, setupToken);
   if (!isSetupStatus(result)) {
@@ -1001,28 +994,28 @@ async function readSetupStatus(
   const picked = receipt && 'kind' in receipt && receipt.kind === 'connector_connected' ? receipt.ownerKind : target.ownerKind;
   const { connection, avatarUrl, hasFirstAsk, host, keySaved } = await setupConnection(deps, context, { ...target, ...picked ? { ownerKind: picked } : {} });
   const linkStatus = SETUP_STATUS[result.status];
-  const status = surface === 'next' && !target.replacement && connection?.status === 'ready' &&
+  const status = !target.replacement && connection?.status === 'ready' &&
     FINISHED_ELSEWHERE.has(linkStatus) && result.failureCode !== 'tool_access_review_required' ? 'done' : linkStatus;
   const kind = connection ? FAILURE_KINDS[connection.kind]
     : target.kind === 'api_connection' ? 'api' : target.kind === 'mcp_connection' ? 'mcp' : 'service';
   const failed = status === 'failed' && result.failureCode
     ? (await import('./setup-reason.ts')).setupFailureReason(result.failureCode, { name: target.targetLabel, kind, host, keySaved })
     : undefined;
-  // A catalog link that failed while its service works (a replacement link, since another link reads done on
-  // next): the failure is the link's, not the service's.
+  // A catalog link that failed while its service works (a replacement link, since another link reads done):
+  // the failure is the link's, not the service's.
   const reason = failed && connection?.kind === 'service' && connection.status === 'ready' &&
       result.failureCode !== 'tool_access_review_required'
     ? { ...failed, nextStep: `This link didn't finish, but ${connection.name} is connected now. Check its tools in get_agent before asking for another link.` }
     : failed;
   // A sign-in the service gave no way to renew says how long it lasts (D2 B8).
-  const lasts = surface === 'next' && status === 'done' && connection?.kind === 'custom_api'
+  const lasts = status === 'done' && connection?.kind === 'custom_api'
     ? await deps.service.setupSignInLastsSeconds(context, setupToken)
     : undefined;
   const signInNotice = lasts === undefined
     ? undefined
     : (await import('../../connections/connection-reason.ts')).signInLastsText(target.targetLabel, lasts);
   // The tools a key link asked for that the key's first listing didn't reach: the coding agent adds them again.
-  const notFound = surface === 'next' && status === 'done' && connection?.kind === 'custom_mcp'
+  const notFound = status === 'done' && connection?.kind === 'custom_mcp'
     ? await deps.service.setupToolsNotFound(context, setupToken)
     : [];
   return {

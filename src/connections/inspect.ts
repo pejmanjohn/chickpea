@@ -59,8 +59,8 @@ export interface InspectedTool {
 }
 
 /**
- * A custom connection as `connect_service` takes it: the frozen surface's
- * fields, plus `mcpTransport` only for a server that needs SSE.
+ * A custom connection as `connect_service` takes it: the fields plugin 1.0.0
+ * knows, plus `mcpTransport` only for a server that needs SSE.
  */
 export interface SuggestedCustom {
   kind: 'mcp' | 'api';

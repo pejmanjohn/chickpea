@@ -147,8 +147,7 @@ export interface ManagementConnectionStatus {
  * What an edit must keep the same for a connection's saved key to stay:
  * `destination`, where the key goes (connection-credential-binding.ts), or
  * `policy`, every field of how it is sent as well. Every door uses
- * `destination`, except the management MCP's frozen surface, whose
- * update_connection says a header or prefix change deletes the key.
+ * `destination` where it can check a saved key under new settings.
  */
 export type CredentialFence = 'destination' | 'policy';
 

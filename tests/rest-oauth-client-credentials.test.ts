@@ -8,7 +8,6 @@ import type { AuthPrincipal } from '../src/auth/types.ts';
 import { parseCustomApiOAuthClient, parseCustomApiOAuthTokens } from '../src/config/api-oauth-custom.ts';
 import { apiOAuthSettingKeys, connectionAccountOAuthRef } from '../src/config/api-oauth.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
-import { FROZEN_MCP_SURFACE, NEXT_ONLY_NAMES, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import { createManagementSetupRoutes } from '../src/management/setup-routes.ts';
 import { withConnectionNetwork, type StubbedRequest } from './helpers/connection-network.ts';
 import { createFixtureAgent, createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
@@ -78,27 +77,24 @@ async function harness(t: TestContext, suffix: string, tokens = tokenServer([SEC
     role: 'owner', authenticatorKind: 'better_auth', credentialId: `session:${f.owner.membership.id}`,
     correlationId: 'client-credentials', machine: false,
   };
-  const as = (surface: McpSurface): Call => {
-    const mcpPrincipal: McpAuthenticatedPrincipal = {
-      betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner', userId: f.owner.user.id,
-      membershipId: f.owner.membership.id, organizationId: f.owner.membership.organizationId, role: 'owner', clientId: `client_${suffix}`,
-    };
-    const handler = createMcpHandler(
-      () => createWorkspaceManagementMcpServer({ principal: mcpPrincipal, service: f.service, baseUrl: 'https://chickpea.example.test', surface }),
-      { legacy: 'stateless' },
-    );
-    return async (name, args = {}) => {
-      const response = await handler.fetch(new Request('http://localhost/mcp', {
-        method: 'POST',
-        headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-      }));
-      const body = await response.text();
-      const json = body.trimStart().startsWith('{') ? body : body.split('\n').find((line) => line.startsWith('data: '))!.slice('data: '.length);
-      return (JSON.parse(json) as { result: ToolResult }).result;
-    };
+  const mcpPrincipal: McpAuthenticatedPrincipal = {
+    betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner', userId: f.owner.user.id,
+    membershipId: f.owner.membership.id, organizationId: f.owner.membership.organizationId, role: 'owner', clientId: `client_${suffix}`,
   };
-  const call = as('next');
+  const handler = createMcpHandler(
+    () => createWorkspaceManagementMcpServer({ principal: mcpPrincipal, service: f.service, baseUrl: 'https://chickpea.example.test' }),
+    { legacy: 'stateless' },
+  );
+  const call: Call = async (name, args = {}) => {
+    const response = await handler.fetch(new Request('http://localhost/mcp', {
+      method: 'POST',
+      headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    }));
+    const body = await response.text();
+    const json = body.trimStart().startsWith('{') ? body : body.split('\n').find((line) => line.startsWith('data: '))!.slice('data: '.length);
+    return (JSON.parse(json) as { result: ToolResult }).result;
+  };
   const version = async () => structured(await call('get_agent', { agentId: AGENT })).version as string;
   const account = async () => (await f.config.listConnectionAccounts(workspaceId)).find(({ label }) => label === 'Parcels')!;
   const keys = async () => apiOAuthSettingKeys(connectionAccountOAuthRef((await account()).id));
@@ -157,7 +153,7 @@ async function harness(t: TestContext, suffix: string, tokens = tokenServer([SEC
     assert.equal(result.status, 'needs_setup', JSON.stringify(result));
     return { ...await openSetup(result.setup), url: result.setup.url as string };
   };
-  return { f, call, as, tokens, account, stored, keys, connectParcels, reconnect, openSetup, workspaceId };
+  return { f, call, tokens, account, stored, keys, connectParcels, reconnect, openSetup, workspaceId };
 }
 
 function structured(result: ToolResult): Record<string, any> {
@@ -279,16 +275,8 @@ test('a custom sign-in never gets Google\'s page, and Google\'s page never write
   assert.deepEqual(await stored(), before, 'Google\'s page leaves a custom app and its tokens alone');
 });
 
-test('the door\'s sign-in fields are next only, and refused where they contradict', async (t) => {
-  const { call, as } = await harness(t, 'door');
-  for (const name of ['oauthGrant', 'oauthIssuer', 'oauthTokenUrl', 'oauthAudience', 'oauthResource', 'client_credentials']) {
-    assert.ok(NEXT_ONLY_NAMES.includes(name), name);
-  }
-  const frozen = await as(FROZEN_MCP_SURFACE)('connect_service', {
-    agentId: AGENT, custom: { kind: 'api', name: 'Parcels', hosts: [API_HOST], oauthGrant: 'client_credentials', oauthTokenUrl: TOKEN_URL },
-    version: 'v1', idempotencyKey: 'frozen',
-  });
-  assert.equal(frozen.isError, true, 'the frozen surface takes no sign-in fields');
+test('the door\'s sign-in fields are refused where they contradict', async (t) => {
+  const { call } = await harness(t, 'door');
   const refusals: Array<[Record<string, unknown>, RegExp]> = [
     [{ oauthGrant: 'client_credentials' }, /oauthGrant needs oauthIssuer or oauthTokenUrl/],
     [{ oauthGrant: 'client_credentials', oauthIssuer: 'https://login.parcels.example.com/', oauthTokenUrl: TOKEN_URL }, /not both/],

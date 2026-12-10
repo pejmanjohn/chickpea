@@ -19,7 +19,6 @@ import { compileAgentRunPlan, type AgentRunPlanParts } from '../src/agents/run-p
 import { useChickpeaSlackRuntimeCapabilities } from '../src/agents/slack-thread.ts';
 import { openAiPatternRefusal as patternRefusal } from '../src/config/mcp-tools-list.ts';
 import { preloadAllConnectorDetails } from '../src/connections/catalog/index.ts';
-import { FROZEN_MCP_SURFACE } from '../src/management/mcp-v5/surface.ts';
 import { parseSlackManagementSignal } from '../src/management/slack-tools.ts';
 import { parseCurrentRequestEnvelope, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { slackPresentationIntentCapability } from '../src/slack/presentation-intent.ts';
@@ -133,15 +132,15 @@ test('no tool a Slack turn shows a model carries a pattern OpenAI refuses', asyn
 
 test('no tool the management MCP server lists carries a pattern OpenAI refuses', async () => {
   const listings = [
-    ['frozen', SURFACE_CLIENTS['ChatGPT, cards at initialize, 2025-11-25']!, { surface: FROZEN_MCP_SURFACE }],
-    ['next', SURFACE_CLIENTS['Claude Code, 2025-11-25']!, { surface: 'next' }],
+    ['ChatGPT', SURFACE_CLIENTS['ChatGPT, cards at initialize, 2025-11-25']!],
+    ['Claude Code', SURFACE_CLIENTS['Claude Code, 2025-11-25']!],
   ] as const;
   const refused: string[] = [];
-  for (const [surface, client, input] of listings) {
-    const { tools } = await captureSurface(client, input);
+  for (const [who, client] of listings) {
+    const { tools } = await captureSurface(client);
     const listed = tools as Array<{ name: string; inputSchema?: unknown; outputSchema?: unknown }>;
-    assert.ok(listed.length > 0, `the ${surface} surface lists tools`);
-    refused.push(...refusals(`MCP ${surface}`, listed.map(({ name, inputSchema, outputSchema }) => ({
+    assert.ok(listed.length > 0, `${who} is listed tools`);
+    refused.push(...refusals(`MCP for ${who}`, listed.map(({ name, inputSchema, outputSchema }) => ({
       name, schema: { inputSchema, outputSchema },
     }))));
   }

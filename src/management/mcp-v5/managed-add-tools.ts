@@ -18,7 +18,7 @@ import { agentVersion, connectionRows, forManagedAgent, type FiveZeroDeps } from
 import type * as schemas from './schemas.ts';
 
 /**
- * Next only: the read tools a service Chickpea signs in to (a managed
+ * The read tools a service Chickpea signs in to (a managed
  * connector) offers beyond what an Agent's connection of it has, opt-in ones
  * included, which get_agent lists as `availableTools` and update_connection's
  * addTools adds. A connection's tools are fixed when it signs in, and a

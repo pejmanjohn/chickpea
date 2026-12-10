@@ -35,12 +35,10 @@ import { ConnectionKeyShapeUnsupportedError } from '../src/connections/errors.ts
 import { createConnectionRequestTool } from '../src/connections/request-tool.ts';
 import { secretForms } from '../src/connections/response.ts';
 import { apiConnectionsAfterWrite, type ManagementApiConnection } from '../src/management/agent-connections.ts';
-import { FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
 import type { WorkspaceManagementToolResult } from '../src/management/tool-adapter.ts';
 import type { ManagementApplyResult } from '../src/management/types.ts';
 import { saveSlackFormKey } from '../src/management/slack-key-save.ts';
 import { encodeKeyFormMetadata, parseKeyFormMetadata } from '../src/slack/ui/key-card.ts';
-import { withEnv } from './helpers/env.ts';
 import {
   AGENT_ID,
   CHICKPEA_ORIGIN,
@@ -598,9 +596,9 @@ test('Replace key over both parts replaces both, or neither when the check fails
   });
 });
 
-// Defect caught: the MCP door's keyParts stored as one header key, named on the frozen surface, or the page asking
-// for one key; get_agent naming a value.
-test('MCP door: connect_service takes keyParts next-only, the page asks for each value, and get_agent names only labels', async () => {
+// Defect caught: the MCP door's keyParts stored as one header key, or the page asking for one key; get_agent naming
+// a value.
+test('MCP door: connect_service takes keyParts, the page asks for each value, and get_agent names only labels', async () => {
   await run(async (f, sent) => {
     const agent = (await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!;
     const added = (await f.mcpTool('connect_service', {
@@ -657,7 +655,7 @@ test('MCP door: connect_service takes keyParts next-only, the page asks for each
       assert.equal(contradicted.isError, true, JSON.stringify(custom));
     }
 
-    // update_connection: a placement change keeps the values, checked first; the frozen surface takes no keyParts.
+    // update_connection: a placement change keeps the values, checked first.
     const checksBefore = sent.length;
     const moved = await f.mcpTool('update_connection', {
       agentId: AGENT_ID, connectionId: String((row as { connectionId?: string }).connectionId), version: after.version,
@@ -671,18 +669,6 @@ test('MCP door: connect_service takes keyParts next-only, the page asks for each
       'the saved values were checked under the new parts');
     assert.deepEqual(await slots(f, relabelled.secretRefId), [undefined, GAUNTLET.appId, GAUNTLET.appSecret, undefined, undefined]);
   });
-  const frozen = FIVE_ZERO_TOOLS.connect_service.frozen;
-  assert.ok(typeof frozen === 'object' && frozen.input, 'connect_service has a frozen input');
-  const frozenInput = frozen.input as { safeParse(value: unknown): { success: boolean } };
-  assert.equal(frozenInput.safeParse({
-    agentId: AGENT_ID, version: 'v', idempotencyKey: 'x',
-    custom: { kind: 'api', name: NAME, hosts: [TARGET_HOST], keyParts: GAUNTLET_PARTS },
-  }).success, false, 'the frozen surface refuses keyParts');
-  const frozenUpdate = FIVE_ZERO_TOOLS.update_connection.frozen;
-  assert.ok(typeof frozenUpdate === 'object' && frozenUpdate.input, 'update_connection has a frozen input');
-  assert.equal((frozenUpdate.input as { safeParse(value: unknown): { success: boolean } }).safeParse({
-    agentId: AGENT_ID, connectionId: 'pair', version: 'v', changes: { keyParts: GAUNTLET_PARTS }, idempotencyKey: 'x',
-  }).success, false, 'the frozen surface refuses keyParts on an update');
 });
 
 /** A ready two-header connection added through the MCP door's setup page; its connectionId and account. */
@@ -704,24 +690,22 @@ async function readyAtMcpDoor(f: DoorFixture): Promise<{ connectionId: string; a
 }
 
 // Defect caught (general review S1, S2): a change back to one key on a key-parts connection kept the parts when the
-// header it names is the one the first part used, and nothing tested the door taking parts back to one key, on which
-// the frozen update_connection's "deletes the saved key" rests.
-test('MCP door: a change to the key header takes key parts back to one key and drops every value, on both surfaces', async () => {
-  for (const [surface, changes] of [
-    ['next', { headerName: APP_ID_HEADER }],
-    ['next', { headerName: 'X-Api-Key' }],
-    ['next', { keyQueryParam: 'api_key' }],
-    ['directory-1.0', { headerName: 'X-Api-Key' }],
-  ] as const) {
+// header it names is the one the first part used, and nothing tested the door taking parts back to one key.
+test('MCP door: a change to the key header takes key parts back to one key and drops every value', async () => {
+  for (const changes of [
+    { headerName: APP_ID_HEADER },
+    { headerName: 'X-Api-Key' },
+    { keyQueryParam: 'api_key' },
+  ]) {
     await run(async (f) => {
       const { connectionId, account } = await readyAtMcpDoor(f);
       const version = String((await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!.version);
-      const changed = await withEnv({ CHICKPEA_MCP_SURFACE: surface }, () => f.mcpTool('update_connection', {
+      const changed = await f.mcpTool('update_connection', {
         agentId: AGENT_ID, connectionId, version, changes, idempotencyKey: `one-key-${applies += 1}`,
-      }));
-      assert.notEqual(changed.isError, true, `${surface} ${JSON.stringify(changes)}: ${JSON.stringify(changed.structuredContent)}`);
+      });
+      assert.notEqual(changed.isError, true, `${JSON.stringify(changes)}: ${JSON.stringify(changed.structuredContent)}`);
       const after = await account();
-      assert.equal(after.policy.kind === 'api' && keyPartsOf(after.policy), undefined, `${surface} ${JSON.stringify(changes)}: one key`);
+      assert.equal(after.policy.kind === 'api' && keyPartsOf(after.policy), undefined, `${JSON.stringify(changes)}: one key`);
       assert.equal(after.lifecycle, 'pending');
       assert.deepEqual(await slots(f, after.secretRefId), [undefined, undefined, undefined, undefined, undefined]);
     });
@@ -729,12 +713,12 @@ test('MCP door: a change to the key header takes key parts back to one key and d
   await run(async (f) => {
     const { connectionId, account } = await readyAtMcpDoor(f);
     const version = String((await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!.version);
-    const renamed = await withEnv({ CHICKPEA_MCP_SURFACE: 'directory-1.0' }, () => f.mcpTool('update_connection', {
+    const renamed = await f.mcpTool('update_connection', {
       agentId: AGENT_ID, connectionId, version, changes: { name: `${NAME} renamed` }, idempotencyKey: 'rename',
-    }));
+    });
     assert.notEqual(renamed.isError, true, JSON.stringify(renamed.structuredContent));
     const after = (await f.config.listConnectionAccounts(f.workspaceId)).find(({ label }) => label === `${NAME} renamed`) ?? await account();
-    assert.equal(after.lifecycle, 'ready', 'a frozen rename keeps the parts and their values');
+    assert.equal(after.lifecycle, 'ready', 'a rename keeps the parts and their values');
     assert.deepEqual(await slots(f, after.secretRefId), [undefined, GAUNTLET.appId, GAUNTLET.appSecret, undefined, undefined]);
   });
 });

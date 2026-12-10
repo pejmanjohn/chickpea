@@ -6,7 +6,7 @@
 import { compileRuntimePlan, RUNTIME_PLAN_SCHEMA_VERSION, type RuntimePlanV2 } from './runtime-plan.ts';
 import type { AgentRunPlanParts } from './run-plan-resolution.ts';
 import type { InstallationOwnership } from '../config/installation-scope.ts';
-import { mcpToolDeclaredRead, type McpReadMarks } from '../config/mcp-tool-policy.ts';
+import { mcpToolDeclaredRead } from '../config/mcp-tool-policy.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../connections/catalog/index.ts';
 import type { EffectiveConnectionAccount } from '../connections/types.ts';
 import { opaqueId } from '../work/admission.ts';
@@ -25,11 +25,7 @@ export interface TestRunConversation {
   memoryEpoch: number;
 }
 
-export function compileTestRunPlan(
-  parts: AgentRunPlanParts,
-  test: TestRunConversation,
-  marks: McpReadMarks = 'person_or_server',
-): RuntimePlanV2 {
+export function compileTestRunPlan(parts: AgentRunPlanParts, test: TestRunConversation): RuntimePlanV2 {
   const { handoffContext: _handoff, threadGuest: _guest, ...assignment } = parts.assignment;
   return compileRuntimePlan({
     assignment: { ...assignment, agent: { ...assignment.agent, repositories: [] } },
@@ -39,7 +35,7 @@ export function compileTestRunPlan(
     runtimeModel: parts.runtimeModel,
     ...(parts.runtimeModelRoute ? { runtimeModelRoute: parts.runtimeModelRoute } : {}),
     webSearch: parts.webSearch,
-    effectiveConnections: parts.connections.flatMap((connection) => readsOnly(connection, marks)),
+    effectiveConnections: parts.connections.flatMap(readsOnly),
     ...(parts.teamReconnects ? { teamReconnects: parts.teamReconnects } : {}),
     ...(parts.personalReconnects ? { personalReconnects: parts.personalReconnects } : {}),
   }, {
@@ -56,11 +52,8 @@ export function compileTestRunPlan(
 }
 
 /** The caller's connections a test run cannot read through at all; a run leaves each out and lists it with its fix. */
-export function untestableConnections(
-  connections: readonly EffectiveConnectionAccount[],
-  marks: McpReadMarks = 'person_or_server',
-): EffectiveConnectionAccount[] {
-  return connections.filter((connection) => readsOnly(connection, marks).length === 0);
+export function untestableConnections(connections: readonly EffectiveConnectionAccount[]): EffectiveConnectionAccount[] {
+  return connections.filter((connection) => readsOnly(connection).length === 0);
 }
 
 /**
@@ -70,10 +63,10 @@ export function untestableConnections(
  * that again at every call. An API connection keeps its methods; on a
  * test run its egress scopes and `connection_request` allow only GET and HEAD.
  */
-function readsOnly(connection: EffectiveConnectionAccount, marks: McpReadMarks): EffectiveConnectionAccount[] {
+function readsOnly(connection: EffectiveConnectionAccount): EffectiveConnectionAccount[] {
   const { policy } = connection;
   if (policy.kind === 'mcp') {
-    const allowedTools = policy.allowedTools.filter((tool) => mcpToolDeclaredRead(policy, tool, marks));
+    const allowedTools = policy.allowedTools.filter((tool) => mcpToolDeclaredRead(policy, tool));
     return allowedTools.length > 0 ? [{ ...connection, policy: { ...policy, allowedTools } }] : [];
   }
   if (policy.kind === 'managed') {

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { listSchedulesOutput } from './schemas.ts';
 
 /**
- * Input and output of list_schedule_runs, next only. Unlike run history, a
+ * Input and output of list_schedule_runs. Unlike run history, a
  * post's Channel and Slack timestamps ride along: they are what a caller
  * checks a scheduled post against in Slack.
  */

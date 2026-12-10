@@ -12,7 +12,6 @@ import { projectEffectiveManagedConnections, resolveEffectiveConnectionAccounts 
 import { ConnectionAccountService, ManagedCapabilityChoiceError } from '../src/connections/store.ts';
 import type { ManagedMcpListing } from '../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
-import type { McpSurface } from '../src/management/mcp-v5/surface.ts';
 import type { WorkspaceManagementServiceInput } from '../src/management/service.ts';
 import { ManagementError } from '../src/management/types.ts';
 import { createFixtureAgent, createManagementAdapterFixture, type ManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
@@ -58,7 +57,7 @@ async function harness(t: TestContext, suffix: string, options: { member?: boole
       reasonCode: 'mcp_v5_test',
     });
   }
-  const as = (who: 'owner' | 'admin', surface?: McpSurface): Call => {
+  const as = (who: 'owner' | 'admin'): Call => {
     const person = who === 'owner' ? f.owner : f.admin;
     const principal: McpAuthenticatedPrincipal = {
       betterAuthUserId: person.binding.betterAuthUserId ?? `ba_${who}`,
@@ -69,9 +68,7 @@ async function harness(t: TestContext, suffix: string, options: { member?: boole
       clientId: `client_${suffix}`,
     };
     const handler = createMcpHandler(
-      () => createWorkspaceManagementMcpServer({
-        principal, service: f.service, baseUrl: 'https://chickpea.example.test', ...(surface ? { surface } : {}),
-      }),
+      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: 'https://chickpea.example.test' }),
       { legacy: 'stateless' },
     );
     return async (name, args = {}) => {
@@ -625,26 +622,4 @@ test('get_agent lists the connections as they are when reading the tools they co
   const row = await adsRow(call);
   assert.equal(row.status, 'ready');
   assert.equal('availableTools' in row, false);
-});
-
-test('the frozen surface refuses addTools and lists no availableTools on a managed connection', async (t) => {
-  const { f, as, teamId } = await harness(t, 'add-frozen');
-  const frozen = as('owner', 'directory-1.0');
-  const before = await stored(f, teamId);
-  const agent = structured(await frozen('get_agent', { agentId: AGENT }));
-  const row = agent.connections.find(({ connectionId }: { connectionId: string }) => connectionId === ADS);
-  assert.equal(row.status, 'ready');
-  assert.equal('availableTools' in row, false);
-
-  const warned: string[] = [];
-  t.mock.method(console, 'warn', (...parts: unknown[]) => { warned.push(parts.join(' ')); });
-  const refused = await frozen('update_connection', {
-    agentId: AGENT, connectionId: ADS, version: agent.version, changes: { addTools: [REPORT] }, idempotencyKey: 'frozen',
-  });
-  assert.equal(refused.isError, true, JSON.stringify(refused));
-  // A frozen client that sends next's field is logged by that name, as every next-only name is.
-  assert.ok(warned.some((line) => line.includes('next-only name') && line.includes('"name":"addTools"')), warned.join('\n'));
-  const after = await stored(f, teamId);
-  assert.deepEqual(after.ads, before.ads);
-  assert.deepEqual(after.adsBinding, before.adsBinding);
 });

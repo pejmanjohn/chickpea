@@ -8,7 +8,6 @@ import { MAX_MCP_TOOLS } from '../src/config/mcp-limits.ts';
 import type { ConnectionAccount, ConnectionAccountMcpPolicy } from '../src/config/types.ts';
 import type { ManagedMcpListing } from '../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
-import { FROZEN_MCP_SURFACE, nextOnlyNameIn, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import type { ManagementSetupPublicStatus } from '../src/management/types.ts';
 import { createFixtureAgent, createManagementAdapterFixture, ownerMcpContext } from './helpers/management-adapter-fixture.ts';
 
@@ -81,14 +80,14 @@ async function harness(t: TestContext, suffix: string, policy: Partial<Connectio
   await f.config.putAgentConnectionBinding({
     agentId: AGENT, connectionAccountId: account.id, providerId: 'drift', allowedCapabilities: [], enabled: true,
   });
-  const as = (surface: McpSurface, member = false): Call => {
+  const as = (member = false): Call => {
     const person = member ? f.admin : f.owner;
     const principal: McpAuthenticatedPrincipal = {
       betterAuthUserId: person.binding.betterAuthUserId ?? 'ba_owner', userId: person.user.id, membershipId: person.membership.id,
       organizationId: person.membership.organizationId, role: member ? 'member' : 'owner', clientId: `client_${suffix}`,
     };
     const handler = createMcpHandler(
-      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: 'https://chickpea.example.test', surface }),
+      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: 'https://chickpea.example.test' }),
       { legacy: 'stateless' },
     );
     return async (name, args = {}) => {
@@ -103,12 +102,12 @@ async function harness(t: TestContext, suffix: string, policy: Partial<Connectio
     };
   };
   const stored = async () => (await f.config.listConnectionAccounts(workspaceId)).find(({ id }) => id === account.id)!;
-  const call = as('next');
+  const call = as();
   const version = async (caller: Call = call) => structured(await caller('get_agent', { agentId: AGENT })).version as string;
   const update = async (changes: Record<string, unknown>, caller: Call = call) => caller('update_connection', {
     agentId: AGENT, connectionId: 'drift', version: await version(caller), changes, idempotencyKey: `key-${Math.random()}`,
   });
-  return { f, drift: drift.server, call, frozen: as(FROZEN_MCP_SURFACE), member: as('next', true), stored, update, version, workspaceId };
+  return { f, drift: drift.server, call, member: as(true), stored, update, version, workspaceId };
 }
 
 function structured(result: ToolResult): Record<string, any> {
@@ -129,15 +128,13 @@ async function customRow(call: Call): Promise<Record<string, any>> {
 }
 
 // Defect caught: after v2, get_agent showed the dropped tool as plainly allowed and the new one nowhere a person could pick it.
-test('next get_agent shows the added tool as offered and the dropped granted one as not listed; the frozen surface shows neither', async (t) => {
-  const { call, frozen } = await harness(t, 'view');
+test('get_agent shows the added tool as offered and the dropped granted one as not listed', async (t) => {
+  const { call } = await harness(t, 'view');
   const custom = await customRow(call);
   assert.deepEqual(custom.allowedTools, V1, 'the grant is kept as it was');
   assert.deepEqual(custom.availableTools, [{ name: 'drift_delta' }]);
   assert.deepEqual(custom.blockedTools, [{ name: 'drift_beta', reason: 'not_listed' }]);
   assert.equal(custom.unavailableTools, undefined, 'a custom server has no tool only another place adds');
-  const old = await customRow(frozen);
-  assert.deepEqual(Object.keys(old).sort(), ['allowedTools', 'url'], 'the frozen row is what 1.0.0 lists');
 });
 
 // Defect caught: Slack's view listed v2's tools with nothing saying the granted drift_beta can't be called now.
@@ -227,20 +224,6 @@ test('a not-ready connection is not listed: refreshTools says why and writes not
   assert.equal((await f.config.listConnectionAccounts(workspaceId)).find(({ id }) => id === account.id)!.lifecycle, 'needs_attention');
 });
 
-// Defect caught (D2 N4): the frozen update_connection reached the server, or took a field 1.0.0 doesn't list.
-test('the frozen surface never lists: addTools is refused by its schema, an unknown tool is refused from storage, a kept one saves', async (t) => {
-  const { drift, frozen, stored, update } = await harness(t, 'frozen');
-  errorOf(await update({ addTools: ['drift_delta'] }, frozen), 'invalid_input');
-  errorOf(await update({ refreshTools: true }, frozen), 'invalid_input');
-  const unknown = errorOf(await update({ allowedTools: [...V1, 'drift_epsilon'] }, frozen), 'invalid_input');
-  assert.match(unknown.message, /does not offer drift_epsilon/);
-  assert.equal(nextOnlyNameIn(unknown.message + (unknown.nextStep ?? '')), undefined, 'the refusal names nothing 1.0.0 lacks');
-  structured(await update({ allowedTools: [...V1, 'drift_delta'] }, frozen));
-  assert.deepEqual(drift.listings, [], 'the frozen surface asked nothing of the server');
-  const after = await stored();
-  assert.deepEqual(after.policy.kind === 'mcp' && after.policy.allowedTools, [...V1, 'drift_delta'], 'drift_beta, granted and not listed, is kept');
-});
-
 // Defect caught (D2 R2): a catalog service took a tool its binding's ceiling would drop, reading as callable.
 test('a catalog service and a reviewed server take no addTools or refreshTools, and say what does', async (t) => {
   const catalog = await harness(t, 'catalog', { presetId: 'linear' });
@@ -266,14 +249,11 @@ test('a catalog service and a reviewed server take no addTools or refreshTools, 
 
 // Defect caught: check_agent called a tool the server dropped working, or wrote the listing it made.
 test('check_agent names a granted tool its server doesn\'t list now, changes nothing, and fails only when it lists none of them', async (t) => {
-  const { call, drift, frozen, stored } = await harness(t, 'check');
+  const { call, drift, stored } = await harness(t, 'check');
   const before = await stored();
-  for (const caller of [call, frozen]) {
-    const row = (structured(await caller('check_agent', { agentId: AGENT })).checks as Array<Record<string, any>>)
-      .find(({ connectionId }) => connectionId === 'drift')!;
-    assert.deepEqual([row.status, row.detail], ['ok', 'Lists 3 tools; drift_beta, which this Agent may use, isn\'t among them now.']);
-    assert.equal(nextOnlyNameIn(JSON.stringify(row)), undefined);
-  }
+  const row = (structured(await call('check_agent', { agentId: AGENT })).checks as Array<Record<string, any>>)
+    .find(({ connectionId }) => connectionId === 'drift')!;
+  assert.deepEqual([row.status, row.detail], ['ok', 'Lists 3 tools; drift_beta, which this Agent may use, isn\'t among them now.']);
   assert.equal((await stored()).revision, before.revision, 'check_agent records nothing');
 
   drift.tools = Array.from({ length: MAX_MCP_TOOLS }, (_, index) => `tool_${index}`);

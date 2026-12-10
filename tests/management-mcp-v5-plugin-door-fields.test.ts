@@ -16,7 +16,6 @@ import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { getSetupStatus, type FiveZeroDeps } from '../src/management/mcp-v5/reads.ts';
 import { CONNECTION_REASON_CODES } from '../src/management/mcp-v5/schemas.ts';
 import { setupFailureReason } from '../src/management/mcp-v5/setup-reason.ts';
-import { FROZEN_MCP_SURFACE, NEXT_ONLY_NAMES, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import { createManagementSetupRoutes, safeFailureCode, SetupCheckFailedError } from '../src/management/setup-routes.ts';
 import { emitManagementMetric, SETUP_FAILURE_REASONS } from '../src/management/telemetry.ts';
 import { ManagementError, type ManagementSetupPublicStatus } from '../src/management/types.ts';
@@ -24,12 +23,11 @@ import { withConnectionNetwork } from './helpers/connection-network.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 
 /**
- * U1b: what the plugin's coding agent learns on the next surface. Why a
- * setup failed and a wait for it to change (get_setup_status), the tools a
- * server offers and how each key is sent (get_agent), a sign-in's OAuth
- * scope (connect_service, update_connection), and a check's reason in
- * check_agent. The frozen surface serves none of it. Each call goes through
- * createWorkspaceManagementMcpServer as a client's would.
+ * U1b: what the plugin's coding agent learns. Why a setup failed and a wait
+ * for it to change (get_setup_status), the tools a server offers and how
+ * each key is sent (get_agent), a sign-in's OAuth scope (connect_service,
+ * update_connection), and a check's reason in check_agent. Each call goes
+ * through createWorkspaceManagementMcpServer as a client's would.
  */
 
 type ToolResult = {
@@ -63,31 +61,28 @@ async function harness(t: TestContext, suffix: string) {
     ...(credential ? { credential } : {}), allowedCapabilities: [],
   })).account;
   const clientId = `client_${suffix}`;
-  const as = (surface: McpSurface): Call => {
-    const principal: McpAuthenticatedPrincipal = {
-      betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner',
-      userId: f.owner.user.id,
-      membershipId: f.owner.membership.id,
-      organizationId: f.owner.membership.organizationId,
-      role: 'owner',
-      clientId,
-    };
-    const handler = createMcpHandler(
-      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: BASE_URL, surface }),
-      { legacy: 'stateless' },
-    );
-    return async (name, args = {}) => {
-      const response = await handler.fetch(new Request('http://localhost/mcp', {
-        method: 'POST',
-        headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-      }));
-      const body = await response.text();
-      const json = body.trimStart().startsWith('{') ? body : body.split('\n').find((line) => line.startsWith('data: '))!.slice('data: '.length);
-      return (JSON.parse(json) as { result: ToolResult }).result;
-    };
+  const principal: McpAuthenticatedPrincipal = {
+    betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner',
+    userId: f.owner.user.id,
+    membershipId: f.owner.membership.id,
+    organizationId: f.owner.membership.organizationId,
+    role: 'owner',
+    clientId,
   };
-  const call = as('next');
+  const handler = createMcpHandler(
+    () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: BASE_URL }),
+    { legacy: 'stateless' },
+  );
+  const call: Call = async (name, args = {}) => {
+    const response = await handler.fetch(new Request('http://localhost/mcp', {
+      method: 'POST',
+      headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    }));
+    const body = await response.text();
+    const json = body.trimStart().startsWith('{') ? body : body.split('\n').find((line) => line.startsWith('data: '))!.slice('data: '.length);
+    return (JSON.parse(json) as { result: ToolResult }).result;
+  };
   const version = async () => structured(await call('get_agent', { agentId: AGENT })).version as string;
   const account = async (id: string) => (await f.config.listConnectionAccounts(workspaceId)).find((each) => each.id === id)!;
   /** Claims a setup link as the person's browser does, and returns the page to submit to. */
@@ -112,7 +107,7 @@ async function harness(t: TestContext, suffix: string) {
       body: new URLSearchParams({ credential }).toString(),
     });
   };
-  return { f, call, as, version, connect, account, openSetup, workspaceId };
+  return { f, call, version, connect, account, openSetup, workspaceId };
 }
 
 function authPrincipal(f: Awaited<ReturnType<typeof createManagementAdapterFixture>>): AuthPrincipal {
@@ -165,9 +160,9 @@ async function connectReports(call: Call, version: () => Promise<string>) {
   return added.setup as { url: string; setupToken: string };
 }
 
-// Defect caught: a failed setup that tells the coding agent only "failed", or a reason reaching the frozen surface.
-test('get_setup_status says why a setup failed and what to do next, on next only', async (t) => {
-  const { call, as, version, openSetup } = await harness(t, 'reason');
+// Defect caught: a failed setup that tells the coding agent only "failed".
+test('get_setup_status says why a setup failed and what to do next', async (t) => {
+  const { call, version, openSetup } = await harness(t, 'reason');
   const setup = await connectReports(call, version);
   const submit = await openSetup(setup);
   await withConnectionNetwork(reportsApi(), async () => {
@@ -181,11 +176,6 @@ test('get_setup_status says why a setup failed and what to do next, on next only
   assert.match(status.reason.nextStep,
     /headerName or headerValuePrefix.*update_connection: Chickpea checks the saved key again.*another key on the setup page they have open/);
   assert.deepEqual(status.reason.evidence, { host: 'reports.example.com' });
-
-  const frozen = structured(await as(FROZEN_MCP_SURFACE)('get_setup_status', { setupToken: setup.setupToken }));
-  assert.equal(frozen.status, 'failed');
-  assert.equal('reason' in frozen, false, 'the frozen surface returns what it froze with');
-  errorOf(await as(FROZEN_MCP_SURFACE)('get_setup_status', { setupToken: setup.setupToken, waitSeconds: 1 }), 'invalid_input');
 
   // The person tries again on the same page with the right key: the reason goes with the failure.
   await withConnectionNetwork(reportsApi(), async () => {
@@ -268,9 +258,9 @@ test('a wait never runs past waitSeconds, stops at the first change, and never w
   assert.deepEqual([brief.reads(), second.elapsed()], [2, 1_000], 'a wait shorter than the poll still waits, and reads once more');
 });
 
-// Defect caught: get_agent hiding a server's other tools, an MCP key's header, an API's prefix or a sign-in's scope; or any of them on frozen.
-test('get_agent names each custom connection\'s key header and prefix, a sign-in\'s scope, and the tools a server offers, on next only', async (t) => {
-  const { f, as, connect, workspaceId } = await harness(t, 'agent-fields');
+// Defect caught: get_agent hiding a server's other tools, an MCP key's header, an API's prefix or a sign-in's scope.
+test('get_agent names each custom connection\'s key header and prefix, a sign-in\'s scope, and the tools a server offers', async (t) => {
+  const { f, call, connect, workspaceId } = await harness(t, 'agent-fields');
   await connect('reports', {
     kind: 'api', allowedHosts: ['reports.example.com'], pathPrefixes: ['/v1'], headerName: 'Authorization', headerValuePrefix: 'Token ',
     allowedMethods: ['GET'], authMode: 'credential',
@@ -300,41 +290,26 @@ test('get_agent names each custom connection\'s key header and prefix, a sign-in
   });
   await put('notes', { url: 'https://notes.example/mcp', authMode: 'oauth', oauthScope: 'notes:read', allowedTools: ['search'] });
 
-  const rows = async (surface: McpSurface) => Object.fromEntries((structured(await as(surface)('get_agent', { agentId: AGENT })).connections as Array<Record<string, any>>)
+  const rows = Object.fromEntries((structured(await call('get_agent', { agentId: AGENT })).connections as Array<Record<string, any>>)
     .map(({ connectionId, custom }) => [connectionId, custom]));
-  const next = await rows('next');
-  assert.deepEqual([next.reports.headerName, next.reports.headerValuePrefix], ['Authorization', 'Token ']);
-  assert.deepEqual(next.docs, {
+  assert.deepEqual([rows.reports.headerName, rows.reports.headerValuePrefix], ['Authorization', 'Token ']);
+  assert.deepEqual(rows.docs, {
     headerName: 'Authorization', headerValuePrefix: 'Bearer ', url: 'https://docs.example/mcp',
     allowedTools: ['search', 'read_page', 'delete_page'],
     readTools: ['search'], writeTools: ['read_page'], serverReadTools: ['search'],
     availableTools: [{ name: 'export_all' }], toolsTotal: 4,
   }, 'the person\'s write mark outranks the server\'s read-only hint, and a write hint is never a read');
-  assert.deepEqual([next.wiki.headerName, next.wiki.headerValuePrefix], ['X-Api-Key', 'Token '], 'the stored prefix, which the snapshot leaves out');
-  assert.deepEqual(next.wiki.availableTools, [
+  assert.deepEqual([rows.wiki.headerName, rows.wiki.headerValuePrefix], ['X-Api-Key', 'Token '], 'the stored prefix, which the snapshot leaves out');
+  assert.deepEqual(rows.wiki.availableTools, [
     { name: 'read_page', readOnlyHint: true }, { name: 'delete_page', readOnlyHint: false }, { name: 'export_all' },
   ]);
-  assert.equal(next.wiki.availableTools.find(({ name }: { name: string }) => name === 'search'), undefined);
-  assert.deepEqual([next.notes.oauthScope, next.notes.headerName], ['notes:read', undefined]);
-
-  const frozen = await rows(FROZEN_MCP_SURFACE);
-  assert.deepEqual(frozen.docs, {
-    url: 'https://docs.example/mcp', allowedTools: ['search', 'read_page', 'delete_page'], writeTools: ['read_page'],
-  }, 'the frozen surface\'s readTools are a person\'s marks only, as its practice runs use');
-  assert.deepEqual(frozen.reports.headerName, 'Authorization');
-  for (const custom of Object.values(frozen)) {
-    for (const field of ['headerValuePrefix', 'oauthScope', 'serverReadTools', 'availableTools', 'toolsTotal']) {
-      assert.equal(field in (custom as object), false, field);
-    }
-  }
-  assert.equal('headerName' in (frozen.wiki as object), false, 'the frozen surface names no MCP key header');
-  const frozenText = (await as(FROZEN_MCP_SURFACE)('get_agent', { agentId: AGENT })).content.map(({ text }) => text).join('');
-  assert.doesNotMatch(frozenText, /availableTools|serverReadTools|toolsTotal|oauthScope/);
+  assert.equal(rows.wiki.availableTools.find(({ name }: { name: string }) => name === 'search'), undefined);
+  assert.deepEqual([rows.notes.oauthScope, rows.notes.headerName], ['notes:read', undefined]);
 });
 
-// Defect caught: a sign-in scope that is dropped, sent with a key, reaches the frozen surface, or changes without signing in again.
-test('connect_service and update_connection take a sign-in\'s OAuth scope on next only, and a new scope signs it in again', async (t) => {
-  const { f, call, as, version, workspaceId } = await harness(t, 'scope');
+// Defect caught: a sign-in scope that is dropped, sent with a key, or changes without signing in again.
+test('connect_service and update_connection take a sign-in\'s OAuth scope, and a new scope signs it in again', async (t) => {
+  const { f, call, version, workspaceId } = await harness(t, 'scope');
   const added = structured(await call('connect_service', {
     agentId: AGENT,
     custom: { kind: 'mcp', name: 'Notes', url: 'https://notes.example/mcp', auth: 'sign_in', oauthScope: 'notes:read offline_access' },
@@ -353,10 +328,6 @@ test('connect_service and update_connection take a sign-in\'s OAuth scope on nex
   ] as const) {
     errorOf(await call('connect_service', { agentId: AGENT, custom, version: await version(), idempotencyKey: why }), 'invalid_input');
   }
-  errorOf(await as(FROZEN_MCP_SURFACE)('connect_service', {
-    agentId: AGENT, custom: { kind: 'mcp', name: 'Frozen', url: 'https://frozen.example/mcp', auth: 'sign_in', oauthScope: 'read' },
-    version: await version(), idempotencyKey: 'frozen',
-  }), 'invalid_input');
 
   const changed = structured(await call('update_connection', {
     agentId: AGENT, connectionId: 'notes', version: await version(), changes: { oauthScope: 'notes:read notes:write' }, idempotencyKey: 'widen',
@@ -365,9 +336,6 @@ test('connect_service and update_connection take a sign-in\'s OAuth scope on nex
   assert.match(changed.summary, /sign it in/);
   const after = await stored();
   assert.deepEqual([scope(after), after.lifecycle], ['notes:read notes:write', 'pending']);
-  errorOf(await as(FROZEN_MCP_SURFACE)('update_connection', {
-    agentId: AGENT, connectionId: 'notes', version: await version(), changes: { oauthScope: 'notes:read' }, idempotencyKey: 'frozen',
-  }), 'invalid_input');
   structured(await call('update_connection', {
     agentId: AGENT, connectionId: 'notes', version: await version(), changes: { oauthScope: null }, idempotencyKey: 'default',
   }));
@@ -487,18 +455,9 @@ test('a reason built from a stored code alone names no status, and maps every co
   assert.deepEqual([unknown.code, unknown.evidence], ['setup_failed', { host: 'docs.example' }]);
 });
 
-test('every name U1b adds to next is a watched next-only name', () => {
-  for (const name of ['waitSeconds', 'oauthScope', 'availableTools', 'serverReadTools', 'toolsTotal']) {
-    assert.ok(NEXT_ONLY_NAMES.includes(name), name);
-  }
-});
-
-// Defect caught: the frozen surface describing person-only marks while its practice runs use a server's hints.
-test('the frozen surface keeps get_service\'s practice text to a person\'s marks, and next names the server\'s', async (t) => {
-  const { as } = await harness(t, 'practice-text');
-  const nextStep = async (surface: McpSurface) => structured(await as(surface)('get_service', { service: 'linear' })).nextStep as string;
-  assert.match(await nextStep('next'), /A practice run uses the ones its server says only read/);
-  const frozen = await nextStep(FROZEN_MCP_SURFACE);
-  assert.match(frozen, /a practice run leaves it out until update_connection marks the ones that only read with readTools/);
-  assert.doesNotMatch(frozen, /server says/);
+// Defect caught: get_service describing person-only marks while practice runs use a server's hints.
+test('get_service\'s practice text names the server\'s read-only hints', async (t) => {
+  const { call } = await harness(t, 'practice-text');
+  const { nextStep } = structured(await call('get_service', { service: 'linear' }));
+  assert.match(nextStep, /A practice run uses the ones its server says only read/);
 });
