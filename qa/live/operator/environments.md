@@ -48,11 +48,14 @@
    A shared lane table also exists, in shadow mode
    ([lane leases](../../../docs/design/lane-leases.md)). On a machine that has
    `~/.chickpea/lane-coordinator.json`, `claim`, a `wait-claim` that makes a
-   new claim, and `release` also acquire and release the lane's shared lease.
-   Each prints one `lanes:` line on stderr, and a disagreement or a failed
-   call is appended to `~/.chickpea/lane-lease-shadow.jsonl`. The local
-   registry still decides who holds a lane: the shared table never grants,
-   refuses or fails a claim, and a machine without the file skips it.
+   new claim, and `release` also acquire and release the lane's shared lease
+   after they print their result. Each prints one `lanes:` line on stderr and
+   spends at most 10 seconds. A disagreement or a failed call is appended to
+   `~/.chickpea/lane-lease-shadow.jsonl`; a coordinator file that is refused
+   prints the line only. The local registry still decides who holds a lane:
+   the shared table never grants, refuses or fails a claim. A machine without
+   the file skips it, and so does a registry at any root other than
+   `~/.chickpea/environments`.
    `npm run env -- lanes status` reads the shared view. `lanes init` creates
    the tables, and `lanes import` uploads this machine's registrations,
    baselines and latest receipts while no lane is claimed here.

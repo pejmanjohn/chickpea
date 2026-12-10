@@ -4,7 +4,8 @@
  * (docs/design/lane-leases.md, migration step 1).
  *
  * The local registry stays the authority. A shadow write runs after the local
- * claim or release has succeeded, reports to stderr, and never throws.
+ * claim or release has succeeded and printed its result. It reports to stderr
+ * and never throws.
  */
 import { appendFileSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -26,7 +27,9 @@ import {
   readLease,
 } from './lane-lease.mjs';
 
-export const LANE_STATUS_SCHEMA = 'chickpea-lane-status/v1';
+// A claim prints its result first, and a caller may kill the command soon
+// after, so one shadow write gets this long in total.
+const SHADOW_BUDGET_MS = 10_000;
 
 export function initLanes(coordinator) {
   coordinator.execute(laneSchemaSql());
@@ -55,16 +58,25 @@ export function importLanes(coordinator, options = {}) {
   const claimed = Object.values(registry.targets).filter(({ claim }) => claim).map(({ target }) => target);
   if (claimed.length > 0) throw new EnvironmentRegistryError('LANE_IMPORT_CLAIM_HELD', { targets: claimed });
   const actor = { machine: registry.hostFingerprint, hostname: hostname() };
+  // Every lane is read and checked before the first one is sent.
+  const uploads = Object.values(registry.targets).map((record) => {
+    // The evidence root is this machine's path, and an attestation is this
+    // machine's evidence. The last two keys belong to a removed feature that
+    // old registry revisions still carry.
+    const {
+      evidenceRoot, claim: _claim, lastAttestation: _lastAttestation,
+      ownership: _ownership, authorityOrigin: _authorityOrigin, ...registration
+    } = record;
+    const baseline = optional(() => readEnvironmentBaseline(evidenceRoot), 'BASELINE_MISSING');
+    const receipt = optional(() => readEnvironmentDeployReceipt(evidenceRoot), 'DEPLOY_RECEIPT_MISSING');
+    return { lane: record.target, sql: importLaneSql({ lane: record.target, registration, baseline, receipt, actor }) };
+  });
   return {
-    lanes: Object.values(registry.targets).map((record) => {
-      // The evidence root is this machine's path, and an attestation is this machine's evidence.
-      const { evidenceRoot, claim: _claim, lastAttestation: _lastAttestation, ...registration } = record;
-      const baseline = optional(() => readEnvironmentBaseline(evidenceRoot), 'BASELINE_MISSING');
-      const receipt = optional(() => readEnvironmentDeployReceipt(evidenceRoot), 'DEPLOY_RECEIPT_MISSING');
-      const [rows] = coordinator.execute([importLaneSql({ lane: record.target, registration, baseline, receipt, actor })]);
+    lanes: uploads.map(({ lane, sql }) => {
+      const [rows] = coordinator.execute([sql]);
       return rows.length === 1
-        ? { lane: record.target, imported: true, baseline: rows[0].has_baseline === 1, receipt: rows[0].has_receipt === 1 }
-        : { lane: record.target, imported: false, reason: 'HELD' };
+        ? { lane, imported: true, baseline: rows[0].has_baseline === 1, receipt: rows[0].has_receipt === 1 }
+        : { lane, imported: false, reason: 'IN_USE' };
     }),
   };
 }
@@ -83,7 +95,7 @@ export function readLanesStatus(coordinator, now = DEFAULT_NOW_SQL) {
   const { meta, lanes, log } = parseLaneStatus(coordinator.execute(laneStatusSql(now)));
   const generatedAt = lanes[0]?.lease.now;
   return {
-    schemaVersion: LANE_STATUS_SCHEMA,
+    schemaVersion: 'chickpea-lane-status/v1',
     mode: 'shadow',
     ...(generatedAt === undefined ? {} : { generatedAt: new Date(generatedAt * 1_000).toISOString() }),
     meta,
@@ -165,7 +177,7 @@ function shadow(openCoordinator, operation, lane, stderr, run) {
   let coordinator;
   let entry;
   try {
-    coordinator = openCoordinator?.();
+    coordinator = openCoordinator?.({ budgetMs: SHADOW_BUDGET_MS });
     if (!coordinator) return;
     const outcome = run(coordinator);
     if (outcome.agreed) {

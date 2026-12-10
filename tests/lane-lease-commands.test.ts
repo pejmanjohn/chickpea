@@ -29,6 +29,9 @@ function world(context: { after: (fn: () => void) => void }) {
   context.after(() => rmSync(f.parent, { recursive: true, force: true }));
   const db = new DatabaseSync(':memory:');
   const sent: string[] = [];
+  const opened: object[] = [];
+  const printedAtCall: boolean[] = [];
+  let printed = () => false;
   let down = false;
   const paths = {
     config: join(f.parent, 'lane-coordinator.json'),
@@ -39,6 +42,7 @@ function world(context: { after: (fn: () => void) => void }) {
     schemaVersion: 'chickpea-lane-coordinator/v1', databaseName: 'lanes-fixture', databaseId: 'database-fixture', accountId: 'account-fixture',
   }), { mode: 0o600 });
   const runWrangler = (args: string[]) => {
+    printedAtCall.push(printed());
     if (down) return { status: 1, stdout: '', stderr: 'fetch failed' };
     const statements = String(args[args.indexOf('--command') + 1]).split(';\n');
     sent.push(...statements);
@@ -48,10 +52,15 @@ function world(context: { after: (fn: () => void) => void }) {
       return { status: 1, stderr: '', stdout: JSON.stringify({ error: { text: String((error as Error).message) } }) };
     }
   };
-  const laneCoordinator = () => createLaneCoordinator({ paths, runWrangler });
+  // The fixture registry is not the home registry, so the root rule is left out here.
+  const laneCoordinator = (options: { registryRoot?: string; budgetMs?: number } = {}) => {
+    opened.push(options);
+    return createLaneCoordinator({ budgetMs: options.budgetMs, paths, runWrangler });
+  };
   const cli = async (args: string[], worktree = f.worktree, io: object = { laneCoordinator }) => {
     let stdout = '';
     let stderr = '';
+    printed = () => stdout !== '';
     const code = await runEnvironmentCli([...args, '--root', f.root, '--worktree', worktree], {
       hostFingerprint: 'host-fixture', sourceAdvisory: false, ...io,
       stdout: (value: string) => { stdout += value; }, stderr: (value: string) => { stderr += value; },
@@ -66,7 +75,7 @@ function world(context: { after: (fn: () => void) => void }) {
     : [];
   const otherMachineAcquires = (lane: string) => db.prepare(leaseSql.acquire({ lane, nonce: OTHER_NONCE, holder: OTHER_HOLDER })).all();
   return {
-    ...f, db, sent, paths, laneCoordinator, cli, row, log, shadowLog, otherMachineAcquires,
+    ...f, db, sent, opened, printedAtCall, paths, runWrangler, laneCoordinator, cli, row, log, shadowLog, otherMachineAcquires,
     setDown: (value: boolean) => { down = value; },
   };
 }
@@ -142,6 +151,27 @@ test('lanes import uploads each registration without its machine-local fields, w
   assert.deepEqual([w.row('cobalt')!.baseline, w.row('cobalt')!.receipt], [null, null]);
 });
 
+test('lanes import drops the keys of the removed ownership feature that old registry revisions carry', async (context) => {
+  const w = world(context);
+  const files = [join(w.root, 'registry.json'), join(w.root, 'revisions', 'revision-0000000000000000.json')];
+  const registry = JSON.parse(readFileSync(files[0]!, 'utf8'));
+  Object.assign(registry.targets.amber, { ownership: 'host-fixture', authorityOrigin: 'legacy' });
+  for (const file of files) writeFileSync(file, `${JSON.stringify(registry)}\n`);
+  await initAndImport(w);
+  const { evidenceRoot: _evidenceRoot, ...portable } = w.records[0]!;
+  assert.deepEqual(JSON.parse(String(w.row('amber')!.registration)), portable);
+});
+
+test('lanes import checks every lane before it sends the first one', async (context) => {
+  const w = world(context);
+  await w.cli(['lanes', 'init']);
+  writeFileSync(join(w.records[1]!.evidenceRoot, 'environment-baseline.json'), '{}\n', { mode: 0o600 });
+  const refused = await w.cli(['lanes', 'import']);
+  assert.equal(refused.code, 2);
+  assert.deepEqual(JSON.parse(refused.stderr), { error: 'ENVIRONMENT_COMMAND_FAILED', message: 'INVALID_BASELINE' });
+  assert.deepEqual(w.log(), [], 'amber is not uploaded when cobalt cannot be');
+});
+
 test('lanes import refuses while a local claim is held, and uploads nothing', async (context) => {
   const w = world(context);
   await w.cli(['lanes', 'init']);
@@ -161,7 +191,7 @@ test('lanes import never overwrites a row that has a holder', async (context) =>
   const again = await w.cli(['lanes', 'import']);
   assert.equal(again.code, 0, again.stderr);
   assert.deepEqual(again.json().lanes, [
-    { lane: 'amber', imported: false, reason: 'HELD' },
+    { lane: 'amber', imported: false, reason: 'IN_USE' },
     { lane: 'cobalt', imported: true, baseline: false, receipt: false },
   ]);
   assert.equal(JSON.stringify(w.row('amber')), held);
@@ -211,6 +241,8 @@ test('lanes status names each state from the database clock: held, expired, wind
 test('claim and release shadow-write the shared lease under the local claim', async (context) => {
   const w = world(context);
   await initAndImport(w);
+  w.opened.length = 0;
+  w.printedAtCall.length = 0;
   const claimed = await w.cli(['claim', 'amber']);
   assert.equal(claimed.code, 0, claimed.stderr);
   const claim = claimed.json();
@@ -227,6 +259,20 @@ test('claim and release shadow-write the shared lease under the local claim', as
   assert.deepEqual([w.row('amber')!.nonce, w.row('amber')!.holder, w.row('amber')!.epoch], [null, null, 1]);
   assert.deepEqual(w.log(), ['amber:import@0', 'cobalt:import@0', 'amber:acquire@1', 'amber:release@1']);
   assert.deepEqual(w.shadowLog(), [], 'agreement is not logged');
+  assert.deepEqual(w.printedAtCall, [true, true, true], 'each shadow call runs after the command printed its result');
+  assert.deepEqual(w.opened, [{ registryRoot: w.root, budgetMs: 10_000 }, { registryRoot: w.root, budgetMs: 10_000 }]);
+});
+
+test('a registry at another root never reaches the shared table through the home coordinator file', async (context) => {
+  const w = world(context);
+  await initAndImport(w);
+  const home = { laneCoordinator: (options: object) => createLaneCoordinator({ ...options, paths: w.paths, runWrangler: w.runWrangler }) };
+  const claimed = await w.cli(['claim', 'amber'], w.worktree, home);
+  const released = await w.cli(['release', 'amber'], w.worktree, home);
+  assert.deepEqual([claimed.code, claimed.stderr, released.code, released.stderr], [0, '', 0, '']);
+  assert.equal(w.row('amber')!.epoch, 0);
+  const status = await w.cli(['lanes', 'status'], w.worktree, home);
+  assert.deepEqual([status.code, JSON.parse(status.stderr)], [2, { error: 'LANE_COORDINATOR_NOT_CONFIGURED' }]);
 });
 
 test('a disagreement is logged and never fails the local claim or release', async (context) => {

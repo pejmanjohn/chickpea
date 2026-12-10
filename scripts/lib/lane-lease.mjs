@@ -17,15 +17,15 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { EnvironmentRegistryError, rejectSecretLikeFields } from './environment-registry.mjs';
+import { EnvironmentRegistryError, defaultEnvironmentRoot, rejectSecretLikeFields } from './environment-registry.mjs';
 
 const LANE_COORDINATOR_SCHEMA = 'chickpea-lane-coordinator/v1';
 export const DEFAULT_NOW_SQL = "unixepoch('subsec')";
 export const LANE_TABLES = Object.freeze(['lanes', 'lease_log', 'meta', 'readiness', 'smoke_ledger']);
 export const LANE_TRIGGERS = Object.freeze(['lanes_log_insert', 'lanes_log_update']);
-export const LANE_STEPS = Object.freeze(['d1_migrations', 'egress', 'activation']);
+const LANE_STEPS = Object.freeze(['d1_migrations', 'egress', 'activation']);
 /** Seconds. The `meta` table overrides each, so policy changes without a new checkout. */
-export const LANE_POLICY_DEFAULTS = Object.freeze({
+const LANE_POLICY_DEFAULTS = Object.freeze({
   idle_ttl_s: 30 * 60,
   grace_s: 60,
   progress_cap_s: 4 * 60 * 60,
@@ -35,12 +35,16 @@ export const LANE_POLICY_DEFAULTS = Object.freeze({
   window_activation_s: 15 * 60,
 });
 const SCHEMA_VERSION = 1;
+const CALL_TIMEOUT_MS = 15_000;
+const LOCK_WAIT_MS = 15_000;
+const LOCK_STALE_MS = 120_000;
 
 const LANE = /^[a-z][a-z0-9-]{0,31}$/u;
 const NONCE = /^[0-9a-f-]{36}$/u;
 const REVISION = /^[0-9a-f]{7,64}$/u;
 const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 const NUMERIC_NOW = /^[0-9]{1,12}(?:\.[0-9]{1,6})?$/u;
+const CREDENTIAL_CLASS = /^[a-z]{1,32}$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 const PHASES = Object.freeze(['idle', 'mutating']);
 
@@ -83,12 +87,10 @@ export const leaseSql = Object.freeze({
     return transition(now, 'renew',
       `renewed_at = ${now}, expires_at = ${renewedExpiry(now, 'progress_at')}`, held(lease));
   },
-  restamp({ holder, ...lease }, now = DEFAULT_NOW_SQL) {
+  restamp(lease, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
-    const who = holder === undefined ? undefined : sqlJson(laneHolder(holder));
     return transition(now, 'restamp',
-      `${who ? `holder = ${who}, ` : ''}renewed_at = ${now}, progress_at = ${now}, expires_at = ${renewedExpiry(now, now)}`,
-      held(lease), who);
+      `renewed_at = ${now}, progress_at = ${now}, expires_at = ${renewedExpiry(now, now)}`, held(lease));
   },
   hold({ seconds, reason, ...lease }, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
@@ -136,13 +138,13 @@ export const leaseSql = Object.freeze({
 });
 
 /** One lane's lease, in the shape every operation returns. */
-export function readLeaseSql(lane, now = DEFAULT_NOW_SQL) {
+function readLeaseSql(lane, now = DEFAULT_NOW_SQL) {
   return `SELECT ${leaseColumns(nowSql(now))} FROM lanes WHERE lane = ${sqlText(laneName(lane))}`;
 }
 
 /**
  * Create the lane's row or refresh its shared record. A row that has a holder
- * is left alone and comes back as zero rows.
+ * or an open step window is left alone and comes back as zero rows.
  */
 export function importLaneSql({ lane, registration, baseline = null, receipt = null, actor }, now = DEFAULT_NOW_SQL) {
   now = nowSql(now);
@@ -153,7 +155,7 @@ export function importLaneSql({ lane, registration, baseline = null, receipt = n
     + 'ON CONFLICT (lane) DO UPDATE SET registration = excluded.registration, '
     + 'baseline = COALESCE(excluded.baseline, lanes.baseline), receipt = COALESCE(excluded.receipt, lanes.receipt), '
     + "op = 'import', actor = excluded.actor, updated_at = excluded.updated_at "
-    + 'WHERE lanes.nonce IS NULL '
+    + "WHERE lanes.nonce IS NULL AND lanes.phase = 'idle' "
     + 'RETURNING lane, baseline IS NOT NULL AS has_baseline, receipt IS NOT NULL AS has_receipt';
 }
 
@@ -219,7 +221,7 @@ export function laneStatementProbeSql() {
   const samples = {
     acquire: { ...lease, holder },
     renew: lease,
-    restamp: { ...lease, holder },
+    restamp: lease,
     hold: { ...lease, seconds: 1, reason: 'probe' },
     checkpoint: { ...lease, step: LANE_STEPS[0], intent: {} },
     commit: { ...lease, receipt: {} },
@@ -359,12 +361,24 @@ function laneCoordinatorPaths(home = homedir()) {
  * This machine's way to the lease table, or null when the machine has no
  * coordinator file. `execute` takes single statements and returns one row
  * array per statement. It never prints, and its errors carry no coordinates.
+ * With `budgetMs`, every lock wait and call made through the coordinator
+ * shares that much time, counted from now.
  */
 export function createLaneCoordinator(options = {}) {
+  // The coordinator file speaks for the home registry. A registry at another
+  // root, such as a test fixture, uses the same lane names and must not move
+  // the real leases.
+  if (options.registryRoot !== undefined && options.registryRoot !== defaultEnvironmentRoot({})) return null;
   const paths = { ...laneCoordinatorPaths(), ...options.paths };
   const config = readCoordinatorConfig(paths.config);
   if (!config) return null;
   const runWrangler = options.runWrangler ?? runRepositoryWrangler;
+  const deadline = options.budgetMs === undefined ? Infinity : Date.now() + options.budgetMs;
+  const remaining = (limit) => {
+    const left = Math.min(limit, deadline - Date.now());
+    if (left <= 0) throw fail('LANE_COORDINATOR_UNAVAILABLE', { reason: 'time budget spent' });
+    return left;
+  };
   return Object.freeze({
     shadowLog: paths.shadowLog,
     execute(statements) {
@@ -373,11 +387,11 @@ export function createLaneCoordinator(options = {}) {
         throw fail('INVALID_LANE_ARGUMENT', { field: 'statements' });
       }
       // Concurrent Wrangler processes race on token refresh, so one runs at a time per machine.
-      return withCoordinatorLock(paths.lock, options, () => parseWranglerOutput(
+      return withCoordinatorLock(paths.lock, remaining(LOCK_WAIT_MS), () => parseWranglerOutput(
         runWrangler(
           ['d1', 'execute', config.databaseId, '--remote', '--json', '--command', statements.join(';\n')],
           { CLOUDFLARE_ACCOUNT_ID: config.accountId },
-          options.callTimeoutMs ?? 15_000,
+          remaining(CALL_TIMEOUT_MS),
         ),
         statements.length,
         config,
@@ -414,7 +428,7 @@ function readCoordinatorConfig(configPath) {
     // An id that began with `-` would reach Wrangler as a flag.
     const coordinate = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u.test(value);
     if (!isRecord(config) || config.schemaVersion !== LANE_COORDINATOR_SCHEMA
-      || !coordinate(config.databaseName) || !coordinate(config.databaseId) || !coordinate(config.accountId)) {
+      || !coordinate(config.databaseId) || !coordinate(config.accountId)) {
       throw fail('INVALID_LANE_COORDINATOR');
     }
     return config;
@@ -463,8 +477,8 @@ function failureText(result) {
  * Two waiters can both judge one lock stale and both proceed. That only lets
  * two Wrangler calls overlap; the conditional UPDATE still decides the lease.
  */
-function withCoordinatorLock(lockPath, options, callback) {
-  const deadline = Date.now() + (options.lockWaitMs ?? 15_000);
+function withCoordinatorLock(lockPath, waitMs, callback) {
+  const deadline = Date.now() + waitMs;
   for (;;) {
     try {
       const descriptor = openSync(lockPath,
@@ -473,9 +487,15 @@ function withCoordinatorLock(lockPath, options, callback) {
       break;
     } catch (error) {
       if (error?.code !== 'EEXIST') throw fail('LANE_COORDINATOR_UNAVAILABLE', { reason: String(error?.code) });
-      if (lockIsStale(lockPath, options)) {
-        try { unlinkSync(lockPath); } catch { /* another waiter removed it */ }
-        continue;
+      if (lockIsStale(lockPath)) {
+        try {
+          unlinkSync(lockPath);
+          continue;
+        } catch (unlinkError) {
+          // Gone means another waiter removed it. Anything else cannot be
+          // removed, so the wait below must still end.
+          if (unlinkError?.code === 'ENOENT') continue;
+        }
       }
       if (Date.now() >= deadline) throw fail('LANE_COORDINATOR_BUSY');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
@@ -494,13 +514,12 @@ function lockOwner(lockPath) {
   return Number(readFileSync(lockPath, 'utf8').trim());
 }
 
-function lockIsStale(lockPath, options) {
+function lockIsStale(lockPath) {
   try {
-    if (Date.now() - statSync(lockPath).mtimeMs > (options.lockStaleMs ?? 120_000)) return true;
+    if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) return true;
     const owner = lockOwner(lockPath);
     // An empty file is a lock whose owner has not written its pid yet.
     if (!Number.isSafeInteger(owner) || owner < 1) return false;
-    if (options.isPidActive) return !options.isPidActive(owner);
     process.kill(owner, 0);
     return false;
   } catch (error) {
@@ -522,16 +541,19 @@ function sqlJson(value) {
 }
 
 /**
- * The baseline names its credential classes (`cookie`, `signing`), which the
- * key check refuses by name. That map is admitted only as digests.
+ * The key check refuses the baseline's `credentialFingerprintsByTarget` map
+ * and its `cookie` class by name. That map is admitted only as lane names
+ * over class names over digests.
  */
 function sqlBaseline(baseline) {
   if (baseline === null) return 'NULL';
   if (!isRecord(baseline)) throw invalid('baseline');
   const { credentialFingerprintsByTarget: fingerprints = {}, ...rest } = baseline;
   rejectSecretLikeFields(rest);
-  if (!isRecord(fingerprints) || Object.values(fingerprints).some((classes) => !isRecord(classes)
-    || Object.values(classes).some((value) => typeof value !== 'string' || !DIGEST.test(value)))) {
+  rejectSecretLikeFields(Object.keys(fingerprints ?? {}));
+  if (!isRecord(fingerprints) || Object.entries(fingerprints).some(([lane, classes]) => !LANE.test(lane)
+    || !isRecord(classes) || Object.entries(classes).some(([name, value]) => !CREDENTIAL_CLASS.test(name)
+      || typeof value !== 'string' || !DIGEST.test(value)))) {
     throw fail('SECRET_LIKE_FIELD', { field: 'credentialFingerprintsByTarget' });
   }
   return sqlText(JSON.stringify(baseline));

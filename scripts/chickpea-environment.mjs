@@ -6,6 +6,7 @@ import {
   EnvironmentRegistryError,
   activeEnvironmentTargets,
   claimEnvironment,
+  defaultEnvironmentRoot,
   migrateEnvironmentProviderAuthConfigsFromFile,
   readEnvironmentRegistry,
   readEnvironmentStatus,
@@ -118,6 +119,10 @@ export async function runEnvironmentCli(argv, io = {}) {
       // environment variables, or the injected machine identity.
       ...(io.allowSuppliedObservation === true ? { allowSuppliedObservation: true } : {}),
     };
+    const laneCoordinator = io.laneCoordinator && ((extra) => io.laneCoordinator({
+      registryRoot: parsed.flags.root ?? defaultEnvironmentRoot(), ...extra,
+    }));
+    let shadow;
     let result;
     if (['install-start', 'install-reconcile'].includes(parsed.command)) {
       requireTarget(parsed.target);
@@ -161,14 +166,14 @@ export async function runEnvironmentCli(argv, io = {}) {
         || Object.keys(parsed.flags).some((flag) => !['root', 'worktree'].includes(flag))) {
         throw new EnvironmentRegistryError('INVALID_ARGUMENT');
       }
-      const coordinator = io.laneCoordinator?.();
+      const coordinator = laneCoordinator?.();
       if (!coordinator) throw new EnvironmentRegistryError('LANE_COORDINATOR_NOT_CONFIGURED');
       result = parsed.target === 'init' ? initLanes(coordinator)
         : parsed.target === 'import' ? importLanes(coordinator, options)
           : readLanesStatus(coordinator);
     } else if (parsed.command === 'claim') {
       result = claimEnvironment(parsed.target, options);
-      shadowLaneClaim(io.laneCoordinator, result, stderr);
+      shadow = () => shadowLaneClaim(laneCoordinator, result, stderr);
       await sourceAdvisory(result.canonicalWorktreePath, stderr, io);
     } else if (parsed.command === 'restamp') {
       requireTarget(parsed.target);
@@ -232,7 +237,7 @@ export async function runEnvironmentCli(argv, io = {}) {
           process.removeListener('SIGTERM', interrupt);
         }
       }
-      if (result.kind === 'acquired' && !result.reused) shadowLaneClaim(io.laneCoordinator, result.claim, stderr);
+      if (result.kind === 'acquired' && !result.reused) shadow = () => shadowLaneClaim(laneCoordinator, result.claim, stderr);
       if (result?.claim?.canonicalWorktreePath) await sourceAdvisory(result.claim.canonicalWorktreePath, stderr, io);
     } else if (parsed.command === 'capabilities') {
       requireTarget(parsed.target);
@@ -280,7 +285,7 @@ export async function runEnvironmentCli(argv, io = {}) {
     } else if (parsed.command === 'release') {
       requireTarget(parsed.target);
       const releaseOptions = { ...options, ownerHeadMayMove: true };
-      const held = io.laneCoordinator ? heldClaim(parsed.target, options) : null;
+      const held = laneCoordinator ? heldClaim(parsed.target, options) : null;
       result = withEnvironmentReleaseFence(
         parsed.target,
         releaseOptions,
@@ -289,7 +294,7 @@ export async function runEnvironmentCli(argv, io = {}) {
           expectedTargetLockRunId: fence.runId,
         }),
       );
-      if (held) shadowLaneRelease(io.laneCoordinator, held, stderr);
+      if (held) shadow = () => shadowLaneRelease(laneCoordinator, held, stderr);
     } else if (parsed.command === 'reclaim') {
       requireTarget(parsed.target);
       result = reclaimEnvironment(parsed.target, {
@@ -308,6 +313,7 @@ export async function runEnvironmentCli(argv, io = {}) {
       throw new EnvironmentRegistryError('INVALID_COMMAND');
     }
     stdout(`${JSON.stringify(result, null, 2)}\n`);
+    shadow?.();
     return result?.kind === 'timeout' ? 3 : 0;
   } catch (error) {
     const code = error instanceof EnvironmentRegistryError || error instanceof EnvironmentWaitError || error instanceof InstallationNodeError
