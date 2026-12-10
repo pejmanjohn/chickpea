@@ -1406,7 +1406,9 @@ test('lanes ledger-sync --import backfills the shared smoke ledger, and every co
   assert.deepEqual(imported.json(), { ledger: ledgerOf(w.desk), shared: 2, local: 2, mirrored: 0, uploaded: 2, refused: [], localOnly: 0 });
   assert.equal(smokePassed(readSmokeLedger(ledgerOf(w.lap)), 'a'.repeat(40)), false, 'the lap has not read the table since');
 
-  assert.equal((await w.lap.cli(['status'])).code, 0);
+  const status = await w.lap.cli(['status']);
+  assert.equal(status.code, 0, status.stderr);
+  assert.match(status.stderr, /lanes: the shared smoke ledger added 2 lines to this machine's ledger\n/u);
   assert.equal(readFileSync(ledgerOf(w.lap), 'utf8'), readFileSync(ledgerOf(w.desk), 'utf8'));
   assert.equal(smokePassed(readSmokeLedger(ledgerOf(w.lap)), 'a'.repeat(40)), true);
   assert.equal(smokePassed(readSmokeLedger(ledgerOf(w.lap)), 'b'.repeat(40)), false);
@@ -1531,5 +1533,11 @@ test('a ledger this machine cannot write never stops a lane command, and the com
   const claimed = await w.lap.cli(['claim', 'cobalt']);
   assert.equal(claimed.code, 0, claimed.stderr);
   assert.equal(claimOf(w.lap, 'cobalt').leaseNonce, w.row('cobalt')!.nonce);
-  assert.match(claimed.stderr, /lanes: the shared smoke ledger was not mirrored to this machine \(E[A-Z]+\); npm run env -- lanes ledger-sync shows why\n/u);
+  const notMirrored = /lanes: the shared smoke ledger was not mirrored to this machine \(E[A-Z]+\); npm run env -- lanes ledger-sync shows why\n/u;
+  assert.match(claimed.stderr, notMirrored);
+  for (const command of [['status'], ['sync'], ['restamp', 'cobalt']]) {
+    const told = await w.lap.cli(command);
+    assert.equal(told.code, 0, told.stderr);
+    assert.match(told.stderr, notMirrored, command.join(' '));
+  }
 });

@@ -170,10 +170,17 @@ export function renderLaneStatus(view) {
   return `${table.map((row) => row.map((cell, column) => cell.padEnd(widths[column])).join('  ').trimEnd()).join('\n')}\n`;
 }
 
-export function readSharedStatus(coordinator, options, cacheFile) {
+/** What a lane sync did with the shared smoke ledger, as stderr lines. Empty when it added nothing and nothing went wrong. */
+export function describeLedgerMirror({ mirrored, error }) {
+  return (mirrored ? `lanes: the shared smoke ledger added ${mirrored} line${mirrored === 1 ? '' : 's'} to this machine's ledger\n` : '')
+    + (error ? `lanes: the shared smoke ledger was not mirrored to this machine (${error}); npm run env -- lanes ledger-sync shows why\n` : '');
+}
+
+export function readSharedStatus(coordinator, options, cacheFile, warn = () => {}) {
   let leases;
   try {
-    const { table } = syncLanes(coordinator, options);
+    const { table, ledger } = syncLanes(coordinator, options);
+    warn(describeLedgerMirror(ledger));
     leases = laneStatusView(table);
     try { writeFileSync(cacheFile, `${JSON.stringify({ readAt: Date.now(), leases })}\n`, { mode: 0o600 }); } catch {}
   } catch (error) {
@@ -185,7 +192,7 @@ export function readSharedStatus(coordinator, options, cacheFile) {
   return { ...readEnvironmentStatus({ ...options, worktreePath: options.worktreePath ?? process.cwd() }), leases };
 }
 
-export function syncCommand(coordinator, options, { rebuild = false } = {}) {
+export function syncCommand(coordinator, options, { rebuild = false, warn = () => {} } = {}) {
   const setAside = rebuild ? setAsideLocalRegistry(options) : null;
   if (environmentRegistryAuthority(options) === 'host') {
     try { importLanes(coordinator, options); } catch (error) {
@@ -193,6 +200,7 @@ export function syncCommand(coordinator, options, { rebuild = false } = {}) {
     }
   }
   const result = syncLanes(coordinator, { ...options, convert: true, ...(setAside?.aside ? { replacesRegistry: true } : {}) });
+  warn(describeLedgerMirror(result.ledger));
   return {
     synced: true,
     authority: result.authority,

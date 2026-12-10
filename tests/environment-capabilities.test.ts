@@ -276,6 +276,9 @@ test('shared notes get their own section after the generated one, and text outsi
   assert.equal(mergeNotesSection(replaced, null), own, 'when no lane has notes the section goes, and the file is as it was before any');
   assert.equal(mergeNotesSection(own, null), own);
   assert.equal(mergeNotesSection(`# T\n\n${table}\n\n${section}\n`, null), `# T\n\n${table}\n`);
+  for (const file of [`# T\n\n${table}`, `# T\n\n${table}\n\n\n\nThree blank lines above.\n`, `# T\n\n${table}\nNo blank line above.`]) {
+    assert.equal(mergeNotesSection(mergeNotesSection(file, section), null), file, 'taking the section out removes exactly what putting it in added');
+  }
   assert.throws(() => mergeNotesSection(`${table}\n${section}\n${section}`, section), { code: 'CAPABILITY_MATRIX_SECTION_INVALID' });
   assert.throws(() => mergeNotesSection('no generated section', section), { code: 'CAPABILITY_MATRIX_SECTION_INVALID' });
 

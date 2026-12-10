@@ -35,6 +35,7 @@ function world(context: { after: (fn: () => void) => void }) {
   const db = new DatabaseSync(':memory:');
   for (const sql of laneSchemaSql()) db.exec(sql);
   const sent: string[] = [];
+  let answered = 0;
   let down = false;
   const machine = (name: string) => {
     const home = path.join(parent, name);
@@ -50,7 +51,9 @@ function world(context: { after: (fn: () => void) => void }) {
         if (down) return { status: 1, stdout: '', stderr: 'fetch failed' };
         const statements = String(args[args.indexOf('--command') + 1]).split(';\n');
         sent.push(...statements);
-        return { status: 0, stderr: '', stdout: JSON.stringify(statements.map((sql) => ({ success: true, results: db.prepare(sql).all() }))) };
+        const stdout = JSON.stringify(statements.map((sql) => ({ success: true, results: db.prepare(sql).all() })));
+        answered += stdout.length;
+        return { status: 0, stderr: '', stdout };
       },
     });
     const file = coordinator.smokeLedger as string;
@@ -71,7 +74,7 @@ function world(context: { after: (fn: () => void) => void }) {
     };
   };
   const rows = () => db.prepare('SELECT id, at, core_sha, lane, result, machine, line FROM smoke_ledger ORDER BY id').all() as Row[];
-  return { db, sent, rows, desk: machine('desk'), lap: machine('lap'), setDown: (value: boolean) => { down = value; } };
+  return { db, sent, rows, answered: () => answered, desk: machine('desk'), lap: machine('lap'), setDown: (value: boolean) => { down = value; } };
 }
 
 test('the shared ledger only takes new lines: a rerun adds no row and changes none, from either machine', (context) => {
@@ -179,7 +182,12 @@ test('a line that looks like it holds a secret never reaches a statement, and st
   for (const refusedLine of [keyed, valued, embedded]) {
     assert.throws(() => smokeLedgerAppendSql({ line: refusedLine, machine: 'desk' }), { code: 'SECRET_LIKE_FIELD' });
   }
-  for (const malformed of ['{', JSON.stringify({ coreSha: 'short', lane: 'amber', result: 'pass' }), `${line('e')}\n${line('f')}`, 'x'.repeat(20_000)]) {
+  for (const malformed of [
+    '{', `${line('e')}\n${line('f')}`, 'x'.repeat(20_000),
+    // The columns alone are not a ledger line: only what the ledger's own reader accepts goes in.
+    JSON.stringify({ coreSha: sha('a'), lane: 'amber', result: 'pass' }),
+    line('a', { lane: '' }), line('a', { lane: 'a'.repeat(65) }), line('a', { lane: 'amber\u001b[2J' }),
+  ]) {
     assert.throws(() => smokeLedgerAppendSql({ line: malformed, machine: 'desk' }), { code: 'INVALID_LANE_ARGUMENT' });
   }
 
@@ -289,16 +297,21 @@ test('a row that is not a ledger line is never mirrored, and a mirror that canno
   insert.run(sha('c'), `${line('c')}\n${line('d')}`);
   w.desk.coordinator.execute([smokeLedgerAppendSql({ line: line('e'), machine: 'desk' })]);
 
-  // Rows no client statement can make: a blob, and a text far past the size the client sends.
+  // Rows no client statement can make: a blob, an id below the first, and texts far past the size the client sends,
+  // one of them behind a NUL, where SQLite stops counting characters.
   w.db.exec("INSERT INTO smoke_ledger (at, core_sha, lane, result, machine, line) VALUES (1, 'x', 'amber', 'pass', 'other', X'00FF')");
+  w.db.exec(`INSERT INTO smoke_ledger (id, at, core_sha, lane, result, machine, line) VALUES (0, 1, 'x', 'amber', 'pass', 'other', '${line('c')}')`);
   insert.run(sha('d'), 'x'.repeat(200_000));
+  insert.run(sha('d'), `a\u0000${'x'.repeat(200_000)}`);
   w.desk.coordinator.execute([smokeLedgerAppendSql({ line: line('f'), machine: 'desk' })]);
 
+  const before = w.answered();
   assert.equal(w.lap.laneCommand(), 3);
   assert.equal(w.lap.text(), `${line('a')}\n${line('e')}\n${line('f')}\n`);
   assert.equal(smokePassed(readSmokeLedger(w.lap.file), sha('b')), false);
   assert.equal(w.lap.laneCommand(), 0, 'the cursor moved past the rows it skipped');
-  assert.equal(w.sent.join('').length < 100_000 && w.desk.sync().mirrored, 3, 'the full pass reads past them too, and an oversized row is never sent back whole');
+  assert.equal(w.desk.sync().mirrored, 3, 'the full pass reads past them too');
+  assert.equal(w.answered() - before < 20_000, true, 'an oversized row never comes back whole');
 
   const mirror = openSmokeLedgerMirror(w.lap.coordinator);
   assert.deepEqual(mirror.apply(undefined), { mirrored: 0, error: 'INVALID_LANE_ROW' });

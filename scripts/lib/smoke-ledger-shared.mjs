@@ -42,7 +42,7 @@ export function openSmokeLedgerMirror(coordinator, lockWaitMs = MIRROR_LOCK_WAIT
   if (!file) return null;
   const cursor = readCursor(file);
   return {
-    sql: smokeLedgerReadSql({ from: cursor.through, limit: MIRROR_PAGE + (cursor.through > 0 ? 1 : 0) }),
+    sql: smokeLedgerReadSql({ from: Math.max(1, cursor.through), limit: MIRROR_PAGE + (cursor.through > 0 ? 1 : 0) }),
     apply(rows) {
       try {
         const page = parseLedgerRows(rows);

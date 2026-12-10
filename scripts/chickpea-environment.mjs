@@ -26,6 +26,7 @@ import { createLaneCoordinator, leaseCall } from './lib/lane-lease.mjs';
 import {
   claimLane,
   consumeLostLease,
+  describeLedgerMirror,
   describeTakeover,
   forceReleaseLane,
   holdLane,
@@ -207,6 +208,7 @@ export async function runEnvironmentCli(argv, io = {}) {
         if (!readOnly || !['LANE_COORDINATOR_UNAVAILABLE', 'LANE_COORDINATOR_BUSY'].includes(error?.code)) throw error;
         stderr(`lanes: the shared table did not answer (${error.code}); this view is the last one this machine read\n`);
       }
+      if (synced) stderr(describeLedgerMirror(synced.ledger));
       // A forced notes write names no lease, so it needs no registry that follows the table.
       if (synced?.authority !== 'shared' && (['claim', 'wait-claim', 'restamp', 'reclaim', 'hold'].includes(parsed.command)
         || (parsed.command === 'notes' && !parsed.flags.force))) {
@@ -214,12 +216,6 @@ export async function runEnvironmentCli(argv, io = {}) {
       }
       for (const lane of synced?.baselinesChanged ?? []) {
         stderr(`lanes: the shared baseline of ${lane} changed, and this machine now has it\n`);
-      }
-      if (synced?.ledger.mirrored) {
-        stderr(`lanes: the shared smoke ledger added ${synced.ledger.mirrored} line${synced.ledger.mirrored === 1 ? '' : 's'} to this machine's ledger\n`);
-      }
-      if (synced?.ledger.error) {
-        stderr(`lanes: the shared smoke ledger was not mirrored to this machine (${synced.ledger.error}); npm run env -- lanes ledger-sync shows why\n`);
       }
       const lostLane = synced?.authority === 'shared' ? consumeLostLease(synced.table, parsed.flags.worktree ?? process.cwd()) : null;
       if (lostLane && !(parsed.command === 'release' && parsed.flags.force)) {
@@ -294,7 +290,7 @@ export async function runEnvironmentCli(argv, io = {}) {
       if (parsed.target || Object.keys(parsed.flags).some((flag) => !['root', 'worktree', 'rebuild'].includes(flag))) {
         throw new EnvironmentRegistryError('INVALID_ARGUMENT');
       }
-      result = syncCommand(coordinator, options, { rebuild: parsed.flags.rebuild === true });
+      result = syncCommand(coordinator, options, { rebuild: parsed.flags.rebuild === true, warn: stderr });
     } else if (parsed.command === 'hold') {
       requireTarget(parsed.target);
       if (!parsed.flags.for || !parsed.flags.reason
@@ -414,7 +410,7 @@ export async function runEnvironmentCli(argv, io = {}) {
         ...(!parsed.flags.all && parsed.target ? { target: parsed.target } : {}),
       };
       if (coordinator) {
-        result = readSharedStatus(coordinator, statusOptions, coordinator.statusCache);
+        result = readSharedStatus(coordinator, statusOptions, coordinator.statusCache, stderr);
         stderr(renderLaneStatus(result.leases));
         if (result.leases.cachedAgeSeconds !== undefined) {
           stderr(`lanes: the shared table did not answer; this view is ${result.leases.cachedAgeSeconds} s old\n`);

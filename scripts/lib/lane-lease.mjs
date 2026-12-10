@@ -20,7 +20,7 @@ import {
   environmentRegistryAuthority,
   rejectSecretLikeFields,
 } from './environment-registry.mjs';
-import { parseSmokeEntry } from './smoke-ledger.mjs';
+import { SMOKE_LEDGER_SCHEMA, parseSmokeEntry } from './smoke-ledger.mjs';
 
 const LANE_COORDINATOR_SCHEMA = 'chickpea-lane-coordinator/v1';
 export const DEFAULT_NOW_SQL = "unixepoch('subsec')";
@@ -214,7 +214,7 @@ export function smokeLedgerAppendSql({ line, machine }, now = DEFAULT_NOW_SQL) {
   const entry = ledgerEntry(line);
   if (!label(machine, 255)) throw invalid('machine');
   return 'INSERT INTO smoke_ledger (at, core_sha, lane, result, machine, line) '
-    + `SELECT ${now}, ${sqlText(entry.coreSha)}, ${sqlText(entry.lane)}, '${entry.result}', ${sqlText(machine)}, new.line `
+    + `SELECT ${now}, ${sqlText(entry.coreSha)}, ${sqlText(entry.lane)}, ${sqlText(entry.result)}, ${sqlText(machine)}, new.line `
     + `FROM (SELECT ${sqlText(line)} AS line) AS new `
     + 'WHERE NOT EXISTS (SELECT 1 FROM smoke_ledger WHERE smoke_ledger.line = new.line) RETURNING id';
 }
@@ -222,10 +222,11 @@ export function smokeLedgerAppendSql({ line, machine }, now = DEFAULT_NOW_SQL) {
 /**
  * Ledger rows from id `from` on. A row this client could not have written, a
  * blob or an oversized text, reads as an empty line, so no reader stops at it
- * and no answer grows past what the client itself would send.
+ * and no answer grows past what the client itself would send. The size is
+ * taken of the bytes: `length` of a text stops at its first NUL.
  */
 export function smokeLedgerReadSql({ from, limit }) {
-  return `SELECT id, CASE WHEN typeof(line) = 'text' AND length(line) <= ${LEDGER_LINE_BYTES} THEN line ELSE '' END AS line `
+  return `SELECT id, CASE WHEN typeof(line) = 'text' AND length(CAST(line AS BLOB)) <= ${LEDGER_LINE_BYTES} THEN line ELSE '' END AS line `
     + `FROM smoke_ledger WHERE id >= ${sqlInteger(from, 'from')} ORDER BY id LIMIT ${sqlInteger(limit, 'limit')}`;
 }
 
@@ -332,7 +333,7 @@ export function laneStatementProbeSql() {
     readinessSql({ ...actor, lanes: [{ lane: lease.lane, grade: 'ready', reasons: [] }] }),
     smokeLedgerAppendSql({
       line: JSON.stringify({
-        schema: 'chickpea-smoke-ledger/v1', coreSha: '0'.repeat(40), lane: lease.lane, profile: 'core', workerVersion: null, result: 'fail',
+        schema: SMOKE_LEDGER_SCHEMA, coreSha: '0'.repeat(40), lane: lease.lane, profile: 'core', workerVersion: null, result: 'fail',
         startedAt: '1970-01-01T00:00:00.000Z', finishedAt: '1970-01-01T00:00:00.000Z', durationMs: 0, deployMs: null,
         cases: [{ id: 'probe', result: 'fail', category: null, durationMs: 0 }], evidence: '/probe',
       }),
@@ -787,7 +788,7 @@ function ledgerEntry(line) {
   if (typeof line !== 'string' || Buffer.byteLength(line, 'utf8') > LEDGER_LINE_BYTES || CONTROL.test(line)) throw invalid('line');
   let entry;
   try { entry = parseSmokeEntry(JSON.parse(line)); } catch { /* refused below */ }
-  if (!entry) throw invalid('line');
+  if (!entry || !label(entry.lane, 64)) throw invalid('line');
   rejectSecretLikeFields(entry);
   rejectSecretText(line);
   return entry;

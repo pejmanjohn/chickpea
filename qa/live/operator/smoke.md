@@ -81,9 +81,9 @@ ledger is shared. A run writes its line to the local file, then sends it to the
 `smoke_ledger` table of the lease database. The table only takes new lines. It
 does not add a line it already holds, and no command changes or removes a row.
 
-Every `env` command except the `lanes` ones syncs this machine with the lease
-table. In the same call it reads the next lines of the shared ledger, at most
-50 per command. It appends the ones the local file lacks, in table order. It
+Every `env` command except `sync --leave` and the `lanes` ones syncs this
+machine with the lease table. In the same call it reads the next lines of the
+shared ledger, at most 50 per command. It appends the ones the local file lacks, in table order. It
 never rewrites or reorders the file. When it cannot write the ledger, the
 command still runs and says so on stderr. `readSmokeLedger` and `smokePassed`
 still read only the local file.
@@ -92,7 +92,8 @@ Before a pin check on a machine that did not run the smoke, run
 `npm run env -- lanes ledger-sync` there. It reads the whole table, and it
 fails when the table does not answer. An ordinary command such as
 `npm run env -- status` brings at most 50 lines, and it brings none when the
-table is down.
+table is down. Run `lanes ledger-sync` too after the ledger file was replaced
+or restored from a copy.
 
 ```sh
 npm run env -- lanes ledger-sync            # append every shared line this machine lacks
