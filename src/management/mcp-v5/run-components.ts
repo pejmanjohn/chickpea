@@ -232,8 +232,23 @@ export async function pressStartedBy(
       by: await reader.who(found.byUserId),
       ...(fromRunId ? { fromRunId } : {}),
     },
-    ask: uiResponseTurnText(surface, found.answer, found.byUserId),
+    ask: pressAsk(surface, found.answer, found.byUserId),
   };
+}
+
+/**
+ * The text the press told the Agent, the host's own words, except what the
+ * person typed into a modal: a form's values and a question answered in their
+ * own words stay out, as `answer` keeps them out. Nobody else in the Channel
+ * saw them in Slack.
+ */
+function pressAsk(surface: UiSurfaceRecord, answer: InteractiveAnswer, byUserId: string): string {
+  const spec = surface.spec;
+  if (spec.kind === 'form') return `Submitted the form "${spec.form.title}".`;
+  if (spec.kind === 'question' && answer.choice === QUESTION_OTHER_CHOICE) {
+    return `Answered the question "${spec.question.question}" in their own words.`;
+  }
+  return uiResponseTurnText(surface, answer, byUserId);
 }
 
 /** The press on this surface that started the turn, if any. */

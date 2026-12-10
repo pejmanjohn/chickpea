@@ -1411,9 +1411,17 @@ test('a question, next steps and a form read as components with their answer; a 
     spec: { kind: 'form', form: { title: 'Report settings', answerFrom: 'requester', fields: [{ key: 'email', label: 'Send to', type: 'email' }] } },
     requesterUserId: owner, patch: { id: uiSurfaceId(second.operationId, 'form'), createdAt: Date.now() + 1 },
   });
+  const submitAt = Math.floor((second.startedAt + 4 * MINUTE) / 1_000) * 1_000 + 777;
+  const submitTs = `${Math.floor(submitAt / 1_000)}.777000`;
+  const submitRun = `msg:${OWNER_DM}:${submitTs}`;
   await w.share.slackState.executeUiSurface!({
     kind: 'claim_surface', id: form.id, namespace: 'ui',
-    resolution: { byUserId: owner, at: Date.now(), choice: 0, values: [JSON.stringify({ email: 'dana@example.com' })], turnJobId: `msg:${OWNER_DM}:9.000009` },
+    resolution: { byUserId: owner, at: submitAt, choice: 0, values: [JSON.stringify({ email: 'dana@example.com' })], turnJobId: submitRun },
+  });
+  // The host told the Agent the values; the run record keeps them out, as the Channel never saw them.
+  await w.run({
+    conversation: 'direct_message', channelId: OWNER_DM, requester: 'owner', operationId: submitRun, messageTs: submitTs, threadTs: second.messageTs, startedAt: submitAt,
+    ask: `Submitted the form "Report settings" (form ${form.id.slice(0, 8)}):\n- Send to: dana@example.com`, reply: 'Sending the report to that address.',
   });
   const withSteps = structured(await w.call('get_agent_run', { slackUrl: permalink(OWNER_DM, second.messageTs) })) as Detail;
   const kinds = withSteps.components.items.map((item: Detail) => item.kind);
@@ -1422,6 +1430,11 @@ test('a question, next steps and a form read as components with their answer; a 
   assert.equal(withSteps.components.items[0].state, 'open');
   assert.equal(withSteps.components.items[1].press.answer, 'submitted');
   assert.ok(!JSON.stringify(withSteps).includes('dana@example.com'), 'a form\'s values never leave');
+  const submitted = structured(await w.call('get_agent_run', { runId: withSteps.components.items[1].press.runId })) as Detail;
+  assert.deepEqual(submitted.startedBy, { kind: 'press', label: LABEL, component: 'form', title: 'Report settings', answer: 'submitted', by: { you: true }, fromRunId: withSteps.runId });
+  assert.deepEqual(submitted.ask, { label: LABEL, text: 'Submitted the form "Report settings".' }, 'the press run\'s ask names the form, not what was typed into it');
+  assert.deepEqual(submitted.reply, { label: LABEL, text: 'Sending the report to that address.' });
+  assert.ok(!JSON.stringify(submitted).includes('dana@example.com'), 'a form\'s values never leave through the run the submit started either');
 });
 
 test('a Slack link finds a plain ask by its message or its reply; exactly one of runId and slackUrl; a bad link is refused', async (t) => {
