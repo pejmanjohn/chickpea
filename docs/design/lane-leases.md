@@ -105,14 +105,19 @@ worktree, branch, HEAD), `renewed_at`, `progress_at`, `expires_at`, `phase`,
 
 | Operation | Condition, evaluated in D1 | Effect |
 | --- | --- | --- |
-| acquire | `nonce IS NULL` and `now >= expires_at`, or `now > expires_at + grace` | `epoch + 1`, new nonce, `progress_at = now`, `expires_at = now + idle_ttl`, `phase = idle` |
-| renew | epoch and nonce match | `expires_at = max(expires_at, min(now + idle_ttl, progress_at + progress_cap))` |
-| restamp | match | `progress_at = now`, then renew |
+| acquire | `nonce IS NULL`, `phase = idle` and `now >= expires_at`, or `now > expires_at + grace` | `epoch + 1`, new nonce, `progress_at = now`, `expires_at = now + idle_ttl`, `phase = idle` |
+| renew | the nonce matches | `expires_at = max(expires_at, min(now + idle_ttl, progress_at + progress_cap))` |
+| restamp | match | `progress_at = now`, the holder's new branch and HEAD, then renew |
 | hold | match | `progress_at = now`, `expires_at = max(expires_at, now + D)` with D at most 2 h, reason recorded |
-| checkpoint | match, and `now < expires_at + grace` | `progress_at = now`, `phase = mutating`, `expires_at = max(expires_at, now + window)`, intent summary written |
-| commit | match | store the deploy receipt, clear the intent, `phase = idle`, then renew |
-| release | match | `nonce = NULL`, and `expires_at = now` unless `phase = mutating`, in which case the open window keeps blocking the next acquire |
-| force | `phase` is not `mutating`, or `now > expires_at + grace` | `epoch + 1`, `nonce = NULL`, `phase = idle`, `expires_at = now`. With `--now` the condition is dropped, and the command warns that a step may still be running |
+| checkpoint | match, and `now < expires_at + grace` | `progress_at = now`, `phase = mutating`, `expires_at = max(expires_at, now + window)`, intent summary written. The window is the sum of the `meta` windows of the steps it covers, and the row returns it |
+| commit | match | store the deploy receipt, or keep the stored one, clear the intent, `phase = idle`, then renew |
+| abort | match | `phase = idle`, then renew. The intent stays. The holder sends it when a deploy stopped without a commit and every step has exited |
+| release | match | `nonce = NULL`, and `expires_at = now` unless `phase = mutating`, in which case the open window keeps blocking the next acquire until it ends plus grace |
+| force | `phase` is not `mutating`, or `now > expires_at + grace` | `epoch + 1`, `nonce = NULL`, `phase = idle`, `expires_at = now`. With `--now` the condition is dropped, and the command warns that a step may still be running. The log keeps the reason |
+
+A nonce is made once per acquire and never reused, so it names one holding of
+the lane. The local claim keeps only the nonce, and every operation after the
+acquire matches by it.
 
 `progress_at` and `expires_at` are `NOT NULL`, so no comparison sees a NULL.
 Every operation also returns `live`, computed in the same statement as
@@ -341,12 +346,14 @@ Each step rolls forward and is useful alone.
    keychain detection. Claims on the authority host
    shadow-write the row and log any disagreement. The live probe settles the
    remaining outside facts below.
-2. **Core (T3).** Enforcement. Claim, wait-claim, restamp and release go through
-   the table. This step also ships hydrate, the deploy wrapper's checkpoints and
-   windows, intent and receipt publication, and the reserved palette of eight
-   lane names with browser ports derived from the palette index, which widens
-   the registry's accepted lane set. The live check is a two-machine
-   rehearsal:
+2. **Core (T3).** Enforcement. Claim, wait-claim, restamp, release and reclaim
+   go through the table, with `hold`, `release --force` and `env sync`. This
+   step also ships hydrate, intent and receipt publication, and one deploy
+   window that covers the whole mutating phase. Two parts follow in their own
+   changes. The first is a checkpoint per step, with the egress stamp. The
+   second is the reserved palette of eight lane names with browser ports
+   derived from the palette index, which widens the registry's accepted lane
+   set. The live check is a two-machine rehearsal:
    - contention on one lane;
    - `kill -STOP` on the holder mid-build, a takeover, then `kill -CONT`, which
      must exit `LEASE_LOST` before any mutation;
@@ -360,6 +367,21 @@ Each step rolls forward and is useful alone.
 3. **Core and setup (T1, T0x).** The shared smoke ledger and lane notes. Retire
    the whole-registry handover. Update `environments.md`, `hosts.md`, `smoke.md`
    and the skill.
+
+**Step 2 as built** differs from the sections above in these points:
+
+- A worktree keeps its claim marker when it loses the lease. The marker names
+  a nonce that the table no longer carries, and the worktree's next `env`
+  command reads that as `LEASE_LOST`, removes the marker and stops.
+- An unclean takeover does not write the prior holder into the row. The
+  `lease_log` table keeps it, and the claim that takes the lane over prints it.
+- An install reservation stays local to the machine that made it. The table
+  does not yet keep a borrowed lane from expiring.
+- After a machine's registry follows the table, `lanes import` sends no
+  receipt, because the local copy can be older than the row's. `env sync` on
+  the old registry host uploads its records before it converts.
+- `env sync --leave` is the way back for one machine. The registry decides
+  claims again and keeps its history. It is the rollback of a cutover.
 
 **Older checkouts,** such as a pinned hosted Core:
 

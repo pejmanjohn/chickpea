@@ -105,6 +105,28 @@ revoked while the profile still holds its token. The doctor writes the grades
 to the owner-only `~/.chickpea/lane-readiness.json`. A grade is valid for an
 hour, or for five minutes when a probe did not answer.
 
+On a machine that shares its lanes, the doctor also writes each grade to the
+shared lease table. `npm run env -- status` then shows, for every lane, the
+machines it is ready on. The table keeps each machine's latest grade per
+lane, and `status` leaves out a grade older than an hour.
+
+### Machines and lanes
+
+No machine is the registry host. Every machine with
+`~/.chickpea/lane-coordinator.json` and a Wrangler session can claim any lane
+that it is ready for, and the shared lease decides who holds the lane
+([environments.md](environments.md#select-one-environment)). A lane moves
+between machines when its holder releases it or stops renewing it. Nobody
+hands a registry over, and both machines need not be awake.
+
+The maintainer's private setup tool makes a machine or a lane eligible. It
+writes the coordinator file, the lane credentials and the browser profiles. It
+never decides who holds a lane. A new machine needs no registry: its first
+`npm run env` command builds one from the table. Run verification from a
+thread on the machine whose lane browsers the run uses, and never reach
+another machine's lane over SSH to work around a lane that is unusable here.
+`wait-claim any` takes only a lane that this machine can use.
+
 On macOS, a session that cannot reach the login keychain, such as SSH, must
 not start a lane browser, because Chrome would empty the profile's cookies.
 Such a session also cannot use a Docker keychain credential helper. The doctor
@@ -163,9 +185,10 @@ fallback only when a lane daemon cannot be started.
 
 ### Cloud sessions
 
-Cloud sessions are dormant: they cannot claim a lane, because claims live only
-in the host's environment registry, and they could not watch Slack live. Their
-lane browser and private-file setup is kept in [cloud.md](cloud.md).
+Cloud sessions are dormant. They have no lane coordinator file and no
+signed-in lane browsers, so they cannot claim a lane, and they could not watch
+Slack live. Their lane browser and private-file setup is kept in
+[cloud.md](cloud.md).
 
 ## Browser and Slack practice with the extension (fallback)
 

@@ -192,9 +192,18 @@ expensive-check host wait commands. No user recheck is needed when the existing
 owner releases normally. A deadline, unsafe ownership, stale source, orphan marker,
 unavailable account, or unreconciled action needs its specific recovery; waiting
 longer does not resolve it. Continue independent work and preserve the blocker.
-A host reservation held over 15 minutes, or a lane claim whose holder has been
-silent for 30, gets a warning. It is a reason to ask its owner or the
-maintainer once, never to take the slot or the claim.
+A host reservation held over 15 minutes gets a warning. It is a reason to ask
+its owner or the maintainer once, never to take the slot.
+
+Lanes are shared between machines by one lease per lane. Every lane command
+renews the lease of the lane its worktree holds. A lease that nobody renews
+for 30 minutes expires, and `wait-claim` then takes the lane without asking
+anyone. Before a long quiet wait, run `npm run env -- hold <lane> --for
+<duration> --reason <text>`. After any pause, run `wait-claim <lane>
+--timeout-ms 0 --poll-ms 1000` again before you touch the lane. `LEASE_LOST`
+from any command means that the lane has a new holder: stop, and run no
+cleanup on that lane. Never force a release. Only the maintainer runs
+`release --force`. The profile's environment guide has the rules.
 
 ## Delegation and live ownership
 

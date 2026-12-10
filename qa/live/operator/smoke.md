@@ -12,8 +12,11 @@ npm run verify:smoke -- --lane amber --candidate /abs/clean/worktree
 
 The candidate is a clean worktree on a branch at the commit under test, for
 example `main`. The smoke never deploys the checkout it runs from. It waits for
-the lane with `env wait-claim` and never takes a held lane. When the candidate
-already holds the claim, it restamps the claim instead. It deploys with the
+the lane with `env wait-claim`, which takes a lane only when it is free or its
+shared lease has expired. When the candidate already holds the claim, it
+restamps the claim instead. Each case renews the lease first. A case that gets
+`LEASE_LOST` is blocked, and the run then skips its cleanup, because the lane
+has a new holder. It deploys with the
 lane's guarded deploy command, runs the cases as the lane's Owner, and cleans up
 what the cases created. It appends one ledger line and releases a claim it
 took. Exit 0 means every case passed, 1 means a case failed or was blocked, and

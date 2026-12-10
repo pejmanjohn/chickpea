@@ -9,9 +9,9 @@
 2. Reuse a matching claim. For bounded automatic acquisition, run exactly
    `npm run env -- wait-claim <amber|cobalt|violet|any> --timeout-ms <milliseconds>
    --poll-ms <milliseconds> --worktree <absolute-worktree>`. It reuses only the
-   current worktree's matching live claim. Otherwise it polls read-only status
-   and attempts the normal atomic claim only for a healthy free lane with no
-   verifier lock. Set the timeout from 0 through 7,200,000 milliseconds and the
+   current worktree's matching live claim. Otherwise it polls status and
+   attempts the normal atomic claim only for a healthy lane with no verifier
+   lock that is free, or whose shared lease has expired. Set the timeout from 0 through 7,200,000 milliseconds and the
    poll interval from 250 through 60,000 milliseconds. Only expected contention
    is retried. A timeout returns a structured timeout result with a distinct
    exit status; a signal cancels the
@@ -32,43 +32,115 @@
 
    For manual selection, inspect `npm run env -- status --worktree
    <absolute-worktree>`, then claim one free deployed lane when needed. Never
-   borrow another task's claim. A claim remains until its holder runs `release`
-   or an operator performs an explicit permitted reclaim; expiry alone does not
-   let `wait-claim` repair or take it. When `env status` shows a holder whose
-   worktree no longer exists, `npm run env -- reclaim <alias> --adopt-orphan`
-   can adopt it,
-   but freeing another task's hold is the operator's decision: report the
-   holder and ask before adopting. All registered lanes busy means preserve pending work and
-   use the bounded wait described above. See [host coordination](hosts.md) for
-   longer waits and host reservations.
+   borrow another task's claim. All registered lanes busy means preserve
+   pending work and use the bounded wait described above. See
+   [host coordination](hosts.md) for longer waits and host reservations.
 
-   Each claim also carries an advisory `heartbeatAt`, shown with the holder's
-   silence in `env status` and the kickoff doctor. Claiming, `restamp`, a
-   guarded deploy, attestation and a `wait-claim` that reuses the worktree's
-   own claim refresh it, and `release` removes it; during a long run, rerun
-   that `wait-claim` between case groups. After 30 minutes of silence the
-   doctor warns that the holder may have stopped. A claim made from an older
-   checkout, such as a pinned hosted Core, has no heartbeat: `heartbeatAt` and
-   `silentMs` are null, and the doctor reports "no heartbeat (older checkout)"
-   with the claim time only, never silence. The heartbeat never expires,
-   releases, takes or adopts a claim, and `wait-claim` ignores it: choose
-   another lane, and ask the maintainer once before anyone releases or adopts
-   a silent holder's claim.
+   **Shared lane leases.** A machine that has
+   `~/.chickpea/lane-coordinator.json` shares its lanes with every other
+   machine that has the file ([lane leases](../../../docs/design/lane-leases.md)).
+   One lease per lane decides who holds the lane. The leases live in a table
+   on the lanes' own Cloudflare account, and one database clock judges every
+   lease. Any machine can claim any lane that it is ready for, and two
+   machines never hold one lane at once. No machine hosts the registry, and
+   nobody hands a registry over. Each machine's `~/.chickpea/environments`
+   follows the table.
 
-   A shared lane table also exists, in shadow mode
-   ([lane leases](../../../docs/design/lane-leases.md)). On a machine that has
-   `~/.chickpea/lane-coordinator.json`, `claim`, a `wait-claim` that makes a
-   new claim, and `release` also acquire and release the lane's shared lease
-   after they print their result. Each prints one `lanes:` line on stderr and
-   spends at most 10 seconds. A disagreement or a failed call is appended to
-   `~/.chickpea/lane-lease-shadow.jsonl`; a coordinator file that is refused
-   prints the line only. The local registry still decides who holds a lane:
-   the shared table never grants, refuses or fails a claim. A machine without
-   the file skips it, and so does a registry at any root other than
-   `~/.chickpea/environments`.
-   `npm run env -- lanes status` reads the shared view. `lanes init` creates
-   the tables, and `lanes import` uploads this machine's registrations,
-   baselines and latest receipts while no lane is claimed here.
+   - Every lane command renews the lease: `claim`, `wait-claim`, `restamp`,
+     `hold`, the guarded deploy, `attest`, `lane:seed`, `lane:slack`,
+     `lane:tail`, `verify:live:record` and each `verify:smoke` case. Nothing
+     renews on a timer, so a thread that stopped working cannot keep a lane.
+   - A lease that nobody renews for 30 minutes expires. One minute later any
+     worktree on any machine can take the lane, and `wait-claim` takes it
+     with no human step. `wait-claim any` takes a free lane before an expired
+     one. An expired lease that nobody took still belongs to its holder, and
+     the holder's next lane command renews it.
+   - A renewal is not progress. Only a guarded deploy, `restamp` and `hold`
+     count as progress. Four hours after the last progress, a renewal no
+     longer extends the lease.
+   - Before a long quiet wait, such as a due-time case or a long local suite,
+     declare it:
+
+     ```sh
+     npm run env -- hold <alias> --for 90m --reason "due-time case" --worktree <absolute-worktree>
+     ```
+
+     One hold lasts at most 2 hours. Run `hold` again for a longer wait.
+   - After any pause, renew before you touch the lane. Run the same
+     `wait-claim <alias> --timeout-ms 0 --poll-ms 1000` again from the
+     holding worktree. It reuses the claim and renews the lease. No tool
+     fences a browser action, so this command is the fence.
+   - `LEASE_LOST` means that the lane has a new holder. Stop. Send no Slack
+     message, change nothing in Admin, deploy nothing, and run no cleanup on
+     that lane, because what is on the lane may belong to the new holder's
+     run. Record what the run left behind, then `wait-claim` again. With
+     `details.reason` `expired`, nobody has taken the lane yet, and `restamp`
+     or `hold` makes the lease live again.
+   - A claim that takes a lane over prints `lanes: taken over from <machine>
+     <worktree>` on stderr. Treat every fixture that the run did not create
+     as foreign. The earlier holder can claim the lane again later and remove
+     its own run-owned resources by id.
+   - `release` gives the lane back at once. The maintainer evicts a holder on
+     purpose with `npm run env -- release <alias> --force --reason <text>`,
+     from any machine. A forced release refuses while a deploy step window is
+     open. `--now` drops that check, and a step of the evicted holder may then
+     still be running.
+   - The guarded deploy refuses without a live lease (`LEASE_LOST` or
+     `LANE_LEASE_REQUIRED`) before it builds. Before its first mutation it
+     asks the table for one window, 30 minutes by default, that covers the D1
+     migrations, the egress upload and the activation. Nobody can take the
+     lane inside the window. The deploy stops its own steps when the window
+     ends and names the reconciliation command. A deploy that fails earlier
+     closes its window.
+   - `npm run env -- status` prints one line per lane on stderr with the
+     holder, the idle time, when the lane can be taken, and the machines that
+     the kickoff doctor graded it ready on. The same view is the `leases`
+     member of the JSON on stdout.
+   - When the table cannot be reached, a claim and a deploy fail closed with
+     `LANE_COORDINATOR_UNAVAILABLE`, and `status` prints the last view that
+     this machine read, with its age.
+   - A machine whose registry predates the table runs `npm run env -- sync`
+     once. Until then `claim`, `wait-claim`, `restamp`, `reclaim` and `hold`
+     refuse with `AMBIGUOUS_ENVIRONMENT_AUTHORITY`. A machine with no registry
+     needs nothing: its first `env` command builds one from the table.
+     `npm run env -- sync --rebuild` moves a registry that cannot be read to
+     `~/.chickpea/environments.corrupt-<time>` and builds a new one. Evidence
+     roots stay in place.
+   - To undo `sync` on a machine, release every lane that it holds, then run
+     `npm run env -- sync --leave`. The registry decides claims again, with
+     its revision history intact, and a checkout from before shared leases
+     works on it as before. The command needs no table and changes nothing on
+     a second run. On a machine that had no registry before, add
+     `--set-aside`: the registry directory then moves to
+     `~/.chickpea/environments.left-<time>`. Such a machine builds a registry
+     again on its next `env` command from a checkout that has shared leases,
+     for as long as it has the coordinator file.
+   - Convert the old registry host first. Until it runs `env sync`, a
+     checkout there from before shared leases still claims from the local
+     registry, and a lane that another machine holds through the table looks
+     free to it.
+   - A lane that this machine does not hold shows in the local registry as
+     claimed by a placeholder under `lease-sentinels/`. An older checkout
+     therefore gets `TARGET_CLAIMED` and cannot claim or deploy on its own.
+     To deploy an older checkout, such as a pinned hosted Core, claim the
+     lane for it and deploy it from a current checkout, each with
+     `--worktree <absolute path of the older checkout>`. The current checkout
+     holds the lease and one window around the older wrapper.
+
+   **A machine without the coordinator file** keeps the local rules. A claim
+   remains until its holder runs `release` or an operator performs an explicit
+   permitted reclaim. Expiry alone does not let `wait-claim` repair or take
+   it. When `env status` shows a holder whose worktree no longer exists,
+   `npm run env -- reclaim <alias> --adopt-orphan` can adopt it, but freeing
+   another task's hold is the operator's decision: report the holder and ask
+   before adopting. Each claim carries an advisory `heartbeatAt`, shown with
+   the holder's silence in `env status` and the kickoff doctor. The heartbeat
+   never expires, releases, takes or adopts a claim, and `wait-claim` ignores
+   it.
+
+   `npm run env -- lanes status` reads the shared table directly. `lanes init`
+   creates the tables, and `lanes import` uploads this machine's registrations
+   and baselines while no lane is claimed here.
 3. Prefer an initialized local workerd/HTTP lane for repeated application edits.
    Run `npm run dev:cf -- status --lane <lane>` in its owning worktree. From a
    different named worktree of the same Git repository, discovery is read-only:

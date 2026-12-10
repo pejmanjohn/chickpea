@@ -31,8 +31,13 @@ the sections below say why each step exists and what to do when one refuses.
 9. For each case: `record begin`, act once through the lane browser, `record
    resource` for every run-owned ID and fixture before-value, save the
    readbacks, then `record finish`. Use `record blocked` for a case that
-   cannot run. Between case groups, rerun step 4's `wait-claim`: on your own
-   lane it returns at once and refreshes the claim's heartbeat.
+   cannot run. Between case groups, and after any pause, rerun step 4's
+   `wait-claim`. On your own lane it returns at once and renews the lane's
+   shared lease. Before a quiet wait of more than 20 minutes, run `npm run
+   env -- hold <lane> --for <duration> --reason <text>`. If any command
+   answers `LEASE_LOST`, another worktree or machine holds the lane now:
+   stop, and skip step 11 for that lane
+   ([environments.md](../environments.md#select-one-environment)).
 10. After a fix commit or rebase: `npm run env -- restamp <lane>`, redeploy, and
     `record refresh`.
 11. Clean every run-owned resource and record `cleanup` with its readback.
@@ -84,8 +89,8 @@ Missing credentials, occupied lanes and unresolved restoration remain blockers.
    from a session that cannot reach the login keychain, such as SSH) and
    checks host Node and `node_modules`, the host
    reservation (warning on a hold over 15 minutes), source freshness against
-   remote main, and for each lane its health, claim (warning when its holder
-   has been silent for 30 minutes), deploy profile and exact deploy command, schema generation
+   remote main, and for each lane its health, holder (with its idle time and
+   when its lease can be taken), deploy profile and exact deploy command, schema generation
    against the candidate, models, Worker secrets, actors, telemetry receipt,
    and whether its browser daemon is signed in to Admin and Slack. It also
    grades whether this machine can use each lane and records the grade for
