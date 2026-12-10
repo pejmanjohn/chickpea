@@ -1187,7 +1187,7 @@ export const getCreationStatusOutput = z.strictObject({
   slackUrl: z.string().optional(),
   problem: z.string().optional(),
   paidPlanNeeded: z.literal(true).optional()
-    .describe('Slack gave it no handle because the workspace needs a paid Slack plan. It still answers its creator in direct messages, from Chickpea\'s Home tab in Slack.'),
+    .describe('Slack gave it no handle because the workspace needs a paid Slack plan. It still answers direct messages from anyone who may DM it, from Chickpea\'s Home tab in Slack.'),
   hello: z.string().optional().describe('The hello it posted to the person in Slack, as plain text.'),
 });
 

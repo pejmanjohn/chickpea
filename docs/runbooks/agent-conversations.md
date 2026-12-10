@@ -197,9 +197,9 @@ group DM may send the follow-up in an Agent's thread.
 No grant applies to a group DM, and nothing records who may use an Agent
 there. Its answer reaches everyone in it, so a user Agent answers in a group
 DM only when everyone in the workspace may already use it privately: it has
-been added to at least one public Channel. An Agent limited to its creator,
-or to the people in its private Channels, never answers in a group DM, even
-for its creator. The person who asked gets one private note:
+been added to at least one public Channel. An Agent in no Channel, or one
+limited to the people in its private Channels, never answers in a group DM,
+even for its creator. The person who asked gets one private note:
 `Only Agents everyone in this workspace can use answer in group DMs.` It has
 no Add button, and Chickpea never adds an Agent to a group DM. Chickpea
 itself answers any full member there, as in a direct message.
