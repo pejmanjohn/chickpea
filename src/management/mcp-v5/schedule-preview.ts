@@ -241,7 +241,7 @@ function gone(): never {
 /**
  * The name of the person it runs as, only where the caller already sees it:
  * to one who can read the schedule, as the workspace knows them; otherwise
- * only as list_schedules names its creator, from the team the caller sees.
+ * only as list_schedules names them, from the team the caller sees.
  */
 async function runsAsName(
   stores: AgentAdmissionReading['stores'],
@@ -252,9 +252,7 @@ async function runsAsName(
   const membership = await stores.identity.getMembership(membershipId);
   if (!membership) return undefined;
   if (schedule.name === null) {
-    return membership.userId === schedule.creatorUserId
-      ? snapshot.team?.members.find(({ userId }) => userId === membership.userId)?.displayName?.trim() || undefined
-      : undefined;
+    return snapshot.team?.members.find(({ userId }) => userId === membership.userId)?.displayName?.trim() || undefined;
   }
   return (await stores.identity.getUser(membership.userId))?.displayName?.trim() || undefined;
 }

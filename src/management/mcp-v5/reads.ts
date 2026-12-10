@@ -783,9 +783,9 @@ export async function listSchedules(
       .map((routine) => scheduleRow(routine, {
         organizationId: snapshot.organizationId,
         agentName: agentNames.get(routine.owningAgentId),
-        runsAs: routine.creatorUserId === context.userId
+        runsAs: routine.runsAsUserId === context.userId
           ? { you: true, name: callerName }
-          : { you: false, name: people.get(routine.creatorUserId) ?? undefined },
+          : { you: false, name: (routine.runsAsUserId && people.get(routine.runsAsUserId)) || undefined },
         channelLabel: routine.channelId ? labels.get(routine.channelId) : undefined,
         hold: scheduleHold(routine, connectionLabel),
         requiredConnections: scheduleConnectionIds(agents.get(routine.owningAgentId), routine.requiredConnectionAccountIds),

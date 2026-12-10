@@ -3196,10 +3196,11 @@ export class WorkspaceManagementService {
     return {
       routines: await Promise.all(visibleRoutines.map(async ({ routine, reference }) => {
         const direct = routine.destination.kind === 'direct_thread';
-        const [access, [lastRun], agent] = await Promise.all([
+        const [access, [lastRun], agent, runsAs] = await Promise.all([
           direct ? 'private' as const : contentAccess.resolve(routine),
           routineStore.listRuns({ routineId: routine.id, limit: 1 }),
           direct ? optionalAgent(this.stores.config, reference.agentId) : undefined,
+          this.stores.identity.getMembership(reference.runsAsMembershipId),
         ]);
         const readable = access === 'private' || this.routineContentShownHere(actor, routine, access);
         const nextRunAt = routineUpcomingRunAt(routine);
@@ -3211,6 +3212,7 @@ export class WorkspaceManagementService {
             ? { kind: 'direct_message' as const, label: agent ? `your DM with ${agent.name}` : 'your DM' }
             : { kind: 'channel' as const, channelId: routine.channelId },
           creatorUserId: routine.creatorUserId,
+          runsAsUserId: runsAs?.userId ?? null,
           state: routine.deletedAt === null ? routine.state : 'deleted',
           version: routine.version,
           name: readable ? routine.name : null,
