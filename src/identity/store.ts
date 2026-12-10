@@ -1755,7 +1755,7 @@ export class IdentityStoreLogic {
           expiresAt: input.expiresAt,
         });
       } else {
-        operation = this.admitMemberLogin(teamId, userId, input.capabilityHash, input.expiresAt);
+        operation = this.admitLogin(teamId, userId, input.capabilityHash, input.expiresAt);
       }
       const changed = this.db.run(
         `UPDATE identity_slack_oidc_attempts SET status = 'admitted', operation_id = ?,
@@ -1770,30 +1770,28 @@ export class IdentityStoreLogic {
 
   /**
    * A host's sign-in of a person it verified with its own Sign in with Slack
-   * attempt, admitted as a standalone login attempt is: an active membership
-   * with an active operation signs in through it again, and an active Member
-   * provisioned from Slack who never signed in gets a login operation for
-   * bindSlackLoginBrowserIdentity; anyone else is refused. The same person's
-   * new sign-in replaces their unfinished one, so an interrupted sign-in
-   * never locks them out.
+   * attempt, admitted by the rule a standalone login follows (admitLogin).
    */
   admitSlackLogin(input: AdmitSlackLoginInput): AuthOperation {
-    return this.db.transaction(() => {
-      const teamId = slackId(input.slackTeamId, 'Slack team ID');
-      const userId = slackId(input.slackUserId, 'Slack user ID');
-      this.db.run(
-        `UPDATE identity_auth_operations SET status = 'expired', updated_at = ?
-         WHERE kind = 'login' AND expected_slack_team_id = ? AND expected_slack_user_id = ?
-           AND status IN ('reserved', 'reconciling')`,
-        this.now(), teamId, userId,
-      );
-      return this.admitMemberLogin(teamId, userId, input.capabilityHash, input.expiresAt);
-    });
+    return this.db.transaction(() => this.admitLogin(
+      slackId(input.slackTeamId, 'Slack team ID'),
+      slackId(input.slackUserId, 'Slack user ID'),
+      input.capabilityHash,
+      input.expiresAt,
+    ));
   }
 
-  private admitMemberLogin(teamId: string, userId: string, capabilityHash: string, expiresAt: number): AuthOperation {
+  /**
+   * Admission follows the membership, not the order of events that shaped it:
+   * an active, unsuspended membership of any role signs in, through its active
+   * login when it has one, or else through a new login operation that
+   * bindLoginBrowserIdentity ties to the person's browser identity. The new
+   * operation replaces the person's unfinished one, so an interrupted
+   * sign-in never locks them out. Anyone else is refused.
+   */
+  private admitLogin(teamId: string, userId: string, capabilityHash: string, expiresAt: number): AuthOperation {
     const resolution = this.resolveSlackIdentity(teamId, userId);
-    if (!resolution || resolution.membership.status !== 'active') {
+    if (!resolution || !this.hasActiveAccess(resolution.membership)) {
       throw identityError('auth_operation_unavailable', 'Slack identity is not admitted.');
     }
     const row = this.db.get(
@@ -1803,19 +1801,28 @@ export class IdentityStoreLogic {
       resolution.membership.id,
     );
     if (row) return authOperationFromRow(row);
-    if (resolution.membership.role === 'member' &&
-        !resolution.binding.betterAuthUserId && !resolution.binding.betterAuthMembershipId) {
-      return this.createAuthOperation({
-        kind: 'login',
-        organizationId: resolution.membership.organizationId,
-        expectedSlackTeamId: teamId,
-        expectedSlackUserId: userId,
-        chickpeaRole: 'member',
-        capabilityHash,
-        expiresAt,
-      });
-    }
-    throw identityError('auth_operation_unavailable', 'Slack authority is not active.');
+    this.db.run(
+      `UPDATE identity_auth_operations SET status = 'expired', updated_at = ?
+       WHERE kind = 'login' AND expected_slack_team_id = ? AND expected_slack_user_id = ?
+         AND status IN ('reserved', 'reconciling')`,
+      this.now(), teamId, userId,
+    );
+    return this.createAuthOperation({
+      kind: 'login',
+      organizationId: resolution.membership.organizationId,
+      expectedSlackTeamId: teamId,
+      expectedSlackUserId: userId,
+      chickpeaRole: resolution.membership.role,
+      capabilityHash,
+      expiresAt,
+    });
+  }
+
+  /** Active status and no suspended access overlay, as the session principal requires. */
+  private hasActiveAccess(membership: Membership): boolean {
+    const access = this.getMembershipAccessOverlay(membership.id);
+    return membership.status === 'active' &&
+      (!access || (access.organizationId === membership.organizationId && access.accessStatus === 'active'));
   }
 
   settleSlackOidcAttempt(input: SettleSlackOidcAttemptInput): SlackOidcAttempt {
@@ -2316,9 +2323,8 @@ export class IdentityStoreLogic {
     input: BindSlackLoginBrowserIdentityInput,
   ): IdentityResolution {
     const resolution = this.requiredResolution(teamId, slackUserId, operation.organizationId);
-    if (resolution.membership.status !== 'active' || resolution.membership.role !== 'member' ||
-        resolution.binding.betterAuthUserId || resolution.binding.betterAuthMembershipId) {
-      throw identityError('external_identity_conflict', 'Slack member browser identity is already bound.');
+    if (!this.hasActiveAccess(resolution.membership)) {
+      throw identityError('external_identity_conflict', 'Slack member is not admitted.');
     }
     const control = this.requiredAuthControl(this.installation().installationId);
     if (!control.betterAuthOrganizationId ||
@@ -2326,17 +2332,26 @@ export class IdentityStoreLogic {
       throw identityError('external_identity_conflict', 'Browser organization identity does not match.');
     }
     const at = input.at ?? this.now();
-    try {
-      this.db.run(
-        `UPDATE identity_slack_bindings SET better_auth_user_id = ?,
-          better_auth_membership_id = ?, revision = revision + 1, updated_at = ?
-         WHERE binding_id = ? AND better_auth_user_id IS NULL AND better_auth_membership_id IS NULL`,
-        nonEmpty(input.betterAuthUserId, 'Better Auth user ID'),
-        nonEmpty(input.betterAuthMembershipId, 'Better Auth membership ID'),
-        at, resolution.binding.id,
-      );
-    } catch {
-      throw identityError('external_identity_conflict', 'Browser identity is already bound elsewhere.');
+    const bound = resolution.binding;
+    if (bound.betterAuthUserId || bound.betterAuthMembershipId) {
+      // A member who signed in before, then was removed and restored, keeps that browser identity.
+      if (bound.betterAuthUserId !== input.betterAuthUserId ||
+          bound.betterAuthMembershipId !== input.betterAuthMembershipId) {
+        throw identityError('external_identity_conflict', 'Slack member browser identity is bound to another account.');
+      }
+    } else {
+      try {
+        this.db.run(
+          `UPDATE identity_slack_bindings SET better_auth_user_id = ?,
+            better_auth_membership_id = ?, revision = revision + 1, updated_at = ?
+           WHERE binding_id = ? AND better_auth_user_id IS NULL AND better_auth_membership_id IS NULL`,
+          nonEmpty(input.betterAuthUserId, 'Better Auth user ID'),
+          nonEmpty(input.betterAuthMembershipId, 'Better Auth membership ID'),
+          at, bound.id,
+        );
+      } catch {
+        throw identityError('external_identity_conflict', 'Browser identity is already bound elsewhere.');
+      }
     }
     this.db.run(
       `UPDATE identity_users SET contact_email = ?, updated_at = ? WHERE user_id = ?`,
@@ -3166,7 +3181,7 @@ function bindableLoginOperation(
   slackUserId: string,
 ): operation is AuthOperation & { organizationId: string } {
   return operation.kind === 'login' && operation.status === 'reserved' &&
-    operation.chickpeaRole === 'member' && Boolean(operation.organizationId) &&
+    Boolean(operation.organizationId) &&
     operation.capabilityHash === credentialHash(capabilityHash) &&
     operation.expectedSlackTeamId === teamId && operation.expectedSlackUserId === slackUserId;
 }

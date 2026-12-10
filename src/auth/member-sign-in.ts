@@ -11,12 +11,11 @@ import { SlackOidcError, type SlackOidcProof } from './slack-oidc.ts';
  * Signs a person into the installation `identity` serves, for a host that
  * verified their Sign in with Slack with its own attempt (a discovery sign-in
  * kept in the host's registry, not an attempt in this store). Membership is
- * decided exactly as a standalone sign-in decides it: an active Owner, Admin
- * or Member who signed in before is signed in again, an active Member whom
- * Slack provisioned is bound to a browser identity on their first sign-in,
- * and anyone else is refused with `user_mismatch`; any other store failure
- * is thrown as it is. A proof the app's bot could not check
- * (`eligibility: 'install_grant'`) is refused.
+ * decided exactly as a standalone sign-in decides it: an active, unsuspended
+ * Owner, Admin or Member signs in, through their active login or a new one
+ * tied to their browser identity, and anyone else is refused with
+ * `user_mismatch`; any other store failure is thrown as it is. A proof the
+ * app's bot could not check (`eligibility: 'install_grant'`) is refused.
  *
  * The host keeps `capability` (32+ random characters) with its own attempt;
  * the person's next sign-in replaces an unfinished one.
