@@ -833,6 +833,10 @@ test('importing over a skill the person turned off leaves it off, and the receip
     assert.deepEqual([skill?.enabled, skill?.instructions], [false, 'Summarize merged changes for people.']);
     const replayed = await f.service.importSkill(args);
     assert.deepEqual('presentation' in replayed && replayed.presentation, replaced.presentation);
+    const again = await f.service.importSkill({ ...args, replaceExisting: false, idempotencyKey: 'import-again' });
+    assert.equal(again.status, 'already_installed', 'the same text again is installed already, and stays off');
+    assert.equal('presentation' in again && again.presentation.markdown,
+      'Skill `changelog` is already installed on Research. It’s turned off. Turn it on in Admin to use it. No changes were made.');
   } finally {
     f.close();
   }

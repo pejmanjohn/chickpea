@@ -415,11 +415,7 @@ export async function saveChannelSettings(
   });
 }
 
-/**
- * A skill write's version check. The service runs it after a retry's replay
- * lookup, on the Agent it then writes at, so the write compares and sets
- * against the version the caller read.
- */
+/** A skill write's check that the Agent is still at the version the caller read (AgentReadCheck). */
 function readCheck(context: ManagementActorContext, version: string | undefined): { checkRead?: AgentReadCheck } {
   if (version === undefined) return {};
   return {

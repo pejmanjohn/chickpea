@@ -21,7 +21,7 @@ Docs: `/agents/skills/`. Record areas: `skills`. Legacy contracts: LC-06.
 
 - Slack: hand the Agent the link, attach skill files and ask it to add them, or ask it to enable, disable or remove a named skill.
 - Admin: Agents → the Agent → Skills (suggestions, New skill, Import from URL then Find skills, or Upload or a drop on Build your own; then Add N skills).
-- MCP: `import_skill_from_github` installs immediately, `upload_skill_files` installs from markdown text or a base64 archive, and `set_agent_skill` turns a skill on or off or removes it.
+- MCP: `import_skill_from_github` installs immediately, `upload_skill_files` installs from markdown text or a base64 archive, and `set_agent_skill` turns a skill on or off or removes it. Each takes the Agent `version` from `get_agent` and refuses a stale one with `changed_since_read`. A replaced skill stays on or off as it was.
 - CLI: `chickpea-cli skills upload <origin> <agentId> <file...>` sends files from disk to `upload_skill_files`.
 
 ## How to drive it on a lane

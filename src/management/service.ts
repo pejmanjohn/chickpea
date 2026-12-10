@@ -1082,6 +1082,7 @@ export class WorkspaceManagementService {
           agent.name,
           partial,
           metadata,
+          existing.enabled,
         ),
         import: { ...metadata, replacedExisting: false },
       };
@@ -1781,7 +1782,6 @@ export class WorkspaceManagementService {
       name: skill.name,
       description: skill.description,
       instructions: skill.instructions,
-      // A replacement stays on or off as the person left it.
       enabled: agent.skills[existingIndex]?.enabled ?? true,
       importSource: skillImportSource(`${resolution.owner}/${resolution.repo}`, resolution.ref, skill.path, skill)!,
     };
@@ -10715,13 +10715,14 @@ function skillAlreadyInstalledPresentation(
   agentName: string,
   partial: boolean,
   metadata: { omittedPaths?: string[]; warnings?: string[] },
+  enabled: boolean,
 ): ManagementPresentation {
   const text = (escape: PresentationEscape) =>
     `${partial ? 'Instructions for skill' : 'Skill'} \`${escape(skillName)}\` ${
       partial ? 'are' : 'is'
     } already installed on ${
       escape(agentName)
-    }. No changes were made.${formatSkillImportDisclosures(metadata, escape)}`;
+    }.${enabled ? '' : ' It’s turned off. Turn it on in Admin to use it.'} No changes were made.${formatSkillImportDisclosures(metadata, escape)}`;
   return {
     slack: text(escapeSlackControlCharacters),
     markdown: text(plainPresentationText),
