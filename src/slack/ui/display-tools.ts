@@ -95,11 +95,12 @@ const DISPLAY_NOUNS = { cards: 'Cards', chart: 'Chart', details: 'Details' } as 
 
 /**
  * The production result a display tool returns; the eval returns the same
- * text. A card set named by its ref can take an outcome later.
+ * text. A card set named by its ref can take an outcome later, through
+ * update_card, named only where this turn mounts it.
  */
-export function displayToolAcknowledgement(kind: DisplayKind, left: number, cardsRef?: string): string {
+export function displayToolAcknowledgement(kind: DisplayKind, left: number, cardsRef?: string, updateCard = Boolean(cardsRef)): string {
   const named = cardsRef ? ` as cards ${cardsRef}` : '';
-  const later = cardsRef ? ` After you act on one of these cards later, show the outcome on it with ${SLACK_UPDATE_CARD_TOOL_NAME}.` : '';
+  const later = cardsRef && updateCard ? ` After you act on one of these cards later, show the outcome on it with ${SLACK_UPDATE_CARD_TOOL_NAME}.` : '';
   return `${DISPLAY_NOUNS[kind]} recorded under your answer${named}${left ? `; ${left} more display component allowed` : ''}. Don't repeat its contents in prose.${later}`;
 }
 
@@ -118,6 +119,8 @@ export function createDisplayTools(
     requestButtons?: boolean;
     /** The turn whose reply the components ride in, where its cards can take an outcome. */
     turnJobId?: string;
+    /** Whether this turn mounts update_card; the acknowledgement names it only then. True where a turn is named. */
+    updateCard?: boolean;
     /**
      * Components this reply recorded through earlier tool closures, rebuilt
      * from the durable transcript. Flue renders the agent (and so these tools)
@@ -154,7 +157,7 @@ export function createDisplayTools(
     const cardsRef = kind === 'cards' && options.turnJobId
       ? cardSetRef(displaySurfaceId(options.turnJobId, prior.length))
       : undefined;
-    return { output: displayToolAcknowledgement(kind, MAX_DISPLAY_COMPONENTS - prior.length - 1, cardsRef) };
+    return { output: displayToolAcknowledgement(kind, MAX_DISPLAY_COMPONENTS - prior.length - 1, cardsRef, options.updateCard ?? Boolean(cardsRef)) };
   };
   const teaching = <T>(run: () => T): T => {
     try {

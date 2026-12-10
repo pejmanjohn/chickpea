@@ -168,10 +168,12 @@ export type SlackRunFamilyName = keyof typeof SLACK_RUN_FAMILIES;
 
 /**
  * The families a practice run mounts, whatever the table says of other
- * origins: it reads Slack as its caller and never writes, shows a component
- * or saves to memory.
+ * origins: it reads Slack as its caller and never writes or saves to memory.
+ * Its components are captured and shown to the caller as Slack would show
+ * them, never posted; nothing in them can be pressed, so update_card stays
+ * out (useSlackRunComponents).
  */
-export const PRACTICE_FAMILIES = ['listReads', 'reading', 'canvasRead', 'channelDiscovery'] as const satisfies readonly SlackRunFamilyName[];
+export const PRACTICE_FAMILIES = ['listReads', 'reading', 'canvasRead', 'channelDiscovery', 'display', 'interactive'] as const satisfies readonly SlackRunFamilyName[];
 
 export function slackRunAdmits(family: SlackRunFamilyName, origin: SlackRunOrigin): boolean {
   if (origin === 'practice') return (PRACTICE_FAMILIES as readonly SlackRunFamilyName[]).includes(family);
@@ -267,6 +269,8 @@ export interface SlackRunComponentWriters {
   question?: (record: SlackInteractiveQuestion) => void;
   /** A scheduled run's ask_user, offer_actions or request_form, posted under its result. */
   scheduledSurface?: (spec: InteractiveSurfaceSpec) => void;
+  /** A practice turn that mounts update_card itself, over the cards it carries (agents/test-turn.ts); a first practice turn does not. */
+  practiceUpdateCard?: boolean;
 }
 
 /**
@@ -294,6 +298,7 @@ export function useSlackRunComponents(
       requestButtons: Boolean(clicks),
       history: replyDisplayHistory,
       ...(clicks ? { turnJobId: clicks.principal.runKey } : {}),
+      updateCard: clicks !== undefined && (clicks.principal.origin !== 'practice' || writers.practiceUpdateCard === true),
     });
     useTool(display.cards);
     useTool(display.chart);
@@ -312,7 +317,8 @@ export function useSlackRunComponents(
   useTool(createAskUserTool({ ...clicks.sink, ...fallback }));
   useTool(createOfferActionsTool(clicks.sink));
   useTool(createRequestFormTool({ ...clicks.sink, ...fallback }));
-  if (writers.display) {
+  // A practice run's cards are captured, not posted, so no card of its own can be pressed or settled.
+  if (writers.display && clicks.principal.origin !== 'practice') {
     const redraw = async (surface: UiSurfaceRecord) => (await import('../slack/ui/agent-card-redraw.ts'))
       .redrawCardSetAsAgent(await resolveEnv(), clicks.principal, surface);
     useTool(createUpdateCardTool({ store: clicks.store, scope: clicks.cardSets, redraw }));
@@ -336,5 +342,7 @@ function interactiveTarget(
   const cardSets: CardSetScope = {
     workspaceId: principal.workspaceId, channelId: principal.channelId, threadTs: principal.thread ?? '', agentId: principal.agentId,
   };
-  return { principal, store, sink: { scheduled: scheduledSurface }, cardSets };
+  // A practice run's surface is captured for its caller; a scheduled run's waits for its post.
+  const sink = principal.origin === 'practice' ? { captured: scheduledSurface } : { scheduled: scheduledSurface };
+  return { principal, store, sink, cardSets };
 }

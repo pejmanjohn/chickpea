@@ -8,6 +8,7 @@ import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts'
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { listScheduleRunsOutput } from '../src/management/mcp-v5/schedule-runs-schemas.ts';
 import { liveRunHistorySources } from '../src/management/run-history-live.ts';
+import { SqliteUsageStore } from '../src/usage/store.ts';
 import type { WorkspaceManagementService, WorkspaceManagementServiceInput } from '../src/management/service.ts';
 import {
   deliverRoutineFailureNotice,
@@ -52,6 +53,8 @@ const THREAD_RECORD = {
 /** A workspace whose schedules post to a Slack fake through the routines' own delivery. */
 async function harness(t: TestContext, suffix: string) {
   let fixture: Awaited<ReturnType<typeof authorityFixture>> | undefined;
+  /** The usage ledger get_agent_run opens a schedule run's handle in; a run this harness records there reads back. */
+  const usage = new SqliteUsageStore(':memory:');
   const threads: NonNullable<WorkspaceManagementServiceInput['directScheduleThreads']> = {
     open: async ({ slackUserId }) => `D_${slackUserId}`,
     start: async () => THREAD_TS,
@@ -59,13 +62,17 @@ async function harness(t: TestContext, suffix: string) {
   };
   const f = await authorityFixture(suffix, {
     directScheduleThreads: threads,
-    runHistory: async () => liveRunHistorySources({
-      env: undefined,
-      identity: { getAuthControl: async () => undefined },
-      config: { listSlackPublicContext: async () => [] },
-      usage: () => { throw new Error('schedule runs read no usage'); },
-      work: () => { throw new Error('schedule runs read no Work'); },
-      routines: () => fixture!.routines,
+    runHistory: async () => ({
+      ...liveRunHistorySources({
+        env: undefined,
+        identity: { getAuthControl: async () => undefined },
+        config: { listSlackPublicContext: async () => [] },
+        usage: () => usage,
+        work: () => { throw new Error('schedule runs read no Work'); },
+        routines: () => fixture!.routines,
+      }),
+      // The deployment's secret, which seals the run handles list_schedule_runs hands to get_agent_run.
+      handleSecret: async () => ({ secret: 'schedule-runs-test-secret-0123456789abcdef', installationId: 'standalone' }),
     }),
   });
   fixture = f;
@@ -77,6 +84,7 @@ async function harness(t: TestContext, suffix: string) {
   const h = {
     f,
     slack,
+    usage,
     owner: mcpCaller(f.service, f.owner, 'owner', suffix),
     member: mcpCaller(f.service, f.member, 'member', suffix),
     /** A daily 9 AM brief in a Channel, as the Owner set it up. */
@@ -364,7 +372,9 @@ test('each run says whether it posted, replied in the day\'s thread, posted noth
     channelId: CHANNEL, messageTs: top!.ts, link: `https://slack.com/archives/${CHANNEL}/p${top!.ts.replace('.', '')}`,
   });
   assert.equal(runs.get(brief.id)!.outcome, 'posted');
-  assert.deepEqual(runs.get(correction.id), {
+  const { agentRunId, ...correctionReceipt } = runs.get(correction.id)!;
+  assert.match(agentRunId, /^run1_/, 'every receipt opens in get_agent_run');
+  assert.deepEqual(correctionReceipt, {
     runId: correction.id, trigger: 'run_now', scheduledFor: new Date(day(10)).toISOString(), reportDate: '2027-01-15',
     outcome: 'replied_in_thread',
     post: {
@@ -382,7 +392,9 @@ test('each run says whether it posted, replied in the day\'s thread, posted noth
     ['uncertain', '2027-01-16', undefined]);
   assert.ok(runs.get(unconfirmed.id)!.problem);
   assert.equal(lost?.thread_ts, undefined);
-  assert.deepEqual(runs.get(running.id), {
+  const { agentRunId: runningHandle, ...runningReceipt } = runs.get(running.id)!;
+  assert.match(runningHandle, /^run1_/);
+  assert.deepEqual(runningReceipt, {
     runId: running.id, trigger: 'run_now', scheduledFor: new Date(day(34)).toISOString(), reportDate: '2027-01-16',
     outcome: 'running',
   });
@@ -437,6 +449,26 @@ test('a person reads their own direct-message schedule, and anyone else gets not
   const unknown = errorOf(await h.owner('list_schedule_runs', { scheduleId: 'routine_missing' }), 'not_found');
   assert.deepEqual(theirs, unknown, 'an Owner learns nothing of another person\'s DM schedule');
   assert.ok(!JSON.stringify(theirs).includes(run.id));
+
+  // The receipt's agentRunId opens the run in get_agent_run, once the usage ledger has its record.
+  const [receipt] = mine.runs as Receipt[];
+  assert.match(receipt!.agentRunId, /^run1_[A-Za-z0-9_-]+$/, 'a sealed run handle, never the routine run id');
+  await h.usage.admitOperation({
+    operationId: run.id, operationKind: 'routine_run', sourceId: run.id, startedAt: MIDNIGHT + 9 * HOUR,
+    installationId: 'standalone', workspaceId: h.f.workspaceId, agentId: AGENT, agentLabel: 'Research',
+    channelId: dm, channelLabel: null, conversationKind: 'direct_message',
+    routineId: routine.id, routineRunId: run.id, routineLabel: 'Morning check',
+    requesterMembershipId: h.f.member.membership.id, executionPrincipalId: AGENT,
+    requestedProvider: 'openai', requestedModel: 'test', credentialRefId: null, credentialVersion: null,
+  });
+  const read = await h.member('get_agent_run', { runId: receipt!.agentRunId });
+  assert.notEqual(read.isError, true, JSON.stringify(read));
+  const opened = read.structuredContent!;
+  assert.deepEqual(opened.where, { kind: 'schedule', schedule: 'Morning check', postsTo: 'your_dm' });
+  assert.deepEqual(opened.startedBy, { kind: 'schedule' });
+  assert.equal(opened.runId, receipt!.agentRunId);
+  assert.equal(errorOf(await h.owner('get_agent_run', { runId: receipt!.agentRunId }), 'not_found').code, 'not_found',
+    'the handle grants nothing: the Owner still cannot read the member\'s DM schedule run');
 });
 
 // Defect caught: a Channel schedule of an Agent the caller can't change readable by its ID, or told apart from one that doesn't exist.

@@ -12,6 +12,9 @@ import { ROUTINE_RESULT_DATA_NAME } from '../agents/routine-execution-data.ts';
 import { RoutineModelResultSchema } from '../agents/routine-result.ts';
 import { parseRuntimePlanV2, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { practiceReply, practiceSteps, type PracticeToolCall } from '../agents/practice-steps.ts';
+import { capturedComponents } from '../management/mcp-v5/run-components.ts';
+import { parseCapturedSurfaces, SLACK_CAPTURED_SURFACES_DATA_NAME } from '../slack/ui/captured-surfaces.ts';
+import { displaySurfaceId, UI_SURFACE_TTL_MS, uiSurfaceId, type UiSurfaceRecord, type UiSurfaceSpec } from '../slack/ui/surface.ts';
 import { installationRefusesWork } from '../config/installation-admission.ts';
 import { CREDITS_EXHAUSTED_CODE } from '../config/platform-funding.ts';
 import {
@@ -31,6 +34,9 @@ import {
 } from '../slack/bounded-agent-observation.ts';
 import { classifyFlueRunFailure } from '../slack/agent-failure.ts';
 import { withSlackDateFallbacks } from '../slack/message-format.ts';
+import { parseSlackTablePresentations, SLACK_TABLE_PRESENTATION_DATA_NAME } from '../slack/table-presentation.ts';
+import { parseDisplayComponents, SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../slack/ui/display-tools.ts';
+import { parseScheduledSurface, SLACK_SCHEDULED_SURFACE_DATA_NAME } from '../slack/ui/interactive-tools.ts';
 import { CHICKPEA_RESPONSE_METADATA_KEY, parseChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import { creditBackFailedRun, creditBackReason, hostedRun, planFunding } from '../usage/run-settlement.ts';
 import type { ObjectEraseResult, ObjectHostRequest } from './object-host.ts';
@@ -63,7 +69,7 @@ export function cloudflareTestRunInstancePort(
         if (!(error instanceof AgentInstanceNotFoundError)) throw error;
       }
     },
-    async settlement(instanceId, submissionId, plan) {
+    async settlement(instanceId, submissionId, plan, carried) {
       assertOwnInstance(scope, instanceId);
       let settled: SettledAgentSubmission | undefined;
       try {
@@ -77,7 +83,7 @@ export function cloudflareTestRunInstancePort(
         throw error;
       }
       if (!settled) return { kind: 'unsettled' };
-      return testRunSettlement(settled, submissionId, readPlan(plan));
+      return await testRunSettlement(settled, submissionId, readPlan(plan), Date.now(), instanceId, carried);
     },
     erase: (instanceId) => eraseTestTurnInstance(env, scope, instanceId),
     async creditBack(submissionId, reason) {
@@ -114,22 +120,30 @@ export async function readSettledAgentSubmissionBounded(
  * why it failed. A schedule preview's reply is its one result, as a
  * scheduled run's is, and usually no text.
  */
-export function testRunSettlement(
+export async function testRunSettlement(
   settled: SettledAgentSubmission,
   submissionId: string,
   plan: RuntimePlanV2 | undefined,
-): Exclude<TestRunInstanceSettlement, { kind: 'unsettled' }> {
+  now = Date.now(),
+  /** The run's instance, whose key names its surfaces as the model was told them ("cards 1a2b3c4d"). */
+  instanceId = 'practice',
+  /** The conversation's components at admission; the turn's own copy, when it wrote one, stands in. */
+  carried: readonly UiSurfaceRecord[] = [],
+): Promise<Exclude<TestRunInstanceSettlement, { kind: 'unsettled' }>> {
   const reply = settled.completed?.reply;
   const text = reply ? withSlackDateFallbacks(reply.text).trim() : '';
   const routineResult = submittedRoutineResult(reply?.data[ROUTINE_RESULT_DATA_NAME]);
   if (settled.outcome === 'completed' && (text || routineResult)) {
     const metadata = parseChickpeaResponseMetadata(reply?.metadata?.[CHICKPEA_RESPONSE_METADATA_KEY]);
+    const { components, captured } = await repliedComponents(reply?.data ?? {}, plan, `practice:${instanceId}`, now, carried);
     return {
       kind: 'answered',
       ...practiceReply(text),
       ...plan ? practiceSteps(plan, submissionToolCalls(settled.completed!.history, submissionId)) : { read: [], skills: [], steps: [] },
       ...(metadata ? { metadata } : {}),
       ...(routineResult ? { routineResult } : {}),
+      ...(components.length ? { components } : {}),
+      ...(captured.length ? { captured } : {}),
     };
   }
   if (settled.outcome === 'aborted' || errorType(settled.error) === 'submission_timeout') {
@@ -186,6 +200,55 @@ function submissionToolCalls(history: AgentConversationSnapshot, submissionId: s
       if (part.state === 'output-error') return [{ toolName: part.toolName, input: part.input, error: part.errorText }];
       return [];
     }));
+}
+
+/**
+ * The components the run's answer would carry, read from the reply's data as
+ * a scheduled run's result is read (routines/post-components.ts): each
+ * validated again under the tools' rules, and one that fails is left out.
+ */
+async function repliedComponents(
+  data: Readonly<Record<string, readonly unknown[] | undefined>>,
+  plan: RuntimePlanV2 | undefined,
+  runKey: string,
+  now: number,
+  admitted: readonly UiSurfaceRecord[],
+): Promise<{ components: NonNullable<TestRunResult['components']>; captured: UiSurfaceRecord[] }> {
+  let table;
+  try {
+    table = parseSlackTablePresentations(data[SLACK_TABLE_PRESENTATION_DATA_NAME])[0];
+  } catch {
+    // A table Slack would not take is no part of the answer.
+  }
+  // The conversation's earlier components, as this turn left them (an outcome written to its data), else as admitted; then this answer's own.
+  const written = data[SLACK_CAPTURED_SURFACES_DATA_NAME];
+  const carried = written === undefined ? admitted : parseCapturedSurfaces(written);
+  const display = parseDisplayComponents(data[SLACK_DISPLAY_COMPONENTS_DATA_NAME]);
+  const interactive = parseScheduledSurface(data[SLACK_SCHEDULED_SURFACE_DATA_NAME]);
+  const surface = (spec: UiSurfaceSpec, id: string, order: number): UiSurfaceRecord => ({
+    id,
+    namespace: 'ui',
+    workspaceId: plan?.conversation.workspaceId ?? '',
+    channelId: plan?.conversation.channelId ?? '',
+    threadTs: '',
+    conversationThreadTs: '',
+    conversationKind: 'im',
+    agentId: plan?.agentId ?? '',
+    turnJobId: runKey,
+    // A practice run's requester is its caller, named on a press.
+    requesterUserId: '',
+    spec,
+    status: 'open',
+    createdAt: now + order,
+    updatedAt: now,
+    expiresAt: now + UI_SURFACE_TTL_MS,
+  });
+  const own = [
+    ...display.map((spec, index) => surface(spec, displaySurfaceId(runKey, index), index)),
+    ...(interactive ? [surface(interactive, uiSurfaceId(runKey, 'interactive'), display.length)] : []),
+  ];
+  const captured = [...carried, ...own];
+  return { components: await capturedComponents({ surfaces: captured, table, now }), captured };
 }
 
 /** The one valid result submitted, as a scheduled run requires it (routines/execution.ts); none otherwise. */

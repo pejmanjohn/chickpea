@@ -6,7 +6,7 @@ import type { RoutineDefinition, RoutineRun } from '../../routines/types.ts';
 import type { RunHistorySources } from '../run-history-sources.ts';
 import { fail } from './conventions.ts';
 import { scheduleWhere, type FiveZeroDeps } from './reads.ts';
-import { slackUrl } from './run-history.ts';
+import { runHandles, slackUrl } from './run-history.ts';
 import {
   SCHEDULE_RUNS_PAGE,
   type listScheduleRunsInput,
@@ -49,14 +49,19 @@ export async function listScheduleRuns(deps: FiveZeroDeps, input: Input): Promis
     limit: input.limit ?? SCHEDULE_RUNS_PAGE.default,
     ...(day ? { before: day.to } : {}),
   })).filter(({ scheduledFor }) => !day || (scheduledFor >= day.from && scheduledFor < day.to));
-  const posts = await dayPosts(store, routine, schedule.timezone, runs);
+  const [posts, handle] = await Promise.all([
+    dayPosts(store, routine, schedule.timezone, runs),
+    // A schedule run's usage operation is its own id; the handle opens it in get_agent_run.
+    runHandles(deps).catch(() => undefined),
+  ]);
   const label = snapshot.channels.find(({ channelId }) => channelId === schedule.channelId)?.label;
   return {
     schedule: { scheduleId: schedule.id, timezone: schedule.timezone, where: scheduleWhere(schedule, label) },
-    runs: runs.map((run) => {
+    runs: await Promise.all(runs.map(async (run) => {
       const reportDate = routineReportDate(schedule.timezone, run.scheduledFor);
-      return receipt(run, reportDate, routine, posts.get(reportDate));
-    }),
+      const agentRunId = handle ? await handle(run.id) : undefined;
+      return { ...receipt(run, reportDate, routine, posts.get(reportDate)), ...(agentRunId ? { agentRunId } : {}) };
+    })),
   };
 }
 

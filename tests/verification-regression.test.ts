@@ -76,12 +76,13 @@ test('both skill hosts and shared operator helpers select workflow checks withou
     'qa/live/coordinator.ts', 'scripts/verification-fixtures.mjs', 'scripts/verify-qa-candidate.mjs',
     'scripts/lib/verification-record-family.mjs', 'scripts/lib/verification-host-wait.mjs',
     'scripts/lib/environment-wait.mjs', 'scripts/lib/local-worker-inspection.mjs', 'scripts/lib/qa-candidate.mjs',
+    'scripts/lib/lane-lease.mjs', 'scripts/lib/lane-lease-commands.mjs',
   ]) {
     const plan = createRegressionPlan({ files: [file], testFiles });
     assert.deepEqual(plan.areas, ['verification'], file);
     assert.equal(plan.fullTests, false, file);
     const selected = plan.steps.find((step: { kind: string }) => step.kind === 'tests').files;
-    for (const required of ['qa-candidate', 'live-contract-coordinator', 'live-contract-lock', 'verification-fixtures', 'oss-export']) {
+    for (const required of ['qa-candidate', 'live-contract-coordinator', 'live-contract-lock', 'verification-fixtures', 'oss-export', 'lane-lease', 'lane-lease-commands']) {
       assert.ok(selected.includes(`tests/${required}.test.ts`), `${file}: ${required}`);
     }
   }

@@ -33,6 +33,7 @@ import {
 import { compileTestRunPlan } from '../src/agents/test-run-plan.ts';
 import {
   ChickpeaTestTurn,
+  PRESSED_CARD_FRAMING,
   TEST_TURN_OMITTED_PARTS,
   testTurnFraming,
   testTurnSystemBase,
@@ -85,10 +86,14 @@ const SLACK_READ_TOOLS = [
   'discover_slack_channels',
 ];
 
+/** The components a reply carries, which a test run captures and shows to its caller instead of posting. */
+const COMPONENT_TOOLS = ['present_table', 'present_cards', 'present_chart', 'present_details', 'ask_user', 'offer_actions', 'request_form'];
+
 /** Exactly what a test run of the lane's Agent mounts, with every capability its parts offer. */
 const TEST_TURN_TOOLS = [
   'read', 'write', 'edit', 'bash', 'grep', 'glob', 'task', 'activate_skill',
   'read_web_page', 'web_search', 'gmail_search_messages', 'connection_request', MCP_TOOL(MCP_TOOLS.read), ...SLACK_READ_TOOLS,
+  ...COMPONENT_TOOLS,
 ].sort();
 
 /** Every tool the Slack agent mounts, as a test run keeps it or leaves it out, and why. */
@@ -103,7 +108,7 @@ const OUT_OF_TEST_RUN = new Map(Object.entries({
   ],
   'writes Slack Lists': ['create_slack_list_item', 'update_slack_list_item', 'create_slack_task_list', 'share_slack_list'],
   'sends, creates or posts in Slack': ['start_slack_group_dm', 'create_slack_canvas', 'update_slack_canvas', 'create_slack_channel', 'reply_in_thread', 'stream_answer'],
-  'presents or asks in Slack': ['present_table', 'present_cards', 'present_chart', 'present_details', 'ask_user', 'offer_actions', 'request_form', 'update_card'],
+  'settles a card nobody can press in a practice run': ['update_card'],
   'drives a browser': ['browser_open', 'browser_snapshot', 'browser_act', 'browser_look', 'browser_screenshot', 'browser_recording', 'browser_sign_in', 'browser_handoff'],
   'writes through a connector, or is not declared a read': ['gmail_send_message', MCP_TOOL(MCP_TOOLS.write), MCP_TOOL(MCP_TOOLS.undeclared)],
 }).flatMap(([why, names]) => names.map((name) => [name, why] as const)));
@@ -214,14 +219,14 @@ test('a test run mounts exactly its allowlist: reads, Slack reads, the web, skil
   });
 });
 
-test('a test run mounts exactly the Slack read families, never a write, a component or a memory save', async () => {
-  assert.deepEqual(PRACTICE_FAMILIES, ['listReads', 'reading', 'canvasRead', 'channelDiscovery']);
-  assert.deepEqual(PRACTICE_FAMILIES.flatMap((family) => SLACK_RUN_FAMILIES[family].tools).sort(), [...SLACK_READ_TOOLS].sort());
+test('a test run mounts exactly the Slack read families and the components, never a write, update_card or a memory save', async () => {
+  assert.deepEqual(PRACTICE_FAMILIES, ['listReads', 'reading', 'canvasRead', 'channelDiscovery', 'display', 'interactive']);
+  assert.deepEqual(PRACTICE_FAMILIES.flatMap((family) => SLACK_RUN_FAMILIES[family].tools).sort(), [...SLACK_READ_TOOLS, ...COMPONENT_TOOLS, 'update_card'].sort());
   const slackFamilyTools = new Set(Object.values(SLACK_RUN_FAMILIES).flatMap(({ tools }) => tools as readonly string[]));
   await withTestRunLane(async (lane) => {
     const plan = await testPlan(lane);
     const [context] = await runTestTurn(plan, ASK);
-    assert.deepEqual(namesOf(context!).filter((name) => slackFamilyTools.has(name)).sort(), [...SLACK_READ_TOOLS].sort());
+    assert.deepEqual(namesOf(context!).filter((name) => slackFamilyTools.has(name)).sort(), [...SLACK_READ_TOOLS, ...COMPONENT_TOOLS].sort());
     const system = systemOf(context!);
     const declared = /Native Slack Lists action tools mounted for this turn \(closed set\): (\[[^\n]+?\])\./.exec(system);
     assert.deepEqual(JSON.parse(declared?.[1] ?? 'null'), ['read_slack_list', 'read_slack_list_item']);
@@ -261,7 +266,7 @@ test('every tool the Slack agent mounts is classified, and a test run shares eac
 
 test('a test run opens with the Slack base minus what it cannot do, and ends with its framing', async () => {
   assert.deepEqual([...TEST_TURN_OMITTED_PARTS].sort(),
-    ['agentAuthoring', 'fileCompletion', 'management', 'memberTools', 'presentTable']);
+    ['agentAuthoring', 'fileCompletion', 'management', 'memberTools']);
   for (const kind of ['system', 'user'] as const) {
     const base = testTurnSystemBase(kind);
     const parts = slackSystemBaseParts({ kind, managementMounted: true, memberToolsMounted: true });
@@ -339,14 +344,16 @@ test('a follow-up\'s request body: earlier turns quoted in the user message, and
   });
 });
 
-test('the framing names the caller and their local time, and that only reads are available', () => {
+test('the framing names the caller and their local time, that only reads are available, and that components are shown', () => {
   assert.equal(testTurnFraming(REQUESTER), 'This is a practice run, not a Slack conversation. Ada Lovelace sent this question ' +
     'from an app they connected to Chickpea, to see how you answer. Your answer goes back to them there and is not posted anywhere. ' +
     'It is Monday, 9 November 2026, 14:05 in their timezone, Europe/London.\n\nAnswer as you would in a direct message ' +
-    'from them, and read what you need the way you normally would, Slack included. Only tools that read are available here. ' +
-    'Nothing can send, post, create, change, delete or remember anything, and files, images, the browser and coding ' +
-    'workspaces are off. If the question needs one of those, do the reading part, then say in one sentence what you would ' +
-    'do and that you can do it once they ask you in Slack. Don\'t mention this practice run otherwise. There are no earlier messages.');
+    'from them, and read what you need the way you normally would, Slack included. Only tools that read are available here, and ' +
+    'the components a reply carries: a table, cards, a chart, details, a question, next steps or a form, which they see ' +
+    'as Slack would show them, with nothing to press yet. Nothing can send, post, create, change, delete or remember ' +
+    'anything, and files, images, the browser and coding workspaces are off. If the question needs one of those, do the ' +
+    'reading part, then say in one sentence what you would do and that you can do it once they ask you in Slack. ' +
+    'Don\'t mention this practice run otherwise. There are no earlier messages.');
   assert.match(testTurnFraming({ ...REQUESTER, timezone: 'America/Los_Angeles' }), /It is Monday, 9 November 2026, 06:05 in their timezone, America\/Los_Angeles\./);
   assert.equal(testTurnFraming(REQUESTER, true), testTurnFraming(REQUESTER).replace('There are no earlier messages.',
     'Earlier turns of this practice conversation are quoted in the message, each with a line naming what it read. ' +
@@ -685,5 +692,62 @@ test('a schedule preview mounts the scheduled run\'s result tool and ends with i
     assert.ok(system.includes(ROUTINE_UNREAD_SOURCE_INSTRUCTION), 'a scheduled run\'s own instructions');
     assert.doesNotMatch(system, /This is a practice run/);
     assert.deepEqual(reply.data[ROUTINE_RESULT_DATA_NAME], [result]);
+  });
+});
+
+test('a test run\'s present_cards and ask_user are captured for the caller: each answers with the practice acknowledgement, and nothing reaches Slack', async () => {
+  await withTestRunLane(async (lane) => {
+    const plan = await testPlan(lane);
+    // The faux model answers in-process, so any request at all would be a component reaching Slack or a store.
+    const requested: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = ((input: string | URL | Request) => {
+      requested.push(input instanceof Request ? input.url : String(input));
+      return realFetch(input);
+    }) as typeof fetch;
+    let seen: Context[];
+    try {
+      seen = await runTestTurn(plan, ASK, [
+        () => fauxAssistantMessage([fauxToolCall('present_cards', {
+          cards: [{ title: 'Spring sale', subtitle: 'Raise to $48/day', actions: [{ label: 'Approve' }, { label: 'Dismiss' }] }],
+        })], { stopReason: 'toolUse' }),
+        () => fauxAssistantMessage([fauxToolCall('ask_user', { question: 'Approve both?', options: [{ label: 'Yes' }, { label: 'No' }] })], { stopReason: 'toolUse' }),
+        () => fauxAssistantMessage('Two changes to approve.'),
+      ]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.deepEqual(requested, [], 'no request left the run: nothing was posted or stored anywhere');
+    assert.match(lastToolResult(seen[1]!), /Cards recorded under your answer as cards [a-f0-9]{8}; 1 more display component allowed\. Don't repeat its contents in prose\./);
+    assert.doesNotMatch(lastToolResult(seen[1]!), /update_card/, 'a first practice turn mounts no update_card, so the acknowledgement names none');
+    assert.match(lastToolResult(seen[2]!), /Question recorded\. The person sees it as the buttons Slack would post under your answer; nobody can press them in this practice run/);
+    assert.doesNotMatch(lastToolResult(seen[2]!), /submit_routine_result/, 'a practice run has no result tool to call');
+  });
+});
+
+test('a turn given the conversation\'s cards mounts update_card over them, and an outcome lands on the card; a turn without cards mounts none', async () => {
+  await withTestRunLane(async (lane) => {
+    const plan = await testPlan(lane);
+    const captured = [{
+      id: 'b'.repeat(32), namespace: 'ui', workspaceId: plan.conversation.workspaceId, channelId: plan.conversation.channelId, threadTs: '',
+      conversationThreadTs: '', conversationKind: 'im', agentId: plan.agentId, turnJobId: 'practice:earlier', requesterUserId: SLACK_USER,
+      spec: { kind: 'cards', cards: { cards: [{ title: 'Spring sale', actions: [{ label: 'Approve' }, { label: 'Dismiss' }] }] } },
+      cardSettlements: { 0: { pick: { slot: 1, byUserId: SLACK_USER, at: Date.now() } } },
+      status: 'resolved', createdAt: Date.now(), updatedAt: Date.now(), expiresAt: Date.now() + 60_000,
+    }];
+    const seen = await run(ChickpeaTestTurn, ChickpeaTestTurn.agentName!, {
+      message: 'Pressed "Approve" on the card "Spring sale" (cards bbbbbbbb, card 1).',
+      initialData: { runtimePlan: plan, requester: REQUESTER, slack: SLACK, captured },
+    }, [
+      () => fauxAssistantMessage([fauxToolCall('update_card', { cards: 'cards bbbbbbbb', card: 'Spring sale', tone: 'done', text: 'Would raise to $48/day' })], { stopReason: 'toolUse' }),
+      () => fauxAssistantMessage([fauxToolCall('present_cards', { cards: [{ title: 'Brand', actions: [{ label: 'Approve' }] }] })], { stopReason: 'toolUse' }),
+      () => fauxAssistantMessage('I would raise it.'),
+    ]);
+    assert.ok(namesOf(seen[0]!).includes('update_card'));
+    assert.match(lastToolResult(seen[1]!), /Outcome shown on card 1, .{1,8}Spring sale.{1,8}\. Its request buttons are gone\./);
+    assert.match(lastToolResult(seen[2]!), /show the outcome on it with update_card/, 'a press turn mounts update_card, so the acknowledgement names it');
+    assert.ok(systemOf(seen[0]!).includes(PRESSED_CARD_FRAMING), 'the turn is told what a press is here');
+    const [plain] = await runTestTurn(plan, ASK);
+    assert.ok(!namesOf(plain!).includes('update_card'));
   });
 });

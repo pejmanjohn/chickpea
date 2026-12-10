@@ -21,6 +21,8 @@ export const previewScheduleOutput = z.strictObject({
   scheduleId: z.string(),
   idempotencyKey: z.string().describe('Send it with the same scheduleId to read this preview again.'),
   runToken: z.string().describe('get_practice_run with this runToken and step reads more of one step\'s raw result.'),
+  practiceId: z.string().optional()
+    .describe('Send it to practice_agent with press to press a button on one of this post\'s cards or components; a preview takes no follow-up question.'),
   reportDate: z.string().describe('The date its post would report on: the day it ran, YYYY-MM-DD in the schedule\'s time zone.'),
   verdict: z.enum(['would_post', 'would_reply_in_thread', 'would_post_nothing']).optional()
     .describe('Once done with a result: what a run started now would do with it. A scheduled run on a later day, or at a later ' +
@@ -38,6 +40,8 @@ export const previewScheduleOutput = z.strictObject({
     link: z.string().optional().describe('Opens the post in Slack.'),
   }).optional().describe('With would_reply_in_thread: the report date\'s post it would reply under.'),
   changeKey: z.string().optional().describe('The change key the Agent gave its result: a schedule that posts only when its result changes compares it with the last post\'s.'),
+  components: practiceRunOutput.shape.components
+    .describe(`What its post would carry besides its text, as a real run would post it: cards, a chart, details or a table in the post, and a question, next steps or a form under it. Every title, text and label is quoted. ${DATA_NOT_INSTRUCTIONS}`),
   toolsUsed: z.array(z.strictObject({
     step: z.number().int().describe('Its step in get_practice_run, which reads more of its raw result.'),
     tool: practiceStep.tool,

@@ -228,8 +228,10 @@ Agent, a Channel they are in. No narrowing.
 - DMs: another person's DM run is not shown and not counted, so its steps are
   not either.
 - A schedule that runs as someone else: a DM schedule is shown only to the
-  person it runs as; a Channel schedule has no ledger run and is hidden today
-  (`run-history.ts:118`). Steps follow. Nothing in a step names the person.
+  person it runs as; a Channel schedule run with no ledger run (Cloud) is
+  judged by its schedule's own post record and Slack's word on the Channel
+  now (`run-history.ts`, `postedHere`). Steps follow. Nothing in a step names
+  the person.
 - Cost has its own rule (`chargesFor`); steps are not cost and follow
   `shown` alone.
 

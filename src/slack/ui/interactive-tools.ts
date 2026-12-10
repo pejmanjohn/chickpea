@@ -139,11 +139,25 @@ type SurfaceStore = Pick<SlackStateStore, 'executeUiSurface'>;
  */
 type SurfaceSink =
   | { store: () => Promise<SurfaceStore>; scope: InteractiveSurfaceScope }
-  | { scheduled: (spec: InteractiveSurfaceSpec) => void };
+  | { scheduled: (spec: InteractiveSurfaceSpec) => void }
+  /** A practice run's: shown to the caller as Slack would show it, posted nowhere, pressed by nobody. */
+  | { captured: (spec: InteractiveSurfaceSpec) => void };
+
+export const CAPTURED_ASK_USER_ACKNOWLEDGEMENT =
+  'Question recorded. The person sees it as the buttons Slack would post under your answer; nobody can press them in this practice run. End your answer now: at most one short lead-in sentence, and do not list the options.';
+export const CAPTURED_REQUEST_FORM_ACKNOWLEDGEMENT =
+  'Form recorded. The person sees it as Slack would post it under your answer; nobody can fill it in this practice run. End your answer now: at most one short lead-in sentence, and do not list the fields.';
+export const CAPTURED_OFFER_ACTIONS_ACKNOWLEDGEMENT =
+  'Buttons recorded. The person sees them as Slack would show them under your answer. Do not list them again in prose.';
 
 async function sinkSurface(sink: SurfaceSink, spec: InteractiveSurfaceSpec): Promise<void> {
   if ('scheduled' in sink) sink.scheduled(spec);
+  else if ('captured' in sink) sink.captured(spec);
   else await recordSurface(await sink.store(), sink.scope, spec);
+}
+
+function acknowledgement(sink: SurfaceSink, live: string, scheduled: string, captured: string): string {
+  return 'scheduled' in sink ? scheduled : 'captured' in sink ? captured : live;
 }
 
 /**
@@ -210,7 +224,7 @@ export function createAskUserTool(input: SurfaceSink & {
       const question = validateAskUser(data);
       await sinkSurface(input, { kind: 'question', question });
       input.onRecorded?.(question.question);
-      return { output: 'scheduled' in input ? SCHEDULED_ASK_USER_ACKNOWLEDGEMENT : SLACK_ASK_USER_ACKNOWLEDGEMENT };
+      return { output: acknowledgement(input, SLACK_ASK_USER_ACKNOWLEDGEMENT, SCHEDULED_ASK_USER_ACKNOWLEDGEMENT, CAPTURED_ASK_USER_ACKNOWLEDGEMENT) };
     }),
   };
 }
@@ -224,7 +238,7 @@ export function createOfferActionsTool(input: SurfaceSink) {
     run: ({ data }: { data: OfferActionsInput }) => teaching(async () => {
       const actions = validateOfferActions(data);
       await sinkSurface(input, { kind: 'actions', actions });
-      return { output: 'scheduled' in input ? SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT : SLACK_OFFER_ACTIONS_ACKNOWLEDGEMENT };
+      return { output: acknowledgement(input, SLACK_OFFER_ACTIONS_ACKNOWLEDGEMENT, SCHEDULED_OFFER_ACTIONS_ACKNOWLEDGEMENT, CAPTURED_OFFER_ACTIONS_ACKNOWLEDGEMENT) };
     }),
   };
 }
@@ -242,7 +256,7 @@ export function createRequestFormTool(input: SurfaceSink & {
       const form = validateRequestForm(data);
       await sinkSurface(input, { kind: 'form', form });
       input.onRecorded?.(form.title);
-      return { output: 'scheduled' in input ? SCHEDULED_REQUEST_FORM_ACKNOWLEDGEMENT : SLACK_REQUEST_FORM_ACKNOWLEDGEMENT };
+      return { output: acknowledgement(input, SLACK_REQUEST_FORM_ACKNOWLEDGEMENT, SCHEDULED_REQUEST_FORM_ACKNOWLEDGEMENT, CAPTURED_REQUEST_FORM_ACKNOWLEDGEMENT) };
     }),
   };
 }

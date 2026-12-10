@@ -319,8 +319,9 @@ test('a Channel schedule\'s preview returns the post its run would make, and pos
   h.settles({ outcome: 'succeeded', message: ` ${POST} `, changeKey: 'spend-200' });
   const preview = await h.preview(routine.id, 'key_post');
 
-  assert.deepEqual({ ...preview, ran: { ...preview.ran, agentVersion: undefined } }, {
-    status: 'done', scheduleId: routine.id, idempotencyKey: 'key_post', runToken: preview.runToken,
+  assert.match(String(preview.practiceId), /^pv_/, 'a preview names its conversation, which takes a press');
+  assert.deepEqual({ ...preview, ran: { ...preview.ran, agentVersion: undefined }, practiceId: undefined }, {
+    status: 'done', scheduleId: routine.id, idempotencyKey: 'key_post', runToken: preview.runToken, practiceId: undefined,
     reportDate: '2027-01-15', verdict: 'would_post', post: { text: POST }, changeKey: 'spend-200',
     toolsUsed: [
       { step: 1, tool: 'metrics_report', service: 'Metrics', outcome: 'ok' },
@@ -328,7 +329,7 @@ test('a Channel schedule\'s preview returns the post its run would make, and pos
     ],
     gaps: [
       'Metrics: metrics_budget was refused. Chickpea refused this call, so nothing was sent.',
-      'Not in a preview: Files, images, buttons and forms with its post, and other changes in Slack.',
+      'Not in a preview: Files and images with its post, and other changes in Slack.',
       'Not in a preview: Saving to memory.',
     ],
     ran: { agentVersion: undefined, model: MODEL, memory: true, skills: [], place: 'channel' },
@@ -387,6 +388,12 @@ test('the verdict is the real run\'s: no_op, unchanged, a reply under that day\'
   assert.equal((await h.f.routines.getRoutine(onChange.id))?.lastChangeKeyHash, hashRoutineValue('spend-100'));
   const unchanged = await again(onChange, { outcome: 'succeeded', message: POST, changeKey: 'spend-100' }, 'key_unchanged');
   assert.deepEqual([unchanged.verdict, unchanged.why, unchanged.changeKey], ['would_post_nothing', 'unchanged', 'spend-100']);
+  // A real run that posts nothing posts no buttons either: its captured components are not what its post would carry.
+  h.clock.advance(3 * MINUTE);
+  const captured = answered({ outcome: 'succeeded', message: POST, changeKey: 'spend-100' }) as Extract<TestRunInstanceSettlement, { kind: 'answered' }>;
+  h.instances.settleEvery = { ...captured, components: [{ kind: 'next_steps', shows: 'thread', buttons: [{ label: 'Raise it', opens: 'press' }], state: 'open' }] };
+  const silent = await h.preview(onChange.id, 'key_unchanged_components');
+  assert.deepEqual([silent.verdict, silent.components], ['would_post_nothing', undefined], 'no components for a post that would not happen');
   const changed = await again(onChange, { outcome: 'succeeded', message: POST, changeKey: 'spend-300' }, 'key_changed');
   assert.deepEqual([changed.verdict, changed.post], ['would_post', { text: POST }], 'yesterday\'s post is not today\'s');
 
@@ -581,7 +588,7 @@ test('a deleted schedule is not_found; an off or paused one previews, with a gap
 });
 
 // Defect caught: a preview's practice conversation offered a follow-up, which quotes a preview with no answer.
-test('a preview\'s practice conversation ends at its one turn', async (t) => {
+test('a preview\'s practice conversation takes no follow-up question: its practiceId is for a press alone', async (t) => {
   const h = await harness(t, 'preview-one-turn');
   const routine = await h.schedule();
   h.settles({ outcome: 'succeeded', message: POST });
@@ -591,11 +598,11 @@ test('a preview\'s practice conversation ends at its one turn', async (t) => {
   const run = await h.owner('get_practice_run', { runToken: preview.runToken });
   assert.notEqual(run.isError, true, JSON.stringify(run));
   const answer = run.structuredContent!;
-  assert.deepEqual([answer.status, answer.practiceId, answer.turn], ['answered', undefined, undefined]);
-  assert.doesNotMatch(answer.nextStep, /practiceId|follow-up in this conversation/);
-  assert.match(answer.nextStep, /a schedule's preview, so it takes no follow-up/);
+  assert.deepEqual([answer.status, answer.practiceId, answer.turn], ['answered', preview.practiceId, undefined]);
+  assert.doesNotMatch(answer.nextStep, /follow-up in this conversation/);
+  assert.match(answer.nextStep, /a schedule's preview, so it takes no follow-up question/);
   const step = (await h.owner('get_practice_run', { runToken: preview.runToken, step: 1 })).structuredContent!;
-  assert.deepEqual([step.stepResult?.step, step.practiceId, step.turn], [1, undefined, undefined]);
+  assert.deepEqual([step.stepResult?.step, step.practiceId, step.turn], [1, preview.practiceId, undefined]);
   assert.deepEqual((await h.owner('list_practice_runs', { agentId: AGENT })).structuredContent?.runs, [], 'not listed as a conversation');
 
   // Its conversation, by the id the store keeps, takes no follow-up.
@@ -609,8 +616,8 @@ test('a preview\'s practice conversation ends at its one turn', async (t) => {
   assert.ok(kept?.practiceId);
   const followUp = errorOf(await h.owner('practice_agent', { agentId: AGENT, question: 'Anything else?', practiceId: kept.practiceId }), 'not_found');
   assert.deepEqual([followUp.message, followUp.nextStep], [
-    'That practiceId is a schedule\'s preview, which takes no follow-up.',
-    'To preview the schedule again, call preview_schedule with its scheduleId. To ask the Agent something, leave out practiceId.',
+    'That practiceId is a schedule\'s preview, which takes no follow-up question, only a press.',
+    'To preview the schedule again, call preview_schedule with its scheduleId. To ask the Agent something, leave out practiceId. To press a button on its post, send press.',
   ]);
   assert.equal(h.instances.dispatched.length, 1, 'only the preview ran');
 });
@@ -626,4 +633,22 @@ test('a Channel membership check that can\'t be verified is refused in a neutral
     return true;
   });
   assert.equal(h.instances.dispatched.length, 0);
+});
+
+// Defect caught: a preview whose run asked a question drops it, or still says buttons and forms are not in a preview.
+test('a preview with ask_user returns the question as a component under the post, and no gap says buttons are off', async (t) => {
+  const h = await harness(t, 'preview-components');
+  const routine = await h.schedule();
+  const question = {
+    kind: 'question' as const, shows: 'thread' as const, title: 'Raise the daily budget to $120?',
+    buttons: [{ label: 'Raise to $120', opens: 'press' as const }, { label: 'Keep $100', opens: 'press' as const }], state: 'open' as const,
+  };
+  const settled = answered({ outcome: 'succeeded', message: POST, changeKey: 'spend-200' });
+  assert.equal(settled.kind, 'answered');
+  h.instances.settleEvery = { ...(settled as Extract<TestRunInstanceSettlement, { kind: 'answered' }>), components: [question] };
+  const preview = await h.preview(routine.id, 'key_components');
+  assert.equal(preview.status, 'done');
+  assert.deepEqual(preview.components, [question]);
+  assert.ok(!preview.gaps.some((gap) => /buttons|forms/.test(gap)), JSON.stringify(preview.gaps));
+  assert.equal(h.slack.posts.length, 0, 'nothing posted');
 });

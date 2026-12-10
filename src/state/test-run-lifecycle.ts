@@ -11,6 +11,7 @@ import { installationScopeOfObjectName, requireInstallationScope } from '../conf
 import type { CreditBackReason, PlatformFundingRefusal } from '../config/platform-funding.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type {
+  TestRunAdmissionRequest,
   PracticeKeptResult,
   PracticeRunListing,
   PracticeRunsQuery,
@@ -34,6 +35,7 @@ import { givenUpReason, planFunding } from '../usage/run-settlement.ts';
 import type { UsageStoreLogic } from '../usage/store.ts';
 import type { RecordUsageTerminalInput } from '../usage/types.ts';
 import { opaqueId } from '../work/admission.ts';
+import type { UiSurfaceRecord } from '../slack/ui/surface.ts';
 
 /** Admitted with no submission this long: the dispatch never landed, as far as the store knows. */
 export const TEST_RUN_DISPATCH_GRACE_MS = 30_000;
@@ -72,6 +74,8 @@ export type TestRunInstanceSettlement =
       steps: PracticeStep[];
       moreSteps?: number;
       skills?: string[];
+      components?: NonNullable<TestRunResult['components']>;
+      captured?: NonNullable<TestRunResult['captured']>;
       /** More of each cut result than its excerpt, kept beside the run. */
       results?: PracticeKeptResult[];
       metadata?: ChickpeaResponseMetadata;
@@ -90,7 +94,8 @@ export interface TestRunInstancePort {
   /** Aborts the instance's running and queued submissions. Not found counts as done. */
   abort(instanceId: string): Promise<void>;
   /** `plan`: the run's plan while the row still holds it, to name the services a reply read. */
-  settlement(instanceId: string, submissionId: string, plan: unknown): Promise<TestRunInstanceSettlement>;
+  /** `carried`: the conversation's components at admission, which the turn carries on unless it wrote its own copy. */
+  settlement(instanceId: string, submissionId: string, plan: unknown, carried?: readonly UiSurfaceRecord[]): Promise<TestRunInstanceSettlement>;
   erase(instanceId: string): Promise<void>;
   /** Credits a failure that is Chickpea's back to the plan, as a direct message's is. */
   creditBack(submissionId: string, reason: CreditBackReason): Promise<void>;
@@ -166,10 +171,23 @@ export class TestRunLifecycle {
       throw new Error('A test run must run its own test run plan.');
     }
     const at = this.now();
-    const admission = testRuns.admit({ ...run, instanceId, planJson: JSON.stringify(request.initialData.runtimePlan) }, at);
+    let pressed: TestRunAdmissionRequest['pressed'];
+    if (run.press) {
+      if (run.practiceId === null) return { kind: 'press_refused', reason: 'A press continues a practice conversation: send its practiceId.' };
+      const latest = testRuns.latestCaptured(run, run.practiceId, at);
+      if (latest.kind !== 'open') return latest;
+      const { pressCaptured } = await import('../management/practice-press.ts');
+      const settled = pressCaptured(latest.captured, run.press, at);
+      if (!settled.ok) return { kind: 'press_refused', reason: settled.reason };
+      pressed = { turn: latest.turn, captured: settled.captured, question: settled.question };
+    }
+    // Only the lifecycle's own settlement reaches the store: a `pressed` sent with the request is dropped.
+    const { press: _press, pressed: _pressed, ...asked } = run;
+    const admission = testRuns.admit({ ...asked, ...(pressed ? { pressed } : {}), instanceId, planJson: JSON.stringify(request.initialData.runtimePlan) }, at);
     switch (admission.kind) {
       case 'in_progress':
       case 'ended':
+      case 'press_refused':
         return admission;
       case 'replayed':
       case 'running':
@@ -178,14 +196,20 @@ export class TestRunLifecycle {
         return { kind: 'repeat', run: { ...this.view(admission.row), repeat: true } };
     }
     const { row } = admission;
+    // A press's question is the host's text, written by the store.
     const { message, quoted } = request.message === undefined
-      ? practiceMessage(run.question, admission.earlier)
+      ? practiceMessage(row.question ?? run.question, admission.earlier)
       : { message: request.message, quoted: 0 };
     // Before any wait, so the run is still admitted: the result says how many turns its Agent never saw.
     const dropped = admission.expired + admission.earlier.length - quoted;
     if (dropped > 0) testRuns.recordDroppedTurns(row.testRunId, dropped);
-    const { quotesEarlierTurns: _sent, ...data } = request.initialData;
-    const initialData = quoted > 0 ? { ...data, quotesEarlierTurns: true as const } : data;
+    const { quotesEarlierTurns: _sent, captured: _captured, ...data } = request.initialData;
+    const initialData = {
+      ...data,
+      ...(quoted > 0 ? { quotesEarlierTurns: true as const } : {}),
+      // The conversation's components, a press applied, so update_card can show an outcome on one.
+      ...(admission.captured?.length ? { captured: admission.captured } : {}),
+    };
     await this.deps.armAlarm(testRuns.nextDueAt(at) ?? at);
     try {
       await bounded(this.dispatch(row, { message, initialData }));
@@ -370,7 +394,7 @@ export class TestRunLifecycle {
   private async probe(row: TestRunRow): Promise<TestRunInstanceSettlement> {
     if (row.submissionId === null) return { kind: 'unsettled' };
     try {
-      return await bounded((await this.deps.port()).settlement(row.instanceId, row.submissionId, planOf(row)));
+      return await bounded((await this.deps.port()).settlement(row.instanceId, row.submissionId, planOf(row), row.result?.captured));
     } catch (error) {
       log('test_run_settlement_unread', row, error);
       return { kind: 'unsettled' };

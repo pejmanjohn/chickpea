@@ -305,6 +305,7 @@ test('update_card sets an outcome on a card by title or number and redraws the s
   const stored = read.kind === 'surface' ? read.surface! : undefined;
   assert.equal(stored?.cardSettlements?.[0]?.outcome?.text, 'Done, $30/day verified');
   assert.equal(stored?.cardSettlements?.[0]?.outcome?.tone, 'done');
+  assert.equal(stored?.cardSettlements?.[0]?.outcome?.shown, true, 'the record says Slack showed the redraw');
   assert.equal(redrawn.length, 1);
   assert.equal(redrawn[0]!.cardSettlements?.[0]?.outcome?.text, 'Done, $30/day verified');
   assert.deepEqual(requestButtons(cardsIn(renderCardSet(redrawn[0]!).blocks, set.id)[0]!), []);
@@ -355,6 +356,7 @@ test('a card redraw that fails never fails update_card: the outcome is kept and 
   assert.match(result.output, /could not be redrawn just now/);
   const read = await state.executeUiSurface!({ kind: 'get_surface', id: set.id });
   assert.equal(read.kind === 'surface' && read.surface?.cardSettlements?.[0]?.outcome?.text, 'Waiting on finance');
+  assert.equal(read.kind === 'surface' && read.surface?.cardSettlements?.[0]?.outcome?.shown, false, 'the record says Slack did not show it');
   const skipped = await tool(SCOPE, async () => false).run({ data: { cards: ref, card: 'Campaign A', tone: 'done', text: 'Done' } });
   assert.match(skipped.output, /could not be redrawn just now/);
 }));

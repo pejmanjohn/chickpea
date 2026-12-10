@@ -536,6 +536,7 @@ export function createLiveWorkspaceManagementService(
       usage: () => options.usage ?? getUsageStore(env),
       work: () => getWorkStore(env),
       routines: () => getRoutineStore(env),
+      slackState: () => getSlackStateStore(env),
     }),
     directScheduleThreads: {
       open: async (input) => (await scheduleThreads()).open(input),

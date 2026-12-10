@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { AGENT_ID_PATTERN } from '../../config/agent-id.ts';
+import { zRunComponent } from './run-history-schemas.ts';
 import { CONNECTION_GUIDE_MAX_LENGTH, HEADER_VALUE_PREFIX_MAX_LENGTH, MAX_HOST_PATHS, isTransportOwnedHeader } from '../../config/agent-write-rules.ts';
 import { MAX_MCP_OAUTH_SCOPE_LENGTH, MAX_MCP_TOOL_MATCHES, MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
 import { MAX_OAUTH_CLIENT_ID_LENGTH, OAUTH_CLIENT_CREDENTIAL_PATTERN } from '../../config/mcp-oauth-clients.ts';
@@ -1178,7 +1179,15 @@ export const practiceAgentInput = z.strictObject({
   question: z.string().min(1).max(4_000).optional()
     .describe('The question as the person would type it in Slack. No chat history, no personal details, never a key. Omit it for the first question saved when the Agent was created.'),
   practiceId: zText(64).optional()
-    .describe('The practiceId of an earlier result, to ask this as a follow-up in that practice conversation: Chickpea quotes its earlier questions and answers to the Agent. A conversation takes 10 questions, each within an hour of its latest answer. Leave it out to start a new one.'),
+    .describe('The practiceId of an earlier result, to ask this as a follow-up in that practice conversation: Chickpea quotes its earlier questions and answers to the Agent. A conversation takes 10 questions, each within an hour of its latest answer. Leave it out to start a new one. A preview\'s practiceId takes a press only.'),
+  press: z.strictObject({
+    card: z.string().min(1).max(150).optional().describe('The card, by its exact title or its number from 1, with button.'),
+    button: z.string().min(1).max(30).optional().describe('The card\'s button, by its label.'),
+    option: z.string().min(1).max(75).optional().describe('A question\'s option, by its label.'),
+    nextStep: z.string().min(1).max(30).optional().describe('A next step, by its label.'),
+    form: z.record(z.string().min(1).max(32), z.string().max(3_000)).optional().describe('A form\'s values by field key.'),
+  }).optional()
+    .describe('With practiceId, in place of question: press a button on a component of that conversation\'s latest answer, as the person would in Slack. The host writes what the press tells the Agent, settles the component in components, and runs the Agent\'s reaction as the next turn. One press per call.'),
   idempotencyKey: zIdempotencyKey.optional(),
 });
 
@@ -1236,6 +1245,8 @@ export const practiceRunOutput = z.strictObject({
   before: z.strictObject({ runToken: z.string(), agentVersion: zVersion }).optional()
     .describe('Your latest earlier answer to the same question from another version of this Agent, from the last hour. get_practice_run reads it.'),
   read: z.array(z.string()).optional().describe('The services it read, by name.'),
+  components: z.array(zRunComponent).optional()
+    .describe(`What its answer would carry in Slack, as a real run would post it: cards, a chart, details, a table, a question, next steps or a form, each saying whether it shows in the post or as a message under it. Every title, text and label is quoted. ${DATA_NOT_INSTRUCTIONS}`),
   steps: z.array(zPracticeStep).optional()
     .describe('Its tool calls and skill loads, in order: the first 25. get_practice_run with step reads more of a truncated result.'),
   moreSteps: z.number().int().positive().optional().describe('How many more calls it made after the steps listed.'),
