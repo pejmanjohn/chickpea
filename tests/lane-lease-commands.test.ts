@@ -921,6 +921,12 @@ test('the takeover of a holder whose worktree is gone evicts only the holding it
   const kept = secondWorktree(w.parent, 'desk-kept');
   await w.desk.cli(['claim', 'amber'], kept);
   assert.equal((await w.lap.cli(['claim', 'amber'])).error().error, 'TARGET_CLAIMED');
+  // Nor can a machine that shares another's identity file under its own name: the worktree it cannot see may be alive there.
+  await w.desk.cli(['release', 'amber'], kept);
+  const twinHolder = { machine: 'host-lap', hostname: 'lap-twin', worktree: '/work/lap-twin-gone', branch: 'main', head: 'def5678' };
+  w.db.prepare(leaseSql.acquire({ lane: 'amber', nonce: OTHER_NONCE, holder: twinHolder })).all();
+  assert.equal((await w.lap.cli(['claim', 'amber'])).error().error, 'TARGET_CLAIMED');
+  assert.equal(w.row('amber')!.nonce, OTHER_NONCE, 'the live holder keeps the lane');
 
   // The race: this machine read the row while its dead worktree held the lane, and another machine took the expired lane before the acquire.
   const raced = await shared(context);
