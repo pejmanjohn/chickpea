@@ -42,6 +42,12 @@ export async function startPostgresTestCluster(): Promise<PostgresTestClusterSta
         'CHICKPEA_TEST_POSTGRES_BIN to their directory if they are not found, or to an ' +
         'empty value to skip these tests.');
   }
+  // The cluster is locale-free (--no-locale), so the environment's locale only
+  // reaches the postmaster's own setlocale() calls. On macOS (PostgreSQL 17.11)
+  // those abort it with "postmaster became multithreaded during startup"
+  // whenever LC_ALL and LANG are both unset, as in a shell that sets only
+  // LC_CTYPE; any LC_ALL value avoids that, and C matches the cluster.
+  const clusterEnv = { ...process.env, LC_ALL: 'C' };
   // A Unix socket path is limited to about 100 bytes, so keep the directory short.
   const root = mkdtempSync(path.join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'chickpea-pg-'));
   const data = path.join(root, 'data');
@@ -49,7 +55,7 @@ export async function startPostgresTestCluster(): Promise<PostgresTestClusterSta
   try {
     execFileSync(path.join(bin, 'initdb'), [
       '-D', data, '-U', USER, '--auth=trust', '-E', 'UTF8', '--no-locale', '--no-sync',
-    ], { stdio: 'pipe' });
+    ], { stdio: 'pipe', env: clusterEnv });
   } catch (error) {
     rmSync(root, { recursive: true, force: true });
     throw new Error(`initdb could not create a test cluster: ${failureText(error)}${SKIP_HINT}`);
@@ -57,7 +63,7 @@ export async function startPostgresTestCluster(): Promise<PostgresTestClusterSta
   const server = spawn(path.join(bin, 'postgres'), [
     '-D', data, '-k', root, '-p', String(PORT), '-c', 'listen_addresses=',
     '-c', 'fsync=off', '-c', 'synchronous_commit=off', '-c', 'full_page_writes=off',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  ], { stdio: ['ignore', 'ignore', 'pipe'], env: clusterEnv });
   server.stderr.on('data', (chunk: Buffer) => { log = (log + chunk.toString()).slice(-4_000); });
   const exited = new Promise<void>((resolve) => server.once('exit', () => resolve()));
   const kill = () => server.kill('SIGKILL');
