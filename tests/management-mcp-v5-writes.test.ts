@@ -244,6 +244,12 @@ test('update_agent checks the version, replays a retry, refuses a reused key, an
   assert.equal(stale.retryable, true);
   assert.equal((await f.config.getAgent('agent_research')).description, 'Finds and cites sources.');
   errorOf(await call('update_agent', { agentId: 'agent_research', version: saved.version, idempotencyKey: 'empty' }), 'invalid_input');
+  // Who may DM it in no Channel is its creator's to choose, in Admin only.
+  const dmAccessBefore = (await f.config.getAgent('agent_research')).unplacedDmAccess;
+  errorOf(await call('update_agent', {
+    agentId: 'agent_research', version: saved.version, unplacedDmAccess: 'creator_only', idempotencyKey: 'dm-access',
+  }), 'invalid_input');
+  assert.equal((await f.config.getAgent('agent_research')).unplacedDmAccess, dmAccessBefore);
   errorOf(await call('update_agent', {
     agentId: 'agent_research', version: saved.version, on: false, imageModel: null, idempotencyKey: 'off-and-image',
   }), 'invalid_input');

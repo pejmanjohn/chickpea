@@ -37,7 +37,11 @@ no Channel.
 Only the Agent's creator may change the setting. An Owner or Admin can edit
 everything else about an Agent, but they cannot change this setting. If they
 could, it would protect nothing from them. An Agent without a creator keeps
-its stored value.
+its stored value. So does an Agent whose creator has left the workspace, until
+it joins a Channel. A personal access token that acts for the creator may change
+it, like any other edit the creator makes. Admin saves the field only when the
+creator changes it, so an Agent stored without a value keeps that state through
+unrelated edits.
 
 ## Storage
 
@@ -47,7 +51,10 @@ up. Code before this change does not know the column. An older build that
 serves during a deploy leaves the stored value as it is when it saves an
 Agent. An Agent that an older build creates during that time reads as
 `creator_only`. That outcome fails closed, and the creator can turn the
-setting on.
+setting on. One case does not fail closed. If a newer Worker reaches a store
+that still runs older code, the older `UPDATE` drops a creator's change, and
+the Agent keeps its earlier value until the creator saves again. A rollout that
+swaps Worker and store code together avoids this.
 
 ## Where the rule is read
 
@@ -56,7 +63,9 @@ setting on.
 asker's workspace role along with their membership. Each caller passes the role
 it already holds: Slack turns and App Home, management tools, and scheduled
 DMs. `check_agent` uses the same rule when it says whether a person can DM the
-Agent.
+Agent. In an Owner's or Admin's directory, a teammate's open Agent in no
+Channel comes after the Agents they reach otherwise. A capped list, such as the
+front desk or the introduction, keeps published Agents first.
 
 ## What Owners and Admins gain
 
@@ -65,6 +74,13 @@ can already read and edit the Agent's instructions and memory, and they can
 add the Agent to a public Channel. Personal connections stay with their owners.
 An Admin who DMs the Agent uses team connections and their own personal
 accounts, never the creator's.
+
+Accepted residual: keys typed into the Agent's own MCP or API connection
+settings belong to the Agent, not to a person. An Owner or Admin who DMs an
+open Agent can use them. Their role could already put the Agent in a public
+Channel, which gives everyone the same use. The difference is that the DM is
+quiet: no welcome is posted and no revision changes. New Agents start open. A
+creator who does not want this chooses "Only me".
 
 ## Out of scope
 
