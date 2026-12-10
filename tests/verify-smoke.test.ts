@@ -87,6 +87,18 @@ test('each smoke case renews the lane lease first, and a lost lease blocks the c
   assert.deepEqual(lost.map((outcome: { result: string; category: string | null }) => [outcome.result, outcome.category]),
     [['pass', null], ['blocked', 'lease'], ['blocked', 'lease']]);
   assert.match(lost[1].summary, /LEASE_LOST/);
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'smoke-lease-'));
+  try {
+    const file = path.join(dir, 'smoke-ledger.jsonl');
+    const cases = lost.map(({ id, result, category }: { id: string; result: string; category: string | null }) => ({ id, result, category: result === 'pass' ? null : category, durationMs: 0 }));
+    appendSmokeLedger(line({ result: 'fail', cases }), file);
+    const [recorded] = readSmokeLedger(file);
+    assert.deepEqual(recorded.cases.map((entry: { category: string | null }) => entry.category), [null, 'lease', 'lease'], 'a run that lost its lease still records its failed line');
+    assert.equal(smokePassed([recorded], SHA), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a smoke without a deploy names the commit the lane serves after the claim, not this machine\'s earlier view of it', () => {
