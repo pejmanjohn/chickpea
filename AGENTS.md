@@ -233,6 +233,13 @@ which here means Chickpea Cloud running a pinned Core commit.
   next independent unit.
 - When a question must wait for its answer, keep running everything that does
   not depend on it. Gate only the irreversible step.
+- When the maintainer must sign in somewhere (a QA browser profile, a plugin
+  or OAuth sign-in, a Slack workspace), say which Slack workspace by name and
+  URL (`<domain>.slack.com`), the exact email to sign in as, which window on
+  which machine, and numbered steps that end with what to reply. A role such
+  as "the canary Owner" is not enough. Find a missing workspace or email
+  before asking, in the private QA fixtures and setup records, and record it
+  there once found. Keep these details out of the repository.
 - A production deploy needs a grant given in the thread. Spending and paid
   resources, resource or data deletion, customer messages, and publishing a
   Core release tag also need the maintainer. A grant given in the thread
