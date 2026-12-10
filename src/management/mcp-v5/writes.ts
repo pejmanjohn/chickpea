@@ -30,7 +30,14 @@ import {
 } from './changes.ts';
 import { fail, guideFirst, mcpToolError, versionToken } from './conventions.ts';
 import { agentPatch, resolveChannels } from './proposals.ts';
-import { connectionLabels, forManagedAgent, scheduleHold, type FiveZeroDeps, type ScheduleHold } from './reads.ts';
+import {
+  connectionAccountId,
+  connectionLabels,
+  forManagedAgent,
+  scheduleHold,
+  type FiveZeroDeps,
+  type ScheduleHold,
+} from './reads.ts';
 import type * as schemas from './schemas.ts';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -591,11 +598,50 @@ function connectionAccounts(
   connectionIds: readonly string[] | undefined,
 ): { requiredConnectionAccountIds?: string[] } {
   if (!connectionIds) return {};
-  const accounts = snapshot.agents.find(({ id }) => id === agentId)?.connections ?? [];
-  return {
-    requiredConnectionAccountIds: connectionIds.map((id) =>
-      accounts.find((account) => account.id === id || account.providerId === id)?.id ?? id),
-  };
+  const agent = snapshot.agents.find(({ id }) => id === agentId);
+  return { requiredConnectionAccountIds: connectionIds.map((id) => connectionAccountId(agent, id)) };
+}
+
+/**
+ * Refuses, with why, connections the caller can't give a schedule, which the
+ * save would refuse without saying which or why. Chickpea checks a
+ * schedule's connections against the person who saves it or takes it over,
+ * and never swaps one account for another (routines/agent-authority.ts).
+ * Another person's own connection, and one not on the Agent, are not on
+ * the caller's get_agent; a chosen one must be ready. An Agent the caller
+ * can't edit is not in the snapshot: their own direct-message schedule with
+ * it is left to the save to judge.
+ */
+function requireUsableConnections(
+  snapshot: ManagementWorkspaceSnapshot,
+  agentId: string,
+  accountIds: readonly string[] | undefined,
+  { tool, chosen }: { tool: 'save_schedule' | 'take_over_schedule'; chosen: boolean },
+): void {
+  const agent = snapshot.agents.find(({ id }) => id === agentId);
+  if (!agent || !accountIds) return;
+  const connections = agent.connections ?? [];
+  const notYours = accountIds.filter((id) => !connections.some((connection) => connection.id === id));
+  if (notYours.length) {
+    const what = `${chosen ? 'requiredConnections names' : 'This schedule uses'} ${notYours.length === 1 ? 'a connection' : 'connections'} you can't use: ${notYours.join(', ')}.`;
+    if (tool === 'take_over_schedule') {
+      fail('invalid_input', `${what} A schedule you take over runs with your own connections, and that is another person's own connection or one not on this Agent.`, {
+        nextStep: 'Send requiredConnections: the connectionIds from get_agent the task uses, yours in place of that one.',
+      });
+    }
+    fail('invalid_input', `${what} A schedule is saved only with connections the person saving it can use, and that is another person's own connection or one not on this Agent.`, {
+      nextStep: 'If it is another person\'s own connection, they can make the change, or take_over_schedule with your own connectionIds from get_agent makes the schedule run as you and then you can. If it is not on the Agent, send the connectionIds from get_agent the task uses instead.',
+    });
+  }
+  if (!chosen) return;
+  const notReady = connections.filter(({ id, enabled, lifecycle }) => accountIds.includes(id) && (!enabled || lifecycle !== 'ready'));
+  if (notReady.length) {
+    const states = notReady.map(({ label, enabled, lifecycle }) =>
+      `${label} ${!enabled ? 'is off' : lifecycle === 'needs_attention' ? 'needs attention' : 'is waiting for setup'}`);
+    fail('invalid_input', `${new Intl.ListFormat('en', { type: 'conjunction' }).format(states)}, so a schedule can't use ${notReady.length === 1 ? 'it' : 'them'} yet.`, {
+      nextStep: 'check_agent gives the fix. Or send requiredConnections without it.',
+    });
+  }
 }
 
 export async function saveSchedule(
@@ -629,7 +675,13 @@ export async function saveSchedule(
           nextStep: 'To post somewhere else, create a new schedule there and delete this one with delete_schedule.',
         });
       }
+      // Chickpea shows no description of a schedule the caller can't read, so there is none to keep.
+      if (existing && existing.schedule.description === null && input.description === undefined) {
+        fail('invalid_input', 'Chickpea can\'t show you this schedule\'s description, so saving it would clear it. Send description, or "" for none.');
+      }
       const snapshot = existing?.snapshot ?? await deps.service.inspectWorkspace(context);
+      const required = connectionAccounts(snapshot, input.agentId, input.requiredConnections);
+      requireUsableConnections(snapshot, input.agentId, required.requiredConnectionAccountIds, { tool: 'save_schedule', chosen: true });
       const channelId = input.channelId ?? existing?.schedule.channelId ?? undefined;
       return [{
         itemId: 'save_schedule',
@@ -641,7 +693,7 @@ export async function saveSchedule(
         ...(!existing && input.dm === 'me' ? { destination: { kind: 'initiator_dm' as const } } : {}),
         ...(existing ? { routineId: existing.schedule.id, expectedVersion: existing.schedule.version } : {}),
         name: input.name,
-        description: input.description ?? '',
+        description: input.description ?? existing?.schedule.description ?? '',
         taskText: input.task,
         schedule: input.when.keep ? { kind: 'preserve' }
           : input.when.cron !== undefined ? { kind: 'cron', expression: input.when.cron }
@@ -649,7 +701,7 @@ export async function saveSchedule(
               : { kind: 'in', minutes: input.when.inMinutes! },
         timezone: input.timezone,
         outputPolicy: input.post === 'always' ? 'post' : 'post_on_change',
-        ...connectionAccounts(snapshot, input.agentId, input.requiredConnections),
+        ...required,
       }];
     },
   });
@@ -737,15 +789,21 @@ export async function takeOverSchedule(
   deps: FiveZeroDeps,
   input: In<typeof schemas.takeOverScheduleInput>,
 ): Promise<ChangeResult> {
-  return scheduleChange(deps, 'take_over_schedule', input, ({ snapshot, workspaceId, schedule }) => ({
-    itemId: 'take_over_schedule',
-    kind: 'take_over_routine',
-    workspaceId,
-    ...scheduleChannel(schedule),
-    routineId: schedule.id,
-    expectedVersion: schedule.version,
-    ...connectionAccounts(snapshot, schedule.owningAgentId, input.requiredConnections),
-  }), 'The schedule now runs as you.');
+  return scheduleChange(deps, 'take_over_schedule', input, ({ snapshot, workspaceId, schedule }) => {
+    const required = connectionAccounts(snapshot, schedule.owningAgentId, input.requiredConnections);
+    requireUsableConnections(snapshot, schedule.owningAgentId,
+      required.requiredConnectionAccountIds ?? schedule.requiredConnectionAccountIds,
+      { tool: 'take_over_schedule', chosen: input.requiredConnections !== undefined });
+    return {
+      itemId: 'take_over_schedule',
+      kind: 'take_over_routine',
+      workspaceId,
+      ...scheduleChannel(schedule),
+      routineId: schedule.id,
+      expectedVersion: schedule.version,
+      ...required,
+    };
+  }, 'The schedule now runs as you.');
 }
 
 export async function setWorkspaceModel(
