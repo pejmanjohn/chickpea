@@ -196,10 +196,19 @@ test('sign-in classifiers read only the address and visible text', () => {
   assert.equal(adminSession({ url: 'https://x.workers.dev/admin', text: 'AGENTS\nNew Agent\nSettings' }), 'signed_in');
   assert.equal(adminSession({ url: 'https://x.workers.dev/admin/login', text: 'Sign in with Slack' }), 'signed_out');
   assert.equal(adminSession({ url: 'https://x.workers.dev/admin', text: 'Loading' }), 'unknown');
-  assert.equal(slackSession({ url: 'https://app.slack.com/client/T0B123/C01', text: '' }, 'T0B123'), 'signed_in');
+  assert.equal(slackSession({ url: 'https://app.slack.com/client/T0B123/C01', text: '', extra: ['T0B123'] }, 'T0B123'), 'signed_in');
   assert.equal(slackSession({ url: 'https://app.slack.com/client/T999/C01', text: '' }, 'T0B123'), 'other_workspace');
   assert.equal(slackSession({ url: 'https://slack.com/signin', text: 'Sign in to Slack' }, 'T0B123'), 'signed_out');
+  assert.equal(slackSession({ url: 'https://app.slack.com/workspace-signin', text: 'Sign in to your workspace' }, 'T0B123'), 'signed_out');
   assert.equal(slackSession({ url: 'https://app.slack.com/', text: '' }, 'T0B123'), 'unknown');
+});
+
+test('a revoked Slack session that still shows the client address is not signed in', () => {
+  const loading = { url: 'https://app.slack.com/client/T0B123', text: '' };
+  assert.equal(slackSession({ ...loading, extra: [] }, 'T0B123'), 'unknown', 'the client address appears before Slack redirects a revoked session');
+  assert.equal(slackSession({ ...loading, extra: null }, 'T0B123'), 'unknown');
+  assert.equal(slackSession({ ...loading, extra: ['T0OTHER'] }, 'T0B123'), 'unknown', 'a token for another workspace proves nothing here');
+  assert.equal(slackSession({ ...loading, extra: ['T0OTHER', 'T0B123'] }, 'T0B123'), 'signed_in');
 });
 
 test('facts come from injectable readers, and a claim is ours only for this checkout', async (context) => {
