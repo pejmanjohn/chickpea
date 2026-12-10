@@ -1179,7 +1179,15 @@ export const practiceAgentInput = z.strictObject({
   question: z.string().min(1).max(4_000).optional()
     .describe('The question as the person would type it in Slack. No chat history, no personal details, never a key. Omit it for the first question saved when the Agent was created.'),
   practiceId: zText(64).optional()
-    .describe('The practiceId of an earlier result, to ask this as a follow-up in that practice conversation: Chickpea quotes its earlier questions and answers to the Agent. A conversation takes 10 questions, each within an hour of its latest answer. Leave it out to start a new one.'),
+    .describe('The practiceId of an earlier result, to ask this as a follow-up in that practice conversation: Chickpea quotes its earlier questions and answers to the Agent. A conversation takes 10 questions, each within an hour of its latest answer. Leave it out to start a new one. A preview\'s practiceId takes a press only.'),
+  press: z.strictObject({
+    card: z.string().min(1).max(150).optional().describe('The card, by its exact title or its number from 1, with button.'),
+    button: z.string().min(1).max(30).optional().describe('The card\'s button, by its label.'),
+    option: z.string().min(1).max(75).optional().describe('A question\'s option, by its label.'),
+    nextStep: z.string().min(1).max(30).optional().describe('A next step, by its label.'),
+    form: z.record(z.string().min(1).max(32), z.string().max(3_000)).optional().describe('A form\'s values by field key.'),
+  }).optional()
+    .describe('With practiceId, in place of question: press a button on a component of that conversation\'s latest answer, as the person would in Slack. The host writes what the press tells the Agent, settles the component in components, and runs the Agent\'s reaction as the next turn. One press per call.'),
   idempotencyKey: zIdempotencyKey.optional(),
 });
 

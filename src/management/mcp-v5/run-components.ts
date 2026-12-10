@@ -67,19 +67,14 @@ export async function runComponents(surfaces: readonly RunSurface[], reader: Com
  * table is not a surface in a real run, so it appears only here.
  */
 export async function capturedComponents(input: {
-  display: readonly UiSurfaceSpec[];
-  interactive?: UiSurfaceSpec | undefined;
+  /** The conversation's surfaces as they stand, with any press or outcome on them. */
+  surfaces: readonly RunSurface[];
   table?: SlackTablePresentation | undefined;
   now: number;
 }): Promise<RunComponent[]> {
-  const surface = (spec: UiSurfaceSpec, index: number): RunSurface => ({
-    id: `captured:${index}`, namespace: 'ui', spec, status: 'open', createdAt: index, expiresAt: Number.POSITIVE_INFINITY, turnJobId: '',
-  });
-  const reader: ComponentReader = { now: input.now, who: async () => ({}), runId: async () => undefined };
-  const components = await runComponents([
-    ...input.display.map(surface),
-    ...(input.interactive ? [surface(input.interactive, input.display.length)] : []),
-  ], reader);
+  // The one person who can press in a practice run is its caller.
+  const reader: ComponentReader = { now: input.now, who: async () => ({ you: true }), runId: async () => undefined };
+  const components = await runComponents(input.surfaces, reader);
   const table: RunComponent[] = input.table
     ? [{ kind: 'table', shows: 'post', ...(input.table.caption ? { title: quote(input.table.caption, CUT.title) } : {}) }]
     : [];

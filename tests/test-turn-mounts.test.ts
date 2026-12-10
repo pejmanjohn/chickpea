@@ -33,6 +33,7 @@ import {
 import { compileTestRunPlan } from '../src/agents/test-run-plan.ts';
 import {
   ChickpeaTestTurn,
+  PRESSED_CARD_FRAMING,
   TEST_TURN_OMITTED_PARTS,
   testTurnFraming,
   testTurnSystemBase,
@@ -720,5 +721,30 @@ test('a test run\'s present_cards and ask_user are captured for the caller: each
     assert.match(lastToolResult(seen[1]!), /Cards recorded under your answer as cards [a-f0-9]{8}/);
     assert.match(lastToolResult(seen[2]!), /Question recorded\. The person sees it as the buttons Slack would post under your answer; nobody can press them in this practice run/);
     assert.doesNotMatch(lastToolResult(seen[2]!), /submit_routine_result/, 'a practice run has no result tool to call');
+  });
+});
+
+test('a turn given the conversation\'s cards mounts update_card over them, and an outcome lands on the card; a turn without cards mounts none', async () => {
+  await withTestRunLane(async (lane) => {
+    const plan = await testPlan(lane);
+    const captured = [{
+      id: 'b'.repeat(32), namespace: 'ui', workspaceId: plan.conversation.workspaceId, channelId: plan.conversation.channelId, threadTs: '',
+      conversationThreadTs: '', conversationKind: 'im', agentId: plan.agentId, turnJobId: 'practice:earlier', requesterUserId: SLACK_USER,
+      spec: { kind: 'cards', cards: { cards: [{ title: 'Spring sale', actions: [{ label: 'Approve' }, { label: 'Dismiss' }] }] } },
+      cardSettlements: { 0: { pick: { slot: 1, byUserId: SLACK_USER, at: Date.now() } } },
+      status: 'resolved', createdAt: Date.now(), updatedAt: Date.now(), expiresAt: Date.now() + 60_000,
+    }];
+    const seen = await run(ChickpeaTestTurn, ChickpeaTestTurn.agentName!, {
+      message: 'Pressed "Approve" on the card "Spring sale" (cards bbbbbbbb, card 1).',
+      initialData: { runtimePlan: plan, requester: REQUESTER, slack: SLACK, captured },
+    }, [
+      () => fauxAssistantMessage([fauxToolCall('update_card', { cards: 'cards bbbbbbbb', card: 'Spring sale', tone: 'done', text: 'Would raise to $48/day' })], { stopReason: 'toolUse' }),
+      () => fauxAssistantMessage('I would raise it.'),
+    ]);
+    assert.ok(namesOf(seen[0]!).includes('update_card'));
+    assert.match(lastToolResult(seen[1]!), /Outcome shown on card 1, .{1,8}Spring sale.{1,8}\. Its request buttons are gone\./);
+    assert.ok(systemOf(seen[0]!).includes(PRESSED_CARD_FRAMING), 'the turn is told what a press is here');
+    const [plain] = await runTestTurn(plan, ASK);
+    assert.ok(!namesOf(plain!).includes('update_card'));
   });
 });

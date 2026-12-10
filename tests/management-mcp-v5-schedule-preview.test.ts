@@ -319,8 +319,9 @@ test('a Channel schedule\'s preview returns the post its run would make, and pos
   h.settles({ outcome: 'succeeded', message: ` ${POST} `, changeKey: 'spend-200' });
   const preview = await h.preview(routine.id, 'key_post');
 
-  assert.deepEqual({ ...preview, ran: { ...preview.ran, agentVersion: undefined } }, {
-    status: 'done', scheduleId: routine.id, idempotencyKey: 'key_post', runToken: preview.runToken,
+  assert.match(String(preview.practiceId), /^pv_/, 'a preview names its conversation, which takes a press');
+  assert.deepEqual({ ...preview, ran: { ...preview.ran, agentVersion: undefined }, practiceId: undefined }, {
+    status: 'done', scheduleId: routine.id, idempotencyKey: 'key_post', runToken: preview.runToken, practiceId: undefined,
     reportDate: '2027-01-15', verdict: 'would_post', post: { text: POST }, changeKey: 'spend-200',
     toolsUsed: [
       { step: 1, tool: 'metrics_report', service: 'Metrics', outcome: 'ok' },
@@ -587,7 +588,7 @@ test('a deleted schedule is not_found; an off or paused one previews, with a gap
 });
 
 // Defect caught: a preview's practice conversation offered a follow-up, which quotes a preview with no answer.
-test('a preview\'s practice conversation ends at its one turn', async (t) => {
+test('a preview\'s practice conversation takes no follow-up question: its practiceId is for a press alone', async (t) => {
   const h = await harness(t, 'preview-one-turn');
   const routine = await h.schedule();
   h.settles({ outcome: 'succeeded', message: POST });
@@ -597,11 +598,11 @@ test('a preview\'s practice conversation ends at its one turn', async (t) => {
   const run = await h.owner('get_practice_run', { runToken: preview.runToken });
   assert.notEqual(run.isError, true, JSON.stringify(run));
   const answer = run.structuredContent!;
-  assert.deepEqual([answer.status, answer.practiceId, answer.turn], ['answered', undefined, undefined]);
-  assert.doesNotMatch(answer.nextStep, /practiceId|follow-up in this conversation/);
-  assert.match(answer.nextStep, /a schedule's preview, so it takes no follow-up/);
+  assert.deepEqual([answer.status, answer.practiceId, answer.turn], ['answered', preview.practiceId, undefined]);
+  assert.doesNotMatch(answer.nextStep, /follow-up in this conversation/);
+  assert.match(answer.nextStep, /a schedule's preview, so it takes no follow-up question/);
   const step = (await h.owner('get_practice_run', { runToken: preview.runToken, step: 1 })).structuredContent!;
-  assert.deepEqual([step.stepResult?.step, step.practiceId, step.turn], [1, undefined, undefined]);
+  assert.deepEqual([step.stepResult?.step, step.practiceId, step.turn], [1, preview.practiceId, undefined]);
   assert.deepEqual((await h.owner('list_practice_runs', { agentId: AGENT })).structuredContent?.runs, [], 'not listed as a conversation');
 
   // Its conversation, by the id the store keeps, takes no follow-up.
@@ -615,8 +616,8 @@ test('a preview\'s practice conversation ends at its one turn', async (t) => {
   assert.ok(kept?.practiceId);
   const followUp = errorOf(await h.owner('practice_agent', { agentId: AGENT, question: 'Anything else?', practiceId: kept.practiceId }), 'not_found');
   assert.deepEqual([followUp.message, followUp.nextStep], [
-    'That practiceId is a schedule\'s preview, which takes no follow-up.',
-    'To preview the schedule again, call preview_schedule with its scheduleId. To ask the Agent something, leave out practiceId.',
+    'That practiceId is a schedule\'s preview, which takes no follow-up question, only a press.',
+    'To preview the schedule again, call preview_schedule with its scheduleId. To ask the Agent something, leave out practiceId. To press a button on its post, send press.',
   ]);
   assert.equal(h.instances.dispatched.length, 1, 'only the preview ran');
 });

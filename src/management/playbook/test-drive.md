@@ -7,19 +7,19 @@ Practice the Agent on the person's test questions, judge each answer, and fix on
 ## 1. Get ready
 
 1. **Find the Agent.** Call `list_agents` and match the Agent the person means. Only people who can change an Agent can practice with it: if its `canEdit` there is false, say who can change it and stop. Call `get_agent` and keep its `version`.
-2. **Get the test questions.** Use the person's, from this conversation or the file they keep them in. A test question is what a person would type to the Agent in Slack, such as "Can I get this morning's update?", with what a good answer does. Without that, you can't judge it. One is enough to start. If the person gave none, propose one or two, and use them once the person agrees. If the Agent's job is unclear, scope it first (`get_guide` topic `scope`).
-3. **Ask once before you start.** Show each test question as you'll ask it, and its expectation. Say that each practice run uses the workspace's usage the way a Slack message does, and that you'll change the Agent as you go, one small change between rounds. Start after the person says yes: their yes covers those changes.
-4. **Check the Agent.** Call `check_agent` with the `agentId`. Fix what fails first: a broken connection fails every test that needs it. Say each problem and its fix in a line. For a sign-in, call `reconnect_service` with the fix's arguments: the person signs in from its card or link. Ask before any other fix, and give the person any link a fix names. When nothing fails, go on.
+2. **Get the test questions.** Use the person's, from this conversation or the file they keep them in. A test question is what a person would type to the Agent in Slack, such as "Can I get this morning's update?", with what a good answer does. Without that, you can't judge it. One is enough. If the person gave none, propose one or two, and use them once they agree. If the Agent's job is unclear, scope it (`get_guide` topic `scope`).
+3. **Ask once before you start.** Show each test question as you'll ask it, and its expectation. Say that each practice run uses the workspace's usage as a Slack message does, and that you'll change the Agent as you go, one small change between rounds. Start after the person says yes: their yes covers those changes.
+4. **Check the Agent.** Call `check_agent` with the `agentId`. Fix what fails first: a broken connection fails every test needing it. Say each problem and its fix in a line. For a sign-in, call `reconnect_service` with the fix's arguments: the person signs in from its card or link. Ask before any other fix, and give the person any link a fix names. When nothing fails, go on.
 
 ## 2. Practice a test question
 
-Practice one question at a time, in the person's words, the same every round. Add no facts, layout rules, or words saying it's a test, a preview or a replay: the answer would show your question, not the Agent. A run that hands the Agent its facts, or only fetches data, is no test: give it no verdict and change nothing for it.
+Practice one question at a time, in the person's words, the same each round. Add no facts, layout rules, or words saying it's a test or a preview: the answer would show your question, not the Agent. A run that hands the Agent its facts, or only fetches data, is no test: give it no verdict and change nothing for it.
 
 **A schedule's post.** To check a saved schedule's post, call `preview_schedule` with its `scheduleId` in place of `practice_agent`, and judge its `post` and `components`, with `gaps` in place of `off` and `toolsUsed` in place of `steps`. It runs the task as the schedule does and posts nothing. Only the person it runs as can preview it: anyone else practices a question a person would ask. Never send a saved schedule's task as a test question, or run a schedule for real to check it.
 
 1. Call `practice_agent` with `agentId` and the test `question`, word for word.
 2. Call `get_practice_run` with that `runToken` until it is `answered` or `failed`. If it is still `running` after ten calls, stop and tell the person.
-3. If Chickpea refuses the run because the Agent is turned off, offer to turn it back on, and do it only after the person says yes. If Chickpea refuses the run for another reason, or it ends `failed`, follow its `nextStep`. If the same question fails twice, stop that test and pass on what Chickpea said.
+3. If Chickpea refuses the run because the Agent is turned off, offer to turn it back on, and do it only after the person says yes. If Chickpea refuses the run for another reason, or it ends `failed`, follow its `nextStep`. If it fails twice, stop that test and pass on what Chickpea said.
 
 ## 3. Judge the answer
 
@@ -34,7 +34,7 @@ Read the whole result before you decide.
 
 To ask the Agent why it did something, call `practice_agent` with the last result's `practiceId` and the question. If Chickpea refuses it, skip it. The explanation is a clue, not proof: the Agent sees a one-line note of what it read in earlier turns, and none of the `droppedTurns`. Check it against `steps`.
 
-Tell the person one line of progress per round, not each answer: the report shows them.
+Tell the person one line of progress per round: the report shows the answers. To try a card's button: `practice_agent` with `practiceId` and `press`.
 
 ## 4. Change one thing
 

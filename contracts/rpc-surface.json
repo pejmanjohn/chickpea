@@ -15075,6 +15075,19 @@
         "service": "string"
       }
     },
+    "PracticePress": {
+      "object": {
+        "button?": "string",
+        "byUserId": "string",
+        "card?": "string",
+        "form?": {
+          "object": {},
+          "index": "string"
+        },
+        "nextStep?": "string",
+        "option?": "string"
+      }
+    },
     "PracticeRan": {
       "object": {
         "agentVersion": "string",
@@ -23584,6 +23597,9 @@
             }
           }
         },
+        "captured?": {
+          "array": "#UiSurfaceRecord"
+        },
         "components?": {
           "array": {
             "object": {
@@ -23830,6 +23846,16 @@
                 "string"
               ]
             },
+            "press?": "#PracticePress",
+            "pressed?": {
+              "object": {
+                "captured": {
+                  "array": "#UiSurfaceRecord"
+                },
+                "question": "string",
+                "turn": "number"
+              }
+            },
             "question": "string",
             "questionDigest": "string",
             "runToken": "string",
@@ -23850,6 +23876,12 @@
           "object": {
             "kind": "\"in_progress\"",
             "runToken?": "string"
+          }
+        },
+        {
+          "object": {
+            "kind": "\"press_refused\"",
+            "reason": "string"
           }
         },
         {
