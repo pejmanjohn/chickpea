@@ -162,15 +162,10 @@ export function writeEnvironmentBaseline(evidenceRoot, input, options = {}) {
   return baseline;
 }
 
-/**
- * Bring a lane's evidence root in line with its shared record: the baseline,
- * and the deploy receipt the lane's live Worker was checked against. Both are
- * validated as a locally written one would be. Returns what changed.
- */
 export function writeSharedEnvironmentEvidence(evidenceRoot, { baseline, receipt }) {
   const write = (filePath, value, read) => {
     let current;
-    try { current = read(); } catch { /* missing or unreadable: replaced */ }
+    try { current = read(); } catch {}
     if (current !== undefined && stableEnvironmentJson(current) === stableEnvironmentJson(value)) return false;
     atomicOwnerOnlyJson(filePath, value);
     return true;
@@ -187,7 +182,6 @@ export function validateEnvironmentDeployReceipt(input) {
   return validateDeployReceipt(input);
 }
 
-/** A deploy receipt built from the live Worker's stamp, signed as a recorded one is. */
 export function signEnvironmentDeployReceipt(unsigned) {
   return validateDeployReceipt(Object.freeze({ ...unsigned, receiptDigest: digest(unsigned) }));
 }
@@ -1100,8 +1094,6 @@ export async function completeEnvironmentDeployment(preflight, options = {}) {
     issuedAt,
   };
   const receipt = Object.freeze({ ...unsigned, receiptDigest: digest(unsigned) });
-  // The shared lease row learns the receipt first. A machine that takes the
-  // lane after a crash here finds it there and checks it against the Worker.
   if (options.commitSharedReceipt) options.commitSharedReceipt(receipt);
   const receiptPath = environmentDeployReceiptPath(preflight.registration.evidenceRoot);
   const pendingReceiptPath = join(preflight.registration.evidenceRoot, DEPLOY_RECEIPT_PENDING_FILE);
@@ -1677,12 +1669,6 @@ function recoverSafeStaleTargetLock(evidenceRoot, options = {}) {
   return true;
 }
 
-/**
- * What the lane's Worker serves, read from Cloudflare alone: the active
- * version, its binding identities, the stamp a guarded deploy left, and the
- * D1 and Durable Object generations. It reads no local registry, so a
- * machine that is taking a lane over can ask before it has a record of it.
- */
 export async function observeEnvironmentWorker(context, options = {}) {
   if (!isRecord(context) || !activeEnvironmentTargets.includes(context.target)
     || !isRecord(context.registration) || !bounded(context.registration.workerName)) {

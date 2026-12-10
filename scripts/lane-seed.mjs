@@ -171,7 +171,6 @@ async function main() {
     }
     return;
   }
-  // Seeding writes to the lane, so it renews the lease and stops when the lease is gone.
   const { describeLeaseFailure, renewLaneLease } = await import('./lib/lane-renewal.mjs');
   try { await renewLaneLease({ lane: options.lane }); } catch (error) { throw new Error(describeLeaseFailure(error)); }
   const seedToken = readLaneSeedToken(options.lane);

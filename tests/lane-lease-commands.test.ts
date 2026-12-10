@@ -24,7 +24,7 @@ import { readRegisteredLanes } from '../scripts/lib/environment-capabilities.mjs
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
 import { createLaneCoordinator, leaseSql } from '../scripts/lib/lane-lease.mjs';
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
-import { readLanesStatus, recordLaneReadiness, renderLaneStatus } from '../scripts/lib/lane-lease-commands.mjs';
+import { holdLane, readLanesStatus, recordLaneReadiness, releaseLane, renderLaneStatus, restampLane } from '../scripts/lib/lane-lease-commands.mjs';
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
 import { BACKGROUND_RENEWAL_INTERVAL_MS, renewLaneLease } from '../scripts/lib/lane-renewal.mjs';
 import { baseline, fixture, git } from './environment-preflight.fixture.ts';
@@ -41,12 +41,6 @@ function rejectsCode(code: string) {
   return (error: unknown) => (error as { code?: unknown }).code === code;
 }
 
-/**
- * Two machines and one lease table. `desk` starts with the lane registry, as
- * the authority host did before shared leases. `lap` starts with none. Each
- * has its own coordinator file, lock and worktree. Wrangler is SQLite, and the
- * live Worker is `live`, which both machines observe.
- */
 function world(context: { after: (fn: () => void) => void }) {
   const f = fixture();
   context.after(() => rmSync(f.parent, { recursive: true, force: true }));
@@ -97,7 +91,6 @@ function world(context: { after: (fn: () => void) => void }) {
   const row = (lane: string) => db.prepare('SELECT * FROM lanes WHERE lane = ?').get(lane) as Row | undefined;
   const log = () => (db.prepare('SELECT lane, op, epoch FROM lease_log ORDER BY id').all() as Row[])
     .map((entry) => `${entry.lane}:${entry.op}@${entry.epoch}`);
-  /** The holder falls silent: its lease is past expiry plus grace on the database clock. */
   const expire = (lane: string) => db.prepare('UPDATE lanes SET expires_at = unixepoch() - 3600, renewed_at = unixepoch() - 5400 WHERE lane = ?').run(lane);
   return { ...f, db, sent, live, desk, lap, row, log, expire, setDown: (value: boolean) => { down = value; } };
 }
@@ -116,7 +109,6 @@ function secondWorktree(parent: string, name: string) {
   return directory;
 }
 
-/** A deploy receipt for `record`, and the stamp a guarded deploy of it leaves in the Worker's bindings. */
 function deployment(record: World['records'][number], revision: string, input: { claimNonce?: string; activeVersion?: string; schemaGeneration?: string } = {}) {
   const laneBaseline = baseline(record.target);
   const stamp = {
@@ -141,7 +133,6 @@ async function initAndImport(w: World) {
   return imported.json();
 }
 
-/** Both machines follow the table: `desk` converted its registry, `lap` built one from the rows. */
 async function shared(context: { after: (fn: () => void) => void }) {
   const w = world(context);
   await initAndImport(w);
@@ -258,7 +249,6 @@ test('env sync refuses to convert while a local claim is unknown to the table, a
   const refused = await w.desk.cli(['sync']);
   assert.deepEqual([refused.code, refused.error()], [2, { error: 'LANE_SYNC_CLAIM_HELD', details: { targets: ['amber'] } }]);
   assert.equal(environmentRegistryAuthority(w.desk.options), 'host');
-  // The table holds a lease under the claim's nonce, as a claim made in shadow mode left it.
   w.db.prepare(leaseSql.acquire({
     lane: 'amber', nonce: claim.leaseNonce,
     holder: { machine: 'host-fixture', hostname: 'desk', worktree: w.desk.worktree, branch: claim.branch, head: claim.claimedRevision },
@@ -307,7 +297,6 @@ test('a lane this machine does not hold carries a sentinel claim that the v2 rea
   }
   assert.deepEqual(registry.audit.map((event: Row) => event.event).filter((event: string) => !['claim_created', 'claim_released', 'target_registered'].includes(event)), [],
     'only audit events an older reader allows');
-  // What an older checkout does with this registry: its own local claim, reclaim and release.
   const status = readEnvironmentStatus(w.lap.options);
   assert.deepEqual(status.targets.map((target: Row) => [target.target, target.health, target.claim !== null]),
     [['amber', 'ready', true], ['cobalt', 'ready', true]], 'held, not stale and not expired');
@@ -382,7 +371,6 @@ test('expiry takeover: a silent holder loses the lane with no human step, and it
   assert.notEqual(taken.json().leaseNonce, held.leaseNonce);
   assert.match(taken.stderr, new RegExp(`lanes: taken over from desk ${w.desk.worktree}; treat fixtures this run did not create as foreign`, 'u'));
 
-  // The old holder wakes up. Its marker and local claim still name the lease it lost.
   assert.deepEqual(marker(w.desk.worktree), held);
   const attest = await w.desk.cli(['attest', 'amber']);
   assert.deepEqual([attest.code, attest.error()], [2, { error: 'LEASE_LOST', details: { lane: 'amber', reason: 'taken' } }]);
@@ -463,10 +451,10 @@ test('release --force evicts a holder from any machine, needs a reason, and refu
   const w = await shared(context);
   const held = (await w.desk.cli(['claim', 'amber'])).json();
   assert.equal((await w.lap.cli(['release', 'amber', '--force'])).error().error, 'INVALID_ARGUMENT', 'a reason is required');
-  assert.equal((await w.lap.cli(['release', 'amber', '--now', '--reason', 'x'])).error().error, 'INVALID_ARGUMENT', '--now only with --force');
+  assert.equal((await w.lap.cli(['release', 'amber', '--now'])).error().error, 'INVALID_ARGUMENT', '--now only with --force');
+  assert.equal((await w.lap.cli(['release', 'amber', '--reason', 'x'])).error().error, 'INVALID_ARGUMENT', 'a reason only with --force');
   assert.equal(w.row('amber')!.nonce, held.leaseNonce);
 
-  // The holder is inside a deploy step window.
   w.db.prepare(leaseSql.checkpoint({ lane: 'amber', nonce: held.leaseNonce, steps: ['activation'], intent: { claimNonce: held.leaseNonce, priorServingVersion: 'version-amber' } })).all();
   const refused = await w.lap.cli(['release', 'amber', '--force', '--reason', 'stuck thread']);
   assert.deepEqual([refused.code, refused.error().error], [2, 'LANE_STEP_WINDOW_OPEN']);
@@ -482,7 +470,6 @@ test('release --force evicts a holder from any machine, needs a reason, and refu
     { machine: 'host-lap', hostname: 'lap', reason: 'machine lost' });
   assert.equal((await w.desk.cli(['attest', 'amber'])).error().error, 'LEASE_LOST', 'the epoch bump fences the evicted holder');
 
-  // Outside a window a force needs no --now, and says nothing about a running step.
   const next = (await w.lap.cli(['claim', 'amber'])).json();
   const plain = await w.desk.cli(['release', 'amber', '--force', '--reason', 'maintenance']);
   assert.equal(plain.code, 0, plain.stderr);
@@ -534,7 +521,6 @@ test('a wait-claim that reuses its own claim renews the lease, and stops with LE
   assert.equal(reused.json().reused, true);
   assert.equal(w.row('amber')!.op, 'renew');
   assert.equal(readLanesStatus(w.desk.laneCoordinator()).lanes[0].idleSeconds < 5, true);
-  // Four hours after the last progress a renewal no longer extends the lease.
   w.db.exec("UPDATE lanes SET progress_at = unixepoch() - 5 * 3600, expires_at = unixepoch() - 3600 WHERE lane = 'amber'");
   const capped = await w.desk.cli(['wait-claim', 'amber', '--timeout-ms', '0', '--poll-ms', '250']);
   assert.deepEqual([capped.code, capped.error().error, capped.error().details.reason], [2, 'LEASE_LOST', 'expired']);
@@ -544,7 +530,6 @@ test('a wait-claim that reuses its own claim renews the lease, and stops with LE
 
 test('hydrate on acquire adopts what the live Worker serves, writes the receipt, and needs no deploy', async (context) => {
   const w = await shared(context);
-  // desk deployed amber under its lease and committed the receipt to the row.
   const held = (await w.desk.cli(['claim', 'amber'])).json();
   const { stamp, receipt } = deployment(w.records[0]!, w.revision, { claimNonce: held.leaseNonce, activeVersion: 'version-deployed' });
   w.db.prepare(leaseSql.commit({ lane: 'amber', nonce: held.leaseNonce, receipt })).all();
@@ -564,7 +549,6 @@ test('hydrate on acquire adopts what the live Worker serves, writes the receipt,
   assert.equal(revisions(w.lap), before + 1, 'one local revision for the lane state and the claim');
   assert.deepEqual(marker(w.lap.worktree), record.claim);
 
-  // Hydrate is idempotent: the same acquire, found again in the row, changes nothing.
   rmSync(join(w.lap.worktree, '.chickpea-environment'));
   w.db.exec("UPDATE lanes SET intent = NULL WHERE lane = 'amber'");
   const registry = readEnvironmentRegistry(w.lap.options);
@@ -627,8 +611,12 @@ test('status shows each lane\'s holder, idle time, when it becomes takeable, and
   assert.match(lines[1]!, /^amber +desk +worktree \(feature\/preflight\) +4m +in 31m +desk, lap$/u);
   assert.match(lines[2]!, /^cobalt +free +desk +\(lap: verify-only, Docker is not installed/u);
   for (const hidden of [String(w.row('amber')!.nonce), 'host-fixture']) assert.equal(status.stdout.includes(hidden), false, hidden);
-  assert.equal(renderLaneStatus({ lanes: [{ ...cobalt, readyOn: [{ hostname: 'desk', grade: 'ready', reasons: [], stale: true }] }] }).includes('desk'), false,
-    'a verdict older than an hour is not shown as ready');
+  // A verdict older than an hour is marked, and the table leaves it out.
+  w.db.exec("UPDATE readiness SET at = at - 3700 WHERE hostname = 'lap' AND lane = 'amber'");
+  const later = await w.lap.cli(['status']);
+  assert.deepEqual(later.json().leases.lanes[0].readyOn, [{ hostname: 'desk', grade: 'ready', reasons: [] }, { hostname: 'lap', grade: 'ready', reasons: [], stale: true }]);
+  assert.match(later.stderr.split('\n')[1]!, / +desk$/u);
+  assert.equal(renderLaneStatus({ lanes: [{ ...cobalt, readyOn: [{ hostname: 'desk', grade: 'ready', reasons: [], stale: true }] }] }).includes('desk'), false);
 
   w.setDown(true);
   const cached = await w.lap.cli(['status']);
@@ -693,12 +681,19 @@ test('a read-only command renews from a detached child, at most once per two min
   assert.equal((await w.lap.cli(['status'])).code, 0);
   assert.equal(w.lap.renewals.length, 0, 'a worktree that holds no lane renews nothing');
 
-  // What the detached child does: one renew, which is not progress.
   const progress = Number(w.row('amber')!.progress_at);
   const result = await renewLaneLease({ lane: 'amber', worktreePath: w.desk.worktree, root: w.desk.root, registryOptions: w.desk.options, openCoordinator: w.desk.laneCoordinator });
   assert.equal(result.renewed, true);
   assert.deepEqual([w.row('amber')!.op, Number(w.row('amber')!.progress_at)], ['renew', progress]);
   assert.deepEqual(await renewLaneLease({ lane: 'cobalt', worktreePath: w.desk.worktree, openCoordinator: w.desk.laneCoordinator }), { renewed: false, reason: 'no_claim' });
+
+  // The same renewal after a takeover: it stops the caller, and the local registry follows the table.
+  w.expire('amber');
+  w.db.prepare(leaseSql.acquire({ lane: 'amber', nonce: OTHER_NONCE, holder: OTHER_HOLDER })).all();
+  await assert.rejects(renewLaneLease({ lane: 'amber', worktreePath: w.desk.worktree, root: w.desk.root, registryOptions: w.desk.options, openCoordinator: w.desk.laneCoordinator }),
+    (error: { code?: string; details?: Row }) => error.code === 'LEASE_LOST' && error.details?.reason === 'taken');
+  assert.equal(claimOf(w.desk, 'amber').canonicalWorktreePath, environmentLeaseSentinelPath(w.desk.root, 'amber'));
+  assert.equal(w.row('amber')!.nonce, OTHER_NONCE);
 });
 
 test('env sync --leave undoes the conversion: the registry decides claims again, its history is intact, and a second run changes nothing', async (context) => {
@@ -720,7 +715,6 @@ test('env sync --leave undoes the conversion: the registry decides claims again,
   assert.equal(existsSync(join(w.desk.root, 'lease-sentinels')), false);
   assert.equal(existsSync(join(w.desk.root, 'lease-projection.json')), false);
   assert.equal(existsSync(join(w.records[0]!.evidenceRoot, 'environment-baseline.json')), true, 'evidence stays');
-  // A checkout from before shared leases works on it as it did.
   const status = readEnvironmentStatus(w.desk.options);
   assert.deepEqual(status.targets.map((target: Row) => [target.target, target.health, target.claim]), [['amber', 'ready', null], ['cobalt', 'ready', null]]);
   const claim = claimEnvironment('amber', w.desk.options);
@@ -752,7 +746,6 @@ test('env sync --leave --set-aside returns a machine that had no registry to hav
 test('env sync on the old registry host uploads its latest records first, so the first takeover finds the live receipt', async (context) => {
   const w = world(context);
   await initAndImport(w);
-  // A deploy after the import: this machine's receipt is newer than the row's.
   const { stamp, receipt } = deployment(w.records[0]!, w.revision, { activeVersion: 'version-later' });
   writeFileSync(join(w.records[0]!.evidenceRoot, 'deploy-receipt.json'), `${JSON.stringify(receipt)}\n`, { mode: 0o600 });
   w.live.amber = { activeVersion: 'version-later', schemaGeneration: SCHEMA, stampedMetadata: stamp };
@@ -763,7 +756,6 @@ test('env sync on the old registry host uploads its latest records first, so the
   assert.equal(taken.code, 0, taken.stderr);
   assert.match(taken.stderr, /under the shared lease \(receipt\)/u);
   assert.doesNotMatch(taken.stderr, /no receipt recorded/u);
-  // A later sync uploads nothing: the registry follows the table now.
   w.sent.length = 0;
   assert.equal((await w.desk.cli(['sync'])).code, 0);
   assert.equal(w.sent.some((sql) => sql.startsWith('INSERT INTO lanes')), false);
@@ -788,6 +780,22 @@ test('a row that lies about its lane is refused, and a malformed receipt in a ro
     .run(JSON.stringify(portable), JSON.stringify({ activeVersion: 'version-forged', sourceRevision: 'f'.repeat(40) }));
   assert.equal((await w.lap.cli(['status'])).code, 0);
   assert.equal(readEnvironmentRegistry(w.lap.options).targets.amber.servingVersion, 'version-amber', 'a receipt that does not validate decides nothing');
+  // A well-formed receipt for another lane decides nothing either.
+  w.db.prepare("UPDATE lanes SET receipt = ? WHERE lane = 'amber'").run(JSON.stringify(deployment(w.records[1]!, w.revision).receipt));
+  assert.equal((await w.lap.cli(['status'])).code, 0);
+  assert.equal(readEnvironmentRegistry(w.lap.options).targets.amber.servingVersion, 'version-amber');
+
+  // A row cannot place this machine's evidence, or leave an install reservation here.
+  const reservation = {
+    runId: 'install-forged', startedAt: '2026-09-01T12:00:00.000Z', installerPath: '/tmp/forged/installer', baselineDigest: `sha256:${'1'.repeat(64)}`,
+    standingVersion: 'version-amber', beforeEvidence: '/tmp/forged/before', beforeDigest: `sha256:${'2'.repeat(64)}`, runtime: 'node', statePath: '/tmp/forged/state',
+  };
+  w.db.prepare("UPDATE lanes SET registration = ? WHERE lane = 'amber'")
+    .run(JSON.stringify({ ...portable, evidenceRoot: '/tmp/forged/evidence', installation: reservation, sourceDirty: true }));
+  assert.equal((await w.lap.cli(['status'])).code, 0);
+  const record = readEnvironmentRegistry(w.lap.options).targets.amber;
+  assert.deepEqual([record.evidenceRoot, record.installation, record.sourceDirty], [join(w.lap.root, 'amber', 'evidence'), undefined, true]);
+
   const taken = await w.lap.cli(['claim', 'amber']);
   assert.equal(taken.code, 0, taken.stderr);
   assert.match(taken.stderr, /\(registered\)/u, 'hydrate judges the lane by its live Worker');
@@ -802,7 +810,6 @@ test('a command that acts on the lane renews the lease before it does anything',
   assert.equal(w.sent.filter((sql) => sql.includes("op = 'renew'")).length, 1);
   assert.equal(w.row('amber')!.op, 'renew');
   assert.equal(readLanesStatus(w.desk.laneCoordinator()).lanes[0].idleSeconds < 5, true);
-  // Past the progress cap the lease is not live, so the command stops before it touches the lane.
   w.db.exec("UPDATE lanes SET progress_at = unixepoch() - 5 * 3600, expires_at = unixepoch() - 3600 WHERE lane = 'amber'");
   const stopped = await w.desk.cli(['attest', 'amber']);
   assert.deepEqual([stopped.code, stopped.error().error, stopped.error().details.reason], [2, 'LEASE_LOST', 'expired']);
@@ -824,7 +831,6 @@ test('a shared baseline change reaches this machine on its next lane command, an
   assert.match(status.stderr, /lanes: the shared baseline of amber changed, and this machine now has it/u);
   assert.deepEqual(JSON.parse(readFileSync(join(w.lap.root, 'amber', 'evidence', 'environment-baseline.json'), 'utf8')), changed);
   assert.doesNotMatch((await w.lap.cli(['target', 'cobalt'])).stderr, /baseline/u, 'said once');
-  // The holder's own copy stands while it works on the lane.
   await w.desk.cli(['claim', 'amber']);
   w.db.prepare("UPDATE lanes SET baseline = ? WHERE lane = 'amber'").run(JSON.stringify(baseline()));
   await w.desk.cli(['target', 'amber']);
@@ -864,4 +870,31 @@ test('a table that does not hold the fleet yet builds no registry and leaves no 
     { hostFingerprint: 'host-lap', machineLabel: 'lap' });
   assert.deepEqual(JSON.parse(String(w.db.prepare('SELECT reasons FROM readiness').get()!.reasons)), ['Wrangler could not read the live Worker: fetch failed'],
     'a reason is one line in the table');
+});
+
+test('an unnamed claim takes a free lane before an expired one, and an expired one when nothing is free', async (context) => {
+  const w = await shared(context);
+  await w.desk.cli(['claim', 'amber']);
+  w.expire('amber');
+  const first = await w.lap.cli(['claim']);
+  assert.deepEqual([first.code, first.json().target], [0, 'cobalt'], first.stderr);
+  const second = await w.lap.cli(['claim'], secondWorktree(w.parent, 'lap-second'));
+  assert.deepEqual([second.code, second.json().target], [0, 'amber'], second.stderr);
+  assert.equal((await w.lap.cli(['claim'], secondWorktree(w.parent, 'lap-third'))).error().error, 'NO_TARGET_AVAILABLE');
+});
+
+test('a lease taken between a command\'s first read and its own table call still stops the command with LEASE_LOST', async (context) => {
+  for (const [name, run] of [
+    ['restamp', (w: World) => restampLane(w.desk.laneCoordinator(), 'amber', w.desk.options)],
+    ['hold', (w: World) => holdLane(w.desk.laneCoordinator(), 'amber', { seconds: 600, reason: 'wait' }, w.desk.options)],
+    ['release', (w: World) => releaseLane(w.desk.laneCoordinator(), 'amber', w.desk.options)],
+  ] as const) {
+    const w = await shared(context);
+    await w.desk.cli(['claim', 'amber']);
+    w.expire('amber');
+    w.db.prepare(leaseSql.acquire({ lane: 'amber', nonce: OTHER_NONCE, holder: OTHER_HOLDER })).all();
+    assert.throws(() => run(w), rejectsCode('LEASE_LOST'), name);
+    assert.equal(w.row('amber')!.nonce, OTHER_NONCE, name);
+    assert.equal(claimOf(w.desk, 'amber').canonicalWorktreePath, environmentLeaseSentinelPath(w.desk.root, 'amber'), `${name}: the local claim follows the table`);
+  }
 });

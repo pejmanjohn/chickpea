@@ -1,16 +1,6 @@
 /**
  * The guarded deploy's window on the shared lease (docs/design/lane-leases.md,
  * "Fencing").
- *
- * A checkpoint asks the lease table for a window before the first mutation.
- * Nobody can take the lane before the window ends plus grace, on the server
- * clock. The deploy kills its children before the window ends, so a holder
- * that stalled cannot overlap the next one.
- *
- * One window covers the whole mutating phase for now: D1 migrations, the
- * egress upload and activation, as the sum of their `meta` windows. A later
- * change checkpoints each step; `openLaneDeployWindow` takes the steps a
- * window covers, so that change passes one step at a time.
  */
 import { spawn as spawnChild, spawnSync } from 'node:child_process';
 
@@ -26,16 +16,8 @@ import { heldLane } from './lane-renewal.mjs';
 
 export { describeLeaseFailure } from './lane-renewal.mjs';
 
-/** A client measures only durations, shortened by this margin (and by the request time). */
 export const WINDOW_MARGIN_MS = 15_000;
 
-/**
- * A window of `grantedMs`, counted from `sentAt`, the moment the checkpoint
- * request left. Elapsed time is the larger of the wall clock and the
- * monotonic clock, because the monotonic clock may stand still while a Mac
- * sleeps. When the window ends, every child it watches is killed and `onEnd`
- * runs once.
- */
 export function createStepWindow({
   grantedMs, sentAt, marginMs = WINDOW_MARGIN_MS, wallNow = Date.now, monotonicNow = () => performance.now(),
   tickMs = 1_000, onEnd = () => {},
@@ -65,14 +47,12 @@ export function createStepWindow({
   };
   return {
     remainingMs,
-    /** True once the window is over. It also ends the window the moment it is asked after the deadline. */
     ended() {
       check();
       return over;
     },
     living: () => living.size,
     watch,
-    /** Like `spawnSync`, but the event loop stays free to end the window. Resolves `{ status, signal, error? }`. */
     spawn(command, args, options) {
       check();
       if (over) return Promise.resolve({ status: null, signal: null, error: new Error('The deploy window has ended.') });
@@ -105,10 +85,6 @@ function leaseOf(target, worktreePath) {
   return { lane: target, nonce: held.nonce };
 }
 
-/**
- * Refuse a deploy that has no live shared lease. Returns false on a machine
- * without the coordinator file, where the local claim decides as before.
- */
 export function requireLaneLease({ target, worktreePath, openCoordinator }) {
   const coordinator = coordinatorFor(openCoordinator);
   if (!coordinator) return false;
@@ -117,7 +93,6 @@ export function requireLaneLease({ target, worktreePath, openCoordinator }) {
   return true;
 }
 
-/** What the row keeps of a deploy in flight, so the next holder can tell what became of it. */
 export function deployIntentSummary(preflight) {
   const { deploymentMetadata: metadata, registration, localContract, setupFlow } = preflight;
   return {
@@ -134,15 +109,9 @@ export function deployIntentSummary(preflight) {
   };
 }
 
-/**
- * Checkpoint once before the first mutation and return the window, or null
- * on a machine without the coordinator file. A lease that expired during a
- * long build and that nobody took is renewed first. A lease that is gone
- * throws `LEASE_LOST` before anything is mutated.
- */
 export function openLaneDeployWindow({
   target, worktreePath, intent, steps = LANE_STEPS, openCoordinator, onEnd,
-  wallNow = Date.now, monotonicNow = () => performance.now(), ...windowOptions
+  wallNow = Date.now, monotonicNow = () => performance.now(), tickMs,
 }) {
   const coordinator = coordinatorFor(openCoordinator);
   if (!coordinator) return null;
@@ -152,13 +121,12 @@ export function openLaneDeployWindow({
   const sentAt = { wall: wallNow(), monotonic: monotonicNow() };
   const [rows] = coordinator.execute([leaseSql.checkpoint({ ...lease, steps, intent })]);
   if (!parseLeaseRows(rows)) throw new EnvironmentRegistryError('LEASE_LOST', { lane: target });
-  const grantedSeconds = rows[0].window;
+  const grantedSeconds = rows[0].window_seconds;
   if (!Number.isFinite(grantedSeconds) || grantedSeconds <= 0) throw new EnvironmentRegistryError('INVALID_LANE_ROW');
-  const window = createStepWindow({ grantedMs: grantedSeconds * 1_000, sentAt, onEnd, wallNow, monotonicNow, ...windowOptions });
+  const window = createStepWindow({ grantedMs: grantedSeconds * 1_000, sentAt, onEnd, wallNow, monotonicNow, tickMs });
   let settled = false;
   return {
     ...window,
-    /** Store the receipt in the row and return the lane to idle. The row learns it before this machine does. */
     commit(receipt) {
       if (window.ended()) throw new EnvironmentRegistryError('LEASE_LOST', { lane: target, reason: 'the deploy window ended' });
       if (!leaseCall(coordinator.execute, 'commit', { ...lease, receipt }).ok) {
@@ -167,11 +135,6 @@ export function openLaneDeployWindow({
       settled = true;
       window.close();
     },
-    /**
-     * The deploy stopped without a commit and every step has exited, so the
-     * window closes and the lane is not blocked for its remainder. The intent
-     * stays in the row. While a step may still run, the window stays open.
-     */
     abort() {
       if (settled || window.ended() || window.living() > 0) return false;
       settled = true;
@@ -181,18 +144,10 @@ export function openLaneDeployWindow({
   };
 }
 
-/**
- * Run an older checkout's own deploy wrapper inside this runner's lease and
- * window. That wrapper knows nothing of shared leases, so the runner opens
- * one window around it, gives the local claim the window's end as its expiry,
- * kills the wrapper when the window ends, and commits the receipt it wrote.
- * Returns the exit status, or undefined on a machine without the coordinator
- * file.
- */
 export async function runPinnedDeployInWindow({
   target, worktreePath, command, args, env = process.env, openCoordinator, registry = {}, ...windowOptions
 }) {
-  if (!coordinatorFor(openCoordinator)) return undefined;
+  if (!coordinatorFor(openCoordinator)) return null;
   const registryOptions = { ...registry, worktreePath };
   const lease = leaseOf(target, worktreePath);
   const record = readEnvironmentRegistry(registryOptions).targets[target];
@@ -205,7 +160,6 @@ export async function runPinnedDeployInWindow({
       schemaGeneration: record.schemaGeneration,
       priorServingVersion: record.servingVersion,
       priorSchemaGeneration: record.schemaGeneration,
-      // The older wrapper does not say whether its setup flow was proven.
       setupFlowUnprovenSince: record.claim.claimedRevision,
     },
   });
@@ -224,7 +178,7 @@ export async function runPinnedDeployInWindow({
   } finally {
     window.abort();
     if (!window.ended()) {
-      try { expireLocalClaimIn(undefined); } catch { /* `restamp` renews it once the deploy is settled */ }
+      try { expireLocalClaimIn(undefined); } catch {}
     }
   }
 }

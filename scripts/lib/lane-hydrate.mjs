@@ -1,9 +1,5 @@
 /**
  * Taking over a lane (docs/design/lane-leases.md, "Taking over a lane").
- *
- * Hydrate runs after every acquire. It trusts nothing local to the previous
- * holder: the lane's state comes from its shared row and from what the live
- * Worker serves. It is idempotent, so a crash reruns it.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -41,27 +37,13 @@ const RECEIPT_STAMP_KEYS = Object.freeze([
   'authDatabaseId', 'tagStateId', 'slackTeamId', 'slackAppId', 'slackBotUserId', 'manifestDigest',
   'setupContractDigest', 'baselineDigest',
 ]);
-// Files a deploy leaves in the evidence root for its own resume. They bind to
-// the claim nonce that wrote them, so a new lease has no use for them.
 const DEPLOY_AUTHORITY_FILES = Object.freeze(['deploy-intent.json', 'deploy-receipt.pending.json', 'deploy-prior-state.json']);
 const SCHEMA_INTENT_FILE = 'schema-advancement-intent.json';
 
-/**
- * What the lane serves and which receipt backs it, from its shared record and
- * the live Worker. Pure.
- *
- * `resolution` is `receipt` (live is the last committed receipt), `activated`
- * (an open intent's deploy went live and its holder died before committing),
- * `not_activated` (an open intent's deploy never went live), `unrecorded` (a
- * complete stamp no receipt or intent accounts for), `registered` (the
- * registered Worker, which no guarded deploy has stamped yet) or
- * `identity_mismatch`, which a maintainer has to look at.
- */
 export function resolveLaneState({ lane, registration, receipt, intent, live, schemaHistory, issuedAt }) {
   const mismatch = (reason) => ({ resolution: 'identity_mismatch', reason });
   const stamp = live.stampedMetadata;
   if (!stamp) {
-    // Only the registered Worker may lack a stamp, before its first guarded deploy went live.
     const untouched = !receipt && live.activeVersion === registration.servingVersion
       && (!intent || intent.priorServingVersion === live.activeVersion);
     return untouched
@@ -75,8 +57,6 @@ export function resolveLaneState({ lane, registration, receipt, intent, live, sc
   if (stamp.target !== lane || Object.entries(STAMP_IDENTITY).some(([field, expected]) => stamp[field] !== expected(registration))) {
     return mismatch('the live stamp names other resources than the lane registration');
   }
-  // Migrations only add, so D1 one recorded step ahead of the Worker is adopted.
-  // The Durable Object generation belongs to the serving version and cannot run ahead of it.
   const schemaAhead = live.schemaGeneration !== stamp.schemaGeneration;
   if (schemaAhead) {
     const durableObject = (generation) => generation.slice(generation.indexOf(';do:'));
@@ -100,7 +80,6 @@ export function resolveLaneState({ lane, registration, receipt, intent, live, sc
     activeVersion: live.activeVersion,
     ...(activated && intent.installContractDigest !== undefined
       ? { installContractDigest: intent.installContractDigest, setupFlowDigest: intent.setupFlowDigest } : {}),
-    // Only the deploy's own intent knows whether its setup flow was proven.
     setupFlowUnprovenSince: activated ? intent.setupFlowUnprovenSince ?? null : stamp.sourceRevision,
     issuedAt,
   });
@@ -112,10 +91,6 @@ export function resolveLaneState({ lane, registration, receipt, intent, live, sc
   };
 }
 
-/**
- * Set aside what an earlier holding of this lane left in the evidence root.
- * A lock whose owner still runs here stops the takeover.
- */
 function retireSupersededAuthority(evidenceRoot, leaseNonce, options) {
   const read = (name) => {
     try { return JSON.parse(readFileSync(join(evidenceRoot, name), 'utf8')); } catch { return null; }
@@ -144,12 +119,6 @@ function retireSupersededAuthority(evidenceRoot, leaseNonce, options) {
   return moves.map(([, name]) => name);
 }
 
-/**
- * Bring this machine in line with a lane whose lease `lease.nonce` this
- * worktree now holds: evidence files, one registry revision with the claim,
- * the worktree marker, and the row's intent settled. `row` is the lane's row
- * from the lane table.
- */
 export async function hydrateLane(coordinator, row, lease, options = {}) {
   const lane = lease.lane;
   const registration = laneRowRegistration(row);
@@ -164,15 +133,22 @@ export async function hydrateLane(coordinator, row, lease, options = {}) {
     const unavailable = ['WORKER_AUTHORITY_UNAVAILABLE', 'D1_SCHEMA_AUTHORITY_UNAVAILABLE'].includes(error.code);
     throw new EnvironmentRegistryError(unavailable ? 'LANE_OBSERVATION_UNAVAILABLE' : 'LANE_IDENTITY_MISMATCH', { lane, reason: error.code });
   }
-  const state = resolveLaneState({
-    lane,
-    registration,
-    receipt: laneRowReceipt(row),
-    intent: lease.intent,
-    live,
-    schemaHistory: () => readLocalEnvironmentContract({ projectRoot: options.worktreePath ?? process.cwd() }).schemaHistory,
-    issuedAt: new Date(options.now ? options.now() : Date.now()).toISOString(),
-  });
+  let state;
+  try {
+    state = resolveLaneState({
+      lane,
+      registration,
+      receipt: laneRowReceipt(row),
+      intent: lease.intent,
+      live,
+      schemaHistory: () => readLocalEnvironmentContract({ projectRoot: options.worktreePath ?? process.cwd() }).schemaHistory,
+      issuedAt: new Date(options.now ? options.now() : Date.now()).toISOString(),
+    });
+  } catch (error) {
+    // A stamp or an intent that cannot make a valid receipt is a lane nobody can vouch for.
+    if (!(error instanceof EnvironmentPreflightError)) throw error;
+    state = { resolution: 'identity_mismatch', reason: error.code };
+  }
   if (state.resolution === 'identity_mismatch') {
     throw new EnvironmentRegistryError('LANE_IDENTITY_MISMATCH', { lane, reason: state.reason });
   }

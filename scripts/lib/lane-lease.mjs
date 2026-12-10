@@ -4,9 +4,6 @@
  * conditional `UPDATE ... RETURNING` judged by the database clock, so two
  * machines can never both win one.
  *
- * The table is the authority for who holds a lane. Each machine's local
- * registry follows it (lane-projection.mjs).
- *
  * Machines reach the database through `wrangler d1 execute --remote --json`,
  * which binds no parameters. Every value therefore enters a statement as a hex
  * literal, which cannot end the statement, or as a number validated here.
@@ -58,14 +55,8 @@ const HOLD_CAP = policy('hold_cap_s');
 
 const leaseColumns = (now) => 'lane, epoch, nonce, holder, renewed_at, progress_at, expires_at, phase, intent, hold_reason, '
   + `(expires_at + ${GRACE} > ${now}) AS live, ${now} AS now`;
-// A released row that is still `mutating` carries an open step window, which
-// blocks until its end plus grace, as a holder's expiry does.
 const acquirable = (now) => `((nonce IS NULL AND phase = 'idle' AND ${now} >= expires_at) OR ${now} > expires_at + ${GRACE})`;
 const renewedExpiry = (now, progressAt) => `max(expires_at, min(${now} + ${IDLE_TTL}, ${progressAt} + ${PROGRESS_CAP}))`;
-/**
- * A nonce is made once per acquire and never reused, so it names one holding
- * of the lane on its own. A caller that also knows the epoch may pass it.
- */
 const held = ({ lane, epoch, nonce }) => `lane = ${sqlText(laneName(lane))} `
   + (epoch === undefined ? '' : `AND epoch = ${sqlInteger(epoch, 'epoch')} `)
   + `AND nonce = ${sqlText(leaseNonce(nonce))}`;
@@ -95,7 +86,6 @@ export const leaseSql = Object.freeze({
     return transition(now, 'renew',
       `renewed_at = ${now}, expires_at = ${renewedExpiry(now, 'progress_at')}`, held(lease));
   },
-  /** With `holder`, the row also follows the worktree's new branch and HEAD. */
   restamp({ holder, ...lease }, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
     return transition(now, 'restamp',
@@ -113,11 +103,6 @@ export const leaseSql = Object.freeze({
       + `expires_at = max(expires_at, ${now} + min(${sqlSeconds(seconds, 'seconds')}, ${HOLD_CAP}))`,
       held(lease));
   },
-  /**
-   * One window covers every step in `steps`: the sum of their `meta` windows.
-   * The row also returns that sum as `window`, in seconds. The holder stops
-   * its steps by it, even when a hold keeps the lease itself for longer.
-   */
   checkpoint({ steps, intent, ...lease }, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
     if (!Array.isArray(steps) || steps.length === 0 || new Set(steps).size !== steps.length
@@ -127,9 +112,8 @@ export const leaseSql = Object.freeze({
     return transition(now, 'checkpoint',
       `renewed_at = ${now}, progress_at = ${now}, phase = 'mutating', intent = ${sqlJson(intent)}, `
       + `expires_at = max(expires_at, ${now} + ${window})`,
-      `${held(lease)} AND ${now} < expires_at + ${GRACE}`, 'holder', `, ${window} AS window`);
+      `${held(lease)} AND ${now} < expires_at + ${GRACE}`, 'holder', `, ${window} AS window_seconds`);
   },
-  /** A null `receipt` keeps the stored one and only settles the intent. */
   commit({ receipt, ...lease }, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
     if (receipt !== null && !isRecord(receipt)) throw invalid('receipt');
@@ -138,10 +122,6 @@ export const leaseSql = Object.freeze({
       + `expires_at = ${renewedExpiry(now, 'progress_at')}`,
       held(lease));
   },
-  /**
-   * The holder's steps have all exited without a commit. The window closes and
-   * the intent stays, for the holder's next deploy or the next holder's hydrate.
-   */
   abort(lease, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
     return transition(now, 'abort',
@@ -187,10 +167,6 @@ export function importLaneSql({ lane, registration, baseline = null, receipt = n
     + 'RETURNING lane, baseline IS NOT NULL AS has_baseline, receipt IS NOT NULL AS has_receipt';
 }
 
-/**
- * Every lane with its server-judged state and shared record, the `meta` rows,
- * the newest log entries, then each machine's latest readiness per lane.
- */
 export function laneStatusSql(now = DEFAULT_NOW_SQL) {
   now = nowSql(now);
   return [
@@ -203,7 +179,6 @@ export function laneStatusSql(now = DEFAULT_NOW_SQL) {
   ];
 }
 
-/** One machine's verdict per lane, as the kickoff doctor graded it. The table only appends. */
 export function readinessSql({ machine, hostname: host, lanes }, now = DEFAULT_NOW_SQL) {
   now = nowSql(now);
   const actor = laneActor({ machine, hostname: host });
@@ -330,11 +305,6 @@ function parseJson(text) {
   try { return JSON.parse(text); } catch { throw fail('INVALID_LANE_ROW'); }
 }
 
-/**
- * `{ meta, lanes, log, readiness }` from the result sets of `laneStatusSql`.
- * A lane's `registration`, `baseline` and `receipt` are parsed JSON or null.
- * Their meaning is judged where they are used (lane-projection.mjs).
- */
 export function parseLaneStatus(resultSets) {
   if (!Array.isArray(resultSets) || resultSets.length !== 4 || !resultSets.every(Array.isArray)) {
     throw fail('INVALID_LANE_ROW');
@@ -680,7 +650,6 @@ function validHolderFields(holder) {
     && (holder.pid === undefined || (Number.isSafeInteger(holder.pid) && holder.pid > 0));
 }
 
-/** `reason` says why a person evicted a holder; the log keeps it with the transition. */
 function laneActor(actor) {
   if (!isRecord(actor) || !label(actor.machine, 128) || !label(actor.hostname, 255)
     || !(actor.reason === undefined || label(actor.reason, 256))

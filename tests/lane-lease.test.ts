@@ -707,7 +707,6 @@ test('a nonce names one holding: after a takeover the old holder gets LEASE_LOST
   }
   assert.deepEqual(call('hold', { ...byNonce, seconds: 60, reason: 'wait' }, 3000), { ok: false, code: 'LEASE_LOST' });
   assert.deepEqual(call('checkpoint', { ...byNonce, steps: ['egress'], intent: {} }, 3000), { ok: false, code: 'LEASE_LOST' });
-  // No ABA: B gives the lane back and A takes it again under a new nonce. A's old handle stays dead.
   assert.equal(call('release', { lane: 'amber', nonce: NONCE_B }, 3100).ok, true);
   const again = acquire(3101, '33333333-3333-4333-8333-333333333333');
   assert.equal(again.ok && again.lease.epoch, 3);
@@ -798,7 +797,6 @@ test('two machines that acquire one lane through one database: exactly one wins 
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'chickpea-lease-contention-')));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const file = join(directory, 'lanes.sqlite');
-  // Each machine has its own coordinator file, lock and connection. Only the database is shared.
   const machine = (name: string) => {
     const home = join(directory, name);
     mkdirSync(home);

@@ -31,13 +31,11 @@ const HOLDER = { machine: 'host-fixture', hostname: 'desk', worktree: '/work/a',
 const OTHER = { machine: 'host-lap', hostname: 'lap', worktree: '/work/b', branch: 'main', head: 'def5678' };
 const lostLease = (error: { code?: string }) => error.code === 'LEASE_LOST';
 
-/** A clock a test moves by hand. The wall clock and the monotonic clock move apart when a Mac sleeps. */
 function clocks() {
   const at = { wall: 1_000_000, monotonic: 5_000 };
   return { at, wallNow: () => at.wall, monotonicNow: () => at.monotonic, sentAt: { ...at } };
 }
 
-/** A child that would run for a minute. */
 function sleeper() {
   return spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' });
 }
@@ -59,7 +57,6 @@ test('the window kills its children when it ends, on whichever clock ran further
     c.at[moved] += 44_999;
     await new Promise((resolve) => setTimeout(resolve, 60));
     assert.deepEqual([window.ended(), window.living(), ends], [false, 1, 0], `${moved}: one millisecond before the margin`);
-    // A sleeping Mac: one clock stands still while the other runs past the deadline.
     c.at[moved] += 1;
     assert.deepEqual(await gone, { code: null, signal: 'SIGKILL' }, moved);
     assert.deepEqual([window.ended(), window.living(), ends], [true, 0, 1], moved);
@@ -84,12 +81,11 @@ test('a child inside the window runs to its own end, and a closed window kills n
   window.close();
   c.at.wall += 120_000;
   await new Promise((resolve) => setTimeout(resolve, 60));
-  assert.deepEqual([window.living(), ends], [1, 0]);
+  assert.deepEqual([window.ended(), window.living(), ends], [false, 1, 0], 'a window closed by a commit never ends');
   child.kill('SIGKILL');
   await exited(child);
 });
 
-/** One lane row held by NONCE, a worktree whose marker names that lease, and a coordinator over SQLite. */
 function leased(context: { after: (fn: () => void) => void }) {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'chickpea-window-')));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -118,7 +114,6 @@ test('the guarded deploy refuses without a live shared lease, and runs as before
   assert.throws(() => requireLaneLease({ ...w.input, worktreePath: unclaimed }), (error: { code?: string }) => error.code === 'LANE_LEASE_REQUIRED');
   assert.throws(() => requireLaneLease({ ...w.input, target: 'cobalt' }), (error: { code?: string }) => error.code === 'LANE_LEASE_REQUIRED',
     'a claim on another lane is no lease on this one');
-  // Past the progress cap the lease is the holder's row, but no longer live.
   w.db.exec("UPDATE lanes SET progress_at = unixepoch() - 5 * 3600, expires_at = unixepoch() - 3600 WHERE lane = 'amber'");
   assert.throws(() => requireLaneLease(w.input), lostLease);
   w.takeOver();
@@ -131,7 +126,8 @@ test('the guarded deploy refuses without a live shared lease, and runs as before
 test('one checkpoint before the first mutation opens a window over the whole mutating phase', (context) => {
   const w = leased(context);
   const c = clocks();
-  const window = openLaneDeployWindow({ ...w.input, ...c, tickMs: 10, intent: { claimNonce: NONCE, priorServingVersion: 'version-one' } });
+  const { wallNow, monotonicNow } = c;
+  const window = openLaneDeployWindow({ ...w.input, wallNow, monotonicNow, tickMs: 10, intent: { claimNonce: NONCE, priorServingVersion: 'version-one' } });
   context.after(() => window.close());
   const row = w.row();
   assert.deepEqual([row.phase, row.op, JSON.parse(String(row.intent))], ['mutating', 'checkpoint', { claimNonce: NONCE, priorServingVersion: 'version-one' }]);
@@ -140,13 +136,22 @@ test('one checkpoint before the first mutation opens a window over the whole mut
   assert.equal(Math.round(window.remainingMs() / 1_000), 1800 - 15, 'what the server granted, less the margin');
   c.at.monotonic += 1_000_000;
   assert.equal(Math.round(window.remainingMs() / 1_000), 1800 - 15 - 1000, 'counted from when the checkpoint was sent');
-  // The meta table tunes the window without a new checkout.
   w.db.exec("UPDATE meta SET value = 60 WHERE key = 'window_activation_s'");
   const second = leased(context);
   second.db.exec("UPDATE meta SET value = 60 WHERE key = 'window_activation_s'");
-  const shorter = openLaneDeployWindow({ ...second.input, ...clocks(), intent: {} });
+  // The checkpoint request itself takes 7 seconds here, and they count against the window.
+  const slow = clocks();
+  const shorter = openLaneDeployWindow({
+    ...second.input, wallNow: slow.wallNow, monotonicNow: slow.monotonicNow, intent: {},
+    openCoordinator: () => ({
+      execute: (statements: string[]) => {
+        if (statements[0]!.includes("op = 'checkpoint'")) slow.at.wall += 7_000;
+        return second.coordinator.execute(statements);
+      },
+    }),
+  });
   context.after(() => shorter.close());
-  assert.equal(Math.round(shorter.remainingMs() / 1_000), 600 + 300 + 60 - 15, 'the window, though the lease itself runs for 30 minutes');
+  assert.equal(Math.round(shorter.remainingMs() / 1_000), 600 + 300 + 60 - 15 - 7, 'the window, though the lease itself runs for 30 minutes');
 });
 
 test('a holder that lost its lease gets LEASE_LOST at the checkpoint, before anything is mutated', (context) => {
@@ -158,10 +163,25 @@ test('a holder that lost its lease gets LEASE_LOST at the checkpoint, before any
   assert.equal(openLaneDeployWindow({ ...w.input, openCoordinator: () => null, intent: {} }), null, 'no coordinator file, no window');
 });
 
+test('a lease taken between the renewal and the checkpoint stops the deploy with LEASE_LOST', (context) => {
+  const w = leased(context);
+  const taken = {
+    execute: (statements: string[]) => {
+      const rows = w.coordinator.execute(statements);
+      if (statements[0]!.includes("op = 'renew'")) {
+        w.db.prepare(leaseSql.force({ lane: 'amber', actor: { machine: 'host-lap', hostname: 'lap' } })).all();
+      }
+      return rows;
+    },
+  };
+  assert.throws(() => openLaneDeployWindow({ ...w.input, openCoordinator: () => taken, intent: {} }), lostLease);
+  assert.deepEqual([w.row().phase, w.row().nonce], ['idle', null]);
+});
+
 test('a lease that expired during a long build and that nobody took is renewed, then checkpointed', (context) => {
   const w = leased(context);
   w.db.exec("UPDATE lanes SET expires_at = unixepoch() - 600 WHERE lane = 'amber'");
-  const window = openLaneDeployWindow({ ...w.input, ...clocks(), intent: {} });
+  const window = openLaneDeployWindow({ ...w.input, intent: {} });
   context.after(() => window.close());
   assert.deepEqual([w.row().phase, w.row().epoch], ['mutating', 1]);
 });
@@ -169,20 +189,20 @@ test('a lease that expired during a long build and that nobody took is renewed, 
 test('commit stores the receipt in the row and returns the lane to idle; after the window it refuses', (context) => {
   const w = leased(context);
   const c = clocks();
-  const window = openLaneDeployWindow({ ...w.input, ...c, tickMs: 10, intent: { claimNonce: NONCE } });
+  const window = openLaneDeployWindow({ ...w.input, wallNow: c.wallNow, monotonicNow: c.monotonicNow, tickMs: 10, intent: { claimNonce: NONCE } });
   window.commit({ activeVersion: 'version-two' });
   assert.deepEqual([w.row().phase, w.row().intent, w.row().receipt, w.row().op], ['idle', null, JSON.stringify({ activeVersion: 'version-two' }), 'commit']);
   assert.equal(window.abort(), false, 'a committed window has nothing to abort');
 
   const late = leased(context);
   const lateClocks = clocks();
-  const ended = openLaneDeployWindow({ ...late.input, ...lateClocks, tickMs: 10, intent: { claimNonce: NONCE } });
+  const ended = openLaneDeployWindow({ ...late.input, wallNow: lateClocks.wallNow, monotonicNow: lateClocks.monotonicNow, tickMs: 10, intent: { claimNonce: NONCE } });
   lateClocks.at.wall += 1_800_000;
   assert.throws(() => ended.commit({ activeVersion: 'version-two' }), lostLease, 'a deploy that outran its window commits nothing');
   assert.deepEqual([late.row().phase, late.row().receipt], ['mutating', null]);
 
   const taken = leased(context);
-  const lost = openLaneDeployWindow({ ...taken.input, ...clocks(), intent: { claimNonce: NONCE } });
+  const lost = openLaneDeployWindow({ ...taken.input, intent: { claimNonce: NONCE } });
   context.after(() => lost.close());
   taken.db.prepare(leaseSql.force({ lane: 'amber', actor: { machine: 'host-lap', hostname: 'lap' }, evenIfMutating: true })).all();
   assert.throws(() => lost.commit({ activeVersion: 'version-two' }), lostLease);
@@ -190,7 +210,7 @@ test('commit stores the receipt in the row and returns the lane to idle; after t
 
 test('abort closes the window once every step has exited, and leaves it open while one may still run', async (context) => {
   const w = leased(context);
-  const window = openLaneDeployWindow({ ...w.input, ...clocks(), tickMs: 10, intent: { claimNonce: NONCE } });
+  const window = openLaneDeployWindow({ ...w.input, tickMs: 10, intent: { claimNonce: NONCE } });
   const child = window.watch(sleeper());
   assert.equal(window.abort(), false);
   assert.equal(w.row().phase, 'mutating', 'a step may still be running, so the window still blocks a takeover');
@@ -218,7 +238,6 @@ test('the intent summary carries what the next holder needs to rebuild a receipt
   assert.doesNotThrow(() => leaseSql.checkpoint({ lane: 'amber', nonce: NONCE, steps: ['activation'], intent: deployIntentSummary(preflight) }));
 });
 
-/** A registry that follows the table, with the fixture worktree holding amber under NONCE. */
 function pinned(context: { after: (fn: () => void) => void }) {
   const f = fixture();
   context.after(() => rmSync(f.parent, { recursive: true, force: true }));
@@ -245,10 +264,13 @@ function pinned(context: { after: (fn: () => void) => void }) {
     activeVersion: 'version-pinned', manifestDigest: laneBaseline.manifestDigest, setupContractDigest: laneBaseline.setupContractDigest,
     baselineDigest: digest(laneBaseline), issuedAt: '2026-09-01T12:00:00.000Z',
   };
-  const receipt = { ...unsigned, receiptDigest: digest(unsigned) };
+  const sign = (overrides: object = {}) => {
+    const signed = { ...unsigned, ...overrides };
+    return { ...signed, receiptDigest: digest(signed) };
+  };
+  const receipt = sign();
   const row = () => db.prepare("SELECT * FROM lanes WHERE lane = 'amber'").get() as Row;
   const claim = () => readEnvironmentRegistry(options).targets.amber.claim;
-  // Stands in for an older checkout's wrapper: it reads the claim it runs under, as that wrapper's preflight does.
   const wrapper = (body: string) => ['-e', `
     const fs = require('node:fs');
     const claim = JSON.parse(fs.readFileSync(${JSON.stringify(join(f.worktree, '.chickpea-environment'))}, 'utf8'));
@@ -259,7 +281,7 @@ function pinned(context: { after: (fn: () => void) => void }) {
     registry: { root: f.root, hostFingerprint: 'host-fixture' }, openCoordinator: () => coordinator, tickMs: 10, ...extra,
   });
   const seen = () => JSON.parse(readFileSync(join(f.parent, 'seen.json'), 'utf8'));
-  return { ...f, db, coordinator, options, receipt, row, claim, run, seen, receiptFile: join(record.evidenceRoot, 'deploy-receipt.json') };
+  return { ...f, db, coordinator, options, receipt, sign, row, claim, run, seen, receiptFile: join(record.evidenceRoot, 'deploy-receipt.json') };
 }
 
 test('an older checkout\'s deploy runs inside the runner\'s lease and window: one window around it, and its receipt committed', async (context) => {
@@ -285,17 +307,23 @@ test('an older checkout\'s deploy that fails closes the window, and one that out
   const stuck = pinned(context);
   const c = clocks();
   let ends = 0;
-  const running = stuck.run('setTimeout(() => {}, 60_000);', { ...c, onEnd: () => { ends += 1; } });
+  const running = stuck.run('setTimeout(() => {}, 60_000);', { wallNow: c.wallNow, monotonicNow: c.monotonicNow, onEnd: () => { ends += 1; } });
   await new Promise((resolve) => setTimeout(resolve, 400));
   c.at.wall += 1_800_000;
   assert.equal(await running, 1);
   assert.equal(ends, 1);
   assert.equal(stuck.row().phase, 'mutating', 'the window stays open until it ends on the server clock');
 
+  const foreign = pinned(context);
+  const other = foreign.sign({ claimNonce: OTHER_NONCE });
+  await assert.rejects(foreign.run(`fs.writeFileSync(${JSON.stringify(foreign.receiptFile)}, ${JSON.stringify(JSON.stringify(other))}, { mode: 0o600 });`),
+    (error: { code?: string }) => error.code === 'DEPLOY_RECEIPT_CLAIM_MISMATCH');
+  assert.equal(foreign.row().receipt, null, 'a receipt that another claim wrote is not this deploy\'s');
+
   const lost = pinned(context);
   lost.db.exec("UPDATE lanes SET expires_at = unixepoch() - 3600 WHERE lane = 'amber'");
   leaseCall(lost.coordinator.execute, 'acquire', { lane: 'amber', nonce: OTHER_NONCE, holder: OTHER });
   await assert.rejects(lost.run('process.exit(0);'), lostLease);
-  assert.equal(await runPinnedDeployInWindow({ target: 'amber', worktreePath: lost.worktree, command: process.execPath, args: [], openCoordinator: () => null }), undefined,
+  assert.equal(await runPinnedDeployInWindow({ target: 'amber', worktreePath: lost.worktree, command: process.execPath, args: [], openCoordinator: () => null }), null,
     'no coordinator file: the runner forwards as before');
 });

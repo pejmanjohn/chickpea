@@ -67,7 +67,6 @@ export async function runCases(selected, world, { now = Date.now, renew = async 
     }
     const startedAt = now();
     try {
-      // Each case is lane work, so it renews the lease first. A lost lease stops the case before it touches the lane.
       await renew();
       return { ...await entry.run(world, shared), durationMs: now() - startedAt };
     } catch (error) {
@@ -296,7 +295,6 @@ export async function main(argv, { env = process.env, stdout = process.stdout, s
         outcomes = await runCases(selected, world, { renew: () => renewLaneLease({ lane: options.lane, worktreePath: candidate }) });
         for (const outcome of outcomes) say(`${outcome.result.toUpperCase().padEnd(7)} ${outcome.id} (${(outcome.durationMs / 1000).toFixed(0)} s) ${outcome.summary}`);
         if (outcomes.some((outcome) => outcome.category === 'lease')) {
-          // The lane has a new holder, and what this run left on it is no longer this run's to remove.
           say('the lane lease was lost: cleanup skipped');
         } else {
           cleanup = await cleanUp(world);

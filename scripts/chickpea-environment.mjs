@@ -160,13 +160,10 @@ export async function runEnvironmentCli(argv, io = {}) {
       // Test harnesses must opt in explicitly; this is never derived from argv,
       // environment variables, or the injected machine identity.
       ...(io.allowSuppliedObservation === true ? { allowSuppliedObservation: true } : {}),
-      // What a takeover reads from the live Worker, and this machine's name in the lease row.
       ...(io.observeLaneWorker ? { observeLaneWorker: io.observeLaneWorker } : {}),
       ...(io.machineLabel ? { machineLabel: io.machineLabel } : {}),
     };
-    // Null on a machine without the coordinator file, where the local registry decides as before.
     const coordinator = io.laneCoordinator?.({ registryRoot: parsed.flags.root ?? defaultEnvironmentRoot() }) ?? null;
-    // Leaving the table is the way back from `env sync`, and it works while the table is down.
     if (parsed.command === 'sync' && parsed.flags.leave) {
       if (parsed.target || Object.keys(parsed.flags).some((flag) => !['root', 'worktree', 'leave', 'setAside'].includes(flag))) {
         throw new EnvironmentRegistryError('INVALID_ARGUMENT');
@@ -184,8 +181,6 @@ export async function runEnvironmentCli(argv, io = {}) {
       ...(io.spawnRenewal ? { spawnChild: io.spawnRenewal } : {}),
       ...(io.renewalStamps ? { stampDirectory: io.renewalStamps } : {}),
     });
-    // Whether the shared table decides claims here. A registry that still decides them itself,
-    // beside a coordinator file, has two authorities until `env sync` converts it.
     let synced;
     if (coordinator && !['lanes', 'sync', 'status'].includes(parsed.command)) {
       const readOnly = ['target', 'capabilities'].includes(parsed.command);
@@ -205,7 +200,6 @@ export async function runEnvironmentCli(argv, io = {}) {
       if (lostLane && !(parsed.command === 'release' && parsed.flags.force)) {
         throw new EnvironmentRegistryError('LEASE_LOST', { lane: lostLane, reason: 'taken' });
       }
-      // A command that acts on the lane stops when its lease is gone. A read-only one never waits.
       if (['attest', 'schema-advance', 'reconciliation', 'install-start', 'install-reconcile', 'install-reserve', 'install-restore'].includes(parsed.command)) {
         await renew(parsed.target, 'now');
       } else if (readOnly) {
@@ -270,7 +264,7 @@ export async function runEnvironmentCli(argv, io = {}) {
         || Object.keys(parsed.flags).some((flag) => !['root', 'worktree', 'for', 'reason'].includes(flag))) {
         throw new EnvironmentRegistryError('INVALID_ARGUMENT');
       }
-      result = holdLane(coordinator, parsed.target, { seconds: durationFlag(parsed.flags.for), reason: parsed.flags.reason }, options);
+      result = holdLane(coordinator, parsed.target, { seconds: secondsFlag(parsed.flags.for), reason: parsed.flags.reason }, options);
     } else if (parsed.command === 'claim') {
       if (coordinator) {
         const taken = await claimLane(coordinator, parsed.target, options, synced);
@@ -412,7 +406,7 @@ export async function runEnvironmentCli(argv, io = {}) {
         result = releaseLane(coordinator, parsed.target, options);
       } else {
         const releaseOptions = { ...options, ownerHeadMayMove: true };
-        const held = coordinator ? heldClaim(parsed.target, options) : null;
+        const held = coordinator ? localClaim(parsed.target, options) : null;
         result = withEnvironmentReleaseFence(
           parsed.target,
           releaseOptions,
@@ -421,16 +415,14 @@ export async function runEnvironmentCli(argv, io = {}) {
             expectedTargetLockRunId: fence.runId,
           }),
         );
-        // A claim made before this machine's registry followed the table may have a lease under its nonce.
         if (held) {
-          try { leaseCall(coordinator.execute, 'release', { lane: parsed.target, nonce: held.leaseNonce }); } catch { /* it expires */ }
+          try { leaseCall(coordinator.execute, 'release', { lane: parsed.target, nonce: held.leaseNonce }); } catch {}
         }
       }
     } else if (parsed.command === 'reclaim') {
       requireTarget(parsed.target);
       if (coordinator) {
-        // The table decides: the holder's own claim is renewed as progress, and any other is taken only when takeable.
-        const mine = heldClaim(parsed.target, options);
+        const mine = localClaim(parsed.target, options);
         if (mine && !isEnvironmentLeaseSentinel(mine, options)
           && mine.canonicalWorktreePath === (parsed.flags.worktree ?? process.cwd())) {
           result = restampLane(coordinator, parsed.target, options);
@@ -453,7 +445,6 @@ export async function runEnvironmentCli(argv, io = {}) {
         ...reconcileEnvironment(parsed.target, options),
         deploymentRecovered: recoveredDeployment !== null,
       };
-      // The row learns what the reconciliation settled, so the next holder does not resolve it again.
       if (shared && parsed.target) {
         try { publishLaneReceipt(coordinator, parsed.target, options); } catch (error) {
           if (error?.code !== 'CLAIM_REQUIRED') throw error;
@@ -486,11 +477,7 @@ export async function runEnvironmentCli(argv, io = {}) {
   }
 }
 
-/**
- * The claim the local registry holds for a lane, or null. A release also
- * works on a registry this read refuses, such as a legacy one.
- */
-function heldClaim(target, options) {
+function localClaim(target, options) {
   try {
     return readEnvironmentRegistry(options).targets[target]?.claim ?? null;
   } catch {
@@ -577,14 +564,12 @@ function parseArgs(argv) {
   }
   if ((flags.force || flags.now) && (positional[0] !== 'release' || !flags.force)) throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   if ((flags.rebuild || flags.leave) && positional[0] !== 'sync') throw new EnvironmentRegistryError('INVALID_ARGUMENT');
-  if (flags.setAside && !flags.leave) throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   if (flags.for !== undefined && positional[0] !== 'hold') throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   if (flags.reason !== undefined && !(positional[0] === 'hold' || flags.force)) throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   return { command: positional[0], target: positional[1], flags };
 }
 
-/** `90m`, `2h`, `45s` or `1h30m`, in seconds. */
-function durationFlag(input) {
+function secondsFlag(input) {
   const match = /^(?:(\d{1,3})h)?(?:(\d{1,4})m)?(?:(\d{1,5})s)?$/u.exec(input);
   const seconds = match ? Number(match[1] ?? 0) * 3_600 + Number(match[2] ?? 0) * 60 + Number(match[3] ?? 0) : 0;
   if (seconds < 1) throw new EnvironmentRegistryError('INVALID_ARGUMENT');

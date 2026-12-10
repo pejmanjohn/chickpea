@@ -13,20 +13,14 @@ import {
 } from './environment-registry.mjs';
 
 const TARGETS = activeEnvironmentTargets;
-/**
- * How a wait reads lanes and takes one. These are the local registry's own
- * rules. On a machine where the shared lease table decides, the caller passes
- * `options.lanes` with the same four functions (lane-lease-commands.mjs).
- */
 const LOCAL_LANES = Object.freeze({
   readStatus: readEnvironmentStatus,
   claim: claimEnvironment,
   release: releaseEnvironment,
-  // Reusing its own claim is the holder's heartbeat; a failed write never fails the wait.
   reuse(target, registryOptions) {
     const { claim } = assertLiveEnvironmentClaim(target, registryOptions);
     let heartbeatAt = null;
-    try { heartbeatAt = heartbeatEnvironmentClaim(target, registryOptions).heartbeatAt; } catch { /* advisory */ }
+    try { heartbeatAt = heartbeatEnvironmentClaim(target, registryOptions).heartbeatAt; } catch {}
     return { claim, heartbeatAt };
   },
 });
@@ -154,8 +148,6 @@ export async function waitForEnvironmentClaim(selector, options = {}) {
       } catch (error) {
         if (!(error instanceof EnvironmentRegistryError)
           || !RETRYABLE_CLAIM_ERRORS.has(error.code)) throw error;
-        // This machine cannot use that lane, and the next read leaves it out,
-        // so another lane gets its try even when the wait allows only one.
         if (error.details?.laneUnusable === true) {
           attemptedAvailability = false;
           continue;

@@ -103,11 +103,9 @@ const cliArgs = process.argv.slice(2);
     if (!existsSync(script)) { console.error(`${target} is not a Chickpea checkout (no scripts/deploy-with-epilogue.mjs).`); process.exit(2); }
     cliArgs.splice(index, consumed);
     if (realpathSync(target) !== realpathSync(runnerRoot)) {
-      // A checkout from before shared lane leases cannot checkpoint its own
-      // deploy, so this runner holds the lease and the window around it.
       const lane = process.env.CHICKPEA_DEPLOY_TARGET?.trim();
-      if (isQaLane(lane) && !cliArgs.includes('--dry-run')
-        && !existsSync(path.join(target, 'scripts', 'lib', 'lane-deploy-window.mjs'))) {
+      const predatesLaneLeases = !existsSync(path.join(target, 'scripts', 'lib', 'lane-deploy-window.mjs'));
+      if (isQaLane(lane) && !cliArgs.includes('--dry-run') && predatesLaneLeases) {
         const laneWindowApi = await import('./lib/lane-deploy-window.mjs');
         try {
           const status = await laneWindowApi.runPinnedDeployInWindow({
@@ -117,7 +115,7 @@ const cliArgs = process.argv.slice(2);
               process.exit(1);
             },
           });
-          if (status !== undefined) process.exit(status);
+          if (status !== null) process.exit(status);
         } catch (error) {
           console.error(laneWindowApi.describeLeaseFailure(error));
           process.exit(1);
@@ -366,7 +364,6 @@ let qaSourceAdmission;
 let laneWindowApi;
 if (selectedEnvironmentTarget) {
   try {
-    // On a machine that shares its lanes, only the holder of a live shared lease deploys.
     laneWindowApi = await import('./lib/lane-deploy-window.mjs');
     laneWindowApi.requireLaneLease({ target: selectedEnvironmentTarget, worktreePath: projectRoot });
     // Admission is deliberately outside the nonce-bound intent/receipt schema.
@@ -1404,9 +1401,6 @@ if (selectedEnvironmentTarget) {
   }
 }
 
-// One checkpoint before the first mutation opens a window on the shared lease
-// that covers D1 migrations through activation. Nobody can take the lane
-// inside it, and every mutating child is killed before it ends.
 let laneWindow;
 if (selectedEnvironmentTarget) {
   try {
@@ -1422,15 +1416,13 @@ if (selectedEnvironmentTarget) {
         process.exit(1);
       },
     });
-    // A deploy that stops without a commit closes its window once its steps have exited.
     if (laneWindow) process.once('exit', () => { laneWindow.abort(); });
   } catch (error) {
     console.error(laneWindowApi.describeLeaseFailure(error));
     process.exit(1);
   }
 }
-// A mutating child of a lane deploy runs inside the window, which can end it.
-const runMutation = (command, args, options) => (laneWindow
+const runMutation = async (command, args, options) => (laneWindow
   ? laneWindow.spawn(command, args, options)
   : spawnSync(command, args, options));
 

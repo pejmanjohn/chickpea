@@ -163,9 +163,6 @@ export function createHarness() {
       if (process.env.DEPLOY_TEST_ENV_RECEIPT) writeFileSync(process.env.DEPLOY_TEST_ENV_RECEIPT, 'receipt\\n');
     }
   `);
-  // The lease table is DEPLOY_TEST_LANE_LEASE: unset (a machine without the
-  // coordinator file), 'held', 'lost' or 'lost-at-checkpoint'. The window is
-  // the real one, DEPLOY_TEST_LANE_WINDOW_MS long.
   writeFileSync(path.join(scriptsLibDir, 'lane-deploy-window.mjs'), `
     import { spawnSync } from 'node:child_process';
     import { appendFileSync } from 'node:fs';
@@ -183,7 +180,7 @@ export function createHarness() {
       return { claimNonce: preflight.claim.leaseNonce };
     }
     export async function runPinnedDeployInWindow({ target, worktreePath, command, args }) {
-      if (!process.env.DEPLOY_TEST_LANE_LEASE) return undefined;
+      if (!process.env.DEPLOY_TEST_LANE_LEASE) return null;
       log('lane-pinned-renew:' + target);
       if (process.env.DEPLOY_TEST_LANE_LEASE === 'lost') throw lost(target);
       log('lane-pinned-window-open:' + target);
@@ -294,6 +291,13 @@ export function createHarness() {
         writeFileSync(file, String(count + 1));
         return count;
       };
+      const hangs = (step) => process.env.DEPLOY_TEST_STEP_HANGS === step;
+      const egressUpload = args[0] === 'deploy' && args[args.indexOf('--config') + 1]?.endsWith(path.join('secret-egress', 'wrangler.json'));
+      if ((args[0] === 'd1' && args[1] === 'migrations' && hangs('migration')) || (egressUpload && hangs('egress'))
+        || (args[0] === 'deploy' && !egressUpload && hangs('upload'))) {
+        setTimeout(() => appendLog(process.env.DEPLOY_TEST_LOG, 'step-outlived-window\\n'), 5_000);
+        await new Promise((resolve) => setTimeout(resolve, 60_000));
+      }
       if (args[0] === 'auth' && args[1] === 'list') {
         process.stdout.write(process.env.DEPLOY_TEST_AUTH_LIST || 'No profiles found.');
         process.exit(0);
@@ -433,9 +437,6 @@ export function createHarness() {
         const authDb = config.d1_databases.find((entry) => entry.binding === 'AUTH_DB');
         authDb.database_id = 'provisioned-database-id';
         writeFileSync(configPath, JSON.stringify(config));
-      }
-      if (args[0] === 'd1' && args[1] === 'migrations' && process.env.DEPLOY_TEST_MIGRATION_HANGS === '1') {
-        await new Promise((resolve) => setTimeout(resolve, 60_000));
       }
       if (args[0] === 'd1' && args[1] === 'execute' && args.includes('--json')) {
         if (process.env.DEPLOY_TEST_AUTH_SCHEMA_INSPECTION_FAIL === '1') {

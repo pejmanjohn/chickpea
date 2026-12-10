@@ -299,7 +299,6 @@ test('the shared lease row learns the receipt before this machine records it, an
     observeAuthority: async () => authority('amber', { activeVersion: 'version-next', deploymentMetadata: preflight.deploymentMetadata }),
   });
 
-  // The lease is gone: nothing local says the lane serves the new version, and the deploy intent stays open.
   await assert.rejects(complete(() => { throw Object.assign(new Error('LEASE_LOST'), { code: 'LEASE_LOST' }); }),
     (error: { code?: string }) => error.code === 'LEASE_LOST');
   assert.deepEqual(local(), { servingVersion: 'version-amber', receipt: false });

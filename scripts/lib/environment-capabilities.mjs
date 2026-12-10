@@ -104,7 +104,6 @@ export function readRegisteredLanes(target, options = {}) {
       schemaGeneration: entry.schemaGeneration ?? null,
       servingVersion: entry.servingVersion ?? null,
       sourceSha: entry.sourceSha ?? null,
-      // A lane this machine does not hold carries a placeholder claim. The shared lease names its holder.
       sharedLease: Boolean(registration.claim) && isEnvironmentLeaseSentinel(registration.claim, options),
       claim: entry.claim && !isEnvironmentLeaseSentinel(registration.claim, options)
         ? {

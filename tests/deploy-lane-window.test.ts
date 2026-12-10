@@ -1,10 +1,3 @@
-/**
- * The guarded deploy on a machine that shares its lanes
- * (docs/design/lane-leases.md, "Fencing"): it deploys only under a live
- * shared lease, checkpoints once before its first mutation, runs every
- * mutating child inside that window, and commits the receipt to the row
- * before this machine records it.
- */
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -76,20 +69,24 @@ test('a holder whose lease was taken during the build stops at the checkpoint wi
   assert.equal(invoked.some(isMutation), false, invoked.join('\n'));
 });
 
-test('a step that outlasts the window is killed, and the deploy stops without a commit or an abort', (context) => {
-  const harness = lane(context);
-  const started = Date.now();
-  const result = runHarness(harness, ['--skip-build'], {
-    ...LANE_ENV, DEPLOY_TEST_LANE_LEASE: 'held', DEPLOY_TEST_LANE_WINDOW_MS: '1500', DEPLOY_TEST_MIGRATION_HANGS: '1',
-  }, 30_000);
-  assert.equal(result.status, 1, result.stderr);
-  assert.ok(Date.now() - started < 20_000, 'the hung migration did not run its minute');
-  assert.match(result.stderr, /The deploy window on amber ended, so the deploy and its steps were stopped\. Run npm run env -- reconciliation amber before deploying again\./u);
-  const invoked = commands(harness.logPath);
-  assert.equal(invoked.some((entry) => isEgressDeploy(entry) || isWorkerUpload(entry)), false, 'nothing ran after the window');
-  assert.equal(invoked.some((entry) => entry.startsWith('lane-window-commit:') || entry === 'lane-window-abort'), false,
-    'the window stays open in the row: a step may have run past it');
-});
+for (const step of ['migration', 'egress', 'upload'] as const) {
+  test(`a hung ${step} is killed when the window ends, and the deploy stops without a commit or an abort`, async (context) => {
+    const harness = lane(context);
+    const started = Date.now();
+    const result = runHarness(harness, ['--skip-build'], {
+      ...LANE_ENV, DEPLOY_TEST_LANE_LEASE: 'held', DEPLOY_TEST_LANE_WINDOW_MS: '2000', DEPLOY_TEST_STEP_HANGS: step,
+    }, 30_000);
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(Date.now() - started < 5_000, 'the hung step did not run its minute');
+    assert.match(result.stderr, /The deploy window on amber ended, so the deploy and its steps were stopped\. Run npm run env -- reconciliation amber before deploying again\./u);
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, started + 8_000 - Date.now())));
+    const invoked = commands(harness.logPath);
+    assert.equal(invoked.includes('step-outlived-window'), false, 'the step was killed, not left running');
+    assert.equal(invoked.some((entry) => entry.startsWith('lane-window-commit:') || entry === 'lane-window-abort'), false,
+      'the window stays open in the row, because a step may have run past it');
+    if (step === 'migration') assert.equal(invoked.some((entry) => isEgressDeploy(entry) || isWorkerUpload(entry)), false, 'nothing ran after the window');
+  });
+}
 
 test('a deploy that fails inside the window closes it once its steps have exited', (context) => {
   const harness = lane(context);
@@ -136,14 +133,12 @@ test('an older checkout\'s wrapper runs inside this runner\'s lease and window; 
   assert.match(refused.stderr, /^LEASE_LOST: /mu);
   assert.deepEqual(commands(harness.logPath), ['lane-pinned-renew:amber'], 'the older wrapper never started');
 
-  // A checkout that has the window module checkpoints its own deploy.
   rmSync(harness.logPath);
   wrapper(0);
   writeFileSync(path.join(pinned, 'scripts', 'lib', 'lane-deploy-window.mjs'), '');
   assert.equal(runHarness(harness, ['--worktree', pinned, '--skip-build'], env).status, 0);
   assert.deepEqual(commands(harness.logPath), ['pinned-wrapper']);
 
-  // The ordinary Worker has no lease, and a dry run mutates nothing.
   rmSync(harness.logPath);
   rmSync(path.join(pinned, 'scripts', 'lib', 'lane-deploy-window.mjs'));
   assert.equal(runHarness(harness, ['--worktree', pinned], { DEPLOY_TEST_LANE_LEASE: 'held', CHICKPEA_DEPLOY_TARGET: 'production' }).status, 0);

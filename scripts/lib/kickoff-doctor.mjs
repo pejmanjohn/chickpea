@@ -152,7 +152,6 @@ function laneVerdict(lane, facts, session) {
 
 function minutes(ms) { return Math.floor(ms / 60_000); }
 
-/** Who holds the lane, by the shared lease table. An expired lease is no obstacle: `wait-claim` takes it. */
 function leaseCheck({ lease, claim }) {
   if (lease.error) {
     return check('warn', `The shared lease table did not answer (${lease.error}), so who holds this lane is unknown`,
@@ -171,11 +170,7 @@ function leaseCheck({ lease, claim }) {
       'Use npm run env -- wait-claim <lane>, which takes the lane when its lease expires, or choose another lane.');
 }
 
-/**
- * Each lane's lease on a machine whose registry follows the shared table,
- * else null. A table that does not answer is reported per lane.
- */
-async function readSharedLeases(env) {
+async function sharedLeaseLookup(env) {
   const registry = await import('./environment-registry.mjs');
   const root = registry.defaultEnvironmentRoot(env);
   try {
@@ -270,7 +265,7 @@ export async function gatherKickoffFacts({
     facts.lanesError = error?.code ?? error?.message ?? String(error);
     return facts;
   }
-  const leaseOf = await load('leases', () => readSharedLeases(env));
+  const leaseOf = await load('leases', () => sharedLeaseLookup(env));
   for (const row of rows) {
     const registration = registry.targets?.[row.target] ?? {};
     const claim = registration.claim;

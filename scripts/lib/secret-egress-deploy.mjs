@@ -46,8 +46,7 @@ export function secretEgressConfig(mainConfig, projectRoot) {
 /**
  * Deploy the egress script before the main Worker, whose binding Cloudflare
  * refuses while the script is missing. Only `--profile` carries over: the
- * egress config has no environments. `spawn` may answer later, as a guarded
- * lane deploy's does, so its window can end the upload. Resolves the exit status.
+ * egress config has no environments. Resolves the exit status.
  */
 export async function deploySecretEgress({ wranglerBin, projectRoot, mainConfigPath, mainConfig, providerArgs = [], spawn = spawnSync }) {
   const config = secretEgressConfig(mainConfig, projectRoot);

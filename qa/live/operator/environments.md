@@ -70,11 +70,12 @@
      `wait-claim <alias> --timeout-ms 0 --poll-ms 1000` again from the
      holding worktree. It reuses the claim and renews the lease. No tool
      fences a browser action, so this command is the fence.
-   - `LEASE_LOST` means that the lane has a new holder. Stop. Send no Slack
-     message, change nothing in Admin, deploy nothing, and run no cleanup on
-     that lane, because what is on the lane may belong to the new holder's
-     run. Record what the run left behind, then `wait-claim` again. With
-     `details.reason` `expired`, nobody has taken the lane yet, and `restamp`
+   - `LEASE_LOST` means that this worktree no longer holds the lane. Stop.
+     Send no Slack message, change nothing in Admin, deploy nothing, and run
+     no cleanup on that lane, because what is on the lane may belong to a new
+     holder's run. Record what the run left behind, then `wait-claim` again.
+     With `details.reason` `taken`, the lane has a new holder or was released
+     by force. With `expired`, nobody has taken the lane yet, and `restamp`
      or `hold` makes the lease live again.
    - A claim that takes a lane over prints `lanes: taken over from <machine>
      <worktree>` on stderr. Treat every fixture that the run did not create
@@ -102,16 +103,18 @@
    - A machine whose registry predates the table runs `npm run env -- sync`
      once. Until then `claim`, `wait-claim`, `restamp`, `reclaim` and `hold`
      refuse with `AMBIGUOUS_ENVIRONMENT_AUTHORITY`. A machine with no registry
-     needs nothing: its first `env` command builds one from the table.
+     needs nothing. Its first `env` command builds one from the table.
      `npm run env -- sync --rebuild` moves a registry that cannot be read to
      `~/.chickpea/environments.corrupt-<time>` and builds a new one. Evidence
-     roots stay in place.
+     roots stay in place. A worktree that held a lane before the rebuild runs
+     `claim <alias>` again, which restores its local claim under the same
+     lease.
    - To undo `sync` on a machine, release every lane that it holds, then run
      `npm run env -- sync --leave`. The registry decides claims again, with
      its revision history intact, and a checkout from before shared leases
      works on it as before. The command needs no table and changes nothing on
      a second run. On a machine that had no registry before, add
-     `--set-aside`: the registry directory then moves to
+     `--set-aside`, which also moves the registry directory to
      `~/.chickpea/environments.left-<time>`. Such a machine builds a registry
      again on its next `env` command from a checkout that has shared leases,
      for as long as it has the coordinator file.

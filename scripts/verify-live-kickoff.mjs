@@ -47,11 +47,7 @@ export function parseArguments(argv) {
   return options;
 }
 
-/**
- * Lanes the run did not grade (`--no-browser`, or another `--lane`) keep the
- * entry they had. On a machine that shares its lanes the verdicts also go to
- * the lease table, where `env status` shows each lane's "ready on" machines.
- */
+/** Lanes the run did not grade (`--no-browser`, or another `--lane`) keep the entry they had. */
 async function recordKickoffReadiness(report, { stderr } = {}) {
   const graded = Object.fromEntries(report.lanes.filter((lane) => lane.readiness).map((lane) => [lane.target, lane.readiness]));
   if (!Object.keys(graded).length) return;

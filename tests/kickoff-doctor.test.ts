@@ -417,7 +417,6 @@ test('on a machine that shares its lanes the doctor reads who holds each one fro
   assert.equal(line({ state: 'window', holder: null, takeableInSeconds: 600 }).level, 'block');
   const own = line({}, { ownWorktree: true, branch: 'mine', expiresAt: 'later' });
   assert.deepEqual([own.level, own.text], ['ok', 'Held by this worktree under the shared lease, renewed 4 min ago']);
-  // The placeholder claim a shared registry carries says nothing about the holder.
   const placeholder = line({ state: 'free', holder: null }, { ownWorktree: false, branch: 'shared-lane-lease', expiresAt: '9999-12-31T23:59:59.999Z' });
   assert.deepEqual([placeholder.level, placeholder.text], ['ok', 'Free']);
   const unknown = line({ error: 'LANE_COORDINATOR_UNAVAILABLE' });
