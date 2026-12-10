@@ -37,7 +37,7 @@ export const getAgentRunInput = z.strictObject({
 });
 
 /** The components a run can leave in Slack. The host chooses each one's widget; this names what the Agent asked for. */
-export const RUN_COMPONENT_KINDS = ['cards', 'question', 'next_steps', 'form', 'chart', 'details'] as const;
+export const RUN_COMPONENT_KINDS = ['cards', 'question', 'next_steps', 'form', 'chart', 'details', 'table'] as const;
 export const RUN_COMPONENT_STATES = ['open', 'pressed', 'settled', 'expired', 'closed'] as const;
 
 const zWho = z.strictObject({
@@ -80,9 +80,9 @@ export const zRunCard = z.strictObject({
 
 /** One component a run left in Slack, as the same shape serves real, practice and preview runs. */
 export const zRunComponent = z.strictObject({
-  kind: z.enum(RUN_COMPONENT_KINDS).describe('cards: present_cards. question: ask_user. next_steps: offer_actions. form: request_form. chart and details: display only.'),
+  kind: z.enum(RUN_COMPONENT_KINDS).describe('cards: present_cards. question: ask_user. next_steps: offer_actions. form: request_form. chart, details and table: display only.'),
   shows: z.enum(['post', 'thread']).describe('post: in the Agent\'s own message. thread: as a message under it.'),
-  title: z.string().optional().describe('The caption, question, form title, chart title or details title, quoted.'),
+  title: z.string().optional().describe('The caption, question, form title, chart title, details title or table caption, quoted.'),
   cards: z.array(zRunCard).optional(),
   buttons: z.array(zRunButton).optional().describe('A question\'s options, the next steps offered, or a form\'s Submit.'),
   state: z.enum(RUN_COMPONENT_STATES).optional().describe('For a question, next steps or form: open, pressed (answered), expired or closed.'),

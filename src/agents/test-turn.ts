@@ -1,18 +1,21 @@
 'use agent';
 
-import { useDelivery, useInitialData, useInstruction, type AgentProps } from '@flue/runtime';
+import { useDataWriter, useDelivery, useInitialData, useInstruction, type AgentProps } from '@flue/runtime';
 import * as v from 'valibot';
 
 import { parseRuntimePlanV2, type RuntimePlanV2 } from './runtime-plan.ts';
 import { PART_SEPARATOR, slackAgentKind, slackSystemBaseParts, type SlackSystemPart } from './shared-prefix-layout.ts';
 import { resolveAgentPlatformEnv, useRuntimePlanAgent } from './slack-thread.ts';
-import { slackRunListToolNames, useSlackRunCapabilities } from './slack-run-capabilities.ts';
+import { slackRunListToolNames, useSlackRunCapabilities, useSlackRunComponents } from './slack-run-capabilities.ts';
 import { useRoutineResult } from './routine-result.ts';
 import { creationPlanAgentExtension } from './cloudflare-extension.ts';
 import { CHICKPEA_SUBMISSION_DURABILITY } from './submission-durability.ts';
 import { MAX_MEMORY_BLOCK_BYTES } from './turn-input.ts';
 import type { AgentKind } from '../config/types.ts';
 import { practicePrincipal } from '../slack/run-principal.ts';
+import { SLACK_TABLE_PRESENTATION_DATA_NAME, SlackTablePresentationSchema } from '../slack/table-presentation.ts';
+import { SLACK_DISPLAY_COMPONENTS_DATA_NAME, SlackDisplayComponentsSchema } from '../slack/ui/display-tools.ts';
+import { SLACK_SCHEDULED_SURFACE_DATA_NAME, SlackScheduledSurfaceSchema } from '../slack/ui/interactive-tools.ts';
 import { ADVISORY_MEMORY_FINAL_CHECK } from '../slack/web-client-context.ts';
 import { requestTokens } from '../web/page.ts';
 import { useWebTurn } from '../web/turn.ts';
@@ -56,6 +59,10 @@ export function ChickpeaTestTurn({ id }: AgentProps) {
   const { runtimePlan: plan, memoryBlock, requester, quotesEarlierTurns, slack, routine } = parseTestTurnInitialData(useInitialData());
   const principal = slack && practicePrincipal(plan, slack, requester, `practice:${id}`);
   const webTurn = useWebTurn(id);
+  // What the answer would carry in Slack, captured as a scheduled run's result carries it: shown to the caller, posted nowhere.
+  const writeTable = useDataWriter(SLACK_TABLE_PRESENTATION_DATA_NAME, { schema: SlackTablePresentationSchema });
+  const writeDisplay = useDataWriter(SLACK_DISPLAY_COMPONENTS_DATA_NAME, { schema: SlackDisplayComponentsSchema });
+  const writeSurface = useDataWriter(SLACK_SCHEDULED_SURFACE_DATA_NAME, { schema: SlackScheduledSurfaceSchema });
   useInstruction(plan.instructions);
   useRuntimePlanAgent(plan, id, {
     responseMetadataModel: plan.model,
@@ -71,6 +78,9 @@ export function ChickpeaTestTurn({ id }: AgentProps) {
             useSlackRunCapabilities(plan, principal, {
               resolveEnv: resolveAgentPlatformEnv, pageRead: webTurn.pageRead, familyGuidance: true,
             });
+            useSlackRunComponents(plan, principal, {
+              table: writeTable, display: writeDisplay, scheduledSurface: writeSurface,
+            }, resolveAgentPlatformEnv);
           },
         }
       : {}),
@@ -82,7 +92,7 @@ export function ChickpeaTestTurn({ id }: AgentProps) {
 }
 
 export const TEST_TURN_OMITTED_PARTS: ReadonlySet<SlackSystemPart> =
-  new Set(['fileCompletion', 'agentAuthoring', 'management', 'memberTools', 'presentTable']);
+  new Set(['fileCompletion', 'agentAuthoring', 'management', 'memberTools']);
 
 export function testTurnSystemBase(kind: AgentKind): string {
   return slackSystemBaseParts({ kind, managementMounted: true, memberToolsMounted: true })
@@ -94,10 +104,12 @@ export function testTurnFraming({ name, timezone, askedAt }: TestTurnInitialData
   return `This is a practice run, not a Slack conversation. ${name} sent this question from an app they connected to ` +
     `Chickpea, to see how you answer. Your answer goes back to them there and is not posted anywhere. It is ` +
     `${localTime(timezone, askedAt)} in their timezone, ${timezone}.\n\nAnswer as you would in a direct message from them, ` +
-    'and read what you need the way you normally would, Slack included. Only tools that read are available here. ' +
-    'Nothing can send, post, create, change, delete or remember anything, and files, images, the browser and coding ' +
-    'workspaces are off. If the question needs one of those, do the reading part, then say in one sentence what you ' +
-    'would do and that you can do it once they ask you in Slack. Don\'t mention this practice run otherwise. ' +
+    'and read what you need the way you normally would, Slack included. Only tools that read are available here, and ' +
+    'the components a reply carries: a table, cards, a chart, details, a question, next steps or a form, which they see ' +
+    'as Slack would show them, with nothing to press yet. Nothing can send, post, create, change, delete or remember ' +
+    'anything, and files, images, the browser and coding workspaces are off. If the question needs one of those, do the ' +
+    'reading part, then say in one sentence what you would do and that you can do it once they ask you in Slack. ' +
+    'Don\'t mention this practice run otherwise. ' +
     (followUp
       ? 'Earlier turns of this practice conversation are quoted in the message, each with a line naming what it read. ' +
         'What those reads returned is not included, so read again if you need it.'

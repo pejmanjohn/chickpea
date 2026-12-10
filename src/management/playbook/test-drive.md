@@ -15,7 +15,7 @@ Practice the Agent on the person's test questions, judge each answer, and fix on
 
 Practice one question at a time, in the person's words, the same every round. Add no facts, layout rules, or words saying it's a test, a preview or a replay: the answer would show your question, not the Agent. A run that hands the Agent its facts, or only fetches data, is no test: give it no verdict and change nothing for it.
 
-**A schedule's post.** To check a saved schedule's post, call `preview_schedule` with its `scheduleId` in place of `practice_agent`, and judge its `post`, with `gaps` in place of `off` and `toolsUsed` in place of `steps`. It runs the task as the schedule does and posts nothing. Only the person it runs as can preview it: anyone else practices a question a person would ask. Never send a saved schedule's task as a test question, or run a schedule for real to check it.
+**A schedule's post.** To check a saved schedule's post, call `preview_schedule` with its `scheduleId` in place of `practice_agent`, and judge its `post` and `components`, with `gaps` in place of `off` and `toolsUsed` in place of `steps`. It runs the task as the schedule does and posts nothing. Only the person it runs as can preview it: anyone else practices a question a person would ask. Never send a saved schedule's task as a test question, or run a schedule for real to check it.
 
 1. Call `practice_agent` with `agentId` and the test `question`, word for word.
 2. Call `get_practice_run` with that `runToken` until it is `answered` or `failed`. If it is still `running` after ten calls, stop and tell the person.
@@ -27,7 +27,7 @@ Read the whole result before you decide.
 
 1. **Did this run see your last change?** `ran.agentVersion` is the Agent's `version` when it ran. If it isn't your latest `version`, practice once more. If it still differs, someone else is changing the Agent: stop and tell the person.
 2. **Could it pass here?** `off` lists what a Slack message could use and this practice run could not. If the test needs a connection left out (`partial`), its `fixes` say how to let it in: ask the person, fix it, and practice again. If the test needs anything else in `off`, it can't pass in practice.
-3. **Does the answer do what a good answer does?** Compare `reply` with the test's expectation.
+3. **Does the answer do what a good answer does?** Compare `reply` and `components` with the test's expectation.
 4. **Did it report what the services returned?** Compare the answer with each step's `result.data`, the raw result the Agent read. Look for numbers, names, dates and links that no step returned, and for results it left out or got wrong. When a step's `result.truncated` is true, read more with `get_practice_run` before you judge a claim you can't find. If it still isn't there, it is unverified, not wrong: say which claim, and judge the rest.
 5. **If it didn't use a service it needed, find out why.** If the service is in `off`, practice couldn't reach it. If the service and its tools are in `available` but `steps` has no call to them, the Agent chose not to use them, so its instructions need to say when to use them. If the service is in neither list, the Agent isn't connected to it.
 6. **Did it take too many steps?** A long `steps` list, or `moreSteps`, means it searched more than the job needed: fix what made it, not the wording.

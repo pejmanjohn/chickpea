@@ -72,6 +72,7 @@ export type TestRunInstanceSettlement =
       steps: PracticeStep[];
       moreSteps?: number;
       skills?: string[];
+      components?: NonNullable<TestRunResult['components']>;
       /** More of each cut result than its excerpt, kept beside the run. */
       results?: PracticeKeptResult[];
       metadata?: ChickpeaResponseMetadata;

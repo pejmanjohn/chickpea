@@ -20,6 +20,7 @@ import {
 } from '../../agents/practice-steps.ts';
 import { resolveAgentRunPlan, type AgentRunPlanParts } from '../../agents/run-plan-resolution.ts';
 import { slackRunToolNames } from '../../agents/slack-run-capabilities.ts';
+import { SLACK_UPDATE_CARD_TOOL_NAME } from '../../slack/ui/card-outcome-tool.ts';
 import type { RuntimePlanV2 } from '../../agents/runtime-plan.ts';
 import { compileTestRunPlan, untestableConnections } from '../../agents/test-run-plan.ts';
 import type { TestTurnInitialData } from '../../agents/test-turn.ts';
@@ -550,8 +551,8 @@ export function practiceOff(parts: AgentRunPlanParts, untestable: readonly Effec
 export function practiceAvailable(plan: RuntimePlanV2): Array<{ service: string; tools: string[] }> {
   const services = [
     { service: WEB, tools: [READ_WEB_PAGE_TOOL_NAME, ...plan.webSearch ? [WEB_SEARCH_TOOL_NAME] : []] },
-    // A client is never told a removed 4.x tool's name, such as channel discovery's.
-    { service: SLACK, tools: slackRunToolNames('practice').filter((tool) => !removedTool(tool)) },
+    // A client is never told a removed 4.x tool's name, such as channel discovery's; update_card needs a card someone pressed.
+    { service: SLACK, tools: slackRunToolNames('practice').filter((tool) => !removedTool(tool) && tool !== SLACK_UPDATE_CARD_TOOL_NAME) },
     ...plan.mcpConnections.map(({ displayName, allowedTools }) => ({ service: displayName ?? 'An MCP connection', tools: allowedTools })),
     ...plan.apiConnections.map(({ displayName }) => ({ service: displayName ?? 'An API connection', tools: [CONNECTION_REQUEST_TOOL_NAME] })),
     ...(plan.managedConnections ?? []).map(({ toolkit, allowedCapabilities }) => ({
@@ -654,6 +655,7 @@ function practiceResult({ view, agentName, question }: Asked): PracticeOutput {
     ...(view.repeat ? { repeat: true as const } : {}),
     ...(status === 'answered' && view.before ? { before: view.before } : {}),
     ...(status === 'answered' && result.read ? { read: result.read.map(practiceName) } : {}),
+    ...(status === 'answered' && result.components?.length ? { components: result.components } : {}),
     ...(steps.length > 0 ? {
       steps: steps.map(({ result: raw, service, method: _method, ...step }) => ({
         ...step,
@@ -854,12 +856,29 @@ export function practiceText(output: PracticeOutput): string {
       `${index + 1}. ${step.kind === 'skill' ? 'Skill' : step.service ?? 'Chickpea'}: ${step.tool} (${step.outcome})`));
   }
   if (output.moreSteps) lines.push(`…and ${output.moreSteps} more ${output.moreSteps === 1 ? 'call' : 'calls'}.`);
+  if (output.components?.length) {
+    lines.push('', `Shown with the answer, as Slack would show it: ${output.components.map(componentLine).join('; ')}. The details are in components.`);
+  }
   if (output.off?.length) lines.push('', `Not available in a practice run: ${output.off.join('; ')}`);
   if (output.before) {
     lines.push('', `Before: an earlier answer to this question, from version ${output.before.agentVersion}. get_practice_run with runToken ${output.before.runToken} reads it.`);
   }
   lines.push('', `Next: ${output.nextStep}`);
   return lines.join('\n');
+}
+
+/** One component in the text block, by kind and count: its words appear once, in structuredContent. */
+function componentLine(component: NonNullable<PracticeOutput['components']>[number]): string {
+  switch (component.kind) {
+    case 'cards': return `${component.cards?.length ?? 0} ${component.cards?.length === 1 ? 'card' : 'cards'}`;
+    case 'question': return `a question with ${component.buttons?.length ?? 0} ${component.buttons?.length === 1 ? 'option' : 'options'}`;
+    case 'next_steps': return `${component.buttons?.length ?? 0} next-step ${component.buttons?.length === 1 ? 'button' : 'buttons'}`;
+    case 'form': return 'a form';
+    case 'chart': return 'a chart';
+    case 'details': return 'details';
+    case 'table': return 'a table';
+    default: return 'a component';
+  }
 }
 
 /** The text block and `structuredContent` together, as a client counts them. */

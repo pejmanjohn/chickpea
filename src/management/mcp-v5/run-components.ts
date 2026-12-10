@@ -5,6 +5,7 @@ import { cardOfSlot, cardRequestButtonAt, cardSettlementsOf } from '../../slack/
 import type { AskUserSpec } from '../../slack/ui/presentation-tools.ts';
 import { QUESTION_OTHER_CHOICE, type InteractiveAnswer } from '../../slack/ui/render-interactive.ts';
 import { uiResponseTurnText } from '../../slack/ui/render.ts';
+import type { SlackTablePresentation } from '../../slack/table-presentation.ts';
 import type { CardSettlement, UiSurfaceRecord, UiSurfaceSpec } from '../../slack/ui/surface.ts';
 import { SLACK_QUOTE_LABEL, type zRunButton, type zRunCard, type zRunComponent, type zRunPress, type zStartedBy } from './run-history-schemas.ts';
 
@@ -23,6 +24,12 @@ export type RunWho = RunPress['by'];
 export type RunStartedBy = z.output<typeof zStartedBy>;
 type ComponentKind = RunComponent['kind'];
 type ComponentState = NonNullable<RunComponent['state']>;
+/**
+ * What a component read needs of a surface: a stored record, or a practice
+ * run's captured component, which no store holds and nobody has pressed.
+ */
+export type RunSurface = Pick<UiSurfaceRecord, 'id' | 'namespace' | 'spec' | 'status' | 'createdAt' | 'expiresAt' | 'turnJobId'> &
+  Partial<Pick<UiSurfaceRecord, 'resolution' | 'cardSettlements'>>;
 
 /** How each read names and places the people and runs it finds. */
 export interface ComponentReader {
@@ -45,16 +52,41 @@ const COMPONENT_KIND: Partial<Record<UiSurfaceSpec['kind'], ComponentKind>> = {
   details: 'details',
 };
 
-export function isRunComponent(surface: UiSurfaceRecord): boolean {
+export function isRunComponent(surface: RunSurface): boolean {
   return surface.namespace === 'ui' && COMPONENT_KIND[surface.spec.kind] !== undefined;
 }
 
-export async function runComponents(surfaces: readonly UiSurfaceRecord[], reader: ComponentReader): Promise<RunComponent[]> {
+export async function runComponents(surfaces: readonly RunSurface[], reader: ComponentReader): Promise<RunComponent[]> {
   const own = surfaces.filter(isRunComponent).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
   return Promise.all(own.map((surface) => componentOf(surface, reader)));
 }
 
-async function componentOf(surface: UiSurfaceRecord, reader: ComponentReader): Promise<RunComponent> {
+/**
+ * The components a practice run or schedule preview captured, as a real run
+ * in that place would have posted them: every one open, nothing pressed. A
+ * table is not a surface in a real run, so it appears only here.
+ */
+export async function capturedComponents(input: {
+  display: readonly UiSurfaceSpec[];
+  interactive?: UiSurfaceSpec | undefined;
+  table?: SlackTablePresentation | undefined;
+  now: number;
+}): Promise<RunComponent[]> {
+  const surface = (spec: UiSurfaceSpec, index: number): RunSurface => ({
+    id: `captured:${index}`, namespace: 'ui', spec, status: 'open', createdAt: index, expiresAt: Number.POSITIVE_INFINITY, turnJobId: '',
+  });
+  const reader: ComponentReader = { now: input.now, who: async () => ({}), runId: async () => undefined };
+  const components = await runComponents([
+    ...input.display.map(surface),
+    ...(input.interactive ? [surface(input.interactive, input.display.length)] : []),
+  ], reader);
+  const table: RunComponent[] = input.table
+    ? [{ kind: 'table', shows: 'post', ...(input.table.caption ? { title: quote(input.table.caption, CUT.title) } : {}) }]
+    : [];
+  return [...table, ...components];
+}
+
+async function componentOf(surface: RunSurface, reader: ComponentReader): Promise<RunComponent> {
   const spec = surface.spec;
   const kind = COMPONENT_KIND[spec.kind]!;
   const shows = kind === 'cards' || kind === 'chart' || kind === 'details' ? 'post' : 'thread';
@@ -119,13 +151,13 @@ async function componentOf(surface: UiSurfaceRecord, reader: ComponentReader): P
 }
 
 /** A card settles on its own: an outcome settles it, a press holds it, else the set says whether its buttons still work. */
-function cardState(surface: UiSurfaceRecord, settlement: CardSettlement | undefined, now: number): ComponentState {
+function cardState(surface: RunSurface, settlement: CardSettlement | undefined, now: number): ComponentState {
   if (settlement?.outcome) return 'settled';
   if (settlement?.pick) return 'pressed';
   return surfaceState(surface, now, true);
 }
 
-function surfaceState(surface: UiSurfaceRecord, now: number, card = false): ComponentState {
+function surfaceState(surface: RunSurface, now: number, card = false): ComponentState {
   switch (surface.status) {
     case 'open':
     case 'pending_delivery':
@@ -159,7 +191,7 @@ async function cardPress(
   };
 }
 
-async function surfacePress(surface: UiSurfaceRecord, reader: ComponentReader): Promise<{ press?: RunPress }> {
+async function surfacePress(surface: RunSurface, reader: ComponentReader): Promise<{ press?: RunPress }> {
   const resolution = surface.resolution;
   if (surface.status !== 'resolved' || !resolution) return {};
   const runId = resolution.turnJobId ? await reader.runId(resolution.turnJobId) : undefined;
@@ -215,7 +247,7 @@ export async function pressStartedBy(
 ): Promise<{ startedBy: Extract<RunStartedBy, { kind: 'press' }>; ask: string } | undefined> {
   const spec = surface.spec;
   const component = COMPONENT_KIND[spec.kind];
-  if (!component || component === 'chart' || component === 'details') return undefined;
+  if (!component || component === 'chart' || component === 'details' || component === 'table') return undefined;
   const found = pressOn(surface, turnJobId);
   if (!found) return undefined;
   const fromRunId = await reader.runId(surface.turnJobId);

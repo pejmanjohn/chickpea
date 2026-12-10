@@ -5,6 +5,7 @@
  */
 import type { PlatformFundingRefusal } from '../config/platform-funding.ts';
 import type { AdmitUsageOperationInput, RecordUsageTerminalInput } from '../usage/types.ts';
+import type { RunComponent } from './mcp-v5/run-components.ts';
 
 export type TestRunStatus = 'admitted' | 'running' | 'answered' | 'failed';
 
@@ -94,6 +95,8 @@ export interface TestRunResult {
   moreSteps?: number;
   /** The skills it loaded, over every call; a row from before practice runs has none. */
   skills?: string[];
+  /** What its answer would carry in Slack: cards, a chart, details, a table, a question, next steps or a form, as a real run would post them. */
+  components?: RunComponent[];
   /** The plan's refusal, which a direct message would get in the same words. */
   funding?: PlatformFundingRefusal;
   /** A failure Chickpea credited back, as a direct message's is. */
