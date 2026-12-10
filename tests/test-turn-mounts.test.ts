@@ -697,13 +697,26 @@ test('a schedule preview mounts the scheduled run\'s result tool and ends with i
 test('a test run\'s present_cards and ask_user are captured for the caller: each answers with the practice acknowledgement, and nothing reaches Slack', async () => {
   await withTestRunLane(async (lane) => {
     const plan = await testPlan(lane);
-    const seen = await runTestTurn(plan, ASK, [
-      () => fauxAssistantMessage([fauxToolCall('present_cards', {
-        cards: [{ title: 'Spring sale', subtitle: 'Raise to $48/day', actions: [{ label: 'Approve' }, { label: 'Dismiss' }] }],
-      })], { stopReason: 'toolUse' }),
-      () => fauxAssistantMessage([fauxToolCall('ask_user', { question: 'Approve both?', options: [{ label: 'Yes' }, { label: 'No' }] })], { stopReason: 'toolUse' }),
-      () => fauxAssistantMessage('Two changes to approve.'),
-    ]);
+    // The faux model answers in-process, so any request at all would be a component reaching Slack or a store.
+    const requested: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = ((input: string | URL | Request) => {
+      requested.push(input instanceof Request ? input.url : String(input));
+      return realFetch(input);
+    }) as typeof fetch;
+    let seen: Context[];
+    try {
+      seen = await runTestTurn(plan, ASK, [
+        () => fauxAssistantMessage([fauxToolCall('present_cards', {
+          cards: [{ title: 'Spring sale', subtitle: 'Raise to $48/day', actions: [{ label: 'Approve' }, { label: 'Dismiss' }] }],
+        })], { stopReason: 'toolUse' }),
+        () => fauxAssistantMessage([fauxToolCall('ask_user', { question: 'Approve both?', options: [{ label: 'Yes' }, { label: 'No' }] })], { stopReason: 'toolUse' }),
+        () => fauxAssistantMessage('Two changes to approve.'),
+      ]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.deepEqual(requested, [], 'no request left the run: nothing was posted or stored anywhere');
     assert.match(lastToolResult(seen[1]!), /Cards recorded under your answer as cards [a-f0-9]{8}/);
     assert.match(lastToolResult(seen[2]!), /Question recorded\. The person sees it as the buttons Slack would post under your answer; nobody can press them in this practice run/);
     assert.doesNotMatch(lastToolResult(seen[2]!), /submit_routine_result/, 'a practice run has no result tool to call');

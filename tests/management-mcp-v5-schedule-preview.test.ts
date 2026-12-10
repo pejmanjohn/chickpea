@@ -387,6 +387,12 @@ test('the verdict is the real run\'s: no_op, unchanged, a reply under that day\'
   assert.equal((await h.f.routines.getRoutine(onChange.id))?.lastChangeKeyHash, hashRoutineValue('spend-100'));
   const unchanged = await again(onChange, { outcome: 'succeeded', message: POST, changeKey: 'spend-100' }, 'key_unchanged');
   assert.deepEqual([unchanged.verdict, unchanged.why, unchanged.changeKey], ['would_post_nothing', 'unchanged', 'spend-100']);
+  // A real run that posts nothing posts no buttons either: its captured components are not what its post would carry.
+  h.clock.advance(3 * MINUTE);
+  const captured = answered({ outcome: 'succeeded', message: POST, changeKey: 'spend-100' }) as Extract<TestRunInstanceSettlement, { kind: 'answered' }>;
+  h.instances.settleEvery = { ...captured, components: [{ kind: 'next_steps', shows: 'thread', buttons: [{ label: 'Raise it', opens: 'press' }], state: 'open' }] };
+  const silent = await h.preview(onChange.id, 'key_unchanged_components');
+  assert.deepEqual([silent.verdict, silent.components], ['would_post_nothing', undefined], 'no components for a post that would not happen');
   const changed = await again(onChange, { outcome: 'succeeded', message: POST, changeKey: 'spend-300' }, 'key_changed');
   assert.deepEqual([changed.verdict, changed.post], ['would_post', { text: POST }], 'yesterday\'s post is not today\'s');
 

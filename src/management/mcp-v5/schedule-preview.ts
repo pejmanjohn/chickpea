@@ -360,7 +360,8 @@ async function previewOutput(view: TestRunView, facts: {
     runToken: view.runToken,
     reportDate: routineReportDate(facts.routine.timezone, view.createdAt),
     ...judged.verdict,
-    ...(status === 'done' && result.components?.length ? { components: result.components } : {}),
+    // Only a post carries components, as in the real run (routines/execution.ts): a run that posts nothing leaves its buttons unposted.
+    ...(judged.verdict && judged.verdict.verdict !== 'would_post_nothing' && result.components?.length ? { components: result.components } : {}),
     toolsUsed: steps.flatMap(({ kind, tool, service, outcome }, index) => kind === 'tool' && tool !== RESULT_TOOL
       ? [{ step: index + 1, tool, ...(service ? { service } : {}), outcome }]
       : []),
