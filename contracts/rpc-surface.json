@@ -23584,6 +23584,124 @@
             }
           }
         },
+        "components?": {
+          "array": {
+            "object": {
+              "buttons?": {
+                "array": {
+                  "object": {
+                    "label": "string",
+                    "opens": {
+                      "union": [
+                        "\"link\"",
+                        "\"press\""
+                      ]
+                    }
+                  }
+                }
+              },
+              "cards?": {
+                "array": {
+                  "object": {
+                    "buttons": {
+                      "array": {
+                        "object": {
+                          "label": "string",
+                          "opens": {
+                            "union": [
+                              "\"link\"",
+                              "\"press\""
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "outcome?": {
+                      "object": {
+                        "at": "string",
+                        "shown?": "boolean",
+                        "text": "string",
+                        "tone": {
+                          "union": [
+                            "\"done\"",
+                            "\"failed\"",
+                            "\"info\""
+                          ]
+                        }
+                      }
+                    },
+                    "press?": {
+                      "object": {
+                        "answer?": "string",
+                        "at": "string",
+                        "button?": "string",
+                        "by": {
+                          "object": {
+                            "name?": "string",
+                            "you?": "true"
+                          }
+                        },
+                        "runId?": "string"
+                      }
+                    },
+                    "state": {
+                      "union": [
+                        "\"closed\"",
+                        "\"expired\"",
+                        "\"open\"",
+                        "\"pressed\"",
+                        "\"settled\""
+                      ]
+                    },
+                    "text?": "string",
+                    "title": "string"
+                  }
+                }
+              },
+              "kind": {
+                "union": [
+                  "\"cards\"",
+                  "\"chart\"",
+                  "\"details\"",
+                  "\"form\"",
+                  "\"next_steps\"",
+                  "\"question\"",
+                  "\"table\""
+                ]
+              },
+              "press?": {
+                "object": {
+                  "answer?": "string",
+                  "at": "string",
+                  "button?": "string",
+                  "by": {
+                    "object": {
+                      "name?": "string",
+                      "you?": "true"
+                    }
+                  },
+                  "runId?": "string"
+                }
+              },
+              "shows": {
+                "union": [
+                  "\"post\"",
+                  "\"thread\""
+                ]
+              },
+              "state?": {
+                "union": [
+                  "\"closed\"",
+                  "\"expired\"",
+                  "\"open\"",
+                  "\"pressed\"",
+                  "\"settled\""
+                ]
+              },
+              "title?": "string"
+            }
+          }
+        },
         "creditedBack?": "true",
         "droppedTurns?": "number",
         "fixes?": {

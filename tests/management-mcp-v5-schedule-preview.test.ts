@@ -328,7 +328,7 @@ test('a Channel schedule\'s preview returns the post its run would make, and pos
     ],
     gaps: [
       'Metrics: metrics_budget was refused. Chickpea refused this call, so nothing was sent.',
-      'Not in a preview: Files, images, buttons and forms with its post, and other changes in Slack.',
+      'Not in a preview: Files and images with its post, and other changes in Slack.',
       'Not in a preview: Saving to memory.',
     ],
     ran: { agentVersion: undefined, model: MODEL, memory: true, skills: [], place: 'channel' },
@@ -626,4 +626,22 @@ test('a Channel membership check that can\'t be verified is refused in a neutral
     return true;
   });
   assert.equal(h.instances.dispatched.length, 0);
+});
+
+// Defect caught: a preview whose run asked a question drops it, or still says buttons and forms are not in a preview.
+test('a preview with ask_user returns the question as a component under the post, and no gap says buttons are off', async (t) => {
+  const h = await harness(t, 'preview-components');
+  const routine = await h.schedule();
+  const question = {
+    kind: 'question' as const, shows: 'thread' as const, title: 'Raise the daily budget to $120?',
+    buttons: [{ label: 'Raise to $120', opens: 'press' as const }, { label: 'Keep $100', opens: 'press' as const }], state: 'open' as const,
+  };
+  const settled = answered({ outcome: 'succeeded', message: POST, changeKey: 'spend-200' });
+  assert.equal(settled.kind, 'answered');
+  h.instances.settleEvery = { ...(settled as Extract<TestRunInstanceSettlement, { kind: 'answered' }>), components: [question] };
+  const preview = await h.preview(routine.id, 'key_components');
+  assert.equal(preview.status, 'done');
+  assert.deepEqual(preview.components, [question]);
+  assert.ok(!preview.gaps.some((gap) => /buttons|forms/.test(gap)), JSON.stringify(preview.gaps));
+  assert.equal(h.slack.posts.length, 0, 'nothing posted');
 });

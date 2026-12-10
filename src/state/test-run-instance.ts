@@ -12,6 +12,7 @@ import { ROUTINE_RESULT_DATA_NAME } from '../agents/routine-execution-data.ts';
 import { RoutineModelResultSchema } from '../agents/routine-result.ts';
 import { parseRuntimePlanV2, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { practiceReply, practiceSteps, type PracticeToolCall } from '../agents/practice-steps.ts';
+import { capturedComponents } from '../management/mcp-v5/run-components.ts';
 import { installationRefusesWork } from '../config/installation-admission.ts';
 import { CREDITS_EXHAUSTED_CODE } from '../config/platform-funding.ts';
 import {
@@ -31,6 +32,9 @@ import {
 } from '../slack/bounded-agent-observation.ts';
 import { classifyFlueRunFailure } from '../slack/agent-failure.ts';
 import { withSlackDateFallbacks } from '../slack/message-format.ts';
+import { parseSlackTablePresentations, SLACK_TABLE_PRESENTATION_DATA_NAME } from '../slack/table-presentation.ts';
+import { parseDisplayComponents, SLACK_DISPLAY_COMPONENTS_DATA_NAME } from '../slack/ui/display-tools.ts';
+import { parseScheduledSurface, SLACK_SCHEDULED_SURFACE_DATA_NAME } from '../slack/ui/interactive-tools.ts';
 import { CHICKPEA_RESPONSE_METADATA_KEY, parseChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import { creditBackFailedRun, creditBackReason, hostedRun, planFunding } from '../usage/run-settlement.ts';
 import type { ObjectEraseResult, ObjectHostRequest } from './object-host.ts';
@@ -77,7 +81,7 @@ export function cloudflareTestRunInstancePort(
         throw error;
       }
       if (!settled) return { kind: 'unsettled' };
-      return testRunSettlement(settled, submissionId, readPlan(plan));
+      return await testRunSettlement(settled, submissionId, readPlan(plan));
     },
     erase: (instanceId) => eraseTestTurnInstance(env, scope, instanceId),
     async creditBack(submissionId, reason) {
@@ -114,22 +118,25 @@ export async function readSettledAgentSubmissionBounded(
  * why it failed. A schedule preview's reply is its one result, as a
  * scheduled run's is, and usually no text.
  */
-export function testRunSettlement(
+export async function testRunSettlement(
   settled: SettledAgentSubmission,
   submissionId: string,
   plan: RuntimePlanV2 | undefined,
-): Exclude<TestRunInstanceSettlement, { kind: 'unsettled' }> {
+  now = Date.now(),
+): Promise<Exclude<TestRunInstanceSettlement, { kind: 'unsettled' }>> {
   const reply = settled.completed?.reply;
   const text = reply ? withSlackDateFallbacks(reply.text).trim() : '';
   const routineResult = submittedRoutineResult(reply?.data[ROUTINE_RESULT_DATA_NAME]);
   if (settled.outcome === 'completed' && (text || routineResult)) {
     const metadata = parseChickpeaResponseMetadata(reply?.metadata?.[CHICKPEA_RESPONSE_METADATA_KEY]);
+    const components = await repliedComponents(reply?.data ?? {}, now);
     return {
       kind: 'answered',
       ...practiceReply(text),
       ...plan ? practiceSteps(plan, submissionToolCalls(settled.completed!.history, submissionId)) : { read: [], skills: [], steps: [] },
       ...(metadata ? { metadata } : {}),
       ...(routineResult ? { routineResult } : {}),
+      ...(components.length ? { components } : {}),
     };
   }
   if (settled.outcome === 'aborted' || errorType(settled.error) === 'submission_timeout') {
@@ -186,6 +193,26 @@ function submissionToolCalls(history: AgentConversationSnapshot, submissionId: s
       if (part.state === 'output-error') return [{ toolName: part.toolName, input: part.input, error: part.errorText }];
       return [];
     }));
+}
+
+/**
+ * The components the run's answer would carry, read from the reply's data as
+ * a scheduled run's result is read (routines/post-components.ts): each
+ * validated again under the tools' rules, and one that fails is left out.
+ */
+async function repliedComponents(data: Readonly<Record<string, readonly unknown[] | undefined>>, now: number) {
+  let table;
+  try {
+    table = parseSlackTablePresentations(data[SLACK_TABLE_PRESENTATION_DATA_NAME])[0];
+  } catch {
+    // A table Slack would not take is no part of the answer.
+  }
+  return capturedComponents({
+    display: parseDisplayComponents(data[SLACK_DISPLAY_COMPONENTS_DATA_NAME]),
+    interactive: parseScheduledSurface(data[SLACK_SCHEDULED_SURFACE_DATA_NAME]),
+    table,
+    now,
+  });
 }
 
 /** The one valid result submitted, as a scheduled run requires it (routines/execution.ts); none otherwise. */

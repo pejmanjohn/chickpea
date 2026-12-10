@@ -62,7 +62,7 @@ export const PREVIEW_NOTE = 'A preview: it made only read requests, posted nothi
 export const NO_RESULT_GAP = 'The Agent didn\'t finish with a result.';
 const RESULT_TOOL = 'submit_routine_result';
 /** practiceOff's first line names a direct message's posting; a preview's run posts with more. */
-const PREVIEW_SLACK_OFF = 'Files, images, buttons and forms with its post, and other changes in Slack';
+const PREVIEW_SLACK_OFF = 'Files and images with its post, and other changes in Slack';
 /** A preview reads Slack from its own DM; a shared Channel's real run reads nothing beyond that Channel (slack/reading/authority.ts rule 4). */
 const SHARED_CHANNEL_GAP = 'Its Channel is shared with another organization, so in Slack its real run reads only that Channel ' +
   'and its canvas. Reads here of other Channels, their canvases or people\'s profiles may be refused when it runs.';
@@ -320,8 +320,10 @@ export function previewFraming(name: string | undefined): string {
   return `This is a preview of one run of a saved schedule, not a real run. ${name ?? 'The person'}, whom the schedule runs ` +
     'as, asked for it from an app they connected to Chickpea, to see what the schedule would post. Chickpea shows them ' +
     'your result and posts nothing.\n\nRun the saved task as its real run would, and read what you need the way you ' +
-    'normally would, Slack included. Only tools that read are available here. Nothing can send, post, create, change, ' +
-    'delete or remember anything, and files, images, buttons, forms, the browser and coding workspaces are off. If the ' +
+    'normally would, Slack included. Only tools that read are available here, and the components a post carries: a ' +
+    'table, cards, a chart, details, a question, next steps or a form, which they see as the post would show them. ' +
+    'Nothing can send, post, create, change, delete or remember anything, and files, images, the browser and coding ' +
+    'workspaces are off. If the ' +
     'task needs one of those, do the reading part, then say in your result what you would have done. Finish by calling ' +
     `${RESULT_TOOL}, as the real run would. Don't mention this preview otherwise.`;
 }
@@ -358,6 +360,7 @@ async function previewOutput(view: TestRunView, facts: {
     runToken: view.runToken,
     reportDate: routineReportDate(facts.routine.timezone, view.createdAt),
     ...judged.verdict,
+    ...(status === 'done' && result.components?.length ? { components: result.components } : {}),
     toolsUsed: steps.flatMap(({ kind, tool, service, outcome }, index) => kind === 'tool' && tool !== RESULT_TOOL
       ? [{ step: index + 1, tool, ...(service ? { service } : {}), outcome }]
       : []),
