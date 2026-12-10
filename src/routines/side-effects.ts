@@ -19,6 +19,7 @@ import {
   RUN_STEP_READ_MOST,
   RUN_STEP_TOOL_NAME,
   RUN_STEP_UNNAMED_TOOL,
+  RUN_STEPS_JSON_BYTES,
   RUN_STEPS_MOST,
   type RunStep,
   type RunStepsSummary,
@@ -202,6 +203,11 @@ export class RoutineSideEffectTracker {
       if (steps.length < RUN_STEPS_MOST) steps.push(this.#step(call));
       else moreSteps += 1;
     }
+    // Long names list fewer steps: the row stays under its bound, and every step past it is counted.
+    while (steps.length > 0 && stepsBytes(steps) > RUN_STEPS_JSON_BYTES) {
+      steps.pop();
+      moreSteps += 1;
+    }
     return { steps, moreSteps, read: [...read].slice(0, RUN_STEP_READ_MOST) };
   }
 
@@ -256,6 +262,12 @@ export class RoutineSideEffectTracker {
     call.state = state;
     call.answer = answer;
   }
+}
+
+const encoder = new TextEncoder();
+
+function stepsBytes(steps: readonly RunStep[]): number {
+  return encoder.encode(JSON.stringify(steps)).byteLength;
 }
 
 /** How `summarize` counts one call that is not a read and not ledgered. */

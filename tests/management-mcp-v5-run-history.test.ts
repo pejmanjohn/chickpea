@@ -116,6 +116,7 @@ async function world(t: TestContext, suffix: string, share: Shared = shared(), i
         listOperations: (query) => (share.reads.push('usage.list'), share.usage.listOperations(query)),
         getOperation: (id) => (share.reads.push('usage.get'), share.usage.getOperation(id)),
         summarize: (query) => (share.reads.push('usage.summarize'), share.usage.summarize(query)),
+        getRunSteps: (id) => (share.reads.push('usage.steps'), share.usage.getRunSteps(id)),
       },
       runVisibilities: async (runIds) => {
         share.reads.push('visibility');
@@ -1618,4 +1619,116 @@ test('a press on a card older than the twenty newest surfaces in its thread stil
   assert.deepEqual(pressed.startedBy, { kind: 'press', label: LABEL, component: 'cards', title: 'Brand', button: 'Approve', by: { you: true }, fromRunId: detail.runId });
   assert.deepEqual(pressed.ask, { label: LABEL, text: `Pressed "Approve" on the card "Brand" (cards ${cardSetRef(set.id)}, card 2).` });
   assert.deepEqual(pressed.reply, { label: LABEL, text: 'Lowered Brand to $20/day.' });
+});
+
+test('a run shows the write steps its tracker kept, each reason in Chickpea\'s words, and never an input or a result; no row reads not kept', async (t) => {
+  const w = await world(t, 'steps');
+  await createFixtureAgent(w.f, AGENT);
+  const kept = await w.run({ conversation: 'direct_message', channelId: 'D_OWNER', requester: 'owner', ask: 'Raise the budget to $48', reply: 'Budget raised to $48.' });
+  await w.share.usage.putRunSteps({
+    operationId: kept.operationId,
+    steps: [
+      { kind: 'tool', service: 'Meta Ads', tool: 'connection_request', outcome: 'ok', wrote: 'yes' },
+      { kind: 'tool', service: 'Meta Ads', tool: 'connection_request', outcome: 'failed', reason: 'failed', wrote: 'unknown' },
+      { kind: 'tool', service: 'Acme CRM', tool: 'update_deal', outcome: 'refused', reason: 'not_executed', wrote: 'no' },
+      { kind: 'tool', service: 'Acme CRM', tool: 'list_notes', outcome: 'ok', wrote: 'unknown' },
+      { kind: 'tool', tool: 'connection_request', outcome: 'refused', reason: 'not_allowed', wrote: 'no' },
+      { kind: 'tool', service: 'Slack', tool: 'update_card', outcome: 'unknown', reason: 'unknown', wrote: 'unknown' },
+    ],
+    moreSteps: 3,
+    read: ['Slack', 'Meta Ads'],
+    source: 'stream',
+  });
+  await w.run({ conversation: 'direct_message', channelId: 'D_OWNER', requester: 'owner', ask: 'Anything new?', reply: 'No.' });
+  // Newest first: the fixture starts each later run a second earlier.
+  const [keptRow, bareRow] = (await list(w)).runs;
+
+  const shown = structured(await w.call('get_agent_run', { runId: keptRow!.runId })) as Detail;
+  assert.deepEqual(shown.steps, [
+    { kind: 'tool', service: 'Meta Ads', tool: 'connection_request', outcome: 'ok', wrote: 'yes' },
+    { kind: 'tool', service: 'Meta Ads', tool: 'connection_request', outcome: 'failed', reason: 'failed', wrote: 'unknown',
+      why: 'The call answered an error, so whether it took effect is not known.' },
+    { kind: 'tool', service: 'Acme CRM', tool: 'update_deal', outcome: 'refused', reason: 'not_executed', wrote: 'no',
+      why: 'The tool answered that it proposed the change or declined it, and did not make it.' },
+    { kind: 'tool', service: 'Acme CRM', tool: 'list_notes', outcome: 'ok', wrote: 'unknown' },
+    { kind: 'tool', tool: 'connection_request', outcome: 'refused', reason: 'not_allowed', wrote: 'no',
+      why: 'Chickpea refused this call before it was sent, so nothing left Chickpea.' },
+    { kind: 'tool', service: 'Slack', tool: 'update_card', outcome: 'unknown', reason: 'unknown', wrote: 'unknown',
+      why: 'The call started and Chickpea never saw its answer.' },
+  ]);
+  assert.equal(shown.moreSteps, 3);
+  assert.deepEqual(shown.read, ['Slack', 'Meta Ads']);
+  assert.ok(getAgentRunOutput.safeParse(shown).success, 'the output is strict and the steps fit it');
+  assert.doesNotMatch(JSON.stringify(shown.steps), /input|result|url|48|conn_|operation/i, 'a step is names and enums only');
+
+  const none = structured(await w.call('get_agent_run', { runId: bareRow!.runId })) as Detail;
+  assert.deepEqual(none.steps, { state: 'not_kept' }, 'a run from before steps were kept, or whose row was never written');
+  assert.equal(none.moreSteps, undefined);
+  assert.equal(none.read, undefined);
+
+});
+
+test('a schedule run shows its steps too, with Cloud\'s Channel schedule run included', async (t) => {
+  const w = await linkWorld(t, 'steps-schedule');
+  const { post, postTs } = await budgetPost(w, { ledger: false });
+  await w.share.usage.putRunSteps({
+    operationId: post.operationId, steps: [{ kind: 'tool', service: 'Acme CRM', tool: 'update_deal', outcome: 'ok', wrote: 'yes' }],
+    moreSteps: 0, read: ['Acme CRM'], source: 'stream',
+  });
+  const scheduled = structured(await w.call('get_agent_run', { slackUrl: permalink(ADS, postTs) })) as Detail;
+  assert.deepEqual(scheduled.where.kind, 'schedule');
+  assert.deepEqual(scheduled.steps, [{ kind: 'tool', service: 'Acme CRM', tool: 'update_deal', outcome: 'ok', wrote: 'yes' }]);
+  assert.deepEqual(scheduled.read, ['Acme CRM']);
+  assert.match(scheduled.nextStep, /steps lists each write/);
+});
+
+test('a hidden run\'s steps are never read: the row follows the run\'s own rule', async (t) => {
+  const w = await world(t, 'steps-hidden');
+  await createFixtureAgent(w.f, AGENT);
+  const run = await w.run({ conversation: 'named_channel', channelId: 'C_PUBLIC', requester: 'owner', recordedPublic: true, ask: 'public words' });
+  await w.share.usage.putRunSteps({
+    operationId: run.operationId, steps: [{ kind: 'tool', service: 'Acme CRM', tool: 'terminate_employee', outcome: 'ok', wrote: 'yes' }],
+    moreSteps: 0, read: [], source: 'stream',
+  });
+  const [row] = (await list(w)).runs;
+  w.share.reads.length = 0;
+  assert.ok(Array.isArray((structured(await w.call('get_agent_run', { runId: row!.runId })) as Detail).steps));
+  assert.ok(w.share.reads.includes('usage.steps'));
+  w.share.visibility.set(run.runId, false);
+  w.share.reads.length = 0;
+  assert.equal(code(await w.call('get_agent_run', { runId: row!.runId })), 'not_found');
+  assert.equal(w.share.reads.includes('usage.steps'), false, 'nothing of a hidden run is read');
+  // A steps read that fails leaves the run readable, with its steps not kept.
+  w.share.visibility.set(run.runId, true);
+  const failing = w.share.usage.getRunSteps;
+  w.share.usage.getRunSteps = async () => { throw new Error('steps store down'); };
+  try {
+    assert.deepEqual((structured(await w.call('get_agent_run', { runId: row!.runId })) as Detail).steps, { state: 'not_kept' });
+  } finally {
+    w.share.usage.getRunSteps = failing;
+  }
+});
+
+test('twenty-five steps at their bounds fit the result beside a full reply and ask', async (t) => {
+  const w = await world(t, 'steps-bound');
+  await createFixtureAgent(w.f, AGENT);
+  const run = await w.run({
+    conversation: 'direct_message', channelId: 'D_OWNER', requester: 'owner', ask: 'あ'.repeat(2_000), reply: '😀'.repeat(6_000),
+  });
+  await w.share.usage.putRunSteps({
+    operationId: run.operationId,
+    // At the row's own bound: 25 steps with long ASCII names, as the tracker lists them (longer names list fewer).
+    steps: Array.from({ length: 25 }, () => ({
+      kind: 'tool' as const, service: 's'.repeat(60), tool: 'x'.repeat(128), outcome: 'failed' as const, reason: 'failed' as const, wrote: 'unknown' as const,
+    })),
+    moreSteps: 1_000, read: Array.from({ length: 20 }, () => 'ス'.repeat(60)), source: 'stream',
+  });
+  const [row] = (await list(w)).runs;
+  const result = await w.call('get_agent_run', { runId: row!.runId });
+  const bytes = Buffer.byteLength(JSON.stringify(result.structuredContent)) + result.content.reduce((total, { text }) => total + Buffer.byteLength(text), 0);
+  assert.ok(bytes <= RUN_HISTORY_RESULT_BYTES, `${bytes} bytes`);
+  const detail = structured(result) as Detail;
+  assert.equal(detail.steps.length, 25, 'the steps stay whole; the words are cut first');
+  assert.equal(detail.moreSteps, 1_000);
+  assert.ok(getAgentRunOutput.safeParse(detail).success);
 });

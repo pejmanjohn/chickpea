@@ -130,6 +130,17 @@ test('the row lists 25 write steps and counts the rest; a tool name that is not 
   assert.equal(long!.service!.length, 60);
 });
 
+test('long names list fewer steps, so the row stays under its byte bound, and each step past it is counted', async () => {
+  const plan = {
+    mcpConnections: [{ id: 'conn_x', displayName: 'ス'.repeat(60), allowedTools: ['x'.repeat(128)], readOnlyTools: [], writeTools: ['x'.repeat(128)] }],
+  };
+  const calls: Call[] = Array.from({ length: 25 }, (_, index) => ({ id: `c${index}`, tool: `mcp__conn_x__${'x'.repeat(128)}`, output: { ok: true } }));
+  const { steps, moreSteps } = await observed(calls, plan);
+  assert.ok(steps.length > 0 && steps.length < 25, `${steps.length} steps fit`);
+  assert.equal(steps.length + moreSteps, 25);
+  assert.ok(Buffer.byteLength(JSON.stringify(steps)) <= 8 * 1024);
+});
+
 test('a settled history read in place of the stream gives the same steps, and never undoes what the stream returned', async () => {
   const history = {
     messages: [{

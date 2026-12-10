@@ -15,6 +15,7 @@ import {
   RUN_STEP_SOURCES,
   RUN_STEP_TOOL_NAME,
   RUN_STEP_WROTE,
+  RUN_STEPS_JSON_BYTES,
   RUN_STEPS_MOST,
   type AdmitUsageOperationInput,
   type NormalizedUsageQuery,
@@ -117,8 +118,6 @@ export function normalizeAdmitUsageOperation(input: AdmitUsageOperationInput): A
 }
 
 /** A step row as the store keeps it: bounded names, enums, and under 8 KB of steps together. */
-export const RUN_STEPS_JSON_BYTES = 8 * 1024;
-
 export function normalizePutRunSteps(input: PutRunStepsInput): PutRunStepsInput {
   if (!Array.isArray(input.steps) || input.steps.length > RUN_STEPS_MOST) invalid('Run steps must list at most 25 steps.');
   if (!Array.isArray(input.read) || input.read.length > RUN_STEP_READ_MOST) invalid('Run steps must name at most 20 services read.');

@@ -2,6 +2,7 @@ import { planAllowsConnectionFileUpload } from '../connections/file-upload-tool.
 import { conversationThreadImageInventory } from './thread-images.ts';
 import { retainThreadFiles, threadFileManifest } from './thread-files.ts';
 import type { ConversationStreamChunk } from '@flue/runtime';
+import type { RoutineSideEffectTracker } from '../routines/side-effects.ts';
 import { WebClient } from '@slack/web-api';
 
 import {
@@ -1572,6 +1573,30 @@ async function runTurnAttempt(
     await agentViewPresentation?.settleLifecycle();
     terminalStatusFinished = true;
   };
+  /**
+   * The run's write steps, from its own stream (docs/design/run-steps.md).
+   * The tracker's module loads at the turn's first use, as the routine path
+   * loads it, so Worker startup does not; a turn whose load fails keeps no
+   * steps. A replayed settlement has no stream: its steps are read once from
+   * the settled history, from when the turn starts, and dropped if the read
+   * fails or is not back when the terminal is written.
+   */
+  let stepsTracker: RoutineSideEffectTracker | undefined;
+  const stepsModule = import('../routines/side-effects.ts').catch(() => undefined);
+  const replaying = options.flueDispatch?.flueSettlement !== undefined;
+  const replayReceipt = replaying ? options.flueDispatch?.dispatchReceipt : undefined;
+  const replayInstanceId = options.flueDispatch?.dispatchEnvelope?.instanceId;
+  if (replayReceipt && replayInstanceId && runtimePlanDecision) {
+    const { runtimePlan } = runtimePlanDecision;
+    void Promise.all([stepsModule, readAgentHistoryBounded(platformEnv, replayInstanceId, RUN_REVIEW_HISTORY_MESSAGES)])
+      .then(([tracking, snapshot]) => {
+        if (!tracking || !snapshot) return;
+        const tracker = new tracking.RoutineSideEffectTracker(replayReceipt.submissionId, runtimePlan);
+        tracker.observeHistory(snapshot);
+        stepsTracker = tracker;
+      })
+      .catch(() => undefined);
+  }
   let usageRecorder: InteractiveUsageRecorder | undefined;
   /** The answer's usage terminal, written while the reply is delivered. */
   let usageRecording: Promise<void> | undefined;
@@ -1588,6 +1613,7 @@ async function runTurnAttempt(
       ...(options.flueDispatch?.flueSettlement
         ? { replaySettlementAt: options.flueDispatch.flueSettlement.settledAt } : {}),
       billingRunId: () => options.flueDispatch?.dispatchReceipt?.submissionId,
+      runSteps: () => stepsTracker?.steps(),
       ...(options.runId ? { runId: options.runId } : {}),
       ...(platformEnv ? { platformEnv } : {}),
       ...(options.usageWriteBudgetMs === undefined
@@ -2360,6 +2386,7 @@ async function runTurnAttempt(
           : undefined;
         review.session = await reviewStarting;
         const reviewSession = review.session;
+        const stepsTracking = await stepsModule;
         try {
           agentResult = await (options.agentPrompt ?? promptSlackThreadAgent)({
             message: executionPrompt,
@@ -2410,14 +2437,15 @@ async function runTurnAttempt(
               }
             },
             ...(options.codingTaskStarted ? { codingTaskStarted: true } : {}),
-            ...(reviewSession || options.onConversationChunk
-              ? {
-                  onConversationChunk: (chunk, submissionId) => {
-                    options.onConversationChunk?.(chunk, submissionId);
-                    reviewSession?.ingest(chunk, submissionId);
-                  },
-                }
-              : {}),
+            onConversationChunk: (chunk, submissionId) => {
+              options.onConversationChunk?.(chunk, submissionId);
+              reviewSession?.ingest(chunk, submissionId);
+              // A replayed settlement's steps come from its history, above.
+              if (stepsTracking && !replaying) {
+                stepsTracker ??= new stepsTracking.RoutineSideEffectTracker(submissionId, runtimePlanDecision?.runtimePlan);
+                stepsTracker.observe(chunk);
+              }
+            },
             onWorkspaceMilestone: async (record) => {
               await signalCodingTaskStarted();
               codingProgress.apply(record);

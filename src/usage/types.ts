@@ -210,6 +210,8 @@ export const RUN_STEP_UNNAMED_TOOL = 'an MCP tool';
 export const RUN_STEPS_MOST = 25;
 export const RUN_STEP_READ_MOST = 20;
 export const RUN_STEP_SERVICE_CHARS = 60;
+/** The listed steps together, as JSON in UTF-8: the tracker lists fewer steps when names are long, and counts the rest. */
+export const RUN_STEPS_JSON_BYTES = 8 * 1024;
 
 export interface PutRunStepsInput {
   operationId: string;
