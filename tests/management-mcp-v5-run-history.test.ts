@@ -610,7 +610,7 @@ test('a message deleted in Slack is not returned, and nothing else stands in for
   const detail = structured(await w.call('get_agent_run', { runId: after.runs[0]!.runId }));
   assert.deepEqual(detail.ask, { state: 'not_kept' });
   assert.deepEqual(detail.reply, { state: 'not_kept' });
-  assert.ok(w.share.reads.every((read) => ['usage.list', 'usage.get', 'usage.summarize', 'visibility', 'thread', 'surfaces.turn', 'surfaces.thread'].includes(read) || read.startsWith('slack:')), w.share.reads.join());
+  assert.ok(w.share.reads.every((read) => ['usage.list', 'usage.get', 'usage.summarize', 'usage.steps', 'visibility', 'thread', 'surfaces.turn', 'surfaces.thread'].includes(read) || read.startsWith('slack:')), w.share.reads.join());
 });
 
 // Mutation proof: dropping the placeholder check in askRow serves Slack's placeholder as the ask, in the list and the run.
