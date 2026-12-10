@@ -447,15 +447,16 @@ export function renderNotesSection(notes) {
 
 /**
  * Put the notes section after the generated one, replace the one that is
- * there, or take it out when no lane has notes. Text outside both sections is
- * this machine's own and stays.
+ * there, or take it out when no lane has notes. Taking it out removes what
+ * putting it in added, the section and the blank line before it. Text outside
+ * both sections is this machine's own and stays.
  */
 export function mergeNotesSection(existing, section) {
   const span = sectionSpan(existing, NOTES_SECTION_BEGIN, NOTES_SECTION_END);
   if (span) {
     if (section !== null) return `${existing.slice(0, span.start)}${section}${existing.slice(span.end)}`;
-    const after = existing.slice(span.end).replace(/^\n+/u, '');
-    return `${existing.slice(0, span.start).replace(/\n+$/u, '\n')}${after ? `\n${after}` : ''}`;
+    const start = existing.slice(0, span.start).endsWith('\n\n') ? span.start - 2 : span.start;
+    return `${existing.slice(0, start)}${existing.slice(span.end)}`;
   }
   if (section === null) return existing;
   const generated = sectionSpan(existing, CAPABILITY_SECTION_BEGIN, CAPABILITY_SECTION_END);

@@ -84,9 +84,9 @@ export function syncLanes(coordinator, options = {}) {
   const status = laneStatusSql();
   const mirror = openSmokeLedgerMirror(coordinator);
   const answers = coordinator.execute(mirror ? [...status, mirror.sql] : status);
-  const ledgerMirrored = mirror ? mirror.apply(answers[status.length]) : 0;
+  const ledger = mirror ? mirror.apply(answers[status.length]) : { mirrored: 0 };
   const table = parseLaneStatus(answers.slice(0, status.length));
-  return { table, ...projectLaneTable(table, options), ledgerMirrored };
+  return { table, ...projectLaneTable(table, options), ledger };
 }
 
 export function leaveSharedLeases(options = {}, { setAside = false } = {}) {

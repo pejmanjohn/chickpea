@@ -20,6 +20,7 @@ import {
   environmentRegistryAuthority,
   rejectSecretLikeFields,
 } from './environment-registry.mjs';
+import { parseSmokeEntry } from './smoke-ledger.mjs';
 
 const LANE_COORDINATOR_SCHEMA = 'chickpea-lane-coordinator/v1';
 export const DEFAULT_NOW_SQL = "unixepoch('subsec')";
@@ -46,7 +47,6 @@ const LOCK_STALE_MS = 120_000;
 const LANE = /^[a-z][a-z0-9-]{0,31}$/u;
 const NONCE = /^[0-9a-f-]{36}$/u;
 const REVISION = /^[0-9a-f]{7,64}$/u;
-const COMMIT = /^[0-9a-f]{40}$/u;
 const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 const NUMERIC_NOW = /^[0-9]{1,12}(?:\.[0-9]{1,6})?$/u;
 const CREDENTIAL_CLASS = /^[a-z]{1,32}$/u;
@@ -219,8 +219,14 @@ export function smokeLedgerAppendSql({ line, machine }, now = DEFAULT_NOW_SQL) {
     + 'WHERE NOT EXISTS (SELECT 1 FROM smoke_ledger WHERE smoke_ledger.line = new.line) RETURNING id';
 }
 
+/**
+ * Ledger rows from id `from` on. A row this client could not have written, a
+ * blob or an oversized text, reads as an empty line, so no reader stops at it
+ * and no answer grows past what the client itself would send.
+ */
 export function smokeLedgerReadSql({ from, limit }) {
-  return `SELECT id, line FROM smoke_ledger WHERE id >= ${sqlInteger(from, 'from')} ORDER BY id LIMIT ${sqlInteger(limit, 'limit')}`;
+  return `SELECT id, CASE WHEN typeof(line) = 'text' AND length(line) <= ${LEDGER_LINE_BYTES} THEN line ELSE '' END AS line `
+    + `FROM smoke_ledger WHERE id >= ${sqlInteger(from, 'from')} ORDER BY id LIMIT ${sqlInteger(limit, 'limit')}`;
 }
 
 export function parseLedgerRows(rows) {
@@ -325,7 +331,12 @@ export function laneStatementProbeSql() {
     importLaneSql({ lane: lease.lane, registration: {}, actor }),
     readinessSql({ ...actor, lanes: [{ lane: lease.lane, grade: 'ready', reasons: [] }] }),
     smokeLedgerAppendSql({
-      line: JSON.stringify({ coreSha: '0'.repeat(40), lane: lease.lane, result: 'fail' }), machine: actor.hostname,
+      line: JSON.stringify({
+        schema: 'chickpea-smoke-ledger/v1', coreSha: '0'.repeat(40), lane: lease.lane, profile: 'core', workerVersion: null, result: 'fail',
+        startedAt: '1970-01-01T00:00:00.000Z', finishedAt: '1970-01-01T00:00:00.000Z', durationMs: 0, deployMs: null,
+        cases: [{ id: 'probe', result: 'fail', category: null, durationMs: 0 }], evidence: '/probe',
+      }),
+      machine: actor.hostname,
     }),
     laneNotesSql({ ...lease, notes: 'probe' }),
     laneNotesSql({ lane: lease.lane, notes: null, actor: { ...actor, reason: 'probe' } }),
@@ -642,8 +653,10 @@ function failureText(result) {
 }
 
 /**
- * Two waiters can both judge one lock stale and both proceed. That only lets
- * two Wrangler calls overlap; the conditional UPDATE still decides the lease.
+ * Two waiters can both judge one lock stale and both proceed. For the
+ * coordinator that only lets two Wrangler calls overlap; the conditional
+ * UPDATE still decides the lease. For the smoke ledger mirror it can append a
+ * line twice, which `smokePassed` reads the same as once.
  */
 export function withMachineLock(lockPath, waitMs, callback, busyCode = 'LANE_COORDINATOR_BUSY') {
   const deadline = Date.now() + waitMs;
@@ -769,13 +782,12 @@ function validHolderFields(holder) {
     && (holder.pid === undefined || (Number.isSafeInteger(holder.pid) && holder.pid > 0));
 }
 
-/** A ledger line as the local file holds it: one line of JSON that names a commit, a lane and a result. */
+/** A ledger line as the local file holds it. Nothing deletes a row, so only a line the ledger's own reader accepts goes in. */
 function ledgerEntry(line) {
   if (typeof line !== 'string' || Buffer.byteLength(line, 'utf8') > LEDGER_LINE_BYTES || CONTROL.test(line)) throw invalid('line');
   let entry;
-  try { entry = JSON.parse(line); } catch { throw invalid('line'); }
-  if (!isRecord(entry) || typeof entry.coreSha !== 'string' || !COMMIT.test(entry.coreSha)
-    || !label(entry.lane, 64) || !['pass', 'fail'].includes(entry.result)) throw invalid('line');
+  try { entry = parseSmokeEntry(JSON.parse(line)); } catch { /* refused below */ }
+  if (!entry) throw invalid('line');
   rejectSecretLikeFields(entry);
   rejectSecretText(line);
   return entry;

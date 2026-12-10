@@ -5,9 +5,10 @@
  * check read. This module only ever appends to that file.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { defaultEnvironmentRoot } from './environment-registry.mjs';
 import {
   createLaneCoordinator,
   machineLabel,
@@ -34,9 +35,9 @@ const digest = (line) => `sha256:${createHash('sha256').update(line).digest('hex
 /**
  * What one lane sync asks the table for, and what it does with the answer.
  * Null when the coordinator mirrors no ledger. `apply` never throws: a ledger
- * problem must not stop a lane command.
+ * problem must not stop a lane command, so it comes back as an error code.
  */
-export function openSmokeLedgerMirror(coordinator) {
+export function openSmokeLedgerMirror(coordinator, lockWaitMs = MIRROR_LOCK_WAIT_MS) {
   const file = coordinator.smokeLedger;
   if (!file) return null;
   const cursor = readCursor(file);
@@ -50,12 +51,12 @@ export function openSmokeLedgerMirror(coordinator) {
           const anchor = page.shift();
           if (anchor?.id !== cursor.through || digest(anchor.line) !== cursor.digest) {
             writeCursor(file, null);
-            return 0;
+            return { mirrored: 0 };
           }
         }
-        return page.length === 0 ? 0 : mirrorRows(file, page, MIRROR_LOCK_WAIT_MS).mirrored;
-      } catch {
-        return 0;
+        return page.length === 0 ? { mirrored: 0 } : mirrorRows(file, page, lockWaitMs);
+      } catch (error) {
+        return { mirrored: 0, error: error?.code ?? 'SMOKE_LEDGER_UNWRITABLE' };
       }
     },
   };
@@ -86,24 +87,28 @@ export function syncSmokeLedger(coordinator, { importLocal = false, machine } = 
 }
 
 /**
- * Sends one run's line after `verify:smoke` wrote it to `file`. It returns the
- * sentence to print, or null when this machine shares no ledger or `file` is
- * not the ledger it shares. A failure is reported and never thrown: the run's
- * result stands, and `lanes ledger-sync --import` sends the line later.
+ * Sends one run's line after `verify:smoke` wrote it to `file`. It returns
+ * whether the table has the line and the sentence to print, or null when this
+ * machine shares no ledger or `file` is not the ledger it shares. A failure is
+ * reported and never thrown: the run's result stands, and
+ * `lanes ledger-sync --import` sends the line later.
  */
 export function shareSmokeEntry(entry, file, {
-  openCoordinator = () => createLaneCoordinator({ budgetMs: SHARE_BUDGET_MS }), machine,
+  openCoordinator = () => createLaneCoordinator({ registryRoot: defaultEnvironmentRoot(), budgetMs: SHARE_BUDGET_MS }), machine,
 } = {}) {
   try {
     const coordinator = openCoordinator();
     if (!coordinator?.smokeLedger || path.resolve(file) !== path.resolve(coordinator.smokeLedger)) return null;
     const { refused } = sendLines(coordinator, [{ line: JSON.stringify(entry), number: 1 }], machine ?? machineLabel());
     return refused.length === 0
-      ? 'shared ledger: the line is in the shared table'
-      : `shared ledger: the line was refused (${refused[0].code}) and stays on this machine`;
+      ? { shared: true, message: 'shared ledger: the line is in the shared table' }
+      : { shared: false, message: `shared ledger: the line was refused (${refused[0].code}) and stays on this machine` };
   } catch (error) {
-    return `shared ledger: the shared table did not take the line (${error?.code ?? 'ENVIRONMENT_COMMAND_FAILED'}); `
-      + 'npm run env -- lanes ledger-sync --import sends it later';
+    return {
+      shared: false,
+      message: `shared ledger: the shared table did not take the line (${error?.code ?? 'ENVIRONMENT_COMMAND_FAILED'}); `
+        + 'npm run env -- lanes ledger-sync --import sends it later',
+    };
   }
 }
 
@@ -117,10 +122,10 @@ function readRowsAfter(coordinator, id) {
   }
 }
 
-/** The well-formed local lines that `rows` lacks, each once, in file order, with its line number. */
+/** The well-formed local lines that `rows` lacks, each once, in file order, with its line number in the file. */
 function localOnlyLines(file, rows) {
   const known = new Set(rows.map((row) => row.line));
-  return readLines(file).flatMap((line, index) => {
+  return readText(file).split('\n').flatMap((line, index) => {
     if (known.has(line) || !isLedgerLine(line)) return [];
     known.add(line);
     return [{ line, number: index + 1 }];
@@ -204,12 +209,27 @@ function readLines(file) {
 
 const cursorPath = (file) => `${file}.mirror.json`;
 
-/** The cursor only saves reading the table from its start. Lost or unreadable, it reads as the start. */
+function fileBytes(file) {
+  try {
+    return statSync(file).size;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * The cursor says that the file holds every ledger line through one table
+ * row, and how long the file was then. The file only grows, so a shorter one
+ * was replaced or restored, and the mirror starts over. So does a cursor that
+ * is lost or unreadable.
+ */
 function readCursor(file) {
   try {
     const cursor = JSON.parse(readFileSync(cursorPath(file), 'utf8'));
     if (cursor?.schema === CURSOR_SCHEMA && Number.isSafeInteger(cursor.through) && cursor.through > 0
-      && typeof cursor.digest === 'string') return { through: cursor.through, digest: cursor.digest };
+      && typeof cursor.digest === 'string' && Number.isSafeInteger(cursor.bytes) && fileBytes(file) >= cursor.bytes) {
+      return { through: cursor.through, digest: cursor.digest };
+    }
   } catch { /* read as the start */ }
   return { through: 0, digest: null };
 }
@@ -217,7 +237,7 @@ function readCursor(file) {
 function writeCursor(file, row) {
   const temporary = `${cursorPath(file)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   writeFileSync(temporary, `${JSON.stringify({
-    schema: CURSOR_SCHEMA, through: row?.id ?? 0, digest: row ? digest(row.line) : null,
+    schema: CURSOR_SCHEMA, through: row?.id ?? 0, digest: row ? digest(row.line) : null, bytes: fileBytes(file),
   })}\n`, { mode: 0o600, flag: 'wx' });
   renameSync(temporary, cursorPath(file));
 }

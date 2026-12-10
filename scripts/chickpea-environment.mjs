@@ -215,11 +215,14 @@ export async function runEnvironmentCli(argv, io = {}) {
       for (const lane of synced?.baselinesChanged ?? []) {
         stderr(`lanes: the shared baseline of ${lane} changed, and this machine now has it\n`);
       }
-      if (synced?.ledgerMirrored) {
-        stderr(`lanes: the shared smoke ledger added ${synced.ledgerMirrored} line${synced.ledgerMirrored === 1 ? '' : 's'} to this machine's ledger\n`);
+      if (synced?.ledger.mirrored) {
+        stderr(`lanes: the shared smoke ledger added ${synced.ledger.mirrored} line${synced.ledger.mirrored === 1 ? '' : 's'} to this machine's ledger\n`);
+      }
+      if (synced?.ledger.error) {
+        stderr(`lanes: the shared smoke ledger was not mirrored to this machine (${synced.ledger.error}); npm run env -- lanes ledger-sync shows why\n`);
       }
       const lostLane = synced?.authority === 'shared' ? consumeLostLease(synced.table, parsed.flags.worktree ?? process.cwd()) : null;
-      if (lostLane && !parsed.flags.force) {
+      if (lostLane && !(parsed.command === 'release' && parsed.flags.force)) {
         throw new EnvironmentRegistryError('LEASE_LOST', { lane: lostLane, reason: 'taken' });
       }
       if (['attest', 'schema-advance', 'reconciliation', 'install-start', 'install-reconcile', 'install-reserve', 'install-restore'].includes(parsed.command)) {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -7,6 +7,8 @@ import { test } from 'node:test';
 
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
 import { createLaneCoordinator, laneSchemaSql, smokeLedgerAppendSql } from '../scripts/lib/lane-lease.mjs';
+// @ts-expect-error Executable JavaScript modules intentionally have no declarations.
+import { recordSmokeEntry } from '../scripts/verify-smoke.mjs';
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
 import { SMOKE_CASES } from '../scripts/lib/smoke-cases.mjs';
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
@@ -58,9 +60,13 @@ function world(context: { after: (fn: () => void) => void }) {
       text: () => readFileSync(file, 'utf8'),
       sync: (importLocal = false) => syncSmokeLedger(coordinator, { importLocal, machine: name }),
       /** What a lane command does: one page of the ledger, read in the same call as the lanes. */
-      laneCommand: () => {
+      mirror: (lockWaitMs?: number) => {
+        const mirror = openSmokeLedgerMirror(coordinator, lockWaitMs);
+        return mirror.apply(coordinator.execute([mirror.sql])[0]) as { mirrored: number; error?: string };
+      },
+      laneCommand: (): number => {
         const mirror = openSmokeLedgerMirror(coordinator);
-        return mirror.apply(coordinator.execute([mirror.sql])[0]);
+        return mirror.apply(coordinator.execute([mirror.sql])[0]).mirrored;
       },
     };
   };
@@ -104,11 +110,16 @@ test('the mirror appends the lines a file lacks in table order, and never rewrit
   w.desk.write(['a', 'b', 'c', 'd'].map((letter) => line(letter)).join('\n').concat('\n'));
   w.desk.sync(true);
 
-  // Out of table order, with a line that is not a ledger line, a line of its own, and no final newline.
-  const before = `${line('c')}\nnot json\n${line('f')}`;
-  w.lap.write(before);
+  // Out of table order, with a line that is not text at all, a line of its own, and no final newline.
+  const before = Buffer.concat([Buffer.from(`${line('c')}\nnot json `), Buffer.from([0xff, 0xfe]), Buffer.from(`\n${line('f')}`)]);
+  mkdirSync(path.dirname(w.lap.file), { recursive: true });
+  writeFileSync(w.lap.file, before, { mode: 0o600 });
+  const inode = statSync(w.lap.file).ino;
   assert.deepEqual(w.lap.sync(), { ledger: w.lap.file, shared: 4, local: 6, mirrored: 3, localOnly: 1 });
-  assert.equal(w.lap.text(), `${before}\n${line('a')}\n${line('b')}\n${line('d')}\n`);
+  const after = readFileSync(w.lap.file);
+  assert.equal(after.subarray(0, before.length).equals(before), true, 'the bytes the file held are the bytes it starts with');
+  assert.equal(after.subarray(before.length).toString(), `\n${line('a')}\n${line('b')}\n${line('d')}\n`);
+  assert.equal(statSync(w.lap.file).ino, inode, 'the file was appended to, not replaced');
   assert.equal(statSync(w.lap.file).mode & 0o777, 0o600);
   assert.equal(w.rows().length, 4, 'without --import a line that only this machine has stays here');
 
@@ -128,8 +139,8 @@ test('smokePassed sees a pass from another machine once this machine reads the t
   const failed = entry({ coreSha: sha('b'), result: 'fail', cases: [{ id: 'dm-reply', result: 'fail', category: 'product', durationMs: 1 }] });
   for (const run of [passed, failed]) {
     appendSmokeLedger(run, w.desk.file);
-    assert.equal(shareSmokeEntry(run, w.desk.file, { openCoordinator: () => w.desk.coordinator, machine: 'desk' }),
-      'shared ledger: the line is in the shared table');
+    assert.deepEqual(shareSmokeEntry(run, w.desk.file, { openCoordinator: () => w.desk.coordinator, machine: 'desk' }),
+      { shared: true, message: 'shared ledger: the line is in the shared table' });
   }
   assert.equal(smokePassed(readSmokeLedger(w.lap.file), sha('a')), false, 'the run happened on the desk, and the lap has not read the table');
 
@@ -172,14 +183,15 @@ test('a line that looks like it holds a secret never reaches a statement, and st
     assert.throws(() => smokeLedgerAppendSql({ line: malformed, machine: 'desk' }), { code: 'INVALID_LANE_ARGUMENT' });
   }
 
-  w.desk.write(`${line('a')}\n${valued}\n${embedded}\n`);
+  w.desk.write(`${line('a')}\n\n${valued}\n${embedded}\n`);
   assert.deepEqual(w.desk.sync(true), {
     ledger: w.desk.file, shared: 1, local: 3, mirrored: 0, uploaded: 1,
-    refused: [{ line: 2, code: 'SECRET_LIKE_FIELD' }, { line: 3, code: 'SECRET_LIKE_FIELD' }], localOnly: 2,
-  });
+    refused: [{ line: 3, code: 'SECRET_LIKE_FIELD' }, { line: 4, code: 'SECRET_LIKE_FIELD' }], localOnly: 2,
+  }, 'a refused line is named by its line number in the file');
   assert.equal(w.sent.some((sql) => sql.includes(Buffer.from('xoxb-', 'utf8').toString('hex')) || sql.includes('xoxb-')), false);
-  assert.match(shareSmokeEntry(JSON.parse(valued), w.desk.file, { openCoordinator: () => w.desk.coordinator, machine: 'desk' }),
-    /^shared ledger: the line was refused \(SECRET_LIKE_FIELD\)/u);
+  const refusedRun = shareSmokeEntry(JSON.parse(valued), w.desk.file, { openCoordinator: () => w.desk.coordinator, machine: 'desk' });
+  assert.equal(refusedRun.shared, false);
+  assert.match(refusedRun.message, /^shared ledger: the line was refused \(SECRET_LIKE_FIELD\)/u);
   assert.equal(w.rows().length, 1);
 });
 
@@ -224,9 +236,48 @@ test('two commands that read the same page before either appends still write eac
   const first = openSmokeLedgerMirror(w.lap.coordinator);
   const second = openSmokeLedgerMirror(w.lap.coordinator);
   const pages = [first, second].map((mirror) => w.lap.coordinator.execute([mirror.sql])[0]);
-  assert.equal(first.apply(pages[0]), 2);
-  assert.equal(second.apply(pages[1]), 0);
+  assert.deepEqual(first.apply(pages[0]), { mirrored: 2 });
+  assert.deepEqual(second.apply(pages[1]), { mirrored: 0 });
   assert.equal(w.lap.text(), `${line('a')}\n${line('b')}\n`);
+});
+
+test('one append at a time: a command that finds the ledger locked by a live process mirrors nothing and says why', (context) => {
+  const w = world(context);
+  w.desk.write(`${line('a')}\n`);
+  w.desk.sync(true);
+  mkdirSync(path.dirname(w.lap.file), { recursive: true });
+  writeFileSync(`${w.lap.file}.lock`, `${process.pid}\n`);
+  assert.deepEqual(w.lap.mirror(40), { mirrored: 0, error: 'SMOKE_LEDGER_BUSY' });
+  assert.equal(readSmokeLedger(w.lap.file).length, 0, 'nothing is appended while another process holds the file');
+  rmSync(`${w.lap.file}.lock`);
+  assert.deepEqual(w.lap.mirror(40), { mirrored: 1 });
+
+  // A lock whose owner is gone belongs to nobody.
+  w.desk.coordinator.execute([smokeLedgerAppendSql({ line: line('b'), machine: 'desk' })]);
+  writeFileSync(`${w.lap.file}.lock`, '2147483647\n');
+  assert.deepEqual(w.lap.mirror(40), { mirrored: 1 });
+  assert.equal(w.lap.text(), `${line('a')}\n${line('b')}\n`);
+});
+
+test('a ledger file that was replaced or restored is filled again, whatever the cursor says', (context) => {
+  const w = world(context);
+  w.desk.write(`${line('a')}\n${line('b')}\n${line('c')}\n`);
+  w.desk.sync(true);
+  assert.equal(w.lap.laneCommand(), 3);
+
+  // Restored from a copy made after the first line: shorter than the cursor remembers.
+  w.lap.write(`${line('a')}\n`);
+  assert.equal(w.lap.laneCommand(), 2);
+  assert.equal(w.lap.text(), `${line('a')}\n${line('b')}\n${line('c')}\n`);
+  rmSync(w.lap.file);
+  assert.equal(w.lap.laneCommand(), 3);
+  assert.equal(w.lap.text(), `${line('a')}\n${line('b')}\n${line('c')}\n`);
+
+  // A run of this machine's own makes the file longer, and that starts nothing over.
+  appendFileSync(w.lap.file, `${line('d')}\n`);
+  w.sent.length = 0;
+  assert.equal(w.lap.laneCommand(), 0);
+  assert.match(String(w.sent[0]), /WHERE id >= 3 /u, 'the next read starts at the cursor, not at the first row');
 });
 
 test('a row that is not a ledger line is never mirrored, and a mirror that cannot run never throws', (context) => {
@@ -238,14 +289,20 @@ test('a row that is not a ledger line is never mirrored, and a mirror that canno
   insert.run(sha('c'), `${line('c')}\n${line('d')}`);
   w.desk.coordinator.execute([smokeLedgerAppendSql({ line: line('e'), machine: 'desk' })]);
 
-  assert.equal(w.lap.laneCommand(), 2);
-  assert.equal(w.lap.text(), `${line('a')}\n${line('e')}\n`);
+  // Rows no client statement can make: a blob, and a text far past the size the client sends.
+  w.db.exec("INSERT INTO smoke_ledger (at, core_sha, lane, result, machine, line) VALUES (1, 'x', 'amber', 'pass', 'other', X'00FF')");
+  insert.run(sha('d'), 'x'.repeat(200_000));
+  w.desk.coordinator.execute([smokeLedgerAppendSql({ line: line('f'), machine: 'desk' })]);
+
+  assert.equal(w.lap.laneCommand(), 3);
+  assert.equal(w.lap.text(), `${line('a')}\n${line('e')}\n${line('f')}\n`);
   assert.equal(smokePassed(readSmokeLedger(w.lap.file), sha('b')), false);
   assert.equal(w.lap.laneCommand(), 0, 'the cursor moved past the rows it skipped');
+  assert.equal(w.sent.join('').length < 100_000 && w.desk.sync().mirrored, 3, 'the full pass reads past them too, and an oversized row is never sent back whole');
 
   const mirror = openSmokeLedgerMirror(w.lap.coordinator);
-  assert.equal(mirror.apply(undefined), 0);
-  assert.equal(mirror.apply([{ id: 'x', line: 7 }]), 0);
+  assert.deepEqual(mirror.apply(undefined), { mirrored: 0, error: 'INVALID_LANE_ROW' });
+  assert.deepEqual(mirror.apply([{ id: 'x', line: 7 }]), { mirrored: 0, error: 'INVALID_LANE_ROW' });
   assert.equal(openSmokeLedgerMirror({ execute: () => [] }), null, 'a coordinator that names no ledger mirrors none');
 });
 
@@ -261,12 +318,37 @@ test('a run is shared only into the ledger its machine mirrors, and a table that
 
   appendSmokeLedger(run, w.desk.file);
   w.setDown(true);
-  assert.match(shareSmokeEntry(run, w.desk.file, { openCoordinator: () => w.desk.coordinator, machine: 'desk' }),
-    /^shared ledger: the shared table did not take the line \(LANE_COORDINATOR_UNAVAILABLE\); npm run env -- lanes ledger-sync --import sends it later$/u);
-  assert.match(shareSmokeEntry(run, w.desk.file, { openCoordinator: () => { throw Object.assign(new Error('x'), { code: 'INVALID_LANE_COORDINATOR' }); } }),
+  assert.deepEqual(shareSmokeEntry(run, w.desk.file, { openCoordinator: () => w.desk.coordinator, machine: 'desk' }), {
+    shared: false,
+    message: 'shared ledger: the shared table did not take the line (LANE_COORDINATOR_UNAVAILABLE); npm run env -- lanes ledger-sync --import sends it later',
+  });
+  assert.match(shareSmokeEntry(run, w.desk.file, { openCoordinator: () => { throw Object.assign(new Error('x'), { code: 'INVALID_LANE_COORDINATOR' }); } }).message,
     /INVALID_LANE_COORDINATOR/u);
   w.setDown(false);
   assert.equal(w.rows().length, 0);
   assert.equal(w.desk.sync(true).uploaded, 1);
   assert.deepEqual(w.rows().map((row) => row.line), [JSON.stringify(run)]);
+});
+
+test('verify:smoke writes its line to the local ledger first, then to the table, and warns when the table did not take it', async (context) => {
+  const w = world(context);
+  const said: string[] = [];
+  const warned: string[] = [];
+  const record = (run: Row, subset = false) => recordSmokeEntry(run, w.desk.file, {
+    say: (text: string) => said.push(text), warn: (text: string) => warned.push(text), subset,
+    shareOptions: { openCoordinator: () => w.desk.coordinator, machine: 'desk' },
+  });
+  const first = entry();
+  await record(first);
+  assert.equal(w.desk.text(), `${JSON.stringify(first)}\n`);
+  assert.deepEqual(w.rows().map((row) => [row.machine, row.line]), [['desk', JSON.stringify(first)]]);
+  assert.deepEqual([said, warned], [[`ledger ${w.desk.file}`, 'shared ledger: the line is in the shared table'], []]);
+
+  w.setDown(true);
+  const second = entry({ coreSha: sha('b') });
+  await record(second, true);
+  assert.equal(w.desk.text(), `${JSON.stringify(first)}\n${JSON.stringify(second)}\n`, 'the local line exists whatever the table answers');
+  assert.equal(w.rows().length, 1);
+  assert.equal(said.at(-1), `ledger ${w.desk.file} (a chosen subset, not a batch pass)`);
+  assert.deepEqual(warned, ['shared ledger: the shared table did not take the line (LANE_COORDINATOR_UNAVAILABLE); npm run env -- lanes ledger-sync --import sends it later']);
 });

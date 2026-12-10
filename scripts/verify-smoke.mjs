@@ -113,6 +113,18 @@ export function claimForSmoke({ lane, candidate, deploy, claimTimeoutMs, env }, 
   return { status: 0, heldBefore, dirty: served.sourceDirty === true, coreSha: served.sourceRevision ?? '' };
 }
 
+/**
+ * Writes the run's line to the local ledger first, so the line exists whatever
+ * the shared table answers, then sends it to the table on a machine that
+ * shares its ledger. A line the table did not take is reported on `warn`.
+ */
+export async function recordSmokeEntry(entry, ledger, { say, warn, subset = false, shareOptions } = {}) {
+  say(`ledger ${appendSmokeLedger(entry, ledger)}${subset ? ' (a chosen subset, not a batch pass)' : ''}`);
+  const { shareSmokeEntry } = await import('./lib/smoke-ledger-shared.mjs');
+  const outcome = shareSmokeEntry(entry, ledger, shareOptions);
+  if (outcome) (outcome.shared ? say : warn)(outcome.message);
+}
+
 const SETUP_LINK = /setup_[A-Za-z0-9_-]{20,}|capability=[A-Za-z0-9_-]+/gu;
 
 /** Spawns the lane's guarded deploy; its own exit status decides, with output kept privately. */
@@ -334,10 +346,9 @@ export async function main(argv, { env = process.env, stdout = process.stdout, s
   };
   writeFileSync(path.join(evidenceDir, 'result.json'), `${JSON.stringify({ ...entry, outcomes, cleanup }, null, 2)}\n`, { mode: 0o600 });
   if (options.ledger) {
-    say(`ledger ${appendSmokeLedger(entry, options.ledger)}${selected.length < SMOKE_CASES.length ? ' (a chosen subset, not a batch pass)' : ''}`);
-    const { shareSmokeEntry } = await import('./lib/smoke-ledger-shared.mjs');
-    const shared = shareSmokeEntry(entry, options.ledger);
-    if (shared) say(shared);
+    await recordSmokeEntry(entry, options.ledger, {
+      say, warn: (line) => stderr.write(`${line}\n`), subset: selected.length < SMOKE_CASES.length,
+    });
   }
   say(`${entry.result.toUpperCase()} in ${(entry.durationMs / 1000).toFixed(0)} s`);
   return entry.result === 'pass' ? 0 : 1;

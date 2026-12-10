@@ -419,9 +419,14 @@ handover's retirement and the other operator docs follow in their own changes.
   statement decides that, so two machines that send one line leave one row.
 - A lane command reads at most 50 new ledger lines, in the same call that reads
   the lanes. A cursor file beside the local ledger names the last row this
-  machine has and that row's digest. When that row is gone or changed, the
-  table was restored, and the mirror reads it again from the start. It compares
-  lines by content, so no line lands twice.
+  machine has, that row's digest, and the file's length. When that row is gone
+  or changed, the table was restored. When the file is shorter, the file was.
+  Either way the mirror reads the table again from the start. It compares lines
+  by content, so no line lands twice.
+- A ledger this machine cannot write never stops a lane command. The command
+  prints that the mirror did not run. Only `verify:smoke` and
+  `lanes ledger-sync --import` send lines, so a run whose line the table did not
+  take stays local until someone imports it.
 - The shared ledger trusts every machine that can reach the table, as the
   lease does. A line that one machine forges passes on every machine.
 - Notes need a `record` column that step 1 did not make. `lanes init` adds it

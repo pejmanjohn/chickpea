@@ -1508,3 +1508,28 @@ test('a table made before lane notes: every lane command still runs, notes name 
   assert.deepEqual((await w.desk.cli(['notes', 'amber', '--file', notes])).json(), { target: 'amber', notes: 'set', forced: false });
   assert.equal((await writeMatrix(w.lap)).text.includes('## Amber\n\nGitHub App: granted.'), true);
 });
+
+test('a forced notes write from a worktree whose lease was taken still gets its one LEASE_LOST first', async (context) => {
+  const w = await shared(context);
+  assert.equal((await w.desk.cli(['claim', 'amber'])).code, 0);
+  w.expire('amber');
+  assert.equal((await w.lap.cli(['claim', 'amber'])).code, 0);
+  const notes = join(w.parent, 'cobalt.md');
+  writeFileSync(notes, 'Sandbox image rebuilt.');
+  const command = ['notes', 'cobalt', '--file', notes, '--force', '--reason', 'nobody holds cobalt'];
+  assert.deepEqual((await w.desk.cli(command)).error(), { error: 'LEASE_LOST', details: { lane: 'amber', reason: 'taken' } });
+  assert.equal(w.row('cobalt')!.record, null, 'the write waits until the worktree has been told');
+  assert.deepEqual((await w.desk.cli(command)).json(), { target: 'cobalt', notes: 'set', forced: true });
+});
+
+test('a ledger this machine cannot write never stops a lane command, and the command says the mirror did not run', async (context) => {
+  const w = await shared(context);
+  mkdirSync(dirname(ledgerOf(w.desk)), { recursive: true });
+  writeFileSync(ledgerOf(w.desk), `${smokeLine('a')}\n`, { mode: 0o600 });
+  assert.equal((await w.desk.cli(['lanes', 'ledger-sync', '--import'])).json().uploaded, 1);
+  writeFileSync(dirname(ledgerOf(w.lap)), 'a file where the ledger directory belongs');
+  const claimed = await w.lap.cli(['claim', 'cobalt']);
+  assert.equal(claimed.code, 0, claimed.stderr);
+  assert.equal(claimOf(w.lap, 'cobalt').leaseNonce, w.row('cobalt')!.nonce);
+  assert.match(claimed.stderr, /lanes: the shared smoke ledger was not mirrored to this machine \(E[A-Z]+\); npm run env -- lanes ledger-sync shows why\n/u);
+});
