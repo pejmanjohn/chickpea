@@ -50,8 +50,7 @@ export async function waitForEnvironmentClaim(selector, options = {}) {
   let lastSignature;
   let attemptedAvailability = false;
 
-  for (;;) {
-    throwIfCancelled(options.signal);
+  const assertSourceUnchanged = () => {
     const currentHead = readHead(worktreePath);
     if (currentHead !== initialHead) {
       throw new EnvironmentWaitError('WAIT_SOURCE_HEAD_CHANGED', {
@@ -59,6 +58,11 @@ export async function waitForEnvironmentClaim(selector, options = {}) {
         currentHead,
       });
     }
+  };
+
+  for (;;) {
+    throwIfCancelled(options.signal);
+    assertSourceUnchanged();
     const beforeStatus = monotonicNow();
     if (attemptedAvailability && beforeStatus >= deadline) {
       const finalStatus = readEnvironmentStatus(registryOptions);
@@ -103,7 +107,13 @@ export async function waitForEnvironmentClaim(selector, options = {}) {
     );
     // A chooser may decline every free lane (lane-selection.mjs). A lane it
     // declined can become usable, so the wait goes on as it does for a held one.
-    const available = free.length && options.chooseLane ? await options.chooseLane(free) : free[0];
+    let available = free[0];
+    if (free.length && options.chooseLane) {
+      available = await options.chooseLane(free);
+      // Its probes take seconds, so the claim is guarded again as the poll was.
+      throwIfCancelled(options.signal);
+      assertSourceUnchanged();
+    }
     if (available) {
       try {
         const claim = claimEnvironment(available.target, registryOptions);

@@ -25,6 +25,14 @@ export const THREAD_FIX = 'Run from a thread on that machine.';
 /** A session with no keychain to lose, such as Linux. */
 export const UNLIMITED_SESSION = Object.freeze({ keychain: 'not_applicable', ssh: false });
 
+/**
+ * A Chrome started without the login keychain empties the profile's cookies,
+ * so only a session known to reach it may start a lane browser.
+ */
+export function canStartBrowsers(session) {
+  return session.keychain === 'unlocked' || session.keychain === 'not_applicable';
+}
+
 const RANK = { ready: 0, 'verify-only': 1, unusable: 2 };
 const LABEL = {
   wrangler: 'Wrangler', readback: 'The Slack readback token', authority: 'The live-authority credentials',
@@ -68,7 +76,7 @@ const RULES = {
   daemon: {
     running: () => null,
     stopped: ({ lane, session }) => fails('block', 'Lane browser is stopped and was not started',
-      session.keychain === 'locked' ? THREAD_FIX : `npm run lane:browser -- start ${lane}`),
+      canStartBrowsers(session) ? `npm run lane:browser -- start ${lane}` : THREAD_FIX),
     held: ({ detail }) => fails('human', `Lane browser profile is held by another session's Chrome (PID ${detail ?? '?'})`,
       'Ask that session to quit its browser, then npm run lane:browser -- start <lane>.'),
     error: ({ detail }) => fails('block', `Lane browser could not be checked: ${detail}`, undefined, { retry: true }),
@@ -158,18 +166,25 @@ export function readReadiness({ file = readinessFile() } = {}) {
  * verdict the other wrote.
  */
 export function trustedReadiness(entry, { session = UNLIMITED_SESSION, now = Date.now() } = {}) {
-  if (!entry || !(RANK[entry.verdict] >= 0) || !entry.checks || entry.keychain !== session.keychain) return null;
+  if (!entry || !(RANK[entry.verdict] >= 0) || !Array.isArray(entry.reasons) || !entry.checks || entry.keychain !== session.keychain) return null;
   // An entry from the future means the clock moved back, so its hour cannot be measured.
   return now < Date.parse(entry.expiresAt) && now >= Date.parse(entry.checkedAt) ? entry : null;
 }
 
-/** Writes these lanes' verdicts, keeping every other lane's entry. */
+/**
+ * Writes these lanes' verdicts, keeping every other lane's entry. A verdict
+ * that reused an older entry's slow checks carries `notAfter`, that entry's
+ * expiry, so repeating the fast checks never extends the hour.
+ */
 export function recordReadiness(lanes, { file = readinessFile(), session = UNLIMITED_SESSION, now = Date.now() } = {}) {
-  const entries = Object.fromEntries(Object.entries(lanes).map(([lane, { verdict, reasons, profile, checks }]) => [lane, {
-    verdict, reasons, profile, checks, keychain: session.keychain,
-    checkedAt: new Date(now).toISOString(),
-    expiresAt: new Date(now + (reasons.some((reason) => reason.retry) ? UNCONFIRMED_TTL_MS : READINESS_TTL_MS)).toISOString(),
-  }]));
+  const entries = Object.fromEntries(Object.entries(lanes).map(([lane, { verdict, reasons, profile, checks, notAfter }]) => {
+    const ttl = reasons.some((reason) => reason.retry) ? UNCONFIRMED_TTL_MS : READINESS_TTL_MS;
+    return [lane, {
+      verdict, reasons, profile, checks, keychain: session.keychain,
+      checkedAt: new Date(now).toISOString(),
+      expiresAt: new Date(Math.min(now + ttl, Date.parse(notAfter) || Infinity)).toISOString(),
+    }];
+  }));
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   writeOwnerOnlyFile(file, `${JSON.stringify({ schemaVersion: READINESS_SCHEMA, lanes: { ...readReadiness({ file }), ...entries } }, null, 2)}\n`);
   return entries;

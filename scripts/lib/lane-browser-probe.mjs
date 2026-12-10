@@ -93,7 +93,11 @@ export function slackSession(page, workspaceId) {
   return 'unknown';
 }
 
-/** In the page: its address, its text, and the workspaces whose client token it holds, by ID only. */
+/**
+ * In the page: its address, whether it shows the sign-in phrase, and the
+ * workspaces whose client token it holds, by ID only. The workspace's own
+ * text stays in the page.
+ */
 function pageSlackState() {
   let teams = [];
   try {
@@ -102,7 +106,7 @@ function pageSlackState() {
   } catch {
     // A profile that never signed in holds no workspace.
   }
-  return { state: document.readyState, url: location.href, text: document.body ? document.body.innerText.slice(0, 2000) : '', extra: teams };
+  return { state: document.readyState, url: location.href, text: document.body && /sign in to/i.test(document.body.innerText) ? 'sign in to' : '', extra: teams };
 }
 
 /**
@@ -158,10 +162,9 @@ export async function slackAuthTest({
   const tab = await open(port, `https://app.slack.com/client/${teamId}`);
   try {
     const deadline = Date.now() + timeoutMs;
-    let withoutToken = 0;
+    let page = { url: '' };
     while (Date.now() < deadline) {
-      let page;
-      try { page = await tab.evaluate(pageSlackState); } catch { page = { state: 'loading', url: '', text: '', extra: [] }; }
+      try { page = await tab.evaluate(pageSlackState); } catch { page = { url: '', text: '', extra: [] }; }
       const session = slackSession(page, teamId);
       if (session === 'signed_in') {
         // A redirect to sign in can land during the call; the next read then sees that page.
@@ -169,12 +172,13 @@ export async function slackAuthTest({
       } else if (session !== 'unknown') {
         return session === 'signed_out' ? { state: 'signed_out', detail: 'signin_page' } : { state: session };
       }
-      const onClient = page.state === 'complete' && page.url.startsWith(`https://app.slack.com/client/${teamId}`);
-      withoutToken = onClient && session === 'unknown' ? withoutToken + 1 : 0;
-      if (withoutToken >= STABLE_READS) return { state: 'signed_out', detail: 'no_client_token' };
       await sleep(1_000);
     }
-    return { state: 'unknown', detail: 'timeout' };
+    // A profile seeded from cookies gets its token only once the client has
+    // booted, so a client page counts as token-less only after the full wait.
+    return page.url.startsWith(`https://app.slack.com/client/${teamId}`) && !page.extra?.includes(teamId)
+      ? { state: 'signed_out', detail: 'no_client_token' }
+      : { state: 'unknown', detail: 'timeout' };
   } finally {
     await tab.close();
   }
@@ -193,11 +197,11 @@ async function pageAdminAccount() {
   return { status: response.status, role };
 }
 
-/** Status 0 is the opaque redirect a signed-out session gets. */
+/** The API answers a signed-out session with 401. Status 0 is an opaque redirect, which only a bounce to sign in produces. */
 export function adminAccountState(answer) {
-  if (answer?.status === 200) return answer.role === 'owner' ? { state: 'signed_in' } : { state: 'not_owner' };
+  if (answer?.status === 200 && answer.role) return answer.role === 'owner' ? { state: 'signed_in' } : { state: 'not_owner' };
   if (answer?.status === 401 || answer?.status === 0) return { state: 'signed_out' };
-  return { state: 'unknown', detail: Number.isInteger(answer?.status) ? `http_${answer.status}` : 'unreadable_answer' };
+  return { state: 'unknown', detail: Number.isInteger(answer?.status) && answer.status !== 200 ? `http_${answer.status}` : 'unreadable_answer' };
 }
 
 /** Whether the lane browser is signed in to Admin as the Owner, asked from a tab this call opens and closes. */

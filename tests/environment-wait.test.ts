@@ -19,6 +19,8 @@ import * as environmentRegistryModule from '../scripts/lib/environment-registry.
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
 import { EnvironmentWaitError, waitForEnvironmentClaim } from '../scripts/lib/environment-wait.mjs';
 // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
+import { laneChooser } from '../scripts/lib/lane-selection.mjs';
+// @ts-expect-error Executable JavaScript modules intentionally have no declarations.
 import { runEnvironmentCli } from '../scripts/chickpea-environment.mjs';
 
 const {
@@ -132,20 +134,23 @@ test('wait-claim acquires a healthy free lane and reuses only its exact matching
   }), rejectsWaitCode('WAIT_WORKTREE_ALREADY_CLAIMED'));
 });
 
-/** This machine's readiness, as `runEnvironmentCli` takes it from a test: no cache, no probe, a verdict per lane. */
+/** A lane chooser for `runEnvironmentCli` with no cache and no probe: a verdict per lane. */
 function readiness(verdicts: Record<string, string>) {
   const graded: string[] = [];
   const reason = (verdict: string) => ({ check: 'slack', code: 'slack_signed_out', effect: verdict, text: 'Slack is signed out', fix: 'Sign in to Slack.' });
   return {
     graded,
-    readSession: async () => ({ keychain: 'unlocked', ssh: false }),
-    readCache: () => ({}),
-    record: () => {},
-    grade: async (lane: string) => {
-      graded.push(lane);
-      const verdict = verdicts[lane] ?? 'ready';
-      return { verdict, reasons: verdict === 'ready' ? [] : [reason(verdict)], profile: 'core', checks: {} };
-    },
+    laneChooser: (choice: object) => laneChooser({
+      ...choice,
+      readSession: async () => ({ keychain: 'unlocked', ssh: false }),
+      readCache: () => ({}),
+      record: () => {},
+      grade: async (lane: string) => {
+        graded.push(lane);
+        const verdict = verdicts[lane] ?? 'ready';
+        return { verdict, reasons: verdict === 'ready' ? [] : [reason(verdict)], profile: 'core', checks: {} };
+      },
+    }),
   };
 }
 
@@ -156,7 +161,7 @@ test('wait-claim any claims the first free lane this machine is ready for, and -
     let stdout = '';
     let stderr = '';
     const code = await runEnvironmentCli(['wait-claim', ...args, '--root', f.root, '--timeout-ms', '0', '--poll-ms', '250'], {
-      hostFingerprint: 'wait-test-host', sourceAdvisory: false, readiness: machine,
+      hostFingerprint: 'wait-test-host', sourceAdvisory: false, laneChooser: machine.laneChooser,
       stdout: (value: string) => { stdout += value; }, stderr: (value: string) => { stderr += value; },
     });
     return { code, stdout, stderr };
@@ -189,13 +194,51 @@ test('wait-claim on a named lane claims it as before and warns when this machine
   let stdout = '';
   let stderr = '';
   const code = await runEnvironmentCli(['wait-claim', 'amber', '--root', f.root, '--worktree', f.first, '--timeout-ms', '0', '--poll-ms', '250'], {
-    hostFingerprint: 'wait-test-host', sourceAdvisory: false, readiness: machine,
+    hostFingerprint: 'wait-test-host', sourceAdvisory: false, laneChooser: machine.laneChooser,
     stdout: (value: string) => { stdout += value; }, stderr: (value: string) => { stderr += value; },
   });
   assert.equal(code, 0);
   assert.equal(JSON.parse(stdout).target, 'amber');
   assert.match(stderr, /wait-claim: amber has no fresh readiness verdict on this machine/);
   assert.deepEqual(machine.graded, [], 'a named lane is not probed');
+});
+
+test('a caller of the CLI that injects no chooser probes nothing and takes the first free lane', async (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.parent, { recursive: true, force: true }));
+  let stdout = '';
+  let stderr = '';
+  const code = await runEnvironmentCli(['wait-claim', 'any', '--root', f.root, '--worktree', f.first, '--timeout-ms', '0', '--poll-ms', '250'], {
+    hostFingerprint: 'wait-test-host', sourceAdvisory: false,
+    stdout: (value: string) => { stdout += value; }, stderr: (value: string) => { stderr += value; },
+  });
+  assert.equal(code, 0, 'only the executable reads this machine: a fixture lane is never graded against real browsers and credentials');
+  assert.equal(JSON.parse(stdout).target, 'amber');
+  assert.doesNotMatch(stderr, /on this machine/);
+});
+
+test('the claim is guarded again after the chooser: a moved HEAD or a cancel during its probes claims nothing', async (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.parent, { recursive: true, force: true }));
+  const options = { root: f.root, hostFingerprint: 'wait-test-host', worktreePath: f.first, timeoutMs: 0, pollMs: 250 };
+  const unclaimed = () => readEnvironmentRegistry({ root: f.root, hostFingerprint: 'wait-test-host' }).targets.amber.claim === null;
+
+  const controller = new AbortController();
+  await assert.rejects(waitForEnvironmentClaim('any', {
+    ...options, signal: controller.signal,
+    chooseLane: async (free: Array<{ target: string }>) => { controller.abort(); return free[0]; },
+  }), rejectsWaitCode('WAIT_CANCELLED'));
+  assert.ok(unclaimed());
+
+  await assert.rejects(waitForEnvironmentClaim('any', {
+    ...options,
+    chooseLane: async (free: Array<{ target: string }>) => {
+      writeFileSync(join(f.first, 'fixture.txt'), 'changed while the lane was probed\n');
+      git(f.first, 'commit', '-am', 'moved');
+      return free[0];
+    },
+  }), rejectsWaitCode('WAIT_SOURCE_HEAD_CHANGED'));
+  assert.ok(unclaimed(), 'the lane is not claimed at a revision the wait did not start from');
 });
 
 test('a chooser that declines every free lane keeps the wait going, and the lane it returns is the one claimed', async (t) => {

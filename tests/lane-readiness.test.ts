@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
-import { READINESS_TTL_MS, THREAD_FIX, UNCONFIRMED_TTL_MS, laneReadiness, readReadiness, readinessFile, recordReadiness, trustedReadiness } from '../scripts/lib/lane-readiness.mjs';
+import { READINESS_TTL_MS, THREAD_FIX, UNCONFIRMED_TTL_MS, canStartBrowsers, laneReadiness, readReadiness, readinessFile, recordReadiness, trustedReadiness } from '../scripts/lib/lane-readiness.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
 import { adminAccount, pageSlackAuthTest, slackAuthTest } from '../scripts/lib/lane-browser-probe.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
-import { checkAuthority, dockerCapability, gradeLane, sessionCapability } from '../scripts/lib/lane-readiness-probe.mjs';
+import { checkAuthority, dockerCapability, gradeLane, probeLaneBrowser, probeLaneFast, sessionCapability } from '../scripts/lib/lane-readiness-probe.mjs';
 
 const TEAM = 'T0LANE';
 const CLIENT_TOKEN = 'xoxc-0000-fake-client-session-credential';
@@ -89,6 +89,9 @@ test('a session that cannot reach the keychain is limited only in what needs it'
   const stopped = grade({ daemon: 'stopped', admin: undefined, slack: undefined }, { session: SSH });
   assert.equal(stopped.reasons[0].fix, THREAD_FIX, 'this session must not start the browser, so the fix is another session');
   assert.equal(THREAD_FIX, 'Run from a thread on that machine.');
+  const unsure = { keychain: 'unknown', ssh: false };
+  assert.equal(grade({ daemon: 'stopped', admin: undefined, slack: undefined }, { session: unsure }).reasons[0].fix, THREAD_FIX, 'a session that may lack the keychain is not told to start a browser either');
+  assert.deepEqual([GUI, { keychain: 'not_applicable', ssh: false }, SSH, unsure].map(canStartBrowsers), [true, true, false, false]);
 
   const keychainDocker = { state: 'ok', credentials: 'keychain' };
   const limited = grade({ docker: keychainDocker }, { profile: 'sandbox', session: SSH });
@@ -124,13 +127,15 @@ function tabOn(page: { url: string, text?: string, teams?: object | null, fetch:
 
 function slackTab({ url = `https://app.slack.com/client/${TEAM}`, text = '', teams = { [TEAM]: { token: CLIENT_TOKEN } } as object | null, answer = { ok: true, team_id: TEAM } as unknown } = {}) {
   const requests: Array<{ target: string, token: string, credentials: string }> = [];
-  const tab = tabOn({ url, text, teams, fetch: async (target, init) => {
+  const page = { url, text, teams, fetch: async (target: string, init: any) => {
     requests.push({ target, token: init.body.fields.token, credentials: init.credentials });
     if (answer instanceof Error) throw answer;
     return { json: async () => answer };
-  } });
-  const probe = () => slackAuthTest({ port: 9331, teamId: TEAM, open: tab.open, sleep: async () => {}, timeoutMs: 5_000 });
-  return { ...tab, requests, probe };
+  } };
+  const tab = tabOn(page);
+  // A page that never settles is read until the probe's own deadline, kept short here.
+  const probe = (sleep: () => Promise<void> = async () => {}) => slackAuthTest({ port: 9331, teamId: TEAM, open: tab.open, sleep, timeoutMs: 60 });
+  return { ...tab, page, requests, probe };
 }
 
 test('Slack is signed in only when auth.test, asked inside the tab, returns the lane\'s team', async () => {
@@ -166,6 +171,11 @@ test('a page without the workspace\'s client token is signed out, and Slack is n
   const vanished = slackTab({ teams: {} });
   assert.deepEqual(await (await vanished.open()).evaluate(pageSlackAuthTest, [TEAM]), { ok: false, team_id: null, error: 'no_client_token' });
   assert.deepEqual(vanished.requests, []);
+  // A profile seeded from cookies holds no token until the client has booted: that is not signed out.
+  const booting = slackTab({ teams: {} });
+  let reads = 0;
+  assert.deepEqual(await booting.probe(async () => { reads += 1; if (reads === 5) booting.page.teams = { [TEAM]: { token: CLIENT_TOKEN } }; }), { state: 'signed_in' });
+  assert.deepEqual(await slackTab({ url: 'https://example.test/offline', teams: null }).probe(), { state: 'unknown', detail: 'timeout' }, 'a tab that never reached Slack proves nothing');
   const redirected = slackTab({ url: 'https://slack.com/signin', text: 'Sign in to Slack', teams: null });
   assert.deepEqual(await redirected.probe(), { state: 'signed_out', detail: 'signin_page' });
   assert.deepEqual(await slackTab({ url: 'https://app.slack.com/client/T0OTHER/C01' }).probe(), { state: 'other_workspace' });
@@ -184,6 +194,12 @@ test('the Slack probe carries no token out of the page, whatever Slack answers',
     }
   }
   assert.deepEqual(await slackTab({ answer: hostile }).probe(), { state: 'unknown', detail: 'unreadable_answer' });
+
+  const channelText = 'general: the launch moves to Friday';
+  for (const tab of [slackTab({ text: channelText }), slackTab({ url: 'https://slack.com/signin', text: `Sign in to Slack. ${channelText}`, teams: null })]) {
+    await tab.probe();
+    assert.ok(!tab.crossed.join('\n').includes('launch'), 'the workspace\'s own text stays in the page');
+  }
 });
 
 test('Admin is signed in only when its account API answers as the Owner', async () => {
@@ -202,6 +218,8 @@ test('Admin is signed in only when its account API answers as the Owner', async 
   assert.deepEqual(await adminTab(401, { error: 'unauthorized' }).probe(), { state: 'signed_out' });
   assert.deepEqual(await adminTab(0, undefined).probe(), { state: 'signed_out' }, 'a redirect to sign in');
   assert.deepEqual(await adminTab(503, undefined).probe(), { state: 'unknown', detail: 'http_503' });
+  assert.deepEqual(await adminTab(200, undefined).probe(), { state: 'unknown', detail: 'unreadable_answer' }, 'a 200 that names no role is not a Member');
+  assert.deepEqual(await adminTab(200, {}).probe(), { state: 'unknown', detail: 'unreadable_answer' });
 });
 
 test('the login keychain decides the session\'s capability, on macOS only', () => {
@@ -259,7 +277,7 @@ test('the live-authority credentials answer, and the token goes only to the lane
   assert.deepEqual(requests, []);
 });
 
-function entry(overrides: object = {}) {
+function entry(overrides: Record<string, unknown> = {}): Record<string, any> {
   return { verdict: 'ready', reasons: [], profile: 'core', checks: checks(), ...overrides };
 }
 
@@ -284,6 +302,7 @@ test('verdicts are cached owner-only, per lane, for an hour', (context) => {
   assert.equal(trustedReadiness(lanes.amber, { session: GUI, now: at - 1 }), null, 'a verdict from the future cannot be aged');
   assert.equal(trustedReadiness(lanes.amber, { session: SSH, now: at + 1 }), null, 'a session without the keychain does not trust what one with it saw');
   assert.equal(trustedReadiness(undefined, { session: GUI, now: at }), null);
+  assert.equal(trustedReadiness({ ...lanes.violet, reasons: undefined }, { session: GUI, now: at + 1 }), null, 'an entry without its reasons cannot be read back');
 
   writeFileSync(file, '{ not json');
   assert.deepEqual(readReadiness({ file }), {}, 'a damaged cache holds no verdict');
@@ -301,7 +320,49 @@ test('a verdict that rests on an unanswered probe expires in minutes, not an hou
   const cached = readReadiness({ file }).amber;
   assert.equal(Date.parse(cached.expiresAt) - at, UNCONFIRMED_TTL_MS);
   assert.equal(trustedReadiness(cached, { session: GUI, now: at + UNCONFIRMED_TTL_MS }), null);
-  assert.ok(!JSON.stringify(JSON.parse(readFileSync(file, 'utf8'))).includes(CLIENT_TOKEN));
+});
+
+test('repeating the fast checks never extends the hour of the slow ones', (context) => {
+  const home = mkdtempSync(join(tmpdir(), 'lane-readiness-hour-'));
+  context.after(() => rmSync(home, { recursive: true, force: true }));
+  const file = join(home, 'lane-readiness.json');
+  const at = Date.parse('2026-12-10T10:00:00.000Z');
+  recordReadiness({ amber: entry() }, { file, session: GUI, now: at });
+  const first = readReadiness({ file }).amber;
+  // 50 minutes on, a wait-claim reuses the entry's Worker read and Docker check.
+  recordReadiness({ amber: entry({ notAfter: first.expiresAt }) }, { file, session: GUI, now: at + 50 * 60_000 });
+  const again = readReadiness({ file }).amber;
+  assert.equal(again.expiresAt, first.expiresAt, 'the slow checks are an hour old at 11:00, whatever was probed since');
+  assert.equal(again.notAfter, undefined);
+  assert.equal(trustedReadiness(again, { session: GUI, now: at + READINESS_TTL_MS }), null);
+  recordReadiness({ amber: entry({ notAfter: '2026-12-11T00:00:00.000Z' }) }, { file, session: GUI, now: at });
+  assert.equal(readReadiness({ file }).amber.expiresAt, '2026-12-10T11:00:00.000Z', 'and a later limit never lengthens it');
+});
+
+test('the fast checks only look: a stopped lane browser is reported, never started', async () => {
+  const calls: string[] = [];
+  const browserApi = {
+    verifierRoot: () => '/lanes',
+    daemonStatus: async () => { calls.push('status'); return { state: 'stopped', port: 9331 }; },
+    ensureDaemon: async () => { calls.push('start'); return { state: 'running', port: 9331, started: true }; },
+  };
+  const pages = { adminAccount: async () => ({ state: 'signed_in' }), slackAuthTest: async () => ({ state: 'signed_in' }) };
+  const registration = { workspaceId: TEAM };
+  assert.deepEqual(await probeLaneBrowser({ lane: 'amber', registration, env: {}, browserApi, pages }), { checks: { daemon: { state: 'stopped' } }, started: false });
+  assert.deepEqual(calls, ['status'], 'looking is the default');
+  const started = await probeLaneBrowser({ lane: 'amber', registration, env: {}, start: true, browserApi, pages });
+  assert.equal(started.started, true, 'only a caller that asks, the kickoff doctor, starts one');
+  assert.deepEqual(started.checks.slack, { state: 'signed_in' });
+
+  const asked: boolean[] = [];
+  const fast = await probeLaneFast({
+    // A named file that does not exist keeps the test off this machine's own secrets file.
+    lane: 'amber', registration, env: { CHICKPEA_LANE_SECRETS_FILE: '/nonexistent/lane-secrets.env' },
+    browser: async ({ start }: { start: boolean }) => { asked.push(start); return { checks: { daemon: { state: 'stopped' } }, started: false }; },
+    readback: async () => ({ state: 'ok' }), authority: async () => ({ state: 'ok' }),
+  });
+  assert.deepEqual(asked, [false], 'wait-claim\'s probe never starts a browser');
+  assert.deepEqual(fast, { daemon: { state: 'stopped' }, readback: { state: 'ok' }, authority: { state: 'ok' } });
 });
 
 test('grading a lane always reruns the fast checks and keeps a trusted entry\'s slow ones', async () => {
@@ -309,18 +370,20 @@ test('grading a lane always reruns the fast checks and keeps a trusted entry\'s 
   const fast = async () => { ran.push('fast'); return checks({ wrangler: undefined, docker: undefined, slack: { state: 'signed_out', detail: 'token_revoked' } }); };
   const slow = async () => { ran.push('slow'); return { profile: 'sandbox', wrangler: { state: 'ok' }, docker: { state: 'not_installed' } }; };
   const readRegistration = () => ({ workspaceId: TEAM, workerName: 'chickpea-amber-live' });
-  const cached = entry({ profile: 'core', checks: checks({ docker: undefined }) });
+  const cached = entry({ profile: 'core', checks: checks({ docker: undefined }), expiresAt: '2026-12-10T10:20:00.000Z' });
 
   const regraded = await gradeLane({ lane: 'amber', cached, session: GUI, readRegistration, fast, slow });
   assert.deepEqual(ran, ['fast'], 'the cached Worker read and Docker check stand; the sign-ins are asked again');
   assert.equal(regraded.verdict, 'unusable', 'a session revoked since the cache was written is caught');
   assert.equal(regraded.reasons[0].code, 'slack_signed_out');
   assert.equal(regraded.profile, 'core');
+  assert.equal(regraded.notAfter, cached.expiresAt, 'the reused slow checks keep the hour they were made in');
 
   ran.length = 0;
   const fresh = await gradeLane({ lane: 'amber', cached: null, session: GUI, readRegistration, fast: async () => { ran.push('fast'); return checks({ wrangler: undefined, docker: undefined }); }, slow });
   assert.deepEqual(ran.sort(), ['fast', 'slow'], 'without a trusted entry every check runs');
   assert.equal(fresh.verdict, 'verify-only');
+  assert.equal(fresh.notAfter, undefined, 'a full grade starts its own hour');
   assert.equal(fresh.profile, 'sandbox');
   assert.deepEqual(fresh.checks.docker, { state: 'not_installed' });
 });

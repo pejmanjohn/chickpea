@@ -13,7 +13,7 @@ import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 import { CLAIM_SILENT_WARN_MS, claimHeartbeatAt, claimSilentMs } from './environment-claim-heartbeat.mjs';
-import { UNLIMITED_SESSION, THREAD_FIX, dockerProblem, laneReadiness, wranglerCheck } from './lane-readiness.mjs';
+import { UNLIMITED_SESSION, THREAD_FIX, canStartBrowsers, dockerProblem, laneReadiness, wranglerCheck } from './lane-readiness.mjs';
 import { checkAuthority, checkReadback, dockerCapability, probeBrowserSafely, probeLaneBrowser, sessionCapability } from './lane-readiness-probe.mjs';
 import { QA_LANES } from './qa-lanes.mjs';
 import { HOST_CHECKS_HOLD_WARN_MS, hostChecksHeldMs, readHostChecksOwners } from './verification-host.mjs';
@@ -67,7 +67,7 @@ export function kickoffReport(facts) {
   const session = facts.session ?? UNLIMITED_SESSION;
   // A limit of this session, not a fault of the host: only the lanes that need what it lacks are lowered.
   if (session.keychain === 'locked') host.push(check('warn', `This ${session.ssh ? 'SSH ' : ''}session cannot reach the login keychain, so it cannot start a lane browser or use a Docker keychain credential helper; a daemon that already runs is still probed`, THREAD_FIX));
-  else if (session.keychain === 'unknown') host.push(check('warn', 'Could not tell whether this session can reach the login keychain'));
+  else if (session.keychain === 'unknown') host.push(check('warn', 'Could not tell whether this session can reach the login keychain, so it starts no lane browser', THREAD_FIX));
   if (facts.docker) {
     const problem = dockerProblem(facts.docker, session);
     host.push(problem
@@ -178,8 +178,7 @@ export async function gatherKickoffFacts({
   const load = async (name, fallback) => (name in readers ? readers[name] : fallback());
   const nodeVersion = await import('./node-version.mjs');
   const session = await load('session', async () => sessionCapability({ env }));
-  // A Chrome started without the keychain empties the profile's cookies, so this session never starts one.
-  const start = startBrowsers && session.keychain !== 'locked';
+  const start = startBrowsers && canStartBrowsers(session);
   const facts = {
     generatedAt: new Date(now()).toISOString(),
     worktree: realpathSync(root),

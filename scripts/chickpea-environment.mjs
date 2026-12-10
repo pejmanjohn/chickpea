@@ -208,11 +208,11 @@ export async function runEnvironmentCli(argv, io = {}) {
           timeoutMs: numberFlag(parsed.flags.timeoutMs),
           pollMs: numberFlag(parsed.flags.pollMs),
           signal,
-          chooseLane: readinessChooser({
-            selector: parsed.target, verifyOnly: parsed.flags.verifyOnly === true, registryOptions: options, warn: stderr,
-            // Test harnesses replace the machine reads here.
-            ...(io.readiness ?? {}),
-          }),
+          ...(io.laneChooser ? {
+            chooseLane: io.laneChooser({
+              selector: parsed.target, verifyOnly: parsed.flags.verifyOnly === true, registryOptions: options, warn: stderr,
+            }),
+          } : {}),
           ...(io.waitOptions ?? {}),
           onStatusChange: (status) => stderr(
             `wait-claim: ${status.map((lane) => `${lane.target}=${lane.claimed ? 'claimed' : lane.verifierLock === 'live' ? 'locked' : lane.health}`).join(' ')}\n`,
@@ -401,5 +401,7 @@ function numberFlag(input) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  process.exitCode = await runEnvironmentCli(process.argv.slice(2));
+  // Only the executable probes this machine to choose a lane. A caller of
+  // runEnvironmentCli gets today's first-free choice unless it injects a chooser.
+  process.exitCode = await runEnvironmentCli(process.argv.slice(2), { laneChooser: readinessChooser });
 }

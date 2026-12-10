@@ -105,15 +105,15 @@ export async function checkAuthority({ lane, env = process.env, fetchImpl = fetc
  * is true, so the caller decides whether this session may start a browser. A
  * held profile is only reported.
  */
-export async function probeLaneBrowser({ lane, registration, env = process.env, start = false }) {
-  const browserApi = await import('./lane-browser.mjs');
+export async function probeLaneBrowser({ lane, registration, env = process.env, start = false, browserApi, pages }) {
+  browserApi ??= await import('./lane-browser.mjs');
   const status = start
     ? await browserApi.ensureDaemon({ lane, env })
     : { ...await browserApi.daemonStatus({ lane, root: browserApi.verifierRoot({ env, create: false }), env }), started: false };
   if (status.state !== 'running') {
     return { checks: { daemon: { state: status.state, ...(status.holder ? { detail: String(status.holder.pid) } : {}) } }, started: false };
   }
-  const probe = await import('./lane-browser-probe.mjs');
+  const probe = pages ?? await import('./lane-browser-probe.mjs');
   const surface = async (ask) => { try { return await ask(); } catch { return { state: 'unknown', detail: 'probe_failed' }; } };
   const origin = laneOrigin(lane, env);
   return {
@@ -135,16 +135,17 @@ export async function probeBrowserSafely(probe, input) {
   }
 }
 
-async function probeLaneFast({ lane, registration, env }) {
+/** The fast checks. They only look: a stopped browser is reported, never started. */
+export async function probeLaneFast({ lane, registration, env, browser = probeLaneBrowser, readback = checkReadback, authority = checkAuthority }) {
   const { readLaneSecretEntries } = await import('./lane-secrets.mjs');
   let entries;
   try { entries = readLaneSecretEntries({ env }); } catch { entries = undefined; }
-  const [browser, readback, authority] = await Promise.all([
-    probeBrowserSafely(probeLaneBrowser, { lane, registration, env }),
-    checkReadback({ lane, registration, entries }),
-    checkAuthority({ lane, env }),
+  const [probed, readbackCheck, authorityCheck] = await Promise.all([
+    probeBrowserSafely(browser, { lane, registration, env, start: false }),
+    readback({ lane, registration, entries }),
+    authority({ lane, env }),
   ]);
-  return { ...browser.checks, readback, authority };
+  return { ...probed.checks, readback: readbackCheck, authority: authorityCheck };
 }
 
 async function probeLaneSlow({ registration, env, providerContext }) {
@@ -172,5 +173,5 @@ export async function gradeLane({
   ]);
   const checks = { ...quick, wrangler: kept.wrangler, ...(kept.docker ? { docker: kept.docker } : {}) };
   const { verdict, reasons } = laneReadiness({ lane, profile: kept.profile, checks, session });
-  return { verdict, reasons, profile: kept.profile, checks };
+  return { verdict, reasons, profile: kept.profile, checks, ...(cached ? { notAfter: cached.expiresAt } : {}) };
 }

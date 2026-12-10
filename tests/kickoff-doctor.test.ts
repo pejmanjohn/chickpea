@@ -314,6 +314,16 @@ test('facts come from injectable readers, and a claim is ours only for this chec
   assert.deepEqual(thrown.lanes[0].checks.daemon, { state: 'error', detail: 'no daemon root' });
   assert.deepEqual(starts, [false], 'a session that cannot reach the keychain never starts a browser: Chrome would empty the profile\'s cookies');
   assert.equal(thrown.startsBrowsers, false);
+  const unsure = await gatherKickoffFacts({ root, lanes: ['amber'], readers: {
+    nodeVersion: 'v24.22.1', lockfileDrift: () => [], hostReservations: [], secretEntries: new Map(), source: { status: 'current', approvedTip: 'b'.repeat(40) }, localSchema: SCHEMA,
+    capabilities: [{ target: 'amber', health: 'ready', profile: 'core', liveVersion: 'v1', servingVersion: 'v1', schemaGeneration: SCHEMA, errors: [], missingActorAliases: [] }],
+    registry: { targets: { amber: { evidenceRoot: evidence } } }, ...machine, session: { keychain: 'unknown', ssh: false },
+    browser: async ({ start }: { start: boolean }) => { starts.push(start); return { started: false, checks: { daemon: { state: 'stopped' } } }; },
+  } });
+  assert.deepEqual(starts, [false, false], 'nor does a session whose keychain could not be asked');
+  const unsureHost = kickoffReport(unsure).host.find((c: any) => /login keychain/.test(c.text));
+  assert.match(unsureHost.text, /Could not tell whether this session can reach the login keychain, so it starts no lane browser/);
+  assert.equal(unsureHost.fix, 'Run from a thread on that machine.');
   const broken = await gatherKickoffFacts({ root, lanes: ['amber'], readers: {
     nodeVersion: 'v24.22.1', lockfileDrift: () => [], hostReservations: [], secretEntries: new Map(), source: { status: 'current', approvedTip: 'b'.repeat(40) }, localSchema: SCHEMA, ...machine,
     get capabilities() { throw Object.assign(new Error('missing'), { code: 'TARGET_NOT_REGISTERED' }); },

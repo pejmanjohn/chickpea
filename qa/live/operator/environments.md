@@ -443,7 +443,8 @@ installation workspace. Preserve the standing installation and unrelated state.
    ```
 
    Use the returned alias in the commands below. The selector skips claimed,
-   unhealthy and verifier-locked lanes. A timed-out selection is an actionable
+   unhealthy and verifier-locked lanes, and lanes that this machine is not
+   ready for ([hosts.md](hosts.md#readiness-on-this-machine)). A timed-out selection is an actionable
    availability blocker; do not reclaim another task's lane. Inventory pending
    schedules, proposals, deliveries and cleanup, and resolve ownership of
    independent apps sharing the workspace. Record exact standing Slack, Admin
