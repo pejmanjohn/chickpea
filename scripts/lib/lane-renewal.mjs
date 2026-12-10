@@ -12,7 +12,8 @@ export const BACKGROUND_RENEWAL_INTERVAL_MS = 2 * 60_000;
 export function heldLane(worktreePath) {
   try {
     const marker = JSON.parse(readFileSync(path.join(worktreePath, '.chickpea-environment'), 'utf8'));
-    return typeof marker?.target === 'string' && typeof marker.leaseNonce === 'string'
+    return typeof marker?.target === 'string' && /^[a-z][a-z0-9-]{0,31}$/u.test(marker.target)
+      && typeof marker.leaseNonce === 'string' && /^[0-9a-f-]{36}$/u.test(marker.leaseNonce)
       ? { lane: marker.target, nonce: marker.leaseNonce }
       : null;
   } catch {
@@ -21,16 +22,20 @@ export function heldLane(worktreePath) {
 }
 
 export async function renewLaneLease({
-  lane, worktreePath = process.cwd(), mode = 'now', root, registryOptions = {},
+  lane, worktreePath = process.cwd(), mode = 'now', required = false, root, registryOptions = {},
   openCoordinator, spawnChild = spawnDetached, stampDirectory, now = Date.now,
 } = {}) {
   const held = heldLane(worktreePath);
-  if (!held || (lane !== undefined && held.lane !== lane)) return { renewed: false, reason: 'no_claim' };
+  if (!held || (lane !== undefined && held.lane !== lane)) {
+    if (required) await requireNoSharedRegistry({ ...registryOptions, ...(root ? { root } : {}) }, lane);
+    return { renewed: false, reason: 'no_claim' };
+  }
   if (mode === 'background') {
     if (!openCoordinator && !existsSync(path.join(homedir(), '.chickpea', 'lane-coordinator.json'))) {
       return { renewed: false, reason: 'no_coordinator' };
     }
-    const stamp = path.join(stampDirectory ?? path.join(homedir(), '.chickpea', 'lane-renewals'), held.lane);
+    // One stamp per holding: a worktree whose marker names a lease that is gone must not quiet the holder's renewal.
+    const stamp = path.join(stampDirectory ?? path.join(homedir(), '.chickpea', 'lane-renewals'), `${held.lane}-${held.nonce}`);
     try {
       if (now() - statSync(stamp).mtimeMs < BACKGROUND_RENEWAL_INTERVAL_MS) return { renewed: false, reason: 'recent' };
     } catch {}
@@ -40,12 +45,14 @@ export async function renewLaneLease({
     return { renewed: true, reason: 'background' };
   }
   const { createLaneCoordinator, leaseCall } = await import('./lane-lease.mjs');
-  const { EnvironmentRegistryError, defaultEnvironmentRoot } = await import('./environment-registry.mjs');
+  const { EnvironmentRegistryError, defaultEnvironmentRoot, environmentRegistryAuthority } = await import('./environment-registry.mjs');
   const options = { ...registryOptions, ...(root ? { root } : {}), worktreePath };
+  // A registry that still decides claims itself has claims the table never saw.
+  if (environmentRegistryAuthority(options) !== 'shared') return { renewed: false, reason: 'local_registry' };
   const coordinator = openCoordinator
     ? openCoordinator()
     : createLaneCoordinator({ registryRoot: root ?? defaultEnvironmentRoot() });
-  if (!coordinator) return { renewed: false, reason: 'no_coordinator' };
+  if (!coordinator) throw new EnvironmentRegistryError('SHARED_LEASE_REQUIRED', { lane: held.lane });
   const result = leaseCall(coordinator.execute, 'renew', { lane: held.lane, nonce: held.nonce });
   if (!result.ok) {
     try {
@@ -64,13 +71,25 @@ export async function renewLaneLease({
 
 export function describeLeaseFailure(error) {
   const lane = error?.details?.lane ?? 'the lane';
+  if (error?.code === 'LEASE_LOST' && error.details?.reason === 'expired') {
+    return `LEASE_LOST: the shared lease on ${lane} expired and nobody has taken the lane yet. npm run env -- restamp ${lane} makes it live again. Until then, touch nothing on the lane.`;
+  }
   if (error?.code === 'LEASE_LOST') {
     return `LEASE_LOST: the shared lease on ${lane} has a new holder or is no longer live. Stop here, and clean up nothing on the lane.`;
+  }
+  if (error?.code === 'SHARED_LEASE_REQUIRED') {
+    return `SHARED_LEASE_REQUIRED: this machine's lane registry follows the shared leases, but ~/.chickpea/lane-coordinator.json is missing, so nobody can tell who holds ${lane}. Restore the file, or run npm run env -- sync --leave once no lane is held here.`;
   }
   if (error?.code === 'LANE_LEASE_REQUIRED') {
     return `LANE_LEASE_REQUIRED: this worktree holds no shared lease on ${lane}. Claim it with npm run env -- wait-claim ${lane} --timeout-ms 0 --poll-ms 1000, then deploy again.`;
   }
   return error instanceof Error ? error.message : String(error);
+}
+
+// A command that writes to a lane needs a lease on a machine that shares its lanes, and none elsewhere.
+async function requireNoSharedRegistry(options, lane) {
+  const { EnvironmentRegistryError, environmentRegistryAuthority } = await import('./environment-registry.mjs');
+  if (environmentRegistryAuthority(options) === 'shared') throw new EnvironmentRegistryError('LANE_LEASE_REQUIRED', { lane });
 }
 
 function spawnDetached(args) {

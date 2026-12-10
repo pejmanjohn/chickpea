@@ -201,8 +201,10 @@ for 30 minutes expires, and `wait-claim` then takes the lane without asking
 anyone. Before a long quiet wait, run `npm run env -- hold <lane> --for
 <duration> --reason <text>`. After any pause, run `wait-claim <lane>
 --timeout-ms 0 --poll-ms 1000` again before you touch the lane. `LEASE_LOST`
-from any command means that the lane has a new holder: stop, and run no
-cleanup on that lane. Never force a release. Only the maintainer runs
+from any command means that this worktree no longer holds a live lease on
+the lane: stop, and run no cleanup on that lane. With reason `taken` the lane
+has a new holder. With reason `expired` nobody has taken it yet, and `restamp`
+makes the lease live again. Never force a release. Only the maintainer runs
 `release --force`. The profile's environment guide has the rules.
 
 ## Delegation and live ownership

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
-import { parseArguments, runCases } from '../scripts/verify-smoke.mjs';
+import { claimForSmoke, parseArguments, runCases } from '../scripts/verify-smoke.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
 import { appendSmokeLedger, readSmokeLedger, SMOKE_LEDGER_SCHEMA, smokePassed } from '../scripts/lib/smoke-ledger.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
@@ -87,4 +87,24 @@ test('each smoke case renews the lane lease first, and a lost lease blocks the c
   assert.deepEqual(lost.map((outcome: { result: string; category: string | null }) => [outcome.result, outcome.category]),
     [['pass', null], ['blocked', 'lease'], ['blocked', 'lease']]);
   assert.match(lost[1].summary, /LEASE_LOST/);
+});
+
+test('a smoke without a deploy names the commit the lane serves after the claim, not this machine\'s earlier view of it', () => {
+  // Another machine deployed NEW since this machine last looked. The claim hydrates the local record from the live Worker.
+  const registry = { targets: { amber: { sourceRevision: 'old'.padEnd(40, '0'), sourceDirty: false, claim: null as null | { canonicalWorktreePath: string } } } };
+  const calls: string[][] = [];
+  const run = (_cwd: string, args: string[]) => {
+    calls.push(args);
+    registry.targets.amber = { sourceRevision: 'new'.padEnd(40, '0'), sourceDirty: true, claim: { canonicalWorktreePath: '/work/candidate' } };
+    return { status: 0, body: null, error: null };
+  };
+  const input = { lane: 'amber', candidate: '/work/candidate', deploy: false, claimTimeoutMs: 1000, env: {} };
+  const claimed = claimForSmoke(input, { run, readRegistry: () => registry });
+  assert.deepEqual(claimed, { status: 0, heldBefore: false, dirty: true, coreSha: 'new'.padEnd(40, '0') });
+  assert.equal(calls[0]![0], 'wait-claim');
+  // The candidate that already holds the lane restamps, and a failed claim names no commit.
+  assert.equal(claimForSmoke(input, { run, readRegistry: () => registry }).heldBefore, true);
+  assert.equal(calls[1]![0], 'restamp');
+  const refused = claimForSmoke({ ...input, candidate: '/work/other' }, { run: () => ({ status: 3, body: null, error: 'TARGET_CLAIMED' }), readRegistry: () => registry });
+  assert.deepEqual(refused, { status: 3, error: 'TARGET_CLAIMED', heldBefore: false });
 });

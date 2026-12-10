@@ -8,6 +8,7 @@ import { readEnvironmentDeployReceipt } from './environment-preflight.mjs';
 import {
   EnvironmentRegistryError,
   defaultEnvironmentRoot,
+  environmentRegistryAuthority,
   readEnvironmentRegistry,
   reclaimEnvironment,
 } from './environment-registry.mjs';
@@ -69,14 +70,41 @@ export function createStepWindow({
   };
 }
 
+// Wrangler's bin starts the real CLI as a child, and an older checkout's wrapper
+// starts Wrangler in turn, so the process that calls Cloudflare can be a
+// grandchild. Each process is stopped before its children are listed, so none
+// can start another while the tree is walked.
 function killTree(child) {
-  // Wrangler starts helpers of its own. They go first, so none outlives its parent.
-  if (child.pid) spawnSync('pkill', ['-KILL', '-P', String(child.pid)], { stdio: 'ignore' });
+  if (!child.pid) return;
+  const tree = [];
+  const freeze = (pid) => {
+    try { process.kill(pid, 'SIGSTOP'); } catch { return; }
+    tree.push(pid);
+    const listed = spawnSync('pgrep', ['-P', String(pid)], { encoding: 'utf8' });
+    for (const line of (listed.stdout ?? '').split('\n')) {
+      if (/^[0-9]+$/u.test(line.trim())) freeze(Number(line));
+    }
+  };
+  freeze(child.pid);
+  for (const pid of tree.reverse()) {
+    try { process.kill(pid, 'SIGKILL'); } catch {}
+  }
   child.kill('SIGKILL');
 }
 
-function coordinatorFor(openCoordinator) {
-  return openCoordinator ? openCoordinator() : createLaneCoordinator({ registryRoot: defaultEnvironmentRoot() });
+// The table speaks only for a registry that follows it. One that still decides
+// claims itself deploys on its local claim, as before. One that follows the
+// table has claims only the table can vouch for, so it never falls back.
+function coordinatorFor(openCoordinator, registryRoot = defaultEnvironmentRoot()) {
+  if (environmentRegistryAuthority({ root: registryRoot }) !== 'shared') return null;
+  const coordinator = openCoordinator ? openCoordinator() : createLaneCoordinator({ registryRoot });
+  if (!coordinator) throw new EnvironmentRegistryError('SHARED_LEASE_REQUIRED');
+  return coordinator;
+}
+
+function assertLive(renewed, lane) {
+  if (!renewed.ok) throw new EnvironmentRegistryError('LEASE_LOST', { lane, reason: 'taken' });
+  if (!renewed.lease.live) throw new EnvironmentRegistryError('LEASE_LOST', { lane, reason: 'expired' });
 }
 
 function leaseOf(target, worktreePath) {
@@ -85,11 +113,10 @@ function leaseOf(target, worktreePath) {
   return { lane: target, nonce: held.nonce };
 }
 
-export function requireLaneLease({ target, worktreePath, openCoordinator }) {
-  const coordinator = coordinatorFor(openCoordinator);
+export function requireLaneLease({ target, worktreePath, openCoordinator, registryRoot }) {
+  const coordinator = coordinatorFor(openCoordinator, registryRoot);
   if (!coordinator) return false;
-  const renewed = leaseCall(coordinator.execute, 'renew', leaseOf(target, worktreePath));
-  if (!renewed.ok || !renewed.lease.live) throw new EnvironmentRegistryError('LEASE_LOST', { lane: target });
+  assertLive(leaseCall(coordinator.execute, 'renew', leaseOf(target, worktreePath)), target);
   return true;
 }
 
@@ -110,17 +137,16 @@ export function deployIntentSummary(preflight) {
 }
 
 export function openLaneDeployWindow({
-  target, worktreePath, intent, steps = LANE_STEPS, openCoordinator, onEnd,
+  target, worktreePath, intent, steps = LANE_STEPS, openCoordinator, registryRoot, onEnd,
   wallNow = Date.now, monotonicNow = () => performance.now(), tickMs,
 }) {
-  const coordinator = coordinatorFor(openCoordinator);
+  const coordinator = coordinatorFor(openCoordinator, registryRoot);
   if (!coordinator) return null;
   const lease = leaseOf(target, worktreePath);
-  const renewed = leaseCall(coordinator.execute, 'renew', lease);
-  if (!renewed.ok || !renewed.lease.live) throw new EnvironmentRegistryError('LEASE_LOST', { lane: target });
+  assertLive(leaseCall(coordinator.execute, 'renew', lease), target);
   const sentAt = { wall: wallNow(), monotonic: monotonicNow() };
   const [rows] = coordinator.execute([leaseSql.checkpoint({ ...lease, steps, intent })]);
-  if (!parseLeaseRows(rows)) throw new EnvironmentRegistryError('LEASE_LOST', { lane: target });
+  if (!parseLeaseRows(rows)) throw new EnvironmentRegistryError('LEASE_LOST', { lane: target, reason: 'taken' });
   const grantedSeconds = rows[0].window_seconds;
   if (!Number.isFinite(grantedSeconds) || grantedSeconds <= 0) throw new EnvironmentRegistryError('INVALID_LANE_ROW');
   const window = createStepWindow({ grantedMs: grantedSeconds * 1_000, sentAt, onEnd, wallNow, monotonicNow, tickMs });
@@ -147,13 +173,13 @@ export function openLaneDeployWindow({
 export async function runPinnedDeployInWindow({
   target, worktreePath, command, args, env = process.env, openCoordinator, registry = {}, ...windowOptions
 }) {
-  if (!coordinatorFor(openCoordinator)) return null;
+  if (!coordinatorFor(openCoordinator, registry.root)) return null;
   const registryOptions = { ...registry, worktreePath };
   const lease = leaseOf(target, worktreePath);
   const record = readEnvironmentRegistry(registryOptions).targets[target];
   if (record?.claim?.leaseNonce !== lease.nonce) throw new EnvironmentRegistryError('LANE_LEASE_REQUIRED', { lane: target });
   const window = openLaneDeployWindow({
-    target, worktreePath, openCoordinator, ...windowOptions,
+    target, worktreePath, openCoordinator, registryRoot: registry.root, ...windowOptions,
     intent: {
       claimNonce: lease.nonce,
       sourceRevision: record.claim.claimedRevision,

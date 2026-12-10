@@ -105,7 +105,7 @@ const cliArgs = process.argv.slice(2);
     if (realpathSync(target) !== realpathSync(runnerRoot)) {
       const lane = process.env.CHICKPEA_DEPLOY_TARGET?.trim();
       const predatesLaneLeases = !existsSync(path.join(target, 'scripts', 'lib', 'lane-deploy-window.mjs'));
-      if (isQaLane(lane) && !cliArgs.includes('--dry-run') && predatesLaneLeases) {
+      if (isQaLane(lane) && !cliArgs.includes('--dry-run') && !cliArgs.includes('--preflight-only') && predatesLaneLeases) {
         const laneWindowApi = await import('./lib/lane-deploy-window.mjs');
         try {
           const status = await laneWindowApi.runPinnedDeployInWindow({

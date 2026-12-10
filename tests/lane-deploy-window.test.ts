@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -71,6 +71,33 @@ test('the window kills its children when it ends, on whichever clock ran further
   }
 });
 
+test('the window kills the whole process tree: a wrapper, the launcher it started, and the process that does the work', async (context) => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'chickpea-window-tree-')));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const pids = join(directory, 'pids');
+  // wrapper -> launcher -> worker, as an older checkout's wrapper starts Wrangler's bin, which starts the CLI.
+  const worker = `require('node:fs').appendFileSync(${JSON.stringify(pids)}, process.pid + '\\n'); setInterval(() => {}, 1000);`;
+  const launcher = `require('node:fs').appendFileSync(${JSON.stringify(pids)}, process.pid + '\\n'); require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(worker)}], { stdio: 'ignore' }); setInterval(() => {}, 1000);`;
+  const wrapper = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(launcher)}], { stdio: 'ignore' }); setInterval(() => {}, 1000);`;
+  const c = clocks();
+  const window = createStepWindow({ grantedMs: 60_000, ...c, tickMs: 10 });
+  const child = window.watch(spawn(process.execPath, ['-e', wrapper], { stdio: 'ignore' }));
+  const gone = exited(child);
+  const started = Date.now();
+  let tree: number[] = [];
+  while (tree.length < 2 && Date.now() - started < 10_000) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    try { tree = readFileSync(pids, 'utf8').trim().split('\n').map(Number); } catch { /* not written yet */ }
+  }
+  assert.equal(tree.length, 2, 'the launcher and the worker are running');
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  assert.deepEqual(tree.map(alive), [true, true]);
+  c.at.wall += 60_000;
+  assert.deepEqual(await gone, { code: null, signal: 'SIGKILL' });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.deepEqual(tree.map(alive), [false, false], 'no descendant outlives the window to finish an upload');
+});
+
 test('a child inside the window runs to its own end, and a closed window kills nothing', async () => {
   const c = clocks();
   let ends = 0;
@@ -95,18 +122,29 @@ function leased(context: { after: (fn: () => void) => void }) {
   coordinator.execute([importLaneSql({ lane: 'amber', registration: { target: 'amber' }, actor: { machine: 'host-fixture', hostname: 'desk' } })]);
   assert.equal(leaseCall(coordinator.execute, 'acquire', { lane: 'amber', nonce: NONCE, holder: HOLDER }).ok, true);
   writeFileSync(join(directory, '.chickpea-environment'), JSON.stringify({ target: 'amber', leaseNonce: NONCE }));
+  // Two registries, by what the gate asks of them: one that follows the table, and one that still decides claims itself.
+  const registryRoot = join(directory, 'registry');
+  const hostRoot = join(directory, 'host-registry');
+  for (const root of [registryRoot, hostRoot]) {
+    mkdirSync(root);
+    writeFileSync(join(root, 'registry.json'), '{}\n');
+  }
+  writeFileSync(join(registryRoot, 'lease-projection.json'), '{}\n');
   const row = () => db.prepare("SELECT * FROM lanes WHERE lane = 'amber'").get() as Row;
   const takeOver = () => {
     db.exec("UPDATE lanes SET expires_at = unixepoch() - 3600 WHERE lane = 'amber'");
     assert.equal(leaseCall(coordinator.execute, 'acquire', { lane: 'amber', nonce: OTHER_NONCE, holder: OTHER }).ok, true);
   };
-  const input = { target: 'amber', worktreePath: directory, openCoordinator: () => coordinator };
-  return { directory, db, coordinator, row, takeOver, input };
+  const input = { target: 'amber', worktreePath: directory, openCoordinator: () => coordinator, registryRoot };
+  return { directory, db, coordinator, row, takeOver, input, hostRoot };
 }
 
 test('the guarded deploy refuses without a live shared lease, and runs as before on a machine without the coordinator file', (context) => {
   const w = leased(context);
-  assert.equal(requireLaneLease({ ...w.input, openCoordinator: () => null }), false, 'no coordinator file: the local claim decides');
+  assert.equal(requireLaneLease({ ...w.input, registryRoot: w.hostRoot }), false, 'a registry that still decides claims itself: the local claim decides');
+  assert.equal(w.row().op, 'acquire', 'and the table is not asked');
+  assert.throws(() => requireLaneLease({ ...w.input, openCoordinator: () => null }), (error: { code?: string }) => error.code === 'SHARED_LEASE_REQUIRED',
+    'a registry that follows the table never falls back to the local claim');
   assert.equal(requireLaneLease(w.input), true);
   assert.equal(w.row().op, 'renew', 'the deploy renews before it builds');
   const unclaimed = realpathSync(mkdtempSync(join(tmpdir(), 'chickpea-window-unclaimed-')));
@@ -115,11 +153,13 @@ test('the guarded deploy refuses without a live shared lease, and runs as before
   assert.throws(() => requireLaneLease({ ...w.input, target: 'cobalt' }), (error: { code?: string }) => error.code === 'LANE_LEASE_REQUIRED',
     'a claim on another lane is no lease on this one');
   w.db.exec("UPDATE lanes SET progress_at = unixepoch() - 5 * 3600, expires_at = unixepoch() - 3600 WHERE lane = 'amber'");
-  assert.throws(() => requireLaneLease(w.input), lostLease);
+  assert.throws(() => requireLaneLease(w.input), (error: { code?: string; details?: Row }) => error.code === 'LEASE_LOST' && error.details?.reason === 'expired');
   w.takeOver();
-  assert.throws(() => requireLaneLease(w.input), lostLease);
+  assert.throws(() => requireLaneLease(w.input), (error: { code?: string; details?: Row }) => error.code === 'LEASE_LOST' && error.details?.reason === 'taken');
   assert.equal(w.row().nonce, OTHER_NONCE);
-  assert.match(describeLeaseFailure({ code: 'LEASE_LOST', details: { lane: 'amber' } }), /^LEASE_LOST: .*amber.*clean up nothing/u);
+  assert.match(describeLeaseFailure({ code: 'LEASE_LOST', details: { lane: 'amber', reason: 'taken' } }), /^LEASE_LOST: .*amber.*clean up nothing/u);
+  assert.match(describeLeaseFailure({ code: 'LEASE_LOST', details: { lane: 'amber', reason: 'expired' } }), /restamp amber makes it live again/u);
+  assert.match(describeLeaseFailure({ code: 'SHARED_LEASE_REQUIRED' }), /lane-coordinator\.json is missing/u);
   assert.match(describeLeaseFailure({ code: 'LANE_LEASE_REQUIRED', details: { lane: 'amber' } }), /wait-claim amber/u);
 });
 
@@ -160,7 +200,7 @@ test('a holder that lost its lease gets LEASE_LOST at the checkpoint, before any
   const before = JSON.stringify(w.row());
   assert.throws(() => openLaneDeployWindow({ ...w.input, intent: {} }), lostLease);
   assert.equal(JSON.stringify(w.row()), before, 'the new holder\'s row is untouched');
-  assert.equal(openLaneDeployWindow({ ...w.input, openCoordinator: () => null, intent: {} }), null, 'no coordinator file, no window');
+  assert.equal(openLaneDeployWindow({ ...w.input, registryRoot: w.hostRoot, intent: {} }), null, 'a registry that decides claims itself has no window');
 });
 
 test('a lease taken between the renewal and the checkpoint stops the deploy with LEASE_LOST', (context) => {
@@ -324,6 +364,16 @@ test('an older checkout\'s deploy that fails closes the window, and one that out
   lost.db.exec("UPDATE lanes SET expires_at = unixepoch() - 3600 WHERE lane = 'amber'");
   leaseCall(lost.coordinator.execute, 'acquire', { lane: 'amber', nonce: OTHER_NONCE, holder: OTHER });
   await assert.rejects(lost.run('process.exit(0);'), lostLease);
-  assert.equal(await runPinnedDeployInWindow({ target: 'amber', worktreePath: lost.worktree, command: process.execPath, args: [], openCoordinator: () => null }), null,
-    'no coordinator file: the runner forwards as before');
+  // No coordinator file. On a registry that never followed the table the runner forwards as before.
+  // On one that follows it, the local claim proves nothing, so the deploy is refused.
+  const unshared = fixture();
+  context.after(() => rmSync(unshared.parent, { recursive: true, force: true }));
+  assert.equal(await runPinnedDeployInWindow({
+    target: 'amber', worktreePath: unshared.worktree, command: process.execPath, args: [], openCoordinator: () => lost.coordinator, registry: { root: unshared.root },
+  }), null);
+  const closed = { worktreePath: lost.worktree, openCoordinator: () => null };
+  await assert.rejects(runPinnedDeployInWindow({ ...closed, target: 'amber', command: process.execPath, args: [], registry: { root: lost.root, hostFingerprint: 'host-fixture' } }),
+    (error: { code?: string }) => error.code === 'SHARED_LEASE_REQUIRED');
+  assert.throws(() => requireLaneLease({ ...closed, target: 'amber', registryRoot: lost.root }), (error: { code?: string }) => error.code === 'SHARED_LEASE_REQUIRED');
+  assert.throws(() => openLaneDeployWindow({ ...closed, target: 'amber', registryRoot: lost.root, intent: {} }), (error: { code?: string }) => error.code === 'SHARED_LEASE_REQUIRED');
 });

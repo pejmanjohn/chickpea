@@ -106,7 +106,7 @@ export async function waitForEnvironmentClaim(selector, options = {}) {
     }
     // Normal claim historically repairs an orphan marker. Waiting is deliberately
     // narrower: leave that evidence untouched for an explicit reconciliation.
-    if (existsSync(environmentMarkerPath(worktreePath))) {
+    if (existsSync(environmentMarkerPath(worktreePath)) && !lanes.ownsMarker?.(registryOptions)) {
       throw new EnvironmentWaitError('WAIT_ORPHAN_MARKER_REQUIRES_RECONCILIATION');
     }
 

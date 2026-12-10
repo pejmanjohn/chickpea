@@ -17,8 +17,10 @@
    exit status; a signal cancels the
    wait and releases any claim created during cancellation. Source HEAD drift,
    mismatched ownership, orphan markers, expired claims, unhealthy lanes and
-   other errors stop the command for explicit repair. It never deploys,
-   reclaims, adopts or clears another owner.
+   other errors stop the command for explicit repair. It never deploys. On a
+   machine without shared leases it never reclaims, adopts or clears another
+   owner. With shared leases it takes a lane whose lease has expired, and a
+   lane whose holding worktree on this machine no longer exists.
 
    With `any`, it takes only a lane that this machine is ready for, as the
    kickoff doctor grades it ([hosts.md](hosts.md#readiness-on-this-machine)).
@@ -106,29 +108,49 @@
      needs nothing. Its first `env` command builds one from the table.
      `npm run env -- sync --rebuild` moves a registry that cannot be read to
      `~/.chickpea/environments.corrupt-<time>` and builds a new one. Evidence
-     roots stay in place. A worktree that held a lane before the rebuild runs
-     `claim <alias>` again, which restores its local claim under the same
-     lease.
+     roots stay in place. It refuses a registry that can be read. A worktree
+     that held a lane before the rebuild runs `claim <alias>` or `wait-claim
+     <alias>` again, which restores its local claim under the same lease.
+   - When `wait-claim` skips a lane or stops with
+     `WAIT_ENVIRONMENT_NOT_RETRYABLE` because an earlier holding on this
+     machine left a deploy lock behind, run `claim <alias>`. A claim sets
+     aside what a superseded holding left in the evidence root.
    - To undo `sync` on a machine, release every lane that it holds, then run
      `npm run env -- sync --leave`. The registry decides claims again, with
      its revision history intact, and a checkout from before shared leases
      works on it as before. The command needs no table and changes nothing on
-     a second run. On a machine that had no registry before, add
+     a second run. Afterwards a lane that another machine holds through the
+     table looks free on this machine, so leave the table on every machine
+     or on none. A checkout with shared leases refuses to claim here
+     (`AMBIGUOUS_ENVIRONMENT_AUTHORITY`) until the coordinator file is removed
+     or `sync` runs again. On a machine that had no registry before, add
      `--set-aside`, which also moves the registry directory to
-     `~/.chickpea/environments.left-<time>`. Such a machine builds a registry
-     again on its next `env` command from a checkout that has shared leases,
-     for as long as it has the coordinator file.
+     `~/.chickpea/environments.left-<time>`. It refuses a registry that never
+     followed the table. Such a machine builds a registry again on its next
+     `env` command from a checkout that has shared leases, for as long as it
+     has the coordinator file.
+   - A machine whose registry still decides claims keeps its local rules for
+     the claims it already holds, with or without the coordinator file:
+     `attest`, `restamp`, `release` and the guarded deploy work on the local
+     claim and do not ask the table. Only a new claim is refused there.
+   - A registry that follows the table needs the coordinator file. Without
+     the file, every lane command and the guarded deploy refuse with
+     `SHARED_LEASE_REQUIRED`.
    - Convert the old registry host first. Until it runs `env sync`, a
      checkout there from before shared leases still claims from the local
      registry, and a lane that another machine holds through the table looks
      free to it.
    - A lane that this machine does not hold shows in the local registry as
      claimed by a placeholder under `lease-sentinels/`. An older checkout
-     therefore gets `TARGET_CLAIMED` and cannot claim or deploy on its own.
+     therefore gets `TARGET_CLAIMED` and cannot claim a lane on its own.
      To deploy an older checkout, such as a pinned hosted Core, claim the
      lane for it and deploy it from a current checkout, each with
      `--worktree <absolute path of the older checkout>`. The current checkout
-     holds the lease and one window around the older wrapper.
+     holds the lease and one window around the older wrapper. Never run the
+     older checkout's own `npm run deploy`, `restamp` or `release` in that
+     worktree. Its local claim lasts 8 hours and passes the older checkout's
+     fences even after the lease is gone, so only the current checkout's
+     commands are fenced by the lease.
 
    **A machine without the coordinator file** keeps the local rules. A claim
    remains until its holder runs `release` or an operator performs an explicit

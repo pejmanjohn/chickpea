@@ -91,6 +91,27 @@ function npmEnv(cwd, args, { env = process.env, timeoutMs = 120_000 } = {}) {
   return { status: result.status, body, error };
 }
 
+/**
+ * Claim the lane for the candidate, then name the commit the run grades. The
+ * candidate's own claim moves to its HEAD, and anyone else's is waited out.
+ * Without a deploy the cases grade what the lane already serves, and that is
+ * read after the claim: until this worktree holds the lane, the local record
+ * is only this machine's last view of it.
+ */
+export function claimForSmoke({ lane, candidate, deploy, claimTimeoutMs, env }, { run = npmEnv, readRegistry }) {
+  const heldBefore = (readRegistry().targets?.[lane] ?? {}).claim?.canonicalWorktreePath === candidate;
+  const claim = heldBefore
+    ? run(candidate, ['restamp', lane, '--worktree', candidate], { env })
+    : run(candidate, ['wait-claim', lane, '--timeout-ms', String(claimTimeoutMs), '--poll-ms', '5000', '--worktree', candidate],
+      { env, timeoutMs: claimTimeoutMs + 60_000 });
+  if (claim.status !== 0) return { status: claim.status, error: claim.error, heldBefore };
+  if (deploy) {
+    return { status: 0, heldBefore, dirty: false, coreSha: spawnSync('git', ['rev-parse', 'HEAD'], { cwd: candidate, encoding: 'utf8' }).stdout.trim() };
+  }
+  const served = readRegistry().targets?.[lane] ?? {};
+  return { status: 0, heldBefore, dirty: served.sourceDirty === true, coreSha: served.sourceRevision ?? '' };
+}
+
 const SETUP_LINK = /setup_[A-Za-z0-9_-]{20,}|capability=[A-Za-z0-9_-]+/gu;
 
 /** Spawns the lane's guarded deploy; its own exit status decides, with output kept privately. */
@@ -233,18 +254,6 @@ export async function main(argv, { env = process.env, stdout = process.stdout, s
   const startedAt = Date.now();
   const candidate = realpathSync(options.candidate);
   const { readEnvironmentRegistry } = await import('./lib/environment-registry.mjs');
-  const registration = readEnvironmentRegistry().targets?.[options.lane] ?? {};
-  // Without a deploy the cases grade whatever the lane already serves.
-  const coreSha = options.deploy
-    ? spawnSync('git', ['rev-parse', 'HEAD'], { cwd: candidate, encoding: 'utf8' }).stdout.trim()
-    : registration.sourceRevision ?? '';
-  if (!options.deploy && options.ledger && registration.sourceDirty) {
-    stderr.write(`${options.lane} serves an uncommitted tree, and a ledger line names a commit. Deploy, or pass --no-ledger.\n`);
-    return 2;
-  }
-  const evidenceDir = path.join(homedir(), '.chickpea', 'verification', 'smoke',
-    `${new Date(startedAt).toISOString().replace(/[:.]/gu, '-')}-${options.lane}-${coreSha.slice(0, 8)}`);
-  mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
   const say = (line) => stdout.write(`[smoke ${((Date.now() - startedAt) / 1000).toFixed(0).padStart(4)} s] ${line}\n`);
   const selected = SMOKE_CASES.filter((entry) => options.cases.includes(entry.id));
   if (options.deploy && spawnSync('git', ['status', '--porcelain'], { cwd: candidate, encoding: 'utf8' }).stdout.trim()) {
@@ -252,14 +261,19 @@ export async function main(argv, { env = process.env, stdout = process.stdout, s
     return 2;
   }
 
-  const heldBefore = registration.claim?.canonicalWorktreePath === candidate;
-  say(`claiming ${options.lane} for ${candidate} at ${coreSha.slice(0, 12)}`);
-  // The candidate's own claim moves to its HEAD; anyone else's is waited out, never taken.
-  const claim = heldBefore
-    ? npmEnv(candidate, ['restamp', options.lane, '--worktree', candidate], { env })
-    : npmEnv(candidate, ['wait-claim', options.lane, '--timeout-ms', String(options.claimTimeoutMs), '--poll-ms', '5000', '--worktree', candidate],
-      { env, timeoutMs: options.claimTimeoutMs + 60_000 });
+  say(`claiming ${options.lane} for ${candidate}`);
+  const claim = claimForSmoke({ ...options, candidate, env }, { readRegistry: readEnvironmentRegistry });
   if (claim.status !== 0) { stderr.write(`Could not claim ${options.lane}: ${claim.error ?? `exit ${claim.status}`}.\n`); return 1; }
+  const { heldBefore, coreSha } = claim;
+  if (claim.dirty && options.ledger) {
+    stderr.write(`${options.lane} serves an uncommitted tree, and a ledger line names a commit. Deploy, or pass --no-ledger.\n`);
+    if (!heldBefore) npmEnv(candidate, ['release', options.lane, '--worktree', candidate], { env });
+    return 2;
+  }
+  say(`grading ${coreSha.slice(0, 12)}`);
+  const evidenceDir = path.join(homedir(), '.chickpea', 'verification', 'smoke',
+    `${new Date(startedAt).toISOString().replace(/[:.]/gu, '-')}-${options.lane}-${coreSha.slice(0, 8)}`);
+  mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
 
   let deployMs = null;
   let outcomes = [];

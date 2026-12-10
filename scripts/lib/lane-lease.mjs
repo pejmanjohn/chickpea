@@ -43,6 +43,7 @@ const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 const NUMERIC_NOW = /^[0-9]{1,12}(?:\.[0-9]{1,6})?$/u;
 const CREDENTIAL_CLASS = /^[a-z]{1,32}$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
+const SECRET_TEXT = /xox[a-z]-[A-Za-z0-9-]+|xoxe[.-][A-Za-z0-9.-]+|sk-[A-Za-z0-9_-]{8,}|gh[opusr]_[A-Za-z0-9]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|[^\s@]+@[^\s@]+\.[^\s@]+/gu;
 const PHASES = Object.freeze(['idle', 'mutating']);
 const READINESS_GRADES = Object.freeze(['ready', 'verify-only', 'unusable']);
 
@@ -94,10 +95,8 @@ export const leaseSql = Object.freeze({
   },
   hold({ seconds, reason, ...lease }, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
-    rejectSecretLikeFields({ reason });
-    if (typeof reason !== 'string' || reason.length < 1 || reason.length > 256 || CONTROL.test(reason)) {
-      throw invalid('reason');
-    }
+    if (!label(reason, 256)) throw invalid('reason');
+    rejectSecretText(reason);
     return transition(now, 'hold',
       `renewed_at = ${now}, progress_at = ${now}, hold_reason = ${sqlText(reason)}, `
       + `expires_at = max(expires_at, ${now} + min(${sqlSeconds(seconds, 'seconds')}, ${HOLD_CAP}))`,
@@ -127,18 +126,20 @@ export const leaseSql = Object.freeze({
     return transition(now, 'abort',
       `phase = 'idle', renewed_at = ${now}, expires_at = ${renewedExpiry(now, 'progress_at')}`, held(lease));
   },
-  release(lease, now = DEFAULT_NOW_SQL) {
+  // A holder may have re-recorded the lane's baseline. Its copy goes with the release, so the next machine gets it.
+  release({ baseline = null, ...lease }, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
     return transition(now, 'release',
-      'nonce = NULL, holder = NULL, hold_reason = NULL, '
+      `nonce = NULL, holder = NULL, hold_reason = NULL, baseline = COALESCE(${sqlBaseline(baseline)}, baseline), `
       + `expires_at = CASE WHEN phase = 'mutating' THEN expires_at ELSE ${now} END`,
       held(lease));
   },
-  force({ lane, actor, evenIfMutating = false }, now = DEFAULT_NOW_SQL) {
+  force({ lane, nonce, actor, evenIfMutating = false }, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
     return transition(now, 'force',
       `epoch = epoch + 1, nonce = NULL, holder = NULL, hold_reason = NULL, phase = 'idle', expires_at = ${now}`,
       `lane = ${sqlText(laneName(lane))}`
+      + (nonce === undefined ? '' : ` AND nonce = ${sqlText(leaseNonce(nonce))}`)
       + (evenIfMutating === true ? '' : ` AND (phase <> 'mutating' OR ${now} > expires_at + ${GRACE})`),
       sqlJson(laneActor(actor)));
   },
@@ -186,7 +187,9 @@ export function readinessSql({ machine, hostname: host, lanes }, now = DEFAULT_N
   return 'INSERT INTO readiness (at, machine, hostname, lane, grade, reasons) VALUES ' + lanes.map(({ lane, grade, reasons }) => {
     if (!READINESS_GRADES.includes(grade)) throw invalid('grade');
     if (!Array.isArray(reasons) || reasons.length > 16 || reasons.some((reason) => !label(reason, 512))) throw invalid('reasons');
-    return `(${now}, ${sqlText(actor.machine)}, ${sqlText(actor.hostname)}, ${sqlText(laneName(lane))}, '${grade}', ${sqlJson(reasons)})`;
+    // A doctor line can quote another process's command line, so what looks like a secret is cut, not sent.
+    const shared = reasons.map((reason) => reason.replace(SECRET_TEXT, '<redacted>'));
+    return `(${now}, ${sqlText(actor.machine)}, ${sqlText(actor.hostname)}, ${sqlText(laneName(lane))}, '${grade}', ${sqlJson(shared)})`;
   }).join(', ');
 }
 
@@ -287,7 +290,7 @@ function parseLeaseRow(row) {
     expiresAt: row.expires_at,
     phase: row.phase,
     intent,
-    holdReason: row.hold_reason,
+    holdReason: row.hold_reason === null ? null : printable(row.hold_reason, 256),
     live: row.live === 1,
     now: row.now,
   });
@@ -350,7 +353,10 @@ export function parseLaneStatus(resultSets) {
       || !Array.isArray(reasons) || reasons.some((reason) => typeof reason !== 'string')) {
       throw fail('INVALID_LANE_ROW');
     }
-    return Object.freeze({ machine: row.machine, hostname: row.hostname, lane: row.lane, grade: row.grade, reasons, ageSeconds: row.age });
+    return Object.freeze({
+      machine: row.machine, hostname: row.hostname, lane: row.lane, grade: row.grade,
+      reasons: reasons.map((reason) => printable(reason, 512)), ageSeconds: row.age,
+    });
   });
   return { meta, lanes, log, readiness };
 }
@@ -652,11 +658,22 @@ function validHolderFields(holder) {
 
 function laneActor(actor) {
   if (!isRecord(actor) || !label(actor.machine, 128) || !label(actor.hostname, 255)
-    || !(actor.reason === undefined || label(actor.reason, 256))
+    || !(actor.reason === undefined || (label(actor.reason, 256) && !rejectSecretText(actor.reason)))
     || Object.keys(actor).some((key) => !['machine', 'hostname', 'reason'].includes(key))) {
     throw invalid('actor');
   }
   return actor;
+}
+
+/** Free text that a person or a tool wrote: a token or an address anywhere in it is refused, not only at its start. */
+function rejectSecretText(text) {
+  if (new RegExp(SECRET_TEXT.source, 'u').test(text)) throw fail('SECRET_LIKE_FIELD');
+  return false;
+}
+
+/** Text from a row, as it may be printed: one line, no control characters. A row is data, and a terminal obeys it. */
+function printable(text, maximum) {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]+/gu, ' ').slice(0, maximum);
 }
 
 function label(value, maximum) {

@@ -7,6 +7,7 @@ import {
   activeEnvironmentTargets,
   claimEnvironment,
   defaultEnvironmentRoot,
+  environmentRegistryAuthority,
   isEnvironmentLeaseSentinel,
   migrateEnvironmentProviderAuthConfigsFromFile,
   readEnvironmentRegistry,
@@ -174,6 +175,11 @@ export async function runEnvironmentCli(argv, io = {}) {
     if (!coordinator && ['hold', 'sync', 'lanes'].includes(parsed.command)) {
       throw new EnvironmentRegistryError('LANE_COORDINATOR_NOT_CONFIGURED');
     }
+    // A registry that follows the table has claims only the table can vouch for, so nothing here falls back to them.
+    if (!coordinator && !['status', 'target', 'capabilities'].includes(parsed.command)
+      && environmentRegistryAuthority(options) === 'shared') {
+      throw new EnvironmentRegistryError('SHARED_LEASE_REQUIRED');
+    }
     const renew = (lane, mode) => renewLaneLease({
       lane, mode, worktreePath: parsed.flags.worktree ?? process.cwd(), registryOptions: options,
       ...(parsed.flags.root ? { root: parsed.flags.root } : {}),
@@ -200,7 +206,9 @@ export async function runEnvironmentCli(argv, io = {}) {
       if (lostLane && !(parsed.command === 'release' && parsed.flags.force)) {
         throw new EnvironmentRegistryError('LEASE_LOST', { lane: lostLane, reason: 'taken' });
       }
-      if (['attest', 'schema-advance', 'reconciliation', 'install-start', 'install-reconcile', 'install-reserve', 'install-restore'].includes(parsed.command)) {
+      if (synced?.authority !== 'shared') {
+        // This registry still decides its own claims, and the table never saw them.
+      } else if (['attest', 'schema-advance', 'reconciliation', 'install-start', 'install-reconcile', 'install-reserve', 'install-restore'].includes(parsed.command)) {
         await renew(parsed.target, 'now');
       } else if (readOnly) {
         await renew(parsed.target === 'all' ? undefined : parsed.target, 'background');
@@ -376,7 +384,7 @@ export async function runEnvironmentCli(argv, io = {}) {
         if (result.leases.cachedAgeSeconds !== undefined) {
           stderr(`lanes: the shared table did not answer; this view is ${result.leases.cachedAgeSeconds} s old\n`);
         }
-        await renew(statusOptions.target, 'background');
+        if (environmentRegistryAuthority(statusOptions) === 'shared') await renew(statusOptions.target, 'background');
       } else {
         result = readEnvironmentStatus(statusOptions);
       }
@@ -447,7 +455,7 @@ export async function runEnvironmentCli(argv, io = {}) {
       };
       if (shared && parsed.target) {
         try { publishLaneReceipt(coordinator, parsed.target, options); } catch (error) {
-          if (error?.code !== 'CLAIM_REQUIRED') throw error;
+          if (!['CLAIM_REQUIRED', 'CLAIM_OWNER_MISMATCH'].includes(error?.code)) throw error;
         }
       }
     } else {

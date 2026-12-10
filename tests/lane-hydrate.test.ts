@@ -90,14 +90,23 @@ test('an open intent whose nonce is in the live stamp: the deploy activated, and
 
 test('live equals the intent\'s prior version: the deploy never activated', () => {
   const one = deployed();
+  // One lease nonce stamps every deploy of a holding. A second deploy that never went live shares it with the first.
+  const sameHolding = { claimNonce: OLD_NONCE, priorServingVersion: 'version-one', installContractDigest: `sha256:${'a'.repeat(64)}`, setupFlowDigest: `sha256:${'c'.repeat(64)}` };
+  const never = resolve({ intent: sameHolding, live: one.live });
+  assert.deepEqual([never.resolution, never.receipt.installContractDigest], ['not_activated', undefined],
+    'the rebuilt receipt carries nothing from the deploy that never ran');
   const intent = { claimNonce: NONCE, priorServingVersion: 'version-one', priorSchemaGeneration: SCHEMA, schemaGeneration: SCHEMA };
   const state = resolve({ intent, live: one.live });
   assert.deepEqual([state.resolution, state.settle, state.unrecordedDeploy, state.registration.servingVersion], ['not_activated', true, false, 'version-one']);
   assert.equal(state.receipt.claimNonce, OLD_NONCE, 'the receipt names the deploy that is live, not the one that never was');
-  const unstamped = { activeVersion: 'version-registered', schemaGeneration: SCHEMA, stampedMetadata: null };
+  const unstamped = { activeVersion: 'version-registered', schemaGeneration: SCHEMA, stampedMetadata: null, textBindings: { CHICKPEA_ENV_TARGET: 'amber' } };
   assert.deepEqual(resolve({ live: unstamped }).resolution, 'registered');
   const settled = resolve({ live: unstamped, intent: { ...intent, priorServingVersion: 'version-registered' } });
   assert.deepEqual([settled.resolution, settled.settle, settled.receipt], ['not_activated', true, null]);
+  // An unstamped Worker follows the same schema rule: one recorded D1 step ahead, or a mismatch.
+  assert.equal(resolve({ live: { ...unstamped, schemaGeneration: NEXT_SCHEMA } }).registration.schemaGeneration, NEXT_SCHEMA);
+  assert.equal(resolve({ live: { ...unstamped, schemaGeneration: 'd1:0009_unknown;do:v9' } }).resolution, 'identity_mismatch');
+  assert.equal(resolve({ live: { ...unstamped, schemaGeneration: 'd1:0002_mcp_oauth;do:v10' } }).resolution, 'identity_mismatch');
 });
 
 test('D1 one recorded step ahead of the serving Worker: the live generation is adopted', () => {
@@ -144,10 +153,13 @@ test('anything else is an identity mismatch: a forged receipt, a stamp for other
     const live = { ...one.live, stampedMetadata: { ...one.stamp, [field]: value } };
     assert.equal(resolve({ receipt: one.receipt, live }).resolution, 'identity_mismatch', field);
   }
-  const unstamped = { activeVersion: 'version-registered', schemaGeneration: SCHEMA, stampedMetadata: null };
+  const unstamped = { activeVersion: 'version-registered', schemaGeneration: SCHEMA, stampedMetadata: null, textBindings: { CHICKPEA_ENV_TARGET: 'amber' } };
   assert.equal(resolve({ live: unstamped }).resolution, 'registered');
   assert.equal(resolve({ receipt: one.receipt, live: unstamped }).resolution, 'identity_mismatch', 'a receipt exists, so a stamp must too');
   assert.equal(resolve({ live: { ...unstamped, activeVersion: 'version-other' } }).resolution, 'identity_mismatch');
+  // An unstamped Worker must still say which lane it is, or any Worker in the account could be adopted.
+  assert.equal(resolve({ live: { ...unstamped, textBindings: {} } }).resolution, 'identity_mismatch');
+  assert.equal(resolve({ live: { ...unstamped, textBindings: { CHICKPEA_ENV_TARGET: 'cobalt' } } }).resolution, 'identity_mismatch');
 });
 
 function held(context: { after: (fn: () => void) => void }) {
@@ -198,7 +210,7 @@ test('hydrate settles an activated intent in the row, so the next holder finds a
 
 test('hydrate sets aside what an earlier holding left in the evidence root, and stops for a lock whose owner still runs', async (context) => {
   const w = held(context);
-  const live = { activeVersion: 'version-amber', schemaGeneration: SCHEMA, stampedMetadata: null };
+  const live = { activeVersion: 'version-amber', schemaGeneration: SCHEMA, stampedMetadata: null, textBindings: { CHICKPEA_ENV_TARGET: 'amber' } };
   const leftover = { 'deploy-intent.json': { claimNonce: OLD_NONCE, runId: 'environment-deploy-amber-old' }, 'deploy-prior-state.json': { old: true },
     'schema-advancement-intent.json': { claimNonce: OLD_NONCE } };
   for (const [name, value] of Object.entries(leftover)) writeFileSync(join(w.evidenceRoot, name), `${JSON.stringify(value)}\n`, { mode: 0o600 });
@@ -222,7 +234,7 @@ test('hydrate sets aside what an earlier holding left in the evidence root, and 
 test('hydrate reports an identity mismatch and writes nothing', async (context) => {
   const w = held(context);
   const revision = readEnvironmentRegistry(w.options).revision;
-  await assert.rejects(w.hydrate({ activeVersion: 'version-unknown', schemaGeneration: SCHEMA, stampedMetadata: null }),
+  await assert.rejects(w.hydrate({ activeVersion: 'version-unknown', schemaGeneration: SCHEMA, stampedMetadata: null, textBindings: { CHICKPEA_ENV_TARGET: 'amber' } }),
     (error: { code?: string; details?: Row }) => error.code === 'LANE_IDENTITY_MISMATCH' && error.details?.lane === 'amber');
   // An intent in the row that cannot make a valid receipt is refused the same way, not passed on as a crash.
   const two = deployed({ sourceRevision: w.revision, claimNonce: OLD_NONCE, activeVersion: 'version-two' });
@@ -237,11 +249,20 @@ test('hydrate reports an identity mismatch and writes nothing', async (context) 
 
 test('the local registry still allows one lane per worktree, whatever the table says', async (context) => {
   const w = held(context);
-  await w.hydrate({ activeVersion: 'version-amber', schemaGeneration: SCHEMA, stampedMetadata: null });
+  await w.hydrate({ activeVersion: 'version-amber', schemaGeneration: SCHEMA, stampedMetadata: null, textBindings: { CHICKPEA_ENV_TARGET: 'amber' } });
   const { evidenceRoot: _evidenceRoot, ...cobalt } = w.records[1]!;
   assert.throws(() => adoptEnvironmentLease('cobalt', { leaseNonce: OLD_NONCE, registration: cobalt }, w.options),
     (error: { code?: string; details?: Row }) => error.code === 'WORKTREE_ALREADY_CLAIMED');
   assert.equal(readEnvironmentRegistry(w.options).targets.cobalt.claim.branch, 'shared-lane-lease');
+});
+
+test('a row is validated before this machine acts on it: a registration that fails the registry\'s rules reaches no observer', async (context) => {
+  const w = held(context);
+  let observed = 0;
+  w.db.prepare("UPDATE lanes SET registration = json_set(registration, '$.workerName', '--config=/tmp/elsewhere') WHERE lane = 'amber'").run();
+  await assert.rejects(w.hydrate({}, { observeLaneWorker: async () => { observed += 1; return {}; } }),
+    (error: { code?: string }) => error.code === 'INVALID_TARGET_RECORD');
+  assert.equal(observed, 0, 'no Wrangler call was built from the row');
 });
 
 test('a lease taken away during hydrate stops it with LEASE_LOST', async (context) => {

@@ -834,3 +834,24 @@ test('two machines that acquire one lane through one database: exactly one wins 
   }
   assert.deepEqual(wins, { desk: 4, lap: 4 });
 });
+
+test('a force can name the holding it means to end, and then ends no other', () => {
+  const { acquire, call } = shared();
+  acquire(1000);
+  assert.equal(acquire(2961, NONCE_B, HOLDER_B).ok, true);
+  assert.deepEqual(call('force', { lane: 'amber', nonce: NONCE_A, actor: ACTOR }, 3000), { ok: false, code: 'LEASE_LOST' }, 'the holding it judged is gone');
+  assert.equal(call('renew', { lane: 'amber', nonce: NONCE_B }, 3001).ok, true, 'the new holder keeps the lane');
+  assert.equal(call('force', { lane: 'amber', nonce: NONCE_B, actor: ACTOR }, 3002).ok, true);
+  assert.throws(() => leaseSql.force({ lane: 'amber', nonce: "' OR 1=1 --", actor: ACTOR }), rejectsCode('INVALID_LANE_ARGUMENT'));
+});
+
+test('text read back from a row is one printable line', () => {
+  const row = {
+    lane: 'amber', epoch: 1, nonce: NONCE_A, holder: JSON.stringify(HOLDER_A), renewed_at: 1000, progress_at: 1000,
+    expires_at: 2800, phase: 'idle', intent: null, hold_reason: 'wait\u001b[2J\nnext line\u009b', live: 1, now: 1000,
+  };
+  assert.equal(parseLeaseRows([row]).holdReason, 'wait [2J next line ');
+  const readiness = { machine: 'sha256:machine-a', hostname: 'desk', lane: 'amber', grade: 'unusable', reasons: JSON.stringify(['a\u0007b', 'x'.repeat(600)]), age: 1 };
+  const parsed = parseLaneStatus([[], [], [], [readiness]]).readiness[0];
+  assert.deepEqual([parsed.reasons[0], parsed.reasons[1].length], ['a b', 512]);
+});

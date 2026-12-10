@@ -143,5 +143,6 @@ test('an older checkout\'s wrapper runs inside this runner\'s lease and window; 
   rmSync(path.join(pinned, 'scripts', 'lib', 'lane-deploy-window.mjs'));
   assert.equal(runHarness(harness, ['--worktree', pinned], { DEPLOY_TEST_LANE_LEASE: 'held', CHICKPEA_DEPLOY_TARGET: 'production' }).status, 0);
   assert.equal(runHarness(harness, ['--worktree', pinned, '--dry-run'], env).status, 0);
-  assert.deepEqual(commands(harness.logPath), ['pinned-wrapper', 'pinned-wrapper']);
+  assert.equal(runHarness(harness, ['--worktree', pinned, '--preflight-only'], env).status, 0);
+  assert.deepEqual(commands(harness.logPath), ['pinned-wrapper', 'pinned-wrapper', 'pinned-wrapper'], 'no window opens for a run that mutates nothing');
 });

@@ -382,6 +382,20 @@ Each step rolls forward and is useful alone.
   the old registry host uploads its records before it converts.
 - `env sync --leave` is the way back for one machine. The registry decides
   claims again and keeps its history. It is the rollback of a cutover.
+- The table speaks only for a registry that follows it. A registry that still
+  decides claims keeps its local rules for the claims it holds, and refuses
+  only a new claim. A registry that follows the table refuses every lane
+  command when the coordinator file is missing.
+- A release carries the holder's baseline to the row, so a baseline that the
+  holder re-recorded reaches every machine.
+- The takeover of a holder whose worktree is gone forces only the holding it
+  read, by its nonce.
+- An older checkout in the worktree that holds a lane is fenced only through
+  the current runner. Its own wrapper, `restamp` and `release` still pass on
+  the local claim, which lasts 8 hours. The design gave that claim the
+  window's end as its expiry at all times; step 2 does so only while the
+  runner's window is open, because a shorter claim would break `attest` for
+  that worktree.
 
 **Older checkouts,** such as a pinned hosted Core:
 

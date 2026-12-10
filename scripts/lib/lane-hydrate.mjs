@@ -17,6 +17,7 @@ import {
 import {
   EnvironmentRegistryError,
   adoptEnvironmentLease,
+  normalizeTarget,
   readEnvironmentRegistry,
   readEnvironmentTargetLockStatus,
   stableEnvironmentJson,
@@ -43,9 +44,20 @@ const SCHEMA_INTENT_FILE = 'schema-advancement-intent.json';
 export function resolveLaneState({ lane, registration, receipt, intent, live, schemaHistory, issuedAt }) {
   const mismatch = (reason) => ({ resolution: 'identity_mismatch', reason });
   const stamp = live.stampedMetadata;
+  // Migrations only add, so D1 one recorded step ahead of what the Worker was deployed with is adopted.
+  // The Durable Object generation belongs to the serving version and cannot run ahead of it.
+  const schemaFollows = (deployed) => {
+    if (live.schemaGeneration === deployed) return true;
+    const durableObject = (generation) => generation.slice(generation.indexOf(';do:'));
+    const recorded = (intent?.priorSchemaGeneration === deployed && intent.schemaGeneration === live.schemaGeneration)
+      || (schemaHistory !== undefined && schemaStep(deployed, live.schemaGeneration, schemaHistory()) === 'one_step');
+    return recorded && durableObject(live.schemaGeneration) === durableObject(deployed);
+  };
   if (!stamp) {
     const untouched = !receipt && live.activeVersion === registration.servingVersion
-      && (!intent || intent.priorServingVersion === live.activeVersion);
+      && live.textBindings?.CHICKPEA_ENV_TARGET === lane
+      && (!intent || intent.priorServingVersion === live.activeVersion)
+      && schemaFollows(registration.schemaGeneration);
     return untouched
       ? {
         resolution: intent ? 'not_activated' : 'registered',
@@ -58,20 +70,16 @@ export function resolveLaneState({ lane, registration, receipt, intent, live, sc
     return mismatch('the live stamp names other resources than the lane registration');
   }
   const schemaAhead = live.schemaGeneration !== stamp.schemaGeneration;
-  if (schemaAhead) {
-    const durableObject = (generation) => generation.slice(generation.indexOf(';do:'));
-    const recorded = (intent?.priorSchemaGeneration === stamp.schemaGeneration && intent.schemaGeneration === live.schemaGeneration)
-      || (schemaHistory !== undefined && schemaStep(stamp.schemaGeneration, live.schemaGeneration, schemaHistory()) === 'one_step');
-    if (!recorded || durableObject(live.schemaGeneration) !== durableObject(stamp.schemaGeneration)) {
-      return mismatch('the live schema is not one recorded D1 step ahead of the serving Worker');
-    }
+  if (!schemaFollows(stamp.schemaGeneration)) {
+    return mismatch('the live schema is not one recorded D1 step ahead of the serving Worker');
   }
   const served = (backing) => ({ ...registration, ...servedBy(backing), schemaGeneration: live.schemaGeneration });
   if (receipt && receipt.activeVersion === live.activeVersion
     && RECEIPT_STAMP_KEYS.every((key) => stableEnvironmentJson(receipt[key]) === stableEnvironmentJson(stamp[key]))) {
     return { resolution: 'receipt', registration: served(receipt), receipt, settle: Boolean(intent), schemaAhead, unrecordedDeploy: false };
   }
-  const activated = Boolean(intent) && stamp.claimNonce === intent.claimNonce;
+  // One lease nonce stamps every deploy of a holding, so the nonce alone does not say this intent's deploy went live.
+  const activated = Boolean(intent) && stamp.claimNonce === intent.claimNonce && live.activeVersion !== intent.priorServingVersion;
   const synthesized = signEnvironmentDeployReceipt({
     schemaVersion: 'chickpea-environment-deploy-receipt/v1',
     ...Object.fromEntries(RECEIPT_STAMP_KEYS.map((key) => [key, stamp[key]])),
@@ -121,7 +129,10 @@ function retireSupersededAuthority(evidenceRoot, leaseNonce, options) {
 
 export async function hydrateLane(coordinator, row, lease, options = {}) {
   const lane = lease.lane;
+  const evidenceRoot = readEnvironmentRegistry(options).targets[lane]?.evidenceRoot;
+  if (!evidenceRoot) throw new EnvironmentRegistryError('TARGET_NOT_REGISTERED', { target: lane });
   const registration = laneRowRegistration(row);
+  normalizeTarget({ ...registration, evidenceRoot, claim: null, lastAttestation: null });
   let live;
   try {
     live = await (options.observeLaneWorker ?? observeEnvironmentWorker)(
@@ -152,8 +163,6 @@ export async function hydrateLane(coordinator, row, lease, options = {}) {
   if (state.resolution === 'identity_mismatch') {
     throw new EnvironmentRegistryError('LANE_IDENTITY_MISMATCH', { lane, reason: state.reason });
   }
-  const evidenceRoot = readEnvironmentRegistry(options).targets[lane]?.evidenceRoot;
-  if (!evidenceRoot) throw new EnvironmentRegistryError('TARGET_NOT_REGISTERED', { target: lane });
   const retired = retireSupersededAuthority(evidenceRoot, lease.nonce, options);
   writeSharedEnvironmentEvidence(evidenceRoot, { baseline: row.baseline, receipt: state.receipt });
   const claim = adoptEnvironmentLease(lane, { leaseNonce: lease.nonce, registration: state.registration }, options);
