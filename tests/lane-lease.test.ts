@@ -1,0 +1,582 @@
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+
+import {
+  DEFAULT_NOW_SQL,
+  LANE_TABLES,
+  LANE_TRIGGERS,
+  acquireLease,
+  createLaneCoordinator,
+  importLaneSql,
+  laneSchemaSql,
+  laneStatementProbeSql,
+  laneStatusSql,
+  laneTriggerSql,
+  leaseCall,
+  leaseSql,
+  parseLaneStatus,
+  parseLeaseRows,
+  readLease,
+  // @ts-expect-error Executable JavaScript modules intentionally have no declarations.
+} from '../scripts/lib/lane-lease.mjs';
+
+type Row = Record<string, unknown>;
+type Execute = (statements: string[]) => Row[][];
+
+const NONCE_A = '11111111-1111-4111-8111-111111111111';
+const NONCE_B = '22222222-2222-4222-8222-222222222222';
+const ACTOR = { machine: 'sha256:machine-a', hostname: 'desk' };
+const HOLDER_A = { ...ACTOR, worktree: '/work/a', branch: 'fix/routing', head: 'abc1234' };
+const HOLDER_B = { machine: 'sha256:machine-b', hostname: 'lap', worktree: '/work/b', branch: 'main', head: 'def5678' };
+const DEAD_PID = 2_147_483_647;
+
+function rejectsCode(code: string) {
+  return (error: unknown) => (error as { code?: unknown }).code === code;
+}
+
+/** The statements the client sends to D1, run on SQLite with the clock passed in. */
+function shared() {
+  const db = new DatabaseSync(':memory:');
+  // Wrangler answers in JSON, so rows reach the client as plain objects.
+  const execute: Execute = (statements) => statements.map((sql) => db.prepare(sql).all().map((row) => ({ ...row })));
+  execute([...laneSchemaSql(), ...laneTriggerSql()]);
+  execute([importLaneSql({ lane: 'amber', registration: { target: 'amber' }, actor: ACTOR }, '0')]);
+  const call = (operation: string, args: object, at: number) => leaseCall(execute, operation, args, String(at));
+  const acquire = (at: number, nonce = NONCE_A, holder = HOLDER_A) => call('acquire', { lane: 'amber', nonce, holder }, at);
+  const log = () => (db.prepare('SELECT op, epoch FROM lease_log ORDER BY id').all() as Row[])
+    .map((row) => `${row.op}@${row.epoch}`);
+  return { db, execute, call, acquire, log };
+}
+
+const A1 = { lane: 'amber', epoch: 1, nonce: NONCE_A };
+
+test('acquire takes a free lane: next epoch, new nonce, progress and expiry from the injected clock', () => {
+  const { acquire } = shared();
+  assert.deepEqual(acquire(1000), {
+    ok: true,
+    lease: {
+      lane: 'amber', epoch: 1, nonce: NONCE_A, holder: HOLDER_A, renewedAt: 1000, progressAt: 1000,
+      expiresAt: 2800, phase: 'idle', intent: null, holdReason: null, live: true, now: 1000,
+    },
+  });
+});
+
+test('idle expiry: a silent holder keeps the lane until expiry plus grace, 31 minutes after its last command', () => {
+  const { acquire, call } = shared();
+  acquire(1000);
+  assert.deepEqual(acquire(1001, NONCE_B, HOLDER_B), { ok: false, code: 'HELD' });
+  assert.deepEqual(acquire(2800, NONCE_B, HOLDER_B), { ok: false, code: 'HELD' }, 'expired but inside the grace');
+  assert.deepEqual(acquire(2860, NONCE_B, HOLDER_B), { ok: false, code: 'HELD' }, 'the grace is exclusive');
+  const taken = acquire(2860.001, NONCE_B, HOLDER_B);
+  assert.equal(taken.ok && taken.lease.epoch, 2);
+  assert.deepEqual(taken.ok && taken.lease.holder, HOLDER_B);
+  assert.deepEqual(call('renew', A1, 2861), { ok: false, code: 'LEASE_LOST' });
+});
+
+test('lazy expiry: an expired lease nobody took renews under the same epoch', () => {
+  const { acquire, call } = shared();
+  acquire(1000);
+  const renewed = call('renew', A1, 5000);
+  assert.equal(renewed.ok && renewed.lease.epoch, 1);
+  assert.equal(renewed.ok && renewed.lease.expiresAt, 6800);
+  assert.equal(renewed.ok && renewed.lease.live, true);
+  assert.deepEqual(acquire(5001, NONCE_B, HOLDER_B), { ok: false, code: 'HELD' });
+});
+
+test('renew extends by the idle TTL and never shortens an expiry a hold granted', () => {
+  const { acquire, call } = shared();
+  acquire(1000);
+  const renewed = call('renew', A1, 1500);
+  assert.equal(renewed.ok && renewed.lease.expiresAt, 3300);
+  assert.equal(renewed.ok && renewed.lease.renewedAt, 1500);
+  assert.equal(renewed.ok && renewed.lease.progressAt, 1000, 'a renewal is not progress');
+  call('hold', { ...A1, seconds: 3600, reason: 'long suite' }, 1600);
+  const after = call('renew', A1, 1700);
+  assert.equal(after.ok && after.lease.expiresAt, 5200);
+});
+
+test('progress cap: renewals stop 4 hours after the last progress, then answer live = false', () => {
+  const { acquire, call } = shared();
+  acquire(1000);
+  const capped = call('renew', A1, 14_000);
+  assert.equal(capped.ok && capped.lease.expiresAt, 15_400, 'progress 1000 + cap 14400, not now + TTL');
+  const past = call('renew', A1, 15_500);
+  assert.equal(past.ok && past.lease.epoch, 1, 'the holder still gets its row');
+  assert.equal(past.ok && past.lease.expiresAt, 15_400, 'with its old expiry');
+  assert.equal(past.ok && past.lease.live, false);
+  assert.deepEqual(call('checkpoint', { ...A1, step: 'egress', intent: { runId: 'r1' } }, 15_500),
+    { ok: false, code: 'LEASE_LOST' }, 'a checkpoint needs a live lease');
+  const restamped = call('restamp', A1, 15_600);
+  assert.equal(restamped.ok && restamped.lease.live, true);
+  assert.equal(restamped.ok && restamped.lease.progressAt, 15_600);
+  assert.equal(restamped.ok && restamped.lease.expiresAt, 17_400);
+});
+
+test('progress cap: a hold that lands before anyone acquires makes the lease live again; otherwise the lane is taken', () => {
+  const held = shared();
+  held.acquire(1000);
+  held.call('renew', A1, 15_500);
+  const again = held.call('hold', { ...A1, seconds: 600, reason: 'due-time case' }, 15_600);
+  assert.equal(again.ok && again.lease.live, true);
+  assert.equal(again.ok && again.lease.expiresAt, 16_200);
+
+  const taken = shared();
+  taken.acquire(1000);
+  taken.call('renew', A1, 15_500);
+  const other = taken.acquire(15_500, NONCE_B, HOLDER_B);
+  assert.equal(other.ok && other.lease.epoch, 2);
+  assert.deepEqual(taken.call('hold', { ...A1, seconds: 600, reason: 'due-time case' }, 15_600), { ok: false, code: 'LEASE_LOST' });
+});
+
+test('restamp counts as progress and can move the holder to a new HEAD', () => {
+  const { acquire, call } = shared();
+  acquire(1000);
+  const moved = { ...HOLDER_A, branch: 'fix/other', head: '9999999' };
+  const restamped = call('restamp', { ...A1, holder: moved }, 2000);
+  assert.equal(restamped.ok && restamped.lease.progressAt, 2000);
+  assert.equal(restamped.ok && restamped.lease.expiresAt, 3800);
+  assert.deepEqual(restamped.ok && restamped.lease.holder, moved);
+  const kept = call('restamp', A1, 2100);
+  assert.deepEqual(kept.ok && kept.lease.holder, moved, 'without a holder the row keeps the one it has');
+});
+
+test('hold: a declared quiet wait keeps the lane past idle expiry, capped at 2 hours, with its reason', () => {
+  const { acquire, call } = shared();
+  acquire(1000);
+  const held = call('hold', { ...A1, seconds: 5400, reason: 'due-time case' }, 1100);
+  assert.equal(held.ok && held.lease.expiresAt, 6500);
+  assert.equal(held.ok && held.lease.progressAt, 1100);
+  assert.equal(held.ok && held.lease.holdReason, 'due-time case');
+  assert.deepEqual(acquire(6000, NONCE_B, HOLDER_B), { ok: false, code: 'HELD' }, 'idle expiry alone ended at 2860');
+  const capped = call('hold', { ...A1, seconds: 86_400, reason: 'too long' }, 1200);
+  assert.equal(capped.ok && capped.lease.expiresAt, 8400, 'now + the 2 hour cap');
+  const shorter = call('hold', { ...A1, seconds: 60, reason: 'brief' }, 1300);
+  assert.equal(shorter.ok && shorter.lease.expiresAt, 8400);
+});
+
+test('checkpoint opens the step window, marks the lane mutating and writes the intent', () => {
+  const { acquire, call } = shared();
+  acquire(1000);
+  const first = call('checkpoint', { ...A1, step: 'd1_migrations', intent: { runId: 'r1' } }, 2700);
+  assert.equal(first.ok && first.lease.phase, 'mutating');
+  assert.equal(first.ok && first.lease.progressAt, 2700);
+  assert.equal(first.ok && first.lease.expiresAt, 3300, '10 minute window past the idle expiry of 2800');
+  assert.deepEqual(first.ok && first.lease.intent, { runId: 'r1' });
+  const activation = call('checkpoint', { ...A1, step: 'activation', intent: { runId: 'r1' } }, 2800);
+  assert.equal(activation.ok && activation.lease.expiresAt, 3700, '15 minute window');
+  const egress = call('checkpoint', { ...A1, step: 'egress', intent: { runId: 'r1' } }, 2900);
+  assert.equal(egress.ok && egress.lease.expiresAt, 3700, 'a 5 minute window never shortens the expiry');
+  assert.deepEqual(call('checkpoint', { ...A1, epoch: 2, step: 'egress', intent: {} }, 2900), { ok: false, code: 'LEASE_LOST' });
+});
+
+test('commit stores the receipt, clears the intent, returns to idle and renews', () => {
+  const { acquire, call, db } = shared();
+  acquire(1000);
+  call('checkpoint', { ...A1, step: 'activation', intent: { runId: 'r1' } }, 2800);
+  const committed = call('commit', { ...A1, receipt: { activeVersion: 'version-2' } }, 3000);
+  assert.equal(committed.ok && committed.lease.phase, 'idle');
+  assert.equal(committed.ok && committed.lease.intent, null);
+  assert.equal(committed.ok && committed.lease.expiresAt, 4800);
+  assert.deepEqual(JSON.parse(String(db.prepare("SELECT receipt FROM lanes WHERE lane = 'amber'").get()?.receipt)),
+    { activeVersion: 'version-2' });
+});
+
+test('release frees an idle lane at once', () => {
+  const { acquire, call } = shared();
+  acquire(1000);
+  const released = call('release', A1, 1200);
+  assert.equal(released.ok && released.lease.nonce, null);
+  assert.equal(released.ok && released.lease.holder, null);
+  assert.equal(released.ok && released.lease.expiresAt, 1200);
+  const next = acquire(1200, NONCE_B, HOLDER_B);
+  assert.equal(next.ok && next.lease.epoch, 2);
+});
+
+test('a release during a mutating step keeps the window, which blocks acquire until it ends', () => {
+  const { acquire, call } = shared();
+  acquire(1000);
+  call('checkpoint', { ...A1, step: 'activation', intent: { runId: 'r1' } }, 2500);
+  const released = call('release', A1, 2600);
+  assert.equal(released.ok && released.lease.nonce, null);
+  assert.equal(released.ok && released.lease.phase, 'mutating');
+  assert.equal(released.ok && released.lease.expiresAt, 3400, 'the window, not the release time');
+  assert.deepEqual(acquire(2601, NONCE_B, HOLDER_B), { ok: false, code: 'HELD' });
+  assert.deepEqual(acquire(3399, NONCE_B, HOLDER_B), { ok: false, code: 'HELD' });
+  assert.deepEqual(call('force', { lane: 'amber', actor: ACTOR }, 2700), { ok: false, code: 'LEASE_LOST' },
+    'a force cannot close an open window either');
+  const next = acquire(3400, NONCE_B, HOLDER_B);
+  assert.equal(next.ok && next.lease.epoch, 2);
+  assert.equal(next.ok && next.lease.phase, 'idle');
+  assert.deepEqual(next.ok && next.lease.intent, { runId: 'r1' }, 'the open intent stays for the next holder to resolve');
+});
+
+test('force evicts an idle holder, refuses while a step window is open, and evenIfMutating drops that condition', () => {
+  const idle = shared();
+  idle.acquire(1000);
+  const evicted = idle.call('force', { lane: 'amber', actor: ACTOR }, 1001);
+  assert.equal(evicted.ok && evicted.lease.epoch, 2);
+  assert.equal(evicted.ok && evicted.lease.nonce, null);
+  assert.equal(evicted.ok && evicted.lease.expiresAt, 1001);
+  assert.deepEqual(idle.call('renew', A1, 1002), { ok: false, code: 'LEASE_LOST' }, 'the epoch bump fences the old holder');
+  assert.equal(idle.acquire(1002, NONCE_B, HOLDER_B).ok, true);
+
+  const open = shared();
+  open.acquire(1000);
+  open.call('checkpoint', { ...A1, step: 'activation', intent: { runId: 'r1' } }, 2500);
+  assert.deepEqual(open.call('force', { lane: 'amber', actor: ACTOR }, 2600), { ok: false, code: 'LEASE_LOST' });
+  assert.deepEqual(open.call('force', { lane: 'amber', actor: ACTOR }, 3460), { ok: false, code: 'LEASE_LOST' }, 'window plus grace is exclusive');
+  const late = open.call('force', { lane: 'amber', actor: ACTOR }, 3461);
+  assert.equal(late.ok && late.lease.phase, 'idle');
+  assert.equal(late.ok && late.lease.epoch, 2);
+
+  const override = shared();
+  override.acquire(1000);
+  override.call('checkpoint', { ...A1, step: 'activation', intent: { runId: 'r1' } }, 2500);
+  const forced = override.call('force', { lane: 'amber', actor: ACTOR, evenIfMutating: true }, 2600);
+  assert.equal(forced.ok && forced.lease.epoch, 2);
+  assert.deepEqual(override.call('checkpoint', { ...A1, step: 'activation', intent: { runId: 'r1' } }, 2601),
+    { ok: false, code: 'LEASE_LOST' });
+});
+
+test('epoch fencing: a handle from an earlier cycle never matches, even when its nonce comes back', () => {
+  const { acquire, call } = shared();
+  acquire(1000);
+  call('release', A1, 1100);
+  const other = acquire(1100, NONCE_B, HOLDER_B);
+  call('release', { lane: 'amber', epoch: 2, nonce: NONCE_B }, 1200);
+  const again = acquire(1200, NONCE_A);
+  assert.equal(other.ok && other.lease.epoch, 2);
+  assert.equal(again.ok && again.lease.epoch, 3);
+  for (const operation of ['renew', 'restamp', 'release']) {
+    assert.deepEqual(call(operation, A1, 1300), { ok: false, code: 'LEASE_LOST' }, `${operation} with the epoch 1 handle`);
+  }
+  assert.deepEqual(call('renew', { lane: 'amber', epoch: 3, nonce: NONCE_B }, 1300), { ok: false, code: 'LEASE_LOST' },
+    'the right epoch with the wrong nonce');
+  const current = call('renew', { ...A1, epoch: 3 }, 1300);
+  assert.equal(current.ok && current.lease.epoch, 3);
+});
+
+test('hex literals carry any branch name without ending the statement', () => {
+  const { execute, db } = shared();
+  const names = ["it's", 'a;b', "x'); DROP TABLE lanes; --", 'ブランチ/名前', 'naïve-🚀', 'back\\slash', '"quoted"', "X'00'", '%_'];
+  names.forEach((branch, index) => {
+    const holder = { ...HOLDER_A, branch };
+    const sql = leaseSql.acquire({ lane: 'amber', nonce: NONCE_A, holder }, String(1000 + index));
+    assert.equal(sql.includes(';'), false, branch);
+    assert.equal(sql.includes(branch), false, branch);
+    const acquired = parseLeaseRows(execute([sql])[0]);
+    assert.equal(acquired.holder.branch, branch);
+    const reason = `waiting on ${branch}`;
+    const held = leaseCall(execute, 'hold', { lane: 'amber', epoch: acquired.epoch, nonce: NONCE_A, seconds: 1, reason }, String(1000 + index));
+    assert.equal(held.ok && held.lease.holdReason, reason);
+    leaseCall(execute, 'release', { lane: 'amber', epoch: acquired.epoch, nonce: NONCE_A }, String(1000 + index));
+  });
+  assert.equal(db.prepare('SELECT count(*) AS lanes FROM lanes').get()?.lanes, 1);
+});
+
+test('every write refuses secret-like fields and values before a statement exists', () => {
+  const secret = rejectsCode('SECRET_LIKE_FIELD');
+  assert.throws(() => leaseSql.acquire({ lane: 'amber', nonce: NONCE_A, holder: { ...HOLDER_A, branch: 'ghp_0123456789' } }), secret);
+  assert.throws(() => leaseSql.restamp({ ...A1, holder: { ...HOLDER_A, hostname: 'xoxb-1-2-3' } }), secret);
+  assert.throws(() => leaseSql.hold({ ...A1, seconds: 60, reason: 'xoxb-1-2-3' }), secret);
+  assert.throws(() => leaseSql.checkpoint({ ...A1, step: 'egress', intent: { slackToken: 'value' } }), secret);
+  assert.throws(() => leaseSql.commit({ ...A1, receipt: { nested: [{ note: 'sk-live0123' }] } }), secret);
+  assert.throws(() => importLaneSql({ lane: 'amber', registration: { botPassword: 'value' }, actor: ACTOR }), secret);
+  assert.throws(() => importLaneSql({ lane: 'amber', registration: {}, receipt: { sessionCookie: 'value' }, actor: ACTOR }), secret);
+});
+
+test('a baseline may name credential classes, but only with digests under them', () => {
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const baseline = { target: 'amber', credentialFingerprintsByTarget: { amber: { cookie: digest, signing: digest } } };
+  const { execute, db } = shared();
+  execute([importLaneSql({ lane: 'amber', registration: {}, baseline, actor: ACTOR }, '10')]);
+  assert.deepEqual(JSON.parse(String(db.prepare("SELECT baseline FROM lanes WHERE lane = 'amber'").get()?.baseline)), baseline);
+  const secret = rejectsCode('SECRET_LIKE_FIELD');
+  for (const value of ['plain-cookie-value', 'xoxb-1-2-3', `sha256:${'a'.repeat(63)}`, 7]) {
+    assert.throws(() => importLaneSql({
+      lane: 'amber', registration: {}, actor: ACTOR,
+      baseline: { ...baseline, credentialFingerprintsByTarget: { amber: { cookie: value } } },
+    }), secret, String(value));
+  }
+  assert.throws(() => importLaneSql({ lane: 'amber', registration: {}, baseline: { ...baseline, password: digest }, actor: ACTOR }), secret);
+});
+
+test('numbers, names and the clock are validated before they are spliced into a statement', () => {
+  const invalid = rejectsCode('INVALID_LANE_ARGUMENT');
+  for (const epoch of ['1 OR 1=1', 1.5, -1, Number.NaN, '1', null]) {
+    assert.throws(() => leaseSql.renew({ ...A1, epoch }), invalid, String(epoch));
+  }
+  for (const seconds of ['60', 0, -5, Number.POSITIVE_INFINITY, Number.NaN]) {
+    assert.throws(() => leaseSql.hold({ ...A1, seconds, reason: 'wait' }), invalid, String(seconds));
+  }
+  for (const now of ['1; DROP TABLE lanes', 'unixepoch()', '1e9', '', 5, "unixepoch('subsec') OR 1"]) {
+    assert.throws(() => leaseSql.renew(A1, now), invalid, String(now));
+  }
+  assert.throws(() => leaseSql.renew({ ...A1, lane: "amber' OR '1'='1" }), invalid);
+  assert.throws(() => leaseSql.renew({ ...A1, nonce: "' OR nonce IS NOT NULL --" }), invalid);
+  assert.throws(() => leaseSql.checkpoint({ ...A1, step: 'activation_s) OR 1', intent: {} }), invalid);
+  assert.throws(() => leaseSql.hold({ ...A1, seconds: 60, reason: 'line\nbreak' }), invalid);
+  assert.throws(() => leaseSql.acquire({ lane: 'amber', nonce: NONCE_A, holder: { ...HOLDER_A, extra: 'x' } }), invalid);
+  assert.throws(() => leaseSql.acquire({ lane: 'amber', nonce: NONCE_A, holder: { ...HOLDER_A, worktree: 'relative' } }), invalid);
+});
+
+test('the clock defaults to the database clock', () => {
+  const { execute } = shared();
+  assert.equal(leaseSql.renew(A1).includes(DEFAULT_NOW_SQL), true);
+  const acquired = leaseCall(execute, 'acquire', { lane: 'amber', nonce: NONCE_A, holder: HOLDER_A });
+  assert.equal(acquired.ok && Math.abs(acquired.lease.now - Date.now() / 1_000) < 30, true);
+  assert.equal(acquired.ok && acquired.lease.expiresAt - acquired.lease.now, 1800);
+});
+
+test('row parsers reject a malformed row and tolerate keys a newer checkout added', () => {
+  const invalid = rejectsCode('INVALID_LANE_ROW');
+  const row = {
+    lane: 'amber', epoch: 1, nonce: NONCE_A, holder: JSON.stringify(HOLDER_A), renewed_at: 1000, progress_at: 1000,
+    expires_at: 2800, phase: 'idle', intent: null, hold_reason: null, live: 1, now: 1000,
+  };
+  assert.equal(parseLeaseRows([row]).epoch, 1);
+  assert.equal(parseLeaseRows([]), null);
+  assert.equal(parseLeaseRows([{ ...row, holder: JSON.stringify({ ...HOLDER_A, runner: 'smoke' }) }]).holder.runner, 'smoke');
+  const malformed: Row[] = [
+    { ...row, progress_at: undefined }, { ...row, expires_at: null }, { ...row, live: 2 }, { ...row, phase: 'paused' },
+    { ...row, epoch: '1' }, { ...row, holder: null }, { ...row, nonce: null }, { ...row, holder: '{' },
+    { ...row, holder: JSON.stringify({ ...HOLDER_A, head: undefined }) }, { ...row, intent: '[]' }, { ...row, now: 'soon' },
+  ];
+  for (const candidate of malformed) assert.throws(() => parseLeaseRows([candidate]), invalid, JSON.stringify(candidate));
+  assert.throws(() => parseLeaseRows([row, row]), invalid);
+  assert.throws(() => parseLeaseRows(undefined), invalid);
+  assert.throws(() => parseLaneStatus([[]]), invalid);
+  const statusRow = { ...row, takeable: 0, grace: 60, op: 'acquire', has_registration: 1, has_baseline: 1, has_receipt: 0 };
+  const logRow = { at: 1000, lane: 'amber', op: 'acquire', epoch: 1, actor: JSON.stringify(HOLDER_A) };
+  assert.deepEqual(parseLaneStatus([[statusRow], [], [logRow]]).log, [{ at: 1000, lane: 'amber', operation: 'acquire', epoch: 1, hostname: 'desk' }]);
+  assert.throws(() => parseLaneStatus([[{ ...statusRow, has_receipt: undefined }], [], []]), invalid);
+  assert.throws(() => parseLaneStatus([[statusRow], [{ key: 'grace_s', value: 'soon' }], []]), invalid);
+  assert.throws(() => parseLaneStatus([[statusRow], [], [{ ...logRow, epoch: 'one' }]]), invalid);
+  assert.throws(() => parseLaneStatus([[statusRow], []]), invalid);
+});
+
+test('the schema is idempotent, and policy comes from meta without a new checkout', () => {
+  const { db, execute, acquire, call } = shared();
+  db.exec("UPDATE meta SET value = 600 WHERE key = 'idle_ttl_s'");
+  execute([...laneSchemaSql(), ...laneTriggerSql()]);
+  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'idle_ttl_s'").get()?.value, 600, 'init keeps a tuned value');
+  const tuned = acquire(1000);
+  assert.equal(tuned.ok && tuned.lease.expiresAt, 1600);
+  db.exec("DELETE FROM meta WHERE key IN ('idle_ttl_s', 'grace_s')");
+  const fallback = call('renew', A1, 1100);
+  assert.equal(fallback.ok && fallback.lease.expiresAt, 2900, 'a missing row falls back to the default, never to NULL');
+  assert.equal(fallback.ok && fallback.lease.live, true);
+  assert.throws(() => db.exec("INSERT INTO meta (key, value) VALUES ('grace_s', 'soon')"), /CHECK/u);
+  const names = (type: string) => (db.prepare('SELECT name FROM sqlite_master WHERE type = ? ORDER BY name').all(type) as Row[])
+    .map((row) => row.name).filter((name) => name !== 'sqlite_sequence');
+  assert.deepEqual(names('table'), [...LANE_TABLES]);
+  assert.deepEqual(names('trigger'), [...LANE_TRIGGERS]);
+});
+
+test('the database logs each transition in the statement that made it, and nothing for a refused one', () => {
+  const { acquire, call, log, db } = shared();
+  acquire(1000);
+  acquire(1001, NONCE_B, HOLDER_B);
+  call('renew', A1, 1100);
+  call('renew', { ...A1, epoch: 7 }, 1100);
+  call('release', A1, 1200);
+  assert.deepEqual(log(), ['import@0', 'acquire@1', 'renew@1', 'release@1']);
+  const released = db.prepare("SELECT at, holder, actor FROM lease_log WHERE op = 'release'").get();
+  assert.equal(released?.at, 1200);
+  assert.equal(released?.holder, null);
+  assert.deepEqual(JSON.parse(String(released?.actor)), HOLDER_A, 'the log names who released');
+});
+
+test('the init probe plans every write statement and changes nothing', () => {
+  const { execute, log, db } = shared();
+  const probe = laneStatementProbeSql();
+  assert.deepEqual(probe.map((sql: string) => / op = '([a-z]+)'/u.exec(sql)?.[1]), [...Object.keys(leaseSql), 'import']);
+  assert.equal(probe.every((sql: string) => /^EXPLAIN QUERY PLAN (?:UPDATE|INSERT INTO) lanes /u.test(sql)), true);
+  execute(probe);
+  assert.deepEqual(log(), ['import@0']);
+  assert.equal(db.prepare("SELECT epoch FROM lanes WHERE lane = 'amber'").get()?.epoch, 0);
+});
+
+test('import refreshes a free lane, keeps a record it was not given, and never touches a held row', () => {
+  const { execute, acquire, db } = shared();
+  const row = () => db.prepare("SELECT registration, baseline, receipt, nonce FROM lanes WHERE lane = 'amber'").get();
+  const digest = `sha256:${'b'.repeat(64)}`;
+  const run = (input: object, at: number) => execute([importLaneSql({ lane: 'amber', actor: ACTOR, ...input }, String(at))])[0];
+  assert.deepEqual(run({ registration: { workerName: 'one' }, baseline: { manifestDigest: digest }, receipt: { activeVersion: 'v1' } }, 10),
+    [{ lane: 'amber', has_baseline: 1, has_receipt: 1 }]);
+  assert.deepEqual(run({ registration: { workerName: 'two' } }, 20), [{ lane: 'amber', has_baseline: 1, has_receipt: 1 }]);
+  assert.equal(row()?.registration, JSON.stringify({ workerName: 'two' }));
+  assert.equal(row()?.receipt, JSON.stringify({ activeVersion: 'v1' }));
+  acquire(1000);
+  assert.deepEqual(run({ registration: { workerName: 'three' }, receipt: { activeVersion: 'v2' } }, 1001), []);
+  assert.equal(row()?.registration, JSON.stringify({ workerName: 'two' }));
+  assert.equal(row()?.receipt, JSON.stringify({ activeVersion: 'v1' }));
+  assert.equal(row()?.nonce, NONCE_A);
+});
+
+test('status judges each lane on the database clock and writes nothing', () => {
+  const { execute, acquire, call, log } = shared();
+  const state = (at: number) => {
+    const { lanes } = parseLaneStatus(execute(laneStatusSql(String(at))));
+    return { held: lanes[0].lease.nonce !== null, takeable: lanes[0].takeable, live: lanes[0].lease.live };
+  };
+  assert.deepEqual(state(500), { held: false, takeable: true, live: false });
+  acquire(1000);
+  assert.deepEqual(state(2860), { held: true, takeable: false, live: false });
+  assert.deepEqual(state(2861), { held: true, takeable: true, live: false });
+  call('checkpoint', { ...A1, step: 'activation', intent: {} }, 2500);
+  call('release', A1, 2600);
+  assert.deepEqual(state(2700), { held: false, takeable: false, live: true });
+  assert.deepEqual(state(3400), { held: false, takeable: true, live: true });
+  const { meta, lanes } = parseLaneStatus(execute(laneStatusSql('3400')));
+  assert.equal(meta.idle_ttl_s, 1800);
+  assert.deepEqual([lanes[0].registered, lanes[0].baseline, lanes[0].receipt, lanes[0].lastOperation], [true, false, false, 'release']);
+  assert.deepEqual(log(), ['import@0', 'acquire@1', 'checkpoint@1', 'release@1']);
+});
+
+test('a lost acquire answer: the lane is held only if the row carries this nonce', () => {
+  const unavailable = () => Object.assign(new Error('LANE_COORDINATOR_UNAVAILABLE'), { code: 'LANE_COORDINATOR_UNAVAILABLE' });
+  const landed = shared();
+  let calls = 0;
+  const loseFirstAnswer: Execute = (statements) => {
+    const rows = landed.execute(statements);
+    calls += 1;
+    if (calls === 1) throw unavailable();
+    return rows;
+  };
+  const held = acquireLease(loseFirstAnswer, { lane: 'amber', nonce: NONCE_A, holder: HOLDER_A }, '1000');
+  assert.equal(held.ok && held.lease.epoch, 1);
+  assert.equal(calls, 2);
+
+  const never = shared();
+  never.acquire(1000, NONCE_B, HOLDER_B);
+  let first = true;
+  const failBeforeRunning: Execute = (statements) => {
+    if (first) { first = false; throw unavailable(); }
+    return never.execute(statements);
+  };
+  assert.throws(() => acquireLease(failBeforeRunning, { lane: 'amber', nonce: NONCE_A, holder: HOLDER_A }, '1001'),
+    rejectsCode('LANE_COORDINATOR_UNAVAILABLE'));
+  assert.equal(readLease(never.execute, 'amber', '1002').nonce, NONCE_B);
+
+  let reads = 0;
+  const malformed: Execute = () => { reads += 1; return [[{ lane: 'amber' }]]; };
+  assert.throws(() => acquireLease(malformed, { lane: 'amber', nonce: NONCE_A, holder: HOLDER_A }, '1000'), rejectsCode('INVALID_LANE_ROW'));
+  assert.equal(reads, 1, 'only a lost answer is re-read');
+});
+
+function coordinatorHome(context: { after: (fn: () => void) => void }, config: object | null = {
+  schemaVersion: 'chickpea-lane-coordinator/v1',
+  databaseName: 'lanes-fixture',
+  databaseId: '0f0f0f0f-aaaa-4bbb-8ccc-123456789abc',
+  accountId: 'feedfacefeedfacefeedfacefeedface',
+}) {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'chickpea-lane-coordinator-')));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const paths = { config: join(directory, 'lane-coordinator.json'), lock: join(directory, 'lane-coordinator.lock'), shadowLog: join(directory, 'shadow.jsonl') };
+  if (config) writeFileSync(paths.config, JSON.stringify(config), { mode: 0o600 });
+  return paths;
+}
+
+const answered = (...resultSets: Row[][]) => ({
+  status: 0, stderr: '', stdout: JSON.stringify(resultSets.map((results) => ({ success: true, results, meta: { changes: results.length } }))),
+});
+
+test('the runner sends one remote JSON command to the configured database and returns one row set per statement', (context) => {
+  const paths = coordinatorHome(context);
+  const calls: { args: string[]; env: Record<string, string>; lockHeld: string }[] = [];
+  const coordinator = createLaneCoordinator({
+    paths,
+    runWrangler: (args: string[], env: Record<string, string>) => {
+      calls.push({ args, env, lockHeld: readFileSync(paths.lock, 'utf8').trim() });
+      return answered([{ n: 1 }], []);
+    },
+  });
+  assert.deepEqual(coordinator.execute(['SELECT 1 AS n', 'SELECT 2 WHERE 0']), [[{ n: 1 }], []]);
+  assert.deepEqual(calls[0]?.args, ['d1', 'execute', '0f0f0f0f-aaaa-4bbb-8ccc-123456789abc', '--remote', '--json',
+    '--command', 'SELECT 1 AS n;\nSELECT 2 WHERE 0']);
+  assert.deepEqual(calls[0]?.env, { CLOUDFLARE_ACCOUNT_ID: 'feedfacefeedfacefeedfacefeedface' });
+  assert.equal(calls[0]?.lockHeld, String(process.pid), 'the call runs under this process\'s lock');
+  assert.equal(existsSync(paths.lock), false, 'and gives the lock back');
+});
+
+test('a machine without a coordinator file has no coordinator; an unsafe or foreign file is refused', (context) => {
+  assert.equal(createLaneCoordinator({ paths: coordinatorHome(context, null) }), null);
+  const invalid = rejectsCode('INVALID_LANE_COORDINATOR');
+  const readable = coordinatorHome(context);
+  chmodSync(readable.config, 0o644);
+  assert.throws(() => createLaneCoordinator({ paths: readable }), invalid);
+  const valid = { schemaVersion: 'chickpea-lane-coordinator/v1', databaseName: 'lanes', databaseId: 'database', accountId: 'account' };
+  for (const config of [{ ...valid, schemaVersion: 'chickpea-lane-coordinator/v2' }, { ...valid, databaseId: '--local' }, { ...valid, accountId: undefined }, []]) {
+    assert.throws(() => createLaneCoordinator({ paths: coordinatorHome(context, config) }), invalid, JSON.stringify(config));
+  }
+});
+
+test('a failed call reports why without the database id, the account id, an address or a token', (context) => {
+  const paths = coordinatorHome(context, {
+    schemaVersion: 'chickpea-lane-coordinator/v1', databaseName: 'lanes-fixture', databaseId: 'db-0f0f', accountId: 'acct-feed',
+  });
+  const failures = [
+    { status: 1, stderr: '', stdout: JSON.stringify({ error: { text: 'A request to /accounts/acct-feed/d1/database/db-0f0f/query failed.', notes: [{ text: 'no such table: lanes' }] } }) },
+    { status: 1, stdout: '', stderr: 'Not logged in as owner@example.test with Bearer abcdefghijklmnopqrstuvwxyz0123456789 for db-0f0f' },
+    { status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync node ETIMEDOUT'), { code: 'ETIMEDOUT' }) },
+    answered([{ n: 1 }]),
+    { status: 0, stderr: '', stdout: JSON.stringify([{ success: false, results: [] }, { success: true, results: [] }]) },
+    { status: 0, stderr: '', stdout: 'not json' },
+  ];
+  const reasons = failures.map((failure) => {
+    const coordinator = createLaneCoordinator({ paths, runWrangler: () => failure });
+    try {
+      coordinator.execute(['SELECT 1', 'SELECT 2']);
+    } catch (error) {
+      assert.equal((error as { code?: unknown }).code, 'LANE_COORDINATOR_UNAVAILABLE');
+      return String((error as { details: { reason: string } }).details.reason);
+    }
+    return assert.fail('the call must fail');
+  });
+  assert.equal(reasons[0], 'A request to /accounts/<account>/d1/database/<database>/query failed. no such table: lanes');
+  assert.match(reasons[2] ?? '', /ETIMEDOUT/u);
+  for (const reason of reasons) {
+    assert.doesNotMatch(reason, /acct-feed|db-0f0f|example\.test|abcdefghijklmnop/u);
+  }
+  assert.equal(existsSync(paths.lock), false, 'a failed call still gives the lock back');
+});
+
+test('a batch never carries a statement that holds a semicolon', (context) => {
+  const paths = coordinatorHome(context);
+  let calls = 0;
+  const coordinator = createLaneCoordinator({ paths, runWrangler: () => { calls += 1; return answered([]); } });
+  const invalid = rejectsCode('INVALID_LANE_ARGUMENT');
+  assert.throws(() => coordinator.execute(['SELECT 1', laneTriggerSql()[0]]), invalid);
+  assert.equal(calls, 0);
+  assert.deepEqual(coordinator.execute([laneTriggerSql()[0]]), [[]], 'alone, a trigger body may hold one');
+  assert.equal([...laneSchemaSql(), ...laneStatementProbeSql(), ...laneStatusSql()].some((sql: string) => sql.includes(';')), false);
+});
+
+test('one Wrangler call at a time per machine: a live lock is waited on, a dead or old one is replaced', (context) => {
+  const paths = coordinatorHome(context);
+  let calls = 0;
+  const coordinator = (options: object) => createLaneCoordinator({
+    paths, lockWaitMs: 60, runWrangler: () => { calls += 1; return answered([]); }, ...options,
+  });
+
+  writeFileSync(paths.lock, `${process.ppid}\n`, { mode: 0o600 });
+  assert.throws(() => coordinator({}).execute(['SELECT 1']), rejectsCode('LANE_COORDINATOR_BUSY'));
+  assert.equal(calls, 0);
+  assert.equal(readFileSync(paths.lock, 'utf8'), `${process.ppid}\n`, 'the other process keeps its lock');
+
+  writeFileSync(paths.lock, `${DEAD_PID}\n`, { mode: 0o600 });
+  coordinator({}).execute(['SELECT 1']);
+  assert.equal(calls, 1, 'a lock whose process is gone is replaced');
+
+  writeFileSync(paths.lock, `${process.ppid}\n`, { mode: 0o600 });
+  const old = new Date(Date.now() - 10 * 60 * 1_000);
+  utimesSync(paths.lock, old, old);
+  coordinator({}).execute(['SELECT 1']);
+  assert.equal(calls, 2, 'a lock older than any call can run is replaced');
+  assert.equal(existsSync(paths.lock), false);
+});
