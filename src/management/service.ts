@@ -9277,6 +9277,7 @@ function materializeManagedAgent(
     websiteLogins: [],
     creatorMembershipId: actor.membershipId,
     editPolicy: input.editPolicy ?? 'creator_and_admins',
+    unplacedDmAccess: 'creator_and_admins',
     configurationGeneration: 1,
     slackPresence: {
       requestedHandle: handle,

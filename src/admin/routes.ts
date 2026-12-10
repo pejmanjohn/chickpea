@@ -636,7 +636,7 @@ import type {
   WorkspaceInstallation,
   WorkspaceModelRole,
 } from '../config/types.ts';
-import { appRecordOf, resourceConstraintsUnreadable, WORKSPACE_SLACK_INSTALLATION_ID } from '../config/types.ts';
+import { appRecordOf, resourceConstraintsUnreadable, unplacedDmAccessOf, WORKSPACE_SLACK_INSTALLATION_ID } from '../config/types.ts';
 import {
   envManagedSlackBehaviorKeys,
   resolveSlackBehaviorSettings,
@@ -770,6 +770,7 @@ import { SlackAdmissionService } from '../auth/slack-admission.ts';
 import { SlackOidcError } from '../auth/slack-oidc.ts';
 import {
   AuthorizationError,
+  canChangeAgentUnplacedDmAccess,
   canEditAgent,
   canManageOwnedResource,
   canManageWebsiteLogin,
@@ -1536,6 +1537,7 @@ const agentPatchSchema = v.object({
   description: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(500))),
   handle: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(120))),
   editPolicy: v.optional(v.picklist(['creator_and_admins', 'all_workspace_members'])),
+  unplacedDmAccess: v.optional(v.picklist(['creator_only', 'creator_and_admins'])),
   instructions: v.optional(nonEmptyString),
   enabled: v.optional(v.boolean()),
   model: v.optional(v.nullable(modelSpecifier)),
@@ -2957,6 +2959,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       : undefined;
     return agentAdminProjection(agent, store(c), snapshots(c), agentAvatarOrigin(c), agentModelsForRequest(c), undefined, {
       canEdit: principal ? canEditAgent(principal, agent) : true,
+      canChangeUnplacedDmAccess: principal ? canChangeAgentUnplacedDmAccess(principal, agent) : true,
       ...extraAccess,
       ...(visibleMemberChannels ? { visibleMemberChannels } : {}),
     });
@@ -7474,6 +7477,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           snapshotRoots: roots[index]!,
         }, {
           canEdit: principal ? canEditAgent(principal, agent) : true,
+          canChangeUnplacedDmAccess: principal ? canChangeAgentUnplacedDmAccess(principal, agent) : true,
           ...(visibleMemberChannels ? { visibleMemberChannels } : {}),
         }, workspaceImageRoles)
       )),
@@ -8697,10 +8701,13 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
     let agent: AgentCreateInput = {
       ...toAgentConfig(parsed.output),
-      // Saved Agents are ready for creator-only private use before publication.
-      // Channel reach remains governed by explicit grants and Slack presence.
+      // Saved Agents are ready for private use by their creator, Owners, and
+      // Admins before publication. Channel reach remains governed by explicit
+      // grants and Slack presence.
       lifecycle: 'active',
-      ...(principal ? { creatorMembershipId: principal.membershipId } : {}),
+      ...(principal
+        ? { creatorMembershipId: principal.membershipId, unplacedDmAccess: 'creator_and_admins' as const }
+        : {}),
       editPolicy: parsed.output.editPolicy ?? 'creator_and_admins',
       configurationGeneration: 1,
       slackPresence: {
@@ -10797,6 +10804,11 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           parsed.output.expectedRevision,
           current.revision,
         );
+      }
+      if (principal && parsed.output.unplacedDmAccess !== undefined &&
+          parsed.output.unplacedDmAccess !== unplacedDmAccessOf(current) &&
+          !canChangeAgentUnplacedDmAccess(principal, current)) {
+        throw new AuthorizationError();
       }
       const prefixProblem = (parsed.output.apiConnections &&
         headerValuePrefixProblem(parsed.output.apiConnections, current.apiConnections)) ||
@@ -14173,6 +14185,7 @@ function toAgentPatch(input: v.InferOutput<typeof agentPatchSchema>): AgentPatch
   if (input.name !== undefined) patch.name = input.name;
   if (input.description !== undefined) patch.description = input.description;
   if (input.editPolicy !== undefined) patch.editPolicy = input.editPolicy;
+  if (input.unplacedDmAccess !== undefined) patch.unplacedDmAccess = input.unplacedDmAccess;
   if (input.instructions !== undefined) patch.instructions = input.instructions;
   if (input.enabled !== undefined) patch.enabled = input.enabled;
   if (input.model !== undefined) patch.model = input.model;
@@ -14865,9 +14878,10 @@ async function agentAdminProjection(
   },
   access: {
     canEdit: boolean;
+    canChangeUnplacedDmAccess: boolean;
     privateUseAudience?: PrivateAgentAudience;
     visibleMemberChannels?: ReadonlyMap<string, SlackChannel>;
-  } = { canEdit: true },
+  } = { canEdit: true, canChangeUnplacedDmAccess: true },
   /**
    * Workspace image-role rows already read for this request, keyed by
    * workspace id. The agents list hoists that read out of its per-agent loop —
@@ -14991,6 +15005,8 @@ async function agentAdminProjection(
         }
       : {}),
     canEdit: access.canEdit,
+    unplacedDmAccess: unplacedDmAccessOf(agent),
+    canChangeUnplacedDmAccess: access.canChangeUnplacedDmAccess,
     modelEffort: agent.modelEffort ?? null,
     modelPolicy: {
       source: agent.model ? 'pinned' : 'workspace_default',

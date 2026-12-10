@@ -113,6 +113,7 @@ export type ManagementAgentCreateInput = Omit<
   AgentCreateInput,
   | 'revision'
   | 'creatorMembershipId'
+  | 'unplacedDmAccess'
   | 'configurationGeneration'
   | 'slackPresence'
   | 'archivedAt'
@@ -131,7 +132,7 @@ export type ManagementAgentCreateInput = Omit<
  * Presentation-aware patch; requestedHandle is projected into Slack presence.
  * Connections carry only client fields; the service keeps the server-owned rest.
  */
-export type ManagementAgentPatch = Omit<ConfigAgentPatch, 'mcpServers' | 'apiConnections'> & {
+export type ManagementAgentPatch = Omit<ConfigAgentPatch, 'mcpServers' | 'apiConnections' | 'unplacedDmAccess'> & {
   requestedHandle?: string;
   mcpServers?: ManagementMcpConnection[];
   apiConnections?: ManagementApiConnection[];

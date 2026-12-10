@@ -3766,6 +3766,8 @@ test('a full member creates an owned Agent and then publishes it to a Channel', 
     });
     assert.equal(createResult.status, 'completed');
     assert.equal((await f.config.getAgent('agent_support')).lifecycle, 'active');
+    assert.equal((await f.config.getAgent('agent_support')).unplacedDmAccess, 'creator_and_admins',
+      'a new Agent is open to Owners and Admins until it joins a Channel');
     assert.equal(
       new URL(createResult.outcomes[0]!.handoffUrl!).pathname,
       '/admin/agents/agent_support',
@@ -3804,6 +3806,7 @@ test('a full member creates an owned Agent and then publishes it to a Channel', 
     assert.equal(agent.creatorMembershipId, member.membership.id);
     assert.equal(agent.description, 'Handles support triage.');
     assert.equal(agent.editPolicy, 'creator_and_admins');
+    assert.equal(agent.unplacedDmAccess, 'creator_and_admins', 'publishing keeps it');
     assert.equal(agent.slackPresence?.requestedHandle, 'support');
     assert.equal(agent.slackPresence?.normalizedHandle, 'support');
     assert.equal(agent.slackPresence?.avatar.kind, 'generated');

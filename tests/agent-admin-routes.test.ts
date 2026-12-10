@@ -57,7 +57,7 @@ import {
   resolveConnectionAccountSecret,
   resolveConnectorCredential,
 } from '../src/config/connector-secrets.ts';
-import type { ConnectionAccount, ConnectionAccountPolicy } from '../src/config/types.ts';
+import { unplacedDmAccessOf, type ConnectionAccount, type ConnectionAccountPolicy } from '../src/config/types.ts';
 import { projectMcpToolInputSchema } from '../src/config/mcp-test.ts';
 import {
   META_ACCOUNT_READ_NAMES, META_DEFERRED_READS, metaAccountReadSchema,
@@ -6629,7 +6629,9 @@ test('Agent detail projects the live categorical DM audience without a roster', 
       return body.agent.whereItWorks.privateUseAudience as string;
     };
 
-    assert.equal(await audience(), 'creator_only');
+    assert.equal(await audience(), 'creator_only', 'an Agent stored without the setting');
+    await fixture.store.updateAgent(selected.id, { unplacedDmAccess: 'creator_and_admins' }, selected.revision);
+    assert.equal(await audience(), 'creator_and_admins');
     await fixture.store.putAgentChannelGrant({
       workspaceId: 'T_TEST', channelId: 'C_SUPPORT', agentId: selected.id,
       status: 'active', createdByMembershipId: 'membership_test_owner',
@@ -8111,7 +8113,7 @@ function onePixelPng(pixel: readonly number[]): Uint8Array {
 
 
 for (const role of ['owner', 'member'] as const) {
-  test(`Admin-created ${role} Agent is privately usable by its creator before Channel publication`, async () => {
+  test(`an Agent a ${role} creates in Admin may be DMed by its creator, Owners, and Admins before Channel publication`, async () => {
     const principal: AuthPrincipal = {
       userId: 'user_test_owner', membershipId: 'membership_test_owner', organizationId: 'org_oss',
       role, authenticatorKind: 'test_slack_session', credentialId: 'session_creator',
@@ -8138,18 +8140,73 @@ for (const role of ['owner', 'member'] as const) {
       const response = await fixture.app.request('http://localhost/admin/api/agents/agent_support', { headers: auth() });
       assert.equal(response.status, 200);
       const body = await response.json() as Record<string, any>;
-      assert.equal(body.agent.whereItWorks.privateUseAudience, 'creator_only');
+      assert.equal(selected.unplacedDmAccess, 'creator_and_admins');
+      assert.equal(body.agent.unplacedDmAccess, 'creator_and_admins');
+      assert.equal(body.agent.canChangeUnplacedDmAccess, true, 'its creator may change it');
+      assert.equal(body.agent.whereItWorks.privateUseAudience, 'creator_and_admins');
       const { resolvePrivateAgentAccess } = await import('../src/slack/agent-access.ts');
-      const access = (membershipId: string) => resolvePrivateAgentAccess({
+      const access = (membershipId: string, asker: AuthPrincipal['role']) => resolvePrivateAgentAccess({
         agent: selected, workspaceId: 'T_TEST', grants: [], transport: fixture.transport,
-        actor: { fullMember: true, slackUserId: 'U_OWNER', membershipId },
+        actor: { fullMember: true, slackUserId: 'U_OWNER', membershipId, role: asker },
       });
-      assert.deepEqual(await access(principal.membershipId), { status: 'allowed', audience: 'creator_only' });
-      assert.deepEqual(await access('another_member'), { status: 'denied', audience: 'creator_only' });
+      assert.deepEqual(await access(principal.membershipId, role), { status: 'allowed', audience: 'creator_and_admins' });
+      assert.deepEqual(await access('another_admin', 'admin'), { status: 'allowed', audience: 'creator_and_admins' });
+      assert.deepEqual(await access('another_member', 'member'), { status: 'denied', audience: 'creator_and_admins' });
     } finally { fixture.store.close(); fixture.settings.close(); }
   });
 }
 
+
+test('only an Agent\'s creator may change who can DM it in no Channel; Owners and Admins edit everything else', async () => {
+  const creator = harness();
+  const others = (['owner', 'admin'] as const).map((role) => ({
+    role,
+    fixture: harness(new FakeTransport(), {}, { store: creator.store, settings: creator.settings }, {
+      userId: `user_${role}`, membershipId: `membership_${role}`, organizationId: 'org_oss', role,
+      authenticatorKind: 'test_slack_session', credentialId: `session_${role}`, correlationId: `request_${role}`,
+      machine: false,
+    }),
+  }));
+  const patch = (fixture: ReturnType<typeof harness>, body: Record<string, unknown>) =>
+    fixture.app.request('http://localhost/admin/api/agents/agent_support', {
+      method: 'PATCH', headers: auth(), body: JSON.stringify(body),
+    });
+  const stored = async () => creator.store.getAgent('agent_support');
+  try {
+    await createAgent(creator.app);
+    for (const { role, fixture } of others) {
+      const detail = await (await fixture.app.request('http://localhost/admin/api/agents/agent_support', { headers: auth() }))
+        .json() as Record<string, any>;
+      assert.equal(detail.agent.unplacedDmAccess, 'creator_and_admins');
+      assert.equal(detail.agent.canChangeUnplacedDmAccess, false, `${role} is not its creator`);
+
+      const before = await stored();
+      const refused = await patch(fixture, { expectedRevision: before.revision, unplacedDmAccess: 'creator_only' });
+      assert.equal(refused.status, 403, await refused.clone().text());
+      assert.deepEqual(await refused.json(), { error: 'forbidden' });
+      assert.deepEqual(await stored(), before, `${role}'s refused change leaves the Agent as it was`);
+
+      const renamed = await patch(fixture, {
+        expectedRevision: before.revision, name: `Renamed by ${role}`, unplacedDmAccess: 'creator_and_admins',
+      });
+      assert.equal(renamed.status, 200, await renamed.clone().text());
+      assert.equal((await stored()).unplacedDmAccess, 'creator_and_admins', 'an edit that keeps the value is allowed');
+      const instructed = await patch(fixture, { expectedRevision: (await stored()).revision, instructions: 'Answer briefly.' });
+      assert.equal(instructed.status, 200, await instructed.clone().text());
+      assert.equal((await stored()).unplacedDmAccess, 'creator_and_admins', 'an edit that leaves it out keeps it');
+    }
+
+    const limited = await patch(creator, { expectedRevision: (await stored()).revision, unplacedDmAccess: 'creator_only' });
+    assert.equal(limited.status, 200, await limited.clone().text());
+    const body = await limited.json() as Record<string, any>;
+    assert.equal(body.agent.unplacedDmAccess, 'creator_only');
+    assert.equal(body.agent.canChangeUnplacedDmAccess, true);
+    assert.equal(unplacedDmAccessOf(await stored()), 'creator_only');
+  } finally {
+    creator.store.close();
+    creator.settings.close();
+  }
+});
 
 test('Admin Retry finishes a denied archive before pending channel publication', async () => {
   const fixture = harness();
