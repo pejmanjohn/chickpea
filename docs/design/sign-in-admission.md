@@ -56,24 +56,38 @@ request (`src/auth/better-auth-principal.ts`), as before.
 - `bindableLoginOperation` and the standalone `completeLoginAdmission` stop
   requiring `chickpeaRole === 'member'`. The standalone check now requires
   `kind === 'login'`.
-- Cloud needs only the Core pin. Its three `signInSlackMember` callers make no
-  role assumption.
+- Cloud's Sign in with Slack callback needs only the Core pin. Cloud has two
+  more `signInSlackMember` callers that pass a proof Slack did not sign, so
+  they inherit the wider rule; see the next section.
 
 ## Security
 
-Newly admitted people are active roster entries that an Owner or the operator
-rule created, verified by Slack for the exact team and user, with the bot's
-`users.info` eligibility check unchanged. The operation's role is read only
-to check it is a valid role (`src/auth/admission-operation.ts`), so stamping
-`admin` or `owner` grants nothing by itself. Removal still tombstones active
-operations and ends sessions. A removed or suspended person is refused at
-admission, at binding, at issuance and on every request. The equality check
+People who sign in with Slack and are newly admitted are active roster
+entries that an Owner or the operator rule created, verified by Slack for
+the exact team and user, with the bot's `users.info` eligibility check
+unchanged. The operation's role is read only to check it is a valid role
+(`src/auth/admission-operation.ts`), so stamping `admin` or `owner` grants
+nothing by itself. Removal still tombstones active operations and ends
+sessions. A removed or suspended person is refused at admission, at binding
+and on every request. Issuance checks only the operation, so it refuses a
+removed person, whose operation is tombstoned, but not a suspended one. That
+person's session resolves to no principal, as on `main`. The equality check
 keeps a restored person on the browser identity they already had; the
 binding's Better Auth columns are also unique. One sign-in at a time can be
 live per person: the newer one expires the older, whose binding then fails.
 
 A suspension between binding and session issuance still leaves a session that
 works again after reactivation. That exists today and is out of scope.
+
+Cloud's two callers without Slack proof start first sign-ins too:
+
+- The operator support entry. On `main` it could not enter as an Owner who
+  had never signed in. Cloud's runbook makes "an Owner who has signed in to
+  Admin before" the grant's policy, so Cloud checks that explicitly with the
+  pin instead of relying on Core's old rule.
+- The app-directory review sign-in. Its configured member could already sign
+  in first and then be promoted; now the promotion can come first. Cloud's
+  runbook text changes with the pin.
 
 ## Stored data and mixed versions
 
@@ -91,9 +105,19 @@ No migration, no storage contract entry and no RPC type changes. The
 
 - A restored first Owner repeating the install callback, and invitations for
   people who already hold an active membership.
+- The install callback for a Slack-deactivated sole Owner. `activateInstallerOwner`
+  checks status and not the overlay, so it can still issue a session that
+  resolves to no principal.
+- An invitation for a member who was removed before they ever signed in. It
+  answers `invitation_unavailable`, as on `main`, because the invitation path
+  requires the binding to hold the reconciled IDs. The Owner can restore and
+  then promote instead.
 - Copying the binding's Better Auth user ID onto the operation so reconcile
-  can pass `expectedUserId`. The binding equality check already refuses a
-  mismatch.
+  can pass `expectedUserId`. Without it, a binding whose Better Auth account
+  row was lost out of band is refused only after reconcile creates a new
+  Better Auth user, and the refusal is thrown rather than shown as a refused
+  sign-in. No product path deletes that row: removal ends sessions and grants
+  only.
 - A retention sweep for standalone, new UI, and new copy.
 
 ## Review

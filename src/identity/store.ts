@@ -3173,7 +3173,7 @@ export class SqliteIdentityStore {
   }
 }
 
-/** A Member's reserved login operation, for this capability and Slack tuple. */
+/** A reserved login operation, for this capability and Slack tuple. */
 function bindableLoginOperation(
   operation: AuthOperation,
   capabilityHash: string,
