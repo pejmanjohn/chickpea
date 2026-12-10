@@ -63,7 +63,8 @@ focus problems do not apply, and the server's dialog tool handles native
 `confirm()` dialogs. Different lanes run in parallel without contention.
 
 At kickoff, `npm run verify:live:kickoff` starts any stopped lane browser and
-reports whether each is signed in to Admin and Slack. Daemons do not restart
+reports whether each is signed in to Admin and Slack, and whether
+[this machine can use the lane](#readiness-on-this-machine). Daemons do not restart
 on their own after a reboot or after Chrome is quit, so starting them is the
 verifier's job, never the maintainer's. `npm run lane:browser -- status all`
 shows the daemons alone:
@@ -83,6 +84,32 @@ shows the daemons alone:
 Leave the daemon running when a run ends; other sessions share it. Stop it
 (`npm run lane:browser -- stop <lane>`) only to sign the profile in again or
 when the maintainer asks.
+
+### Readiness on this machine
+
+The kickoff doctor also grades whether this machine can use each lane, and
+`npm run env -- wait-claim any` goes by that grade:
+
+- `ready`: the daemon answers, Slack's `auth.test` returns the lane's team,
+  Admin's account API answers as the Owner, the readback token and the
+  live-authority credentials answer, and Wrangler reads the live Worker. A
+  sandbox-profile lane also needs Docker with a linux/amd64 builder.
+- `verify-only`: the machine can grade what the lane serves but cannot deploy
+  to it, for example a sandbox-profile lane on a machine without Docker.
+  `wait-claim any --verify-only` takes such a lane.
+- `unusable`: the doctor names each reason and its fix.
+
+The Slack check runs inside a tab of the lane's Slack client, with the page's
+own token. The token never leaves the page. This catches a session that Slack
+revoked while the profile still holds its token. The doctor writes the grades
+to the owner-only `~/.chickpea/lane-readiness.json`. A grade is valid for an
+hour, or for five minutes when a probe did not answer.
+
+On macOS, a session that cannot reach the login keychain, such as SSH, must
+not start a lane browser, because Chrome would empty the profile's cookies.
+Such a session also cannot use a Docker keychain credential helper. The doctor
+reports the limit, starts no browser, and still probes a daemon that already
+runs. The fix is to run from a thread on that machine.
 
 Host configuration (outside the repository): the user-scope MCP entries and
 `~/.codex/config.toml` run exactly what
@@ -236,7 +263,9 @@ Setting up a lane, once, is the maintainer's job, because it handles a token:
 4. Run `npm run lane:slack -- <alias> whoami`; the kickoff doctor then shows
    the lane's readback as working.
 
-On a lane without a token, use the signed-in client view together with the
+A lane without a token on this machine is graded `unusable`, so
+`wait-claim any` passes over it. Claim it by name to run without exact
+readback: use the signed-in client view together with the
 Worker's finalization records from a bounded `npm run lane:tail -- <alias>`
 started before the action, and report the exact readback as a gap. Probe
 builds that log API readbacks are a last resort. Each probe build costs a

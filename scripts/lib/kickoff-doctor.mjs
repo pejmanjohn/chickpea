@@ -3,7 +3,8 @@
  * before it claims a lane, so a run does not stall mid-journey on a stale
  * install, a signed-out browser, a held lane or a schema it cannot serve. It
  * claims, deploys and changes nothing; unless told not to, it starts a
- * stopped lane browser so nobody has to.
+ * stopped lane browser so nobody has to. It also grades whether this machine
+ * can use each lane (lane-readiness.mjs), which `wait-claim any` goes by.
  *
  * `kickoffReport` is pure (facts in, verdicts out). `gatherKickoffFacts` does
  * the reads and takes injectable readers for tests.
@@ -12,7 +13,8 @@ import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 import { CLAIM_SILENT_WARN_MS, claimHeartbeatAt, claimSilentMs } from './environment-claim-heartbeat.mjs';
-import { laneCredentialsDirectory } from './lane-secrets.mjs';
+import { UNLIMITED_SESSION, THREAD_FIX, canStartBrowsers, dockerProblem, laneReadiness, wranglerCheck } from './lane-readiness.mjs';
+import { checkAuthority, checkReadback, dockerCapability, probeBrowserSafely, probeLaneBrowser, sessionCapability } from './lane-readiness-probe.mjs';
 import { QA_LANES } from './qa-lanes.mjs';
 import { HOST_CHECKS_HOLD_WARN_MS, hostChecksHeldMs, readHostChecksOwners } from './verification-host.mjs';
 
@@ -62,7 +64,18 @@ export function kickoffReport(facts) {
   else host.push(check('warn', `Source admission not confirmed (${source.code ?? 'unknown'}); the guarded deploy checks again`));
   if (facts.lanesError) host.push(check('block', `Could not read the lane registry or capabilities: ${facts.lanesError}`, 'npm run env -- status shows the registry problem.'));
 
-  const lanes = facts.lanes.map((lane) => laneVerdict(lane, facts));
+  const session = facts.session ?? UNLIMITED_SESSION;
+  // A limit of this session, not a fault of the host: only the lanes that need what it lacks are lowered.
+  if (session.keychain === 'locked') host.push(check('warn', `This ${session.ssh ? 'SSH ' : ''}session cannot reach the login keychain, so it cannot start a lane browser or use a Docker keychain credential helper; a daemon that already runs is still probed`, THREAD_FIX));
+  else if (session.keychain === 'unknown') host.push(check('warn', 'Could not tell whether this session can reach the login keychain, so it starts no lane browser', THREAD_FIX));
+  if (facts.docker) {
+    const problem = dockerProblem(facts.docker, session);
+    host.push(problem
+      ? check('warn', `${problem.text}, so a sandbox-profile lane is verify-only here`, problem.fix)
+      : check('ok', 'Docker answers and buildx can target linux/amd64'));
+  }
+
+  const lanes = facts.lanes.map((lane) => laneVerdict(lane, facts, session));
   const needs = [
     ...host.filter((c) => c.level === 'human').map((c) => c.text),
     ...lanes.flatMap((lane) => lane.checks.filter((c) => c.level === 'human').map((c) => `${lane.target}: ${c.text}`)),
@@ -70,18 +83,23 @@ export function kickoffReport(facts) {
   // A person-only host problem (a stale slot) needs a person as surely as a blocker.
   const hostBlocked = host.some((c) => c.level === 'block' || c.level === 'human');
   const ready = lanes.filter((lane) => lane.ready).map((lane) => lane.target);
+  const verifyOnly = lanes.filter((lane) => lane.verifyOnly).map((lane) => lane.target);
   return {
     schemaVersion: KICKOFF_SCHEMA, generatedAt: facts.generatedAt, worktree: facts.worktree, localSchema: facts.localSchema,
-    startsBrowsers: facts.startsBrowsers === true,
-    host, lanes, needs, ready, ok: !hostBlocked && ready.length > 0,
+    startsBrowsers: facts.startsBrowsers === true, session,
+    host, lanes, needs, ready, verifyOnly, ok: !hostBlocked && ready.length > 0,
   };
 }
 
-function laneVerdict(lane, facts) {
+function laneVerdict(lane, facts, session) {
   const checks = [];
+  const machineChecks = { ...lane.checks, wrangler: wranglerCheck(lane.readErrors), ...(facts.docker ? { docker: facts.docker } : {}) };
+  const readiness = laneReadiness({ lane: lane.target, profile: lane.profile, session, checks: machineChecks });
+  const found = (keep) => readiness.findings.filter(keep)
+    .map(({ level, text, fix, effect }) => ({ ...check(level, text, fix), ...(effect === 'verify-only' ? { effect } : {}) }));
   if (lane.health !== 'ready') checks.push(check('block', `Lane health is ${lane.health}`, 'npm run env -- status <lane> shows why; repair it or choose another lane.'));
   // Without a live read the deploy would fail at Wrangler after the claim.
-  if (lane.readErrors?.length) checks.push(check('block', `Wrangler could not read the live Worker: ${lane.readErrors.join('; ')}`, 'Run npx wrangler whoami; sign in, or pass --profile/--env as for other env commands.'));
+  checks.push(...found((finding) => finding.check === 'wrangler'));
   const version = lane.liveVersion ?? lane.servingVersion;
   const command = deployCommand(lane.target, lane.profile);
   if (command) checks.push(check('info', `${lane.profile} profile, serving ${version ? version.slice(0, 8) : 'unknown'}; deploy with: ${command}`));
@@ -115,30 +133,20 @@ function laneVerdict(lane, facts) {
   else if (lane.telemetryReceipt === 'failed') checks.push(check('block', 'The latest telemetry receipt for the serving version failed; no synthetic Slack traffic until it passes', 'Redeploy through the guarded wrapper, or fix the telemetry setting and run npm run verify:telemetry -- --target <lane>.'));
   else checks.push(check('info', 'No telemetry receipt covers the serving version yet; the guarded deploy writes one, or run npm run verify:telemetry -- --target <lane>'));
 
-  const readback = lane.readback;
-  if (!readback) { /* not checked */ }
-  else if (readback.state === 'ok') checks.push(check('ok', 'Slack readback token reads this lane\'s workspace'));
-  else if (readback.state === 'missing') checks.push(check('info', 'No Slack readback token for this lane, so message checks rely on the client view', 'Set one up as hosts.md "Slack evidence on gateway lanes" describes.'));
-  else if (readback.state === 'other_workspace') checks.push(check('warn', 'The Slack readback token belongs to a different workspace', 'Replace it with a token from this lane\'s own readback app.'));
-  else checks.push(check('warn', `Slack readback token did not work: ${readback.error}`, 'Reinstall the readback app and replace the token if it was revoked.'));
+  if (!lane.checks.daemon) checks.push(check('info', 'Browser not checked (--no-browser)'));
+  else if (lane.started) checks.push(check('info', `Started chrome-${lane.target}, which was stopped`));
+  checks.push(...found((finding) => finding.check !== 'wrangler'));
+  if (readiness.verdict) checks.push(check('info', `On this machine: ${readiness.verdict}`));
 
-  const browser = lane.browser;
-  if (!browser) checks.push(check('info', 'Browser not checked (--no-browser)'));
-  else if (browser.state === 'stopped') checks.push(check('block', 'Lane browser is stopped and was not started', `npm run lane:browser -- start ${lane.target}`));
-  else if (browser.state === 'error') checks.push(check('warn', `Lane browser could not be checked: ${browser.error}`));
-  else if (browser.state === 'held') checks.push(check('human', `Lane browser profile is held by another session's Chrome (PID ${browser.holderPid ?? '?'})`, 'Ask that session to quit its browser, then npm run lane:browser -- start <lane>.'));
-  else {
-    if (browser.started) checks.push(check('info', `Started chrome-${lane.target}, which was stopped`));
-    for (const [surface, label] of [['admin', 'Admin'], ['slack', 'Slack']]) {
-      const state = browser[surface];
-      if (state === 'signed_in') checks.push(check('ok', `${label} signed in through chrome-${lane.target}`));
-      else if (state === 'signed_out') checks.push(check('human', `${label} is signed out in chrome-${lane.target}`, `Sign in to ${label} in that browser with the lane's test account.`));
-      else if (state === 'other_workspace') checks.push(check('human', `Slack in chrome-${lane.target} is on a different workspace`, 'Sign in to the lane workspace in that browser.'));
-      else checks.push(check('warn', `${label} sign-in could not be confirmed (${state ?? 'not probed'})`));
-    }
-  }
-  const ready = !checks.some((c) => c.level === 'block' || c.level === 'human');
-  return { target: lane.target, ready, checks };
+  const blocking = checks.filter((c) => c.level === 'block' || c.level === 'human');
+  const ready = blocking.length === 0;
+  return {
+    target: lane.target, ready,
+    // Only the deploy is out of reach: a run that grades what the lane serves can still take it.
+    verifyOnly: !ready && blocking.every((c) => c.effect === 'verify-only'),
+    readiness: readiness.verdict ? { verdict: readiness.verdict, reasons: readiness.reasons, profile: lane.profile, checks: machineChecks } : null,
+    checks,
+  };
 }
 
 function minutes(ms) { return Math.floor(ms / 60_000); }
@@ -149,7 +157,7 @@ export function renderKickoff(report) {
   const line = (c) => `  ${MARK[c.level]} ${c.text}${c.fix ? `\n      fix: ${c.fix}` : ''}`;
   lines.push(...report.host.map(line), '', 'Lanes');
   for (const lane of report.lanes) {
-    lines.push(`  ${lane.target}: ${lane.ready ? 'ready' : 'not ready'}`);
+    lines.push(`  ${lane.target}: ${lane.ready ? 'ready' : lane.verifyOnly ? 'verify-only' : 'not ready'}`);
     lines.push(...lane.checks.map((c) => `  ${line(c)}`));
   }
   lines.push('');
@@ -157,6 +165,7 @@ export function renderKickoff(report) {
   lines.push(report.ready.length
     ? `Ready: ${report.ready.join(', ')}. Next: npm run env -- wait-claim ${report.ready[0]} --timeout-ms 0 --poll-ms 1000 --worktree ${report.worktree}`
     : 'No lane is ready. Fix the blockers above, or record the run as blocked.');
+  if (report.verifyOnly.length) lines.push(`Verify-only on this machine: ${report.verifyOnly.join(', ')}. A run that only grades what a lane serves can take one: npm run env -- wait-claim any --verify-only --timeout-ms 0 --poll-ms 1000 --worktree ${report.worktree}`);
   return `${lines.join('\n')}\n`;
 }
 
@@ -168,10 +177,13 @@ export async function gatherKickoffFacts({
   // `in`, not `??`: a test may inject a null fact without reading the host.
   const load = async (name, fallback) => (name in readers ? readers[name] : fallback());
   const nodeVersion = await import('./node-version.mjs');
+  const session = await load('session', async () => sessionCapability({ env }));
+  const start = startBrowsers && canStartBrowsers(session);
   const facts = {
     generatedAt: new Date(now()).toISOString(),
     worktree: realpathSync(root),
-    startsBrowsers: browser && startBrowsers,
+    startsBrowsers: browser && start,
+    session,
     node: { version: readers.nodeVersion ?? process.version, baseline: nodeVersion.NODE_BASELINE,
       supported: nodeVersion.isSupportedNodeVersion(readers.nodeVersion ?? process.version) },
   };
@@ -183,6 +195,8 @@ export async function gatherKickoffFacts({
   facts.hostReservations = await load('hostReservations', async () => {
     try { return readHostChecksOwners(); } catch { return []; }
   });
+
+  facts.docker = await load('docker', async () => dockerCapability({ env }));
 
   facts.source = await load('source', async () => {
     try {
@@ -224,6 +238,7 @@ export async function gatherKickoffFacts({
     let ownWorktree = false;
     try { ownWorktree = Boolean(claim?.canonicalWorktreePath) && realpathSync(claim.canonicalWorktreePath) === facts.worktree; } catch { ownWorktree = false; }
     const servingVersion = row.liveVersion ?? row.servingVersion ?? null;
+    const probed = browser ? await probeBrowserSafely(readers.browser ?? probeLaneBrowser, { lane: row.target, registration, env, start }) : null;
     facts.lanes.push({
       target: row.target, health: row.health, profile: row.profile, liveVersion: row.liveVersion,
       servingVersion: row.servingVersion ?? null, schemaGeneration: row.schemaGeneration ?? registration.schemaGeneration ?? null,
@@ -239,28 +254,15 @@ export async function gatherKickoffFacts({
       missingActorAliases: row.missingActorAliases ?? [], setupFlowUnprovenSince: row.setupFlowUnprovenSince ?? null,
       claim: claim ? { ownWorktree, branch: claim.branch, claimedAt: claim.claimedAt ?? null, expiresAt: claim.expiresAt, heartbeatAt: claimHeartbeatAt(claim, registration.evidenceRoot) } : null,
       telemetryReceipt: servingVersion ? telemetryReceiptFor(registration.evidenceRoot, servingVersion) : null,
-      browser: browser ? await checkBrowser(readers.browser ?? probeLaneBrowser, { lane: row.target, registration, env, start: startBrowsers }) : null,
-      readback: await (readers.readback ?? checkReadback)({ lane: row.target, registration, entries: secretEntries }),
+      started: probed?.started === true,
+      checks: {
+        ...probed?.checks,
+        readback: await (readers.readback ?? checkReadback)({ lane: row.target, registration, entries: secretEntries }),
+        authority: await (readers.authority ?? checkAuthority)({ lane: row.target, env }),
+      },
     });
   }
   return facts;
-}
-
-/** auth.test with the lane's readback token: a read that changes nothing and names the workspace. */
-export async function checkReadback({ lane, registration, entries, fetchImpl }) {
-  const api = await import('./slack-readback.mjs');
-  const token = entries ? api.readbackToken(entries, lane) : undefined;
-  if (!token) return { state: 'missing' };
-  try {
-    const who = await api.whoami(api.slackClient(token, fetchImpl ? { fetchImpl } : {}), registration.workspaceId);
-    return { state: who.matchesLane === false ? 'other_workspace' : 'ok' };
-  } catch (error) {
-    return { state: 'error', error: error?.code === 'SLACK_ERROR' ? error.message.replace(/^SLACK_ERROR: /u, '') : (typeof error?.code === 'string' ? error.code : error?.name ?? 'unknown') };
-  }
-}
-
-async function checkBrowser(probe, input) {
-  try { return await probe(input); } catch (error) { return { state: 'error', error: error?.message ?? String(error) }; }
 }
 
 /**
@@ -283,44 +285,4 @@ export function telemetryReceiptFor(evidenceRoot, version) {
   }
   if (!covering.length) return null;
   return covering.sort((a, b) => b.at - a.at)[0].status === 'passed' ? 'passed' : 'failed';
-}
-
-/**
- * Daemon state, then Admin and Slack sign-in through one owned tab each. A
- * stopped daemon is started first (unless `start` is false), so nobody has to
- * start a lane browser by hand; a held profile is only reported.
- */
-export async function probeLaneBrowser({ lane, registration, env = process.env, start = true }) {
-  const browserApi = await import('./lane-browser.mjs');
-  const status = start
-    ? await browserApi.ensureDaemon({ lane, env })
-    : { ...await browserApi.daemonStatus({ lane, root: browserApi.verifierRoot({ env, create: false }), env }), started: false };
-  if (status.state !== 'running') return { state: status.state, holderPid: status.holder?.pid ?? null };
-  const probe = await import('./lane-browser-probe.mjs');
-  const result = { state: 'running', started: status.started === true, admin: 'not_probed', slack: 'not_probed' };
-  const origin = laneOrigin(lane, env);
-  if (origin) {
-    try {
-      const page = await probe.probePage({ port: status.port, url: new URL('/admin', origin).href, settledWhen: probe.adminSettled });
-      result.admin = probe.adminSession(page);
-    } catch { result.admin = 'unknown'; }
-  }
-  if (registration.workspaceId) {
-    try {
-      const page = await probe.probePage({
-        port: status.port, url: `https://app.slack.com/client/${registration.workspaceId}`,
-        settledWhen: probe.slackSettled(registration.workspaceId), extract: probe.SLACK_TOKEN_TEAMS,
-      });
-      result.slack = probe.slackSession(page, registration.workspaceId);
-    } catch { result.slack = 'unknown'; }
-  }
-  return result;
-}
-
-function laneOrigin(lane, env) {
-  try {
-    const directory = laneCredentialsDirectory(env);
-    const origin = new URL(JSON.parse(readFileSync(path.join(directory, `${lane}-live.json`), 'utf8')).origin);
-    return origin.protocol === 'https:' && !origin.username && !origin.password ? origin.origin : null;
-  } catch { return null; }
 }

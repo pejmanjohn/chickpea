@@ -80,13 +80,18 @@ Missing credentials, occupied lanes and unresolved restoration remain blockers.
 ## Kickoff preflight
 
 1. Run `npm run verify:live:kickoff` (add `--lane <alias>` to check one). In
-   one pass that changes nothing but starting any stopped lane browser, it
+   one pass that changes no lane, it starts any stopped lane browser (never
+   from a session that cannot reach the login keychain, such as SSH) and
    checks host Node and `node_modules`, the host
    reservation (warning on a hold over 15 minutes), source freshness against
    remote main, and for each lane its health, claim (warning when its holder
    has been silent for 30 minutes), deploy profile and exact deploy command, schema generation
    against the candidate, models, Worker secrets, actors, telemetry receipt,
-   and whether its browser daemon is signed in to Admin and Slack. It ends
+   and whether its browser daemon is signed in to Admin and Slack. It also
+   grades whether this machine can use each lane and records the grade for
+   `wait-claim any` ([hosts.md](../hosts.md#readiness-on-this-machine)): a
+   lane without its readback token or live-authority credentials here is not
+   ready, and a sandbox-profile lane without Docker is verify-only. It ends
    with what needs a person and the ready lanes. Fix its blockers before
    claiming. Then pick the lane by capability
    ([choose a lane by capability](../environments.md#choose-a-lane-by-capability)):

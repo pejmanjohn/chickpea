@@ -5,7 +5,12 @@
  * cookies. Loading a page still has the page's ordinary side effects: Admin
  * records an authorization check and refreshes the session, and the Slack
  * client marks the test account active, as any visit by the verifier would.
+ *
+ * The two sign-in probes also ask the service from inside the tab, with the
+ * page's own session: Slack's `auth.test` and Admin's account API. The
+ * session's credential stays in the page.
  */
+import { openTab } from './lane-browser-tab.mjs';
 
 const PROBE_TIMEOUT_MS = 30_000;
 const CALL_TIMEOUT_MS = 5_000;
@@ -74,28 +79,140 @@ export async function probePage({
   }
 }
 
-/** The Admin shell shows its navigation only to a signed-in member. */
-export function adminSession(page) {
-  if (/\bNew Agent\b/u.test(page.text) && /\bSettings\b/u.test(page.text)) return 'signed_in';
-  if (/sign in|log in/iu.test(page.text) || /\/(?:login|signin|sign-in)\b/iu.test(page.url)) return 'signed_out';
-  return 'unknown';
-}
-
-/** The workspaces whose client token the page holds, by ID only; the token never leaves the page. */
-export const SLACK_TOKEN_TEAMS = "(() => { try { const teams = JSON.parse(localStorage.getItem('localConfig_v2') || '{}').teams || {}; return Object.keys(teams).filter((id) => Boolean(teams[id]) && typeof teams[id].token === 'string'); } catch { return []; } })()";
-
 /**
- * Signed in means the client holds this workspace's token, which is what the
- * smoke's Slack tab waits for. The client address alone shows for a moment
- * before Slack redirects a revoked session to sign in.
+ * Where the lane's Slack tab is: signed in means the client holds this
+ * workspace's token, which is what the smoke's Slack tab waits for. The client
+ * address alone shows for a moment before Slack redirects a revoked session to
+ * sign in.
  */
 export function slackSession(page, workspaceId) {
   const client = page.url.match(/^https:\/\/app\.slack\.com\/client\/([A-Z0-9]+)/u);
   if (client && client[1] !== workspaceId) return 'other_workspace';
   if (client && Array.isArray(page.extra) && page.extra.includes(workspaceId)) return 'signed_in';
-  if (/signin|sign_in|get-started/iu.test(page.url) || /sign in to/iu.test(page.text)) return 'signed_out';
+  // On the client's own address the phrase can be a message, so only the token speaks there.
+  if (/signin|sign_in|get-started/iu.test(page.url) || (!client && /sign in to/iu.test(page.text))) return 'signed_out';
   return 'unknown';
 }
 
-export const adminSettled = (page) => adminSession(page) !== 'unknown';
-export const slackSettled = (workspaceId) => (page) => slackSession(page, workspaceId) !== 'unknown';
+/**
+ * In the page: its address, whether it shows the sign-in phrase, and the
+ * workspaces whose client token it holds, by ID only. The workspace's own
+ * text stays in the page.
+ */
+function pageSlackState() {
+  let teams = [];
+  try {
+    const all = JSON.parse(localStorage.getItem('localConfig_v2') || '{}').teams || {};
+    teams = Object.keys(all).filter((id) => Boolean(all[id]) && typeof all[id].token === 'string');
+  } catch {
+    // A profile that never signed in holds no workspace.
+  }
+  return { state: document.readyState, url: location.href, text: document.body && /sign in to/i.test(document.body.innerText) ? 'sign in to' : '', extra: teams };
+}
+
+/**
+ * In the page: Slack's `auth.test` with the client token of `teamId`. The
+ * token is read and sent inside the page. Only `ok`, `team_id` and the error
+ * code come back, each held to its own shape, so nothing else Slack answers
+ * can cross to the caller.
+ */
+export async function pageSlackAuthTest(teamId) {
+  let token;
+  try {
+    const team = (JSON.parse(localStorage.getItem('localConfig_v2') || '{}').teams || {})[teamId];
+    token = team && typeof team.token === 'string' ? team.token : undefined;
+  } catch {
+    token = undefined;
+  }
+  if (!token) return { ok: false, team_id: null, error: 'no_client_token' };
+  try {
+    const body = new FormData();
+    body.append('token', token);
+    // Same-origin API path: the workspace host refuses the client's cross-origin fetch from app.slack.com.
+    const answer = await (await fetch(`${location.origin}/api/auth.test`, { method: 'POST', body, credentials: 'include' })).json();
+    const ok = answer.ok === true;
+    return {
+      ok,
+      team_id: typeof answer.team_id === 'string' && /^[A-Z0-9]{1,24}$/.test(answer.team_id) ? answer.team_id : null,
+      error: ok ? null : typeof answer.error === 'string' && /^[a-z0-9_]{1,64}$/.test(answer.error) ? answer.error : 'unreadable_answer',
+    };
+  } catch {
+    return { ok: false, team_id: null, error: 'request_failed' };
+  }
+}
+
+/** The answers that mean Slack no longer accepts the session, however the page looks. */
+const SLACK_SIGNED_OUT = new Set(['no_client_token', 'invalid_auth', 'token_revoked', 'token_expired', 'account_inactive', 'not_authed']);
+
+/** Reads the three fields again on this side, whatever the page sent. */
+export function slackAuthState(answer, teamId) {
+  const team = typeof answer?.team_id === 'string' && /^[A-Z0-9]{1,24}$/u.test(answer.team_id) ? answer.team_id : null;
+  const error = typeof answer?.error === 'string' && /^[a-z0-9_]{1,64}$/u.test(answer.error) ? answer.error : 'unreadable_answer';
+  if (answer?.ok === true && team) return team === teamId ? { state: 'signed_in' } : { state: 'other_workspace' };
+  return SLACK_SIGNED_OUT.has(error) ? { state: 'signed_out', detail: error } : { state: 'unknown', detail: error };
+}
+
+/**
+ * Whether Slack itself accepts the lane browser's session for `teamId`, asked
+ * from a tab this call opens and closes. A profile can keep its client token
+ * after Slack revoked the session, so the token alone proves nothing.
+ */
+export async function slackAuthTest({
+  port, teamId, open = openTab, timeoutMs = PROBE_TIMEOUT_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+}) {
+  const tab = await open(port, `https://app.slack.com/client/${teamId}`);
+  try {
+    const deadline = Date.now() + timeoutMs;
+    let page = { url: '' };
+    while (Date.now() < deadline) {
+      try { page = await tab.evaluate(pageSlackState); } catch { page = { url: '', text: '', extra: [] }; }
+      const session = slackSession(page, teamId);
+      if (session === 'signed_in') {
+        // A redirect to sign in can land during the call; the next read then sees that page.
+        try { return slackAuthState(await tab.evaluate(pageSlackAuthTest, [teamId]), teamId); } catch { /* read again */ }
+      } else if (session !== 'unknown') {
+        return session === 'signed_out' ? { state: 'signed_out', detail: 'signin_page' } : { state: session };
+      }
+      await sleep(1_000);
+    }
+    // A profile seeded from cookies gets its token only once the client has
+    // booted, so a client page counts as token-less only when it has loaded
+    // and the full wait has passed.
+    return page.state === 'complete' && page.url.startsWith(`https://app.slack.com/client/${teamId}`) && !page.extra?.includes(teamId)
+      ? { state: 'signed_out', detail: 'no_client_token' }
+      : { state: 'unknown', detail: 'timeout' };
+  } finally {
+    await tab.close();
+  }
+}
+
+/** In the page: the signed-in account's role from Admin's own API, and nothing else of its answer. */
+async function pageAdminAccount() {
+  const response = await fetch('/admin/api/account', { cache: 'no-store', redirect: 'manual', credentials: 'same-origin' });
+  let role = null;
+  try {
+    const body = await response.json();
+    role = body && body.account && typeof body.account.role === 'string' ? body.account.role.slice(0, 32) : null;
+  } catch {
+    // A sign-in page or a redirect carries no JSON.
+  }
+  return { status: response.status, role };
+}
+
+/** The API answers a signed-out session with 401. Status 0 is an opaque redirect, which only a bounce to sign in produces. */
+export function adminAccountState(answer) {
+  if (answer?.status === 200 && answer.role) return answer.role === 'owner' ? { state: 'signed_in' } : { state: 'not_owner' };
+  if (answer?.status === 401 || answer?.status === 0) return { state: 'signed_out' };
+  return { state: 'unknown', detail: Number.isInteger(answer?.status) && answer.status !== 200 ? `http_${answer.status}` : 'unreadable_answer' };
+}
+
+/** Whether the lane browser is signed in to Admin as the Owner, asked from a tab this call opens and closes. */
+export async function adminAccount({ port, origin, open = openTab, timeoutMs = PROBE_TIMEOUT_MS }) {
+  const tab = await open(port, new URL('/admin', origin).href);
+  try {
+    await tab.waitFor((expected) => location.origin === expected, [origin], { timeoutMs, what: 'the Admin page' });
+    return adminAccountState(await tab.evaluate(pageAdminAccount));
+  } finally {
+    await tab.close();
+  }
+}

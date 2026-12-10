@@ -16,6 +16,7 @@ import {
   withEnvironmentInstallationClaim,
 } from './lib/environment-registry.mjs';
 import { EnvironmentWaitError, waitForEnvironmentClaim } from './lib/environment-wait.mjs';
+import { readinessChooser } from './lib/lane-selection.mjs';
 import { assertInstallationNodeRuntime, reserveEnvironmentInstallation, restoreEnvironmentInstallation } from './lib/environment-installation.mjs';
 import { InstallationNodeError, reconcileNodeInstallationProcess, runNodeInstallation } from './lib/environment-installation-node.mjs';
 import { targetEnvironment } from './lib/environment-target.mjs';
@@ -43,8 +44,10 @@ Lanes: ${activeEnvironmentTargets.join(', ')}. Every command takes --worktree <a
   capabilities <lane|all> [--json] [--write]
                                  Read-only lane capability matrix: profile, keys, models, schema.
   claim [lane]                   Claim a free lane for this worktree at its current HEAD.
-  wait-claim <lane|any> --timeout-ms MS --poll-ms MS
-                                 Wait for a lane, then claim it (0 timeout = try once).
+  wait-claim <lane|any> --timeout-ms MS --poll-ms MS [--verify-only]
+                                 Wait for a lane, then claim it (0 timeout = try once). "any" takes
+                                 only a lane this machine is ready for (verify:live:kickoff grades
+                                 them); --verify-only also takes one it can grade but not deploy to.
   restamp <lane>                 Move this worktree's own claim to its current HEAD after a commit,
                                  rebase or branch switch. Refused while a deploy is open; never
                                  takes another worktree's lane. Carries a pending schema intent.
@@ -209,7 +212,7 @@ export async function runEnvironmentCli(argv, io = {}) {
       if (!parsed.target || !['any', ...activeEnvironmentTargets].includes(parsed.target)
         || parsed.flags.timeoutMs === undefined || parsed.flags.pollMs === undefined
         || Object.keys(parsed.flags).some((flag) => ![
-          'root', 'worktree', 'leaseMs', 'timeoutMs', 'pollMs',
+          'root', 'worktree', 'leaseMs', 'timeoutMs', 'pollMs', 'verifyOnly', 'profile', 'environment',
         ].includes(flag))) {
         throw new EnvironmentRegistryError('INVALID_ARGUMENT');
       }
@@ -226,6 +229,11 @@ export async function runEnvironmentCli(argv, io = {}) {
           timeoutMs: numberFlag(parsed.flags.timeoutMs),
           pollMs: numberFlag(parsed.flags.pollMs),
           signal,
+          ...(io.laneChooser ? {
+            chooseLane: io.laneChooser({
+              selector: parsed.target, verifyOnly: parsed.flags.verifyOnly === true, registryOptions: options, warn: stderr,
+            }),
+          } : {}),
           ...(io.waitOptions ?? {}),
           onStatusChange: (status) => stderr(
             `wait-claim: ${status.map((lane) => `${lane.target}=${lane.claimed ? 'claimed' : lane.verifierLock === 'live' ? 'locked' : lane.health}`).join(' ')}\n`,
@@ -376,6 +384,10 @@ function parseArgs(argv) {
       flags.adoptOrphan = true;
       continue;
     }
+    if (value === '--verify-only') {
+      flags.verifyOnly = true;
+      continue;
+    }
     const field = {
       '--root': 'root',
       '--worktree': 'worktree',
@@ -410,7 +422,7 @@ function parseArgs(argv) {
   if (flags.registration && positional[0] !== 'register') throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   if (flags.installation && !['install-reserve', 'install-restore'].includes(positional[0])) throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   if (positional[0] !== 'wait-claim'
-    && (flags.timeoutMs !== undefined || flags.pollMs !== undefined)) {
+    && (flags.timeoutMs !== undefined || flags.pollMs !== undefined || flags.verifyOnly)) {
     throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   }
   return { command: positional[0], target: positional[1], flags };
@@ -426,8 +438,13 @@ function numberFlag(input) {
   return value;
 }
 
+/**
+ * What only the executable injects: the chooser that probes this machine and
+ * the shared lane table. A caller of runEnvironmentCli gets the first-free
+ * choice and no coordinator unless it passes them.
+ */
+export const EXECUTABLE_IO = Object.freeze({ laneChooser: readinessChooser, laneCoordinator: createLaneCoordinator });
+
 if (import.meta.url === `file://${process.argv[1]}`) {
-  // Only the executable reaches the shared lane table. A caller of
-  // runEnvironmentCli gets no coordinator unless it injects one.
-  process.exitCode = await runEnvironmentCli(process.argv.slice(2), { laneCoordinator: createLaneCoordinator });
+  process.exitCode = await runEnvironmentCli(process.argv.slice(2), EXECUTABLE_IO);
 }

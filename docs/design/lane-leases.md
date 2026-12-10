@@ -267,8 +267,11 @@ The kickoff doctor grades every lane on this machine. It writes
 - the readback and live-authority credentials answer;
 - Wrangler is signed in;
 - Docker can build the linux/amd64 image, for a sandbox-profile lane;
-- the session can reach the login keychain. An SSH session on macOS fails
-  here, with the fix "run from a thread on that machine".
+- the session can do what the lane needs from the login keychain. An SSH
+  session on macOS cannot reach it, so it cannot start a stopped lane browser
+  or use a Docker keychain credential helper, and the fix is "run from a
+  thread on that machine". A daemon that already runs is still probed and
+  usable.
 
 Each lane gets `ready`, `verify-only` (it can grade what the lane serves but not
 deploy, for example a sandbox lane without Docker) or `unusable`, with reasons,

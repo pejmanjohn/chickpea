@@ -9,7 +9,7 @@ import { normalizeMessage, parseMessageLink, readMessage, readThread, readbackTo
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
 import { main, parseArguments } from '../scripts/lane-slack.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
-import { checkReadback } from '../scripts/lib/kickoff-doctor.mjs';
+import { checkReadback } from '../scripts/lib/lane-readiness-probe.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
 import { parseLaneSecrets, setLaneSecret, upsertSecretLine } from '../scripts/lib/lane-secrets.mjs';
 
@@ -132,12 +132,12 @@ test('the kickoff doctor reports whether a lane has a working readback token', a
   const revoked = fakeSlack({ 'auth.test': () => ({ ok: false, error: 'token_revoked' }) });
   const result = await checkReadback({ lane: 'amber', registration: { workspaceId: 'T0LANE' }, entries, fetchImpl: revoked.fetchImpl });
   assert.equal(result.state, 'error');
-  assert.match(result.error, /token_revoked/);
+  assert.match(result.detail, /token_revoked/);
   assert.ok(!JSON.stringify(result).includes(TOKEN));
   const offline = await checkReadback({ lane: 'amber', registration: { workspaceId: 'T0LANE' }, entries, fetchImpl: async () => { throw new TypeError('fetch failed'); } });
-  assert.deepEqual(offline, { state: 'error', error: 'TypeError' });
+  assert.deepEqual(offline, { state: 'error', detail: 'TypeError' });
   const html = await checkReadback({ lane: 'amber', registration: { workspaceId: 'T0LANE' }, entries, fetchImpl: async () => new Response('<html>', { status: 200 }) });
-  assert.deepEqual(html, { state: 'error', error: 'SLACK_HTTP' });
+  assert.deepEqual(html, { state: 'error', detail: 'SLACK_HTTP' });
 });
 
 test('a lane secret is set in place, keeping every other line, owner-only', (context) => {

@@ -20,6 +20,16 @@
    other errors stop the command for explicit repair. It never deploys,
    reclaims, adopts or clears another owner.
 
+   With `any`, it takes only a lane that this machine is ready for, as the
+   kickoff doctor grades it ([hosts.md](hosts.md#readiness-on-this-machine)).
+   Add `--verify-only` for a run that only grades what a lane serves; it also
+   takes a `verify-only` lane. Just before the claim, it probes the chosen
+   lane's browser sessions and credentials again. It grades a lane itself when
+   the grade is missing or older than an hour. When the only free lanes are
+   unusable here, it names each lane's fix on stderr and keeps waiting until
+   the timeout. A named lane is claimed as before, with a warning when this
+   machine is not ready for it.
+
    For manual selection, inspect `npm run env -- status --worktree
    <absolute-worktree>`, then claim one free deployed lane when needed. Never
    borrow another task's claim. A claim remains until its holder runs `release`
@@ -448,7 +458,8 @@ installation workspace. Preserve the standing installation and unrelated state.
    ```
 
    Use the returned alias in the commands below. The selector skips claimed,
-   unhealthy and verifier-locked lanes. A timed-out selection is an actionable
+   unhealthy and verifier-locked lanes, and lanes that this machine is not
+   ready for ([hosts.md](hosts.md#readiness-on-this-machine)). A timed-out selection is an actionable
    availability blocker; do not reclaim another task's lane. Inventory pending
    schedules, proposals, deliveries and cleanup, and resolve ownership of
    independent apps sharing the workspace. Record exact standing Slack, Admin
