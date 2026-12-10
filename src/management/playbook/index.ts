@@ -1,4 +1,3 @@
-import FROZEN from './directory-1.0.json' with { type: 'json' };
 import PLAYBOOK from './playbook.json' with { type: 'json' };
 
 /**
@@ -36,41 +35,14 @@ export const PLAYBOOK_TOPIC_ABOUT = {
   'check-in': 'See how Agents are doing and how the team uses them, and turn failed real asks into tests.',
 } as const satisfies Record<PlaybookTopic, string>;
 
-/**
- * The playbook one surface serves (management/mcp-v5/surface.ts): its
- * topics, each one's line in the topic list, and the text.
- */
-export interface Playbook {
-  topics: readonly PlaybookTopic[];
-  about: Readonly<Record<PlaybookTopic, string>>;
-  sections: Readonly<Record<PlaybookTopic, string>>;
-  partials: Readonly<Record<string, string>>;
-}
-
-/** The playbook as this commit's Markdown builds it. */
-export const PLAYBOOK_NEXT: Playbook = {
-  topics: PLAYBOOK_TOPICS,
-  about: PLAYBOOK_TOPIC_ABOUT,
-  sections: PLAYBOOK.sections,
-  partials: PLAYBOOK.partials,
-};
-
-/**
- * The playbook the frozen surface serves, a copy of PLAYBOOK_NEXT as it
- * stood when the surface froze. Never rebuilt: the Markdown changes next only.
- */
-export const PLAYBOOK_FROZEN: Playbook = FROZEN as Playbook;
-
+const SECTIONS: Readonly<Record<PlaybookTopic, string>> = PLAYBOOK.sections;
+const PARTIALS: Readonly<Record<string, string>> = PLAYBOOK.partials;
 const INCLUDE = /^<!-- include: ([a-z-]+) -->$/gm;
 
 /** One section as a client reads it, its partials in place, and its title from its heading. */
-export function playbookSection(
-  topic: PlaybookTopic,
-  reader: PlaybookReader = 'any',
-  playbook: Playbook = PLAYBOOK_NEXT,
-): { title: string; guide: string } {
-  const guide = playbookForReader(playbook.sections[topic]
-    .replace(INCLUDE, (line, name: string) => playbook.partials[name]?.trimEnd() ?? line), reader)
+export function playbookSection(topic: PlaybookTopic, reader: PlaybookReader = 'any'): { title: string; guide: string } {
+  const guide = playbookForReader(SECTIONS[topic]
+    .replace(INCLUDE, (line, name: string) => PARTIALS[name]?.trimEnd() ?? line), reader)
     .trimEnd();
   return { title: guide.slice('# '.length, guide.indexOf('\n')), guide };
 }
@@ -96,7 +68,7 @@ export function playbookForReader(text: string, reader: PlaybookReader): string 
 }
 
 /** The topic a client meant, in any case and with spaces or underscores for hyphens. */
-export function playbookTopic(input: string | undefined, playbook: Playbook = PLAYBOOK_NEXT): PlaybookTopic | undefined {
+export function playbookTopic(input: string | undefined): PlaybookTopic | undefined {
   const normalized = input?.trim().toLowerCase().replace(/[\s_]+/g, '-');
-  return playbook.topics.find((topic) => topic === normalized);
+  return PLAYBOOK_TOPICS.find((topic) => topic === normalized);
 }

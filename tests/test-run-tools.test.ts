@@ -17,7 +17,6 @@ import {
   practiceAgent,
   practiceSlackFacts,
 } from '../src/management/mcp-v5/test-runs.ts';
-import { FROZEN_MCP_SURFACE } from '../src/management/mcp-v5/surface.ts';
 import { FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
 import type { WorkspaceManagementServiceInput } from '../src/management/service.ts';
 import type { TestRunResult, TestRunStore } from '../src/management/test-run-types.ts';
@@ -403,7 +402,7 @@ test('only someone who may change a connection is offered its fix, as in Admin; 
 });
 
 test('a practice run uses a catalog MCP service\'s reads: a person\'s marks, and where no one marked a tool, its server\'s read-only hint', async (t) => {
-  const { f, teamId, call, instances, deps, timing } = await harness(t, 'catalog_reads');
+  const { f, teamId, call, instances } = await harness(t, 'catalog_reads');
   await seedAgent(f);
   const tools = [{ name: 'list_issues', readOnlyHint: true }, { name: 'get_issue' }, { name: 'save_issue', readOnlyHint: false }];
   await connect(f, teamId, 'agent_tested', {
@@ -420,10 +419,6 @@ test('a practice run uses a catalog MCP service\'s reads: a person\'s marks, and
   const hinted = await practice('Which issues are open?');
   assert.deepEqual([hinted.run.partial, hinted.mounted], [undefined, [['list_issues']]],
     'no one marked a tool: the one its server says only reads is a read; get_issue has no hint, save_issue says it writes');
-  // The frozen surface describes a practice run that uses a person's marks only, so a run it starts keeps to them.
-  const frozen = await practiceAgent(deps(f.owner), { agentId: 'agent_tested', question: 'Which issues are stale?' }, timing, FROZEN_MCP_SURFACE);
-  assert.equal(frozen.status, 'answered');
-  assert.deepEqual([frozen.partial, parseTestTurnInitialData(instances.dispatched.at(-1)!.initialData).runtimePlan.mcpConnections], [true, []]);
   const mark = async (changes: Record<string, unknown>, key: string) => call('update_connection', {
     agentId: 'agent_tested', connectionId: 'linear',
     version: (structured(await call('get_agent', { agentId: 'agent_tested' })) as { version: string }).version, changes, idempotencyKey: key,

@@ -20,7 +20,6 @@ import { projectEffectiveConnectionAccounts, projectEffectiveMcpConnections } fr
 import { canonicalJson } from '../src/management/contracts.ts';
 import { listManagedMcpTools, testManagedConnection } from '../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
-import { FROZEN_MCP_SURFACE, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import { reviewedToolsView } from '../src/management/reviewed-tools.ts';
 import type { ManagementSetupPublicStatus } from '../src/management/types.ts';
 import { createFixtureAgent, createManagementAdapterFixture, FIXTURE_NOW, ownerMcpContext } from './helpers/management-adapter-fixture.ts';
@@ -157,14 +156,14 @@ async function harness(t: TestContext, suffix: string, options: HarnessOptions =
     tokens: { access_token: TOKEN, token_type: 'Bearer', expires_in: 3_600 },
     obtainedAt: Date.now(), configurationGeneration: generation,
   }));
-  const as = (surface: McpSurface, member = false): Call => {
+  const as = (member = false): Call => {
     const person = member ? f.admin : f.owner;
     const principal: McpAuthenticatedPrincipal = {
       betterAuthUserId: person.binding.betterAuthUserId ?? 'ba_owner', userId: person.user.id, membershipId: person.membership.id,
       organizationId: person.membership.organizationId, role: member ? 'member' : 'owner', clientId: `client_${suffix}`,
     };
     const handler = createMcpHandler(
-      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: 'https://chickpea.example.test', surface }),
+      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: 'https://chickpea.example.test' }),
       { legacy: 'stateless' },
     );
     return async (name, args = {}) => {
@@ -179,7 +178,7 @@ async function harness(t: TestContext, suffix: string, options: HarnessOptions =
     };
   };
   const stored = async () => (await f.config.listConnectionAccounts(workspaceId)).find(({ id }) => id === account.id)!;
-  const call = as('next');
+  const call = as();
   const row = async (caller: Call = call) => (structured(await caller('get_agent', { agentId: AGENT })).connections as Array<Record<string, any>>)
     .find(({ name }) => name === account.label)!;
   const update = async (changes: Record<string, unknown>, caller: Call = call) => {
@@ -190,7 +189,7 @@ async function harness(t: TestContext, suffix: string, options: HarnessOptions =
     });
   };
   return {
-    f, meta: remote.meta, call, frozen: as(FROZEN_MCP_SURFACE), member: as('next', true), row, stored, update, tokenKey, workspaceId,
+    f, meta: remote.meta, call, member: as(true), row, stored, update, tokenKey, workspaceId,
   };
 }
 
@@ -212,8 +211,8 @@ function policyOf(account: ConnectionAccount): ConnectionAccountMcpPolicy {
 }
 
 // Defect caught: get_agent showed a reviewed connector no tools, so nothing told "not granted" from "Meta changed it".
-test('next get_agent gives an older Meta grant its reviewed tools, accounts, access level and the stale-listing step', async (t) => {
-  const { call, frozen, row } = await harness(t, 'view', { editing: true });
+test('get_agent gives an older Meta grant its reviewed tools, accounts, access level and the stale-listing step', async (t) => {
+  const { call, row } = await harness(t, 'view', { editing: true });
   const meta = await row(call);
   assert.equal(meta.kind, 'service');
   assert.equal(meta.tools, undefined);
@@ -234,10 +233,6 @@ test('next get_agent gives an older Meta grant its reviewed tools, accounts, acc
   assert.deepEqual(reporting.allowedTools, READS);
   // Deviation from section 8's wording, by section 4's table: a write on a Reporting sign-in says it needs editing access.
   assert.deepEqual(reporting.unavailableTools.map(({ reason }: { reason: string }) => reason), WRITES.map(() => 'needs_editing_access'));
-
-  const old = await row(frozen);
-  assert.equal(old.reviewedTools, undefined, 'the frozen surface shows what 1.0.0 shows');
-  assert.equal(old.tools, undefined);
 });
 
 // Defect caught (the maintainer's request): the plugin refused a reviewed connector, so a tool Meta added took a new sign-in.
@@ -439,20 +434,6 @@ test('get_setup_status keeps a failed Meta link apart from the connection, whose
   const reviewed = (await row()).reviewedTools;
   assert.deepEqual(reviewed.allowedTools, READS);
   assert.equal(reviewed.blockedTools, undefined, 'every allowed tool is callable');
-});
-
-// Defect caught: the frozen surface taking a field 1.0.0 doesn't list.
-test('the frozen update_connection refuses addTools and refreshTools by its schema, and lists nothing', async (t) => {
-  const h = await harness(t, 'frozen');
-  const agent = structured(await h.frozen('get_agent', { agentId: AGENT }));
-  const connectionId = (agent.connections as Array<Record<string, any>>).find(({ name }) => name === 'Meta Ads')!.connectionId;
-  for (const changes of [{ addTools: [ACTIVITY] }, { refreshTools: true }]) {
-    const result = await h.frozen('update_connection', {
-      agentId: AGENT, connectionId, version: agent.version, changes, idempotencyKey: `frozen-${Math.random()}`,
-    });
-    assert.equal(result.isError, true, JSON.stringify(result));
-  }
-  assert.equal(h.meta.listings, 0);
 });
 
 // Defect caught (U7b-3 follow-up): check_agent called a granted Budget history view "not listed", though Meta lists its source.

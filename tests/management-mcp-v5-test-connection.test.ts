@@ -12,8 +12,7 @@ import type { IdentityResolution } from '../src/identity/types.ts';
 import { testManagedConnection } from '../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { testConnectionInput } from '../src/management/mcp-v5/schemas.ts';
-import { FROZEN_MCP_SURFACE, NEXT_ONLY_NAMES } from '../src/management/mcp-v5/surface.ts';
-import { servedToolNames } from '../src/management/mcp-v5/tools.ts';
+import { FIVE_ZERO_TOOL_NAMES } from '../src/management/mcp-v5/tools.ts';
 import { createManagementSetupRoutes } from '../src/management/setup-routes.ts';
 import { withConnectionNetwork } from './helpers/connection-network.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
@@ -184,11 +183,9 @@ function reportsApi(request: { url: string; headers: Headers }): Response {
     : Response.json({ message: 'Invalid token' }, { status: 401 });
 }
 
-test('test_connection is listed on next only, reads only, reaches outside Chickpea, and is a next-only name', async (t) => {
+test('test_connection is listed, reads only, and reaches outside Chickpea', async (t) => {
   const { as, f } = await harness(t, 'listing');
-  assert.equal(servedToolNames('next').includes('test_connection'), true);
-  assert.equal(servedToolNames(FROZEN_MCP_SURFACE).includes('test_connection'), false);
-  assert.ok(NEXT_ONLY_NAMES.includes('test_connection') && NEXT_ONLY_NAMES.includes('checkRequest'));
+  assert.equal(FIVE_ZERO_TOOL_NAMES.includes('test_connection'), true);
   const handler = createMcpHandler(() => createWorkspaceManagementMcpServer({
     principal: {
       betterAuthUserId: 'ba_owner', userId: f.owner.user.id, membershipId: f.owner.membership.id,

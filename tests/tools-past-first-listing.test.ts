@@ -13,7 +13,6 @@ import { AGENT_ID, createDoorFixture, signInThrough, TARGET_ORIGIN, useSetupLink
 import { createGauntletTarget, memoryTargetState } from '../qa/connection-gauntlet/target/app.ts';
 import { GAUNTLET } from '../qa/connection-gauntlet/target/credentials.ts';
 import { manyToolName } from '../qa/connection-gauntlet/target/many.ts';
-import { FROZEN_MCP_SURFACE } from '../src/management/mcp-v5/surface.ts';
 import type { ManagementApplyResult, SaveConnectionKeyResult } from '../src/management/types.ts';
 
 const TOOL_1 = manyToolName(1);
@@ -77,9 +76,6 @@ test('a fresh connection granting tool 80 drops it at its first key save, names 
     tools: [TOOL_80],
     nextStep: 'Many lists more tools than Chickpea read when it was set up, and many_080 wasn\'t among them, so the Agent can\'t use it yet. Add it again now: call update_connection with addTools ["many_080"], which reads further through Many\'s tools to find it.',
   });
-
-  const frozen = structured(await f.mcpTool('get_setup_status', { setupToken: connected.setup.setupToken }, FROZEN_MCP_SURFACE));
-  assert.deepEqual([frozen.status, frozen.toolsNotFound], ['done', undefined], 'the frozen surface answers as 1.0.0 does');
 
   // What the coding agent does next, as nextStep says.
   structured(await f.mcpTool('update_connection', {

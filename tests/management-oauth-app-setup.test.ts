@@ -15,8 +15,7 @@ import { createGauntletTarget } from '../qa/connection-gauntlet/target/app.ts';
 import { GAUNTLET } from '../qa/connection-gauntlet/target/credentials.ts';
 import { connectionAccountOAuthRef } from '../src/config/api-oauth.ts';
 import { readRegisteredMcpOAuthClient } from '../src/config/mcp-oauth.ts';
-import { FROZEN_MCP_SURFACE, NEXT_ONLY_NAMES } from '../src/management/mcp-v5/surface.ts';
-import { FIVE_ZERO_TOOLS, servedTool } from '../src/management/mcp-v5/tools.ts';
+import { FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
 
 /**
  * A custom MCP server whose service registers no client itself, signed in
@@ -141,7 +140,7 @@ test('a server that registers no client, added without a client ID, opens at the
 test('Continue on a server that registers no client asks for the app on the same page, and fails nothing', async (t) => {
   const { f, run } = await world(t, 'continue');
   await run(async () => {
-    // As Slack and the frozen surface add it: no inspection, so no app recorded before the page.
+    // As Slack adds it: no inspection, so no app recorded before the page.
     const agent = await f.config.getAgent(AGENT_ID);
     const applied = await f.slackTool('apply_workspace_changes', {
       idempotencyKey: 'add', operations: [{
@@ -293,22 +292,17 @@ test('a new server URL is a new destination: the app goes with the sign-in, and 
   });
 });
 
-test('connect_service takes oauthClientId on next only, and only with a sign-in', () => {
+test('connect_service takes oauthClientId only with a sign-in', () => {
   const call = (custom: Record<string, unknown>) => ({
     agentId: 'agent_support', version: '0123456789abcdef', idempotencyKey: 'k',
     custom: { kind: 'mcp', name: 'Docs', url: 'https://mcp.example.com/mcp', auth: 'sign_in', ...custom },
   });
-  const frozen = servedTool(FIVE_ZERO_TOOLS.connect_service, FROZEN_MCP_SURFACE)!;
-  const next = servedTool(FIVE_ZERO_TOOLS.connect_service, 'next')!;
-  assert.equal(next.input.safeParse(call({ oauthClientId: GAUNTLET.clientId })).success, true);
-  assert.equal(frozen.input.safeParse(call({ oauthClientId: GAUNTLET.clientId })).success, false);
-  assert.equal(frozen.input.safeParse(call({})).success, true, 'a 1.0.0 call still works');
-  assert.equal(next.input.safeParse(call({ auth: 'key', oauthClientId: GAUNTLET.clientId })).success, false);
-  assert.equal(next.input.safeParse(call({ oauthClientId: 'two\nlines' })).success, false);
-  assert.equal(next.input.safeParse({ ...call({}), custom: { kind: 'api', name: 'A', hosts: ['api.example.com'], oauthClientId: 'x' } }).success, false);
-  for (const name of ['oauthClientId', 'oauth_client', 'oauthApp']) assert.ok(NEXT_ONLY_NAMES.includes(name), name);
-  assert.ok(!frozen.description.includes('oauthClientId'));
-  assert.ok(!JSON.stringify(frozen.input.toJSONSchema?.() ?? {}).includes('oauthClientId'));
+  const { input } = FIVE_ZERO_TOOLS.connect_service;
+  assert.equal(input.safeParse(call({ oauthClientId: GAUNTLET.clientId })).success, true);
+  assert.equal(input.safeParse(call({})).success, true, 'a 1.0.0 call still works');
+  assert.equal(input.safeParse(call({ auth: 'key', oauthClientId: GAUNTLET.clientId })).success, false);
+  assert.equal(input.safeParse(call({ oauthClientId: 'two\nlines' })).success, false);
+  assert.equal(input.safeParse({ ...call({}), custom: { kind: 'api', name: 'A', hosts: ['api.example.com'], oauthClientId: 'x' } }).success, false);
 });
 
 test('a server that takes no public client asks for the secret, with the client ID kept', async (t) => {

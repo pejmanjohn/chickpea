@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { test, type TestContext } from 'node:test';
 
 import { createMcpHandler } from '@modelcontextprotocol/server';
@@ -19,11 +18,8 @@ import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
 import { executeHostSlackManagementApproval } from '../src/management/slack-approval.ts';
 import { invokeSlackWorkspaceManagementTool } from '../src/management/slack-tools.ts';
 import type { ManagementApplyResult } from '../src/management/types.ts';
-import { explainAgentOutputFrozen } from '../src/management/mcp-v5/schemas.ts';
-import { FROZEN_MCP_SURFACE, nextOnlyNameIn, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import { manyToolName, manyToolsServer, type ManyToolsOptions } from '../qa/connection-gauntlet/target/many.ts';
 import { createFixtureAgent, createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
-import { canonicalJson, captureSurface, resolvedForm, SURFACE_CLIENTS, type SurfaceFixture } from './helpers/mcp-surface.ts';
 
 /**
  * U11-2: an MCP server with more tools than Chickpea keeps, on the official
@@ -251,7 +247,7 @@ type ToolResult = {
   isError?: boolean;
 };
 
-/** The management MCP on next and frozen, with the service's real listing, test and open-server discovery. */
+/** The management MCP, with the service's real listing, test and open-server discovery. */
 async function surfaceHarness(
   t: TestContext,
   suffix: string,
@@ -290,31 +286,28 @@ async function surfaceHarness(
     betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner', userId: f.owner.user.id, membershipId: f.owner.membership.id,
     organizationId: f.owner.membership.organizationId, role: 'owner', clientId: `client_${suffix}`,
   };
-  const as = (surface: McpSurface) => {
-    const handler = createMcpHandler(
-      () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: 'https://chickpea.example.test', surface }),
-      { legacy: 'stateless' },
-    );
-    return async (name: string, args: Record<string, unknown> = {}): Promise<ToolResult> => {
-      const response = await handler.fetch(new Request('http://localhost/mcp', {
-        method: 'POST',
-        headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-      }));
-      const body = await response.text();
-      const json = body.trimStart().startsWith('{') ? body : body.split('\n').find((line) => line.startsWith('data: '))!.slice('data: '.length);
-      return (JSON.parse(json) as { result: ToolResult }).result;
-    };
+  const handler = createMcpHandler(
+    () => createWorkspaceManagementMcpServer({ principal, service: f.service, baseUrl: 'https://chickpea.example.test' }),
+    { legacy: 'stateless' },
+  );
+  const call = async (name: string, args: Record<string, unknown> = {}): Promise<ToolResult> => {
+    const response = await handler.fetch(new Request('http://localhost/mcp', {
+      method: 'POST',
+      headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    }));
+    const body = await response.text();
+    const json = body.trimStart().startsWith('{') ? body : body.split('\n').find((line) => line.startsWith('data: '))!.slice('data: '.length);
+    return (JSON.parse(json) as { result: ToolResult }).result;
   };
   const stored = async () => (await f.config.listConnectionAccounts(workspaceId)).find(({ id }) => id === account.id)!;
-  const call = as('next');
   const update = async (changes: Record<string, unknown>) => {
     const agent = structured(await call('get_agent', { agentId: AGENT }));
     return call('update_connection', {
       agentId: AGENT, connectionId: 'many', version: agent.version, changes, idempotencyKey: `key-${Math.random()}`,
     });
   };
-  return { f, server, account, call, frozen: as(FROZEN_MCP_SURFACE), stored, update, workspaceId };
+  return { f, server, account, call, stored, update, workspaceId };
 }
 
 function structured(result: ToolResult): Record<string, any> {
@@ -421,15 +414,6 @@ test('a Slack choice of a tool the server lacks is refused before any proposal, 
   assert.equal(outcome.proposalId, undefined, 'no approval is asked for');
   assert.match(outcome.warning ?? '', /^Many does not offer many_999: Chickpea read all 100 of its tools\. Check the name against Many's docs\.$/);
   assert.equal((await h.stored()).revision, before.revision);
-
-  // The frozen surface never lists: its grant of tool 80 is refused against the stored listing, as before.
-  h.server.pages.length = 0;
-  const agent = structured(await h.frozen('get_agent', { agentId: AGENT }));
-  const frozen = await h.frozen('update_connection', {
-    agentId: AGENT, connectionId: 'many', version: agent.version, changes: { allowedTools: [manyToolName(3), TOOL_80] }, idempotencyKey: 'frozen-80',
-  });
-  assert.equal(frozen.isError, true, JSON.stringify(frozen));
-  assert.deepEqual(h.server.pages, [], 'the frozen surface sent the server nothing');
 });
 
 // Defect caught (X8 review): nothing held the check that keeps a member's Slack edit from listing a team connection's server with its saved key.
@@ -509,8 +493,8 @@ test('test_connection with toolSearch matches in Chickpea, sends the server none
 });
 
 // Defect caught: explain_agent called a granted tool past an incomplete listing missing, though it loads.
-test('explain_agent counts the tools on next; the frozen surface serves its frozen result, and a left-out connection\'s tools are missing', async (t) => {
-  const { call, f, frozen, workspaceId } = await surfaceHarness(t, 'explain', { allowedTools: [manyToolName(3), TOOL_80] });
+test('explain_agent counts the tools, and a left-out connection\'s tools are missing', async (t) => {
+  const { call, f, workspaceId } = await surfaceHarness(t, 'explain', { allowedTools: [manyToolName(3), TOOL_80] });
   const off = await f.config.putConnectionAccount({
     id: `connection_${'o'.repeat(32)}`, workspaceId, ownerKind: 'team', providerId: 'off', label: 'Off', lifecycle: 'ready',
     createdByMembershipId: f.owner.membership.id, secretRefId: 'secret_off',
@@ -523,35 +507,16 @@ test('explain_agent counts the tools on next; the frozen surface serves its froz
     agentId: AGENT, connectionAccountId: off.id, providerId: 'off', allowedCapabilities: [], enabled: false,
   });
 
-  const next = structured(await call('explain_agent', { agentId: AGENT }));
-  const many = next.tools.find(({ group }: { group: string }) => group === 'Many');
+  const explained = structured(await call('explain_agent', { agentId: AGENT }));
+  const many = explained.tools.find(({ group }: { group: string }) => group === 'Many');
   assert.deepEqual(many.tools, [manyToolName(3), TOOL_80], 'a granted tool past an incomplete listing loads');
   assert.ok(!many.missing.some(({ why }: { why: string }) => why === 'not_discovered'));
   assert.deepEqual(many.toolsOnServer, { total: 75, more: true });
-  const named = next.tools.reduce((sum: number, group: { tools: string[] }) => sum + group.tools.length, 0);
-  assert.equal(next.functionCount, named, 'with no API or unnamed group, every named tool once');
-  const leftOut = next.tools.find(({ group }: { group: string }) => group === 'Off');
+  const named = explained.tools.reduce((sum: number, group: { tools: string[] }) => sum + group.tools.length, 0);
+  assert.equal(explained.functionCount, named, 'with no API or unnamed group, every named tool once');
+  const leftOut = explained.tools.find(({ group }: { group: string }) => group === 'Off');
   assert.deepEqual(leftOut, {
     group: 'Off', connectionId: off.id, tools: [], tokens: 0,
     missing: [{ tool: 'off_read', why: 'not_chosen', detail: 'This connection is turned off for this Agent.' }],
   });
-
-  const old = structured(await frozen('explain_agent', { agentId: AGENT }));
-  assert.equal(old.functionCount, undefined);
-  assert.ok(old.tools.every((group: Record<string, unknown>) => !('toolsOnServer' in group)));
-  assert.equal(explainAgentOutputFrozen.safeParse(old).success, true, 'the frozen result fits the frozen schema');
-  assert.deepEqual(old.tools.find(({ group }: { group: string }) => group === 'Off'), leftOut, 'listed as missing on the frozen surface too');
-  assert.deepEqual(old.tools.find(({ group }: { group: string }) => group === 'Many').tools, [manyToolName(3), TOOL_80]);
-  assert.equal(nextOnlyNameIn(JSON.stringify(old), ['functionCount', 'toolsOnServer']), undefined, 'nor what next adds');
-});
-
-test('the frozen explain_agent output schema is the F0 fixture\'s, byte for byte', async () => {
-  const fixture = JSON.parse(await readFile(new URL('./fixtures/mcp-v5/directory-1.0.json', import.meta.url), 'utf8')) as SurfaceFixture;
-  const name = 'Codex, 2025-11-25';
-  const stored = resolvedForm(fixture.clients[name]!.surface, fixture.shared) as { tools: Array<{ name: string; outputSchema?: unknown }> };
-  const served = await captureSurface(SURFACE_CLIENTS[name]!, { surface: FROZEN_MCP_SURFACE });
-  const schemaOf = (tools: ReadonlyArray<unknown>) => (tools as Array<{ name: string; outputSchema?: unknown }>)
-    .find((tool) => tool.name === 'explain_agent')?.outputSchema;
-  assert.ok(schemaOf(stored.tools));
-  assert.equal(canonicalJson(schemaOf(served.tools as unknown[])), canonicalJson(schemaOf(stored.tools)));
 });

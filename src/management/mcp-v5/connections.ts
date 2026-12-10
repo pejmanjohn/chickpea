@@ -28,7 +28,6 @@ import { fail } from './conventions.ts';
 import { addManagedTools } from './managed-add-tools.ts';
 import { agentVersion, catalogConnection, connectionRows, forManagedAgent, isSetupStatus, requireAgent, type FiveZeroDeps } from './reads.ts';
 import type * as schemas from './schemas.ts';
-import type { McpSurface } from './surface.ts';
 import type { ManagementKeyPart } from '../agent-connections.ts';
 import type { ConnectionInspection } from '../../connections/inspect.ts';
 import { BASIC_PREFIX, copyHostPaths, hostPathsLegacyFields, keySendingOf } from '../../connections/key-sending.ts';
@@ -50,17 +49,14 @@ type ConnectionRow = ReturnType<typeof connectionRows>[number];
 
 /**
  * For the model: hand the link over. Only a link with a setupToken can be
- * followed. On next it says to send the link in a message first: a client
- * that shows tool results collapsed, or not at all, would otherwise wait on
- * a link the person never saw. A card host never reads this: the card holds
- * the link, and card-host.ts gives its model the card's words instead.
+ * followed. It says to send the link in a message first: a client that shows
+ * tool results collapsed, or not at all, would otherwise wait on a link the
+ * person never saw. A card host never reads this: the card holds the link,
+ * and card-host.ts gives its model the card's words instead.
  */
-function setupNextStep(setups: readonly Setup[], surface: McpSurface): string {
-  const one = setups.length === 1;
+function setupNextStep(setups: readonly Setup[]): string {
   return [
-    surface === 'next'
-      ? `Send the person ${one ? 'this link' : 'each link'} in a message now: a link only in this result never reaches them. They finish there.`
-      : one ? 'Give the person the link; they finish there.' : 'Give the person each link; they finish there.',
+    `Send the person ${setups.length === 1 ? 'this link' : 'each link'} in a message now: a link only in this result never reaches them. They finish there.`,
     'Never ask for the key or password itself.',
     ...(setups.some(({ setupToken }) => setupToken) ? ['get_setup_status with a setupToken says when it is done.'] : []),
   ].join(' ');
@@ -77,9 +73,8 @@ function needsSetup(
   agent: ChangeResult['agent'],
   setup: Setup,
   summary: string,
-  surface: McpSurface,
 ): ChangeResult {
-  return { status: 'needs_setup', summary, nextStep: setupNextStep([setup], surface), ...(agent ? { agent } : {}), setup };
+  return { status: 'needs_setup', summary, nextStep: setupNextStep([setup]), ...(agent ? { agent } : {}), setup };
 }
 
 /**
@@ -140,7 +135,7 @@ async function issueSetup(
 const MAX_CALL_LINKS = 8;
 
 /**
- * Next only: the setup link of one connect_service call, `callId` being the
+ * The setup link of one connect_service call, `callId` being the
  * call's operation ID. Its link is requested under a key the call derives, so
  * a retry of the call finds the link it made. That URL can't be shown again,
  * so while nobody has opened it, the retry cancels it and hands out a new
@@ -182,9 +177,8 @@ async function callSetup(
 export async function connectService(
   deps: FiveZeroDeps,
   input: In<typeof schemas.connectServiceInput>,
-  surface: McpSurface = 'next',
 ): Promise<ChangeResult> {
-  if (input.custom) return connectCustom(deps, input, input.custom, surface);
+  if (input.custom) return connectCustom(deps, input, input.custom);
   const context = await deps.context();
   const { snapshot, agent } = await readAgent(deps, context, input.agentId);
   const connector = resolveConnectorCatalogPreset(input.service!);
@@ -211,7 +205,7 @@ export async function connectService(
     alreadyConnected(agent, { connectionId: setup.reconnect.connectionId, name: setup.reconnect.label });
   }
   const { agent: summary } = await agentSummary(deps, context, agent.id);
-  return needsSetup(summary, linkFrom(setup, input.owner !== undefined), `Open the link to connect ${connector.name} to ${agent.name}.`, surface);
+  return needsSetup(summary, linkFrom(setup, input.owner !== undefined), `Open the link to connect ${connector.name} to ${agent.name}.`);
 }
 
 function alreadyConnected(agent: SnapshotAgent, connection: { connectionId: string; name: string }): never {
@@ -247,7 +241,7 @@ function sameName(left: string, right: string): boolean {
   return left.trim().toLowerCase() === right.trim().toLowerCase();
 }
 
-/** Next's keyFormat basic, as the header and prefix it stands for: HTTP Basic auth goes in Authorization after "Basic ". */
+/** keyFormat basic, as the header and prefix it stands for: HTTP Basic auth goes in Authorization after "Basic ". */
 function withKeyFormat<Fields extends { keyFormat?: 'basic' | 'server_url' | undefined; headerName?: string | undefined; headerValuePrefix?: string | undefined }>(
   fields: Fields,
 ): Omit<Fields, 'keyFormat'> {
@@ -258,7 +252,7 @@ function withKeyFormat<Fields extends { keyFormat?: 'basic' | 'server_url' | und
 type ApiEntry = SnapshotAgent['apiConnections'][number];
 type SignInFields = Pick<Custom, 'oauthGrant' | 'oauthIssuer' | 'oauthAuthorizationUrl' | 'oauthTokenUrl' | 'oauthAudience' | 'oauthResource'>;
 
-/** Next's oauthGrant, as the stored fields say it: the token goes in Authorization after "Bearer ". */
+/** oauthGrant, as the stored fields say it: the token goes in Authorization after "Bearer ". */
 function signInEntry(given: SignInFields, scope: string | null | undefined): Partial<ApiEntry> {
   return {
     headerName: 'Authorization',
@@ -348,7 +342,7 @@ function apiChanged(entry: ApiEntry, changes: CustomChanges): ApiEntry {
 }
 
 /**
- * Next's keyQueryParam on an update: the key goes in that query parameter,
+ * keyQueryParam on an update: the key goes in that query parameter,
  * which Authorization with no prefix stands for. A change to the key's header,
  * prefix or format, or for MCP its auth, takes a query key back to a header.
  */
@@ -365,7 +359,7 @@ function withKeyQueryParamChange<Entry extends { keyQueryParam?: string }>(
 }
 
 /**
- * Next's keyFormat server_url on an MCP update: the URL the person pastes
+ * keyFormat server_url on an MCP update: the URL the person pastes
  * holds the secret. A change to its key's header, prefix, auth or query
  * parameter takes it back to a key of its own.
  */
@@ -401,7 +395,7 @@ function refuseBearerInPlaceOfServerUrl(
 }
 
 /**
- * Next's keyParts on an update: the values go where the parts say, in place
+ * keyParts on an update: the values go where the parts say, in place
  * of a header key or a query key. A change to the key's header, prefix,
  * format or query parameter takes key parts back to one key.
  */
@@ -418,7 +412,7 @@ function withKeyPartsChange(
 }
 
 /**
- * Next's hostPaths on an update: each host with its own path prefixes, and
+ * hostPaths on an update: each host with its own path prefixes, and
  * the hosts and prefixes they stand for. hosts or pathPrefixes alone leave
  * hostPaths out of the write, so the stored connection's carry rule decides
  * (connections/key-sending.ts): a change sends the key to every host with
@@ -525,25 +519,23 @@ function mcpKeyHeader(custom: Custom): string | undefined {
  * in another header. Its connection stores no other prefix, so one is refused
  * rather than dropped.
  */
-function refuseMcpPrefix(custom: Custom, surface: McpSurface): void {
+function refuseMcpPrefix(custom: Custom): void {
   const prefix = custom.headerValuePrefix?.trim();
   if (custom.kind !== 'mcp' || !prefix) return;
   const auth = custom.auth ?? 'key';
   const sent = auth !== 'key' ? undefined : mcpKeyHeader(custom) ? '' : 'bearer';
   if (prefix.toLowerCase() === sent) return;
-  // Next sends any short prefix through mcpKeyHeader and mcpKeyPrefix; the frozen surface has neither.
-  const otherFields = surface === 'next' && auth === 'key';
-  fail('invalid_input', `${otherFields ? 'With headerName and headerValuePrefix, a' : 'A'} custom MCP connection sends its key as "Bearer <key>" in Authorization, or with no prefix in another header, so ${custom.name} cannot send "${prefix}" before it.`, {
-    nextStep: otherFields
+  // A key takes any short prefix through mcpKeyHeader and mcpKeyPrefix.
+  const key = auth === 'key';
+  fail('invalid_input', `${key ? 'With headerName and headerValuePrefix, a' : 'A'} custom MCP connection sends its key as "Bearer <key>" in Authorization, or with no prefix in another header, so ${custom.name} cannot send "${prefix}" before it.`, {
+    nextStep: key
       ? 'Send mcpKeyHeader and mcpKeyPrefix in place of headerName and headerValuePrefix: mcpKeyPrefix takes any short text before the key.'
-      : auth === 'key'
-        ? 'Leave out headerValuePrefix to connect it one of those ways, or tell the person Chickpea cannot send that prefix to a custom MCP server.'
-        : 'Leave out headerValuePrefix: this server takes no key.',
+      : 'Leave out headerValuePrefix: this server takes no key.',
   });
 }
 
 /**
- * How an MCP server's key is sent, from next's mcpKeyHeader and mcpKeyPrefix:
+ * How an MCP server's key is sent, from mcpKeyHeader and mcpKeyPrefix:
  * "Bearer " in Authorization is a bearer token; any other header or prefix
  * is that header with that prefix. A prefix left out is the header's usual
  * one, "Bearer " in Authorization and none elsewhere.
@@ -616,16 +608,14 @@ function connectionTarget(
 
 /**
  * Adds the connection to the Agent, then makes its setup link: the add is
- * stored under the call's key. On next, so is the link (callSetup); on the
- * frozen surface the link is new on every call.
+ * stored under the call's key, and so is the link (callSetup).
  */
 async function connectCustom(
   deps: FiveZeroDeps,
   input: In<typeof schemas.connectServiceInput>,
   custom: Custom,
-  surface: McpSurface,
 ): Promise<ChangeResult> {
-  refuseMcpPrefix(custom, surface);
+  refuseMcpPrefix(custom);
   refuseKeyPrefix(custom.name, custom.mcpKeyPrefix);
   if (custom.keyFormat === 'server_url') await refuseSecretInServerUrl(custom.name, custom.url!);
   const context = await deps.context();
@@ -637,7 +627,7 @@ async function connectCustom(
     operations: async () => {
       // Here, so a retry of a call that already added the server replays it unchecked. A server whose URL is its
       // secret answers only at that URL, so its address alone isn't checked.
-      if (surface === 'next' && custom.kind === 'mcp' && custom.keyFormat !== 'server_url') {
+      if (custom.kind === 'mcp' && custom.keyFormat !== 'server_url') {
         inspected = await refuseContradictedServer(deps, context, input, custom);
       }
       const { agent } = await readAgent(deps, context, input.agentId, input.version);
@@ -659,12 +649,12 @@ async function connectCustom(
   // A replay runs no operations; the connection it added is the one with this name.
   const isAdded = (row: ConnectionRow) => addedId ? row.connectionId === addedId : sameName(row.name, custom.name);
   const oauthApp = await saveOAuthApp(deps, context, input.agentId, custom, inspected, saved, isAdded);
-  const callId = surface === 'next' ? callOperationId(context, 'connect_service', input) : undefined;
-  return withSetup(deps, context, saved, input.agentId, isAdded, input.checkPath, surface, oauthApp, callId);
+  const callId = callOperationId(context, 'connect_service', input);
+  return withSetup(deps, context, saved, input.agentId, isAdded, input.checkPath, oauthApp, callId);
 }
 
 /**
- * Next only: a sign-in with an OAuth app the person registered with the
+ * A sign-in with an OAuth app the person registered with the
  * service. With oauthClientId, or for a server inspection found registers no
  * client itself, the connection records that it uses the person's app, so its
  * setup page opens at the app's fields and shows the authorization server
@@ -705,7 +695,7 @@ async function saveOAuthApp(
 }
 
 /**
- * Next only: checks the server before adding it, and refuses auth or a
+ * Checks the server before adding it, and refuses auth or a
  * transport it contradicts with the custom block that would work, instead of
  * a link that can't. Only a person who may edit the Agent gets the check, and
  * it takes one of the workspace's inspect_connection looks. A server
@@ -752,11 +742,10 @@ async function refuseContradictedServer(
 }
 
 /**
- * The change's result, or the setup link its connection now waits for. On
- * next, a connection whose typed key is saved but not working yet gets a link
- * too, for when the key itself is wrong; the frozen surface's update_connection
- * deletes that key on a header change, so there the link is the only fix.
- * With `callId`, the link is that call's (callSetup).
+ * The change's result, or the setup link its connection now waits for. A
+ * connection whose typed key is saved but not working yet gets a link too,
+ * for when the key itself is wrong. With `callId`, the link is that call's
+ * (callSetup).
  */
 async function withSetup(
   deps: FiveZeroDeps,
@@ -765,7 +754,6 @@ async function withSetup(
   agentId: string,
   isConnection: (row: ConnectionRow) => boolean,
   checkPath: string | undefined,
-  surface: McpSurface,
   oauthApp?: 'client_id' | 'needs_client_id',
   callId?: string,
 ): Promise<ChangeResult> {
@@ -782,12 +770,12 @@ async function withSetup(
   // A retry's link replaces the one this call made before: the person never sees two.
   const replaced = issued.cancelled ? ' This link replaces the one this call made before, which nobody opened and no longer works.' : '';
   const account = agent.connections?.find(({ id, providerId }) => id === row.connectionId || providerId === row.connectionId);
-  if (surface === 'next' && account?.savedKeyNotInUse) {
+  if (account?.savedKeyNotInUse) {
     return {
       ...saved,
       status: 'needs_setup',
       summary: `${saved.summary} Its saved key isn't in use yet; the link takes a different key if the key itself is wrong.${replaced}`,
-      nextStep: `If the key's header, prefix or check path may still be wrong, fix it with update_connection first: Chickpea checks the saved key again, so the person types nothing. ${setupNextStep([setup], surface)}`,
+      nextStep: `If the key's header, prefix or check path may still be wrong, fix it with update_connection first: Chickpea checks the saved key again, so the person types nothing. ${setupNextStep([setup])}`,
       setup,
     };
   }
@@ -801,7 +789,7 @@ async function withSetup(
       : mcp?.authMode === 'oauth' ? 'sign it in'
       : mcp?.keyFormat === 'server_url' ? 'paste the whole server URL the service gave the person'
         : api && keySendingOf(api).kind === 'basic' ? 'add its username and password or token' : 'add its key';
-  return { ...saved, status: 'needs_setup', summary: `${saved.summary} Open the link to ${finish}.${replaced}`, nextStep: setupNextStep([setup], surface), setup };
+  return { ...saved, status: 'needs_setup', summary: `${saved.summary} Open the link to ${finish}.${replaced}`, nextStep: setupNextStep([setup]), setup };
 }
 
 export async function inspectConnection(
@@ -825,7 +813,6 @@ function suggestedKeyFormat(inspection: ConnectionInspection): ConnectionInspect
 export async function reconnectService(
   deps: FiveZeroDeps,
   input: In<typeof schemas.reconnectServiceInput>,
-  surface: McpSurface = 'next',
 ): Promise<ChangeResult> {
   const context = await deps.context();
   const { snapshot, agent } = await readAgent(deps, context, input.agentId);
@@ -844,7 +831,6 @@ export async function reconnectService(
       ...(row.owner ? { owner: row.owner } : {}),
     },
     `Open the link to reconnect ${row.name}.`,
-    surface,
   );
   const lanePreset = laneEntry?.presetId ? resolveConnectorCatalogPreset(laneEntry.presetId) : undefined;
   // A catalog connection whose sign-in was left unfinished or needs attention gets the page connect_service gives.
@@ -875,7 +861,7 @@ export async function reconnectService(
     if (lane) return laneLink();
     cannotReconnect(deps, agent.id, row.name);
   }
-  return needsSetup(summary, linkFrom(setup), `Open the link to reconnect ${row.name}.`, surface);
+  return needsSetup(summary, linkFrom(setup), `Open the link to reconnect ${row.name}.`);
 }
 
 function teamConnectionRefused(what: string): never {
@@ -898,23 +884,22 @@ const MCP_CHANGES = { name: 'displayName', url: 'url', allowedTools: 'allowedToo
 const MCP_MARKS: readonly string[] = ['readTools', 'writeTools'] satisfies Array<keyof CustomChanges>;
 /** How an MCP connection reaches its server and sends its key, which mcpShapeChanged applies. */
 const MCP_SHAPE: readonly string[] = ['mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth', 'keyQueryParam', 'keyFormat'] satisfies Array<keyof CustomChanges>;
-/** Next's tool changes, which toolListing and the service's listing apply. */
+/** The tool changes, which toolListing and the service's listing apply. */
 const MCP_TOOLS: readonly string[] = ['addTools', 'refreshTools'] satisfies Array<keyof CustomChanges>;
 /** Changes to where an MCP server is or how it signs in; a listing uses the key or sign-in as it is, so it goes alone. */
 const MCP_DESTINATION: readonly string[] = ['url', 'oauthScope', 'mcpKeyHeader', 'mcpKeyPrefix', 'mcpTransport', 'mcpAuth', 'keyQueryParam', 'keyFormat'] satisfies Array<keyof CustomChanges>;
 
 /**
- * Next's addTools and refreshTools on a custom MCP server: the tools the
+ * addTools and refreshTools on a custom MCP server: the tools the
  * Agent may use after adding the named ones, and whether the service lists
  * the server first. It lists for refreshTools, and on a ready connection for
  * a chosen tool that is neither in its stored listing nor granted, so the
- * refusal names what the server lists now. The frozen surface never lists.
+ * refusal names what the server lists now.
  */
 function toolListing(
   entry: SnapshotAgent['mcpServers'][number],
   changes: CustomChanges,
   status: SnapshotAgent['connectionStatus'][number] | undefined,
-  surface: McpSurface,
 ): { allowedTools?: string[]; lists: boolean } {
   const { addTools, refreshTools, allowedTools } = changes;
   if (addTools && allowedTools) {
@@ -931,13 +916,13 @@ function toolListing(
   const chosen = addTools ? [...new Set([...entry.allowedTools, ...addTools])] : allowedTools;
   const discovered = status?.discoveredTools ?? [];
   const unknown = (chosen ?? []).filter((name) => !entry.allowedTools.includes(name) && !discovered.some((tool) => tool.name === name));
-  const lists = surface === 'next' && moved.length === 0 &&
+  const lists = moved.length === 0 &&
     (refreshTools === true || (unknown.length > 0 && status?.lifecycleStatus === 'ready'));
   return { ...(chosen ? { allowedTools: chosen } : {}), lists };
 }
 
 /**
- * The MCP connection with next's transport, auth, key header and prefix
+ * The MCP connection with its transport, auth, key header and prefix
  * changes. A key's header or prefix alone keeps it a key; mcpAuth sign_in or
  * none takes the key away, and the service then deletes a saved one.
  */
@@ -1059,7 +1044,7 @@ function catalogMarks(agent: SnapshotAgent, entry: SnapshotAgent['mcpServers'][n
 }
 
 /**
- * Next's addTools and refreshTools on a reviewed connector (Meta Ads,
+ * addTools and refreshTools on a reviewed connector (Meta Ads,
  * BugSnag, or a custom row at one's URL): one edit that leaves the
  * connection as it is and names the change for the service, which makes it
  * through the connector's review. The plugin adds Meta Ads read tools only;
@@ -1070,11 +1055,10 @@ function reviewedToolsChange(
   agent: SnapshotAgent,
   entry: SnapshotAgent['mcpServers'][number],
   input: In<typeof schemas.updateConnectionInput>,
-  surface: McpSurface,
 ): ManagementOperation[] {
   const { addTools, refreshTools } = input.changes;
   const others = Object.keys(input.changes).filter((field) => !MCP_TOOLS.includes(field));
-  if (surface !== 'next' || others.length > 0 || input.checkPath !== undefined) {
+  if (others.length > 0 || input.checkPath !== undefined) {
     fail('invalid_input', `Chickpea's review chooses ${possessive(entry.displayName)} tools, so update_connection changes only them, with addTools or refreshTools alone.`, {
       nextStep: `Leave out ${[...others, ...input.checkPath === undefined ? [] : ['checkPath']].join(' and ') || 'the other changes'}.`,
     });
@@ -1104,16 +1088,13 @@ function reviewedToolsChange(
  * Changes a custom connection's settings, or a catalog MCP service's marks.
  * A change to where the key goes (hosts, paths, or an MCP server's URL or
  * sign-in) makes the service delete the saved key, so the result carries a
- * link to enter it again. On next, a change to how it is sent (header,
- * prefix, methods) keeps the key and checks it again, and checkPath alone
- * checks a saved key at that read endpoint; a key that works is in use at
- * once. The frozen surface's description says a header, prefix or method
- * change deletes the key too, so there it does.
+ * link to enter it again. A change to how it is sent (header, prefix,
+ * methods) keeps the key and checks it again, and checkPath alone checks a
+ * saved key at that read endpoint; a key that works is in use at once.
  */
 export async function updateConnection(
   deps: FiveZeroDeps,
   input: In<typeof schemas.updateConnectionInput>,
-  surface: McpSurface = 'next',
 ): Promise<ChangeResult> {
   const context = await deps.context();
   // addTools on an API or MCP connection is applied below; on any other, it adds a managed service's catalog reads.
@@ -1134,7 +1115,7 @@ export async function updateConnection(
         return [{ itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision, patch }];
       }
       if (mcp && isMcpToolReviewRequired(mcp) && MCP_TOOLS.some((field) => input.changes[field as keyof CustomChanges] !== undefined)) {
-        return reviewedToolsChange(deps, agent, mcp, input, surface);
+        return reviewedToolsChange(deps, agent, mcp, input);
       }
       if (mcp?.presetId) {
         const origin = adminOrigin(deps.baseUrl);
@@ -1144,7 +1125,7 @@ export async function updateConnection(
         });
       }
       // A catalog API's settings are Chickpea's, but a check path alone only checks its saved key.
-      if (surface === 'next' && api?.presetId && input.checkPath && Object.keys(input.changes).length === 0) {
+      if (api?.presetId && input.checkPath && Object.keys(input.changes).length === 0) {
         return [{
           itemId: 'update_connection', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision,
           patch: { apiConnections: agent.apiConnections }, savedKeyCheckPath: { connectionId: api.id, path: input.checkPath },
@@ -1160,9 +1141,7 @@ export async function updateConnection(
           nextStep: 'Leave out oauthScope, or send mcpAuth sign_in with it to have it sign in instead.',
         });
       }
-      const fence = surface === 'next'
-        ? (api && input.checkPath ? { savedKeyCheckPath: { connectionId: api.id, path: input.checkPath } } : {})
-        : { credentialFence: 'policy' as const };
+      const fence = api && input.checkPath ? { savedKeyCheckPath: { connectionId: api.id, path: input.checkPath } } : {};
       if (mcp) refuseKeyPrefix(mcp.displayName, input.changes.mcpKeyPrefix);
       if (api && input.changes.keyFormat === 'server_url') {
         fail('invalid_input', `${api.displayName} is an API connection, and keyFormat server_url is for an MCP server whose URL holds its secret.`);
@@ -1174,7 +1153,7 @@ export async function updateConnection(
         await refuseSecretInServerUrl(mcp.displayName, input.changes.url ?? mcp.url);
       }
       const status = mcp && agent.connectionStatus.find(({ kind, id }) => kind === 'mcp' && id === mcp.id);
-      const tools = mcp && toolListing(mcp, input.changes, status, surface);
+      const tools = mcp && toolListing(mcp, input.changes, status);
       const patch = api
         ? {
             apiConnections: agent.apiConnections.map((entry) => entry === api
@@ -1211,7 +1190,7 @@ export async function updateConnection(
     ? { ...changed, summary: 'Listed the server\'s tools again.' } : changed;
   // A catalog service's sign-in is reconnect_service's, never a custom key link.
   return withSetup(deps, context, result, input.agentId,
-    ({ connectionId, kind }) => connectionId === input.connectionId && kind !== 'service', input.checkPath, surface);
+    ({ connectionId, kind }) => connectionId === input.connectionId && kind !== 'service', input.checkPath);
 }
 
 export async function removeConnection(
@@ -1270,7 +1249,6 @@ function repositoryGrants(deps: FiveZeroDeps, agent: SnapshotAgent, asked: Reado
 export async function setAgentRepositories(
   deps: FiveZeroDeps,
   input: In<typeof schemas.setAgentRepositoriesInput>,
-  surface: McpSurface = 'next',
 ): Promise<z.infer<typeof schemas.setAgentRepositoriesOutput>> {
   const context = await deps.context();
   const saved = await applyChange(deps, context, {
@@ -1302,7 +1280,7 @@ export async function setAgentRepositories(
     ...result,
     status: 'needs_setup',
     summary: `${result.summary} ${waiting.length === 1 ? 'It needs' : `${waiting.length} need`} GitHub access before the Agent can use ${waiting.length === 1 ? 'it' : 'them'}.`,
-    nextStep: setupNextStep(links, surface),
+    nextStep: setupNextStep(links),
     setup: first!,
     ...(rest.length ? { moreSetups: rest } : {}),
   };

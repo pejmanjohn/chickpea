@@ -30,7 +30,6 @@ import { ConnectionAccountService } from '../src/connections/store.ts';
 import { connectionSetupBinding, type AgentConnectionEntry } from '../src/management/agent-connections.ts';
 import { ConnectionDestinationChangedError, saveKeyWhereChecked } from '../src/management/checked-key-write.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
-import { FROZEN_MCP_SURFACE, nextOnlyNameIn, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import { checkedKeyShapes, checkSavedKey } from '../src/management/saved-key-check.ts';
 import { createManagementSetupRoutes } from '../src/management/setup-routes.ts';
 import { withConnectionNetwork, type StubbedRequest } from './helpers/connection-network.ts';
@@ -153,32 +152,29 @@ async function harness(t: TestContext, suffix: string, discoverMcp?: (input: Mcp
     principal, agentId: AGENT, workspaceId, ownerKind: 'team', providerId, label: providerId, policy,
     ...(credential ? { credential } : { pendingSetup: true }), allowedCapabilities: [],
   })).account;
-  const as = (surface: McpSurface): Call => {
-    const mcpPrincipal: McpAuthenticatedPrincipal = {
-      betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner',
-      userId: f.owner.user.id,
-      membershipId: f.owner.membership.id,
-      organizationId: f.owner.membership.organizationId,
-      role: 'owner',
-      clientId: `client_${suffix}`,
-    };
-    const handler = createMcpHandler(
-      () => createWorkspaceManagementMcpServer({ principal: mcpPrincipal, service: f.service, baseUrl: 'https://chickpea.example.test', surface }),
-      { legacy: 'stateless' },
-    );
-    return async (name, args = {}) => {
-      const response = await handler.fetch(new Request('http://localhost/mcp', {
-        method: 'POST',
-        headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-      }));
-      const body = await response.text();
-      const json = body.trimStart().startsWith('{') ? body : body.split('\n').find((line) => line.startsWith('data: '))!.slice('data: '.length);
-      return (JSON.parse(json) as { result: ToolResult }).result;
-    };
+  const mcpPrincipal: McpAuthenticatedPrincipal = {
+    betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner',
+    userId: f.owner.user.id,
+    membershipId: f.owner.membership.id,
+    organizationId: f.owner.membership.organizationId,
+    role: 'owner',
+    clientId: `client_${suffix}`,
   };
-  const call = as('next');
-  const version = async (surface: Call = call) => structured(await surface('get_agent', { agentId: AGENT })).version as string;
+  const handler = createMcpHandler(
+    () => createWorkspaceManagementMcpServer({ principal: mcpPrincipal, service: f.service, baseUrl: 'https://chickpea.example.test' }),
+    { legacy: 'stateless' },
+  );
+  const call: Call = async (name, args = {}) => {
+    const response = await handler.fetch(new Request('http://localhost/mcp', {
+      method: 'POST',
+      headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    }));
+    const body = await response.text();
+    const json = body.trimStart().startsWith('{') ? body : body.split('\n').find((line) => line.startsWith('data: '))!.slice('data: '.length);
+    return (JSON.parse(json) as { result: ToolResult }).result;
+  };
+  const version = async () => structured(await call('get_agent', { agentId: AGENT })).version as string;
   const account = async (id: string) => (await f.config.listConnectionAccounts(workspaceId)).find((each) => each.id === id)!;
   const savedKey = async (id: string) => f.settings.getSetting(connectionAccountSecretSettingKey((await account(id)).secretRefId));
   const inUse = async (id: string) => projectEffectiveConnectionAccounts(
@@ -210,7 +206,7 @@ async function harness(t: TestContext, suffix: string, discoverMcp?: (input: Mcp
       body: new URLSearchParams({ [field]: credential }).toString(),
     });
   };
-  return { f, call, as, version, connect, account, savedKey, inUse, openSetup, workspaceId, principal };
+  return { f, call, version, connect, account, savedKey, inUse, openSetup, workspaceId, principal };
 }
 
 function authPrincipal(f: Awaited<ReturnType<typeof createManagementAdapterFixture>>): AuthPrincipal {
@@ -368,11 +364,6 @@ test('checkPath alone checks a saved key there, and a key that works is in use a
   const accountId = (await h.f.config.listConnectionAccounts(h.workspaceId)).find(({ label }) => label === 'Reports API')!.id;
   const connectionId = (structured(await h.call('get_agent', { agentId: AGENT })).connections as Array<{ connectionId: string }>)[0]!.connectionId;
 
-  const frozenRefusal = await h.as(FROZEN_MCP_SURFACE)('update_connection', {
-    agentId: AGENT, connectionId, version: await h.version(), changes: {}, checkPath: '/v1/reports', idempotencyKey: 'frozen',
-  });
-  assert.equal(frozenRefusal.isError, true, 'the frozen surface still needs a change');
-
   const checked = await withConnectionNetwork(reportsApi(), async () => structured(await h.call('update_connection', {
     agentId: AGENT, connectionId, version: await h.version(), changes: {}, checkPath: '/v1/reports', idempotencyKey: 'path',
   })));
@@ -382,27 +373,10 @@ test('checkPath alone checks a saved key there, and a key that works is in use a
   assert.deepEqual(ready.policy.kind === 'api' ? ready.policy.checkRequest : undefined, { method: 'GET', path: '/v1/reports' });
 });
 
-test('on the frozen surface a header change still deletes the saved key, as its update_connection says', async (t) => {
-  const h = await harness(t, 'frozen');
-  const frozen = h.as(FROZEN_MCP_SURFACE);
-  const working = await h.connect('ledger', { ...apiPolicy(), checkRequest: { method: 'GET', path: '/v1/reports' } }, KEY);
-  const changed = await withConnectionNetwork(reportsApi(), async (requests) => {
-    const result = structured(await frozen('update_connection', {
-      agentId: AGENT, connectionId: 'ledger', version: await h.version(frozen), changes: { headerName: 'X-Api-Key' }, idempotencyKey: 'frozen-header',
-    }));
-    assert.deepEqual(requests, [], 'nothing is checked: the key is gone');
-    return result;
-  });
-  assert.equal(changed.status, 'needs_setup');
-  assert.equal(await h.savedKey(working.id), undefined);
-  assert.equal((await h.account(working.id)).lifecycle, 'pending');
-});
-
 // Defect caught: a tool choice refused for naming a tool the connection already grants, after its server stopped
-// listing it, so ChatGPT's frozen update_connection could no longer add one tool beside the grant.
-test('on the frozen surface a tool choice keeps a granted tool the server no longer lists, asking the server nothing', async (t) => {
-  const h = await harness(t, 'frozen-grant');
-  const frozen = h.as(FROZEN_MCP_SURFACE);
+// listing it, so update_connection could no longer add one tool beside the grant.
+test('a tool choice keeps a granted tool the server no longer lists, asking the server nothing', async (t) => {
+  const h = await harness(t, 'kept-grant');
   const pending = await h.connect('drift', {
     kind: 'mcp', url: 'https://mcp.drift.example/mcp', transport: 'streamable-http', authMode: 'none', headerNames: [],
     discoveredTools: [{ name: 'drift_alpha' }, { name: 'drift_delta' }], allowedTools: ['drift_alpha', 'drift_beta'],
@@ -414,8 +388,8 @@ test('on the frozen surface a tool choice keeps a granted tool the server no lon
   const choose = (allowedTools: string[], idempotencyKey: string) => withConnectionNetwork(() => {
     throw new Error('no request is made');
   }, async (requests) => {
-    const result = await frozen('update_connection', {
-      agentId: AGENT, connectionId: 'drift', version: await h.version(frozen), changes: { allowedTools }, idempotencyKey,
+    const result = await h.call('update_connection', {
+      agentId: AGENT, connectionId: 'drift', version: await h.version(), changes: { allowedTools }, idempotencyKey,
     });
     assert.deepEqual(requests, [], 'the server is not asked');
     return result;
@@ -425,11 +399,6 @@ test('on the frozen surface a tool choice keeps a granted tool the server no lon
   assert.equal(kept.status, 'done', JSON.stringify(kept));
   const account = await h.account(pending.id);
   assert.deepEqual(account.policy.kind === 'mcp' && account.policy.allowedTools, ['drift_alpha', 'drift_beta', 'drift_delta']);
-
-  const refused = await choose(['drift_alpha', 'drift_gamma'], 'unknown');
-  assert.equal(refused.isError, true);
-  assert.match(JSON.stringify(refused.structuredContent), /drift does not offer drift_gamma\. Its tools are: drift_alpha, drift_delta\./,
-    'a tool neither listed nor granted is still refused, naming what the server lists');
 });
 
 // Defect caught (U7b-1 review B1): a choice on a turned-off connection, or beside a new key header, skipped the
@@ -444,21 +413,19 @@ test('a tool choice on a listed connection is checked whether or not it is ready
     ...pending, lifecycle: 'needs_attention',
     policy: { ...pending.policy, toolsListed: { at: 1_800_000_000_000, total: 2 } } as ConnectionAccountMcpPolicy,
   }, pending.revision);
-  const update = async (call: Call, changes: Record<string, unknown>, idempotencyKey: string) => withConnectionNetwork(() => {
+  const update = async (changes: Record<string, unknown>, idempotencyKey: string) => withConnectionNetwork(() => {
     throw new Error('no request is made');
   }, async (requests) => {
-    const result = await call('update_connection', {
-      agentId: AGENT, connectionId: 'drift', version: await h.version(call), changes, idempotencyKey,
+    const result = await h.call('update_connection', {
+      agentId: AGENT, connectionId: 'drift', version: await h.version(), changes, idempotencyKey,
     });
     assert.deepEqual(requests, [], 'the server is not asked');
     return result;
   });
 
-  for (const [surface, call] of [['frozen', h.as(FROZEN_MCP_SURFACE)], ['next', h.call]] as const) {
-    const refused = await update(call, { allowedTools: ['drift_alpha', 'admin_wipe'] }, `${surface}-unlisted`);
-    assert.equal(refused.isError, true, surface);
-    assert.match(JSON.stringify(refused.structuredContent), /drift does not offer admin_wipe\./, surface);
-  }
+  const refused = await update({ allowedTools: ['drift_alpha', 'admin_wipe'] }, 'unlisted');
+  assert.equal(refused.isError, true);
+  assert.match(JSON.stringify(refused.structuredContent), /drift does not offer admin_wipe\./);
   // How the key is sent changes with the choice, on the same server: an Agent edit, as Admin and Slack make one.
   const context = {
     userId: h.f.owner.user.id, membershipId: h.f.owner.membership.id, organizationId: h.f.owner.membership.organizationId,
@@ -474,7 +441,7 @@ test('a tool choice on a listed connection is checked whether or not it is ready
   assert.ok('outcomes' in header, JSON.stringify(header));
   assert.equal(header.outcomes[0]?.disposition, 'failed', JSON.stringify(header.outcomes));
   assert.match(header.outcomes[0]?.warning ?? '', /drift does not offer admin_wipe\./);
-  const kept = await update(h.call, { allowedTools: ['drift_alpha', 'drift_beta', 'drift_delta'] }, 'kept');
+  const kept = await update({ allowedTools: ['drift_alpha', 'drift_beta', 'drift_delta'] }, 'kept');
   assert.notEqual(kept.isError, true, JSON.stringify(kept));
   const account = await h.account(pending.id);
   assert.deepEqual(account.policy.kind === 'mcp' && account.policy.allowedTools, ['drift_alpha', 'drift_beta', 'drift_delta'],
@@ -643,7 +610,7 @@ async function mcpConnected(h: Awaited<ReturnType<typeof harness>>, custom: Reco
   return { page, accountId };
 }
 
-test('next\'s mcpKeyHeader and mcpKeyPrefix send an MCP key the way the server wants it', async (t) => {
+test('mcpKeyHeader and mcpKeyPrefix send an MCP key the way the server wants it', async (t) => {
   const h = await harness(t, 'mcp-key-fields', trackerServer('Authorization', `Token ${KEY}`));
   const { page, accountId } = await mcpConnected(h, { mcpKeyHeader: 'Authorization', mcpKeyPrefix: 'Token ' });
   assert.equal(page.status, 303, await page.clone().text());
@@ -655,11 +622,6 @@ test('next\'s mcpKeyHeader and mcpKeyPrefix send an MCP key the way the server w
   const row = (structured(await h.call('get_agent', { agentId: AGENT })).connections as Array<Record<string, any>>)[0]!;
   assert.deepEqual([row.custom.headerName, row.custom.headerValuePrefix], ['Authorization', 'Token ']);
 
-  const frozen = await h.as(FROZEN_MCP_SURFACE)('connect_service', {
-    agentId: AGENT, custom: { kind: 'mcp', name: 'Other', url: 'https://mcp.other.example/mcp', mcpKeyHeader: 'X-Api-Key' },
-    version: await h.version(), idempotencyKey: 'frozen',
-  });
-  assert.equal(frozen.isError, true, 'the frozen surface takes no mcpKeyHeader');
   const keyLike = await h.call('connect_service', {
     agentId: AGENT, custom: { kind: 'mcp', name: 'Third', url: 'https://mcp.third.example/mcp', mcpKeyPrefix: ['sk', 'abcdefghij', 'klmnop'].join('_') },
     version: await h.version(), idempotencyKey: 'key-like',
@@ -674,15 +636,10 @@ test('next\'s mcpKeyHeader and mcpKeyPrefix send an MCP key the way the server w
     assert.match(errorOf(broken).message, /mcpKeyPrefix must be the short text before the key/, id);
   }
 
-  // The 1.0.0 fields still refuse the prefix; only next can point at the fields that send it.
+  // The 1.0.0 fields still refuse the prefix, and point at the fields that send it.
   const old = { kind: 'mcp', name: 'Fourth', url: 'https://mcp.fourth.example/mcp', headerValuePrefix: 'Token ' };
-  const onNext = errorOf(await h.call('connect_service', { agentId: AGENT, custom: old, version: await h.version(), idempotencyKey: 'old-next' }));
-  assert.match(onNext.nextStep, /^Send mcpKeyHeader and mcpKeyPrefix in place of headerName and headerValuePrefix/);
-  const onFrozen = errorOf(await h.as(FROZEN_MCP_SURFACE)('connect_service', {
-    agentId: AGENT, custom: old, version: await h.version(), idempotencyKey: 'old-frozen',
-  }));
-  assert.equal(nextOnlyNameIn(JSON.stringify(onFrozen)), undefined, 'the frozen surface names no field it lacks');
-  assert.match(onFrozen.nextStep, /tell the person Chickpea cannot send that prefix/);
+  const refused = errorOf(await h.call('connect_service', { agentId: AGENT, custom: old, version: await h.version(), idempotencyKey: 'old-fields' }));
+  assert.match(refused.nextStep, /^Send mcpKeyHeader and mcpKeyPrefix in place of headerName and headerValuePrefix/);
 });
 
 test('update_connection fixes a wrong MCP header guess with the key typed once, and a transport change keeps it', async (t) => {
@@ -1055,17 +1012,15 @@ test('a key that lands as its connection moves is removed, by the edit and by it
 });
 
 // Defect caught: an API key sent in Host, which the Node lane sends as given, so the key reaches whichever site that name serves.
-test('update_connection refuses Host as an API key header on both surfaces, and nothing changes', async (t) => {
+test('update_connection refuses Host as an API key header, and nothing changes', async (t) => {
   const h = await harness(t, 'host-header');
   const working = await h.connect('ledger', apiPolicy(), KEY);
   const before = await h.account(working.id);
-  for (const surface of [h.call, h.as(FROZEN_MCP_SURFACE)]) {
-    const refused = errorOf(await surface('update_connection', {
-      agentId: AGENT, connectionId: 'ledger', version: await h.version(surface),
-      changes: { headerName: 'Host', headerValuePrefix: 'evil.example' }, idempotencyKey: `host-${surface === h.call ? 'next' : 'frozen'}`,
-    }));
-    assert.match(refused.message, /ledger can't send its key in Host: HTTP sets that header itself\./);
-  }
+  const refused = errorOf(await h.call('update_connection', {
+    agentId: AGENT, connectionId: 'ledger', version: await h.version(),
+    changes: { headerName: 'Host', headerValuePrefix: 'evil.example' }, idempotencyKey: 'host',
+  }));
+  assert.match(refused.message, /ledger can't send its key in Host: HTTP sets that header itself\./);
   assert.deepEqual(await h.account(working.id), before);
   assert.equal(await h.savedKey(working.id), KEY);
 });

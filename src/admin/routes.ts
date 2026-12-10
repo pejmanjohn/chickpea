@@ -11960,7 +11960,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       const waiting = teammate?.facts.connections.find((connection) => connection.connectionId === ref);
       if (!teammate || (waiting?.status !== 'waiting_for_setup' && waiting?.status !== 'needs_attention')) return back();
       const { reconnectService } = await import('../management/mcp-v5/connections.ts');
-      const result = await reconnectService(deps, { agentId: teammate.agentId, connectionId: ref }, 'next');
+      const result = await reconnectService(deps, { agentId: teammate.agentId, connectionId: ref });
       const url = result.setup?.url;
       if (!url || !sameOrigin(url, requestOrigin(c))) return back();
       c.header('Cache-Control', 'no-store');

@@ -2,7 +2,7 @@
  * U6b-6: one key for two hosts, each with its own path prefixes
  * (`hostPaths`). Each host gets only its own prefixes, never the hosts ×
  * prefixes product, in the turn's egress, in every check, on the setup page
- * and through the management door (next only). These drive Core's own doors
+ * and through the management door. These drive Core's own doors
  * and runtime against the gauntlet target in process, on two hostnames.
  */
 import assert from 'node:assert/strict';
@@ -21,7 +21,6 @@ import { checkConnection, connectionCheckUrl, pathInsideConnection } from '../sr
 import { createConnectionRequestTool } from '../src/connections/request-tool.ts';
 import { projectEffectiveApiConnections, resolveEffectiveConnectionAccounts } from '../src/connections/runtime.ts';
 import { apiConnectionsAfterWrite } from '../src/management/agent-connections.ts';
-import { FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
 import { CONFIRMATION_LIFETIME_MS } from '../src/management/mcp-v5/changes.ts';
 import type { WorkspaceRecipe, WorkspaceRecipePreview } from '../src/management/recipes.ts';
 import { invokeWorkspaceManagementTool, type WorkspaceManagementToolName } from '../src/management/tool-adapter.ts';
@@ -79,9 +78,8 @@ async function run(body: (f: DoorFixture, sent: string[]) => Promise<void>): Pro
   }
 }
 
-async function getAgent(f: DoorFixture, surface?: 'directory-1.0'): Promise<Record<string, unknown>> {
-  const call = () => f.mcpTool('get_agent', { agentId: AGENT_ID });
-  return (surface ? await withEnv({ CHICKPEA_MCP_SURFACE: surface }, call) : await call()).structuredContent!;
+async function getAgent(f: DoorFixture): Promise<Record<string, unknown>> {
+  return (await f.mcpTool('get_agent', { agentId: AGENT_ID })).structuredContent!;
 }
 
 async function account(f: DoorFixture, label = NAME): Promise<ConnectionAccount & { policy: ConnectionAccountApiPolicy }> {
@@ -239,7 +237,7 @@ test('a check reads the first host, and a path under the second host\'s prefix i
 });
 
 // Defect caught: the page listing every host with every prefix, or the door widening hostPaths to the product.
-test('MCP door: connect_service takes hostPaths next-only, the page names each host with its own path, and get_agent shows them', async () => {
+test('MCP door: connect_service takes hostPaths, the page names each host with its own path, and get_agent shows them', async () => {
   await run(async (f, sent) => {
     const link = await connectScoped(f);
     const setupId = decodeURIComponent(new URL(link).pathname.split('/')[2]!);
@@ -268,13 +266,9 @@ test('MCP door: connect_service takes hostPaths next-only, the page names each h
 
     const row = (agent: Record<string, unknown>) =>
       (agent.connections as Array<{ name: string; custom?: Record<string, unknown> }>).find(({ name }) => name === NAME)?.custom;
-    const next = row(await getAgent(f));
-    assert.deepEqual(next?.hostPaths, HOST_PATHS);
-    assert.deepEqual([next?.hosts, next?.pathPrefixes], [undefined, undefined], 'next shows each host with its own paths only');
-    // The frozen get_agent omits rather than misstates: no hostPaths, and no hosts × prefixes either.
-    const frozen = row(await getAgent(f, 'directory-1.0'));
-    assert.deepEqual([frozen?.hostPaths, frozen?.hosts, frozen?.pathPrefixes], [undefined, undefined, undefined]);
-    assert.deepEqual(frozen?.methods, ['GET', 'HEAD']);
+    const listed = row(await getAgent(f));
+    assert.deepEqual(listed?.hostPaths, HOST_PATHS);
+    assert.deepEqual([listed?.hosts, listed?.pathPrefixes], [undefined, undefined], 'get_agent shows each host with its own paths only');
 
     const version = (await getAgent(f)).version;
     for (const custom of [
@@ -288,15 +282,6 @@ test('MCP door: connect_service takes hostPaths next-only, the page names each h
       assert.equal(refused.isError, true, JSON.stringify(custom));
     }
   });
-  for (const [tool, args] of [
-    ['connect_service', { agentId: AGENT_ID, version: 'v', idempotencyKey: 'x', custom: { kind: 'api', name: NAME, hostPaths: HOST_PATHS } }],
-    ['update_connection', { agentId: AGENT_ID, connectionId: 'c', version: 'v', changes: { hostPaths: HOST_PATHS }, idempotencyKey: 'x' }],
-  ] as const) {
-    const frozen = FIVE_ZERO_TOOLS[tool].frozen;
-    assert.ok(typeof frozen === 'object' && frozen.input, `${tool} has a frozen input`);
-    assert.equal((frozen.input as { safeParse(value: unknown): { success: boolean } }).safeParse(args).success, false,
-      `the frozen ${tool} refuses hostPaths`);
-  }
 });
 
 // Defect caught: the overlap rule run on the hosts × prefixes product, refusing a connection that shares only a host
@@ -319,20 +304,19 @@ test('MCP door: another connection on the first host under the second host\'s pa
   });
 });
 
-// Defect caught: an update that keeps the saved key after a host's paths change, a frozen hosts change that keeps
-// hostPaths beside hosts they no longer stand for, or a rename that drops them.
-test('MCP door: a hostPaths change, or a frozen hosts change, drops the key; a rename keeps both', async () => {
+// Defect caught: an update that keeps the saved key after a host's paths change, a hosts change from a 1.0.0 client
+// that keeps hostPaths beside hosts they no longer stand for, or a rename that drops them.
+test('MCP door: a hostPaths change, or a hosts change, drops the key; a rename keeps both', async () => {
   await run(async (f) => {
     const { connectionId } = await readyScoped(f);
-    const update = async (changes: Record<string, unknown>, surface?: 'directory-1.0') => {
+    const update = async (changes: Record<string, unknown>) => {
       const version = (await getAgent(f)).version;
-      const call = () => f.mcpTool('update_connection', { agentId: AGENT_ID, connectionId, version, changes, idempotencyKey: `update-${JSON.stringify(changes)}` });
-      const result = surface ? await withEnv({ CHICKPEA_MCP_SURFACE: surface }, call) : await call();
+      const result = await f.mcpTool('update_connection', { agentId: AGENT_ID, connectionId, version, changes, idempotencyKey: `update-${JSON.stringify(changes)}` });
       assert.notEqual(result.isError, true, JSON.stringify(result.structuredContent));
     };
-    await update({ name: `${NAME} renamed` }, 'directory-1.0');
+    await update({ name: `${NAME} renamed` });
     const renamed = await account(f, `${NAME} renamed`);
-    assert.deepEqual([renamed.lifecycle, renamed.policy.hostPaths], ['ready', HOST_PATHS], 'a frozen rename keeps the paths and the key');
+    assert.deepEqual([renamed.lifecycle, renamed.policy.hostPaths], ['ready', HOST_PATHS], 'a rename keeps the paths and the key');
 
     const narrowed = [HOST_PATHS[0]!, { host: SECOND_TARGET_HOST, pathPrefixes: [`${FILES_PREFIX}/uploads`] }];
     await update({ hostPaths: narrowed });
@@ -340,9 +324,9 @@ test('MCP door: a hostPaths change, or a frozen hosts change, drops the key; a r
     assert.deepEqual([moved.lifecycle, moved.policy.hostPaths, moved.policy.pathPrefixes], ['pending', narrowed, [API_PREFIX, `${FILES_PREFIX}/uploads`]]);
     assert.deepEqual(await slots(f, moved.secretRefId), [undefined, undefined, undefined, undefined, undefined], 'a destination change drops the key');
 
-    await update({ hosts: [TARGET_HOST] }, 'directory-1.0');
+    await update({ hosts: [TARGET_HOST] });
     const legacy = await account(f, `${NAME} renamed`);
-    assert.equal(legacy.policy.hostPaths, undefined, 'a frozen hosts change takes every host back to every prefix');
+    assert.equal(legacy.policy.hostPaths, undefined, 'a hosts change takes every host back to every prefix');
     assert.deepEqual([legacy.policy.allowedHosts, legacy.policy.pathPrefixes], [[TARGET_HOST], [API_PREFIX, `${FILES_PREFIX}/uploads`]]);
   });
 });

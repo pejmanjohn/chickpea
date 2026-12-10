@@ -16,7 +16,6 @@ import {
 } from '../src/connections/key-sending.ts';
 import { redactConnectionText } from '../src/connections/response.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
-import { FROZEN_MCP_SURFACE, NEXT_ONLY_NAMES, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import { createManagementSetupRoutes } from '../src/management/setup-routes.ts';
 import { withConnectionNetwork, type StubbedRequest } from './helpers/connection-network.ts';
 import { createFixtureAgent, createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
@@ -68,31 +67,28 @@ async function harness(t: TestContext, suffix: string) {
     correlationId: 'basic-auth',
     machine: false,
   };
-  const as = (surface: McpSurface): Call => {
-    const mcpPrincipal: McpAuthenticatedPrincipal = {
-      betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner',
-      userId: f.owner.user.id,
-      membershipId: f.owner.membership.id,
-      organizationId: f.owner.membership.organizationId,
-      role: 'owner',
-      clientId: `client_${suffix}`,
-    };
-    const handler = createMcpHandler(
-      () => createWorkspaceManagementMcpServer({ principal: mcpPrincipal, service: f.service, baseUrl: 'https://chickpea.example.test', surface }),
-      { legacy: 'stateless' },
-    );
-    return async (name, args = {}) => {
-      const response = await handler.fetch(new Request('http://localhost/mcp', {
-        method: 'POST',
-        headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-      }));
-      const body = await response.text();
-      const json = body.trimStart().startsWith('{') ? body : body.split('\n').find((line) => line.startsWith('data: '))!.slice('data: '.length);
-      return (JSON.parse(json) as { result: ToolResult }).result;
-    };
+  const mcpPrincipal: McpAuthenticatedPrincipal = {
+    betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner',
+    userId: f.owner.user.id,
+    membershipId: f.owner.membership.id,
+    organizationId: f.owner.membership.organizationId,
+    role: 'owner',
+    clientId: `client_${suffix}`,
   };
-  const call = as('next');
+  const handler = createMcpHandler(
+    () => createWorkspaceManagementMcpServer({ principal: mcpPrincipal, service: f.service, baseUrl: 'https://chickpea.example.test' }),
+    { legacy: 'stateless' },
+  );
+  const call: Call = async (name, args = {}) => {
+    const response = await handler.fetch(new Request('http://localhost/mcp', {
+      method: 'POST',
+      headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    }));
+    const body = await response.text();
+    const json = body.trimStart().startsWith('{') ? body : body.split('\n').find((line) => line.startsWith('data: '))!.slice('data: '.length);
+    return (JSON.parse(json) as { result: ToolResult }).result;
+  };
   const version = async () => structured(await call('get_agent', { agentId: AGENT })).version as string;
   const account = async () => (await f.config.listConnectionAccounts(workspaceId)).find(({ label }) => label === 'Tickets')!;
   const connectionId = async () => structured(await call('get_agent', { agentId: AGENT })).connections[0].connectionId as string;
@@ -142,7 +138,7 @@ async function harness(t: TestContext, suffix: string) {
     assert.equal(reconnect.status, 'needs_setup', JSON.stringify(reconnect));
     return openSetup(reconnect.setup);
   };
-  return { f, call, as, version, account, connectionId, storedKey, connectTickets, replaceTickets };
+  return { f, call, version, account, connectionId, storedKey, connectTickets, replaceTickets };
 }
 
 function structured(result: ToolResult): Record<string, any> {
@@ -238,7 +234,7 @@ test('redaction removes the password of Basic credentials in each form, or the k
 });
 
 test('the setup page asks for a username and a password, and sends them composed as HTTP Basic credentials', async (t) => {
-  const { call, as, account, storedKey, connectTickets } = await harness(t, 'compose');
+  const { call, account, storedKey, connectTickets } = await harness(t, 'compose');
   const setup = await connectTickets();
   const page = await setup.page();
   assert.match(page, /<label>Username<input type="text" name="username" required autocomplete="off"><\/label>/);
@@ -260,8 +256,6 @@ test('the setup page asks for a username and a password, and sends them composed
 
   const custom = structured(await call('get_agent', { agentId: AGENT })).connections[0].custom;
   assert.deepEqual([custom.headerName, custom.headerValuePrefix, custom.keyFormat], ['Authorization', 'Basic ', 'basic']);
-  const frozen = structured(await as(FROZEN_MCP_SURFACE)('get_agent', { agentId: AGENT })).connections[0].custom;
-  assert.deepEqual([frozen.headerName, 'headerValuePrefix' in frozen, 'keyFormat' in frozen], ['Authorization', false, false]);
 });
 
 test('a key the service takes as the username works with the password left empty', async (t) => {
@@ -327,14 +321,9 @@ test('an encoded username:password pasted as the username is refused unsent, and
   assert.equal(await storedKey(), composeBasicCredential({ username: USER, password: NEXT_TOKEN }));
 });
 
-test('keyFormat is next only, takes no header or prefix beside it, and is for an API', async (t) => {
-  const { call, as, version, account, connectionId } = await harness(t, 'surface');
-  assert.ok(NEXT_ONLY_NAMES.includes('keyFormat'));
+test('keyFormat takes no header or prefix beside it, and is for an API', async (t) => {
+  const { call, version, account, connectionId } = await harness(t, 'surface');
   const custom = { kind: 'api', name: 'Tickets', hosts: [HOST], pathPrefixes: ['/rest/api/3'], keyFormat: 'basic' };
-  const frozen = as(FROZEN_MCP_SURFACE);
-  refusal(await frozen('connect_service', { agentId: AGENT, custom, version: await version(), idempotencyKey: 'frozen' }));
-  assert.deepEqual(structured(await call('get_agent', { agentId: AGENT })).connections, [], 'the frozen surface added nothing');
-
   const beside = refusal(await call('connect_service', {
     agentId: AGENT, custom: { ...custom, headerValuePrefix: 'Bearer ' }, version: await version(), idempotencyKey: 'beside',
   }));
@@ -344,14 +333,11 @@ test('keyFormat is next only, takes no header or prefix beside it, and is for an
   }));
   assert.match(mcp.nextStep, /A custom MCP connection has no keyFormat/);
 
-  // A Bearer API switched to Basic on next: the header and prefix it stands for.
+  // A Bearer API switched to Basic: the header and prefix it stands for.
   structured(await call('connect_service', {
     agentId: AGENT, custom: { kind: 'api', name: 'Tickets', hosts: [HOST], pathPrefixes: ['/rest/api/3'] }, version: await version(), idempotencyKey: 'bearer',
   }));
   const id = await connectionId();
-  refusal(await frozen('update_connection', {
-    agentId: AGENT, connectionId: id, version: await version(), changes: { keyFormat: 'basic' }, idempotencyKey: 'frozen-update',
-  }));
   structured(await call('update_connection', {
     agentId: AGENT, connectionId: id, version: await version(), changes: { keyFormat: 'basic' }, idempotencyKey: 'update',
   }));

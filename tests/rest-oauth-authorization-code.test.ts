@@ -154,7 +154,7 @@ async function harness(t: TestContext, suffix: string, server = authServer()) {
     membershipId: f.owner.membership.id, organizationId: f.owner.membership.organizationId, role: 'owner', clientId: `client_${suffix}`,
   };
   const handler = createMcpHandler(
-    () => createWorkspaceManagementMcpServer({ principal: mcpPrincipal, service: f.service, baseUrl: 'https://chickpea.example.test', surface: 'next' }),
+    () => createWorkspaceManagementMcpServer({ principal: mcpPrincipal, service: f.service, baseUrl: 'https://chickpea.example.test' }),
     { legacy: 'stateless' },
   );
   const call = async (name: string, args: Record<string, unknown> = {}): Promise<ToolResult> => {

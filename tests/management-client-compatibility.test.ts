@@ -17,8 +17,7 @@ import {
 import { AGENT_AUTHORING_GUIDE_URI, DISCOVERY_GUIDE_URI } from '../src/management/agent-authoring/index.ts';
 import { playbookSection } from '../src/management/playbook/index.ts';
 import { REMOVED_TOOL_NAMES } from '../src/management/mcp-v5/removed-v4.ts';
-import { FROZEN_MCP_SURFACE } from '../src/management/mcp-v5/surface.ts';
-import { FIVE_ZERO_TOOL_NAMES, servedToolNames } from '../src/management/mcp-v5/tools.ts';
+import { FIVE_ZERO_TOOL_NAMES } from '../src/management/mcp-v5/tools.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 import { REAL_MCP_CLIENT_REGISTRATIONS } from './helpers/mcp-client-registrations.ts';
 
@@ -265,13 +264,6 @@ test('the deployed MCP verifier pins this server version and tool inventory', as
     verifier.indexOf('];', verifier.indexOf('const MANAGEMENT_MCP_TOOL_NAMES = [')),
   );
   assert.deepEqual([...inventory.matchAll(/'([a-z_]+)'/g)].map(([, name]) => name), FIVE_ZERO_TOOL_NAMES);
-  const nextOnly = verifier.slice(
-    verifier.indexOf('const NEXT_ONLY_TOOL_NAMES = ['),
-    verifier.indexOf('];', verifier.indexOf('const NEXT_ONLY_TOOL_NAMES = [')),
-  );
-  assert.deepEqual([...nextOnly.matchAll(/'([a-z_]+)'/g)].map(([, name]) => name),
-    FIVE_ZERO_TOOL_NAMES.filter((name) => !servedToolNames(FROZEN_MCP_SURFACE).includes(name)),
-    'a deployment serving the frozen surface lists every tool but the next-only ones');
 });
 
 test('management and evaluation runbooks track the additive authoring contract', async () => {

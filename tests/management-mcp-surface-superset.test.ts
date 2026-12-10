@@ -2,25 +2,26 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
-import { FROZEN_MCP_SURFACE } from '../src/management/mcp-v5/surface.ts';
-import { FIVE_ZERO_TOOLS, servedTool, servedToolNames, type FiveZeroToolName } from '../src/management/mcp-v5/tools.ts';
+import type { z } from 'zod';
+
+import { FIVE_ZERO_TOOL_NAMES, FIVE_ZERO_TOOLS, type FiveZeroToolName } from '../src/management/mcp-v5/tools.ts';
 import { resolvedForm, type SurfaceFixture } from './helpers/mcp-surface.ts';
 
 /**
- * Next only adds to the frozen surface. When the freeze lifts, production
- * serves next to clients that learned the frozen one: plugin 1.0.0's skills,
- * and ChatGPT, which keeps a changed tool's old definition live until the
- * new one passes review. So every frozen tool stays in next, and every input
- * the frozen surface accepts, next accepts: no field removed or retyped, no
- * enum member dropped, no new required field, no tighter limit. The frozen
- * side comes from the fixture; next is this commit, so nothing about next is
- * stored.
+ * The management MCP surface only adds. Installed plugins learned the
+ * surface ChatGPT plugin 1.0.0 shipped with, which the fixture holds, and
+ * ChatGPT keeps a changed tool's old definition live until the new one
+ * passes review. So every tool the floor lists stays listed, and every input
+ * its schemas accept, this commit accepts: no field removed or retyped, no
+ * enum member dropped, no new required field, no tighter limit. The floor
+ * comes from the fixture, which is never rewritten; the current surface is
+ * this commit, so nothing about it is stored.
  */
 const FIXTURE = new URL('./fixtures/mcp-v5/directory-1.0.json', import.meta.url);
 
 type JsonSchema = Record<string, any>;
 
-/** A value for each pattern the frozen input schemas use. */
+/** A value for each pattern the floor's input schemas use. */
 const PATTERN_SAMPLES: Readonly<Record<string, string>> = {
   '^[a-z0-9][a-z0-9_-]{0,127}$': 'agent_support',
   '^[a-z0-9]+(?:-[a-z0-9]+)*$': 'weekly-report',
@@ -61,8 +62,8 @@ const FIELD_SAMPLES = 16;
 /**
  * Values `schema` accepts: each enum member and branch, each optional field
  * alone, every field at once, and strings, numbers and lists at their
- * smallest and largest. Not every one passes a check JSON Schema cannot
- * state, so the caller keeps the ones the frozen tool itself accepts.
+ * smallest and largest. Not every one passes a rule JSON Schema cannot
+ * state, such as one field requiring another (`refusal`).
  */
 function samples(schema: JsonSchema): unknown[] {
   if ('const' in schema) return [schema.const];
@@ -158,26 +159,19 @@ function mutations(schema: JsonSchema, seed: unknown): unknown[] {
 }
 
 /**
- * Inputs the frozen tool accepts: the samples, the seeds, and every input
- * one change from one of those that it also accepts.
+ * Why the current tool refuses an input the floor's schema accepts, or
+ * nothing. A refusal by a rule that ties fields together (a zod refinement,
+ * code `custom`) is not one: JSON Schema cannot state such a rule, so the
+ * floor's schema accepts inputs its own tool refused by one too.
  */
-function frozenAccepted(name: string, inputSchema: JsonSchema, accepts: (input: unknown) => boolean): unknown[] {
-  const seeds = [...samples(inputSchema), ...SEEDS[name] ?? []].filter(accepts);
-  const seen = new Set(seeds.map((input) => JSON.stringify(input)));
-  const accepted = [...seeds];
-  for (const seed of seeds) {
-    for (const input of mutations(inputSchema, seed)) {
-      const key = JSON.stringify(input);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if (accepts(input)) accepted.push(input);
-    }
-  }
-  return accepted;
+function refusal(input: z.ZodType, value: unknown): string | undefined {
+  const parsed = input.safeParse(value);
+  if (parsed.success || parsed.error.issues.every((issue) => issue.code === 'custom')) return undefined;
+  return parsed.error.issues.map((issue) => `${issue.path.join('.')} ${issue.message}`).join('; ');
 }
 
-/** Each frozen tool's input schema, from every client the fixture holds: one per tool. */
-async function frozenInputs(): Promise<Map<string, JsonSchema>> {
+/** Each tool's input schema in the floor, from every client the fixture holds: one per tool. */
+async function floorInputs(): Promise<Map<string, JsonSchema>> {
   const fixture = JSON.parse(await readFile(FIXTURE, 'utf8')) as SurfaceFixture;
   const inputs = new Map<string, JsonSchema>();
   for (const { surface } of Object.values(fixture.clients)) {
@@ -191,29 +185,40 @@ async function frozenInputs(): Promise<Map<string, JsonSchema>> {
   return inputs;
 }
 
-test('next lists every frozen tool', async () => {
-  const listed = new Set(servedToolNames('next'));
-  for (const name of (await frozenInputs()).keys()) assert.ok(listed.has(name as FiveZeroToolName), `next dropped ${name}`);
+test('every tool the floor lists is still listed', async () => {
+  const listed = new Set<string>(FIVE_ZERO_TOOL_NAMES);
+  for (const name of (await floorInputs()).keys()) assert.ok(listed.has(name), `the surface dropped ${name}`);
 });
 
-test('next accepts every input the frozen surface accepts', async () => {
+test('every input the floor\'s schemas accept is still accepted', async () => {
   const refused: string[] = [];
-  for (const [name, inputSchema] of await frozenInputs()) {
-    const definition = FIVE_ZERO_TOOLS[name as FiveZeroToolName];
-    const frozen = servedTool(definition, FROZEN_MCP_SURFACE)!.input;
-    const next = servedTool(definition, 'next')!.input;
-    const accepted = frozenAccepted(name, inputSchema, (input) => frozen.safeParse(input).success);
-    assert.ok(accepted.length > 0, `no generated input for ${name} passes the frozen check; add a seed`);
-    const failures = accepted.flatMap((input) => {
-      const parsed = next.safeParse(input);
-      return parsed.success ? [] : [`${name} ${JSON.stringify(input)}: ${parsed.error.issues.map((issue) => `${issue.path.join('.')} ${issue.message}`).join('; ')}`];
-    });
+  for (const [name, inputSchema] of await floorInputs()) {
+    const { input } = FIVE_ZERO_TOOLS[name as FiveZeroToolName];
+    const failures: string[] = [];
+    const check = (value: unknown) => {
+      const why = refusal(input, value);
+      if (why !== undefined) failures.push(`${name} ${JSON.stringify(value)}: ${why}`);
+    };
+    // The samples and seeds, then every input one change from one the tool takes whole.
+    const seeds = [...samples(inputSchema), ...SEEDS[name] ?? []];
+    const seen = new Set(seeds.map((value) => JSON.stringify(value)));
+    seeds.forEach(check);
+    const taken = seeds.filter((value) => input.safeParse(value).success);
+    assert.ok(taken.length > 0 || failures.length > 0, `no generated input for ${name} passes its rules; add a seed`);
+    for (const seed of taken) {
+      for (const value of mutations(inputSchema, seed)) {
+        const key = JSON.stringify(value);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        check(value);
+      }
+    }
     refused.push(...failures.slice(0, 2));
   }
-  assert.deepEqual(refused, [], 'next refuses input the frozen surface accepts (the first two per tool)');
+  assert.deepEqual(refused, [], 'the surface refuses input the floor accepts (the first two per tool)');
 });
 
-test('the samples follow the frozen schemas they come from', () => {
+test('the samples follow the schemas they come from', () => {
   for (const [pattern, sample] of Object.entries(PATTERN_SAMPLES)) assert.match(sample, new RegExp(pattern));
   assert.deepEqual(samples({ type: 'object', properties: { mode: { type: 'string', enum: ['a', 'b'] }, n: { type: 'integer', minimum: 1, maximum: 5 } }, required: ['mode'] }), [
     { mode: 'a' }, { mode: 'a', n: 1 }, { mode: 'a' }, { mode: 'b' }, { mode: 'a', n: 1 }, { mode: 'a', n: 5 },

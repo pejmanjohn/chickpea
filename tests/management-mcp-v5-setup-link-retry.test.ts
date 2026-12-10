@@ -8,7 +8,6 @@ import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts'
 import type { AuthPrincipal } from '../src/auth/types.ts';
 import { testManagedConnection } from '../src/management/discovery.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
-import { FROZEN_MCP_SURFACE, type McpSurface } from '../src/management/mcp-v5/surface.ts';
 import { createManagementSetupRoutes } from '../src/management/setup-routes.ts';
 import { withConnectionNetwork } from './helpers/connection-network.ts';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
@@ -16,7 +15,7 @@ import { createManagementAdapterFixture } from './helpers/management-adapter-fix
 /**
  * X4 (G1 findings 5 and 8): a connect_service call sent again keeps one live
  * setup link, and a link reads done once the connection it was made for is
- * ready, whichever link finished it. Both on next only. Each call goes
+ * ready, whichever link finished it. Each call goes
  * through createWorkspaceManagementMcpServer, and each key through the real
  * setup page.
  */
@@ -50,30 +49,27 @@ async function harness(t: TestContext, suffix: string) {
     userId: f.owner.user.id, membershipId: f.owner.membership.id, organizationId: f.owner.membership.organizationId,
     role: 'owner', authenticatorKind: 'session', credentialId: `session:${f.owner.membership.id}`, correlationId: suffix, machine: false,
   };
-  const as = (surface: McpSurface): Call => {
-    const mcpPrincipal: McpAuthenticatedPrincipal = {
-      betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner', userId: f.owner.user.id,
-      membershipId: f.owner.membership.id, organizationId: f.owner.membership.organizationId, role: 'owner', clientId: `client_${suffix}`,
-    };
-    const handler = createMcpHandler(
-      () => createWorkspaceManagementMcpServer({ principal: mcpPrincipal, service: f.service, baseUrl: 'https://chickpea.example.test', surface }),
-      { legacy: 'stateless' },
-    );
-    return async (name, args = {}) => {
-      const response = await handler.fetch(new Request('http://localhost/mcp', {
-        method: 'POST',
-        headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-      }));
-      const body = await response.text();
-      const json = body.trimStart().startsWith('{') ? body : body.split('\n').find((line) => line.startsWith('data: '))!.slice('data: '.length);
-      return (JSON.parse(json) as { result: ToolResult }).result;
-    };
+  const mcpPrincipal: McpAuthenticatedPrincipal = {
+    betterAuthUserId: f.owner.binding.betterAuthUserId ?? 'ba_owner', userId: f.owner.user.id,
+    membershipId: f.owner.membership.id, organizationId: f.owner.membership.organizationId, role: 'owner', clientId: `client_${suffix}`,
   };
-  const call = as('next');
+  const handler = createMcpHandler(
+    () => createWorkspaceManagementMcpServer({ principal: mcpPrincipal, service: f.service, baseUrl: 'https://chickpea.example.test' }),
+    { legacy: 'stateless' },
+  );
+  const call: Call = async (name, args = {}) => {
+    const response = await handler.fetch(new Request('http://localhost/mcp', {
+      method: 'POST',
+      headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    }));
+    const body = await response.text();
+    const json = body.trimStart().startsWith('{') ? body : body.split('\n').find((line) => line.startsWith('data: '))!.slice('data: '.length);
+    return (JSON.parse(json) as { result: ToolResult }).result;
+  };
   const version = async () => structured(await call('get_agent', { agentId: AGENT })).version as string;
-  /** connect_service for the reports API, as `who` sends it each time: the same arguments and key. */
-  const connect = async (version: string, who: Call = call): Promise<Record<string, any>> => structured(await who('connect_service', {
+  /** connect_service for the reports API, sent the same each time: the same arguments and key. */
+  const connect = async (version: string): Promise<Record<string, any>> => structured(await call('connect_service', {
     agentId: AGENT,
     custom: { kind: 'api', name: 'Reports API', hosts: ['reports.example.com'], pathPrefixes: ['/v1'], methods: ['GET', 'HEAD'] },
     checkPath: '/v1/reports',
@@ -107,8 +103,8 @@ async function harness(t: TestContext, suffix: string) {
       at: issued.createdAt,
     };
   };
-  const status = async (link: Link, who: Call = call) => structured(await who('get_setup_status', { setupToken: link.setupToken })).status as string;
-  return { f, call, as, version, connect, openSetup, status };
+  const status = async (link: Link) => structured(await call('get_setup_status', { setupToken: link.setupToken })).status as string;
+  return { f, call, version, connect, openSetup, status };
 }
 
 function structured(result: ToolResult): Record<string, any> {
@@ -159,7 +155,7 @@ test('a call sent again cancels the link nobody opened and hands out one that wo
 
 // G1 finding 8: a wait answered "signing_in" once the connection was ready, a moment before the link was done.
 test('a link the person opened stays theirs; whichever link finishes, every link for the new connection reads done', async (t) => {
-  const { f, as, version, connect, openSetup, status } = await harness(t, 'retry-opened');
+  const { f, version, connect, openSetup, status } = await harness(t, 'retry-opened');
   const sent = await version();
   const first = await connect(sent);
   const page = await openSetup(first.setup);
@@ -177,7 +173,6 @@ test('a link the person opened stays theirs; whichever link finishes, every link
   });
   assert.equal((await f.management.getSetup(first.setup.setupToken))!.status, 'authorizing', 'the first link itself never finished');
   assert.equal(await status(first.setup), 'done', 'it reads done: its connection is ready');
-  assert.equal(await status(first.setup, as(FROZEN_MCP_SURFACE)), 'signing_in', 'the frozen surface reads the link as it stands');
 });
 
 // Review of X4: a link whose key was refused read failed after another link finished, so the agent "fixed" a working connection.
@@ -197,23 +192,6 @@ test('a link that failed reads done once a retry\'s link finishes the connection
     assert.equal((await page.submit(KEY)).headers.get('location'), `/setup/${again.setup.setupToken}`);
   });
   assert.equal(await status(first.setup), 'done', 'its connection is ready, so a wait on it ends');
-});
-
-test('on the frozen surface a call sent again makes a second live link, as its description says', async (t) => {
-  const { f, as, version, connect, openSetup, status } = await harness(t, 'retry-frozen');
-  const frozen = as(FROZEN_MCP_SURFACE);
-  const sent = await version();
-  const first = await connect(sent, frozen);
-  const again = await connect(sent, frozen);
-  assert.notEqual(again.setup.setupToken, first.setup.setupToken);
-  assert.equal(first.nextStep, 'Give the person the link; they finish there. Never ask for the key or password itself. get_setup_status with a setupToken says when it is done.');
-  assert.deepEqual(await Promise.all([first, again].map(async ({ setup }) => (await f.management.getSetup(setup.setupToken))!.status)), ['pending', 'pending']);
-  const page = await openSetup(again.setup);
-  await withConnectionNetwork(reportsApi(), async () => {
-    await page.submit(KEY);
-  });
-  assert.equal(await status(first.setup, frozen), 'waiting');
-  assert.equal(await status(first.setup), 'done', 'next reads the same link by its connection');
 });
 
 test('a link that replaces a working connection\'s key waits for its own key, though the connection is ready', async (t) => {

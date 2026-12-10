@@ -14,8 +14,7 @@ import { jsonRequest } from './mcp-card-host.ts';
  * `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list`,
  * each listed card as `resources/read` returns it (its HTML as a sha-256),
  * `get_guide` with no topic and with each topic it lists, and the discovery
- * guide resource. OpenAI's review scan keeps the listings and the server's
- * instructions; the guide is the text that tells a model which tools to call.
+ * guide resource.
  */
 export interface McpSurfaceSnapshot {
   server: unknown;
@@ -49,58 +48,39 @@ export interface SurfaceClient {
   declares: 'nothing' | 'at initialize' | 'session header' | 'per request';
   /** The server draws cards for it. */
   cardHost: boolean;
-  /** What a deployment that serves the frozen surface serves this client. */
-  onFrozen: 'frozen' | 'next';
 }
 
 /** Every way a client reaches the server, named for who does it. */
 export const SURFACE_CLIENTS: Readonly<Record<string, SurfaceClient>> = {
-  'ChatGPT, cards at initialize, 2025-06-18': { clientId: CHATGPT, protocol: '2025-06-18', declares: 'at initialize', cardHost: true, onFrozen: 'frozen' },
-  'ChatGPT, cards at initialize, 2025-11-25': { clientId: CHATGPT, protocol: '2025-11-25', declares: 'at initialize', cardHost: true, onFrozen: 'frozen' },
-  'ChatGPT, no session, 2025-11-25': { clientId: CHATGPT, protocol: '2025-11-25', declares: 'nothing', cardHost: true, onFrozen: 'frozen' },
-  'ChatGPT, cards per request, 2026-07-28': { clientId: CHATGPT, protocol: '2026-07-28', declares: 'per request', cardHost: true, onFrozen: 'frozen' },
-  'ChatGPT, nothing declared, 2026-07-28': { clientId: CHATGPT, protocol: '2026-07-28', declares: 'nothing', cardHost: true, onFrozen: 'frozen' },
-  'unknown client, cards at initialize, 2025-11-25': { clientId: UNKNOWN, protocol: '2025-11-25', declares: 'at initialize', cardHost: true, onFrozen: 'frozen' },
-  'unknown client, cards session header only, 2025-11-25': { clientId: UNKNOWN, protocol: '2025-11-25', declares: 'session header', cardHost: true, onFrozen: 'frozen' },
-  'unknown client, cards per request, 2026-07-28': { clientId: UNKNOWN, protocol: '2026-07-28', declares: 'per request', cardHost: true, onFrozen: 'frozen' },
-  'Codex, 2025-06-18': { clientId: CODEX, protocol: '2025-06-18', declares: 'nothing', cardHost: false, onFrozen: 'frozen' },
-  'Codex, 2025-11-25': { clientId: CODEX, protocol: '2025-11-25', declares: 'nothing', cardHost: false, onFrozen: 'frozen' },
-  'Codex, 2026-07-28': { clientId: CODEX, protocol: '2026-07-28', declares: 'nothing', cardHost: false, onFrozen: 'frozen' },
-  'unknown client, 2025-11-25': { clientId: UNKNOWN, protocol: '2025-11-25', declares: 'nothing', cardHost: false, onFrozen: 'frozen' },
-  'unknown client, 2026-07-28': { clientId: UNKNOWN, protocol: '2026-07-28', declares: 'nothing', cardHost: false, onFrozen: 'frozen' },
-  'claude.ai, no session, 2025-11-25': { clientId: CLAUDE_AI, protocol: '2025-11-25', declares: 'nothing', cardHost: true, onFrozen: 'next' },
-  'claude.ai, cards at initialize, 2025-11-25': { clientId: CLAUDE_AI, protocol: '2025-11-25', declares: 'at initialize', cardHost: true, onFrozen: 'next' },
-  'claude.ai, cards per request, 2026-07-28': { clientId: CLAUDE_AI, protocol: '2026-07-28', declares: 'per request', cardHost: true, onFrozen: 'next' },
-  'Claude Code, 2025-11-25': { clientId: CLAUDE_CODE, protocol: '2025-11-25', declares: 'nothing', cardHost: false, onFrozen: 'next' },
-  'Claude Code, 2026-07-28': { clientId: CLAUDE_CODE, protocol: '2026-07-28', declares: 'nothing', cardHost: false, onFrozen: 'next' },
+  'ChatGPT, cards at initialize, 2025-06-18': { clientId: CHATGPT, protocol: '2025-06-18', declares: 'at initialize', cardHost: true },
+  'ChatGPT, cards at initialize, 2025-11-25': { clientId: CHATGPT, protocol: '2025-11-25', declares: 'at initialize', cardHost: true },
+  'ChatGPT, no session, 2025-11-25': { clientId: CHATGPT, protocol: '2025-11-25', declares: 'nothing', cardHost: true },
+  'ChatGPT, cards per request, 2026-07-28': { clientId: CHATGPT, protocol: '2026-07-28', declares: 'per request', cardHost: true },
+  'ChatGPT, nothing declared, 2026-07-28': { clientId: CHATGPT, protocol: '2026-07-28', declares: 'nothing', cardHost: true },
+  'unknown client, cards at initialize, 2025-11-25': { clientId: UNKNOWN, protocol: '2025-11-25', declares: 'at initialize', cardHost: true },
+  'unknown client, cards session header only, 2025-11-25': { clientId: UNKNOWN, protocol: '2025-11-25', declares: 'session header', cardHost: true },
+  'unknown client, cards per request, 2026-07-28': { clientId: UNKNOWN, protocol: '2026-07-28', declares: 'per request', cardHost: true },
+  'Codex, 2025-06-18': { clientId: CODEX, protocol: '2025-06-18', declares: 'nothing', cardHost: false },
+  'Codex, 2025-11-25': { clientId: CODEX, protocol: '2025-11-25', declares: 'nothing', cardHost: false },
+  'Codex, 2026-07-28': { clientId: CODEX, protocol: '2026-07-28', declares: 'nothing', cardHost: false },
+  'unknown client, 2025-11-25': { clientId: UNKNOWN, protocol: '2025-11-25', declares: 'nothing', cardHost: false },
+  'unknown client, 2026-07-28': { clientId: UNKNOWN, protocol: '2026-07-28', declares: 'nothing', cardHost: false },
+  'claude.ai, no session, 2025-11-25': { clientId: CLAUDE_AI, protocol: '2025-11-25', declares: 'nothing', cardHost: true },
+  'claude.ai, cards at initialize, 2025-11-25': { clientId: CLAUDE_AI, protocol: '2025-11-25', declares: 'at initialize', cardHost: true },
+  'claude.ai, cards per request, 2026-07-28': { clientId: CLAUDE_AI, protocol: '2026-07-28', declares: 'per request', cardHost: true },
+  'Claude Code, 2025-11-25': { clientId: CLAUDE_CODE, protocol: '2025-11-25', declares: 'nothing', cardHost: false },
+  'Claude Code, 2026-07-28': { clientId: CLAUDE_CODE, protocol: '2026-07-28', declares: 'nothing', cardHost: false },
 };
 
 /** The origin every snapshot's server runs on: the cards' CSP names it. */
-export const SURFACE_BASE_URL = 'https://chickpea.example.test';
-
-/** A value with every object's keys sorted, so two snapshots compare as text. */
-export function canonical(value: unknown): unknown {
-  return Array.isArray(value) ? value.map(canonical)
-    : typeof value === 'object' && value !== null
-      ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical((value as Record<string, unknown>)[key])]))
-      : value;
-}
-
-/** Canonical JSON text, as the fixture stores it. */
-export function canonicalJson(value: unknown): string {
-  return `${JSON.stringify(canonical(value), null, 2)}\n`;
-}
+const SURFACE_BASE_URL = 'https://chickpea.example.test';
 
 /**
  * One server per client, on an empty fixture workspace: what a client is
- * served before it changes anything depends on the client and the
- * deployment, never on the workspace. `serverInput` adds to what the
- * handler gets, such as the surface its deployment serves.
+ * served before it changes anything depends on the client, never on the
+ * workspace.
  */
-export async function captureSurface(
-  client: SurfaceClient,
-  serverInput: Record<string, unknown> = {},
-): Promise<McpSurfaceSnapshot> {
+export async function captureSurface(client: SurfaceClient): Promise<McpSurfaceSnapshot> {
   const f = await createManagementAdapterFixture(`surface_${createHash('sha256').update(JSON.stringify(client)).digest('hex').slice(0, 8)}`);
   try {
     const principal: McpAuthenticatedPrincipal = {
@@ -111,7 +91,7 @@ export async function captureSurface(
       role: 'owner',
       clientId: client.clientId,
     };
-    const fetch = workspaceManagementMcpFetch({ principal, service: f.service, baseUrl: SURFACE_BASE_URL, ...serverInput });
+    const fetch = workspaceManagementMcpFetch({ principal, service: f.service, baseUrl: SURFACE_BASE_URL });
     const { request, server } = await connect(fetch, client);
     const resources = await listAll(request, 'resources/list', 'resources');
     const cards = [];
@@ -212,29 +192,16 @@ async function connect(
   return { request: async (method, params) => (await send(headers, method, params)).result, server: initialize.result };
 }
 
-/** Values whose canonical JSON is at least this long are stored once, by digest. */
-const SHARED_CHARACTERS = 1024;
 const SHARED_KEY = '@shared';
 
 /**
- * The fixture's form of a snapshot: every value at least SHARED_CHARACTERS
- * long, in canonical JSON, moves to `shared` under its digest, and
- * `{ "@shared": digest }` stands in its place. A tool, a schema or a guide
- * section that many clients get is stored once.
+ * The compatibility floor's fixture (tests/fixtures/mcp-v5/directory-1.0.json):
+ * each client's snapshot, with every value of 1024 characters or more moved
+ * to `shared` under its digest and `{ "@shared": digest }` in its place.
  */
-export function sharedForm(value: unknown, shared: Record<string, unknown>): unknown {
-  const inner = Array.isArray(value) ? value.map((item) => sharedForm(item, shared))
-    : typeof value === 'object' && value !== null
-      ? Object.fromEntries(Object.keys(value).sort().map((key) => {
-          assert.notEqual(key, SHARED_KEY, `a served value has a ${SHARED_KEY} key`);
-          return [key, sharedForm((value as Record<string, unknown>)[key], shared)];
-        }))
-      : value;
-  const text = JSON.stringify(inner);
-  if (text.length < SHARED_CHARACTERS) return inner;
-  const digest = createHash('sha256').update(text).digest('hex').slice(0, 16);
-  shared[digest] = inner;
-  return { [SHARED_KEY]: digest };
+export interface SurfaceFixture {
+  clients: Record<string, { surface: unknown }>;
+  shared: Record<string, unknown>;
 }
 
 /** The snapshot a fixture form stands for. */
@@ -247,49 +214,4 @@ export function resolvedForm(value: unknown, shared: Readonly<Record<string, unk
     return resolvedForm(shared[digest], shared);
   }
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, resolvedForm(item, shared)]));
-}
-
-export interface SurfaceFixture {
-  about: string;
-  baseUrl: string;
-  clients: Record<string, { client: SurfaceClient; surface: unknown }>;
-  shared: Record<string, unknown>;
-}
-
-/** The fixture file's content for these clients' snapshots. */
-export function surfaceFixture(about: string, snapshots: Readonly<Record<string, { client: SurfaceClient; surface: McpSurfaceSnapshot }>>): SurfaceFixture {
-  const shared: Record<string, unknown> = {};
-  const clients = Object.fromEntries(Object.entries(snapshots).map(([name, { client, surface }]) =>
-    [name, { client, surface: sharedForm(surface, shared) }]));
-  return { about, baseUrl: SURFACE_BASE_URL, clients, shared };
-}
-
-/** Up to `limit` JSON paths where two values differ, each with both sides. */
-export function differences(expected: unknown, actual: unknown, limit = 12, path = '$'): string[] {
-  if (JSON.stringify(canonical(expected)) === JSON.stringify(canonical(actual))) return [];
-  const bothObjects = typeof expected === 'object' && expected !== null && typeof actual === 'object' && actual !== null &&
-    Array.isArray(expected) === Array.isArray(actual);
-  if (typeof expected === 'string' && typeof actual === 'string') {
-    let at = 0;
-    while (expected[at] === actual[at]) at += 1;
-    const around = (text: string) => JSON.stringify(text.slice(Math.max(0, at - 40), at + 80));
-    return [`${path}, from character ${at}: expected ${around(expected)}, got ${around(actual)}`];
-  }
-  if (!bothObjects) return [`${path}: expected ${brief(expected)}, got ${brief(actual)}`];
-  const found: string[] = [];
-  const keys = new Set([...Object.keys(expected), ...Object.keys(actual)]);
-  for (const key of keys) {
-    if (found.length >= limit) break;
-    const name = (expected as Record<string, unknown>)[key] ?? (actual as Record<string, unknown>)[key];
-    const label = Array.isArray(expected) && typeof (name as { name?: unknown })?.name === 'string'
-      ? `${path}[${key}:${(name as { name: string }).name}]`
-      : `${path}.${key}`;
-    found.push(...differences((expected as Record<string, unknown>)[key], (actual as Record<string, unknown>)[key], limit - found.length, label));
-  }
-  return found;
-}
-
-function brief(value: unknown): string {
-  const text = value === undefined ? 'nothing' : JSON.stringify(value);
-  return text.length > 160 ? `${text.slice(0, 157)}...` : text;
 }

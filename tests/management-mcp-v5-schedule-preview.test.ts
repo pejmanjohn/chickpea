@@ -16,10 +16,8 @@ import {
   type SchedulePreviewSeams,
 } from '../src/management/mcp-v5/schedule-preview.ts';
 import { previewScheduleOutput } from '../src/management/mcp-v5/schedule-preview-schemas.ts';
-import { FROZEN_MCP_SURFACE, nextOnlyNameIn } from '../src/management/mcp-v5/surface.ts';
-import { practiceAgent } from '../src/management/mcp-v5/test-runs.ts';
 import { FIVE_ZERO_TOOLS } from '../src/management/mcp-v5/tools.ts';
-import { PLAYBOOK_NEXT } from '../src/management/playbook/index.ts';
+import { playbookSection } from '../src/management/playbook/index.ts';
 import { liveRunHistorySources } from '../src/management/run-history-live.ts';
 import type { WorkspaceManagementService } from '../src/management/service.ts';
 import type { TestRunResult } from '../src/management/test-run-types.ts';
@@ -193,9 +191,6 @@ async function harness(t: TestContext, suffix: string) {
     /** The Owner previewing, as the MCP tool calls it, with this test's Slack and stores. */
     preview: async (scheduleId: string, idempotencyKey?: string): Promise<Output> =>
       previewScheduleOutput.parse(await previewSchedule(deps(f.owner), { scheduleId, ...(idempotencyKey ? { idempotencyKey } : {}) }, timing, seams)),
-    /** The Owner's follow-up on a practice conversation, as a client on the frozen surface sends it. */
-    frozenFollowUp: (practiceId: string) =>
-      practiceAgent(deps(f.owner), { agentId: AGENT, question: 'Anything else?', practiceId }, timing, FROZEN_MCP_SURFACE),
     owner: mcpCaller(f.service, f.owner, 'owner', suffix),
     member: mcpCaller(f.service, f.member, 'member', suffix),
     /** A daily 9 AM brief in `channelId`, saved by `person` and running as them: the Owner, unless named. */
@@ -542,8 +537,9 @@ test('the tool, its verdict and the guide say the verdict is what a run now woul
   const { description } = FIVE_ZERO_TOOLS.preview_schedule;
   assert.match(description, /as a run started now would/);
   assert.doesNotMatch(description, /real run/);
-  assert.match(PLAYBOOK_NEXT.sections.schedule, /`preview_schedule` with its `scheduleId` runs it once now and shows the person privately what a run now would post/);
-  assert.match(PLAYBOOK_NEXT.sections.schedule, LATER);
+  const { guide } = playbookSection('schedule');
+  assert.match(guide, /`preview_schedule` with its `scheduleId` runs it once now and shows the person privately what a run now would post/);
+  assert.match(guide, LATER);
 
   const h = await harness(t, 'preview-run-now');
   const daily = await h.schedule();
@@ -616,14 +612,6 @@ test('a preview\'s practice conversation ends at its one turn', async (t) => {
     'That practiceId is a schedule\'s preview, which takes no follow-up.',
     'To preview the schedule again, call preview_schedule with its scheduleId. To ask the Agent something, leave out practiceId.',
   ]);
-  // The frozen surface has no preview_schedule: there the same id reads as any conversation that takes no more turns.
-  await assert.rejects(h.frozenFollowUp(kept.practiceId), (error: { error?: Record<string, unknown> }) => {
-    assert.deepEqual([error.error?.code, error.error?.message, error.error?.nextStep], ['not_found',
-      'This practice conversation has ended. Start a new one.',
-      'Send the question again without practiceId to start a new practice conversation. It won\'t quote the earlier turns.']);
-    assert.equal(nextOnlyNameIn(JSON.stringify(error.error)), undefined);
-    return true;
-  });
   assert.equal(h.instances.dispatched.length, 1, 'only the preview ran');
 });
 

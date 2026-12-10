@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 
 import { REMOVED_TOOL_NAMES } from '../src/management/mcp-v5/removed-v4.ts';
-import { servedToolNames } from '../src/management/mcp-v5/tools.ts';
+import { FIVE_ZERO_TOOL_NAMES } from '../src/management/mcp-v5/tools.ts';
 // @ts-expect-error Executable helpers are JavaScript, shared with the runners.
 import { leaksIn, SERVED_AGAIN_TOOL_NAMES, takeLeaks, V4_TOOL_NAMES } from '../scripts/lib/test-mcp-leak-net.mjs';
 import { cardServer } from './helpers/mcp-card-host.ts';
@@ -14,9 +14,9 @@ type Leak = { tool: string; path: string; names: string[]; text: string };
 const RUNNER = new URL('../scripts/run-tests.mjs', import.meta.url).pathname;
 const PLANTED = new URL('./fixtures/mcp-leak-net/planted.test.mjs', import.meta.url).pathname;
 
-test('the net knows the same 21 4.x tools 5.0.0 removed, and which of them next serves again', () => {
+test('the net knows the same 21 4.x tools 5.0.0 removed, and which of them are served again', () => {
   assert.deepEqual([...V4_TOOL_NAMES], [...REMOVED_TOOL_NAMES]);
-  assert.deepEqual([...SERVED_AGAIN_TOOL_NAMES], REMOVED_TOOL_NAMES.filter((name) => (servedToolNames('next') as readonly string[]).includes(name)));
+  assert.deepEqual([...SERVED_AGAIN_TOOL_NAMES], REMOVED_TOOL_NAMES.filter((name) => (FIVE_ZERO_TOOL_NAMES as readonly string[]).includes(name)));
 });
 
 test('run-tests fails the one test whose management result names a 4.x tool, and passes the clean ones', () => {
@@ -51,8 +51,8 @@ test('the net reads the real server: a 4.x name in an Agent\'s instructions reac
 
 test('every removed tool\'s answer from the real server names only that tool among the 21', async (t) => {
   const { call } = await cardServer(t, 'leak-net-removed');
-  // A 4.x name next serves again answers as its 5.0 tool there (management-mcp-removed-v4).
-  for (const name of REMOVED_TOOL_NAMES.filter((removed) => !(servedToolNames('next') as readonly string[]).includes(removed))) {
+  // A 4.x name served again answers as its 5.0 tool (management-mcp-removed-v4).
+  for (const name of REMOVED_TOOL_NAMES.filter((removed) => !(FIVE_ZERO_TOOL_NAMES as readonly string[]).includes(removed))) {
     const answer = await call(name, {});
     assert.equal(answer.structuredContent?.error?.code, 'tool_removed', name);
   }
