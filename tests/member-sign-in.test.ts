@@ -145,6 +145,151 @@ test('an interrupted first sign-in never locks the Member out, and its operation
   }
 });
 
+test('a Slack-provisioned Member an Owner promotes before their first sign-in signs in at the new role', async () => {
+  const backend = new NodeBetterAuthBackend(':memory:');
+  const tenant = await installation('org_promoted', backend);
+  try {
+    const owner = (await tenant.identity.resolveSlackIdentity('TACME', 'UOWNER'))!;
+    for (const role of ['admin', 'owner'] as const) {
+      const proof: SlackOidcProof = { slackTeamId: 'TACME', slackUserId: `UPROMOTED${role.toUpperCase()}`, displayName: role };
+      const provisioned = await tenant.identity.provisionSlackMember({ ...proof });
+      await tenant.identity.updateMembershipAuthority({
+        membershipId: provisioned.resolution.membership.id, role, actorMembershipId: owner.membership.id,
+        authenticationSurface: 'better_auth', correlationId: `promote_${role}`, reasonCode: 'owner_updated_member',
+      });
+      assert.equal((await tenant.principal(await tenant.signIn(proof, `${role}-first`)))?.role, role);
+      assert.equal((await tenant.principal(await tenant.signIn(proof, `${role}-again`)))?.role, role);
+      assert.equal(
+        (await tenant.identity.listAuthOperations('login'))
+          .filter((operation) => operation.expectedSlackUserId === proof.slackUserId).length,
+        1,
+        'a returning sign-in reuses the first one',
+      );
+    }
+  } finally {
+    tenant.identity.close();
+    backend.close();
+  }
+});
+
+test('a removed member an Owner restores signs in again through the browser identity they already had', async () => {
+  const backend = new NodeBetterAuthBackend(':memory:');
+  const tenant = await installation('org_restored', backend);
+  try {
+    const owner = (await tenant.identity.resolveSlackIdentity('TACME', 'UOWNER'))!;
+    const accounts = () => backend.database.prepare('SELECT COUNT(*) AS count FROM account').get()?.count;
+    for (const role of ['member', 'admin'] as const) {
+      const proof: SlackOidcProof = { slackTeamId: 'TACME', slackUserId: `URESTORED${role.toUpperCase()}`, displayName: role };
+      const { membership } = (await tenant.identity.provisionSlackMember({ ...proof })).resolution;
+      const change = (input: { role?: typeof role; status?: 'removed' | 'active' }, id: string) =>
+        tenant.identity.updateMembershipAuthority({
+          membershipId: membership.id, ...input, actorMembershipId: owner.membership.id,
+          authenticationSurface: 'better_auth', correlationId: id, reasonCode: 'owner_updated_member',
+        });
+      if (role !== 'member') await change({ role }, `promote_${role}`);
+      await tenant.signIn(proof, `${role}-first`);
+      const before = (await tenant.identity.resolveSlackIdentity('TACME', proof.slackUserId))!;
+      const [first] = (await tenant.identity.listAuthOperations('login'))
+        .filter((operation) => operation.expectedSlackUserId === proof.slackUserId);
+      const accountsBefore = accounts();
+
+      await change({ status: 'removed' }, `remove_${role}`);
+      await assert.rejects(tenant.signIn(proof, `${role}-removed`), code('user_mismatch'));
+      await change({ status: 'active' }, `restore_${role}`);
+      assert.equal((await tenant.principal(await tenant.signIn(proof, `${role}-restored`)))?.role, role);
+
+      const after = (await tenant.identity.resolveSlackIdentity('TACME', proof.slackUserId))!;
+      assert.equal(after.binding.betterAuthUserId, before.binding.betterAuthUserId);
+      assert.equal(after.binding.betterAuthMembershipId, before.binding.betterAuthMembershipId);
+      assert.equal(accounts(), accountsBefore, 'the restored sign-in creates no Better Auth account');
+      assert.equal((await tenant.identity.getAuthOperation(first!.id))?.status, 'tombstoned');
+    }
+  } finally {
+    tenant.identity.close();
+    backend.close();
+  }
+});
+
+test('a sign-in never binds a browser identity other than the one the person already has', async () => {
+  const backend = new NodeBetterAuthBackend(':memory:');
+  const tenant = await installation('org_bound', backend);
+  try {
+    const owner = (await tenant.identity.resolveSlackIdentity('TACME', 'UOWNER'))!;
+    const { membership } = (await tenant.identity.provisionSlackMember({ ...MEMBER })).resolution;
+    await tenant.signIn(MEMBER, 'member-first');
+    const bound = (await tenant.identity.resolveSlackIdentity('TACME', 'UMEMBER'))!.binding;
+    for (const [status, id] of [['removed', 'remove'], ['active', 'restore']] as const) {
+      await tenant.identity.updateMembershipAuthority({
+        membershipId: membership.id, status, actorMembershipId: owner.membership.id,
+        authenticationSurface: 'better_auth', correlationId: id, reasonCode: 'owner_updated_member',
+      });
+    }
+    const reserved = await tenant.identity.admitSlackLogin({
+      capabilityHash: hash(capability('other')), slackTeamId: 'TACME', slackUserId: 'UMEMBER', expiresAt: NOW + 60_000,
+    });
+    await assert.rejects(tenant.identity.bindSlackLoginBrowserIdentity({
+      operationId: reserved.id, capabilityHash: hash(capability('other')), slackTeamId: 'TACME', slackUserId: 'UMEMBER',
+      betterAuthUserId: 'ba_other_user', betterAuthOrganizationId: (await tenant.identity.getAuthControl())!.betterAuthOrganizationId!,
+      betterAuthMembershipId: 'ba_other_member',
+    }), code('external_identity_conflict'));
+    assert.equal((await tenant.identity.getAuthOperation(reserved.id))?.status, 'reserved');
+    assert.deepEqual((await tenant.identity.resolveSlackIdentity('TACME', 'UMEMBER'))!.binding, bound);
+  } finally {
+    tenant.identity.close();
+    backend.close();
+  }
+});
+
+test('Slack deactivating the sole Owner refuses their sign-in, and the Owner an operator assigns signs in first time', async () => {
+  const backend = new NodeBetterAuthBackend(':memory:');
+  const tenant = await installation('org_owner_left', backend);
+  try {
+    await tenant.signIn(OWNER, 'owner');
+    const owner = (await tenant.identity.resolveSlackIdentity('TACME', 'UOWNER'))!;
+    await tenant.identity.updateMembershipAuthority({
+      membershipId: owner.membership.id, status: 'suspended', authenticationSurface: 'slack_event',
+      correlationId: 'slack_user_change', reasonCode: 'slack_user_deactivated',
+    });
+    await assert.rejects(tenant.signIn(OWNER, 'owner-deactivated'), code('user_mismatch'));
+
+    const { membership } = (await tenant.identity.provisionSlackMember({ ...MEMBER })).resolution;
+    await tenant.identity.updateMembershipAuthority({
+      membershipId: membership.id, role: 'owner', authenticationSurface: 'host_operator',
+      operatorEvidence: 'job:opjob_1:sha256:abc', reasonCode: 'owner_left_slack', correlationId: 'opjob_1',
+      slackTeamId: 'TACME', slackUserId: 'UMEMBER',
+    });
+    assert.equal((await tenant.principal(await tenant.signIn(MEMBER, 'assigned-owner')))?.role, 'owner');
+  } finally {
+    tenant.identity.close();
+    backend.close();
+  }
+});
+
+test('a member removed between admission and binding is not bound', async () => {
+  const backend = new NodeBetterAuthBackend(':memory:');
+  const tenant = await installation('org_mid_flight', backend);
+  try {
+    const owner = (await tenant.identity.resolveSlackIdentity('TACME', 'UOWNER'))!;
+    const { membership } = (await tenant.identity.provisionSlackMember({ ...MEMBER })).resolution;
+    const reserved = await tenant.identity.admitSlackLogin({
+      capabilityHash: hash(capability('mid')), slackTeamId: 'TACME', slackUserId: 'UMEMBER', expiresAt: NOW + 60_000,
+    });
+    await tenant.identity.updateMembershipAuthority({
+      membershipId: membership.id, status: 'removed', actorMembershipId: owner.membership.id,
+      authenticationSurface: 'better_auth', correlationId: 'remove_mid', reasonCode: 'owner_removed_member',
+    });
+    await assert.rejects(tenant.identity.bindSlackLoginBrowserIdentity({
+      operationId: reserved.id, capabilityHash: hash(capability('mid')), slackTeamId: 'TACME', slackUserId: 'UMEMBER',
+      betterAuthUserId: 'ba_user', betterAuthOrganizationId: (await tenant.identity.getAuthControl())!.betterAuthOrganizationId!,
+      betterAuthMembershipId: 'ba_member',
+    }), code('external_identity_conflict'));
+    assert.equal((await tenant.identity.resolveSlackIdentity('TACME', 'UMEMBER'))!.binding.betterAuthUserId, null);
+  } finally {
+    tenant.identity.close();
+    backend.close();
+  }
+});
+
 test('a session from one installation never signs anyone in to another, even of the same workspace', async () => {
   const backend = new NodeBetterAuthBackend(':memory:');
   const acme = await installation('org_acme', backend);
