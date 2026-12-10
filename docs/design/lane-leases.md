@@ -383,9 +383,11 @@ Each step rolls forward and is useful alone.
 - `env sync --leave` is the way back for one machine. The registry decides
   claims again and keeps its history. It is the rollback of a cutover.
 - The table speaks only for a registry that follows it. A registry that still
-  decides claims keeps its local rules for the claims it holds, and refuses
-  only a new claim. A registry that follows the table refuses every lane
-  command when the coordinator file is missing.
+  decides claims keeps its local rules for the claims it holds. Beside the
+  coordinator file it refuses a new claim, `restamp` and `hold`, and it
+  refuses every lane command once the row names another holder. A registry
+  that follows the table refuses every lane command when the coordinator
+  file is missing.
 - A release carries the holder's baseline to the row, so a baseline that the
   holder re-recorded reaches every machine.
 - The takeover of a holder whose worktree is gone forces only the holding it

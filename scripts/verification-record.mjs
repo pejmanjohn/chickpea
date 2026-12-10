@@ -183,7 +183,7 @@ export function runRecordCli(argv, root = ROOT, io = {}, profile) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   // `begin` comes before an attended action on the lane, so it waits for the lease's answer.
   try {
-    await renewLaneLease({ mode: process.argv[2] === 'begin' ? 'now' : 'background' });
+    await renewLaneLease({ mode: process.argv.slice(2).includes('begin') ? 'now' : 'background' });
     process.exitCode = runRecordCli(process.argv.slice(2));
   } catch (error) {
     process.stderr.write(`${describeLeaseFailure(error)}\n`);

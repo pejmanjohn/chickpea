@@ -142,7 +142,8 @@ function leased(context: { after: (fn: () => void) => void }) {
 test('the guarded deploy refuses without a live shared lease, and runs as before on a machine without the coordinator file', (context) => {
   const w = leased(context);
   assert.equal(requireLaneLease({ ...w.input, registryRoot: w.hostRoot }), false, 'a registry that still decides claims itself: the local claim decides');
-  assert.equal(w.row().op, 'acquire', 'and the table is not asked');
+  assert.equal(w.row().op, 'acquire', 'and the table is only read');
+  assert.equal(requireLaneLease({ ...w.input, registryRoot: join(w.directory, 'no-registry'), openCoordinator: () => null }), false, 'no coordinator file and no registry: as before shared leases');
   assert.throws(() => requireLaneLease({ ...w.input, openCoordinator: () => null }), (error: { code?: string }) => error.code === 'SHARED_LEASE_REQUIRED',
     'a registry that follows the table never falls back to the local claim');
   assert.equal(requireLaneLease(w.input), true);
@@ -200,7 +201,15 @@ test('a holder that lost its lease gets LEASE_LOST at the checkpoint, before any
   const before = JSON.stringify(w.row());
   assert.throws(() => openLaneDeployWindow({ ...w.input, intent: {} }), lostLease);
   assert.equal(JSON.stringify(w.row()), before, 'the new holder\'s row is untouched');
-  assert.equal(openLaneDeployWindow({ ...w.input, registryRoot: w.hostRoot, intent: {} }), null, 'a registry that decides claims itself has no window');
+  const host = leased(context);
+  assert.equal(openLaneDeployWindow({ ...host.input, registryRoot: host.hostRoot, intent: {} }), null, 'a registry that decides claims itself has no window');
+  // That registry still stops when the table shows another machine took the lane through it.
+  host.takeOver();
+  const ambiguous = (error: { code?: string; details?: Row }) => error.code === 'AMBIGUOUS_ENVIRONMENT_AUTHORITY' && (error.details?.holder as Row).hostname === 'lap';
+  assert.throws(() => requireLaneLease({ ...host.input, registryRoot: host.hostRoot }), ambiguous);
+  assert.throws(() => openLaneDeployWindow({ ...host.input, registryRoot: host.hostRoot, intent: {} }), ambiguous);
+  // With no registry beside the coordinator file, a marker can only be a lease, so the table is asked.
+  assert.throws(() => requireLaneLease({ ...host.input, registryRoot: join(host.directory, 'no-registry') }), lostLease);
 });
 
 test('a lease taken between the renewal and the checkpoint stops the deploy with LEASE_LOST', (context) => {
@@ -369,7 +378,7 @@ test('an older checkout\'s deploy that fails closes the window, and one that out
   const unshared = fixture();
   context.after(() => rmSync(unshared.parent, { recursive: true, force: true }));
   assert.equal(await runPinnedDeployInWindow({
-    target: 'amber', worktreePath: unshared.worktree, command: process.execPath, args: [], openCoordinator: () => lost.coordinator, registry: { root: unshared.root },
+    target: 'amber', worktreePath: unshared.worktree, command: process.execPath, args: [], openCoordinator: () => null, registry: { root: unshared.root },
   }), null);
   const closed = { worktreePath: lost.worktree, openCoordinator: () => null };
   await assert.rejects(runPinnedDeployInWindow({ ...closed, target: 'amber', command: process.execPath, args: [], registry: { root: lost.root, hostFingerprint: 'host-fixture' } }),

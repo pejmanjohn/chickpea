@@ -442,6 +442,16 @@ export function environmentRegistryAuthority(options = {}) {
   return followsSharedLeases(root) ? 'shared' : 'host';
 }
 
+/** Whether `projectEnvironmentLeases` built this registry from the rows, as opposed to converting one that existed. */
+export function environmentRegistryBuiltFromLeases(options = {}) {
+  const root = canonicalRoot(options.root ?? defaultEnvironmentRoot());
+  try {
+    return readOwnerOnlyJson(join(root, LEASE_PROJECTION_FILE), 'INVALID_REGISTRY').built === true;
+  } catch {
+    return false;
+  }
+}
+
 export function environmentLeaseSentinelPath(root, target) {
   return join(canonicalRoot(root), LEASE_SENTINEL_DIRECTORY, assertActiveTarget(target));
 }
@@ -542,7 +552,7 @@ export function projectEnvironmentLeases(lanes, options = {}) {
     }
     if (!followsSharedLeases(root)) {
       atomicJsonWrite(join(root, LEASE_PROJECTION_FILE), {
-        schemaVersion: LEASE_PROJECTION_SCHEMA, followedAt: new Date(now).toISOString(),
+        schemaVersion: LEASE_PROJECTION_SCHEMA, followedAt: new Date(now).toISOString(), built: created,
       });
     }
     for (const claim of demoted) tryRemoveClaimHeartbeat(registry.targets[claim.target]);

@@ -21,6 +21,7 @@ import {
   releaseEnvironment,
   resolveEnvironmentWorktree,
 } from './environment-registry.mjs';
+import { EnvironmentWaitError } from './environment-wait.mjs';
 import { hydrateLane } from './lane-hydrate.mjs';
 import {
   LANE_TABLES,
@@ -31,7 +32,9 @@ import {
   laneStatementProbeSql,
   laneTriggerSql,
   leaseCall,
+  leaseSql,
   machineLabel,
+  parseLeaseRows,
   readLease,
   readinessSql,
 } from './lane-lease.mjs';
@@ -274,8 +277,12 @@ export async function claimLane(coordinator, lane, options, synced) {
     } catch (error) {
       try { leaseCall(coordinator.execute, 'release', { lane: lease.lane, nonce: lease.nonce }); } catch {}
       syncIfReachable(coordinator, options);
-      // The marker of a claim that never completed is not a lost lease, so the retry is not told LEASE_LOST.
-      if (heldLane(worktree.path)?.nonce === lease.nonce) rmSync(join(worktree.path, '.chickpea-environment'), { force: true });
+      // Once the registry no longer carries the claim, its marker is not a lost lease, so the retry is not told LEASE_LOST.
+      // While the registry still carries it, the release did not land, and the holding stays whole.
+      if (heldLane(worktree.path)?.nonce === lease.nonce
+        && readEnvironmentRegistry(options).targets[lease.lane]?.claim?.leaseNonce !== lease.nonce) {
+        rmSync(join(worktree.path, '.chickpea-environment'), { force: true });
+      }
       throw error;
     }
   }
@@ -297,20 +304,26 @@ export function describeTakeover({ claim, resolution, takenFrom, unrecordedDeplo
   ].map((line) => `lanes: ${line}\n`).join('');
 }
 
-export function laneWaitAdapter(coordinator, { warn = () => {} } = {}) {
+export function laneWaitAdapter(coordinator, { warn = () => {}, selector = 'any' } = {}) {
   const unusable = new Set();
   let synced;
+  // The lane whose row names this worktree as holder. Only one can: a worktree holds one lane at a time.
+  const ownRow = (registryOptions) => {
+    const here = { machine: laneActor(registryOptions).machine, worktree: resolveEnvironmentWorktree(registryOptions).path };
+    return synced.table.lanes.find(({ lease }) => lease.holder?.machine === here.machine && lease.holder.worktree === here.worktree) ?? null;
+  };
   return {
     readStatus(registryOptions) {
       synced = syncLanes(coordinator, registryOptions);
       const status = readEnvironmentStatus(registryOptions);
       const rows = new Map(synced.table.lanes.map((row) => [row.lease.lane, row]));
-      // An acquire that landed before this machine recorded it: `claim` finishes it, so the wait offers it.
-      const here = { machine: laneActor(registryOptions).machine, worktree: resolveEnvironmentWorktree(registryOptions).path };
-      const own = (target) => {
-        const holder = rows.get(target)?.lease.holder;
-        return holder?.machine === here.machine && holder.worktree === here.worktree;
-      };
+      // An acquire that landed before this machine recorded it. `claim` finishes it, so the wait offers that lane and no other.
+      const own = status.selectedTarget ? null : ownRow(registryOptions)?.lease.lane ?? null;
+      if (own && selector !== 'any' && selector !== own) {
+        throw new EnvironmentWaitError('WAIT_WORKTREE_ALREADY_CLAIMED', { selectedTarget: own });
+      }
+      const offered = (target) => (own ? target === own : rows.get(target)?.takeable === true)
+        && status.selectedTarget !== target && !unusable.has(target);
       const order = ({ target }) => {
         const row = rows.get(target);
         return !row?.takeable ? 2 : row.lease.nonce === null ? 0 : 1;
@@ -318,8 +331,7 @@ export function laneWaitAdapter(coordinator, { warn = () => {} } = {}) {
       return {
         ...status,
         targets: status.targets
-          .map((target) => ((rows.get(target.target)?.takeable || own(target.target)) && status.selectedTarget !== target.target
-            && !unusable.has(target.target) ? { ...target, claim: null } : target))
+          .map((target) => (offered(target.target) ? { ...target, claim: null } : target))
           .sort((left, right) => order(left) - order(right)),
       };
     },
@@ -335,16 +347,19 @@ export function laneWaitAdapter(coordinator, { warn = () => {} } = {}) {
         throw new EnvironmentRegistryError('TARGET_CLAIMED', { laneUnusable: true });
       }
     },
-    release: (target, registryOptions) => releaseLane(coordinator, target, registryOptions),
+    release: (target, registryOptions) => releaseLane(coordinator, target, registryOptions, warn),
     ownsMarker(registryOptions) {
       const marker = heldLane(registryOptions.worktreePath);
-      return marker !== null && synced?.table.lanes.find(({ lease }) => lease.lane === marker.lane)?.lease.nonce === marker.nonce;
+      const row = ownRow(registryOptions);
+      return marker !== null && row?.lease.lane === marker.lane && row.lease.nonce === marker.nonce;
     },
     async reuse(target, registryOptions) {
       const claim = heldClaim(target, registryOptions);
       const { lease } = await renewLaneLease({
         lane: target, worktreePath: registryOptions.worktreePath, registryOptions, openCoordinator: () => coordinator,
       });
+      // A claim in the registry whose marker is gone cannot be renewed. `restamp` writes the marker again.
+      if (!lease) throw new EnvironmentRegistryError('MARKER_MISSING');
       return { claim, heartbeatAt: new Date(lease.now * 1_000).toISOString() };
     },
   };
@@ -370,14 +385,24 @@ export function holdLane(coordinator, lane, { seconds, reason }, options) {
   return { target: lane, held: true, reason, requestedSeconds: seconds, heldForSeconds, capped: heldForSeconds < seconds - 1 };
 }
 
-export function releaseLane(coordinator, lane, options) {
+export function releaseLane(coordinator, lane, options, warn) {
   let taken = false;
   const releaseOptions = {
     ...options,
     ownerHeadMayMove: true,
     releaseSharedLease: (claim) => {
-      const baseline = optional(() => readEnvironmentBaseline(readEnvironmentRegistry(options).targets[lane].evidenceRoot), 'BASELINE_MISSING');
-      taken = !leaseCall(coordinator.execute, 'release', { lane, nonce: claim.leaseNonce, baseline }).ok;
+      const lease = { lane, nonce: claim.leaseNonce };
+      let withBaseline;
+      try {
+        const baseline = readEnvironmentBaseline(readEnvironmentRegistry(options).targets[lane].evidenceRoot);
+        withBaseline = leaseSql.release({ ...lease, baseline });
+      } catch {
+        // The lane goes back either way. A baseline that cannot be read or sent stays this machine's problem.
+        warn?.(`lanes: the local baseline of ${lane} could not be read, so the release leaves the shared one as it is\n`);
+      }
+      taken = withBaseline
+        ? parseLeaseRows(coordinator.execute([withBaseline])[0]) === null
+        : !leaseCall(coordinator.execute, 'release', lease).ok;
     },
   };
   const result = withEnvironmentReleaseFence(lane, releaseOptions, (fence) => releaseEnvironment(lane, {

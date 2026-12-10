@@ -94,7 +94,9 @@
      migrations, the egress upload and the activation. Nobody can take the
      lane inside the window. The deploy stops its own steps when the window
      ends and names the reconciliation command. A deploy that fails earlier
-     closes its window.
+     closes its window. The stop kills every process under the deploy step.
+     A process that detached itself from the deploy before the window ended
+     is not found, which Wrangler does not do.
    - `npm run env -- status` prints one line per lane on stderr with the
      holder, the idle time, when the lane can be taken, and the machines that
      the kickoff doctor graded it ready on. The same view is the `leases`
@@ -125,14 +127,17 @@
      (`AMBIGUOUS_ENVIRONMENT_AUTHORITY`) until the coordinator file is removed
      or `sync` runs again. On a machine that had no registry before, add
      `--set-aside`, which also moves the registry directory to
-     `~/.chickpea/environments.left-<time>`. It refuses a registry that never
-     followed the table. Such a machine builds a registry again on its next
+     `~/.chickpea/environments.left-<time>`. It refuses a registry that
+     existed before `sync`. Such a machine builds a registry again on its next
      `env` command from a checkout that has shared leases, for as long as it
      has the coordinator file.
    - A machine whose registry still decides claims keeps its local rules for
-     the claims it already holds, with or without the coordinator file:
-     `attest`, `restamp`, `release` and the guarded deploy work on the local
-     claim and do not ask the table. Only a new claim is refused there.
+     the claims it already holds: `attest`, `release` and the guarded deploy
+     work on the local claim. With the coordinator file, `claim`,
+     `wait-claim`, `restamp`, `reclaim` and `hold` refuse there until
+     `env sync`, and every lane command refuses with
+     `AMBIGUOUS_ENVIRONMENT_AUTHORITY` once the table shows that another
+     machine holds the lane. Release the local claims, then run `env sync`.
    - A registry that follows the table needs the coordinator file. Without
      the file, every lane command and the guarded deploy refuse with
      `SHARED_LEASE_REQUIRED`.

@@ -44,15 +44,15 @@ export async function renewLaneLease({
     spawnChild([fileURLToPath(import.meta.url), held.lane, worktreePath, ...(root ? [root] : [])]);
     return { renewed: true, reason: 'background' };
   }
-  const { createLaneCoordinator, leaseCall } = await import('./lane-lease.mjs');
-  const { EnvironmentRegistryError, defaultEnvironmentRoot, environmentRegistryAuthority } = await import('./environment-registry.mjs');
+  const { assertNotHeldElsewhere, leaseCall, resolveLaneAuthority } = await import('./lane-lease.mjs');
+  const { EnvironmentRegistryError } = await import('./environment-registry.mjs');
   const options = { ...registryOptions, ...(root ? { root } : {}), worktreePath };
-  // A registry that still decides claims itself has claims the table never saw.
-  if (environmentRegistryAuthority(options) !== 'shared') return { renewed: false, reason: 'local_registry' };
-  const coordinator = openCoordinator
-    ? openCoordinator()
-    : createLaneCoordinator({ registryRoot: root ?? defaultEnvironmentRoot() });
-  if (!coordinator) throw new EnvironmentRegistryError('SHARED_LEASE_REQUIRED', { lane: held.lane });
+  const { mode: authority, coordinator } = resolveLaneAuthority(options, openCoordinator);
+  if (authority === 'local') return { renewed: false, reason: 'local_registry' };
+  if (authority === 'host') {
+    assertNotHeldElsewhere(coordinator, held.lane, held.nonce);
+    return { renewed: false, reason: 'local_registry' };
+  }
   const result = leaseCall(coordinator.execute, 'renew', { lane: held.lane, nonce: held.nonce });
   if (!result.ok) {
     try {

@@ -7,12 +7,10 @@ import { spawn as spawnChild, spawnSync } from 'node:child_process';
 import { readEnvironmentDeployReceipt } from './environment-preflight.mjs';
 import {
   EnvironmentRegistryError,
-  defaultEnvironmentRoot,
-  environmentRegistryAuthority,
   readEnvironmentRegistry,
   reclaimEnvironment,
 } from './environment-registry.mjs';
-import { LANE_STEPS, createLaneCoordinator, leaseCall, leaseSql, parseLeaseRows } from './lane-lease.mjs';
+import { LANE_STEPS, assertNotHeldElsewhere, leaseCall, leaseSql, parseLeaseRows, resolveLaneAuthority } from './lane-lease.mjs';
 import { heldLane } from './lane-renewal.mjs';
 
 export { describeLeaseFailure } from './lane-renewal.mjs';
@@ -92,14 +90,16 @@ function killTree(child) {
   child.kill('SIGKILL');
 }
 
-// The table speaks only for a registry that follows it. One that still decides
-// claims itself deploys on its local claim, as before. One that follows the
-// table has claims only the table can vouch for, so it never falls back.
-function coordinatorFor(openCoordinator, registryRoot = defaultEnvironmentRoot()) {
-  if (environmentRegistryAuthority({ root: registryRoot }) !== 'shared') return null;
-  const coordinator = openCoordinator ? openCoordinator() : createLaneCoordinator({ registryRoot });
-  if (!coordinator) throw new EnvironmentRegistryError('SHARED_LEASE_REQUIRED');
-  return coordinator;
+// The lease to deploy under, or null where the local claim decides (`resolveLaneAuthority`).
+function leaseFor(target, worktreePath, openCoordinator, registryRoot) {
+  const { mode, coordinator } = resolveLaneAuthority(registryRoot ? { root: registryRoot } : {}, openCoordinator);
+  if (mode === 'local') return null;
+  if (mode === 'host') {
+    const held = heldLane(worktreePath);
+    assertNotHeldElsewhere(coordinator, target, held?.lane === target ? held.nonce : null);
+    return null;
+  }
+  return { coordinator, lease: leaseOf(target, worktreePath) };
 }
 
 function assertLive(renewed, lane) {
@@ -114,9 +114,9 @@ function leaseOf(target, worktreePath) {
 }
 
 export function requireLaneLease({ target, worktreePath, openCoordinator, registryRoot }) {
-  const coordinator = coordinatorFor(openCoordinator, registryRoot);
-  if (!coordinator) return false;
-  assertLive(leaseCall(coordinator.execute, 'renew', leaseOf(target, worktreePath)), target);
+  const held = leaseFor(target, worktreePath, openCoordinator, registryRoot);
+  if (!held) return false;
+  assertLive(leaseCall(held.coordinator.execute, 'renew', held.lease), target);
   return true;
 }
 
@@ -140,9 +140,9 @@ export function openLaneDeployWindow({
   target, worktreePath, intent, steps = LANE_STEPS, openCoordinator, registryRoot, onEnd,
   wallNow = Date.now, monotonicNow = () => performance.now(), tickMs,
 }) {
-  const coordinator = coordinatorFor(openCoordinator, registryRoot);
-  if (!coordinator) return null;
-  const lease = leaseOf(target, worktreePath);
+  const held = leaseFor(target, worktreePath, openCoordinator, registryRoot);
+  if (!held) return null;
+  const { coordinator, lease } = held;
   assertLive(leaseCall(coordinator.execute, 'renew', lease), target);
   const sentAt = { wall: wallNow(), monotonic: monotonicNow() };
   const [rows] = coordinator.execute([leaseSql.checkpoint({ ...lease, steps, intent })]);
@@ -173,9 +173,10 @@ export function openLaneDeployWindow({
 export async function runPinnedDeployInWindow({
   target, worktreePath, command, args, env = process.env, openCoordinator, registry = {}, ...windowOptions
 }) {
-  if (!coordinatorFor(openCoordinator, registry.root)) return null;
+  const held = leaseFor(target, worktreePath, openCoordinator, registry.root);
+  if (!held) return null;
   const registryOptions = { ...registry, worktreePath };
-  const lease = leaseOf(target, worktreePath);
+  const { lease } = held;
   const record = readEnvironmentRegistry(registryOptions).targets[target];
   if (record?.claim?.leaseNonce !== lease.nonce) throw new EnvironmentRegistryError('LANE_LEASE_REQUIRED', { lane: target });
   const window = openLaneDeployWindow({

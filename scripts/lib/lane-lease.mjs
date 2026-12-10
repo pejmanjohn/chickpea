@@ -14,7 +14,12 @@ import { homedir, hostname } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { EnvironmentRegistryError, defaultEnvironmentRoot, rejectSecretLikeFields } from './environment-registry.mjs';
+import {
+  EnvironmentRegistryError,
+  defaultEnvironmentRoot,
+  environmentRegistryAuthority,
+  rejectSecretLikeFields,
+} from './environment-registry.mjs';
 
 const LANE_COORDINATOR_SCHEMA = 'chickpea-lane-coordinator/v1';
 export const DEFAULT_NOW_SQL = "unixepoch('subsec')";
@@ -42,8 +47,9 @@ const REVISION = /^[0-9a-f]{7,64}$/u;
 const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 const NUMERIC_NOW = /^[0-9]{1,12}(?:\.[0-9]{1,6})?$/u;
 const CREDENTIAL_CLASS = /^[a-z]{1,32}$/u;
-const CONTROL = /[\u0000-\u001f\u007f]/u;
-const SECRET_TEXT = /xox[a-z]-[A-Za-z0-9-]+|xoxe[.-][A-Za-z0-9.-]+|sk-[A-Za-z0-9_-]{8,}|gh[opusr]_[A-Za-z0-9]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|[^\s@]+@[^\s@]+\.[^\s@]+/gu;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u;
+// A token prefix counts only at the start of a word, so "task-scheduling" is not a key. An address needs a lettered domain.
+const SECRET_TEXT = /(?<![A-Za-z0-9])(?:xox[a-z]-[A-Za-z0-9-]+|xoxe[.-][A-Za-z0-9.-]+|sk-[A-Za-z0-9_-]{8,}|gh[opusr]_[A-Za-z0-9]{8,})|-----BEGIN [A-Z ]*PRIVATE KEY-----|[^\s@]+@[^\s@]+\.[A-Za-z]{2,}/gu;
 const PHASES = Object.freeze(['idle', 'mutating']);
 const READINESS_GRADES = Object.freeze(['ready', 'verify-only', 'unusable']);
 
@@ -384,6 +390,41 @@ export function acquireLease(execute, args, now = DEFAULT_NOW_SQL) {
     try { current = readLease(execute, args.lane, now); } catch { throw error; }
     if (current?.nonce !== args.nonce) throw error;
     return { ok: true, lease: current };
+  }
+}
+
+/**
+ * How the shared table applies to a lane command on this machine.
+ *
+ * | registry        | coordinator | mode    |                                                        |
+ * | --------------- | ----------- | ------- | ------------------------------------------------------ |
+ * | follows table   | opens       | `table` | the lease decides                                      |
+ * | follows table   | none        | throws  | its claims are ones only the table can vouch for       |
+ * | decides claims  | opens       | `host`  | local rules, unless the row names another holder       |
+ * | missing         | opens       | `table` | a marker here can only be a lease                      |
+ * | decides, missing| none        | `local` | local rules, as before shared leases                   |
+ */
+export function resolveLaneAuthority(registryOptions = {}, openCoordinator) {
+  const registryRoot = registryOptions.root ?? defaultEnvironmentRoot();
+  const authority = environmentRegistryAuthority({ root: registryRoot });
+  const coordinator = openCoordinator ? openCoordinator() : createLaneCoordinator({ registryRoot });
+  if (!coordinator) {
+    if (authority === 'shared') throw fail('SHARED_LEASE_REQUIRED');
+    return { mode: 'local', coordinator: null };
+  }
+  return { mode: authority === 'host' ? 'host' : 'table', coordinator };
+}
+
+/**
+ * On a registry that still decides claims itself, the table never saw the
+ * local claim. It can still say that another machine took the lane through it.
+ */
+export function assertNotHeldElsewhere(coordinator, lane, nonce) {
+  const lease = readLease(coordinator.execute, lane);
+  if (lease?.nonce && lease.nonce !== nonce) {
+    throw fail('AMBIGUOUS_ENVIRONMENT_AUTHORITY', {
+      lane, holder: { hostname: lease.holder.hostname, worktree: lease.holder.worktree, branch: lease.holder.branch }, next: 'npm run env -- sync',
+    });
   }
 }
 

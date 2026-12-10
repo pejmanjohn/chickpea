@@ -11,7 +11,7 @@ import {
   activeEnvironmentTargets,
   defaultEnvironmentRoot,
   detachEnvironmentLeases,
-  environmentRegistryAuthority,
+  environmentRegistryBuiltFromLeases,
   projectEnvironmentLeases,
   readEnvironmentRegistry,
 } from './environment-registry.mjs';
@@ -86,8 +86,8 @@ export function syncLanes(coordinator, options = {}) {
 export function leaveSharedLeases(options = {}, { setAside = false } = {}) {
   const root = options.root ?? defaultEnvironmentRoot();
   if (!existsSync(join(root, 'registry.json'))) return { authority: 'missing', changed: false };
-  // Only a registry that sync built is set aside. One that never followed the table is this machine's own record.
-  if (setAside && environmentRegistryAuthority(options) !== 'shared') throw new EnvironmentRegistryError('REGISTRY_NOT_SHARED');
+  // Only a registry that sync built is set aside. One that existed before, converted or not, is this machine's own record.
+  if (setAside && !environmentRegistryBuiltFromLeases(options)) throw new EnvironmentRegistryError('REGISTRY_PREDATES_SYNC');
   const left = detachEnvironmentLeases(options);
   if (!setAside) return left;
   const aside = `${root}.left-${new Date(options.now ? options.now() : Date.now()).toISOString().replace(/[:.]/gu, '-')}`;

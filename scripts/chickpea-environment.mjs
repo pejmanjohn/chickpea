@@ -206,11 +206,9 @@ export async function runEnvironmentCli(argv, io = {}) {
       if (lostLane && !(parsed.command === 'release' && parsed.flags.force)) {
         throw new EnvironmentRegistryError('LEASE_LOST', { lane: lostLane, reason: 'taken' });
       }
-      if (synced?.authority !== 'shared') {
-        // This registry still decides its own claims, and the table never saw them.
-      } else if (['attest', 'schema-advance', 'reconciliation', 'install-start', 'install-reconcile', 'install-reserve', 'install-restore'].includes(parsed.command)) {
+      if (['attest', 'schema-advance', 'reconciliation', 'install-start', 'install-reconcile', 'install-reserve', 'install-restore'].includes(parsed.command)) {
         await renew(parsed.target, 'now');
-      } else if (readOnly) {
+      } else if (readOnly && synced?.authority === 'shared') {
         await renew(parsed.target === 'all' ? undefined : parsed.target, 'background');
       }
     }
@@ -337,7 +335,7 @@ export async function runEnvironmentCli(argv, io = {}) {
               selector: parsed.target, verifyOnly: parsed.flags.verifyOnly === true, registryOptions: options, warn: stderr,
             }),
           } : {}),
-          ...(coordinator ? { lanes: laneWaitAdapter(coordinator, { warn: stderr }) } : {}),
+          ...(coordinator ? { lanes: laneWaitAdapter(coordinator, { warn: stderr, selector: parsed.target }) } : {}),
           ...(io.waitOptions ?? {}),
           onStatusChange: (status) => stderr(
             `wait-claim: ${status.map((lane) => `${lane.target}=${lane.claimed ? 'claimed' : lane.verifierLock === 'live' ? 'locked' : lane.health}`).join(' ')}\n`,
@@ -411,7 +409,7 @@ export async function runEnvironmentCli(argv, io = {}) {
         result = forceReleaseLane(coordinator, parsed.target, { now: parsed.flags.now === true, reason: parsed.flags.reason }, options);
         if (result.warning) stderr(`lanes: ${result.warning}\n`);
       } else if (shared) {
-        result = releaseLane(coordinator, parsed.target, options);
+        result = releaseLane(coordinator, parsed.target, options, stderr);
       } else {
         const releaseOptions = { ...options, ownerHeadMayMove: true };
         const held = coordinator ? localClaim(parsed.target, options) : null;
