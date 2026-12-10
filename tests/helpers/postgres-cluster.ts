@@ -42,9 +42,11 @@ export async function startPostgresTestCluster(): Promise<PostgresTestClusterSta
         'CHICKPEA_TEST_POSTGRES_BIN to their directory if they are not found, or to an ' +
         'empty value to skip these tests.');
   }
-  // The cluster is locale-free (--no-locale). On macOS an inherited locale the C
-  // library rejects, such as LC_CTYPE=C.UTF-8, makes the postmaster abort with
-  // "postmaster became multithreaded during startup".
+  // The cluster is locale-free (--no-locale), so the environment's locale only
+  // reaches the postmaster's own setlocale() calls. On macOS (PostgreSQL 17.11)
+  // those abort it with "postmaster became multithreaded during startup"
+  // whenever LC_ALL and LANG are both unset, as in a shell that sets only
+  // LC_CTYPE; any LC_ALL value avoids that, and C matches the cluster.
   const clusterEnv = { ...process.env, LC_ALL: 'C' };
   // A Unix socket path is limited to about 100 bytes, so keep the directory short.
   const root = mkdtempSync(path.join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'chickpea-pg-'));
