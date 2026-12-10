@@ -314,6 +314,36 @@ and GitHub release together. Verify that downloading its source archive follows
 the documented install path. Publish no secrets or private acceptance evidence.
 Do not move a published tag; issue a new version for corrections.
 
+## Plugin release
+
+The Chickpea plugin ([chickpea-plugin](https://github.com/pejmanjohn/chickpea-plugin))
+vendors the playbook in `src/management/playbook/` as its skills, and its
+`.mcp.json` names the server its clients connect to. A plugin built from newer
+Core than that server can name a tool the server lacks, and the client gets
+"Tool not found". Before each plugin publish, check the build against that
+server:
+
+```sh
+npx chickpea-cli login https://app.chickpea.co
+npm run verify:plugin-guide -- <plugin-dir>
+```
+
+`<plugin-dir>` is the plugin repository, its `plugins/chickpea`, or the build
+output. The check reads each `skills/<name>/SKILL.md` and applies the rules
+`tests/management-mcp-v5-guide.test.ts` applies to the playbook
+(`src/management/playbook/names.ts`). It lists the tools of the server in the
+plugin's `.mcp.json` through the CLI's saved session for that origin. Use
+`--origin <url>` for another server, or `--tools <file>` to read a saved
+`tools/list` result. A word that a skill's own files use, such as a field its
+bundled script prints, counts as that skill's word. A snake_case word never
+counts this way, so a tool name always comes from the server.
+
+The check prints each name the server does not serve as
+`<file>:<line>: <name>: <reason>`, then one summary line, and exits non-zero
+when it finds one. Publish only after it passes. Otherwise, deploy the newer
+Core to the server first, or build the plugin from the Core commit the server
+runs.
+
 ## Application release contract
 
 `package.json`, both root version entries in `package-lock.json`, and
