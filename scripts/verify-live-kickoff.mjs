@@ -47,10 +47,25 @@ export function parseArguments(argv) {
   return options;
 }
 
-/** Lanes the run did not grade (`--no-browser`, or another `--lane`) keep the entry they had. */
-function recordKickoffReadiness(report) {
+/**
+ * Lanes the run did not grade (`--no-browser`, or another `--lane`) keep the
+ * entry they had. On a machine that shares its lanes the verdicts also go to
+ * the lease table, where `env status` shows each lane's "ready on" machines.
+ */
+async function recordKickoffReadiness(report, { stderr } = {}) {
   const graded = Object.fromEntries(report.lanes.filter((lane) => lane.readiness).map((lane) => [lane.target, lane.readiness]));
-  if (Object.keys(graded).length) recordReadiness(graded, { session: report.session, now: Date.parse(report.generatedAt) });
+  if (!Object.keys(graded).length) return;
+  recordReadiness(graded, { session: report.session, now: Date.parse(report.generatedAt) });
+  try {
+    const { createLaneCoordinator } = await import('./lib/lane-lease.mjs');
+    const { defaultEnvironmentRoot } = await import('./lib/environment-registry.mjs');
+    const coordinator = createLaneCoordinator({ registryRoot: defaultEnvironmentRoot(), budgetMs: 10_000 });
+    if (!coordinator) return;
+    const { recordLaneReadiness } = await import('./lib/lane-lease-commands.mjs');
+    recordLaneReadiness(coordinator, graded);
+  } catch (error) {
+    stderr?.write(`Could not share the lane readiness verdicts (${error?.code ?? 'UNKNOWN'}); env status will not show this machine.\n`);
+  }
 }
 
 export async function main(argv, { stdout = process.stdout, stderr = process.stderr, gather = gatherKickoffFacts, record = recordKickoffReadiness } = {}) {
@@ -63,7 +78,7 @@ export async function main(argv, { stdout = process.stdout, stderr = process.std
       ...(options.providerContext.length ? { providerContext: options.providerContext } : {}),
     });
     const report = kickoffReport(facts);
-    try { record(report); } catch (error) { stderr.write(`Could not write the lane readiness cache: ${error instanceof Error ? error.message : String(error)}\n`); }
+    try { await record(report, { stderr }); } catch (error) { stderr.write(`Could not write the lane readiness cache: ${error instanceof Error ? error.message : String(error)}\n`); }
     stdout.write(options.json ? `${JSON.stringify(report, null, 2)}\n` : renderKickoff(report));
     return report.ok ? 0 : 1;
   } catch (error) {

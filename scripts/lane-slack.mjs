@@ -22,6 +22,7 @@ import { renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { renewLaneLease } from './lib/lane-renewal.mjs';
 import { QA_LANES } from './lib/qa-lanes.mjs';
 import { parseMessageLink, readHistory, readMessage, readThread, readbackToken, readbackTokenHint, SlackReadbackError, slackClient, storeLaneToken, whoami } from './lib/slack-readback.mjs';
 
@@ -131,5 +132,6 @@ export async function main(argv, { env = process.env, stdout = process.stdout, s
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await renewLaneLease({ lane: QA_LANES.find((lane) => lane === process.argv[2]), mode: 'background' });
   process.exitCode = await main(process.argv.slice(2));
 }

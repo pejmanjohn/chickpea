@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { renewLaneLease } from './lib/lane-renewal.mjs';
 import { outsideGit } from './lib/private-evidence.mjs';
 import { sourceInputs } from './lib/verification-inputs.mjs';
 import { templateSpec } from './lib/verification-spec.mjs';
@@ -180,5 +181,6 @@ export function runRecordCli(argv, root = ROOT, io = {}, profile) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await renewLaneLease({ mode: 'background' });
   process.exitCode = runRecordCli(process.argv.slice(2));
 }

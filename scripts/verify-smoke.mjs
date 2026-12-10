@@ -56,7 +56,7 @@ export function parseArguments(argv, { cwd = process.cwd() } = {}) {
  * Runs the selected cases, each once its needs have settled; independent
  * cases run concurrently. A case whose need did not pass is blocked.
  */
-export async function runCases(selected, world, { now = Date.now } = {}) {
+export async function runCases(selected, world, { now = Date.now, renew = async () => {} } = {}) {
   const shared = {};
   const results = new Map();
   const settle = async (entry) => {
@@ -67,8 +67,13 @@ export async function runCases(selected, world, { now = Date.now } = {}) {
     }
     const startedAt = now();
     try {
+      // Each case is lane work, so it renews the lease first. A lost lease stops the case before it touches the lane.
+      await renew();
       return { ...await entry.run(world, shared), durationMs: now() - startedAt };
     } catch (error) {
+      if (error?.code === 'LEASE_LOST') {
+        return { result: 'blocked', category: 'lease', summary: 'The lane lease was lost (LEASE_LOST), so the case did not run.', durationMs: now() - startedAt };
+      }
       return { result: 'fail', category: 'tool', summary: `The case threw: ${error instanceof Error ? error.message : String(error)}`, durationMs: now() - startedAt };
     }
   };
@@ -287,10 +292,16 @@ export async function main(argv, { env = process.env, stdout = process.stdout, s
       const world = await openWorld({ lane: options.lane, evidenceDir, env });
       try {
         say(`running ${selected.length} cases on ${workerVersion?.slice(0, 8) ?? 'unknown version'} as marker ${world.marker}`);
-        outcomes = await runCases(selected, world);
+        const { renewLaneLease } = await import('./lib/lane-renewal.mjs');
+        outcomes = await runCases(selected, world, { renew: () => renewLaneLease({ lane: options.lane, worktreePath: candidate }) });
         for (const outcome of outcomes) say(`${outcome.result.toUpperCase().padEnd(7)} ${outcome.id} (${(outcome.durationMs / 1000).toFixed(0)} s) ${outcome.summary}`);
-        cleanup = await cleanUp(world);
-        for (const item of cleanup) say(`cleanup ${item.kind} ${item.id}: ${item.absent ? 'absent on readback' : 'STILL PRESENT'}`);
+        if (outcomes.some((outcome) => outcome.category === 'lease')) {
+          // The lane has a new holder, and what this run left on it is no longer this run's to remove.
+          say('the lane lease was lost: cleanup skipped');
+        } else {
+          cleanup = await cleanUp(world);
+          for (const item of cleanup) say(`cleanup ${item.kind} ${item.id}: ${item.absent ? 'absent on readback' : 'STILL PRESENT'}`);
+        }
       } finally {
         await world.close();
       }

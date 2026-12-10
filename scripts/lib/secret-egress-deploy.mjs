@@ -46,9 +46,10 @@ export function secretEgressConfig(mainConfig, projectRoot) {
 /**
  * Deploy the egress script before the main Worker, whose binding Cloudflare
  * refuses while the script is missing. Only `--profile` carries over: the
- * egress config has no environments. Returns the exit status.
+ * egress config has no environments. `spawn` may answer later, as a guarded
+ * lane deploy's does, so its window can end the upload. Resolves the exit status.
  */
-export function deploySecretEgress({ wranglerBin, projectRoot, mainConfigPath, mainConfig, providerArgs = [], spawn = spawnSync }) {
+export async function deploySecretEgress({ wranglerBin, projectRoot, mainConfigPath, mainConfig, providerArgs = [], spawn = spawnSync }) {
   const config = secretEgressConfig(mainConfig, projectRoot);
   const configPath = path.join(path.dirname(mainConfigPath), '..', 'secret-egress', 'wrangler.json');
   mkdirSync(path.dirname(configPath), { recursive: true });
@@ -57,7 +58,7 @@ export function deploySecretEgress({ wranglerBin, projectRoot, mainConfigPath, m
   // Wrangler renames whatever it deploys to WRANGLER_CI_OVERRIDE_NAME, which a lane deploy may set to the main
   // Worker's name: the egress would be uploaded over the main Worker.
   const { WRANGLER_CI_OVERRIDE_NAME: _mainWorkerName, ...env } = process.env;
-  const result = spawn(
+  const result = await spawn(
     process.execPath,
     [wranglerBin, 'deploy', '--config', configPath, ...(profile >= 0 ? providerArgs.slice(profile, profile + 2) : [])],
     { cwd: projectRoot, stdio: 'inherit', env },

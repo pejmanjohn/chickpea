@@ -158,7 +158,59 @@ export function createHarness() {
         appendFileSync(process.env.DEPLOY_TEST_LOG, 'environment-complete-lease:' + Boolean(options.mutationLease) + '\\n');
       }
       if (process.env.DEPLOY_TEST_ENV_POST_DRIFT === '1') throw new Error('POST_DEPLOY_VERSION_DRIFT');
+      // The shared lease row learns the receipt before this machine records it.
+      if (options.commitSharedReceipt) options.commitSharedReceipt({ activeVersion: options.deployedVersion });
       if (process.env.DEPLOY_TEST_ENV_RECEIPT) writeFileSync(process.env.DEPLOY_TEST_ENV_RECEIPT, 'receipt\\n');
+    }
+  `);
+  // The lease table is DEPLOY_TEST_LANE_LEASE: unset (a machine without the
+  // coordinator file), 'held', 'lost' or 'lost-at-checkpoint'. The window is
+  // the real one, DEPLOY_TEST_LANE_WINDOW_MS long.
+  writeFileSync(path.join(scriptsLibDir, 'lane-deploy-window.mjs'), `
+    import { spawnSync } from 'node:child_process';
+    import { appendFileSync } from 'node:fs';
+    import { createStepWindow, describeLeaseFailure } from ${JSON.stringify(pathToFileURL(path.join(PROJECT_ROOT, 'scripts', 'lib', 'lane-deploy-window.mjs')).href)};
+    export { describeLeaseFailure };
+    const log = (line) => appendFileSync(process.env.DEPLOY_TEST_LOG, line + '\\n');
+    const lost = (lane) => Object.assign(new Error('LEASE_LOST'), { code: 'LEASE_LOST', details: { lane } });
+    export function requireLaneLease({ target }) {
+      if (!process.env.DEPLOY_TEST_LANE_LEASE) return false;
+      log('lane-lease-renew:' + target);
+      if (process.env.DEPLOY_TEST_LANE_LEASE === 'lost') throw lost(target);
+      return true;
+    }
+    export function deployIntentSummary(preflight) {
+      return { claimNonce: preflight.claim.leaseNonce };
+    }
+    export async function runPinnedDeployInWindow({ target, worktreePath, command, args }) {
+      if (!process.env.DEPLOY_TEST_LANE_LEASE) return undefined;
+      log('lane-pinned-renew:' + target);
+      if (process.env.DEPLOY_TEST_LANE_LEASE === 'lost') throw lost(target);
+      log('lane-pinned-window-open:' + target);
+      const status = spawnSync(command, args, { cwd: worktreePath, stdio: 'inherit' }).status ?? 1;
+      log('lane-pinned-window-' + (status === 0 ? 'commit' : 'abort'));
+      return status;
+    }
+    export function openLaneDeployWindow({ target, intent, onEnd }) {
+      if (!process.env.DEPLOY_TEST_LANE_LEASE) return null;
+      if (process.env.DEPLOY_TEST_LANE_LEASE === 'lost-at-checkpoint') throw lost(target);
+      log('lane-window-open:' + target + ':' + JSON.stringify(intent));
+      const window = createStepWindow({
+        grantedMs: Number(process.env.DEPLOY_TEST_LANE_WINDOW_MS ?? 600000), marginMs: 0, tickMs: 20,
+        sentAt: { wall: Date.now(), monotonic: performance.now() }, onEnd,
+      });
+      let settled = false;
+      return {
+        ...window,
+        commit(receipt) { log('lane-window-commit:' + receipt.activeVersion); settled = true; window.close(); },
+        abort() {
+          if (settled || window.ended() || window.living() > 0) return false;
+          settled = true;
+          log('lane-window-abort');
+          window.close();
+          return true;
+        },
+      };
     }
   `);
   writeFileSync(path.join(scriptsLibDir, 'qa-candidate.mjs'), `
@@ -381,6 +433,9 @@ export function createHarness() {
         const authDb = config.d1_databases.find((entry) => entry.binding === 'AUTH_DB');
         authDb.database_id = 'provisioned-database-id';
         writeFileSync(configPath, JSON.stringify(config));
+      }
+      if (args[0] === 'd1' && args[1] === 'migrations' && process.env.DEPLOY_TEST_MIGRATION_HANGS === '1') {
+        await new Promise((resolve) => setTimeout(resolve, 60_000));
       }
       if (args[0] === 'd1' && args[1] === 'execute' && args.includes('--json')) {
         if (process.env.DEPLOY_TEST_AUTH_SCHEMA_INSPECTION_FAIL === '1') {

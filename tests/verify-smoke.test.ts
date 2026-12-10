@@ -68,3 +68,23 @@ test('the smoke refuses unknown lanes, relative paths and unknown cases', () => 
   const options = parseArguments(['--lane', 'amber', '--skip-deploy', '--no-ledger', '--cases', 'dm-reply'], { cwd: '/abs' });
   assert.deepEqual([options.deploy, options.ledger, options.cases, options.candidate], [false, null, ['dm-reply'], '/abs']);
 });
+
+test('each smoke case renews the lane lease first, and a lost lease blocks the case before it runs', async () => {
+  let renewals = 0;
+  const ran: string[] = [];
+  const cases = ['one', 'two', 'three'].map((id) => ({ id, run: async () => { ran.push(id); return { result: 'pass', category: null, summary: 'ok' }; } }));
+  const held = await runCases(cases, {}, { renew: async () => { renewals += 1; } });
+  assert.deepEqual([renewals, ran, held.map((outcome: { result: string }) => outcome.result)], [3, ['one', 'two', 'three'], ['pass', 'pass', 'pass']]);
+  ran.length = 0;
+  let calls = 0;
+  const lost = await runCases(cases, {}, {
+    renew: async () => {
+      calls += 1;
+      if (calls > 1) throw Object.assign(new Error('LEASE_LOST'), { code: 'LEASE_LOST' });
+    },
+  });
+  assert.deepEqual(ran, ['one'], 'a case that could not renew never touched the lane');
+  assert.deepEqual(lost.map((outcome: { result: string; category: string | null }) => [outcome.result, outcome.category]),
+    [['pass', null], ['blocked', 'lease'], ['blocked', 'lease']]);
+  assert.match(lost[1].summary, /LEASE_LOST/);
+});

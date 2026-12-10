@@ -4,8 +4,8 @@
  * conditional `UPDATE ... RETURNING` judged by the database clock, so two
  * machines can never both win one.
  *
- * The table is in shadow mode. The local registry still decides who holds a
- * lane; nothing reads these rows to grant or refuse one.
+ * The table is the authority for who holds a lane. Each machine's local
+ * registry follows it (lane-projection.mjs).
  *
  * Machines reach the database through `wrangler d1 execute --remote --json`,
  * which binds no parameters. Every value therefore enters a statement as a hex
@@ -13,7 +13,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { closeSync, constants, fstatSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -23,7 +23,7 @@ const LANE_COORDINATOR_SCHEMA = 'chickpea-lane-coordinator/v1';
 export const DEFAULT_NOW_SQL = "unixepoch('subsec')";
 export const LANE_TABLES = Object.freeze(['lanes', 'lease_log', 'meta', 'readiness', 'smoke_ledger']);
 export const LANE_TRIGGERS = Object.freeze(['lanes_log_insert', 'lanes_log_update']);
-const LANE_STEPS = Object.freeze(['d1_migrations', 'egress', 'activation']);
+export const LANE_STEPS = Object.freeze(['d1_migrations', 'egress', 'activation']);
 /** Seconds. The `meta` table overrides each, so policy changes without a new checkout. */
 const LANE_POLICY_DEFAULTS = Object.freeze({
   idle_ttl_s: 30 * 60,
@@ -47,6 +47,7 @@ const NUMERIC_NOW = /^[0-9]{1,12}(?:\.[0-9]{1,6})?$/u;
 const CREDENTIAL_CLASS = /^[a-z]{1,32}$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 const PHASES = Object.freeze(['idle', 'mutating']);
+const READINESS_GRADES = Object.freeze(['ready', 'verify-only', 'unusable']);
 
 // COALESCE keeps every comparison free of NULL even when a policy row is missing.
 const policy = (key) => `COALESCE((SELECT value FROM meta WHERE key = '${key}'), ${LANE_POLICY_DEFAULTS[key]})`;
@@ -57,9 +58,16 @@ const HOLD_CAP = policy('hold_cap_s');
 
 const leaseColumns = (now) => 'lane, epoch, nonce, holder, renewed_at, progress_at, expires_at, phase, intent, hold_reason, '
   + `(expires_at + ${GRACE} > ${now}) AS live, ${now} AS now`;
-const acquirable = (now) => `((nonce IS NULL AND ${now} >= expires_at) OR ${now} > expires_at + ${GRACE})`;
+// A released row that is still `mutating` carries an open step window, which
+// blocks until its end plus grace, as a holder's expiry does.
+const acquirable = (now) => `((nonce IS NULL AND phase = 'idle' AND ${now} >= expires_at) OR ${now} > expires_at + ${GRACE})`;
 const renewedExpiry = (now, progressAt) => `max(expires_at, min(${now} + ${IDLE_TTL}, ${progressAt} + ${PROGRESS_CAP}))`;
-const held = ({ lane, epoch, nonce }) => `lane = ${sqlText(laneName(lane))} AND epoch = ${sqlInteger(epoch, 'epoch')} `
+/**
+ * A nonce is made once per acquire and never reused, so it names one holding
+ * of the lane on its own. A caller that also knows the epoch may pass it.
+ */
+const held = ({ lane, epoch, nonce }) => `lane = ${sqlText(laneName(lane))} `
+  + (epoch === undefined ? '' : `AND epoch = ${sqlInteger(epoch, 'epoch')} `)
   + `AND nonce = ${sqlText(leaseNonce(nonce))}`;
 
 /**
@@ -67,9 +75,9 @@ const held = ({ lane, epoch, nonce }) => `lane = ${sqlText(laneName(lane))} AND 
  * against the row as it was, so this still names the holder when the same
  * statement clears it.
  */
-function transition(now, operation, assignments, condition, actor = 'holder') {
+function transition(now, operation, assignments, condition, actor = 'holder', returning = '') {
   return `UPDATE lanes SET ${assignments}, op = '${operation}', actor = ${actor}, updated_at = ${now} `
-    + `WHERE ${condition} RETURNING ${leaseColumns(now)}`;
+    + `WHERE ${condition} RETURNING ${leaseColumns(now)}${returning}`;
 }
 
 /** The lease table of the design, one builder per operation. */
@@ -87,10 +95,12 @@ export const leaseSql = Object.freeze({
     return transition(now, 'renew',
       `renewed_at = ${now}, expires_at = ${renewedExpiry(now, 'progress_at')}`, held(lease));
   },
-  restamp(lease, now = DEFAULT_NOW_SQL) {
+  /** With `holder`, the row also follows the worktree's new branch and HEAD. */
+  restamp({ holder, ...lease }, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
     return transition(now, 'restamp',
-      `renewed_at = ${now}, progress_at = ${now}, expires_at = ${renewedExpiry(now, now)}`, held(lease));
+      `renewed_at = ${now}, progress_at = ${now}, expires_at = ${renewedExpiry(now, now)}`
+      + (holder === undefined ? '' : `, holder = ${sqlJson(laneHolder(holder))}`), held(lease));
   },
   hold({ seconds, reason, ...lease }, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
@@ -103,22 +113,39 @@ export const leaseSql = Object.freeze({
       + `expires_at = max(expires_at, ${now} + min(${sqlSeconds(seconds, 'seconds')}, ${HOLD_CAP}))`,
       held(lease));
   },
-  checkpoint({ step, intent, ...lease }, now = DEFAULT_NOW_SQL) {
+  /**
+   * One window covers every step in `steps`: the sum of their `meta` windows.
+   * The row also returns that sum as `window`, in seconds. The holder stops
+   * its steps by it, even when a hold keeps the lease itself for longer.
+   */
+  checkpoint({ steps, intent, ...lease }, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
-    if (!LANE_STEPS.includes(step)) throw invalid('step');
+    if (!Array.isArray(steps) || steps.length === 0 || new Set(steps).size !== steps.length
+      || steps.some((step) => !LANE_STEPS.includes(step))) throw invalid('steps');
     if (!isRecord(intent)) throw invalid('intent');
+    const window = steps.map((step) => policy(`window_${step}_s`)).join(' + ');
     return transition(now, 'checkpoint',
       `renewed_at = ${now}, progress_at = ${now}, phase = 'mutating', intent = ${sqlJson(intent)}, `
-      + `expires_at = max(expires_at, ${now} + ${policy(`window_${step}_s`)})`,
-      `${held(lease)} AND ${now} < expires_at + ${GRACE}`);
+      + `expires_at = max(expires_at, ${now} + ${window})`,
+      `${held(lease)} AND ${now} < expires_at + ${GRACE}`, 'holder', `, ${window} AS window`);
   },
+  /** A null `receipt` keeps the stored one and only settles the intent. */
   commit({ receipt, ...lease }, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
-    if (!isRecord(receipt)) throw invalid('receipt');
+    if (receipt !== null && !isRecord(receipt)) throw invalid('receipt');
     return transition(now, 'commit',
-      `receipt = ${sqlJson(receipt)}, intent = NULL, phase = 'idle', renewed_at = ${now}, `
+      `receipt = COALESCE(${sqlJson(receipt)}, receipt), intent = NULL, phase = 'idle', renewed_at = ${now}, `
       + `expires_at = ${renewedExpiry(now, 'progress_at')}`,
       held(lease));
+  },
+  /**
+   * The holder's steps have all exited without a commit. The window closes and
+   * the intent stays, for the holder's next deploy or the next holder's hydrate.
+   */
+  abort(lease, now = DEFAULT_NOW_SQL) {
+    now = nowSql(now);
+    return transition(now, 'abort',
+      `phase = 'idle', renewed_at = ${now}, expires_at = ${renewedExpiry(now, 'progress_at')}`, held(lease));
   },
   release(lease, now = DEFAULT_NOW_SQL) {
     now = nowSql(now);
@@ -156,20 +183,36 @@ export function importLaneSql({ lane, registration, baseline = null, receipt = n
     + 'ON CONFLICT (lane) DO UPDATE SET registration = excluded.registration, '
     + 'baseline = COALESCE(excluded.baseline, lanes.baseline), receipt = COALESCE(excluded.receipt, lanes.receipt), '
     + "op = 'import', actor = excluded.actor, updated_at = excluded.updated_at "
-    + `WHERE lanes.nonce IS NULL AND ${now} >= lanes.expires_at `
+    + `WHERE lanes.nonce IS NULL AND ((lanes.phase = 'idle' AND ${now} >= lanes.expires_at) OR ${now} > lanes.expires_at + ${GRACE}) `
     + 'RETURNING lane, baseline IS NOT NULL AS has_baseline, receipt IS NOT NULL AS has_receipt';
 }
 
-/** Every lane with its server-judged state, the `meta` rows, then the newest log entries. */
+/**
+ * Every lane with its server-judged state and shared record, the `meta` rows,
+ * the newest log entries, then each machine's latest readiness per lane.
+ */
 export function laneStatusSql(now = DEFAULT_NOW_SQL) {
   now = nowSql(now);
   return [
     `SELECT ${leaseColumns(now)}, ${acquirable(now)} AS takeable, ${GRACE} AS grace, op, `
-      + 'registration IS NOT NULL AS has_registration, baseline IS NOT NULL AS has_baseline, '
-      + 'receipt IS NOT NULL AS has_receipt FROM lanes ORDER BY lane',
+      + 'registration, baseline, receipt FROM lanes ORDER BY lane',
     'SELECT key, value FROM meta ORDER BY key',
     'SELECT at, lane, op, epoch, actor FROM lease_log ORDER BY id DESC LIMIT 10',
+    `SELECT machine, hostname, lane, grade, reasons, ${now} - at AS age FROM readiness `
+      + 'WHERE id IN (SELECT max(id) FROM readiness GROUP BY machine, lane) ORDER BY lane, hostname, machine',
   ];
+}
+
+/** One machine's verdict per lane, as the kickoff doctor graded it. The table only appends. */
+export function readinessSql({ machine, hostname: host, lanes }, now = DEFAULT_NOW_SQL) {
+  now = nowSql(now);
+  const actor = laneActor({ machine, hostname: host });
+  if (!Array.isArray(lanes) || lanes.length === 0 || lanes.length > 16) throw invalid('lanes');
+  return 'INSERT INTO readiness (at, machine, hostname, lane, grade, reasons) VALUES ' + lanes.map(({ lane, grade, reasons }) => {
+    if (!READINESS_GRADES.includes(grade)) throw invalid('grade');
+    if (!Array.isArray(reasons) || reasons.length > 16 || reasons.some((reason) => !label(reason, 512))) throw invalid('reasons');
+    return `(${now}, ${sqlText(actor.machine)}, ${sqlText(actor.hostname)}, ${sqlText(laneName(lane))}, '${grade}', ${sqlJson(reasons)})`;
+  }).join(', ');
 }
 
 /** Idempotent, and safe to send as one batch: no statement holds a `;`. */
@@ -224,14 +267,16 @@ export function laneStatementProbeSql() {
     renew: lease,
     restamp: lease,
     hold: { ...lease, seconds: 1, reason: 'probe' },
-    checkpoint: { ...lease, step: LANE_STEPS[0], intent: {} },
+    checkpoint: { ...lease, steps: LANE_STEPS, intent: {} },
     commit: { ...lease, receipt: {} },
+    abort: lease,
     release: lease,
     force: { lane: lease.lane, actor },
   };
   return [
     ...Object.keys(leaseSql).map((operation) => leaseSql[operation](samples[operation])),
     importLaneSql({ lane: lease.lane, registration: {}, actor }),
+    readinessSql({ ...actor, lanes: [{ lane: lease.lane, grade: 'ready', reasons: [] }] }),
   ].map((sql) => `EXPLAIN QUERY PLAN ${sql}`);
 }
 
@@ -285,27 +330,35 @@ function parseJson(text) {
   try { return JSON.parse(text); } catch { throw fail('INVALID_LANE_ROW'); }
 }
 
-/** `{ meta, lanes, log }` from the result sets of `laneStatusSql`. */
+/**
+ * `{ meta, lanes, log, readiness }` from the result sets of `laneStatusSql`.
+ * A lane's `registration`, `baseline` and `receipt` are parsed JSON or null.
+ * Their meaning is judged where they are used (lane-projection.mjs).
+ */
 export function parseLaneStatus(resultSets) {
-  if (!Array.isArray(resultSets) || resultSets.length !== 3 || !resultSets.every(Array.isArray)) {
+  if (!Array.isArray(resultSets) || resultSets.length !== 4 || !resultSets.every(Array.isArray)) {
     throw fail('INVALID_LANE_ROW');
   }
-  const [laneRows, metaRows, logRows] = resultSets;
-  const flag = (value) => {
-    if (value !== 0 && value !== 1) throw fail('INVALID_LANE_ROW');
-    return value === 1;
+  const [laneRows, metaRows, logRows, readinessRows] = resultSets;
+  const record = (text) => {
+    if (text === null) return null;
+    const value = parseJson(text);
+    if (!isRecord(value)) throw fail('INVALID_LANE_ROW');
+    return value;
   };
   const lanes = laneRows.map((row) => {
     const lease = parseLeaseRow(row);
-    if (!Number.isFinite(row.grace) || typeof row.op !== 'string') throw fail('INVALID_LANE_ROW');
+    if (!Number.isFinite(row.grace) || typeof row.op !== 'string' || (row.takeable !== 0 && row.takeable !== 1)) {
+      throw fail('INVALID_LANE_ROW');
+    }
     return Object.freeze({
       lease,
-      takeable: flag(row.takeable),
+      takeable: row.takeable === 1,
       grace: row.grace,
       lastOperation: row.op,
-      registered: flag(row.has_registration),
-      baseline: flag(row.has_baseline),
-      receipt: flag(row.has_receipt),
+      registration: record(row.registration),
+      baseline: record(row.baseline),
+      receipt: record(row.receipt),
     });
   });
   const meta = Object.fromEntries(metaRows.map((row) => {
@@ -320,7 +373,16 @@ export function parseLaneStatus(resultSets) {
     }
     return Object.freeze({ at: row.at, lane: row.lane, operation: row.op, epoch: row.epoch, hostname: actor?.hostname ?? null });
   });
-  return { meta, lanes, log };
+  const readiness = readinessRows.map((row) => {
+    const reasons = parseJson(row?.reasons);
+    if (!label(row.machine, 128) || !(row.hostname === null || label(row.hostname, 255)) || typeof row.lane !== 'string'
+      || !LANE.test(row.lane) || !READINESS_GRADES.includes(row.grade) || !Number.isFinite(row.age)
+      || !Array.isArray(reasons) || reasons.some((reason) => typeof reason !== 'string')) {
+      throw fail('INVALID_LANE_ROW');
+    }
+    return Object.freeze({ machine: row.machine, hostname: row.hostname, lane: row.lane, grade: row.grade, reasons, ageSeconds: row.age });
+  });
+  return { meta, lanes, log, readiness };
 }
 
 /** Zero rows back means `HELD` for acquire and `LEASE_LOST` for everything else. */
@@ -349,12 +411,28 @@ export function acquireLease(execute, args, now = DEFAULT_NOW_SQL) {
   }
 }
 
+let cachedMachineLabel;
+/**
+ * The name a person knows this machine by. Two Macs on one network can both
+ * answer `hostname()` with the same default, so macOS is asked for its own.
+ */
+export function machineLabel() {
+  if (cachedMachineLabel) return cachedMachineLabel;
+  let name = '';
+  if (process.platform === 'darwin') {
+    const result = spawnSync('/usr/sbin/scutil', ['--get', 'LocalHostName'], { encoding: 'utf8', timeout: 2_000 });
+    if (result.status === 0) name = result.stdout.trim();
+  }
+  cachedMachineLabel = label(name, 255) ? name : hostname();
+  return cachedMachineLabel;
+}
+
 function laneCoordinatorPaths(home = homedir()) {
   const directory = join(home, '.chickpea');
   return {
     config: join(directory, 'lane-coordinator.json'),
     lock: join(directory, 'lane-coordinator.lock'),
-    shadowLog: join(directory, 'lane-lease-shadow.jsonl'),
+    statusCache: join(directory, 'lane-status-cache.json'),
   };
 }
 
@@ -381,7 +459,7 @@ export function createLaneCoordinator(options = {}) {
     return left;
   };
   return Object.freeze({
-    shadowLog: paths.shadowLog,
+    statusCache: paths.statusCache,
     execute(statements) {
       // A batch is split on `;`, so a statement that holds one must travel alone.
       if (statements.length > 1 && statements.some((statement) => statement.includes(';'))) {
@@ -602,9 +680,11 @@ function validHolderFields(holder) {
     && (holder.pid === undefined || (Number.isSafeInteger(holder.pid) && holder.pid > 0));
 }
 
+/** `reason` says why a person evicted a holder; the log keeps it with the transition. */
 function laneActor(actor) {
   if (!isRecord(actor) || !label(actor.machine, 128) || !label(actor.hostname, 255)
-    || Object.keys(actor).some((key) => !['machine', 'hostname'].includes(key))) {
+    || !(actor.reason === undefined || label(actor.reason, 256))
+    || Object.keys(actor).some((key) => !['machine', 'hostname', 'reason'].includes(key))) {
     throw invalid('actor');
   }
   return actor;

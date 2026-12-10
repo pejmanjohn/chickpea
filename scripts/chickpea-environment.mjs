@@ -7,6 +7,7 @@ import {
   activeEnvironmentTargets,
   claimEnvironment,
   defaultEnvironmentRoot,
+  isEnvironmentLeaseSentinel,
   migrateEnvironmentProviderAuthConfigsFromFile,
   readEnvironmentRegistry,
   readEnvironmentStatus,
@@ -20,8 +21,26 @@ import { readinessChooser } from './lib/lane-selection.mjs';
 import { assertInstallationNodeRuntime, reserveEnvironmentInstallation, restoreEnvironmentInstallation } from './lib/environment-installation.mjs';
 import { InstallationNodeError, reconcileNodeInstallationProcess, runNodeInstallation } from './lib/environment-installation-node.mjs';
 import { targetEnvironment } from './lib/environment-target.mjs';
-import { createLaneCoordinator } from './lib/lane-lease.mjs';
-import { importLanes, initLanes, readLanesStatus, shadowLaneClaim, shadowLaneRelease } from './lib/lane-lease-commands.mjs';
+import { createLaneCoordinator, leaseCall } from './lib/lane-lease.mjs';
+import {
+  claimLane,
+  consumeLostLease,
+  describeTakeover,
+  forceReleaseLane,
+  holdLane,
+  importLanes,
+  initLanes,
+  laneWaitAdapter,
+  publishLaneReceipt,
+  readLanesStatus,
+  readSharedStatus,
+  releaseLane,
+  renderLaneStatus,
+  restampLane,
+  syncCommand,
+} from './lib/lane-lease-commands.mjs';
+import { leaveSharedLeases, syncLanes } from './lib/lane-projection.mjs';
+import { renewLaneLease } from './lib/lane-renewal.mjs';
 import {
   readEnvironmentCapabilities,
   renderCapabilityTable,
@@ -40,7 +59,14 @@ export const USAGE = `Usage: npm run env -- <command> [lane] [options]
 
 Lanes: ${activeEnvironmentTargets.join(', ')}. Every command takes --worktree <absolute path> (default: the current directory).
 
-  status [lane|--all]            Claims, health, serving version and schema generation.
+On a machine with ~/.chickpea/lane-coordinator.json, one shared lease per lane decides who holds it, and
+any machine can claim any lane. Every lane command renews the holder's lease. A lease nobody renews for
+about 30 minutes can be taken by another worktree or machine. LEASE_LOST means the lane has a new holder:
+stop, and clean up nothing on the lane.
+
+  status [lane|--all]            Claims, health, serving version and schema generation. With shared
+                                 leases: each lane's holder, idle time, when it can be taken, and the
+                                 machines it is ready on.
   capabilities <lane|all> [--json] [--write]
                                  Read-only lane capability matrix: profile, keys, models, schema.
   claim [lane]                   Claim a free lane for this worktree at its current HEAD.
@@ -48,22 +74,35 @@ Lanes: ${activeEnvironmentTargets.join(', ')}. Every command takes --worktree <a
                                  Wait for a lane, then claim it (0 timeout = try once). "any" takes
                                  only a lane this machine is ready for (verify:live:kickoff grades
                                  them); --verify-only also takes one it can grade but not deploy to.
+                                 Run again from the holding worktree, it renews the lease.
   restamp <lane>                 Move this worktree's own claim to its current HEAD after a commit,
                                  rebase or branch switch. Refused while a deploy is open; never
                                  takes another worktree's lane. Carries a pending schema intent.
+  hold <lane> --for <duration> --reason <text>
+                                 Keep the lease through a long quiet wait (90m, 2h, 45s). The shared
+                                 policy caps one hold at 2 hours.
   schema-advance <lane>          Record this worktree's intent to advance the lane's Durable Object
                                  schema to the candidate's generation (one recorded step). The next
                                  guarded deploy applies it. Permanent: Cloudflare cannot roll back.
   release <lane>                 Give back this worktree's claim from any branch HEAD.
+  release <lane> --force [--now] --reason <text>
+                                 Evict a lane's holder on purpose, from any machine. Refused while
+                                 a deploy step window is open; --now drops that check.
   reclaim <lane> [--adopt-orphan]
                                  Renew an expired claim, or adopt one whose worktree is gone.
+  sync [--rebuild]               Make this machine's registry follow the shared leases. Run once on
+                                 a machine whose registry still decides claims itself. --rebuild
+                                 first moves a registry that cannot be read out of the way.
+  sync --leave [--set-aside]     Undo sync: this machine's registry decides claims again, with its
+                                 history intact. Refused while a lane is held here. --set-aside also
+                                 moves the registry directory away, for a machine that had none.
   target <lane> | attest <lane>  Doctor inputs for the legacy coordinator.
   reconciliation [lane]          Adopt an uploaded version after an interrupted deploy.
   register --registration FILE | migrate-provider-auth --bindings FILE
   install-reserve|install-start|install-reconcile|install-restore <lane> ...
                                  Borrow a lane for a fresh install (qa/live/operator/environments.md).
-  lanes init|import|status       The shared lane table, in shadow mode: create it, upload this
-                                 machine's lane records while no lane is claimed, or read it.
+  lanes init|import|status       The shared lane table: create it, upload this machine's lane
+                                 records while no lane is claimed here, or read it.
 
 Output is JSON on stdout; errors are JSON on stderr with an "error" code.
 `;
@@ -121,11 +160,59 @@ export async function runEnvironmentCli(argv, io = {}) {
       // Test harnesses must opt in explicitly; this is never derived from argv,
       // environment variables, or the injected machine identity.
       ...(io.allowSuppliedObservation === true ? { allowSuppliedObservation: true } : {}),
+      // What a takeover reads from the live Worker, and this machine's name in the lease row.
+      ...(io.observeLaneWorker ? { observeLaneWorker: io.observeLaneWorker } : {}),
+      ...(io.machineLabel ? { machineLabel: io.machineLabel } : {}),
     };
-    const laneCoordinator = io.laneCoordinator && ((extra) => io.laneCoordinator({
-      registryRoot: parsed.flags.root ?? defaultEnvironmentRoot(), ...extra,
-    }));
-    let shadow;
+    // Null on a machine without the coordinator file, where the local registry decides as before.
+    const coordinator = io.laneCoordinator?.({ registryRoot: parsed.flags.root ?? defaultEnvironmentRoot() }) ?? null;
+    // Leaving the table is the way back from `env sync`, and it works while the table is down.
+    if (parsed.command === 'sync' && parsed.flags.leave) {
+      if (parsed.target || Object.keys(parsed.flags).some((flag) => !['root', 'worktree', 'leave', 'setAside'].includes(flag))) {
+        throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+      }
+      stdout(`${JSON.stringify(leaveSharedLeases(options, { setAside: parsed.flags.setAside === true }), null, 2)}\n`);
+      return 0;
+    }
+    if (!coordinator && ['hold', 'sync', 'lanes'].includes(parsed.command)) {
+      throw new EnvironmentRegistryError('LANE_COORDINATOR_NOT_CONFIGURED');
+    }
+    const renew = (lane, mode) => renewLaneLease({
+      lane, mode, worktreePath: parsed.flags.worktree ?? process.cwd(), registryOptions: options,
+      ...(parsed.flags.root ? { root: parsed.flags.root } : {}),
+      openCoordinator: () => coordinator,
+      ...(io.spawnRenewal ? { spawnChild: io.spawnRenewal } : {}),
+      ...(io.renewalStamps ? { stampDirectory: io.renewalStamps } : {}),
+    });
+    // Whether the shared table decides claims here. A registry that still decides them itself,
+    // beside a coordinator file, has two authorities until `env sync` converts it.
+    let synced;
+    if (coordinator && !['lanes', 'sync', 'status'].includes(parsed.command)) {
+      const readOnly = ['target', 'capabilities'].includes(parsed.command);
+      try {
+        synced = syncLanes(coordinator, options);
+      } catch (error) {
+        if (!readOnly || !['LANE_COORDINATOR_UNAVAILABLE', 'LANE_COORDINATOR_BUSY'].includes(error?.code)) throw error;
+        stderr(`lanes: the shared table did not answer (${error.code}); this view is the last one this machine read\n`);
+      }
+      if (synced?.authority !== 'shared' && ['claim', 'wait-claim', 'restamp', 'reclaim', 'hold'].includes(parsed.command)) {
+        throw new EnvironmentRegistryError('AMBIGUOUS_ENVIRONMENT_AUTHORITY', { next: 'npm run env -- sync' });
+      }
+      for (const lane of synced?.baselinesChanged ?? []) {
+        stderr(`lanes: the shared baseline of ${lane} changed, and this machine now has it\n`);
+      }
+      const lostLane = synced?.authority === 'shared' ? consumeLostLease(synced.table, parsed.flags.worktree ?? process.cwd()) : null;
+      if (lostLane && !(parsed.command === 'release' && parsed.flags.force)) {
+        throw new EnvironmentRegistryError('LEASE_LOST', { lane: lostLane, reason: 'taken' });
+      }
+      // A command that acts on the lane stops when its lease is gone. A read-only one never waits.
+      if (['attest', 'schema-advance', 'reconciliation', 'install-start', 'install-reconcile', 'install-reserve', 'install-restore'].includes(parsed.command)) {
+        await renew(parsed.target, 'now');
+      } else if (readOnly) {
+        await renew(parsed.target === 'all' ? undefined : parsed.target, 'background');
+      }
+    }
+    const shared = synced?.authority === 'shared';
     let result;
     if (['install-start', 'install-reconcile'].includes(parsed.command)) {
       requireTarget(parsed.target);
@@ -169,14 +256,29 @@ export async function runEnvironmentCli(argv, io = {}) {
         || Object.keys(parsed.flags).some((flag) => !['root', 'worktree'].includes(flag))) {
         throw new EnvironmentRegistryError('INVALID_ARGUMENT');
       }
-      const coordinator = laneCoordinator?.();
-      if (!coordinator) throw new EnvironmentRegistryError('LANE_COORDINATOR_NOT_CONFIGURED');
       result = parsed.target === 'init' ? initLanes(coordinator)
         : parsed.target === 'import' ? importLanes(coordinator, options)
           : readLanesStatus(coordinator);
+    } else if (parsed.command === 'sync') {
+      if (parsed.target || Object.keys(parsed.flags).some((flag) => !['root', 'worktree', 'rebuild'].includes(flag))) {
+        throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+      }
+      result = syncCommand(coordinator, options, { rebuild: parsed.flags.rebuild === true });
+    } else if (parsed.command === 'hold') {
+      requireTarget(parsed.target);
+      if (!parsed.flags.for || !parsed.flags.reason
+        || Object.keys(parsed.flags).some((flag) => !['root', 'worktree', 'for', 'reason'].includes(flag))) {
+        throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+      }
+      result = holdLane(coordinator, parsed.target, { seconds: durationFlag(parsed.flags.for), reason: parsed.flags.reason }, options);
     } else if (parsed.command === 'claim') {
-      result = claimEnvironment(parsed.target, options);
-      shadow = () => shadowLaneClaim(laneCoordinator, result, stderr);
+      if (coordinator) {
+        const taken = await claimLane(coordinator, parsed.target, options, synced);
+        stderr(describeTakeover(taken));
+        result = taken.claim;
+      } else {
+        result = claimEnvironment(parsed.target, options);
+      }
       await sourceAdvisory(result.canonicalWorktreePath, stderr, io);
     } else if (parsed.command === 'restamp') {
       requireTarget(parsed.target);
@@ -184,11 +286,10 @@ export async function runEnvironmentCli(argv, io = {}) {
         throw new EnvironmentRegistryError('INVALID_ARGUMENT');
       }
       let previous;
-      const claim = reclaimEnvironment(parsed.target, {
-        ...options,
-        requireSameWorktree: true,
-        onReclaimed: (change) => { previous = change.previous; },
-      });
+      const onReclaimed = (change) => { previous = change.previous; };
+      const claim = coordinator
+        ? restampLane(coordinator, parsed.target, options, onReclaimed)
+        : reclaimEnvironment(parsed.target, { ...options, requireSameWorktree: true, onReclaimed });
       const schemaIntent = carryEnvironmentSchemaAdvancementIntent(parsed.target, previous?.leaseNonce, contractOptions(options, parsed));
       result = {
         target: parsed.target,
@@ -234,6 +335,7 @@ export async function runEnvironmentCli(argv, io = {}) {
               selector: parsed.target, verifyOnly: parsed.flags.verifyOnly === true, registryOptions: options, warn: stderr,
             }),
           } : {}),
+          ...(coordinator ? { lanes: laneWaitAdapter(coordinator, { warn: stderr }) } : {}),
           ...(io.waitOptions ?? {}),
           onStatusChange: (status) => stderr(
             `wait-claim: ${status.map((lane) => `${lane.target}=${lane.claimed ? 'claimed' : lane.verifierLock === 'live' ? 'locked' : lane.health}`).join(' ')}\n`,
@@ -245,7 +347,6 @@ export async function runEnvironmentCli(argv, io = {}) {
           process.removeListener('SIGTERM', interrupt);
         }
       }
-      if (result.kind === 'acquired' && !result.reused) shadow = () => shadowLaneClaim(laneCoordinator, result.claim, stderr);
       if (result?.claim?.canonicalWorktreePath) await sourceAdvisory(result.claim.canonicalWorktreePath, stderr, io);
     } else if (parsed.command === 'capabilities') {
       requireTarget(parsed.target);
@@ -270,11 +371,21 @@ export async function runEnvironmentCli(argv, io = {}) {
       }
       return 0;
     } else if (parsed.command === 'status') {
-      result = readEnvironmentStatus({
+      const statusOptions = {
         ...options,
         worktreePath: options.worktreePath ?? process.cwd(),
         ...(!parsed.flags.all && parsed.target ? { target: parsed.target } : {}),
-      });
+      };
+      if (coordinator) {
+        result = readSharedStatus(coordinator, statusOptions, coordinator.statusCache);
+        stderr(renderLaneStatus(result.leases));
+        if (result.leases.cachedAgeSeconds !== undefined) {
+          stderr(`lanes: the shared table did not answer; this view is ${result.leases.cachedAgeSeconds} s old\n`);
+        }
+        await renew(statusOptions.target, 'background');
+      } else {
+        result = readEnvironmentStatus(statusOptions);
+      }
     } else if (parsed.command === 'target') {
       requireTarget(parsed.target);
       result = targetEnvironment(parsed.target, options);
@@ -292,23 +403,48 @@ export async function runEnvironmentCli(argv, io = {}) {
       result = await attestEnvironment(parsed.target, observation, options);
     } else if (parsed.command === 'release') {
       requireTarget(parsed.target);
-      const releaseOptions = { ...options, ownerHeadMayMove: true };
-      const held = laneCoordinator ? heldClaim(parsed.target, options) : null;
-      result = withEnvironmentReleaseFence(
-        parsed.target,
-        releaseOptions,
-        (fence) => releaseEnvironment(parsed.target, {
-          ...releaseOptions,
-          expectedTargetLockRunId: fence.runId,
-        }),
-      );
-      if (held) shadow = () => shadowLaneRelease(laneCoordinator, held, stderr);
+      if (parsed.flags.force) {
+        if (!coordinator) throw new EnvironmentRegistryError('LANE_COORDINATOR_NOT_CONFIGURED');
+        if (!parsed.flags.reason) throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+        result = forceReleaseLane(coordinator, parsed.target, { now: parsed.flags.now === true, reason: parsed.flags.reason }, options);
+        if (result.warning) stderr(`lanes: ${result.warning}\n`);
+      } else if (shared) {
+        result = releaseLane(coordinator, parsed.target, options);
+      } else {
+        const releaseOptions = { ...options, ownerHeadMayMove: true };
+        const held = coordinator ? heldClaim(parsed.target, options) : null;
+        result = withEnvironmentReleaseFence(
+          parsed.target,
+          releaseOptions,
+          (fence) => releaseEnvironment(parsed.target, {
+            ...releaseOptions,
+            expectedTargetLockRunId: fence.runId,
+          }),
+        );
+        // A claim made before this machine's registry followed the table may have a lease under its nonce.
+        if (held) {
+          try { leaseCall(coordinator.execute, 'release', { lane: parsed.target, nonce: held.leaseNonce }); } catch { /* it expires */ }
+        }
+      }
     } else if (parsed.command === 'reclaim') {
       requireTarget(parsed.target);
-      result = reclaimEnvironment(parsed.target, {
-        ...options,
-        ...(parsed.flags.adoptOrphan ? { adoptOrphan: true } : {}),
-      });
+      if (coordinator) {
+        // The table decides: the holder's own claim is renewed as progress, and any other is taken only when takeable.
+        const mine = heldClaim(parsed.target, options);
+        if (mine && !isEnvironmentLeaseSentinel(mine, options)
+          && mine.canonicalWorktreePath === (parsed.flags.worktree ?? process.cwd())) {
+          result = restampLane(coordinator, parsed.target, options);
+        } else {
+          const taken = await claimLane(coordinator, parsed.target, options, synced);
+          stderr(describeTakeover(taken));
+          result = taken.claim;
+        }
+      } else {
+        result = reclaimEnvironment(parsed.target, {
+          ...options,
+          ...(parsed.flags.adoptOrphan ? { adoptOrphan: true } : {}),
+        });
+      }
     } else if (parsed.command === 'reconciliation') {
       const recoveredDeployment = parsed.target
         ? await reconcileEnvironmentDeployment(parsed.target, options)
@@ -317,11 +453,16 @@ export async function runEnvironmentCli(argv, io = {}) {
         ...reconcileEnvironment(parsed.target, options),
         deploymentRecovered: recoveredDeployment !== null,
       };
+      // The row learns what the reconciliation settled, so the next holder does not resolve it again.
+      if (shared && parsed.target) {
+        try { publishLaneReceipt(coordinator, parsed.target, options); } catch (error) {
+          if (error?.code !== 'CLAIM_REQUIRED') throw error;
+        }
+      }
     } else {
       throw new EnvironmentRegistryError('INVALID_COMMAND');
     }
     stdout(`${JSON.stringify(result, null, 2)}\n`);
-    shadow?.();
     return result?.kind === 'timeout' ? 3 : 0;
   } catch (error) {
     const code = error instanceof EnvironmentRegistryError || error instanceof EnvironmentWaitError || error instanceof InstallationNodeError
@@ -346,9 +487,8 @@ export async function runEnvironmentCli(argv, io = {}) {
 }
 
 /**
- * The claim a release is about to give back, for the shadow release that
- * follows it. A release also works on a registry this read refuses, such as a
- * legacy one, so a failed read only skips the shadow.
+ * The claim the local registry holds for a lane, or null. A release also
+ * works on a registry this read refuses, such as a legacy one.
  */
 function heldClaim(target, options) {
   try {
@@ -388,6 +528,14 @@ function parseArgs(argv) {
       flags.verifyOnly = true;
       continue;
     }
+    if (['--force', '--now', '--rebuild', '--leave'].includes(value)) {
+      flags[value.slice(2)] = true;
+      continue;
+    }
+    if (value === '--set-aside') {
+      flags.setAside = true;
+      continue;
+    }
     const field = {
       '--root': 'root',
       '--worktree': 'worktree',
@@ -401,6 +549,8 @@ function parseArgs(argv) {
       '--runtime-env': 'runtimeEnv',
       '--profile': 'profile',
       '--env': 'environment',
+      '--for': 'for',
+      '--reason': 'reason',
     }[value];
     if (field) {
       const next = argv[index + 1];
@@ -425,7 +575,20 @@ function parseArgs(argv) {
     && (flags.timeoutMs !== undefined || flags.pollMs !== undefined || flags.verifyOnly)) {
     throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   }
+  if ((flags.force || flags.now) && (positional[0] !== 'release' || !flags.force)) throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+  if ((flags.rebuild || flags.leave) && positional[0] !== 'sync') throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+  if (flags.setAside && !flags.leave) throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+  if (flags.for !== undefined && positional[0] !== 'hold') throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+  if (flags.reason !== undefined && !(positional[0] === 'hold' || flags.force)) throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   return { command: positional[0], target: positional[1], flags };
+}
+
+/** `90m`, `2h`, `45s` or `1h30m`, in seconds. */
+function durationFlag(input) {
+  const match = /^(?:(\d{1,3})h)?(?:(\d{1,4})m)?(?:(\d{1,5})s)?$/u.exec(input);
+  const seconds = match ? Number(match[1] ?? 0) * 3_600 + Number(match[2] ?? 0) * 60 + Number(match[3] ?? 0) : 0;
+  if (seconds < 1) throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+  return seconds;
 }
 
 function requireTarget(target) {

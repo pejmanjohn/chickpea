@@ -29,6 +29,7 @@ import {
   EnvironmentRegistryError,
   activeEnvironmentTargets,
   defaultEnvironmentRoot,
+  isEnvironmentLeaseSentinel,
   readEnvironmentRegistry,
   readEnvironmentStatus,
 } from './environment-registry.mjs';
@@ -103,7 +104,9 @@ export function readRegisteredLanes(target, options = {}) {
       schemaGeneration: entry.schemaGeneration ?? null,
       servingVersion: entry.servingVersion ?? null,
       sourceSha: entry.sourceSha ?? null,
-      claim: entry.claim
+      // A lane this machine does not hold carries a placeholder claim. The shared lease names its holder.
+      sharedLease: Boolean(registration.claim) && isEnvironmentLeaseSentinel(registration.claim, options),
+      claim: entry.claim && !isEnvironmentLeaseSentinel(registration.claim, options)
         ? {
           holderId: entry.claim.holderId,
           ...(typeof registration.claim?.branch === 'string' ? { branch: registration.claim.branch } : {}),
@@ -150,6 +153,7 @@ async function readLaneRow(lane, { runWrangler, providerContext, env, now, readM
     setupFlowUnprovenSince: lane.setupFlowUnprovenSince,
     schemaGeneration: lane.schemaGeneration ?? null,
     claim: lane.claim,
+    ...(lane.sharedLease ? { sharedLease: true } : {}),
     verifierLock: lane.verifierLock,
     observedAt: new Date(now()).toISOString(),
     errors: Object.freeze(errors),
@@ -344,7 +348,7 @@ function capabilityCells(lane) {
   }
   const claim = lane.claim
     ? `claimed${lane.claim.branch ? ` by ${lane.claim.branch}` : ` (${lane.claim.holderId})`} until ${lane.claim.expiresAt}`
-    : 'free';
+    : lane.sharedLease ? 'not held here (env status shows the holder)' : 'free';
   return [
     capitalize(lane.target),
     lane.errors.length ? `${lane.health}; read errors: ${lane.errors.join(', ')}` : lane.health,

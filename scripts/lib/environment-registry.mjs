@@ -14,6 +14,7 @@ import {
   readdirSync,
   realpathSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
@@ -50,6 +51,19 @@ const MACHINE_IDENTITY_SCHEMA = 'chickpea-machine-identity/v1';
 const SECRET_FIELD = /(?:^|_)(?:secret|token|password|credential|cookie|private[_-]?key|browser[_-]?profile|email)(?:$|_)/iu;
 const SECRET_VALUE = /^(?:xox[abprs]-|xoxe[.-]|sk-[A-Za-z0-9]|gh[opusr]_|-----BEGIN (?:RSA |EC )?PRIVATE KEY-----)/u;
 const DEPLOY_PRIOR_STATE_FILE = 'deploy-prior-state.json';
+// Present once this registry follows the shared lease table (lane-projection.mjs).
+const LEASE_PROJECTION_FILE = 'lease-projection.json';
+const LEASE_PROJECTION_SCHEMA = 'chickpea-environment-lease-projection/v1';
+const LEASE_SENTINEL_DIRECTORY = 'lease-sentinels';
+// The claim a lane carries here while this machine does not hold its lease. No
+// worktree can match it, and it never expires, so no checkout can claim,
+// reclaim or adopt the lane from the local registry alone.
+const LEASE_SENTINEL = Object.freeze({
+  branch: 'shared-lane-lease',
+  leaseNonce: '00000000-0000-0000-0000-000000000000',
+  claimedRevision: '0000000',
+  expiresAt: '9999-12-31T23:59:59.999Z',
+});
 const DEPLOY_AUDIT_EVENTS = Object.freeze([
   'target_deploy_intent', 'target_deploy_aborted', 'target_deploy_pending', 'target_deployed',
 ]);
@@ -358,6 +372,11 @@ export function reclaimEnvironment(target, options = {}) {
     if (options.requireSameWorktree === true && !sameWorktree) {
       throw fail('CLAIM_OWNER_MISMATCH', publicClaim(previous, now, registry.targets[target].evidenceRoot));
     }
+    // The shared table decides who holds the lane. Here a reclaim only moves
+    // the holder's own claim, under the lease nonce it already carries.
+    if (followsSharedLeases(root) && (!sameWorktree || options.leaseNonce !== previous.leaseNonce)) {
+      throw fail('SHARED_LEASE_REQUIRED');
+    }
     let adoptedOrphan = false;
     if (Date.parse(previous.expiresAt) > now && !sameWorktree) {
       // A live lease normally belongs to its holder until it expires or is
@@ -399,14 +418,21 @@ export function releaseEnvironment(target, options = {}) {
     const claim = assertMatchingClaim(registry, target, worktree, options);
     if (registry.targets[target].installation) throw fail('INSTALLATION_RESTORATION_REQUIRED');
     assertTargetMutationUnlocked(registry.targets[target], options);
+    const shared = followsSharedLeases(root);
+    if (shared && typeof options.releaseSharedLease !== 'function') throw fail('SHARED_LEASE_REQUIRED');
     const now = nowMs(options);
     const nextRevision = registry.revision + 1;
+    // Every local check has passed and nothing local has changed. A throw
+    // here leaves the claim as it was.
+    if (shared) options.releaseSharedLease(Object.freeze({ ...claim }));
+    const sentinel = shared ? leaseSentinelClaim(root, target, nextRevision, now, registry.hostFingerprint) : null;
     const next = structuredClone(registry);
     next.revision = nextRevision;
-    next.targets[target].claim = null;
+    next.targets[target].claim = sentinel;
     next.audit.push(auditEvent('claim_released', target, now, nextRevision));
     trimAudit(next.audit);
     validateRegistry(next, options.allowLegacyRegistryRecovery === true);
+    if (sentinel) publishLeaseSentinel(sentinel);
     writeRegistryRevision(root, next, options);
     tryRemoveClaimHeartbeat(registry.targets[target]);
     optionsHook(options.beforeMarkerUnlink);
@@ -415,6 +441,253 @@ export function releaseEnvironment(target, options = {}) {
     if (!sameClaim(marker, claim)) throw fail('MARKER_MISMATCH');
     unlinkSync(markerPath);
     return { target, released: true, registryRevision: nextRevision };
+  }, options);
+}
+
+/** `missing`, `host` (this machine's registry decides claims) or `shared` (it follows the lease table). */
+export function environmentRegistryAuthority(options = {}) {
+  const root = canonicalRoot(options.root ?? defaultEnvironmentRoot());
+  if (!existsSync(root) || !registryStateExists(root)) return 'missing';
+  return followsSharedLeases(root) ? 'shared' : 'host';
+}
+
+export function environmentLeaseSentinelPath(root, target) {
+  return join(canonicalRoot(root), LEASE_SENTINEL_DIRECTORY, assertActiveTarget(target));
+}
+
+/** Whether `claim` only stands for a lease this machine does not hold. */
+export function isEnvironmentLeaseSentinel(claim, options = {}) {
+  return isRecord(claim) && isLeaseSentinel(claim, canonicalRoot(options.root ?? defaultEnvironmentRoot()));
+}
+
+/** The worktree a lane command runs for: its canonical path, branch, HEAD and dirtiness. */
+export function resolveEnvironmentWorktree(options = {}) {
+  return Object.freeze(resolveWorktree(options.worktreePath ?? process.cwd(), options));
+}
+
+/** The evidence root a lane gets on a machine whose registry was built from the shared rows. */
+export function defaultEnvironmentEvidenceRoot(root, target) {
+  return join(canonicalRoot(root), assertActiveTarget(target), 'evidence');
+}
+
+/**
+ * Make this machine's registry follow the shared lease rows, in one revision
+ * at most. `lanes` is `[{ target, registration, heldNonce }]`: the lane's
+ * shared record without its machine-local keys, and the nonce of the lease
+ * that holds the lane, or null.
+ *
+ * A lane whose local claim does not carry `heldNonce` gets the sentinel claim.
+ * A registry that still decides claims itself is left alone unless `convert`
+ * is set, and a conversion refuses while a local claim is unknown to the rows.
+ */
+export function projectEnvironmentLeases(lanes, options = {}) {
+  rejectSecretLikeFields(lanes);
+  if (!Array.isArray(lanes) || lanes.some((lane) => !isRecord(lane)
+    || !exactKeys(lane, ['target', 'registration', 'heldNonce']) || !isRecord(lane.registration)
+    || !(lane.heldNonce === null || typeof lane.heldNonce === 'string'))) {
+    throw fail('INVALID_LEASE_PROJECTION');
+  }
+  const root = canonicalRoot(options.root ?? defaultEnvironmentRoot());
+  assertCreationPathNoSymlinks(root);
+  assertRegistryOutsideRepository(root);
+  const rows = new Map(lanes.map((lane) => [assertActiveTarget(lane.target), lane]));
+  if (!existsSync(root)) {
+    // A table that does not hold the fleet yet builds nothing, and leaves no empty registry behind.
+    if (!validQaFleet([...rows.keys()])) throw fail('REGISTRY_MISSING');
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    chmodSync(root, 0o700);
+  }
+  assertSafeDirectory(root);
+  return withRegistryLock(root, () => {
+    const hostFingerprint = options.hostFingerprint ?? currentHostFingerprint(options);
+    const now = nowMs(options);
+    let registry = readRegistryAt(root, true);
+    const created = registry === undefined;
+    if (created) {
+      const targets = Object.fromEntries([...rows.values()].map(({ target, registration }) => [target, normalizeTarget({
+        ...registration, evidenceRoot: ensureEvidenceRoot(root, target), claim: null, lastAttestation: null,
+      })]));
+      if (!validQaFleet(Object.keys(targets).sort())) throw fail('INVALID_TARGET_INVENTORY');
+      registry = validateRegistry({
+        schemaVersion: ENVIRONMENT_REGISTRY_SCHEMA, revision: 0, hostFingerprint, sandbox: null, targets, audit: [],
+      });
+      writeRegistryRevision(root, registry, options);
+    }
+    assertRegistryHost(registry, hostFingerprint);
+    if (!created && !followsSharedLeases(root)) {
+      if (options.convert !== true) return Object.freeze({ authority: 'host', changed: false, created, demoted: [] });
+      const unknown = Object.values(registry.targets)
+        .filter(({ target, claim }) => claim && claim.leaseNonce !== rows.get(target)?.heldNonce).map(({ target }) => target);
+      if (unknown.length > 0) throw fail('LANE_SYNC_CLAIM_HELD', { targets: unknown });
+    }
+    const nextRevision = registry.revision + 1;
+    const next = structuredClone(registry);
+    const audit = [];
+    const demoted = [];
+    const sentinels = [];
+    for (const target of new Set([...Object.keys(registry.targets), ...rows.keys()])) {
+      const row = rows.get(target);
+      const current = registry.targets[target];
+      const claim = current?.claim ?? null;
+      if (claim && !isLeaseSentinel(claim, root) && row && claim.leaseNonce === row.heldNonce) continue;
+      const sentinel = claim && isLeaseSentinel(claim, root)
+        ? claim
+        : leaseSentinelClaim(root, target, nextRevision, now, hostFingerprint);
+      sentinels.push(sentinel);
+      if (!current) audit.push(['target_registered', target]);
+      if (claim && claim !== sentinel) {
+        demoted.push(claim);
+        audit.push(['claim_released', target]);
+      }
+      if (claim !== sentinel) audit.push(['claim_created', target]);
+      if (!row) {
+        next.targets[target].claim = sentinel;
+        continue;
+      }
+      const sameDeployment = current && current.servingVersion === row.registration.servingVersion
+        && current.sourceRevision === row.registration.sourceRevision;
+      next.targets[target] = normalizeTarget({
+        ...row.registration,
+        evidenceRoot: current?.evidenceRoot ?? ensureEvidenceRoot(root, target),
+        claim: sentinel,
+        lastAttestation: sameDeployment ? current.lastAttestation : null,
+        // A borrowed lane's reservation is this machine's own record.
+        ...(current?.installation ? { installation: current.installation } : {}),
+      });
+    }
+    const changed = stableEnvironmentJson(next.targets) !== stableEnvironmentJson(registry.targets);
+    for (const sentinel of sentinels) publishLeaseSentinel(sentinel);
+    if (changed) {
+      next.revision = nextRevision;
+      for (const [event, target] of audit) next.audit.push(auditEvent(event, target, now, nextRevision));
+      trimAudit(next.audit);
+      validateRegistry(next);
+      writeRegistryRevision(root, next, options);
+    }
+    if (!followsSharedLeases(root)) {
+      atomicJsonWrite(join(root, LEASE_PROJECTION_FILE), {
+        schemaVersion: LEASE_PROJECTION_SCHEMA, followedAt: new Date(now).toISOString(),
+      });
+    }
+    // The worktree keeps its marker. It names the lease that is gone, which is
+    // how that worktree's next command learns it lost the lane.
+    for (const claim of demoted) tryRemoveClaimHeartbeat(registry.targets[claim.target]);
+    return Object.freeze({
+      authority: 'shared',
+      changed: changed || created,
+      created,
+      registryRevision: changed ? nextRevision : registry.revision,
+      demoted: Object.freeze(demoted.map(({ target, canonicalWorktreePath }) => Object.freeze({ target, canonicalWorktreePath }))),
+    });
+  }, options);
+}
+
+/**
+ * Stop following the shared lease table, so this machine's registry decides
+ * claims again, as it did before `projectEnvironmentLeases` converted it. One
+ * revision clears the sentinel claims, and the revision history stays. It
+ * refuses while a claim is held here, and running it again changes nothing.
+ */
+export function detachEnvironmentLeases(options = {}) {
+  const root = canonicalRoot(options.root ?? defaultEnvironmentRoot());
+  return withRegistryLock(root, () => {
+    const registry = readRegistryAt(root, false);
+    assertRegistryHost(registry, options.hostFingerprint ?? currentHostFingerprint(options));
+    const held = Object.values(registry.targets)
+      .filter(({ claim }) => claim && !isLeaseSentinel(claim, root)).map(({ target }) => target);
+    if (held.length > 0) throw fail('LANE_SYNC_CLAIM_HELD', { targets: held });
+    const sentinels = Object.values(registry.targets).filter(({ claim }) => claim).map(({ target }) => target);
+    if (sentinels.length > 0) {
+      const now = nowMs(options);
+      const next = structuredClone(registry);
+      next.revision += 1;
+      for (const target of sentinels) {
+        next.targets[target].claim = null;
+        next.audit.push(auditEvent('claim_released', target, now, next.revision));
+      }
+      trimAudit(next.audit);
+      validateRegistry(next);
+      writeRegistryRevision(root, next, options);
+    }
+    // The marker goes after the claims. A crash between the two leaves a
+    // registry that still follows the table, which the next sync or a rerun settles.
+    const followed = followsSharedLeases(root);
+    rmSync(join(root, LEASE_PROJECTION_FILE), { force: true });
+    rmSync(join(root, LEASE_SENTINEL_DIRECTORY), { recursive: true, force: true });
+    return Object.freeze({
+      authority: 'host',
+      changed: followed || sentinels.length > 0,
+      registryRevision: registry.revision + (sentinels.length > 0 ? 1 : 0),
+    });
+  }, options);
+}
+
+/**
+ * This worktree now holds the lane's shared lease: write the lane's record
+ * and the claim under the lease nonce in one revision, then the worktree
+ * marker. Running it again with the same input changes nothing.
+ */
+export function adoptEnvironmentLease(target, lease, options = {}) {
+  assertActiveTarget(target);
+  rejectSecretLikeFields(lease);
+  if (!isRecord(lease) || !exactKeys(lease, ['leaseNonce', 'registration']) || !isRecord(lease.registration)
+    || typeof lease.leaseNonce !== 'string' || !/^[0-9a-f-]{36}$/u.test(lease.leaseNonce)
+    || lease.leaseNonce === LEASE_SENTINEL.leaseNonce) {
+    throw fail('INVALID_CLAIM');
+  }
+  const root = canonicalRoot(options.root ?? defaultEnvironmentRoot());
+  return withRegistryLock(root, () => {
+    const worktree = resolveWorktree(options.worktreePath ?? process.cwd(), options);
+    const registry = readRegistryAt(root, false);
+    assertRegistryHost(registry, options.hostFingerprint ?? currentHostFingerprint(options));
+    if (!followsSharedLeases(root)) throw fail('AMBIGUOUS_ENVIRONMENT_AUTHORITY');
+    const current = registry.targets[target];
+    if (!current) throw fail('TARGET_NOT_REGISTERED', { target });
+    const now = nowMs(options);
+    assertWorktreeClaimAvailable(registry, worktree, target, now);
+    const previous = current.claim;
+    const sameHolding = previous?.leaseNonce === lease.leaseNonce
+      && previous.canonicalWorktreePath === worktree.path
+      && previous.branch === worktree.branch && previous.claimedRevision === worktree.revision;
+    const nextRevision = registry.revision + 1;
+    const claim = sameHolding
+      ? previous
+      : makeClaim(target, worktree, nextRevision, now, { ...options, leaseNonce: lease.leaseNonce });
+    const sameDeployment = current.servingVersion === lease.registration.servingVersion
+      && current.sourceRevision === lease.registration.sourceRevision;
+    const record = normalizeTarget({
+      ...lease.registration,
+      evidenceRoot: current.evidenceRoot,
+      claim,
+      lastAttestation: sameDeployment ? current.lastAttestation : null,
+      ...(current.installation ? { installation: current.installation } : {}),
+    });
+    const markerPath = environmentMarkerPath(worktree.path);
+    assertCanonicalOwnedDirectory(dirname(markerPath));
+    const left = lstatIfPresent(markerPath);
+    if (left) {
+      if (left.isSymbolicLink()) throw fail('SYMLINK_REFUSED');
+      // A marker from a lease this worktree lost names a claim the registry no longer holds.
+      const marker = readMarker(markerPath);
+      if (marker.canonicalWorktreePath !== worktree.path || marker.hostFingerprint !== registry.hostFingerprint) {
+        throw fail('MARKER_MISMATCH');
+      }
+    }
+    if (stableEnvironmentJson(record) !== stableEnvironmentJson(current)) {
+      const next = structuredClone(registry);
+      next.revision = nextRevision;
+      next.targets[target] = record;
+      const taken = previous && !isLeaseSentinel(previous, root) && !sameHolding;
+      next.audit.push(auditEvent(taken ? 'claim_reclaimed' : 'claim_created', target, now, nextRevision));
+      trimAudit(next.audit);
+      validateRegistry(next);
+      writeClaimMarker(markerPath, claim, options);
+      writeRegistryRevision(root, next, options);
+    } else if (!left || !sameClaim(readMarker(markerPath), claim)) {
+      writeClaimMarker(markerPath, claim, options);
+    }
+    tryClaimHeartbeat(record, claim, now);
+    return Object.freeze({ ...claim });
   }, options);
 }
 
@@ -1475,7 +1748,7 @@ function makeClaim(target, worktree, registryRevision, now, options) {
     target,
     canonicalWorktreePath: worktree.path,
     branch: worktree.branch,
-    leaseNonce: randomUUID(),
+    leaseNonce: options.leaseNonce ?? randomUUID(),
     claimedRevision: worktree.revision,
     registryRevision,
     hostFingerprint: options.hostFingerprint ?? currentHostFingerprint(options),
@@ -2079,6 +2352,54 @@ function validateMutationLeaseAuthority(
   }
   return intent;
 }
+
+function followsSharedLeases(root) {
+  return lstatIfPresent(join(root, LEASE_PROJECTION_FILE)) !== undefined;
+}
+
+function isLeaseSentinel(claim, root) {
+  return claim.canonicalWorktreePath === join(root, LEASE_SENTINEL_DIRECTORY, claim.target);
+}
+
+function leaseSentinelClaim(root, target, registryRevision, now, hostFingerprint) {
+  return validateClaim({
+    schemaVersion: ENVIRONMENT_MARKER_SCHEMA,
+    target,
+    canonicalWorktreePath: join(root, LEASE_SENTINEL_DIRECTORY, target),
+    branch: LEASE_SENTINEL.branch,
+    leaseNonce: LEASE_SENTINEL.leaseNonce,
+    claimedRevision: LEASE_SENTINEL.claimedRevision,
+    registryRevision,
+    hostFingerprint,
+    claimedAt: new Date(now).toISOString(),
+    expiresAt: LEASE_SENTINEL.expiresAt,
+  }, target);
+}
+
+/**
+ * The sentinel's directory and marker exist, so a reader finds a claim whose
+ * worktree is present and whose marker matches: held, and not adoptable.
+ */
+function publishLeaseSentinel(claim) {
+  const directory = claim.canonicalWorktreePath;
+  const markerPath = environmentMarkerPath(directory);
+  try {
+    if (sameClaim(readMarker(markerPath), claim)) return;
+  } catch { /* written below */ }
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  chmodSync(dirname(directory), 0o700);
+  chmodSync(directory, 0o700);
+  atomicJsonWrite(markerPath, claim);
+}
+
+function ensureEvidenceRoot(root, target) {
+  const evidenceRoot = defaultEnvironmentEvidenceRoot(root, target);
+  mkdirSync(evidenceRoot, { recursive: true, mode: 0o700 });
+  chmodSync(dirname(evidenceRoot), 0o700);
+  chmodSync(evidenceRoot, 0o700);
+  return evidenceRoot;
+}
+
 
 function assertSafeClaimWorktreeDirectory(worktreePath) {
   const stat = lstatIfPresent(worktreePath);
