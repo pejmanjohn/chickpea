@@ -224,16 +224,22 @@ test('a sign-in never binds a browser identity other than the one the person alr
         authenticationSurface: 'better_auth', correlationId: id, reasonCode: 'owner_updated_member',
       });
     }
-    const reserved = await tenant.identity.admitSlackLogin({
-      capabilityHash: hash(capability('other')), slackTeamId: 'TACME', slackUserId: 'UMEMBER', expiresAt: NOW + 60_000,
-    });
-    await assert.rejects(tenant.identity.bindSlackLoginBrowserIdentity({
-      operationId: reserved.id, capabilityHash: hash(capability('other')), slackTeamId: 'TACME', slackUserId: 'UMEMBER',
-      betterAuthUserId: 'ba_other_user', betterAuthOrganizationId: (await tenant.identity.getAuthControl())!.betterAuthOrganizationId!,
-      betterAuthMembershipId: 'ba_other_member',
-    }), code('external_identity_conflict'));
-    assert.equal((await tenant.identity.getAuthOperation(reserved.id))?.status, 'reserved');
-    assert.deepEqual((await tenant.identity.resolveSlackIdentity('TACME', 'UMEMBER'))!.binding, bound);
+    const betterAuthOrganizationId = (await tenant.identity.getAuthControl())!.betterAuthOrganizationId!;
+    for (const [name, betterAuthUserId, betterAuthMembershipId] of [
+      ['both', 'ba_other_user', 'ba_other_member'],
+      ['user', 'ba_other_user', bound.betterAuthMembershipId!],
+      ['membership', bound.betterAuthUserId!, 'ba_other_member'],
+    ] as const) {
+      const reserved = await tenant.identity.admitSlackLogin({
+        capabilityHash: hash(capability(name)), slackTeamId: 'TACME', slackUserId: 'UMEMBER', expiresAt: NOW + 60_000,
+      });
+      await assert.rejects(tenant.identity.bindSlackLoginBrowserIdentity({
+        operationId: reserved.id, capabilityHash: hash(capability(name)), slackTeamId: 'TACME', slackUserId: 'UMEMBER',
+        betterAuthUserId, betterAuthOrganizationId, betterAuthMembershipId,
+      }), code('external_identity_conflict'), `${name} differs`);
+      assert.equal((await tenant.identity.getAuthOperation(reserved.id))?.status, 'reserved');
+      assert.deepEqual((await tenant.identity.resolveSlackIdentity('TACME', 'UMEMBER'))!.binding, bound);
+    }
   } finally {
     tenant.identity.close();
     backend.close();
@@ -265,25 +271,37 @@ test('Slack deactivating the sole Owner refuses their sign-in, and the Owner an 
   }
 });
 
-test('a member removed between admission and binding is not bound', async () => {
+test('a member removed or suspended between admission and binding is not bound', async () => {
   const backend = new NodeBetterAuthBackend(':memory:');
   const tenant = await installation('org_mid_flight', backend);
   try {
     const owner = (await tenant.identity.resolveSlackIdentity('TACME', 'UOWNER'))!;
-    const { membership } = (await tenant.identity.provisionSlackMember({ ...MEMBER })).resolution;
-    const reserved = await tenant.identity.admitSlackLogin({
-      capabilityHash: hash(capability('mid')), slackTeamId: 'TACME', slackUserId: 'UMEMBER', expiresAt: NOW + 60_000,
-    });
-    await tenant.identity.updateMembershipAuthority({
-      membershipId: membership.id, status: 'removed', actorMembershipId: owner.membership.id,
-      authenticationSurface: 'better_auth', correlationId: 'remove_mid', reasonCode: 'owner_removed_member',
-    });
-    await assert.rejects(tenant.identity.bindSlackLoginBrowserIdentity({
-      operationId: reserved.id, capabilityHash: hash(capability('mid')), slackTeamId: 'TACME', slackUserId: 'UMEMBER',
-      betterAuthUserId: 'ba_user', betterAuthOrganizationId: (await tenant.identity.getAuthControl())!.betterAuthOrganizationId!,
-      betterAuthMembershipId: 'ba_member',
-    }), code('external_identity_conflict'));
-    assert.equal((await tenant.identity.resolveSlackIdentity('TACME', 'UMEMBER'))!.binding.betterAuthUserId, null);
+    const betterAuthOrganizationId = (await tenant.identity.getAuthControl())!.betterAuthOrganizationId!;
+    const cutOff = {
+      removed: (membershipId: string) => tenant.identity.updateMembershipAuthority({
+        membershipId, status: 'removed', actorMembershipId: owner.membership.id,
+        authenticationSurface: 'better_auth', correlationId: 'remove_mid', reasonCode: 'owner_removed_member',
+      }),
+      // Status stays active; only the access overlay is suspended.
+      overlay: (membershipId: string) => tenant.identity.setMembershipAccessOverlay({
+        membershipId, organizationId: owner.membership.organizationId, accessStatus: 'suspended',
+      }),
+    };
+    for (const [name, cut] of Object.entries(cutOff)) {
+      const slackUserId = `UMID${name.toUpperCase()}`;
+      const { membership } = (await tenant.identity.provisionSlackMember({
+        slackTeamId: 'TACME', slackUserId, displayName: name,
+      })).resolution;
+      const reserved = await tenant.identity.admitSlackLogin({
+        capabilityHash: hash(capability(name)), slackTeamId: 'TACME', slackUserId, expiresAt: NOW + 60_000,
+      });
+      await cut(membership.id);
+      await assert.rejects(tenant.identity.bindSlackLoginBrowserIdentity({
+        operationId: reserved.id, capabilityHash: hash(capability(name)), slackTeamId: 'TACME', slackUserId,
+        betterAuthUserId: `ba_user_${name}`, betterAuthOrganizationId, betterAuthMembershipId: `ba_member_${name}`,
+      }), code('external_identity_conflict'), name);
+      assert.equal((await tenant.identity.resolveSlackIdentity('TACME', slackUserId))!.binding.betterAuthUserId, null);
+    }
   } finally {
     tenant.identity.close();
     backend.close();
