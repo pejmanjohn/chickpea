@@ -1,0 +1,627 @@
+/**
+ * Shared lane leases (docs/design/lane-leases.md): one row per lane in a D1
+ * database on the lanes' own Cloudflare account. Every transition is a single
+ * conditional `UPDATE ... RETURNING` judged by the database clock, so two
+ * machines can never both win one.
+ *
+ * The table is in shadow mode. The local registry still decides who holds a
+ * lane; nothing reads these rows to grant or refuse one.
+ *
+ * Machines reach the database through `wrangler d1 execute --remote --json`,
+ * which binds no parameters. Every value therefore enters a statement as a hex
+ * literal, which cannot end the statement, or as a number validated here.
+ */
+import { spawnSync } from 'node:child_process';
+import { closeSync, constants, fstatSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { EnvironmentRegistryError, defaultEnvironmentRoot, rejectSecretLikeFields } from './environment-registry.mjs';
+
+const LANE_COORDINATOR_SCHEMA = 'chickpea-lane-coordinator/v1';
+export const DEFAULT_NOW_SQL = "unixepoch('subsec')";
+export const LANE_TABLES = Object.freeze(['lanes', 'lease_log', 'meta', 'readiness', 'smoke_ledger']);
+export const LANE_TRIGGERS = Object.freeze(['lanes_log_insert', 'lanes_log_update']);
+const LANE_STEPS = Object.freeze(['d1_migrations', 'egress', 'activation']);
+/** Seconds. The `meta` table overrides each, so policy changes without a new checkout. */
+const LANE_POLICY_DEFAULTS = Object.freeze({
+  idle_ttl_s: 30 * 60,
+  grace_s: 60,
+  progress_cap_s: 4 * 60 * 60,
+  hold_cap_s: 2 * 60 * 60,
+  window_d1_migrations_s: 10 * 60,
+  window_egress_s: 5 * 60,
+  window_activation_s: 15 * 60,
+});
+const SCHEMA_VERSION = 1;
+const CALL_TIMEOUT_MS = 15_000;
+const LOCK_WAIT_MS = 15_000;
+const LOCK_STALE_MS = 120_000;
+
+const LANE = /^[a-z][a-z0-9-]{0,31}$/u;
+const NONCE = /^[0-9a-f-]{36}$/u;
+const REVISION = /^[0-9a-f]{7,64}$/u;
+const DIGEST = /^sha256:[a-f0-9]{64}$/u;
+const NUMERIC_NOW = /^[0-9]{1,12}(?:\.[0-9]{1,6})?$/u;
+const CREDENTIAL_CLASS = /^[a-z]{1,32}$/u;
+const CONTROL = /[\u0000-\u001f\u007f]/u;
+const PHASES = Object.freeze(['idle', 'mutating']);
+
+// COALESCE keeps every comparison free of NULL even when a policy row is missing.
+const policy = (key) => `COALESCE((SELECT value FROM meta WHERE key = '${key}'), ${LANE_POLICY_DEFAULTS[key]})`;
+const IDLE_TTL = policy('idle_ttl_s');
+const GRACE = policy('grace_s');
+const PROGRESS_CAP = policy('progress_cap_s');
+const HOLD_CAP = policy('hold_cap_s');
+
+const leaseColumns = (now) => 'lane, epoch, nonce, holder, renewed_at, progress_at, expires_at, phase, intent, hold_reason, '
+  + `(expires_at + ${GRACE} > ${now}) AS live, ${now} AS now`;
+const acquirable = (now) => `((nonce IS NULL AND ${now} >= expires_at) OR ${now} > expires_at + ${GRACE})`;
+const renewedExpiry = (now, progressAt) => `max(expires_at, min(${now} + ${IDLE_TTL}, ${progressAt} + ${PROGRESS_CAP}))`;
+const held = ({ lane, epoch, nonce }) => `lane = ${sqlText(laneName(lane))} AND epoch = ${sqlInteger(epoch, 'epoch')} `
+  + `AND nonce = ${sqlText(leaseNonce(nonce))}`;
+
+/**
+ * `actor` defaults to the row's holder: SQLite evaluates every SET expression
+ * against the row as it was, so this still names the holder when the same
+ * statement clears it.
+ */
+function transition(now, operation, assignments, condition, actor = 'holder') {
+  return `UPDATE lanes SET ${assignments}, op = '${operation}', actor = ${actor}, updated_at = ${now} `
+    + `WHERE ${condition} RETURNING ${leaseColumns(now)}`;
+}
+
+/** The lease table of the design, one builder per operation. */
+export const leaseSql = Object.freeze({
+  acquire({ lane, nonce, holder }, now = DEFAULT_NOW_SQL) {
+    now = nowSql(now);
+    const who = sqlJson(laneHolder(holder));
+    return transition(now, 'acquire',
+      `epoch = epoch + 1, nonce = ${sqlText(leaseNonce(nonce))}, holder = ${who}, renewed_at = ${now}, `
+      + `progress_at = ${now}, expires_at = ${now} + ${IDLE_TTL}, phase = 'idle', hold_reason = NULL`,
+      `lane = ${sqlText(laneName(lane))} AND ${acquirable(now)}`, who);
+  },
+  renew(lease, now = DEFAULT_NOW_SQL) {
+    now = nowSql(now);
+    return transition(now, 'renew',
+      `renewed_at = ${now}, expires_at = ${renewedExpiry(now, 'progress_at')}`, held(lease));
+  },
+  restamp(lease, now = DEFAULT_NOW_SQL) {
+    now = nowSql(now);
+    return transition(now, 'restamp',
+      `renewed_at = ${now}, progress_at = ${now}, expires_at = ${renewedExpiry(now, now)}`, held(lease));
+  },
+  hold({ seconds, reason, ...lease }, now = DEFAULT_NOW_SQL) {
+    now = nowSql(now);
+    rejectSecretLikeFields({ reason });
+    if (typeof reason !== 'string' || reason.length < 1 || reason.length > 256 || CONTROL.test(reason)) {
+      throw invalid('reason');
+    }
+    return transition(now, 'hold',
+      `renewed_at = ${now}, progress_at = ${now}, hold_reason = ${sqlText(reason)}, `
+      + `expires_at = max(expires_at, ${now} + min(${sqlSeconds(seconds, 'seconds')}, ${HOLD_CAP}))`,
+      held(lease));
+  },
+  checkpoint({ step, intent, ...lease }, now = DEFAULT_NOW_SQL) {
+    now = nowSql(now);
+    if (!LANE_STEPS.includes(step)) throw invalid('step');
+    if (!isRecord(intent)) throw invalid('intent');
+    return transition(now, 'checkpoint',
+      `renewed_at = ${now}, progress_at = ${now}, phase = 'mutating', intent = ${sqlJson(intent)}, `
+      + `expires_at = max(expires_at, ${now} + ${policy(`window_${step}_s`)})`,
+      `${held(lease)} AND ${now} < expires_at + ${GRACE}`);
+  },
+  commit({ receipt, ...lease }, now = DEFAULT_NOW_SQL) {
+    now = nowSql(now);
+    if (!isRecord(receipt)) throw invalid('receipt');
+    return transition(now, 'commit',
+      `receipt = ${sqlJson(receipt)}, intent = NULL, phase = 'idle', renewed_at = ${now}, `
+      + `expires_at = ${renewedExpiry(now, 'progress_at')}`,
+      held(lease));
+  },
+  release(lease, now = DEFAULT_NOW_SQL) {
+    now = nowSql(now);
+    return transition(now, 'release',
+      'nonce = NULL, holder = NULL, hold_reason = NULL, '
+      + `expires_at = CASE WHEN phase = 'mutating' THEN expires_at ELSE ${now} END`,
+      held(lease));
+  },
+  force({ lane, actor, evenIfMutating = false }, now = DEFAULT_NOW_SQL) {
+    now = nowSql(now);
+    return transition(now, 'force',
+      `epoch = epoch + 1, nonce = NULL, holder = NULL, hold_reason = NULL, phase = 'idle', expires_at = ${now}`,
+      `lane = ${sqlText(laneName(lane))}`
+      + (evenIfMutating === true ? '' : ` AND (phase <> 'mutating' OR ${now} > expires_at + ${GRACE})`),
+      sqlJson(laneActor(actor)));
+  },
+});
+
+/** One lane's lease, in the shape every operation returns. */
+function readLeaseSql(lane, now = DEFAULT_NOW_SQL) {
+  return `SELECT ${leaseColumns(nowSql(now))} FROM lanes WHERE lane = ${sqlText(laneName(lane))}`;
+}
+
+/**
+ * Create the lane's row or refresh its shared record. Only a free row is
+ * changed, as acquire defines free. A row that has a holder or an open step
+ * window is left alone and comes back as zero rows.
+ */
+export function importLaneSql({ lane, registration, baseline = null, receipt = null, actor }, now = DEFAULT_NOW_SQL) {
+  now = nowSql(now);
+  if (!isRecord(registration)) throw invalid('registration');
+  return 'INSERT INTO lanes (lane, registration, baseline, receipt, op, actor, updated_at) VALUES ('
+    + `${sqlText(laneName(lane))}, ${sqlJson(registration)}, ${sqlBaseline(baseline)}, ${sqlJson(receipt)}, `
+    + `'import', ${sqlJson(laneActor(actor))}, ${now}) `
+    + 'ON CONFLICT (lane) DO UPDATE SET registration = excluded.registration, '
+    + 'baseline = COALESCE(excluded.baseline, lanes.baseline), receipt = COALESCE(excluded.receipt, lanes.receipt), '
+    + "op = 'import', actor = excluded.actor, updated_at = excluded.updated_at "
+    + `WHERE lanes.nonce IS NULL AND ${now} >= lanes.expires_at `
+    + 'RETURNING lane, baseline IS NOT NULL AS has_baseline, receipt IS NOT NULL AS has_receipt';
+}
+
+/** Every lane with its server-judged state, the `meta` rows, then the newest log entries. */
+export function laneStatusSql(now = DEFAULT_NOW_SQL) {
+  now = nowSql(now);
+  return [
+    `SELECT ${leaseColumns(now)}, ${acquirable(now)} AS takeable, ${GRACE} AS grace, op, `
+      + 'registration IS NOT NULL AS has_registration, baseline IS NOT NULL AS has_baseline, '
+      + 'receipt IS NOT NULL AS has_receipt FROM lanes ORDER BY lane',
+    'SELECT key, value FROM meta ORDER BY key',
+    'SELECT at, lane, op, epoch, actor FROM lease_log ORDER BY id DESC LIMIT 10',
+  ];
+}
+
+/** Idempotent, and safe to send as one batch: no statement holds a `;`. */
+export function laneSchemaSql() {
+  return [
+    'CREATE TABLE IF NOT EXISTS meta ('
+      + "key TEXT PRIMARY KEY, value REAL NOT NULL CHECK (typeof(value) = 'real' AND value >= 0))",
+    'CREATE TABLE IF NOT EXISTS lanes ('
+      + 'lane TEXT PRIMARY KEY, epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0), nonce TEXT, holder TEXT, '
+      + 'renewed_at REAL, progress_at REAL NOT NULL DEFAULT 0, expires_at REAL NOT NULL DEFAULT 0, '
+      + "phase TEXT NOT NULL DEFAULT 'idle' CHECK (phase IN ('idle', 'mutating')), intent TEXT, hold_reason TEXT, "
+      + 'registration TEXT, baseline TEXT, receipt TEXT, op TEXT NOT NULL, actor TEXT, updated_at REAL NOT NULL, '
+      + 'CHECK ((nonce IS NULL) = (holder IS NULL)))',
+    'CREATE TABLE IF NOT EXISTS lease_log ('
+      + 'id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, lane TEXT NOT NULL, op TEXT NOT NULL, '
+      + 'epoch INTEGER NOT NULL, nonce TEXT, holder TEXT, actor TEXT, phase TEXT NOT NULL, expires_at REAL NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS smoke_ledger ('
+      + 'id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, core_sha TEXT NOT NULL, lane TEXT NOT NULL, '
+      + "result TEXT NOT NULL CHECK (result IN ('pass', 'fail')), machine TEXT NOT NULL, line TEXT NOT NULL)",
+    'CREATE TABLE IF NOT EXISTS readiness ('
+      + 'id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, machine TEXT NOT NULL, hostname TEXT, '
+      + "lane TEXT NOT NULL, grade TEXT NOT NULL CHECK (grade IN ('ready', 'verify-only', 'unusable')), "
+      + 'reasons TEXT NOT NULL)',
+    // OR IGNORE keeps a value the operator tuned when init runs again.
+    `INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ${SCHEMA_VERSION}), `
+      + Object.entries(LANE_POLICY_DEFAULTS).map(([key, value]) => `('${key}', ${value})`).join(', '),
+  ];
+}
+
+/**
+ * The log is written by the database, so every transition is recorded in the
+ * statement that made it, whichever checkout sent it. Each trigger body holds
+ * a `;`, so each is sent alone.
+ */
+export function laneTriggerSql() {
+  return LANE_TRIGGERS.map((name) => `CREATE TRIGGER IF NOT EXISTS ${name} `
+    + `AFTER ${name.endsWith('insert') ? 'INSERT' : 'UPDATE'} ON lanes BEGIN `
+    + 'INSERT INTO lease_log (at, lane, op, epoch, nonce, holder, actor, phase, expires_at) VALUES ('
+    + 'NEW.updated_at, NEW.lane, NEW.op, NEW.epoch, NEW.nonce, NEW.holder, NEW.actor, NEW.phase, NEW.expires_at); END');
+}
+
+/**
+ * Every write statement, planned but not run, so a database that rejects one
+ * fails at `lanes init` and not at the first claim.
+ */
+export function laneStatementProbeSql() {
+  const lease = { lane: 'probe', epoch: 0, nonce: '00000000-0000-0000-0000-000000000000' };
+  const actor = { machine: 'probe', hostname: 'probe' };
+  const holder = { ...actor, worktree: '/probe', branch: 'probe', head: '0000000' };
+  const samples = {
+    acquire: { ...lease, holder },
+    renew: lease,
+    restamp: lease,
+    hold: { ...lease, seconds: 1, reason: 'probe' },
+    checkpoint: { ...lease, step: LANE_STEPS[0], intent: {} },
+    commit: { ...lease, receipt: {} },
+    release: lease,
+    force: { lane: lease.lane, actor },
+  };
+  return [
+    ...Object.keys(leaseSql).map((operation) => leaseSql[operation](samples[operation])),
+    importLaneSql({ lane: lease.lane, registration: {}, actor }),
+  ].map((sql) => `EXPLAIN QUERY PLAN ${sql}`);
+}
+
+/** The lease in the rows of one operation or read, or null when no row came back. */
+export function parseLeaseRows(rows) {
+  if (!Array.isArray(rows) || rows.length > 1) throw fail('INVALID_LANE_ROW');
+  return rows.length === 0 ? null : parseLeaseRow(rows[0]);
+}
+
+function parseLeaseRow(row) {
+  if (!isRecord(row)) throw fail('INVALID_LANE_ROW');
+  const holder = row.holder === null ? null : parseHolder(row.holder);
+  const intent = row.intent === null ? null : parseJson(row.intent);
+  if (typeof row.lane !== 'string' || !LANE.test(row.lane)
+    || !Number.isSafeInteger(row.epoch) || row.epoch < 0
+    || !(row.nonce === null || (typeof row.nonce === 'string' && NONCE.test(row.nonce)))
+    || (row.nonce === null) !== (holder === null)
+    || !(row.renewed_at === null || Number.isFinite(row.renewed_at))
+    || !Number.isFinite(row.progress_at) || !Number.isFinite(row.expires_at) || !Number.isFinite(row.now)
+    || !PHASES.includes(row.phase)
+    || !(intent === null || isRecord(intent))
+    || !(row.hold_reason === null || typeof row.hold_reason === 'string')
+    || (row.live !== 0 && row.live !== 1)) {
+    throw fail('INVALID_LANE_ROW');
+  }
+  return Object.freeze({
+    lane: row.lane,
+    epoch: row.epoch,
+    nonce: row.nonce,
+    holder,
+    renewedAt: row.renewed_at,
+    progressAt: row.progress_at,
+    expiresAt: row.expires_at,
+    phase: row.phase,
+    intent,
+    holdReason: row.hold_reason,
+    live: row.live === 1,
+    now: row.now,
+  });
+}
+
+/** Rows written by a newer checkout may carry more keys; only the known ones are judged. */
+function parseHolder(text) {
+  const holder = parseJson(text);
+  if (!isRecord(holder) || !validHolderFields(holder)) throw fail('INVALID_LANE_ROW');
+  return Object.freeze(holder);
+}
+
+function parseJson(text) {
+  if (typeof text !== 'string') throw fail('INVALID_LANE_ROW');
+  try { return JSON.parse(text); } catch { throw fail('INVALID_LANE_ROW'); }
+}
+
+/** `{ meta, lanes, log }` from the result sets of `laneStatusSql`. */
+export function parseLaneStatus(resultSets) {
+  if (!Array.isArray(resultSets) || resultSets.length !== 3 || !resultSets.every(Array.isArray)) {
+    throw fail('INVALID_LANE_ROW');
+  }
+  const [laneRows, metaRows, logRows] = resultSets;
+  const flag = (value) => {
+    if (value !== 0 && value !== 1) throw fail('INVALID_LANE_ROW');
+    return value === 1;
+  };
+  const lanes = laneRows.map((row) => {
+    const lease = parseLeaseRow(row);
+    if (!Number.isFinite(row.grace) || typeof row.op !== 'string') throw fail('INVALID_LANE_ROW');
+    return Object.freeze({
+      lease,
+      takeable: flag(row.takeable),
+      grace: row.grace,
+      lastOperation: row.op,
+      registered: flag(row.has_registration),
+      baseline: flag(row.has_baseline),
+      receipt: flag(row.has_receipt),
+    });
+  });
+  const meta = Object.fromEntries(metaRows.map((row) => {
+    if (!isRecord(row) || typeof row.key !== 'string' || !Number.isFinite(row.value)) throw fail('INVALID_LANE_ROW');
+    return [row.key, row.value];
+  }));
+  const log = logRows.map((row) => {
+    const actor = row?.actor === null ? null : parseJson(row?.actor);
+    if (!Number.isFinite(row.at) || typeof row.lane !== 'string' || typeof row.op !== 'string'
+      || !Number.isSafeInteger(row.epoch) || !(actor === null || isRecord(actor))) {
+      throw fail('INVALID_LANE_ROW');
+    }
+    return Object.freeze({ at: row.at, lane: row.lane, operation: row.op, epoch: row.epoch, hostname: actor?.hostname ?? null });
+  });
+  return { meta, lanes, log };
+}
+
+/** Zero rows back means `HELD` for acquire and `LEASE_LOST` for everything else. */
+export function leaseCall(execute, operation, args, now = DEFAULT_NOW_SQL) {
+  const lease = parseLeaseRows(execute([leaseSql[operation](args, now)])[0]);
+  return lease ? { ok: true, lease } : { ok: false, code: operation === 'acquire' ? 'HELD' : 'LEASE_LOST' };
+}
+
+export function readLease(execute, lane, now = DEFAULT_NOW_SQL) {
+  return parseLeaseRows(execute([readLeaseSql(lane, now)])[0]);
+}
+
+/**
+ * The acquire may land although its answer was lost. The row then carries
+ * this caller's nonce, and only that proves the lane is held.
+ */
+export function acquireLease(execute, args, now = DEFAULT_NOW_SQL) {
+  try {
+    return leaseCall(execute, 'acquire', args, now);
+  } catch (error) {
+    if (error?.code !== 'LANE_COORDINATOR_UNAVAILABLE') throw error;
+    let current;
+    try { current = readLease(execute, args.lane, now); } catch { throw error; }
+    if (current?.nonce !== args.nonce) throw error;
+    return { ok: true, lease: current };
+  }
+}
+
+function laneCoordinatorPaths(home = homedir()) {
+  const directory = join(home, '.chickpea');
+  return {
+    config: join(directory, 'lane-coordinator.json'),
+    lock: join(directory, 'lane-coordinator.lock'),
+    shadowLog: join(directory, 'lane-lease-shadow.jsonl'),
+  };
+}
+
+/**
+ * This machine's way to the lease table, or null when the machine has no
+ * coordinator file. `execute` takes single statements and returns one row
+ * array per statement. It never prints, and its errors carry no coordinates.
+ * With `budgetMs`, every lock wait and call made through the coordinator
+ * shares that much time, counted from now.
+ */
+export function createLaneCoordinator(options = {}) {
+  // The coordinator file speaks for the home registry. A registry at another
+  // root, such as a test fixture, uses the same lane names and must not move
+  // the real leases.
+  if (options.registryRoot !== undefined && options.registryRoot !== defaultEnvironmentRoot({})) return null;
+  const paths = { ...laneCoordinatorPaths(), ...options.paths };
+  const config = readCoordinatorConfig(paths.config);
+  if (!config) return null;
+  const runWrangler = options.runWrangler ?? runRepositoryWrangler;
+  const deadline = options.budgetMs === undefined ? Infinity : Date.now() + options.budgetMs;
+  const remaining = (limit) => {
+    const left = Math.min(limit, deadline - Date.now());
+    if (left <= 0) throw fail('LANE_COORDINATOR_UNAVAILABLE', { reason: 'time budget spent' });
+    return left;
+  };
+  return Object.freeze({
+    shadowLog: paths.shadowLog,
+    execute(statements) {
+      // A batch is split on `;`, so a statement that holds one must travel alone.
+      if (statements.length > 1 && statements.some((statement) => statement.includes(';'))) {
+        throw fail('INVALID_LANE_ARGUMENT', { field: 'statements' });
+      }
+      // Concurrent Wrangler processes race on token refresh, so one runs at a time per machine.
+      return withCoordinatorLock(paths.lock, remaining(LOCK_WAIT_MS), () => parseWranglerOutput(
+        runWrangler(
+          ['d1', 'execute', config.databaseId, '--remote', '--json', '--command', statements.join(';\n')],
+          { CLOUDFLARE_ACCOUNT_ID: config.accountId },
+          remaining(CALL_TIMEOUT_MS),
+        ),
+        statements.length,
+        config,
+      ));
+    },
+  });
+}
+
+function runRepositoryWrangler(args, env, timeoutMs) {
+  const wrangler = join(resolve(fileURLToPath(new URL('../..', import.meta.url))), 'node_modules', 'wrangler', 'bin', 'wrangler.js');
+  return spawnSync(process.execPath, [wrangler, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+    timeout: timeoutMs,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+}
+
+function readCoordinatorConfig(configPath) {
+  let descriptor;
+  try {
+    descriptor = openSync(configPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw fail('INVALID_LANE_COORDINATOR');
+  }
+  try {
+    const stat = fstatSync(descriptor);
+    if (!stat.isFile() || (stat.mode & 0o077) !== 0
+      || (typeof process.getuid === 'function' && stat.uid !== process.getuid())) {
+      throw fail('INVALID_LANE_COORDINATOR');
+    }
+    const config = JSON.parse(readFileSync(descriptor, 'utf8'));
+    // An id that began with `-` would reach Wrangler as a flag.
+    const coordinate = (value) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u.test(value);
+    if (!isRecord(config) || config.schemaVersion !== LANE_COORDINATOR_SCHEMA
+      || !coordinate(config.databaseId) || !coordinate(config.accountId)) {
+      throw fail('INVALID_LANE_COORDINATOR');
+    }
+    return config;
+  } catch (error) {
+    if (error instanceof EnvironmentRegistryError) throw error;
+    throw fail('INVALID_LANE_COORDINATOR');
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function parseWranglerOutput(result, statementCount, config) {
+  let output;
+  if (!result?.error && result?.status === 0) {
+    try { output = JSON.parse(result.stdout); } catch { /* reported below */ }
+  }
+  if (!Array.isArray(output) || output.length !== statementCount
+    || output.some((statement) => statement?.success === false || !Array.isArray(statement?.results))) {
+    throw fail('LANE_COORDINATOR_UNAVAILABLE', { reason: redact(result, config) });
+  }
+  return output.map((statement) => statement.results);
+}
+
+function redact(result, config) {
+  return failureText(result)
+    .replaceAll(config.databaseId, '<database>')
+    .replaceAll(config.accountId, '<account>')
+    .replace(/[A-Za-z0-9_-]{24,}|\S+@\S+/gu, '<redacted>')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .slice(0, 200);
+}
+
+function failureText(result) {
+  if (result?.error) return String(result.error.code ?? result.error.message);
+  // With --json, Wrangler reports a failed call as one JSON object on stdout.
+  try {
+    const { text, notes } = JSON.parse(result.stdout).error;
+    return [text, ...(Array.isArray(notes) ? notes.map((note) => note?.text) : [])].join(' ');
+  } catch {
+    return [result?.stderr, result?.stdout].find((value) => typeof value === 'string' && value.trim() !== '') ?? '';
+  }
+}
+
+/**
+ * Two waiters can both judge one lock stale and both proceed. That only lets
+ * two Wrangler calls overlap; the conditional UPDATE still decides the lease.
+ */
+function withCoordinatorLock(lockPath, waitMs, callback) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      const descriptor = openSync(lockPath,
+        constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0), 0o600);
+      try { writeSync(descriptor, `${process.pid}\n`); } finally { closeSync(descriptor); }
+      break;
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw fail('LANE_COORDINATOR_UNAVAILABLE', { reason: String(error?.code) });
+      if (lockIsStale(lockPath)) {
+        try {
+          unlinkSync(lockPath);
+          continue;
+        } catch (unlinkError) {
+          // Gone means another waiter removed it. Anything else cannot be
+          // removed, so the wait below must still end.
+          if (unlinkError?.code === 'ENOENT') continue;
+        }
+      }
+      if (Date.now() >= deadline) throw fail('LANE_COORDINATOR_BUSY');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  try {
+    return callback();
+  } finally {
+    try {
+      if (lockOwner(lockPath) === process.pid) unlinkSync(lockPath);
+    } catch { /* already gone */ }
+  }
+}
+
+function lockOwner(lockPath) {
+  return Number(readFileSync(lockPath, 'utf8').trim());
+}
+
+function lockIsStale(lockPath) {
+  try {
+    if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) return true;
+    const owner = lockOwner(lockPath);
+    // An empty file is a lock whose owner has not written its pid yet.
+    if (!Number.isSafeInteger(owner) || owner < 1) return false;
+    process.kill(owner, 0);
+    return false;
+  } catch (error) {
+    return error?.code === 'ESRCH';
+  }
+}
+
+function sqlText(value) {
+  if (value === null) return 'NULL';
+  if (typeof value !== 'string') throw invalid('text');
+  return `CAST(X'${Buffer.from(value, 'utf8').toString('hex')}' AS TEXT)`;
+}
+
+/** Every JSON value written to the table passes the registry's secret check. */
+function sqlJson(value) {
+  if (value === null) return 'NULL';
+  rejectSecretLikeFields(value);
+  return sqlText(JSON.stringify(value));
+}
+
+/**
+ * The key check refuses the baseline's `credentialFingerprintsByTarget` map
+ * and its `cookie` class by name. That map is admitted only as lane names
+ * over class names over digests.
+ */
+function sqlBaseline(baseline) {
+  if (baseline === null) return 'NULL';
+  if (!isRecord(baseline)) throw invalid('baseline');
+  const { credentialFingerprintsByTarget: fingerprints = {}, ...rest } = baseline;
+  rejectSecretLikeFields(rest);
+  rejectSecretLikeFields(Object.keys(fingerprints ?? {}));
+  if (!isRecord(fingerprints) || Object.entries(fingerprints).some(([lane, classes]) => !LANE.test(lane)
+    || !isRecord(classes) || Object.entries(classes).some(([name, value]) => !CREDENTIAL_CLASS.test(name)
+      || typeof value !== 'string' || !DIGEST.test(value)))) {
+    throw fail('SECRET_LIKE_FIELD', { field: 'credentialFingerprintsByTarget' });
+  }
+  return sqlText(JSON.stringify(baseline));
+}
+
+function sqlInteger(value, field) {
+  if (!Number.isSafeInteger(value) || value < 0) throw invalid(field);
+  return String(value);
+}
+
+function sqlSeconds(value, field) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 7 * 24 * 60 * 60) throw invalid(field);
+  return String(value);
+}
+
+/** The clock is spliced into the statement, so only the server clock or a plain number is accepted. */
+function nowSql(now) {
+  if (now !== DEFAULT_NOW_SQL && !(typeof now === 'string' && NUMERIC_NOW.test(now))) throw invalid('now');
+  return now;
+}
+
+function laneName(lane) {
+  if (typeof lane !== 'string' || !LANE.test(lane)) throw invalid('lane');
+  return lane;
+}
+
+function leaseNonce(nonce) {
+  if (typeof nonce !== 'string' || !NONCE.test(nonce)) throw invalid('nonce');
+  return nonce;
+}
+
+function laneHolder(holder) {
+  if (!isRecord(holder) || !validHolderFields(holder)
+    || Object.keys(holder).some((key) => !['machine', 'hostname', 'worktree', 'branch', 'head', 'pid'].includes(key))) {
+    throw invalid('holder');
+  }
+  return holder;
+}
+
+function validHolderFields(holder) {
+  return label(holder.machine, 128) && label(holder.hostname, 255)
+    && label(holder.worktree, 1_024) && isAbsolute(holder.worktree)
+    && label(holder.branch, 256)
+    && typeof holder.head === 'string' && REVISION.test(holder.head)
+    && (holder.pid === undefined || (Number.isSafeInteger(holder.pid) && holder.pid > 0));
+}
+
+function laneActor(actor) {
+  if (!isRecord(actor) || !label(actor.machine, 128) || !label(actor.hostname, 255)
+    || Object.keys(actor).some((key) => !['machine', 'hostname'].includes(key))) {
+    throw invalid('actor');
+  }
+  return actor;
+}
+
+function label(value, maximum) {
+  return typeof value === 'string' && value.length > 0 && value.length <= maximum && !CONTROL.test(value);
+}
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function invalid(field) {
+  return fail('INVALID_LANE_ARGUMENT', { field });
+}
+
+function fail(code, details) {
+  return new EnvironmentRegistryError(code, details);
+}

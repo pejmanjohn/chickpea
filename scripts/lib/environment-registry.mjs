@@ -2347,7 +2347,7 @@ function assertOwnershipAndMode(stat, expectedMode) {
   if ((stat.mode & 0o777) !== expectedMode) throw fail('UNSAFE_PERMISSIONS');
 }
 
-function rejectSecretLikeFields(input, pathParts = []) {
+export function rejectSecretLikeFields(input, pathParts = []) {
   if (Array.isArray(input)) {
     input.forEach((value, index) => rejectSecretLikeFields(value, [...pathParts, String(index)]));
     return;

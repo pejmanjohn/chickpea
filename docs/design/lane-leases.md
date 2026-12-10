@@ -89,8 +89,8 @@ who holds a lane:
 
 - `qa-host <machine>`: toolchains, the launcher environment for the machine's
   real Chickpea checkout, Docker, lane secrets and credentials, seeded lane
-  browsers, MCP wiring, and `~/.chickpea/lane-coordinator.json` (database name
-  and id, no secret). It ends by listing the remaining human steps, usually one
+  browsers, MCP wiring, and the owner-only `~/.chickpea/lane-coordinator.json`
+  (schema version, database name and id, account id; no secret). It ends by listing the remaining human steps, usually one
   `wrangler login --device`.
 - `qa-lane add <name>`: creates the lane's resources by the existing gated
   recipe, inserts its registration and baseline, and pushes its bindings,
@@ -160,7 +160,10 @@ only when every other usable lane is busy.
 **Calling D1 safely.** `wrangler d1 execute` binds no parameters, so the client
 writes every value as a hex literal, `CAST(X'..' AS TEXT)`, which cannot escape
 the statement. Every write passes the registry's existing
-`rejectSecretLikeFields` check. A per-machine lock file serializes lease calls,
+`rejectSecretLikeFields` check, with one exception. That check refuses the
+baseline's `credentialFingerprintsByTarget` map by its key names, so
+`lanes import` admits that one map only as lane names over credential class
+names over `sha256:` digests. A per-machine lock file serializes lease calls,
 so concurrent Wrangler processes do not race on token refresh. If an acquire's
 response is lost, the client re-reads the row and holds the lane only if the
 row carries its own nonce.
@@ -325,11 +328,12 @@ Other lanes are never blocked.
 
 Each step rolls forward and is useful alone.
 
-0. **Setup (T0).** Create the database and schema. `<setup> qa-lane sync` uploads
-   registrations, baselines and latest receipts from the current authority host
-   while it holds no claims. Nothing reads them yet.
-1. **Core (T1).** The lease client and SQL builders, tested against local
-   SQLite through `wrangler d1 execute --local`. A read-only shared
+0. **Setup (T0).** Create the database and write each machine's coordinator
+   file.
+1. **Core (T1).** The lease client and SQL builders, with their statements
+   tested on `node:sqlite`. `npm run env -- lanes init` creates the schema and
+   `lanes import` uploads registrations, baselines and latest receipts from the
+   current authority host while it holds no claims. A read-only shared
    `env status`, the readiness cache with the in-tab `auth.test` probe, and SSH
    keychain detection. Claims on the authority host
    shadow-write the row and log any disagreement. The live probe settles the
