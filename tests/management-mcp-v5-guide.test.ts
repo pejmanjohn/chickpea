@@ -7,13 +7,11 @@ import type { McpAuthenticatedPrincipal } from '../src/auth/mcp-oauth-routes.ts'
 import { DISCOVERY_GUIDE_URI } from '../src/management/agent-authoring/index.ts';
 import { WORKSPACE_MANAGEMENT_INSTRUCTIONS_MAX_CHARACTERS } from '../src/management/instructions.ts';
 import { createWorkspaceManagementMcpServer } from '../src/management/mcp.ts';
-import { REMOVED_TOOL_NAMES } from '../src/management/mcp-v5/removed-v4.ts';
-import { MCP_ERROR_CODES } from '../src/management/mcp-v5/conventions.ts';
 import { GUIDE_RESULT_MAX_CHARACTERS, getGuideOutput } from '../src/management/mcp-v5/guide.ts';
 import { updateConnectionInput } from '../src/management/mcp-v5/schemas.ts';
-import { managementOperationValibotSchema } from '../src/management/schemas.ts';
 import PLAYBOOK from '../src/management/playbook/playbook.json' with { type: 'json' };
 import { PLAYBOOK_TOPICS, playbookForReader, playbookSection, type PlaybookTopic } from '../src/management/playbook/index.ts';
+import { guideFindings, guideVocabulary } from '../src/management/playbook/names.ts';
 // @ts-expect-error Build tooling JavaScript helper.
 import { readPlaybook } from '../scripts/build-playbook.mjs';
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
@@ -70,23 +68,6 @@ async function harness(t: TestContext, suffix: string, cardSession: boolean) {
   const guide = async (args: Record<string, unknown>) =>
     (await rpc('tools/call', { name: 'get_guide', arguments: args })) as ToolResult;
   return { rpc, guide };
-}
-
-/** Every property name, enum value and const a JSON schema lists, at any depth. */
-function vocabulary(schema: unknown, into: Set<string>): Set<string> {
-  if (Array.isArray(schema)) {
-    for (const each of schema) vocabulary(each, into);
-  } else if (typeof schema === 'object' && schema !== null) {
-    const record = schema as Record<string, unknown>;
-    if (typeof record.properties === 'object' && record.properties !== null) {
-      for (const key of Object.keys(record.properties)) into.add(key);
-    }
-    for (const value of [record.const, ...(Array.isArray(record.enum) ? record.enum : [])]) {
-      if (typeof value === 'string') into.add(value);
-    }
-    for (const [key, value] of Object.entries(record)) if (key !== 'description') vocabulary(value, into);
-  }
-  return into;
 }
 
 test('playbook.json is the Markdown, and every include names a partial some section uses', () => {
@@ -404,36 +385,12 @@ test('the server instructions end by sending a client without a skill to get_gui
 
 test('each section names only 5.0 tools, and the fields, values and topics they list', async (t) => {
   const { rpc } = await harness(t, 'guide-names', true);
-  const listed = (await rpc('tools/list', {})).tools as ListedTool[];
-  const tools = new Set(listed.map(({ name }) => name));
-  const cardOnly = new Set(listed.filter(({ _meta }) => _meta?.ui?.visibility && !_meta.ui.visibility.includes('model')).map(({ name }) => name));
-  assert.ok(cardOnly.has('decline_change'), 'the card host lists its card-only tools');
-  const words = new Set([...MCP_ERROR_CODES, 'true', 'false', ...PLAYBOOK_TOPICS]);
-  for (const { inputSchema, outputSchema } of listed) vocabulary([inputSchema, outputSchema], words);
-  const operationKinds = managementOperationValibotSchema.options.map((option) => option.entries.kind.literal);
-  const fourX = [...REMOVED_TOOL_NAMES, ...operationKinds].filter((name) => !tools.has(name));
-
+  const vocabulary = guideVocabulary((await rpc('tools/list', {})).tools as ListedTool[]);
+  assert.ok(vocabulary.cardOnly.has('decline_change'), 'the card host lists its card-only tools');
+  assert.deepEqual(vocabulary.topics, [...PLAYBOOK_TOPICS], 'get_guide lists every topic');
   for (const topic of PLAYBOOK_TOPICS) {
-    const section = playbookSection(topic).guide;
-    for (const name of fourX) assert.doesNotMatch(section, new RegExp(`\\b${name}\\b`), `${topic}: ${name} is 4.x`);
-    for (const [word] of section.matchAll(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g)) {
-      assert.ok(tools.has(word) || words.has(word), `${topic}: ${word} is no 5.0 tool, and no value a 5.0 schema lists`);
-    }
-    for (const [, span] of section.matchAll(/`([A-Za-z_][\w-]*(?:\.[A-Za-z_]\w*)*)`/g)) {
-      for (const part of span!.split('.')) {
-        assert.ok(tools.has(part) || words.has(part), `${topic}: \`${span}\` names ${part}, which no 5.0 tool lists`);
-      }
-    }
-    for (const line of section.split('\n')) {
-      for (const name of cardOnly) {
-        if (line.includes(`\`${name}\``)) assert.match(line, /\b(Don't|don't|Never|never) call\b/, `${topic}: ${name} is card-only`);
-      }
-    }
-    for (const [, named] of section.matchAll(/`get_guide` topic `([^`]+)`/g)) {
-      assert.ok((PLAYBOOK_TOPICS as readonly string[]).includes(named!), `${topic}: get_guide topic ${named} does not exist`);
-      assert.notEqual(named, topic, `${topic} hands over to itself`);
-    }
-    assert.doesNotMatch(section, /`get_guide`(?! topic `)/, `${topic}: name another topic as \`get_guide\` topic \`name\``);
+    const findings = guideFindings(playbookSection(topic).guide, vocabulary, topic);
+    assert.deepEqual(findings.map(({ line, name, reason }) => `line ${line}: ${name}: ${reason}`), [], topic);
   }
 });
 
