@@ -3,11 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
 import { deployCommand, gatherKickoffFacts, kickoffReport, renderKickoff, telemetryReceiptFor } from '../scripts/lib/kickoff-doctor.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
-import { adminSession, slackSession } from '../scripts/lib/lane-browser-probe.mjs';
+import { SLACK_TOKEN_TEAMS, adminSession, slackSession } from '../scripts/lib/lane-browser-probe.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
 import { main, parseArguments } from '../scripts/verify-live-kickoff.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
@@ -201,6 +202,23 @@ test('sign-in classifiers read only the address and visible text', () => {
   assert.equal(slackSession({ url: 'https://slack.com/signin', text: 'Sign in to Slack' }, 'T0B123'), 'signed_out');
   assert.equal(slackSession({ url: 'https://app.slack.com/workspace-signin', text: 'Sign in to your workspace' }, 'T0B123'), 'signed_out');
   assert.equal(slackSession({ url: 'https://app.slack.com/', text: '' }, 'T0B123'), 'unknown');
+});
+
+test('the Slack token extract names workspaces only; a token value never leaves the page', () => {
+  const credential = 'fake-session-credential-value';
+  const extract = (config: unknown) => Array.from(vm.runInNewContext(SLACK_TOKEN_TEAMS, {
+    localStorage: { getItem: (key: string) => (key === 'localConfig_v2' && config !== undefined ? config : null) },
+  }) as unknown[]);
+  const teams = extract(JSON.stringify({ teams: {
+    T0B123: { token: credential, url: 'https://b.slack.com/' },
+    T0OUT: { url: 'https://o.slack.com/' },
+    T0ODD: null,
+  } }));
+  assert.deepEqual(teams, ['T0B123'], 'a team without a token, or an odd entry, is not signed in and breaks nothing');
+  assert.ok(!JSON.stringify(teams).includes(credential));
+  assert.deepEqual(extract(undefined), [], 'a browser that never signed in');
+  assert.deepEqual(extract('{}'), []);
+  assert.deepEqual(extract('{not json'), []);
 });
 
 test('a revoked Slack session that still shows the client address is not signed in', () => {

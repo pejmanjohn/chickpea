@@ -82,7 +82,7 @@ export function adminSession(page) {
 }
 
 /** The workspaces whose client token the page holds, by ID only; the token never leaves the page. */
-export const SLACK_TOKEN_TEAMS = "(() => { try { const teams = JSON.parse(localStorage.getItem('localConfig_v2') || '{}').teams || {}; return Object.keys(teams).filter((id) => typeof teams[id].token === 'string'); } catch { return []; } })()";
+export const SLACK_TOKEN_TEAMS = "(() => { try { const teams = JSON.parse(localStorage.getItem('localConfig_v2') || '{}').teams || {}; return Object.keys(teams).filter((id) => Boolean(teams[id]) && typeof teams[id].token === 'string'); } catch { return []; } })()";
 
 /**
  * Signed in means the client holds this workspace's token, which is what the
