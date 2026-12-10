@@ -618,6 +618,11 @@ test('status shows each lane\'s holder, idle time, when it becomes takeable, and
   assert.equal(amber.takeableInSeconds > 1850 && amber.takeableInSeconds <= 1860, true, 'idle expiry plus grace');
   assert.deepEqual(amber.readyOn, [{ hostname: 'desk', grade: 'ready', reasons: [] }, { hostname: 'lap', grade: 'ready', reasons: [] }]);
   assert.deepEqual([cobalt.state, cobalt.holder], ['free', null]);
+  // Each lane's claim follows its lease, not the sentinel that never expires: Cloud's tenant lanes read it.
+  const claimOn = (lane: string) => view.targets.find((target: Row) => target.target === lane).claim;
+  assert.equal(claimOn('cobalt'), null, 'a free lane shows no claim');
+  assert.equal(Date.parse(claimOn('amber').expiresAt) - Date.parse(view.leases.generatedAt), amber.takeableInSeconds * 1_000,
+    'a lane held elsewhere shows when it can be taken');
   assert.deepEqual(cobalt.readyOn.map((entry: Row) => [entry.hostname, entry.grade]), [['desk', 'ready'], ['lap', 'verify-only']]);
   const lines = status.stderr.split('\n');
   assert.match(lines[0]!, /^lane +holder +idle +takeable +ready on$/u);

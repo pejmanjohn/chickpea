@@ -190,7 +190,24 @@ export function readSharedStatus(coordinator, options, cacheFile, warn = () => {
     try { cached = JSON.parse(readFileSync(cacheFile, 'utf8')); } catch { throw error; }
     leases = { ...cached.leases, cachedAgeSeconds: Math.max(0, Math.round((Date.now() - cached.readAt) / 1_000)) };
   }
-  return { ...readEnvironmentStatus({ ...options, worktreePath: options.worktreePath ?? process.cwd() }), leases };
+  const status = readEnvironmentStatus({ ...options, worktreePath: options.worktreePath ?? process.cwd() });
+  const local = readEnvironmentRegistry(options).targets;
+  return { ...status, targets: status.targets.map((entry) => leaseClaim(entry, local[entry.target]?.claim, options, leases)), leases };
+}
+
+/**
+ * A lane this machine does not hold carries a sentinel claim that never
+ * expires, so an older checkout sees it taken. A reader of this status, such
+ * as Cloud's tenant lanes, sees the lease instead: no claim on a free lane, and
+ * on a held one the time it can be taken.
+ */
+function leaseClaim(entry, claim, options, leases) {
+  if (!entry.claim || !isEnvironmentLeaseSentinel(claim, options)) return entry;
+  const lease = leases.lanes?.find((lane) => lane.lane === entry.target);
+  if (!lease) return entry;
+  if (lease.state === 'free') return { ...entry, claim: null };
+  const at = leases.generatedAt === undefined ? Date.now() : Date.parse(leases.generatedAt);
+  return { ...entry, claim: { ...entry.claim, expiresAt: new Date(at + lease.takeableInSeconds * 1_000).toISOString() } };
 }
 
 export function syncCommand(coordinator, options, { rebuild = false, warn = () => {} } = {}) {
