@@ -4642,6 +4642,8 @@ async function processSlackEvent(
                     at: Date.now(),
                     choice: ui.choice,
                     ...(ui.values?.length ? { values: ui.values } : {}),
+                    // The run this press starts, so get_agent_run can follow the press to it.
+                    turnJobId: canonicalTurnJob.id,
                   },
                 },
               }

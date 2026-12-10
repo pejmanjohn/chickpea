@@ -77,6 +77,10 @@ export type UiSurfaceRpcRequest =
     }
   | { kind: 'list_open_surfaces'; scope: UiSurfaceScope; limit?: number }
   | { kind: 'list_turn_surfaces'; turnJobId: string }
+  /** Every surface bound to one Slack message: what the run that posted it left there. */
+  | { kind: 'list_message_surfaces'; workspaceId: string; channelId: string; messageTs: string }
+  /** Every surface in one Agent's thread, any status, newest first. */
+  | { kind: 'list_thread_surfaces'; scope: CardSetScope; limit?: number }
   | { kind: 'open_surface'; id: string }
   | { kind: 'replace_surface_spec'; id: string; expected: UiSurfaceSpec; spec: UiSurfaceSpec; settled?: true }
   /** The surface a card set ref ("1a2b3c4d") names in one Agent's conversation. */
@@ -260,7 +264,14 @@ export class UiSurfaceStoreLogic {
     }
     const next: CardSettlements = {
       ...settlements,
-      [card]: { pick: { slot: resolution.choice, byUserId: resolution.byUserId, at: resolution.at } },
+      [card]: {
+        pick: {
+          slot: resolution.choice,
+          byUserId: resolution.byUserId,
+          at: resolution.at,
+          ...(resolution.turnJobId ? { turnJobId: resolution.turnJobId } : {}),
+        },
+      },
     };
     const surface = this.writeCardSettlements(record, next, cardSetSettled(spec.cards, next) ? 'resolved' : 'open');
     return surface ? { claimed: true, surface } : { claimed: false, surface: record };
@@ -403,6 +414,38 @@ export class UiSurfaceStoreLogic {
     });
   }
 
+  /** The surfaces one Slack message carries, oldest first: a reply's display components, or an interactive card posted as its own message. */
+  listForMessage(workspaceId: string, channelId: string, messageTs: string): UiSurfaceRecord[] {
+    const rows = this.db.all(
+      `SELECT * FROM ui_surfaces WHERE workspace_id = ? AND channel_id = ? AND message_ts = ? ORDER BY created_at, id LIMIT 10`,
+      workspaceId,
+      channelId,
+      messageTs,
+    ) as unknown as UiSurfaceRow[];
+    return rows.flatMap((row) => {
+      const record = decode(row);
+      return record ? [record] : [];
+    });
+  }
+
+  /** Every surface in one Agent's thread, whatever its status, newest first. */
+  listForThread(scope: CardSetScope, limit = 20): UiSurfaceRecord[] {
+    const rows = this.db.all(
+      `SELECT * FROM ui_surfaces
+       WHERE workspace_id = ? AND channel_id = ? AND thread_ts = ? AND agent_id = ?
+       ORDER BY created_at DESC, id LIMIT ?`,
+      scope.workspaceId,
+      scope.channelId,
+      scope.threadTs,
+      scope.agentId,
+      Math.max(1, Math.min(50, limit)),
+    ) as unknown as UiSurfaceRow[];
+    return rows.flatMap((row) => {
+      const record = decode(row);
+      return record ? [record] : [];
+    });
+  }
+
   /** Resolve an open surface outside admission (a typed answer retired it). */
   resolve(id: string, resolution: UiSurfaceResolution): UiSurfaceRecord | undefined {
     const now = this.now();
@@ -483,6 +526,10 @@ export class UiSurfaceStoreLogic {
         return { kind: 'surface', surface: this.open(request.id) ?? null };
       case 'list_turn_surfaces':
         return { kind: 'surfaces', surfaces: this.listForTurn(request.turnJobId) };
+      case 'list_message_surfaces':
+        return { kind: 'surfaces', surfaces: this.listForMessage(request.workspaceId, request.channelId, request.messageTs) };
+      case 'list_thread_surfaces':
+        return { kind: 'surfaces', surfaces: this.listForThread(request.scope, request.limit) };
       case 'replace_surface_spec':
         return {
           kind: 'surface',

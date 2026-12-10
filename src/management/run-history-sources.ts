@@ -1,5 +1,7 @@
 import type { SlackPublicContextEntry } from '../config/types.ts';
 import type { RoutineStore } from '../routines/types.ts';
+import type { CardSetScope } from '../slack/ui/surface-store.ts';
+import type { UiSurfaceRecord } from '../slack/ui/surface.ts';
 import type { UsageOperationDetail, UsageStore } from '../usage/types.ts';
 
 /** What one run was billed, net of anything credited back. */
@@ -25,6 +27,16 @@ export interface RunHistorySources {
   threadRecord(workspaceId: string, channelId: string, rootTs: string): Promise<SlackPublicContextEntry[]>;
   /** Where a schedule run posted, or undefined. */
   schedulePost(routineRunId: string): Promise<{ channelId: string; messageTs: string } | undefined>;
+  /**
+   * What a run left in Slack: the cards, question, next steps or form it
+   * posted, with each press and outcome on them. By the run's TurnJob id
+   * (`turnSurfaces`), by the Slack message they ride in (`messageSurfaces`),
+   * or every one in an Agent's thread (`threadSurfaces`), where a press's run
+   * is found by the TurnJob id it started. Settled surfaces stay about 37 days.
+   */
+  turnSurfaces(turnJobId: string): Promise<UiSurfaceRecord[]>;
+  messageSurfaces(workspaceId: string, channelId: string, messageTs: string): Promise<UiSurfaceRecord[]>;
+  threadSurfaces(scope: CardSetScope): Promise<UiSurfaceRecord[]>;
   /** For list_schedule_runs: a schedule, its runs, and the results of one of its report dates. */
   schedules: Pick<RoutineStore, 'getRoutine' | 'listRuns' | 'listReportDateDeliveries'>;
   /**

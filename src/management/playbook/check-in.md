@@ -20,6 +20,7 @@ For the Agent the person asked about, or the ones they care about most, call `li
 
 - **No runs, or very few:** the team may not know it's there. Offer to roll it out (`get_guide` topic `roll-out`).
 - **Failed or stopped runs, or an answer the person says was wrong:** call `get_agent_run` with its `runId` for the question and the Agent's reply.
+- **The person shares a Slack link** ("did my click work?", "what happened with this card?"): call `get_agent_run` with it as `slackUrl`. It finds the run that posted or answered that message. `startedBy` says how the run began: a message, a schedule, or a press on a card or button and by whom. `components` lists the cards and buttons the run posted, each with its state, who pressed it and when, the `runId` of the run that press started, and the Agent's outcome on the card with whether Slack showed it. Follow a press's `runId` for what the Agent did about it. Cards and buttons are kept about 37 days; after that `components` reads `not_kept`. A schedule's runs in `list_schedule_runs` carry an `agentRunId` that opens the same way.
 
 ## 3. Turn real asks into tests
 

@@ -26,6 +26,8 @@ export const listScheduleRunsOutput = z.strictObject({
   }),
   runs: z.array(z.strictObject({
     runId: z.string(),
+    agentRunId: z.string().optional()
+      .describe('Send it to get_agent_run as runId: how the run ended, what it cost, and the cards and buttons it posted with each press and outcome.'),
     trigger: z.enum(['schedule', 'run_now', 'once'])
       .describe('schedule: on its timing; run_now: run_schedule_now; once: a schedule that runs one time.'),
     scheduledFor: z.string().describe('When it was due, ISO UTC; for a run now, when it was asked for.'),

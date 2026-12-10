@@ -73,12 +73,14 @@ export function createUpdateCardTool(input: {
     if (card === undefined) {
       fail(`No card "${data.card}" in cards ${ref}. Name it by its exact title or its number, 1 to ${spec.cards.cards.length}.`);
     }
-    const updated = surfaceOf(await store.executeUiSurface({
-      kind: 'set_card_outcome', id: found.id, scope, card, outcome: { tone: data.tone, text, at: now },
-    }));
+    const outcome = { tone: data.tone, text, at: now };
+    const updated = surfaceOf(await store.executeUiSurface({ kind: 'set_card_outcome', id: found.id, scope, card, outcome }));
     if (!updated) fail(`cards ${ref} has closed; say the outcome in your reply instead.`);
     const named = `card ${card + 1}, "${spec.cards.cards[card]!.title}"`;
     const shown = await input.redraw(updated).catch(() => false);
+    // Whether Slack showed it is part of the outcome's record; the answer to the model does not wait on it.
+    await store.executeUiSurface({ kind: 'set_card_outcome', id: found.id, scope, card, outcome: { ...outcome, shown } })
+      .catch(() => undefined);
     return shown
       ? `Outcome shown on ${named}. Its request buttons are gone.`
       : `Outcome saved on ${named}, but the card could not be redrawn just now; say the outcome in your reply.`;
