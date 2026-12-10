@@ -373,22 +373,20 @@ Each step rolls forward and is useful alone.
 
 ## Facts checked, and facts still to probe
 
-Checked on 2026-12-10 against a lane's auth database and local Wrangler 4.149:
+Checked on 2026-12-10 with Wrangler 4.149:
 
 - D1 evaluates `unixepoch('subsec')` on the server. The client clock read 0.40
   to 0.43 s behind it.
 - One `wrangler d1 execute --remote --json` call took 0.83 to 0.89 s (3 runs).
-- Through `wrangler d1 execute --local`, the conditional acquire with
-  hex-literal values returned the new row on the first call and an empty result
+- On remote D1, the conditional acquire with hex-literal values returned the new
+  row with `changes 1` on the first call, and an empty result with `changes 0`
   on the second.
+- Two machines fired the acquire at the same instant, 2 to 26 ms apart, for 8
+  rounds. Each round had exactly one winner (4 rounds each) and the epoch rose
+  by one per round.
 
-Still to probe in step 1:
-
-- Two machines running the acquire against the remote database at the same
-  moment get exactly one winner.
-- `RETURNING` behaves the same on remote D1 as locally.
-- How Node's monotonic clock behaves across macOS sleep. The design reads both
-  clocks, so it does not depend on the answer.
+Still to probe in step 1: how Node's monotonic clock behaves across macOS
+sleep. The design reads both clocks, so it does not depend on the answer.
 
 The 30 min idle TTL is a starting value, to be set from the longest gap between
 lane commands in recent run journals.
