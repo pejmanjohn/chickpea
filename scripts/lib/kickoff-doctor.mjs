@@ -165,6 +165,7 @@ export function renderKickoff(report) {
   lines.push(report.ready.length
     ? `Ready: ${report.ready.join(', ')}. Next: npm run env -- wait-claim ${report.ready[0]} --timeout-ms 0 --poll-ms 1000 --worktree ${report.worktree}`
     : 'No lane is ready. Fix the blockers above, or record the run as blocked.');
+  if (report.verifyOnly.length) lines.push(`Verify-only on this machine: ${report.verifyOnly.join(', ')}. A run that only grades what a lane serves can take one: npm run env -- wait-claim any --verify-only --timeout-ms 0 --poll-ms 1000 --worktree ${report.worktree}`);
   return `${lines.join('\n')}\n`;
 }
 

@@ -40,6 +40,7 @@ export async function waitForEnvironmentClaim(selector, options = {}) {
   delete registryOptions.monotonicNow;
   delete registryOptions.readHead;
   delete registryOptions.onStatusChange;
+  delete registryOptions.chooseLane;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const sleep = options.sleep ?? abortableSleep;
   const readHead = options.readHead ?? readWorktreeHead;
@@ -97,9 +98,12 @@ export async function waitForEnvironmentClaim(selector, options = {}) {
     }
 
     const considered = status.targets.filter(({ target }) => selector === 'any' || target === selector);
-    const available = considered.find(({ health, claim, verifierLock }) =>
+    const free = considered.filter(({ health, claim, verifierLock }) =>
       health === 'ready' && claim === null && verifierLock.status === 'clear'
     );
+    // A chooser may decline every free lane (lane-selection.mjs). A lane it
+    // declined can become usable, so the wait goes on as it does for a held one.
+    const available = free.length && options.chooseLane ? await options.chooseLane(free) : free[0];
     if (available) {
       try {
         const claim = claimEnvironment(available.target, registryOptions);
@@ -126,7 +130,7 @@ export async function waitForEnvironmentClaim(selector, options = {}) {
         if (!(error instanceof EnvironmentRegistryError)
           || !RETRYABLE_CLAIM_ERRORS.has(error.code)) throw error;
       }
-    } else if (!considered.some(retryableStatus)) {
+    } else if (!free.length && !considered.some(retryableStatus)) {
       throw new EnvironmentWaitError('WAIT_ENVIRONMENT_NOT_RETRYABLE', {
         targets: considered.map(({ target, health, claim, verifierLock }) => ({
           target,

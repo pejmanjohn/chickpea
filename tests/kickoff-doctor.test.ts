@@ -165,6 +165,7 @@ test('each lane is graded for this machine: ready, verify-only or unusable, and 
   assert.match(text, /\? Slack is signed out in chrome-violet \(token_revoked\)/);
   assert.match(text, /· On this machine: verify-only\n/);
   assert.match(text, /· On this machine: unusable\n/);
+  assert.match(text, /Verify-only on this machine: cobalt\. A run that only grades what a lane serves can take one: npm run env -- wait-claim any --verify-only /);
   assert.match(report.needs.join('\n'), /violet: Slack is signed out/);
 
   const held = kickoffReport(facts({ lanes: [lane({ profile: 'sandbox', claim: { ownWorktree: false, branch: 'other', expiresAt: 'later' } })], docker: { state: 'daemon_down' } }));
