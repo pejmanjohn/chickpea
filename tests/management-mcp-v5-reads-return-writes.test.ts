@@ -16,9 +16,9 @@ import { FIVE_ZERO_TOOL_NAMES, FIVE_ZERO_TOOLS, type FiveZeroToolName } from '..
  * Every write tool is named here. Each field it takes, by dotted path into
  * nested objects and list items, is where its read returns it (`out`), a key
  * the read itself takes (`readKey`), or write-only with the reason nothing
- * returns it (`writeOnly`). A classified path covers the fields under it,
- * and the longest one wins. `followUp` marks a field a read should return
- * and does not yet.
+ * returns it (`writeOnly`). Each field is classified by itself, never by a
+ * path above it, so a new field inside a nested object fails too. `followUp`
+ * marks a field a read should return and does not yet.
  */
 
 type Where = { out: string } | { readKey: string } | { writeOnly: string };
@@ -40,7 +40,7 @@ const MCP_AUTH = followUp('get_agent doesn\'t say whether a custom MCP server ta
 const customFields = (prefix: string): Record<string, Where> => Object.fromEntries([
   'hosts', 'pathPrefixes', 'methods', 'headerName', 'headerValuePrefix', 'url', 'allowedTools', 'guide', 'oauthScope', 'keyFormat',
   'oauthGrant', 'oauthIssuer', 'oauthAuthorizationUrl', 'oauthTokenUrl', 'oauthAudience', 'oauthResource', 'keyQueryParam',
-  'keyParts', 'hostPaths', 'mcpTransport',
+  'keyParts.label', 'keyParts.header', 'keyParts.prefix', 'keyParts.queryParam', 'hostPaths.host', 'hostPaths.pathPrefixes', 'mcpTransport',
 ].map((field) => [`${prefix}${field}`, out(`connections.custom.${field}`)]).concat([
   [`${prefix}name`, out('connections.name')],
   // An MCP server's own key header is where get_agent puts any key header.
@@ -204,7 +204,9 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
       name: out('schedules.name'),
       description: out('schedules.description'),
       task: out('schedules.task'),
-      when: out('schedules.cadence'),
+      'when.cron': out('schedules.cadence'),
+      'when.once': out('schedules.cadence'),
+      'when.inMinutes': out('schedules.cadence'),
       'when.keep': writeOnly('Keeps the timing for this save; cadence is that timing.'),
       timezone: out('schedules.timezone'),
       post: out('schedules.post'),
@@ -390,13 +392,6 @@ function hasPath(schema: z.ZodType, path: string): boolean {
   return true;
 }
 
-/** The longest classified path at or above `path`. */
-function classifiedAs(fields: Readonly<Record<string, Where>>, path: string): string | undefined {
-  return Object.keys(fields)
-    .filter((key) => path === key || path.startsWith(`${key}.`))
-    .sort((left, right) => right.length - left.length)[0];
-}
-
 const WRITES = FIVE_ZERO_TOOL_NAMES.filter((name) => FIVE_ZERO_TOOLS[name].write !== undefined);
 
 test('every write tool is in the round-trip table, and only write tools', () => {
@@ -412,10 +407,10 @@ test('each field a write takes is in its read\'s output, a key its read takes, o
     const read = FIVE_ZERO_TOOLS[trip.read];
     const taken = fieldPaths(input);
     for (const path of taken) {
-      if (!classifiedAs(trip.fields, path)) problems.push(`${name}.${path}: not in the table; say where ${trip.read} returns it`);
+      if (!(path in trip.fields)) problems.push(`${name}.${path}: not in the table; say where ${trip.read} returns it`);
     }
     for (const [path, where] of Object.entries(trip.fields)) {
-      if (!taken.some((field) => field === path || field.startsWith(`${path}.`))) {
+      if (!taken.includes(path)) {
         problems.push(`${name}.${path}: ${name} takes no such field`);
       } else if ('out' in where && !hasPath(read.output, where.out)) {
         problems.push(`${name}.${path}: ${trip.read} returns no ${where.out}`);
