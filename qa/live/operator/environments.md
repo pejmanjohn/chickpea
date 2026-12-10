@@ -44,6 +44,18 @@
    releases, takes or adopts a claim, and `wait-claim` ignores it: choose
    another lane, and ask the maintainer once before anyone releases or adopts
    a silent holder's claim.
+
+   A shared lane table also exists, in shadow mode
+   ([lane leases](../../../docs/design/lane-leases.md)). On a machine that has
+   `~/.chickpea/lane-coordinator.json`, `claim`, a `wait-claim` that makes a
+   new claim, and `release` also acquire and release the lane's shared lease.
+   Each prints one `lanes:` line on stderr, and a disagreement or a failed
+   call is appended to `~/.chickpea/lane-lease-shadow.jsonl`. The local
+   registry still decides who holds a lane: the shared table never grants,
+   refuses or fails a claim, and a machine without the file skips it.
+   `npm run env -- lanes status` reads the shared view. `lanes init` creates
+   the tables, and `lanes import` uploads this machine's registrations,
+   baselines and latest receipts while no lane is claimed here.
 3. Prefer an initialized local workerd/HTTP lane for repeated application edits.
    Run `npm run dev:cf -- status --lane <lane>` in its owning worktree. From a
    different named worktree of the same Git repository, discovery is read-only:

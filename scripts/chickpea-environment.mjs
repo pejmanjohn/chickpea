@@ -7,6 +7,7 @@ import {
   activeEnvironmentTargets,
   claimEnvironment,
   migrateEnvironmentProviderAuthConfigsFromFile,
+  readEnvironmentRegistry,
   readEnvironmentStatus,
   reclaimEnvironment,
   reconcileEnvironment,
@@ -17,6 +18,8 @@ import { EnvironmentWaitError, waitForEnvironmentClaim } from './lib/environment
 import { assertInstallationNodeRuntime, reserveEnvironmentInstallation, restoreEnvironmentInstallation } from './lib/environment-installation.mjs';
 import { InstallationNodeError, reconcileNodeInstallationProcess, runNodeInstallation } from './lib/environment-installation-node.mjs';
 import { targetEnvironment } from './lib/environment-target.mjs';
+import { createLaneCoordinator } from './lib/lane-lease.mjs';
+import { importLanes, initLanes, readLanesStatus, shadowLaneClaim, shadowLaneRelease } from './lib/lane-lease-commands.mjs';
 import {
   readEnvironmentCapabilities,
   renderCapabilityTable,
@@ -55,6 +58,8 @@ Lanes: ${activeEnvironmentTargets.join(', ')}. Every command takes --worktree <a
   register --registration FILE | migrate-provider-auth --bindings FILE
   install-reserve|install-start|install-reconcile|install-restore <lane> ...
                                  Borrow a lane for a fresh install (qa/live/operator/environments.md).
+  lanes init|import|status       The shared lane table, in shadow mode: create it, upload this
+                                 machine's lane records while no lane is claimed, or read it.
 
 Output is JSON on stdout; errors are JSON on stderr with an "error" code.
 `;
@@ -151,8 +156,19 @@ export async function runEnvironmentCli(argv, io = {}) {
         throw new EnvironmentRegistryError('INVALID_ARGUMENT');
       }
       result = migrateEnvironmentProviderAuthConfigsFromFile(parsed.flags.bindings, options);
+    } else if (parsed.command === 'lanes') {
+      if (!['init', 'import', 'status'].includes(parsed.target)
+        || Object.keys(parsed.flags).some((flag) => !['root', 'worktree'].includes(flag))) {
+        throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+      }
+      const coordinator = io.laneCoordinator?.();
+      if (!coordinator) throw new EnvironmentRegistryError('LANE_COORDINATOR_NOT_CONFIGURED');
+      result = parsed.target === 'init' ? initLanes(coordinator)
+        : parsed.target === 'import' ? importLanes(coordinator, options)
+          : readLanesStatus(coordinator);
     } else if (parsed.command === 'claim') {
       result = claimEnvironment(parsed.target, options);
+      shadowLaneClaim(io.laneCoordinator, result, stderr);
       await sourceAdvisory(result.canonicalWorktreePath, stderr, io);
     } else if (parsed.command === 'restamp') {
       requireTarget(parsed.target);
@@ -216,6 +232,7 @@ export async function runEnvironmentCli(argv, io = {}) {
           process.removeListener('SIGTERM', interrupt);
         }
       }
+      if (result.kind === 'acquired' && !result.reused) shadowLaneClaim(io.laneCoordinator, result.claim, stderr);
       if (result?.claim?.canonicalWorktreePath) await sourceAdvisory(result.claim.canonicalWorktreePath, stderr, io);
     } else if (parsed.command === 'capabilities') {
       requireTarget(parsed.target);
@@ -263,6 +280,7 @@ export async function runEnvironmentCli(argv, io = {}) {
     } else if (parsed.command === 'release') {
       requireTarget(parsed.target);
       const releaseOptions = { ...options, ownerHeadMayMove: true };
+      const held = io.laneCoordinator ? heldClaim(parsed.target, options) : null;
       result = withEnvironmentReleaseFence(
         parsed.target,
         releaseOptions,
@@ -271,6 +289,7 @@ export async function runEnvironmentCli(argv, io = {}) {
           expectedTargetLockRunId: fence.runId,
         }),
       );
+      if (held) shadowLaneRelease(io.laneCoordinator, held, stderr);
     } else if (parsed.command === 'reclaim') {
       requireTarget(parsed.target);
       result = reclaimEnvironment(parsed.target, {
@@ -309,6 +328,19 @@ export async function runEnvironmentCli(argv, io = {}) {
     };
     stderr(`${JSON.stringify(body)}\n`);
     return error instanceof EnvironmentWaitError && error.code === 'WAIT_CANCELLED' ? 130 : 2;
+  }
+}
+
+/**
+ * The claim a release is about to give back, for the shadow release that
+ * follows it. A release also works on a registry this read refuses, such as a
+ * legacy one, so a failed read only skips the shadow.
+ */
+function heldClaim(target, options) {
+  try {
+    return readEnvironmentRegistry(options).targets[target]?.claim ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -389,5 +421,7 @@ function numberFlag(input) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  process.exitCode = await runEnvironmentCli(process.argv.slice(2));
+  // Only the executable reaches the shared lane table. A caller of
+  // runEnvironmentCli gets no coordinator unless it injects one.
+  process.exitCode = await runEnvironmentCli(process.argv.slice(2), { laneCoordinator: createLaneCoordinator });
 }
