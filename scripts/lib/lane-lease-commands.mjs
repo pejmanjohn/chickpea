@@ -264,7 +264,7 @@ export async function claimLane(coordinator, lane, options, synced) {
       ? row.lease : null;
     if (!lease) {
       let result = acquireLease(coordinator.execute, { lane: row.lease.lane, nonce: randomUUID(), holder });
-      if (!result.ok && row.lease.holder?.machine === holder.machine
+      if (!result.ok && row.lease.holder?.machine === holder.machine && row.lease.holder?.hostname === holder.hostname
         && !(options.worktreeExists ?? existsSync)(row.lease.holder.worktree)
         && leaseCall(coordinator.execute, 'force', {
           lane: row.lease.lane, nonce: row.lease.nonce, actor: { ...laneActor(options), reason: 'the holding worktree no longer exists' },
