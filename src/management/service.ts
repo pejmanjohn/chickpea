@@ -1121,7 +1121,6 @@ export class WorkspaceManagementService {
       receiptMetadata: { skillImport: metadata },
     }));
     const outcome = applied.outcomes.find(({ itemId }) => itemId === operationId);
-    throwIfAgentChanged(outcome);
     if (applied.status !== 'completed' || outcome?.disposition !== 'applied') {
       throw new ManagementError(
         'invalid_state',
@@ -1217,7 +1216,6 @@ export class WorkspaceManagementService {
       acknowledgementOwner: 'caller',
     }));
     const outcome = applied.outcomes.find((candidate) => candidate.itemId === itemId);
-    throwIfAgentChanged(outcome);
     if (applied.status !== 'completed' || outcome?.disposition !== 'applied') {
       throw new ManagementError(
         'invalid_state',
@@ -1479,7 +1477,6 @@ export class WorkspaceManagementService {
       receiptMetadata: { skillAction: metadata },
     }));
     const outcome = applied.outcomes.find(({ itemId }) => itemId === operation.itemId);
-    throwIfAgentChanged(outcome);
     if (applied.status !== 'completed' || outcome?.disposition !== 'applied') {
       throw new ManagementError(
         'invalid_state',
@@ -11622,16 +11619,6 @@ function unchangedSkillActionResult(
       markdown: text(plainPresentationText),
     },
   };
-}
-
-/**
- * A skill write its own revision refused: the Agent changed after the change
- * was computed from it, so nothing was written over that change.
- */
-function throwIfAgentChanged(outcome: ManagementItemOutcome | undefined): void {
-  if (outcome?.code === 'revision_conflict') {
-    throw new ManagementError('revision_conflict', UNAPPLIED_INSTRUCTIONS.revision_conflict!);
-  }
 }
 
 function singleChangedSkill(

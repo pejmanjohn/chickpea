@@ -994,9 +994,11 @@ test('an edit made while an import reads GitHub refuses the import, and the edit
     const current = await f.config.getAgent('agent_research');
     await f.config.updateAgent('agent_research', { skills: [{ ...CITE, instructions: 'Cite three.\n' }] }, current.revision);
   };
-  errorOf(await call('import_skill_from_github', {
+  // The import is written at the revision its check passed on, so the edit refuses it rather than being overwritten.
+  const refused = errorOf(await call('import_skill_from_github', {
     agentId: 'agent_research', source: 'acme/skills', version: await version(call, 'agent_research'), idempotencyKey: 'import',
-  }), 'changed_since_read');
+  }), 'invalid_input');
+  assert.match(refused.message as string, /did not complete.*retry with a new idempotency key/);
   assert.deepEqual((await f.config.getAgent('agent_research')).skills, [{ ...CITE, instructions: 'Cite three.\n' }]);
 });
 
