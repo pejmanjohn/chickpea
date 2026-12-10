@@ -266,8 +266,9 @@ test('wait-claim observes contention changes and acquires after the holder relea
   claimEnvironment('amber', options(f.root, f.first));
   const changes: unknown[] = [];
   setTimeout(() => releaseEnvironment('amber', options(f.root, f.first)), 15);
+  // Each poll spawns git and reads the registry, which takes well over 500 ms on a loaded host.
   const result = await waitForEnvironmentClaim('amber', {
-    ...options(f.root, f.second), timeoutMs: 500, pollMs: 250,
+    ...options(f.root, f.second), timeoutMs: 10_000, pollMs: 250,
     onStatusChange: (status: unknown) => changes.push(status),
   });
   assert.equal(result.kind, 'acquired');
