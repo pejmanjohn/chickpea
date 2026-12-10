@@ -734,6 +734,18 @@ test('check_agent\'s admission: who may DM it, the Agent\'s state, the Channel g
   const admin = await admission({ asPerson: ADMIN_SLACK_USER });
   assert.equal(admin.status, 'ok');
   assert.match(admin.detail, /^It is in no Channel, so only its creator and the workspace's Owners and Admins may DM it, and they are an Admin\./);
+  await f.identity.updateMembershipAuthority({
+    membershipId: f.admin.membership.id, role: 'member', actorMembershipId: f.owner.membership.id,
+    authenticationSurface: 'better_auth', correlationId: 'admission_member', reasonCode: 'admission_member',
+  });
+  const member = await admission({ asPerson: ADMIN_SLACK_USER });
+  assert.equal(member.status, 'failing', 'an open Agent in no Channel still refuses a Member');
+  assert.match(member.detail, /^It is in no Channel, so only its creator and the workspace's Owners and Admins may DM it\. Adding it to a public Channel lets the whole workspace use it\.$/);
+  assert.equal(member.plain, 'Only its creator, Owners, and Admins can DM it until it is in a public Channel.');
+  await f.identity.updateMembershipAuthority({
+    membershipId: f.admin.membership.id, role: 'admin', actorMembershipId: f.owner.membership.id,
+    authenticationSurface: 'better_auth', correlationId: 'admission_admin', reasonCode: 'admission_admin',
+  });
   await f.config.updateAgent('agent_ops', { unplacedDmAccess: 'creator_only' }, ops.revision + 1);
 
   // A Channel shared with another Agent needs a mention; one the Agent is not in does not reach it.
