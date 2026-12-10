@@ -169,6 +169,11 @@ export interface PracticePress {
   byUserId: string;
 }
 
+/** What a press settles against: the conversation's latest answered turn and its components, or why it takes no turn now. */
+export type PracticeLatest =
+  | { kind: 'open'; turn: number; captured: UiSurfaceRecord[] }
+  | Extract<TestRunAdmission, { kind: 'ended' | 'in_progress' }>;
+
 export interface TestRunAdmissionRequest extends PracticeAsk {
   testRunId: string;
   runToken: string;

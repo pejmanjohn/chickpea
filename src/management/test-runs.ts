@@ -14,6 +14,7 @@ import type { UiSurfaceRecord } from '../slack/ui/surface.ts';
 import type {
   PracticeAsk,
   PracticeKeptResult,
+  PracticeLatest,
   PracticeRunListing,
   PracticeRunsQuery,
   PracticeTurn,
@@ -329,10 +330,10 @@ export class TestRunStoreLogic {
     };
   }
 
-  /** The conversation's latest turn and the components its answer left, for a press to settle against; undefined when it is not the caller's open conversation. */
-  latestCaptured(ask: Caller & PracticeAsk, practiceId: string, at: number): { turn: number; captured: UiSurfaceRecord[] } | undefined {
+  /** The conversation's latest turn and the components its answer left, for a press to settle against; else why the caller's conversation takes no turn now. */
+  latestCaptured(ask: Caller & PracticeAsk, practiceId: string, at: number): PracticeLatest {
     const conversation = this.conversation(ask, practiceId, at);
-    return conversation.kind === 'open' ? { turn: conversation.turn - 1, captured: conversation.captured } : undefined;
+    return conversation.kind === 'open' ? { kind: 'open', turn: conversation.turn - 1, captured: conversation.captured } : conversation;
   }
 
   /** A follow-up's earlier turns its message left out for length, kept beside its outcome; written before its dispatch. */

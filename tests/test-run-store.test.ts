@@ -730,7 +730,7 @@ function pressing(installation: HostedInstallation, options: Parameters<typeof a
   const request = admission(installation, options);
   if (request.practiceId === null) return { kind: 'press_refused', reason: 'A press continues a practice conversation: send its practiceId.' };
   const latest = store.latestCaptured(request, request.practiceId, at);
-  if (!latest) return { kind: 'ended' };
+  if (latest.kind !== 'open') return latest;
   const settled = pressCaptured(latest.captured, press, at);
   if (!settled.ok) return { kind: 'press_refused', reason: settled.reason };
   return store.admit({ ...request, pressed: { turn: latest.turn, captured: settled.captured, question: settled.question } }, at);

@@ -175,13 +175,14 @@ export class TestRunLifecycle {
     if (run.press) {
       if (run.practiceId === null) return { kind: 'press_refused', reason: 'A press continues a practice conversation: send its practiceId.' };
       const latest = testRuns.latestCaptured(run, run.practiceId, at);
-      if (!latest) return { kind: 'ended' };
+      if (latest.kind !== 'open') return latest;
       const { pressCaptured } = await import('../management/practice-press.ts');
       const settled = pressCaptured(latest.captured, run.press, at);
       if (!settled.ok) return { kind: 'press_refused', reason: settled.reason };
       pressed = { turn: latest.turn, captured: settled.captured, question: settled.question };
     }
-    const { press: _press, ...asked } = run;
+    // Only the lifecycle's own settlement reaches the store: a `pressed` sent with the request is dropped.
+    const { press: _press, pressed: _pressed, ...asked } = run;
     const admission = testRuns.admit({ ...asked, ...(pressed ? { pressed } : {}), instanceId, planJson: JSON.stringify(request.initialData.runtimePlan) }, at);
     switch (admission.kind) {
       case 'in_progress':

@@ -1707,3 +1707,25 @@ test('a press is a practice follow-up: Dismiss on one card settles it under the 
   assert.deepEqual(set!.cards[1]!.outcome, { tone: 'done', text: 'Left at $25/day', at: '2026-12-09T09:30:20.000Z', shown: true });
   assert.deepEqual(structured(await call('get_practice_run', { runToken: pressed.runToken })), pressed);
 });
+
+// Defect caught: a press while the conversation's last turn still runs was reported as the conversation having ended.
+test('a press while the conversation\'s last answer is still coming says so, with that run\'s token, not that the conversation ended', async (t) => {
+  const { f, call, instances } = await harness(t, 'practice_press_running');
+  await seedAgent(f);
+  const open = { title: 'Brand', text: 'Lower to $20/day', buttons: [{ label: 'Dismiss', opens: 'press' as const }], state: 'open' as const };
+  const captured = {
+    id: 'd'.repeat(32), namespace: 'ui', workspaceId: f.owner.binding.slackTeamId, channelId: 'test_x', threadTs: '', conversationThreadTs: '',
+    conversationKind: 'im', agentId: 'agent_tested', turnJobId: 'practice:first', requesterUserId: '',
+    spec: { kind: 'cards', cards: { cards: [{ title: 'Brand', subtitle: 'Lower to $20/day', actions: [{ label: 'Dismiss' }] }] } },
+    status: 'open', createdAt: 1, updatedAt: 1, expiresAt: Date.now() + 60 * 60_000,
+  };
+  instances.settleEvery = { kind: 'answered', reply: 'One change.', read: [], steps: [], components: [{ kind: 'cards', shows: 'post', cards: [open] }], captured: [captured as never] };
+  const first = structured(await call('practice_agent', { agentId: 'agent_tested', question: 'Which budgets need a change?' }));
+  instances.settleEvery = undefined;
+  const pressed = structured(await call('practice_agent', { agentId: 'agent_tested', practiceId: first.practiceId, press: { card: 'Brand', button: 'Dismiss' } }));
+  assert.equal(pressed.status, 'running');
+  const again = errorOf(await call('practice_agent', { agentId: 'agent_tested', practiceId: first.practiceId, press: { card: 'Brand', button: 'Dismiss' } }));
+  assert.equal(again.code, 'in_progress');
+  assert.match(String(again.message), /still being answered/);
+  assert.match(String(again.nextStep), new RegExp(`runToken ${pressed.runToken}`));
+});
