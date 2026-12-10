@@ -134,8 +134,11 @@ export function practiceName(name: string): string {
   return shortened(practiceLine(name), PRACTICE_NAME_CHARS);
 }
 
+/** At most `most` UTF-16 units, cut before a character rather than through one. */
 function shortened(line: string, most: number): string {
-  return line.length > most ? `${line.slice(0, most - 1)}…` : line;
+  if (line.length <= most) return line;
+  const end = /[\uD800-\uDBFF]/.test(line[most - 2] ?? '') ? most - 2 : most - 1;
+  return `${line.slice(0, end)}…`;
 }
 
 function skillStep(plan: RuntimePlanV2, call: PracticeToolCall): PracticeStep {
@@ -149,7 +152,7 @@ function skillStep(plan: RuntimePlanV2, call: PracticeToolCall): PracticeStep {
 }
 
 function toolStep(plan: RuntimePlanV2, call: PracticeToolCall): PracticeStep {
-  const { service, tool } = toolName(plan, call);
+  const { service, tool } = stepNames(plan, call);
   const input = inputLine(call);
   const named = { kind: 'tool' as const, ...service ? { service: practiceLine(service) } : {}, tool: practiceLine(tool), ...input ? { input } : {} };
   if (call.toolName === CONNECTION_REQUEST_TOOL_NAME) {
@@ -206,12 +209,19 @@ function requestMethod(input: unknown): string {
   return (CONNECTION_REQUEST_METHODS as readonly unknown[]).includes(method) ? String(method) : 'request';
 }
 
-/** A tool by the name its server or Chickpea gave it, and the service it belongs to. */
-function toolName(plan: RuntimePlanV2, call: PracticeToolCall): { service?: string; tool: string } {
+/** The parts of a run plan that name a tool call's service and tool; a plan missing one names less. */
+export type StepNamePlan = Partial<Pick<RuntimePlanV2, 'mcpConnections' | 'apiConnections' | 'managedConnections'>>;
+
+/**
+ * A tool by the name its server or Chickpea gave it, and the service it
+ * belongs to. Shared with the side-effect tracker's steps (routines/side-effects.ts),
+ * so a real run names a call as a practice run does.
+ */
+export function stepNames(plan: StepNamePlan, call: Pick<PracticeToolCall, 'toolName' | 'input'>): { service?: string; tool: string } {
   const { toolName: name } = call;
   if (name.startsWith('mcp__')) {
     // Flue names an MCP tool `mcp__<server>__<tool>`, each part sanitized; the server part is a connection's ID.
-    const connection = plan.mcpConnections.find(({ id }) => name.startsWith(`mcp__${mcpToolNamePart(id)}__`));
+    const connection = (plan.mcpConnections ?? []).find(({ id }) => name.startsWith(`mcp__${mcpToolNamePart(id)}__`));
     const part = connection ? name.slice(`mcp__${mcpToolNamePart(connection.id)}__`.length) : name.split('__').slice(2).join('__');
     const tool = connection?.allowedTools.find((allowed) => mcpToolNamePart(allowed) === part) ?? part;
     return { ...connection?.displayName ? { service: connection.displayName } : {}, tool: tool || 'an MCP tool' };
@@ -221,20 +231,21 @@ function toolName(plan: RuntimePlanV2, call: PracticeToolCall): { service?: stri
 }
 
 /**
- * The services a run read, by the names an Admin gave them: a managed
+ * The service a call is of, by the name an Admin gave it: a managed
  * connector's, a custom MCP or API connection's, Slack, or the web. Skills,
  * the shell and calls to nothing named leave none.
  */
-function readService(plan: RuntimePlanV2, { toolName, input }: PracticeToolCall): string | undefined {
+export function readService(plan: StepNamePlan, { toolName, input }: Pick<PracticeToolCall, 'toolName' | 'input'>): string | undefined {
   if (toolName === WEB_SEARCH_TOOL_NAME || toolName === READ_WEB_PAGE_TOOL_NAME) return 'the web';
-  if (slackRunToolNames('practice').includes(toolName)) return 'Slack';
+  // Every Slack tool any run mounts: a run never calls a tool it did not mount.
+  if (slackRunToolNames('message').includes(toolName)) return 'Slack';
   if (toolName.startsWith('mcp__')) {
-    return plan.mcpConnections.find(({ id }) => toolName.startsWith(`mcp__${mcpToolNamePart(id)}__`))?.displayName;
+    return (plan.mcpConnections ?? []).find(({ id }) => toolName.startsWith(`mcp__${mcpToolNamePart(id)}__`))?.displayName;
   }
   if (toolName === CONNECTION_REQUEST_TOOL_NAME) {
     const url = typeof input === 'object' && input !== null ? (input as { url?: unknown }).url : undefined;
     if (typeof url !== 'string') return undefined;
-    return plan.apiConnections.find((connection) => connection.allowedHosts.some((host) =>
+    return (plan.apiConnections ?? []).find((connection) => connection.allowedHosts.some((host) =>
       (connection.pathPrefixes.length > 0 ? connection.pathPrefixes : ['']).some((prefix) =>
         matchesEgressPrefix(url, `https://${host}${prefix}`))))?.displayName;
   }

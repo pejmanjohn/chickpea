@@ -79,7 +79,7 @@ import { createWorkExecutionLifecycle } from '../work/executor.ts';
 import { shadowRunExecutionId, type ShadowWorkLifecycle } from '../work/lifecycle.ts';
 import type { RunExecutionRecord, RunId } from '../work/types.ts';
 import type { WorkStore } from '../work/types.ts';
-import type { UsageStore } from '../usage/types.ts';
+import type { RunStepsSummary, UsageStore } from '../usage/types.ts';
 import type { RoutineThreadRecord } from './delivery.ts';
 import type { RoutineReadBack } from './day-post.ts';
 import type { IncidentStage, RoutineObservation } from './recovery.ts';
@@ -533,12 +533,13 @@ async function executeObservedOccurrence(
       });
     } catch (error) {
       // A run that ended under its observer (an installation refusal) refuses the settlement, but its model use was spent.
-      await recordUsage(prepared, settlement, receipt?.submissionId);
+      await recordUsage(prepared, settlement, receipt?.submissionId, tracker?.steps());
       throw error;
     }
     const saved = prepared.run.flueAgentSettlement ?? settlement;
     const own = JSON.stringify(saved) === JSON.stringify(settlement);
-    await recordUsage(prepared, saved, receipt?.submissionId);
+    // The row is written after the tracker summarized, with the terminal; a settlement another observer saved keeps its own.
+    await recordUsage(prepared, saved, receipt?.submissionId, own ? tracker?.steps() : undefined);
     // Refused while the attempt ran: the settlement is kept, the occurrence
     // is skipped, and nothing is posted or counted against the routine.
     if (!own) withoutResult = undefined;
@@ -1180,9 +1181,12 @@ async function recordUsage(
   prepared: PreparedExecution,
   settlement: RoutineAgentSettlementV1,
   submissionId: string | undefined,
+  /** The attempt's write steps, from its tracker (docs/design/run-steps.md); a replayed settlement has none. */
+  steps?: RunStepsSummary,
 ): Promise<void> {
   const usage = settlement.outcome === 'completed' ? settlement.result.usage : settlement.usage;
   await prepared.usageRecorder?.recordTerminal({
+    ...(steps ? { steps } : {}),
     // Every observer of one settlement records the same terminal, so none conflicts.
     finishedAt: settlement.settledAt,
     status: settlement.outcome === 'completed' ? 'completed' : 'failed',

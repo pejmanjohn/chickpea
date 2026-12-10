@@ -114,6 +114,40 @@ export const zStartedBy = z.discriminatedUnion('kind', [
   }).describe('Someone pressed a button, chose an option or submitted a form on a component an earlier run posted. ask quotes what the press told the Agent.'),
 ]);
 
+/**
+ * One step of a run, the shape every run kind shares: a practice run adds its
+ * input, its reason in words and the raw result (zPracticeStep); a real run
+ * adds its reason and whether it wrote, and never an input or a result.
+ */
+export const zRunStepBase = z.strictObject({
+  kind: z.enum(['tool', 'skill']).describe('tool: a tool call. skill: a skill the Agent loaded.'),
+  service: z.string().optional().describe('The service, by the name your team gave it.'),
+  tool: z.string().describe('The tool\'s name, or the skill\'s.'),
+});
+
+export const RUN_STEP_REASON_TEXT = {
+  not_allowed: 'Chickpea refused this call before it was sent, so nothing left Chickpea.',
+  not_executed: 'The tool answered that it proposed the change or declined it, and did not make it.',
+  failed: 'The call answered an error, so whether it took effect is not known.',
+  unknown: 'The call started and Chickpea never saw its answer.',
+} as const;
+
+/** A real run's write step: what Chickpea saw the tool do, never what it was sent or what it returned. */
+export const zRunStep = zRunStepBase.extend({
+  kind: z.literal('tool'),
+  outcome: z.enum(['ok', 'refused', 'failed', 'unknown'])
+    .describe('ok: the tool returned without error. refused: Chickpea or the tool held the change back. failed: the call answered an error. unknown: Chickpea never saw its answer.'),
+  reason: z.enum(['not_allowed', 'not_executed', 'failed', 'unknown']).optional().describe('Why, when the outcome is not ok.'),
+  why: z.string().optional().describe('Chickpea\'s sentence for reason.'),
+  wrote: z.enum(['yes', 'no', 'unknown'])
+    .describe('yes: it returned and did not say it held back. no: it was refused or did not act. unknown: it answered an error, never answered, or no one has marked whether this tool writes.'),
+});
+
+export const zRunSteps = z.union([
+  z.array(zRunStep),
+  z.strictObject({ state: z.literal('not_kept') }),
+]).describe('The write steps the run took, in order, the first 25: each call that could change something outside the conversation, with the service and tool by name and whether it wrote. Reads are not steps; read names the services read. Chickpea\'s observation of each call: when it and a card\'s outcome disagree, trust the step. Kept 90 days; not_kept when none was recorded.');
+
 const zOutcome = z.enum(['answered', 'failed', 'stopped', 'running', 'unknown']);
 
 const zWhere = z.strictObject({
@@ -182,6 +216,9 @@ export const getAgentRunOutput = z.strictObject({
   ask: zQuoted.optional().describe('What the person asked, quoted. For a press, what the press told the Agent. A schedule run has none; list_schedules has its task.'),
   reply: zQuoted.describe('The Agent\'s reply, quoted.'),
   components: zRunComponents.optional(),
+  steps: zRunSteps.optional(),
+  moreSteps: z.number().int().positive().optional().describe('How many more write steps it took after the 25 listed.'),
+  read: z.array(z.string()).optional().describe('The services it read, by name, in the order first read.'),
   slackUrl: z.string().optional(),
   nextStep: z.string(),
   note: z.string(),

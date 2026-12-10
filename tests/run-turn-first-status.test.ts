@@ -23,6 +23,7 @@ import { timedStateRpc } from '../src/observability/runtime-latency.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
+import { SqliteUsageStore } from '../src/usage/store.ts';
 import { fakeClefEnv } from './helpers/fake-clef.ts';
 import { SCRIPTED_MODEL, scriptedMessage, scriptedProvider } from './helpers/scripted-provider.ts';
 
@@ -1255,4 +1256,49 @@ test('the approval a reply owes is looked up while the reply is delivered', asyn
   assert.ok(lookup >= 0, JSON.stringify(timeline));
   assert.ok(lookup < timeline.indexOf('slack:chat.stopStream'), 'the lookup ran before the stream stopped');
   assert.equal(lookups, 1, 'the card posts from that lookup, without a second one');
+});
+
+// Defects caught: the live turn never observes its own stream for the
+// side-effect tracker, the tracker's steps never reach the usage recorder, a
+// read appears as a step, or a step carries the call's input or result.
+test('a live turn keeps the write steps its stream showed, beside its usage terminal', async () => {
+  const usage = new SqliteUsageStore(':memory:');
+  const submissionId = 'submission_steps';
+  try {
+    await firstStatusTimeline('dm', null, {
+      usageStore: usage,
+      usageRecordingEnabled: true,
+      agentPrompt: async ({ onConversationChunk }) => {
+        let batch = 0;
+        const read = (body: Record<string, unknown>) => onConversationChunk?.({
+          conversationId: 'conversation_steps', ...body, position: { batch: (batch += 1), index: 0 },
+        } as Parameters<NonNullable<typeof onConversationChunk>>[0], submissionId);
+        read({ type: 'message-started', messageId: 'message_steps', submissionId });
+        read({ type: 'tool-input', messageId: 'message_steps', toolCallId: 'call_read', toolName: 'connection_request',
+          input: { url: 'https://graph.example/v1/adsets/1' } });
+        read({ type: 'tool-output', toolCallId: 'call_read', output: { ok: true, status: 200, response: { daily_budget: 4000 } } });
+        read({ type: 'tool-input', messageId: 'message_steps', toolCallId: 'call_write', toolName: 'connection_request',
+          input: { url: 'https://graph.example/v1/adsets/1', method: 'POST', body: { daily_budget: 4800 } } });
+        read({ type: 'tool-output', toolCallId: 'call_write', output: { ok: true, status: 200, response: { success: true } } });
+        read({ type: 'tool-input', messageId: 'message_steps', toolCallId: 'call_card', toolName: 'update_card', input: { outcome: 'Budget raised to $48' } });
+        read({ type: 'tool-output-error', toolCallId: 'call_card', errorText: 'card set not found' });
+        read({ type: 'message-completed', messageId: 'message_steps' });
+        return { ...AGENT_ANSWER, text: 'Budget raised to $48.' };
+      },
+    }, dmAssignment);
+    // The turn's operation starts at its Slack message's time, which the harness fixes in the past.
+    const { items } = await usage.listOperations({
+      from: Date.now() - 365 * 24 * 60 * 60 * 1_000, to: Date.now() + 1, limit: 5, filters: { workKind: ['interactive_turn'] },
+    });
+    assert.equal(items.length, 1, 'one usage operation for the turn');
+    const row = await usage.getRunSteps(items[0]!.operation.operationId);
+    assert.deepEqual(row?.steps, [
+      { kind: 'tool', tool: 'connection_request', outcome: 'ok', wrote: 'yes' },
+      { kind: 'tool', service: 'Slack', tool: 'update_card', outcome: 'failed', reason: 'failed', wrote: 'unknown' },
+    ]);
+    assert.deepEqual([row?.moreSteps, row?.read, row?.source], [0, [], 'stream']);
+    assert.doesNotMatch(JSON.stringify(row), /daily_budget|graph\.example|Budget raised|card set not found/);
+  } finally {
+    usage.close();
+  }
 });

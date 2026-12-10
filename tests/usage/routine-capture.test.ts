@@ -215,6 +215,34 @@ test('routine terminal replay keeps the original observation identity', async ()
   }
 });
 
+test('a routine attempt\'s write steps are written with its terminal, and a replayed settlement adds none', async () => {
+  const usage = new SqliteUsageStore(':memory:', () => 2_000);
+  try {
+    const input = {
+      operationId: 'rrun_steps', executionId: 'exec_routine_steps', startedAt: 1_000,
+      workspaceId: routine.workspaceId, channelId: routine.channelId,
+      agentId: config.agentId, agentLabel: config.agent.name,
+      routineId: routine.id, routineLabel: routine.name, requestedModel: config.model,
+      credentialRefId: null, credentialVersion: null, store: usage,
+    } as const;
+    const steps = {
+      steps: [{ kind: 'tool' as const, service: 'Acme CRM', tool: 'update_deal', outcome: 'ok' as const, wrote: 'yes' as const }],
+      moreSteps: 0, read: ['Acme CRM'],
+    };
+    const first = new RoutineUsageRecorder({ ...input, persistenceMode: 'durable', now: () => 2_000 });
+    await first.admit();
+    await first.recordTerminal({ status: 'completed', usage: { input: 10, output: 5, totalTokens: 15 }, steps });
+    assert.deepEqual(await usage.getRunSteps('rrun_steps'), { operationId: 'rrun_steps', ...steps, source: 'stream', writtenAt: 2_000 });
+
+    const replay = new RoutineUsageRecorder({ ...input, persistenceMode: 'durable', replaySettlementAt: 1_990, now: () => 3_000 });
+    await replay.admit();
+    await replay.recordTerminal({ status: 'completed', usage: { input: 10, output: 5, totalTokens: 15 } });
+    assert.equal((await usage.getRunSteps('rrun_steps'))?.writtenAt, 2_000, 'the first row stands');
+  } finally {
+    usage.close();
+  }
+});
+
 test('routine replay records missing usage at the saved settlement time', async () => {
   const usage = new SqliteUsageStore(':memory:');
   const events: UsagePersistenceEvent[] = [];

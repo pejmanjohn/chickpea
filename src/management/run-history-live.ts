@@ -34,6 +34,7 @@ export function liveRunHistorySources(input: {
       listOperations: (query) => input.usage().listOperations(query),
       getOperation: (operationId) => input.usage().getOperation(operationId),
       summarize: (query) => input.usage().summarize(query),
+      getRunSteps: (operationId) => input.usage().getRunSteps(operationId),
     },
     async runVisibilities(runIds) {
       const found = await input.work().getRunVisibilities(runIds as RunId[]);

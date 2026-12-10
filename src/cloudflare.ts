@@ -4388,6 +4388,8 @@ function localUsageStore(stores: TagStateStores): UsageStore {
     summarizeConnectorUsage: async (query) => stores.usage.summarizeConnectorUsage(query),
     getOperation: async (operationId) => stores.usage.getOperation(operationId),
     getOperationByRunId: async (runId) => stores.usage.getOperationByRunId(runId),
+    putRunSteps: async (input) => stores.usage.putRunSteps(input),
+    getRunSteps: async (operationId) => stores.usage.getRunSteps(operationId),
     listOperations: async (query) => stores.usage.listOperations(query),
     summarize: async (query) => stores.usage.summarize(query),
     listActivityAttributions: async (query) => stores.usage.listActivityAttributions(query),

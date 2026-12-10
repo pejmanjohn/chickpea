@@ -277,6 +277,8 @@ import {
   type UsageOperationPage,
   type UsageQuery,
   type UsageRetentionResult,
+  type PutRunStepsInput,
+  type RunStepsRecord,
   type UsageRetentionStatus,
   type UsageRpcRequest,
   type UsageRpcResponse,
@@ -454,6 +456,8 @@ const REPLAY_SAFE_EXECUTE_KINDS = new Set([
   'open_surface', 'settle_surface',
   // Sets one card's outcome, with its time, to the same value again.
   'set_card_outcome',
+  // A run's steps row: the first write wins, so a replay finds it and changes nothing.
+  'put_run_steps',
 ]);
 
 /**
@@ -3287,6 +3291,21 @@ export class CfUsageStore implements UsageStore {
     const response = await this.execute({ kind: 'get_operation_by_run', runId });
     if (response.kind !== 'detail') throw unexpectedUsageResponse();
     return orUndefined(response.detail);
+  }
+
+  /**
+   * A held old store answers neither run-steps kind: its switch returns no
+   * response. The row is then dropped, and the run reads as not kept
+   * (docs/design/run-steps.md, Storage).
+   */
+  async putRunSteps(input: PutRunStepsInput): Promise<boolean> {
+    const response = await this.execute({ kind: 'put_run_steps', input }) as UsageRpcResponse | undefined;
+    return response?.kind === 'run_steps_written' ? response.written : false;
+  }
+
+  async getRunSteps(operationId: string): Promise<RunStepsRecord | undefined> {
+    const response = await this.execute({ kind: 'get_run_steps', operationId }) as UsageRpcResponse | undefined;
+    return response?.kind === 'run_steps' ? response.steps ?? undefined : undefined;
   }
 
   async listOperations(query: UsageQuery): Promise<UsageOperationPage> {
