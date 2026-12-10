@@ -17,6 +17,7 @@ import {
   WorkspaceModelDefaultRevisionConflictError,
 } from '../src/config/errors.ts';
 import { createDemoStarterAgent, createSeededAgents, seededWorkspaceModelDefault } from '../src/config/seed.ts';
+import { unplacedDmAccessOf } from '../src/config/types.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import type { StateDb } from '../src/state/state-db.ts';
 
@@ -1408,6 +1409,59 @@ test('website login grants install additively and pre-column Agents read as no g
     // Reopening an already-migrated store is a no-op.
     const reopened = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
     assert.deepEqual(reopened.getAgent('agent_default').websiteLogins, grants);
+  } finally {
+    db.close();
+  }
+});
+
+test('unplaced DM access installs additively on schema 12 and survives edits that do not name it', () => {
+  const db = openStateDb(':memory:');
+  try {
+    installSchema12Fixture(db);
+    const store = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+    assert.ok(db.all('PRAGMA table_info(config_agents)')
+      .some((column) => column.name === 'unplaced_dm_access'));
+    const legacy = store.getAgent('agent_default');
+    assert.equal(unplacedDmAccessOf(legacy), 'creator_only');
+
+    const opened = store.updateAgent('agent_default', { unplacedDmAccess: 'creator_and_admins' }, legacy.revision);
+    assert.equal(opened.unplacedDmAccess, 'creator_and_admins');
+    const renamed = store.updateAgent('agent_default', { name: 'Sprout Two', instructions: 'Still help.' }, opened.revision);
+    assert.equal(renamed.unplacedDmAccess, 'creator_and_admins');
+    const reopened = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+    assert.equal(reopened.getAgent('agent_default').unplacedDmAccess, 'creator_and_admins');
+  } finally {
+    db.close();
+  }
+});
+
+test('unplaced DM access is kept through archive and restore, and an unknown stored value reads as creator_only', () => {
+  const db = openStateDb(':memory:');
+  try {
+    const store = new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+    const created = store.createAgent({
+      id: 'agent_open',
+      name: 'Open',
+      instructions: 'Help.',
+      enabled: true,
+      lifecycle: 'active',
+      creatorMembershipId: 'mem_creator',
+      unplacedDmAccess: 'creator_and_admins',
+      skills: [],
+      mcpServers: [],
+      apiConnections: [],
+      repositories: [],
+    });
+    assert.equal(created.unplacedDmAccess, 'creator_and_admins');
+    const archived = store.archiveAgent('agent_open', { expectedRevision: created.revision });
+    assert.equal(archived.unplacedDmAccess, 'creator_and_admins');
+    assert.equal(store.restoreAgent('agent_open', archived.revision).unplacedDmAccess, 'creator_and_admins');
+
+    const limited = store.updateAgent('agent_open', { unplacedDmAccess: 'creator_only' });
+    assert.equal(unplacedDmAccessOf(limited), 'creator_only');
+
+    db.run("UPDATE config_agents SET unplaced_dm_access = 'everyone' WHERE id = 'agent_open'");
+    assert.equal(unplacedDmAccessOf(store.getAgent('agent_open')), 'creator_only', 'an unknown stored value fails closed');
   } finally {
     db.close();
   }

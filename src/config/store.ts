@@ -217,6 +217,7 @@ interface AgentRow {
   lifecycle?: string | null;
   creator_membership_id?: string | null;
   edit_policy?: string | null;
+  unplaced_dm_access?: string | null;
   configuration_generation?: number | null;
   slack_presence_json?: string | null;
   archived_at?: number | null;
@@ -703,6 +704,7 @@ export class ConfigStoreLogic {
         );
         // Additive and nullable: an Agent created before it reads null.
         addColumnIfMissing(this.db, 'config_agents', 'first_ask', 'TEXT');
+        addColumnIfMissing(this.db, 'config_agents', 'unplaced_dm_access', 'TEXT');
       }
     }
     // Column presence, read from the schema cache rather than by scanning
@@ -2651,7 +2653,7 @@ export class ConfigStoreLogic {
     const write = this.db.run(
       `UPDATE config_agents
        SET name = ?, description = ?, instructions = ?, enabled = ?, lifecycle = ?,
-           creator_membership_id = ?, edit_policy = ?,
+           creator_membership_id = ?, edit_policy = ?, unplaced_dm_access = ?,
            configuration_generation = ?, slack_presence_json = ?, archived_at = ?, model = ?,
            model_effort = ?,
            skills_json = ?, mcp_servers_json = ?, api_connections_json = ?, repositories_json = ?,
@@ -2664,6 +2666,7 @@ export class ConfigStoreLogic {
       next.lifecycle ?? (next.enabled ? 'active' : 'archived'),
       next.creatorMembershipId ?? null,
       next.editPolicy ?? 'creator_and_admins',
+      next.unplacedDmAccess ?? null,
       (current.configurationGeneration ?? 1) + 1,
       JSON.stringify(next.slackPresence ?? defaultAgentSlackPresence(next.id, next.name)),
       next.archivedAt ?? null,
@@ -3427,11 +3430,11 @@ export class ConfigStoreLogic {
       `INSERT INTO config_agents (
         id, agent_kind, revision, credential_incarnation,
         name, description, instructions, enabled, lifecycle,
-        creator_membership_id, edit_policy, configuration_generation,
+        creator_membership_id, edit_policy, unplaced_dm_access, configuration_generation,
         slack_presence_json, archived_at, model, model_effort,
         skills_json, mcp_servers_json, api_connections_json, repositories_json,
         website_logins_json, first_ask
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       agent.id,
       kind,
       1,
@@ -3443,6 +3446,7 @@ export class ConfigStoreLogic {
       agent.lifecycle ?? (agent.enabled ? 'active' : 'archived'),
       agent.creatorMembershipId ?? null,
       agent.editPolicy ?? 'creator_and_admins',
+      agent.unplacedDmAccess ?? null,
       agent.configurationGeneration ?? 1,
       kind === 'system'
         ? 'null'
@@ -4167,6 +4171,9 @@ function rowToAgent(row: AgentRow): CustomAgentConfig {
       row.edit_policy === 'all_workspace_members'
         ? 'all_workspace_members'
         : 'creator_and_admins',
+    ...(row.unplaced_dm_access === 'creator_only' || row.unplaced_dm_access === 'creator_and_admins'
+      ? { unplacedDmAccess: row.unplaced_dm_access }
+      : {}),
     configurationGeneration: Number(row.configuration_generation ?? 1),
     ...(kind === 'user'
       ? { slackPresence: parseAgentSlackPresence(row.slack_presence_json, row.id, row.name) }

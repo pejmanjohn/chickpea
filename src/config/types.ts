@@ -227,6 +227,8 @@ export interface AgentReferenceSummary {
 export type AgentLifecycle = 'draft' | 'active' | 'needs_attention' | 'archived';
 export type AgentKind = 'user' | 'system';
 export type AgentEditPolicy = 'creator_and_admins' | 'all_workspace_members';
+/** Who may DM a user Agent while it is in no Channel; an Agent without one is `creator_only`. */
+export type AgentUnplacedDmAccess = 'creator_only' | 'creator_and_admins';
 export type AgentPresenceDesiredState = 'unpublished' | 'active' | 'disabled';
 export type AgentPresenceHealth =
   | 'unpublished'
@@ -479,6 +481,7 @@ export interface CustomAgentConfig {
   lifecycle?: AgentLifecycle;
   creatorMembershipId?: string;
   editPolicy?: AgentEditPolicy;
+  unplacedDmAccess?: AgentUnplacedDmAccess;
   configurationGeneration?: number;
   slackPresence?: AgentSlackPresence;
   archivedAt?: number;
@@ -496,6 +499,10 @@ export interface CustomAgentConfig {
    * treat a missing value as [].
    */
   websiteLogins?: WebsiteLoginGrant[];
+}
+
+export function unplacedDmAccessOf(agent: Pick<CustomAgentConfig, 'unplacedDmAccess'>): AgentUnplacedDmAccess {
+  return agent.unplacedDmAccess ?? 'creator_only';
 }
 
 export type SlackTransportMode = 'direct' | 'gateway';

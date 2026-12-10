@@ -5061,6 +5061,12 @@
             "#AgentAppPresence"
           ]
         },
+        "unplacedDmAccess?": {
+          "union": [
+            "\"creator_and_admins\"",
+            "\"creator_only\""
+          ]
+        },
         "websiteLogins?": {
           "array": "#WebsiteLoginGrant"
         }
@@ -7300,6 +7306,12 @@
             "#AgentAppPresence"
           ]
         },
+        "unplacedDmAccess?": {
+          "union": [
+            "\"creator_and_admins\"",
+            "\"creator_only\""
+          ]
+        },
         "websiteLogins?": {
           "array": "#WebsiteLoginGrant"
         }
@@ -8295,6 +8307,12 @@
           "union": [
             "#UserGroupPresence",
             "#AgentAppPresence"
+          ]
+        },
+        "unplacedDmAccess?": {
+          "union": [
+            "\"creator_and_admins\"",
+            "\"creator_only\""
           ]
         },
         "websiteLogins?": {
