@@ -143,8 +143,9 @@ function readLeaseSql(lane, now = DEFAULT_NOW_SQL) {
 }
 
 /**
- * Create the lane's row or refresh its shared record. A row that has a holder
- * or an open step window is left alone and comes back as zero rows.
+ * Create the lane's row or refresh its shared record. Only a free row is
+ * changed, as acquire defines free. A row that has a holder or an open step
+ * window is left alone and comes back as zero rows.
  */
 export function importLaneSql({ lane, registration, baseline = null, receipt = null, actor }, now = DEFAULT_NOW_SQL) {
   now = nowSql(now);
@@ -155,7 +156,7 @@ export function importLaneSql({ lane, registration, baseline = null, receipt = n
     + 'ON CONFLICT (lane) DO UPDATE SET registration = excluded.registration, '
     + 'baseline = COALESCE(excluded.baseline, lanes.baseline), receipt = COALESCE(excluded.receipt, lanes.receipt), '
     + "op = 'import', actor = excluded.actor, updated_at = excluded.updated_at "
-    + "WHERE lanes.nonce IS NULL AND lanes.phase = 'idle' "
+    + `WHERE lanes.nonce IS NULL AND ${now} >= lanes.expires_at `
     + 'RETURNING lane, baseline IS NOT NULL AS has_baseline, receipt IS NOT NULL AS has_receipt';
 }
 

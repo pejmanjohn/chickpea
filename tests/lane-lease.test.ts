@@ -327,7 +327,10 @@ test('a baseline may name credential classes, but only with digests under them',
       baseline: { ...baseline, credentialFingerprintsByTarget: { amber: { cookie: value } } },
     }), secret, String(value));
   }
-  for (const fingerprints of [{ 'xoxb-1-2-3': { cookie: digest } }, { amber: { ghp_0123456789: digest } }, { amber: { slackToken: digest } }, { amber: digest }]) {
+  for (const fingerprints of [
+    { 'xoxb-1-2-3': { cookie: digest } }, { Amber: { cookie: digest } }, { 'not a lane': { cookie: digest } },
+    { amber: { ghp_0123456789: digest } }, { amber: { slackToken: digest } }, { amber: digest },
+  ]) {
     assert.throws(() => importLaneSql({
       lane: 'amber', registration: {}, actor: ACTOR, baseline: { ...baseline, credentialFingerprintsByTarget: fingerprints },
     }), secret, JSON.stringify(fingerprints));
@@ -459,9 +462,12 @@ test('import refreshes a free lane, keeps a record it was not given, and never t
   assert.equal(row()?.nonce, NONCE_A);
   call('checkpoint', { ...A1, step: 'activation', intent: { runId: 'r1' } }, 1100);
   call('release', A1, 1200);
-  assert.deepEqual(run({ registration: { workerName: 'four' }, receipt: { activeVersion: 'v3' } }, 1300), [],
+  assert.deepEqual(run({ registration: { workerName: 'four' }, receipt: { activeVersion: 'v3' } }, 2799), [],
     'a released row whose step window is open may still be changing');
   assert.equal(row()?.receipt, JSON.stringify({ activeVersion: 'v1' }));
+  assert.deepEqual(run({ registration: { workerName: 'four' }, receipt: { activeVersion: 'v3' } }, 2800),
+    [{ lane: 'amber', has_baseline: 1, has_receipt: 1 }], 'the window ended, so the row is free');
+  assert.equal(row()?.receipt, JSON.stringify({ activeVersion: 'v3' }));
 });
 
 test('status judges each lane on the database clock and writes nothing', () => {
@@ -589,9 +595,7 @@ test('a time budget is shared by every call, and a spent budget refuses before W
 });
 
 test('a failed call reports why without the database id, the account id, an address or a token', (context) => {
-  const paths = coordinatorHome(context, {
-    schemaVersion: 'chickpea-lane-coordinator/v1', databaseName: 'lanes-fixture', databaseId: 'db-0f0f', accountId: 'acct-feed',
-  });
+  const paths = coordinatorHome(context, { schemaVersion: 'chickpea-lane-coordinator/v1', databaseId: 'db-0f0f', accountId: 'acct-feed' });
   const failures = [
     { status: 1, stderr: '', stdout: JSON.stringify({ error: { text: 'A request to /accounts/acct-feed/d1/database/db-0f0f/query failed.', notes: [{ text: 'no such table: lanes' }] } }) },
     { status: 1, stdout: '', stderr: 'Not logged in as owner@example.test with Bearer abcdefghijklmnopqrstuvwxyz0123456789 for db-0f0f' },
@@ -637,7 +641,9 @@ test('one Wrangler call at a time per machine: a live lock is waited on, a dead 
   const old = new Date(Date.now() - 10 * 60 * 1_000);
 
   writeFileSync(paths.lock, `${process.ppid}\n`, { mode: 0o600 });
+  const started = Date.now();
   assert.throws(() => coordinator().execute(['SELECT 1']), busy);
+  assert.ok(Date.now() - started < 5_000, 'the lock wait ends with the budget');
   assert.equal(calls, 0);
   assert.equal(readFileSync(paths.lock, 'utf8'), `${process.ppid}\n`, 'the other process keeps its lock');
 

@@ -273,6 +273,20 @@ test('a registry at another root never reaches the shared table through the home
   assert.equal(w.row('amber')!.epoch, 0);
   const status = await w.cli(['lanes', 'status'], w.worktree, home);
   assert.deepEqual([status.code, JSON.parse(status.stderr)], [2, { error: 'LANE_COORDINATOR_NOT_CONFIGURED' }]);
+
+  // The same rule when the variable names the registry and no --root is given.
+  const previous = process.env.CHICKPEA_ENVIRONMENT_ROOT;
+  process.env.CHICKPEA_ENVIRONMENT_ROOT = w.root;
+  context.after(() => {
+    if (previous === undefined) delete process.env.CHICKPEA_ENVIRONMENT_ROOT;
+    else process.env.CHICKPEA_ENVIRONMENT_ROOT = previous;
+  });
+  w.sent.length = 0;
+  let stderr = '';
+  const code = await runEnvironmentCli(['claim', 'amber', '--worktree', w.worktree], {
+    ...home, hostFingerprint: 'host-fixture', sourceAdvisory: false, stdout: () => {}, stderr: (value: string) => { stderr += value; },
+  });
+  assert.deepEqual([code, stderr, w.sent], [0, '', []]);
 });
 
 test('a disagreement is logged and never fails the local claim or release', async (context) => {
@@ -362,7 +376,9 @@ test('wait-claim shadow-acquires a new claim once, and not again when it reuses 
   const w = world(context);
   await initAndImport(w);
   const wait = ['wait-claim', 'any', '--timeout-ms', '0', '--poll-ms', '1000'];
+  w.printedAtCall.length = 0;
   const first = await w.cli(wait);
+  assert.deepEqual(w.printedAtCall, [true], 'the shadow acquire runs after the result is printed');
   assert.equal(first.code, 0, first.stderr);
   assert.deepEqual([first.json().kind, first.json().target, first.json().reused], ['acquired', 'amber', false]);
   assert.equal(w.row('amber')!.nonce, first.json().claim.leaseNonce);
