@@ -47,7 +47,11 @@ const TEAM = 'T1';
 const CHANNEL = 'C1';
 const RUNS_AS = 'U1';
 const OTHER = 'U2';
-const DUE_AT = Date.UTC(2026, 11, 1, 8, 0);
+// Today at 08:00 UTC: a click is judged by the real clock, so a fixed day expires the post's card sets a week later.
+const DUE_AT = (() => {
+  const today = new Date();
+  return Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), 8, 0);
+})();
 const SAVED_THREAD = '1796000000.000100';
 /** The runs-as member's DM with the Agent, and the thread a DM schedule posts in. */
 const DM = 'D1';
