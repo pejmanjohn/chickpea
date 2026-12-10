@@ -4678,6 +4678,15 @@ test('in no Channel, its creator chooses who can DM the Agent and saves it with 
   assert.equal(creator.agentPatchBodies[0]?.body.unplacedDmAccess, 'creator_only');
   assert.equal(creator.agentPatchBodies[0]?.body.expectedRevision, 1);
 
+  const unchanged = runAdminPageHarness({ initialPath: '/admin/agents/agent_release', agents: [unplaced(true)] });
+  await flushAsync();
+  unchanged.listeners.input!({ target: inputTarget({ 'data-action': 'profile-handle' }, 'release-help') });
+  unchanged.listeners.click!({ target: actionTarget({ 'data-action': 'save-profile' }) });
+  await flushAsync();
+  assert.equal(unchanged.agentPatchBodies[0]?.body.handle, 'release-help');
+  assert.equal('unplacedDmAccess' in (unchanged.agentPatchBodies[0]?.body ?? {}), false,
+    'a save that leaves the choice alone keeps an Agent without one as it is stored');
+
   const other = runAdminPageHarness({ initialPath: '/admin/agents/agent_release', agents: [unplaced(false)] });
   await flushAsync();
   assert.doesNotMatch(other.app.innerHTML, /profile-unplaced-dm-access/);

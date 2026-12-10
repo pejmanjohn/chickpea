@@ -17377,6 +17377,7 @@
       handle: (agent.slackPresence && (agent.slackPresence.normalizedHandle || agent.slackPresence.requestedHandle)) || handleFromAgentName(agent.name),
       editPolicy: agent.editPolicy || "creator_and_admins",
       unplacedDmAccess: agent.unplacedDmAccess === "creator_and_admins" ? "creator_and_admins" : "creator_only",
+      savedUnplacedDmAccess: agent.unplacedDmAccess === "creator_and_admins" ? "creator_and_admins" : "creator_only",
       canChangeUnplacedDmAccess: agent.canChangeUnplacedDmAccess === true,
       lifecycle: agent.lifecycle || (agent.enabled ? "active" : "archived"),
       slackPresence: agent.slackPresence ? JSON.parse(JSON.stringify(agent.slackPresence)) : null,
@@ -22457,7 +22458,7 @@
       body.modelEffort = (draft.model && draft.modelEffort) || null;
       if (draft.kind !== "system") body.imageModel = draft.imageModel || null;
       body.expectedRevision = Number.isInteger(draft.revision) ? draft.revision : 1;
-      if (draft.canChangeUnplacedDmAccess) body.unplacedDmAccess = draft.unplacedDmAccess;
+      if (draft.canChangeUnplacedDmAccess && draft.unplacedDmAccess !== draft.savedUnplacedDmAccess) body.unplacedDmAccess = draft.unplacedDmAccess;
       var resetMcp = (draft.removedConnections || []).map(function (entry) { return entry.id; });
       var resetApi = (draft.removedApiConnections || []).map(function (entry) { return entry.id; });
       if (resetMcp.length || resetApi.length) {
