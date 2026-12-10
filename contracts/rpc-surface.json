@@ -24953,6 +24953,7 @@
           "object": {
             "kind": "\"list_thread_surfaces\"",
             "limit?": "number",
+            "pressedBy?": "string",
             "scope": "#CardSetScope"
           }
         },

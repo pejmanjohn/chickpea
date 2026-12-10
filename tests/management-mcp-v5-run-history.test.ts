@@ -134,9 +134,9 @@ async function world(t: TestContext, suffix: string, share: Shared = shared(), i
         share.reads.push('surfaces.message');
         return surfacesOf(await share.slackState.executeUiSurface!({ kind: 'list_message_surfaces', workspaceId, channelId, messageTs }));
       },
-      threadSurfaces: async (scope) => {
+      threadSurfaces: async (scope, pressedBy) => {
         share.reads.push('surfaces.thread');
-        return surfacesOf(await share.slackState.executeUiSurface!({ kind: 'list_thread_surfaces', scope }));
+        return surfacesOf(await share.slackState.executeUiSurface!({ kind: 'list_thread_surfaces', scope, ...(pressedBy === undefined ? {} : { pressedBy }) }));
       },
       get schedules() { return fixture!.routines; },
       charges: async (items) => share.bill
@@ -1186,8 +1186,13 @@ const DAY = 24 * 60 * MINUTE;
  * teammate approved one and the Agent reported the outcome, the Owner
  * dismissed another, the third was never touched.
  */
-async function budgetPost(w: World, startedAt = Date.now() - 20 * MINUTE) {
-  const post = await w.run({ kind: 'routine_run', conversation: 'named_channel', channelId: ADS, requester: 'owner', recordedPublic: true, startedAt });
+async function budgetPost(w: World, options: { startedAt?: number; ledger?: boolean } = {}) {
+  const startedAt = options.startedAt ?? Date.now() - 20 * MINUTE;
+  // On Cloud a Channel schedule run has no Work ledger row (`ledger: false`): nothing recorded whether its Channel was public.
+  const post = await w.run({
+    kind: 'routine_run', conversation: 'named_channel', channelId: ADS, requester: 'owner', startedAt,
+    ...(options.ledger === false ? {} : { recordedPublic: true }),
+  });
   const postTs = `${Math.floor(startedAt / 1_000)}.000100`;
   w.share.posts.set(post.routineRunId, { channelId: ADS, messageTs: postTs });
   const turnJobId = `occurrence:${post.routineRunId}`;
@@ -1452,4 +1457,165 @@ test('a Slack link finds a plain ask by its message or its reply; exactly one of
   assert.equal(code(await w.call('get_agent_run', { runId: row!.runId, slackUrl: permalink(OWNER_DM, mine.messageTs) })), 'invalid_input');
   assert.equal(code(await w.call('get_agent_run', { slackUrl: 'https://example.com/not-slack' })), 'invalid_input');
   assert.equal(code(await w.call('get_agent_run', { slackUrl: `https://acme.slack.com/archives/${OWNER_DM}` })), 'invalid_input', 'a Channel link names no message');
+});
+
+test('on Cloud a Channel schedule run has no Work ledger row: its post\'s link still opens it, judged by the schedule\'s own record and the Channel now', async (t) => {
+  const w = await linkWorld(t, 'cloud-schedule');
+  const { post, postTs, approve } = await budgetPost(w, { ledger: false });
+  assert.equal(w.share.visibility.has(post.runId), false, 'the Cloud condition: the ledger knows nothing of the schedule run');
+  const link = permalink(ADS, postTs);
+  const detail = structured(await w.call('get_agent_run', { slackUrl: link })) as Detail;
+  assert.deepEqual(detail.where, { kind: 'schedule', schedule: 'Morning digest', postsTo: 'channel', channelId: ADS, channelName: 'ads' });
+  assert.deepEqual(detail.startedBy, { kind: 'schedule' });
+  assert.equal(detail.slackUrl, `https://slack.com/archives/${ADS}/p${postTs.replace('.', '')}`);
+  const [spring, brand, retargeting] = detail.components.items[0].cards;
+  assert.equal(spring.state, 'settled');
+  assert.deepEqual(spring.press.by, { name: 'Admin' });
+  assert.equal(spring.press.at, new Date(approve.startedAt).toISOString());
+  assert.deepEqual(spring.outcome, { tone: 'done', text: 'Raised to $48/day', at: new Date(approve.startedAt + 30_000).toISOString(), shown: true });
+  assert.equal(brand.state, 'pressed');
+  assert.deepEqual(brand.press.by, { you: true });
+  assert.equal(retargeting.state, 'open');
+  const pressed = structured(await w.call('get_agent_run', { runId: spring.press.runId })) as Detail;
+  assert.equal(pressed.startedBy.fromRunId, detail.runId, 'the press\'s run leads back to the post\'s run');
+  assert.deepEqual(pressed.reply, { label: LABEL, text: 'Raised the Spring sale budget to $48/day.' });
+
+  // The place's rule: a member Slack shows in the Channel sees it, with the names the card shows; one it does not show does not.
+  const asMember = structured(await w.member('get_agent_run', { slackUrl: link })) as Detail;
+  assert.deepEqual(asMember.components.items[0].cards[1].press.by, { name: 'Owner' });
+  w.share.directory = ['C_OTHER'];
+  assert.equal(code(await w.member('get_agent_run', { slackUrl: link })), 'not_found');
+  w.share.directory = ['C_OTHER', ADS];
+  // The Channel went private, or the Agent's app left it: hidden to everyone.
+  w.share.channels[ADS] = { ...w.share.channels[ADS]!, private: true };
+  assert.equal(code(await w.call('get_agent_run', { slackUrl: link })), 'not_found');
+  w.share.channels[ADS] = { ...w.share.channels[ADS]!, private: false, member: false };
+  assert.equal(code(await w.call('get_agent_run', { slackUrl: link })), 'not_found');
+  w.share.channels[ADS] = { ...w.share.channels[ADS]!, member: true };
+  // The schedule's record says the post went elsewhere, or nowhere: not this Channel's run to show.
+  w.share.posts.set(post.routineRunId, { channelId: 'C_OTHER', messageTs: postTs });
+  assert.equal(code(await w.call('get_agent_run', { slackUrl: link })), 'not_found');
+  w.share.posts.delete(post.routineRunId);
+  assert.equal(code(await w.call('get_agent_run', { slackUrl: link })), 'not_found');
+  w.share.posts.set(post.routineRunId, { channelId: ADS, messageTs: postTs });
+  assert.equal((structured(await w.call('get_agent_run', { slackUrl: link })) as Detail).runId, detail.runId);
+  // Where the ledger did record the run, its word stands: not public then means hidden now.
+  w.share.visibility.set(post.runId, false);
+  assert.equal(code(await w.call('get_agent_run', { slackUrl: link })), 'not_found');
+
+  // A private Channel's schedule post, with no ledger row either: not found, cards and presses with it.
+  const secret = await w.run({ kind: 'routine_run', conversation: 'named_channel', channelId: PRIVATE_ADS, requester: 'owner' });
+  const secretTs = `${Math.floor(secret.startedAt / 1_000)}.000200`;
+  w.share.posts.set(secret.routineRunId, { channelId: PRIVATE_ADS, messageTs: secretTs });
+  await w.surface({ turnJobId: `occurrence:${secret.routineRunId}`, channelId: PRIVATE_ADS, threadTs: secretTs, messageTs: secretTs, spec: BUDGET_CARDS });
+  assert.equal(code(await w.call('get_agent_run', { slackUrl: permalink(PRIVATE_ADS, secretTs) })), 'not_found');
+  assert.equal(code(await w.member('get_agent_run', { slackUrl: permalink(PRIVATE_ADS, secretTs) })), 'not_found');
+});
+
+test('components fit the result bound: card text is cut, then left out, before a word of the reply; whole components go last', async (t) => {
+  const w = await linkWorld(t, 'components-bound');
+  const resultBytes = (result: ToolResult) =>
+    Buffer.byteLength(JSON.stringify(result.structuredContent)) + result.content.reduce((total, { text }) => total + Buffer.byteLength(text), 0);
+  const heavyCards = async (sets: number, turnJobId: string, channelId: string, threadTs: string, at: number, heavy: boolean) => {
+    const scope = { workspaceId: w.workspaceId, channelId, threadTs, agentId: AGENT };
+    for (let set = 0; set < sets; set += 1) {
+      const surface = await w.surface({
+        turnJobId, channelId, threadTs, messageTs: `${threadTs.split('.')[0]}.90${String(set).padStart(4, '0')}`,
+        spec: {
+          kind: 'cards',
+          cards: {
+            caption: `Set ${set}`,
+            cards: Array.from({ length: 10 }, (_, card) => ({
+              title: `Campaign ${set}-${card}${heavy ? ` ${'T'.repeat(130)}` : ''}`,
+              subtitle: 'S'.repeat(150), body: 'B'.repeat(200), footnote: 'F'.repeat(200),
+              actions: [{ label: 'Approve' }, { label: 'Dismiss' }],
+            })),
+          },
+        },
+        patch: { id: displaySurfaceId(turnJobId, set), createdAt: at + set, updatedAt: at + set },
+      });
+      if (!heavy) continue;
+      for (let card = 0; card < 10; card += 1) {
+        await w.share.slackState.executeUiSurface!({ kind: 'set_card_outcome', id: surface.id, scope, card, outcome: { tone: 'done', text: 'O'.repeat(150), at: at + set, shown: true } });
+      }
+    }
+  };
+
+  // A reply of 3,000 characters and ten sets of ten cards, each card's text at the 550 it is quoted at: over the bound by far.
+  const asked = await w.run({ conversation: 'named_channel', channelId: ADS, requester: 'owner', recordedPublic: true, ask: 'Budgets?', reply: '回答'.repeat(1_500) });
+  await heavyCards(10, asked.operationId, ADS, asked.messageTs, Date.now(), false);
+  const result = await w.call('get_agent_run', { slackUrl: permalink(ADS, asked.messageTs) });
+  const detail = structured(result) as Detail;
+  assert.ok(resultBytes(result) <= RUN_HISTORY_RESULT_BYTES, `${resultBytes(result)} bytes`);
+  assert.equal(detail.components.truncated, true);
+  assert.equal(detail.components.items.length, 10, 'every component stays while cutting card text is enough');
+  assert.deepEqual(detail.reply, { label: LABEL, text: '回答'.repeat(1_500) }, 'the reply keeps every word while card text can give way');
+  const cards = detail.components.items.flatMap((item: Detail) => item.cards);
+  assert.equal(cards.length, 100);
+  for (const card of cards) {
+    assert.match(card.title, /^Campaign \d+-\d+$/, 'titles are never cut');
+    assert.ok(typeof card.text === 'string' && card.text.endsWith('…') && Array.from(card.text).length < 550, `text is cut, not dropped: ${card.text?.length}`);
+    assert.ok(!card.text.includes('�'), 'no character is split');
+  }
+  const texts = new Set(cards.map((card: Detail) => Array.from(card.text).length));
+  assert.equal(texts.size, 1, 'every card\'s text is cut to the one length that fits');
+  assert.ok(getAgentRunOutput.safeParse(detail).success);
+
+  // A scheduled post with no reply to give way, every card settled with an outcome at its longest: card text goes, then the last components, and the result says so.
+  const startedAt = Date.now() - 30 * MINUTE;
+  const post = await w.run({ kind: 'routine_run', conversation: 'named_channel', channelId: ADS, requester: 'owner', recordedPublic: true, startedAt });
+  const postTs = `${Math.floor(startedAt / 1_000)}.000100`;
+  w.share.posts.set(post.routineRunId, { channelId: ADS, messageTs: postTs });
+  await heavyCards(10, `occurrence:${post.routineRunId}`, ADS, postTs, startedAt, true);
+  const scheduled = await w.call('get_agent_run', { slackUrl: permalink(ADS, `${postTs.split('.')[0]}.900000`) });
+  const posted = structured(scheduled) as Detail;
+  assert.ok(resultBytes(scheduled) <= RUN_HISTORY_RESULT_BYTES, `${resultBytes(scheduled)} bytes`);
+  assert.equal(posted.components.truncated, true);
+  assert.ok(posted.components.items.length >= 1 && posted.components.items.length < 10, `later components are left out: ${posted.components.items.length} kept`);
+  assert.deepEqual(posted.components.items.map((item: Detail) => item.title), posted.components.items.map((_: Detail, index: number) => `Set ${index}`), 'the first components stay, in order');
+  for (const card of posted.components.items.flatMap((item: Detail) => item.cards)) {
+    assert.equal(card.text, undefined, 'card text is left out before a component is');
+    assert.match(card.title, /^Campaign \d+-\d+ T+$/);
+    assert.equal(card.outcome.text, 'O'.repeat(150), 'an outcome is never cut');
+  }
+  assert.ok(getAgentRunOutput.safeParse(posted).success);
+
+  // A result that fits says nothing of truncation.
+  const small = structured(await w.call('get_agent_run', { slackUrl: permalink(ADS, (await budgetPost(w)).postTs) })) as Detail;
+  assert.equal(small.components.truncated, undefined);
+});
+
+test('a press on a card older than the twenty newest surfaces in its thread still names the run it started', async (t) => {
+  const w = await linkWorld(t, 'old-press');
+  const owner = w.f.owner.user.slackUserId!;
+  const ask = await w.run({ conversation: 'direct_message', channelId: OWNER_DM, requester: 'owner', ask: 'Which budgets?', reply: 'These.' });
+  const set = await w.surface({ turnJobId: ask.operationId, channelId: OWNER_DM, threadTs: ask.messageTs, messageTs: `${ask.messageTs.split('.')[0]}.900001`, spec: BUDGET_CARDS });
+  const pressAt = Math.floor((ask.startedAt + 2 * MINUTE) / 1_000) * 1_000 + 111;
+  const pressTs = `${Math.floor(pressAt / 1_000)}.111111`;
+  const pressRun = `msg:${OWNER_DM}:${pressTs}`;
+  await w.share.slackState.executeUiSurface!({
+    kind: 'claim_surface', id: set.id, namespace: 'ui',
+    resolution: { byUserId: owner, at: pressAt, choice: cardButtonIndex(1, 1), turnJobId: pressRun },
+  });
+  await w.run({
+    conversation: 'direct_message', channelId: OWNER_DM, requester: 'owner', operationId: pressRun, messageTs: pressTs, threadTs: ask.messageTs, startedAt: pressAt,
+    ask: `Pressed "Approve" on the card "Brand" (cards ${cardSetRef(set.id)}, card 2).`, reply: 'Lowered Brand to $20/day.',
+  });
+  // Twenty-five later answers in the same thread each left a details component, and one a press of its own on a question.
+  const later = Date.now();
+  for (let index = 0; index < 25; index += 1) {
+    const turnJobId = `msg:${OWNER_DM}:${ask.messageTs.split('.')[0]}.${String(200_000 + index).padStart(6, '0')}`;
+    await w.surface({
+      turnJobId, channelId: OWNER_DM, threadTs: ask.messageTs, messageTs: `${ask.messageTs.split('.')[0]}.${String(300_000 + index).padStart(6, '0')}`,
+      spec: { kind: 'details', details: { title: `Detail ${index}`, markdown: 'More.' } },
+      patch: { createdAt: later + index, updatedAt: later + index },
+    });
+  }
+  const detail = structured(await w.call('get_agent_run', { slackUrl: permalink(OWNER_DM, ask.messageTs) })) as Detail;
+  const brand = detail.components.items[0].cards[1];
+  assert.equal(brand.state, 'pressed');
+  const pressed = structured(await w.call('get_agent_run', { runId: brand.press.runId })) as Detail;
+  assert.deepEqual(pressed.startedBy, { kind: 'press', label: LABEL, component: 'cards', title: 'Brand', button: 'Approve', by: { you: true }, fromRunId: detail.runId });
+  assert.deepEqual(pressed.ask, { label: LABEL, text: `Pressed "Approve" on the card "Brand" (cards ${cardSetRef(set.id)}, card 2).` });
+  assert.deepEqual(pressed.reply, { label: LABEL, text: 'Lowered Brand to $20/day.' });
 });

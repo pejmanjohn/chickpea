@@ -12,7 +12,7 @@ import { formatUsageDollars, type UsageMicros } from '../../usage/usage-display.
 import type { RunCharge, RunHistorySources } from '../run-history-sources.ts';
 import { agentNotFound, readWorkspace, slackDirectory, type FiveZeroDeps } from './reads.ts';
 import { fail } from './conventions.ts';
-import { isRunComponent, pressOn, pressStartedBy, runComponents, type ComponentReader, type RunStartedBy } from './run-components.ts';
+import { isRunComponent, pressOn, pressStartedBy, runComponents, type ComponentReader, type RunCard, type RunComponent, type RunStartedBy } from './run-components.ts';
 import {
   RUN_HISTORY_DAYS,
   RUN_HISTORY_DEFAULT_DAYS,
@@ -93,8 +93,14 @@ type Seen =
 
 /** What each run's verdict needs besides the run itself. */
 interface Facts {
-  /** Whether the ledger recorded the run's conversation as public; undefined with no ledger row. */
-  recordedPublic: boolean | undefined;
+  /**
+   * Whether the run's conversation was public when it ran: the ledger's
+   * record of it, or for a schedule run with no ledger row (a Channel
+   * schedule on Cloud) that the schedule's own run record posted into this
+   * Channel, which Slack's word now then covers, since Slack never turns a
+   * private Channel public. Undefined with neither.
+   */
+  publicThen: boolean | undefined;
   /** Slack's word on the Channel now; undefined when Slack cannot say. */
   channel: SlackChannel | undefined;
   /** For a caller who cannot change the Agent: whether they are in the Channel now. Never true when Slack cannot say. */
@@ -117,7 +123,7 @@ function seenBy(caller: Caller, run: UsageOperation, facts: Facts): Seen {
     }
     return { shown: false, counted: !schedule };
   }
-  if (run.conversationKind === 'named_channel' && run.channelId && facts.recordedPublic === true &&
+  if (run.conversationKind === 'named_channel' && run.channelId && facts.publicThen === true &&
       publicNow(run.channelId, facts.channel) && (caller.editor || facts.inChannel)) {
     const named = { channelId: run.channelId, ...(facts.channel?.name ? { channelName: facts.channel.name } : {}) };
     return { shown: true, where: schedule ? { ...scheduleWhere(run, 'channel'), ...named } : { kind: 'channel', ...named } };
@@ -136,10 +142,8 @@ function scheduleWhere(run: UsageOperation, postsTo: 'your_dm' | 'channel'): Whe
 
 /**
  * The list reads message runs only: classification and practice runs are
- * never listed, and schedule runs not yet. A Channel schedule run has no
- * ledger run on Cloud, so it could never be judged public; listing only a
- * person's DM schedules would read as if the Agent's Channel schedules never
- * ran. A schedule run's runId from an earlier list still opens in get_agent_run.
+ * never listed, and schedule runs not yet. A schedule run's runId, from
+ * list_schedule_runs or an earlier read, opens in get_agent_run.
  */
 const LISTED_KINDS: Array<'interactive_turn'> = ['interactive_turn'];
 const SCHEDULES_NOT_LISTED = 'Schedule runs aren\'t listed here yet. list_schedules shows when each schedule last ran and how that run ended.';
@@ -218,20 +222,33 @@ function judge(found: Access, editor: boolean) {
           if (recorded !== undefined) visibility.set(runId, recorded);
         }
       }
-      const member = !editor && runs.some(({ runId }) => runId && visibility.get(runId) === true)
-        ? await found.memberChannels()
-        : undefined;
-      return Promise.all(runs.map(async (run) => {
-        const recordedPublic = run.runId ? visibility.get(run.runId) : undefined;
-        const needsSlack = run.conversationKind === 'named_channel' && run.channelId && recordedPublic === true;
+      const publicThen = await Promise.all(runs.map(async (run) => {
+        const recorded = run.runId ? visibility.get(run.runId) : undefined;
+        return recorded ?? await postedHere(found.history.sources, run);
+      }));
+      const member = !editor && publicThen.some((value) => value === true) ? await found.memberChannels() : undefined;
+      return Promise.all(runs.map(async (run, index) => {
+        const needsSlack = run.conversationKind === 'named_channel' && run.channelId && publicThen[index] === true;
         return seenBy(caller, run, {
-          recordedPublic,
+          publicThen: publicThen[index],
           channel: needsSlack ? await channel(run.channelId!) : undefined,
           inChannel: run.channelId !== null && member?.has(run.channelId) === true,
         });
       }));
     },
   };
+}
+
+/**
+ * For a Channel schedule run with no ledger row: whether the schedule's own
+ * run record (what list_schedule_runs reads) says it posted into the run's
+ * Channel. Undefined for any other run, and for a schedule run that posted
+ * elsewhere or nowhere.
+ */
+async function postedHere(sources: RunHistorySources, run: UsageOperation): Promise<true | undefined> {
+  if (run.operationKind !== 'routine_run' || run.conversationKind !== 'named_channel' || !run.routineRunId || !run.channelId) return undefined;
+  const post = await sources.schedulePost(run.routineRunId).catch(() => undefined);
+  return post?.channelId === run.channelId ? true : undefined;
 }
 
 // list_agent_runs.
@@ -675,13 +692,13 @@ async function componentReader(found: Access, caller: Caller, where: Where, now:
   };
 }
 
-/** The press that started this turn, found among its thread's surfaces by the TurnJob id the press was written with. */
+/** The press that started this turn: the surface in its thread whose press was written with this run's TurnJob id, however old. */
 async function pressOf(found: Access, run: UsageOperation, reader: ComponentReader) {
   const coordinates = threadOf(run);
   if (!coordinates) return undefined;
   const surfaces = await found.history.sources.threadSurfaces({
     workspaceId: coordinates.workspaceId, channelId: coordinates.channelId, threadTs: coordinates.rootTs, agentId: run.agentId!,
-  }).catch((): UiSurfaceRecord[] => []);
+  }, run.operationId).catch((): UiSurfaceRecord[] => []);
   const pressed = surfaces.find((surface) => isRunComponent(surface) && pressOn(surface, run.operationId));
   return pressed ? pressStartedBy(pressed, run.operationId, reader) : undefined;
 }
@@ -925,11 +942,25 @@ export function runText(output: GetOutput): string {
   ].join('\n');
 }
 
-/** Inside the bound: the reply is cut first, then the ask. */
+/**
+ * Inside the bound. Card text goes first: every card's text is cut to the
+ * longest length that fits, or left out, before a word of the reply or the
+ * ask is cut. Then the reply, then the ask. Whole components go last, from the
+ * end. `components.truncated` says when any of its words were cut.
+ */
 function fittedRun(output: GetOutput): GetOutput {
+  const fits = (candidate: GetOutput) => runResultBytes(candidate) <= RUN_HISTORY_RESULT_BYTES;
+  if (fits(output)) return output;
   let current = output;
+  const items = current.components && 'items' in current.components ? current.components.items : undefined;
+  const longest = Math.max(0, ...(items ?? []).flatMap(({ cards }) => (cards ?? []).map(({ text }) => text === undefined ? 0 : Array.from(text).length)));
+  if (items && longest > 0) {
+    const shaped = (keep: number): GetOutput => withComponents(current, items.map((item) =>
+      item.cards ? { ...item, cards: item.cards.map((card) => cardTextCut(card, keep)) } : item));
+    current = shaped(largest(longest, (keep) => fits(shaped(keep))));
+  }
   for (const part of ['reply', 'ask'] as const) {
-    if (runResultBytes(current) <= RUN_HISTORY_RESULT_BYTES) return current;
+    if (fits(current)) return current;
     const value = current[part];
     if (!value || !('text' in value)) continue;
     const whole = Array.from(value.text).length;
@@ -937,9 +968,25 @@ function fittedRun(output: GetOutput): GetOutput {
       ...current,
       [part]: { label: SLACK_QUOTE_LABEL, text: cut(value.text, keep).text, truncated: true as const },
     });
-    current = shaped(largest(whole, (keep) => runResultBytes(shaped(keep)) <= RUN_HISTORY_RESULT_BYTES));
+    current = shaped(largest(whole, (keep) => fits(shaped(keep))));
+  }
+  while (!fits(current) && current.components && 'items' in current.components && current.components.items.length > 1) {
+    current = withComponents(current, current.components.items.slice(0, -1));
   }
   return current;
+}
+
+function withComponents(output: GetOutput, items: RunComponent[]): GetOutput {
+  return { ...output, components: { label: SLACK_QUOTE_LABEL, items, truncated: true as const } };
+}
+
+/** The card with its text cut to `keep` code points, or without it at 0. */
+function cardTextCut(card: RunCard, keep: number): RunCard {
+  if (card.text === undefined) return card;
+  const { text: _whole, ...rest } = card;
+  if (keep === 0) return rest;
+  const { text, truncated } = cut(card.text, keep);
+  return truncated ? { ...rest, text: `${text}…` } : card;
 }
 
 /**

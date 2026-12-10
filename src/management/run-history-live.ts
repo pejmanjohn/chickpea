@@ -48,7 +48,7 @@ export function liveRunHistorySources(input: {
     },
     turnSurfaces: (turnJobId) => surfaces({ kind: 'list_turn_surfaces', turnJobId }),
     messageSurfaces: (workspaceId, channelId, messageTs) => surfaces({ kind: 'list_message_surfaces', workspaceId, channelId, messageTs }),
-    threadSurfaces: (scope) => surfaces({ kind: 'list_thread_surfaces', scope }),
+    threadSurfaces: (scope, pressedBy) => surfaces({ kind: 'list_thread_surfaces', scope, ...(pressedBy === undefined ? {} : { pressedBy }) }),
     schedules: {
       getRoutine: (routineId) => input.routines().getRoutine(routineId),
       listRuns: (filter) => input.routines().listRuns(filter),

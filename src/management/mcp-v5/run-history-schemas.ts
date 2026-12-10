@@ -93,6 +93,8 @@ export const zRunComponents = z.union([
   z.strictObject({
     label: z.literal(SLACK_QUOTE_LABEL).describe('About every title, text and label below.'),
     items: z.array(zRunComponent),
+    truncated: z.literal(true).optional()
+      .describe('Shortened to fit this result: card text was cut or left out, or later components were left out. Slack shows them in full.'),
   }),
   z.strictObject({ state: z.literal('not_kept') }),
 ]).describe('What the run showed in Slack besides its words: cards and buttons, with each press and outcome. Kept about 37 days.');

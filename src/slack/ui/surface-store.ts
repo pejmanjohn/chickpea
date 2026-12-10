@@ -79,8 +79,8 @@ export type UiSurfaceRpcRequest =
   | { kind: 'list_turn_surfaces'; turnJobId: string }
   /** Every surface bound to one Slack message: what the run that posted it left there. */
   | { kind: 'list_message_surfaces'; workspaceId: string; channelId: string; messageTs: string }
-  /** Every surface in one Agent's thread, any status, newest first. */
-  | { kind: 'list_thread_surfaces'; scope: CardSetScope; limit?: number }
+  /** Every surface in one Agent's thread, any status, newest first; with `pressedBy`, only those a press under that TurnJob id settled. */
+  | { kind: 'list_thread_surfaces'; scope: CardSetScope; limit?: number; pressedBy?: string }
   | { kind: 'open_surface'; id: string }
   | { kind: 'replace_surface_spec'; id: string; expected: UiSurfaceSpec; spec: UiSurfaceSpec; settled?: true }
   /** The surface a card set ref ("1a2b3c4d") names in one Agent's conversation. */
@@ -428,16 +428,24 @@ export class UiSurfaceStoreLogic {
     });
   }
 
-  /** Every surface in one Agent's thread, whatever its status, newest first. */
-  listForThread(scope: CardSetScope, limit = 20): UiSurfaceRecord[] {
+  /**
+   * Every surface in one Agent's thread, whatever its status, newest first.
+   * With `pressedBy`, only the surfaces whose resolution names that TurnJob
+   * id (a press's run, on the whole surface or on one card's pick), so an
+   * old card's press is found however many surfaces came after it; the
+   * caller still reads the pick itself, as the text match is only a filter.
+   */
+  listForThread(scope: CardSetScope, limit = 20, pressedBy?: string): UiSurfaceRecord[] {
     const rows = this.db.all(
       `SELECT * FROM ui_surfaces
        WHERE workspace_id = ? AND channel_id = ? AND thread_ts = ? AND agent_id = ?
+         ${pressedBy === undefined ? '' : "AND resolution_json LIKE ? ESCAPE '!'"}
        ORDER BY created_at DESC, id LIMIT ?`,
       scope.workspaceId,
       scope.channelId,
       scope.threadTs,
       scope.agentId,
+      ...(pressedBy === undefined ? [] : [`%${JSON.stringify({ turnJobId: pressedBy }).slice(1, -1).replace(/[!%_]/g, '!$&')}%`]),
       Math.max(1, Math.min(50, limit)),
     ) as unknown as UiSurfaceRow[];
     return rows.flatMap((row) => {
@@ -529,7 +537,7 @@ export class UiSurfaceStoreLogic {
       case 'list_message_surfaces':
         return { kind: 'surfaces', surfaces: this.listForMessage(request.workspaceId, request.channelId, request.messageTs) };
       case 'list_thread_surfaces':
-        return { kind: 'surfaces', surfaces: this.listForThread(request.scope, request.limit) };
+        return { kind: 'surfaces', surfaces: this.listForThread(request.scope, request.limit, request.pressedBy) };
       case 'replace_surface_spec':
         return {
           kind: 'surface',
