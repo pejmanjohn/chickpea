@@ -23,7 +23,7 @@ import type { WorkspaceManagementService } from '../src/management/service.ts';
 import type { TestRunResult } from '../src/management/test-run-types.ts';
 import { prepareMemoryTurn } from '../src/memory/runtime.ts';
 import { SqliteMemoryStateStore } from '../src/memory/store.ts';
-import { resolveRoutineAgentAuthority } from '../src/routines/agent-authority.ts';
+import { reassignRoutineAgentAuthority, resolveRoutineAgentAuthority } from '../src/routines/agent-authority.ts';
 import { deliverRoutineResult, type RoutineThreadRecord } from '../src/routines/delivery.ts';
 import { hashRoutineValue } from '../src/routines/ids.ts';
 import { ROUTINE_LIMITS } from '../src/routines/limits.ts';
@@ -517,6 +517,24 @@ test('after a take-over, the person it now runs as previews it and its creator i
   assert.deepEqual([preview.status, preview.verdict], ['done', 'would_post']);
   const data = parseTestTurnInitialData(h.instances.dispatched[0]!.initialData);
   assert.deepEqual([data.runtimePlan.actorMembershipId, data.slack?.userId], [h.f.owner.membership.id, h.f.owner.user.slackUserId]);
+});
+
+// Defect caught: a refusal to a caller who can't read the schedule naming the person it runs as only while that is its creator,
+// so after a take-over it named no one though list_schedules names them.
+test('after a take-over, a refusal to a caller who can\'t read the schedule names whom it runs as now, as list_schedules does', async (t) => {
+  const h = await harness(t, 'preview-takeover-unread');
+  await grant(h.f, AGENT, PRIVATE_CHANNEL);
+  // The Owner saves it in a Channel they aren't in, so they can't read it; then the member takes it over.
+  const routine = await h.schedule('post', [], PRIVATE_CHANNEL);
+  await reassignRoutineAgentAuthority({
+    scheduleId: routine.id, runsAsMembershipId: h.f.member.membership.id, config: h.f.config, identity: h.f.identity,
+  });
+  const row = (await h.owner('list_schedules', {})).structuredContent?.schedules
+    .find((listed: { scheduleId: string }) => listed.scheduleId === routine.id);
+  assert.deepEqual([row?.name, row?.runsAs], [undefined, { you: false, name: 'Maya Member' }]);
+  assert.equal(errorOf(await h.owner('preview_schedule', { scheduleId: routine.id }), 'not_allowed').message,
+    'This schedule runs as Maya Member, so only Maya Member can preview it.');
+  assert.equal(h.instances.dispatched.length, 0, 'nothing ran');
 });
 
 // Defect caught: a shared Channel's preview reads other Channels its real run is refused, and says nothing of it.

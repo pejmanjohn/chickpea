@@ -22,7 +22,13 @@ type ToolResult = {
   isError?: boolean;
 };
 type Call = (name: string, args?: Record<string, unknown>) => Promise<ToolResult>;
-type Row = { scheduleId: string; version: string; description?: string; requiredConnections: string[] };
+type Row = {
+  scheduleId: string;
+  version: string;
+  description?: string;
+  requiredConnections: string[];
+  runsAs: { you: boolean; name?: string };
+};
 
 /**
  * One workspace where Maya, a member, created the Ops Agent and is in both
@@ -227,6 +233,22 @@ test('a schedule that uses another person\'s own connection says who can change 
     ...change, version: taken.version, requiredConnections: taken.requiredConnections, idempotencyKey: 'owner-edit-after',
   }));
   assert.deepEqual(await saved(f), { description: DIGEST.description, required: ['connection_crm_team', 'connection_tickets'] });
+});
+
+// Defect caught: list_schedules naming whom a schedule runs as by who created it, so after a take-over its creator still read
+// runsAs as themselves and the person it now runs as read it as someone else.
+test('after a take-over, list_schedules names the person a schedule runs as now, not who created it', async (t) => {
+  const { owner, maya } = await harness(t, 'runs-as');
+  structured(await owner('save_schedule', { ...DIGEST, requiredConnections: ['tickets'], idempotencyKey: 'create' }));
+  const created = await row(owner);
+  assert.deepEqual(created.runsAs, { you: true, name: 'Owner' });
+  assert.deepEqual((await row(maya)).runsAs, { you: false }, 'a member doesn\'t see the team, so no name');
+
+  structured(await maya('take_over_schedule', {
+    scheduleId: created.scheduleId, version: created.version, requiredConnections: ['tickets'], idempotencyKey: 'take-over',
+  }));
+  assert.deepEqual((await row(owner)).runsAs, { you: false, name: 'Maya Member' });
+  assert.deepEqual((await row(maya)).runsAs, { you: true, name: 'Maya Member' });
 });
 
 // Defect caught: a save by someone Chickpea shows no description to clearing the description they never saw.
