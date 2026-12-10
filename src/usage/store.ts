@@ -47,6 +47,8 @@ import {
   type UsageOperation,
   type UsageOperationDetail,
   type UsageOperationPage,
+  type PutRunStepsInput,
+  type RunStepsRecord,
   type UsageQuery,
   type UsageRetentionResult,
   type UsageRetentionStatus,
@@ -60,6 +62,7 @@ import {
   normalizeCredentialRetirement,
   normalizeModelCredential,
   normalizeModelRequestRecord,
+  normalizePutRunSteps,
   normalizeRecordUsageTerminal,
   normalizeUsageQuery,
 } from './validation.ts';
@@ -816,6 +819,45 @@ export class UsageStoreLogic {
     return row ? this.getOperation(String(row.operation_id)) : undefined;
   }
 
+  putRunSteps(raw: PutRunStepsInput): boolean {
+    const input = normalizePutRunSteps(raw);
+    return this.db.transaction(() => {
+      if (!this.getOperationRow(input.operationId)) {
+        throw new UsageStateError(
+          'usage_operation_not_found',
+          'Usage operation was not admitted.',
+          { operationId: input.operationId },
+        );
+      }
+      return this.db.run(
+        `INSERT OR IGNORE INTO usage_run_steps (operation_id, steps_json, more_steps, read_json, source, written_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        input.operationId,
+        JSON.stringify(input.steps),
+        input.moreSteps,
+        JSON.stringify(input.read),
+        input.source,
+        this.now(),
+      ).changes > 0;
+    });
+  }
+
+  getRunSteps(operationId: string): RunStepsRecord | undefined {
+    const row = this.db.get(
+      'SELECT operation_id, steps_json, more_steps, read_json, source, written_at FROM usage_run_steps WHERE operation_id = ?',
+      operationId,
+    );
+    if (!row) return undefined;
+    return {
+      operationId: String(row.operation_id),
+      steps: JSON.parse(String(row.steps_json)) as RunStepsRecord['steps'],
+      moreSteps: Number(row.more_steps),
+      read: JSON.parse(String(row.read_json)) as string[],
+      source: row.source as RunStepsRecord['source'],
+      writtenAt: Number(row.written_at),
+    };
+  }
+
   listOperations(rawQuery: UsageQuery): UsageOperationPage {
     const query = normalizeUsageQuery(rawQuery);
     const where = usageWhere(query, true);
@@ -1036,6 +1078,7 @@ export class UsageStoreLogic {
         cutoffs.rawBefore,
       )?.count ?? 0);
       let measurementsDeleted = 0;
+      let runStepsDeleted = 0;
       let operationsDeleted = 0;
       if (expiringOperations > 0) {
         this.db.run(
@@ -1092,6 +1135,12 @@ export class UsageStoreLogic {
           )`,
           cutoffs.rawBefore,
         ).changes;
+        runStepsDeleted = this.db.run(
+          `DELETE FROM usage_run_steps WHERE operation_id IN (
+            SELECT operation_id FROM usage_operations WHERE started_at < ?
+          )`,
+          cutoffs.rawBefore,
+        ).changes;
         operationsDeleted = this.db.run(
           'DELETE FROM usage_operations WHERE started_at < ?',
           cutoffs.rawBefore,
@@ -1144,6 +1193,7 @@ export class UsageStoreLogic {
           metadata: {
             operationsDeleted,
             measurementsDeleted,
+            runStepsDeleted,
             aggregateDaysDeleted,
             connectorAttemptsDeleted,
             connectorAggregateDaysDeleted,
@@ -1156,6 +1206,7 @@ export class UsageStoreLogic {
         ...this.getRetentionStatus(),
         operationsDeleted,
         measurementsDeleted,
+        runStepsDeleted,
         aggregateDaysDeleted,
         connectorAttemptsDeleted,
         connectorAggregateDaysDeleted,
@@ -1214,6 +1265,10 @@ export class UsageStoreLogic {
         return { kind: 'detail', detail: this.getOperation(request.operationId) ?? null };
       case 'get_operation_by_run':
         return { kind: 'detail', detail: this.getOperationByRunId(request.runId) ?? null };
+      case 'put_run_steps':
+        return { kind: 'run_steps_written', written: this.putRunSteps(request.input) };
+      case 'get_run_steps':
+        return { kind: 'run_steps', steps: this.getRunSteps(request.operationId) ?? null };
       case 'list_operations':
         return { kind: 'operation_page', page: this.listOperations(request.query) };
       case 'summarize':
@@ -1408,6 +1463,18 @@ export class UsageStoreLogic {
         price_unknown_reason TEXT,
         recorded_at INTEGER NOT NULL,
         billing_run_id TEXT
+      )`,
+    );
+    // One row per run, keyed as usage_measurements is: the write steps the
+    // run's side-effect tracker saw (docs/design/run-steps.md).
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS usage_run_steps (
+        operation_id TEXT PRIMARY KEY,
+        steps_json TEXT NOT NULL,
+        more_steps INTEGER NOT NULL,
+        read_json TEXT NOT NULL,
+        source TEXT NOT NULL,
+        written_at INTEGER NOT NULL
       )`,
     );
     this.db.exec(

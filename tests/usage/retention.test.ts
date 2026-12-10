@@ -31,6 +31,10 @@ test('usage retention preserves daily aggregates before deleting operation detai
       estimateCompleteness: 'complete', estimateAmountMicros: 50, estimateCurrency: 'USD',
       priceVersionId: 'openai_2026-07-28', priceUnknownReason: null,
     });
+    await store.putRunSteps({
+      operationId: 'op_expired', steps: [{ kind: 'tool', service: 'Meta Ads', tool: 'update_budget', outcome: 'ok', wrote: 'yes' }],
+      moreSteps: 0, read: [], source: 'stream',
+    });
     await store.reserveConnectorQuota({
       reservationId: 'quota_expired',
       workspaceId: 'T_USAGE',
@@ -81,6 +85,8 @@ test('usage retention preserves daily aggregates before deleting operation detai
     const result = await store.cleanupRetention(NOW);
     assert.equal(result.operationsDeleted, 1);
     assert.equal(result.measurementsDeleted, 1);
+    assert.equal(result.runStepsDeleted, 1, 'a run\'s steps go with its record');
+    assert.equal(await store.getRunSteps('op_expired'), undefined);
     assert.equal(result.connectorAttemptsDeleted, 2);
     assert.equal(result.connectorAggregateDaysDeleted, 1);
     assert.equal(result.connectorQuotaReservationsDeleted, 1);

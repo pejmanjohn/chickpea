@@ -8,10 +8,20 @@ import {
   USAGE_OPERATION_KINDS,
   USAGE_OPERATION_STATUSES,
   USAGE_UNKNOWN_REASONS,
+  RUN_STEP_OUTCOMES,
+  RUN_STEP_READ_MOST,
+  RUN_STEP_REASONS,
+  RUN_STEP_SERVICE_CHARS,
+  RUN_STEP_SOURCES,
+  RUN_STEP_TOOL_NAME,
+  RUN_STEP_WROTE,
+  RUN_STEPS_MOST,
   type AdmitUsageOperationInput,
   type NormalizedUsageQuery,
   type PutModelCredentialInput,
+  type PutRunStepsInput,
   type RecordUsageTerminalInput,
+  type RunStep,
   type UsageFilters,
   type UsageQuery,
   type UsageRunHistoryScope,
@@ -104,6 +114,47 @@ export function normalizeAdmitUsageOperation(input: AdmitUsageOperationInput): A
     invalid('Only Workspace-default usage may carry its revision.');
   }
   return normalized;
+}
+
+/** A step row as the store keeps it: bounded names, enums, and under 8 KB of steps together. */
+export const RUN_STEPS_JSON_BYTES = 8 * 1024;
+
+export function normalizePutRunSteps(input: PutRunStepsInput): PutRunStepsInput {
+  if (!Array.isArray(input.steps) || input.steps.length > RUN_STEPS_MOST) invalid('Run steps must list at most 25 steps.');
+  if (!Array.isArray(input.read) || input.read.length > RUN_STEP_READ_MOST) invalid('Run steps must name at most 20 services read.');
+  if (!Number.isSafeInteger(input.moreSteps) || input.moreSteps < 0) invalid('More steps must be a non-negative count.');
+  const steps: RunStep[] = input.steps.map((step) => {
+    if (step.kind !== 'tool') invalid('A run step is a tool call.');
+    if (typeof step.tool !== 'string' || !RUN_STEP_TOOL_NAME.test(step.tool)) invalid('A run step\'s tool name is invalid.');
+    const outcome = enumValue(step.outcome, RUN_STEP_OUTCOMES, 'step outcome');
+    const wrote = enumValue(step.wrote, RUN_STEP_WROTE, 'step wrote');
+    if ((outcome === 'ok') !== (step.reason === undefined)) invalid('A step carries a reason exactly when its outcome is not ok.');
+    return {
+      kind: 'tool',
+      ...(step.service === undefined ? {} : { service: serviceName(step.service) }),
+      tool: step.tool,
+      outcome,
+      ...(step.reason === undefined ? {} : { reason: enumValue(step.reason, RUN_STEP_REASONS, 'step reason') }),
+      wrote,
+    };
+  });
+  const normalized: PutRunStepsInput = {
+    operationId: opaqueId(input.operationId, 'operation ID'),
+    steps,
+    moreSteps: input.moreSteps,
+    read: input.read.map(serviceName),
+    source: enumValue(input.source, RUN_STEP_SOURCES, 'step source'),
+  };
+  if (byteLength(JSON.stringify(steps)) > RUN_STEPS_JSON_BYTES) invalid('Run steps exceed their size bound.');
+  return normalized;
+}
+
+function serviceName(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0 || Array.from(value).length > RUN_STEP_SERVICE_CHARS ||
+      hasDisallowedControlCharacter(value) || hasCredentialLikeContent(value)) {
+    invalid('A service name is invalid.');
+  }
+  return value;
 }
 
 export function normalizeRecordUsageTerminal(

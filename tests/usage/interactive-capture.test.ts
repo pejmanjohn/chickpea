@@ -388,6 +388,8 @@ test('slow telemetry cannot hold delivery beyond the budget and one repair recor
     summarizeConnectorUsage: (query) => durable.summarizeConnectorUsage(query),
     getOperation: (id) => durable.getOperation(id),
     getOperationByRunId: (runId) => durable.getOperationByRunId(runId),
+    putRunSteps: (input) => durable.putRunSteps(input),
+    getRunSteps: (operationId) => durable.getRunSteps(operationId),
     listOperations: (query) => durable.listOperations(query),
     summarize: (query) => durable.summarize(query),
     listActivityAttributions: (query) => durable.listActivityAttributions(query),

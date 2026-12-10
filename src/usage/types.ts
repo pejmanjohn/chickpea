@@ -177,6 +177,54 @@ export interface UsageMeasurement extends Omit<RecordUsageTerminalInput, 'status
   recordedAt: number;
 }
 
+/**
+ * One write step a real run took, as the run's side-effect tracker saw the
+ * call (routines/side-effects.ts): the service and tool by name, three enums
+ * and an order. Never an input, a raw result, an account or a credential.
+ */
+export const RUN_STEP_OUTCOMES = ['ok', 'refused', 'failed', 'unknown'] as const;
+export type RunStepOutcome = (typeof RUN_STEP_OUTCOMES)[number];
+export const RUN_STEP_REASONS = ['not_allowed', 'not_executed', 'failed', 'unknown'] as const;
+export type RunStepReason = (typeof RUN_STEP_REASONS)[number];
+export const RUN_STEP_WROTE = ['yes', 'no', 'unknown'] as const;
+export type RunStepWrote = (typeof RUN_STEP_WROTE)[number];
+export const RUN_STEP_SOURCES = ['stream', 'history'] as const;
+export type RunStepSource = (typeof RUN_STEP_SOURCES)[number];
+
+export interface RunStep {
+  kind: 'tool';
+  /** The service's name, as an Admin gave it; at most 60 characters. */
+  service?: string;
+  /** The tool's own name, matching RUN_STEP_TOOL_NAME, else `an MCP tool`. */
+  tool: string;
+  outcome: RunStepOutcome;
+  /** Present when the outcome is not `ok`. */
+  reason?: RunStepReason;
+  wrote: RunStepWrote;
+}
+
+/** A stored tool name: a server's or Chickpea's identifier, never free text (config/mcp-telemetry.ts). */
+export const RUN_STEP_TOOL_NAME = /^[A-Za-z0-9_.:/-]{1,128}$/;
+export const RUN_STEP_UNNAMED_TOOL = 'an MCP tool';
+/** The write steps one row lists; the rest are counted. */
+export const RUN_STEPS_MOST = 25;
+export const RUN_STEP_READ_MOST = 20;
+export const RUN_STEP_SERVICE_CHARS = 60;
+
+export interface PutRunStepsInput {
+  operationId: string;
+  steps: RunStep[];
+  /** Write calls past the listed steps. */
+  moreSteps: number;
+  /** The services read, by name, in the order first read. */
+  read: string[];
+  source: RunStepSource;
+}
+
+export interface RunStepsRecord extends PutRunStepsInput {
+  writtenAt: number;
+}
+
 export interface UsageOperationDetail {
   operation: UsageOperation;
   measurements: UsageMeasurement[];
@@ -326,6 +374,7 @@ export interface UsageRetentionStatus {
 export interface UsageRetentionResult extends UsageRetentionStatus {
   operationsDeleted: number;
   measurementsDeleted: number;
+  runStepsDeleted: number;
   aggregateDaysDeleted: number;
   connectorAttemptsDeleted: number;
   connectorAggregateDaysDeleted: number;
@@ -368,6 +417,8 @@ export type UsageRpcRequest =
   | { kind: 'summarize_connector_usage'; query: ConnectorUsageSummaryQuery }
   | { kind: 'get_operation'; operationId: string }
   | { kind: 'get_operation_by_run'; runId: string }
+  | { kind: 'put_run_steps'; input: PutRunStepsInput }
+  | { kind: 'get_run_steps'; operationId: string }
   | { kind: 'list_operations'; query: UsageQuery }
   | { kind: 'summarize'; query: UsageQuery }
   | { kind: 'list_activity_attributions'; query: UsageActivityQuery }
@@ -386,6 +437,8 @@ export type UsageRpcResponse =
   | { kind: 'connector_quota_released'; released: boolean }
   | { kind: 'connector_usage_summary'; summary: ConnectorUsageSummary }
   | { kind: 'detail'; detail: UsageOperationDetail | null }
+  | { kind: 'run_steps_written'; written: boolean }
+  | { kind: 'run_steps'; steps: RunStepsRecord | null }
   | { kind: 'operation_page'; page: UsageOperationPage }
   | { kind: 'summary'; summary: UsageSummary }
   | { kind: 'activity_attributions'; attributions: UsageActivityAttribution[] }
@@ -406,6 +459,13 @@ export interface UsageStore {
   summarizeConnectorUsage(query: ConnectorUsageSummaryQuery): Promise<ConnectorUsageSummary>;
   getOperation(operationId: string): Promise<UsageOperationDetail | undefined>;
   getOperationByRunId(runId: string): Promise<UsageOperationDetail | undefined>;
+  /**
+   * The write steps of one run, keyed by its operation as `usage_measurements`
+   * is. First write wins: false when a row already stood. Refused for an
+   * operation never admitted.
+   */
+  putRunSteps(input: PutRunStepsInput): Promise<boolean>;
+  getRunSteps(operationId: string): Promise<RunStepsRecord | undefined>;
   listOperations(query: UsageQuery): Promise<UsageOperationPage>;
   summarize(query: UsageQuery): Promise<UsageSummary>;
   /** Every customer activity started in the range, oldest first. */

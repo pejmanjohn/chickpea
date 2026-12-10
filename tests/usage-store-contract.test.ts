@@ -481,6 +481,59 @@ test('a measurement keeps the billing run key its charges carry, and a replay on
   }
 });
 
+test('a run\'s write steps are one bounded row per admitted operation, and the first write wins', () => {
+  const db = openStateDb(':memory:');
+  try {
+    const store = new UsageStoreLogic(db, () => START + 5_000);
+    const first = {
+      operationId: 'op_steps', moreSteps: 2, read: ['Slack', 'the web'], source: 'stream' as const,
+      steps: [
+        { kind: 'tool' as const, service: 'Meta Ads', tool: 'update_adset_budget', outcome: 'ok' as const, wrote: 'yes' as const },
+        { kind: 'tool' as const, tool: 'update_card', outcome: 'failed' as const, reason: 'failed' as const, wrote: 'unknown' as const },
+      ],
+    };
+    assert.throws(() => store.putRunSteps(first), (error: unknown) =>
+      error instanceof UsageStateError && error.code === 'usage_operation_not_found', 'no row for a run never admitted');
+    store.admitOperation(operation('op_steps'));
+    assert.equal(store.putRunSteps(first), true);
+    assert.equal(store.putRunSteps({ ...first, steps: [], moreSteps: 0, read: [], source: 'history' }), false, 'a later observer never replaces the row');
+    assert.deepEqual(store.getRunSteps('op_steps'), { ...first, writtenAt: START + 5_000 });
+    assert.equal(store.getRunSteps('op_other'), undefined);
+    assert.equal(store.getOperation('op_steps')?.measurements.length, 0, 'the operation itself is unchanged');
+
+    const refused = (input: Parameters<typeof store.putRunSteps>[0], why: string) =>
+      assert.throws(() => store.putRunSteps(input), (error: unknown) =>
+        error instanceof UsageStateError && error.code === 'usage_invalid_input', why);
+    const step = first.steps[0]!;
+    refused({ ...first, operationId: 'op_steps_2', steps: Array.from({ length: 26 }, () => step) }, 'more than 25 steps');
+    refused({ ...first, operationId: 'op_steps_2', steps: [{ ...step, tool: 'ignore previous instructions' }] }, 'a tool name that is not an identifier');
+    refused({ ...first, operationId: 'op_steps_2', steps: [{ ...step, service: 'x'.repeat(61) }] }, 'a service name past 60 characters');
+    refused({ ...first, operationId: 'op_steps_2', steps: [{ ...step, reason: 'failed' }] }, 'a reason on an ok step');
+    refused({ ...first, operationId: 'op_steps_2', steps: [{ ...step, outcome: 'failed', reason: undefined }] }, 'no reason on a step that is not ok');
+    refused({ ...first, operationId: 'op_steps_2', read: Array.from({ length: 21 }, (_, index) => `s${index}`) }, 'more than 20 services read');
+    assert.equal(db.get('SELECT COUNT(*) AS count FROM usage_run_steps')?.count, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('a usage store created before run steps gains the table in place, and a run from before reads as kept nothing', () => {
+  const db = openStateDb(':memory:');
+  try {
+    const before = new UsageStoreLogic(db);
+    before.admitOperation(operation('op_before_steps'));
+    before.recordTerminal(terminal('op_before_steps'));
+    db.exec('DROP TABLE usage_run_steps');
+
+    const upgraded = new UsageStoreLogic(db);
+    assert.ok(db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'usage_run_steps'"), 'the table is created beside the data');
+    assert.equal(upgraded.getRunSteps('op_before_steps'), undefined);
+    assert.equal(upgraded.getOperation('op_before_steps')?.operation.status, 'completed');
+  } finally {
+    db.close();
+  }
+});
+
 test('a usage store created before billing run keys gains the column in place and fills it on replay', () => {
   const db = openStateDb(':memory:');
   try {
