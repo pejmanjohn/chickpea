@@ -11,7 +11,7 @@
 import { spawnSync } from 'node:child_process';
 import { closeSync, constants, fstatSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -20,6 +20,7 @@ import {
   environmentRegistryAuthority,
   rejectSecretLikeFields,
 } from './environment-registry.mjs';
+import { SMOKE_LEDGER_SCHEMA, parseSmokeEntry } from './smoke-ledger.mjs';
 
 const LANE_COORDINATOR_SCHEMA = 'chickpea-lane-coordinator/v1';
 export const DEFAULT_NOW_SQL = "unixepoch('subsec')";
@@ -38,6 +39,8 @@ const LANE_POLICY_DEFAULTS = Object.freeze({
 });
 const SCHEMA_VERSION = 1;
 const CALL_TIMEOUT_MS = 15_000;
+const LEDGER_LINE_BYTES = 16 * 1024;
+const NOTES_BYTES = 16 * 1024;
 const LOCK_WAIT_MS = 15_000;
 const LOCK_STALE_MS = 120_000;
 
@@ -48,6 +51,7 @@ const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 const NUMERIC_NOW = /^[0-9]{1,12}(?:\.[0-9]{1,6})?$/u;
 const CREDENTIAL_CLASS = /^[a-z]{1,32}$/u;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u;
+const CONTROL_EXCEPT_NEWLINE_AND_TAB = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u;
 // `sk-` also ends ordinary words, so it counts only where no lowercase letter precedes it. An address needs a lettered domain.
 const SECRET_TEXT = /xox[a-z]-[A-Za-z0-9-]+|xoxe[.-][A-Za-z0-9.-]+|(?<![a-z])sk-[A-Za-z0-9_-]{8,}|gh[opusr]_[A-Za-z0-9]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|[^\s@]+@[^\s@]+\.[A-Za-z]{2,}/gu;
 const PHASES = Object.freeze(['idle', 'mutating']);
@@ -199,6 +203,72 @@ export function readinessSql({ machine, hostname: host, lanes }, now = DEFAULT_N
   }).join(', ');
 }
 
+/**
+ * One smoke ledger line, added unless the table already holds that exact line.
+ * No statement updates or deletes a ledger row, so a rerun changes nothing.
+ * `machine` names the machine that sent the line, which is where a new run's
+ * evidence lives.
+ */
+export function smokeLedgerAppendSql({ line, machine }, now = DEFAULT_NOW_SQL) {
+  now = nowSql(now);
+  const entry = ledgerEntry(line);
+  if (!label(machine, 255)) throw invalid('machine');
+  return 'INSERT INTO smoke_ledger (at, core_sha, lane, result, machine, line) '
+    + `SELECT ${now}, ${sqlText(entry.coreSha)}, ${sqlText(entry.lane)}, ${sqlText(entry.result)}, ${sqlText(machine)}, new.line `
+    + `FROM (SELECT ${sqlText(line)} AS line) AS new `
+    + 'WHERE NOT EXISTS (SELECT 1 FROM smoke_ledger WHERE smoke_ledger.line = new.line) RETURNING id';
+}
+
+/**
+ * Ledger rows from id `from` on. A row this client could not have written, a
+ * blob or an oversized text, reads as an empty line, so no reader stops at it
+ * and no answer grows past what the client itself would send. The size is
+ * taken of the bytes: `length` of a text stops at its first NUL.
+ */
+export function smokeLedgerReadSql({ from, limit }) {
+  return `SELECT id, CASE WHEN typeof(line) = 'text' AND length(CAST(line AS BLOB)) <= ${LEDGER_LINE_BYTES} THEN line ELSE '' END AS line `
+    + `FROM smoke_ledger WHERE id >= ${sqlInteger(from, 'from')} ORDER BY id LIMIT ${sqlInteger(limit, 'limit')}`;
+}
+
+export function parseLedgerRows(rows) {
+  if (!Array.isArray(rows) || rows.some((row) => !Number.isSafeInteger(row?.id) || row.id < 1 || typeof row.line !== 'string')) {
+    throw fail('INVALID_LANE_ROW');
+  }
+  return rows.map(({ id, line }) => ({ id, line }));
+}
+
+/**
+ * A lane's hand-written notes, kept in the row's shared record. The holder
+ * writes them by its nonce. Without a nonce the write is forced, from any
+ * machine, and the log keeps who forced it and why. `notes: null` clears them.
+ */
+export function laneNotesSql({ lane, notes, nonce, actor }, now = DEFAULT_NOW_SQL) {
+  now = nowSql(now);
+  const forced = nonce === undefined;
+  if (forced && !label(actor?.reason, 256)) throw invalid('reason');
+  return `UPDATE lanes SET record = json_set(COALESCE(record, '{}'), '$.notes', ${sqlText(laneNotes(notes))}), `
+    + `op = 'notes', actor = ${forced ? sqlJson(laneActor(actor)) : 'holder'}, updated_at = ${now} `
+    + `WHERE lane = ${sqlText(laneName(lane))}${forced ? '' : ` AND nonce = ${sqlText(leaseNonce(nonce))}`} RETURNING lane`;
+}
+
+export function laneNotesReadSql() {
+  return "SELECT lane, json_extract(record, '$.notes') AS notes FROM lanes ORDER BY lane";
+}
+
+export function parseLaneNotes(rows) {
+  if (!Array.isArray(rows) || rows.some((row) => typeof row?.lane !== 'string' || !LANE.test(row.lane))) throw fail('INVALID_LANE_ROW');
+  return rows.map(({ lane, notes }) => ({ lane, notes: typeof notes === 'string' && notes.trim() !== '' ? notes : null }));
+}
+
+/**
+ * The `record` column came after the first schema, and SQLite has no
+ * `ADD COLUMN IF NOT EXISTS`. `lanes init` asks first, then adds it once.
+ */
+export const LANE_RECORD_COLUMN_SQL = Object.freeze({
+  present: "SELECT count(*) AS present FROM pragma_table_info('lanes') WHERE name = 'record'",
+  add: 'ALTER TABLE lanes ADD COLUMN record TEXT',
+});
+
 /** Idempotent, and safe to send as one batch: no statement holds a `;`. */
 export function laneSchemaSql() {
   return [
@@ -209,7 +279,7 @@ export function laneSchemaSql() {
       + 'renewed_at REAL, progress_at REAL NOT NULL DEFAULT 0, expires_at REAL NOT NULL DEFAULT 0, '
       + "phase TEXT NOT NULL DEFAULT 'idle' CHECK (phase IN ('idle', 'mutating')), intent TEXT, hold_reason TEXT, "
       + 'registration TEXT, baseline TEXT, receipt TEXT, op TEXT NOT NULL, actor TEXT, updated_at REAL NOT NULL, '
-      + 'CHECK ((nonce IS NULL) = (holder IS NULL)))',
+      + 'record TEXT, CHECK ((nonce IS NULL) = (holder IS NULL)))',
     'CREATE TABLE IF NOT EXISTS lease_log ('
       + 'id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, lane TEXT NOT NULL, op TEXT NOT NULL, '
       + 'epoch INTEGER NOT NULL, nonce TEXT, holder TEXT, actor TEXT, phase TEXT NOT NULL, expires_at REAL NOT NULL)',
@@ -261,6 +331,16 @@ export function laneStatementProbeSql() {
     ...Object.keys(leaseSql).map((operation) => leaseSql[operation](samples[operation])),
     importLaneSql({ lane: lease.lane, registration: {}, actor }),
     readinessSql({ ...actor, lanes: [{ lane: lease.lane, grade: 'ready', reasons: [] }] }),
+    smokeLedgerAppendSql({
+      line: JSON.stringify({
+        schema: SMOKE_LEDGER_SCHEMA, coreSha: '0'.repeat(40), lane: lease.lane, profile: 'core', workerVersion: null, result: 'fail',
+        startedAt: '1970-01-01T00:00:00.000Z', finishedAt: '1970-01-01T00:00:00.000Z', durationMs: 0, deployMs: null,
+        cases: [{ id: 'probe', result: 'fail', category: null, durationMs: 0 }], evidence: '/probe',
+      }),
+      machine: actor.hostname,
+    }),
+    laneNotesSql({ ...lease, notes: 'probe' }),
+    laneNotesSql({ lane: lease.lane, notes: null, actor: { ...actor, reason: 'probe' } }),
   ].map((sql) => `EXPLAIN QUERY PLAN ${sql}`);
 }
 
@@ -479,13 +559,15 @@ export function createLaneCoordinator(options = {}) {
   };
   return Object.freeze({
     statusCache: paths.statusCache,
+    // The ledger this machine mirrors sits beside the coordinator file, so a fixture's coordinator never writes the home ledger.
+    smokeLedger: join(dirname(paths.config), 'verification', 'smoke-ledger.jsonl'),
     execute(statements) {
       // A batch is split on `;`, so a statement that holds one must travel alone.
       if (statements.length > 1 && statements.some((statement) => statement.includes(';'))) {
         throw fail('INVALID_LANE_ARGUMENT', { field: 'statements' });
       }
       // Concurrent Wrangler processes race on token refresh, so one runs at a time per machine.
-      return withCoordinatorLock(paths.lock, remaining(LOCK_WAIT_MS), () => parseWranglerOutput(
+      return withMachineLock(paths.lock, remaining(LOCK_WAIT_MS), () => parseWranglerOutput(
         runWrangler(
           ['d1', 'execute', config.databaseId, '--remote', '--json', '--command', statements.join(';\n')],
           { CLOUDFLARE_ACCOUNT_ID: config.accountId },
@@ -572,10 +654,12 @@ function failureText(result) {
 }
 
 /**
- * Two waiters can both judge one lock stale and both proceed. That only lets
- * two Wrangler calls overlap; the conditional UPDATE still decides the lease.
+ * Two waiters can both judge one lock stale and both proceed. For the
+ * coordinator that only lets two Wrangler calls overlap; the conditional
+ * UPDATE still decides the lease. For the smoke ledger mirror it can append a
+ * line twice, which `smokePassed` reads the same as once.
  */
-function withCoordinatorLock(lockPath, waitMs, callback) {
+export function withMachineLock(lockPath, waitMs, callback, busyCode = 'LANE_COORDINATOR_BUSY') {
   const deadline = Date.now() + waitMs;
   for (;;) {
     try {
@@ -595,7 +679,7 @@ function withCoordinatorLock(lockPath, waitMs, callback) {
           if (unlinkError?.code === 'ENOENT') continue;
         }
       }
-      if (Date.now() >= deadline) throw fail('LANE_COORDINATOR_BUSY');
+      if (Date.now() >= deadline) throw fail(busyCode);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     }
   }
@@ -697,6 +781,25 @@ function validHolderFields(holder) {
     && label(holder.branch, 256)
     && typeof holder.head === 'string' && REVISION.test(holder.head)
     && (holder.pid === undefined || (Number.isSafeInteger(holder.pid) && holder.pid > 0));
+}
+
+/** A ledger line as the local file holds it. Nothing deletes a row, so only a line the ledger's own reader accepts goes in. */
+function ledgerEntry(line) {
+  if (typeof line !== 'string' || Buffer.byteLength(line, 'utf8') > LEDGER_LINE_BYTES || CONTROL.test(line)) throw invalid('line');
+  let entry;
+  try { entry = parseSmokeEntry(JSON.parse(line)); } catch { /* refused below */ }
+  if (!entry || !label(entry.lane, 64)) throw invalid('line');
+  rejectSecretLikeFields(entry);
+  rejectSecretText(line);
+  return entry;
+}
+
+function laneNotes(notes) {
+  if (notes === null) return null;
+  if (typeof notes !== 'string' || notes.trim() === '' || Buffer.byteLength(notes, 'utf8') > NOTES_BYTES
+    || CONTROL_EXCEPT_NEWLINE_AND_TAB.test(notes)) throw invalid('notes');
+  rejectSecretText(notes);
+  return notes;
 }
 
 function laneActor(actor) {

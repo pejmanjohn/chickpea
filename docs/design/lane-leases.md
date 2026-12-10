@@ -254,8 +254,8 @@ The new holder treats non-standing fixtures as foreign. The old holder can later
 | Schema-advance intent | Local. It dies with the lease |
 | Telemetry receipt | Re-derived per machine by `verify:telemetry` |
 | Attestation, verifier lock, run journals, screenshots | Per machine. Evidence stays where it was observed |
-| Smoke ledger | Shared append-only table, mirrored into the same local file and format, so `smokePassed` and Chickpea Cloud's pin check are unchanged |
-| `lane-capabilities.md` | Generated section per machine. Hand-written notes move to the row and render into the same file |
+| Smoke ledger | Shared table that only takes new lines: `verify:smoke` writes the local file, then sends the line. Every `env` command that reads the table appends the lines the local file lacks, in the same file and format, so `smokePassed` and Chickpea Cloud's pin check are unchanged. `lanes ledger-sync --import` sends the lines that only one machine has |
+| `lane-capabilities.md` | Generated section per machine. A lane's notes live in its row, in `record.notes`. `env notes <lane> --file FILE` sets them under the lane's lease, or with `--force --reason`. `capabilities all --write` renders them into a second marked section of the same file. Text outside both sections stays per machine |
 | Browser profiles, Wrangler session, Docker, secret files, CPU slots | Per machine |
 | `lease_log`, `readiness` | Shared, append-only and advisory. They answer "who changed what, from where" and "which machines can use which lane" |
 
@@ -410,6 +410,30 @@ Each step rolls forward and is useful alone.
   window's end as its expiry at all times; step 2 does so only while the
   runner's window is open, because a shorter claim would break `attest` for
   that worktree.
+
+**Step 3 as built** covers the shared smoke ledger and the lane notes. The
+handover's retirement and the other operator docs follow in their own changes.
+
+- The `smoke_ledger` table is used as step 1 made it. It has no digest column,
+  so the insert adds a line only when no row holds that exact line. One
+  statement decides that, so two machines that send one line leave one row.
+- Each read of the lanes carries at most 50 new ledger lines in the same call.
+  `wait-claim` reads once per poll. A cursor file beside the local ledger names the last row this
+  machine has, that row's digest, and the file's length. When that row is gone
+  or changed, the table was restored. When the file is shorter, the file was.
+  Either way the mirror reads the table again from the start. It compares lines
+  by content, so no line lands twice.
+- A ledger this machine cannot write never stops a lane command. The command
+  prints that the mirror did not run. Only `verify:smoke` and
+  `lanes ledger-sync --import` send lines, so a run whose line the table did not
+  take stays local until someone imports it.
+- The shared ledger trusts every machine that can reach the table, as the
+  lease does. A line that one machine forges passes on every machine.
+- Notes need a `record` column that step 1 did not make. `lanes init` adds it
+  once. Until then every lane command runs as before, `env notes` answers
+  `LANE_NOTES_NOT_INITIALIZED`, and `capabilities all --write` keeps the notes
+  that the file has.
+- A notes write is not lane work. It renews nothing and releases nothing.
 
 **Older checkouts,** such as a pinned hosted Core:
 

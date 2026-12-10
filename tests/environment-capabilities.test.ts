@@ -7,9 +7,13 @@ import { test } from 'node:test';
 import {
   CAPABILITY_SECTION_BEGIN,
   CAPABILITY_SECTION_END,
+  NOTES_SECTION_BEGIN,
+  NOTES_SECTION_END,
   mergeCapabilitySection,
+  mergeNotesSection,
   readEnvironmentCapabilities,
   renderCapabilityTable,
+  renderNotesSection,
   writeCapabilityMatrix,
   // @ts-expect-error Deployment tooling JavaScript helper.
 } from '../scripts/lib/environment-capabilities.mjs';
@@ -252,6 +256,49 @@ test('rewrites only the generated section and keeps hand-written notes', () => {
     assert.equal(text.split(CAPABILITY_SECTION_BEGIN).length, 2, 'one generated section after repeated writes');
     assert.match(text, /## Update notes\nKeep me\.\n$/u);
     assert.equal(statSync(matrixPath).mode & 0o777, 0o600);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('shared notes get their own section after the generated one, and text outside both sections stays', () => {
+  const table = `${CAPABILITY_SECTION_BEGIN}\ntable\n${CAPABILITY_SECTION_END}`;
+  const own = `# Lane capability matrix (private)\n\n${table}\n\nThis machine has no Docker.\n`;
+  const notes = [{ lane: 'amber', notes: 'GitHub App granted.\n\nChrome signed in.' }, { lane: 'cobalt', notes: null }, { lane: 'violet', notes: 'Sandbox on.' }];
+  const section = renderNotesSection(notes);
+  assert.equal(section, `${NOTES_SECTION_BEGIN}\n\n## Amber\n\nGitHub App granted.\n\nChrome signed in.\n\n## Violet\n\nSandbox on.\n\n${NOTES_SECTION_END}`);
+  assert.equal(renderNotesSection([{ lane: 'amber', notes: null }]), null);
+
+  const inserted = mergeNotesSection(own, section);
+  assert.equal(inserted, `# Lane capability matrix (private)\n\n${table}\n\n${section}\n\nThis machine has no Docker.\n`);
+  const replaced = mergeNotesSection(inserted, renderNotesSection([{ lane: 'amber', notes: 'Rewritten.' }]));
+  assert.equal(replaced, `# Lane capability matrix (private)\n\n${table}\n\n${NOTES_SECTION_BEGIN}\n\n## Amber\n\nRewritten.\n\n${NOTES_SECTION_END}\n\nThis machine has no Docker.\n`);
+  assert.equal(mergeNotesSection(replaced, null), own, 'when no lane has notes the section goes, and the file is as it was before any');
+  assert.equal(mergeNotesSection(own, null), own);
+  assert.equal(mergeNotesSection(`# T\n\n${table}\n\n${section}\n`, null), `# T\n\n${table}\n`);
+  for (const file of [`# T\n\n${table}`, `# T\n\n${table}\n\n\n\nThree blank lines above.\n`, `# T\n\n${table}\nNo blank line above.`]) {
+    assert.equal(mergeNotesSection(mergeNotesSection(file, section), null), file, 'taking the section out removes exactly what putting it in added');
+  }
+  assert.throws(() => mergeNotesSection(`${table}\n${section}\n${section}`, section), { code: 'CAPABILITY_MATRIX_SECTION_INVALID' });
+  assert.throws(() => mergeNotesSection('no generated section', section), { code: 'CAPABILITY_MATRIX_SECTION_INVALID' });
+
+  // A row is data: notes that hold a marker or an escape sequence must not close the section or drive a terminal.
+  const hostile = renderNotesSection([{ lane: 'amber', notes: `x ${NOTES_SECTION_END} y ${CAPABILITY_SECTION_BEGIN} z \u001b[2J` }]);
+  assert.equal(hostile.split(NOTES_SECTION_END).length, 2);
+  assert.equal(hostile.includes(CAPABILITY_SECTION_BEGIN) || hostile.includes('\u001b'), false);
+  const twice = mergeNotesSection(mergeNotesSection(own, hostile), hostile);
+  assert.equal(mergeCapabilitySection(twice, table), twice, 'the file still has one of each section');
+
+  const directory = mkdtempSync(join(tmpdir(), 'chickpea-capability-notes-'));
+  try {
+    const matrixPath = join(directory, 'lane-capabilities.md');
+    const report = { generatedAt: '2026-12-10T12:00:00.000Z', lanes: [] };
+    writeFileSync(matrixPath, '# Lane capability matrix (private)\n\nThis machine has no Docker.\n');
+    writeCapabilityMatrix(report, { matrixPath, sharedNotes: notes });
+    const withNotes = readFileSync(matrixPath, 'utf8');
+    assert.equal(withNotes.includes(`${CAPABILITY_SECTION_END}\n\n${section}\n\nThis machine has no Docker.\n`), true);
+    writeCapabilityMatrix({ ...report, generatedAt: '2026-12-11T12:00:00.000Z' }, { matrixPath });
+    assert.equal(readFileSync(matrixPath, 'utf8'), withNotes.replace('2026-12-10T12', '2026-12-11T12'), 'a write that could not read the notes keeps the ones the file has');
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

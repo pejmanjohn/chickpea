@@ -405,3 +405,13 @@ test('stale node_modules are reported against package-lock.json before any check
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a change to the shared smoke ledger or the capability matrix selects their own tests', () => {
+  for (const file of ['scripts/lib/smoke-ledger-shared.mjs', 'scripts/lib/lane-lease.mjs', 'scripts/verify-smoke.mjs', 'scripts/lib/environment-capabilities.mjs']) {
+    const plan = createRegressionPlan({ files: [file], testFiles });
+    assert.equal(plan.fullTests, false, file);
+    for (const name of ['smoke-ledger-shared', 'environment-capabilities']) {
+      assert.equal(JSON.stringify(plan.steps).includes(`tests/${name}.test.ts`), true, `${file} selects ${name}`);
+    }
+  }
+});

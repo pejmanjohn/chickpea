@@ -32,16 +32,20 @@ import {
   importLanes,
   initLanes,
   laneWaitAdapter,
+  ledgerReporter,
   publishLaneReceipt,
+  readLaneNotes,
   readLanesStatus,
   readSharedStatus,
   releaseLane,
   renderLaneStatus,
   restampLane,
+  setLaneNotes,
   syncCommand,
 } from './lib/lane-lease-commands.mjs';
 import { leaveSharedLeases, syncLanes } from './lib/lane-projection.mjs';
 import { renewLaneLease } from './lib/lane-renewal.mjs';
+import { syncSmokeLedger } from './lib/smoke-ledger-shared.mjs';
 import {
   readEnvironmentCapabilities,
   renderCapabilityTable,
@@ -70,6 +74,11 @@ stop, and clean up nothing on the lane.
                                  machines it is ready on.
   capabilities <lane|all> [--json] [--write]
                                  Read-only lane capability matrix: profile, keys, models, schema.
+                                 --write also renders each lane's shared notes into the file.
+  notes <lane> --file FILE [--force --reason <text>]
+                                 Set the lane's shared notes from a file, from the worktree that
+                                 holds the lane. An empty file clears them. --force writes them
+                                 from any machine, whoever holds the lane.
   claim [lane]                   Claim a free lane for this worktree at its current HEAD.
   wait-claim <lane|any> --timeout-ms MS --poll-ms MS [--verify-only]
                                  Wait for a lane, then claim it (0 timeout = try once). "any" takes
@@ -104,6 +113,9 @@ stop, and clean up nothing on the lane.
                                  Borrow a lane for a fresh install (qa/live/operator/environments.md).
   lanes init|import|status       The shared lane table: create it, upload this machine's lane
                                  records while no lane is claimed here, or read it.
+  lanes ledger-sync [--import]   Append the shared smoke ledger's lines that this machine's ledger
+                                 lacks. Every command that reads the table does a page of this.
+                                 --import first sends the local lines that the table lacks.
 
 Output is JSON on stdout; errors are JSON on stderr with an "error" code.
 `;
@@ -172,7 +184,7 @@ export async function runEnvironmentCli(argv, io = {}) {
       stdout(`${JSON.stringify(leaveSharedLeases(options, { setAside: parsed.flags.setAside === true }), null, 2)}\n`);
       return 0;
     }
-    if (!coordinator && ['hold', 'sync', 'lanes'].includes(parsed.command)) {
+    if (!coordinator && ['hold', 'sync', 'lanes', 'notes'].includes(parsed.command)) {
       throw new EnvironmentRegistryError('LANE_COORDINATOR_NOT_CONFIGURED');
     }
     // A registry that follows the table has claims only the table can vouch for, so nothing here falls back to them.
@@ -191,12 +203,14 @@ export async function runEnvironmentCli(argv, io = {}) {
     if (coordinator && !['lanes', 'sync', 'status'].includes(parsed.command)) {
       const readOnly = ['target', 'capabilities'].includes(parsed.command);
       try {
-        synced = syncLanes(coordinator, options);
+        synced = syncLanes(coordinator, options, ledgerReporter(stderr));
       } catch (error) {
         if (!readOnly || !['LANE_COORDINATOR_UNAVAILABLE', 'LANE_COORDINATOR_BUSY'].includes(error?.code)) throw error;
         stderr(`lanes: the shared table did not answer (${error.code}); this view is the last one this machine read\n`);
       }
-      if (synced?.authority !== 'shared' && ['claim', 'wait-claim', 'restamp', 'reclaim', 'hold'].includes(parsed.command)) {
+      // A forced notes write names no lease, so it needs no registry that follows the table.
+      if (synced?.authority !== 'shared' && (['claim', 'wait-claim', 'restamp', 'reclaim', 'hold'].includes(parsed.command)
+        || (parsed.command === 'notes' && !parsed.flags.force))) {
         throw new EnvironmentRegistryError('AMBIGUOUS_ENVIRONMENT_AUTHORITY', { next: 'npm run env -- sync' });
       }
       for (const lane of synced?.baselinesChanged ?? []) {
@@ -252,18 +266,30 @@ export async function runEnvironmentCli(argv, io = {}) {
       }
       result = migrateEnvironmentProviderAuthConfigsFromFile(parsed.flags.bindings, options);
     } else if (parsed.command === 'lanes') {
-      if (!['init', 'import', 'status'].includes(parsed.target)
-        || Object.keys(parsed.flags).some((flag) => !['root', 'worktree'].includes(flag))) {
+      const allowed = parsed.target === 'ledger-sync' ? ['root', 'worktree', 'import'] : ['root', 'worktree'];
+      if (!['init', 'import', 'status', 'ledger-sync'].includes(parsed.target)
+        || Object.keys(parsed.flags).some((flag) => !allowed.includes(flag))) {
         throw new EnvironmentRegistryError('INVALID_ARGUMENT');
       }
       result = parsed.target === 'init' ? initLanes(coordinator)
         : parsed.target === 'import' ? importLanes(coordinator, options)
-          : readLanesStatus(coordinator);
+          : parsed.target === 'ledger-sync'
+            ? syncSmokeLedger(coordinator, { importLocal: parsed.flags.import === true, ...(io.machineLabel ? { machine: io.machineLabel } : {}) })
+            : readLanesStatus(coordinator);
+    } else if (parsed.command === 'notes') {
+      requireTarget(parsed.target);
+      if (!parsed.flags.file || (parsed.flags.force && !parsed.flags.reason)
+        || Object.keys(parsed.flags).some((flag) => !['root', 'worktree', 'file', 'force', 'reason'].includes(flag))) {
+        throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+      }
+      result = setLaneNotes(coordinator, parsed.target, {
+        text: readFileSync(parsed.flags.file, 'utf8'), ...(parsed.flags.force ? { reason: parsed.flags.reason } : {}),
+      }, options);
     } else if (parsed.command === 'sync') {
       if (parsed.target || Object.keys(parsed.flags).some((flag) => !['root', 'worktree', 'rebuild'].includes(flag))) {
         throw new EnvironmentRegistryError('INVALID_ARGUMENT');
       }
-      result = syncCommand(coordinator, options, { rebuild: parsed.flags.rebuild === true });
+      result = syncCommand(coordinator, options, { rebuild: parsed.flags.rebuild === true, warn: stderr });
     } else if (parsed.command === 'hold') {
       requireTarget(parsed.target);
       if (!parsed.flags.for || !parsed.flags.reason
@@ -360,8 +386,14 @@ export async function runEnvironmentCli(argv, io = {}) {
         // Test harnesses inject fake Wrangler and registry readers here only.
         ...(io.capabilityOptions ?? {}),
       });
+      let sharedNotes;
+      if (parsed.flags.write && coordinator) {
+        try { sharedNotes = readLaneNotes(coordinator); } catch (error) {
+          stderr(`lanes: the shared notes could not be read (${error?.code ?? 'ENVIRONMENT_COMMAND_FAILED'}); the file keeps the notes it has\n`);
+        }
+      }
       const written = parsed.flags.write
-        ? writeCapabilityMatrix(report, { ...options, ...(io.capabilityOptions ?? {}) })
+        ? writeCapabilityMatrix(report, { ...options, ...(io.capabilityOptions ?? {}), ...(sharedNotes ? { sharedNotes } : {}) })
         : undefined;
       if (parsed.flags.json) {
         stdout(`${JSON.stringify(written ? { ...report, matrix: written } : report, null, 2)}\n`);
@@ -377,7 +409,7 @@ export async function runEnvironmentCli(argv, io = {}) {
         ...(!parsed.flags.all && parsed.target ? { target: parsed.target } : {}),
       };
       if (coordinator) {
-        result = readSharedStatus(coordinator, statusOptions, coordinator.statusCache);
+        result = readSharedStatus(coordinator, statusOptions, coordinator.statusCache, stderr);
         stderr(renderLaneStatus(result.leases));
         if (result.leases.cachedAgeSeconds !== undefined) {
           stderr(`lanes: the shared table did not answer; this view is ${result.leases.cachedAgeSeconds} s old\n`);
@@ -521,7 +553,7 @@ function parseArgs(argv) {
       flags.verifyOnly = true;
       continue;
     }
-    if (['--force', '--now', '--rebuild', '--leave'].includes(value)) {
+    if (['--force', '--now', '--rebuild', '--leave', '--import'].includes(value)) {
       flags[value.slice(2)] = true;
       continue;
     }
@@ -544,6 +576,7 @@ function parseArgs(argv) {
       '--env': 'environment',
       '--for': 'for',
       '--reason': 'reason',
+      '--file': 'file',
     }[value];
     if (field) {
       const next = argv[index + 1];
@@ -568,7 +601,10 @@ function parseArgs(argv) {
     && (flags.timeoutMs !== undefined || flags.pollMs !== undefined || flags.verifyOnly)) {
     throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   }
-  if ((flags.force || flags.now) && (positional[0] !== 'release' || !flags.force)) throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+  if (flags.force && !['release', 'notes'].includes(positional[0])) throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+  if (flags.now && !(positional[0] === 'release' && flags.force)) throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+  if (flags.file !== undefined && positional[0] !== 'notes') throw new EnvironmentRegistryError('INVALID_ARGUMENT');
+  if (flags.import && positional[0] !== 'lanes') throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   if ((flags.rebuild || flags.leave) && positional[0] !== 'sync') throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   if (flags.for !== undefined && positional[0] !== 'hold') throw new EnvironmentRegistryError('INVALID_ARGUMENT');
   if (flags.reason !== undefined && !(positional[0] === 'hold' || flags.force)) throw new EnvironmentRegistryError('INVALID_ARGUMENT');

@@ -1,7 +1,7 @@
 /**
  * The `npm run env` commands that go through the shared lease table
  * (docs/design/lane-leases.md, migration step 2): `claim`, `wait-claim`,
- * `restamp`, `release`, `reclaim`, `hold`, `sync`, `status` and
+ * `restamp`, `release`, `reclaim`, `hold`, `sync`, `status`, `notes` and
  * `lanes init|import|status`.
  */
 import { randomUUID } from 'node:crypto';
@@ -24,16 +24,20 @@ import {
 import { EnvironmentWaitError } from './environment-wait.mjs';
 import { hydrateLane } from './lane-hydrate.mjs';
 import {
+  LANE_RECORD_COLUMN_SQL,
   LANE_TABLES,
   LANE_TRIGGERS,
   acquireLease,
   importLaneSql,
+  laneNotesReadSql,
+  laneNotesSql,
   laneSchemaSql,
   laneStatementProbeSql,
   laneTriggerSql,
   leaseCall,
   leaseSql,
   machineLabel,
+  parseLaneNotes,
   parseLeaseRows,
   readLease,
   readinessSql,
@@ -46,6 +50,7 @@ const UNUSABLE_LANE_ERRORS = Object.freeze(['LANE_IDENTITY_MISMATCH', 'LANE_OBSE
 
 export function initLanes(coordinator) {
   coordinator.execute(laneSchemaSql());
+  if (coordinator.execute([LANE_RECORD_COLUMN_SQL.present])[0][0]?.present !== 1) coordinator.execute([LANE_RECORD_COLUMN_SQL.add]);
   for (const trigger of laneTriggerSql()) coordinator.execute([trigger]);
   coordinator.execute(laneStatementProbeSql());
   const [objects, meta] = coordinator.execute([
@@ -165,10 +170,18 @@ export function renderLaneStatus(view) {
   return `${table.map((row) => row.map((cell, column) => cell.padEnd(widths[column])).join('  ').trimEnd()).join('\n')}\n`;
 }
 
-export function readSharedStatus(coordinator, options, cacheFile) {
+/** For `syncLanes`: says on `warn` what a sync did with the shared smoke ledger. Silent when it added nothing and nothing went wrong. */
+export function ledgerReporter(warn) {
+  return ({ mirrored, error }) => {
+    if (mirrored) warn(`lanes: the shared smoke ledger added ${mirrored} line${mirrored === 1 ? '' : 's'} to this machine's ledger\n`);
+    if (error) warn(`lanes: the shared smoke ledger was not mirrored to this machine (${error}); npm run env -- lanes ledger-sync shows why\n`);
+  };
+}
+
+export function readSharedStatus(coordinator, options, cacheFile, warn = () => {}) {
   let leases;
   try {
-    const { table } = syncLanes(coordinator, options);
+    const { table } = syncLanes(coordinator, options, ledgerReporter(warn));
     leases = laneStatusView(table);
     try { writeFileSync(cacheFile, `${JSON.stringify({ readAt: Date.now(), leases })}\n`, { mode: 0o600 }); } catch {}
   } catch (error) {
@@ -180,14 +193,14 @@ export function readSharedStatus(coordinator, options, cacheFile) {
   return { ...readEnvironmentStatus({ ...options, worktreePath: options.worktreePath ?? process.cwd() }), leases };
 }
 
-export function syncCommand(coordinator, options, { rebuild = false } = {}) {
+export function syncCommand(coordinator, options, { rebuild = false, warn = () => {} } = {}) {
   const setAside = rebuild ? setAsideLocalRegistry(options) : null;
   if (environmentRegistryAuthority(options) === 'host') {
     try { importLanes(coordinator, options); } catch (error) {
       if (error?.code !== 'LANE_IMPORT_CLAIM_HELD') throw error;
     }
   }
-  const result = syncLanes(coordinator, { ...options, convert: true, ...(setAside?.aside ? { replacesRegistry: true } : {}) });
+  const result = syncLanes(coordinator, { ...options, convert: true, ...(setAside?.aside ? { replacesRegistry: true } : {}) }, ledgerReporter(warn));
   return {
     synced: true,
     authority: result.authority,
@@ -316,12 +329,15 @@ export function laneWaitAdapter(coordinator, { warn = () => {}, selector = 'any'
   const unusable = new Set();
   let synced;
   let announced;
+  // A wait polls. The command's first sync has said so if the ledger cannot be written, and each poll says only what it added.
+  const reportAdded = ledgerReporter(warn);
+  const onLedger = ({ mirrored }) => reportAdded({ mirrored });
   // The lane whose row names this worktree as holder. Only one can: a worktree holds one lane at a time.
   const ownRow = (registryOptions) => synced.table.lanes
     .find(({ lease }) => namesWorktree(lease, registryOptions, resolveEnvironmentWorktree(registryOptions))) ?? null;
   return {
     readStatus(registryOptions) {
-      synced = syncLanes(coordinator, registryOptions);
+      synced = syncLanes(coordinator, registryOptions, onLedger);
       const status = readEnvironmentStatus(registryOptions);
       const rows = new Map(synced.table.lanes.map((row) => [row.lease.lane, row]));
       // An acquire that landed before this machine recorded it. `claim` finishes it, so the wait offers that lane and no other.
@@ -329,7 +345,7 @@ export function laneWaitAdapter(coordinator, { warn = () => {}, selector = 'any'
       if (own && unusable.has(own)) {
         // The release after the failed takeover did not land. Until it does, this worktree is offered nothing else.
         if (leaseCall(coordinator.execute, 'release', { lane: own, nonce: rows.get(own).lease.nonce }).ok) {
-          synced = syncLanes(coordinator, registryOptions);
+          synced = syncLanes(coordinator, registryOptions, onLedger);
           for (const row of synced.table.lanes) rows.set(row.lease.lane, row);
           own = null;
         }
@@ -443,6 +459,36 @@ export function releaseLane(coordinator, lane, options, warn) {
   }));
   if (taken) throw new EnvironmentRegistryError('LEASE_LOST', { lane, reason: 'taken' });
   return result;
+}
+
+/** A table made before lane notes has no column for them until `lanes init` runs again. */
+function notesCall(coordinator, sql) {
+  try {
+    return coordinator.execute([sql])[0];
+  } catch (error) {
+    if (error?.code === 'LANE_COORDINATOR_UNAVAILABLE' && /no such column: record/u.test(error.details?.reason ?? '')) {
+      throw new EnvironmentRegistryError('LANE_NOTES_NOT_INITIALIZED', { next: 'npm run env -- lanes init' });
+    }
+    throw error;
+  }
+}
+
+export function readLaneNotes(coordinator) {
+  return parseLaneNotes(notesCall(coordinator, laneNotesReadSql()));
+}
+
+/**
+ * The worktree that holds the lane writes its notes under its lease. With a
+ * reason, any machine writes them whoever holds the lane.
+ */
+export function setLaneNotes(coordinator, lane, { text, reason }, options) {
+  const notes = text.replace(/\r\n?/gu, '\n').trim() || null;
+  const forced = reason !== undefined;
+  const rows = notesCall(coordinator, laneNotesSql(forced
+    ? { lane, notes, actor: { ...laneActor(options), reason } }
+    : { lane, notes, nonce: heldClaim(lane, options).leaseNonce }));
+  if (rows.length === 0) throw forced ? new EnvironmentRegistryError('TARGET_NOT_REGISTERED', { target: lane }) : lost(coordinator, lane, options);
+  return { target: lane, notes: notes === null ? 'cleared' : 'set', forced };
 }
 
 export function forceReleaseLane(coordinator, lane, { now: evenIfMutating = false, reason }, options) {

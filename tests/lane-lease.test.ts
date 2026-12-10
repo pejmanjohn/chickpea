@@ -11,12 +11,15 @@ import {
   acquireLease,
   createLaneCoordinator,
   importLaneSql,
+  laneNotesReadSql,
+  laneNotesSql,
   laneSchemaSql,
   laneStatementProbeSql,
   laneStatusSql,
   laneTriggerSql,
   leaseCall,
   leaseSql,
+  parseLaneNotes,
   parseLaneStatus,
   parseLeaseRows,
   readLease,
@@ -458,7 +461,7 @@ test('the init probe plans every write statement and changes nothing', () => {
   const { execute, log, db } = shared();
   const probe = laneStatementProbeSql();
   assert.deepEqual(probe.map((sql: string) => / op = '([a-z]+)'/u.exec(sql)?.[1] ?? /INSERT INTO ([a-z]+)/u.exec(sql)?.[1]),
-    [...Object.keys(leaseSql), 'import', 'readiness']);
+    [...Object.keys(leaseSql), 'import', 'readiness', 'smoke', 'notes', 'notes']);
   // A free row with the probe's own lane name and epoch: a statement that ran would change it.
   execute([importLaneSql({ lane: 'probe', registration: { kept: true }, actor: ACTOR }, '0')]);
   const row = () => JSON.stringify(db.prepare("SELECT * FROM lanes WHERE lane = 'probe'").get());
@@ -466,6 +469,7 @@ test('the init probe plans every write statement and changes nothing', () => {
   execute(probe);
   assert.equal(row(), before);
   assert.deepEqual(log(), ['import@0', 'import@0']);
+  assert.equal(db.prepare('SELECT count(*) AS lines FROM smoke_ledger').get()?.lines, 0);
 });
 
 test('import refreshes a free lane, keeps a record it was not given, and never touches a held row', () => {
@@ -854,4 +858,42 @@ test('text read back from a row is one printable line', () => {
   const readiness = { machine: 'sha256:machine-a', hostname: 'desk', lane: 'amber', grade: 'unusable', reasons: JSON.stringify(['a\u0007b', 'x'.repeat(600)]), age: 1 };
   const parsed = parseLaneStatus([[], [], [], [readiness]]).readiness[0];
   assert.deepEqual([parsed.reasons[0], parsed.reasons[1].length], ['a b', 512]);
+});
+
+test('lane notes round trip through the row: the holder writes them by its nonce, a forced write needs a reason, and neither moves the lease', () => {
+  const { execute, acquire, log, db } = shared();
+  acquire(1000);
+  const notes = () => parseLaneNotes(execute([laneNotesReadSql()])[0]);
+  const lease = () => JSON.stringify(db.prepare('SELECT epoch, nonce, holder, renewed_at, progress_at, expires_at, phase FROM lanes').get());
+  const held = lease();
+  assert.deepEqual(notes(), [{ lane: 'amber', notes: null }]);
+
+  const written = 'GitHub App: installed 2026-12-01.\n\tIt\'s on; DROP TABLE lanes; -- "q" ☃\n\n## Chrome\nSigned in.';
+  assert.deepEqual(execute([laneNotesSql({ lane: 'amber', notes: written, nonce: NONCE_A }, '1001')]), [[{ lane: 'amber' }]]);
+  assert.deepEqual(notes(), [{ lane: 'amber', notes: written }]);
+  assert.deepEqual(execute([laneNotesSql({ lane: 'amber', notes: 'from a worktree that lost the lane', nonce: NONCE_B }, '1002')]), [[]]);
+  assert.deepEqual(notes(), [{ lane: 'amber', notes: written }], 'another nonce writes nothing');
+
+  assert.throws(() => laneNotesSql({ lane: 'amber', notes: 'forced', actor: ACTOR }), rejectsCode('INVALID_LANE_ARGUMENT'), 'a forced write names its reason');
+  const forcedBy = { machine: 'sha256:machine-b', hostname: 'lap', reason: 'the holder is asleep' };
+  assert.deepEqual(execute([laneNotesSql({ lane: 'amber', notes: 'forced', actor: forcedBy }, '1003')]), [[{ lane: 'amber' }]]);
+  assert.deepEqual(notes(), [{ lane: 'amber', notes: 'forced' }]);
+  assert.equal(lease(), held, 'notes are not lane work: they renew nothing and release nothing');
+  assert.deepEqual(log(), ['import@0', 'acquire@1', 'notes@1', 'notes@1']);
+  assert.deepEqual((db.prepare("SELECT actor FROM lease_log WHERE op = 'notes' ORDER BY id").all() as Row[]).map((row) => JSON.parse(String(row.actor))),
+    [HOLDER_A, forcedBy], 'the log names the holder, then who forced the write and why');
+
+  execute([laneNotesSql({ lane: 'amber', notes: null, nonce: NONCE_A }, '1004')]);
+  assert.deepEqual(notes(), [{ lane: 'amber', notes: null }], 'null clears them');
+  assert.equal(db.prepare('SELECT count(*) AS lanes FROM lanes').get()?.lanes, 1, 'the statement text of the notes ran nothing');
+});
+
+test('lane notes are screened before a statement exists: a token, an address, a control character and a novel are refused', () => {
+  for (const notes of ['bot token xoxb-1234567890-abcdefghij', 'signed in as owner@example.com', 'bell \u0007', 'escape \u001b[2J', '', '   ', 7, 'x'.repeat(16 * 1024 + 1)]) {
+    assert.throws(() => laneNotesSql({ lane: 'amber', notes, nonce: NONCE_A }),
+      (error: unknown) => ['SECRET_LIKE_FIELD', 'INVALID_LANE_ARGUMENT'].includes((error as { code: string }).code), JSON.stringify(notes).slice(0, 40));
+  }
+  assert.throws(() => laneNotesSql({ lane: 'amber', notes: 'fine', actor: { ...ACTOR, reason: 'see xoxb-1234567890-abcdefghij' } }), rejectsCode('SECRET_LIKE_FIELD'));
+  assert.throws(() => parseLaneNotes([{ lane: 'Not A Lane', notes: null }]), rejectsCode('INVALID_LANE_ROW'));
+  assert.deepEqual(parseLaneNotes([{ lane: 'amber', notes: 7 }, { lane: 'cobalt', notes: ' ' }]), [{ lane: 'amber', notes: null }, { lane: 'cobalt', notes: null }]);
 });

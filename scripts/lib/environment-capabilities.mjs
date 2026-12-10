@@ -39,6 +39,8 @@ export const ENVIRONMENT_CAPABILITIES_SCHEMA = 'chickpea-environment-capabilitie
 export const CAPABILITY_MATRIX_FILE = 'lane-capabilities.md';
 export const CAPABILITY_SECTION_BEGIN = '<!-- BEGIN GENERATED: npm run env -- capabilities all --write. Edits inside this section are replaced. -->';
 export const CAPABILITY_SECTION_END = '<!-- END GENERATED: npm run env -- capabilities -->';
+export const NOTES_SECTION_BEGIN = '<!-- BEGIN SHARED NOTES: npm run env -- notes <lane> --file FILE. Edits inside this section are replaced. -->';
+export const NOTES_SECTION_END = '<!-- END SHARED NOTES: npm run env -- notes -->';
 export const MODEL_ROLES_UNKNOWN = 'unknown (check Admin)';
 
 /** Worker secret names that change what a verifier can test on a lane. */
@@ -397,15 +399,8 @@ export function mergeCapabilitySection(existing, section) {
   if (existing === undefined || existing === '') {
     return `# Lane capability matrix (private)\n\n${section}\n`;
   }
-  const begins = countOccurrences(existing, CAPABILITY_SECTION_BEGIN);
-  const ends = countOccurrences(existing, CAPABILITY_SECTION_END);
-  if (begins !== ends || begins > 1) throw fail('CAPABILITY_MATRIX_SECTION_INVALID');
-  if (begins === 1) {
-    const start = existing.indexOf(CAPABILITY_SECTION_BEGIN);
-    const end = existing.indexOf(CAPABILITY_SECTION_END);
-    if (end < start) throw fail('CAPABILITY_MATRIX_SECTION_INVALID');
-    return `${existing.slice(0, start)}${section}${existing.slice(end + CAPABILITY_SECTION_END.length)}`;
-  }
+  const span = sectionSpan(existing, CAPABILITY_SECTION_BEGIN, CAPABILITY_SECTION_END);
+  if (span) return `${existing.slice(0, span.start)}${section}${existing.slice(span.end)}`;
   const lines = existing.split('\n');
   if (lines[0]?.startsWith('# ')) {
     const rest = lines.slice(1).join('\n').replace(/^\n+/u, '');
@@ -414,15 +409,70 @@ export function mergeCapabilitySection(existing, section) {
   return `${section}\n\n${existing}`;
 }
 
+/** Where the one marked section sits in `text`, or null when it has none. */
+function sectionSpan(text, begin, end) {
+  const begins = countOccurrences(text, begin);
+  if (begins !== countOccurrences(text, end) || begins > 1) throw fail('CAPABILITY_MATRIX_SECTION_INVALID');
+  if (begins === 0) return null;
+  const start = text.indexOf(begin);
+  const stop = text.indexOf(end);
+  if (stop < start) throw fail('CAPABILITY_MATRIX_SECTION_INVALID');
+  return { start, end: stop + end.length };
+}
+
 function countOccurrences(text, needle) {
   return text.split(needle).length - 1;
+}
+
+/**
+ * The shared notes of each lane that has some, or null when none has. Notes
+ * are a row's text: a comment opener in them is written so it cannot close or
+ * open a section of this file, and a control character becomes a space.
+ */
+export function renderNotesSection(notes) {
+  const written = notes.filter((entry) => entry.notes !== null);
+  if (written.length === 0) return null;
+  return [
+    NOTES_SECTION_BEGIN,
+    ...written.flatMap(({ lane, notes: text }) => [
+      '',
+      `## ${capitalize(lane)}`,
+      '',
+      text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, ' ').replaceAll('<!--', '<\\!--').trim(),
+    ]),
+    '',
+    NOTES_SECTION_END,
+  ].join('\n');
+}
+
+/**
+ * Put the notes section after the generated one, replace the one that is
+ * there, or take it out when no lane has notes. Taking it out removes what
+ * putting it in added, the section and the blank line before it. Text outside
+ * both sections is this machine's own and stays.
+ */
+export function mergeNotesSection(existing, section) {
+  const span = sectionSpan(existing, NOTES_SECTION_BEGIN, NOTES_SECTION_END);
+  if (span) {
+    if (section !== null) return `${existing.slice(0, span.start)}${section}${existing.slice(span.end)}`;
+    const start = existing.slice(0, span.start).endsWith('\n\n') ? span.start - 2 : span.start;
+    return `${existing.slice(0, start)}${existing.slice(span.end)}`;
+  }
+  if (section === null) return existing;
+  const generated = sectionSpan(existing, CAPABILITY_SECTION_BEGIN, CAPABILITY_SECTION_END);
+  if (!generated) throw fail('CAPABILITY_MATRIX_SECTION_INVALID');
+  return `${existing.slice(0, generated.end)}\n\n${section}${existing.slice(generated.end)}`;
 }
 
 export function defaultCapabilityMatrixPath(options = {}) {
   return path.join(options.root ?? defaultEnvironmentRoot(), CAPABILITY_MATRIX_FILE);
 }
 
-/** Rewrite the generated section of the private matrix atomically (0600). */
+/**
+ * Rewrite the generated section of the private matrix atomically (0600). With
+ * `sharedNotes`, the lanes' notes as the shared table holds them, the notes
+ * section is rewritten too. Without it, that section stays as the file has it.
+ */
 export function writeCapabilityMatrix(report, options = {}) {
   const file = options.matrixPath ?? defaultCapabilityMatrixPath(options);
   let existing;
@@ -431,7 +481,8 @@ export function writeCapabilityMatrix(report, options = {}) {
     if (stat.isSymbolicLink() || !stat.isFile()) throw fail('CAPABILITY_MATRIX_UNSAFE');
     existing = readFileSync(file, 'utf8');
   }
-  const next = mergeCapabilitySection(existing, renderCapabilitySection(report));
+  const generated = mergeCapabilitySection(existing, renderCapabilitySection(report));
+  const next = options.sharedNotes ? mergeNotesSection(generated, renderNotesSection(options.sharedNotes)) : generated;
   const temporary = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   writeFileSync(temporary, next, { mode: 0o600, flag: 'wx' });
   renameSync(temporary, file);

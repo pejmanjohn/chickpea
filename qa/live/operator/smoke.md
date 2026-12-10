@@ -74,6 +74,48 @@ subset.
 Readbacks, the timestamped deploy log, and `result.json` go to an owner-only
 run directory under `~/.chickpea/verification/smoke/`.
 
+### One ledger for every machine
+
+On a machine with shared lane leases (`~/.chickpea/lane-coordinator.json`), the
+ledger is shared. A run writes its line to the local file, then sends it to the
+`smoke_ledger` table of the lease database. The table only takes new lines. It
+does not add a line it already holds, and no command changes or removes a row.
+
+Every `env` command except `sync --leave` and the `lanes` ones syncs this
+machine with the lease table. In the same call it reads the next lines of the
+shared ledger, at most 50 per read. `wait-claim` reads once per poll, and
+every other command reads once. It appends the ones the local file lacks, in table order. It
+never rewrites or reorders the file. When it cannot write the ledger, the
+command still runs and says so on stderr. `readSmokeLedger` and `smokePassed`
+still read only the local file.
+
+Before a pin check on a machine that did not run the smoke, run
+`npm run env -- lanes ledger-sync` there. It reads the whole table, and it
+fails when the table does not answer. An ordinary command such as
+`npm run env -- status` brings at most 50 lines, and it brings none when the
+table is down. Run `lanes ledger-sync` too after the ledger file was replaced
+or restored from a copy.
+
+```sh
+npm run env -- lanes ledger-sync            # append every shared line this machine lacks
+npm run env -- lanes ledger-sync --import   # first send the local lines the table lacks
+```
+
+`ledger-sync` prints `localOnly`, the number of local lines that the table
+lacks. Run it with `--import` in three cases:
+
+- once on a machine whose ledger is older than the shared table;
+- after a run that printed on stderr that the shared table did not take its
+  line;
+- after a run from a checkout older than the shared ledger, which writes only
+  the local file.
+
+A line that looks like it holds a secret is refused and stays on its machine.
+`--import` lists it under `refused` with its line number in the file. A run with
+`--ledger FILE` or `--no-ledger` shares nothing. A line's `evidence` path names
+a directory on the machine that ran the smoke. Without the coordinator file,
+the ledger stays local.
+
 ## Not covered
 
 - A fresh Owner sign-in, because it needs the test account's Slack password and
