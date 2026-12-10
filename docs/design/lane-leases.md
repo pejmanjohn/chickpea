@@ -159,8 +159,8 @@ only when every other usable lane is busy.
 | Working but quiet (long local suite, due-time wait) | Declares it with `hold --for` |
 | Process hung inside a deploy step | The wrapper kills the step at its window; takeable after window plus grace |
 | Thread alive and making progress (deploying, restamping, chaining holds) | Keeps the lane. That is work, not a stuck thread. `env status` shows the chain, and `release --force` ends it on purpose |
-| Worktree deleted on the same machine | Provable locally, so that machine takes the lane at once. Replaces `reclaim --adopt-orphan` |
-| Scripted runner (batch smoke) exited | Its lease records the runner's pid. A command on the same machine that sees the pid gone (`ESRCH`) takes the lane at once |
+| Worktree deleted on the same machine | Provable locally, so that machine takes the lane at once when its identity and its machine name both match the holder's. A renamed machine waits for expiry. Replaces `reclaim --adopt-orphan` |
+| Scripted runner (batch smoke) exited | Takeable on the idle TTL like any dead process. A same-machine takeover by the runner's recorded pid (`ESRCH`) is planned, not built: the row validates `holder.pid`, but nothing writes or reads it yet |
 
 **Calling D1 safely.** `wrangler d1 execute` binds no parameters, so the client
 writes every value as a hex literal, `CAST(X'..' AS TEXT)`, which cannot escape
