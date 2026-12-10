@@ -49,6 +49,7 @@ docs/design/*
 !docs/design/installation-restore.md
 !docs/design/scheduler-recovery-and-delivery.md
 !docs/design/run-steps.md
+!docs/design/lane-leases.md
 !docs/design/agent-first-admin-prototype/
 !docs/design/agent-first-admin-prototype/**
 !docs/runbooks/
