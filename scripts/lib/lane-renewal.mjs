@@ -27,7 +27,7 @@ export async function renewLaneLease({
 } = {}) {
   const held = heldLane(worktreePath);
   if (!held || (lane !== undefined && held.lane !== lane)) {
-    if (required) await requireNoSharedRegistry({ ...registryOptions, ...(root ? { root } : {}) }, lane);
+    if (required) await refuseUnclaimedWrite({ ...registryOptions, ...(root ? { root } : {}) }, openCoordinator, lane);
     return { renewed: false, reason: 'no_claim' };
   }
   if (mode === 'background') {
@@ -80,16 +80,24 @@ export function describeLeaseFailure(error) {
   if (error?.code === 'SHARED_LEASE_REQUIRED') {
     return `SHARED_LEASE_REQUIRED: this machine's lane registry follows the shared leases, but ~/.chickpea/lane-coordinator.json is missing, so nobody can tell who holds ${lane}. Restore the file, or run npm run env -- sync --leave once no lane is held here.`;
   }
+  if (error?.code === 'AMBIGUOUS_ENVIRONMENT_AUTHORITY' && error.details?.holder) {
+    const { hostname, worktree } = error.details.holder;
+    return `AMBIGUOUS_ENVIRONMENT_AUTHORITY: this machine's lane registry still decides claims itself, and the shared table shows that ${hostname} ${worktree} holds ${lane}. Stop here and touch nothing on the lane. Then run ${error.details.next}. If that holder is gone, the maintainer runs release --force.`;
+  }
   if (error?.code === 'LANE_LEASE_REQUIRED') {
     return `LANE_LEASE_REQUIRED: this worktree holds no shared lease on ${lane}. Claim it with npm run env -- wait-claim ${lane} --timeout-ms 0 --poll-ms 1000, then deploy again.`;
   }
   return error instanceof Error ? error.message : String(error);
 }
 
-// A command that writes to a lane needs a lease on a machine that shares its lanes, and none elsewhere.
-async function requireNoSharedRegistry(options, lane) {
-  const { EnvironmentRegistryError, environmentRegistryAuthority } = await import('./environment-registry.mjs');
-  if (environmentRegistryAuthority(options) === 'shared') throw new EnvironmentRegistryError('LANE_LEASE_REQUIRED', { lane });
+// A command that writes to a lane and has no claim on it: where the table decides, it needs a lease.
+// Where the local registry decides, it only must not write to a lane the table gave to someone.
+async function refuseUnclaimedWrite(options, openCoordinator, lane) {
+  const { assertNotHeldElsewhere, resolveLaneAuthority } = await import('./lane-lease.mjs');
+  const { EnvironmentRegistryError } = await import('./environment-registry.mjs');
+  const { mode, coordinator } = resolveLaneAuthority(options, openCoordinator);
+  if (mode === 'table') throw new EnvironmentRegistryError('LANE_LEASE_REQUIRED', { lane });
+  if (mode === 'host') assertNotHeldElsewhere(coordinator, lane, null);
 }
 
 function spawnDetached(args) {

@@ -384,10 +384,21 @@ Each step rolls forward and is useful alone.
   claims again and keeps its history. It is the rollback of a cutover.
 - The table speaks only for a registry that follows it. A registry that still
   decides claims keeps its local rules for the claims it holds. Beside the
-  coordinator file it refuses a new claim, `restamp` and `hold`, and it
-  refuses every lane command once the row names another holder. A registry
-  that follows the table refuses every lane command when the coordinator
-  file is missing.
+  coordinator file it refuses a new claim, `restamp` and `hold`. Once the
+  row names another holder, the commands that change the lane refuse too:
+  `attest`, `reconciliation`, `schema-advance`, the `install-*` commands, the
+  guarded deploy, `lane:seed` and a record's `begin`. `release` and the
+  read-only commands still run. That check is one read of the row before the
+  command acts. It detects a second holder and does not fence one, because a
+  machine that follows the table can still acquire a free row while the host
+  registry's deploy runs. Only `env sync` on the host closes that. A registry
+  that follows the table refuses every lane command except `status`, `target`
+  and `capabilities` when the coordinator file is missing.
+- A row that names a worktree as holder is that worktree's lease, even when
+  the machine never recorded the acquire. `claim` and `wait-claim` resume that
+  lane and offer the worktree no other, and `release` gives the lease back by
+  the row. The match is the machine identity, the machine's name and the
+  worktree path.
 - A release carries the holder's baseline to the row, so a baseline that the
   holder re-recorded reaches every machine.
 - The takeover of a holder whose worktree is gone forces only the holding it

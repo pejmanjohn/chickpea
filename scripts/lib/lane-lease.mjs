@@ -48,8 +48,8 @@ const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 const NUMERIC_NOW = /^[0-9]{1,12}(?:\.[0-9]{1,6})?$/u;
 const CREDENTIAL_CLASS = /^[a-z]{1,32}$/u;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u;
-// A token prefix counts only at the start of a word, so "task-scheduling" is not a key. An address needs a lettered domain.
-const SECRET_TEXT = /(?<![A-Za-z0-9])(?:xox[a-z]-[A-Za-z0-9-]+|xoxe[.-][A-Za-z0-9.-]+|sk-[A-Za-z0-9_-]{8,}|gh[opusr]_[A-Za-z0-9]{8,})|-----BEGIN [A-Z ]*PRIVATE KEY-----|[^\s@]+@[^\s@]+\.[A-Za-z]{2,}/gu;
+// `sk-` also ends ordinary words, so it counts only where no lowercase letter precedes it. An address needs a lettered domain.
+const SECRET_TEXT = /xox[a-z]-[A-Za-z0-9-]+|xoxe[.-][A-Za-z0-9.-]+|(?<![a-z])sk-[A-Za-z0-9_-]{8,}|gh[opusr]_[A-Za-z0-9]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|[^\s@]+@[^\s@]+\.[A-Za-z]{2,}/gu;
 const PHASES = Object.freeze(['idle', 'mutating']);
 const READINESS_GRADES = Object.freeze(['ready', 'verify-only', 'unusable']);
 
@@ -423,7 +423,9 @@ export function assertNotHeldElsewhere(coordinator, lane, nonce) {
   const lease = readLease(coordinator.execute, lane);
   if (lease?.nonce && lease.nonce !== nonce) {
     throw fail('AMBIGUOUS_ENVIRONMENT_AUTHORITY', {
-      lane, holder: { hostname: lease.holder.hostname, worktree: lease.holder.worktree, branch: lease.holder.branch }, next: 'npm run env -- sync',
+      lane, holder: { hostname: lease.holder.hostname, worktree: lease.holder.worktree, branch: lease.holder.branch },
+      // `sync` refuses while a local claim is one the table does not know.
+      next: nonce ? `npm run env -- release ${lane}, then npm run env -- sync` : 'npm run env -- sync',
     });
   }
 }

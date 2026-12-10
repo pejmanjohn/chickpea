@@ -117,6 +117,11 @@
      `WAIT_ENVIRONMENT_NOT_RETRYABLE` because an earlier holding on this
      machine left a deploy lock behind, run `claim <alias>`. A claim sets
      aside what a superseded holding left in the evidence root.
+   - When `wait-claim` prints that the shared table still names this worktree
+     as the holder of a lane, an earlier acquire reached the table and this
+     machine never recorded it. `claim` and `wait-claim` resume that lane and
+     offer this worktree no other. `npm run env -- release <alias>` gives it
+     back.
    - To undo `sync` on a machine, release every lane that it holds, then run
      `npm run env -- sync --leave`. The registry decides claims again, with
      its revision history intact, and a checkout from before shared leases
@@ -128,19 +133,26 @@
      or `sync` runs again. On a machine that had no registry before, add
      `--set-aside`, which also moves the registry directory to
      `~/.chickpea/environments.left-<time>`. It refuses a registry that
-     existed before `sync`. Such a machine builds a registry again on its next
+     existed before `sync`, and one that `sync --rebuild` replaced, because
+     that directory still holds the earlier evidence. Such a machine builds a
+     registry again on its next
      `env` command from a checkout that has shared leases, for as long as it
      has the coordinator file.
    - A machine whose registry still decides claims keeps its local rules for
      the claims it already holds: `attest`, `release` and the guarded deploy
      work on the local claim. With the coordinator file, `claim`,
      `wait-claim`, `restamp`, `reclaim` and `hold` refuse there until
-     `env sync`, and every lane command refuses with
-     `AMBIGUOUS_ENVIRONMENT_AUTHORITY` once the table shows that another
-     machine holds the lane. Release the local claims, then run `env sync`.
+     `env sync`. Once the table shows that another machine holds the lane,
+     the commands that change it refuse with
+     `AMBIGUOUS_ENVIRONMENT_AUTHORITY`: `attest`, `reconciliation`,
+     `schema-advance`, the `install-*` commands, the guarded deploy,
+     `lane:seed` and `verify:live:record -- begin`. `release`, the read-only
+     commands, `lane:slack` and `lane:tail` still run. The check reads the
+     row once before the command acts, so it detects a second holder and
+     does not fence one. Release the local claims, then run `env sync`.
    - A registry that follows the table needs the coordinator file. Without
-     the file, every lane command and the guarded deploy refuse with
-     `SHARED_LEASE_REQUIRED`.
+     the file, the guarded deploy and every `env` command except `status`,
+     `target` and `capabilities` refuse with `SHARED_LEASE_REQUIRED`.
    - Convert the old registry host first. Until it runs `env sync`, a
      checkout there from before shared leases still claims from the local
      registry, and a lane that another machine holds through the table looks

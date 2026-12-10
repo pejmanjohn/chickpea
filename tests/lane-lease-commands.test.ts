@@ -641,6 +641,9 @@ test('env sync --rebuild moves a registry that cannot be read out of the way and
   assert.equal(existsSync(join(rebuilt.json().setAside, 'revisions')), true);
   assert.equal(existsSync(evidence), true, 'evidence stays where it was observed');
   assert.deepEqual(Object.keys(readEnvironmentRegistry(w.lap.options).targets), ['amber', 'cobalt']);
+  // The directory still holds the evidence of the registry it replaced, so it is no longer one that sync alone built.
+  assert.equal((await w.lap.cli(['sync', '--leave', '--set-aside'])).error().error, 'REGISTRY_PREDATES_SYNC');
+  assert.equal(existsSync(evidence), true);
   assert.equal((await w.lap.cli(['claim', 'amber'])).code, 0);
 });
 
@@ -1160,6 +1163,18 @@ test('a command that writes to a lane needs a lease on a machine that shares its
   const local = world(context);
   assert.deepEqual(await renewLaneLease({ lane: 'amber', required: true, root: local.desk.root, registryOptions: local.desk.options, worktreePath: local.desk.worktree }),
     { renewed: false, reason: 'no_claim' });
+
+  // A machine with the coordinator file and no registry shares its lanes as well.
+  rmSync(w.lap.root, { recursive: true, force: true });
+  await assert.rejects(renewLaneLease(required), rejectsCode('LANE_LEASE_REQUIRED'));
+  // A registry that decides claims itself lets an unclaimed lane be written, unless the table gave that lane to someone.
+  const host = world(context);
+  await initAndImport(host);
+  const unclaimed = { lane: 'amber', required: true, root: host.desk.root, registryOptions: host.desk.options, worktreePath: host.desk.worktree, openCoordinator: host.desk.laneCoordinator };
+  assert.deepEqual(await renewLaneLease(unclaimed), { renewed: false, reason: 'no_claim' });
+  host.db.prepare(leaseSql.acquire({ lane: 'amber', nonce: OTHER_NONCE, holder: OTHER_HOLDER })).all();
+  await assert.rejects(renewLaneLease(unclaimed), (error: { code?: string; details?: { next?: string } }) =>
+    error.code === 'AMBIGUOUS_ENVIRONMENT_AUTHORITY' && error.details?.next === 'npm run env -- sync');
 });
 
 test('the background renewal is counted per holding: a worktree with a stale marker does not quiet the holder', async (context) => {
@@ -1189,8 +1204,10 @@ test('a registry that still decides claims stops when the table shows another ma
     const refused = await w.desk.cli(command);
     assert.deepEqual([refused.code, refused.error().error, refused.error().details.holder.hostname], [2, 'AMBIGUOUS_ENVIRONMENT_AUTHORITY', 'elsewhere'], command.join(' '));
   }
+  // This worktree holds a local claim that the table never saw, so the way out starts with its release.
   await assert.rejects(renewLaneLease({ lane: 'amber', required: true, worktreePath: w.desk.worktree, root: w.desk.root, registryOptions: w.desk.options, openCoordinator: w.desk.laneCoordinator }),
-    rejectsCode('AMBIGUOUS_ENVIRONMENT_AUTHORITY'));
+    (error: { code?: string; details?: { next?: string } }) =>
+      error.code === 'AMBIGUOUS_ENVIRONMENT_AUTHORITY' && error.details?.next === 'npm run env -- release amber, then npm run env -- sync');
   assert.equal(w.row('amber')!.nonce, OTHER_NONCE, 'the table is only read');
   assert.equal((await w.desk.cli(['release', 'amber'])).code, 0, 'the local claim can still be given back');
 });
@@ -1204,9 +1221,14 @@ test('a worktree whose lease the table still names resumes that lane and takes n
   crash();
   const other = await w.lap.cli(['wait-claim', 'cobalt', '--timeout-ms', '0', '--poll-ms', '250']);
   assert.deepEqual([other.code, other.error()], [2, { error: 'WAIT_WORKTREE_ALREADY_CLAIMED', details: { selectedTarget: 'amber' } }]);
+  for (const command of [['claim', 'cobalt'], ['reclaim', 'cobalt']]) {
+    const second = await w.lap.cli(command);
+    assert.deepEqual([second.code, second.error()], [2, { error: 'WORKTREE_ALREADY_CLAIMED', details: { target: 'amber' } }], command.join(' '));
+  }
   assert.equal(w.row('cobalt')!.nonce, null);
   const any = await w.lap.cli(['wait-claim', 'any', '--timeout-ms', '0', '--poll-ms', '250']);
   assert.deepEqual([any.code, any.json().target, any.json().claim.leaseNonce], [0, 'amber', OTHER_NONCE], any.stderr);
+  assert.match(any.stderr, /wait-claim: the shared table still names this worktree as the holder of amber; .* npm run env -- release amber gives it back/u);
   assert.equal(w.row('cobalt')!.nonce, null, 'cobalt was free, and it was not taken');
 
   // After a rebuild the marker is the only local copy of the nonce. It is kept, not overwritten by another lane's claim.
@@ -1243,6 +1265,11 @@ test('a local baseline that cannot be read never blocks a release', async (conte
   assert.equal(released.code, 0, released.stderr);
   assert.match(released.stderr, /lanes: the local baseline of amber could not be read, so the release leaves the shared one as it is/u);
   assert.deepEqual([w.row('amber')!.nonce, w.row('amber')!.baseline], [null, shared_]);
+  // A lane with no baseline here is ordinary, and its release says nothing.
+  await w.desk.cli(['claim', 'amber']);
+  rmSync(join(w.records[0]!.evidenceRoot, 'environment-baseline.json'));
+  const quiet = await w.desk.cli(['release', 'amber']);
+  assert.deepEqual([quiet.code, /baseline/u.test(quiet.stderr), w.row('amber')!.baseline], [0, false, shared_], quiet.stderr);
 });
 
 test('a claim whose release did not land keeps its marker: the holding stays whole and restamp recovers it', async (context) => {
@@ -1268,15 +1295,59 @@ test('a claim whose release did not land keeps its marker: the holding stays who
   // A registry claim without its marker cannot renew, and says so with a code.
   rmSync(join(w.lap.worktree, '.chickpea-environment'));
   assert.equal((await w.lap.cli(['wait-claim', 'amber', '--timeout-ms', '0', '--poll-ms', '250'])).error().error, 'MARKER_MISSING');
+  const restamped = await w.lap.cli(['restamp', 'amber']);
+  assert.equal(restamped.code, 0, restamped.stderr);
+  assert.equal(marker(w.lap.worktree).leaseNonce, w.row('amber')!.nonce, 'restamp writes the marker again');
+  const recovered = await w.lap.cli(['wait-claim', 'amber', '--timeout-ms', '0', '--poll-ms', '250']);
+  assert.deepEqual([recovered.code, recovered.json().reused], [0, true], recovered.stderr);
+});
+
+test('a wait is not stuck on a lane it cannot use: the lease whose release did not land is given back on the next poll', async (context) => {
+  const w = await shared(context);
+  w.live.amber = { activeVersion: 'version-unknown', schemaGeneration: SCHEMA, stampedMetadata: null };
+  const coordinator = w.lap.laneCoordinator();
+  let dropped = 0;
+  const flaky = { ...w.lap.io, laneCoordinator: () => ({
+    ...coordinator,
+    execute: (statements: string[]) => {
+      if (dropped === 0 && statements[0]!.includes("op = 'release'")) {
+        dropped += 1;
+        throw Object.assign(new Error('LANE_COORDINATOR_UNAVAILABLE'), { code: 'LANE_COORDINATOR_UNAVAILABLE' });
+      }
+      return coordinator.execute(statements);
+    },
+  }) };
+  const any = await w.lap.cli(['wait-claim', 'any', '--timeout-ms', '5000', '--poll-ms', '250'], undefined, flaky);
+  assert.deepEqual([any.code, any.json().target], [0, 'cobalt'], any.stderr);
+  assert.equal(dropped, 1, 'the first release was lost');
+  assert.deepEqual([w.row('amber')!.nonce, w.row('amber')!.op], [null, 'release'], 'amber went back for a machine that can use it');
+  assert.equal(marker(w.lap.worktree).target, 'cobalt');
+});
+
+test('release gives back a lease that the table names for this worktree and this machine never recorded', async (context) => {
+  const w = await shared(context);
+  const holder = { machine: 'host-lap', hostname: 'lap', worktree: w.lap.worktree, branch: 'feature/lap-worktree', head: git(w.lap.worktree, 'rev-parse', 'HEAD') };
+  w.db.prepare(leaseSql.acquire({ lane: 'amber', nonce: OTHER_NONCE, holder })).all();
+  const released = await w.lap.cli(['release', 'amber']);
+  assert.deepEqual([released.code, released.json()], [0, { target: 'amber', released: true }], released.stderr);
+  assert.deepEqual([w.row('amber')!.nonce, w.row('amber')!.op], [null, 'release']);
+
+  // The same path and machine identity under another machine's name is another machine, as after a copied identity file.
+  w.db.prepare(leaseSql.acquire({ lane: 'amber', nonce: OTHER_NONCE, holder: { ...holder, hostname: 'lap-copy' } })).all();
+  assert.equal((await w.lap.cli(['release', 'amber'])).error().error, 'CLAIM_OWNER_MISMATCH');
+  const any = await w.lap.cli(['wait-claim', 'any', '--timeout-ms', '0', '--poll-ms', '250']);
+  assert.deepEqual([any.code, any.json().target], [0, 'cobalt'], any.stderr);
+  assert.equal(w.row('amber')!.nonce, OTHER_NONCE, 'that machine\'s lease is neither resumed nor released here');
 });
 
 test('the secret screen refuses a token or an address, and lets ordinary words through', async (context) => {
   const w = await shared(context);
   await w.desk.cli(['claim', 'amber']);
-  for (const reason of ['long task-scheduling suite', 'risk-assessment wait', 'wrangler@4.149 reinstall', 'ghost_writer review']) {
+  for (const reason of ['long task-scheduling suite', 'risk-assessment wait', 'wrangler@4.149 reinstall', 'desk-migration-notes pending']) {
     assert.equal((await w.desk.cli(['hold', 'amber', '--for', '10m', '--reason', reason])).code, 0, reason);
   }
-  for (const reason of ['see sk-abcdefgh1234', '(xoxb-1-2-3)', 'mail person@example.com']) {
+  for (const reason of ['see sk-abcdefgh1234', '(xoxb-1-2-3)', 'mail person@example.com', 'token%3Dxoxb-1-2-3', 'key%3Dsk-abcdefgh1234',
+    'Bearer%20sk-abcdefgh1234', '%2Fghp_abcdefgh1234', '-Dxoxp-1-2-3']) {
     assert.equal((await w.desk.cli(['hold', 'amber', '--for', '10m', '--reason', reason])).error().error, 'SECRET_LIKE_FIELD', reason);
   }
   assert.equal((await w.desk.cli(['release', 'amber'])).code, 0);

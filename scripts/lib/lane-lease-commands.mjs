@@ -187,7 +187,7 @@ export function syncCommand(coordinator, options, { rebuild = false } = {}) {
       if (error?.code !== 'LANE_IMPORT_CLAIM_HELD') throw error;
     }
   }
-  const result = syncLanes(coordinator, { ...options, convert: true });
+  const result = syncLanes(coordinator, { ...options, convert: true, ...(setAside?.aside ? { replacesRegistry: true } : {}) });
   return {
     synced: true,
     authority: result.authority,
@@ -211,6 +211,12 @@ export function consumeLostLease(table, worktreePath) {
 function syncIfReachable(coordinator, options) {
   try { syncLanes(coordinator, options); } catch { return false; }
   return true;
+}
+
+// Two machines can share a checkout path, and a copied machine identity file would share the fingerprint too.
+function namesWorktree(lease, options, worktree) {
+  const actor = laneActor(options);
+  return lease.holder?.machine === actor.machine && lease.holder.hostname === actor.hostname && lease.holder.worktree === worktree.path;
 }
 
 function isLive(result) {
@@ -242,8 +248,10 @@ export async function claimLane(coordinator, lane, options, synced) {
   const mine = Object.values(registry.targets).find(({ claim }) => claim?.canonicalWorktreePath === worktree.path);
   if (mine) throw new EnvironmentRegistryError('WORKTREE_ALREADY_CLAIMED', { target: mine.target });
   const known = sync.table.lanes.filter(({ lease }) => activeEnvironmentTargets.includes(lease.lane));
-  const resumable = (row) => row.lease.nonce !== null && row.lease.holder.worktree === worktree.path
-    && row.lease.holder.machine === laneActor(options).machine;
+  const resumable = (row) => namesWorktree(row.lease, options, worktree);
+  // A worktree holds one lane. While the table still names it for another, that one is resumed or released first.
+  const own = known.find(resumable);
+  if (own && lane && own.lease.lane !== lane) throw new EnvironmentRegistryError('WORKTREE_ALREADY_CLAIMED', { target: own.lease.lane });
   const candidates = lane
     ? known.filter(({ lease }) => lease.lane === lane)
     : [...known.filter(resumable), ...known.filter(({ takeable, lease }) => takeable && lease.nonce === null),
@@ -307,18 +315,29 @@ export function describeTakeover({ claim, resolution, takenFrom, unrecordedDeplo
 export function laneWaitAdapter(coordinator, { warn = () => {}, selector = 'any' } = {}) {
   const unusable = new Set();
   let synced;
+  let announced;
   // The lane whose row names this worktree as holder. Only one can: a worktree holds one lane at a time.
-  const ownRow = (registryOptions) => {
-    const here = { machine: laneActor(registryOptions).machine, worktree: resolveEnvironmentWorktree(registryOptions).path };
-    return synced.table.lanes.find(({ lease }) => lease.holder?.machine === here.machine && lease.holder.worktree === here.worktree) ?? null;
-  };
+  const ownRow = (registryOptions) => synced.table.lanes
+    .find(({ lease }) => namesWorktree(lease, registryOptions, resolveEnvironmentWorktree(registryOptions))) ?? null;
   return {
     readStatus(registryOptions) {
       synced = syncLanes(coordinator, registryOptions);
       const status = readEnvironmentStatus(registryOptions);
       const rows = new Map(synced.table.lanes.map((row) => [row.lease.lane, row]));
       // An acquire that landed before this machine recorded it. `claim` finishes it, so the wait offers that lane and no other.
-      const own = status.selectedTarget ? null : ownRow(registryOptions)?.lease.lane ?? null;
+      let own = status.selectedTarget ? null : ownRow(registryOptions)?.lease.lane ?? null;
+      if (own && unusable.has(own)) {
+        // The release after the failed takeover did not land. Until it does, this worktree is offered nothing else.
+        if (leaseCall(coordinator.execute, 'release', { lane: own, nonce: rows.get(own).lease.nonce }).ok) {
+          synced = syncLanes(coordinator, registryOptions);
+          for (const row of synced.table.lanes) rows.set(row.lease.lane, row);
+          own = null;
+        }
+      }
+      if (own && own !== announced) {
+        announced = own;
+        warn(`wait-claim: the shared table still names this worktree as the holder of ${own}; it resumes that lease and is offered no other lane. npm run env -- release ${own} gives it back\n`);
+      }
       if (own && selector !== 'any' && selector !== own) {
         throw new EnvironmentWaitError('WAIT_WORKTREE_ALREADY_CLAIMED', { selectedTarget: own });
       }
@@ -386,6 +405,18 @@ export function holdLane(coordinator, lane, { seconds, reason }, options) {
 }
 
 export function releaseLane(coordinator, lane, options, warn) {
+  // An acquire that this machine never recorded left no local claim. The row is all there is to give back.
+  const local = readEnvironmentRegistry(options).targets[lane]?.claim;
+  if (!local || isEnvironmentLeaseSentinel(local, options)) {
+    const row = readLease(coordinator.execute, lane);
+    if (row?.nonce && namesWorktree(row, options, resolveEnvironmentWorktree(options))) {
+      if (!leaseCall(coordinator.execute, 'release', { lane, nonce: row.nonce }).ok) {
+        throw new EnvironmentRegistryError('LEASE_LOST', { lane, reason: 'taken' });
+      }
+      syncIfReachable(coordinator, options);
+      return { target: lane, released: true };
+    }
+  }
   let taken = false;
   const releaseOptions = {
     ...options,
@@ -396,9 +427,11 @@ export function releaseLane(coordinator, lane, options, warn) {
       try {
         const baseline = readEnvironmentBaseline(readEnvironmentRegistry(options).targets[lane].evidenceRoot);
         withBaseline = leaseSql.release({ ...lease, baseline });
-      } catch {
+      } catch (error) {
         // The lane goes back either way. A baseline that cannot be read or sent stays this machine's problem.
-        warn?.(`lanes: the local baseline of ${lane} could not be read, so the release leaves the shared one as it is\n`);
+        if (error?.code !== 'BASELINE_MISSING') {
+          warn?.(`lanes: the local baseline of ${lane} could not be read, so the release leaves the shared one as it is\n`);
+        }
       }
       taken = withBaseline
         ? parseLeaseRows(coordinator.execute([withBaseline])[0]) === null

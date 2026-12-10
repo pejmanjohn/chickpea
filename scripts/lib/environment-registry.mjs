@@ -552,7 +552,9 @@ export function projectEnvironmentLeases(lanes, options = {}) {
     }
     if (!followsSharedLeases(root)) {
       atomicJsonWrite(join(root, LEASE_PROJECTION_FILE), {
-        schemaVersion: LEASE_PROJECTION_SCHEMA, followedAt: new Date(now).toISOString(), built: created,
+        // A rebuild replaces a registry that was this machine's own, and its evidence roots are still here.
+        schemaVersion: LEASE_PROJECTION_SCHEMA, followedAt: new Date(now).toISOString(),
+        built: created && options.replacesRegistry !== true,
       });
     }
     for (const claim of demoted) tryRemoveClaimHeartbeat(registry.targets[claim.target]);

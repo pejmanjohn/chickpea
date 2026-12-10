@@ -162,6 +162,10 @@ test('the guarded deploy refuses without a live shared lease, and runs as before
   assert.match(describeLeaseFailure({ code: 'LEASE_LOST', details: { lane: 'amber', reason: 'expired' } }), /restamp amber makes it live again/u);
   assert.match(describeLeaseFailure({ code: 'SHARED_LEASE_REQUIRED' }), /lane-coordinator\.json is missing/u);
   assert.match(describeLeaseFailure({ code: 'LANE_LEASE_REQUIRED', details: { lane: 'amber' } }), /wait-claim amber/u);
+  assert.match(describeLeaseFailure({
+    code: 'AMBIGUOUS_ENVIRONMENT_AUTHORITY',
+    details: { lane: 'amber', holder: { hostname: 'elsewhere', worktree: '/work/elsewhere' }, next: 'npm run env -- release amber, then npm run env -- sync' },
+  }), /elsewhere \/work\/elsewhere holds amber\. .*Then run npm run env -- release amber, then npm run env -- sync\. .*release --force/u);
 });
 
 test('one checkpoint before the first mutation opens a window over the whole mutating phase', (context) => {
@@ -380,6 +384,10 @@ test('an older checkout\'s deploy that fails closes the window, and one that out
   assert.equal(await runPinnedDeployInWindow({
     target: 'amber', worktreePath: unshared.worktree, command: process.execPath, args: [], openCoordinator: () => null, registry: { root: unshared.root },
   }), null);
+  // Beside the coordinator file, a registry that decides claims itself forwards too, unless the table gave the lane to someone.
+  const forwarded = { worktreePath: unshared.worktree, command: process.execPath, args: [], openCoordinator: () => lost.coordinator, registry: { root: unshared.root } };
+  assert.equal(await runPinnedDeployInWindow({ ...forwarded, target: 'cobalt' }), null);
+  await assert.rejects(runPinnedDeployInWindow({ ...forwarded, target: 'amber' }), (error: { code?: string }) => error.code === 'AMBIGUOUS_ENVIRONMENT_AUTHORITY');
   const closed = { worktreePath: lost.worktree, openCoordinator: () => null };
   await assert.rejects(runPinnedDeployInWindow({ ...closed, target: 'amber', command: process.execPath, args: [], registry: { root: lost.root, hostFingerprint: 'host-fixture' } }),
     (error: { code?: string }) => error.code === 'SHARED_LEASE_REQUIRED');
