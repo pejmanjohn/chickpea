@@ -364,9 +364,9 @@ test('an Agent edit that moves a custom sign-in rotates its attempt; any other e
     const grantOnly = apiConnectionsAfterWrite(lanes.apiConnections, sent);
     assert.throws(() => agentConnectionWrites(lanes, { apiConnections: grantOnly }, 'destination'), /sign-in URL beside the token URL/,
       'the connection as it would be stored is refused before any account write');
-    const frozenFence = policyOf(edit('connection_ledger', { allowedMethods: ['GET'] }), 'connection_ledger', 'policy');
-    assert.equal(frozenFence?.reset, true, 'the frozen surface\'s full-policy fence breaks on methods too');
-    assert.notEqual(frozenFence?.policy.oauthAttemptId, ATTEMPT);
+    const policyFence = policyOf(edit('connection_ledger', { allowedMethods: ['GET'] }), 'connection_ledger', 'policy');
+    assert.equal(policyFence?.reset, true, 'the full-policy fence breaks on methods too');
+    assert.notEqual(policyFence?.policy.oauthAttemptId, ATTEMPT);
     const toKey = policyOf(edit('connection_ledger', { authMode: 'credential', oauthScopes: undefined as never, oauthProvider: undefined as never }), 'connection_ledger');
     assert.deepEqual([toKey?.reset, toKey?.policy.oauthAttemptId, toKey?.policy.oauthServer], [true, undefined, undefined], 'a key has no attempt or server');
     const google = policyOf(edit('connection_mail', { oauthAppType: 'workspace-internal' }), 'connection_mail');

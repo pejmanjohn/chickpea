@@ -5,7 +5,7 @@
  * docs would ask:
  *
  * - The plugin: update_connection addTools, which lists the server first and
- *   reads on to find it (next only).
+ *   reads on to find it.
  * - Slack: apply_workspace_changes with the tool added to the server's tools,
  *   which lists the server before the proposal and again when it applies.
  * - Admin: its tool picker shows the tools Chickpea kept, with a count line,

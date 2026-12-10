@@ -686,7 +686,7 @@ async function mcpDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext):
     // The coding agent passes the app's client ID the person gave it; the secret goes only on the page.
     if (auth.kind === 'sign_in_client') custom.oauthClientId = auth.clientId;
     if (auth.kind === 'header') custom.headerName = auth.header;
-    // Next's keyFormat server_url: the connection takes the server's address, and the setup page the whole URL.
+    // keyFormat server_url: the connection takes the server's address, and the setup page the whole URL.
     if (auth.kind === 'server_url') {
       custom.url = TARGET_ORIGIN;
       custom.keyFormat = 'server_url';
@@ -705,24 +705,24 @@ async function mcpDoor(scenario: McpScenario | ApiScenario, { f }: DoorContext):
   switch (auth.kind) {
     case 'bearer': fields = { credential: auth.key }; break;
     case 'header': custom.headerName = auth.header; fields = { credential: auth.key }; break;
-    // Next's keyFormat basic: the setup page asks for a username and a password, and the key goes in the username.
+    // keyFormat basic: the setup page asks for a username and a password, and the key goes in the username.
     case 'basic_key': custom.keyFormat = 'basic'; fields = { username: auth.key, password: '' }; break;
     case 'basic': custom.keyFormat = 'basic'; fields = { username: auth.username, password: auth.password }; break;
-    // Next's keyQueryParam: the setup page takes the key, and Chickpea adds it as that parameter to each request.
+    // keyQueryParam: the setup page takes the key, and Chickpea adds it as that parameter to each request.
     case 'query': custom.keyQueryParam = auth.param; fields = { credential: auth.key }; break;
-    // Next's keyParts: the setup page asks for each value, and Chickpea sends each in its own header.
+    // keyParts: the setup page asks for each value, and Chickpea sends each in its own header.
     case 'headers':
       custom.keyParts = keyPartsOf(auth.headers);
       fields = Object.fromEntries(Object.values(auth.headers).map((value, index) => [`key.${index + 1}`, value]));
       break;
-    // Next's oauthGrant: the coding agent passes the app's client ID the person gave it; the secret goes only on the page.
+    // oauthGrant: the coding agent passes the app's client ID the person gave it; the secret goes only on the page.
     case 'client_credentials':
       custom.oauthGrant = 'client_credentials';
       custom.oauthTokenUrl = TARGET_ORIGIN + auth.tokenPath;
       custom.oauthClientId = auth.clientId;
       fields = { clientId: auth.clientId, clientSecret: auth.clientSecret, tokenEndpoint: TARGET_ORIGIN + auth.tokenPath };
       break;
-    // Next's oauthGrant: the coding agent passes the URLs (or the issuer) and the client ID; the person signs in from the page.
+    // oauthGrant: the coding agent passes the URLs (or the issuer) and the client ID; the person signs in from the page.
     case 'authorization_code': {
       const server = authorizationCodeServer(auth);
       custom.oauthGrant = 'authorization_code';

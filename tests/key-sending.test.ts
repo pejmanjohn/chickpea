@@ -247,7 +247,7 @@ function apiLane(connection: ApiConnectionConfig, policy: ConnectionAccountApiPo
   return { mcpServers: [], apiConnections: [connection], mcp: new Map(), api: new Map([[connection.id, entry]]) };
 }
 
-test('the fence sees the carried fields: a rename keeps the key on both fences, a prefix change on the frozen one drops it', () => {
+test('the fence sees the carried fields: a rename keeps the key on both fences, a prefix change on the policy one drops it', () => {
   const stored = api({ keySending: QUERY_KEY });
   const current = apiLane(stored, apiPolicy({ keySending: QUERY_KEY }));
   for (const fence of ['destination', 'policy'] as const) {
@@ -280,7 +280,7 @@ test('a slot family or key count change is a new destination; a placement change
     keySending: { kind: 'parts', parts: [{ label: 'API key', header: 'DD-API-KEY' }, { label: 'Application key', query: 'application_key' }] },
   });
   assert.equal(sameApiCredentialDestination(twoHeaders, headerAndQuery), true, 'a placement change keeps the slots, checked first');
-  assert.equal(sameApiCredentialPolicy(twoHeaders, headerAndQuery), false, 'the frozen fence drops them');
+  assert.equal(sameApiCredentialPolicy(twoHeaders, headerAndQuery), false, 'the policy fence drops them');
   const three = api({
     headerName: 'DD-API-KEY',
     keySending: { kind: 'parts', parts: [{ label: 'API key', header: 'DD-API-KEY' }, { label: 'Application key', header: 'DD-APPLICATION-KEY' }, { label: 'Site', query: 'site' }] },

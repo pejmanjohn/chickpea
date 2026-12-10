@@ -158,8 +158,9 @@ export type ManagementOperation =
       patch: ManagementAgentPatch;
       /**
        * Server-set, never parsed from a client: `policy` when a change to how a
-       * key is sent must drop the saved key, as the management MCP's frozen
-       * update_connection says. Every other caller fences on where the key goes.
+       * key is sent must drop the saved key. The management MCP's 1.0.0
+       * update_connection set it; no door does now, and every caller fences on
+       * where the key goes.
        */
       credentialFence?: 'policy';
       /**
@@ -176,7 +177,7 @@ export type ManagementOperation =
       listMcpTools?: { connectionId: string };
       /**
        * Server-set: a reviewed connector's tools, changed through its review
-       * as next's update_connection does it (Meta Ads read tools only): list
+       * as update_connection does it (Meta Ads read tools only): list
        * it again (`refresh`), or add `addTools`. The edit's patch leaves the
        * connection as it is.
        */

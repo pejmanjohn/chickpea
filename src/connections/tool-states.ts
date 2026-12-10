@@ -75,10 +75,7 @@ export interface McpToolStates {
   unavailable: Array<{ name: string; reason: UnavailableToolReason }>;
 }
 
-/**
- * What a coding agent does about each state, as next's get_agent and
- * update_connection say it. Only next names addTools and refreshTools.
- */
+/** What a coding agent does about each state, as get_agent and update_connection say it. */
 export const TOOL_STATE_NEXT_STEP = {
   offered: 'update_connection addTools adds one, once the person agrees.',
   stale: 'For a tool the person names that isn\'t listed, or a listing a day old (connectionHealth toolsListedAt), update_connection refreshTools lists the server again.',
