@@ -767,6 +767,8 @@ const zAgentConnectionCustom = {
   methods: z.array(z.string()).optional(),
   headerName: z.string().optional(),
   url: z.string().optional(),
+  mcpTransport: z.literal('sse').optional()
+    .describe('MCP: sse when Chickpea reaches the server over the older SSE transport; absent for Streamable HTTP.'),
   allowedTools: z.array(z.string()).optional(),
   readTools: z.array(z.string()).optional()
     .describe('MCP: allowed tools marked as reads, by a person or, where no one marked one, by its server\'s readOnlyHint. A test run calls only these.'),

@@ -656,6 +656,10 @@ test('update_connection fixes a wrong MCP header guess with the key typed once, 
   assert.equal((await h.account(accountId)).lifecycle, 'ready');
   assert.equal(await h.savedKey(accountId), KEY, 'the key typed once');
 
+  // Defect caught: get_agent never saying a server uses SSE, so update_connection's mcpTransport couldn't be read back.
+  const transport = async () => (structured(await h.call('get_agent', { agentId: AGENT }))
+    .connections as Array<{ custom?: { mcpTransport?: string } }>)[0]!.custom?.mcpTransport;
+  assert.equal(await transport(), undefined, 'Streamable HTTP, the default, is left out');
   const moved = structured(await h.call('update_connection', {
     agentId: AGENT, connectionId, version: await h.version(), changes: { mcpTransport: 'sse' }, idempotencyKey: 'transport',
   }));
@@ -663,6 +667,7 @@ test('update_connection fixes a wrong MCP header guess with the key typed once, 
   const sse = await h.account(accountId);
   assert.deepEqual([sse.lifecycle, sse.policy.kind === 'mcp' && sse.policy.transport], ['ready', 'sse']);
   assert.equal(await h.savedKey(accountId), KEY);
+  assert.equal(await transport(), 'sse');
 
   const signIn = structured(await h.call('update_connection', {
     agentId: AGENT, connectionId, version: await h.version(), changes: { mcpAuth: 'sign_in' }, idempotencyKey: 'sign-in',

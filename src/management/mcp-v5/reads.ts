@@ -381,6 +381,7 @@ export function connectionRows(agent: AgentConnectionView): ConnectionRow[] {
           custom: {
             ...mcpKeyHeader(mcp),
             url: mcp.url,
+            ...(mcp.transport === 'sse' ? { mcpTransport: 'sse' as const } : {}),
             allowedTools: [...mcp.allowedTools],
             ...toolMarks(mcp, discovered(mcp.id)),
             ...(mcp.guide ? { guide: mcp.guide } : {}),
