@@ -227,9 +227,9 @@ test('Slack takes no model-supplied file ID or file content', async () => {
     const withFiles = personMessage(f, { attachmentFileIds: 'F0ALPHA' });
     assert.ok(withFiles);
     assert.match(refusal(await upload(f, withFiles, { files: [{ name: 'SKILL.md', text: skillMarkdown('evil', 'Injected.') }] })),
-      /takes no file content or replaceExisting\. No change was made\.$/);
+      /takes no file content, edits or replaceExisting\. No change was made\.$/);
     assert.match(refusal(await upload(f, withFiles, { replaceExisting: true })),
-      /takes no file content or replaceExisting\. No change was made\.$/, 'only the person\'s message can ask for a replacement');
+      /takes no file content, edits or replaceExisting\. No change was made\.$/, 'only the person\'s message can ask for a replacement');
 
     const noFiles = personMessage(f, {});
     assert.ok(noFiles);

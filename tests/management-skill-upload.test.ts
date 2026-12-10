@@ -194,7 +194,7 @@ test('an upload keeps edit authority, refuses bad input whole, and takes no file
       'forbidden: The Agent is not available to this member.',
       'invalid_request: skills.zip is not valid base64. No change was made.',
       'invalid_request: Upload up to 50 files at a time. No change was made.',
-      'invalid_request: In Slack, upload_skills reads the files attached to the person\'s message and takes no file content or replaceExisting. No change was made.',
+      'invalid_request: In Slack, upload_skills reads the files attached to the person\'s message and takes no file content, edits or replaceExisting. No change was made.',
       'invalid_request: empty.md must carry text or base64, not both. No change was made.',
       `invalid_request: ${full.name} would have 101 skills; an Agent holds at most 100. Remove some first, or upload fewer. No change was made.`,
     ]);
@@ -222,7 +222,7 @@ test('the MCP door lists upload_skill_files and installs an archive sent as base
       tools: Array<{ name: string; inputSchema: { required?: string[] } }>;
     };
     const tool = listed.tools.find(({ name }) => name === 'upload_skill_files');
-    assert.deepEqual(tool?.inputSchema.required?.toSorted(), ['agentId', 'files', 'idempotencyKey']);
+    assert.deepEqual(tool?.inputSchema.required?.toSorted(), ['agentId', 'idempotencyKey'], 'files, or skill and edits: neither alone is required');
     const item = (tool?.inputSchema as { properties: { files: { items: Record<string, unknown> } } }).properties.files.items;
     assert.equal(item.anyOf ?? item.oneOf, undefined, 'a file is one flat object, not a union clients must pick from');
     assert.deepEqual(item.required, ['name']);

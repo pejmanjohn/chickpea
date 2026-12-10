@@ -28,6 +28,7 @@ import type {
 } from '../routines/types.ts';
 import type { WebsiteLoginView } from '../browser/agent-website-logins.ts';
 import type { SkillUploadIssue } from '../config/skill-upload.ts';
+import type { PassageEdit } from './passage-edits.ts';
 import type { DefaultAgentAvatarFile } from '../slack/agent-presence/default-avatar-pool.ts';
 import type { AgentAuthoringReason } from './agent-authoring/index.ts';
 import type {
@@ -1566,12 +1567,26 @@ export interface UploadSkillsFile {
   base64?: string | undefined;
 }
 
+/** A change to passages of one installed skill's text, in place (passage-edits.ts). */
+export interface SkillTextEdit {
+  /** The skill's name on the Agent. */
+  skill: string;
+  edits: readonly PassageEdit[];
+}
+
 export interface UploadSkillsInput {
   context: ManagementActorContext;
   /** Required on MCP; Slack defaults to the routed Agent. */
   agentId?: string;
-  /** Required on MCP and refused on Slack, which reads the requester message's attachments. */
+  /** On MCP, files or edit; refused on Slack, which reads the requester message's attachments. */
   files?: UploadSkillsFile[];
+  /**
+   * MCP only: edits to one installed skill's text instead of files. The
+   * service applies them after its replay lookup, so a retry replays once the
+   * passage it found is gone, and refuses with `PassageEditError` an edit
+   * that does not match exactly once.
+   */
+  edit?: SkillTextEdit;
   /** MCP only, with import_skill's meaning: replace same-name skills whose content differs. Slack refuses it. */
   replaceExisting?: boolean;
   idempotencyKey: string;

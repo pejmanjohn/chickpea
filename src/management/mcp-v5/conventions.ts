@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { MCP_WORKSPACE_SCOPE } from '../../auth/mcp-oauth.ts';
 import { AgentPresenceError } from '../../slack/agent-presence/errors.ts';
+import { PassageEditError } from '../passage-edits.ts';
 import type { PlaybookTopic } from '../playbook/index.ts';
 import { ManagementError } from '../types.ts';
 import type { HeldTokens } from './card-host.ts';
@@ -162,6 +163,10 @@ export function fail(
   });
 }
 
+/** The model's next step after a passage edit that did not match exactly once (passage-edits.ts). */
+export const PASSAGE_EDIT_NEXT_STEP =
+  'Read the text again and copy each find exactly from it, with enough around it to appear there once. Then call again with a new idempotencyKey.';
+
 const RETRYABLE: ReadonlySet<McpErrorCode> = new Set([
   'changed_since_read', 'confirmation_expired', 'in_progress', 'slack_unavailable', 'temporarily_unavailable',
 ]);
@@ -239,6 +244,10 @@ export function mcpToolError(error: unknown): McpToolError {
       message: error.message,
       retryable: error.options.retryable ?? true,
     };
+  }
+  // The service refuses a skill's passage edit with the same error the 5.0 layer refuses an instructions or memory edit.
+  if (error instanceof PassageEditError) {
+    return { code: 'invalid_input', message: error.message, retryable: false, nextStep: PASSAGE_EDIT_NEXT_STEP };
   }
   if (error instanceof ManagementError) {
     const code = fiveZeroCode(error.code);

@@ -1049,3 +1049,197 @@ test('replacing a skill keeps it on or off, an upload keeps where an imported on
   assert.equal(structured(await call('undo_change', { undoToken: imported.undoToken, idempotencyKey: 'undo-import' })).status, 'done');
   assert.deepEqual((await f.config.getAgent('agent_research')).skills, skills);
 });
+
+const LONG_INSTRUCTIONS = [
+  '# Research',
+  '',
+  'Find sources for every claim.',
+  'Cite two sources.',
+  'Answer in English.',
+  '',
+  '## Tone',
+  '',
+  'Be brief and plain.',
+  '',
+].join('\n');
+
+test('instructions edits preview their passages, save as edits, replay, undo the whole text, and refuse a stale or unmatched edit', async (t) => {
+  const { f, call } = await harness(t, 'instruction-edits');
+  await createFixtureAgent(f, 'agent_research', { instructions: LONG_INSTRUCTIONS });
+  const read = await version(call, 'agent_research');
+  const edits = [{ find: 'Cite two sources.', replace: 'Cite three sources.' }];
+
+  const proposed = structured(await call('propose_agent_change', { agentId: 'agent_research', version: read, change: { edits } }));
+  assert.equal((await f.config.getAgent('agent_research')).instructions, LONG_INSTRUCTIONS, 'a proposal saves nothing');
+  const [change] = proposed.changes;
+  assert.equal(change.field, 'instructions');
+  assert.ok(change.quotes.length > 0 && JSON.stringify(change.quotes).includes('three sources'), JSON.stringify(change.quotes));
+  assert.deepEqual(proposed.save.arguments.edits, edits, 'the save carries the edits');
+  assert.equal(proposed.save.arguments.instructions, undefined, 'and not the text they produce');
+
+  const saved = structured(await call('update_agent', proposed.save.arguments));
+  assert.equal(saved.status, 'done');
+  const expected = LONG_INSTRUCTIONS.replace('Cite two sources.', 'Cite three sources.');
+  assert.equal((await f.config.getAgent('agent_research')).instructions, expected, 'only the passage changed');
+  // A retry finds no passage to change any more; it replays what it did.
+  assert.deepEqual(structured(await call('update_agent', proposed.save.arguments)), saved);
+  assert.equal((await f.config.getAgent('agent_research')).instructions, expected);
+
+  const stale = errorOf(await call('update_agent', {
+    agentId: 'agent_research', version: read, edits: [{ find: 'Answer in English.', replace: 'Answer in French.' }], idempotencyKey: 'stale',
+  }), 'changed_since_read');
+  assert.match(stale.nextStep as string, /get_agent/);
+  errorOf(await call('propose_agent_change', {
+    agentId: 'agent_research', version: read, change: { edits: [{ find: 'Answer in English.', replace: 'Answer in French.' }] },
+  }), 'changed_since_read');
+  assert.equal((await f.config.getAgent('agent_research')).instructions, expected, 'a stale edit changes nothing');
+
+  // Edits apply in order: the second finds what the first wrote.
+  const ordered = structured(await call('update_agent', {
+    agentId: 'agent_research',
+    version: saved.version,
+    edits: [
+      { find: 'Answer in English.', replace: 'Answer in French.' },
+      { find: 'Answer in French.\n\n## Tone', replace: 'Answer in French.\nLink each source.\n\n## Tone' },
+    ],
+    idempotencyKey: 'ordered',
+  }));
+  assert.equal(ordered.status, 'done');
+  assert.equal((await f.config.getAgent('agent_research')).instructions,
+    expected.replace('Answer in English.', 'Answer in French.\nLink each source.'));
+
+  const missing = errorOf(await call('propose_agent_change', {
+    agentId: 'agent_research', version: ordered.version,
+    change: { edits: [{ find: 'Be brief and plain.', replace: 'Be brief.' }, { find: 'Cite two sources.', replace: 'x' }] },
+  }), 'invalid_input');
+  assert.equal(missing.message, 'edits[1] matches nothing in the instructions, so nothing changed.');
+  assert.match(missing.nextStep as string, /copy each find exactly/);
+  const several = errorOf(await call('update_agent', {
+    agentId: 'agent_research', version: ordered.version, edits: [{ find: 'source', replace: 'reference' }], idempotencyKey: 'several',
+  }), 'invalid_input');
+  assert.match(several.message as string, /^edits\[0\] matches \d+ places in the instructions, so nothing changed\.$/);
+  const both = errorOf(await call('update_agent', {
+    agentId: 'agent_research', version: ordered.version, instructions: 'New.', edits: [{ find: 'Be brief', replace: 'Be terse' }], idempotencyKey: 'both',
+  }), 'invalid_input');
+  assert.equal(both.message, 'Send instructions or edits, not both, so nothing changed.');
+  const grown = errorOf(await call('update_agent', {
+    agentId: 'agent_research', version: ordered.version, edits: [{ find: 'Be brief and plain.', replace: 'x'.repeat(100_000) }], idempotencyKey: 'grown',
+  }), 'invalid_input');
+  assert.match(grown.message as string, /over the 100,000 limit/);
+
+  // Undo restores the whole earlier text, not the passage alone.
+  assert.equal(structured(await call('undo_change', { undoToken: ordered.undoToken, idempotencyKey: 'undo' })).status, 'done');
+  assert.equal((await f.config.getAgent('agent_research')).instructions, expected);
+  assertNoInternalIds(JSON.stringify({ proposed, saved, ordered, missing, several }), f);
+});
+
+test('memory edits change a passage, replay, undo the whole text, and refuse an unmatched edit or both texts', async (t) => {
+  const { f, call } = await harness(t, 'memory-edits');
+  await createFixtureAgent(f, 'agent_research');
+  const first = structured(await call('get_agent_memory', { agentId: 'agent_research' }));
+  const body = 'Prefers short answers.\nCites two sources.\nWrites in English.\n';
+  const whole = structured(await call('update_agent_memory', { agentId: 'agent_research', version: first.version, body, idempotencyKey: 'whole' }));
+  assert.equal(whole.status, 'done');
+
+  const edits = [{ find: 'two sources', replace: 'three sources' }];
+  const edited = structured(await call('update_agent_memory', { agentId: 'agent_research', version: whole.version, edits, idempotencyKey: 'edit' }));
+  assert.equal(edited.status, 'done');
+  const expected = body.replace('two sources', 'three sources');
+  assert.equal(structured(await call('get_agent_memory', { agentId: 'agent_research' })).body, expected);
+  assert.deepEqual(structured(await call('update_agent_memory', { agentId: 'agent_research', version: whole.version, edits, idempotencyKey: 'edit' })), edited, 'a retry replays');
+  assert.equal(structured(await call('get_agent_memory', { agentId: 'agent_research' })).body, expected);
+
+  errorOf(await call('update_agent_memory', {
+    agentId: 'agent_research', version: whole.version, edits: [{ find: 'English', replace: 'French' }], idempotencyKey: 'stale',
+  }), 'changed_since_read');
+  const missing = errorOf(await call('update_agent_memory', {
+    agentId: 'agent_research', version: edited.version, edits: [{ find: 'two sources', replace: 'four' }], idempotencyKey: 'missing',
+  }), 'invalid_input');
+  assert.equal(missing.message, 'edits[0] matches nothing in the memory, so nothing changed.');
+  assert.equal(errorOf(await call('update_agent_memory', {
+    agentId: 'agent_research', version: edited.version, body: 'New.', edits, idempotencyKey: 'both',
+  }), 'invalid_input').message, 'Send body or edits, not both, so nothing changed.');
+  assert.match(errorOf(await call('update_agent_memory', {
+    agentId: 'agent_research', version: edited.version, idempotencyKey: 'neither',
+  }), 'invalid_input').message as string, /^Send body or edits/);
+  assert.equal(structured(await call('get_agent_memory', { agentId: 'agent_research' })).body, expected, 'no refused call changed it');
+
+  assert.equal(structured(await call('undo_change', { undoToken: edited.undoToken, idempotencyKey: 'undo' })).status, 'done');
+  assert.equal(structured(await call('get_agent_memory', { agentId: 'agent_research' })).body, body);
+});
+
+test('a skill edit changes one passage in place, keeps the skill on or off and where it came from, replays, undoes, and refuses what does not match', async (t) => {
+  const { f, call } = await harness(t, 'skill-edits');
+  const importSource = { repository: 'acme/skills', commit: '1'.repeat(40), path: 'changelog', contentSha256: 'a'.repeat(64) };
+  const skills = [
+    { ...CITE, enabled: false },
+    { name: 'changelog', description: 'Write a changelog entry.', instructions: 'Summarize merged changes.\nOne line each.\n', enabled: true, importSource },
+    { name: 'tips', description: 'Share tips.', instructions: 'One tip.\n', enabled: true, suggestedSkillId: 'tips' },
+  ];
+  await createFixtureAgent(f, 'agent_research', { skills });
+  const read = await version(call, 'agent_research');
+
+  const edit = { agentId: 'agent_research', version: read, skill: 'cite', edits: [{ find: 'two', replace: 'three' }], idempotencyKey: 'cite' };
+  const edited = structured(await call('upload_skill_files', edit));
+  assert.deepEqual([edited.status, edited.summary, edited.replaced, edited.added], ['done', 'Changed the cite skill.', ['cite'], []]);
+  assert.equal(edited.version, await version(call, 'agent_research'));
+  assert.deepEqual((await f.config.getAgent('agent_research')).skills, [
+    { ...CITE, instructions: 'Cite three.\n', enabled: false },
+    skills[1],
+    skills[2],
+  ], 'the edited skill stays off; the others are untouched');
+
+  // The Agent moves on and the passage is gone; the retry still replays.
+  structured(await call('update_agent', { agentId: 'agent_research', version: edited.version, description: 'Finds sources.', idempotencyKey: 'move' }));
+  const settled = await f.config.getAgent('agent_research');
+  assert.deepEqual(structured(await call('upload_skill_files', edit)), edited);
+  assert.deepEqual(await f.config.getAgent('agent_research'), settled, 'the replay wrote nothing');
+
+  const stale = errorOf(await call('upload_skill_files', { ...edit, edits: [{ find: 'three', replace: 'four' }], idempotencyKey: 'stale' }), 'changed_since_read');
+  assert.match(stale.nextStep as string, /get_agent/);
+  const current = await version(call, 'agent_research');
+  const several = errorOf(await call('upload_skill_files', {
+    agentId: 'agent_research', version: current, skill: 'changelog', edits: [{ find: 'e', replace: 'E' }], idempotencyKey: 'several',
+  }), 'invalid_input');
+  assert.match(several.message as string, /^edits\[0\] matches \d+ places in the changelog skill, so nothing changed\.$/);
+  assert.match(several.nextStep as string, /copy each find exactly/);
+  assert.match(errorOf(await call('upload_skill_files', {
+    agentId: 'agent_research', version: current, skill: 'missing', edits: [{ find: 'a', replace: 'b' }], idempotencyKey: 'no-skill',
+  }), 'invalid_input').message as string, /has no skill named missing/);
+  assert.match(errorOf(await call('upload_skill_files', {
+    agentId: 'agent_research', skill: 'cite', edits: [{ find: 'three', replace: 'four' }], idempotencyKey: 'no-version',
+  }), 'invalid_input').message as string, /version/);
+  assert.match(errorOf(await call('upload_skill_files', {
+    agentId: 'agent_research', version: current, skill: 'cite', edits: [{ find: 'three', replace: 'four' }],
+    files: [skillFile('x', 'y', 'z\n')], idempotencyKey: 'files-too',
+  }), 'invalid_input').message as string, /not both/);
+  assert.match(errorOf(await call('upload_skill_files', {
+    agentId: 'agent_research', version: current, skill: 'cite', idempotencyKey: 'no-edits',
+  }), 'invalid_input').message as string, /skill and edits together/);
+  assert.match(errorOf(await call('upload_skill_files', { agentId: 'agent_research', idempotencyKey: 'nothing' }), 'invalid_input').message as string,
+    /^Send files, or skill and edits/);
+  assert.deepEqual(await f.config.getAgent('agent_research'), settled, 'no refused call changed the Agent');
+
+  const same = structured(await call('upload_skill_files', {
+    agentId: 'agent_research', version: current, skill: 'cite', edits: [{ find: 'three', replace: 'three' }], idempotencyKey: 'same',
+  }));
+  assert.deepEqual([same.status, same.summary, same.unchanged], ['unchanged', 'The cite skill already says that, so nothing changed.', ['cite']]);
+
+  // An imported skill keeps its source; a copied suggestion becomes the person's own text.
+  const changelog = structured(await call('upload_skill_files', {
+    agentId: 'agent_research', version: current, skill: 'changelog', edits: [{ find: 'One line each.', replace: 'Two lines each.' }], idempotencyKey: 'changelog',
+  }));
+  const tips = structured(await call('upload_skill_files', {
+    agentId: 'agent_research', version: changelog.version, skill: 'tips', edits: [{ find: 'One tip.', replace: 'Two tips.' }], idempotencyKey: 'tips',
+  }));
+  assert.deepEqual((await f.config.getAgent('agent_research')).skills.slice(1), [
+    { ...skills[1], instructions: 'Summarize merged changes.\nTwo lines each.\n' },
+    { name: 'tips', description: 'Share tips.', instructions: 'Two tips.\n', enabled: true },
+  ]);
+
+  // Undo restores the whole skill as it was.
+  assert.equal(structured(await call('undo_change', { undoToken: tips.undoToken, idempotencyKey: 'undo-tips' })).status, 'done');
+  assert.equal(structured(await call('undo_change', { undoToken: changelog.undoToken, idempotencyKey: 'undo-changelog' })).status, 'done');
+  assert.deepEqual((await f.config.getAgent('agent_research')).skills.slice(1), skills.slice(1));
+  assertNoInternalIds(JSON.stringify({ edited, same, changelog, tips, several }), f);
+});

@@ -28,6 +28,18 @@ import { MCP_ERROR_CODES } from './conventions.ts';
 const zText = (max: number) => z.string().min(1).max(max);
 const zAgentId = z.string().regex(AGENT_ID_PATTERN).describe('An agentId from list_agents.');
 const zVersion = z.string().regex(/^[a-f0-9]{16}$/);
+/** Most passage edits one call sends, and the longest passage one finds. */
+export const MAX_PASSAGE_EDITS = 50;
+export const MAX_PASSAGE_FIND = 20_000;
+/**
+ * Changes to passages of a long text (passage-edits.ts): what every long text
+ * takes instead of the whole text sent again, so a small change never copies
+ * the rest back.
+ */
+const zPassageEdits = z.array(z.strictObject({
+  find: zText(MAX_PASSAGE_FIND).describe('A passage copied exactly from the current text. It must appear there exactly once.'),
+  replace: z.string().max(100_000).describe('What takes its place; "" removes it.'),
+})).min(1).max(MAX_PASSAGE_EDITS);
 const zModel = z.string().min(1).max(500).regex(/^[^/]+\/.+$/);
 const zEffort = z.enum(MODEL_EFFORTS);
 const zWhoCanEdit = z.enum(['creator_and_admins', 'all_workspace_members']);
@@ -123,7 +135,9 @@ const zAgentChange = z.strictObject({
   name: zText(240).optional(),
   description: z.string().max(500).optional(),
   handle: zText(80).optional(),
-  instructions: z.string().max(100_000).optional(),
+  instructions: z.string().max(100_000).optional().describe('The whole new instructions. For a small change to long instructions, send edits instead.'),
+  edits: zPassageEdits.optional()
+    .describe('Changes to passages of the current instructions, applied in order, instead of the whole text. Send instructions or edits, not both.'),
   on: z.boolean().optional().describe('false turns the Agent off; true turns it back on.'),
   model: zModel.nullable().optional().describe('A chat model from list_models; null follows the workspace default.'),
   effort: zEffort.nullable().optional(),
@@ -187,7 +201,9 @@ const zConnectionIds = z.array(zText(128)).max(100)
 export const updateAgentMemoryInput = z.strictObject({
   agentId: zAgentId,
   version: zVersion.describe('The version get_agent_memory returned.'),
-  body: z.string().max(65_536).describe('The whole new memory text; it replaces the old one.'),
+  body: z.string().max(65_536).optional().describe('The whole new memory text; it replaces the old one. For a small change, send edits instead.'),
+  edits: zPassageEdits.optional()
+    .describe('Changes to passages of the current memory, applied in order, instead of the whole text. Send body or edits, not both.'),
   idempotencyKey: zIdempotencyKey,
 });
 export const archiveAgentInput = z.strictObject({
@@ -221,7 +237,10 @@ export const uploadSkillFilesInput = z.strictObject({
     text: z.string().min(1).optional().describe('A markdown file\'s exact text. Send text or base64, not both.'),
     base64: z.string().min(4).optional().describe('A .zip or .skill archive\'s bytes, base64-encoded.'),
   }).refine((file) => (file.text === undefined) !== (file.base64 === undefined), 'Send text or base64, not both.'))
-    .min(1).max(MAX_UPLOAD_FILES),
+    .min(1).max(MAX_UPLOAD_FILES).optional().describe('The files to install. Send files, or skill and edits.'),
+  skill: zSkillName.optional().describe('With edits: the installed skill to change, by its name from get_agent.'),
+  edits: zPassageEdits.optional()
+    .describe('Changes to passages of that skill\'s current text, applied in order, instead of files. It stays on or off as it is. Needs version.'),
   replaceExisting: z.boolean().optional().describe('true only when the person wants same-name skills replaced.'),
   version: zAgentVersion.optional(),
   idempotencyKey: zIdempotencyKey,
