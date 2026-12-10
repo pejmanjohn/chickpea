@@ -775,6 +775,7 @@ export async function listSchedules(
   const callerName = snapshot.caller.displayName ?? undefined;
   const labels = new Map(snapshot.channels.map(({ channelId, label }) => [channelId, label]));
   const connectionLabel = connectionLabels(snapshot);
+  const agents = new Map(snapshot.agents.map((agent) => [agent.id, agent]));
   return {
     schedules: routines
       .filter(({ owningAgentId }) => !input.agentId || owningAgentId === input.agentId)
@@ -786,8 +787,31 @@ export async function listSchedules(
           : { you: false, name: people.get(routine.creatorUserId) ?? undefined },
         channelLabel: routine.channelId ? labels.get(routine.channelId) : undefined,
         hold: scheduleHold(routine, connectionLabel),
+        requiredConnections: scheduleConnectionIds(agents.get(routine.owningAgentId), routine.requiredConnectionAccountIds),
       })),
   };
+}
+
+/** The connection account a connectionId from get_agent names; any other id stays as sent, for the save to judge. */
+export function connectionAccountId(agent: Pick<SnapshotAgent, 'connections'> | undefined, connectionId: string): string {
+  return agent?.connections?.find(({ id, providerId }) => id === connectionId || providerId === connectionId)?.id ?? connectionId;
+}
+
+/**
+ * A schedule's connection accounts as the connectionIds get_agent lists, each
+ * one that connectionAccountId maps back to the same account, so a save that
+ * sends them back never swaps one account for another. An account the caller
+ * can't use is not on their get_agent and keeps its saved id, which a save
+ * refuses with why.
+ */
+function scheduleConnectionIds(agent: AgentConnectionView | undefined, accountIds: readonly string[]): string[] {
+  const lanes = new Set([...(agent?.apiConnections ?? []), ...(agent?.mcpServers ?? [])].map(({ id }) => id));
+  return accountIds.map((accountId) => {
+    const providerId = agent?.connections?.find(({ id }) => id === accountId)?.providerId;
+    return providerId !== undefined && lanes.has(providerId) && connectionAccountId(agent, providerId) === accountId
+      ? providerId
+      : accountId;
+  });
 }
 
 /** Where a schedule posts, as list_schedules and list_schedule_runs name it. */
@@ -840,6 +864,7 @@ function scheduleRow(routine: Schedule, facts: {
   runsAs: { you: boolean; name: string | undefined };
   channelLabel: string | undefined;
   hold: ScheduleHold | undefined;
+  requiredConnections: string[];
 }): ScheduleRow {
   const { hold } = facts;
   const why = hold?.why ?? (routine.state === 'paused' ? routine.pausedReason
@@ -847,6 +872,7 @@ function scheduleRow(routine: Schedule, facts: {
   return {
     scheduleId: routine.id,
     ...(routine.name ? { name: routine.name } : {}),
+    ...(routine.description ? { description: routine.description } : {}),
     agent: { agentId: routine.owningAgentId, ...(facts.agentName ? { name: facts.agentName } : {}) },
     where: scheduleWhere(routine, facts.channelLabel),
     cadence: routine.scheduleInput,
@@ -863,6 +889,7 @@ function scheduleRow(routine: Schedule, facts: {
     runsAs: { you: facts.runsAs.you, ...(facts.runsAs.name ? { name: facts.runsAs.name } : {}) },
     post: routine.outputPolicy === 'post_on_change' ? 'when_changed' : 'always',
     ...(routine.taskText ? { task: routine.taskText } : {}),
+    requiredConnections: facts.requiredConnections,
     version: versionToken('schedule', routine.id, routine.version, facts.organizationId),
   };
 }

@@ -181,7 +181,7 @@ const zChannelId = zText(128).describe('A Slack channelId from list_slack_channe
 const zScheduleId = zText(128).describe('A scheduleId from list_schedules.');
 const zScheduleVersion = zVersion.describe('The version list_schedules returned for it.');
 const zConnectionIds = z.array(zText(128)).max(100)
-  .describe('connectionIds from get_agent the task uses, or [] for none. Required for a new schedule or a changed task.');
+  .describe('connectionIds from get_agent the task uses, or [] for none. Required for a new schedule or a changed task: list_schedules returns the ones it uses now.');
 
 export const updateAgentMemoryInput = z.strictObject({
   agentId: zAgentId,
@@ -237,7 +237,7 @@ export const saveScheduleInput = z.strictObject({
   scheduleId: zScheduleId.optional().describe('Omit to create a schedule; set to change one.'),
   version: zScheduleVersion.optional().describe('Required with scheduleId: the version list_schedules returned.'),
   name: zText(200),
-  description: z.string().max(2_000).optional(),
+  description: z.string().max(2_000).optional().describe('One sentence on what it is for. Omit to keep the current one; "" clears it.'),
   task: zText(20_000).describe('What the Agent does on each run, as you would ask it in Slack.'),
   // One flat object, not a union: MCP clients handle a bare anyOf poorly.
   when: z.strictObject({
@@ -953,6 +953,7 @@ export const listSchedulesOutput = z.strictObject({
   schedules: z.array(z.strictObject({
     scheduleId: z.string(),
     name: z.string().optional(),
+    description: z.string().optional(),
     agent: z.strictObject({ agentId: z.string(), name: z.string().optional() }),
     where: z.strictObject({ kind: z.enum(['channel', 'dm']), channelId: z.string().optional(), label: z.string() }),
     cadence: z.string(),
@@ -967,6 +968,8 @@ export const listSchedulesOutput = z.strictObject({
     runsAs: z.strictObject({ name: z.string().optional(), you: z.boolean() }),
     post: z.enum(['always', 'when_changed']),
     task: z.string().optional(),
+    requiredConnections: z.array(z.string())
+      .describe('The connections its runs use, as connectionIds from get_agent; [] for none. Send them back as requiredConnections when you change its task. An id get_agent doesn\'t list is a connection you can\'t use: another person\'s own, or one no longer on the Agent.'),
     version: zVersion,
   })),
 });
