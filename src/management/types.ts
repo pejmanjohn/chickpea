@@ -1387,6 +1387,11 @@ export interface ManagementRoutineSnapshot {
       | { kind: 'channel'; channelId: string }
       | { kind: 'direct_message'; label: string };
     creatorUserId: string;
+    /**
+     * The person it runs as now, from its authority record: its creator until
+     * someone takes it over. Null when that membership is gone.
+     */
+    runsAsUserId: string | null;
     state: RoutineState | 'deleted';
     version: number;
     name: string | null;
