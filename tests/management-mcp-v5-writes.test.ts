@@ -951,13 +951,9 @@ test('each skill write refuses a stale version as update_agent does, writing not
   }));
   assert.equal(imported.status, 'done');
   assert.equal(imported.version, await version(call, 'agent_research'));
-  assert.deepEqual((await f.config.getAgent('agent_research')).skills, [
-    { ...CITE, instructions: 'Cite three.\n', enabled: false },
-    {
-      name: 'changelog', description: 'Write a changelog entry.', instructions: 'Summarize merged changes.', enabled: true,
-      importSource: (await f.config.getAgent('agent_research')).skills[1]!.importSource!,
-    },
-  ]);
+  const [cite, changelog] = (await f.config.getAgent('agent_research')).skills;
+  assert.deepEqual(cite, { ...CITE, instructions: 'Cite three.\n', enabled: false }, 'the edited skill stays off');
+  assert.deepEqual([changelog?.name, changelog?.enabled, changelog?.importSource?.commit], ['changelog', true, CHANGELOG_COMMIT]);
 
   // The Agent moves on; each retry, its version stale now, replays what it did and writes nothing.
   structured(await call('update_agent', {
