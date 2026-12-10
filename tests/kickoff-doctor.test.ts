@@ -3,12 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import vm from 'node:vm';
 
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
 import { deployCommand, gatherKickoffFacts, kickoffReport, renderKickoff, telemetryReceiptFor } from '../scripts/lib/kickoff-doctor.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
-import { SLACK_TOKEN_TEAMS, adminSession, slackSession } from '../scripts/lib/lane-browser-probe.mjs';
+import { slackSession } from '../scripts/lib/lane-browser-probe.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
 import { main, parseArguments } from '../scripts/verify-live-kickoff.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
@@ -21,8 +20,15 @@ function lane(overrides: object = {}) {
     target: 'amber', health: 'ready', profile: 'core', liveVersion: 'b56bcee6-1', servingVersion: 'b56bcee6-1',
     schemaGeneration: SCHEMA, schemaStep: 'same', readErrors: [], modelRoles: null, providerKeys: null, versionMatchesRegistry: true,
     missingActorAliases: [], setupFlowUnprovenSince: null, claim: null, telemetryReceipt: 'passed',
-    browser: { state: 'running', admin: 'signed_in', slack: 'signed_in' }, ...overrides,
+    checks: checks(), ...overrides,
   };
+}
+
+/** One lane's check states as the probes report them; a bare string is a state. */
+function checks(overrides: Record<string, unknown> = {}) {
+  const all: Record<string, unknown> = { daemon: 'running', admin: 'signed_in', slack: 'signed_in', readback: 'ok', authority: 'ok', ...overrides };
+  return Object.fromEntries(Object.entries(all).filter(([, value]) => value !== undefined)
+    .map(([name, value]) => [name, typeof value === 'string' ? { state: value } : value]));
 }
 
 function facts(overrides: object = {}) {
@@ -81,8 +87,8 @@ test('host problems block the run and say how to fix them', () => {
 test('lane problems are sorted into blockers and things only a person can do', () => {
   const report = kickoffReport(facts({ lanes: [
     lane({ target: 'amber', claim: { ownWorktree: false, branch: 'other-task', expiresAt: 'later' } }),
-    lane({ target: 'cobalt', schemaGeneration: 'd1:0002_mcp_oauth;do:v10', schemaStep: 'one_step', browser: { state: 'held', holderPid: 63707 } }),
-    lane({ target: 'violet', browser: { state: 'running', admin: 'signed_out', slack: 'other_workspace' }, versionMatchesRegistry: false }),
+    lane({ target: 'cobalt', schemaGeneration: 'd1:0002_mcp_oauth;do:v10', schemaStep: 'one_step', checks: checks({ daemon: { state: 'held', detail: '63707' }, admin: undefined, slack: undefined }) }),
+    lane({ target: 'violet', checks: checks({ admin: 'signed_out', slack: 'other_workspace' }), versionMatchesRegistry: false }),
   ] }));
   assert.equal(report.ok, false);
   assert.deepEqual(report.ready, []);
@@ -105,14 +111,16 @@ test('lane problems are sorted into blockers and things only a person can do', (
   assert.match(ahead.lanes[0].checks.find((c: any) => c.level === 'block').text, /newer than the candidate's/);
   const far = kickoffReport(facts({ lanes: [lane({ schemaGeneration: 'd1:0002_mcp_oauth;do:v8', schemaStep: 'unreachable' })] }));
   assert.equal(far.ok, false, 'schema-advance records only one step');
-  const stopped = kickoffReport(facts({ lanes: [lane({ browser: { state: 'stopped' } })] }));
+  const stopped = kickoffReport(facts({ lanes: [lane({ checks: checks({ daemon: 'stopped', admin: undefined, slack: undefined }) })] }));
   assert.match(stopped.lanes[0].checks.find((c: any) => c.level === 'block').fix, /npm run lane:browser -- start amber/);
-  assert.equal(kickoffReport(facts({ lanes: [lane({ browser: null })] })).ok, true, '--no-browser leaves the lane ready');
-  const readbackLevel = (readback: object) => kickoffReport(facts({ lanes: [lane({ readback })] })).lanes[0].checks.find((c: any) => /readback/i.test(c.text));
+  const unprobed = kickoffReport(facts({ lanes: [lane({ checks: checks({ daemon: undefined, admin: undefined, slack: undefined }) })] }));
+  assert.equal(unprobed.ok, true, '--no-browser leaves the lane ready');
+  assert.equal(unprobed.lanes[0].readiness, null, 'and grades nothing for this machine');
+  const readbackLevel = (readback: object) => kickoffReport(facts({ lanes: [lane({ checks: checks({ readback }) })] })).lanes[0].checks.find((c: any) => /readback/i.test(c.text));
   assert.equal(readbackLevel({ state: 'ok' }).level, 'ok');
-  assert.equal(readbackLevel({ state: 'missing' }).level, 'info', 'a lane without a token is still ready');
-  assert.equal(readbackLevel({ state: 'other_workspace' }).level, 'warn');
-  assert.match(readbackLevel({ state: 'error', error: 'token_revoked' }).text, /did not work: token_revoked/);
+  assert.equal(readbackLevel({ state: 'missing' }).level, 'human', 'a machine without the lane\'s token cannot read Slack exactly');
+  assert.equal(readbackLevel({ state: 'other_workspace' }).level, 'human');
+  assert.match(readbackLevel({ state: 'error', detail: 'token_revoked' }).text, /did not work: token_revoked/);
   const unread = kickoffReport(facts({ lanes: [lane({ readErrors: ['WORKER_DEPLOYMENT_UNAVAILABLE'], profile: 'unknown', liveVersion: null })] }));
   assert.equal(unread.ok, false, 'a lane Wrangler cannot read would fail its deploy after the claim');
   assert.match(unread.lanes[0].checks.find((c: any) => c.level === 'block').fix, /wrangler whoami/);
@@ -122,8 +130,50 @@ test('lane problems are sorted into blockers and things only a person can do', (
   const mixed = kickoffReport(facts({ lanes: [lane({ profile: 'mixed' })] }));
   assert.equal(deployCommand('amber', 'mixed'), null);
   assert.ok(mixed.lanes[0].checks.some((c: any) => c.level === 'warn' && /no deploy command applies/.test(c.text)));
-  assert.ok(kickoffReport(facts({ lanes: [lane({ browser: { state: 'error', error: 'LaneBrowserError: no root' } })] })).lanes[0].checks
-    .some((c: any) => c.level === 'warn' && /could not be checked: LaneBrowserError/.test(c.text)));
+  assert.ok(kickoffReport(facts({ lanes: [lane({ checks: checks({ daemon: { state: 'error', detail: 'LaneBrowserError: no root' }, admin: undefined, slack: undefined }) })] })).lanes[0].checks
+    .some((c: any) => c.level === 'block' && /could not be checked: LaneBrowserError/.test(c.text)), 'a daemon that did not answer is not a usable lane');
+});
+
+test('each lane is graded for this machine: ready, verify-only or unusable, and a session limit is reported once', () => {
+  const report = kickoffReport(facts({
+    session: { keychain: 'locked', ssh: true }, docker: { state: 'not_installed' },
+    lanes: [
+      lane(),
+      lane({ target: 'cobalt', profile: 'sandbox' }),
+      lane({ target: 'violet', checks: checks({ slack: { state: 'signed_out', detail: 'token_revoked' } }) }),
+    ],
+  }));
+  assert.deepEqual(report.lanes.map((entry: any) => entry.readiness.verdict), ['ready', 'verify-only', 'unusable']);
+  assert.deepEqual(report.ready, ['amber'], 'a lane this machine cannot deploy to is not offered to a deploying run');
+  assert.deepEqual(report.verifyOnly, ['cobalt']);
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.lanes[1].readiness.reasons.map((reason: any) => reason.code), ['docker_not_installed']);
+  assert.deepEqual(report.lanes[2].readiness.reasons.map((reason: any) => reason.code), ['slack_signed_out']);
+  assert.deepEqual(report.lanes[0].readiness.checks.wrangler, { state: 'ok' }, 'the entry carries the check states the cache keeps');
+
+  const session = report.host.find((c: any) => /login keychain/.test(c.text));
+  assert.equal(session.level, 'warn', 'a limit of the session, not a blocker of the host');
+  assert.match(session.text, /This SSH session cannot reach the login keychain, so it cannot start a lane browser or use a Docker keychain credential helper/);
+  assert.equal(session.fix, 'Run from a thread on that machine.');
+  assert.ok(report.host.some((c: any) => c.level === 'warn' && /Docker is not installed or not on PATH, so a sandbox-profile lane is verify-only here/.test(c.text)));
+
+  const text = renderKickoff(report);
+  assert.match(text, /\n  amber: ready\n/);
+  assert.match(text, /\n  cobalt: verify-only\n/);
+  assert.match(text, /\n  violet: not ready\n/);
+  assert.match(text, /✖ Docker is not installed or not on PATH, so it cannot deploy the sandbox profile\n      fix: /);
+  assert.match(text, /\? Slack is signed out in chrome-violet \(token_revoked\)/);
+  assert.match(text, /· On this machine: verify-only\n/);
+  assert.match(text, /· On this machine: unusable\n/);
+  assert.match(report.needs.join('\n'), /violet: Slack is signed out/);
+
+  const held = kickoffReport(facts({ lanes: [lane({ profile: 'sandbox', claim: { ownWorktree: false, branch: 'other', expiresAt: 'later' } })], docker: { state: 'daemon_down' } }));
+  assert.equal(held.lanes[0].readiness.verdict, 'verify-only', 'the machine verdict does not depend on who holds the lane');
+  assert.deepEqual(held.verifyOnly, [], 'but a held lane is offered to nobody');
+  const working = kickoffReport(facts({ docker: { state: 'ok', credentials: 'file' }, session: { keychain: 'unlocked', ssh: false }, lanes: [lane({ profile: 'sandbox' })] }));
+  assert.ok(working.host.some((c: any) => c.level === 'ok' && /Docker answers and buildx can target linux\/amd64/.test(c.text)));
+  assert.ok(!working.host.some((c: any) => /keychain/.test(c.text)), 'a session with the keychain needs no line');
+  assert.deepEqual(working.ready, ['amber']);
 });
 
 test('a long host hold and a silent lane holder warn, block nothing new, and are never taken', () => {
@@ -193,32 +243,12 @@ test('schema steps are judged the way the deploy and schema-advance judge them',
   assert.equal(schemaStep('d1:0002;do:v9', 'd1:0002;do:v3', history), 'unreachable', 'a lane on a migration the candidate never had');
 });
 
-test('sign-in classifiers read only the address and visible text', () => {
-  assert.equal(adminSession({ url: 'https://x.workers.dev/admin', text: 'AGENTS\nNew Agent\nSettings' }), 'signed_in');
-  assert.equal(adminSession({ url: 'https://x.workers.dev/admin/login', text: 'Sign in with Slack' }), 'signed_out');
-  assert.equal(adminSession({ url: 'https://x.workers.dev/admin', text: 'Loading' }), 'unknown');
+test('the Slack page classifier reads only the address, the visible text and which workspaces hold a token', () => {
   assert.equal(slackSession({ url: 'https://app.slack.com/client/T0B123/C01', text: '', extra: ['T0B123'] }, 'T0B123'), 'signed_in');
   assert.equal(slackSession({ url: 'https://app.slack.com/client/T999/C01', text: '' }, 'T0B123'), 'other_workspace');
   assert.equal(slackSession({ url: 'https://slack.com/signin', text: 'Sign in to Slack' }, 'T0B123'), 'signed_out');
   assert.equal(slackSession({ url: 'https://app.slack.com/workspace-signin', text: 'Sign in to your workspace' }, 'T0B123'), 'signed_out');
   assert.equal(slackSession({ url: 'https://app.slack.com/', text: '' }, 'T0B123'), 'unknown');
-});
-
-test('the Slack token extract names workspaces only; a token value never leaves the page', () => {
-  const credential = 'fake-session-credential-value';
-  const extract = (config: unknown) => Array.from(vm.runInNewContext(SLACK_TOKEN_TEAMS, {
-    localStorage: { getItem: (key: string) => (key === 'localConfig_v2' && config !== undefined ? config : null) },
-  }) as unknown[]);
-  const teams = extract(JSON.stringify({ teams: {
-    T0B123: { token: credential, url: 'https://b.slack.com/' },
-    T0OUT: { url: 'https://o.slack.com/' },
-    T0ODD: null,
-  } }));
-  assert.deepEqual(teams, ['T0B123'], 'a team without a token, or an odd entry, is not signed in and breaks nothing');
-  assert.ok(!JSON.stringify(teams).includes(credential));
-  assert.deepEqual(extract(undefined), [], 'a browser that never signed in');
-  assert.deepEqual(extract('{}'), []);
-  assert.deepEqual(extract('{not json'), []);
 });
 
 test('a revoked Slack session that still shows the client address is not signed in', () => {
@@ -250,10 +280,16 @@ test('facts come from injectable readers, and a claim is ours only for this chec
         amber: { servingVersion: 'v1', evidenceRoot: evidence, claim: { target: 'amber', leaseNonce: 'lease-amber', canonicalWorktreePath: root, branch: 'mine', claimedAt: '2026-09-30T23:00:00.000Z', expiresAt: 'later' } },
         cobalt: { servingVersion: 'v2', evidenceRoot: evidence, claim: { target: 'cobalt', leaseNonce: 'lease-amber', canonicalWorktreePath: '/elsewhere', branch: 'theirs', claimedAt: '2026-09-30T22:00:00.000Z', expiresAt: 'later' } },
       } },
-      browser: async ({ lane: name }: { lane: string }) => { probed.push(name); return { state: 'running', admin: 'signed_in', slack: 'signed_in' }; },
+      session: { keychain: 'unlocked', ssh: false }, docker: { state: 'ok', credentials: 'file' },
+      readback: async () => ({ state: 'ok' }), authority: async () => ({ state: 'ok' }),
+      browser: async ({ lane: name, start }: { lane: string, start: boolean }) => {
+        probed.push(`${name}:${start}`);
+        return { started: false, checks: { daemon: { state: 'running' }, admin: { state: 'signed_in' }, slack: { state: 'signed_in' } } };
+      },
     },
   });
-  assert.deepEqual(probed, ['amber', 'cobalt']);
+  assert.deepEqual(probed, ['amber:true', 'cobalt:true'], 'a session that can reach the keychain starts a stopped browser');
+  assert.deepEqual(gathered.lanes[0].checks, { daemon: { state: 'running' }, admin: { state: 'signed_in' }, slack: { state: 'signed_in' }, readback: { state: 'ok' }, authority: { state: 'ok' } });
   assert.equal(gathered.lanes[0].claim.ownWorktree, true);
   assert.equal(gathered.lanes[1].claim.ownWorktree, false);
   assert.equal(gathered.lanes[0].telemetryReceipt, 'passed');
@@ -266,15 +302,19 @@ test('facts come from injectable readers, and a claim is ours only for this chec
   assert.deepEqual(report.ready, ['amber']);
   assert.ok(report.lanes[1].checks.some((c: any) => c.level === 'block' && /WRANGLER_UNAVAILABLE/.test(c.text)));
   // A browser probe that throws becomes a fact, and a registry that cannot be read ends gathering, not the report.
+  const machine = { session: { keychain: 'locked', ssh: true }, docker: { state: 'ok', credentials: 'file' }, readback: async () => ({ state: 'ok' }), authority: async () => ({ state: 'ok' }) };
+  const starts: boolean[] = [];
   const thrown = await gatherKickoffFacts({ root, lanes: ['amber'], readers: {
     nodeVersion: 'v24.22.1', lockfileDrift: () => [], hostReservations: [], secretEntries: new Map(), source: { status: 'current', approvedTip: 'b'.repeat(40) }, localSchema: SCHEMA,
     capabilities: [{ target: 'amber', health: 'ready', profile: 'core', liveVersion: 'v1', servingVersion: 'v1', schemaGeneration: SCHEMA, errors: [], missingActorAliases: [] }],
-    registry: { targets: { amber: { evidenceRoot: evidence } } },
-    browser: async () => { throw new Error('no daemon root'); },
+    registry: { targets: { amber: { evidenceRoot: evidence } } }, ...machine,
+    browser: async ({ start }: { start: boolean }) => { starts.push(start); throw new Error('no daemon root'); },
   } });
-  assert.deepEqual(thrown.lanes[0].browser, { state: 'error', error: 'no daemon root' });
+  assert.deepEqual(thrown.lanes[0].checks.daemon, { state: 'error', detail: 'no daemon root' });
+  assert.deepEqual(starts, [false], 'a session that cannot reach the keychain never starts a browser: Chrome would empty the profile\'s cookies');
+  assert.equal(thrown.startsBrowsers, false);
   const broken = await gatherKickoffFacts({ root, lanes: ['amber'], readers: {
-    nodeVersion: 'v24.22.1', lockfileDrift: () => [], hostReservations: [], secretEntries: new Map(), source: { status: 'current', approvedTip: 'b'.repeat(40) }, localSchema: SCHEMA,
+    nodeVersion: 'v24.22.1', lockfileDrift: () => [], hostReservations: [], secretEntries: new Map(), source: { status: 'current', approvedTip: 'b'.repeat(40) }, localSchema: SCHEMA, ...machine,
     get capabilities() { throw Object.assign(new Error('missing'), { code: 'TARGET_NOT_REGISTERED' }); },
   } });
   assert.equal(broken.lanesError, 'TARGET_NOT_REGISTERED');
@@ -286,13 +326,18 @@ test('the CLI validates arguments, prints JSON on request and exits 1 when nothi
   assert.throws(() => parseArguments(['--lane', 'teal']), /Choose a lane/);
   assert.throws(() => parseArguments(['--bogus']), /Unknown argument/);
   let out = '', err = '';
-  const io = (value: object) => ({ stdout: { write: (v: string) => { out += v; } }, stderr: { write: (v: string) => { err += v; } }, gather: async () => value });
+  const recorded: any[] = [];
+  const io = (value: object, record = (report: any) => { recorded.push(report); }) => ({ stdout: { write: (v: string) => { out += v; } }, stderr: { write: (v: string) => { err += v; } }, gather: async () => value, record });
   assert.equal(await main(['--lane', 'teal'], io(facts())), 2);
   assert.match(err, /Usage: npm run verify:live:kickoff/);
   out = '';
   assert.equal(await main(['--json'], io(facts())), 0);
   assert.equal(JSON.parse(out).ready[0], 'amber');
+  assert.equal(recorded[0].lanes[0].readiness.verdict, 'ready', 'the run hands its verdicts to the readiness cache');
   assert.equal(await main([], io(facts({ lanes: [lane({ health: 'unreachable' })] }))), 1);
+  err = '';
+  assert.equal(await main([], io(facts(), () => { throw new Error('read-only home'); })), 0, 'a cache that cannot be written never fails the doctor');
+  assert.match(err, /Could not write the lane readiness cache: read-only home/);
 });
 
 test('a stopped lane browser is started for the verifier; a held one is never taken', async () => {
@@ -326,7 +371,7 @@ test('a stopped lane browser is started for the verifier; a held one is never ta
   const cloud = await run(['stopped'], { env: { CHICKPEA_LANE_COOKIES_COBALT: 'payload' } });
   assert.deepEqual(cloud.started, [], 'a cloud profile is left for serve to seed');
 
-  const report = kickoffReport(facts({ startsBrowsers: true, lanes: [lane({ browser: { state: 'running', started: true, admin: 'signed_in', slack: 'signed_in' } })] }));
+  const report = kickoffReport(facts({ startsBrowsers: true, lanes: [lane({ started: true })] }));
   assert.match(renderKickoff(report), /^Kickoff doctor: it claims, deploys and changes nothing, and starts any stopped lane browser\./);
   assert.match(renderKickoff(kickoffReport(facts())), /^Kickoff doctor: it claims, deploys and changes nothing\.\n/);
   assert.ok(report.lanes[0].checks.some((c: any) => c.level === 'info' && /Started chrome-amber, which was stopped/.test(c.text)));

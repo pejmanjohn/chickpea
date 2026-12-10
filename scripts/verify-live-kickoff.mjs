@@ -9,13 +9,16 @@
  * host reservation, source freshness against remote main, and for each lane its
  * health, claim, deploy profile and command, schema generation against the
  * candidate, actors, telemetry receipt, and whether its browser daemon is
- * signed in to Admin and Slack. It prints what needs a person in one list.
+ * signed in to Admin and Slack. It prints what needs a person in one list,
+ * and records whether this machine can use each lane for `wait-claim any`
+ * (lib/lane-readiness.mjs).
  * Exit 0 when the host is usable and at least one requested lane is ready.
  */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { gatherKickoffFacts, kickoffReport, renderKickoff } from './lib/kickoff-doctor.mjs';
+import { recordReadiness } from './lib/lane-readiness.mjs';
 import { QA_LANES as LANES } from './lib/qa-lanes.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -44,7 +47,13 @@ export function parseArguments(argv) {
   return options;
 }
 
-export async function main(argv, { stdout = process.stdout, stderr = process.stderr, gather = gatherKickoffFacts } = {}) {
+/** Lanes the run did not grade (`--no-browser`, or another `--lane`) keep the entry they had. */
+function recordKickoffReadiness(report) {
+  const graded = Object.fromEntries(report.lanes.filter((lane) => lane.readiness).map((lane) => [lane.target, lane.readiness]));
+  if (Object.keys(graded).length) recordReadiness(graded, { session: report.session, now: Date.parse(report.generatedAt) });
+}
+
+export async function main(argv, { stdout = process.stdout, stderr = process.stderr, gather = gatherKickoffFacts, record = recordKickoffReadiness } = {}) {
   if (argv.includes('--help')) { stdout.write(USAGE); return 0; }
   let options;
   try { options = parseArguments(argv); } catch (error) { stderr.write(`${error.message}\n${USAGE}`); return 2; }
@@ -54,6 +63,7 @@ export async function main(argv, { stdout = process.stdout, stderr = process.std
       ...(options.providerContext.length ? { providerContext: options.providerContext } : {}),
     });
     const report = kickoffReport(facts);
+    try { record(report); } catch (error) { stderr.write(`Could not write the lane readiness cache: ${error instanceof Error ? error.message : String(error)}\n`); }
     stdout.write(options.json ? `${JSON.stringify(report, null, 2)}\n` : renderKickoff(report));
     return report.ok ? 0 : 1;
   } catch (error) {
