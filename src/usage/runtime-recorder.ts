@@ -9,6 +9,8 @@ import type { AgentModelAttribution, ResolvedAssignment } from '../config/types.
 import type {
   AdmitUsageOperationInput,
   RecordUsageTerminalInput,
+  RunStepSource,
+  RunStepsSummary,
   UsageStore,
   UsageConversationKind,
   UsageUnknownReason,
@@ -50,6 +52,12 @@ interface InteractiveUsageRecorderOptions {
   replaySettlementAt?: number;
   /** Read as each terminal is built: the dispatch sets it once accepted. */
   billingRunId?: () => string | undefined;
+  /**
+   * The run's write steps, read as the terminal is written and stored beside
+   * it in the same bounded persist; undefined writes no row, and the run
+   * reads as not kept (docs/design/run-steps.md).
+   */
+  runSteps?: () => RunStepsSummary | undefined;
 }
 
 export class InteractiveUsageRecorder {
@@ -220,7 +228,10 @@ export class InteractiveUsageRecorder {
     // Workers first: the operation takes its status from the last measurement,
     // and that is the Agent's own outcome.
     for (const terminal of this.workerTerminals) await this.options.store.recordTerminal(terminal);
-    return this.options.store.recordTerminal(this.terminalInput!);
+    const detail = await this.options.store.recordTerminal(this.terminalInput!);
+    await writeRunSteps(this.options.store, this.admission.operationId, this.options.runSteps?.(),
+      this.options.replaySettlementAt === undefined ? 'stream' : 'history');
+    return detail;
   }
 
   /**
@@ -593,6 +604,7 @@ export class RoutineUsageRecorder {
   private readonly now: () => number;
   private readonly persistenceMode: UsagePersistenceMode;
   private terminalInput: RecordUsageTerminalInput | undefined;
+  private runSteps: RunStepsSummary | undefined;
   private repairAttempted = false;
   private needsRepair = false;
   private runExecutionId: string | undefined;
@@ -658,8 +670,11 @@ export class RoutineUsageRecorder {
     billingRunId?: string | undefined;
     /** When the run's settlement was saved, so every observer of it records the same terminal. */
     finishedAt?: number;
+    /** The attempt's write steps, from its tracker; a replayed settlement has none. */
+    steps?: RunStepsSummary | undefined;
   }): Promise<void> {
     if (this.terminalInput) return;
+    this.runSteps = input.steps;
     const usage = normalizeRoutineUsage(input.usage ?? null);
     const usageCompleteness: RecordUsageTerminalInput['usageCompleteness'] = usage
       ? 'complete'
@@ -735,6 +750,7 @@ export class RoutineUsageRecorder {
       this.terminalInput = terminal;
     }
     await this.options.store.recordTerminal(terminal);
+    await writeRunSteps(this.options.store, this.admission.operationId, this.runSteps, 'stream');
   }
 
   async repairAfterTerminal(): Promise<void> {
@@ -809,6 +825,25 @@ export async function recordRoutineTerminalWithoutRecorder(input: {
     ...estimateForRuntime(terminal, input.platformEnv, undefined),
   });
   return true;
+}
+
+/**
+ * The run's steps row, after its terminal and inside the same persist. Best
+ * effort: a failure is logged by error name and never decides the terminal,
+ * the reply, or a repair. The store keeps the first row written.
+ */
+async function writeRunSteps(
+  store: Pick<UsageStore, 'putRunSteps'>,
+  operationId: string,
+  steps: RunStepsSummary | undefined,
+  source: RunStepSource,
+): Promise<void> {
+  if (!steps) return;
+  try {
+    await store.putRunSteps({ operationId, ...steps, source });
+  } catch (error) {
+    console.warn(`[usage] run steps persistence failed: ${error instanceof Error ? error.name : typeof error}`);
+  }
 }
 
 export function usageRuntimeRecordingEnabled(

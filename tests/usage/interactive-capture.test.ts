@@ -121,6 +121,52 @@ test('interactive capture persists only bounded attribution and aggregate respon
   }
 });
 
+test('the run\'s write steps are written with its terminal, from the stream or a replayed settlement\'s history, and never hold the reply', async () => {
+  const store = new SqliteUsageStore(':memory:');
+  try {
+    const steps = {
+      steps: [{ kind: 'tool' as const, service: 'Meta Ads', tool: 'connection_request', outcome: 'ok' as const, wrote: 'yes' as const }],
+      moreSteps: 0, read: ['Slack'],
+    };
+    const options = (operationId: string, runSteps: () => typeof steps | undefined, replaySettlementAt?: number) => ({
+      turn, assignment, requestedModel: assignment.model!, operationId, executionId: `exec:${operationId}:1`, store,
+      processEnv: { CHICKPEA_INSTALLATION_ID: 'installation_usage' }, runSteps,
+      ...(replaySettlementAt === undefined ? {} : { replaySettlementAt }),
+    });
+    const live = new InteractiveUsageRecorder(options('msg:C_USAGE:2000.0001', () => steps));
+    await live.admit();
+    await live.recordSuccess(success());
+    const row = await store.getRunSteps('msg:C_USAGE:2000.0001');
+    assert.deepEqual({ ...row, writtenAt: undefined }, { operationId: 'msg:C_USAGE:2000.0001', ...steps, source: 'stream', writtenAt: undefined });
+    assert.doesNotMatch(JSON.stringify(row), /private output|content is deliberately/);
+
+    const replayed = new InteractiveUsageRecorder(options('msg:C_USAGE:2000.0002', () => steps, 1_500_000));
+    await replayed.admit();
+    await replayed.recordFailure();
+    assert.equal((await store.getRunSteps('msg:C_USAGE:2000.0002'))?.source, 'history', 'a replayed settlement\'s steps come from its history');
+
+    const unobserved = new InteractiveUsageRecorder(options('msg:C_USAGE:2000.0003', () => undefined));
+    await unobserved.admit();
+    await unobserved.recordStopped();
+    assert.equal(await store.getRunSteps('msg:C_USAGE:2000.0003'), undefined, 'no steps in time: no row');
+    assert.equal((await store.getOperation('msg:C_USAGE:2000.0003'))?.operation.status, 'interrupted');
+
+    // The store's facade is a Proxy, so a child object inherits every other method from it.
+    const failing = Object.create(store, { putRunSteps: { value: async () => { throw new Error('steps store down'); } } }) as UsageStore;
+    const events: UsagePersistenceEvent[] = [];
+    const terminalOnly = new InteractiveUsageRecorder({
+      ...options('msg:C_USAGE:2000.0004', () => steps), store: failing, onPersistence: (event) => events.push(event),
+    });
+    await terminalOnly.admit();
+    await terminalOnly.recordSuccess(success());
+    assert.deepEqual(events.map(({ phase, outcome }) => [phase, outcome]), [['admission', 'recorded'], ['terminal', 'recorded']],
+      'a steps write that fails never fails the terminal');
+    assert.equal((await store.getOperation('msg:C_USAGE:2000.0004'))?.operation.status, 'completed');
+  } finally {
+    store.close();
+  }
+});
+
 test('delivery recovery preserves the original usage timestamp, execution link, and totals', async () => {
   const store = new SqliteUsageStore(':memory:');
   const events: UsagePersistenceEvent[] = [];
