@@ -162,6 +162,30 @@ export function writeEnvironmentBaseline(evidenceRoot, input, options = {}) {
   return baseline;
 }
 
+export function writeSharedEnvironmentEvidence(evidenceRoot, { baseline, receipt }) {
+  const write = (filePath, value, read) => {
+    let current;
+    try { current = read(); } catch {}
+    if (current !== undefined && stableEnvironmentJson(current) === stableEnvironmentJson(value)) return false;
+    atomicOwnerOnlyJson(filePath, value);
+    return true;
+  };
+  return {
+    baseline: baseline != null && write(environmentBaselinePath(evidenceRoot), validateBaseline(baseline),
+      () => readEnvironmentBaseline(evidenceRoot)),
+    receipt: receipt != null && write(environmentDeployReceiptPath(evidenceRoot), validateDeployReceipt(receipt),
+      () => readEnvironmentDeployReceipt(evidenceRoot)),
+  };
+}
+
+export function validateEnvironmentDeployReceipt(input) {
+  return validateDeployReceipt(input);
+}
+
+export function signEnvironmentDeployReceipt(unsigned) {
+  return validateDeployReceipt(Object.freeze({ ...unsigned, receiptDigest: digest(unsigned) }));
+}
+
 export function readEnvironmentDeployReceipt(pathOrEvidenceRoot) {
   const receiptPath = path.basename(pathOrEvidenceRoot) === DEPLOY_RECEIPT_FILE
     ? pathOrEvidenceRoot
@@ -1070,6 +1094,7 @@ export async function completeEnvironmentDeployment(preflight, options = {}) {
     issuedAt,
   };
   const receipt = Object.freeze({ ...unsigned, receiptDigest: digest(unsigned) });
+  if (options.commitSharedReceipt) options.commitSharedReceipt(receipt);
   const receiptPath = environmentDeployReceiptPath(preflight.registration.evidenceRoot);
   const pendingReceiptPath = join(preflight.registration.evidenceRoot, DEPLOY_RECEIPT_PENDING_FILE);
   recordEnvironmentDeployment(preflight.target, receipt, {
@@ -1644,25 +1669,31 @@ function recoverSafeStaleTargetLock(evidenceRoot, options = {}) {
   return true;
 }
 
-export async function observeProductionEnvironmentAuthority(context, options = {}) {
-  if (options.readFleetRuntimeAuthorities && options.allowTestRuntimeAuthorityReader !== true) {
-    throw fail('TEST_RUNTIME_AUTHORITY_READER_REFUSED');
-  }
+export async function observeEnvironmentWorker(context, options = {}) {
   if (!isRecord(context) || !activeEnvironmentTargets.includes(context.target)
     || !isRecord(context.registration) || !bounded(context.registration.workerName)) {
     throw fail('INVALID_LIVE_AUTHORITY_REQUEST');
   }
-  const target = context.target;
-  const workerName = context.registration.workerName;
-  const providerContext = validateProviderContext(options.providerContext);
-  const runWrangler = options.runWrangler ?? ((args) => spawnSync(
+  return readWorkerAuthority(context, {
+    runWrangler: options.runWrangler ?? runRepositoryWrangler,
+    providerContext: validateProviderContext(options.providerContext),
+    options,
+  });
+}
+
+function runRepositoryWrangler(args) {
+  return spawnSync(
     process.execPath,
     [
       join(resolve(fileURLToPath(new URL('../..', import.meta.url))), 'node_modules', 'wrangler', 'bin', 'wrangler.js'),
       ...args,
     ],
     { encoding: 'utf8' },
-  ));
+  );
+}
+
+async function readWorkerAuthority(context, { runWrangler, providerContext, options }) {
+  const workerName = context.registration.workerName;
   const deployment = parseCommandJson(
     runWrangler(['deployments', 'status', '--json', '--name', workerName, ...providerContext]),
     'WORKER_AUTHORITY_UNAVAILABLE',
@@ -1733,6 +1764,28 @@ export async function observeProductionEnvironmentAuthority(context, options = {
       : [];
   }));
   const stampedMetadata = deploymentMetadataFromBindings(textBindings);
+  return Object.freeze({
+    activeVersion, authDatabaseId, tagStateId: actualTagStateId, schemaGeneration: actualSchemaGeneration,
+    stampedMetadata, textBindings,
+  });
+}
+
+export async function observeProductionEnvironmentAuthority(context, options = {}) {
+  if (options.readFleetRuntimeAuthorities && options.allowTestRuntimeAuthorityReader !== true) {
+    throw fail('TEST_RUNTIME_AUTHORITY_READER_REFUSED');
+  }
+  if (!isRecord(context) || !activeEnvironmentTargets.includes(context.target)
+    || !isRecord(context.registration) || !bounded(context.registration.workerName)) {
+    throw fail('INVALID_LIVE_AUTHORITY_REQUEST');
+  }
+  const target = context.target;
+  const workerName = context.registration.workerName;
+  const providerContext = validateProviderContext(options.providerContext);
+  const runWrangler = options.runWrangler ?? runRepositoryWrangler;
+  const {
+    activeVersion, authDatabaseId, tagStateId: actualTagStateId, schemaGeneration: actualSchemaGeneration,
+    stampedMetadata, textBindings,
+  } = await readWorkerAuthority(context, { runWrangler, providerContext, options });
   if (!stampedMetadata) {
     assertUnstampedRegisteredPredecessor(context, activeVersion, textBindings, options);
   }

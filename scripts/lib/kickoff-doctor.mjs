@@ -106,7 +106,8 @@ function laneVerdict(lane, facts, session) {
   else if (lane.profile === 'mixed') checks.push(check('warn', `Mixed profile, serving ${version ? version.slice(0, 8) : 'unknown'}: a split deployment is in progress, so no deploy command applies`, 'npm run env -- status <lane>, then wait or reconcile.'));
   else if (!lane.readErrors?.length) checks.push(check('warn', 'Deploy profile unknown'));
 
-  if (!lane.claim) checks.push(check('ok', 'Free'));
+  if (lane.lease) checks.push(leaseCheck(lane));
+  else if (!lane.claim) checks.push(check('ok', 'Free'));
   else if (lane.claim.ownWorktree) checks.push(check('ok', `Claimed by this worktree (${lane.claim.branch ?? 'branch unknown'}) until ${lane.claim.expiresAt}`));
   else {
     checks.push(check('block', `Held by another worktree${lane.claim.branch ? ` on ${lane.claim.branch}` : ''} until ${lane.claim.expiresAt}`, 'Use npm run env -- wait-claim <lane> or choose another lane; never take it.'));
@@ -150,6 +151,38 @@ function laneVerdict(lane, facts, session) {
 }
 
 function minutes(ms) { return Math.floor(ms / 60_000); }
+
+function leaseCheck({ lease, claim }) {
+  if (lease.error) {
+    return check('warn', `The shared lease table did not answer (${lease.error}), so who holds this lane is unknown`,
+      'npm run env -- status shows the last view this machine read; a claim needs the table.');
+  }
+  if (claim?.ownWorktree) return check('ok', `Held by this worktree under the shared lease, renewed ${minutes(lease.idleSeconds * 1_000)} min ago`);
+  if (lease.state === 'free') return check('ok', 'Free');
+  if (lease.state === 'window') {
+    return check('block', `Free, but a deploy step window stays open for ${Math.ceil(lease.takeableInSeconds / 60)} min`,
+      'npm run env -- wait-claim <lane> takes the lane when the window ends.');
+  }
+  const holder = `${lease.holder.hostname} ${path.basename(lease.holder.worktree)} (${lease.holder.branch})`;
+  return lease.state === 'expired'
+    ? check('ok', `Held by ${holder}, idle ${minutes(lease.idleSeconds * 1_000)} min: its lease expired, so wait-claim takes the lane`)
+    : check('block', `Held by ${holder}, idle ${minutes(lease.idleSeconds * 1_000)} min; takeable in ${Math.ceil(lease.takeableInSeconds / 60)} min unless it renews`,
+      'Use npm run env -- wait-claim <lane>, which takes the lane when its lease expires, or choose another lane.');
+}
+
+async function sharedLeaseLookup(env) {
+  const registry = await import('./environment-registry.mjs');
+  const root = registry.defaultEnvironmentRoot(env);
+  try {
+    if (registry.environmentRegistryAuthority({ root }) !== 'shared') return null;
+    const coordinator = (await import('./lane-lease.mjs')).createLaneCoordinator({ registryRoot: root, budgetMs: 10_000 });
+    if (!coordinator) return null;
+    const { lanes } = (await import('./lane-lease-commands.mjs')).readLanesStatus(coordinator);
+    return (lane) => lanes.find((entry) => entry.lane === lane) ?? { error: 'no row' };
+  } catch (error) {
+    return () => ({ error: error?.code ?? 'UNKNOWN' });
+  }
+}
 
 const MARK = { ok: '✔', info: '·', warn: '!', human: '?', block: '✖' };
 export function renderKickoff(report) {
@@ -232,6 +265,7 @@ export async function gatherKickoffFacts({
     facts.lanesError = error?.code ?? error?.message ?? String(error);
     return facts;
   }
+  const leaseOf = await load('leases', () => sharedLeaseLookup(env));
   for (const row of rows) {
     const registration = registry.targets?.[row.target] ?? {};
     const claim = registration.claim;
@@ -253,6 +287,7 @@ export async function gatherKickoffFacts({
       versionMatchesRegistry: row.versionMatchesRegistry ?? null,
       missingActorAliases: row.missingActorAliases ?? [], setupFlowUnprovenSince: row.setupFlowUnprovenSince ?? null,
       claim: claim ? { ownWorktree, branch: claim.branch, claimedAt: claim.claimedAt ?? null, expiresAt: claim.expiresAt, heartbeatAt: claimHeartbeatAt(claim, registration.evidenceRoot) } : null,
+      ...(leaseOf ? { lease: leaseOf(row.target) } : {}),
       telemetryReceipt: servingVersion ? telemetryReceiptFor(registration.evidenceRoot, servingVersion) : null,
       started: probed?.started === true,
       checks: {

@@ -284,6 +284,32 @@ test('a core-only lane admits only the exact whole-manifest optional Lists proje
   assert.equal(readEnvironmentRegistry(f.options).targets.amber.setupFlowUnprovenSince, f.revision);
 });
 
+test('the shared lease row learns the receipt before this machine records it, and a refused commit records nothing', async (context) => {
+  const f = fixture({ baseline: splitBaseline() });
+  context.after(() => rmSync(f.parent, { recursive: true, force: true }));
+  claimEnvironment('amber', f.options);
+  const preflight = await preflightEnvironmentMutation('amber', {
+    ...f.options, baseline: splitBaseline(), localContract: splitLocalContract(), observeAuthority: async () => authority(),
+  });
+  const mutationLease = beginEnvironmentDeployment(preflight, { ...f.options, localContract: splitLocalContract() });
+  const receiptPath = environmentDeployReceiptPath(f.records[0]!.evidenceRoot);
+  const local = () => ({ servingVersion: readEnvironmentRegistry(f.options).targets.amber.servingVersion, receipt: existsSync(receiptPath) });
+  const complete = (commitSharedReceipt: (receipt: unknown) => void) => completeEnvironmentDeployment(preflight, {
+    ...f.options, deployedVersion: 'version-next', mutationLease, commitSharedReceipt,
+    observeAuthority: async () => authority('amber', { activeVersion: 'version-next', deploymentMetadata: preflight.deploymentMetadata }),
+  });
+
+  await assert.rejects(complete(() => { throw Object.assign(new Error('LEASE_LOST'), { code: 'LEASE_LOST' }); }),
+    (error: { code?: string }) => error.code === 'LEASE_LOST');
+  assert.deepEqual(local(), { servingVersion: 'version-amber', receipt: false });
+  assert.equal(existsSync(join(f.records[0]!.evidenceRoot, 'deploy-intent.json')), true);
+
+  let atCommit: unknown;
+  const receipt = await complete((committed) => { atCommit = { committed, ...local() }; });
+  assert.deepEqual(atCommit, { committed: receipt, servingVersion: 'version-amber', receipt: false });
+  assert.deepEqual(local(), { servingVersion: 'version-next', receipt: true });
+});
+
 test('optional Lists compatibility rejects cross-pairs, other manifest changes, and scope drift', async (context) => {
   const cases = [
     {

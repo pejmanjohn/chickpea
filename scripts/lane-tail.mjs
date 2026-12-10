@@ -16,6 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { DEFAULT_STALL_MINUTES, DEFAULT_TAIL_MINUTES, MAX_TAIL_MINUTES, runTail } from './lib/lane-tail.mjs';
+import { renewLaneLease } from './lib/lane-renewal.mjs';
 import { QA_LANES } from './lib/qa-lanes.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -81,5 +82,6 @@ export async function main(argv, { env = process.env, stderr = process.stderr } 
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await renewLaneLease({ lane: QA_LANES.find((lane) => lane === process.argv[2]), mode: 'background' });
   process.exitCode = await main(process.argv.slice(2));
 }

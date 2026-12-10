@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
-import { parseArguments, runCases } from '../scripts/verify-smoke.mjs';
+import { claimForSmoke, parseArguments, runCases } from '../scripts/verify-smoke.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
 import { appendSmokeLedger, readSmokeLedger, SMOKE_LEDGER_SCHEMA, smokePassed } from '../scripts/lib/smoke-ledger.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
@@ -67,4 +67,44 @@ test('the smoke refuses unknown lanes, relative paths and unknown cases', () => 
   assert.throws(() => parseArguments(['--lane', 'amber', '--cases', 'dm-reply,nope']), /Unknown cases: nope/);
   const options = parseArguments(['--lane', 'amber', '--skip-deploy', '--no-ledger', '--cases', 'dm-reply'], { cwd: '/abs' });
   assert.deepEqual([options.deploy, options.ledger, options.cases, options.candidate], [false, null, ['dm-reply'], '/abs']);
+});
+
+test('each smoke case renews the lane lease first, and a lost lease blocks the case before it runs', async () => {
+  let renewals = 0;
+  const ran: string[] = [];
+  const cases = ['one', 'two', 'three'].map((id) => ({ id, run: async () => { ran.push(id); return { result: 'pass', category: null, summary: 'ok' }; } }));
+  const held = await runCases(cases, {}, { renew: async () => { renewals += 1; } });
+  assert.deepEqual([renewals, ran, held.map((outcome: { result: string }) => outcome.result)], [3, ['one', 'two', 'three'], ['pass', 'pass', 'pass']]);
+  ran.length = 0;
+  let calls = 0;
+  const lost = await runCases(cases, {}, {
+    renew: async () => {
+      calls += 1;
+      if (calls > 1) throw Object.assign(new Error('LEASE_LOST'), { code: 'LEASE_LOST' });
+    },
+  });
+  assert.deepEqual(ran, ['one'], 'a case that could not renew never touched the lane');
+  assert.deepEqual(lost.map((outcome: { result: string; category: string | null }) => [outcome.result, outcome.category]),
+    [['pass', null], ['blocked', 'lease'], ['blocked', 'lease']]);
+  assert.match(lost[1].summary, /LEASE_LOST/);
+});
+
+test('a smoke without a deploy names the commit the lane serves after the claim, not this machine\'s earlier view of it', () => {
+  // Another machine deployed NEW since this machine last looked. The claim hydrates the local record from the live Worker.
+  const registry = { targets: { amber: { sourceRevision: 'old'.padEnd(40, '0'), sourceDirty: false, claim: null as null | { canonicalWorktreePath: string } } } };
+  const calls: string[][] = [];
+  const run = (_cwd: string, args: string[]) => {
+    calls.push(args);
+    registry.targets.amber = { sourceRevision: 'new'.padEnd(40, '0'), sourceDirty: true, claim: { canonicalWorktreePath: '/work/candidate' } };
+    return { status: 0, body: null, error: null };
+  };
+  const input = { lane: 'amber', candidate: '/work/candidate', deploy: false, claimTimeoutMs: 1000, env: {} };
+  const claimed = claimForSmoke(input, { run, readRegistry: () => registry });
+  assert.deepEqual(claimed, { status: 0, heldBefore: false, dirty: true, coreSha: 'new'.padEnd(40, '0') });
+  assert.equal(calls[0]![0], 'wait-claim');
+  // The candidate that already holds the lane restamps, and a failed claim names no commit.
+  assert.equal(claimForSmoke(input, { run, readRegistry: () => registry }).heldBefore, true);
+  assert.equal(calls[1]![0], 'restamp');
+  const refused = claimForSmoke({ ...input, candidate: '/work/other' }, { run: () => ({ status: 3, body: null, error: 'TARGET_CLAIMED' }), readRegistry: () => registry });
+  assert.deepEqual(refused, { status: 3, error: 'TARGET_CLAIMED', heldBefore: false });
 });

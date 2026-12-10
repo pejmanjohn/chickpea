@@ -171,6 +171,8 @@ async function main() {
     }
     return;
   }
+  const { describeLeaseFailure, renewLaneLease } = await import('./lib/lane-renewal.mjs');
+  try { await renewLaneLease({ lane: options.lane, required: true }); } catch (error) { throw new Error(describeLeaseFailure(error)); }
   const seedToken = readLaneSeedToken(options.lane);
   if (!seedToken) {
     throw new Error(`The ${options.lane} lane has no seed token yet. Deploy it once with the guarded deploy.`);

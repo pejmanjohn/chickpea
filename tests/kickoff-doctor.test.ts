@@ -402,3 +402,24 @@ test('the verifier root matches the lane browser CLI: the root variable wins, th
   assert.equal(verifierRoot({ env: {}, home, create: false }), join(home, '.chickpea', 'browsers'));
   assert.equal(verifierRoot({ env: { CHICKPEA_LANE_CHROME_ROOT: explicit }, home, create: false }), explicit);
 });
+
+test('on a machine that shares its lanes the doctor reads who holds each one from the lease table', () => {
+  const holder = { hostname: 'laptop', worktree: '/work/chickpea-2', branch: 'fix/routing', head: 'abc12345' };
+  const lease = (overrides: object) => ({ state: 'held', holder, idleSeconds: 240, takeableInSeconds: 1620, ...overrides });
+  const line = (overrides: object, claim: object | null = null) =>
+    kickoffReport(facts({ lanes: [lane({ claim, lease: lease(overrides) })] })).lanes[0].checks.find((c: any) => /Held|Free|lease table/.test(c.text));
+  const held = line({});
+  assert.deepEqual([held.level, held.text], ['block', 'Held by laptop chickpea-2 (fix/routing), idle 4 min; takeable in 27 min unless it renews']);
+  assert.match(held.fix, /wait-claim <lane>, which takes the lane when its lease expires/);
+  const expired = line({ state: 'expired', idleSeconds: 2460, takeableInSeconds: 0 });
+  assert.deepEqual([expired.level, expired.text], ['ok', 'Held by laptop chickpea-2 (fix/routing), idle 41 min: its lease expired, so wait-claim takes the lane']);
+  assert.deepEqual([line({ state: 'free', holder: null }).level, line({ state: 'free', holder: null }).text], ['ok', 'Free']);
+  assert.equal(line({ state: 'window', holder: null, takeableInSeconds: 600 }).level, 'block');
+  const own = line({}, { ownWorktree: true, branch: 'mine', expiresAt: 'later' });
+  assert.deepEqual([own.level, own.text], ['ok', 'Held by this worktree under the shared lease, renewed 4 min ago']);
+  const placeholder = line({ state: 'free', holder: null }, { ownWorktree: false, branch: 'shared-lane-lease', expiresAt: '9999-12-31T23:59:59.999Z' });
+  assert.deepEqual([placeholder.level, placeholder.text], ['ok', 'Free']);
+  const unknown = line({ error: 'LANE_COORDINATOR_UNAVAILABLE' });
+  assert.deepEqual([unknown.level, /who holds this lane is unknown/.test(unknown.text)], ['warn', true]);
+  assert.equal(kickoffReport(facts({ lanes: [lane({ lease: lease({ state: 'expired' }) })] })).ok, true, 'an expired holder does not block a run');
+});

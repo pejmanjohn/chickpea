@@ -103,6 +103,24 @@ const cliArgs = process.argv.slice(2);
     if (!existsSync(script)) { console.error(`${target} is not a Chickpea checkout (no scripts/deploy-with-epilogue.mjs).`); process.exit(2); }
     cliArgs.splice(index, consumed);
     if (realpathSync(target) !== realpathSync(runnerRoot)) {
+      const lane = process.env.CHICKPEA_DEPLOY_TARGET?.trim();
+      const predatesLaneLeases = !existsSync(path.join(target, 'scripts', 'lib', 'lane-deploy-window.mjs'));
+      if (isQaLane(lane) && !cliArgs.includes('--dry-run') && !cliArgs.includes('--preflight-only') && predatesLaneLeases) {
+        const laneWindowApi = await import('./lib/lane-deploy-window.mjs');
+        try {
+          const status = await laneWindowApi.runPinnedDeployInWindow({
+            target: lane, worktreePath: realpathSync(target), command: process.execPath, args: [script, ...cliArgs],
+            onEnd: () => {
+              console.error(`The deploy window on ${lane} ended, so the deploy was stopped. Run npm run env -- reconciliation ${lane} before deploying again.`);
+              process.exit(1);
+            },
+          });
+          if (status !== null) process.exit(status);
+        } catch (error) {
+          console.error(laneWindowApi.describeLeaseFailure(error));
+          process.exit(1);
+        }
+      }
       const forwarded = spawnSync(process.execPath, [script, ...cliArgs], { cwd: target, stdio: 'inherit', env: process.env });
       if (forwarded.error) console.error(`Could not run ${script}: ${forwarded.error.message}`);
       if (forwarded.signal) process.kill(process.pid, forwarded.signal);
@@ -343,8 +361,11 @@ let resumedEnvironmentDeployment;
 let environmentMutationLease;
 let qaCandidateApi;
 let qaSourceAdmission;
+let laneWindowApi;
 if (selectedEnvironmentTarget) {
   try {
+    laneWindowApi = await import('./lib/lane-deploy-window.mjs');
+    laneWindowApi.requireLaneLease({ target: selectedEnvironmentTarget, worktreePath: projectRoot });
     // Admission is deliberately outside the nonce-bound intent/receipt schema.
     // Every upload, including a resumed upload, needs it. The separate env
     // reconciliation command can finish old intents without changing source.
@@ -394,7 +415,7 @@ if (selectedEnvironmentTarget) {
       );
     }
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(laneWindowApi ? laneWindowApi.describeLeaseFailure(error) : error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
 }
@@ -1380,6 +1401,31 @@ if (selectedEnvironmentTarget) {
   }
 }
 
+let laneWindow;
+if (selectedEnvironmentTarget) {
+  try {
+    laneWindow = laneWindowApi.openLaneDeployWindow({
+      target: selectedEnvironmentTarget,
+      worktreePath: projectRoot,
+      intent: laneWindowApi.deployIntentSummary(finalEnvironmentPreflight),
+      onEnd: () => {
+        console.error(
+          `The deploy window on ${selectedEnvironmentTarget} ended, so the deploy and its steps were stopped. ` +
+          `Run npm run env -- reconciliation ${selectedEnvironmentTarget} before deploying again.`,
+        );
+        process.exit(1);
+      },
+    });
+    if (laneWindow) process.once('exit', () => { laneWindow.abort(); });
+  } catch (error) {
+    console.error(laneWindowApi.describeLeaseFailure(error));
+    process.exit(1);
+  }
+}
+const runMutation = async (command, args, options) => (laneWindow
+  ? laneWindow.spawn(command, args, options)
+  : spawnSync(command, args, options));
+
 // D1 migrations are forward-only and idempotent. Apply them before the Worker
 // starts serving a schema it expects. If deploy later fails, rerunning this
 // command resumes from D1's migration ledger; never attempt schema rollback.
@@ -1393,7 +1439,7 @@ if (!deployArgs.includes('--dry-run') && !upgradeContext) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
-  const migration = spawnSync(
+  const migration = await runMutation(
     process.execPath,
     [
       wranglerBin,
@@ -1548,12 +1594,13 @@ if (selectedEnvironmentTarget) {
     const service = egress.secretEgressService(builtArtifact.config);
     if (service) {
       process.stdout.write(`Deploying the secret egress script ${service} before the Worker...\n`);
-      const status = egress.deploySecretEgress({
+      const status = await egress.deploySecretEgress({
         wranglerBin,
         projectRoot,
         mainConfigPath: builtArtifact.configPath,
         mainConfig: builtArtifact.config,
         providerArgs: deploymentResourceArgs(),
+        spawn: runMutation,
       });
       if (status !== 0) {
         removeSecretsFile(preparedSecrets);
@@ -1579,6 +1626,7 @@ const child = spawn(
   { cwd: projectRoot, stdio: ['inherit', 'pipe', 'inherit'] },
 );
 activeChild = child;
+laneWindow?.watch(child);
 
 let deployedUrl = '';
 let deployedVersionId = '';
@@ -1838,11 +1886,12 @@ child.on('close', async (code) => {
           projectRoot,
           providerContext: deploymentResourceArgs(),
           mutationLease: environmentMutationLease,
+          ...(laneWindow ? { commitSharedReceipt: (receipt) => laneWindow.commit(receipt) } : {}),
         },
       );
     }
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(laneWindowApi ? laneWindowApi.describeLeaseFailure(error) : error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
     return;
   }

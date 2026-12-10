@@ -13,6 +13,17 @@ import {
 } from './environment-registry.mjs';
 
 const TARGETS = activeEnvironmentTargets;
+const LOCAL_LANES = Object.freeze({
+  readStatus: readEnvironmentStatus,
+  claim: claimEnvironment,
+  release: releaseEnvironment,
+  reuse(target, registryOptions) {
+    const { claim } = assertLiveEnvironmentClaim(target, registryOptions);
+    let heartbeatAt = null;
+    try { heartbeatAt = heartbeatEnvironmentClaim(target, registryOptions).heartbeatAt; } catch {}
+    return { claim, heartbeatAt };
+  },
+});
 const RETRYABLE_CLAIM_ERRORS = new Set([
   'NO_TARGET_AVAILABLE',
   'TARGET_CLAIMED',
@@ -41,6 +52,8 @@ export async function waitForEnvironmentClaim(selector, options = {}) {
   delete registryOptions.readHead;
   delete registryOptions.onStatusChange;
   delete registryOptions.chooseLane;
+  delete registryOptions.lanes;
+  const lanes = options.lanes ?? LOCAL_LANES;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const sleep = options.sleep ?? abortableSleep;
   const readHead = options.readHead ?? readWorktreeHead;
@@ -65,7 +78,7 @@ export async function waitForEnvironmentClaim(selector, options = {}) {
     assertSourceUnchanged();
     const beforeStatus = monotonicNow();
     if (attemptedAvailability && beforeStatus >= deadline) {
-      const finalStatus = readEnvironmentStatus(registryOptions);
+      const finalStatus = await lanes.readStatus(registryOptions);
       emitStatusChange(finalStatus, options.onStatusChange, (signature) => {
         if (signature === lastSignature) return false;
         lastSignature = signature;
@@ -74,7 +87,7 @@ export async function waitForEnvironmentClaim(selector, options = {}) {
       return timeoutResult(selector, startedAt, monotonicNow(), finalStatus);
     }
 
-    const status = readEnvironmentStatus(registryOptions);
+    const status = await lanes.readStatus(registryOptions);
     attemptedAvailability = true;
     emitStatusChange(status, options.onStatusChange, (signature) => {
       if (signature === lastSignature) return false;
@@ -88,16 +101,12 @@ export async function waitForEnvironmentClaim(selector, options = {}) {
           selectedTarget: status.selectedTarget,
         });
       }
-      const existing = assertLiveEnvironmentClaim(status.selectedTarget, registryOptions).claim;
-      // Reusing its own claim is the holder's heartbeat; a failed write never
-      // fails the wait.
-      let heartbeatAt = null;
-      try { heartbeatAt = heartbeatEnvironmentClaim(status.selectedTarget, registryOptions).heartbeatAt; } catch { /* advisory */ }
+      const { claim: existing, heartbeatAt } = await lanes.reuse(status.selectedTarget, registryOptions);
       return acquiredResult(existing, selector, startedAt, monotonicNow(), true, heartbeatAt);
     }
     // Normal claim historically repairs an orphan marker. Waiting is deliberately
     // narrower: leave that evidence untouched for an explicit reconciliation.
-    if (existsSync(environmentMarkerPath(worktreePath))) {
+    if (existsSync(environmentMarkerPath(worktreePath)) && !lanes.ownsMarker?.(registryOptions)) {
       throw new EnvironmentWaitError('WAIT_ORPHAN_MARKER_REQUIRES_RECONCILIATION');
     }
 
@@ -116,15 +125,15 @@ export async function waitForEnvironmentClaim(selector, options = {}) {
     }
     if (available) {
       try {
-        const claim = claimEnvironment(available.target, registryOptions);
+        const claim = await lanes.claim(available.target, registryOptions);
         if (options.signal?.aborted) {
-          releaseNewClaimOrThrow(available.target, registryOptions, 'WAIT_CANCELLED');
+          releaseNewClaimOrThrow(lanes, available.target, registryOptions, 'WAIT_CANCELLED');
           throw new EnvironmentWaitError('WAIT_CANCELLED');
         }
         const claimedStatus = readEnvironmentStatus({ ...registryOptions, target: available.target });
         const claimedLane = claimedStatus.targets[0];
         if (claimedLane?.health !== 'ready' || claimedLane.verifierLock.status !== 'clear') {
-          releaseNewClaimOrThrow(available.target, registryOptions, 'WAIT_ACQUIRED_LANE_CHANGED');
+          releaseNewClaimOrThrow(lanes, available.target, registryOptions, 'WAIT_ACQUIRED_LANE_CHANGED');
           throw new EnvironmentWaitError('WAIT_ACQUIRED_LANE_CHANGED', {
             target: available.target,
             health: claimedLane?.health ?? 'missing',
@@ -132,13 +141,17 @@ export async function waitForEnvironmentClaim(selector, options = {}) {
           });
         }
         if (options.signal?.aborted) {
-          releaseNewClaimOrThrow(available.target, registryOptions, 'WAIT_CANCELLED');
+          releaseNewClaimOrThrow(lanes, available.target, registryOptions, 'WAIT_CANCELLED');
           throw new EnvironmentWaitError('WAIT_CANCELLED');
         }
         return acquiredResult(claim, selector, startedAt, monotonicNow(), false);
       } catch (error) {
         if (!(error instanceof EnvironmentRegistryError)
           || !RETRYABLE_CLAIM_ERRORS.has(error.code)) throw error;
+        if (error.details?.laneUnusable === true) {
+          attemptedAvailability = false;
+          continue;
+        }
       }
     } else if (!free.length && !considered.some(retryableStatus)) {
       throw new EnvironmentWaitError('WAIT_ENVIRONMENT_NOT_RETRYABLE', {
@@ -169,9 +182,9 @@ function timeoutResult(selector, startedAt, finishedAt, status) {
   });
 }
 
-function releaseNewClaimOrThrow(target, registryOptions, interruptedBy) {
+function releaseNewClaimOrThrow(lanes, target, registryOptions, interruptedBy) {
   try {
-    releaseEnvironment(target, registryOptions);
+    lanes.release(target, registryOptions);
   } catch (error) {
     throw new EnvironmentWaitError('WAIT_ACQUIRED_CLAIM_RELEASE_FAILED', {
       target,
