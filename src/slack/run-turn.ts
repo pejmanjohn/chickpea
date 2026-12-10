@@ -1586,9 +1586,14 @@ async function runTurnAttempt(
   const replaying = options.flueDispatch?.flueSettlement !== undefined;
   const replayReceipt = replaying ? options.flueDispatch?.dispatchReceipt : undefined;
   const replayInstanceId = options.flueDispatch?.dispatchEnvelope?.instanceId;
-  if (replayReceipt && replayInstanceId && runtimePlanDecision) {
+  /** The run's settled history, read at most once for its steps and its review copy. */
+  let historyRead: ReturnType<typeof readAgentHistoryBounded> | undefined;
+  const readHistory = replayInstanceId === undefined
+    ? undefined
+    : () => (historyRead ??= readAgentHistoryBounded(platformEnv, replayInstanceId, RUN_REVIEW_HISTORY_MESSAGES));
+  if (replayReceipt && readHistory && runtimePlanDecision) {
     const { runtimePlan } = runtimePlanDecision;
-    void Promise.all([stepsModule, readAgentHistoryBounded(platformEnv, replayInstanceId, RUN_REVIEW_HISTORY_MESSAGES)])
+    void Promise.all([stepsModule, readHistory()])
       .then(([tracking, snapshot]) => {
         if (!tracking || !snapshot) return;
         const tracker = new tracking.RoutineSideEffectTracker(replayReceipt.submissionId, runtimePlan);
@@ -1734,7 +1739,7 @@ async function runTurnAttempt(
     await recordInteractionProgress({ acknowledgment: { ...persisted, cleanup: 'done' } });
   };
   /** What a hosted run review copies, filled in as the turn learns it. */
-  const review: SlackRunReview = {};
+  const review: SlackRunReview = readHistory ? { readHistory } : {};
   const finishReview = async (outcome: RunReviewOutcome | undefined): Promise<void> => {
     if (review.session && outcome && reviewRunId !== undefined) {
       await review.session.finish(
@@ -3101,6 +3106,8 @@ interface SlackRunReview {
   answer?: string;
   error?: unknown;
   model?: AgentDispatchResult['returnedModel'];
+  /** The turn's one read of its settled history, shared with its steps. */
+  readHistory?: () => ReturnType<typeof readAgentHistoryBounded>;
 }
 
 const RUN_REVIEW_SURFACES = {
@@ -3141,7 +3148,7 @@ function slackRunReviewEnding(
       ? {
           history: {
             submissionId: receipt.submissionId,
-            read: () => readAgentHistoryBounded(platformEnv, instanceId, RUN_REVIEW_HISTORY_MESSAGES),
+            read: review.readHistory ?? (() => readAgentHistoryBounded(platformEnv, instanceId, RUN_REVIEW_HISTORY_MESSAGES)),
           },
         }
       : {}),
