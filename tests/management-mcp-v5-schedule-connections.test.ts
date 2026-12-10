@@ -206,14 +206,14 @@ test('a schedule that uses another person\'s own connection says who can change 
   const refused = errorOf(await owner('save_schedule', { ...change, requiredConnections: listed.requiredConnections, idempotencyKey: 'owner-edit' }), 'invalid_input');
   assert.deepEqual([refused.message, refused.nextStep], [
     'requiredConnections names a connection you can\'t use: connection_crm_maya. A schedule is saved only with connections the person ' +
-      'saving it can use, and that is another person\'s own connection or one no longer on the Agent.',
+      'saving it can use, and that is another person\'s own connection or one not on this Agent.',
     'If it is another person\'s own connection, they can make the change, or take_over_schedule with your own connectionIds from ' +
-      'get_agent makes the schedule run as you and then you can. If it is gone, send the connectionIds from get_agent the task uses instead.',
+      'get_agent makes the schedule run as you and then you can. If it is not on the Agent, send the connectionIds from get_agent the task uses instead.',
   ]);
   const kept = errorOf(await owner('take_over_schedule', { scheduleId: listed.scheduleId, version: listed.version, idempotencyKey: 'keep' }), 'invalid_input');
   assert.deepEqual([kept.message, kept.nextStep], [
     'This schedule uses a connection you can\'t use: connection_crm_maya. A schedule you take over runs with your own connections, ' +
-      'and that is another person\'s own connection or one no longer on the Agent.',
+      'and that is another person\'s own connection or one not on this Agent.',
     'Send requiredConnections: the connectionIds from get_agent the task uses, yours in place of that one.',
   ]);
   assert.deepEqual((await saved(f)).required, ['connection_crm_maya', 'connection_tickets'], 'nothing changed');

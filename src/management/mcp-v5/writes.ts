@@ -607,8 +607,8 @@ function connectionAccounts(
  * save would refuse without saying which or why. Chickpea checks a
  * schedule's connections against the person who saves it or takes it over,
  * and never swaps one account for another (routines/agent-authority.ts).
- * Another person's own connection, and one no longer on the Agent, are not
- * on the caller's get_agent; a chosen one must be ready. An Agent the caller
+ * Another person's own connection, and one not on the Agent, are not on
+ * the caller's get_agent; a chosen one must be ready. An Agent the caller
  * can't edit is not in the snapshot: their own direct-message schedule with
  * it is left to the save to judge.
  */
@@ -625,12 +625,12 @@ function requireUsableConnections(
   if (notYours.length) {
     const what = `${chosen ? 'requiredConnections names' : 'This schedule uses'} ${notYours.length === 1 ? 'a connection' : 'connections'} you can't use: ${notYours.join(', ')}.`;
     if (tool === 'take_over_schedule') {
-      fail('invalid_input', `${what} A schedule you take over runs with your own connections, and that is another person's own connection or one no longer on the Agent.`, {
+      fail('invalid_input', `${what} A schedule you take over runs with your own connections, and that is another person's own connection or one not on this Agent.`, {
         nextStep: 'Send requiredConnections: the connectionIds from get_agent the task uses, yours in place of that one.',
       });
     }
-    fail('invalid_input', `${what} A schedule is saved only with connections the person saving it can use, and that is another person's own connection or one no longer on the Agent.`, {
-      nextStep: 'If it is another person\'s own connection, they can make the change, or take_over_schedule with your own connectionIds from get_agent makes the schedule run as you and then you can. If it is gone, send the connectionIds from get_agent the task uses instead.',
+    fail('invalid_input', `${what} A schedule is saved only with connections the person saving it can use, and that is another person's own connection or one not on this Agent.`, {
+      nextStep: 'If it is another person\'s own connection, they can make the change, or take_over_schedule with your own connectionIds from get_agent makes the schedule run as you and then you can. If it is not on the Agent, send the connectionIds from get_agent the task uses instead.',
     });
   }
   if (!chosen) return;
