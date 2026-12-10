@@ -14,6 +14,7 @@ import {
   type ManagementOperation,
   type ManagementRoutineSnapshot,
   type ManagementWorkspaceSnapshot,
+  type SkillTextEdit,
 } from '../types.ts';
 import {
   agentSummary,
@@ -31,7 +32,8 @@ import {
   type ChangeResult,
 } from './changes.ts';
 import { fail, guideFirst, mcpToolError, versionToken } from './conventions.ts';
-import { agentPatch, resolveChannels } from './proposals.ts';
+import { editedText } from './long-text.ts';
+import { agentPatch, INSTRUCTIONS, resolveChannels } from './proposals.ts';
 import {
   connectionAccountId,
   connectionLabels,
@@ -258,8 +260,8 @@ export async function updateAgent(
   input: In<typeof schemas.updateAgentInputSchema>,
 ): Promise<ChangeResult> {
   const { agentId, version, imageModel } = input;
-  const patch = agentPatch(input);
-  const fieldsChange = Object.keys(patch).length > 0;
+  const fields = agentPatch(input);
+  const fieldsChange = Object.keys(fields).length > 0 || input.edits !== undefined;
   if (!fieldsChange && imageModel === undefined) fail('invalid_input', 'Name at least one field to change.');
   if (fieldsChange && imageModel !== undefined && input.on === false) {
     fail('invalid_input', 'Turn the Agent off and change its image model in separate calls.', {
@@ -274,6 +276,9 @@ export async function updateAgent(
       args: input,
       operations: async () => {
         const agent = await editableAgent(deps, context, agentId, version);
+        // Edits resolve against the instructions at the version just checked: the text the caller read.
+        const instructions = editedText(INSTRUCTIONS, agent.instructions, input.instructions, input.edits);
+        const patch = instructions === undefined ? fields : { ...fields, instructions };
         return [{ itemId: 'update_agent', kind: 'update_agent', agentId, expectedRevision: agent.revision, patch }];
       },
     });
@@ -297,7 +302,7 @@ export async function updateAgent(
     if (result.status === 'clarification_required') return changeResult(deps, context, result, { agentId });
     results.push(result);
   }
-  const saved = results.length > 1 ? 'Saved the Agent and its image model.' : fieldsChange ? savedWords(patch) : undefined;
+  const saved = results.length > 1 ? 'Saved the Agent and its image model.' : fieldsChange ? savedWords(fields) : undefined;
   const last = await changeResult(deps, context, results.at(-1)!, { agentId, ...(saved ? { summary: saved } : {}) });
   // A pair is two receipts, so neither alone undoes the change.
   if (results.length > 1) delete last.undoToken;
@@ -313,6 +318,9 @@ function savedWords(patch: ManagementAgentPatch): ((name: string) => string) | u
   if (patch.editPolicy !== undefined) return (name) => `Changed who can edit ${name}.`;
   return undefined;
 }
+
+/** The memory as `editedText` names and bounds it: update_agent_memory's body limit. */
+const MEMORY = { what: 'memory', field: 'body', max: 65_536 } as const;
 
 export async function updateAgentMemory(
   deps: FiveZeroDeps,
@@ -330,12 +338,14 @@ export async function updateAgentMemory(
         'The memory',
         'get_agent_memory',
       );
+      const body = editedText(MEMORY, memory.body, input.body, input.edits);
+      if (body === undefined) fail('invalid_input', 'Send body or edits, so nothing changed.', { nextStep: 'Send edits for a change to passages of the memory, or body for the whole new text.' });
       return [{
         itemId: 'update_agent_memory',
         kind: 'update_agent_memory',
         agentId: input.agentId,
         expectedRevision: memory.revision,
-        body: input.body,
+        body,
       }];
     },
   });
@@ -494,15 +504,45 @@ function proposedInstead(): never {
 
 type UploadOutput = Out<typeof schemas.uploadSkillFilesOutput>;
 
+/** The one skill a call edits in place, when it sends skill and edits instead of files. */
+function skillEdit(input: In<typeof schemas.uploadSkillFilesInput>): SkillTextEdit | undefined {
+  const { files, skill, edits, version } = input;
+  if (files === undefined && skill === undefined && edits === undefined) {
+    fail('invalid_input', 'Send files, or skill and edits, so nothing changed.', {
+      nextStep: 'Send files to install skills, or skill and edits to change passages of one installed skill.',
+    });
+  }
+  if (skill === undefined && edits === undefined) return undefined;
+  if (files !== undefined) {
+    fail('invalid_input', 'Send files, or skill and edits, not both, so nothing changed.', {
+      nextStep: 'Send files to install skills, or skill and edits to change passages of one installed skill, in separate calls.',
+    });
+  }
+  if (skill === undefined || edits === undefined) {
+    fail('invalid_input', 'Send skill and edits together, so nothing changed.', {
+      nextStep: 'Name the skill from get_agent in skill, and its changes in edits.',
+    });
+  }
+  if (version === undefined) {
+    fail('invalid_input', 'Send the version get_agent returned with edits, so nothing changed.', {
+      nextStep: 'Call get_agent, read the skill, and send its version with the edits.',
+    });
+  }
+  return { skill, edits };
+}
+
 export async function uploadSkillFiles(
   deps: FiveZeroDeps,
   input: In<typeof schemas.uploadSkillFilesInput>,
 ): Promise<UploadOutput> {
+  const edit = skillEdit(input);
   const context = await deps.context();
+  // The service applies a skill's edits itself, after its replay lookup, so a retry
+  // replays even once the passage it found is gone.
   const result = await forManagedAgent(deps.service.uploadSkills({
     context,
     agentId: input.agentId,
-    files: input.files,
+    ...(edit ? { edit } : { files: input.files! }),
     idempotencyKey: input.idempotencyKey,
     ...(input.replaceExisting !== undefined ? { replaceExisting: input.replaceExisting } : {}),
     ...readCheck(context, input.version),
@@ -520,9 +560,11 @@ export async function uploadSkillFiles(
   const changed = result.status === 'updated';
   return {
     status: changed ? 'done' : result.conflicts.length ? 'needs_choice' : 'unchanged',
-    summary: changed
-      ? `Added ${lists.added.length} and replaced ${lists.replaced.length} skill${lists.added.length + lists.replaced.length === 1 ? '' : 's'}.`
-      : 'No skill was added or replaced.',
+    summary: edit
+      ? changed ? `Changed the ${edit.skill} skill.` : `The ${edit.skill} skill already says that, so nothing changed.`
+      : changed
+        ? `Added ${lists.added.length} and replaced ${lists.replaced.length} skill${lists.added.length + lists.replaced.length === 1 ? '' : 's'}.`
+        : 'No skill was added or replaced.',
     ...(result.conflicts.length
       ? { nextStep: 'Some skills have the same name and different content. Ask the person; only if they want them replaced, call again with replaceExisting true and a new idempotencyKey.' }
       : {}),

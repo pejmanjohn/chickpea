@@ -94,6 +94,7 @@ import {
 import {
   parseSkillSource,
   resolveSkillSource,
+  MAX_INSTRUCTIONS,
   SkillImportError,
   type ParsedSkillSource,
   type SkillResolution,
@@ -107,6 +108,7 @@ import {
   type UploadedSkillCandidate,
   type UploadedSkillFile,
 } from '../config/skill-upload.ts';
+import { applyPassageEdits } from './passage-edits.ts';
 import { readSlackSkillFiles } from './slack-skill-files.ts';
 import type { SkillReplacementQuestion } from './skill-replacement-judge.ts';
 import { providerPrefix } from '../config/model-access.ts';
@@ -328,6 +330,7 @@ import {
   type ManageAgentSkillInput,
   type ManageAgentSkillResult,
   type SkillActionReceiptMetadata,
+  type SkillTextEdit,
   type UploadedSkillReceipt,
   type UploadSkillsApplication,
   type UploadSkillsFile,
@@ -1162,6 +1165,7 @@ export class WorkspaceManagementService {
       target: { kind: 'agent', id: agentId },
     });
     const agent = await this.requireEditableAgent(actor, agentId);
+    if (input.edit) return await this.editSkillText(actor, agent, { ...input, agentId, edit: input.edit });
     const { slackAttachments } = this.stores;
     if (slackFileIds && !slackAttachments) {
       throw new ManagementError('invalid_request', 'Skill upload from Slack is unavailable. No change was made.');
@@ -1200,6 +1204,17 @@ export class WorkspaceManagementService {
         slack,
       );
     }
+    return await this.applySkillPlan(input, agent, operationId, plan, slack);
+  }
+
+  /** The skills a plan leaves, written as one Agent change at the revision the plan was computed from. */
+  private async applySkillPlan(
+    input: { context: ManagementActorContext; idempotencyKey: string },
+    agent: CustomAgentConfig,
+    operationId: string,
+    plan: SkillUploadPlan,
+    slack: boolean,
+  ): Promise<UploadSkillsResult> {
     const itemId = 'skill-upload';
     const applied = requireManagementApplyResult(await this.applyWorkspaceChanges({
       context: input.context,
@@ -1208,7 +1223,7 @@ export class WorkspaceManagementService {
       operations: [{
         itemId,
         kind: 'update_agent',
-        agentId,
+        agentId: agent.id,
         expectedRevision: agent.revision,
         patch: { skills: plan.skills },
       }],
@@ -1229,6 +1244,77 @@ export class WorkspaceManagementService {
       activation: applied.activation,
       undoAvailable: outcome.undoAvailable === true,
     }, outcome.links, slack);
+  }
+
+  /**
+   * One installed skill's text with passage edits applied, written as a
+   * replacement of that skill alone: it stays on or off, and an imported one
+   * keeps where it came from, as an upload that replaces it does. The replay
+   * lookup comes before the edits are applied, so a retry whose passage the
+   * first call already changed replays instead of failing to find it.
+   */
+  private async editSkillText(
+    actor: LiveManagementActor,
+    agent: CustomAgentConfig,
+    input: UploadSkillsInput & { agentId: string; edit: SkillTextEdit },
+  ): Promise<UploadSkillsResult> {
+    const { edit } = input;
+    const operationId = skillEditOperationId(actor, input);
+    const replay = await this.stores.management.getRequest(operationId);
+    if (replay) return await this.replaySkillEdit(actor, agent, replay, edit.skill);
+    input.checkRead?.(agent);
+    const index = agent.skills.findIndex(({ name }) => name === edit.skill);
+    const existing = agent.skills[index];
+    if (!existing) {
+      throw new ManagementError('invalid_request', `${agent.name} has no skill named ${edit.skill}, so nothing changed. Its skills are in get_agent.`);
+    }
+    const instructions = applyPassageEdits(existing.instructions, edit.edits, `${edit.skill} skill`);
+    if (instructions.length > MAX_INSTRUCTIONS) {
+      throw new ManagementError('invalid_request', `The ${edit.skill} skill would be ${instructions.length.toLocaleString('en-US')} characters, over the ${MAX_INSTRUCTIONS.toLocaleString('en-US')} limit, so nothing changed.`);
+    }
+    const receipt: UploadedSkillReceipt = { name: existing.name, path: existing.name, ...(existing.enabled ? {} : { disabled: true as const }) };
+    if (instructions === existing.instructions) {
+      return skillUploadResult(
+        { skills: agent.skills, added: [], replaced: [], unchanged: [receipt], conflicts: [], issues: [] },
+        agent.name,
+        { status: 'unchanged', undoAvailable: false },
+        await this.agentResultLinks(actor, agent.id),
+        false,
+      );
+    }
+    const plan: SkillUploadPlan = {
+      skills: agent.skills.map((skill, at) => at === index ? replacedSkill(skill, instructions) : skill),
+      added: [], replaced: [receipt], unchanged: [], conflicts: [], issues: [],
+    };
+    return await this.applySkillPlan(input, agent, operationId, plan, false);
+  }
+
+  /** A skill edit's receipt again, from the skills its stored change wrote. */
+  private async replaySkillEdit(
+    actor: LiveManagementActor,
+    agent: CustomAgentConfig,
+    request: ManagementRequestRecord,
+    skillName: string,
+  ): Promise<UploadSkillsResult> {
+    const operation = request.operations[0];
+    const result = request.result;
+    const outcome = result?.outcomes.find(({ itemId }) => itemId === 'skill-upload');
+    const undo = await this.stores.management.getUndo(request.operationId);
+    const after = operation?.kind === 'update_agent' ? operation.patch.skills : undefined;
+    const edited = after?.find(({ name }) => name === skillName);
+    if (request.status !== 'completed' || result?.status !== 'completed' || outcome?.disposition !== 'applied' || !after || !edited) {
+      throw new ManagementError(
+        'invalid_state',
+        `The skill edit receipt is unavailable (operation ${request.operationId}). Inspect the Agent before retrying.`,
+      );
+    }
+    const receipt: UploadedSkillReceipt = { name: edited.name, path: edited.name, ...(edited.enabled ? {} : { disabled: true as const }) };
+    return skillUploadResult({ skills: after, added: [], replaced: [receipt], unchanged: [], conflicts: [], issues: [] }, agent.name, {
+      status: 'updated',
+      operationId: result.operationId,
+      activation: result.activation,
+      undoAvailable: outcome.undoAvailable === true && undo?.status === 'available',
+    }, await this.agentResultLinks(actor, agent.id), false);
   }
 
   /**
@@ -11357,6 +11443,38 @@ function skillUploadOperationId(
   return `management_skill_upload_${digest}`;
 }
 
+/** A skill edit's request ID: the key, the skill and the edits themselves, which a retry sends again whatever the text is by then. */
+function skillEditOperationId(
+  actor: LiveManagementActor,
+  input: { agentId: string; idempotencyKey: string; edit: SkillTextEdit },
+): string {
+  const digest = createHash('sha256').update(canonicalJson({
+    organizationId: actor.organizationId,
+    actorUserId: actor.userId,
+    originKey: managementActorOriginKey(actor),
+    agentId: input.agentId,
+    idempotencyKey: input.idempotencyKey,
+    skill: input.edit.skill,
+    edits: input.edit.edits.map(({ find, replace }) => ({ find, replace })),
+  })).digest('hex').slice(0, 32);
+  return `management_skill_edit_${digest}`;
+}
+
+/**
+ * A skill with new text, as Admin's editor leaves it: on or off as it was,
+ * an imported one keeping the record of where its first copy came from, and
+ * a built-in suggestion's ID gone, so Admin shows the text as the person's own.
+ */
+function replacedSkill(existing: SkillConfig, instructions: string): SkillConfig {
+  return {
+    name: existing.name,
+    description: existing.description,
+    instructions,
+    enabled: existing.enabled,
+    ...(existing.importSource ? { importSource: existing.importSource } : {}),
+  };
+}
+
 /**
  * The proof import_skill's Slack door rests on, applied to files: the
  * person's own message to this Agent, whose attachments the host listed.
@@ -11369,8 +11487,8 @@ function slackSkillUploadFileIds(
   if (startedWithoutPerson(actor)) {
     throw new ManagementError('invalid_request', 'Skill files install only from a person\'s own message. Ask the person to attach the files to a message to this Agent. No change was made.');
   }
-  if (input.files !== undefined || input.replaceExisting !== undefined) {
-    throw new ManagementError('invalid_request', 'In Slack, upload_skills reads the files attached to the person\'s message and takes no file content or replaceExisting. No change was made.');
+  if (input.files !== undefined || input.replaceExisting !== undefined || input.edit !== undefined) {
+    throw new ManagementError('invalid_request', 'In Slack, upload_skills reads the files attached to the person\'s message and takes no file content, edits or replaceExisting. No change was made.');
   }
   const addressed = requestAddressedHere(actor);
   if (addressed === undefined && origin.requestText?.trim()) {
@@ -11454,11 +11572,7 @@ function planSkillUpload(
     // from. A built-in suggestion's ID goes, so Admin shows the new text as the
     // person's own skill rather than as that suggestion.
     if (disposition === 'replaced' && existing) {
-      plan.skills[index] = {
-        ...uploaded,
-        enabled: existing.enabled,
-        ...(existing.importSource ? { importSource: existing.importSource } : {}),
-      };
+      plan.skills[index] = { ...replacedSkill(existing, uploaded.instructions), description: uploaded.description };
     }
   }
   return plan;

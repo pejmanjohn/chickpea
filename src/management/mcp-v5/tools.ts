@@ -303,7 +303,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   propose_agent_change: tool({
     title: 'Propose an Agent change',
-    description: 'Preview an edit to one Agent\'s name, description, handle, instructions, on or off, models or who can edit it: each field before and after, short quotes of an instructions edit, and whether saving needs the person\'s confirmation. Send the version get_agent returned. Saves nothing. Connections and schedules change through their own tools.',
+    description: 'Preview an edit to one Agent\'s name, description, handle, instructions, on or off, models or who can edit it: each field before and after, short quotes of an instructions edit, and whether saving needs the person\'s confirmation. For a small change to long instructions, send edits instead of the whole text. Send the version get_agent returned. Saves nothing. Connections and schedules change through their own tools.',
     input: schemas.proposeAgentChangeInput,
     output: schemas.proposeAgentChangeOutput,
     card: 'agent-card',
@@ -400,7 +400,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   update_agent: tool({
     title: 'Update an Agent',
-    description: `Change one Agent's name, description, handle, instructions, on or off, chat model, effort, image model or who can edit it. ${guideFirst('edit')} Send the version get_agent returned. It overwrites those fields and applies at once, except turning off an Agent that answers in Channels, which returns needs_confirmation. On a client that shows cards, propose_agent_change's card confirms that one.`,
+    description: `Change one Agent's name, description, handle, instructions, on or off, chat model, effort, image model or who can edit it. ${guideFirst('edit')} Send the version get_agent returned. For a small change to long instructions, send edits. It applies at once; turning off an Agent that answers in Channels returns needs_confirmation. On a client that shows cards, propose_agent_change's card confirms that one.`,
     input: schemas.updateAgentInputSchema,
     output: schemas.changeResultOutput,
     write: writeHints({ destructive: true }),
@@ -414,7 +414,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   update_agent_memory: tool({
     title: 'Update Agent memory',
-    description: 'Replace the one memory text an Agent keeps across conversations with a new whole text. Send the version get_agent_memory returned. It overwrites the old memory and applies at once; undo_change can bring the old text back.',
+    description: 'Change the one memory text an Agent keeps across conversations: a new whole body, or edits to passages of the current one. Send the version get_agent_memory returned. It applies at once; undo_change can bring the old text back.',
     input: schemas.updateAgentMemoryInput,
     output: schemas.changeResultOutput,
     write: writeHints({ destructive: true }),
@@ -480,7 +480,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   upload_skill_files: tool({
     title: 'Upload skill files',
-    description: 'Install skills on an Agent from files: SKILL.md or other markdown files with a name and description, as text, or .zip and .skill archives as base64. Only instructions install. Same-name skills with different content are listed in conflicts unless replaceExisting is true; a replaced skill stays on or off as it was. Send the version get_agent returned. Applies at once, with undo. For many files, npx chickpea-cli@latest skills upload.',
+    description: 'Install skills on an Agent from files: SKILL.md or other markdown as text, or .zip and .skill archives as base64. Only instructions install. Same-name skills with different content are conflicts unless replaceExisting is true; a replaced one stays on or off. To change passages of one skill, send skill and edits, not files. Send the version get_agent returned. Applies at once, with undo. For many files, npx chickpea-cli@latest skills upload.',
     input: schemas.uploadSkillFilesInput,
     output: schemas.uploadSkillFilesOutput,
     write: writeHints({ destructive: true }),

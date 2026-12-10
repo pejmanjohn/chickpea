@@ -17,6 +17,7 @@ import {
   type ManagementWorkspaceSnapshot,
 } from '../types.ts';
 import { fail } from './conventions.ts';
+import { editedText } from './long-text.ts';
 import { agentAvatar, agentStatus, agentVersion, readWorkspace, requireAgent, slackDirectory, type FiveZeroDeps } from './reads.ts';
 import {
   createAgentInputSchema,
@@ -146,6 +147,9 @@ export async function resolveChannels(
 type Change = Out<typeof proposeAgentChangeOutput>['changes'][number];
 type AgentChange = Out<typeof proposeAgentChangeInput>['change'];
 
+/** The instructions as `editedText` names and bounds them, for the preview and the save alike. */
+export const INSTRUCTIONS = { what: 'instructions', field: 'instructions', max: 100_000 } as const;
+
 /**
  * What an edit to one Agent would change, saving nothing: each field before
  * and after, quotes from a long text, and whether saving waits for the
@@ -173,8 +177,10 @@ export async function proposeAgentChange(
   compare('name', agent.name, change.name);
   compare('description', agent.description ?? null, change.description);
   compare('handle', handle ?? null, change.handle === undefined ? undefined : normalizeAgentHandle(change.handle.replace(/^@/, '')));
-  if (change.instructions !== undefined && change.instructions !== agent.instructions) {
-    changes.push({ field: 'instructions', quotes: summarizeTextChange(agent.instructions, change.instructions) });
+  // Edits resolve against the instructions at the version the caller read, so the quotes show the exact passages the save changes.
+  const instructions = editedText(INSTRUCTIONS, agent.instructions, change.instructions, change.edits);
+  if (instructions !== undefined && instructions !== agent.instructions) {
+    changes.push({ field: 'instructions', quotes: summarizeTextChange(agent.instructions, instructions) });
   }
   compare('on', agent.enabled, change.on);
   compare('model', agent.model ?? null, change.model);
@@ -182,6 +188,7 @@ export async function proposeAgentChange(
   compare('imageModel', agent.imageModel ?? null, change.imageModel);
   compare('whoCanEdit', agent.editPolicy ?? 'creator_and_admins', change.whoCanEdit);
 
+  // The save carries the edits, not the text they produce, so the Agent is read again and checked at save time.
   const save = updateAgentInputSchema.parse({
     agentId: agent.id,
     version: input.version,
@@ -190,7 +197,7 @@ export async function proposeAgentChange(
   });
   // The card offers "Try it again" after the save only for an Agent practice_agent can ask with no question.
   const [needsConfirmation, firstAsk] = await Promise.all([
-    deps.service.agentPatchNeedsConfirmation(context, agent.id, agentPatch(change)),
+    deps.service.agentPatchNeedsConfirmation(context, agent.id, agentPatch({ ...change, instructions })),
     deps.service.agentReader(context, agent.id).then(
       ({ stores }) => stores.config.getAgentFirstAsk?.(agent.id),
       (error: unknown) => {
@@ -209,8 +216,11 @@ export async function proposeAgentChange(
   };
 }
 
-/** The `update_agent` operation patch these fields become; the image model is its own operation. */
-export function agentPatch(change: Omit<AgentChange, 'imageModel'>): ManagementAgentPatch {
+/**
+ * The `update_agent` operation patch these fields become; the image model is
+ * its own operation, and `edits` become `instructions` before this.
+ */
+export function agentPatch(change: Omit<AgentChange, 'imageModel' | 'edits'>): ManagementAgentPatch {
   return {
     ...(change.name !== undefined ? { name: change.name } : {}),
     ...(change.description !== undefined ? { description: change.description } : {}),

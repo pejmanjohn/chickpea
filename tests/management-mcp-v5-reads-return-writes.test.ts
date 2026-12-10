@@ -48,6 +48,12 @@ const customFields = (prefix: string): Record<string, Where> => Object.fromEntri
   [`${prefix}mcpKeyPrefix`, out('connections.custom.headerValuePrefix')],
 ]));
 
+/** A passage edit names the text the read returns whole; the edit itself is not kept. */
+const PASSAGE_EDITS = {
+  'edits.find': writeOnly('A passage of the current text, which the read returns whole; the edit itself is not kept.'),
+  'edits.replace': writeOnly('The passage\'s new words, in the text the read returns whole; the edit itself is not kept.'),
+};
+
 const agentChange = {
   agentId: out('agentId'),
   version: out('version'),
@@ -84,6 +90,7 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
       description: out('description'),
       handle: out('handle'),
       instructions: out('instructions'),
+      ...PASSAGE_EDITS,
       on: out('status'),
       model: out('model.model'),
       effort: out('model.effort'),
@@ -93,7 +100,7 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
   },
   update_agent_memory: {
     read: 'get_agent_memory',
-    fields: { agentId: readKey('agentId'), version: out('version'), body: out('body'), idempotencyKey: IDEMPOTENCY },
+    fields: { agentId: readKey('agentId'), version: out('version'), body: out('body'), ...PASSAGE_EDITS, idempotencyKey: IDEMPOTENCY },
   },
   archive_agent: {
     read: 'get_agent',
@@ -136,6 +143,8 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
       'files.name': writeOnly('A file\'s name says how Chickpea reads it; the skills in it are in skills.'),
       'files.text': out('skills.text'),
       'files.base64': writeOnly('An archive\'s bytes; the skills in it are in skills, with their text.'),
+      skill: out('skills.name'),
+      ...PASSAGE_EDITS,
       version: out('version'),
       replaceExisting: REPLACE,
       idempotencyKey: IDEMPOTENCY,
