@@ -76,7 +76,7 @@ test('Create in Slack sends the proposal\'s create_agent arguments unchanged, th
     'the workspace it joins, before the press, and the handle, with no "handle is free"');
   assert.deepEqual(shown.blocks.map(words), [
     `You: ${PROPOSAL.sampleAsk} / Invoice Chaser: ${PROPOSAL.promisedAnswer}`,
-    'Answers in **your DMs**. Only you can message it until it joins a Channel.',
+    'Answers in **your DMs**. Until it joins a Channel, only you and your workspace\'s Owners and Admins can message it.',
     'Needs [Stripe] · you sign in after it\'s created',
   ], 'shown by example, then where it answers and who can message it, then the service it needs');
   assert.equal(shown.foot, undefined, 'who can message it is on the line with where it answers');
@@ -626,7 +626,7 @@ test('a proposal with no example shows its job, and Create still makes the Agent
   for (const sampleExchange of [undefined, { ask: ' ', answer: 'An answer.' }, { ask: 'A question?', answer: '\n' }, { ask: 'A question?' }, 'neither']) {
     const bare = card(call, clock);
     await bare.result(without(sampleExchange));
-    assert.deepEqual(bare.shown.blocks.map(words), [PROPOSAL.job, 'Answers in **your DMs**. Only you can message it until it joins a Channel.'],
+    assert.deepEqual(bare.shown.blocks.map(words), [PROPOSAL.job, 'Answers in **your DMs**. Until it joins a Channel, only you and your workspace\'s Owners and Admins can message it.'],
       `${JSON.stringify(sampleExchange)}: the job where the example would go`);
   }
 

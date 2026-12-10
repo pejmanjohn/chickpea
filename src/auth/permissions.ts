@@ -74,6 +74,14 @@ export function canEditAgent(
     agent.editPolicy === 'all_workspace_members';
 }
 
+/** Owners and Admins may edit any Agent, so who may DM one in no Channel is its creator's alone to change. */
+export function canChangeAgentUnplacedDmAccess(
+  principal: Pick<AuthPrincipal, 'membershipId'>,
+  agent: Pick<AgentAuthorityDescriptor, 'creatorMembershipId'>,
+): boolean {
+  return Boolean(agent.creatorMembershipId) && agent.creatorMembershipId === principal.membershipId;
+}
+
 /**
  * Website logins belong to the team, so only Owners and Admins add one, raise
  * what an Agent may do with it, or remove it, whatever owner an older record

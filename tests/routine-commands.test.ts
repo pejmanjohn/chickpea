@@ -101,6 +101,7 @@ async function handleRoutineSlackRequest(
         modelAttribution: NonNullable<ResolvedAssignment['modelAttribution']>;
       },
       actorSlackUserId: 'U_MEMBER',
+      actorRole: 'member',
       effectiveConnections: [],
     }),
     ...dependencies,
@@ -419,7 +420,7 @@ test('exact DM commands need no deployment flag and stay scoped across threads',
         model: string;
         modelAttribution: NonNullable<ResolvedAssignment['modelAttribution']>;
       },
-      actorSlackUserId: 'U_MEMBER', effectiveConnections: [],
+      actorSlackUserId: 'U_MEMBER', actorRole: 'member' as const, effectiveConnections: [],
     });
     const handle = (
       requestTurn: NormalizedSlackTurn,

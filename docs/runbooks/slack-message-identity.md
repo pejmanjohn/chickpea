@@ -121,7 +121,7 @@ answer through Chickpea's bot under its name and picture. Code lives in
 
 An Agent that is not in Slack yet, because the workspace gives each new Agent
 its own app and no Owner has added this one, has no user group and no app.
-In Chickpea's DM it answers its creator through Chickpea's bot under its own
+In Chickpea's DM it answers whoever may DM it through Chickpea's bot under its own
 name and picture, as a draft Agent does: the presence's `awaiting_own_app`
 marker passes the same DM exception (`selectSlackPresentationOwner` in
 `src/slack/claim-store.ts`). The marker stays through a failed attempt to give

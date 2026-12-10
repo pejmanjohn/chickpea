@@ -64,7 +64,7 @@ export function frontDeskName(agent: CustomAgentConfig): string {
 }
 
 interface FrontDeskOrder {
-  /** Every candidate, the recent Agent first, then by name. */
+  /** Every candidate, the recent Agent first, then in the order the usable list gives. */
   ordered: CustomAgentConfig[];
   recent: FrontDeskDirectory['recent'];
   /** Agents that replied in this DM within the window. */

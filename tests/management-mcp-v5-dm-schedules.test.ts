@@ -285,10 +285,18 @@ test('when the thread record cannot take the first message, the schedule and the
   assert.equal((await f.routines.listRoutines(teamId)).length, 1);
 });
 
+test('an Owner may schedule DM work with a member\'s Agent in no Channel once it is open to Owners and Admins', async (t) => {
+  const { f, slack, owner } = await harness(t, 'dm-owner-open');
+  const research = await f.config.getAgent('agent_research');
+  await f.config.updateAgent(research.id, { unplacedDmAccess: 'creator_and_admins' }, research.revision);
+  assert.equal(structured(await owner('save_schedule', { ...DM_SCHEDULE, idempotencyKey: 'owner-open' })).status, 'done');
+  assert.equal(slack.calls.started.length, 1);
+});
+
 test('save_schedule refuses any DM Slack would not let the caller schedule in, and posts nothing', async (t) => {
   const { f, slack, member, owner, teamId } = await harness(t, 'dm-refuse');
 
-  // The Owner may edit the Agent, but only its creator may DM it while it is in no Channel.
+  // The Owner may edit the Agent, but while it is in no Channel its creator keeps its DMs to themselves.
   const notTheirs = errorOf(await owner('save_schedule', { ...DM_SCHEDULE, idempotencyKey: 'owner-dm' }), 'not_allowed');
   assert.match(String(notTheirs.message), /not available/);
   assert.equal(slack.calls.started.length, 0);

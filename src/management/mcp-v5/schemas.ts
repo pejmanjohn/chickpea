@@ -1045,7 +1045,7 @@ export const proposeAgentOutput = z.strictObject({
     needs: z.array(z.strictObject({ service: z.string(), name: z.string(), connected: z.literal(false) })),
     answersIn: z.array(z.strictObject({ channelId: z.string(), name: z.string().optional() })),
     model: z.string().optional(),
-    workspaceName: z.string().optional().describe('The Slack workspace it would join. Until it joins a Channel, only its creator can message it.'),
+    workspaceName: z.string().optional().describe('The Slack workspace it would join. Until it joins a Channel, only its creator and the workspace\'s Owners and Admins can message it, unless its creator limits that to themselves in Admin.'),
     avatarUrl: z.string().optional().describe('The default picture it gets in Slack; create.arguments.avatar names it.'),
   }),
   create: z.strictObject({ tool: z.literal('create_agent'), arguments: createAgentInputSchema }),
@@ -1187,7 +1187,7 @@ export const getCreationStatusOutput = z.strictObject({
   slackUrl: z.string().optional(),
   problem: z.string().optional(),
   paidPlanNeeded: z.literal(true).optional()
-    .describe('Slack gave it no handle because the workspace needs a paid Slack plan. It still answers its creator in direct messages, from Chickpea\'s Home tab in Slack.'),
+    .describe('Slack gave it no handle because the workspace needs a paid Slack plan. It still answers direct messages from anyone who may DM it, from Chickpea\'s Home tab in Slack.'),
   hello: z.string().optional().describe('The hello it posted to the person in Slack, as plain text.'),
 });
 

@@ -6,11 +6,17 @@ import { getGithubConnection, type GithubConnection } from '../../config/github-
 import { MAX_MCP_TOOL_MATCHES, MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
 import { isMetaAdsMcpConnection, metaAdsOfferedTools } from '../../config/meta-ads-policy.ts';
 import { isProviderKeyId, PROVIDER_DISPLAY_NAMES } from '../../config/provider-key-ids.ts';
-import type { ConnectionAccount, ConnectionAttentionCode, McpConnectionToolInfo } from '../../config/types.ts';
+import {
+  unplacedDmAccessOf,
+  type ConnectionAccount,
+  type ConnectionAttentionCode,
+  type McpConnectionToolInfo,
+} from '../../config/types.ts';
 import type { ConnectionCheckOutcome } from '../../connections/connection-check.ts';
 import type { ConnectionReason } from '../../connections/connection-reason.ts';
 import { attentionOf, connectionReason } from '../../connections/health-view.ts';
 import type { OrganizationRole } from '../../identity/types.ts';
+import { mayDmUnplacedAgent } from '../../slack/agent-access.ts';
 import { ADMIN_PATH, adminOrigin, adminSettingsLinks, adminTeamLinks } from '../admin-links.ts';
 import { agentConnections, type AgentConnectionEntry } from '../agent-connections.ts';
 import { reviewedToolsView } from '../reviewed-tools.ts';
@@ -755,10 +761,14 @@ function dmAdmission(reading: AgentAdmissionReading, name: string): Check[] {
       : 'choose it in Chickpea\'s Home tab in Slack';
   let audience: Check;
   if (active.length === 0) {
-    audience = agent.creatorMembershipId === person.membershipId
-      ? check('ok', `It is in no Channel, so only the person who created it may DM it, and ${person.you ? 'you did' : 'they did'}.`, `${who} can DM it: ${how}.`)
-      : check('failing', 'It is in no Channel, so only the person who created it may DM it. Adding it to a public Channel lets the whole workspace use it.',
-        'Only the person who created it can DM it until it is in a public Channel.');
+    const open = unplacedDmAccessOf(agent) === 'creator_and_admins';
+    const rule = `It is in no Channel, so only its creator${open ? ' and the workspace\'s Owners and Admins' : ''} may DM it`;
+    const standing = agent.creatorMembershipId === person.membershipId ? 'its creator'
+      : person.role === 'owner' ? 'an Owner' : 'an Admin';
+    audience = mayDmUnplacedAgent(agent, { fullMember: person.status === 'active', membershipId: person.membershipId, role: person.role })
+      ? check('ok', `${rule}, and ${person.you ? 'you are' : 'they are'} ${standing}.`, `${who} can DM it: ${how}.`)
+      : check('failing', `${rule}. Adding it to a public Channel lets the whole workspace use it.`,
+        `Only its creator${open ? ', Owners, and Admins' : ''} can DM it until it is in a public Channel.`);
   } else if (active.some(({ channelIsPrivate }) => channelIsPrivate === false)) {
     audience = check('ok', 'It is in a public Channel, so everyone in the workspace may DM it.', `${who} can DM it: ${how}.`);
   } else {

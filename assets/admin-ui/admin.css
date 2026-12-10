@@ -2248,6 +2248,13 @@ details[open].advanced summary::before {
 .agent-slack-channels-head p { color: var(--text-3); font-size: .75rem; line-height: 1.45; margin: 0; }
 .agent-slack-channels-head > .btn { flex: none; }
 .agent-private-use-audience { margin: 0; }
+.agent-unplaced-dm-access { align-items: center; border-top: 1px solid var(--admin-visual-line); display: flex; flex-wrap: wrap; gap: 12px 16px; justify-content: space-between; padding-top: 18px; }
+.agent-unplaced-dm-access-copy { display: flex; flex: 1 1 260px; flex-direction: column; gap: 3px; min-width: 0; }
+.agent-unplaced-dm-access-copy .field-label { font-size: .875rem; }
+.agent-unplaced-dm-access-copy .hint { font-size: .75rem; }
+.agent-unplaced-dm-access-select { flex: 0 1 320px; min-width: 220px; }
+.agent-unplaced-dm-access-select select.input { min-height: 40px; padding-right: 48px; }
+.agent-unplaced-dm-access-select .select-caret { margin-right: 16px; }
 .agent-slack-card-icon { align-items: center; background: transparent; border: 1px solid var(--admin-visual-line); border-radius: 10px; display: inline-flex; justify-content: center; }
 .agent-slack-card-mark { height: 19px; width: 19px; }
 .agent-profile-avatar { border-radius: 20px; flex: none; height: 96px; overflow: hidden; width: 96px; }

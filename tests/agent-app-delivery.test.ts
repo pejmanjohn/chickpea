@@ -2346,6 +2346,7 @@ test("a schedule made in the app Agent's own DM runs as the app's bot, and the a
       model: 'local-stub/agent-app', modelAttribution: { source: 'pinned', providerId: 'local-stub' },
     },
     actorSlackUserId: 'U1',
+    actorRole: 'member',
     effectiveConnections: [],
   } as ResolvedRoutineAuthority);
   const before = h.calls.length;
@@ -2392,6 +2393,7 @@ test("a click under the app Agent's scheduled post comes in through the app's ow
       model: 'local-stub/agent-app', modelAttribution: { source: 'pinned', providerId: 'local-stub' },
     },
     actorSlackUserId: 'U1',
+    actorRole: 'member',
     effectiveConnections: [],
   } as unknown as ResolvedRoutineAuthority);
   const access = await resolveRoutineRuntimeAccess(run, routine, env, { authority });

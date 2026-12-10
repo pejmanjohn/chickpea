@@ -913,7 +913,7 @@ export function isAgentCreatedWelcome(
 const GROUP_DM_ANSWER_RULE = 'Only Agents everyone in this workspace can use answer in group DMs.';
 
 /**
- * A new Agent starts creator-only, and only Agents everyone in the workspace
+ * A new Agent starts in no Channel, and only Agents everyone in the workspace
  * can use answer in a group DM, so a welcome there leaves the thread with
  * Chickpea. Only a 1:1 DM's id starts with `D`; a group DM's looks like a
  * Channel's.

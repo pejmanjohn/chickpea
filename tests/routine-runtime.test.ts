@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import type { WebClient } from '@slack/web-api';
 
 import type { EffectiveSlackConfig } from '../src/config/effective-config.ts';
+import type { AgentUnplacedDmAccess } from '../src/config/types.ts';
+import type { OrganizationRole } from '../src/identity/types.ts';
 import {
   RoutineAuthorityError,
   type ResolvedRoutineAuthority,
@@ -110,6 +112,7 @@ const directAuthority: ResolvedRoutineAuthority = {
     modelAttribution: config.modelAttribution!,
   },
   actorSlackUserId: 'U_DIRECT',
+  actorRole: 'member',
   effectiveConnections: [],
 };
 
@@ -554,6 +557,31 @@ test('direct runtime refuses an Agent the owner can no longer use privately', as
     ...directAuthority,
     agent: { ...directAuthority.agent, creatorMembershipId: 'membership_other' },
   }, []), rejected, 'someone else\'s unplaced Agent');
+});
+
+test('a DM routine run as an Admin answers on another\'s unplaced Agent only when it is open to Owners and Admins', async () => {
+  const resolve = (unplacedDmAccess: AgentUnplacedDmAccess, actorRole: OrganizationRole) =>
+    resolveRoutineRuntimeAccess(
+      { ...run, routineId: directRoutine.id, revision: { ...run.revision!, authorityMode: 'live_direct_member_v1' } },
+      directRoutine,
+      undefined,
+      dependencies({
+        authority: async () => ({
+          ...directAuthority,
+          agent: { ...directAuthority.agent, creatorMembershipId: 'membership_other', unplacedDmAccess },
+          actorRole,
+        }),
+        installationExecution: async () => ({
+          workspaceId: 'T_TEST', transportMode: 'gateway', botUserId: 'UBOT', client: directClient([]),
+        }),
+      }),
+    );
+  const rejected = (error: unknown) => error instanceof RoutineRuntimeError &&
+    error.failureClass === 'access_denied';
+
+  assert.equal((await resolve('creator_and_admins', 'admin')).actorSlackUserId, 'U_DIRECT');
+  await assert.rejects(resolve('creator_only', 'admin'), rejected, 'limited to its creator');
+  await assert.rejects(resolve('creator_and_admins', 'member'), rejected, 'a Member is no Admin');
 });
 
 test('runtime access resolves the one workspace Slack installation', async () => {

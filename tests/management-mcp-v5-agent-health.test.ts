@@ -718,14 +718,35 @@ test('check_agent\'s admission: who may DM it, the Agent\'s state, the Channel g
   assert.equal(privateOnly.status, 'unknown');
   assert.match(privateOnly.detail, /Slack says whether this person is one when the message arrives\. It is the workspace's default Agent, so a DM to Chickpea reaches it\.$/);
 
-  // In no Channel: only its creator may DM it.
+  // In no Channel: its creator may DM it, and Owners and Admins only when its creator allows it.
   await f.config.deleteAgentChannelGrant(teamId, 'C_SUPPORT', 'agent_ops');
-  assert.equal((await admission({})).status, 'ok', 'the Owner created it');
+  const creator = await admission({});
+  assert.equal(creator.status, 'ok', 'the Owner created it');
+  assert.match(creator.detail, /^It is in no Channel, so only its creator may DM it, and you are its creator\./);
   const other = await admission({ asPerson: ADMIN_SLACK_USER });
   assert.equal(other.status, 'failing');
   assert.equal(other.name, 'Admin, in a DM');
-  assert.match(other.detail, /only the person who created it may DM it/);
+  assert.match(other.detail, /^It is in no Channel, so only its creator may DM it\. Adding it to a public Channel lets the whole workspace use it\.$/);
+  assert.equal(other.plain, 'Only its creator can DM it until it is in a public Channel.');
   assert.equal(other.fix?.url, `${BASE_URL}/admin/agents/agent_ops`);
+  const ops = await f.config.getAgent('agent_ops');
+  await f.config.updateAgent('agent_ops', { unplacedDmAccess: 'creator_and_admins' }, ops.revision);
+  const admin = await admission({ asPerson: ADMIN_SLACK_USER });
+  assert.equal(admin.status, 'ok');
+  assert.match(admin.detail, /^It is in no Channel, so only its creator and the workspace's Owners and Admins may DM it, and they are an Admin\./);
+  await f.identity.updateMembershipAuthority({
+    membershipId: f.admin.membership.id, role: 'member', actorMembershipId: f.owner.membership.id,
+    authenticationSurface: 'better_auth', correlationId: 'admission_member', reasonCode: 'admission_member',
+  });
+  const member = await admission({ asPerson: ADMIN_SLACK_USER });
+  assert.equal(member.status, 'failing', 'an open Agent in no Channel still refuses a Member');
+  assert.match(member.detail, /^It is in no Channel, so only its creator and the workspace's Owners and Admins may DM it\. Adding it to a public Channel lets the whole workspace use it\.$/);
+  assert.equal(member.plain, 'Only its creator, Owners, and Admins can DM it until it is in a public Channel.');
+  await f.identity.updateMembershipAuthority({
+    membershipId: f.admin.membership.id, role: 'admin', actorMembershipId: f.owner.membership.id,
+    authenticationSurface: 'better_auth', correlationId: 'admission_admin', reasonCode: 'admission_admin',
+  });
+  await f.config.updateAgent('agent_ops', { unplacedDmAccess: 'creator_only' }, ops.revision + 1);
 
   // A Channel shared with another Agent needs a mention; one the Agent is not in does not reach it.
   for (const agentId of ['agent_ops', 'agent_other']) {

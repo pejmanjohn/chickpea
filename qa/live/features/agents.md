@@ -38,6 +38,7 @@ npm run verify:live:record -- case-add --spec "$run_dir/spec.json" --output "$ru
 
 - Create from Slack in the lane's QA channel. Admin creation followed by attaching a channel does not exercise the welcome path.
 - For the instruction case, mention the new Agent's own handle in a fresh thread, ask for a complete bounded change, confirm nothing saved before approval, reply only `approve`, then reload Admin and compare the saved text, newlines included.
+- For an in-place storage update, save `GET /admin/api/agents` before the deploy. Afterwards diff each Agent's id, lifecycle, revision, creator and channel count, and read the new field on every row, not only on a detail page or two.
 - Register every Agent the moment Admin shows its ID: `record resource --case <case> --provider chickpea --kind agent --resource-id <agent id> --ownership owned --cleanup-preset archived-agent --evidence <readback>`. Cleanup is archive, not delete.
 
 ## Proof and gotchas

@@ -231,6 +231,7 @@ test('direct schedules bind and resolve a full member without any Channel grant'
     const resolved = await resolveRoutineAgentAuthority(routine, undefined, { config, identity });
     assert.equal(resolved.agent.id, agent.id);
     assert.equal(resolved.actorSlackUserId, 'U_DIRECT_MEMBER');
+    assert.equal(resolved.actorRole, 'member');
 
     await assert.rejects(
       reassignRoutineAgentAuthority({
@@ -435,6 +436,7 @@ test('Agent schedules capture one Runs as authority and safely reassign future r
 
     const resolved = await resolveRoutineAgentAuthority(routine, undefined, { config, identity });
     assert.equal(resolved.actorSlackUserId, 'U_OWNER');
+    assert.equal(resolved.actorRole, 'owner', 'a DM run reads the Runs as member\'s role');
     assert.deepEqual(resolved.effectiveConnections.map(({ account }) => account.id).sort(), [
       team.id, replacementPersonal.id,
     ].sort());

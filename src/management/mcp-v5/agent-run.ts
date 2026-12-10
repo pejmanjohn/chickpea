@@ -18,7 +18,7 @@ import {
   type ResolvedAssignment,
   type WorkspaceInstallation,
 } from '../../config/types.ts';
-import type { MembershipStatus } from '../../identity/types.ts';
+import type { MembershipStatus, OrganizationRole } from '../../identity/types.ts';
 import type { WorkspaceManagementService, WorkspaceManagementServiceInput } from '../service.ts';
 import {
   ManagementError,
@@ -57,6 +57,7 @@ export interface AgentRunPerson {
   name?: string;
   you: boolean;
   status: MembershipStatus;
+  role: OrganizationRole;
 }
 
 /** What admission and the model check read: one Agent, one person, one place. */
@@ -164,6 +165,7 @@ export async function readAgentInCallerDm(deps: FiveZeroDeps, agentId: string): 
       ...(name ? { name } : {}),
       you: true,
       status: 'active',
+      role: actor.role,
     },
     place: { kind: 'dm' },
   };
@@ -211,6 +213,7 @@ async function personFor(
     ...(callerName ? { name: callerName } : {}),
     you: true,
     status: 'active',
+    role: actor.role,
   };
   if (!asPerson || asPerson === callerSlackUserId) return caller;
   if (actor.role === 'member') {
@@ -231,6 +234,7 @@ async function personFor(
     ...(name ? { name } : {}),
     you: member.id === actor.membershipId,
     status: member.status,
+    role: member.role,
   };
 }
 

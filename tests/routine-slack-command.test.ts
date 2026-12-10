@@ -123,6 +123,7 @@ test('the shared schedule command replays save and immediate run effects once', 
           modelAttribution: { source: 'pinned' as const, providerId: 'openai' },
         },
         actorSlackUserId: owner.user.slackUserId,
+        actorRole: 'owner' as const,
         effectiveConnections: [],
       }),
     };

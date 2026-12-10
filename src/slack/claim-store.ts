@@ -170,7 +170,7 @@ export function selectSlackPresentationOwner(input: {
   if (input.agentId === CHICKPEA_AGENT_ID) return { kind: 'chickpea' };
   if (input.speaker.kind === 'own_bot') return { kind: 'agent_app', agentName: input.agentName };
   const presence = input.slackPresence;
-  // A routed creator-private DM does not need a published Slack user group:
+  // A routed private DM does not need a published Slack user group:
   // a draft's, or one not in Slack yet while it waits for its own app.
   // Admission has already checked private use; retain Channel publication gates.
   const privateUnpublished = input.conversationKind === 'im' && (

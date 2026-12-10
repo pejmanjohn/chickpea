@@ -139,6 +139,7 @@ function authorityFor(routine: RoutineDefinition, presence: AgentSlackPresence, 
       model: 'anthropic/claude-sonnet-4-6', modelAttribution: { source: 'pinned', providerId: 'anthropic', catalogRevision: 'rev2' },
     },
     actorSlackUserId: OWNER,
+    actorRole: 'member',
     effectiveConnections: [],
   };
 }

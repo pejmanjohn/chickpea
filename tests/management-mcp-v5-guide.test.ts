@@ -236,19 +236,21 @@ for (const cardSession of [true, false]) {
   });
 }
 
-test('who can message a new Agent reads the same everywhere: only its creator, until it joins a Channel', async (t) => {
+test('who can message a new Agent reads the same everywhere: its creator, Owners, and Admins, until it joins a Channel', async (t) => {
   const { rpc } = await harness(t, 'guide-reach', true);
   const listed = (await rpc('tools/list', {})).tools as ListedTool[];
   const tool = (name: string) => listed.find((each) => each.name === name)!;
-  // As slack/agent-access.ts admits a DM, and check_agent's admission check says.
-  assert.ok(tool('create_agent').description.includes('Until it joins a Channel, only you can message it.'));
+  const canonical = 'Until it joins a Channel, only its creator and the workspace\'s Owners and Admins can message it, unless its creator limits that to themselves in Admin.';
+  // As slack/agent-access.ts admits a DM to a new Agent, and check_agent's admission check says.
+  assert.ok(tool('create_agent').description.includes(
+    'Until it joins a Channel, only you and the workspace\'s Owners and Admins can message it, unless you limit that to yourself in Admin.'));
   assert.ok(JSON.stringify(tool('propose_agent').outputSchema)
-    .includes('"description":"The Slack workspace it would join. Until it joins a Channel, only its creator can message it."'), 'propose_agent\'s workspaceName');
+    .includes(`"description":"The Slack workspace it would join. ${canonical}"`), 'propose_agent\'s workspaceName');
   for (const [topic, sentence] of [
-    ['start', 'Make clear that only they can message it until it joins a Channel'],
-    ['start', 'Until it joins a Channel, only the person who created it can message it, in direct messages.'],
-    ['research', 'Until it joins a Channel, only the person who created it can message it, in direct messages.'],
-    ['roll-out', 'Until it joins a Channel, only its creator can message it. Once it\'s in a public Channel, everyone in the workspace can message it directly. If all its Channels are private, only their members can.'],
+    ['start', 'Make clear that until it joins a Channel, only they and the workspace\'s Owners and Admins can message it'],
+    ['start', canonical],
+    ['research', canonical],
+    ['roll-out', `${canonical} Once it's in a public Channel, everyone in the workspace can message it directly. If all its Channels are private, only their members can.`],
   ] as const) {
     assert.ok(playbookSection(topic).guide.includes(sentence), `${topic}: ${sentence}`);
   }
@@ -257,8 +259,12 @@ test('who can message a new Agent reads the same everywhere: only its creator, u
     JSON.stringify(listed.map(({ outputSchema }) => outputSchema)),
     ...PLAYBOOK_TOPICS.map((topic) => playbookSection(topic).guide),
   ].join('\n');
-  for (const wrong of [/anyone in the workspace can message/i, /can already message it/i, /for everyone there/i, /whose people can message/i, /everyone in the Slack workspace can mention/i]) {
-    assert.doesNotMatch(served, wrong, 'a new Agent in no Channel answers only its creator');
+  for (const wrong of [
+    /anyone in the workspace can message/i, /can already message it/i, /for everyone there/i, /whose people can message/i,
+    /everyone in the Slack workspace can mention/i,
+    /only (its creator|you|they|the person who created it) can message it/i,
+  ]) {
+    assert.doesNotMatch(served, wrong, 'a new Agent in no Channel answers only its creator, Owners, and Admins');
   }
 });
 
