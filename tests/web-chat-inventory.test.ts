@@ -57,6 +57,7 @@ const NOT_IN_A_DM: Record<string, Record<string, string>> = {
   'slack/agent-apps/sender.ts': { '{ type }': 'an event from Slack, named in a log line' },
   'slack/message-text.ts': { '{ type }': 'a file\'s media type' },
   'slack/receipt-runner-wake.ts': { event_callback: 'a Slack event envelope' },
+  'slack/web-conversation-client.ts': { message: 'the envelope Slack answers a stored message in, not content' },
   'slack/flue-dispatch.ts': { '': 'a provider error', 'parsed.error.type': 'a provider error' },
   'slack/file-delivery-completion.ts': { FILE_DELIVERY_SIGNAL_TYPE: SIGNAL },
   'slack/follow-up-fold.ts': { 'slack.message': SIGNAL },

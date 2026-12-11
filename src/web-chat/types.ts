@@ -1,0 +1,117 @@
+/** One generation of a person's web conversation with an Agent. Its channel id names it everywhere else. */
+export interface WebChatConversation {
+  id: string;
+  generation: number;
+  workspaceId: string;
+  agentId: string;
+  membershipId: string;
+  slackUserId: string;
+  channelId: string;
+  rootTs?: string;
+  revision: number;
+  openModal?: WebChatModal;
+  statusLine?: unknown;
+  createdAt: number;
+  updatedAt: number;
+  retiredAt?: number;
+}
+
+export interface WebChatModal {
+  id: string;
+  hash: string;
+  view: unknown;
+}
+
+export interface WebChatReaction {
+  name: string;
+  users: string[];
+}
+
+export interface WebChatMessage {
+  ts: string;
+  threadTs?: string;
+  /** The conversation revision that last wrote this message. */
+  revision: number;
+  /** The Slack user id of the person or of the bot that posted it. */
+  author: string;
+  ephemeralRecipient?: string;
+  senderName?: string;
+  senderAvatar?: string;
+  text: string;
+  /** `false` for a message Slack shows as literal text. */
+  mrkdwn?: false;
+  blocks?: unknown[];
+  stream?: { state: 'streaming' | 'stopped'; chunks: unknown[] };
+  reactions: WebChatReaction[];
+  clientMessageId?: string;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt?: number;
+  /** Set on a thread's root when it is listed: its replies and the latest one's `ts`. */
+  replyCount?: number;
+  latestReply?: string;
+}
+
+interface Target {
+  workspaceId: string;
+  channelId: string;
+}
+
+/** A write by the bot `botUserId`, which may change only its own messages, as in Slack. */
+interface BotWrite extends Target {
+  botUserId: string;
+}
+
+/**
+ * What the web conversation client asks of the store. Every operation checks
+ * in its own transaction that the generation is live, and a write bumps the
+ * conversation's revision.
+ */
+export type WebChatRequest =
+  | (Target & { op: 'describe' })
+  | (BotWrite & {
+      op: 'post';
+      threadTs?: string;
+      text: string;
+      mrkdwn?: false;
+      blocks?: unknown[];
+      senderName?: string;
+      senderAvatar?: string;
+      ephemeralRecipient?: string;
+      /** Opens the message as a stream holding these first chunks. */
+      stream?: unknown[];
+    })
+  | (BotWrite & { op: 'update'; ts: string; text?: string; blocks?: unknown[] })
+  | (BotWrite & { op: 'delete'; ts: string })
+  | (BotWrite & { op: 'append_stream'; ts: string; text: string; chunks: unknown[]; stop?: { blocks?: unknown[] } })
+  | (Target & { op: 'set_status'; status: unknown })
+  | (BotWrite & { op: 'react'; ts: string; name: string; remove?: boolean })
+  | (Target & { op: 'message'; ts: string })
+  | (Target & {
+      op: 'messages';
+      /** A thread's root and replies, oldest first. Absent: the top-level messages, newest first. */
+      threadTs?: string;
+      oldest?: string;
+      latest?: string;
+      inclusive?: boolean;
+      cursor?: string;
+      limit: number;
+    })
+  | (Target & { op: 'modal'; view: unknown; viewId?: string });
+
+/** `error` is the code Slack answers with, and `channel_not_found` for a generation that is not live. */
+export type WebChatResponse =
+  | { ok: false; error: string }
+  | {
+      ok: true;
+      conversation: WebChatConversation;
+      message?: WebChatMessage;
+      messages?: WebChatMessage[];
+      nextCursor?: string;
+      modal?: WebChatModal;
+    };
+
+/** The store as the web conversation client reaches it: in process, or over the state RPC. */
+export interface WebChatStore {
+  execute(request: WebChatRequest): Promise<WebChatResponse>;
+}

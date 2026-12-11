@@ -1,0 +1,65 @@
+import { schemaInstallRequired, type StateDb } from '../state/state-db.ts';
+
+/**
+ * Additive only: a new table, index, or nullable or constant-default column.
+ * One statement per entry, because Durable Object SQLite rejects
+ * multi-statement exec strings. A generation's channel id is its
+ * conversation: every row is found by it, and the purge deletes by it.
+ */
+export const WEB_CHAT_SCHEMA: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS web_chat_conversations (
+    workspace_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    agent_id TEXT NOT NULL,
+    membership_id TEXT NOT NULL,
+    slack_user_id TEXT NOT NULL,
+    root_ts TEXT,
+    revision INTEGER NOT NULL DEFAULT 0,
+    open_modal_json TEXT,
+    status_line_json TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    retired_at INTEGER,
+    PRIMARY KEY (workspace_id, channel_id)
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_web_chat_conversations_live
+    ON web_chat_conversations(workspace_id, membership_id, agent_id) WHERE retired_at IS NULL`,
+  `CREATE TABLE IF NOT EXISTS web_chat_messages (
+    workspace_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    thread_ts TEXT,
+    revision INTEGER NOT NULL,
+    author TEXT NOT NULL,
+    ephemeral_recipient TEXT,
+    sender_name TEXT,
+    sender_avatar TEXT,
+    text TEXT NOT NULL DEFAULT '',
+    mrkdwn INTEGER,
+    blocks_json TEXT,
+    stream_chunks_json TEXT,
+    stream_state TEXT,
+    reactions_json TEXT,
+    client_message_id TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    PRIMARY KEY (workspace_id, channel_id, ts)
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_web_chat_messages_client_id
+    ON web_chat_messages(workspace_id, channel_id, client_message_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_web_chat_messages_revision ON web_chat_messages(workspace_id, channel_id, revision)`,
+  `CREATE TABLE IF NOT EXISTS web_chat_tombstones (
+    workspace_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    retired_at INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, channel_id)
+  )`,
+];
+
+export function installWebChatSchema(db: StateDb): void {
+  if (!schemaInstallRequired(db)) return;
+  for (const statement of WEB_CHAT_SCHEMA) db.exec(statement);
+}

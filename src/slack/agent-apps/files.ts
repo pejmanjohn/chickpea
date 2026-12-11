@@ -1,7 +1,10 @@
 import type { WebClient } from '@slack/web-api';
 
 import type { RuntimePlanV2 } from '../../agents/runtime-plan.ts';
-import { getConfigStore, getSettingsStore, getSlackCredentialResolutionDependencies, type PlatformEnv } from '../../config/state-backend.ts';
+import {
+  getConfigStore, getSettingsStore, getSlackCredentialResolutionDependencies, getWebChatStore, type PlatformEnv,
+} from '../../config/state-backend.ts';
+import { bindWebConversation } from '../web-conversation-binding.ts';
 import { createSlackAttachmentClient, readDirectSlackAttachment } from '../attachment-client.ts';
 import type { GatewayAttachmentClient } from '../gateway/client.ts';
 import { resolveSlackInstallationExecutionContext } from '../installation-execution.ts';
@@ -62,7 +65,7 @@ export function runAttachmentClient(
  */
 export async function runSlackClient(
   env: PlatformEnv | undefined,
-  plan: RunPlan,
+  plan: RunPlan & { conversation: { channelId?: string } },
   run: SlackRunSpeakerSource | undefined,
 ): Promise<WebClient> {
   const installation = await resolveSlackInstallationExecutionContext(plan.conversation.workspaceId, env, {
@@ -71,5 +74,6 @@ export async function runSlackClient(
     credentialDependencies: getSlackCredentialResolutionDependencies(env),
   });
   const bot = await runOwnBot(env, { workspaceId: installation.workspaceId, agentId: plan.agentId }, run);
-  return (bot ?? installation).client;
+  const { workspaceId, channelId } = plan.conversation;
+  return (await bindWebConversation(bot ?? installation, workspaceId, channelId, () => getWebChatStore(env))).client;
 }

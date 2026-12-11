@@ -4,7 +4,9 @@ import type { WebClient } from '@slack/web-api';
 import type { ConfigStore } from '../config/store.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
-import { getConfigStore, getSettingsStore } from '../config/state-backend.ts';
+import { getConfigStore, getSettingsStore, getWebChatStore } from '../config/state-backend.ts';
+import type { WebChatStore } from '../web-chat/types.ts';
+import { bindWebConversation } from './web-conversation-binding.ts';
 import type { WorkspaceInstallation } from '../config/types.ts';
 import {
   isTransientSlackApiError,
@@ -59,6 +61,12 @@ export type SlackInstallationExecutionResolver = (
   workspaceId: string,
   /** The run's Agent and speaker; a run whose speaker is its Agent's own bot answers as that bot. */
   run?: SlackRunSpeaker,
+  /**
+   * The channel id of the conversation the caller serves. Only a resolver
+   * made by withWebConversationBinding reads it, after the context is
+   * resolved, so no cache or speaker selection ever sees it.
+   */
+  channelId?: string,
 ) => Promise<SlackInstallationExecutionContext>;
 
 /** A turn job's run, as its resolver takes it. */
@@ -130,16 +138,40 @@ export function normalizeSlackInstallationExecutionError(
   });
 }
 
+interface SlackInstallationExecutionOptions {
+  config?: SlackInstallationReader;
+  settings?: SettingsStore;
+  credentialDependencies?: SlackCredentialResolutionDependencies;
+  gatewayClient?: GatewayDeploymentClient;
+  rejectRateLimitedCalls?: boolean;
+}
+
+/**
+ * The installation's context, bound to `conversation` when that is a web
+ * conversation's channel id (bindWebConversation). A caller that does not
+ * know its conversation gets the real client, which the wire guard backstops.
+ */
 export async function resolveSlackInstallationExecutionContext(
   workspaceId: string,
   env?: PlatformEnv,
-  options: {
-    config?: SlackInstallationReader;
-    settings?: SettingsStore;
-    credentialDependencies?: SlackCredentialResolutionDependencies;
-    gatewayClient?: GatewayDeploymentClient;
-    rejectRateLimitedCalls?: boolean;
+  options: SlackInstallationExecutionOptions & {
+    conversation?: string;
+    /** The installation's own store, where the caller holds it; resolved from `env` otherwise. */
+    webChat?: WebChatStore;
   } = {},
+): Promise<SlackInstallationExecutionContext> {
+  return bindWebConversation(
+    await resolveInstallationContext(workspaceId, env, options),
+    workspaceId,
+    options.conversation,
+    () => options.webChat ?? getWebChatStore(env),
+  );
+}
+
+async function resolveInstallationContext(
+  workspaceId: string,
+  env: PlatformEnv | undefined,
+  options: SlackInstallationExecutionOptions,
 ): Promise<SlackInstallationExecutionContext> {
   const config = options.config ?? getConfigStore(env);
   const installation = await config.getWorkspaceInstallation(workspaceId);

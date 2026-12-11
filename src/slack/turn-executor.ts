@@ -266,6 +266,7 @@ export async function executeTurnJob(
     installationContext = await ports.resolveInstallation(
       effectiveTurnSlackInstallationId(job.turn),
       turnJobRunSpeaker(job),
+      job.turn.channelId,
     );
     await verifySlackInstallationTurnAccess(installationContext, job.turn);
   } catch (error) {

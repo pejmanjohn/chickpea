@@ -41,6 +41,7 @@ import {
   getIdentityStore,
   getSettingsStore,
   getSlackCredentialDependencies,
+  getWebChatStore,
   resolveStores,
   type AppStores,
   type PlatformEnv,
@@ -196,6 +197,7 @@ import {
 import { replaceSlackActionMessage } from '../slack/action-response-url.ts';
 import type { ChickpeaIntroductionUsable, PrivateChannelSetupIntent } from '../management/types.ts';
 import { slackDeliveryNamesWebConversation } from '../slack/conversation-kind.ts';
+import { bindWebConversation } from '../slack/web-conversation-binding.ts';
 import { parseCreditsAskAction, type CreditsAskAction } from '../slack/credits-ask.ts';
 import {
   addAgentToChannel,
@@ -2788,7 +2790,7 @@ async function processDirectSlackUiAction(
   appId: string,
   platformEnv: PlatformEnv | undefined,
 ): Promise<void> {
-  const context = await directSlackUiContext(action.workspaceId, appId, platformEnv);
+  const context = await directSlackUiContext(action.workspaceId, appId, platformEnv, action.channelId);
   if (context) await handleSlackUiAction({ ...context, action });
 }
 
@@ -2810,11 +2812,16 @@ async function processDirectCreditsAsk(
   });
 }
 
-/** The bound direct installation for a verified interaction, with its bot client. */
+/**
+ * The bound direct installation for a verified interaction, with its bot
+ * client, or the web conversation client when `channelId` is a web
+ * conversation's.
+ */
 async function directSlackUiContext(
   workspaceId: string,
   appId: string,
   platformEnv: PlatformEnv | undefined,
+  channelId?: string | null,
 ): Promise<SlackUiContext | undefined> {
   const stores = resolveStores(platformEnv);
   const installation = await stores.config.getWorkspaceInstallation(workspaceId);
@@ -2826,14 +2833,14 @@ async function directSlackUiContext(
     platformEnv,
   );
   if (!credentials.botToken) return undefined;
-  return {
+  return bindWebConversation({
     appId,
     platformEnv,
     stores,
     client: createSlackWebClient(credentials.botToken),
     transport: createDirectSlackTransport(credentials.botToken, ownerUserGroupToken(credentials, stores.settings)),
     ...(installation.botUserId ? { botUserId: installation.botUserId } : {}),
-  };
+  }, workspaceId, channelId, () => stores.webChat ?? getWebChatStore(platformEnv));
 }
 
 async function readUiSurface(stores: AppStores, id: string): Promise<UiSurfaceRecord | undefined> {
@@ -2948,6 +2955,7 @@ async function gatewaySlackUiContext(
   platformEnv: PlatformEnv | undefined,
   providedClient: GatewayDeploymentClient | undefined,
   providedExecution: GatewayUiExecution | undefined,
+  channelId?: string | null,
 ): Promise<SlackUiContext | undefined> {
   const stores = providedExecution?.stores ?? resolveStores(platformEnv);
   const installation = await stores.config.getWorkspaceInstallation(delivery.workspaceId);
@@ -2963,7 +2971,8 @@ async function gatewaySlackUiContext(
       binding.botUserId !== installation.botUserId) return undefined;
   const client = createGatewaySlackWebClient(gateway);
   const transport = createGatewaySlackTransport(gateway);
-  return {
+  // The turn a click admits is bound at its admission (admitSlackTurn), so `execution` stays the installation's.
+  return bindWebConversation({
     appId: installation.appId,
     platformEnv,
     stores,
@@ -2979,7 +2988,7 @@ async function gatewaySlackUiContext(
       ...(providedExecution?.enqueueTurn ? { enqueueTurn: providedExecution.enqueueTurn } : {}),
       ...(providedExecution?.durableIngress ? { durableIngress: true } : {}),
     },
-  };
+  }, delivery.workspaceId, channelId, () => stores.webChat ?? getWebChatStore(platformEnv));
 }
 
 export async function processGatewayUiAction(
@@ -2988,7 +2997,7 @@ export async function processGatewayUiAction(
   providedClient?: GatewayDeploymentClient,
   providedExecution?: GatewayUiExecution,
 ): Promise<'accepted' | 'rejected'> {
-  const context = await gatewaySlackUiContext(delivery, platformEnv, providedClient, providedExecution);
+  const context = await gatewaySlackUiContext(delivery, platformEnv, providedClient, providedExecution, delivery.channelId);
   if (!context) return 'rejected';
   await handleSlackUiAction({ ...context, action: delivery });
   return 'accepted';

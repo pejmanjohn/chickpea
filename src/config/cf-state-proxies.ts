@@ -115,6 +115,7 @@ import { turnReads } from './turn-reads.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
 import { type AgentAppBot, agentAppBots } from '../slack/agent-app-bots.ts';
 import { withStoreFallback } from './store-fallback.ts';
+import type { WebChatRequest, WebChatResponse, WebChatStore } from '../web-chat/types.ts';
 import { BoardError, BoardStoreUpdatingError, type BoardErrorCode } from '../board/errors.ts';
 import type {
   AnswerBoardTaskInput,
@@ -3894,6 +3895,25 @@ export class CfBoardStore implements BoardStore {
       if (error instanceof BoardError && error.code === 'board_unknown_operation') throw new BoardStoreUpdatingError();
       throw error;
     }
+  }
+}
+
+/**
+ * Web conversations over the state RPC. A store that lacks the method, or
+ * cannot be reached, refuses: the web conversation client never falls back
+ * to Slack.
+ */
+export class CfWebChatStore implements WebChatStore {
+  constructor(private readonly stub: TagStateStubSource) {}
+
+  async execute(request: WebChatRequest): Promise<WebChatResponse> {
+    const refused: WebChatResponse = { ok: false, error: 'channel_not_found' };
+    const result = await rpcResultVia(this.stub, 'webChatExecute', (stub) => withStoreFallback(
+      'webChatExecute',
+      () => stub.webChatExecute(request),
+      async () => ({ ok: true as const, value: refused }),
+    ), request.op).catch(() => undefined);
+    return result?.ok ? result.value : refused;
   }
 }
 

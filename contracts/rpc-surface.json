@@ -4106,6 +4106,21 @@
             ]
           }
         },
+        "webChatExecute": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#WebChatRequest"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#WebChatResponse"
+            ]
+          },
+          "fallback": true
+        },
         "workExecute": {
           "params": [
             {
@@ -26854,6 +26869,221 @@
         "requestedHandle": "string",
         "userGroupId?": "string"
       }
+    },
+    "WebChatConversation": {
+      "object": {
+        "agentId": "string",
+        "channelId": "string",
+        "createdAt": "number",
+        "generation": "number",
+        "id": "string",
+        "membershipId": "string",
+        "openModal?": "#WebChatModal",
+        "retiredAt?": "number",
+        "revision": "number",
+        "rootTs?": "string",
+        "slackUserId": "string",
+        "statusLine?": "unknown",
+        "updatedAt": "number",
+        "workspaceId": "string"
+      }
+    },
+    "WebChatMessage": {
+      "object": {
+        "author": "string",
+        "blocks?": {
+          "array": "unknown"
+        },
+        "clientMessageId?": "string",
+        "createdAt": "number",
+        "deletedAt?": "number",
+        "ephemeralRecipient?": "string",
+        "latestReply?": "string",
+        "mrkdwn?": "false",
+        "reactions": {
+          "array": "#WebChatReaction"
+        },
+        "replyCount?": "number",
+        "revision": "number",
+        "senderAvatar?": "string",
+        "senderName?": "string",
+        "stream?": {
+          "object": {
+            "chunks": {
+              "array": "unknown"
+            },
+            "state": {
+              "union": [
+                "\"stopped\"",
+                "\"streaming\""
+              ]
+            }
+          }
+        },
+        "text": "string",
+        "threadTs?": "string",
+        "ts": "string",
+        "updatedAt": "number"
+      }
+    },
+    "WebChatModal": {
+      "object": {
+        "hash": "string",
+        "id": "string",
+        "view": "unknown"
+      }
+    },
+    "WebChatReaction": {
+      "object": {
+        "name": "string",
+        "users": {
+          "array": "string"
+        }
+      }
+    },
+    "WebChatRequest": {
+      "union": [
+        {
+          "object": {
+            "blocks?": {
+              "array": "unknown"
+            },
+            "botUserId": "string",
+            "channelId": "string",
+            "ephemeralRecipient?": "string",
+            "mrkdwn?": "false",
+            "op": "\"post\"",
+            "senderAvatar?": "string",
+            "senderName?": "string",
+            "stream?": {
+              "array": "unknown"
+            },
+            "text": "string",
+            "threadTs?": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "blocks?": {
+              "array": "unknown"
+            },
+            "botUserId": "string",
+            "channelId": "string",
+            "op": "\"update\"",
+            "text?": "string",
+            "ts": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "botUserId": "string",
+            "channelId": "string",
+            "chunks": {
+              "array": "unknown"
+            },
+            "op": "\"append_stream\"",
+            "stop?": {
+              "object": {
+                "blocks?": {
+                  "array": "unknown"
+                }
+              }
+            },
+            "text": "string",
+            "ts": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "botUserId": "string",
+            "channelId": "string",
+            "name": "string",
+            "op": "\"react\"",
+            "remove?": "boolean",
+            "ts": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "botUserId": "string",
+            "channelId": "string",
+            "op": "\"delete\"",
+            "ts": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "cursor?": "string",
+            "inclusive?": "boolean",
+            "latest?": "string",
+            "limit": "number",
+            "oldest?": "string",
+            "op": "\"messages\"",
+            "threadTs?": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"describe\"",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"message\"",
+            "ts": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"modal\"",
+            "view": "unknown",
+            "viewId?": "string",
+            "workspaceId": "string"
+          }
+        },
+        {
+          "object": {
+            "channelId": "string",
+            "op": "\"set_status\"",
+            "status": "unknown",
+            "workspaceId": "string"
+          }
+        }
+      ]
+    },
+    "WebChatResponse": {
+      "union": [
+        {
+          "object": {
+            "conversation": "#WebChatConversation",
+            "message?": "#WebChatMessage",
+            "messages?": {
+              "array": "#WebChatMessage"
+            },
+            "modal?": "#WebChatModal",
+            "nextCursor?": "string",
+            "ok": "true"
+          }
+        },
+        {
+          "object": {
+            "error": "string",
+            "ok": "false"
+          }
+        }
+      ]
     },
     "WebsiteLoginGrant": {
       "object": {

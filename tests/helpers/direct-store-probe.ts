@@ -25,6 +25,7 @@ import {
   turnJobRunSpeaker,
   resolveSlackInstallationExecutionContext,
 } from '../../src/slack/installation-execution.ts';
+import { withWebConversationBinding } from '../../src/slack/web-conversation-binding.ts';
 import { localSlackPresentationStatePort } from '../../src/slack/presentation-state-port.ts';
 import { receiptRunnerWake } from '../../src/slack/receipt-runner-wake.ts';
 import { slackAgentThreadKey } from '../../src/slack/thread-key.ts';
@@ -112,6 +113,7 @@ class StoreProbe { ${[
     resolveSlackInstallationExecutionContext,
     withAgentAppExecution,
     cacheSlackInstallationExecutionContexts,
+    withWebConversationBinding,
   },
 ) as new () => object;
 

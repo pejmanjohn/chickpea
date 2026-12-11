@@ -268,8 +268,8 @@ test("every table of a thread runner's storage has a purge or an exemption with 
 
 test('a new table of any kind, with no purge or exemption, fails the inventory', () => {
   const { db } = standaloneStateStore();
-  db.exec('CREATE TABLE web_chat_messages (id TEXT PRIMARY KEY, body TEXT NOT NULL)');
-  assert.deepEqual(unaccounted(tables(db), STATE_STORE_CONVERSATION_PURGES), ['web_chat_messages']);
+  db.exec('CREATE TABLE web_chat_drafts (id TEXT PRIMARY KEY, body TEXT NOT NULL)');
+  assert.deepEqual(unaccounted(tables(db), STATE_STORE_CONVERSATION_PURGES), ['web_chat_drafts']);
 });
 
 test('each table is listed once: registered or exempted, and every listed table exists', () => {
@@ -495,7 +495,23 @@ async function seedStateStore(db: StateDb, stores: TagStateStores, conversation:
   const resuming = await signIn();
   await authorizeOAuthContinuationFromProvider({ settings, state: resuming.state, now: () => NOW });
   stores.management.putOutbox(welcome(conversation, threadTs, `outbox_${n}`));
+  const { workspaceId, channelId } = conversation;
+  db.run(
+    `INSERT INTO web_chat_conversations
+       (channel_id, workspace_id, id, generation, agent_id, membership_id, slack_user_id, created_at, updated_at, retired_at)
+     VALUES (?, ?, ?, 1, ?, 'mem_purge', 'U_PERSON', ?, ?, ?)`,
+    channelId, workspaceId, `web_${n}`, AGENT_ID, NOW, NOW, NOW,
+  );
+  db.run(
+    `INSERT INTO web_chat_messages (workspace_id, channel_id, ts, revision, author, text, created_at, updated_at)
+     VALUES (?, ?, ?, 1, 'U_PERSON', 'Plan my week', ?, ?)`,
+    workspaceId, channelId, threadTs, NOW, NOW,
+  );
+  db.run('INSERT INTO web_chat_tombstones (channel_id, workspace_id, retired_at) VALUES (?, ?, ?)', channelId, workspaceId, NOW);
   return [
+    ...['web_chat_conversations', 'web_chat_messages', 'web_chat_tombstones'].map((table) => (
+      { table, where: 'workspace_id = ? AND channel_id = ?', params: [workspaceId, channelId] }
+    )),
     ...snapshotKeys.map((key) => ({ table: 'agent_snapshots', where: 'thread_key = ?', params: [key] })),
     {
       table: 'config_slack_public_context', where: 'workspace_id = ? AND channel_id = ? AND root_ts = ?',
