@@ -1,3 +1,5 @@
+import { webConversationRefusal } from './web-conversation-id.ts';
+
 const SLACK_ACTION_RESPONSE_ORIGINS = new Set([
   'https://hooks.slack.com',
   'https://hooks.slack-gov.com',
@@ -28,6 +30,7 @@ export async function replaceSlackActionMessage(
   responseUrl: string,
   message: { text: string; blocks: Array<Record<string, unknown>> },
 ): Promise<boolean> {
+  if (webConversationRefusal(message)) return false;
   try {
     const response = await fetch(responseUrl, {
       method: 'POST',

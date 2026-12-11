@@ -640,7 +640,8 @@ export interface RecordRoutineDeliveryInput {
 }
 
 export type RoutineDeliveryFailureClass = Extract<RoutineFailureClass,
-  'direct_thread_unavailable' | 'channel_destination_unavailable' | 'slack_rate_limited' | 'delivery_unknown'>;
+  'direct_thread_unavailable' | 'channel_destination_unavailable' | 'slack_rate_limited' | 'result_invalid' |
+  'delivery_unknown'>;
 
 export interface RoutineRunFilter {
   routineId?: string;

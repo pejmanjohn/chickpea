@@ -3,7 +3,7 @@ import { conversationThreadImageInventory } from './thread-images.ts';
 import { retainThreadFiles, threadFileManifest } from './thread-files.ts';
 import type { ConversationStreamChunk } from '@flue/runtime';
 import type { RoutineSideEffectTracker } from '../routines/side-effects.ts';
-import { WebClient } from '@slack/web-api';
+import type { WebClient } from '@slack/web-api';
 
 import {
   deriveRuntimePlanInstanceId,

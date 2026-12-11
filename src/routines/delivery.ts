@@ -1,6 +1,5 @@
-import { ErrorCode, WebClient, type ChatPostMessageResponse } from '@slack/web-api';
+import { ErrorCode, type WebClient, type ChatPostMessageResponse } from '@slack/web-api';
 
-import { isCloudflareTarget } from '../config/runtime-target.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
 import {
@@ -39,6 +38,7 @@ import {
   type SlackArtifactReceipt,
 } from '../slack/artifact-receipts.ts';
 import type { SlackFileTransport } from '../slack/file-transport.ts';
+import { createSlackWebClient } from '../slack/web-client.ts';
 import { ARTIFACT_UNDELIVERED_NOTE } from '../slack/web-client-presenter.ts';
 import type { SlackStateStore } from '../slack/claim-store.ts';
 import {
@@ -792,19 +792,7 @@ function routineReplyFooter(
 }
 
 function createRoutineSlackClient(botToken: string): WebClient {
-  const slackApiUrl = process.env.SLACK_API_URL;
-  return new WebClient(botToken, {
-    retryConfig: { retries: 0 },
-    rejectRateLimitedCalls: true,
-    timeout: ROUTINE_SLACK_TIMEOUT_MS,
-    fetch: (request, init) => {
-      const patched = isCloudflareTarget() && init?.redirect === 'error'
-        ? { ...init, redirect: 'manual' as RequestRedirect }
-        : init;
-      return globalThis.fetch(request, patched);
-    },
-    ...(slackApiUrl ? { slackApiUrl } : {}),
-  });
+  return createSlackWebClient(botToken, { rejectRateLimitedCalls: true, timeoutMs: ROUTINE_SLACK_TIMEOUT_MS });
 }
 
 function requiredRoutineBotToken(access: RoutineRuntimeAccess): string {
@@ -931,6 +919,7 @@ function classifyRoutineSlackRejection(
 ): RoutineDeliveryFailureClass {
   const code = slackPlatformErrorCode(error);
   if (slackErrorCode(error) === ErrorCode.RateLimitedError || code === 'ratelimited') return 'slack_rate_limited';
+  if (code === 'web_conversation_reference') return 'result_invalid';
   if (code && (UNAVAILABLE_DESTINATION_ERRORS.has(code) ||
       destination === 'direct_thread' && DEFINITIVE_DIRECT_THREAD_ERRORS.has(code))) {
     return destination === 'direct_thread' ? 'direct_thread_unavailable' : 'channel_destination_unavailable';
@@ -943,6 +932,7 @@ export function routineDeliveryFailure(failureClass: RoutineDeliveryFailureClass
     direct_thread_unavailable: 'The private routine thread could not receive a reply.',
     channel_destination_unavailable: 'The scheduled destination channel could not receive a reply. Restore access before resuming.',
     slack_rate_limited: 'Slack rate-limited the routine result after a bounded retry.',
+    result_invalid: 'The routine result was not safe to deliver.',
     delivery_unknown: 'Slack delivery may have completed but could not be confirmed; Chickpea did not retry it.',
   };
   return new RoutineRuntimeError(failureClass, messages[failureClass]);

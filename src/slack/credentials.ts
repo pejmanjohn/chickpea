@@ -21,6 +21,7 @@ import { slackInstallationCredentialId } from './hosted-slack-app.ts';
 import { parseSlackGrantedScopes } from './scopes.ts';
 import { slackPendingExternalShare } from './transport/shared.ts';
 import { nonEmpty } from '../security/content-validation.ts';
+import { webConversationRefusal, type WebConversationRefusal } from './web-conversation-id.ts';
 
 /**
  * Slack credential resolution is backed by one complete encrypted TAG_STATE
@@ -703,6 +704,14 @@ async function fetchSlackTruthJson(
 }
 
 /**
+ * What `fetchSlackTruthJson` returns when Slack answers `error`. No
+ * `grantedScopes`: only `auth.test` reads them, and it has no parameters.
+ */
+function slackRefused(error: WebConversationRefusal): SlackTruthJsonResult {
+  return { ok: true, body: { ok: false, error }, error: undefined, retryAfterMs: undefined };
+}
+
+/**
  * One bounded bot-token POST to a Slack Web API method. Every raw truth read
  * below shares this envelope — bearer authorization, form-encoded parameters
  * when the method takes any — and differs only in the method name and how the
@@ -714,6 +723,8 @@ function slackFormPost(
   params: URLSearchParams | undefined,
   options: { timeoutMs?: number | undefined } = {},
 ): Promise<SlackTruthJsonResult> {
+  const refusal = webConversationRefusal(params);
+  if (refusal) return Promise.resolve(slackRefused(refusal));
   return fetchSlackTruthJson(
     `${slackApiBase()}/${method}`,
     {
@@ -1067,13 +1078,16 @@ export async function slackConversationsJoin(
   botToken: string,
   channelId: string,
 ): Promise<SlackConversationsJoinResult> {
+  const params = new URLSearchParams({ channel: channelId });
+  const refusal = webConversationRefusal(params);
+  if (refusal) return { ok: false, error: refusal };
   const response = await fetch(`${slackApiBase()}/conversations.join`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${botToken}`,
       'content-type': 'application/x-www-form-urlencoded',
     },
-    body: new URLSearchParams({ channel: channelId }).toString(),
+    body: params.toString(),
   });
   const body = (await response.json()) as Record<string, unknown>;
   return {

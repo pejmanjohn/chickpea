@@ -160,14 +160,7 @@ export async function deliverSavedResult(
     }
   }
   if (run.deliveryStatus === 'failed') {
-    const prior = run.failureClass;
-    return {
-      kind: 'failed', stage: 'delivery', recovered,
-      failure: routineDeliveryFailure(
-        prior === 'direct_thread_unavailable' || prior === 'channel_destination_unavailable' ||
-        prior === 'slack_rate_limited' ? prior : 'delivery_unknown',
-      ),
-    };
+    return { kind: 'failed', stage: 'delivery', recovered, failure: recordedDeliveryFailure(run.failureClass) };
   }
   const authorization = await authorizeDelivery(prepared);
   if (authorization.kind === 'transient') return unverified(authorization);
@@ -229,14 +222,17 @@ export async function deliverSavedResult(
   if (unchanged) return { kind: 'unchanged', recovered };
   // The receipt is authoritative even if a later bookkeeping callback failed.
   if (run.deliveryStatus === 'delivered') return { kind: 'delivered', recovered };
-  const prior = run.failureClass;
   return {
     kind: 'failed', stage: failedStage, recovered, access: speaking,
-    failure: failure ?? routineDeliveryFailure(
-      prior === 'direct_thread_unavailable' || prior === 'channel_destination_unavailable' ||
-      prior === 'slack_rate_limited' ? prior : 'delivery_unknown',
-    ),
+    failure: failure ?? recordedDeliveryFailure(run.failureClass),
   };
+}
+
+function recordedDeliveryFailure(prior: RoutineRun['failureClass']): RoutineRuntimeError {
+  return routineDeliveryFailure(
+    prior === 'direct_thread_unavailable' || prior === 'channel_destination_unavailable' ||
+    prior === 'slack_rate_limited' || prior === 'result_invalid' ? prior : 'delivery_unknown',
+  );
 }
 
 function resultDeliveryInput(
