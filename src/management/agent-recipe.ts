@@ -20,7 +20,6 @@ import { validateRoutineDefinition } from '../routines/validation.ts';
 import { hasCredentialLikeContent, hasDisallowedControlCharacter, isRecord } from '../security/content-validation.ts';
 import { DEFAULT_AGENT_AVATAR_NAMES } from '../slack/agent-presence/default-avatar-pool.ts';
 import { normalizeAgentHandle } from '../slack/agent-presence/handles.ts';
-import { canonicalJson } from './contracts.ts';
 import { createAgentInputSchema } from './mcp-v5/schemas.ts';
 import { zSkillName } from './schemas.ts';
 
@@ -85,7 +84,17 @@ const WORD_INITIAL_AT_GLOBAL = /(?<![\p{L}\p{N}]_*)@/gu;
 const LINE_BREAK = /[\n\r\u2028\u2029]/;
 const ANY_CONTROL = /\p{Cc}/u;
 const C1_CONTROL = /[\u0080-\u009F]/;
-const INVISIBLE_FORMAT = /\p{Cf}/u;
+/**
+ * Invisible formatting: every format character and every default-ignorable
+ * code point, which covers the bidirectional controls, zero-width spaces, tag
+ * characters, variation selectors and fillers. Joined emoji need the
+ * zero-width joiner and variation selector 16, so those two pass.
+ */
+const INVISIBLE_FORMAT = /(?![\u200D\uFE0F])[\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
+const EMOJI_JOINERS = /[\u200D\uFE0F]/g;
+/** Half of a surrogate pair: not text, and not the same bytes in every encoder. */
+const LONE_SURROGATE = /\p{Cs}/u;
+const TIME_ZONE_UNITS = 128;
 /** Slack user, channel, team, enterprise, bot, user-group, app and file IDs: a type letter, then upper-case letters and digits. */
 const SLACK_ID = /\b(?=[A-Z0-9]*\d)[UWCGDTEBSAF][A-Z0-9]{8,12}\b/;
 const INSTALLATION_ID = /\binst_[A-Za-z0-9_-]{4,}/;
@@ -157,9 +166,17 @@ function measured(value: string, measure: TextRule['measure']): number {
   return measure === 'units' ? value.length : [...value].length;
 }
 
+/** The value without the two invisible characters it may hold, so neither hides an emptiness or splits a pattern. */
+function withoutEmojiJoiners(value: string): string {
+  return value.replace(EMOJI_JOINERS, '');
+}
+
 function contentIssue(value: string): TextIssue | undefined {
   if (hasDisallowedControlCharacter(value) || C1_CONTROL.test(value)) {
     return { code: 'control_character', message: 'Holds a control character.' };
+  }
+  if (LONE_SURROGATE.test(value)) {
+    return { code: 'control_character', message: 'Holds half of a surrogate pair.' };
   }
   if (INVISIBLE_FORMAT.test(value)) {
     return { code: 'invisible_character', message: 'Holds an invisible formatting character.' };
@@ -170,14 +187,15 @@ function contentIssue(value: string): TextIssue | undefined {
   return undefined;
 }
 
-function isSensitive(value: string): boolean {
+function isSensitive(written: string): boolean {
+  const value = withoutEmojiJoiners(written);
   return hasCredentialLikeContent(value) || SLACK_ID.test(value) || INSTALLATION_ID.test(value) ||
     AD_COMMERCE_PAYMENT_KEYS.some((pattern) => pattern.test(value));
 }
 
 function textIssues(value: string, rule: TextRule): TextIssue[] {
   const issues: TextIssue[] = [];
-  if (rule.required && !value.trim()) issues.push({ code: 'required', message: 'Write something here.' });
+  if (rule.required && !withoutEmojiJoiners(value).trim()) issues.push({ code: 'required', message: 'Write something here.' });
   if (measured(value, rule.measure) > rule.max) {
     issues.push({ code: 'too_long', message: `Holds more than ${rule.max} ${rule.measure === 'units' ? 'characters' : rule.measure}.` });
   }
@@ -222,10 +240,10 @@ export type AgentRecipeValueRefusal =
 
 /** `slack` false skips the `<`, `>` and `@` rules, for an Agent name no placeholder substitutes. */
 function valueRefusal(value: string, maxCharacters: number, slack = true): AgentRecipeValueRefusal | undefined {
-  if (!value) return 'required';
+  if (!withoutEmojiJoiners(value).trim()) return 'required';
   if ([...value].length > maxCharacters) return 'too_long';
   if (LINE_BREAK.test(value)) return 'not_one_line';
-  if (ANY_CONTROL.test(value)) return 'control_character';
+  if (ANY_CONTROL.test(value) || LONE_SURROGATE.test(value)) return 'control_character';
   if (INVISIBLE_FORMAT.test(value)) return 'invisible_character';
   if (value.includes('{{')) return 'placeholder';
   if (slack && /[<>]/.test(value)) return 'angle_bracket';
@@ -264,7 +282,8 @@ const zId = z.string().regex(RECIPE_ID, 'Use lower-case letters, digits and unde
 const zScheduleId = z.string().regex(SCHEDULE_ID, 'Use at most 35 lower-case letters, digits and underscores, starting with a letter.');
 const zFinite = z.number();
 const zTone = z.enum(['neutral', 'good', 'bad']);
-const sampleLine = (max: number) => zText({ max, placeholders: true });
+/** Sample text is synthetic and shown as written: it takes no placeholders. */
+const sampleLine = (max: number) => zText({ max });
 
 const zAgentSetup = z.strictObject({
   name: zText({ max: AGENT_NAME_UNITS, measure: 'units' }),
@@ -352,7 +371,7 @@ const zQuestion = z.discriminatedUnion('kind', [
 ]);
 
 const zSampleBlock = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('text'), text: zText({ shape: 'prose', max: SAMPLE_TEXT_CHARACTERS, placeholders: true }) }),
+  z.strictObject({ kind: z.literal('text'), text: zText({ shape: 'prose', max: SAMPLE_TEXT_CHARACTERS }) }),
   z.strictObject({
     kind: z.literal('fields'),
     fields: z.array(z.strictObject({
@@ -430,9 +449,9 @@ export type AgentRecipeValidation =
 
 /** Every check on a document that needs no answers. Runs at every door: save, publish, serve, and Create. */
 export function validateAgentRecipe(value: unknown): AgentRecipeValidation {
-  let encoded: string;
+  let encoded: string | undefined;
   try {
-    encoded = canonicalJson(value);
+    encoded = canonical(value);
   } catch {
     return { valid: false, problems: [{ path: '', code: 'shape', message: 'The document is not JSON.' }] };
   }
@@ -463,54 +482,18 @@ function problemCodeOf(issue: z.core.$ZodIssue): AgentRecipeProblemCode {
   return issue.code === 'too_big' && issue.origin === 'string' ? 'too_long' : 'shape';
 }
 
-/** Where placeholders may appear: the texts that compile substitutes, and sample text. */
+/** Where placeholders may appear: the texts that compile substitutes. Each reaches Slack through the Agent. */
 interface TemplateText {
   path: string;
   text: string;
-  /** Instructions, skill text and tasks reach Slack through the Agent; sample text never leaves the page. */
-  compiled: boolean;
 }
 
 function templateTexts(document: AgentRecipe): TemplateText[] {
-  const texts: TemplateText[] = [{ path: 'agent.instructions', text: document.agent.instructions, compiled: true }];
-  document.agent.skills.forEach((skill, index) => texts.push({ path: `agent.skills.${index}.body`, text: skill.body, compiled: true }));
-  document.schedules.forEach((schedule, index) => texts.push({ path: `schedules.${index}.task`, text: schedule.task, compiled: true }));
-  document.samples.forEach((sample, sampleIndex) => sample.blocks.forEach((block, blockIndex) => {
-    for (const [key, text] of sampleBlockTexts(block)) {
-      texts.push({ path: `samples.${sampleIndex}.blocks.${blockIndex}.${key}`, text, compiled: false });
-    }
-  }));
-  return texts;
-}
-
-function sampleBlockTexts(block: SampleBlock): Array<[string, string]> {
-  switch (block.kind) {
-    case 'text':
-      return [['text', block.text]];
-    case 'fields':
-      return block.fields.flatMap((field, index) => [
-        [`fields.${index}.label`, field.label],
-        [`fields.${index}.value`, field.value],
-        ...(field.change === undefined ? [] : [[`fields.${index}.change`, field.change] as [string, string]]),
-      ]);
-    case 'table':
-      return [
-        ...block.columns.map((column, index): [string, string] => [`columns.${index}`, column]),
-        ...block.rows.flatMap((row, rowIndex) => row.map((cell, index): [string, string] => [`rows.${rowIndex}.${index}`, cell])),
-      ];
-    case 'chart':
-      return [
-        ['title', block.title],
-        ...block.labels.map((label, index): [string, string] => [`labels.${index}`, label]),
-        ...block.series.map((series, index): [string, string] => [`series.${index}.name`, series.name]),
-      ];
-    case 'approval':
-      return [
-        ['title', block.title],
-        ...block.rows.flatMap((row, index): Array<[string, string]> => [[`rows.${index}.label`, row.label], [`rows.${index}.value`, row.value]]),
-        ...block.actions.map((action, index): [string, string] => [`actions.${index}`, action]),
-      ];
-  }
+  return [
+    { path: 'agent.instructions', text: document.agent.instructions },
+    ...document.agent.skills.map((skill, index) => ({ path: `agent.skills.${index}.body`, text: skill.body })),
+    ...document.schedules.map((schedule, index) => ({ path: `schedules.${index}.task`, text: schedule.task })),
+  ];
 }
 
 function placeholderNames(text: string): string[] {
@@ -653,8 +636,8 @@ function documentProblems(document: AgentRecipe): AgentRecipeProblem[] {
   });
 
   // A template must not form a live Slack sequence with a value, whatever the value is.
-  for (const { path, text, compiled } of texts) {
-    if (compiled && formsWithProbes(document, text)) {
+  for (const { path, text } of texts) {
+    if (formsWithProbes(document, text)) {
       problem(path, 'forms_mention', 'A placeholder here sits inside <…> or after a word-initial @, so a value would form a Slack mention or link.');
     }
   }
@@ -780,6 +763,7 @@ export interface AgentRecipeCompileInput {
   workspaceName: string;
   /** Asked, and then required, only when the recipe has a schedule. */
   channel?: { id: string; name: string };
+  /** Any spelling `Intl.DateTimeFormat` accepts; the result holds the runtime's resolved name. */
   timeZone: string;
 }
 
@@ -860,7 +844,8 @@ export function compileAgentRecipe(input: AgentRecipeCompileInput): AgentRecipeC
   const nameRefusal = agentNameRefusal(document, name);
   if (nameRefusal) refuse('name', nameRefusal);
   if (!(DEFAULT_AGENT_AVATAR_NAMES as readonly string[]).includes(input.avatar)) refuse('avatar', 'invalid');
-  if (!isRecipeTimeZone(input.timeZone)) refuse('timeZone', 'invalid');
+  const timeZone = resolveRecipeTimeZone(input.timeZone);
+  if (timeZone === undefined) refuse('timeZone', 'invalid');
 
   let channel: { id: string; name: string } | undefined;
   if (document.schedules.length === 0) {
@@ -877,14 +862,14 @@ export function compileAgentRecipe(input: AgentRecipeCompileInput): AgentRecipeC
   }
 
   const answers = readAnswers(document, input.answers, refuse);
-  if (refusals.length || !answers) return { ok: false, refusals };
+  if (refusals.length || !answers || timeZone === undefined) return { ok: false, refusals };
 
   const workspaceName = typeof input.workspaceName === 'string' ? input.workspaceName.trim() : '';
   let workspace = valueRefusal(workspaceName, AGENT_RECIPE_LIMITS.answerCharacters) ? WORKSPACE_FALLBACK : workspaceName;
-  let compiled = compileWith(document, answers, { name, workspace, channel, timeZone: input.timeZone });
+  let compiled = compileWith(document, answers, { name, workspace, channel, timeZone });
   if ('formedBy' in compiled && compiled.formedBy.kind === 'workspace') {
     workspace = WORKSPACE_FALLBACK;
-    compiled = compileWith(document, answers, { name, workspace, channel, timeZone: input.timeZone });
+    compiled = compileWith(document, answers, { name, workspace, channel, timeZone });
   }
   if ('formedBy' in compiled) return { ok: false, refusals: [{ input: sourceInput(document, compiled.formedBy), reason: 'forms_mention' }] };
   if ('refusals' in compiled) return { ok: false, refusals: compiled.refusals };
@@ -918,7 +903,7 @@ export function compileAgentRecipe(input: AgentRecipeCompileInput): AgentRecipeC
       name,
       avatar: input.avatar,
       ...(channel ? { channelId: channel.id } : {}),
-      timeZone: input.timeZone,
+      timeZone,
     }),
     compiledDigest: agentRecipeCompiledDigest(result),
   };
@@ -954,7 +939,7 @@ function readAnswers(
   }
   let encoded: string;
   try {
-    encoded = canonicalJson(answers);
+    encoded = canonical(answers) ?? '';
   } catch {
     refuse('answers', 'invalid');
     return undefined;
@@ -1184,8 +1169,26 @@ function sourceInput(document: AgentRecipe, source: ValueSource): string {
 
 // Digests: SHA-256 over a domain tag and canonical JSON, so equal content has one digest and no two kinds share one.
 
+/**
+ * Canonical JSON: no white space, and each object's keys in UTF-16 code unit
+ * order. `canonicalJson` in contracts.ts orders keys by the host's locale, and
+ * a digest must be the same on every host.
+ */
+function canonical(value: unknown): string | undefined {
+  return JSON.stringify(sortKeys(value));
+}
+
+function sortKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeys);
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([, member]) => member !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, member]) => [key, sortKeys(member)]));
+}
+
 function taggedDigest(tag: string, value: unknown): string {
-  return createHash('sha256').update(`chickpea.agent-recipe.${tag}.v1\n${canonicalJson(value)}`).digest('hex');
+  return createHash('sha256').update(`chickpea.agent-recipe.${tag}.v1\n${canonical(value)}`).digest('hex');
 }
 
 /** The document's digest: what a publish confirmation and a conditional write bind. */
@@ -1193,7 +1196,7 @@ export function agentRecipeDigest(document: AgentRecipe): string {
   return taggedDigest('document', document);
 }
 
-/** The review's inputs: the normalized answers, the name, the avatar, the Channel, and the time zone. */
+/** The review's inputs: the normalized answers, the name, the avatar, the Channel, and the time zone by its resolved name. */
 export function agentRecipeAnswersDigest(input: {
   answers: Readonly<Record<string, AgentRecipeAnswer>>;
   name: string;
@@ -1201,7 +1204,7 @@ export function agentRecipeAnswersDigest(input: {
   channelId?: string;
   timeZone: string;
 }): string {
-  return taggedDigest('answers', input);
+  return taggedDigest('answers', { ...input, timeZone: resolveRecipeTimeZone(input.timeZone) ?? input.timeZone });
 }
 
 /** Exactly what Create executes. */
@@ -1211,24 +1214,34 @@ export function agentRecipeCompiledDigest(compiled: AgentRecipeCompiled): string
 
 // Time zones.
 
-/** The zones a member chooses from: `UTC`, then the runtime's own list, spelled exactly. */
+/** The zones a member chooses from: `UTC`, then the runtime's own list. */
 export function recipeTimeZones(): string[] {
   return ['UTC', ...Intl.supportedValuesOf('timeZone').filter((zone) => zone !== 'UTC')];
 }
 
-export function isRecipeTimeZone(value: unknown): value is string {
-  return typeof value === 'string' && (value === 'UTC' || Intl.supportedValuesOf('timeZone').includes(value));
+/**
+ * The runtime's own name for a zone, which is what compile stores and the
+ * digests cover, so a legacy and a canonical spelling of one zone are one
+ * value. Undefined when `Intl.DateTimeFormat` refuses the zone.
+ */
+export function resolveRecipeTimeZone(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value || value.length > TIME_ZONE_UNITS) return undefined;
+  if (value === 'UTC') return value;
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: value }).resolvedOptions().timeZone;
+  } catch {
+    return undefined;
+  }
 }
 
-/** Where the list starts: the member's Slack zone, resolved to the runtime's canonical name, or `UTC`. */
+export function isRecipeTimeZone(value: unknown): value is string {
+  return resolveRecipeTimeZone(value) !== undefined;
+}
+
+/** Where the list starts: the member's Slack zone by its resolved name when the list holds it, or `UTC`. */
 export function initialRecipeTimeZone(profileZone: string | undefined): string {
-  if (!profileZone) return 'UTC';
-  try {
-    const resolved = new Intl.DateTimeFormat('en-US', { timeZone: profileZone }).resolvedOptions().timeZone;
-    return isRecipeTimeZone(resolved) ? resolved : 'UTC';
-  } catch {
-    return 'UTC';
-  }
+  const resolved = resolveRecipeTimeZone(profileZone);
+  return resolved !== undefined && recipeTimeZones().includes(resolved) ? resolved : 'UTC';
 }
 
 // What a connection allows, from the catalog preset's policy alone.

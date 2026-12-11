@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 
 import {
   AGENT_RECIPE_LIMITS,
+  agentRecipeAnswersDigest,
   agentRecipeDigest,
   compileAgentRecipe,
   enforcedConnectionFacts,
   initialRecipeTimeZone,
   isRecipeTimeZone,
   recipeTimeZones,
+  resolveRecipeTimeZone,
   validateAgentRecipe,
   type AgentRecipeAnswers,
   type AgentRecipeCompileInput,
@@ -89,7 +92,7 @@ function adsRecipe() {
       id: 'daily',
       scheduleId: 'daily_report',
       blocks: [
-        { kind: 'text', text: 'Spend yesterday was on plan for {{market}}.' },
+        { kind: 'text', text: 'Spend yesterday was on plan for the US.' },
         { kind: 'fields', fields: [
           { label: 'Spend', value: '$4,210', change: '+3%', tone: 'neutral' },
           { label: 'Cost per result', value: '$22.40', change: '-6%', tone: 'good' },
@@ -142,7 +145,7 @@ function supportRecipe() {
     samples: [{
       id: 'answer',
       blocks: [
-        { kind: 'text', text: 'Thanks for writing in about {{product_name}}.' },
+        { kind: 'text', text: 'Thanks for writing in about Orbit Notes.' },
         { kind: 'table', columns: ['Question', 'Answer'], rows: [['Refund window', '30 days']] },
       ],
     }],
@@ -313,6 +316,73 @@ test('numbers are substituted as plain decimals, never grouped or in exponent fo
 
 // Document rejections: each one a real failing input.
 
+test('joined emoji pass; every other invisible character and half a surrogate pair are refused', () => {
+  const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+  const heart = '\u2764\uFE0F';
+  const flag = '\u{1F3F3}\uFE0F\u200D\u{1F308}';
+  const joined = ads((doc) => {
+    doc.cover.title = `Ad spend ${heart}`;
+    doc.cover.description = `For the whole team ${family}.`;
+    doc.agent.instructions += ` Sign off with ${flag}.`;
+    doc.schedules[0]!.task += ` ${heart}`;
+    doc.questions[0]!.label = `Target ${family}`;
+    (doc.questions[1] as { options: Array<{ value: string }> }).options[0]!.value = `US ${flag}`;
+    doc.samples[0]!.blocks[0] = { kind: 'text', text: `On plan ${heart}` };
+  });
+  assert.deepEqual(validateAgentRecipe(joined), { valid: true, document: joined });
+  const result = compiled({ ...adsInput({ focus: `retargeting ${family} ${heart}` }, { name: `Spend Watch ${flag}` }), document: joined });
+  assert.ok(result.agent.instructions.includes(`Focus on retargeting ${family} ${heart}.`));
+  assert.ok(result.agent.instructions.includes(`Your name is Spend Watch ${flag}.`));
+  assert.ok(result.agent.instructions.includes(`in the US ${flag} market`));
+
+  const invisible: Array<[string, string]> = [
+    ['\u200B', 'zero-width space'],
+    ['\u200C', 'zero-width non-joiner'],
+    ['\u2060', 'word joiner'],
+    ['\uFEFF', 'byte order mark'],
+    ['\u00AD', 'soft hyphen'],
+    ['\u200E', 'left-to-right mark'],
+    ['\u200F', 'right-to-left mark'],
+    ['\u061C', 'Arabic letter mark'],
+    ['\u202A', 'left-to-right embedding'],
+    ['\u202B', 'right-to-left embedding'],
+    ['\u202C', 'pop directional formatting'],
+    ['\u202D', 'left-to-right override'],
+    ['\u202E', 'right-to-left override'],
+    ['\u2066', 'left-to-right isolate'],
+    ['\u2067', 'right-to-left isolate'],
+    ['\u2068', 'first strong isolate'],
+    ['\u2069', 'pop directional isolate'],
+    ['\uFE00', 'variation selector 1'],
+    ['\uFE0E', 'variation selector 15'],
+    ['\u{E0100}', 'variation selector 17'],
+    ['\u{E0041}', 'tag letter'],
+    ['\u{E007F}', 'cancel tag'],
+    ['\u034F', 'combining grapheme joiner'],
+    ['\u3164', 'Hangul filler'],
+    ['\u115F', 'Hangul choseong filler'],
+    ['\uFFA0', 'halfwidth Hangul filler'],
+    ['\u180B', 'Mongolian free variation selector'],
+    ['\u17B4', 'Khmer inherent vowel'],
+  ];
+  for (const [character, label] of invisible) {
+    assertRefused(adsInput({ focus: `re${character}targeting` }), 'answers.focus', 'invisible_character');
+    assertRefused(adsInput({}, { name: `Spend${character}Watch` }), 'name', 'invisible_character');
+    assertRefused(adsInput({}, { channel: { id: 'C0TESTCHAN', name: `paid${character}social` } }), 'channel', 'invisible_character');
+    assertProblem(ads((doc) => { doc.agent.instructions += ` Hidden${character}text.`; }), 'invisible_character', 'agent.instructions');
+    assertProblem(ads((doc) => { doc.cover.title = `Ad${character}spend`; }), 'invisible_character', 'cover.title');
+    assertProblem(ads((doc) => { Object.assign(doc.questions[5]!, { default: `pro${character}specting` }); }), 'invisible_character', 'questions.5.default');
+    assert.match(compiled(adsInput({}, { workspaceName: `North${character}wind` })).agent.instructions, /for your workspace and/, label);
+  }
+  // The two that pass are not a value by themselves.
+  assertRefused(supportInput({ product: '\u200D\uFE0F' }), 'answers.product', 'required');
+  assertProblem(ads((doc) => { doc.cover.title = '\u200D'; }), 'required', 'cover.title');
+  assertProblem(ads((doc) => { Object.assign(doc.questions[5]!, { default: '\uFE0F' }); }), 'required', 'questions.5.default');
+  // Half a surrogate pair is not text.
+  assertRefused(adsInput({ focus: 'retargeting \uD83D' }), 'answers.focus', 'control_character');
+  assertProblem(ads((doc) => { doc.agent.instructions += ' \uDE80'; }), 'control_character', 'agent.instructions');
+});
+
 test('a connection must be a canonical catalog preset ID', () => {
   assertProblem(ads((doc) => { doc.connections[0]!.service = 'acme-crm'; }), 'not_in_catalog', 'connections.0.service');
   // An alias or a display name is refused, so the stored value has one meaning.
@@ -369,8 +439,6 @@ test('each placeholder has exactly one question or is a built-in, and each place
   assertProblem(ads((doc) => { doc.agent.instructions += '\nStay under {{monthly_budget}}.'; }), 'unknown_placeholder', 'agent.instructions');
   assertProblem(ads((doc) => { doc.schedules[0]!.task = 'Report spend.'; doc.agent.skills[0]!.body = 'Lead with total spend.';
     doc.agent.instructions = doc.agent.instructions.replace('{{target_cost}}', 'the target'); }), 'unused_question', 'questions.0.target.name');
-  // A placeholder only sample text uses still counts as used, and an unknown one there is refused too.
-  assertProblem(ads((doc) => { doc.samples[0]!.blocks[0] = { kind: 'text', text: 'On plan for {{region}}.' }; }), 'unknown_placeholder', 'samples.0.blocks.0.text');
   assertProblem(support((doc) => { doc.agent.instructions += ' Post in {{channel_name}}.'; }), 'unknown_placeholder', 'agent.instructions');
   assertProblem(ads((doc) => {
     doc.schedules[1]!.cron = '*/30 * * * *';
@@ -380,7 +448,7 @@ test('each placeholder has exactly one question or is a built-in, and each place
   assertProblem(ads((doc) => { doc.questions[5]!.target = { to: 'placeholder', name: 'focus_time' }; }), 'reserved_placeholder', 'questions.5.target.name');
 });
 
-test('placeholders appear only in instructions, skill text, tasks and samples, and are well formed', () => {
+test('placeholders appear only in instructions, skill text and tasks, and are well formed', () => {
   const cases: Array<[(doc: Doc) => void, string]> = [
     [(doc) => { doc.agent.name = 'Watch for {{market}}'; }, 'agent.name'],
     [(doc) => { doc.agent.description = 'Watches {{market}} spend.'; }, 'agent.description'],
@@ -391,9 +459,41 @@ test('placeholders appear only in instructions, skill text, tasks and samples, a
     [(doc) => { doc.questions[1]!.label = 'Market for {{agent_name}}'; }, 'questions.1.label'],
   ];
   for (const [change, path] of cases) assertProblem(ads(change), 'placeholder_not_allowed', path);
+  // Sample text is synthetic: no block takes a placeholder, a known one or any other `{{`.
+  const sampleBlocks: Array<[unknown, string]> = [
+    [{ kind: 'text', text: 'On plan for {{market}}.' }, 'text'],
+    [{ kind: 'text', text: 'On plan for {{ anything.' }, 'text'],
+    [{ kind: 'fields', fields: [{ label: '{{market}}', value: '$1' }] }, 'fields.0.label'],
+    [{ kind: 'fields', fields: [{ label: 'Spend', value: '{{target_cost}}' }] }, 'fields.0.value'],
+    [{ kind: 'fields', fields: [{ label: 'Spend', value: '$1', change: '{{market}}' }] }, 'fields.0.change'],
+    [{ kind: 'table', columns: ['{{market}}'], rows: [['1']] }, 'columns.0'],
+    [{ kind: 'table', columns: ['Market'], rows: [['{{market}}']] }, 'rows.0.0'],
+    [{ kind: 'chart', title: '{{market}}', labels: ['Mon'], series: [{ name: 'Spend', draw: 'bar', values: [1] }] }, 'title'],
+    [{ kind: 'chart', title: 'Spend', labels: ['{{market}}'], series: [{ name: 'Spend', draw: 'bar', values: [1] }] }, 'labels.0'],
+    [{ kind: 'chart', title: 'Spend', labels: ['Mon'], series: [{ name: '{{market}}', draw: 'bar', values: [1] }] }, 'series.0.name'],
+    [{ kind: 'approval', title: '{{agent_name}}', rows: [], actions: ['Pause'] }, 'title'],
+    [{ kind: 'approval', title: 'Pause?', rows: [{ label: '{{market}}', value: 'x' }], actions: ['Pause'] }, 'rows.0.label'],
+    [{ kind: 'approval', title: 'Pause?', rows: [{ label: 'Ad set', value: '{{market}}' }], actions: ['Pause'] }, 'rows.0.value'],
+    [{ kind: 'approval', title: 'Pause?', rows: [], actions: ['{{market}}'] }, 'actions.0'],
+  ];
+  for (const [block, at] of sampleBlocks) {
+    assertProblem(ads((doc) => { doc.samples[0]!.blocks[0] = block as never; }), 'placeholder_not_allowed', `samples.0.blocks.0.${at}`);
+  }
+  // A question only sample text would have used is unused.
+  assertProblem(ads((doc) => {
+    doc.questions.push({ id: 'region', label: 'Region', kind: 'text', default: 'West', target: { to: 'placeholder', name: 'region' } } as never);
+  }), 'unused_question', 'questions.6.target.name');
   assertProblem(ads((doc) => { doc.handle = '{{market}}'; }), 'handle_not_canonical', 'handle');
   assertProblem(ads((doc) => { doc.agent.instructions += ' Use {{ Market }}.'; }), 'malformed_placeholder', 'agent.instructions');
   assertProblem(ads((doc) => { doc.schedules[0]!.task += ' {{{{market}}}}'; }), 'malformed_placeholder', 'schedules.0.task');
+});
+
+test('a skill needs a description of at most 1,024 characters', () => {
+  assertProblem(support((doc) => { delete (doc.agent.skills[0] as { description?: string }).description; }), 'shape', 'agent.skills.0.description');
+  assertProblem(support((doc) => { doc.agent.skills[0]!.description = ''; }), 'required', 'agent.skills.0.description');
+  assertProblem(support((doc) => { doc.agent.skills[0]!.description = '  \n '; }), 'required', 'agent.skills.0.description');
+  assertProblem(support((doc) => { doc.agent.skills[0]!.description = 'x'.repeat(1_025); }), 'too_long', 'agent.skills.0.description');
+  assert.equal(validateAgentRecipe(support((doc) => { doc.agent.skills[0]!.description = 'x'.repeat(1_024); })).valid, true);
 });
 
 test('references, IDs, defaults and sample shapes are checked', () => {
@@ -455,6 +555,8 @@ test('every string is checked for control, invisible, and sensitive content', ()
     [(doc) => { doc.cover.title = 'Two\nlines'; }, 'not_one_line', 'cover.title'],
   ];
   for (const [change, code, path] of cases) assertProblem(ads(change), code, path);
+  // A Slack ID split by a character that may stay is still one.
+  assertProblem(ads((doc) => { doc.agent.instructions += ` Post to C0\u200D${'ABCD1234'}.`; }), 'sensitive_content', 'agent.instructions');
   // Ordinary words in capitals are not Slack IDs.
   assert.equal(validateAgentRecipe(ads((doc) => { doc.agent.instructions += ' Report CUSTOMERS and REVENUE.'; })).valid, true);
 });
@@ -565,10 +667,10 @@ test('the name, avatar, Channel, and time zone are checked', () => {
   assertRefused(adsInput({}, { channel: { id: 'C0TESTCHAN', name: 'paid <social>' } }), 'channel', 'angle_bracket');
   assertRefused(adsInput({}, { channel: { id: 'not-an-id', name: 'paid-social' } }), 'channel', 'invalid');
 
-  for (const zone of ['EST', '+05:30', 'america/new_york', 'Etc/UTC', 'Mars/Base', '']) {
-    assertRefused(adsInput({}, { timeZone: zone }), 'timeZone', 'invalid');
+  for (const zone of ['Mars/Base', 'UTC+1', 'America/New_York ', '', `America/${'x'.repeat(130)}`, 42, undefined]) {
+    assertRefused(adsInput({}, { timeZone: zone as string }), 'timeZone', 'invalid');
   }
-  assert.equal(compileAgentRecipe(adsInput({}, { timeZone: 'UTC' })).ok, true);
+  assert.equal(compiled(adsInput({}, { timeZone: 'UTC' })).pendingSetup.schedules[0]?.timezone, 'UTC');
 });
 
 test('a workspace name that fails the value rules becomes "your workspace"', () => {
@@ -691,30 +793,70 @@ test('digests are canonical, stable, and change with what they cover', () => {
   assert.equal(retitled.answersDigest, first.answersDigest);
   assert.equal(retitled.compiledDigest, first.compiledDigest);
 
+  // Keys are ordered by code unit, never by the host's locale: `1` before `_`, and `aa` before `ab`.
+  const ordered = '{"answers":{"a1":2,"a_b":1,"aab":3,"ab":4},"avatar":"x","channelId":"C0TESTCHAN","name":"N","timeZone":"UTC"}';
+  assert.equal(
+    agentRecipeAnswersDigest({ timeZone: 'UTC', name: 'N', channelId: 'C0TESTCHAN', avatar: 'x', answers: { ab: 4, a_b: 1, aab: 3, a1: 2 } }),
+    createHash('sha256').update(`chickpea.agent-recipe.answers.v1\n${ordered}`).digest('hex'),
+  );
+
   // Pinned, so a change to the digest's input or encoding is deliberate.
   assert.deepEqual({ document: agentRecipeDigest(supportRecipe() as never), answers: first.answersDigest, compiled: first.compiledDigest }, PINNED_DIGESTS);
 });
 
 const PINNED_DIGESTS = {
-  document: '3fe76aeefe02c8579f1b95eeef1f14d023a7bd3b4d1c91c84e9c197dc42ec0f2',
+  document: '3230069361cbe2003a6e5a5d4be4a4436a5ea2ba83e0eb441e0eb40a01178752',
   answers: '20f2297f96944bd3458ffcf510e34a7135431cc8598383fc11662ce03bf9a9e2',
   compiled: 'fbb7f6b9d2f9162e776151c98a9a03dff48c37383a26d3c836c67aca9b28da89',
 };
 
 // Time zones and daylight saving.
 
-test('a time zone is UTC or a runtime zone, spelled exactly', () => {
-  assert.equal(isRecipeTimeZone('UTC'), true);
-  assert.equal(isRecipeTimeZone('America/New_York'), true);
-  for (const zone of ['EST', '+05:30', 'GMT+1', 'america/new_york', 'Etc/UTC', 'utc', 42]) assert.equal(isRecipeTimeZone(zone), false, String(zone));
+test('a time zone is any zone the runtime accepts, kept and compared by its resolved name', () => {
+  assert.equal(resolveRecipeTimeZone('UTC'), 'UTC');
+  assert.equal(resolveRecipeTimeZone('America/New_York'), 'America/New_York');
+  assert.equal(resolveRecipeTimeZone('america/new_york'), 'America/New_York');
+  assert.equal(resolveRecipeTimeZone('US/Eastern'), 'America/New_York');
+  for (const zone of ['UTC', 'America/New_York', 'US/Eastern', 'Asia/Kolkata', 'Asia/Calcutta', 'Europe/Kyiv', 'Europe/Kiev']) {
+    assert.equal(isRecipeTimeZone(zone), true, zone);
+    // A resolved name resolves to itself, so storing it loses nothing.
+    assert.equal(resolveRecipeTimeZone(resolveRecipeTimeZone(zone)), resolveRecipeTimeZone(zone), zone);
+  }
+  for (const zone of ['Mars/Base', 'GMT+1', 'UTC+1', 'New York', ' UTC', '', `Etc/${'x'.repeat(130)}`, 42, null, undefined]) {
+    assert.equal(isRecipeTimeZone(zone), false, String(zone));
+    assert.equal(resolveRecipeTimeZone(zone), undefined, String(zone));
+  }
+
+  // A legacy and a canonical spelling of one zone are one value: the same stored name and the same digests.
+  for (const [one, other] of [['Asia/Kolkata', 'Asia/Calcutta'], ['Europe/Kyiv', 'Europe/Kiev'], ['US/Eastern', 'America/New_York'], ['america/chicago', 'America/Chicago']] as const) {
+    const first = compileAgentRecipe(adsInput({}, { timeZone: one }));
+    const second = compileAgentRecipe(adsInput({}, { timeZone: other }));
+    assert.ok(first.ok && second.ok, `${one} and ${other}`);
+    const stored = first.compiled.pendingSetup.schedules.map(({ timezone }) => timezone);
+    assert.deepEqual(stored, [resolveRecipeTimeZone(one), resolveRecipeTimeZone(one)]);
+    assert.deepEqual(second.compiled.pendingSetup.schedules.map(({ timezone }) => timezone), stored);
+    assert.equal(first.answersDigest, second.answersDigest);
+    assert.equal(first.compiledDigest, second.compiledDigest);
+    const digest = (timeZone: string) => agentRecipeAnswersDigest({ answers: {}, name: 'N', avatar: 'a', timeZone });
+    assert.equal(digest(one), digest(other));
+  }
+  // Two zones stay two values.
+  const eastern = compileAgentRecipe(adsInput({}, { timeZone: 'America/New_York' }));
+  const central = compileAgentRecipe(adsInput({}, { timeZone: 'America/Chicago' }));
+  assert.ok(eastern.ok && central.ok);
+  assert.notEqual(eastern.answersDigest, central.answersDigest);
+
   const zones = recipeTimeZones();
   assert.equal(zones[0], 'UTC');
   assert.equal(new Set(zones).size, zones.length);
+  // The list holds resolved names only, so a choice from it is stored as shown.
+  for (const zone of zones) assert.equal(resolveRecipeTimeZone(zone), zone);
   assert.equal(initialRecipeTimeZone(undefined), 'UTC');
   assert.equal(initialRecipeTimeZone('Mars/Base'), 'UTC');
   assert.equal(initialRecipeTimeZone('America/New_York'), 'America/New_York');
-  // An alias resolves to the runtime's canonical name, which the list holds.
+  assert.equal(initialRecipeTimeZone('US/Eastern'), 'America/New_York');
   assert.ok(zones.includes(initialRecipeTimeZone('Asia/Kolkata')));
+  assert.equal(initialRecipeTimeZone('Asia/Kolkata'), resolveRecipeTimeZone('Asia/Calcutta'));
 });
 
 test('daily and weekly schedules keep local time across both daylight saving changes', () => {
