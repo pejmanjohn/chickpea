@@ -988,3 +988,33 @@ test('a private run\'s activity row names nobody, and only an Owner\'s own sessi
   const adminReport = await (await adminSession.get('/admin/api/usage/report?period=this_billing_period')).json() as UsageReport;
   assert.deepEqual([adminReport.people, adminReport.total.text], [null, '$1.80']);
 });
+
+test('a web chat run reads as Web chat: it links to its Agent\'s page with the chat open and asks Slack for nothing', async () => {
+  const usage = new SqliteUsageStore(':memory:');
+  const asked: SlackMessage[] = [];
+  try {
+    await usage.admitOperation(slackUsageRow({
+      operationId: 'op_web', channelId: 'Dweb_abcdefghijklmnop', channelLabel: null, conversationKind: 'direct_message',
+      slackMessageTs: '1793425408.462389', slackThreadTs: '1793425300.000001',
+    }));
+    const app = createUsageAdminApi({
+      store: () => usage,
+      agentNames: async () => new Map(),
+      personNames: async () => new Map(),
+      slackPermalink: async (_c, message) => {
+        asked.push(message);
+        return undefined;
+      },
+    });
+    const page = await (await app.request('/usage/operations?from=1&to=3000&limit=20')).json() as Record<string, any>;
+    const { operation } = page.items[0];
+    assert.equal(operation.slackMessagePath, null);
+    assert.equal(operation.webChatPath, '/admin/agents/agent_default?chat=open');
+    assert.equal(operation.channelId, null, 'the conversation\'s id stays on the server');
+    assert.equal((await app.request('/usage/operations/op_web/slack-message')).status, 404);
+    assert.deepEqual(asked, []);
+    assert.doesNotMatch(JSON.stringify(page), /Dweb_|slack\.com/);
+  } finally {
+    usage.close();
+  }
+});
