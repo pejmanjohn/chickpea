@@ -258,6 +258,8 @@
     managedAuthorization: null,
     agentSchedules: { agentId: "", schedules: [], loading: false, busy: "", error: "", notice: "" },
     agentScheduleDeleteConfirm: null,
+    // What a recipe's Create left to do on its Agent, read for the Agent's creator only.
+    agentSetup: { agentId: "", view: null, busy: "", error: "", notice: "", choosingChannel: false, channelChoice: "", confirmRemove: "", request: 0 },
     connectionAccountsSupported: null,
     connectionAccountForm: null,
     managedResourceEditor: null,
@@ -931,6 +933,12 @@
     state.profileLastAgentId = selected.id;
     state.profileDraft = cloneAgent(selected);
     resetProfileTransientState();
+    // The card for another Agent never shows here; this one's keeps what it showed until it is read again.
+    if (state.agentSetup.agentId !== selected.id) state.agentSetup = emptyAgentSetup(selected.id);
+    state.agentSetup.notice = "";
+    state.agentSetup.error = "";
+    state.agentSetup.choosingChannel = false;
+    state.agentSetup.confirmRemove = "";
     state.profileTab = normalizedProfileTab(initialTab || "instructions");
     if (state.profileTab === "connections" && selected.canEdit !== false && !connectedTeamId()) {
       waitForAgentConnectionsWorkspace(selected.id);
@@ -6356,6 +6364,8 @@
       restoreManagedAuthorization(agentId);
       finishVisibleResourceLoad(resourceTicket);
       renderPreservingPagePosition();
+      // A connection made or changed here is one the card may be waiting on.
+      if (state.agentSetup.agentId === agentId && state.agentSetup.view) loadAgentSetup(agentId);
     }).catch(function (error) {
       if (!visibleResourceLoadIsCurrent(resourceTicket) || state.agentConnections !== requestState) return;
       state.agentConnections.loading = false;
@@ -12430,6 +12440,501 @@
       '<button type="button" class="btn btn-primary" data-action="save-profile">Create Agent</button></div>';
   }
 
+  // ---- Setup that waits on the Agent ---------------------------------------
+  // A recipe's Create leaves its Agent the accounts to connect and the
+  // schedules that start only when its creator presses Add to #channel
+  // (docs/design/agent-recipes.md, "The Agent page landing"). The server
+  // decides every state below; this card only shows it and sends the presses.
+
+  function emptyAgentSetup(agentId) {
+    return { agentId: agentId || "", view: null, busy: "", error: "", notice: "", choosingChannel: false, channelChoice: "", confirmRemove: "", request: 0 };
+  }
+
+  function agentSetupPath(agentId) {
+    return "/admin/api/agents/" + encodeURIComponent(agentId) + "/pending-setup";
+  }
+
+  // Only the Agent's creator has a card, and only the creator may change who
+  // may DM an Agent in no Channel, so the projection already says who that is.
+  // The server checks again on every request.
+  function agentSetupReadable(draft) {
+    return !!(draft && draft.id && draft.canEdit !== false && draft.canChangeUnplacedDmAccess === true &&
+      draft.lifecycle !== "archived");
+  }
+
+  function loadAgentSetup(agentId) {
+    var draft = state.profileDraft;
+    if (state.agentSetup.agentId !== agentId) state.agentSetup = emptyAgentSetup(agentId);
+    var setup = state.agentSetup;
+    if (!draft || draft.id !== agentId || !agentSetupReadable(draft)) {
+      setup.view = null;
+      return Promise.resolve();
+    }
+    var request = ++setup.request;
+    return api(agentSetupPath(agentId), { cache: "no-store" }).then(function (body) {
+      if (state.agentSetup !== setup || setup.request !== request) return;
+      setup.view = (body && body.pendingSetup) || null;
+      if (!setup.view) setup.error = "";
+      renderPreservingPagePosition();
+    }).catch(function (error) {
+      if (state.agentSetup !== setup || setup.request !== request) return;
+      // Someone other than the creator, or an Agent with nothing left to do: no card.
+      if (error && (error.status === 403 || error.status === 404)) {
+        setup.view = null;
+        setup.error = "";
+      } else if (setup.view) {
+        setup.error = agentSetupErrorText(error, "read");
+      }
+      renderPreservingPagePosition();
+    });
+  }
+
+  function agentSetupServiceName(service) {
+    var preset = (CONNECTION_CATALOG_PRESETS || []).find(function (candidate) { return candidate.id === service; });
+    return (preset && preset.name) || service;
+  }
+
+  function agentSetupChannelLabel(view) {
+    var channel = view && view.channel;
+    if (!channel) return "";
+    if (channel.label) return normalizeChannelLabel(channel.label);
+    var indexed = (state.channelIndex || []).find(function (candidate) { return candidate.channelId === channel.id; });
+    if (indexed && indexed.channelName && indexed.channelName !== indexed.channelId) return normalizeChannelLabel(indexed.channelName);
+    var listed = findSlackChannel(channel.id);
+    return listed && listed.name ? normalizeChannelLabel(listed.name) : "";
+  }
+
+  function joinedNames(names) {
+    if (names.length <= 1) return names.join("");
+    if (names.length === 2) return names[0] + " and " + names[1];
+    return names.slice(0, -1).join(", ") + ", and " + names[names.length - 1];
+  }
+
+  // Every refusal the setup routes answer, said plainly with what to do next.
+  function agentSetupErrorText(error, step) {
+    var draft = state.profileDraft;
+    var name = (draft && draft.name) || "This Agent";
+    var label = agentSetupChannelLabel(state.agentSetup.view);
+    var where = label ? "#" + label : "the Channel";
+    switch (error && error.message) {
+      case "forbidden":
+        return "Only the person who created " + name + " can finish its setup.";
+      case "not_found":
+        return step === "remove" ? "That schedule has already started or been removed." : "This setup has already been finished.";
+      case "conflict":
+        return name + " changed while this was saving. This card now shows the latest; try again.";
+      case "agent_unavailable":
+        return name + " is turned off. Turn it on, then try again.";
+      case "channel_unavailable":
+        if (step === "channel") return "You can't post in that Channel. Choose another one.";
+        return state.agentSetup.view && state.agentSetup.view.channel
+          ? "You can't post in " + where + ". Choose another Channel."
+          : "Choose a Channel for its schedules first.";
+      case "agent_not_in_channel":
+        return name + " isn't answering in " + where + " yet. Once it is, choose Start schedules.";
+      case "slack_unavailable":
+        return "Slack didn't answer just now. Try again in a moment.";
+      case "scheduling_unavailable":
+        return "Schedules can't start right now. Try again later.";
+      case "invalid_request":
+      case "cross_origin_denied":
+        return "That didn't go through. Reload this page and try again.";
+      default:
+        return step === "read" ? "Chickpea couldn't check what's left to set up. Reload this page to try again." : "Something went wrong. Try again.";
+    }
+  }
+
+  // A start or a change writes the Agent's revision: read the Agent again,
+  // as Admin does after every other change to it.
+  function refreshAgentAfterSetup(agentId, joinedChannel) {
+    var reread = joinedChannel
+      ? refreshData().then(function () { return loadVisibleAgentDetail(agentId); })
+      : loadVisibleAgentDetail(agentId);
+    return reread.then(function () {
+      if (state.profileDraft && state.profileDraft.id === agentId && state.profileTab === "schedules") {
+        return revalidateProfileTab("schedules");
+      }
+    });
+  }
+
+  // Connect opens the Agent's own connection form for the service, the way a
+  // link to /admin/agents/<id>/connections/new/<service> does: on the
+  // Connections tab, once its catalog is known.
+  function connectAgentSetupService(service) {
+    var draft = state.profileDraft;
+    if (!draft || !draft.id || !service) return Promise.resolve();
+    var agentId = draft.id;
+    var setup = state.agentSetup;
+    setup.error = "";
+    showProfileTab("connections");
+    return revalidateProfileTab("connections").then(function () {
+      if (!state.profileDraft || state.profileDraft.id !== agentId || state.profileTab !== "connections") return;
+      newConnectionAccountFormFromPreset(service);
+      if (!state.connectionAccountForm && !state.composioSetup && state.agentSetup === setup) {
+        setup.error = "Chickpea can't connect " + agentSetupServiceName(service) + " from here yet. Choose it under Connections below.";
+      }
+      render();
+      var form = document.querySelector(".connection-account-form-connector") || document.querySelector(".ptabs");
+      if (form && form.scrollIntoView) form.scrollIntoView({ block: "center", behavior: "smooth" });
+    });
+  }
+
+  // Why each schedule a start put back to waiting did not start, with what to do.
+  function agentSetupReleasedText(name, label, before, released) {
+    var where = label ? "#" + label : "its Channel";
+    var byReason = {};
+    (released || []).forEach(function (entry) {
+      var schedule = before.schedules.find(function (candidate) { return candidate.key === entry.key; });
+      if (!schedule) return;
+      (byReason[entry.reason] = byReason[entry.reason] || []).push(schedule.name);
+    });
+    return Object.keys(byReason).map(function (reason) {
+      var names = byReason[reason];
+      var one = names.length === 1;
+      var subject = joinedNames(names) + " didn't start: ";
+      switch (reason) {
+        case "capacity": return subject + "the limit on schedules is reached. Pause or delete another schedule, then try again.";
+        case "schedule_invalid": return subject + (one
+          ? "Chickpea can't schedule the time it names. Remove it, then ask " + name + " in Slack to schedule it again."
+          : "Chickpea can't schedule the times they name. Remove them, then ask " + name + " in Slack to schedule them again.");
+        case "connection_unavailable": return subject + (one ? "an account it needs isn't ready." : "an account they need isn't ready.") + " Reconnect it, then try again.";
+        case "channel_unavailable": return subject + where + " isn't available to " + name + ". Choose another Channel, then try again.";
+        case "agent_unavailable": return subject + name + " is turned off. Turn it on, then try again.";
+        default: return joinedNames(names) + " didn't start. Try again.";
+      }
+    }).join(" ");
+  }
+
+  function agentSetupStartedText(name, label, before, response) {
+    var names = (response.started || []).map(function (key) {
+      var schedule = before.schedules.find(function (entry) { return entry.key === key; });
+      return schedule ? schedule.name : "";
+    }).filter(Boolean);
+    var where = label ? "#" + label : "its Channel";
+    var waiting = response.pendingSetup ? response.pendingSetup.schedules.length : 0;
+    if (names.length && waiting) return "Started " + joinedNames(names) + " in " + where + ". The rest start once their accounts are connected.";
+    if (names.length) return "Started " + joinedNames(names) + " in " + where + ".";
+    if (waiting) return name + " is in " + where + ". Connect the accounts its schedules need, then start them here.";
+    return name + " is in " + where + ".";
+  }
+
+  // Add to #channel: one press adds the Agent to the Channel, then starts the
+  // schedules that wait. Start schedules does the second half when the Agent
+  // already answers there.
+  function startAgentSetup() {
+    var draft = state.profileDraft;
+    var setup = state.agentSetup;
+    var view = setup.view;
+    if (!draft || !draft.id || !view || !view.channel || setup.busy || view.starting) return;
+    var agentId = draft.id;
+    var name = draft.name || "This Agent";
+    var label = agentSetupChannelLabel(view);
+    var joining = !view.channel.agentAnswers;
+    setup.busy = joining ? "add" : "start";
+    setup.error = "";
+    setup.notice = "";
+    setup.choosingChannel = false;
+    render();
+    var joined = joining
+      ? postJson("/admin/api/agents/" + encodeURIComponent(agentId) + "/channels", "POST", {
+          workspaceId: connectedTeamId(),
+          channelId: view.channel.id
+        }).catch(function (error) {
+          // The Channel add says what went wrong in its own words, as Add to channels does.
+          error.agentSetupText = error.serverMessage || "Could not add " + name + " to " + (label ? "#" + label : "the Channel") + ".";
+          throw error;
+        })
+      : Promise.resolve(null);
+    joined.then(function (result) {
+      // Nothing starts until the Agent answers in the Channel.
+      if (result && result.grant && result.grant.status !== "active") return { waiting: result };
+      return postJson(agentSetupPath(agentId) + "/start", "POST", {}).then(function (response) {
+        return { started: response };
+      });
+    }).then(function (outcome) {
+      if (state.agentSetup !== setup) return;
+      setup.busy = "";
+      // A read that began before this press holds an older record: its answer is dropped.
+      setup.request += 1;
+      if (outcome.waiting) {
+        var waiting = outcome.waiting;
+        var target = label ? "#" + label : "the Channel";
+        setup.notice = (channelAddWaits(waiting)
+          ? joinsOnceInSlackText(waiting.agent || draft, target, waiting.grant.channelIsPrivate === true)
+          : waiting.grant.channelIsPrivate === true
+            ? "Invite @Chickpea to " + target + " in Slack so " + name + " can answer there."
+            : name + " answers in " + target + " once Chickpea is in it.") + " Then choose Start schedules.";
+      } else {
+        setup.notice = agentSetupStartedText(name, label, view, outcome.started);
+        setup.error = agentSetupReleasedText(name, label, view, outcome.started.released);
+        setup.view = outcome.started.pendingSetup || null;
+      }
+      render();
+      return refreshAgentAfterSetup(agentId, joining);
+    }).catch(function (error) {
+      if (state.agentSetup !== setup) return;
+      setup.busy = "";
+      setup.error = (error && error.agentSetupText) || agentSetupErrorText(error, "start");
+      render();
+      // The card shows what the server holds now, so the next press starts from it.
+      return Promise.all([refreshAgentAfterSetup(agentId, false), loadAgentSetup(agentId)]);
+    });
+  }
+
+  function changeAgentSetup(change, step) {
+    var draft = state.profileDraft;
+    var setup = state.agentSetup;
+    if (!draft || !draft.id || !setup.view || setup.busy) return Promise.resolve();
+    var agentId = draft.id;
+    var before = setup.view;
+    var beforeLabel = agentSetupChannelLabel(before);
+    setup.busy = step;
+    setup.error = "";
+    setup.notice = "";
+    render();
+    return postJson(agentSetupPath(agentId) + "/change", "POST", change).then(function (response) {
+      if (state.agentSetup !== setup) return;
+      setup.busy = "";
+      setup.request += 1;
+      setup.confirmRemove = "";
+      setup.choosingChannel = false;
+      setup.channelChoice = "";
+      var already = (response.startedBeforeChange || []).map(function (key) {
+        var schedule = before.schedules.find(function (entry) { return entry.key === key; });
+        return schedule ? schedule.name : "";
+      }).filter(Boolean);
+      if (already.length) {
+        setup.notice = joinedNames(already) + " had already started in " + (beforeLabel ? "#" + beforeLabel : "its Channel") +
+          (already.length === 1 ? " and keeps posting there." : " and keep posting there.");
+      }
+      setup.view = response.pendingSetup || null;
+      render();
+      return refreshAgentAfterSetup(agentId, false);
+    }).catch(function (error) {
+      if (state.agentSetup !== setup) return;
+      setup.busy = "";
+      setup.error = agentSetupErrorText(error, step);
+      render();
+      return loadAgentSetup(agentId);
+    });
+  }
+
+  // A start Slack keeps failing to confirm can be called off: what it had not
+  // made live waits again, and nothing it made live stops.
+  function cancelAgentSetupStart() {
+    var draft = state.profileDraft;
+    var setup = state.agentSetup;
+    if (!draft || !draft.id || !setup.view || setup.busy) return Promise.resolve();
+    var agentId = draft.id;
+    setup.busy = "cancel";
+    setup.error = "";
+    setup.notice = "";
+    render();
+    return postJson(agentSetupPath(agentId) + "/cancel", "POST", {}).then(function (response) {
+      if (state.agentSetup !== setup) return;
+      setup.busy = "";
+      setup.request += 1;
+      setup.view = response.pendingSetup || null;
+      setup.notice = setup.view && setup.view.schedules.length
+        ? "The start was cancelled. Its schedules wait until you start them."
+        : "The start was cancelled.";
+      render();
+      return refreshAgentAfterSetup(agentId, false);
+    }).catch(function (error) {
+      if (state.agentSetup !== setup) return;
+      setup.busy = "";
+      setup.error = agentSetupErrorText(error, "cancel");
+      render();
+      return loadAgentSetup(agentId);
+    });
+  }
+
+  function openAgentSetupChannelChooser() {
+    var setup = state.agentSetup;
+    if (!setup.view || setup.busy) return;
+    setup.choosingChannel = true;
+    setup.channelChoice = "";
+    setup.error = "";
+    render();
+    if (!state.slackChannels && isSlackConnected()) loadSlackChannels(false, true).then(function () { renderPreservingPagePosition(); });
+  }
+
+  function agentSetupChannelChooserHtml(view) {
+    var setup = state.agentSetup;
+    if (!setup.choosingChannel) return "";
+    var cancel = '<button type="button" class="btn btn-ghost btn-sm" data-action="agent-setup-channel-cancel">Cancel</button>';
+    if (!isSlackConnected()) {
+      return '<div class="bundle-row agent-setup-chooser"><span class="hint">Connect @Chickpea first to list workspace channels.</span><span class="spacer"></span>' + cancel + '</div>';
+    }
+    if (state.slackChannelsError) {
+      return '<div class="bundle-row agent-setup-chooser"><span class="field-error">' + esc(state.slackChannelsError.text) + '</span><span class="spacer"></span>' +
+        '<button type="button" class="btn btn-soft btn-sm" data-action="refresh-channels">Retry</button>' + cancel + '</div>';
+    }
+    if (!state.slackChannels) {
+      return '<div class="bundle-row agent-setup-chooser"><span class="hint">Loading workspace channels&hellip;</span><span class="spacer"></span>' + cancel + '</div>';
+    }
+    var current = view.channel ? view.channel.id : "";
+    var channels = (state.slackChannels.channels || []).filter(function (channel) { return channel.id !== current; });
+    if (!channels.length) {
+      return '<div class="bundle-row agent-setup-chooser"><span class="hint">No other Slack Channels are available.</span><span class="spacer"></span>' + cancel + '</div>';
+    }
+    var chosen = setup.channelChoice || channels[0].id;
+    var options = channels.map(function (channel) {
+      return '<option value="' + esc(channel.id) + '"' + (channel.id === chosen ? " selected" : "") + '>#' + esc(normalizeChannelLabel(channel.name || channel.id)) + '</option>';
+    }).join("");
+    var busy = setup.busy === "channel";
+    return '<div class="bundle-row agent-setup-chooser"><span class="select-wrap"><select class="input" data-role="agent-setup-channel" data-action="agent-setup-channel-option" aria-label="Channel for its schedules">' + options + '</select>' + icon("chevron-down", "select-caret") + '</span>' +
+      '<button type="button" class="btn btn-primary btn-sm" data-action="agent-setup-channel-save"' + (setup.busy ? " disabled" : "") + '>' + (busy ? "Saving&hellip;" : "Use this Channel") + '</button>' + cancel + '</div>';
+  }
+
+  function agentSetupStepHtml(marker, number, body, action) {
+    var dot = marker === "done"
+      ? '<span class="step-num done" aria-hidden="true">' + icon("check") + '</span>'
+      : '<span class="step-num ' + marker + '" aria-hidden="true">' + number + '</span>';
+    return '<li class="agent-setup-step">' + dot + '<div class="agent-setup-step-copy">' + body + '</div>' +
+      (action ? '<div class="agent-setup-step-action">' + action + '</div>' : "") + '</li>';
+  }
+
+  // Where to talk to the Agent now. The web chat takes this place on the
+  // Agent's page when it ships; until then it is a DM in Slack.
+  function agentSetupTalkHtml(draft) {
+    var slack = state.slack;
+    if (!slack || !slack.connected || draft.enabled === false || draft.lifecycle === "archived") return null;
+    if (draft.modelPolicy && draft.modelPolicy.effectiveModel === null) return null;
+    var name = draft.name || "this Agent";
+    var presence = draft.slackPresence;
+    var ownApp = presence && presence.kind === "agent_app" && presence.app && presence.app.state === "active" && presence.app.app
+      ? presence.app.app.appId
+      : "";
+    var handle = (presence && presence.normalizedHandle) || draft.handle || handleFromAgentName(draft.name);
+    var href = slackAppDmHref(ownApp || slack.appId, slack.teamId);
+    return {
+      body: '<strong>Talk to ' + esc(name) + '</strong><p>' + (ownApp
+        ? 'Message @' + esc(handle) + ' in Slack.'
+        : 'In Slack, press Message next to ' + esc(name) + ' on Chickpea&rsquo;s Home tab.') + '</p>',
+      action: href ? '<a class="btn btn-soft btn-sm" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">Open Slack</a>' : ""
+    };
+  }
+
+  function agentSetupCardHtml(draft) {
+    var setup = state.agentSetup;
+    if (!draft || !draft.id || setup.agentId !== draft.id) return "";
+    var notice = setup.notice
+      ? '<div class="callout callout-success agent-setup-notice" role="status">' + icon("check", "ic-l g") + '<span>' + esc(setup.notice) + '</span></div>'
+      : "";
+    var view = setup.view;
+    if (!view) {
+      return notice + (setup.error ? '<p class="field-error" role="alert">' + esc(setup.error) + '</p>' : "");
+    }
+    var name = draft.name || "this Agent";
+    var label = agentSetupChannelLabel(view);
+    var where = label ? "#" + label : "its Channel";
+    var busy = !!setup.busy;
+    var disabled = busy || view.starting ? " disabled" : "";
+    var steps = [];
+    var firstOpen = true;
+    // The next thing to do is gold; an optional account never is.
+    function push(done, body, action, optional) {
+      var marker = done ? "done" : firstOpen && !optional ? "active" : "idle";
+      if (!done && !optional) firstOpen = false;
+      steps.push(agentSetupStepHtml(marker, steps.length + 1, body, action));
+    }
+
+    // The accounts, required ones first, each with the schedules that wait on it.
+    var services = view.services.slice().sort(function (left, right) {
+      return (left.required === right.required) ? 0 : left.required ? -1 : 1;
+    });
+    services.forEach(function (entry) {
+      var serviceName = agentSetupServiceName(entry.service);
+      var needing = view.schedules.filter(function (schedule) {
+        return schedule.needs.some(function (need) { return need.service === entry.service; });
+      }).map(function (schedule) { return schedule.name; });
+      if (entry.state === "connected") {
+        push(true, '<strong>' + esc(serviceName) + ' connected</strong>', "");
+        return;
+      }
+      var pill = '<span class="conn-pill ' + (entry.required ? "conn-pill-required" : "conn-pill-off") + '">' + (entry.required ? "Required" : "Optional") + '</span>';
+      var detail = entry.state === "ambiguous"
+        ? "More than one " + serviceName + " account is connected. Turn off the one " + name + " shouldn't use."
+        : needing.length ? "Needed for " + joinedNames(needing) + "." : "";
+      var action = entry.state === "ambiguous"
+        ? '<button type="button" class="btn btn-soft btn-sm" data-action="agent-setup-review" aria-label="Review ' + esc(serviceName) + ' connections"' + disabled + '>Review</button>'
+        : '<button type="button" class="btn btn-soft btn-sm" data-action="agent-setup-connect" data-service="' + esc(entry.service) + '" aria-label="Connect ' + esc(serviceName) + '"' + disabled + '>Connect</button>';
+      push(false, '<span class="agent-setup-step-title"><strong>' + esc(serviceName) + '</strong>' + pill + '</span>' + (detail ? '<p>' + esc(detail) + '</p>' : ""), action, !entry.required);
+    });
+
+    var talk = agentSetupTalkHtml(draft);
+    if (talk) push(false, talk.body, talk.action);
+
+    // The Channel, and the schedules that start there.
+    var channel = view.channel;
+    var waiting = view.schedules;
+    var primary = "";
+    var channelBody;
+    var mayPost = channel && channel.creatorMayPost !== false;
+    // A schedule starts only once every account it needs is connected; the rest keep waiting.
+    var startable = waiting.filter(function (schedule) { return !schedule.needs.length; }).length;
+    var startsText = startable === waiting.length
+      ? "Starts " + (waiting.length === 1 ? "its schedule" : "its " + waiting.length + " schedules") + " there."
+      : startable
+        ? "Starts " + startable + " of its " + waiting.length + " schedules there. The rest start once their accounts are connected."
+        : (waiting.length === 1 ? "Its schedule starts once its account is connected." : "Its schedules start once their accounts are connected.");
+    if (!channel) {
+      channelBody = '<strong>Choose a Channel</strong><p>Its schedules post there.</p>';
+    } else if (!mayPost) {
+      channelBody = '<strong>Choose another Channel</strong><p>You can&rsquo;t post in ' + esc(where) + '.</p>';
+    } else if (!channel.agentAnswers) {
+      channelBody = '<strong>Add to ' + esc(where) + '</strong><p>' + (waiting.length ? startsText : "People there can then mention it.") + '</p>';
+      primary = '<button type="button" class="btn btn-primary btn-sm" data-action="agent-setup-start"' + disabled + '>' +
+        (setup.busy === "add" ? "Adding&hellip;" : "Add to " + esc(where)) + '</button>';
+    } else if (waiting.length && !startable) {
+      // Nothing can start yet, so no press is offered that would start nothing.
+      channelBody = '<strong>Start schedules in ' + esc(where) + '</strong><p>' + esc(name) + ' is in ' + esc(where) +
+        '. Connect the accounts its schedules need, then start them here.</p>';
+    } else if (waiting.length) {
+      channelBody = '<strong>Start schedules in ' + esc(where) + '</strong><p>' + esc(name) + ' is in ' + esc(where) + '.</p>';
+      primary = '<button type="button" class="btn btn-primary btn-sm" data-action="agent-setup-start"' + disabled + '>' +
+        (setup.busy === "start" ? "Starting&hellip;" : "Start schedules") + '</button>';
+    } else {
+      channelBody = '<strong>In ' + esc(where) + '</strong>';
+    }
+    var scheduleRows = waiting.map(function (schedule) {
+      var when = formatScheduledSchedule({ triggerKind: "cron", scheduleInput: schedule.cron, timezone: schedule.timezone });
+      var needs = schedule.needs.map(function (need) { return agentSetupServiceName(need.service); });
+      var meta = [when, schedule.post === "when_changed" ? "Posts only when the result changes" : ""]
+        .concat(needs.length ? ["Waits for " + joinedNames(needs)] : []).filter(Boolean);
+      var removeControl = setup.confirmRemove === schedule.key
+        ? '<span class="agent-setup-confirm">Remove ' + esc(schedule.name) + '?</span>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-action="agent-setup-remove-cancel">Keep</button>' +
+          '<button type="button" class="btn btn-soft btn-sm" data-action="agent-setup-remove-confirm" data-key="' + esc(schedule.key) + '"' + disabled + '>' + (setup.busy === "remove" ? "Removing&hellip;" : "Remove") + '</button>'
+        : '<button type="button" class="btn btn-ghost btn-sm" data-action="agent-setup-remove" data-key="' + esc(schedule.key) + '" aria-label="Remove ' + esc(schedule.name) + '"' + disabled + '>Remove</button>';
+      return '<li class="agent-setup-schedule"><span class="agent-setup-schedule-copy"><span class="agent-setup-schedule-name">' + esc(schedule.name) + '</span>' +
+        '<small>' + esc(meta.join(" · ")) + '</small></span><span class="agent-setup-schedule-actions">' + removeControl + '</span></li>';
+    }).join("");
+    var channelDone = !!(channel && channel.agentAnswers && !waiting.length);
+    var chooseControl = !setup.choosingChannel && !view.starting && !channelDone
+      ? '<button type="button" class="link-btn" data-action="agent-setup-choose-channel"' + disabled + '>' + (channel ? "Choose another Channel" : "Choose a Channel") + '</button>'
+      : "";
+    push(channelDone, channelBody +
+      (scheduleRows ? '<ul class="agent-setup-schedules" aria-label="Schedules that wait">' + scheduleRows + '</ul>' : "") +
+      chooseControl + agentSetupChannelChooserHtml(view), "");
+
+    var starting = view.starting
+      ? '<div class="callout" role="status"><span>Starting its schedules in ' + esc(where) + '. Slack hasn&rsquo;t confirmed the Channel yet.</span>' +
+        '<span class="agent-setup-head-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="agent-setup-cancel"' + (busy ? " disabled" : "") + '>' + (setup.busy === "cancel" ? "Cancelling&hellip;" : "Cancel start") + '</button>' +
+        '<button type="button" class="btn btn-soft btn-sm" data-action="agent-setup-refresh"' + (busy ? " disabled" : "") + '>Check again</button></span></div>'
+      : "";
+    // With no schedule left waiting, the list of accounts is all there is; the creator can set it aside.
+    var dismiss = !waiting.length && !view.starting
+      ? '<button type="button" class="btn btn-ghost btn-sm" data-action="agent-setup-dismiss" aria-label="Dismiss setup for ' + esc(name) + '"' + disabled + '>' + (setup.busy === "dismiss" ? "Dismissing&hellip;" : "Dismiss") + '</button>'
+      : "";
+    var error = setup.error ? '<p class="field-error" role="alert">' + esc(setup.error) + '</p>' : "";
+    return notice + '<section class="agent-setup-card" aria-labelledby="agent-setup-title">' +
+      '<div class="agent-setup-head"><h2 id="agent-setup-title">Finish setting up ' + esc(name) + '</h2>' +
+      ((primary || dismiss) ? '<div class="agent-setup-head-actions">' + dismiss + primary + '</div>' : "") + '</div>' +
+      starting + '<ol class="agent-setup-steps">' + steps.join("") + '</ol>' + error + '</section>';
+  }
+
   // ---- Edit (card 11) + edge states (card 12) ------------------------------
 
   function profileDeletionState(draft) {
@@ -12510,6 +13015,7 @@
       : '<div class="agent-description-row' + (description ? "" : " is-empty") + '"><p class="agent-profile-intro" title="' + esc(descriptionText) + '" aria-label="' + esc(descriptionText) + '">' + esc(descriptionText) + '</p>' +
         (readOnly ? "" : '<button type="button" class="rename-btn" data-action="profile-description-edit" aria-label="Edit Agent description">' + icon("pencil") + '</button>') + '</div>';
     return '<div class="agent-profile-page">' +
+      agentSetupCardHtml(draft) +
       '<button type="button" class="link-btn agent-roster-back" style="align-self:flex-start;" data-action="profiles-back">&larr; All Agents</button>' +
       '<header class="agent-profile-header"><div class="agent-profile-heading"><span class="agent-kicker">Agent</span>' +
       '<div class="agent-profile-header-row"><div class="agent-profile-identity">' + agentProfileAvatarHtml(draft, readOnly) +
@@ -18945,6 +19451,26 @@
     if (action === "attach-new-channel") { state.attachPicker = false; state.attachChannelSelected = ""; state.attachError = ""; openAddChannel(target.getAttribute("data-agent") || ""); }
     if (action === "attach-cancel") { state.attachPicker = false; state.attachChannelSelected = ""; state.attachError = ""; renderPreservingPagePosition(); }
     if (action === "attach-channel-confirm" && state.profileDraft) { attachProfileToChannel(); }
+    // The card for setup that waits on this Agent.
+    if (action === "agent-setup-connect" && state.profileDraft) { connectAgentSetupService(target.getAttribute("data-service") || ""); }
+    if (action === "agent-setup-review" && state.profileDraft) { showProfileTab("connections"); }
+    if (action === "agent-setup-start" && state.profileDraft) { startAgentSetup(); }
+    if (action === "agent-setup-refresh" && state.profileDraft) { state.agentSetup.error = ""; loadAgentSetup(state.profileDraft.id); }
+    if (action === "agent-setup-cancel" && state.profileDraft) { cancelAgentSetupStart(); }
+    if (action === "agent-setup-choose-channel") { openAgentSetupChannelChooser(); }
+    if (action === "agent-setup-channel-cancel") { state.agentSetup.choosingChannel = false; state.agentSetup.channelChoice = ""; renderPreservingPagePosition(); }
+    if (action === "agent-setup-channel-save") {
+      var setupChannelSelect = document.querySelector('[data-role="agent-setup-channel"]');
+      var setupChannelId = state.agentSetup.channelChoice || (setupChannelSelect && setupChannelSelect.value) || "";
+      if (setupChannelId) changeAgentSetup({ kind: "channel", channelId: setupChannelId }, "channel");
+    }
+    if (action === "agent-setup-remove") { state.agentSetup.confirmRemove = target.getAttribute("data-key") || ""; renderPreservingPagePosition(); }
+    if (action === "agent-setup-remove-cancel") { state.agentSetup.confirmRemove = ""; renderPreservingPagePosition(); }
+    if (action === "agent-setup-remove-confirm") {
+      var removedScheduleKey = target.getAttribute("data-key") || "";
+      if (removedScheduleKey) changeAgentSetup({ kind: "remove_schedule", key: removedScheduleKey }, "remove");
+    }
+    if (action === "agent-setup-dismiss") { changeAgentSetup({ kind: "dismiss" }, "dismiss"); }
     if (action === "detach-channel" && state.profileDraft) {
       detachProfileFromChannel(
         target.getAttribute("data-workspace") || "",
@@ -20028,6 +20554,7 @@
     // Remember the picked channel so a Refresh / re-render keeps the selection.
     if (action === "select-channel-option") { state.addChannelSelected = target.value; }
     if (action === "attach-channel-option") { state.attachChannelSelected = target.value; }
+    if (action === "agent-setup-channel-option") { state.agentSetup.channelChoice = target.value; }
     if (action === "profile-edit-policy" && state.profileDraft) {
       state.profileDraft.editPolicy = target.value === "all_workspace_members"
         ? "all_workspace_members"
@@ -20737,6 +21264,7 @@
       if (state.profileDraft.canEdit !== false) {
         loads.push(loadVisibleAgentDetail(state.profileDraft.id));
         loads.push(revalidateProfileTab(state.profileTab));
+        loads.push(loadAgentSetup(state.profileDraft.id));
       }
       if (state.attachPicker) loads.push(loadSlackChannelsOnReturn());
       // The Agent page only shows the Slack connection card, and Slack status

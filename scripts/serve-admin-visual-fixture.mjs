@@ -166,7 +166,8 @@ const VISUAL_CHANNELS = Object.freeze([
   { id: 'C_RELEASES', name: 'release-room', is_private: false, is_member: true, is_archived: false },
   { id: 'C_SUPPORT', name: 'customer-support', is_private: false, is_member: false, is_archived: false },
   { id: 'C_CUSTOMER', name: 'customer-insights', is_private: true, is_member: true, is_archived: false },
-  { id: 'C_UNASSIGNED', name: 'product-feedback', is_private: false, is_member: true, is_archived: false },
+  // Slack-shaped, as the recipe setup's schedule Channel check needs (slack/schedule-channel-view.ts).
+  { id: 'C0UNASSIGNED', name: 'product-feedback', is_private: false, is_member: true, is_archived: false },
   { id: 'C_ARCHIVED', name: 'research-archive', is_private: true, is_member: true, is_archived: true },
   { id: 'C_DISCOVERED', name: 'design-critique', is_private: false, is_member: true, is_archived: false },
 ]);
@@ -403,7 +404,7 @@ async function seedConfig(store, runtimeContract) {
     },
     {
       workspaceId: WORKSPACE_ID,
-      channelId: 'C_UNASSIGNED',
+      channelId: 'C0UNASSIGNED',
       label: 'product-feedback',
       lifecycle: 'active',
       agentId: null,
@@ -497,6 +498,110 @@ async function seedConnections(store, ownerMembershipId) {
       enabled: true,
     });
   }
+}
+
+/**
+ * With --recipe-setup: three Agents a recipe made for the visual Owner, with
+ * the setup that waits on them (docs/design/agent-recipes.md, "The Agent page
+ * landing"). Scout still needs its HubSpot account. Pulse has it and is ready
+ * to add to #product-feedback. Ledger has it and is already there, so its card
+ * offers Start schedules: the fixture's Slack stand-in cannot take the handle
+ * change that adding an Agent to a Channel makes.
+ */
+async function seedRecipeSetup(store, ownerMembershipId) {
+  const schedules = [
+    {
+      key: 'monday_recap', name: 'Monday recap', task: 'Post last week\'s pipeline numbers.',
+      cron: '30 8 * * 1', timezone: 'America/Los_Angeles', post: 'always', services: ['hubspot-managed'],
+    },
+    {
+      key: 'daily_check', name: 'Daily check', task: 'Post when a large deal changes stage.',
+      cron: '0 9 * * *', timezone: 'America/Los_Angeles', post: 'when_changed', services: [],
+    },
+  ];
+  const agents = [
+    ['agent_recipe_scout', 'Scout', 'scout'],
+    ['agent_recipe_pulse', 'Pulse', 'pulse'],
+    ['agent_recipe_ledger', 'Ledger', 'ledger'],
+  ];
+  for (const [id, name, handle] of agents) {
+    const created = await store.createAgentFromRecipe({
+      workspaceId: WORKSPACE_ID,
+      membershipId: ownerMembershipId,
+      requestId: `visual_recipe_${id}`,
+      payloadDigest: createHash('sha256').update(`visual_recipe_${id}`).digest('hex'),
+      expiresAt: Date.now() + 3_600_000,
+      agent: {
+        id,
+        name,
+        description: 'Pipeline updates for the sales team',
+        instructions: 'Report the pipeline numbers that changed, plainly.',
+        enabled: true,
+        lifecycle: 'active',
+        creatorMembershipId: ownerMembershipId,
+        editPolicy: 'creator_and_admins',
+        unplacedDmAccess: 'creator_only',
+        slackPresence: {
+          requestedHandle: handle,
+          normalizedHandle: handle,
+          desiredState: 'active',
+          health: 'healthy',
+          avatar: { kind: 'generated', revision: 1, seed: id },
+        },
+        skills: [],
+        mcpServers: [],
+        apiConnections: [],
+        repositories: [],
+      },
+      pendingSetup: {
+        version: 1,
+        channelId: 'C0UNASSIGNED',
+        services: [{ service: 'hubspot-managed', required: true }, { service: 'zendesk', required: false }],
+        schedules,
+      },
+    });
+    if (created.outcome === 'expired') throw new Error(`Could not seed the recipe Agent ${id}.`);
+  }
+  // A connection belongs to one Agent, so each ready Agent has its own HubSpot account.
+  for (const agentId of ['agent_recipe_pulse', 'agent_recipe_ledger']) {
+    const hubspot = {
+      id: `connection_visual_recipe_hubspot_${agentId}`,
+      workspaceId: WORKSPACE_ID,
+      ownerKind: 'member',
+      ownerMembershipId,
+      createdByMembershipId: ownerMembershipId,
+      providerId: 'hubspot',
+      label: 'HubSpot · Personal',
+      identity: { accountName: 'member@acme.test' },
+      policy: {
+        kind: 'managed',
+        adapterId: 'composio',
+        toolkit: 'hubspot',
+        principalRef: `chickpea:membership:${ownerMembershipId}`,
+        accountRef: `ca_visual_recipe_hubspot_${agentId}`,
+        allowedCapabilities: ['hubspot.crm.objects.deals.read'],
+      },
+      secretRefId: `secret_visual_recipe_hubspot_${agentId}`,
+      lifecycle: 'ready',
+    };
+    await store.putConnectionAccount(hubspot);
+    await store.putAgentConnectionBinding({
+      agentId,
+      connectionAccountId: hubspot.id,
+      providerId: hubspot.providerId,
+      allowedCapabilities: hubspot.policy.allowedCapabilities,
+      enabled: true,
+    });
+  }
+  await store.putAgentChannelGrant({
+    workspaceId: WORKSPACE_ID,
+    channelId: 'C0UNASSIGNED',
+    agentId: 'agent_recipe_ledger',
+    status: 'active',
+    createdByMembershipId: ownerMembershipId,
+    channelLabel: 'product-feedback',
+    channelIsPrivate: false,
+  });
 }
 
 const VISUAL_NOTION_PAGES = Object.freeze([
@@ -1122,6 +1227,7 @@ export async function startAdminVisualFixture(options = {}) {
       await seedNotionSignIns(store, owner.membership, await loadTsModule('src/connections/catalog/index.ts'), principalRole);
     }
     await seedSchedules(store, routines, owner.membership.id, RoutineService);
+    if (options.recipeSetup) await seedRecipeSetup(store, owner.membership.id);
     await seedVisualTeam(identity, provisionSlackInteractionMember, owner);
 
     const adminToken = `visual-${randomBytes(18).toString('base64url')}`;
@@ -1177,6 +1283,8 @@ export async function startAdminVisualFixture(options = {}) {
     };
     const connectorSetup = {
       setupOperationId: 'setup_visual_connector',
+      // Begun on the Agent's page in Admin, so the success page links back to it.
+      origin: { kind: 'admin', sessionId: 'visual_session' },
       action: 'managed_connection',
       target: {
         kind: 'managed_connection',
@@ -1375,6 +1483,8 @@ export async function startAdminVisualFixture(options = {}) {
       : undefined;
     app.route('/', createAdminRoutes({
       ...(managedConnectionProviders ? { managedConnectionProviders } : {}),
+      // The fixture runs no scheduler; a recipe's start needs one to save its schedules.
+      ...(options.recipeSetup ? { routineCapability: () => ({ target: 'node', available: true, enabled: true, reason: 'enabled' }) } : {}),
       ...(agentSlackApps ? { agentSlackApps: async () => agentSlackApps.service } : {}),
       updateFetch: async () => new Response('', { status: 404 }),
       store,
@@ -1480,6 +1590,7 @@ function parseCliArgs(args) {
     else if (value === '--principal-role') parsed.principalRole = args[++index];
     else if (value === '--notion-sign-ins') parsed.notionSignIns = true;
     else if (value === '--agent-slack-apps') parsed.agentSlackApps = true;
+    else if (value === '--recipe-setup') parsed.recipeSetup = true;
     else throw new Error(`Unknown argument: ${value}`);
   }
   return parsed;
