@@ -501,13 +501,16 @@
 
   function chosen(element, index) { return arr(element.initial).indexOf(index) >= 0; }
 
+  // Names everything the display model says about one option, so a redraw can find it again.
+  function choice(option) { return attr("data-sk-choice", drawn(JSON.stringify([option]))); }
+
   function select(multiple) {
     return function (element, ctx, label) {
       var placeholder = attrText(element.placeholder);
       return '<select class="sk-select"' + control(element, label) + (multiple ? " multiple" : "") + ">" +
         (multiple ? "" : '<option value="" disabled hidden' + (arr(element.initial).length ? "" : " selected") + ">" + placeholder + "</option>") +
         arr(element.options).map(function (option, index) {
-          return '<option value="' + index + '"' + (chosen(element, index) ? " selected" : "") + ">" + attrText(option && option.text) + "</option>";
+          return '<option value="' + index + '"' + choice(option) + (chosen(element, index) ? " selected" : "") + ">" + attrText(option && option.text) + "</option>";
         }).join("") + "</select>";
     };
   }
@@ -515,7 +518,7 @@
   function checkboxes(element, ctx, label) {
     return '<fieldset class="sk-checks"' + control(element, label) + ">" + arr(element.options).map(function (option, index) {
       var description = option && option.description ? '<span class="sk-check-desc">' + textObject(option.description, ctx) + "</span>" : "";
-      return '<label class="sk-check"><input type="checkbox" value="' + index + '"' + (chosen(element, index) ? " checked" : "") + ">" +
+      return '<label class="sk-check"><input type="checkbox" value="' + index + '"' + choice(option) + (chosen(element, index) ? " checked" : "") + ">" +
         '<span class="sk-check-text">' + textObject(option && option.text, ctx) + description + "</span></label>";
     }).join("") + "</fieldset>";
   }
@@ -725,26 +728,23 @@
     for (var i = 0; i < items.length; i++) visit(items[i], i);
   }
 
-  function optionLabel(option) { return option.text; }
-  function checkLabel(box) { return box.parentNode.textContent; }
-
   function choices(control) {
-    return control.tagName === "SELECT" ? { items: control.options, on: "selected", initial: "defaultSelected", label: optionLabel }
-      : control.tagName === "FIELDSET" ? { items: control.querySelectorAll("input"), on: "checked", initial: "defaultChecked", label: checkLabel }
+    return control.tagName === "SELECT" ? { items: control.options, on: "selected", initial: "defaultSelected" }
+      : control.tagName === "FIELDSET" ? { items: control.querySelectorAll("input"), on: "checked", initial: "defaultChecked" }
       : null;
   }
 
   function typed(control) { return control.tagName === "INPUT" || control.tagName === "TEXTAREA"; }
 
-  // A choice's place can change between two drawings, so each goes by what it
-  // reads as: its label, and which one it is among the choices with that label.
+  // A choice's place can change between two drawings, so each goes by how the display
+  // model defines its option, and which one it is among the options defined that way.
   function eachChoice(set, visit) {
     var seen = new Map();
     each(set.items, function (item) {
-      var label = set.label(item);
-      var nth = seen.get(label) || 0;
-      seen.set(label, nth + 1);
-      visit(item, nth + "\n" + label);
+      var option = item.getAttribute("data-sk-choice") || "";
+      var nth = seen.get(option) || 0;
+      seen.set(option, nth + 1);
+      visit(item, nth + " " + option);
     });
   }
 

@@ -264,9 +264,10 @@ const LABEL = `((?:(?!&gt;)[^<>\\n]){0,${MAX_LABEL}})`;
 const MARK = '\uE000\\d+\uE001';
 const GAP = `((?:[ \\t]|${MARK})*)`;
 // How a mention opens, as Slack sends it and as text that escaped it: Slack would show the second form's id
-// as written. A name an earlier pass marked inside it is read past. Nothing follows the last repetition, so
+// as written. A name an earlier pass marked inside it is read past. The id ends where a `slack://` link
+// begins, so the link is still whole when SLACK_LINK takes it out. Nothing follows the last repetition, so
 // the pattern never backtracks.
-const OPENING = new RegExp(`${OPEN}(@|#|!subteam\\^)${GAP}([^<>|&\\s\uE000\uE001]*)${GAP}`, 'gi');
+const OPENING = new RegExp(`${OPEN}(@|#|!subteam\\^)${GAP}((?:(?!slack://)[^<>|&\\s\uE000\uE001])*)${GAP}`, 'gi');
 const LABEL_END = /[<>\n]|&gt;/g;
 // A `slack://` link in either grammar or bare, which leaves its label. Each alternative bounds what one
 // attempt reads.

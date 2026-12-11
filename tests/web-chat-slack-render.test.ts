@@ -23,9 +23,9 @@ const TAGS: Record<string, string[]> = {
   a: ['href', 'target', 'rel'], img: ['src', 'alt'], label: [],
   button: ['type', 'disabled', 'aria-label', 'data-sk-control', 'data-sk-same', 'data-sk-confirm-title', 'data-sk-confirm-text',
     'data-sk-confirm-ok', 'data-sk-confirm-cancel', 'data-sk-confirm-style'],
-  select: ['multiple', 'aria-label', 'data-sk-control', 'data-sk-same'], option: ['value', 'disabled', 'hidden', 'selected'],
+  select: ['multiple', 'aria-label', 'data-sk-control', 'data-sk-same'], option: ['value', 'disabled', 'hidden', 'selected', 'data-sk-choice'],
   fieldset: ['aria-label', 'data-sk-control', 'data-sk-same'],
-  input: ['type', 'value', 'checked', 'disabled', 'placeholder', 'maxlength', 'step', 'aria-label', 'data-sk-control', 'data-sk-same'],
+  input: ['type', 'value', 'checked', 'disabled', 'placeholder', 'maxlength', 'step', 'aria-label', 'data-sk-control', 'data-sk-same', 'data-sk-choice'],
   textarea: ['rows', 'placeholder', 'maxlength', 'aria-label', 'data-sk-control', 'data-sk-same'],
 };
 const VALUES: Record<string, RegExp> = {
@@ -39,6 +39,7 @@ const VALUES: Record<string, RegExp> = {
   'data-sk-control': /^\d+(\.[a-z_]+|\.\d+)*$/,
   'data-sk-drawn': /^[a-z0-9]+\.[a-z0-9]+$/,
   'data-sk-same': /^[a-z0-9]+\.[a-z0-9]+$/,
+  'data-sk-choice': /^[a-z0-9]+\.[a-z0-9]+$/,
 };
 const TAG = /^<(\/?)([a-z0-9]+)((?: [a-z-]+(?:="[^"<>]*")?)*)>/;
 
@@ -469,6 +470,26 @@ test('a repaint keeps a choice by what it reads as, wherever the redraw puts it'
   assert.equal(render.repaint(single, owners(['Sam', 'Dana', 'Priya'], 'users_select'), RENDER_OPTIONS), true);
   assert.deepEqual(single.control('0.element').options.filter((option) => option.selected).map((option) => option.text), [''],
     'a control with other options is another control');
+});
+
+test('a repaint keeps a tick on the option it was given to when another option reads as the same text', () => {
+  const kept = (first: object, second: object) => {
+    const checks = (options: object[]) => ({
+      from: 'agent', sender: { name: 'Pipeline' }, names: [],
+      blocks: [{ type: 'actions', elements: [{ type: 'checkboxes', token: '0.elements.0', options }] }],
+    });
+    const node = new FakeDocument().mount(render.message(checks([first, second]), RENDER_OPTIONS));
+    const boxes = () => node.control('0.elements.0').querySelectorAll('input');
+    assert.equal(boxes()[0]!.parentNode!.textContent, boxes()[1]!.parentNode!.textContent, 'the two options read as the same text');
+    boxes()[0]!.checked = true;
+    assert.equal(render.repaint(node, checks([second, first]), RENDER_OPTIONS), true);
+    return boxes().map((box) => box.checked);
+  };
+  const mrkdwn = (text: string) => ({ type: 'mrkdwn', text });
+  assert.deepEqual(kept({ text: mrkdwn('Keep *all* records') }, { text: mrkdwn('Keep ~all~ records') }), [false, true],
+    'two options that differ only in markup');
+  assert.deepEqual(kept({ text: plainText('Send to'), description: plainText('gether later') }, { text: plainText('Send together'), description: plainText(' later') }),
+    [false, true], 'two options that split their text and description differently');
 });
 
 test('a repaint returns a draft only to a control the display model defines the same way', () => {

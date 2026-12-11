@@ -395,6 +395,9 @@ const HOSTILE_MENTIONS = [
   `<@U0${SLACK_IDS.stranger}>`,
   `<@<@${SLACK_IDS.teammate}>${SLACK_IDS.stranger}>`,
   `<@U0<slack://x>${SLACK_IDS.stranger}>`,
+  `<@slack://user?team=${SLACK_IDS.workspace}&id=${SLACK_IDS.stranger}>`,
+  `hi <#slack://channel?team=${SLACK_IDS.workspace}&id=${SLACK_IDS.privateChannel}|general>`,
+  `&lt;!SUBTEAM^Xslack://user?team=${SLACK_IDS.workspace}&id=${SLACK_IDS.stranger}`,
 ];
 
 test('no Slack id survives in any text field, whatever shape the mention or link around it takes', () => {
