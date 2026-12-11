@@ -379,12 +379,18 @@ neutralizes broadcast mentions such as `<!channel>` and a plain `@here`
 leaves user mentions, user group mentions written by ID, and Channel links
 live. A substituted value must not be able to form one.
 
-- A text answer, a `choice` option's `value`, the workspace name, and the
-  Channel name may contain no `<` and no `>`. Without them no Slack control
+- A text answer, a `choice` option's `value`, the workspace name, the
+  Channel name, and the Agent's name when `{{agent_name}}` substitutes it may
+  contain no `<` and no `>`. Without them no Slack control
   sequence can be written, which covers `<@U…>`, `<#C…>`, `<!subteam^…>`,
   `<!channel>`, `<!here>`, and `<!everyone>`.
 - None of them may hold an `@` at the start of a word. An address such as
   `ops@example.com` is allowed.
+- A value is not only checked alone. After substitution, the compiler scans
+  each compiled text that can reach Slack for a live mention or control
+  sequence that the template and a value form together, for example a
+  template that ends in `<@` before `{{name}}`. It refuses the document or
+  the answers when one appears.
 - These are refusals, not rewrites. The page asks the member to write the
   value without the character. A value is never changed silently, so the
   review shows exactly what was typed.
@@ -933,10 +939,15 @@ therefore works as follows.
    `pending_authority`, which a schedule to a DM already uses until it is
    bound. A routine in that state does not run. Its ID is deterministic,
    `deterministicRoutineId` over the Agent's ID, its credential incarnation,
-   and the schedule's `key`. One waiting schedule can therefore become one
-   routine at most, however many times the step runs. The Agent reference is
-   then bound with the frozen account IDs through `bindRoutineAgentAuthority`,
-   which already ignores a repeat.
+   the schedule's `key`, and the activation's ID. One schedule in one
+   activation can therefore become one routine at most, however many times
+   the step runs, and two activations never share a routine ID. The save and
+   the bind of the Agent reference, with the frozen account IDs, run in one
+   transaction, `saveRecipeRoutineInactive`. It first checks that the Agent's
+   `activation` still has this ID and still lists this schedule, and writes
+   nothing when it does not. A request that stalled and wakes after its
+   activation was cancelled or replaced therefore cannot create or bind a
+   routine.
 3. Activate and remove in one transaction. A new routine store method,
    `activateRecipeRoutine`, does what `activateDirectRoutine` does for a DM,
    for a Channel. The routine store and the config store share one database,
@@ -949,10 +960,15 @@ therefore works as follows.
    `activation` when it lists nothing more. A live schedule and its waiting
    entry cannot both exist after it commits, or both be missing.
 
-The activation's ID is the fence. A request that stalled and wakes after its
-activation was resolved or cancelled fails step 3, because the ID is gone. All
-it can leave is an inactive routine, which never runs and is removed as
-described next.
+The activation's ID is the fence for every step. A request that stalled and
+wakes after its activation was resolved or cancelled fails step 2 or step 3,
+because the ID is gone, and writes nothing. Cleanup is fenced the same way. It
+deletes a routine only by the IDs of the activation it is resolving, so it
+can never touch a routine that a later activation created. A test stalls a
+worker between steps, cancels the activation, starts another to a different
+Channel, then resumes the stalled worker. The second activation must finish
+with exactly one routine per schedule, and the stalled worker must leave
+nothing behind.
 
 **Reconcile.** Every read and every write of the pending setup first
 reconciles an unresolved `activation`. So do archive and delete.
@@ -966,8 +982,9 @@ reconciles an unresolved `activation`. So do archive and delete.
   inactive routine and its reference by the deterministic ID, and removes the
   schedule from `activation` with a conditional write. It stays in
   `schedules`, and the page says what it needs.
-- An inactive routine whose ID belongs to a waiting schedule that no
-  `activation` lists is deleted.
+- Cancelling an activation deletes its inactive routines by that
+  activation's IDs before it removes `activation`. A crash during the cancel
+  leaves `activation` in place, and the next reconcile finishes the cancel.
 - Archive and delete cancel instead of finishing. They delete every inactive
   routine with one of the Agent's deterministic IDs. Delete already removes
   the Agent's routines through `deleteAgentRoutines`.
@@ -1044,8 +1061,10 @@ in Admin.
 - The Agent ID must match `AGENT_ID_PATTERN`. The address is
   `/admin/agents/<id>` with the ID encoded, and it must pass
   `safeSetupDestination` in `src/auth/setup-handoff.ts`, which accepts only a
-  path under `/admin` with no query, fragment, or host. If either check
-  fails, the page shows no link.
+  path under `/admin` with no query, fragment, or host. That function answers
+  `/admin` when it rejects a path, so the check is that its answer equals the
+  intended Agent address exactly. If either check fails, the page shows no
+  link.
 - A setup that began in Slack or in an AI client keeps the page it has today.
 - A member whose session has ended signs in and lands on the same address,
   through Admin's existing sign-in destination.
@@ -1268,6 +1287,10 @@ own.
 | R7. Release gates are implicit | Accepted | [Release gates](#release-gates) |
 | R, on C10. Missing optional values, duplicate targets, time zones and daylight saving, and mentions in substituted values | Accepted | [Missing values](#missing-values), [Substituted values and Slack](#substituted-values-and-slack), [Time zones and daylight saving](#time-zones-and-daylight-saving), and the target rules in [The recipe document](#the-recipe-document) |
 | R, on C6. The connector success page ends without a way back to the Agent | Accepted | [Coming back from a connection](#coming-back-from-a-connection) |
+| F1. A stalled start can recreate an old routine after its activation is cancelled | Accepted | [A start is a fenced activation](#a-start-is-a-fenced-activation). Routine IDs include the activation's ID, and save, bind and cleanup are fenced by it |
+| F2. The refusal page's form policy blocks the retry's redirect to Slack | Accepted | The private companion gives the refusal variant the cover's form policy |
+| F3. Mention checks miss `{{agent_name}}` and sequences formed across a placeholder boundary | Accepted | [Substituted values and Slack](#substituted-values-and-slack) |
+| F4. The setup sanitizer answers `/admin` when it rejects a path | Accepted | [Coming back from a connection](#coming-back-from-a-connection) |
 
 Two defaults that the first draft took from the agents' own reading changed.
 Accounts are still connected after Create, but on the Agent's page, not on a
