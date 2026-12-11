@@ -285,8 +285,8 @@ function usageDetailProjection(
 
 /**
  * A web turn's ids are built from its conversation's id, which stays on the
- * server. Every string that holds one leaves as a digest: it still names its
- * row, and a cursor that holds it is found again by `withWebCursor`.
+ * server. Every string that holds one leaves as a digest. A cursor that holds
+ * one is found again by `withWebCursor`; the by-id route does not take one.
  */
 function withoutWebIds<T>(value: T): T {
   if (typeof value === 'string') {
