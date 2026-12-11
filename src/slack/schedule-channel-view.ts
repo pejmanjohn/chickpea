@@ -40,8 +40,11 @@ export async function scheduleChannelView(input: {
     return 'unavailable';
   }
   if (channel.id !== channelId) return 'unavailable';
+  // Slack's context_team_id names the workspace the bot's token sees the conversation from, and wins over
+  // team_id, as the run's own check reads it (credentials.ts); checked before any role exception.
+  const team = channel.contextTeamId ?? channel.teamId;
   if (channel.archived || channel.frozen || channel.mpim || (input.botMustBeIn && !channel.member) ||
-      (channel.teamId !== undefined && channel.teamId !== workspaceId)) return 'hidden';
+      (team !== undefined && team !== workspaceId)) return 'hidden';
   if (input.configuresWorkspace) return 'shown';
   try {
     return (await input.transport.listMemberChannels(input.slackUserId)).has(channelId) ? 'shown' : 'hidden';
