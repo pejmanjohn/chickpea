@@ -35,6 +35,7 @@
   var OPEN = "\uE000";
   var CLOSE = "\uE001";
   var WORD = /[\p{L}\p{N}]/u;
+  var MAX_DEPTH = 8;
 
   function esc(value) {
     return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) { return ESCAPES[ch]; });
@@ -64,8 +65,9 @@
     return '<a class="' + cls + '" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + inner + "</a>";
   }
 
+  // A skin tone follows its emoji as a second name, and the emoji draws without it.
   function emoji(text) {
-    return text.replace(/:([a-z0-9_+-]{1,40}):/g, function (whole, name) { return own(EMOJI, name) ? EMOJI[name] : whole; });
+    return text.replace(/:([a-z0-9_+-]{1,40}):(?::skin-tone-[2-6]:)?/g, function (whole, name) { return own(EMOJI, name) ? EMOJI[name] : whole; });
   }
 
   // ── dates ────────────────────────────────────────────────────────────────
@@ -133,17 +135,19 @@
 
   function dateAtom(match, ctx) {
     var ms = Number(match[1]) * 1000;
-    var fallback = decode(match[3] || "");
+    var fallback = decode(match[4] || "");
     var text = fallback;
     try { text = formatDate(ms, match[2], ctx.opts) || fallback; } catch (_) { /* an unknown time zone keeps the fallback */ }
-    return { html: '<time class="sk-date" datetime="' + esc(new Date(ms).toISOString()) + '">' + esc(text) + "</time>", code: text };
+    var time = '<time class="sk-date" datetime="' + esc(new Date(ms).toISOString()) + '">' + esc(text) + "</time>";
+    var url = match[3] ? href(decode(match[3])) : null;
+    return { html: url ? anchor(url, time, "sk-link") : time, code: text };
   }
 
   function atomFor(body, whole, ctx) {
     var first = body.charAt(0);
     if (first === "@" || first === "#") return nameAtom(first, body.slice(1).split("|")[0], ctx);
     if (/^!subteam\^/i.test(body)) return nameAtom("@", "", ctx);
-    var date = /^!date\^(\d{1,12})\^([^|]*)(?:\|(.*))?$/.exec(body);
+    var date = /^!date\^(\d{1,12})\^([^|^]*)(?:\^([^|]*))?(?:\|(.*))?$/.exec(body);
     if (date) return dateAtom(date, ctx);
     var broadcast = /^!(here|channel|everyone)(?:\|.*)?$/i.exec(body);
     if (broadcast) {
@@ -370,7 +374,7 @@
       (line.indexOf("|") >= 0 && next !== undefined && DIVIDER.test(next) && next.indexOf("-") >= 0);
   }
 
-  function markdownBlocks(source, ctx) {
+  function markdownBlocks(source, ctx, depth) {
     var out = [];
     var i = 0;
     while (i < source.length) {
@@ -391,8 +395,11 @@
         i++;
       } else if (QUOTE.test(line)) {
         var quoted = [];
-        for (; i < source.length && (match = QUOTE.exec(source[i])); i++) quoted.push(match[1]);
-        out.push('<blockquote class="sk-quote">' + markdownBlocks(quoted, ctx) + "</blockquote>");
+        // The deepest quote drawn holds the text of every quote inside it.
+        for (; i < source.length && (match = QUOTE.exec(source[i])); i++) {
+          quoted.push(depth < MAX_DEPTH ? match[1] : match[1].replace(/^(?:\s{0,3}>\s?)+/, ""));
+        }
+        out.push('<blockquote class="sk-quote">' + markdownBlocks(quoted, ctx, depth + 1) + "</blockquote>");
       } else if (ITEM.test(line)) {
         var items = [];
         for (; i < source.length && source[i].trim(); i++) {
@@ -419,7 +426,7 @@
 
   function markdown(text, names, opts) {
     var ctx = tokenize(text, names, opts, true);
-    return markdownBlocks(ctx.text.split("\n"), ctx);
+    return markdownBlocks(ctx.text.split("\n"), ctx, 1);
   }
 
   // ── plain_text ───────────────────────────────────────────────────────────
@@ -434,8 +441,10 @@
     return text.type === "mrkdwn" ? mrkdwn(text.text, ctx.names, ctx.opts) : plain(text.text, text.emoji);
   }
 
-  function attrText(text) {
-    return esc(text && typeof text === "object" ? decode(str(text.text)) : "");
+  // An attribute holds text only, so with `names` a mention in it reads as its name.
+  function attrText(text, names) {
+    var value = text && typeof text === "object" ? str(text.text) : "";
+    return esc(decode(names ? value.replace(/<@(\d+)>/g, function (_, ref) { return nameAtom("@", ref, { names: names }).code; }) : value));
   }
 
   // ── elements ─────────────────────────────────────────────────────────────
@@ -454,14 +463,14 @@
 
   function button(element, ctx, label) {
     var cls = "sk-btn" + (element.style === "primary" ? " sk-btn-primary" : element.style === "danger" ? " sk-btn-danger" : "");
-    var text = textObject(element.text, ctx);
+    var text = element.text && typeof element.text === "object" ? plain(element.text.text, element.text.emoji) : "";
     var url = href(element.url);
     if (url && /^http/.test(url)) return anchor(url, text, cls);
     var confirm = element.confirm && typeof element.confirm === "object" ? element.confirm : null;
     return '<button type="button" class="' + cls + '"' + control(element, label || esc(str(element.label))) +
       (confirm
-        ? attr("data-sk-confirm-title", attrText(confirm.title)) + attr("data-sk-confirm-text", attrText(confirm.text)) +
-          attr("data-sk-confirm-ok", attrText(confirm.confirm)) + attr("data-sk-confirm-cancel", attrText(confirm.deny)) +
+        ? attr("data-sk-confirm-title", attrText(confirm.title, ctx.names)) + attr("data-sk-confirm-text", attrText(confirm.text, ctx.names)) +
+          attr("data-sk-confirm-ok", attrText(confirm.confirm, ctx.names)) + attr("data-sk-confirm-cancel", attrText(confirm.deny, ctx.names)) +
           attr("data-sk-confirm-style", confirm.style === "danger" ? "danger" : "")
         : "") +
       (token(element) ? "" : " disabled") + ">" + text + "</button>";
@@ -613,9 +622,9 @@
     carousel: function (block, ctx) {
       return '<div class="sk-carousel">' + arr(block.elements).map(function (value) { return value && typeof value === "object" ? card(value, ctx) : ""; }).join("") + "</div>";
     },
-    container: function (block, ctx) {
+    container: function (block, ctx, depth) {
       var title = textObject(block.title, ctx);
-      var body = '<div class="sk-container-body">' + blocks(block.blocks, ctx) + "</div>";
+      var body = '<div class="sk-container-body">' + (depth < MAX_DEPTH ? blocks(block.blocks, ctx, depth + 1) : "") + "</div>";
       return block.collapsible === true
         ? '<details class="sk-container"' + (block.collapsed === true ? "" : " open") + "><summary>" + title + "</summary>" + body + "</details>"
         : '<div class="sk-container"><div class="sk-container-title">' + title + "</div>" + body + "</div>";
@@ -623,9 +632,9 @@
     data_visualization: chart
   };
 
-  function blocks(values, ctx) {
+  function blocks(values, ctx, depth) {
     return arr(values).map(function (block) {
-      return block && own(BLOCKS, block.type) ? BLOCKS[block.type](block, ctx) : "";
+      return block && own(BLOCKS, block.type) ? BLOCKS[block.type](block, ctx, depth) : "";
     }).join("");
   }
 
@@ -643,9 +652,11 @@
     return html ? '<ul class="sk-tasks">' + html + "</ul>" : "";
   }
 
+  // A reaction this has no glyph for draws nothing: its name is not text the sender wrote.
   function reactions(values) {
     var html = arr(values).map(function (name) {
-      return '<span class="sk-reaction">' + esc(emoji(":" + str(name) + ":")) + "</span>";
+      var base = str(name).split("::")[0];
+      return own(EMOJI, base) ? '<span class="sk-reaction">' + esc(EMOJI[base]) + "</span>" : "";
     }).join("");
     return html ? '<div class="sk-reactions">' + html + "</div>" : "";
   }
@@ -653,7 +664,7 @@
   function content(message, ctx) {
     return tasks(message.tasks, ctx) +
       (str(message.markdown) ? '<div class="sk-markdown">' + markdown(message.markdown, ctx.names, ctx.opts) + "</div>" : "") +
-      blocks(message.blocks, ctx) + part("sk-text", message.text, ctx);
+      blocks(message.blocks, ctx, 1) + part("sk-text", message.text, ctx);
   }
 
   function inner(message, opts) {
@@ -680,20 +691,105 @@
 
   function className(message) { return "sk-msg " + (message.from === "person" ? "sk-msg-person" : "sk-msg-agent"); }
 
+  // Names the HTML a node holds, so a redraw can tell whether anything changed.
+  function drawn(html) {
+    var hash = 2166136261;
+    for (var i = 0; i < html.length; i++) hash = Math.imul(hash ^ html.charCodeAt(i), 16777619);
+    return html.length.toString(36) + "." + (hash >>> 0).toString(36);
+  }
+
   function message(value, opts) {
     var display = value && typeof value === "object" ? value : {};
-    return '<div class="' + className(display) + '">' + inner(display, opts) + "</div>";
+    var html = inner(display, opts);
+    return '<div class="' + className(display) + '" data-sk-drawn="' + drawn(html) + '">' + html + "</div>";
+  }
+
+  function each(items, visit) {
+    for (var i = 0; i < items.length; i++) visit(items[i], i);
+  }
+
+  function choices(control) {
+    return control.tagName === "SELECT" ? { items: control.options, on: "selected", initial: "defaultSelected" }
+      : control.tagName === "FIELDSET" ? { items: control.querySelectorAll("input"), on: "checked", initial: "defaultChecked" }
+      : null;
+  }
+
+  function typed(control) { return control.tagName === "INPUT" || control.tagName === "TEXTAREA"; }
+
+  // A control token is a position, and a new message can put another control there.
+  // What the viewer entered returns only to a control that reads as the same one.
+  function sameAs(control) {
+    var set = choices(control);
+    return [control.tagName, control.getAttribute("type"), control.getAttribute("aria-label"), control.getAttribute("placeholder"),
+      set ? set.items.length : ""].join("\n");
+  }
+
+  // What the viewer changed in a control since it was drawn, or null.
+  function edited(control) {
+    var set = choices(control);
+    if (!set) return typed(control) && control.value !== control.defaultValue ? { same: sameAs(control), value: control.value } : null;
+    var picked = [];
+    var changed = false;
+    each(set.items, function (item) {
+      if (item[set.on]) picked.push(item.value);
+      if (item[set.on] !== item[set.initial]) changed = true;
+    });
+    return changed ? { same: sameAs(control), picked: picked } : null;
+  }
+
+  function restore(control, state) {
+    var set = choices(control);
+    if (state.same !== sameAs(control)) return;
+    if (set) each(set.items, function (item) { item[set.on] = state.picked.indexOf(item.value) >= 0; });
+    else control.value = state.value;
+  }
+
+  var FOCUSABLE = "a,button,input,select,textarea,summary";
+
+  function capture(node) {
+    var kept = { controls: {}, open: [], focus: null };
+    each(node.querySelectorAll("[data-sk-control]"), function (control) {
+      var state = edited(control);
+      if (state) kept.controls[control.getAttribute("data-sk-control")] = state;
+    });
+    each(node.querySelectorAll("details"), function (details) { kept.open.push(details.open); });
+    var active = node.ownerDocument ? node.ownerDocument.activeElement : null;
+    each(active && node.contains(active) ? node.querySelectorAll(FOCUSABLE) : [], function (candidate, index) {
+      if (candidate === active) {
+        kept.focus = { index: index, tag: active.tagName, control: active.getAttribute("data-sk-control"), start: active.selectionStart, end: active.selectionEnd };
+      }
+    });
+    return kept;
+  }
+
+  function release(node, kept) {
+    each(node.querySelectorAll("[data-sk-control]"), function (control) {
+      var name = control.getAttribute("data-sk-control");
+      if (own(kept.controls, name)) restore(control, kept.controls[name]);
+    });
+    var details = node.querySelectorAll("details");
+    if (details.length === kept.open.length) each(details, function (entry, index) { entry.open = kept.open[index]; });
+    var target = kept.focus ? node.querySelectorAll(FOCUSABLE)[kept.focus.index] : null;
+    if (!target || target.tagName !== kept.focus.tag || target.getAttribute("data-sk-control") !== kept.focus.control) return;
+    target.focus();
+    try {
+      if (typeof kept.focus.start === "number") target.setSelectionRange(kept.focus.start, kept.focus.end);
+    } catch (_) { /* a field of this type has no caret to place */ }
   }
 
   // Redraws one message in place, and only when its HTML changed, so a poll
-  // that brings nothing new leaves typed values, focus and scroll alone.
+  // that brings nothing new touches nothing. A redraw keeps what the viewer
+  // typed or chose, which sections they opened, and where their focus is.
   function repaint(node, value, opts) {
     var display = value && typeof value === "object" ? value : {};
     var html = inner(display, opts);
-    if (node.__skHtml === html) return false;
+    var mark = drawn(html);
+    if (node.getAttribute("data-sk-drawn") === mark) return false;
+    var kept = capture(node);
     node.className = className(display);
     node.innerHTML = html;
-    node.__skHtml = html;
+    node.setAttribute("data-sk-drawn", mark);
+    release(node, kept);
     return true;
   }
 

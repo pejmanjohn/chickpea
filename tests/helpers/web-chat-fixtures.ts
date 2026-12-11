@@ -316,7 +316,7 @@ export async function webChatFixtures(): Promise<Record<string, StoredSlackMessa
 export interface SlackRenderer {
   TYPES: Record<string, string[]>;
   message(message: unknown, options?: unknown): string;
-  repaint(node: Record<string, unknown>, message: unknown, options?: unknown): boolean;
+  repaint(node: object, message: unknown, options?: unknown): boolean;
   status(text: unknown): string;
   mrkdwn(text: unknown, names?: unknown, options?: unknown): string;
   markdown(text: unknown, names?: unknown, options?: unknown): string;

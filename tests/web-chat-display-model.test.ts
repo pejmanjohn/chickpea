@@ -4,6 +4,7 @@ import { test } from 'node:test';
 
 import {
   ADMIN_IMAGE_SOURCES,
+  adminAvatarUrl,
   adminImageUrl,
   displayMessage,
   mentionedIds,
@@ -40,6 +41,50 @@ function tokens(display: DisplayMessage): string[] {
 const agent = (message: Partial<StoredSlackMessage>): StoredSlackMessage => ({ from: 'agent', ...message });
 const project = (message: Partial<StoredSlackMessage>) => displayMessage(agent(message), DISPLAY_OPTIONS);
 
+/** Every object in recorded blocks, by its path: each string a control token could be. */
+function paths(value: unknown, path = ''): string[] {
+  if (typeof value !== 'object' || value === null) return [];
+  return [...(path ? [path] : []), ...Object.entries(value).flatMap(([key, entry]) => paths(entry, path ? `${path}.${key}` : key))];
+}
+
+/** A recorded message with the text in every field the projection reads text from. */
+function everywhere(text: string): StoredSlackMessage[] {
+  const mrkdwn = { type: 'mrkdwn', text };
+  const plain = { type: 'plain_text', text };
+  const option = { text: plain, description: mrkdwn, value: 'v' };
+  const confirm = { title: plain, text: mrkdwn, confirm: plain, deny: plain };
+  const elements = [
+    { type: 'button', action_id: 'a', text: plain, accessibility_label: text, confirm },
+    { type: 'button', action_id: 'a', text: mrkdwn, url: 'https://example.com' },
+    { type: 'static_select', action_id: 'a', placeholder: plain, options: [option] },
+    { type: 'checkboxes', action_id: 'a', options: [option] },
+    { type: 'datepicker', action_id: 'a', placeholder: plain },
+  ];
+  const cells = [[{ type: 'raw_text', text }], [{ type: 'raw_text', text }]];
+  const card = { type: 'card', title: plain, subtitle: mrkdwn, body: plain, subtext: mrkdwn, hero_image: { image_url: 'https://example.com/a.png', alt_text: text }, actions: elements };
+  const blocks = [
+    { type: 'markdown', text },
+    { type: 'section', text: mrkdwn, fields: [mrkdwn, plain], accessory: elements[0] },
+    { type: 'context', elements: [mrkdwn, plain] },
+    { type: 'actions', elements },
+    ...['plain_text_input', 'number_input', 'email_text_input', 'url_text_input'].map((type) => (
+      { type: 'input', label: plain, hint: mrkdwn, element: { type, action_id: 'a', placeholder: plain, initial_value: text } })),
+    { type: 'table', rows: cells },
+    { type: 'data_table', caption: text, rows: cells },
+    card,
+    { type: 'carousel', elements: [card] },
+    { type: 'container', title: mrkdwn, child_blocks: [{ type: 'section', text: mrkdwn }] },
+    { type: 'data_visualization', title: text, chart: { type: 'bar', axis_config: { categories: [text], x_label: text, y_label: text }, series: [{ name: text, data: [{ value: 1 }] }] } },
+    { type: 'data_visualization', title: text, chart: { type: 'pie', segments: [{ label: text, value: 1 }] } },
+  ];
+  return [
+    agent({ username: text, blocks }),
+    agent({ text }),
+    agent({ text, mrkdwn: false }),
+    agent({ chunks: [{ type: 'markdown_text', text }, { type: 'task_update', id: 't', title: text, details: text }] }),
+  ];
+}
+
 test('no projected fixture carries a forbidden field or an id from Slack, a surface, a proposal or a setup', async () => {
   const secrets = [...Object.values(SLACK_IDS), 'proposal_0123456789', 'browser_action_1', 'setup_one', 'connection_one', 'private-seed'];
   const fixtures = await webChatFixtures();
@@ -70,6 +115,27 @@ test('every control token resolves to the recorded element it was issued for, an
     }
   }
   assert.ok(controls > 40, `the fixtures hold ${controls} controls`);
+
+  const title = { type: 'plain_text', text: 'Title' };
+  const control = (action_id: string) => ({ type: 'button', action_id, text: { type: 'plain_text', text: 'Go' } });
+  const unissued = [
+    { type: 'input', element: { type: 'plain_text_input', action_id: 'no-label' } },
+    { type: 'input', label: 'Name', element: { type: 'plain_text_input', action_id: 'label-is-not-a-text-object' } },
+    { type: 'input', label: { type: 'image', text: 'Name' }, element: control('label-of-no-text-type') },
+    { type: 'card', actions: [control('card-with-no-title')] },
+    { type: 'carousel', elements: [{ type: 'card', actions: [control('carousel-card-with-no-title')] }, { type: 'section', accessory: control('not-a-card') }] },
+    { type: 'container', child_blocks: [{ type: 'actions', elements: [control('container-with-no-title')] }] },
+    { type: 'container', title, child_blocks: [{ type: 'input', element: control('nested-no-label') }, { type: 'actions', elements: [control('drawn')] }] },
+    { type: 'input', label: title, element: control('labelled') },
+  ];
+  assert.equal(resolveControl(unissued, '0.element'), undefined, 'an input block with no label draws nothing, so its element is no control');
+  const recorded = [...Object.values(await webChatFixtures()).map((stored) => stored.blocks ?? []), unissued];
+  for (const blocks of recorded) {
+    const issued = tokens(displayMessage(agent({ blocks }), DISPLAY_OPTIONS));
+    const resolved = paths(blocks).filter((path) => resolveControl(blocks, path) !== undefined);
+    assert.deepEqual(resolved.sort(), issued.sort(), 'exactly the issued tokens resolve');
+  }
+  assert.deepEqual(tokens(displayMessage(agent({ blocks: unissued }), DISPLAY_OPTIONS)), ['6.child_blocks.1.elements.0', '7.element']);
 
   const blocks = [
     { type: 'section', text: { type: 'mrkdwn', text: 'Pick' }, accessory: { type: 'button', action_id: 'a', text: { type: 'plain_text', text: 'Go' }, value: 'v' } },
@@ -134,7 +200,7 @@ test('a type the projection does not list draws nothing, whatever an object inhe
       { type: 'section', accessory: { ...leak, type } },
       { type: 'data_visualization', title: 't', chart: { ...leak, type } },
     ] });
-    assert.deepEqual(display.blocks, [{ type: 'actions', elements: [] }, { type: 'section' }], String(type));
+    assert.equal(display.blocks, undefined, String(type));
   }
 });
 
@@ -182,13 +248,14 @@ test('mentions become references into the message\'s names, resolved with the vi
   });
 });
 
-test('an image the Admin page may not load becomes a link, and an avatar it may not load is left out', () => {
+test('an image loads only from a host in the Content-Security-Policy, matched as a whole host', () => {
   for (const [url, allowed] of [
     ['https://avatars.slack-edge.com/a.png', true],
     ['https://a.b.slack-edge.com/a.png', true],
     ['https://secure.gravatar.com/avatar/1', true],
-    [`${SELF_ORIGIN}/chickpea-avatars/agent-defaults/teal.png`, true],
     ['https://slack-edge.com/a.png', false],
+    ['https://.slack-edge.com/a.png', false],
+    ['https://a..slack-edge.com/a.png', false],
     ['https://evilslack-edge.com/a.png', false],
     ['https://slack-edge.com.evil.example/a.png', false],
     ['https://evil.example/.slack-edge.com/a.png', false],
@@ -196,27 +263,61 @@ test('an image the Admin page may not load becomes a link, and an avatar it may 
     ['http://avatars.slack-edge.com/a.png', false],
     ['https://user:pass@avatars.slack-edge.com/a.png', false],
     ['https://gravatar.com/avatar/1', false],
+    ['https://x.secure.gravatar.com/avatar/1', false],
     ['https://chickpea.example.evil.example/a.png', false],
+    [`${SELF_ORIGIN}/chickpea-avatars/agent-defaults/teal.png`, false],
     ['data:image/png;base64,AAAA', false],
     ['javascript:alert(1)', false],
     ['/chickpea-avatars/agent-defaults/teal.png', false],
     [7, false],
   ] as const) {
-    assert.equal(adminImageUrl(url, SELF_ORIGIN) !== undefined, allowed, String(url));
+    assert.equal(adminImageUrl(url) !== undefined, allowed, String(url));
   }
-  assert.equal(adminImageUrl(`${SELF_ORIGIN}/a.png`), undefined, 'with no origin of its own named, only the CSP hosts pass');
+});
+
+test('an avatar loads from Admin\'s own origin only at the paths that serve avatars', () => {
+  for (const [path, allowed] of [
+    ['/chickpea-avatars/agent-defaults/teal.png', true],
+    ['/assets/agents/agent_pipeline/avatar/3', true],
+    ['/assets/i/installation_1/agents/agent_pipeline/avatar/3', true],
+    ['/assets/agents/agent%20one/avatar/3', true],
+    ['/', false],
+    ['/admin', false],
+    ['/admin/api/session/sign-out', false],
+    ['/admin/api/agents/agent_pipeline/delete?confirm=1', false],
+    ['/assets/agents/agent_pipeline/avatar/3/../../../../../admin/api/export', false],
+    ['/assets/agents/a%2F..%2F..%2F..%2Fadmin/avatar/3', false],
+    ['/assets/agents/a%5C..%5Cadmin/avatar/3', false],
+    ['/assets/agents/agent_pipeline/avatar/3?next=/admin', false],
+    ['/assets/agents/agent_pipeline/avatar/latest', false],
+    ['/assets/agents/agent_pipeline/memory', false],
+    ['/chickpea-avatars/agent-defaults/../../admin', false],
+    ['/chickpea-avatars/agent-defaults/a/b.png', false],
+    ['/chickpea-avatars/other/teal.png', false],
+  ] as const) {
+    assert.equal(adminAvatarUrl(`${SELF_ORIGIN}${path}`, SELF_ORIGIN) !== undefined, allowed, path);
+  }
+  assert.equal(adminAvatarUrl('https://avatars.slack-edge.com/a.png', SELF_ORIGIN), 'https://avatars.slack-edge.com/a.png');
+  assert.equal(adminAvatarUrl(`${SELF_ORIGIN}/chickpea-avatars/agent-defaults/teal.png`), undefined, 'with no origin of its own named, only the CSP hosts pass');
+  assert.equal(adminAvatarUrl('https://other.example/chickpea-avatars/agent-defaults/teal.png', SELF_ORIGIN), undefined);
 
   const hero = (image_url: string) => ({ type: 'card', title: { type: 'plain_text', text: 'Deal' }, hero_image: { type: 'image', image_url, alt_text: 'Logo' } });
+  const avatar = `${SELF_ORIGIN}/chickpea-avatars/agent-defaults/teal.png`;
   const display = displayMessage(agent({
-    username: 'Pipeline', icon_url: 'https://images.example.net/avatar.png',
-    blocks: [hero('https://files.slack-edge.com/logo.png'), hero('https://images.example.net/logo.png'), hero('javascript:alert(1)')],
+    username: 'Pipeline', icon_url: `${SELF_ORIGIN}/admin/api/session/sign-out`,
+    blocks: [hero('https://files.slack-edge.com/logo.png'), hero('https://images.example.net/logo.png'), hero('javascript:alert(1)'),
+      hero(avatar), hero(`${SELF_ORIGIN}/admin/api/session/sign-out`)],
   }), DISPLAY_OPTIONS);
-  assert.deepEqual(display.sender, { name: 'Pipeline' });
+  assert.deepEqual(display.sender, { name: 'Pipeline' }, 'an avatar at any other path of Admin\'s origin is left out');
   assert.deepEqual(display.blocks?.map((block) => (block as { image?: unknown }).image), [
     { alt: 'Logo', src: 'https://files.slack-edge.com/logo.png' },
     { alt: 'Logo', href: 'https://images.example.net/logo.png' },
     { alt: 'Logo' },
-  ]);
+    { alt: 'Logo', href: avatar },
+    { alt: 'Logo', href: `${SELF_ORIGIN}/admin/api/session/sign-out` },
+  ], 'a card image never loads from Admin\'s own origin');
+  assert.equal(displayMessage(agent({ icon_url: avatar }), DISPLAY_OPTIONS).sender.avatar, avatar);
+  assert.equal(displayMessage(agent({ icon_url: 'https://images.example.net/avatar.png' }), DISPLAY_OPTIONS).sender.avatar, undefined);
 });
 
 test('the image sources the projection allows are the ones in Admin\'s Content-Security-Policy', () => {
@@ -262,4 +363,133 @@ test('a message keeps its sender, time and reactions, and falls back to its text
   assert.deepEqual(project({ text: 'fallback', blocks }).text, { type: 'mrkdwn', text: 'fallback' }, 'blocks that do not draw leave the text');
   assert.equal(project({ text: 'fallback', blocks: [{ type: 'markdown', text: 'shown' }] }).text, undefined);
   assert.equal(project({ ts: 'soon' }).at, undefined);
+});
+
+const HOSTILE_MENTIONS = [
+  `<@${SLACK_IDS.stranger}|<@${SLACK_IDS.teammate}>>`,
+  `<@${SLACK_IDS.stranger}`,
+  `<@ ${SLACK_IDS.stranger}`,
+  `<@${SLACK_IDS.stranger}|label with no end`,
+  `<#${SLACK_IDS.privateChannel}|secret-plans`,
+  `<!subteam^${SLACK_IDS.agentGroup}`,
+  `&lt;@${SLACK_IDS.stranger}`,
+  `&lt;#${SLACK_IDS.privateChannel}|plans`,
+  `<slack://user?team=${SLACK_IDS.workspace}&id=${SLACK_IDS.stranger}|x>`,
+  `<slack://user?team=${SLACK_IDS.workspace}&amp;id=${SLACK_IDS.stranger}>`,
+  `&lt;slack://user?team=${SLACK_IDS.workspace}&amp;id=${SLACK_IDS.stranger}|x&gt;`,
+  `[x](slack://user?team=${SLACK_IDS.workspace}&id=${SLACK_IDS.stranger})`,
+  `[<@${SLACK_IDS.stranger}](slack://channel?id=${SLACK_IDS.privateChannel})`,
+  `see slack://channel?team=${SLACK_IDS.workspace}&id=${SLACK_IDS.privateChannel} now`,
+  `SLACK://user?id=${SLACK_IDS.stranger}`,
+  `<@<slack://x>${SLACK_IDS.stranger}>`,
+  `<<@X|@${SLACK_IDS.stranger}\n>`,
+  `<!subteam^S0OTHERGRP1|&lt;@${SLACK_IDS.stranger}&gt;>`,
+  `<!subteam^S0OTHERGRP1|slack://user?id=${SLACK_IDS.stranger}>`,
+  `<@${SLACK_IDS.stranger}|${'a'.repeat(300)}>`,
+  `<@${SLACK_IDS.stranger.repeat(10)}>`,
+  `<sl<sl<sl<sl<sl<sl<slack://a>ack://a>ack://a>ack://a>ack://a>ack://a>ack://user?id=${SLACK_IDS.stranger}>`,
+  `<@<@<@<@<@<@<slack://a>${SLACK_IDS.stranger}`,
+  `\uE0000\uE001 <@${SLACK_IDS.stranger}\uE000`,
+];
+
+test('no Slack id survives in any text field, whatever shape the mention or link around it takes', () => {
+  const ids = Object.values(SLACK_IDS);
+  for (const text of HOSTILE_MENTIONS) {
+    for (const stored of everywhere(`before ${text} after`)) {
+      const json = JSON.stringify(displayMessage(stored, DISPLAY_OPTIONS));
+      const what = JSON.stringify(text);
+      for (const id of ids) assert.ok(!json.includes(id), `${what}: the display model contains ${id}`);
+      assert.doesNotMatch(json, /[UWCGDST]0[A-Z0-9]{8,}/, `${what}: a Slack id`);
+      assert.doesNotMatch(json, /slack:\/\//i, `${what}: a slack:// link`);
+      assert.doesNotMatch(json, /(?:<|&lt;)(?:#|!subteam\^|@(?!\d+>))[ \t]*[^\s<>|&"\\]/i, `${what}: a mention left open`);
+      assert.doesNotMatch(json, /[\uE000\uE001]/, `${what}: a placeholder`);
+    }
+  }
+  assert.deepEqual(project({ text: `before <@${SLACK_IDS.stranger} after` }).text, { type: 'mrkdwn', text: 'before  after' });
+  assert.deepEqual(project({ text: `before ${'<sl'.repeat(6)}<slack://a>${'ack://a>'.repeat(6)} after` }).text, { type: 'mrkdwn', text: '' },
+    'text nested to outlast the passes draws nothing');
+  const input = (initial_value: string) => project({ blocks: [{
+    type: 'input', label: { type: 'plain_text', text: 'Who' }, element: { type: 'plain_text_input', action_id: 'a', initial_value },
+  }] }).blocks;
+  assert.deepEqual(input(`<@${SLACK_IDS.teammate}> in <#${SLACK_IDS.channel}> and <@${SLACK_IDS.stranger}>`), [{
+    type: 'input', label: { type: 'plain_text', text: 'Who' },
+    element: { type: 'plain_text_input', token: '0.element', initial: '@Dana Ruiz in #deal-desk and @someone' },
+  }], 'a field\'s starting text names people the way plain text does');
+  assert.deepEqual(project({ text: `<slack://user?id=${SLACK_IDS.stranger}|Dana's profile> and [the channel](slack://channel?id=${SLACK_IDS.channel})` }).text,
+    { type: 'mrkdwn', text: 'Dana\'s profile and the channel' }, 'a slack:// link leaves its label');
+  assert.deepEqual(project({ text: '<@U0TEAMMATE1|<@U0REQUESTER>> <@5> a < b <https://example.com|x> <!here>' }).text,
+    { type: 'mrkdwn', text: '<@0>> <@1> a < b <https://example.com|x> <!here>' });
+});
+
+test('projecting costs time in proportion to the text, and a message projects a bounded amount of it', () => {
+  const size = 200_000;
+  const shapes = ['&lt;@|', '<@|', '&lt;slack://', '<@U1|&lt;', '[&lt;@', '<!subteam^S1|@a ', '&lt;#C1|x&gt;'];
+  const started = performance.now();
+  for (const shape of shapes) {
+    const text = shape.repeat(Math.ceil(size / shape.length));
+    displayMessage(agent({ text }), DISPLAY_OPTIONS);
+    displayMessage(agent({ text, mrkdwn: false }), DISPLAY_OPTIONS);
+  }
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 3000, `fourteen ${size}-character projections took ${Math.round(elapsed)} ms: each takes a few when a pass is linear, and seconds when it is not`);
+
+  const long = 'word '.repeat(100_000);
+  const display = displayMessage(agent({
+    username: long,
+    blocks: Array.from({ length: 20 }, () => ({ type: 'section', text: { type: 'mrkdwn', text: long }, fields: [{ type: 'plain_text', text: long }] })),
+    chunks: Array.from({ length: 20 }, (_, index) => ({ type: index % 2 ? 'markdown_text' : 'task_update', id: 't', title: long, details: long, text: long })),
+  }), DISPLAY_OPTIONS);
+  let projected = 0;
+  walk([display], (_key, value) => { if (typeof value === 'string') projected += value.length; });
+  assert.ok(projected > 100_000 && projected <= 201_000, `a message of ${long.length * 81} characters projects ${projected}`);
+});
+
+test('blocks that draw nothing leave the message its text', () => {
+  const title = { type: 'plain_text', text: 'Title' };
+  const empty = [
+    { type: 'section' }, { type: 'section', text: 'not a text object', fields: [7] }, { type: 'actions', elements: [{ type: 'overflow' }] },
+    { type: 'context', elements: [] }, { type: 'context', elements: [{ type: 'image', image_url: 'https://example.com/a.png' }] },
+    { type: 'markdown', text: '' }, { type: 'table', rows: [] }, { type: 'data_table' }, { type: 'carousel', elements: [{ type: 'card' }] },
+    { type: 'input', element: { type: 'plain_text_input', action_id: 'a' } }, { type: 'card' }, { type: 'container' }, { type: 'data_visualization' },
+  ];
+  assert.deepEqual(project({ text: 'fallback', blocks: empty }), { from: 'agent', sender: { name: '' }, text: { type: 'mrkdwn', text: 'fallback' }, names: [] });
+  for (const drawn of [
+    { type: 'section', accessory: { type: 'button', action_id: 'a', text: title } }, { type: 'section', fields: [title] },
+    { type: 'data_table', caption: 'Deals' }, { type: 'container', title }, { type: 'card', title },
+  ]) {
+    const display = project({ text: 'fallback', blocks: [...empty, drawn] });
+    assert.equal(display.text, undefined, drawn.type);
+    assert.equal(display.blocks?.length, 1, drawn.type);
+  }
+});
+
+test('a recorded message is read by the type of each field, whatever it holds', () => {
+  const untyped = {
+    from: 7, ts: 1765400000, username: 42, icon_url: { href: 'https://avatars.slack-edge.com/a.png' }, text: 9, mrkdwn: 'no',
+    streaming: 'yes', blocks: 'blocks', chunks: 'chunks', reactions: [7, 'eyes', null, '+1::skin-tone-3', 'wave::skin-tone-9', 'Not A Name', ['x'], { a: 1 }],
+  } as unknown as StoredSlackMessage;
+  assert.deepEqual(displayMessage(untyped, DISPLAY_OPTIONS), { from: 'agent', sender: { name: '' }, reactions: ['eyes', '+1::skin-tone-3'], names: [] });
+  for (const reactions of ['eyes', 7, { length: 1, 0: 'eyes' }, null]) {
+    assert.equal(displayMessage({ from: 'agent', reactions } as unknown as StoredSlackMessage, DISPLAY_OPTIONS).reactions, undefined);
+  }
+  for (const garbage of [null, undefined, 7, 'text', []]) {
+    assert.deepEqual(displayMessage(garbage as unknown as StoredSlackMessage, DISPLAY_OPTIONS), { from: 'agent', sender: { name: '' }, names: [] });
+  }
+  assert.deepEqual(mentionedIds(untyped), { user: [], channel: [], group: [] });
+});
+
+test('a button\'s text is plain text, and containers nest only so deep', () => {
+  const display = project({ blocks: [{ type: 'actions', elements: [
+    { type: 'button', text: { type: 'mrkdwn', text: '<https://evil.example|*Open*>' }, url: 'https://example.com/a' },
+  ] }] });
+  assert.deepEqual(display.blocks, [{ type: 'actions', elements: [
+    { type: 'button', text: { type: 'plain_text', text: '<https://evil.example|*Open*>' }, url: 'https://example.com/a' },
+  ] }]);
+
+  let nested: unknown = { type: 'actions', elements: [{ type: 'button', action_id: 'deep', text: { type: 'plain_text', text: 'Deep' } }] };
+  for (let level = 0; level < 20_000; level += 1) nested = { type: 'container', title: { type: 'plain_text', text: 'Level' }, child_blocks: [nested] };
+  const deep = JSON.stringify(project({ blocks: [nested] }));
+  assert.equal(deep.match(/"container"/g)?.length, 8);
+  assert.doesNotMatch(deep, /Deep/);
+  assert.equal(resolveControl([nested], `0${'.child_blocks.0'.repeat(20_000)}.elements.0`), undefined, 'a control too deep to draw is not issued');
 });

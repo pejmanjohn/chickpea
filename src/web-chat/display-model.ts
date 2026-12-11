@@ -34,7 +34,7 @@ export interface DisplayNameLookup {
 
 export interface DisplayOptions {
   names: DisplayNameLookup;
-  /** Admin's own origin, where the Agent avatars are served. */
+  /** Admin's own origin. A sender's avatar may load from the paths in SELF_AVATAR_PATHS there, and nothing else may. */
   selfOrigin?: string;
   /** The people or Channels the viewer may choose in a picker, as labels in a stable order. */
   pickerOptions?(kind: 'user' | 'channel'): readonly string[];
@@ -168,14 +168,32 @@ export interface DisplayMessage {
   names: DisplayName[];
 }
 
-/** The remote sources in Admin's CSP `img-src` (src/admin/routes.ts). Admin's own origin is also allowed. */
+/** The remote sources in Admin's CSP `img-src` (src/admin/routes.ts). */
 export const ADMIN_IMAGE_SOURCES = ['https://*.slack-edge.com', 'https://secure.gravatar.com'] as const;
+
+/**
+ * Where Admin's own origin serves Agent avatars: the default pool
+ * (src/assets/public-assets.ts) and an Agent's uploads (agentAvatarUrl). A
+ * message names its own image URLs, and the browser sends the viewer's cookie
+ * to this origin, so no other path here may load.
+ */
+const SELF_AVATAR_PATHS = [
+  /^\/chickpea-avatars\/agent-defaults\/[\w.-]+$/,
+  /^\/assets\/(?:i\/[\w.~%-]+\/)?agents\/[\w.~%-]+\/avatar\/\d+$/,
+];
+
+/** A message projects at most this much text. What follows it is left out. */
+const MAX_TEXT = 200_000;
+const MAX_ID = 80;
+const MAX_LABEL = 200;
+const MAX_CONTAINER_DEPTH = 8;
 
 interface Projection {
   options: DisplayOptions;
   names: DisplayName[];
   nameIndex: Map<string, number>;
-  controls: Map<string, Json>;
+  textLeft: number;
+  containerDepth: number;
 }
 
 function isObject(value: unknown): value is Json {
@@ -218,47 +236,95 @@ function webUrl(value: unknown): URL | undefined {
   }
 }
 
-/** The URL when Admin's `img-src` lets the browser load it. */
-export function adminImageUrl(value: unknown, selfOrigin?: string): string | undefined {
+/** The URL when Admin's `img-src` lets the browser load it from another host. */
+export function adminImageUrl(value: unknown): string | undefined {
   const url = webUrl(value);
-  if (!url) return undefined;
-  if (selfOrigin !== undefined && url.origin === selfOrigin) return url.href;
+  if (!url || url.protocol !== 'https:' || url.port !== '') return undefined;
   const allowed = ADMIN_IMAGE_SOURCES.some((source) => {
     const host = source.slice('https://'.length);
-    return url.protocol === 'https:' && url.port === '' &&
-      (host.startsWith('*.') ? url.hostname.endsWith(host.slice(1)) : url.hostname === host);
+    if (!host.startsWith('*.')) return url.hostname === host;
+    const suffix = host.slice(1);
+    return url.hostname.endsWith(suffix) && /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(url.hostname.slice(0, -suffix.length));
   });
   return allowed ? url.href : undefined;
 }
 
-// A mention as Slack sends it, and as text that escaped it: Slack would show the second form's id as written.
-const MENTION = /(?:<|&lt;)(@|#|!subteam\^)([^<>|&\n]*)(?:\|((?:(?!&gt;)[^<>\n])*))?(?:>|&gt;)/gi;
+/** A sender's avatar: an image `adminImageUrl` allows, or one of Admin's own avatar paths. */
+export function adminAvatarUrl(value: unknown, selfOrigin?: string): string | undefined {
+  const url = webUrl(value);
+  if (!url || selfOrigin === undefined || url.origin !== selfOrigin) return adminImageUrl(value);
+  const served = url.search === '' && url.hash === '' && !/%(?:2f|5c)/i.test(url.pathname) &&
+    SELF_AVATAR_PATHS.some((path) => path.test(url.pathname));
+  return served ? url.href : undefined;
+}
 
-function nameIndex(sigil: string, rawId: string, label: string | undefined, projection: Projection): number {
-  const id = rawId.trim();
+// Each pattern bounds what one attempt reads, so a pass over the text is linear in its length.
+const OPEN = '(?:<|&lt;)';
+const CLOSE = '(?:>|&gt;)';
+const SIGIL = '(?:@|#|!subteam\\^)';
+const LABEL = `((?:(?!&gt;)[^<>\\n]){0,${MAX_LABEL}})`;
+// A mention as Slack sends it, and as text that escaped it: Slack would show the second form's id as written.
+const MENTION = new RegExp(`${OPEN}(${SIGIL})[ \\t]*([^<>|&\\s]{0,${MAX_ID}})[ \\t]*(?:\\|${LABEL})?${CLOSE}`, 'gi');
+// What may still carry an id once the mentions are out: a `slack://` link in either grammar or bare, and a
+// mention that never closed. A link leaves its label.
+const LEFTOVER = new RegExp([
+  `${OPEN}slack://(?:(?!&gt;)[^<>|\\n]){0,2000}(?:\\|${LABEL})?${CLOSE}`,
+  `\\[([^\\[\\]\\n]{0,${MAX_LABEL}})\\]\\(\\s*<?slack://[^\\s()<>]{0,2000}>?\\s*\\)`,
+  `${OPEN}${SIGIL}[ \\t]*[^\\s<>|&\uE000\uE001]+\\|?`,
+  'slack://[^\\s<>|)\\]]*',
+].join('|'), 'gi');
+const GROUP_LABEL = /^[\p{L}\p{N} ._-]{1,80}$/u;
+
+function nameIndex(sigil: string, id: string, label: string | undefined, projection: Projection): number {
   const kind = sigil === '@' ? 'user' : sigil === '#' ? 'channel' : 'group';
   const key = `${kind}:${id}`;
   const known = projection.nameIndex.get(key);
   if (known !== undefined) return known;
   const { names } = projection.options;
+  const written = label?.replace(/^@+/, '').trim() ?? '';
   const name = kind === 'user' ? names.user(id) ?? 'someone'
     : kind === 'channel' ? names.channel(id) ?? 'private-channel'
-    : names.group(id) ?? (label?.replace(/^@+/, '').trim() || 'someone');
+    : names.group(id) ?? (GROUP_LABEL.test(written) ? written : 'someone');
   const index = projection.names.push({ kind, name }) - 1;
   projection.nameIndex.set(key, index);
   return index;
 }
 
+/**
+ * Removing a link can join the text around it into a new one, so this repeats.
+ * Text still not clean after a few passes was built to be so, and draws nothing.
+ */
+function withoutLeftovers(text: string): string {
+  let clean = text;
+  for (let pass = 0; pass < 4; pass += 1) {
+    const next = clean.replace(LEFTOVER, (_token, angled?: string, bracketed?: string) => angled ?? bracketed ?? '');
+    if (next === clean) return clean;
+    clean = next;
+  }
+  return clean.search(LEFTOVER) < 0 ? clean : '';
+}
+
+/**
+ * Text with no Slack id left in it. Each mention is drawn by `draw` from its
+ * index in the message's names; whatever else could carry an id is removed.
+ */
+function named(text: string, projection: Projection, draw: (index: number) => string): string {
+  const kept = text.slice(0, projection.textLeft).replace(/[\uE000\uE001]/g, '');
+  projection.textLeft -= kept.length;
+  const marked = kept.replace(MENTION, (_token, sigil: string, id: string, label: string | undefined) =>
+    `\uE000${nameIndex(sigil, id, label, projection)}\uE001`);
+  return withoutLeftovers(marked).replace(/\uE000(\d+)\uE001/g, (_mark, index: string) => draw(Number(index)));
+}
+
 /** In mrkdwn and markdown, every user, Channel and user-group token becomes `<@N>`, where N indexes the message's names. */
 function withNames(text: string, projection: Projection): string {
-  return text.replace(MENTION, (_token, sigil: string, id: string, label: string | undefined) =>
-    `<@${nameIndex(sigil, id, label, projection)}>`);
+  return named(text, projection, (index) => `<@${index}>`);
 }
 
 /** In text Slack shows as written, a token reads as its name. */
 function literal(text: string, projection: Projection): string {
-  return text.replace(MENTION, (_token, sigil: string, id: string, label: string | undefined) => {
-    const name = projection.names[nameIndex(sigil, id, label, projection)]!;
+  return named(text, projection, (index) => {
+    const name = projection.names[index]!;
     return `${name.kind === 'channel' ? '#' : '@'}${name.name}`;
   });
 }
@@ -267,11 +333,16 @@ function label(value: unknown, projection: Projection): string | undefined {
   return typeof value === 'string' ? literal(value, projection) : undefined;
 }
 
+/** A text object read as plain text whatever type it claims, as Slack reads a button's. */
+function plainText(value: unknown, projection: Projection): DisplayText | undefined {
+  if (!isObject(value) || typeof value.text !== 'string') return undefined;
+  return { type: 'plain_text', text: literal(value.text, projection), ...(value.emoji === false ? { emoji: false as const } : {}) };
+}
+
 function textObject(value: unknown, projection: Projection): DisplayText | undefined {
   if (!isObject(value) || typeof value.text !== 'string') return undefined;
   if (value.type === 'mrkdwn') return { type: 'mrkdwn', text: withNames(value.text, projection) };
-  if (value.type !== 'plain_text') return undefined;
-  return { type: 'plain_text', text: literal(value.text, projection), ...(value.emoji === false ? { emoji: false as const } : {}) };
+  return value.type === 'plain_text' ? plainText(value, projection) : undefined;
 }
 
 function optionObject(value: unknown, projection: Projection): DisplayOption | undefined {
@@ -324,7 +395,7 @@ function input(type: 'plain_text_input' | 'number_input' | 'email_text_input' | 
   return (element, token, projection) => ({
     type, token,
     ...optional('placeholder', textObject(element.placeholder, projection)),
-    ...optional('initial', string(element.initial_value)),
+    ...optional('initial', label(element.initial_value, projection)),
     ...(element.multiline === true ? { multiline: true as const } : {}),
     ...optional('max_length', finite(element.max_length)),
     ...(element.is_decimal_allowed === true ? { decimal: true as const } : {}),
@@ -341,7 +412,7 @@ function confirmObject(value: unknown, projection: Projection): DisplayConfirm |
 
 const ELEMENTS: Record<DisplayElement['type'], ElementProjector> = {
   button: (element, token, projection) => {
-    const text = textObject(element.text, projection);
+    const text = plainText(element.text, projection);
     if (!text) return undefined;
     const link = element.url !== undefined;
     return {
@@ -370,9 +441,7 @@ const ELEMENTS: Record<DisplayElement['type'], ElementProjector> = {
 
 function elementAt(value: unknown, path: string, projection: Projection): DisplayElement | undefined {
   if (!isObject(value) || typeof value.type !== 'string' || !Object.hasOwn(ELEMENTS, value.type)) return undefined;
-  const element = ELEMENTS[value.type as DisplayElement['type']](value, path as ControlToken, projection);
-  if (element && 'token' in element) projection.controls.set(path, value);
-  return element;
+  return ELEMENTS[value.type as DisplayElement['type']](value, path as ControlToken, projection);
 }
 
 function elementsAt(value: unknown, path: string, projection: Projection): DisplayElement[] {
@@ -390,7 +459,7 @@ function card(block: Json, path: string, projection: Projection): DisplayCard | 
   const title = textObject(block.title, projection);
   if (!title) return undefined;
   const hero = isObject(block.hero_image) ? block.hero_image : undefined;
-  const src = adminImageUrl(hero?.image_url, projection.options.selfOrigin);
+  const src = adminImageUrl(hero?.image_url);
   const actions = elementsAt(block.actions, `${path}.actions`, projection);
   return {
     type: 'card', title,
@@ -433,22 +502,25 @@ function chart(value: unknown, projection: Projection): DisplayChart | undefined
 type BlockProjector = (block: Json, path: string, projection: Projection) => DisplayBlock | undefined;
 
 const BLOCKS: Record<DisplayBlock['type'], BlockProjector> = {
-  markdown: (block, _path, projection) =>
-    typeof block.text === 'string' ? { type: 'markdown', text: withNames(block.text, projection) } : undefined,
-  section: (block, path, projection) => {
-    const fields = list(block.fields).map((field) => textObject(field, projection)).filter(present);
-    return {
-      type: 'section',
-      ...optional('text', textObject(block.text, projection)),
-      ...(fields.length ? { fields } : {}),
-      ...optional('accessory', elementAt(block.accessory, `${path}.accessory`, projection)),
-    };
+  markdown: (block, _path, projection) => {
+    const text = typeof block.text === 'string' ? withNames(block.text, projection) : '';
+    return text ? { type: 'markdown', text } : undefined;
   },
-  context: (block, _path, projection) => ({
-    type: 'context',
-    elements: list(block.elements).map((element) => textObject(element, projection)).filter(present),
-  }),
-  actions: (block, path, projection) => ({ type: 'actions', elements: elementsAt(block.elements, `${path}.elements`, projection) }),
+  section: (block, path, projection) => {
+    const text = textObject(block.text, projection);
+    const fields = list(block.fields).map((field) => textObject(field, projection)).filter(present);
+    const accessory = elementAt(block.accessory, `${path}.accessory`, projection);
+    if (!text && !fields.length && !accessory) return undefined;
+    return { type: 'section', ...optional('text', text), ...(fields.length ? { fields } : {}), ...optional('accessory', accessory) };
+  },
+  context: (block, _path, projection) => {
+    const elements = list(block.elements).map((element) => textObject(element, projection)).filter(present);
+    return elements.length ? { type: 'context', elements } : undefined;
+  },
+  actions: (block, path, projection) => {
+    const elements = elementsAt(block.elements, `${path}.elements`, projection);
+    return elements.length ? { type: 'actions', elements } : undefined;
+  },
   input: (block, path, projection) => {
     const label = textObject(block.label, projection);
     const element = elementAt(block.element, `${path}.element`, projection);
@@ -459,36 +531,41 @@ const BLOCKS: Record<DisplayBlock['type'], BlockProjector> = {
       ...(block.optional === true ? { optional: true as const } : {}),
     };
   },
-  table: (block, _path, projection) => ({
-    type: 'table',
-    rows: cells(block.rows, projection),
-    columns: list(block.column_settings).map((column) => (isObject(column) ? {
-      ...optional('align', oneOf(column.align, ['left', 'center', 'right'])),
-      ...(typeof column.is_wrapped === 'boolean' ? { wrap: column.is_wrapped } : {}),
-    } : {})),
-  }),
-  data_table: (block, _path, projection) => ({
-    type: 'data_table',
-    caption: label(block.caption, projection) ?? '',
-    rows: cells(block.rows, projection),
-    page_size: finite(block.page_size) ?? 10,
-    row_header: finite(block.row_header_column_index) ?? 0,
-  }),
+  table: (block, _path, projection) => {
+    const rows = cells(block.rows, projection);
+    if (!rows.length) return undefined;
+    return {
+      type: 'table', rows,
+      columns: list(block.column_settings).map((column) => (isObject(column) ? {
+        ...optional('align', oneOf(column.align, ['left', 'center', 'right'])),
+        ...(typeof column.is_wrapped === 'boolean' ? { wrap: column.is_wrapped } : {}),
+      } : {})),
+    };
+  },
+  data_table: (block, _path, projection) => {
+    const caption = label(block.caption, projection) ?? '';
+    const rows = cells(block.rows, projection);
+    if (!caption && !rows.length) return undefined;
+    return { type: 'data_table', caption, rows, page_size: finite(block.page_size) ?? 10, row_header: finite(block.row_header_column_index) ?? 0 };
+  },
   card,
-  carousel: (block, path, projection) => ({
-    type: 'carousel',
-    elements: list(block.elements)
+  carousel: (block, path, projection) => {
+    const elements = list(block.elements)
       .map((entry, index) => (isObject(entry) && entry.type === 'card' ? card(entry, `${path}.elements.${index}`, projection) : undefined))
-      .filter(present),
-  }),
+      .filter(present);
+    return elements.length ? { type: 'carousel', elements } : undefined;
+  },
   container: (block, path, projection) => {
     const title = textObject(block.title, projection);
     if (!title) return undefined;
+    projection.containerDepth += 1;
+    const blocks = projection.containerDepth >= MAX_CONTAINER_DEPTH ? [] : blocksAt(block.child_blocks, `${path}.child_blocks`, projection);
+    projection.containerDepth -= 1;
     return {
       type: 'container', title,
       ...(block.is_collapsible === true ? { collapsible: true as const } : {}),
       ...(block.default_collapsed === true ? { collapsed: true as const } : {}),
-      blocks: blocksAt(block.child_blocks, `${path}.child_blocks`, projection),
+      blocks,
     };
   },
   data_visualization: (block, _path, projection) => {
@@ -510,12 +587,12 @@ function stream(chunks: readonly unknown[], projection: Projection): Pick<Displa
   const tasks = new Map<string, DisplayTask>();
   for (const chunk of chunks) {
     if (!isObject(chunk)) continue;
-    if (chunk.type === 'markdown_text') markdown += string(chunk.text) ?? '';
+    if (chunk.type === 'markdown_text' && markdown.length < MAX_TEXT) markdown += string(chunk.text) ?? '';
     if (chunk.type !== 'task_update' || typeof chunk.id !== 'string') continue;
     const before = tasks.get(chunk.id);
     const details = `${before?.details ?? ''}${string(chunk.details) ?? ''}`;
     tasks.set(chunk.id, {
-      title: label(chunk.title, projection) ?? before?.title ?? '',
+      title: label(chunk.title, projection) || before?.title || '',
       status: oneOf(chunk.status, ['pending', 'in_progress', 'complete', 'error']) ?? before?.status ?? 'pending',
       ...(details ? { details: withNames(details, projection) } : {}),
     });
@@ -527,30 +604,36 @@ function stream(chunks: readonly unknown[], projection: Projection): Pick<Displa
 }
 
 function projection(options: DisplayOptions): Projection {
-  return { options, names: [], nameIndex: new Map(), controls: new Map() };
+  return { options, names: [], nameIndex: new Map(), textLeft: MAX_TEXT, containerDepth: 0 };
 }
 
+const REACTION = /^[a-z0-9_+'-]{1,64}(?:::skin-tone-[2-6])?$/;
+
+/** A stored message is recorded JSON: each field is read by its type here, whatever the interface says. */
 export function displayMessage(message: StoredSlackMessage, options: DisplayOptions): DisplayMessage {
+  const stored: Json = isObject(message) ? message : {};
   const state = projection(options);
-  const streamed = stream(message.chunks ?? [], state);
-  const blocks = blocksAt(message.blocks, '', state);
+  const streamed = stream(list(stored.chunks), state);
+  const blocks = blocksAt(stored.blocks, '', state);
   const drawn = blocks.length > 0 || streamed.markdown !== undefined || streamed.tasks !== undefined;
-  const at = Math.floor(Number(message.ts) * 1000);
-  const reactions = (message.reactions ?? []).filter((name) => /^[a-z0-9_+'-]{1,64}$/.test(name));
+  const text = string(stored.text);
+  const ts = string(stored.ts);
+  const at = Math.floor(Number(ts) * 1000);
+  const reactions = list(stored.reactions).map(string).filter(present).filter((name) => REACTION.test(name));
   return {
-    from: message.from === 'person' ? 'person' : 'agent',
+    from: stored.from === 'person' ? 'person' : 'agent',
     sender: {
-      name: message.username ?? '',
-      ...optional('avatar', adminImageUrl(message.icon_url, options.selfOrigin)),
+      name: label(stored.username, state) ?? '',
+      ...optional('avatar', adminAvatarUrl(stored.icon_url, options.selfOrigin)),
     },
-    ...(message.ts !== undefined && Number.isFinite(at) ? { at } : {}),
-    ...(message.streaming === true ? { streaming: true as const } : {}),
+    ...(ts && Number.isFinite(at) ? { at } : {}),
+    ...(stored.streaming === true ? { streaming: true as const } : {}),
     ...streamed,
     ...(blocks.length ? { blocks } : {}),
-    ...(!drawn && message.text !== undefined
-      ? { text: message.mrkdwn === false
-          ? { type: 'plain_text' as const, text: literal(message.text, state), emoji: false as const }
-          : { type: 'mrkdwn' as const, text: withNames(message.text, state) } }
+    ...(!drawn && text !== undefined
+      ? { text: stored.mrkdwn === false
+          ? { type: 'plain_text' as const, text: literal(text, state), emoji: false as const }
+          : { type: 'mrkdwn' as const, text: withNames(text, state) } }
       : {}),
     ...(reactions.length ? { reactions } : {}),
     names: state.names,
@@ -568,15 +651,28 @@ export function mentionedIds(message: StoredSlackMessage): Record<DisplayName['k
   return seen;
 }
 
+function issuedTokens(value: unknown, issued = new Set<string>()): Set<string> {
+  if (Array.isArray(value)) {
+    for (const entry of value) issuedTokens(entry, issued);
+  } else if (isObject(value)) {
+    for (const [key, entry] of Object.entries(value)) {
+      if (key === 'token' && typeof entry === 'string') issued.add(entry);
+      else issuedTokens(entry, issued);
+    }
+  }
+  return issued;
+}
+
 /**
  * The recorded element a control token names, or `undefined` for a token the
- * projection of these blocks would not issue. The caller checks first that
+ * projection of these blocks does not issue. The caller checks first that
  * the token's message revision is still current.
  */
 export function resolveControl(blocks: readonly unknown[] | undefined, token: string): Json | undefined {
   const state = projection({ names: { user: () => undefined, channel: () => undefined, group: () => undefined } });
-  blocksAt(blocks, '', state);
-  return state.controls.get(token);
+  if (!issuedTokens(blocksAt(blocks, '', state)).has(token)) return undefined;
+  // An issued token is a path the projection walked, so each step exists.
+  return token.split('.').reduce<unknown>((at, key) => (at as Json)[key], blocks) as Json;
 }
 
 /** Every Slack type the projection draws. The renderer lists the same; tests/web-chat-inventory.test.ts keeps them equal. */

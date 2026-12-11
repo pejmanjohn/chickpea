@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { displayMessage } from '../src/web-chat/display-model.ts';
+import { FakeDocument } from './helpers/web-chat-dom.ts';
 import {
   DISPLAY_OPTIONS,
   loadSlackRenderer,
@@ -16,7 +17,7 @@ const GOLDEN = new URL('./fixtures/web-chat/slack-render.golden.html', import.me
 
 const GLOBAL_ATTRIBUTES = ['class'];
 const TAGS: Record<string, string[]> = {
-  div: ['role'], span: ['aria-hidden'], p: [], br: [], hr: [], h3: [], strong: [], em: [], s: [], code: [], pre: [], blockquote: [],
+  div: ['role', 'data-sk-drawn'], span: ['aria-hidden'], p: [], br: [], hr: [], h3: [], strong: [], em: [], s: [], code: [], pre: [], blockquote: [],
   ul: [], ol: ['start'], li: [], table: [], thead: [], tbody: [], tr: [], caption: [], th: ['scope', 'colspan'], td: [],
   figure: [], figcaption: [], progress: ['max', 'value'], time: ['datetime'], details: ['open'], summary: [],
   a: ['href', 'target', 'rel'], img: ['src', 'alt'], label: [],
@@ -36,6 +37,7 @@ const VALUES: Record<string, RegExp> = {
   type: /^(button|checkbox|text|number|email|url|date|time|datetime-local)$/,
   role: /^status$/,
   'data-sk-control': /^\d+(\.[a-z_]+|\.\d+)*$/,
+  'data-sk-drawn': /^[a-z0-9]+\.[a-z0-9]+$/,
 };
 const TAG = /^<(\/?)([a-z0-9]+)((?: [a-z-]+(?:="[^"<>]*")?)*)>/;
 
@@ -276,23 +278,159 @@ test('a Slack date formats in the reader\'s zone, or keeps its fallback', () => 
   assert.equal(render.mrkdwn(`<!date^${at}^{time}|22:14 UTC>`, [], { timeZone: 'Not/AZone' }), time('22:14 UTC'));
   assert.equal(render.mrkdwn(`<!date^${at}^{constructor} {toString}|22:14 UTC>`, [], RENDER_OPTIONS), time('22:14 UTC'));
   assert.equal(render.plain(':key: :constructor: :toString: :unknown:'), '🔑 :constructor: :toString: :unknown:');
+  const link = '<a class="sk-link" href="https://example.com/cal?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">';
+  assert.equal(render.mrkdwn(`<!date^${at}^{time}^https://example.com/cal?a=1&amp;b=2|22:14 UTC>`, [], RENDER_OPTIONS), `${link}${time('10:14 PM')}</a>`,
+    'a date\'s link wraps the date and is not printed');
+  assert.equal(render.mrkdwn(`<!date^${at}^{time}^javascript:alert(1)|22:14 UTC>`, [], RENDER_OPTIONS), time('10:14 PM'));
+  assert.equal(render.markdown(`<!date^${at}^{time}^https://example.com/cal?a=1&amp;b=2>`, [], RENDER_OPTIONS), `<p class="sk-p">${link}${time('10:14 PM')}</a></p>`);
 });
 
-test('repaint writes one message node, and only when its HTML changed', () => {
+test('a reaction draws as its emoji, with or without a skin tone, and an unknown name draws nothing', () => {
+  const drawn = (reactions: unknown) => render.message({ from: 'agent', reactions, names: [] }, RENDER_OPTIONS).match(/<div class="sk-reactions">.*?<\/div>/)?.[0];
+  const chip = (glyph: string) => `<span class="sk-reaction">${glyph}</span>`;
+  assert.equal(drawn(['eyes', 'constructor', '+1::skin-tone-3', 'partyparrot', 'toString', 7, null, 'wave']), `<div class="sk-reactions">${chip('👀')}${chip('👍')}${chip('👋')}</div>`);
+  assert.equal(drawn(['constructor', '__proto__', 'unknown_name']), undefined);
+  assert.equal(render.plain(':+1::skin-tone-3: and :wave::skin-tone-6: and :unknown::skin-tone-2:'), '👍 and 👋 and :unknown::skin-tone-2:');
+  assert.equal(render.mrkdwn('*:+1::skin-tone-2:*'), '<strong>👍</strong>');
+});
+
+test('text for an attribute names a mention, and a button\'s text is never a link', () => {
+  const names = [{ kind: 'user', name: 'Dana Ruiz' }, { kind: 'channel', name: 'deal-desk' }];
+  const plain = (text: string) => ({ type: 'plain_text', text });
+  const html = render.message({ from: 'agent', names, blocks: [{ type: 'actions', elements: [
+    {
+      type: 'button', token: '0.elements.0', text: plain('Reassign'),
+      confirm: { title: plain('Reassign?'), text: { type: 'mrkdwn', text: 'Hand this to <@0> in <@1> &amp; tell <@9>?' }, confirm: plain('Yes'), deny: plain('No') },
+    },
+    { type: 'button', text: { type: 'mrkdwn', text: '<https://evil.example|Open> https://evil.example/b' }, url: 'https://example.com/a' },
+  ] }] }, RENDER_OPTIONS);
+  assert.match(html, / data-sk-confirm-text="Hand this to @Dana Ruiz in #deal-desk &amp; tell @someone\?"/);
+  assert.doesNotMatch(html, /&lt;@\d/);
+  assert.equal(html.match(/<a /g)?.length, 1, 'the link button is one anchor');
+  assert.match(html, /<a class="sk-btn" href="https:\/\/example.com\/a" target="_blank" rel="noopener noreferrer">&lt;https:\/\/evil.example\|Open&gt; https:\/\/evil.example\/b<\/a>/);
+});
+
+test('nesting past a fixed depth draws flat instead of exhausting the stack', () => {
+  const quoted = render.markdown(`${'>'.repeat(8000)} deep`);
+  assert.equal(quoted.match(/<blockquote/g)?.length, 8);
+  assert.match(quoted, /<p class="sk-p">deep<\/p>/);
+  assert.equal(render.markdown('> a\n> > b'), '<blockquote class="sk-quote"><p class="sk-p">a</p><blockquote class="sk-quote"><p class="sk-p">b</p></blockquote></blockquote>');
+
+  let nested: unknown = { type: 'section', text: { type: 'plain_text', text: 'deep' } };
+  for (let level = 0; level < 20_000; level += 1) nested = { type: 'container', title: { type: 'plain_text', text: 'Level' }, blocks: [nested] };
+  const html = render.message({ from: 'agent', names: [], blocks: [nested] }, RENDER_OPTIONS);
+  assert.equal(html.match(/sk-container-title/g)?.length, 8);
+  assertAllowlisted(html, 'nested containers');
+});
+
+const plainText = (text: string) => ({ type: 'plain_text', text });
+const FORM = {
+  from: 'agent', sender: { name: 'Pipeline' }, names: [],
+  blocks: [
+    { type: 'input', label: plainText('Name'), element: { type: 'plain_text_input', token: '0.element', initial: 'Dana' } },
+    { type: 'input', label: plainText('Notes'), element: { type: 'plain_text_input', token: '1.element', multiline: true } },
+    { type: 'input', label: plainText('Seats'), element: { type: 'number_input', token: '2.element', initial: '3' } },
+    { type: 'input', label: plainText('Stage'), element: { type: 'static_select', token: '3.element', placeholder: plainText('Choose'), options: [{ text: plainText('Open') }, { text: plainText('Won') }] } },
+    { type: 'input', label: plainText('Owners'), element: { type: 'multi_static_select', token: '4.element', options: [{ text: plainText('Dana') }, { text: plainText('Sam') }, { text: plainText('Priya') }], initial: [0] } },
+    { type: 'input', label: plainText('Send'), element: { type: 'checkboxes', token: '5.element', options: [{ text: plainText('Email') }, { text: plainText('Slack') }], initial: [0] } },
+    { type: 'input', label: plainText('Day'), element: { type: 'datepicker', token: '6.element', initial: '2026-12-14' } },
+    { type: 'container', title: plainText('How I counted'), collapsible: true, collapsed: true, blocks: [{ type: 'actions', elements: [{ type: 'button', token: '7.blocks.0.elements.0', text: plainText('Recount') }] }] },
+    { type: 'container', title: plainText('Sources'), collapsible: true, blocks: [{ type: 'section', text: plainText('HubSpot') }] },
+  ],
+};
+
+test('repaint leaves a node alone until its HTML changes, starting from what message() drew', () => {
   const message = { from: 'agent', sender: { name: 'Pipeline' }, markdown: 'Looking', streaming: true, names: [] };
-  let writes = 0;
-  const node = {
-    html: '',
-    className: '',
-    set innerHTML(value: string) { writes += 1; this.html = value; },
-    get innerHTML() { return this.html; },
-  };
-  assert.equal(render.repaint(node, message, RENDER_OPTIONS), true);
-  assert.equal(render.repaint(node, message, RENDER_OPTIONS), false);
-  assert.equal(writes, 1, 'an unchanged message leaves the node, and anything typed in it, alone');
-  assert.equal(`<div class="${node.className}">${node.html}</div>`, render.message(message, RENDER_OPTIONS));
+  const node = new FakeDocument().mount(render.message(message, RENDER_OPTIONS));
+  assert.equal(render.repaint(node, message, RENDER_OPTIONS), false, 'the first repaint of a node message() drew writes nothing');
+  assert.equal(node.writes, 0);
   assert.equal(render.repaint(node, { ...message, markdown: 'Looking at four deals', streaming: undefined }, RENDER_OPTIONS), true);
-  assert.equal(writes, 2);
-  assert.match(node.html, /Looking at four deals/);
-  assert.doesNotMatch(node.html, /sk-streaming/);
+  assert.equal(render.repaint(node, { ...message, markdown: 'Looking at four deals', streaming: undefined }, RENDER_OPTIONS), false);
+  assert.equal(node.writes, 1);
+  const person = { ...message, from: 'person' };
+  assert.equal(render.repaint(node, person, RENDER_OPTIONS), true);
+  assert.equal(new FakeDocument().mount(render.message(person, RENDER_OPTIONS)).className, node.className);
+  assert.equal(render.repaint(new FakeDocument().mount(render.message(person, RENDER_OPTIONS)), person, RENDER_OPTIONS), false);
+
+  const bare = new FakeDocument().mount('<div></div>');
+  assert.equal(render.repaint(bare, message, RENDER_OPTIONS), true, 'a node nothing drew is drawn');
+  assert.equal(render.repaint(bare, message, RENDER_OPTIONS), false);
+});
+
+test('a repaint keeps what the viewer typed and chose, which sections are open, and where the focus is', () => {
+  const document = new FakeDocument();
+  const node = document.mount(render.message(FORM, RENDER_OPTIONS));
+  const state = () => ({
+    name: node.control('0.element').value,
+    notes: node.control('1.element').value,
+    seats: node.control('2.element').value,
+    stage: node.control('3.element').options.filter((option) => option.selected).map((option) => option.value),
+    owners: node.control('4.element').options.filter((option) => option.selected).map((option) => option.value),
+    send: node.control('5.element').querySelectorAll('input').filter((box) => box.checked).map((box) => box.value),
+    day: node.control('6.element').value,
+    open: node.querySelectorAll('details').map((details) => details.open),
+  });
+  assert.deepEqual(state(), { name: 'Dana', notes: '', seats: '3', stage: [''], owners: ['0'], send: ['0'], day: '2026-12-14', open: [false, true] });
+
+  node.control('0.element').value = 'Dana Ruiz';
+  node.control('1.element').value = 'two\nlines';
+  const [placeholder, , won] = node.control('3.element').options;
+  placeholder!.selected = false;
+  won!.selected = true;
+  node.control('4.element').options[0]!.selected = false;
+  node.control('4.element').options[2]!.selected = true;
+  const [email, slack] = node.control('5.element').querySelectorAll('input');
+  email!.checked = false;
+  slack!.checked = true;
+  const [counted, sources] = node.querySelectorAll('details');
+  counted!.open = true;
+  sources!.open = false;
+  node.control('0.element').focus();
+  node.control('0.element').setSelectionRange(2, 4);
+  const edited = { name: 'Dana Ruiz', notes: 'two\nlines', seats: '3', stage: ['1'], owners: ['2'], send: ['1'], day: '2026-12-14', open: [true, false] };
+  assert.deepEqual(state(), edited);
+
+  const before = node.control('0.element');
+  assert.equal(render.repaint(node, { ...FORM, reactions: ['eyes'] }, RENDER_OPTIONS), true);
+  assert.equal(node.querySelectorAll('span').some((span) => span.className === 'sk-reaction'), true, 'the reaction is drawn');
+  assert.notEqual(node.control('0.element'), before, 'the message was redrawn');
+  assert.deepEqual(state(), edited);
+  assert.equal(document.activeElement, node.control('0.element'));
+  assert.deepEqual([node.control('0.element').selectionStart, node.control('0.element').selectionEnd], [2, 4]);
+
+  node.control('2.element').value = '5';
+  node.control('2.element').focus();
+  assert.equal(render.repaint(node, { ...FORM, reactions: ['eyes', 'tada'] }, RENDER_OPTIONS), true);
+  assert.equal(document.activeElement, node.control('2.element'), 'a field with no caret still takes the focus back');
+  const [, summary] = node.querySelectorAll('summary');
+  summary!.focus();
+  assert.equal(render.repaint(node, { ...FORM, reactions: ['tada'] }, RENDER_OPTIONS), true);
+  assert.equal(document.activeElement, node.querySelectorAll('summary')[1]);
+  assert.deepEqual(state(), { ...edited, seats: '5' });
+});
+
+test('a repaint returns a value only to the control it was entered in', () => {
+  const document = new FakeDocument();
+  const node = document.mount(render.message(FORM, RENDER_OPTIONS));
+  node.control('0.element').value = 'Dana Ruiz';
+  node.control('5.element').querySelectorAll('input')[1]!.checked = true;
+  const blocks = FORM.blocks.map((block, index) => (
+    index === 2 ? { ...block, element: { ...block.element, initial: '8' } }
+      : index === 6 ? { ...block, element: { ...block.element, initial: '2026-12-21' } } : block));
+  assert.equal(render.repaint(node, { ...FORM, blocks }, RENDER_OPTIONS), true);
+  assert.equal(node.control('0.element').value, 'Dana Ruiz');
+  assert.equal(node.control('2.element').value, '8', 'a field the viewer left alone takes its new starting value');
+  assert.equal(node.control('6.element').value, '2026-12-21');
+
+  node.control('0.element').focus();
+  const next = [
+    { type: 'input', label: plainText('Email'), element: { type: 'plain_text_input', token: '0.element' } },
+    ...FORM.blocks.slice(1, 5),
+    { type: 'input', label: plainText('Send'), element: { type: 'checkboxes', token: '5.element', options: [{ text: plainText('Email') }, { text: plainText('Slack') }, { text: plainText('SMS') }] } },
+  ];
+  assert.equal(render.repaint(node, { ...FORM, blocks: next }, RENDER_OPTIONS), true);
+  assert.equal(node.control('0.element').value, '', 'another field at the same place starts empty');
+  assert.deepEqual(node.control('5.element').querySelectorAll('input').map((box) => box.checked), [false, false, false]);
+  assert.equal(render.repaint(node, { from: 'agent', names: [], text: plainText('Saved.') }, RENDER_OPTIONS), true);
+  assert.equal(document.activeElement, null);
 });
