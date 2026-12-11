@@ -30,6 +30,11 @@ const BROWSER_ACTION_FORMAT = 2;
 const RECORD_PREFIX = 'browseraction_';
 const THREAD_PREFIX = 'browseraction_thread_';
 const INDEX_KEY = 'browseraction_index';
+export {
+  INDEX_KEY as BROWSER_ACTION_INDEX_KEY,
+  RECORD_PREFIX as BROWSER_ACTION_KEY_PREFIX,
+  THREAD_PREFIX as BROWSER_ACTION_THREAD_KEY_PREFIX,
+};
 const ID_PATTERN = /^[a-f0-9]{32}$/;
 /** Spent or expired records are kept this long for a late claim to explain itself. */
 const RETAIN_SETTLED_MS = 60 * 60_000;
