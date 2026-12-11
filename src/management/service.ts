@@ -4791,6 +4791,7 @@ export class WorkspaceManagementService {
           membershipId: context.membershipId,
           slackUserId: user.slackUserId,
           identity: this.stores.identity,
+          slackMember: this.stores.slackMember ?? (async () => { throw new Error('Slack is not connected.'); }),
           config: this.stores.config,
           placementFacts: await this.slackFactsFor(user.slackTeamId),
         }) === 'allowed';

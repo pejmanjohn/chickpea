@@ -1,12 +1,15 @@
 import { canEditAgent } from '../auth/permissions.ts';
 import { UnknownAgentError } from '../config/errors.ts';
 import type { ConfigStore } from '../config/store.ts';
+import { membershipAccessIsActive } from '../identity/access.ts';
 import type { IdentityStore } from '../identity/types.ts';
 import { type PrivateAgentPlacementFacts, resolvePrivateAgentAccess } from '../slack/agent-access.ts';
+import type { SlackMember } from '../slack/transport/types.ts';
+import { classifySlackUserForAdmission } from '../slack/user-classification.ts';
 
 /**
- * `unavailable` when Slack could not answer for the Agent's Channels: the
- * caller retries, and never reads it as allowed. A store that cannot be read
+ * `unavailable` when Slack could not answer for the person or the Agent's
+ * Channels: the caller retries, and never reads it as allowed. A store that cannot be read
  * throws, which a caller treats the same way.
  */
 export type WebChatAccess = 'allowed' | 'denied' | 'unavailable';
@@ -16,16 +19,21 @@ export interface WebChatAccessInput {
   agentId: string;
   membershipId: string;
   slackUserId: string;
-  identity: Pick<IdentityStore, 'getMembership'>;
+  identity: Pick<IdentityStore, 'getMembership' | 'getMembershipAccessOverlay' | 'resolveSlackIdentity'>;
+  /** Slack's record of the person now, as ingress reads it; throws when Slack does not answer. */
+  slackMember: (slackUserId: string) => Promise<SlackMember>;
   config: Pick<ConfigStore, 'getAgent' | 'listAgentChannelGrants'>;
   /** The installation's own Slack facts. A web conversation's client answers for no real Channel. */
   placementFacts: PrivateAgentPlacementFacts;
 }
 
 /**
- * Whether the person may DM the Agent in Slack now, by the evaluation a Slack
- * DM's admission runs: an active full member, and the Agent's DM setting and
- * Channel placement. A removed member, or an Agent that is gone, is denied.
+ * Whether the person may DM the Agent in Slack now, by the facts a Slack DM's
+ * admission checks, read here without provisioning anyone: Slack's record of
+ * the person is a full member of this workspace, that Slack user is linked to
+ * this membership, the membership is active and not suspended, then the
+ * Agent's DM setting and Channel placement. A guest, a deactivated or
+ * suspended member, a mismatched pair, or an Agent that is gone, is denied.
  */
 export async function resolveWebChatDmAccess(input: WebChatAccessInput): Promise<WebChatAccess> {
   return (await evaluate(input)).access;
@@ -42,18 +50,31 @@ export async function resolveWebChatAccess(input: WebChatAccessInput): Promise<W
 
 async function evaluate(input: WebChatAccessInput): Promise<{ access: WebChatAccess; mayEdit: boolean }> {
   const membership = await input.identity.getMembership(input.membershipId);
-  if (membership?.status !== 'active') return { access: 'denied', mayEdit: false };
+  const linked = await input.identity.resolveSlackIdentity(input.workspaceId, input.slackUserId);
+  if (!membership || linked?.membership.id !== membership.id ||
+      !membershipAccessIsActive(membership, await input.identity.getMembershipAccessOverlay(membership.id))) {
+    return { access: 'denied', mayEdit: false };
+  }
   const agent = await input.config.getAgent(input.agentId).catch((error: unknown) => {
     if (error instanceof UnknownAgentError) return undefined;
     throw error;
   });
   if (!agent) return { access: 'denied', mayEdit: false };
+  const mayEdit = canEditAgent({ role: membership.role, membershipId: membership.id }, agent);
+  let member: SlackMember;
+  try {
+    member = await input.slackMember(input.slackUserId);
+  } catch {
+    return { access: 'unavailable', mayEdit };
+  }
+  // No bot signs in to Admin, so the classifier is given none to tell apart from other bots.
+  const fullMember = classifySlackUserForAdmission({ ...member, teamId: member.teamId }, input.workspaceId, '') === 'eligible_human';
   const { status } = await resolvePrivateAgentAccess({
     agent,
     workspaceId: input.workspaceId,
     grants: await input.config.listAgentChannelGrants(input.workspaceId),
-    actor: { fullMember: true, membershipId: membership.id, role: membership.role, slackUserId: input.slackUserId },
+    actor: { fullMember, membershipId: membership.id, role: membership.role, slackUserId: input.slackUserId },
     transport: input.placementFacts,
   });
-  return { access: status, mayEdit: canEditAgent({ role: membership.role, membershipId: membership.id }, agent) };
+  return { access: status, mayEdit };
 }

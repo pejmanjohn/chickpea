@@ -31,6 +31,7 @@ import {
   createManagementAdapterFixture,
   type ManagementAdapterFixture,
 } from './helpers/management-adapter-fixture.ts';
+import { slackMember } from './helpers/slack-members.ts';
 
 const AGENT = 'agent_research';
 /** Better Auth is on: the live sources read the deployment's secret only then. */
@@ -150,6 +151,7 @@ async function world(t: TestContext, suffix: string, share: Shared = shared(), i
     };
     return {
       runHistory: async () => sources,
+      slackMember: async (id) => slackMember(id, fixture!.owner.user.slackTeamId!),
       slackFacts: async ({ agent }) => ({
         async lookupChannel(channelId: string) {
           share.reads.push(`slack:${channelId}`);
