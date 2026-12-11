@@ -23,7 +23,7 @@ import type { ConnectionAccount, CustomAgentConfig } from '../config/types.ts';
 import { resolveEffectiveConnectionAccounts } from '../connections/runtime.ts';
 import type { IdentityStore, OrganizationRole } from '../identity/types.ts';
 import { requireActiveMembership, RoutineAuthorityError } from '../routines/agent-authority.ts';
-import { deterministicRoutineId } from '../routines/slack-command.ts';
+import { recipeRoutineId } from '../routines/ids.ts';
 import type { RoutineStore } from '../routines/types.ts';
 import type { MemberChannelView } from '../slack/agent-access.ts';
 
@@ -34,7 +34,7 @@ export type AgentPendingSetupRefusal =
   | 'conflict'
   /** The Agent is archived or turned off. */
   | 'agent_unavailable'
-  /** No Channel is chosen, the Channel is archived, or the caller may not post there. */
+  /** No Channel is chosen, the conversation is not a Channel a schedule may post to, or the caller may not post there. */
   | 'channel_unavailable'
   /** The Agent does not answer in the chosen Channel yet. */
   | 'agent_not_in_channel'
@@ -64,8 +64,23 @@ export interface AgentPendingSetupDependencies {
   >;
   routines: Pick<RoutineStore, 'saveRecipeRoutineInactive' | 'activateRecipeRoutine' | 'releaseRecipeRoutines'>;
   identity: IdentityStore;
-  /** Slack's view of a Channel for one person, read now: whether they may post a schedule there. */
-  channelView(input: { workspaceId: string; channelId: string; slackUserId: string }): Promise<MemberChannelView>;
+  /**
+   * Whether one person may have a schedule of this Agent post to a
+   * conversation, read from Slack now (slack/schedule-channel-view.ts): `shown` only
+   * for a Channel of this workspace that is neither archived nor frozen, and
+   * that the person is in unless they configure the workspace. A DM, a group
+   * DM and any other conversation are `hidden`. `starting` is a start or its
+   * reconcile, which also needs a bot of the Agent in the Channel; choosing a
+   * Channel and showing it do not, because the Agent joins it afterwards.
+   */
+  channelView(input: {
+    workspaceId: string;
+    channelId: string;
+    slackUserId: string;
+    role: OrganizationRole;
+    agent: CustomAgentConfig;
+    starting: boolean;
+  }): Promise<MemberChannelView>;
   schedulingAvailable(): boolean | Promise<boolean>;
   newActivationId?: () => string;
   /** Called between the steps of a start, so a test can stop a worker there. */
@@ -191,7 +206,9 @@ async function startRefusal(
   if (!agent.enabled || agent.lifecycle === 'archived') return 'agent_unavailable';
   if (!channelId || (await deps.config.getChannel(workspaceId, channelId))?.lifecycle === 'archived') return 'channel_unavailable';
   if (!await agentAnswersIn(deps, agent, workspaceId, channelId)) return 'agent_not_in_channel';
-  const view = await deps.channelView({ workspaceId, channelId, slackUserId: member.slackUserId });
+  const view = await deps.channelView({
+    workspaceId, channelId, slackUserId: member.slackUserId, role: member.role, agent, starting: true,
+  });
   if (view === 'unavailable') return 'slack_unavailable';
   return view === 'shown' ? undefined : 'channel_unavailable';
 }
@@ -233,7 +250,12 @@ async function runActivation(
     (await deps.schedulingAvailable() ? undefined : 'scheduling_unavailable' as const);
   // Slack could not say: the start stays as it is, and the next read tries again.
   if (refusal === 'slack_unavailable') return 'blocked';
-  if (refusal || !member) {
+  // A start that names any routine but the ones derived for it is not one a start here records: no step
+  // of it would ever run, so it is cancelled. The store removes only the routines it derives itself.
+  const incarnation = agent.credentialIncarnation;
+  const derived = incarnation !== undefined && activation.schedules.every(({ key, scheduleId }) =>
+    scheduleId === recipeRoutineId(agentId, incarnation, activation.id, key));
+  if (refusal || !member || !derived) {
     return (await deps.routines.releaseRecipeRoutines(fence)).outcome === 'fenced' ? 'fenced' : 'resolved';
   }
   for (const { key, scheduleId } of activation.schedules) {
@@ -264,7 +286,9 @@ async function projectView(
   ]);
   let channel: AgentPendingSetupView['channel'];
   if (setup.channelId) {
-    const view = await deps.channelView({ workspaceId, channelId: setup.channelId, slackUserId: member.slackUserId });
+    const view = await deps.channelView({
+      workspaceId, channelId: setup.channelId, slackUserId: member.slackUserId, role: member.role, agent, starting: false,
+    });
     const label = view === 'shown' ? (await deps.config.getChannel(workspaceId, setup.channelId))?.label : undefined;
     channel = {
       id: setup.channelId,
@@ -373,11 +397,13 @@ export async function startAgentPendingSetup(
   );
   const activationId = (deps.newActivationId ?? (() => `activation_${randomUUID().replaceAll('-', '')}`))();
   // A routine's ID names this start, so no two starts can share a routine and one start makes each schedule once.
-  const startKey = `agent-recipe-start:${agentId}:${agent.credentialIncarnation}:${activationId}`;
+  // The stores derive the same ID and refuse any other.
+  const incarnation = agent.credentialIncarnation;
+  if (!incarnation) throw new AgentPendingSetupError('agent_unavailable');
   const schedules = setup.schedules.flatMap((schedule) => {
     const accounts = schedule.services.map((service) => services.get(service)!.accountId);
     return accounts.every((id): id is string => id !== undefined)
-      ? [{ key: schedule.key, scheduleId: deterministicRoutineId(startKey, schedule.key), requiredConnectionAccountIds: [...new Set(accounts)].sort() }]
+      ? [{ key: schedule.key, scheduleId: recipeRoutineId(agentId, incarnation, activationId, schedule.key), requiredConnectionAccountIds: [...new Set(accounts)].sort() }]
       : [];
   });
   // A schedule whose account is not connected stays waiting. It never starts without it, and never in a DM.
@@ -410,7 +436,7 @@ export async function changeAgentPendingSetup(
   actor: AgentPendingSetupActor,
   change: AgentPendingSetupChange,
 ): Promise<AgentPendingSetupChangeResult> {
-  const { workspaceId, member } = await creatorContext(deps, agentId, actor);
+  const { workspaceId, member, agent } = await creatorContext(deps, agentId, actor);
   const before = await deps.config.getAgentPendingSetup(agentId);
   const read = await reconcile(deps, agentId, workspaceId);
   const setup = read.pendingSetup;
@@ -425,7 +451,9 @@ export async function changeAgentPendingSetup(
     if ((await deps.config.getChannel(workspaceId, change.channelId))?.lifecycle === 'archived') {
       throw new AgentPendingSetupError('channel_unavailable');
     }
-    const view = await deps.channelView({ workspaceId, channelId: change.channelId, slackUserId: member.slackUserId });
+    const view = await deps.channelView({
+      workspaceId, channelId: change.channelId, slackUserId: member.slackUserId, role: member.role, agent, starting: false,
+    });
     if (view === 'unavailable') throw new AgentPendingSetupError('slack_unavailable');
     if (view !== 'shown') throw new AgentPendingSetupError('channel_unavailable');
     next = { ...setup, channelId: change.channelId };

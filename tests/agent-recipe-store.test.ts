@@ -384,7 +384,7 @@ test('no write replaces a record while its start is unresolved', async () => {
       id: 'activation_one',
       channelId: CHANNEL,
       actorMembershipId: CREATOR,
-      schedules: [{ key: 'changes', scheduleId: 'routine_recipe_changes', requiredConnectionAccountIds: [] }],
+      schedules: [{ key: 'changes', scheduleId: kit.startRoutineId('activation_one', 'changes'), requiredConnectionAccountIds: [] }],
     },
   });
   assert.equal((await kit.config.updateAgentPendingSetup(AGENT, started, 1)).outcome, 'written');
@@ -415,7 +415,7 @@ test('a start that would make the record too large to read back is not written',
   const stored = kit.stored();
   const started = {
     ...full,
-    activation: { id: 'activation_one', channelId: CHANNEL, actorMembershipId: CREATOR, schedules: [{ key: 'changes', scheduleId: 'routine_a', requiredConnectionAccountIds: [] }] },
+    activation: { id: 'activation_one', channelId: CHANNEL, actorMembershipId: CREATOR, schedules: [{ key: 'changes', scheduleId: kit.startRoutineId('activation_one', 'changes'), requiredConnectionAccountIds: [] }] },
   };
   assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, started, 1),
     { outcome: 'refused', reason: 'not_a_reduction', agentRevision: 1 });
@@ -428,16 +428,23 @@ test('a start that would make the record too large to read back is not written',
 test('a start that names another Channel than the record, or a schedule the record lacks, is not written', async () => {
   const kit = recipeKit();
   await kit.create();
-  const activation = { id: 'activation_one', channelId: CHANNEL, actorMembershipId: CREATOR, schedules: [{ key: 'changes', scheduleId: 'routine_a', requiredConnectionAccountIds: [] }] };
+  const derived = kit.startRoutineId('activation_one', 'changes');
+  const activation = { id: 'activation_one', channelId: CHANNEL, actorMembershipId: CREATOR, schedules: [{ key: 'changes', scheduleId: derived, requiredConnectionAccountIds: [] }] };
   for (const bad of [
     { ...activation, channelId: OTHER_CHANNEL },
-    { ...activation, schedules: [{ key: 'missing', scheduleId: 'routine_a', requiredConnectionAccountIds: [] }] },
+    { ...activation, schedules: [{ key: 'missing', scheduleId: derived, requiredConnectionAccountIds: [] }] },
     { ...activation, schedules: [] },
     // A start belongs to the Agent's creator.
     { ...activation, actorMembershipId: 'membership_recipe_admin' },
-    { ...activation, schedules: [activation.schedules[0]!, { key: 'weekly', scheduleId: 'routine_a', requiredConnectionAccountIds: [] }] },
+    { ...activation, schedules: [activation.schedules[0]!, { key: 'weekly', scheduleId: derived, requiredConnectionAccountIds: [] }] },
+    // A start names only the routine the store derives for each schedule: not any other ID,
+    // not another schedule's, and not the one another start or another Agent would derive.
+    { ...activation, schedules: [{ ...activation.schedules[0]!, scheduleId: 'routine_of_someone_else' }] },
+    { ...activation, schedules: [{ ...activation.schedules[0]!, scheduleId: kit.startRoutineId('activation_one', 'weekly') }] },
+    { ...activation, schedules: [{ ...activation.schedules[0]!, scheduleId: kit.startRoutineId('activation_two', 'changes') }] },
   ]) {
     assert.equal((await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ activation: bad }), 1)).outcome, 'refused');
   }
   assert.equal((await kit.config.getAgent(AGENT)).revision, 1);
+  assert.equal((await kit.config.updateAgentPendingSetup(AGENT, waitingSetup({ activation }), 1)).outcome, 'written');
 });

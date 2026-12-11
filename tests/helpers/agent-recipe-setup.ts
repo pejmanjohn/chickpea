@@ -10,6 +10,7 @@ import { ConfigStoreLogic, type ConfigStore } from '../../src/config/store.ts';
 import type { AgentCreateInput } from '../../src/config/types.ts';
 import type { IdentityStore, OrganizationRole } from '../../src/identity/types.ts';
 import type { AgentPendingSetupDependencies } from '../../src/management/agent-pending-setup.ts';
+import { recipeRoutineId } from '../../src/routines/ids.ts';
 import { agentRoutineDeletion, RoutineStoreLogic } from '../../src/routines/store.ts';
 import type { RoutineStore } from '../../src/routines/types.ts';
 import type { MemberChannelView } from '../../src/slack/agent-access.ts';
@@ -108,14 +109,19 @@ export function recipeKit() {
   } as unknown as IdentityStore;
   /** Slack's view of each Channel, per Slack user; a Channel nobody set is shown to everyone. */
   const views = new Map<string, MemberChannelView>();
-  const slack = { reads: 0 };
+  /** What the Channel check was asked, in order: the person's role and the Agent each time. */
+  const slack = {
+    reads: 0,
+    asked: [] as Array<{ channelId: string; slackUserId: string; role: OrganizationRole; agentId: string; starting: boolean }>,
+  };
   let activations = 0;
   const dependencies: AgentPendingSetupDependencies = {
     config,
     routines,
     identity,
-    channelView: async ({ channelId, slackUserId }) => {
+    channelView: async ({ channelId, slackUserId, role, agent, starting }) => {
       slack.reads += 1;
+      slack.asked.push({ channelId, slackUserId, role, agentId: agent.id, starting });
       return views.get(`${channelId}:${slackUserId}`) ?? views.get(channelId) ?? 'shown';
     },
     schedulingAvailable: () => true,
@@ -184,9 +190,19 @@ export function recipeKit() {
       const value = db.get('SELECT pending_setup_json FROM config_agents WHERE id = ?', agentId)?.pending_setup_json;
       return typeof value === 'string' ? value : null;
     },
+    /** The routine the stores derive for one schedule of one start of an Agent. */
+    startRoutineId(activationId: string, scheduleKey: string, agentId: string = AGENT): string {
+      const incarnation = db.get('SELECT credential_incarnation FROM config_agents WHERE id = ?', agentId)?.credential_incarnation;
+      return recipeRoutineId(agentId, String(incarnation), activationId, scheduleKey);
+    },
+    /** Every routine row of the workspace, with the ones a start staged, which no list returns. */
+    allRoutines() {
+      return db.all('SELECT id FROM routines WHERE workspace_id = ? ORDER BY created_at, id', WORKSPACE)
+        .map((row) => routineLogic.getRoutine(String(row.id))!);
+    },
     /** Every routine of the workspace, tombstones left out, as `[id, state, channelId]`. */
     liveRoutines(): Array<[string, string, string]> {
-      return routineLogic.listRoutines(WORKSPACE)
+      return this.allRoutines()
         .filter((routine) => routine.deletedAt === null)
         .map((routine) => [routine.id, routine.state, routine.channelId] as [string, string, string])
         .sort();

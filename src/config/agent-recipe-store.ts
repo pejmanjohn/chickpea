@@ -20,6 +20,7 @@ import {
   type AgentPendingSetupWrite,
   type StoredAgentPendingSetup,
 } from './agent-pending-setup.ts';
+import { recipeRoutineId } from '../routines/ids.ts';
 import { AgentExistsError, UnknownAgentError } from './errors.ts';
 import type { AgentCreationFence, ConfigStoreLogic } from './store.ts';
 import type { AgentCreateInput } from './types.ts';
@@ -213,6 +214,13 @@ export function updateAgentPendingSetup(
       next.activation.schedules.length === 0 || next.activation.actorMembershipId !== agent.creatorMembershipId))) {
       return refused('not_a_reduction');
     }
+    // A start names only the routines derived for it here, so no record ever
+    // names a routine of another Agent, another start or another schedule.
+    const start = next.activation;
+    if (start && !(agent.credentialIncarnation && start.schedules.every(({ key, scheduleId }) =>
+      scheduleId === recipeRoutineId(agentId, agent.credentialIncarnation!, start.id, key)))) {
+      return refused('not_a_reduction');
+    }
     const written = writePendingSetup(store, agentId, agent.revision, next);
     return written ? { outcome: 'written', ...written } : refused('revision_conflict');
   });
@@ -258,18 +266,36 @@ export type ConfigRecipeRpcResponse =
   | { kind: 'create'; record: AgentRecipeCreateRecord | null }
   | { kind: 'created'; result: AgentRecipeCreateResult };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The request is read as untrusted: its envelope and its IDs are checked before any method runs. */
 export function executeConfigRecipeRequest(store: RecipeConfigStore, request: ConfigRecipeRpcRequest): ConfigRecipeRpcResponse {
+  const invalid = () => new Error('Agent recipe request is invalid');
+  const envelope: unknown = request;
+  if (!isRecord(envelope)) throw invalid();
+  const agentId = (value: unknown): string => {
+    if (typeof value !== 'string' || !OPAQUE_ID.test(value)) throw invalid();
+    return value;
+  };
   switch (request.kind) {
     case 'get_pending_setup':
-      return { kind: 'pending_setup', read: getAgentPendingSetup(store, request.agentId) };
+      return { kind: 'pending_setup', read: getAgentPendingSetup(store, agentId(request.agentId)) };
     case 'update_pending_setup':
+      if (!Number.isSafeInteger(request.expectedRevision) ||
+          (request.pendingSetup !== null && !isRecord(request.pendingSetup))) throw invalid();
       return {
         kind: 'pending_setup_write',
-        write: updateAgentPendingSetup(store, request.agentId, request.pendingSetup, request.expectedRevision),
+        write: updateAgentPendingSetup(store, agentId(request.agentId), request.pendingSetup, request.expectedRevision),
       };
     case 'get_create':
+      if (!isRecord(request.key)) throw invalid();
       return { kind: 'create', record: getAgentRecipeCreate(store, request.key) };
     case 'create_agent':
+      if (!isRecord(request.input) || !isRecord(request.input.agent) || typeof request.input.agent.id !== 'string') throw invalid();
       return { kind: 'created', result: createAgentFromRecipe(store, request.input) };
+    default:
+      throw invalid();
   }
 }
