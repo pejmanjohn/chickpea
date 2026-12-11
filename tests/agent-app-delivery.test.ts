@@ -66,7 +66,7 @@ import { invalidateStoredSlackPublicUrl } from '../src/slack/credentials.ts';
 import { canonicalSlackMarkdownText } from '../src/slack/message-format.ts';
 import { createSlackAttachmentAnalysis, formatSlackAttachmentSignal } from '../src/slack/attachment-context.ts';
 import { runAttachmentClient, runSlackClient } from '../src/slack/agent-apps/files.ts';
-import { admissionSpeaker } from '../src/slack/agent-apps/place.ts';
+import { admissionSpeaker, hostPostSpeaker } from '../src/slack/agent-apps/place.ts';
 import { AttachmentReadError } from '../src/slack/attachment-client.ts';
 import { mintWebConversationId } from '../src/slack/web-conversation-id.ts';
 import { createArtifactReceiptAccumulator, type SlackArtifactReceipts } from '../src/slack/artifact-receipts.ts';
@@ -2717,6 +2717,18 @@ test("a turn Chickpea built in a web conversation asks no app whose DM it is; on
   assert.deepEqual(await built(mintWebConversationId()), { speaker: { kind: 'chickpea_as_agent' }, dmBotUserId: undefined });
   assert.deepEqual(h.calls.slice(before).map(({ method }) => method), [], 'nothing leaves for Slack');
   assert.deepEqual(await built('D1'), { speaker: SUPPORT_BOT, dmBotUserId: AGENT_BOT_USER });
+  assert.deepEqual(dmQuestions(h, AGENT_BOT, before), ['conversations.open U1']);
+}));
+
+// Mutation proof: a host post into a web conversation asking the app whose DM it is, on the app's token.
+test("a host post into a web conversation asks no app whose DM it is; one into a Slack DM still does", async (t) => withHarness(t, async (h) => {
+  const env = withHostedSlackApp(h.base, MAIN_APP);
+  const presence = (await h.stores.config.getAgent('agent_support')).slackPresence;
+  const post = (channelId: string) => hostPostSpeaker({ env, agentId: 'agent_support', presence, channelId, userId: 'U1' });
+  const before = h.calls.length;
+  assert.deepEqual(await post(mintWebConversationId()), await post(mintWebConversationId()));
+  assert.deepEqual(h.calls.slice(before).map(({ method }) => method), [], 'nothing leaves for Slack');
+  await post('D1');
   assert.deepEqual(dmQuestions(h, AGENT_BOT, before), ['conversations.open U1']);
 }));
 

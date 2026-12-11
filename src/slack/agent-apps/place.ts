@@ -218,7 +218,7 @@ export async function hostPostSpeaker(input: {
   const { presence } = input;
   const app = agentAppIsLive(presence) ? presence.app : undefined;
   if (input.channelId.startsWith('D')) {
-    const own = app && input.userId
+    const own = app && input.userId && !isWebConversationId(input.channelId)
       ? await isAgentAppDm(input.env, { agentId: input.agentId, appId: app.app.appId, userId: input.userId, channelId: input.channelId })
         .catch((error: unknown) => {
           // A token Slack refuses for good opens no DM, so Chickpea's bot tries; Slack refuses it in the app's own DM.
