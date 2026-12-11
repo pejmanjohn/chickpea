@@ -6,6 +6,7 @@ import {
   getIdentityStore,
   getSettingsStore,
   getSlackCredentialResolutionDependencies,
+  getWebChatStore,
   type PlatformEnv,
 } from '../../config/state-backend.ts';
 import type { ConfigStore } from '../../config/store.ts';
@@ -19,6 +20,7 @@ import { resolveSlackPublicUrl } from '../credentials.ts';
 import { resolveSlackInstallationExecutionContext } from '../installation-execution.ts';
 import { slackConversationFacts } from '../reading/authority.ts';
 import { readingBot } from '../reading/tools.ts';
+import { bindWebConversation } from '../web-conversation-binding.ts';
 import { principalManagementSignal, type SlackRunPrincipal } from '../run-principal.ts';
 import { RequestReceipt } from '../requested-conversations/receipts.ts';
 import { routeRepliesToAgent } from '../requested-conversations/replies.ts';
@@ -70,7 +72,10 @@ async function slackChannelCreateService(
   const avatarUrl = agentAvatarUrlForPresentation(agent, publicUrl, agentAvatarInstallation(env));
   const current = { channelId: principal.channelId, threadTs: principal.thread, messageTs: principal.watermark };
   // The run's own bot reads the conversation it was asked in: Chickpea's bot cannot see an Agent app's own DM.
-  const asked = await readingBot(workspace, env, principal);
+  // A web conversation answers for itself; the Slack write below keeps Chickpea's own client.
+  const asked = await bindWebConversation(
+    await readingBot(workspace, env, principal), principal.workspaceId, principal.channelId, () => getWebChatStore(env),
+  );
   const transport = createDirectSlackTransportFromWebClient(workspace.client);
   return new SlackChannelCreateService({
     workspaceId: principal.workspaceId,

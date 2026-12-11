@@ -765,7 +765,9 @@ export async function deliverManagementReceiptToSlack(
   const agentReceipt = isConnectorConnectedReceipt(record.receipt) && !initiatorDm ? record.receipt : undefined;
   const text = formatManagementSetupReceipt(record.receipt, { groupDm, initiatorDm });
   // Where the Agent's own app would answer, its bot says it, with no persona; Chickpea's bot cannot post in that app's DM.
-  const ownBot = agentReceipt && agentSlackAppsHost()
+  // A web conversation's client is the one resolved above: no Agent app's bot is chosen to speak there.
+  const web = isWebConversationId(channel);
+  const ownBot = !web && agentReceipt && agentSlackAppsHost()
     ? await ownBotClient(input.env, workspaceId, agentReceipt.agentId, await hostPostSpeaker({
         env: input.env,
         agentId: agentReceipt.agentId,
@@ -777,7 +779,9 @@ export async function deliverManagementReceiptToSlack(
           : {}),
       }))
     : undefined;
-  const client = ownBot ?? await scheduleReceiptBot(record, input, workspaceId, channel) ?? execution.client;
+  const client = web
+    ? execution.client
+    : ownBot ?? await scheduleReceiptBot(record, input, workspaceId, channel) ?? execution.client;
   const baseMessage = {
     channel,
     ...(threadTs ? { thread_ts: threadTs } : {}),
