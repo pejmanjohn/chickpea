@@ -30,6 +30,7 @@ import {
 import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import type { ThreadRunnerJob } from '../src/slack/thread-runner-jobs.ts';
 import { threadRunnerStub, type ThreadRunnerJobPayload } from '../src/slack/thread-runner-rpc.ts';
+import { logWebTurnNotRunnable, webTurnSupport, WEB_CONVERSATION_SUPPORT_WAIT_MS } from '../src/slack/web-conversation-support.ts';
 import { slackTurnExecutor } from '../src/slack/turn-executor-flag.ts';
 import type { TurnJob } from '../src/slack/turn-job-types.ts';
 import { TurnJobStoreLogic, type PendingTurnJob } from '../src/slack/turn-jobs.ts';
@@ -92,6 +93,8 @@ class HandoffProbe { ${[
     effectiveTurnSlackInstallationId,
     turnJobRunSpeaker,
     carriedGatewayIdentity,
+    webTurnSupport,
+    logWebTurnNotRunnable,
     threadRunnerStub,
     admissionAgentInstance,
     wakeSlackAgentObject,
@@ -117,11 +120,18 @@ type SlackAnswer = 'ok' | 'never' | 'reject' | { landing: Promise<void>; reject?
 /**
  * A state store over its own turn rows and presentations, the lane's config,
  * a Slack client answering `answer`, and runners that admit every hand-off.
- * `sent` lists Slack calls and runner hand-offs in the order they were made.
+ * `sent` lists Slack calls and runner hand-offs in the order they were made,
+ * and Agent wakes too when `options.agentWakes` binds the Agent objects.
  */
-function handoffStore(config: ConfigStoreLogic, answer: SlackAnswer = 'ok', onStatus?: () => void) {
+function handoffStore(
+  config: ConfigStoreLogic,
+  answer: SlackAnswer = 'ok',
+  onStatus?: () => void,
+  options: { startAt?: number; agentWakes?: boolean } = {},
+) {
   const db = openStateDb(':memory:');
-  let clock = 1_000;
+  let clock = options.startAt ?? 1_000;
+  let clientsResolved = 0;
   const turnJobs = new TurnJobStoreLogic(db, () => clock++);
   const presentations = new SlackRunPresentationStoreLogic(db);
   const sent: string[] = [];
@@ -168,6 +178,14 @@ function handoffStore(config: ConfigStoreLogic, answer: SlackAnswer = 'ok', onSt
         },
       }),
     },
+    ...(options.agentWakes
+      ? {
+          [CHICKPEA_SLACK_AGENT_BINDING]: {
+            idFromName: (name: string) => name,
+            get: () => ({ chickpeaWake: async () => { sent.push('agent.wake'); } }),
+          },
+        }
+      : {}),
   };
   const probe = Object.assign(new HandoffProbe(), {
     stores,
@@ -181,10 +199,16 @@ function handoffStore(config: ConfigStoreLogic, answer: SlackAnswer = 'ok', onSt
       }
     },
     ctx: { storage: { getAlarm: async () => null, setAlarm: async () => undefined } },
-    createAlarmIdentityResolver: () => async () => ({ client }),
+    createAlarmIdentityResolver: () => async () => {
+      clientsResolved += 1;
+      return { client };
+    },
   });
   const payload = (index = 0) => handed[index]?.payload as ThreadRunnerJobPayload;
-  return { probe, stores, turnJobs, presentations, sent, statuses, payload, close: () => db.close() };
+  return {
+    probe, stores, turnJobs, presentations, sent, statuses, payload,
+    clientsResolved: () => clientsResolved, close: () => db.close(),
+  };
 }
 
 /** A turn admitted by production admission, with the presentation admission froze for it. */
@@ -441,5 +465,49 @@ test('no re-admission overtakes a first hand-off that waits for its status', asy
       assert.deepEqual(h.sent, ['assistant.threads.setStatus', 'runner.admit']);
       assert.equal((h.payload().presentation as SlackRunPresentationV3).activityProjection.state, 'visible');
     } finally { h.close(); }
+  });
+});
+
+// Defects caught: a web turn on this build waking its Agent object, resolving
+// a Slack client for its status (a cold direct installation then calls
+// auth.test), reaching a runner, or staying a hand-off past its wait.
+test("a web turn's hand-off on this build wakes nothing, shows nothing and reaches no runner, and ends once its wait is over", async (t) => {
+  await withLane(async (lane) => {
+    withWorkspaceModel(lane);
+    const admitted = await admittedTurn(lane, message({ channel: 'D1', ts: '6100.000100', text: 'hello' }));
+    const NOW = Date.now();
+    const handOver = async (channelId: string) => {
+      const h = handoffStore(lane.config, 'ok', undefined, { startAt: NOW, agentWakes: true });
+      const job: TurnJob = {
+        ...admitted.job,
+        turn: { ...admitted.job.turn, channelId },
+        assignment: { ...admitted.job.assignment, channelId },
+      };
+      h.presentations.putSnapshot({ ...admitted.presentation, root: { ...admitted.presentation.root, channelId } });
+      h.turnJobs.enqueue(job);
+      return { h, job, dispatched: await h.probe.dispatchToRunners(h.stores, true) };
+    };
+    const slack = await handOver('D1');
+    try {
+      assert.equal(slack.dispatched, 1);
+      assert.deepEqual(slack.h.sent, ['agent.wake', 'assistant.threads.setStatus', 'runner.admit'],
+        'a Slack turn wakes its Agent, shows its status and is handed over as before');
+    } finally { slack.h.close(); }
+
+    t.mock.method(console, 'warn', () => undefined);
+    const web = await handOver('Dweb_abcdefghijklmnop');
+    try {
+      const row = () => web.h.turnJobs.runnerView(web.job.id);
+      assert.equal(web.dispatched, 0);
+      assert.deepEqual([web.h.sent, web.h.clientsResolved()], [[], 0], 'no Agent wake, no Slack client or status, no runner');
+      assert.deepEqual([row().status, row().job?.attempts], ['pending', 0], 'the turn waits with no attempt spent');
+      assert.equal(web.h.turnJobs.hasHandoffs(), true, 'as an unconfirmed hand-off the alarm asks about again');
+
+      t.mock.method(Date, 'now', () => NOW + WEB_CONVERSATION_SUPPORT_WAIT_MS + 1_000);
+      assert.equal(await web.h.probe.dispatchToRunners(web.h.stores, false), 0);
+      assert.deepEqual([web.h.sent, web.h.clientsResolved()], [[], 0]);
+      assert.equal(row().status, 'error', 'once its wait is over the hand-off ends the turn');
+      assert.equal(web.h.turnJobs.hasHandoffs(), false, 'and it holds the alarm armed no longer');
+    } finally { web.h.close(); }
   });
 });

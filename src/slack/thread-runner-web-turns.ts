@@ -9,11 +9,9 @@ import {
 type WebJob = Parameters<typeof webTurnSupport>[0];
 
 /**
- * A thread runner's own check of a turn the state store handed it. The store
- * already withholds a web turn from a runner below the level it needs
- * (runnerBeginView); this covers a store from before that. An awaited job
- * keeps its place in its thread with no attempt spent, and an abandoned one
- * ends as an error the runner records in the state store.
+ * A thread runner's own check of a turn the store handed it, for a store from
+ * before runnerBeginView. An awaited job keeps its place with no attempt
+ * spent, and an abandoned one ends as an error.
  */
 export function holdWebTurn(
   jobs: ThreadRunnerJobStore,
@@ -31,7 +29,7 @@ export function holdWebTurn(
   return support;
 }
 
-/** True when the runner leaves a settled web turn's Slack interaction cleanup alone: owed while it waits, then dropped. */
+/** True when the runner leaves a settled web turn's cleanup alone: owed while it waits, then dropped. */
 export function holdWebCleanup(
   jobs: ThreadRunnerJobStore,
   record: { id: string; cleanupAttempts: number },

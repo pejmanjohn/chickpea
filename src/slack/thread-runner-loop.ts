@@ -128,7 +128,7 @@ export interface ThreadRunnerLoopDeps {
   repair?(): Promise<{ nextRetryAt?: number }>;
   /** Retry a settled turn's Slack interaction cleanup (its acknowledgment reaction). */
   repairInteraction?(job: PendingTurnJob): Promise<void>;
-  /** This build's unless a test names one (web-conversation-support.ts). */
+  /** A level only a test names. */
   webConversationLevel?: number;
   /** Clear a settled turn's active-work flag in the state store. */
   clearActiveWork(threadKey: string, jobId: string): Promise<void>;

@@ -30,6 +30,7 @@ import { receiptRunnerWake } from '../../src/slack/receipt-runner-wake.ts';
 import { slackAgentThreadKey } from '../../src/slack/thread-key.ts';
 import type { ThreadRunnerJob } from '../../src/slack/thread-runner-jobs.ts';
 import { threadRunnerStub } from '../../src/slack/thread-runner-rpc.ts';
+import { logWebTurnNotRunnable, webTurnSupport } from '../../src/slack/web-conversation-support.ts';
 import { slackTurnExecutor } from '../../src/slack/turn-executor-flag.ts';
 import { ConversationOrder } from '../../src/state/conversation-order.ts';
 import { ResidencyHold, storeResidencyHoldMs } from '../../src/state/residency-hold.ts';
@@ -96,6 +97,8 @@ class StoreProbe { ${[
     SlackCredentialRecoveryOnlyError,
     processDirectSlackEvent,
     receiptRunnerWake,
+    webTurnSupport,
+    logWebTurnNotRunnable,
     threadRunnerStub,
     slackTurnExecutor: (env: Record<string, unknown>) => slackTurnExecutor(env, {}),
     slackAgentThreadKey,

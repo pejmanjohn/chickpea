@@ -494,9 +494,34 @@ for it. A runner declares its level when it takes a turn up, and the state
 store hands a `web` turn to no runner below the needed level. A runner that
 declares none counts as level 0.
 
+A build below the needed level leaves a `web` row inert on every path. Its
+state store hands the turn to no runner, whatever level the runner declares.
+It wakes no Agent object and shows no status for it. It resolves no Slack
+client for the turn's repair, cleanup, or failed receipt. It applies no
+proposal whose origin is a web conversation, and refuses before it claims
+the proposal.
+
 A refused turn waits and retries like any turn whose object is unavailable,
-for 15 minutes from its admission. After that it ends as not runnable, with
-an operator log line and no Slack call.
+for 15 minutes from its admission. The wait spends no attempt. That includes
+a turn whose staged input an older Flue object refuses. After the wait the
+turn ends as not runnable, with an operator log line and no Slack call. Its
+Slack cleanup closes in the same write, so the ended row pins nothing. A
+waiting `web` run takes none of a drain's claim budget, so Slack runs behind
+it are not delayed.
+
+An older state store cannot refuse inside a method it already has. A check
+of the caller's level in an existing method does not protect a store that
+has no such check. So the two writes that start work in a web conversation
+use store methods that only web conversations use:
+
+- web admission
+- the apply of an approval made in a web conversation
+
+A store from before these methods rejects the call as unknown. Nothing is
+admitted and nothing is applied. The proposal claim checks the
+conversation's live generation in the same transaction, as "Fencing a
+retired or unauthorized conversation" requires. Step 3 adds both methods in
+the change that raises the build's level to 1.
 
 The chat routes also stay off until the installation's state store reports
 the needed level. That keeps the panel from offering what cannot run yet.
@@ -636,6 +661,10 @@ change no behavior until the routes turn on.
      links and run history, receipts and the outbox, and validators.
    - The routes with the chat policy, the send transaction, generations,
      fencing, and purge.
+   - Web-only store methods for web admission and for the apply of a web
+     approval. An older store rejects them as unknown. The proposal claim
+     checks the generation in the same transaction.
+   - The build's web conversation level raised to 1, in the same change.
    - The docs.
 
    Proven headless through the offline harness on direct and gateway

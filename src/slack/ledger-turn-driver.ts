@@ -29,7 +29,9 @@ import {
 } from './turn-jobs.ts';
 import {
   logWebTurnNotRunnable,
+  webTurnAwaitsSupport,
   webTurnSupport,
+  webWaitOpen,
   WEB_CONVERSATION_SUPPORT_RETRY_MS,
   WEB_CONVERSATION_UNSUPPORTED_REASON,
 } from './web-conversation-support.ts';
@@ -58,7 +60,7 @@ import {
 import { recordSlackInstallationUnavailable } from './installation-observability.ts';
 import type { SlackInteractionIntent } from './interaction-intent.ts';
 import type { SlackInteractionProgressPatch } from '../config/state-rpc.ts';
-import { AgentPromptFailure, type SlackFlueDispatchState } from './flue-dispatch.ts';
+import { AgentPromptFailure, WebTurnUnstaged, type SlackFlueDispatchState } from './flue-dispatch.ts';
 import {
   abandonTerminalSlackPresentationBestEffort,
   hasRetryableTerminalRepair,
@@ -83,6 +85,7 @@ interface LedgerSlackTurnStore {
   ): MaybePromise<SlackThreadContinuation | undefined>;
   stageTurnInput?(json: string): MaybePromise<void>;
   getPendingByRunId(runId: string): MaybePromise<PendingTurnJob | undefined>;
+  endedTurnChannelByRunId?(runId: string): MaybePromise<string | undefined>;
   freezeRuntimePlan(
     id: string,
     candidate: RuntimePlanV2,
@@ -145,8 +148,8 @@ interface LedgerSlackRunHandlerOptions {
   ) => MaybePromise<void>;
   now?: () => number;
   productTelemetry?: ProductTelemetryCapture;
-  /** The web conversation level to run at (web-conversation-support.ts); this build's unless a test names one. */
-  webConversationLevel?: number;
+  /** A level only a test names. */
+  webConversationLevel?: number | undefined;
 }
 
 /** Slack adapter handler for a ledger-owned claim. It keeps adapter payloads in
@@ -171,7 +174,12 @@ export function createLedgerSlackRunHandler(
   const installationFor = cacheSlackInstallationExecutionContexts(resolveInstallation);
   return async (claim) => {
     const job = await options.turns.getPendingByRunId(claim.run.id);
+    const webSkipped: RunDriverHandlerResult =
+      { kind: 'settled', reasonCode: WEB_CONVERSATION_UNSUPPORTED_REASON, terminalDisposition: 'skipped' };
     if (!job || job.executionAuthority !== 'ledger') {
+      // An abandoned web turn's row ended before its Run settled.
+      const ended = job ? undefined : await options.turns.endedTurnChannelByRunId?.(claim.run.id);
+      if (ended && webTurnAwaitsSupport(ended, options.webConversationLevel)) return webSkipped;
       return { kind: 'recovery_required', reasonCode: 'ledger_adapter_payload_missing' };
     }
     if (claim.binding.adapterKind !== 'slack') {
@@ -180,18 +188,17 @@ export function createLedgerSlackRunHandler(
       return { kind: 'recovery_required', reasonCode: 'ledger_adapter_unsupported' };
     }
     const webSupport = webTurnSupport(job, now(), options.webConversationLevel);
-    if (webSupport === 'awaited') {
-      return {
-        kind: 'requeue',
-        reasonCode: WEB_CONVERSATION_UNSUPPORTED_REASON,
-        retryAfterMs: WEB_CONVERSATION_SUPPORT_RETRY_MS,
-        heldForDrain: true,
-      };
-    }
+    const webAwaited: RunDriverHandlerResult = {
+      kind: 'requeue',
+      reasonCode: WEB_CONVERSATION_UNSUPPORTED_REASON,
+      retryAfterMs: WEB_CONVERSATION_SUPPORT_RETRY_MS,
+      heldForDrain: true,
+    };
+    if (webSupport === 'awaited') return webAwaited;
     if (webSupport === 'abandoned') {
       await options.turns.markError(job.id);
       logWebTurnNotRunnable();
-      return { kind: 'settled', reasonCode: WEB_CONVERSATION_UNSUPPORTED_REASON, terminalDisposition: 'skipped' };
+      return webSkipped;
     }
     const attempt = job.attempts + 1;
     if (!job.turn.interactionIntent && job.progress.interactionIntent) {
@@ -342,6 +349,10 @@ export function createLedgerSlackRunHandler(
           options, claim, job, client, installationContext,
           'flue_dispatch_reconciliation_required', flueDispatch, frozenPlan,
         );
+      }
+      if (error instanceof WebTurnUnstaged && webWaitOpen(job, now())) {
+        await options.turns.recordAttempt(job.id, job.attempts);
+        return webAwaited;
       }
       if (error instanceof AgentPromptFailure && error.retryable) {
         if (attempt >= MAX_POST_DISPATCH_ATTEMPTS) {

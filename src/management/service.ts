@@ -383,6 +383,7 @@ import {
   isRoutineOperation,
 } from './types.ts';
 import { ADMIN_PATH, adminSettingsLinks, adminTeamLinks } from './admin-links.ts';
+import { refuseWebProposal } from '../slack/web-conversation-support.ts';
 
 const MANAGEMENT_CHANGE_SET_APPLY_LEASE_MS = 30_000;
 /** try_connection's limit outside Slack, per member. */
@@ -4162,6 +4163,7 @@ export class WorkspaceManagementService {
     actor: LiveManagementActor,
     existing: ManagementChangeSetProposalRecord,
   ): Promise<ManagementApplyResult> {
+    refuseWebProposal(actor.origin, existing.approvalScopeKey);
     this.assertProposalBinding(actor, existing);
     if (existing.status === 'completed' && existing.result) {
       return emitOperationOutcomes(actor.origin.kind, existing.result);

@@ -42,11 +42,13 @@ import {
   logWebTurnNotRunnable,
   runnerBeginView,
   webTurnSupport,
+  webWaitOpen,
   WEB_CONVERSATION_SUPPORT_RETRY_MS,
   WEB_CONVERSATION_SUPPORT_WAIT_MS,
   WEB_TURN_NEEDS_LEVEL,
 } from '../src/slack/web-conversation-support.ts';
 import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
+import { WebTurnUnstaged } from '../src/slack/flue-dispatch.ts';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { reportInteractiveDelivery } from '../src/config/hosted-activity.ts';
 import { installationOwnershipOf, installationScopeOf } from '../src/config/installation-scope.ts';
@@ -60,7 +62,7 @@ import { givenUpRecoveryText } from '../src/usage/run-settlement.ts';
 // What the transplanted turn executor imports for stop records.
 const stopGlobals = {
   isTurnJobStopRefusal, TURN_STOP_HOLD_RETRY_MS, turnJobGate, removeEndedReceipts,
-  webTurnSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS, logWebTurnNotRunnable,
+  webTurnSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS, logWebTurnNotRunnable, webWaitOpen, WebTurnUnstaged,
 };
 
 // Execute the production RPC methods and alarm helper, not a copy of their
@@ -494,6 +496,8 @@ async function alarmHarness(initial: AlarmJob[], hooks: {
     slackTurnExecutor: (env: Record<string, unknown>) => slackTurnExecutor(env, {}),
     sandboxTurnReaders: () => () => [],
     installationOwnershipOf,
+    webTurnSupport,
+    logWebTurnNotRunnable,
     threadRunnerStub: (_env: unknown, threadKey: string) => ({
       async admit(admission: RunnerAdmission) {
         assert.equal(admission.threadKey, threadKey, 'each turn goes to its own thread runner');
@@ -960,6 +964,8 @@ test('an OAuth continuation already handed to a thread runner is admitted there 
     effectiveTurnSlackInstallationId: () => 'workspace',
     turnJobRunSpeaker,
     carriedGatewayIdentity: () => undefined,
+    webTurnSupport,
+    logWebTurnNotRunnable,
     threadRunnerStub: (_env: unknown, threadKey: string) => ({
       async admit(job: { id: string }) {
         admissions.push({ id: job.id, threadKey });
@@ -1033,6 +1039,8 @@ function admissionHarness(runner: { refuse?: boolean } = {}) {
     effectiveTurnSlackInstallationId: () => 'workspace',
     turnJobRunSpeaker,
     carriedGatewayIdentity: () => undefined,
+    webTurnSupport,
+    logWebTurnNotRunnable,
     threadRunnerStub: (_env: unknown, threadKey: string) => ({
       async admit(job: { id: string }) {
         admissions.push({ id: job.id, threadKey });
@@ -1430,7 +1438,8 @@ test("the state store's begin hands a web turn to no runner below the level it n
     assert.throws(() => begin('turn_web'), /cannot run a turn in a web conversation/, 'a runner from before the level');
     assert.throws(() => begin('turn_web', BUILD_WEB_CONVERSATION_LEVEL), /cannot run a turn in a web conversation/,
       "this build's own runner");
-    assert.equal(begin('turn_web', WEB_TURN_NEEDS_LEVEL).view.job?.id, 'turn_web');
+    assert.throws(() => begin('turn_web', WEB_TURN_NEEDS_LEVEL), /cannot run a turn in a web conversation/,
+      'a runner at the needed level, which a store below it hands nothing to');
     assert.equal(begin('turn_slack').view.job?.id, 'turn_slack', 'a Slack turn is handed to any runner');
     clock += WEB_CONVERSATION_SUPPORT_WAIT_MS;
     assert.deepEqual([begin('turn_web').view.status, begin('turn_web').view.job], ['error', undefined],

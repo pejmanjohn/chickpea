@@ -27,6 +27,7 @@ import {
   AgentObservationYield,
   AgentPromptFailure,
   StateStoreUnavailable,
+  WebTurnUnstaged,
 } from './flue-dispatch.ts';
 import {
   effectiveTurnSlackInstallationId,
@@ -79,6 +80,7 @@ import {
 import {
   logWebTurnNotRunnable,
   webTurnSupport,
+  webWaitOpen,
   WEB_CONVERSATION_SUPPORT_RETRY_MS,
 } from './web-conversation-support.ts';
 import {
@@ -234,7 +236,7 @@ export interface TurnExecutionOptions {
    * privately (R22). A stop on the row as read needs no check.
    */
   stopRecorded?: () => boolean | Promise<boolean>;
-  /** The web conversation level to run at (web-conversation-support.ts); this build's unless a test names one. */
+  /** A level only a test names. */
   webConversationLevel?: number;
 }
 
@@ -704,11 +706,12 @@ export async function executeTurnJob(
       return true;
     }
     await attemptRecorded;
-    if (stopRefused) {
+    const unstaged = err instanceof WebTurnUnstaged && webWaitOpen(job, Date.now());
+    if (stopRefused || unstaged) {
       // Nothing was dispatched: give the attempt back and wait like a held row.
       await Promise.resolve(ports.turnJobs.recordAttempt(job.id, job.attempts)).catch(() => undefined);
       if (activeWorkKey) await ports.slack.setActiveWork(activeWorkKey, job.id, false);
-      options.onRetry(TURN_STOP_HOLD_RETRY_MS);
+      options.onRetry(unstaged ? WEB_CONVERSATION_SUPPORT_RETRY_MS : TURN_STOP_HOLD_RETRY_MS);
       return false;
     }
     // A disconnect that escaped the turn unmapped (thrown before it began)

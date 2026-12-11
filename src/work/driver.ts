@@ -23,11 +23,7 @@ export type RunDriverHandlerResult =
       kind: 'requeue';
       reasonCode: string;
       retryAfterMs?: number;
-      /**
-       * The Run cannot be taken up by this build at all. Its lease is kept
-       * until the drain ends and released then, so the drain goes on to the
-       * Runs behind it instead of claiming this one again.
-       */
+      /** Keeps the lease until the drain ends, so the drain goes on to the Runs behind this one. */
       heldForDrain?: true;
     }
   | { kind: 'recovery_required'; reasonCode: string }
@@ -111,17 +107,23 @@ export class DurableRunDriver {
     } finally {
       for (const { claim, reasonCode } of held) {
         // A lease that ran out during a long drain is requeued by its expiry.
-        await this.requeue(claim, reasonCode).catch(() => undefined);
+        await this.release(claim, 'requeue', reasonCode).catch(() => undefined);
       }
     }
   }
 
-  private async requeue(claim: InteractiveRunClaim, reasonCode: string): Promise<void> {
+  private async release(
+    claim: InteractiveRunClaim,
+    outcome: ReleaseRunLeaseInput['outcome'],
+    reasonCode: string,
+    terminalDisposition?: ReleaseRunLeaseInput['terminalDisposition'],
+  ): Promise<void> {
     await this.store.releaseRunLease({
       runId: claim.run.id,
       ownerId: claim.leaseOwner,
       fencingToken: claim.fencingToken,
-      outcome: 'requeue',
+      outcome,
+      ...(terminalDisposition ? { terminalDisposition } : {}),
       reasonCode,
       releasedAt: this.now(),
     });
@@ -135,11 +137,12 @@ export class DurableRunDriver {
       recoveryRequired: 0,
     };
     let stopAfterBatch = false;
-    while (result.claimed < this.options.maxClaims) {
+    // A held claim ran nothing, so it takes none of the drain's budget.
+    while (result.claimed - held.length < this.options.maxClaims) {
       const batch: InteractiveRunClaim[] = [];
       const capacity = Math.min(
         this.options.concurrency,
-        this.options.maxClaims - result.claimed,
+        this.options.maxClaims - (result.claimed - held.length),
       );
       for (let index = 0; index < capacity; index += 1) {
         const claim = await this.store.claimNextInteractiveRun({
@@ -180,31 +183,16 @@ export class DurableRunDriver {
             held.push({ claim, reasonCode: outcome.reasonCode });
             return;
           }
-          await this.requeue(claim, outcome.reasonCode);
+          await this.release(claim, 'requeue', outcome.reasonCode);
           stopAfterBatch = true;
           return;
         }
         if (outcome.kind === 'settled') {
-          await this.store.releaseRunLease({
-            runId: claim.run.id,
-            ownerId: claim.leaseOwner,
-            fencingToken: claim.fencingToken,
-            outcome: 'settled',
-            terminalDisposition: outcome.terminalDisposition,
-            reasonCode: outcome.reasonCode,
-            releasedAt: this.now(),
-          });
+          await this.release(claim, 'settled', outcome.reasonCode, outcome.terminalDisposition);
           result.completed += 1;
           return;
         }
-        await this.store.releaseRunLease({
-          runId: claim.run.id,
-          ownerId: claim.leaseOwner,
-          fencingToken: claim.fencingToken,
-          outcome: 'recovery_required',
-          reasonCode: outcome.reasonCode,
-          releasedAt: this.now(),
-        });
+        await this.release(claim, 'recovery_required', outcome.reasonCode);
         result.recoveryRequired += 1;
       }));
       if (stopAfterBatch) break;

@@ -54,11 +54,8 @@ export interface ThreadRunnerTurnOps {
   begin: [{
     id: string;
     /**
-     * The runner's web conversation level (web-conversation-support.ts). A
-     * runner from before the field sends none, which the store reads as 0,
-     * and a store from before it ignores it. The store hands a web turn to no
-     * runner below the level it needs: the call fails while the turn waits,
-     * and answers with the ended row once the wait is over.
+     * The runner's web conversation level (runnerBeginView). None reads as 0,
+     * and a store from before the field ignores it.
      */
     webConversationLevel?: number;
   }, RunnerTurnBegin];
@@ -74,11 +71,7 @@ export interface ThreadRunnerTurnOps {
    * unknown, so Admin holds turning the mode on until the store restarts.
    */
   knowsAgentAppsMode: [object, true];
-  /**
-   * This store's web conversation level (see web-conversation-report.ts). A
-   * store on code from before the question refuses the kind as unknown,
-   * which its asker reads as 0.
-   */
+  /** This store's web conversation level. An older store refuses the kind, which reads as 0. */
   webConversationLevel: [object, number];
   recordAttempt: [{ id: string; attempts: number }, null];
   recordPullRequest: [{ id: string; pullRequest: TurnPullRequestProgress }, TurnProgress | null];

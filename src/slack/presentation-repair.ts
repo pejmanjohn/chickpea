@@ -22,8 +22,8 @@ interface SlackPresentationRepairDrainOptions {
   resolveClient(workspaceId: string, turnJobId: string, owner: SlackPresentationOwner): Promise<WebClient>;
   now?: () => number;
   onFailure?(presentation: SlackRunPresentationV3, error: unknown): void;
-  /** The web conversation level to run at (web-conversation-support.ts); this build's unless a test names one. */
-  webConversationLevel?: number;
+  /** A level only a test names. */
+  webConversationLevel?: number | undefined;
 }
 
 const SLACK_PRESENTATION_REPAIR_MIN_BACKOFF_MS = 30_000;
@@ -131,6 +131,8 @@ export async function abandonDeferredTerminalSlackDelivery(input: {
 }): Promise<SlackRunPresentationV3 | undefined> {
   const abandoned = await recordDeferredTerminalAbandonment(input.runId, input.state);
   if (!abandoned) return undefined;
+  // A web conversation has no Slack lifecycle to close, so no client is resolved.
+  if (webTurnAwaitsSupport(abandoned.root.channelId)) return abandoned;
   const client = await input.resolveClient(abandoned.root.workspaceId, abandoned.turnJobId);
   return repairTerminalSlackPresentation(abandoned, input.state, client);
 }

@@ -29,6 +29,7 @@ import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
 import type { SlackStateStore } from '../src/slack/claim-store.ts';
 import type { SlackPresentationStatePort } from '../src/slack/agent-view-presentation.ts';
+import { AgentPromptFailure, promptSlackThreadAgent, WebTurnUnstaged } from '../src/slack/flue-dispatch.ts';
 import { createLedgerSlackRunHandler, type LedgerSlackTurnExecutor } from '../src/slack/ledger-turn-driver.ts';
 import { wakeNodeTurnRelay } from '../src/slack/node-turn-relay.ts';
 import { drainSlackPresentationRepairs } from '../src/slack/presentation-repair.ts';
@@ -412,7 +413,7 @@ test('the ledger handler holds a web turn on this build, settles it once the wai
     'a Slack turn is taken up as before');
 });
 
-function ledgerSubmission(suffix: string, createdAt: number): SubmitRunInput {
+function ledgerSubmission(suffix: string, createdAt: number, ordering = suffix): SubmitRunInput {
   const scope = `web-support:${suffix}`;
   return {
     work: { id: opaqueId('work', scope), kind: 'conversation', createdAt },
@@ -421,7 +422,7 @@ function ledgerSubmission(suffix: string, createdAt: number): SubmitRunInput {
       externalAccountId: opaqueId('account', 'web-support'),
       externalConversationId: opaqueId('conversation', scope), generation: 1,
       sourceVisibility: 'public', configMode: 'frozen_on_open',
-      orderingKey: opaqueId('ordering', scope), createdAt,
+      orderingKey: opaqueId('ordering', `web-support:${ordering}`), createdAt,
     },
     trigger: {
       runId: opaqueId('run', scope), runKind: 'interactive', kind: 'slack_fixture',
@@ -488,15 +489,18 @@ test('the state store hands a web turn to no runner below the level it needs, an
   });
   enqueue('turn_web', WEB_CHANNEL);
   enqueue('turn_slack', SLACK_CHANNEL);
-  const begin = (id: string, level?: unknown) => runnerBeginView(turns, id, level, clock);
+  const begin = (id: string, level?: unknown, storeLevel: number = WEB_TURN_NEEDS_LEVEL) =>
+    runnerBeginView(turns, id, level, clock, storeLevel);
 
   for (const level of [undefined, 0, 'one', 0.5]) {
     assert.throws(() => begin('turn_web', level), /cannot run a turn in a web conversation/,
       'a runner from before the level declares none, which reads as 0');
   }
+  assert.throws(() => runnerBeginView(turns, 'turn_web', WEB_TURN_NEEDS_LEVEL, clock), /cannot run a turn in a web conversation/,
+    "this build's store hands a web turn to no runner, whatever level the runner declares");
   assert.equal(turns.runnerView('turn_web').status, 'pending', 'the row waits untouched');
-  assert.equal(begin('turn_web', WEB_TURN_NEEDS_LEVEL).job?.id, 'turn_web');
-  assert.equal(begin('turn_slack').job?.id, 'turn_slack', 'a Slack turn is handed to any runner');
+  assert.equal(begin('turn_web', WEB_TURN_NEEDS_LEVEL).job?.id, 'turn_web', 'a store and a runner at the needed level');
+  assert.equal(runnerBeginView(turns, 'turn_slack', undefined, clock).job?.id, 'turn_slack', 'a Slack turn is handed to any runner');
 
   clock = NOW + PAST_THE_WAIT;
   assert.deepEqual(begin('turn_web'), { status: 'error', executor: 'alarm' },
@@ -610,4 +614,223 @@ test("the installation's web conversation level is its own state store's", async
 
   assert.equal(await installationWebConversationLevel(undefined), BUILD_WEB_CONVERSATION_LEVEL, 'Node is one process: its own build answers');
   assert.equal(await installationWebConversationLevel(undefined, 1), 1);
+});
+
+// Defects caught: an ended web turn whose row still names a Slack cleanup, so
+// a runner from before the check attempts it and the row and its claims stay
+// pinned; and a settled web turn's cleanup handed to any runner by this build.
+test("a web turn this build ends owes no Slack cleanup, and a settled one's cleanup is handed to no runner", (t) => {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const turns = new TurnJobStoreLogic(db);
+  const owing = (id: string, channelId: string) => {
+    turns.enqueue({
+      id, evtKey: `evt:${id}`, msgKey: `msg:${id}`,
+      turn: { ...dm(channelId), workspaceId: `T_${id}`, eventId: `Ev_${id}` }, assignment: assignment(channelId),
+    });
+    turns.recordSlackInteractionProgress(id, {
+      acknowledgment: { channelId, messageTs: '1793440000.000100', name: 'eyes', created: true, cleanup: 'pending' },
+    });
+  };
+  const state = (id: string) => {
+    const view = turns.runnerView(id);
+    return [view.status, view.cleanupPending ?? false, view.job?.id, turns.countPendingDeliveriesForWorkspace(`T_${id}`)];
+  };
+
+  owing('web_abandoned', WEB_CHANNEL);
+  turns.markError('web_abandoned');
+  assert.deepEqual(state('web_abandoned'), ['error', false, undefined, 0],
+    'the cleanup closes with the row, in the same write as its end, and pins nothing');
+
+  owing('web_delivered', WEB_CHANNEL);
+  turns.markDelivered('web_delivered');
+  assert.deepEqual(state('web_delivered'), ['done', false, undefined, 1],
+    'a cleanup a newer build recorded stays owed, and this build hands it to no runner');
+
+  for (const [id, end] of [['slack_error', 'markError'], ['slack_done', 'markDelivered']] as const) {
+    owing(id, SLACK_CHANNEL);
+    turns[end](id);
+    assert.deepEqual(state(id), [end === 'markError' ? 'error' : 'done', true, id, 1], 'a Slack turn keeps its cleanup as before');
+  }
+});
+
+/** One turn through `executeTurnJob` whose dispatch fails with `failure`: its attempt writes, and the retries it asked for. */
+async function executedFailing(channelId: string, failure: Error, patch: Partial<PendingTurnJob> = {}) {
+  const attempts: number[] = [];
+  const retries: Array<number | undefined> = [];
+  const ports = {
+    env: {},
+    turnJobs: {
+      recordAttempt: async (_id: string, attempt: number) => { attempts.push(attempt); },
+      markRecoveryRequired: async () => {}, markDelivered: async () => [], markError: async () => { attempts.push(-1); },
+    },
+    slack: { setActiveWork: async () => {}, release: async () => {} },
+    config: {},
+    presentationState: { getRunPresentation: async () => undefined },
+    telemetry: { capture() {} },
+    resolveInstallation: async () => ({ workspaceId: 'T1', client: {} as WebClient }),
+    sandboxes: () => [],
+    runTurn: async () => { throw failure; },
+  } as unknown as TurnExecutionPorts;
+  const settled = await executeTurnJob(pendingJob(channelId, patch), ports, {
+    latency: { lane: 'cloudflare', executor: 'alarm' },
+    onRetry: (afterMs) => { retries.push(afterMs); },
+    ...RUNS_WEB,
+  });
+  return { settled, attempts, retries };
+}
+
+// Defects caught: a web turn that an Agent object from before web
+// conversations refuses spending its attempts in seconds and ending with a
+// recovery result, and that wait going on past the turn's admission deadline.
+test("a web turn whose input an older Agent object refuses waits with no attempt spent, until its wait is over", async (t) => {
+  t.mock.method(console, 'error', () => undefined);
+  t.mock.method(console, 'warn', () => undefined);
+  const before = parserBeforeWebConversations();
+  const staging = async (channelId: string) => {
+    const runtimePlan = plan(channelId);
+    const instanceId = deriveRuntimePlanInstanceId(runtimePlan);
+    return promptSlackThreadAgent({
+      message: 'hello', turnId: 'turn_1', conversationKey: 'T1:D:1.0', requestedModel: 'local-stub/chickpea',
+      memoryBlock: '', runtimePlan, ...RUNS_WEB,
+      state: { dispatchEnvelope: { idempotencyKey: 'turn_1', instanceId } },
+      // The Agent object's side of staging, as the build before web conversations ran it.
+      stageTurnInput: async (input: Parameters<typeof serializeSlackTurnInput>[0]) => {
+        before(serializeSlackTurnInput(input));
+        throw new Error('stop here');
+      },
+    } as never).then(() => assert.fail('staging failed'), (error: unknown) => error);
+  };
+  const refused = await staging(WEB_CHANNEL);
+  assert.ok(refused instanceof WebTurnUnstaged, 'the refusal of a web turn is told apart from a failed dispatch');
+  assert.match(String(refused.cause), /schemaVersion is unsupported/);
+  const slackFailure = await staging(SLACK_CHANNEL);
+  assert.ok(slackFailure instanceof AgentPromptFailure && !(slackFailure instanceof WebTurnUnstaged),
+    "a Slack turn's failed staging is the retryable failure it was");
+
+  assert.deepEqual(await executedFailing(WEB_CHANNEL, refused),
+    { settled: false, attempts: [1, 0], retries: [WEB_CONVERSATION_SUPPORT_RETRY_MS] },
+    'the executor gives the attempt back and looks again later');
+  const late = await executedFailing(WEB_CHANNEL, refused, { enqueuedAt: Date.now() - PAST_THE_WAIT });
+  assert.deepEqual([late.settled, late.attempts], [false, [1]], 'past the wait a refusal spends attempts like any failed dispatch');
+  const slack = await executedFailing(SLACK_CHANNEL, slackFailure as Error);
+  assert.deepEqual([slack.settled, slack.attempts], [false, [1]], 'a Slack turn spends its attempt as before');
+
+  const ledger = async (channelId: string, failure: unknown, enqueuedAt: number) => {
+    const attempts: number[] = [];
+    const handler = createLedgerSlackRunHandler({
+      work: {} as unknown as WorkStore,
+      turns: {
+        getPendingByRunId: async () => ledgerJob(channelId, enqueuedAt),
+        recordAttempt: async (_id: string, attempt: number) => { attempts.push(attempt); },
+      } as never,
+      client: {} as WebClient,
+      executeTurn: (async () => { throw failure; }) as LedgerSlackTurnExecutor,
+      now: () => 1_000,
+      ...RUNS_WEB,
+    });
+    const result = await handler({ run: { id: 'run_1' }, binding: { adapterKind: 'slack' }, phase: 'execute', fencingToken: 1 } as never);
+    return { result, attempts };
+  };
+  assert.deepEqual(await ledger(WEB_CHANNEL, refused, 1_000), {
+    result: {
+      kind: 'requeue', reasonCode: 'web_conversation_unsupported',
+      retryAfterMs: WEB_CONVERSATION_SUPPORT_RETRY_MS, heldForDrain: true,
+    },
+    attempts: [1, 0],
+  }, 'the ledger handler gives the attempt back and holds the Run for the drain');
+  const ordinary = { result: { kind: 'requeue', reasonCode: 'flue_reattachment_interrupted' }, attempts: [1] };
+  assert.deepEqual(await ledger(WEB_CHANNEL, refused, 1_000 - PAST_THE_WAIT), ordinary, 'past the wait it is an ordinary failed dispatch');
+  assert.deepEqual(await ledger(SLACK_CHANNEL, slackFailure, 1_000), ordinary, 'as a Slack turn always is');
+});
+
+// Defect caught: waiting web runs taking the drain's whole claim budget on
+// every pass, so the Slack runs behind them wait until the web runs end.
+test('waiting web runs take none of a ledger drain\'s claim budget', async (t) => {
+  const NOW = 1_940_000_000_000;
+  let clock = NOW;
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const work = new WorkStoreLogic(db, { now: () => clock });
+  const jobs: Record<string, PendingTurnJob> = {};
+  const web = [0, 1, 2, 3, 4].map((index) => {
+    const run = work.admitShadowRun(prepareSubmitRun(ledgerSubmission(`budget-web-${index}`, NOW + index))).run;
+    jobs[run.id] = ledgerJob(WEB_CHANNEL, NOW, `turn_web_${index}`);
+    return run.id;
+  });
+  const slack = work.admitShadowRun(prepareSubmitRun(ledgerSubmission('budget-slack', NOW + 10))).run;
+  jobs[slack.id] = ledgerJob(SLACK_CHANNEL, NOW, 'turn_slack');
+  clock = NOW + 20;
+  const { calls, handler } = ledgerHandler(jobs, () => clock);
+  const claimed: string[] = [];
+  const drained = await new DurableRunDriver(work, {
+    ownerId: 'driver', authorityEpoch: 1, leaseDurationMs: 30_000, maxClaims: 4, concurrency: 4, now: () => clock,
+    handle: async (claim) => {
+      claimed.push(claim.run.id);
+      return handler(claim).catch(() => ({ kind: 'completed' as const }));
+    },
+  }).drain();
+  assert.deepEqual(claimed, [...web, slack.id], 'five waiting web runs, more than the budget of four, and then the Slack run');
+  assert.deepEqual(calls, ['recordAttempt:turn_slack']);
+  assert.deepEqual([drained.requeued, drained.completed], [web.length, 1]);
+  assert.deepEqual(web.map((id) => work.getRun(id)!.leaseOwner), web.map(() => null), 'every held lease is released when the drain ends');
+});
+
+// Defect caught: a failure between ending an abandoned web turn's row and
+// settling its Run leaving a Run whose next claim finds no row and enters
+// recovery, which blocks every later Run of its conversation.
+test("a web run whose turn ended before its Run settled is settled on its next claim, and the run behind it goes on", async (t) => {
+  t.mock.method(console, 'warn', () => undefined);
+  const NOW = 1_940_000_000_000;
+  let clock = NOW;
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const work = new WorkStoreLogic(db, { now: () => clock });
+  const turns = new TurnJobStoreLogic(db, () => clock);
+  const admit = (suffix: string, channelId: string, at: number) => {
+    const run = work.admitShadowRun(prepareSubmitRun(ledgerSubmission(suffix, at, 'one-conversation'))).run;
+    turns.enqueue({
+      id: `turn_${suffix}`, evtKey: `evt:${suffix}`, msgKey: `msg:${suffix}`, runId: run.id, executionAuthority: 'ledger',
+      turn: { ...dm(channelId), eventId: `Ev_${suffix}`, messageTs: `1793440000.00${at - NOW}00` }, assignment: assignment(channelId),
+    });
+    return run;
+  };
+  const web = admit('web', WEB_CHANNEL, NOW);
+  const slack = admit('slack', SLACK_CHANNEL, NOW + 1);
+  const attempted: string[] = [];
+  const handler = createLedgerSlackRunHandler({
+    work: {} as unknown as WorkStore,
+    turns: {
+      getPendingByRunId: (runId: string) => turns.getPendingByRunId(runId),
+      endedTurnChannelByRunId: (runId: string) => turns.endedTurnChannelByRunId(runId),
+      markError: (id: string) => turns.markError(id),
+      recordAttempt: async (id: string) => { attempted.push(id); throw new Error('stop here'); },
+    } as never,
+    client: {} as WebClient,
+    executeTurn: (async () => {}) as LedgerSlackTurnExecutor,
+    now: () => clock,
+  });
+  let settlesFail = 1;
+  const driver = new DurableRunDriver({
+    claimNextInteractiveRun: (input) => work.claimNextInteractiveRun(input),
+    renewRunLease: (input) => work.renewRunLease(input),
+    releaseRunLease: (input) => {
+      if (input.outcome === 'settled' && settlesFail-- > 0) throw new Error('store unavailable');
+      return work.releaseRunLease(input);
+    },
+  }, {
+    ownerId: 'driver', authorityEpoch: 1, leaseDurationMs: 30_000, maxClaims: 4, concurrency: 1, now: () => clock,
+    handle: (claim) => handler(claim).catch(() => ({ kind: 'completed' as const })),
+  });
+
+  clock = NOW + PAST_THE_WAIT;
+  await assert.rejects(driver.drain(), /store unavailable/);
+  assert.deepEqual([turns.runnerView('turn_web').status, work.getRun(web.id)!.status === 'settled'], ['error', false],
+    "the turn's row ended and its Run did not settle");
+
+  clock += 30_001;
+  const drained = await driver.drain();
+  assert.deepEqual([work.getRun(web.id)!.status, drained.recoveryRequired], ['settled', 0], 'the next claim settles the Run');
+  assert.deepEqual(attempted, ['turn_slack'], 'and the Slack run behind it in the same conversation is taken up');
+  assert.equal(work.getRun(slack.id)!.status === 'recovery_required', false);
 });

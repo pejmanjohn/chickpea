@@ -40,10 +40,8 @@ import { parseTurnEnvelope, type TurnEnvelopeV1 } from './turn-envelope.ts';
  */
 export const SLACK_TURN_INPUT_SCHEMA_VERSION = 1 as const;
 /**
- * A turn in a web conversation stages under its own version, so an Agent
- * object from before web conversations refuses the input as unsupported and
- * dispatches nothing, and this one refuses a web turn that a host from before
- * them staged as a Slack turn's.
+ * A web turn stages under its own version. An older Agent object refuses it,
+ * and this one refuses a web turn an older host staged as a Slack turn's.
  */
 export const WEB_TURN_INPUT_SCHEMA_VERSION = 2 as const;
 
@@ -85,8 +83,8 @@ export interface SlackTurnInput {
 }
 
 export function createSlackTurnInput(input: {
-  /** This build's unless a test names one (web-conversation-support.ts). */
-  webConversationLevel?: number;
+  /** A level only a test names. */
+  webConversationLevel?: number | undefined;
   turnJobId: string;
   instanceId: string;
   runtimePlan: RuntimePlanV2 | AdmittedRuntimePlanData;

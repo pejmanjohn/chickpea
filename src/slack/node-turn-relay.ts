@@ -418,7 +418,7 @@ interface NodeTurnRelayDrainOptions {
   productTelemetry?: ProductTelemetryCapture;
   /** Focused seam: the in-process Flue abort of a stopped run. */
   abortAgent?: (target: SlackThreadAgentTarget) => Promise<void>;
-  /** The web conversation level to run at (web-conversation-support.ts); this build's unless a test names one. */
+  /** A level only a test names. */
   webConversationLevel?: number;
 }
 
@@ -901,7 +901,7 @@ async function drainNodeWakePassOnce(options: NodeTurnRelayDrainOptions): Promis
     ...(shouldResolveIdentity ? { resolveInstallation: installationFor, verifyInstallationAccess } : {}),
     ...(env ? { env } : {}),
     ...(productTelemetry ? { productTelemetry } : {}),
-    ...(options.webConversationLevel === undefined ? {} : { webConversationLevel: options.webConversationLevel }),
+    webConversationLevel: options.webConversationLevel,
   });
   await drainSlackInteractionCleanups(
     state,
@@ -1006,7 +1006,7 @@ async function drainPresentationRepairs(
   await drainSlackPresentationRepairs({
     presentations,
     state: presentationState,
-    ...(webConversationLevel === undefined ? {} : { webConversationLevel }),
+    webConversationLevel,
     resolveClient: async (workspaceId, turnJobId) => {
       if (client) return client;
       if (runClient) return runClient(workspaceId, turnJobId);
@@ -1066,7 +1066,7 @@ async function drainLedgerRuns(input: {
   verifyInstallationAccess?: SlackInstallationAccessVerifier;
   env?: PlatformEnv;
   productTelemetry?: ProductTelemetryCapture;
-  webConversationLevel?: number;
+  webConversationLevel?: number | undefined;
 }): Promise<void> {
   const { state, work } = input;
   if (
@@ -1132,7 +1132,7 @@ async function drainLedgerRuns(input: {
         : {}),
       ...(input.env ? { platformEnv: input.env } : {}),
       ...(input.productTelemetry ? { productTelemetry: input.productTelemetry } : {}),
-      ...(input.webConversationLevel === undefined ? {} : { webConversationLevel: input.webConversationLevel }),
+      webConversationLevel: input.webConversationLevel,
     }),
   });
   await driver.drain();

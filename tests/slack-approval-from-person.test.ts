@@ -45,6 +45,7 @@ function ask(): SlackAgentAsk {
 async function setup(
   suffix: string,
   overrides: (stores: { config: SqliteConfigStore }) => Partial<WorkspaceManagementServiceInput> = () => ({}),
+  channel = CHANNEL,
 ) {
   const f = await createManagementAdapterFixture(suffix, (stores) => ({
     ...overrides(stores),
@@ -79,14 +80,14 @@ async function setup(
     skills: [{ name: 'notes', description: 'Take notes.', instructions: 'Write short notes.', enabled: true }],
   });
   await f.config.putAgentChannelGrant({
-    workspaceId, channelId: CHANNEL, agentId: desk.id,
+    workspaceId, channelId: channel, agentId: desk.id,
     status: 'active', createdByMembershipId: f.owner.membership.id,
   });
   let messages = 0;
   const turn = (text: string, fields: Partial<NormalizedSlackTurn> = {}): NormalizedSlackTurn => {
     messages += 1;
     return {
-      workspaceId, channelId: CHANNEL, threadTs: THREAD,
+      workspaceId, channelId: channel, threadTs: THREAD,
       eventId: `Ev_${suffix}_${messages}`, messageTs: `800.${messages + 10}`,
       text, userId: f.owner.binding.slackUserId,
       source: 'implicit_thread_reply', contextMode: 'thread', ...fields,
@@ -95,7 +96,7 @@ async function setup(
   const signal = (agentId: string, signalTurn: SignalTurn): SlackManagementSignal => slackTurnSignal({
     turn: signalTurn,
     agentId,
-    conversation: { workspaceId, channelId: CHANNEL, threadTs: THREAD },
+    conversation: { workspaceId, channelId: channel, threadTs: THREAD },
     conversationKind: 'channel',
     slackUserId: f.owner.binding.slackUserId,
   });
@@ -109,7 +110,7 @@ async function setup(
     await executeHostSlackManagementApproval({
       turn: approvalTurn,
       assignment: {
-        workspaceId, channelId: CHANNEL, agentId: agent.id, runtimeContract: 'chickpea-v1', agent,
+        workspaceId, channelId: channel, agentId: agent.id, runtimeContract: 'chickpea-v1', agent,
       },
       turnJobId: `turn_${approvalTurn.eventId}`,
       proposalId,
@@ -177,6 +178,31 @@ test('an archive the model proposed in a person\'s turn applies only on the pers
     assert.equal(approval.kind, 'message');
     assert.ok(approval.kind === 'message' && /^Applied/.test(approval.text), JSON.stringify(approval));
     assert.equal((await f.config.getAgent(desk.id)).lifecycle, 'archived', 'the person\'s approval applies it');
+  } finally {
+    f.close();
+  }
+});
+
+// Defect caught: a build that runs nothing in a web conversation claiming and
+// applying a proposal made in one, or answering the refusal as a Slack message.
+test('this build applies no change that a web conversation proposed, and refuses before it claims the proposal', async (t) => {
+  const { f, chickpea, desk, turn, signal, tool, hostApproves } = await setup('approval-web', undefined, 'Dweb_abcdefghijklmnop');
+  const warned = t.mock.method(console, 'warn', () => undefined);
+  try {
+    const proposalId = heldProposalId(await tool(signal(CHICKPEA_AGENT_ID, turn('Archive Desk.')), 'apply_workspace_changes', {
+      idempotencyKey: 'archive-desk-web',
+      operations: [{ itemId: 'archive', kind: 'archive_agent', agentId: desk.id, expectedRevision: desk.revision }],
+    }));
+    const before = warned.mock.callCount();
+    await assert.rejects(
+      hostApproves(chickpea, turn('approve'), proposalId),
+      (error: unknown) => !(error instanceof ManagementError) && /cannot apply a change proposed in a web conversation/.test(String(error)),
+      'the refusal is no management answer, so the approval host posts nothing for it',
+    );
+    assert.equal((await f.config.getAgent(desk.id)).lifecycle, 'active', 'nothing was applied');
+    assert.equal((await f.management.getChangeSetProposal(proposalId))?.status, 'pending', 'and the proposal was never claimed');
+    assert.equal(warned.mock.callCount() - before, 1);
+    assert.match(String(warned.mock.calls.at(-1)?.arguments[0]), /approval from a web conversation was refused/, 'the operator is told');
   } finally {
     f.close();
   }

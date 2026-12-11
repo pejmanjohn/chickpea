@@ -298,6 +298,7 @@ import {
 import {
   BUILD_WEB_CONVERSATION_LEVEL,
   closedInteractionCleanup,
+  logWebTurnNotRunnable,
   runnerBeginView,
   webTurnSupport,
 } from './slack/web-conversation-support.ts';
@@ -3335,6 +3336,13 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     const threadKey = slackAgentThreadKey(job.turn, job.assignment);
     const runner = threadRunnerStub(this.env as PlatformEnv, threadKey);
     if (!stores || !runner) return false;
+    // No wake, status, or admission for a web turn below the level it needs.
+    const support = webTurnSupport(job, Date.now());
+    if (support === 'abandoned') {
+      stores.turnJobs.markError(job.id);
+      logWebTurnNotRunnable();
+    }
+    if (support !== 'supported') return false;
     const slackInstallation = stores.config.getWorkspaceInstallation(effectiveTurnSlackInstallationId(job.turn));
     // The bot identity this store verified within the window, so the runner
     // does not ask Slack for it again before the turn's first status.
