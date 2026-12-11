@@ -57,6 +57,8 @@ const LAZY_MODULES: Record<string, string> = {
   'src/slack/canvases/service.ts': 'a canvas tool call (slack/canvases/tools.ts)',
   'src/slack/ui/card-set-message.ts': 'a card click redraw or an update_card call (channels/slack.ts, slack/ui/agent-card-redraw.ts)',
   'src/slack/ui/agent-card-redraw.ts': "update_card's first call (agents/slack-thread.ts)",
+  'src/admin/web-chat-routes.ts': "a chat request under an Agent in Admin (admin/routes.ts)",
+  'src/web-chat/handles.ts': "a chat request under an Agent in Admin (admin/web-chat-routes.ts)",
   'src/slack/funding-refusal-reply.ts': 'an out-of-usage reply or an Ask an Owner click (slack/run-turn.ts, channels/slack.ts)',
   'src/board/store.ts': "the Work Board's first call: boardExecute, the alarm's retention sweep, a restore, or a board port (state/tag-state-stores.ts, config/state-backend.ts)",
   'src/board/lifecycle.ts': 'the Work Board store (board/store.ts)',
