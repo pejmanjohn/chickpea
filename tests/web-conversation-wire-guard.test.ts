@@ -11,6 +11,7 @@ import { deliverRoutineResult, routineSlackClient } from '../src/routines/delive
 import type { PreparedExecution } from '../src/routines/execution.ts';
 import { deliverSavedResult } from '../src/routines/recovery.ts';
 import type { RecordRoutineDeliveryInput, RoutineDefinition, RoutineRun, RoutineStore } from '../src/routines/types.ts';
+import { replaceSlackActionMessage } from '../src/slack/action-response-url.ts';
 import { SlackRefused, createAgentAppSlackApi } from '../src/slack/agent-apps/slack-api.ts';
 import { AttachmentReadError, readDirectSlackAttachment } from '../src/slack/attachment-client.ts';
 import {
@@ -118,6 +119,8 @@ test('a web id anywhere else is refused as a reference, never as a channel probl
   for (let level = 0; level < 40; level += 1) deep = { next: deep };
   const hiddenIndex = ['C0123ABCDEF'];
   Object.defineProperty(hiddenIndex, '0', { value: WEB_ID, enumerable: false });
+  const iteratorHides = [WEB_ID];
+  Object.defineProperty(iteratorHides, Symbol.iterator, { value: function* () { yield 'C0123ABCDEF'; } });
 
   for (const [name, args] of Object.entries({
     text: { ...realPost, text: `see https://chickpea.test/chat/${WEB_ID}?x=1` },
@@ -136,6 +139,7 @@ test('a web id anywhere else is refused as a reference, never as a channel probl
     nestedPipe: withPayload({ origin: WEB_ID, pipe() {} }),
     boxedString: withPayload({ origin: new String(WEB_ID) }),
     hiddenArrayIndex: withPayload({ origin: hiddenIndex }),
+    iteratorHides: withPayload({ origin: iteratorHides }),
     method: `https://slack.com/api/chat.postMessage?channel=${WEB_ID}`,
     unreadable: withPayload({ get origin(): string { throw new Error('unreadable'); } }),
     cyclic,
@@ -365,6 +369,7 @@ const SLACK_API_URL_FILES: Record<string, SlackApiUrlFile> = {
   'src/slack/web-client.ts': { guard: 'applied' },
   'src/slack/credentials.ts': { guard: 'applied' },
   'src/slack/agent-apps/slack-api.ts': { guard: 'applied' },
+  'src/slack/action-response-url.ts': { guard: 'applied' },
   'src/slack/attachment-client.ts': {
     guard: 'not_needed',
     why: 'sends files.info with a file id, which must match ^F[A-Z0-9_]+$ before any request, then downloads that file',
@@ -404,7 +409,7 @@ const GUARDED_FETCHES: Record<string, string[]> = {
   'src/slack/web-client.ts': ['the SDK transport, reached only through apiCall and filesUploadV2, which refuse first'],
   'src/slack/gateway/client.ts': [
     'requestJson: Slack operations reach it only through call, which refuses first; other kinds carry gateway control fields',
-    'requestAttachment: a file id that must pass isGatewayId first',
+    'requestAttachment: refuses its file id first',
   ],
   'src/slack/credentials.ts': [
     'slackAuthTest: auth.test, which sends only the bot token',
@@ -412,6 +417,7 @@ const GUARDED_FETCHES: Record<string, string[]> = {
     'slackConversationsJoin: refuses its channel first',
   ],
   'src/slack/agent-apps/slack-api.ts': ['call: refuses the body first'],
+  'src/slack/action-response-url.ts': ['replaceSlackActionMessage: refuses the message first'],
 };
 
 /** A call through the platform fetch, or through the names Chickpea gives an injected one. */
@@ -457,7 +463,7 @@ test('Slack requests leave Chickpea only through guarded paths', () => {
     if (path !== 'src/slack/web-client.ts') assert.deepEqual(slackClientImports(text), [], path);
   }
 
-  const slackApiUrls = files.filter(({ text }) => /slack\.com\/api|SLACK_API_URL|apiBaseUrl|slackApiUrl/i.test(text));
+  const slackApiUrls = files.filter(({ text }) => /slack\.com\/api|hooks\.slack|SLACK_API_URL|apiBaseUrl|slackApiUrl/i.test(text));
   assert.deepEqual(slackApiUrls.map(({ path }) => path).sort(), Object.keys(SLACK_API_URL_FILES).sort());
   const rawFetches = (path: string) => files.find((file) => file.path === path)!.text.match(RAW_FETCH)?.length ?? 0;
   for (const [path, file] of Object.entries(SLACK_API_URL_FILES)) {
@@ -484,6 +490,15 @@ test('the client import check catches a client reached under another name', () =
   assert.deepEqual(slackClientImports(
     "import type { WebClient } from '@slack/web-api';\nimport { ErrorCode, type WebClient as Client } from '@slack/web-api';",
   ), []);
+});
+
+test('a click reply through its response_url refuses a web id before sending', async (t) => {
+  const sent = recordFetch(t);
+  const responseUrl = 'https://hooks.slack.com/actions/T0123/456/abc';
+  assert.equal(await replaceSlackActionMessage(responseUrl, { text: `from ${WEB_ID}`, blocks: [] }), false);
+  assert.deepEqual(sent, []);
+  assert.equal(await replaceSlackActionMessage(responseUrl, { text: 'Added', blocks: [] }), true);
+  assert.equal(sent.length, 1);
 });
 
 test('the attachment reader refuses a web id as a file id before any request', async () => {

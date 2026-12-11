@@ -41,11 +41,15 @@ function walks(value: unknown, depth: number, json: boolean): boolean {
   if (depth >= MAX_DEPTH) return true;
   const { toJSON } = value as { toJSON?: unknown };
   if (json && typeof toJSON === 'function' && walks(toJSON.call(value), depth + 1, false)) return true;
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) if (walks(value[index], depth + 1, true)) return true;
+    return false;
+  }
   return entriesOf(value).some(([key, child]) => WEB_CONVERSATION_ID.test(key) || walks(child, depth + 1, true));
 }
 
 function entriesOf(value: object): Array<[string, unknown]> {
-  if (Array.isArray(value)) return Array.from(value, (child, index) => [String(index), child]);
+  if (Array.isArray(value)) return [];
   return value instanceof URLSearchParams || value instanceof FormData ? [...value] : Object.entries(value);
 }
 

@@ -617,6 +617,10 @@ export class GatewayDeploymentClient implements GatewayOperationClient {
     if (!isGatewayId(fileId)) {
       throw new SlackTransportError(GATEWAY_ATTACHMENT_OPERATION, 'invalid_file_id');
     }
+    const refusal = webConversationRefusal(fileId);
+    if (refusal) {
+      throw new SlackTransportError(GATEWAY_ATTACHMENT_OPERATION, refusal, { retryable: false, effectOutcome: 'failed' });
+    }
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 ||
         maxBytes > MAX_GATEWAY_ATTACHMENT_BYTES) {
       throw new SlackTransportError(GATEWAY_ATTACHMENT_OPERATION, 'invalid_max_bytes');

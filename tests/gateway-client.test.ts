@@ -357,6 +357,7 @@ test('gateway operations refuse a web conversation id before signing or sending'
       channel: 'C_SUPPORT', ts: '1.0',
       blocks: [{ type: 'section', text: { type: 'mrkdwn', text: `from <${webId}>` } }],
     }), refused('web_conversation_reference'));
+    await assert.rejects(client.readAttachment(webId, 4_096), refused('web_conversation_reference'));
     assert.equal(gateway.requests.length, before);
 
     const input = { channel: 'C_SUPPORT', text: 'hi', blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'D0123ABCDEF' } }] };
