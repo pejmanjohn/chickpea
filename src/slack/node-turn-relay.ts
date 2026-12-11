@@ -78,7 +78,9 @@ import {
 } from './turn-jobs.ts';
 import {
   closedInteractionCleanup,
+  isWebTurnRefusal,
   logWebTurnNotRunnable,
+  logWebTurnRefused,
   webTurnSupport,
   WEB_CONVERSATION_SUPPORT_RETRY_MS,
 } from './web-conversation-support.ts';
@@ -446,6 +448,7 @@ function createNodeTurnRelayContext(options: NodeTurnRelayDrainOptions) {
   const installationFor = withWebConversationBinding(
     cacheSlackInstallationExecutionContexts(resolveInstallation),
     () => getWebChatStore(env),
+    () => ({ identity: getIdentityStore(env), config: getConfigStore(env) }),
   );
   return {
     env,
@@ -562,11 +565,18 @@ function createNodeThreadDrain(
             );
             return false;
           }
-          await markTurnRecoveryRequired(job.id, 'slack_installation_unavailable');
+          const refusedWebTurn = isWebTurnRefusal(unavailable);
+          if (refusedWebTurn) {
+            if (markTurnError) await markTurnError(job.id);
+            else await markTurnDelivered(job.id);
+            logWebTurnRefused();
+          } else {
+            await markTurnRecoveryRequired(job.id, 'slack_installation_unavailable');
+          }
           if (job.turn.interactionIntent?.disposition === 'work') {
             await state.setActiveWork(slackAgentThreadKey(job.turn, job.assignment), job.id, false);
           }
-          return false;
+          return refusedWebTurn;
         }
       }
       const attempt = job.attempts + 1;
@@ -1060,6 +1070,10 @@ async function drainSlackInteractionCleanups(
         (patch) => state.recordSlackInteractionProgress?.(job.id, patch),
       );
     } catch (error) {
+      if (isWebTurnRefusal(error)) {
+        await state.recordSlackInteractionProgress(job.id, closedInteractionCleanup(job.progress.slackInteraction));
+        continue;
+      }
       console.warn('[chickpea] Slack interaction cleanup retry failed:', sanitizeError(error));
     }
   }

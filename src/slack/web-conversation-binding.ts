@@ -1,6 +1,9 @@
 import type { WebClient } from '@slack/web-api';
 
+import type { ConfigStore } from '../config/store.ts';
+import type { IdentityStore } from '../identity/types.ts';
 import type { WebChatStore } from '../web-chat/types.ts';
+import type { NormalizedSlackTurn } from './types.ts';
 import type { SlackInstallationContextResolver, SlackInstallationExecutionResolver } from './installation-execution.ts';
 import type { SlackTransport } from './transport/types.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
@@ -20,6 +23,7 @@ export async function bindWebConversation<T extends { client: WebClient; botUser
   workspaceId: string,
   channelId: string | null | undefined,
   store: () => WebChatStore,
+  authority?: () => WebTurnAuthority,
 ): Promise<T> {
   if (!isWebConversationId(channelId)) return execution;
   const { botUserId } = execution;
@@ -37,14 +41,39 @@ export async function bindWebConversation<T extends { client: WebClient; botUser
     ...bound,
     client,
     ...(bound.transport ? { transport: createWebConversationTransport(client, bound.transport.mode) } : {}),
+    ...(authority
+      ? {
+          // Asked of the installation's own client: the web conversation's answers for no real Channel.
+          authorizeWebTurn: async (turn: NormalizedSlackTurn) => {
+            const [{ authorizeWebTurn }, { createDirectSlackTransportFromWebClient }] = await Promise.all([
+              import('../web-chat/turn-fence.ts'),
+              import('./transport/direct.ts'),
+            ]);
+            return authorizeWebTurn({
+              turn,
+              store: store(),
+              ...authority(),
+              placementFacts: bound.transport ?? createDirectSlackTransportFromWebClient(execution.client),
+            });
+          },
+        }
+      : {}),
   } as T;
+}
+
+/** The stores a web turn's authorization is read from before it is dispatched, repaired or reattached. */
+export interface WebTurnAuthority {
+  identity: Pick<IdentityStore, 'getMembership'>;
+  config: Pick<ConfigStore, 'getAgent' | 'listAgentChannelGrants'>;
 }
 
 /** A resolver that binds each execution to the conversation its caller names. */
 export function withWebConversationBinding(
   resolve: SlackInstallationContextResolver,
   store: () => WebChatStore,
+  /** An executor names them, so a context it resolves for a web turn can authorize that turn again. */
+  authority?: () => WebTurnAuthority,
 ): SlackInstallationExecutionResolver {
   return async (workspaceId, run, channelId) =>
-    bindWebConversation(await resolve(workspaceId, run), workspaceId, channelId, store);
+    bindWebConversation(await resolve(workspaceId, run), workspaceId, channelId, store, authority);
 }

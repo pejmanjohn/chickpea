@@ -301,6 +301,7 @@ import {
 import {
   BUILD_WEB_CONVERSATION_LEVEL,
   closedInteractionCleanup,
+  isWebTurnRefusal,
   logWebTurnNotRunnable,
   runnerBeginView,
   WEB_TURN_NEEDS_LEVEL,
@@ -393,6 +394,8 @@ import {
   type InstallationIdentity,
 } from './identity/installation-binding.ts';
 import type { IdentityStore } from './identity/types.ts';
+import type { ConfigStore } from './config/store.ts';
+import { promiseBackedStatePort } from './config/local-state-port.ts';
 import type { IdentityRpcRequest, IdentityRpcResponse } from './identity/types.ts';
 import type { ManagementStore } from './management/store.ts';
 import { createLiveWorkspaceManagementService } from './management/live-service.ts';
@@ -3656,7 +3659,10 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
             },
           },
         ),
-    ), this.env as PlatformEnv), () => localWebChatStore(stores));
+    ), this.env as PlatformEnv), () => localWebChatStore(stores), () => ({
+      identity: promiseBackedStatePort(stores.identity) as unknown as IdentityStore,
+      config: promiseBackedStatePort(stores.config) as unknown as ConfigStore,
+    }));
   }
 
   /**
@@ -3957,6 +3963,10 @@ async function drainSlackInteractionCleanups(
         },
       );
     } catch (error) {
+      if (isWebTurnRefusal(error)) {
+        stores.turnJobs.recordSlackInteractionProgress(job.id, closedInteractionCleanup(progress));
+        continue;
+      }
       console.warn('[chickpea] Slack interaction cleanup retry failed:', sanitizeError(error));
     }
   }

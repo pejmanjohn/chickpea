@@ -7,6 +7,8 @@ import type { PlatformEnv } from '../config/state-backend.ts';
 import { getConfigStore, getSettingsStore, getWebChatStore } from '../config/state-backend.ts';
 import type { WebChatStore } from '../web-chat/types.ts';
 import { bindWebConversation } from './web-conversation-binding.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
+import { WEB_TURN_REFUSED_REASON } from './web-conversation-support.ts';
 import type { WorkspaceInstallation } from '../config/types.ts';
 import {
   isTransientSlackApiError,
@@ -49,6 +51,12 @@ export interface SlackInstallationExecutionContext {
   client: WebClient;
   /** The installation's `agentApps`: false only when no Agent here has a Slack app record. */
   agentApps?: boolean;
+  /**
+   * On a context an executor resolved for a web conversation: whether a turn
+   * there may still run (authorizeWebTurn). A web turn's admission is not
+   * trusted across New chat or a member's removal.
+   */
+  authorizeWebTurn?: (turn: NormalizedSlackTurn) => Promise<'allowed' | 'denied' | 'unavailable'>;
 }
 
 /** The Agent a run answers as, and the speaker its admission stored (absent on older rows). */
@@ -259,6 +267,13 @@ export async function verifySlackInstallationTurnAccess(
 ): Promise<void> {
   if (context.workspaceId !== turn.workspaceId) {
     throw new SlackInstallationUnavailableError(context.workspaceId, 'workspace_mismatch');
+  }
+  if (isWebConversationId(turn.channelId)) {
+    // A context that cannot ask refuses: no web turn runs on admission's word alone.
+    const access = await context.authorizeWebTurn?.(turn) ?? 'denied';
+    if (access !== 'allowed') {
+      throw new SlackInstallationUnavailableError(context.workspaceId, WEB_TURN_REFUSED_REASON, { retryable: access === 'unavailable' });
+    }
   }
   if (slackTurnSurface(turn) === 'direct') {
     // A DM or group DM has no membership to ask Slack about: admission already found no bot that can post there.

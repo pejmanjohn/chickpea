@@ -30,6 +30,24 @@ export const WEB_CONVERSATION_SUPPORT_WAIT_MS = 15 * 60_000;
 
 export const WEB_CONVERSATION_UNSUPPORTED_REASON = 'web_conversation_unsupported';
 
+/**
+ * Why a web turn's preflight failed: its conversation was replaced, or its
+ * person may no longer chat with its Agent. Final unless the preflight says
+ * it may be asked again.
+ */
+export const WEB_TURN_REFUSED_REASON = 'web_conversation_refused';
+
+/** True for the preflight's final refusal of a web turn, whichever module raised it. */
+export function isWebTurnRefusal(error: unknown): boolean {
+  const { reasonCode, retryable } = (error ?? {}) as { reasonCode?: unknown; retryable?: unknown };
+  return reasonCode === WEB_TURN_REFUSED_REASON && retryable === false;
+}
+
+/** The operator's line for a web turn refused where it would have run. It makes no Slack call. */
+export function logWebTurnRefused(): void {
+  console.warn('[chickpea] A web conversation turn ended as not runnable: its conversation was replaced, or its person may no longer chat with its Agent');
+}
+
 /** True for a conversation a build at `level` runs nothing in. */
 export function webTurnAwaitsSupport(channelId: string, level = BUILD_WEB_CONVERSATION_LEVEL): boolean {
   return level < WEB_TURN_NEEDS_LEVEL && isWebConversationId(channelId);

@@ -46,6 +46,7 @@ import {
   turnJobRunSpeaker,
   verifySlackInstallationTurnAccess,
 } from './installation-execution.ts';
+import { closedInteractionCleanup, isWebTurnRefusal } from './web-conversation-support.ts';
 import { withWebConversationBinding } from './web-conversation-binding.ts';
 import { resolveSlackPublicUrl } from './credentials.ts';
 import { abortSlackThreadAgent } from './flue-dispatch.ts';
@@ -527,7 +528,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
           env,
         },
       });
-    }), env), () => getWebChatStore(env));
+    }), env), () => getWebChatStore(env), () => ({ identity: getIdentityStore(env), config: getConfigStore(env) }));
     const config = {
       // Thread context for a delivered message; the answer is already out,
       // so a store that cannot be reached only loses this context entry.
@@ -606,7 +607,13 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
         const installation = await resolveInstallation(
           effectiveTurnSlackInstallationId(job.turn), turnJobRunSpeaker(job), job.turn.channelId,
         );
-        await verifySlackInstallationTurnAccess(installation, job.turn);
+        try {
+          await verifySlackInstallationTurnAccess(installation, job.turn);
+        } catch (error) {
+          if (!isWebTurnRefusal(error)) throw error;
+          await rows.recordSlackInteractionProgress(job.id, closedInteractionCleanup(progress));
+          return;
+        }
         await repairSlackInteractionProgress(
           job.turn,
           job.assignment,

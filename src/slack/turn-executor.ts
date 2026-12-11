@@ -78,7 +78,9 @@ import {
   type TurnJobStoreLogic,
 } from './turn-jobs.ts';
 import {
+  isWebTurnRefusal,
   logWebTurnNotRunnable,
+  logWebTurnRefused,
   webTurnSupport,
   webWaitOpen,
   WEB_CONVERSATION_SUPPORT_RETRY_MS,
@@ -303,7 +305,13 @@ export async function executeTurnJob(
       );
       return false;
     }
-    await ports.turnJobs.markRecoveryRequired(job.id, 'slack_installation_unavailable');
+    const refusedWebTurn = isWebTurnRefusal(unavailable);
+    if (refusedWebTurn) {
+      await ports.turnJobs.markError(job.id);
+      logWebTurnRefused();
+    } else {
+      await ports.turnJobs.markRecoveryRequired(job.id, 'slack_installation_unavailable');
+    }
     if (job.turn.interactionIntent?.disposition === 'work') {
       await ports.slack.setActiveWork(
         slackAgentThreadKey(job.turn, job.assignment),
@@ -311,7 +319,7 @@ export async function executeTurnJob(
         false,
       );
     }
-    return false;
+    return refusedWebTurn;
   }
   const client = installationContext.client;
   const attempt = job.attempts + 1;

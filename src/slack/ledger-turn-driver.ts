@@ -2,7 +2,7 @@ import type { WebClient } from '@slack/web-api';
 
 import { reportInteractiveDelivery } from '../config/hosted-activity.ts';
 import { installationScopeOf } from '../config/installation-scope.ts';
-import { getWebChatStore, type PlatformEnv } from '../config/state-backend.ts';
+import { getConfigStore, getIdentityStore, getWebChatStore, type PlatformEnv } from '../config/state-backend.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { givenUpRecoveryText } from '../usage/run-settlement.ts';
 import type { UsageStore } from '../usage/types.ts';
@@ -28,7 +28,10 @@ import {
   type PendingTurnJob,
 } from './turn-jobs.ts';
 import {
+  isWebTurnRefusal,
   logWebTurnNotRunnable,
+  logWebTurnRefused,
+  WEB_TURN_REFUSED_REASON,
   webTurnAwaitsSupport,
   webTurnSupport,
   webWaitOpen,
@@ -178,6 +181,7 @@ export function createLedgerSlackRunHandler(
   const installationFor = withWebConversationBinding(
     cacheSlackInstallationExecutionContexts(resolveInstallation),
     () => getWebChatStore(options.platformEnv),
+    () => ({ identity: getIdentityStore(options.platformEnv), config: getConfigStore(options.platformEnv) }),
   );
   return async (claim) => {
     const job = await options.turns.getPendingByRunId(claim.run.id);
@@ -231,6 +235,12 @@ export function createLedgerSlackRunHandler(
               ? {}
               : { retryAfterMs: unavailable.retryAfterMs }),
           };
+        }
+        if (isWebTurnRefusal(unavailable)) {
+          await options.turns.markError(job.id);
+          await clearActiveWork(options, job);
+          logWebTurnRefused();
+          return { kind: 'settled', reasonCode: WEB_TURN_REFUSED_REASON, terminalDisposition: 'skipped' };
         }
         await options.turns.markRecoveryRequired(job.id, 'slack_installation_unavailable');
         await clearActiveWork(options, job);
