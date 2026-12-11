@@ -358,7 +358,7 @@ test('a read gives the display model, with names the viewer may see and nothing 
     assert.doesNotMatch(sent, leak);
   }
   assert.ok(!sent.includes(ts) && !sent.includes(w.channel()), 'no ts and no channel id');
-  for (const element of card.blocks[1].elements) assert.match(element.token, /^[A-Za-z0-9_-]{40,}$/);
+  for (const element of card.blocks[1].elements) assert.match(element.token, /^[0-9a-f]{40,}$/);
   assert.equal(new Set([card.key, body.messages[0].key, ...card.blocks[1].elements.map((element: Json) => element.token)]).size, 5);
   assert.deepEqual((await w.request('owner', '')).body.messages, body.messages, 'a message keeps its key and its tokens from one read to the next');
 });
@@ -463,7 +463,7 @@ test('a press is refused for a control the person did not see: a stale revision,
   const invalid = { status: 400, body: { error: 'invalid_request' } };
   const stale = { status: 409, body: { error: 'stale_control' } };
 
-  assert.deepEqual(await pressAs({ control: `${button.token.slice(0, -2)}AA` }), invalid, 'a forged token');
+  assert.deepEqual(await pressAs({ control: `${button.token.slice(0, -2)}${button.token.endsWith('00') ? 'ff' : '00'}` }), invalid, 'a forged token');
   assert.deepEqual(await pressAs({ control: '1.elements.0' }), invalid, 'a block path');
   assert.deepEqual(await pressAs({ message: 'forged-key' }), invalid, 'a forged message key');
   assert.deepEqual(await pressAs({ control: card.key }), invalid, 'a key is no token');

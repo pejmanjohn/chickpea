@@ -16,25 +16,19 @@ async function digest(text: string): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
 }
 
-function base64url(bytes: Uint8Array): string {
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+/** Lowercase hex: no name the browser holds can read as a Slack id, which is uppercase. */
+function hex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function bytesOf(token: string): Uint8Array<ArrayBuffer> | undefined {
-  if (!/^[A-Za-z0-9_-]{1,4096}$/.test(token)) return undefined;
-  try {
-    const binary = atob(token.replace(/-/g, '+').replace(/_/g, '/'));
-    return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  } catch {
-    return undefined;
-  }
+  if (!/^(?:[0-9a-f]{2}){1,2048}$/.test(token)) return undefined;
+  return Uint8Array.from(token.match(/../g)!, (pair) => Number.parseInt(pair, 16));
 }
 
 /** The handle the browser names a generation by. */
 export async function webChatHandle(channelId: string): Promise<string> {
-  return base64url((await digest(`web-chat-handle:${channelId}`)).slice(0, 18));
+  return hex((await digest(`web-chat-handle:${channelId}`)).slice(0, 18));
 }
 
 /** What a sealed name is for. One kind never opens as another. */
@@ -62,7 +56,7 @@ export async function webChatSealer(channelId: string): Promise<WebChatSealer> {
       const token = new Uint8Array(IV_BYTES + sealed.length);
       token.set(iv);
       token.set(sealed, IV_BYTES);
-      return base64url(token);
+      return hex(token);
     },
     async open(kind, token) {
       const bytes = typeof token === 'string' ? bytesOf(token) : undefined;
