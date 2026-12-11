@@ -391,7 +391,10 @@ export async function startAgentPendingSetup(
     throw new AgentPendingSetupError('conflict');
   }
   await deps.betweenSteps?.('recorded');
-  return finish();
+  const result = await finish();
+  // The write lost to something that started nothing, such as an edit of the Agent: this press did not start either, so it says so.
+  if (recorded.outcome === 'refused' && result.started.length === 0) throw new AgentPendingSetupError('conflict');
+  return result;
 }
 
 export interface AgentPendingSetupChangeResult {

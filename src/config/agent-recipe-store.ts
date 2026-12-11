@@ -15,6 +15,7 @@ import {
   agentPendingSetupSettled,
   parseAgentPendingSetup,
   readAgentPendingSetup,
+  storedAgentPendingSetup,
   type AgentPendingSetupRead,
   type AgentPendingSetupWrite,
   type StoredAgentPendingSetup,
@@ -114,7 +115,9 @@ export function createAgentFromRecipe(store: RecipeConfigStore, input: CreateAge
       (input.agent.kind !== undefined && input.agent.kind !== 'user')) {
     throw new Error('A recipe creates a user Agent that its member owns, with a handle');
   }
-  const pendingSetup = agentPendingSetupSettled(setup) ? null : JSON.stringify(setup);
+  // A record is written only as text this build reads back: one too large to read would be an Agent with no setup.
+  const pendingSetup = agentPendingSetupSettled(setup) ? null : storedAgentPendingSetup(setup);
+  if (pendingSetup === undefined) throw new Error('Agent recipe create is invalid');
   try {
     return store.db.transaction((): AgentRecipeCreateResult => {
       const now = Date.now();
@@ -205,7 +208,8 @@ export function updateAgentPendingSetup(
       ? { version: 1 as const, services: [], schedules: [] }
       : readAgentPendingSetup(pendingSetup);
     // A start is the creator's alone, and it names at least one schedule.
-    if (!next || !agentPendingSetupReduces(current, next) || (next.activation && (
+    // Nor one too large to read back: recording a start adds to the text.
+    if (!next || !agentPendingSetupReduces(current, next) || storedAgentPendingSetup(next) === undefined || (next.activation && (
       next.activation.schedules.length === 0 || next.activation.actorMembershipId !== agent.creatorMembershipId))) {
       return refused('not_a_reduction');
     }

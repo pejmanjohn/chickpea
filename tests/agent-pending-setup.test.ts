@@ -576,6 +576,29 @@ test('a second start that arrives while the first is stalled helps finish it ins
   assert.equal(kit.routineLogic.listRoutines(WORKSPACE).length, 2);
 });
 
+test('a start that loses its write to an edit of the Agent starts nothing and says so, and the next press starts', async () => {
+  const kit = await readyKit();
+  let edited = false;
+  // Someone renames the Agent between this start's read and its write.
+  const updateAgentPendingSetup: RecipeKit['config']['updateAgentPendingSetup'] = async (agentId, pendingSetup, expectedRevision) => {
+    if (!edited) {
+      edited = true;
+      await kit.config.updateAgent(AGENT, { name: 'Weekly Reporter' });
+    }
+    return kit.config.updateAgentPendingSetup(agentId, pendingSetup, expectedRevision);
+  };
+  const dependencies: AgentPendingSetupDependencies = {
+    ...kit.dependencies,
+    config: Object.create(kit.config, { updateAgentPendingSetup: { value: updateAgentPendingSetup } }) as RecipeKit['config'],
+  };
+  await assert.rejects(() => start(kit, dependencies), refuses('conflict'));
+  assert.deepEqual(live(kit), []);
+  assert.equal(unresolved(kit), undefined);
+  assert.deepEqual(waitingKeys(kit), ['weekly', 'changes']);
+  assert.deepEqual((await start(kit, dependencies)).started, ['weekly', 'changes']);
+  assert.deepEqual(live(kit), [`${CHANGES}:active:${CHANNEL}`, `${WEEKLY}:active:${CHANNEL}`]);
+});
+
 test('a start and a change of Channel at once: one write wins, and no routine posts where the record no longer names', async () => {
   const kit = await readyKit({ connected: false });
   await kit.join(OTHER_CHANNEL);

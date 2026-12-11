@@ -247,6 +247,18 @@ test('Create refuses a request that is not a member\'s own Agent or that already
   assert.deepEqual(await kit.config.listUserAgents(), []);
 });
 
+test('Create refuses a record too large for this build to read back, and makes no Agent', async () => {
+  const kit = recipeKit();
+  const large = waitingSetup();
+  // Each task is within its own limit; together they pass what a read accepts.
+  large.schedules = ['one', 'two', 'three'].map((key) => ({ ...large.schedules[1]!, key, task: 'x'.repeat(60 * 1024) }));
+  await assert.rejects(() => kit.config.createAgentFromRecipe({
+    ...KEY, payloadDigest: digestOf('payload'), expiresAt: Date.now() + HOUR, agent: recipeAgent(), pendingSetup: large,
+  }), /Agent recipe create is invalid/);
+  assert.deepEqual(await kit.config.listUserAgents(), []);
+  assert.equal(await kit.config.getAgentRecipeCreate(KEY), null);
+});
+
 test('a replay row is kept for a day past its request\'s expiry, then deleted, at most 100 on each Create', async () => {
   const kit = recipeKit();
   const expired = START - AGENT_RECIPE_CREATE_RETENTION_MS;
@@ -381,6 +393,36 @@ test('no write replaces a record while its start is unresolved', async () => {
       { outcome: 'refused', reason: 'activation_unresolved', agentRevision: 2 });
   }
   assert.deepEqual((await kit.config.getAgentPendingSetup(AGENT)).pendingSetup, started);
+});
+
+test('a start that would make the record too large to read back is not written', async () => {
+  const kit = recipeKit();
+  const limit = 128 * 1024;
+  const base = waitingSetup();
+  // Each task stays within its own limit.
+  const padded = (length: number) => waitingSetup({
+    schedules: [
+      { ...base.schedules[0]!, task: 'x'.repeat(60 * 1024) },
+      { ...base.schedules[1]!, task: 'x'.repeat(length) },
+      { ...base.schedules[1]!, key: 'more', task: 'x'.repeat(60 * 1024) },
+    ],
+  });
+  // The largest record a read accepts, to the character.
+  const full = padded(limit - JSON.stringify(padded(1)).length + 1);
+  assert.equal(JSON.stringify(full).length, limit);
+  await kit.create(full);
+  assert.deepEqual((await kit.config.getAgentPendingSetup(AGENT)).pendingSetup, full);
+  const stored = kit.stored();
+  const started = {
+    ...full,
+    activation: { id: 'activation_one', channelId: CHANNEL, actorMembershipId: CREATOR, schedules: [{ key: 'changes', scheduleId: 'routine_a', requiredConnectionAccountIds: [] }] },
+  };
+  assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, started, 1),
+    { outcome: 'refused', reason: 'not_a_reduction', agentRevision: 1 });
+  assert.equal(kit.stored(), stored);
+  // What it holds can still be taken away.
+  const fewer = { ...full, schedules: [full.schedules[0]!] };
+  assert.deepEqual(await kit.config.updateAgentPendingSetup(AGENT, fewer, 1), { outcome: 'written', agentRevision: 2, pendingSetup: fewer });
 });
 
 test('a start that names another Channel than the record, or a schedule the record lacks, is not written', async () => {
