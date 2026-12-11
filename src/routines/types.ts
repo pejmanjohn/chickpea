@@ -6,6 +6,7 @@ import type { AuditEvent, AuditEventFilter } from '../audit/types.ts';
 import type { ProviderAuthRoute } from '../config/runtime-model.ts';
 import type { SourceVisibility } from '../work/types.ts';
 import type { RoutineDayPostStore, RoutineDeliveryClaim, RoutineReportDay } from './day-post-types.ts';
+import type { RoutineRecipeStore } from './recipe-types.ts';
 import type {
   RoutineNoticeDeliveryStatus,
   RoutineNoticeKind,
@@ -761,7 +762,7 @@ export interface MarkRoutineScheduleActionReceiptQueuedInput {
   at: number;
 }
 
-export interface RoutineStore extends RoutineDayPostStore, RoutineRecoveryStore {
+export interface RoutineStore extends RoutineDayPostStore, RoutineRecoveryStore, RoutineRecipeStore {
   reserveScheduleAction(input: ReserveRoutineScheduleActionInput): Promise<RoutineScheduleAction>;
   getScheduleAction(actionId: string): Promise<RoutineScheduleAction | undefined>;
   claimScheduleAction(input: ClaimRoutineScheduleActionInput): Promise<ClaimRoutineScheduleActionResult>;

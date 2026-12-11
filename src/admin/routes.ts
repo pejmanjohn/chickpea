@@ -44,6 +44,7 @@ import { onboardingAssetBytes } from './onboarding-assets.ts';
 import { createPublicAssetRoutes } from '../assets/routes.ts';
 import { adminUiAssetVersion } from './ui-assets.ts';
 import { createRoutineAdminApi } from './routines-api.ts';
+import { createAgentPendingSetupAdminApi } from './agent-pending-setup-api.ts';
 import {
   RoutineContentAccessResolver,
   routineContentReadable,
@@ -720,6 +721,7 @@ import {
 } from '../slack/agent-presence/announcements.ts';
 import { AgentPresenceReconciler } from '../slack/agent-presence/reconciler.ts';
 import {
+  memberChannelViews,
   resolvePrivateAgentAudience,
   type PrivateAgentAudience,
 } from '../slack/agent-access.ts';
@@ -7050,6 +7052,28 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     work,
     contentAccess: routineContentAccess,
     ...(options.routineCapability ? { capability: options.routineCapability } : {}),
+  }));
+  // A recipe's setup that waits on an Agent: its creator reads it and starts its schedules.
+  app.route('/admin/api', createAgentPendingSetupAdminApi({
+    principal: (c) => principalByContext.get(c),
+    dependencies: (c) => ({
+      config: store(c),
+      routines: routines(c),
+      identity: identity(c),
+      // Slack's own view, read for this request. A Channel Slack cannot confirm is never posted to.
+      channelView: async ({ workspaceId, channelId, slackUserId }) => {
+        try {
+          const views = await memberChannelViews([channelId], slackUserId, await agentSlackTransport(c, workspaceId));
+          return views.get(channelId) ?? 'unavailable';
+        } catch {
+          return 'unavailable';
+        }
+      },
+      schedulingAvailable: () => (options.routineCapability?.(c) ?? resolveRoutineCapability({
+        cloudflare: isCloudflareTarget(),
+        nodeAvailable: nodeRoutineSchedulerAvailable(),
+      })).available,
+    }),
   }));
   const usageAgentNames = async (c: Context) => new Map([
     [CHICKPEA_AGENT_ID, 'Chickpea'],

@@ -19,6 +19,14 @@ import { splitInstallationObjectName } from '../config/installation-scope.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
 import type { RoutineRecoveryStore, RoutineSideEffectSummary } from './recovery-types.ts';
 import type {
+  RecipeRoutineActivation,
+  RecipeRoutineRelease,
+  RecipeRoutineSave,
+  RecipeRoutineStep,
+  ReleaseRecipeRoutinesInput,
+  SaveRecipeRoutineInactiveInput,
+} from './recipe-types.ts';
+import type {
   ListRoutineReportDateDeliveriesInput,
   ReconcileRoutineDeliveryInput,
   ReleaseRoutineDeliveryInput,
@@ -335,11 +343,12 @@ const ACCESS_FAILURES = new Set<RoutineRun['failureClass']>([
 export class RoutineStoreLogic {
   private readonly audit: AuditStoreLogic;
   private readonly work: WorkStoreLogic;
-  private readonly config: ConfigStoreLogic;
+  /** Shares this store's database, so one transaction covers a routine and its Agent's rows. */
+  readonly config: ConfigStoreLogic;
 
   constructor(
     readonly db: StateDb,
-    private readonly now: () => number = Date.now,
+    readonly now: () => number = Date.now,
     /** Records each attempt's Flue instance on a store serving one installation of many. */
     private readonly objects?: InstallationObjectRecorder,
   ) {
@@ -1463,6 +1472,12 @@ export class RoutineStoreLogic {
       const target = targetState(input.action);
       if (routine.state === target) return routine;
       if (routine.state === 'pending_authority' && input.action !== 'disable') {
+        throw routineError('routine_transition_invalid', 'Routine state transition is invalid.');
+      }
+      // A Channel routine that never became active stays that way: only its
+      // start's last step makes it active, so a disable is never resumed.
+      if (input.action === 'resume' && routine.destination.kind === 'channel' && this.db.get(
+        'SELECT 1 AS waiting FROM routine_pending_authority WHERE routine_id = ?', routine.id)) {
         throw routineError('routine_transition_invalid', 'Routine state transition is invalid.');
       }
       if (
@@ -2968,7 +2983,7 @@ export class RoutineStoreLogic {
     }
   }
 
-  private insertRoutine(input: {
+  insertRoutine(input: {
     id: string;
     workspaceId: string;
     channelId: string;
@@ -2981,9 +2996,11 @@ export class RoutineStoreLogic {
     actorId: string;
     at: number;
     sourceVisibility: SourceVisibility;
+    /** A recipe's Channel routine, which waits for its start's last step (recipe-store.ts). */
+    waiting?: boolean;
   }): void {
     const d = input.definition;
-    const direct = input.destination.kind === 'direct_thread';
+    const direct = input.destination.kind === 'direct_thread' || input.waiting === true;
     this.db.run(
       `INSERT INTO routines (
         id, source_visibility, workspace_id, channel_id, destination_kind,
@@ -3027,7 +3044,7 @@ export class RoutineStoreLogic {
     );
   }
 
-  private insertPendingAuthority(
+  insertPendingAuthority(
     routineId: string,
     routineVersion: number,
     destinationBindingDigest: string,
@@ -3051,7 +3068,7 @@ export class RoutineStoreLogic {
     );
   }
 
-  private ensureRoutineWorkBinding(
+  ensureRoutineWorkBinding(
     routineId: string,
     workspaceId: string,
     channelId: string,
@@ -3220,6 +3237,45 @@ export class RoutineStoreLogic {
     }
   }
 
+  /**
+   * Deletes a Channel routine that never became active, which only a recipe's
+   * start makes; any other routine is left alone. In the caller's transaction.
+   */
+  deleteWaitingChannelRoutine(routineId: string): boolean {
+    const current = this.getRoutine(routineId);
+    if (!current || current.deletedAt !== null || current.destination.kind !== 'channel' ||
+        current.state === 'active' || !this.db.get(
+          'SELECT 1 AS waiting FROM routine_pending_authority WHERE routine_id = ?', routineId)) return false;
+    this.tombstoneRoutine(current, {
+      actorId: null,
+      actorClass: 'system',
+      confirmationId: null,
+      idempotencyKey: `routine:recipe-released:${routineId}`,
+      at: this.now(),
+    });
+    this.db.run('DELETE FROM routine_pending_authority WHERE routine_id = ?', routineId);
+    return true;
+  }
+
+  deleteAgentWaitingRoutines(agentId: string): string[] {
+    return this.config.listAgentScheduleReferences(agentId)
+      .map(({ scheduleId }) => scheduleId)
+      .filter((scheduleId) => this.deleteWaitingChannelRoutine(scheduleId));
+  }
+
+  // The recipe side loads on first use (recipe-store.ts), as day posts do.
+  async saveRecipeRoutineInactive(input: SaveRecipeRoutineInactiveInput): Promise<RecipeRoutineSave> {
+    return (await import('./recipe-store.ts')).saveRecipeRoutineInactive(this, input);
+  }
+
+  async activateRecipeRoutine(input: RecipeRoutineStep): Promise<RecipeRoutineActivation> {
+    return (await import('./recipe-store.ts')).activateRecipeRoutine(this, input);
+  }
+
+  async releaseRecipeRoutines(input: ReleaseRecipeRoutinesInput): Promise<RecipeRoutineRelease> {
+    return (await import('./recipe-store.ts')).releaseRecipeRoutines(this, input);
+  }
+
   /** Scrubs the saved body and future schedule; body-free revisions, runs and audit stay. */
   private tombstoneRoutine(
     current: RoutineDefinition,
@@ -3334,7 +3390,7 @@ export class RoutineStoreLogic {
     }
   }
 
-  private assertCapacity(
+  assertCapacity(
     workspaceId: string,
     channelId: string,
     triggerKind: RoutineDefinition['triggerKind'],
@@ -3419,7 +3475,7 @@ export class RoutineStoreLogic {
     }
   }
 
-  private replaceReservations(
+  replaceReservations(
     routineId: string,
     reservations: RoutineScheduleReservation[],
   ): void {
@@ -3496,7 +3552,7 @@ export class RoutineStoreLogic {
     }
   }
 
-  private insertRevision(
+  insertRevision(
     routineId: string,
     version: number,
     definition: RoutineDefinitionContent | null,
@@ -3652,7 +3708,7 @@ export class RoutineStoreLogic {
     }
   }
 
-  private appendRoutineAudit(
+  appendRoutineAudit(
     idempotencyKey: string,
     eventType: string,
     routine: RoutineDefinition,
@@ -4735,9 +4791,9 @@ function scheduleActionConflict(): RoutineStateError {
   );
 }
 
-function definitionHash(definition: RoutineDefinitionContent): string;
-function definitionHash(definition: RoutineDefinition): string;
-function definitionHash(definition: RoutineDefinitionContent | RoutineDefinition): string {
+export function definitionHash(definition: RoutineDefinitionContent): string;
+export function definitionHash(definition: RoutineDefinition): string;
+export function definitionHash(definition: RoutineDefinitionContent | RoutineDefinition): string {
   return hashRoutineValue(JSON.stringify(definitionContent(definition)));
 }
 
