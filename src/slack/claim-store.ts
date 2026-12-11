@@ -951,7 +951,7 @@ export class SqliteSlackStateStore {
   private readonly gatewayInbox: SqliteGatewayInboxStore;
   private readonly turnJobRows: TurnJobStoreLogic;
 
-  constructor(path: string, now: () => number = Date.now) {
+  constructor(path: string, now: () => number = Date.now, options: { webConversationLevel?: number } = {}) {
     this.db = openStateDb(path);
     const slack = new SlackStateLogic(this.db, now);
     const turnJobs = new TurnJobStoreLogic(this.db, now);
@@ -965,6 +965,7 @@ export class SqliteSlackStateStore {
     const facade: SlackStateStore = localSlackStateStore({
       slack, work, turnJobs, presentations, uiSurfaces,
       webChat: () => webChat ??= import('../web-chat/store.ts').then(({ WebChatStoreLogic }) => new WebChatStoreLogic(this.db, now)),
+      ...(options.webConversationLevel === undefined ? {} : { webConversationLevel: options.webConversationLevel }),
     });
     Object.assign(this, facade);
   }

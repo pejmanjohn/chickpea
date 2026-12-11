@@ -22,6 +22,8 @@ export function localSlackStateStore(input: {
   uiSurfaces?: UiSurfaceStoreLogic;
   /** Web conversations over the same database. Without them nothing is admitted into one. */
   webChat?: () => Promise<WebChatStoreLogic>;
+  /** A level only a test names. */
+  webConversationLevel?: number;
 }): SlackStateStore {
   const { slack, work, turnJobs, presentations, uiSurfaces } = input;
   return {
@@ -29,7 +31,9 @@ export function localSlackStateStore(input: {
     retireWebChat: async (request) =>
       input.webChat ? (await input.webChat()).retirement(request, turnJobs) : { op: 'unsupported' },
     admitWebTurn: async (request) => {
-      if (!input.webChat || BUILD_WEB_CONVERSATION_LEVEL < WEB_TURN_NEEDS_LEVEL) return { ok: false, error: 'unsupported' };
+      if (!input.webChat || (input.webConversationLevel ?? BUILD_WEB_CONVERSATION_LEVEL) < WEB_TURN_NEEDS_LEVEL) {
+        return { ok: false, error: 'unsupported' };
+      }
       return (await input.webChat()).admitTurn(request, (admission) =>
         slack.admitCanonicalInTransaction(admission, work, turnJobs, presentations, uiSurfaces));
     },

@@ -87,7 +87,7 @@ function releaseRetiredWork(db: StateDb, turnJobs: RetiredTurnEnder, conversatio
   db.run(
     `UPDATE slack_run_presentations SET repair_required = 0
      WHERE workspace_id = ? AND channel_id = ? AND repair_required = 1
-       AND turn_job_id NOT IN (SELECT id FROM turn_jobs WHERE ${IN_CONVERSATION} AND delivered = 0)`,
+       AND json_extract(presentation_json, '$.turnJobId') NOT IN (SELECT id FROM turn_jobs WHERE ${IN_CONVERSATION} AND delivered = 0)`,
     conversation.workspaceId,
     conversation.channelId,
     prefix.length,
