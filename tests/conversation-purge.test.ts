@@ -100,6 +100,11 @@ const EXEMPT: ReadonlyArray<{ reason: string; tables: readonly string[] }> = [
     ],
   },
   {
+    reason: "A recipe Create's replay record: workspace, member and request ids, a payload digest and the Agent's id, " +
+      'no text; pruned a day after its review receipt expires.',
+    tables: ['config_agent_recipe_creates'],
+  },
+  {
     reason: "The Agent's memory, keyed by Agent and kept as for a DM, and its write receipts: digests, no text.",
     tables: ['agent_memories', 'agent_memory_mutation_receipts'],
   },
