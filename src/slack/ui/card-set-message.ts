@@ -12,7 +12,7 @@
 import { isRecord } from '../../security/content-validation.ts';
 import type { SlackStateStore } from '../claim-store.ts';
 import { slackPlatformErrorCode } from '../errors.ts';
-import { isSlackRateLimitError, slackRetryAfterMs, type SlackReadGate } from '../read-budget.ts';
+import { isSlackRateLimitError, slackReadGateFor, slackRetryAfterMs, type SlackReadGate } from '../read-budget.ts';
 import { checkSlackBlocks } from './block-kit-limits.ts';
 import type { SlackUiMessage } from './interaction-payload.ts';
 import { CARD_STATUS_BLOCK, CARD_STATUS_LINES, renderCardSet } from './render-display.ts';
@@ -88,9 +88,10 @@ function slackTsAt(ms: number): string {
  */
 export async function readCardSetMessage(
   client: SlackRepliesClient,
-  gate: SlackReadGate,
+  workspaceGate: SlackReadGate,
   record: UiSurfaceRecord,
 ): Promise<SlackUiMessage | CardSetRedrawSkip> {
+  const gate = slackReadGateFor(record.channelId, workspaceGate);
   if (!(await gate.reserve('conversations.replies')).ok) return 'read_budget';
   let response: unknown;
   try {

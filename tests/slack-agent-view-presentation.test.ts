@@ -1194,6 +1194,35 @@ test('a receipt read waits for the shared app\'s read budget and leaves the rece
   }
 });
 
+test('a receipt read in a web conversation reserves no Slack read and settles from the conversation', async () => {
+  const asked: string[] = [];
+  const h = harness({
+    schemaVersion: 3,
+    owner: { kind: 'chickpea' },
+    root: { ...ROOT, channelId: 'Dweb_abcdefghijklmnop' },
+    readGate: {
+      gated: true,
+      async reserve(method) { asked.push(method); return { ok: false, retryAt: 60_000 }; },
+      async rateLimited() {},
+    },
+  });
+  try {
+    const prepared = await h.presentation.beginActivity({
+      kind: 'reading', action: 'Reading', object: 'the request', text: 'Reading the request',
+    }, 'message');
+    assert.ok(prepared);
+    await h.presentation.recordActivityReceipt(prepared.operationId, 'unknown');
+    h.setThreadReplies([{ ts: '1785700100.000355', client_msg_id: slackClientMessageId(prepared.operationId) }]);
+    await h.presentation.reconcileActivityReceipts();
+    assert.deepEqual(asked, []);
+    assert.equal(h.calls.filter((call) => call.method === 'conversations.replies').length, 1);
+    const stored = h.store.get(h.runId);
+    assert.equal(stored?.schemaVersion === 3 && stored.currentActivity?.operation.certainty, 'acknowledged');
+  } finally {
+    h.db.close();
+  }
+});
+
 test('a receipt read of a deployment serving many installations books from the workspace read budget', async () => {
   const booked: string[] = [];
   let reads = 1;

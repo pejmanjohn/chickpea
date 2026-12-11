@@ -17,6 +17,7 @@ import type { SlackStateStore } from './claim-store.ts';
 import { isGatewaySlackWebClient } from './gateway/web-client.ts';
 import { DEFAULT_SLACK_READ_BUDGET, type SlackReadMethod } from './run-presentations.ts';
 import { SlackTransportError } from './transport/types.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
 
 export type { SlackReadMethod } from './run-presentations.ts';
 
@@ -67,6 +68,16 @@ export const UNGATED_SLACK_READS: SlackReadGate = Object.freeze({
   reserve: async () => OK,
   rateLimited: async () => {},
 });
+
+/**
+ * The gate for reads of one conversation. A web conversation is read from its
+ * own store, so its reads reserve, pace and spend none of the workspace's
+ * Slack reads. Every read of a conversation that may be a web one takes its
+ * gate here.
+ */
+export function slackReadGateFor(channelId: string, gate: SlackReadGate): SlackReadGate {
+  return isWebConversationId(channelId) ? UNGATED_SLACK_READS : gate;
+}
 
 export function createSlackReadGate(input: {
   state: Pick<SlackStateStore, 'reserveSlackRead' | 'applySlackReadCooldown'> | undefined;
