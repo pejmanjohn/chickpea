@@ -296,6 +296,37 @@ for (const [who, lose] of LOST_ACCESS) {
   });
 }
 
+test('a send the store refuses answers no browser step, and a turn that is not its person\'s is not admitted', async () => {
+  await withWorld(async (world) => {
+    const { stores } = world;
+    assert.equal((await world.send('m1', 'Before.')).outcome, 'accepted');
+    const browserAction = await createBrowserAction(stores.settings, {
+      workspaceId: 'T1', channelId: world.channelId, threadTs: world.enqueued[0]!.turn.threadTs, agentId: 'agent_support',
+      actorSlackUserId: 'U1', actorMembershipId: world.membershipId,
+      loginId: `wl_${'a'.repeat(32)}`, host: 'billing.example.com', url: 'https://billing.example.com/plan',
+      title: 'Plan', ref: 'e3', role: 'button', name: 'Confirm change', occurrence: 0, action: 'click',
+      description: 'click "Confirm change"',
+    });
+    const provided = { stores, gatewayClient: world.gateway, enqueueTurn: async (job: TurnJob) => (world.enqueued.push(job), { ok: true as const, value: null }) };
+    const stranger = await admitWebConversationMessage({
+      workspaceId: 'T1', channelId: world.channelId, slackUserId: 'U2', messageTs: '1900000000.000001',
+      threadTs: world.enqueued[0]!.turn.threadTs, send: { clientMessageId: 'x1', text: 'approve' }, provided,
+    });
+    assert.deepEqual([stranger?.refusal, stranger?.stored], ['conversation_replaced', undefined]);
+
+    // New chat commits after the rule passed and the step was read, before the store's transaction.
+    const admit = stores.slackState.admitWebTurn!.bind(stores.slackState);
+    stores.slackState.admitWebTurn = async (request) => {
+      if (request.kind === 'admit') world.logic.retire('T1', world.channelId);
+      return admit(request);
+    };
+    assert.equal((await world.send('m2', 'approve', { admit: (message) => admitWebConversationMessage({ ...message, provided }) })).outcome,
+      'conversation_replaced');
+    assert.equal((await getBrowserAction(stores.settings, browserAction.id))?.status, 'pending');
+    assert.equal(world.enqueued.length, 1);
+  });
+});
+
 test('Slack not answering for the person leaves a send and a queued turn to be asked again', async () => {
   await withWorld(async (world) => {
     assert.equal((await world.send('m1', 'Before.')).outcome, 'accepted');

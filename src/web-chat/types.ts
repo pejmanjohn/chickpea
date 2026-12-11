@@ -128,9 +128,10 @@ export interface WebChatStore {
 }
 
 /**
- * The local authority the chat rule was decided from: the membership's status
- * and role, whether its access is active, the Slack user linked to it, and
- * the Agent's configuration revision with its Channel grants. Work is
+ * The local authority the chat rule was decided from: the membership's role,
+ * whether it is active (its status, its access overlay, and its link to the
+ * Slack user who chats), and the Agent's configuration revision with its
+ * Channel grants. Work is
  * admitted, and a turn dispatched, only while the store still reads the same.
  */
 export interface WebChatAuthority {

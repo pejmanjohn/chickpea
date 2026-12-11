@@ -42,12 +42,7 @@ export function webChatAuthority(facts: WebChatAuthorityFacts): WebChatAuthority
   return {
     membershipId: facts.membershipId,
     membership: membership
-      ? [
-          membership.status,
-          membership.role,
-          webChatMembershipIsActive(facts) ? 'active' : 'inactive',
-          facts.linkedMembershipId === facts.membershipId ? facts.slackUserId : 'unlinked',
-        ].join('/')
+      ? `${membership.role}/${webChatMembershipIsActive(facts) ? 'active' : 'inactive'}`
       : `missing:${crypto.randomUUID()}`,
     agentId: facts.agentId,
     agent: facts.agentRevision === undefined ? `missing:${crypto.randomUUID()}` : `${facts.agentRevision}|${grants.join(',')}`,

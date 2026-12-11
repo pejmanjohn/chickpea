@@ -404,10 +404,10 @@ conversation client serves it.
      text. It runs outside any transaction, because it awaits Slack's record
      of the person and Slack facts about Channel placement. Those facts have
      the same freshness they have when a Slack DM is admitted. The decision
-     records the local authority it read: the membership's status and role,
-     whether its access is active, the Slack user linked to it, and the
-     Agent's configuration revision, which covers its DM setting, with its
-     Channel grants.
+     records the local authority it read: the membership's role, whether
+     it is active (its status, its access overlay, and its link to the Slack
+     user who chats), and the Agent's configuration revision, which covers
+     its DM setting, with its Channel grants.
   3. Then, in one store transaction, the server:
      1. checks that the generation is live;
      2. checks that the authority is unchanged;

@@ -421,12 +421,15 @@ for (const [backend, open] of backends) {
     const { store, db } = harness(authorityTables(open()));
     const { channelId } = store.open(ADA);
     const admitted: string[] = [];
-    const admit = (ts: string, extra: { send?: { clientMessageId: string; text: string }; authority?: WebChatAuthority; root?: string } = {}) =>
+    const admit = (
+      ts: string,
+      extra: { send?: { clientMessageId: string; text: string }; authority?: WebChatAuthority; root?: string; userId?: string } = {},
+    ) =>
       store.admitTurn({
         kind: 'admit',
         authority: extra.authority ?? store.authority(ADA),
         ...(extra.send ? { send: extra.send } : {}),
-        admission: { turnJob: { turn: { workspaceId: TEAM, channelId, userId: 'UADA', messageTs: ts, threadTs: extra.root ?? ts } } },
+        admission: { turnJob: { turn: { workspaceId: TEAM, channelId, userId: extra.userId ?? 'UADA', messageTs: ts, threadTs: extra.root ?? ts } } },
       }, () => (admitted.push(ts), { claimed: true }));
     const refusal = (response: ReturnType<typeof admit>) => response.ok ? 'admitted' : response.error;
     const prepared = store.admitTurn({ kind: 'prepare', workspaceId: TEAM, channelId, clientMessageId: 'm1', text: 'hello' }, () => ({ claimed: true }));
@@ -449,6 +452,7 @@ for (const [backend, open] of backends) {
       assert.deepEqual(store.appendPersonMessage({ workspaceId: TEAM, channelId, clientMessageId, text: 'x' }), { ok: false, error: 'invalid_arguments' });
     }
     assert.equal(refusal(admit('1900000000.000003', { root })), 'admitted', 'a press, a wake or a follow-up');
+    assert.equal(refusal(admit('1900000000.000004', { root, userId: 'UGRACE' })), 'conversation_replaced', 'only the conversation\'s person');
     assert.equal(admitted.length, 3);
 
     const read = store.authority(ADA);

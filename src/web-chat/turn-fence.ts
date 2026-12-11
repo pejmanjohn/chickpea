@@ -11,13 +11,13 @@ import type { WebChatStore } from './types.ts';
  * to decide it again; false leaves the refusal.
  */
 export async function authorizeWebAdmission(
-  admission: Pick<SlackTurnAdmission, 'turn' | 'stores' | 'execution' | 'webAgentId'>,
+  admission: Pick<SlackTurnAdmission, 'turn' | 'stores' | 'execution'>,
   web: SlackWebAdmission,
   installationTransport: SlackTransport,
 ): Promise<boolean> {
   const { turn, stores } = admission;
   const { conversation } = web;
-  if (!conversation || conversation.agentId !== admission.webAgentId) {
+  if (!conversation) {
     web.refusal = 'conversation_replaced';
     return false;
   }
