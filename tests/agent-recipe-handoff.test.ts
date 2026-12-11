@@ -495,8 +495,8 @@ test('a request that does not parse or compile is refused as invalid', async (t)
     { ...k.reviewed(), timeZone: 'Not/AZone' },
     // The recipe has a schedule, so it needs a Channel.
     noChannel,
-    // A name Chickpea keeps for itself.
-    k.reviewed({ name: 'Chickpea' }),
+    // A name Chickpea keeps for itself: no review compiles it, and Create refuses it whatever digest it carries.
+    { ...k.reviewed(), name: 'Chickpea' },
     `{"document":"${'x'.repeat(400 * 1024)}"}`,
   ];
   for (const body of invalid) {
@@ -511,6 +511,8 @@ test('the Channel is checked for this member at Create', async (t) => {
     assert.equal(await refusal(await k.post(AGENT_RECIPE_CREATE_PATH, slackUserId, request)), 'channel_unavailable');
   // A private Channel the member is not in, though Chickpea is.
   await unavailable(k.reviewed({ channelId: OTHER_PRIVATE, channelName: 'board' }));
+  // The same answer whatever name the request was compiled with, so the digest check confirms no guess at it.
+  await unavailable(k.reviewed({ channelId: OTHER_PRIVATE, channelName: 'a-guess' }));
   // A private Channel another member reviewed with, used by a member who is not in it.
   await unavailable(k.reviewed({ channelId: JOINED_PRIVATE, channelName: 'finance' }), SECOND_MEMBER);
   await unavailable(k.reviewed({ channelId: ARCHIVED, channelName: 'old' }));

@@ -239,13 +239,15 @@ export async function createAgentFromRecipeRequest(
   // 4. Compile again, and refuse anything but what the member reviewed. The
   // request names a Channel by ID, and compile substitutes its name, so the
   // name is Slack's, read now.
-  let channel: { id: string; name: string; shown: boolean } | undefined;
+  let channel: { id: string; name: string } | undefined;
   if (payload.channelId !== undefined) {
     const found = await deps.slack(member.workspaceId)
       .then((slack) => chosenChannel(slack, payload.channelId!, member.slackUserId))
       .catch(() => undefined);
-    if (!found) return refused('channel_unavailable');
-    channel = { id: payload.channelId, ...found };
+    // A Channel this member may not choose is refused here, before the compile
+    // that reads its name: the digest check never answers about a name they cannot see.
+    if (!found?.shown) return refused('channel_unavailable');
+    channel = { id: payload.channelId, name: found.name };
   }
   const compiled = compileAgentRecipe({
     document: payload.document,
@@ -253,7 +255,7 @@ export async function createAgentFromRecipeRequest(
     name: payload.name,
     avatar: payload.avatar,
     workspaceName: await deps.workspaceName(member.workspaceId),
-    ...(channel ? { channel: { id: channel.id, name: channel.name } } : {}),
+    ...(channel ? { channel } : {}),
     timeZone: payload.timeZone,
   });
   if (!compiled.ok) return refused('invalid');
@@ -265,9 +267,9 @@ export async function createAgentFromRecipeRequest(
     return refused('invalid');
   }
 
-  // 5. The member may choose the Channel, now.
-  if (channel && (!channel.shown ||
-      (await deps.config.getChannel(member.workspaceId, channel.id))?.lifecycle === 'archived')) {
+  // 5. The member may choose the Channel, now. Slack's view was read with its
+  // name above; Chickpea's own record of the Channel is read here.
+  if (channel && (await deps.config.getChannel(member.workspaceId, channel.id))?.lifecycle === 'archived') {
     return refused('channel_unavailable');
   }
 

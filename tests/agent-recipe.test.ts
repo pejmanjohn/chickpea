@@ -659,6 +659,13 @@ test('the name, avatar, Channel, and time zone are checked', () => {
   assertRefused(adsInput({}, { name: 'x'.repeat(241) }), 'name', 'too_long');
   // The support recipe does not, so only create_agent's rules apply.
   assert.equal(compileAgentRecipe(supportInput(undefined, { name: 'Help <desk>' })).ok, true);
+  // A name or a handle Chickpea keeps for itself, by the store's own rule: a review never passes what Create refuses.
+  for (const name of ['Chickpea', ' chickpea ', 'Chick-Pea', 'C.h.i.c.k.p.e.a', '\uff23hickpea']) {
+    assertRefused(adsInput({}, { name }), 'name', 'invalid');
+    assertRefused(supportInput(undefined, { name }), 'name', 'invalid');
+  }
+  assert.equal(compileAgentRecipe(adsInput({}, { name: 'Chickpea Reports' })).ok, true);
+  assertRefused({ ...adsInput(), document: { ...adsRecipe(), handle: 'chick-pea' } }, 'document', 'invalid');
   assertRefused(adsInput({}, { avatar: 'unknown' }), 'avatar', 'invalid');
 
   const { channel: _channel, ...withoutChannel } = adsInput();
