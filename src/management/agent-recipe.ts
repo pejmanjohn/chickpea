@@ -10,6 +10,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
+import { reservedAgentIdentityField } from '../config/agent-id.ts';
 import { SKILL_DESCRIPTION_MAX_LENGTH, skillsWriteProblem } from '../config/agent-write-rules.ts';
 import { isMcpToolReviewRequired } from '../config/mcp-access.ts';
 import { resolveConnectorCatalogPreset, type ConnectorCatalogPreset } from '../config/presets.ts';
@@ -843,6 +844,11 @@ export function compileAgentRecipe(input: AgentRecipeCompileInput): AgentRecipeC
   const name = typeof input.name === 'string' ? input.name.trim() : '';
   const nameRefusal = agentNameRefusal(document, name);
   if (nameRefusal) refuse('name', nameRefusal);
+  // The store's own rule for a user Agent (`validateUserAgent`): a name or a
+  // handle Chickpea keeps for itself. Refused here, so a review never passes
+  // what Create refuses. The Agent's ID is Create's to pick, and is not checked.
+  if (!nameRefusal && reservedAgentIdentityField({ id: '', name })) refuse('name', 'invalid');
+  if (reservedAgentIdentityField({ id: '', name: '', handle: document.handle })) refuse('document', 'invalid');
   if (!(DEFAULT_AGENT_AVATAR_NAMES as readonly string[]).includes(input.avatar)) refuse('avatar', 'invalid');
   const timeZone = resolveRecipeTimeZone(input.timeZone);
   if (timeZone === undefined) refuse('timeZone', 'invalid');
@@ -1210,6 +1216,24 @@ export function agentRecipeAnswersDigest(input: {
 /** Exactly what Create executes. */
 export function agentRecipeCompiledDigest(compiled: AgentRecipeCompiled): string {
   return taggedDigest('compiled', compiled);
+}
+
+/**
+ * What Create's replay record binds: the whole request except its request ID,
+ * as it was sent. A repeat of a request ID with another digest is a conflict.
+ */
+export function agentRecipeCreatePayloadDigest(request: {
+  document: AgentRecipe;
+  answers: Readonly<Record<string, AgentRecipeAnswer>>;
+  name: string;
+  avatar: string;
+  channelId?: string;
+  timeZone: string;
+  compiledDigest: string;
+  expiresAt: number;
+}): string {
+  const { document, answers, name, avatar, channelId, timeZone, compiledDigest, expiresAt } = request;
+  return taggedDigest('create', { document, answers, name, avatar, channelId, timeZone, compiledDigest, expiresAt });
 }
 
 // Time zones.

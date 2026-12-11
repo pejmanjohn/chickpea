@@ -22,6 +22,7 @@ import {
 import type { OAuthContinuation } from './connections/types.ts';
 import { BETTER_AUTH_PUBLIC_PATHS, MCP_OAUTH_PATHS } from './auth/public-auth-paths.ts';
 import { lazyRoutes } from './http/lazy-routes.ts';
+import { AGENT_RECIPE_PATHS, agentRecipeHandoffOf } from './management/agent-recipe-handoff.ts';
 import { recoveryOnlyGate } from './auth/request-auth-control.ts';
 import { activityStatusForObservation } from './activity/status.ts';
 import { noteAgentAuthoringActivation } from './management/workspace-change-tools.ts';
@@ -341,6 +342,13 @@ app.route('/', lazyRoutes('Admin routes', ADMIN_ROUTE_PATHS, async () => {
     }));
 }));
 app.route('/', createAgentSlackAppRoutes({ serveDelivery: serveAgentAppSlackDelivery }));
+// A host's calls for a recipe's member. Without the host's handoff these paths
+// do not exist, and their module is never loaded.
+for (const path of AGENT_RECIPE_PATHS) {
+  app.use(path, async (c, next) => agentRecipeHandoffOf(c.env as PlatformEnv | undefined) ? next() : c.notFound());
+}
+app.route('/', lazyRoutes('Agent recipe routes', AGENT_RECIPE_PATHS, async () =>
+  (await import('./management/agent-recipe-routes.ts')).createAgentRecipeRoutes()));
 app.route('/channels/slack', channel.route());
 
 export default app;
