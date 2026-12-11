@@ -8,6 +8,7 @@ import type { AgentAppBot } from '../slack/agent-app-bots.ts';
 import type { SlackTransport } from '../slack/transport/types.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
 import type { SlackUiAdmission } from '../slack/ui/authorize.ts';
+import type { WebChatSend, WebTurnRefusal } from '../web-chat/types.ts';
 
 /** The gateway's execution, unless it names an Agent app or a direct installation's own bot. */
 export interface SlackEventExecution {
@@ -121,8 +122,19 @@ export interface SlackTurnAdmission {
    * Without it no turn in a web conversation is admitted.
    */
   webAgentId?: string;
+  /** What only an admission into a web conversation carries, and how the store answered it. */
+  web?: SlackWebAdmission;
   /** Admit the other Agents the message mentioned. The caller owns that fan-out. */
   admitCoAddressedTurns(queued?: (turnJobId: string) => Promise<boolean>): Promise<void>;
+}
+
+export interface SlackWebAdmission {
+  /** A person's send, stored with its turn. Absent for a press, a modal submit, a setup wake and a follow-up. */
+  send?: WebChatSend;
+  /** Set when the store refused the admission: nothing was claimed, queued or stored. */
+  refusal?: WebTurnRefusal | 'failed';
+  /** Set once admission ends, for a caller that reaches it through an event. */
+  outcome?: SlackTurnAdmissionOutcome;
 }
 
 /**

@@ -198,6 +198,8 @@ import { replaceSlackActionMessage } from '../slack/action-response-url.ts';
 import type { ChickpeaIntroductionUsable, PrivateChannelSetupIntent } from '../management/types.ts';
 import { slackDeliveryNamesWebConversation } from '../slack/conversation-kind.ts';
 import { bindWebConversation } from '../slack/web-conversation-binding.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
+import type { WebChatSend } from '../web-chat/types.ts';
 import { parseCreditsAskAction, type CreditsAskAction } from '../slack/credits-ask.ts';
 import {
   addAgentToChannel,
@@ -273,6 +275,7 @@ import {
   type SlackEventExecution,
   SlackDurableEnqueueError,
   type SlackHostAddressedAdmission,
+  type SlackWebAdmission,
   type SlackAgentAskAdmission,
   type SlackFrontDeskAdmission,
   type FrontDeskAdmissionOutcome,
@@ -3275,6 +3278,7 @@ async function processSlackEvent(
     /** A store's own ports with no bot (processDirectSlackEvent): the record follows the event, nothing more. */
     recordOnly?: Pick<SlackEventExecution, 'stores' | 'enqueueTurn'> & { client?: SlackUiClient };
   },
+  web?: SlackWebAdmission,
 ): Promise<void> {
   // A click is admitted like a message; every early return below is a refusal
   // (its outcome starts at `unavailable`, a takeover's at `refused`).
@@ -3363,8 +3367,13 @@ async function processSlackEvent(
         ...(siblingBotUserIds.length ? { siblingBotUserIds } : {}),
       });
   if (normalization.status !== 'runnable') return;
-  await admitSlackTurn({
+  // The conversation's own Agent, read from its store: the one Agent a turn there may reach.
+  const webAgentId = await webConversationAgentId(stores, platformEnv, normalization.turn);
+  const admission = web ?? (webAgentId === undefined ? undefined : {});
+  const outcome = await admitSlackTurn({
     turn: normalization.turn,
+    ...(webAgentId === undefined ? {} : { webAgentId }),
+    ...(admission ? { web: admission } : {}),
     eventId: payload.event_id,
     files: slackEventFiles(payload.event),
     installation,
@@ -3382,6 +3391,68 @@ async function processSlackEvent(
       payload, turn: normalization.turn, platformEnv, execution, ...(queued ? { queued } : {}),
     }),
   });
+  if (web) web.outcome = outcome;
+}
+
+/**
+ * The Agent of the web conversation a turn's channel id names, while its
+ * generation is live and the turn is its person's. Undefined anywhere else,
+ * and for a store that cannot say, so nothing is admitted there.
+ */
+async function webConversationAgentId(
+  stores: AppStores,
+  platformEnv: PlatformEnv | undefined,
+  turn: NormalizedSlackTurn,
+): Promise<string | undefined> {
+  if (!isWebConversationId(turn.channelId)) return undefined;
+  const described = await (stores.webChat ?? getWebChatStore(platformEnv))
+    .execute({ op: 'describe', workspaceId: turn.workspaceId, channelId: turn.channelId })
+    .catch(() => undefined);
+  return described?.ok && described.conversation.slackUserId === turn.userId ? described.conversation.agentId : undefined;
+}
+
+/**
+ * Admit a person's message in a web conversation as a DM to the
+ * conversation's Agent: the Slack DM path, with the event the host names and
+ * the message stored by the admission's own transaction. Returns how the
+ * admission ended; `undefined` when the workspace cannot run a turn now.
+ */
+export async function admitWebConversationMessage(input: {
+  workspaceId: string;
+  channelId: string;
+  slackUserId: string;
+  /** The `ts` the web conversation store named for the message, and the thread's root. */
+  messageTs: string;
+  threadTs: string;
+  send: WebChatSend;
+  platformEnv?: PlatformEnv;
+  provided?: Parameters<typeof admitSetupWake>[2];
+}): Promise<SlackWebAdmission | undefined> {
+  const { platformEnv, provided, send } = input;
+  const stores = provided?.stores ?? resolveStores(platformEnv);
+  const host = await hostAddressedExecution(input.workspaceId, stores, platformEnv, provided);
+  if (!host) return undefined;
+  const web: SlackWebAdmission = { send };
+  const payload: SlackEventFixture = {
+    token: '',
+    team_id: input.workspaceId,
+    api_app_id: host.installation.appId ?? '',
+    event_id: `web:${input.channelId}:${send.clientMessageId}`,
+    event_time: Math.floor(Number(input.messageTs)),
+    type: 'event_callback',
+    event: {
+      type: 'message',
+      channel: input.channelId,
+      channel_type: 'im',
+      ts: input.messageTs,
+      ...(input.threadTs === input.messageTs ? {} : { thread_ts: input.threadTs }),
+      user: input.slackUserId,
+      text: send.text,
+    },
+  };
+  const execution = host.execution && provided?.enqueueTurn ? { ...host.execution, enqueueTurn: provided.enqueueTurn } : host.execution;
+  await processSlackEvent(payload, platformEnv, execution, undefined, undefined, undefined, web);
+  return web;
 }
 
 /**

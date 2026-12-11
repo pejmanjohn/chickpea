@@ -7,10 +7,13 @@ import { classifySlackInteraction } from '../slack/interaction-intent.ts';
 import { type SlackAdmissionTruth, prepareSlackShadowAdmission } from '../slack/work-admission.ts';
 import { createSlackWebClient, sanitizeError } from '../slack/run-turn.ts';
 import { slackConversationKind } from '../slack/thread-key.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { wakeNodeTurnRelay } from '../slack/node-turn-relay.ts';
 import { slackSemanticActivityStatusEnabled } from '../slack/semantic-status-flag.ts';
 import { recordAcceptedSlackHumanMessage } from '../slack/public-context.ts';
 import {
+  type SlackCanonicalAdmissionInput,
+  type SlackCanonicalAdmissionResult,
   type SlackStateStore,
   selectSlackPresentationOwner,
   slackSessionGenerationFromTimestamp,
@@ -135,6 +138,9 @@ export async function commitTurnAdmission(input: {
   modelReadyForCanonicalAdmission = Boolean(turn.managementApprovalProposalId) ||
     Boolean(assignment.model && assignment.modelAttribution);
 
+  // A web conversation admits through its own store method, which the legacy claim path never reaches.
+  const webTurn = isWebConversationId(turn.channelId);
+  if (webTurn && !(admissionTruth.eligible && modelReadyForCanonicalAdmission)) return NOT_ADMITTED;
   // A click resolves its surface inside canonical admission, atomically with
   // its TurnJob; it never takes the legacy claim path that could not.
   if (ui && !(admissionTruth.eligible && modelReadyForCanonicalAdmission)) return NOT_ADMITTED;
@@ -202,7 +208,7 @@ export async function commitTurnAdmission(input: {
     for (;;) {
       let steered: TurnSteeringInterception | undefined;
       try {
-        const result = await state.admitCanonical({
+        const result = await admitCanonically(state, input.admission, {
           evtKey,
           msgKey,
           threadKey,
@@ -263,6 +269,7 @@ export async function commitTurnAdmission(input: {
             : {}),
         });
         if (!result.claimed) {
+          if (input.admission.web?.refusal) return NOT_ADMITTED;
           if (ui) {
             ui.outcome = 'answered';
           } else if (ask?.kind === 'takeover') {
@@ -294,6 +301,12 @@ export async function commitTurnAdmission(input: {
           if (result.midRunReceipt) midRunReceipt = midRun?.receipt;
         }
       } catch (err) {
+        if (webTurn) {
+          // A web turn has no legacy lane: the transaction rolled back, and the caller may send again.
+          console.error('[chickpea] web conversation admission failed:', sanitizeError(err));
+          (input.admission.web ??= {}).refusal = 'failed';
+          return NOT_ADMITTED;
+        }
         if (admission.run.executionAuthority === 'ledger') {
           // A selected canary must never fall back across authority lanes. The
           // transaction rolled its claims back, so Slack may safely redeliver.
@@ -538,6 +551,27 @@ export async function commitTurnAdmission(input: {
   }
   await wake;
   return admitted;
+}
+
+/**
+ * The canonical admission. Into a web conversation it goes through the web
+ * conversation's own store method, which checks the generation is live in
+ * the same transaction; a store without the method, or one that refuses,
+ * admits nothing, and the refusal is left on the admission.
+ */
+async function admitCanonically(
+  state: SlackStateStore,
+  admission: SlackTurnAdmission,
+  input: SlackCanonicalAdmissionInput,
+): Promise<SlackCanonicalAdmissionResult> {
+  if (!isWebConversationId(admission.turn.channelId)) return state.admitCanonical(input);
+  const web = admission.web ??= {};
+  const response = await state.admitWebTurn?.({ kind: 'admit', admission: input, ...(web.send ? { send: web.send } : {}) }) ??
+    { ok: false as const, error: 'unsupported' as const };
+  if (response.ok && response.kind === 'admitted') return response.result;
+  web.refusal = response.ok ? 'failed' : response.error;
+  console.warn(`[chickpea] web conversation admission refused (${web.refusal})`);
+  return { claimed: false };
 }
 
 /**

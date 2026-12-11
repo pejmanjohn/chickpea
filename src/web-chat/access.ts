@@ -3,6 +3,8 @@ import { UnknownAgentError } from '../config/errors.ts';
 import type { ConfigStore } from '../config/store.ts';
 import type { IdentityStore } from '../identity/types.ts';
 import { type PrivateAgentPlacementFacts, resolvePrivateAgentAccess } from '../slack/agent-access.ts';
+import { webChatAuthority } from './authority.ts';
+import type { WebChatAuthority } from './types.ts';
 
 /**
  * `unavailable` when Slack could not answer for the Agent's Channels: the
@@ -22,6 +24,12 @@ export interface WebChatAccessInput {
   placementFacts: PrivateAgentPlacementFacts;
 }
 
+/** A decision, with the local authority it read: a send is admitted only while the store still reads the same. */
+export interface WebChatAccessDecision {
+  access: WebChatAccess;
+  authority: WebChatAuthority;
+}
+
 /**
  * Whether the person may DM the Agent in Slack now, by the evaluation a Slack
  * DM's admission runs: an active full member, and the Agent's DM setting and
@@ -36,24 +44,41 @@ export async function resolveWebChatDmAccess(input: WebChatAccessInput): Promise
  * they may edit it, and may DM it in Slack.
  */
 export async function resolveWebChatAccess(input: WebChatAccessInput): Promise<WebChatAccess> {
-  const { access, mayEdit } = await evaluate(input);
-  return mayEdit ? access : 'denied';
+  return (await decideWebChatAccess(input)).access;
 }
 
-async function evaluate(input: WebChatAccessInput): Promise<{ access: WebChatAccess; mayEdit: boolean }> {
+/** The chat rule, with the authority it was decided from. */
+export async function decideWebChatAccess(input: WebChatAccessInput): Promise<WebChatAccessDecision> {
+  const { access, mayEdit, authority } = await evaluate(input);
+  return { access: mayEdit ? access : 'denied', authority };
+}
+
+async function evaluate(input: WebChatAccessInput): Promise<WebChatAccessDecision & { mayEdit: boolean }> {
   const membership = await input.identity.getMembership(input.membershipId);
-  if (membership?.status !== 'active') return { access: 'denied', mayEdit: false };
   const agent = await input.config.getAgent(input.agentId).catch((error: unknown) => {
     if (error instanceof UnknownAgentError) return undefined;
     throw error;
   });
-  if (!agent) return { access: 'denied', mayEdit: false };
+  const grants = (await input.config.listAgentChannelGrants(input.workspaceId));
+  const authority = webChatAuthority({
+    membershipId: input.membershipId,
+    membership,
+    agentId: input.agentId,
+    agentRevision: agent?.revision,
+    grants: grants.filter((grant) => grant.agentId === input.agentId)
+      .map(({ channelId, status, revision }) => ({ channelId, status, revision: revision ?? 0 })),
+  });
+  if (membership?.status !== 'active' || !agent) return { access: 'denied', mayEdit: false, authority };
   const { status } = await resolvePrivateAgentAccess({
     agent,
     workspaceId: input.workspaceId,
-    grants: await input.config.listAgentChannelGrants(input.workspaceId),
+    grants,
     actor: { fullMember: true, membershipId: membership.id, role: membership.role, slackUserId: input.slackUserId },
     transport: input.placementFacts,
   });
-  return { access: status, mayEdit: canEditAgent({ role: membership.role, membershipId: membership.id }, agent) };
+  return {
+    access: status,
+    mayEdit: canEditAgent({ role: membership.role, membershipId: membership.id }, agent),
+    authority,
+  };
 }
