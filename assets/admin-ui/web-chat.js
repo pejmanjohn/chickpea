@@ -348,6 +348,7 @@
       if (!before) chat.rows.push(entry);
     }
     entry.revision = message.revision;
+    entry.at = message.at;
     // A message that cannot be drawn leaves its place empty and the rest of the page as it is.
     try { draw.repaint(entry.node, message, {}); } catch (error) { entry.node.innerHTML = ""; }
     return entry;
@@ -369,6 +370,21 @@
     fitInput();
   }
 
+  // A message a read reports for the first time goes where its time puts it. One older than every
+  // loaded message, while older pages are still unloaded, waits for its page.
+  function arrive(message) {
+    var rows = chat.rows;
+    if (row(message.key) || typeof message.at !== "number") return place(message, null);
+    if (chat.older && rows.length && typeof rows[0].at === "number" && message.at < rows[0].at) return null;
+    for (var i = 0; i < rows.length; i++) {
+      if (typeof rows[i].at !== "number" || rows[i].at <= message.at) continue;
+      var entry = place(message, rows[i].node);
+      rows.splice(i, 0, entry);
+      return entry;
+    }
+    return place(message, null);
+  }
+
   function apply(body, first) {
     var pinned = atBottom();
     if (body.conversation !== chat.conversation) {
@@ -379,7 +395,7 @@
     chat.running = body.running === true;
     chat.status = typeof body.status === "string" ? body.status : "";
     (body.messages || []).forEach(function (message) {
-      place(message, null);
+      arrive(message);
       if (message.clientMessageId) landed(message.clientMessageId);
     });
     (body.deleted || []).forEach(function (key) {

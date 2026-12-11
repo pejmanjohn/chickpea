@@ -365,3 +365,22 @@ test('an Agent page reached with ?chat=open opens its chat once the viewer may c
   assert.equal(refused.document.querySelector('[data-wc-part="panel"]')?.hidden ?? true, true);
   assert.deepEqual(refused.addresses, []);
 });
+
+test('a message a read reports for the first time goes where its time puts it, or waits for its older page', async () => {
+  const chat = harness();
+  chat.server.pageSize = 2;
+  const minute = (n: number) => Date.UTC(2026, 11, 10, 22, n);
+  const keys = ['one', 'two', 'three', 'four'].map((text, n) => chat.server.say(agentMessage({ markdown: text, at: minute(n * 2) })));
+  await chat.openSized(600, 400);
+  const shown = () => chat.messages().map((message) => message.textContent.replace(/^.*? [AP]M/, '').trim());
+  assert.deepEqual(shown(), ['three', 'four']);
+
+  chat.server.edit(keys[0]!, agentMessage({ markdown: 'one, redrawn', at: minute(0) }));
+  await chat.poll();
+  assert.deepEqual(shown(), ['three', 'four'], 'a message above the loaded pages waits for its page');
+
+  const between = chat.server.say(agentMessage({ markdown: 'three and a half', at: minute(5) }));
+  chat.server.edit(between, agentMessage({ markdown: 'three and a half', at: minute(5) }));
+  await chat.poll();
+  assert.deepEqual(shown(), ['three', 'three and a half', 'four']);
+});
