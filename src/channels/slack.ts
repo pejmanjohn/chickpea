@@ -2485,18 +2485,16 @@ async function admitCoAddressedTurns(input: {
  * stop or a refusal took has no first turn queued, and so no others.
  */
 async function resumeCoAddressedTurns(input: {
-  payload: SlackEventFixture;
-  turn: NormalizedSlackTurn;
-  platformEnv: PlatformEnv | undefined;
-  execution: SlackEventExecution | undefined;
+  admission: Pick<SlackTurnAdmission, 'turn' | 'admitCoAddressedTurns'>;
   state: SlackStateStore;
   msgKey: string;
 }): Promise<void> {
-  const { state, turn } = input;
+  const { state } = input;
+  const { turn } = input.admission;
   if (turn.coAddressed?.position !== 0 || !state.turnJobView) return;
   const queued = async (turnJobId: string) => (await state.turnJobView!(turnJobId)).status !== 'missing';
   if (!(await queued(input.msgKey))) return;
-  await admitCoAddressedTurns({ ...input, queued });
+  await input.admission.admitCoAddressedTurns(queued);
 }
 
 /** The claim key, and the queued turn's ID, of one Agent's turn on a message another Agent's turn holds. */
@@ -3699,7 +3697,79 @@ async function processSlackEvent(
         ...(siblingBotUserIds.length ? { siblingBotUserIds } : {}),
       });
   if (normalization.status !== 'runnable') return;
-  const turn = normalization.turn;
+  await admitSlackTurn({
+    turn: normalization.turn,
+    eventId: payload.event_id,
+    files: slackEventFiles(payload.event),
+    installation,
+    stores,
+    credentials,
+    botUserId: resolvedBotUserId,
+    siblingBotUserIds,
+    appBots,
+    threadRoute,
+    platformEnv,
+    execution,
+    ui,
+    ask,
+    admitCoAddressedTurns: (queued) => admitCoAddressedTurns({
+      payload, turn: normalization.turn, platformEnv, execution, ...(queued ? { queued } : {}),
+    }),
+  });
+}
+
+/**
+ * One normalized turn and the installation it runs on, ready for admission.
+ * Slack ingress builds it from a delivery; any other caller builds the turn
+ * itself and names its own event.
+ */
+export interface SlackTurnAdmission {
+  turn: NormalizedSlackTurn;
+  /** Names the delivery: its claim is `evt:<eventId>`, so one event is admitted once. */
+  eventId: string;
+  /** The message's files as Slack sent them, for the thread record. */
+  files: unknown;
+  installation: WorkspaceInstallation;
+  stores: AppStores;
+  credentials: ResolvedSlackInstallationCredentials;
+  /** The bot that heard the turn. Without one nothing is admitted. */
+  botUserId: string | undefined;
+  /** The installation's other bots that are Chickpea too. */
+  siblingBotUserIds: string[];
+  appBots: AgentAppBot[];
+  threadRoute(channelId: string, threadTs: string): Promise<AgentThreadRoute | undefined>;
+  platformEnv: PlatformEnv | undefined;
+  execution: SlackEventExecution | undefined;
+  /** A click or form answer: admitted with its surface claim, never as typed words. */
+  ui: SlackUiAdmission | undefined;
+  /** The Agent the host addressed this turn to: a trusted target that replaces mention-based selection. */
+  ask: SlackHostAddressedAdmission | undefined;
+  /** Admit the other Agents the message mentioned. The caller owns that fan-out. */
+  admitCoAddressedTurns(queued?: (turnJobId: string) => Promise<boolean>): Promise<void>;
+}
+
+/**
+ * How admission left a turn. `duplicate`: its claims were held already, by an
+ * earlier delivery of the same event or message. `not_admitted`: nothing was
+ * queued, whether the turn was ignored, refused, answered at admission (a
+ * stop or check-in), or joined to a queued turn.
+ */
+export type SlackTurnAdmissionOutcome =
+  | { kind: 'admitted'; turnJobId: string; runId?: string }
+  | { kind: 'duplicate' }
+  | { kind: 'not_admitted' };
+
+const NOT_ADMITTED: SlackTurnAdmissionOutcome = { kind: 'not_admitted' };
+const DUPLICATE: SlackTurnAdmissionOutcome = { kind: 'duplicate' };
+
+/**
+ * Admit one normalized turn: resolve its requester, route it to an Agent,
+ * check that person's access, decide what only admission may decide (a
+ * command, an approval, a stop), then claim it and queue its TurnJob.
+ */
+export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTurnAdmissionOutcome> {
+  const { turn, installation, stores, credentials, platformEnv, execution, ui, ask, siblingBotUserIds, threadRoute } = input;
+  const resolvedBotUserId = input.botUserId;
   if (ui) {
     turn.uiResponse = {
       surfaceId: ui.surface.id,
@@ -3711,12 +3781,12 @@ async function processSlackEvent(
   }
   const state = stores.slackState;
   const liveChannelConfig = liveChannelConfigurationEnabled(platformEnv);
-  let candidateTurn = turn.source === 'reaction_added';
+  const candidateTurn = turn.source === 'reaction_added';
   let threadKey = slackThreadKey(turn);
 
   // d. Claim BOTH the event id and the (channel, message-ts) so the
   //    app_mention + message fan-out for a single mention replies once.
-  const evtKey = `evt:${payload.event_id}`;
+  const evtKey = `evt:${input.eventId}`;
   // Several Agents can answer one message (asked by a reply, or mentioned
   // together by a person): each Agent's turn on it is its own.
   const msgKey = ask
@@ -3725,20 +3795,6 @@ async function processSlackEvent(
       : ask.messageKey ?? askMessageKey(turn.channelId, turn.messageTs, ask.targetAgentId)
     : `msg:${turn.channelId}:${turn.messageTs}`;
 
-  let assignment: ResolvedAssignment;
-  let routedBaseAssignment: ResolvedAssignment | undefined;
-  // A mention of a different Agent hands the thread over: no mid-run 👀 (R12).
-  let routedHandoff = false;
-  let agentRoutingActor: ResolvedAgentRoutingActor | undefined;
-  let agentSourceVisibility: 'public' | 'private' | undefined;
-  let liveChannelName: string | undefined;
-  // Slack said the bot that heard this turn is not in its Channel; unverified is not the same.
-  let hearingBotNotInChannel = false;
-  let routedReads: {
-    activeWork: Promise<boolean>;
-    proposal?: ReturnType<typeof resolveHostSlackManagementProposal>;
-    publicUrl?: Promise<string | undefined>;
-  } | undefined;
   const runtimeTransport = execution?.transport ?? (
     credentials.botToken ? createDirectSlackTransport(credentials.botToken, ownerUserGroupToken(credentials, stores.settings)) : undefined
   );
@@ -3749,7 +3805,7 @@ async function processSlackEvent(
     if (!runtimeClient || !(await resolveReactionTargetContext(turn, runtimeClient))) {
       await state.claim(evtKey);
       await state.claim(msgKey);
-      return;
+      return NOT_ADMITTED;
     }
     threadKey = slackThreadKey(turn);
   }
@@ -3764,9 +3820,9 @@ async function processSlackEvent(
     turnRequiresOwnedThread(turn, siblingBotUserIds) &&
     !(await threadRoute(turn.channelId, turn.threadTs))
   ) {
-    return;
+    return NOT_ADMITTED;
   }
-  if (!runtimeTransport || !runtimeClient || !resolvedBotUserId) return;
+  if (!runtimeTransport || !runtimeClient || !resolvedBotUserId) return NOT_ADMITTED;
   const member = runtimeTransport.lookupMember(turn.userId);
   void member.catch(() => undefined);
   let conversation: SlackConversation | undefined;
@@ -3775,7 +3831,7 @@ async function processSlackEvent(
   } catch (err) {
     if (isRetryableDependencyFailure(err)) throw err;
     console.warn('[chickpea] turn conversation unavailable:', sanitizeError(err));
-    return;
+    return NOT_ADMITTED;
   }
   const surface = slackTurnSurface(turn);
   const channelFacts = surface !== 'channel'
@@ -3783,6 +3839,524 @@ async function processSlackEvent(
     : conversation ? Promise.resolve(conversation) : runtimeTransport.lookupChannel(turn.channelId);
   void channelFacts?.catch(() => undefined);
 
+  const routed = await resolveAdmissionAssignment({
+    admission: input,
+    resolvedBotUserId,
+    runtimeTransport,
+    runtimeClient,
+    member,
+    conversation,
+    surface,
+    channelFacts,
+    state,
+    evtKey,
+    msgKey,
+    threadKey,
+  });
+  if (!routed) return NOT_ADMITTED;
+  let { assignment } = routed;
+  const {
+    routedBaseAssignment,
+    routedHandoff,
+    agentRoutingActor,
+    agentSourceVisibility,
+    liveChannelName,
+    hearingBotNotInChannel,
+    routedReads,
+  } = routed;
+
+  // Direct-message assignments are intentionally live rather than snapshotted,
+  // so attach the same non-secret credential attribution at admission time.
+  // A model-resolution error still follows the existing sanitized-failure path.
+  if (!assignment.modelCredential) {
+    try {
+      if (assignment.model) {
+        const modelCredential = await resolveModelCredentialAttribution(
+          assignment.model,
+          platformEnv,
+          stores.settings,
+          stores.usage,
+        );
+        if (modelCredential) assignment = { ...assignment, modelCredential };
+      }
+    } catch {
+      // Reporting enrichment cannot change whether the turn is admitted.
+    }
+  }
+  if (
+    assignment.runtimeContract === 'chickpea-v1' &&
+    slackConversationKind(turn) === 'im' &&
+    turn.messageTs === turn.threadTs
+  ) {
+    // A user-Agent root is a new owned conversation, not an invitation to
+    // hydrate unrelated Agent roots from the shared base-app DM history. A
+    // group DM root reads the group's recent messages, as a Channel root does.
+    turn.contextMode = 'thread';
+  }
+  // Resolve actor/source truth only after assignment succeeds. This keeps an
+  // unassigned channel's established zero-Slack-API behavior intact while
+  // still authorizing before any canonical content or Run is written.
+  const { botToken } = credentials;
+  const slackClient = runtimeClient;
+  if (
+    turn.source === 'reaction_added' &&
+    (!slackClient || !(await resolveReactionTargetContext(turn, slackClient)))
+  ) {
+    await state.claim(evtKey);
+    await state.claim(msgKey);
+    return NOT_ADMITTED;
+  }
+  threadKey = slackAgentThreadKey(turn, assignment);
+  turn.activeWorkAtAdmission = await (routedReads?.activeWork ?? state.isActiveWork(threadKey));
+  const commandAddress = {
+    botUserId: resolvedBotUserId,
+    ...agentSlackAddress(assignment.agent),
+  };
+  // A message a person typed: neither a click nor an Agent's ask. Only such
+  // a message can run a command, approve, stop, check in, or answer a
+  // browser step; an Agent's words never do, whatever they say.
+  const typedByPerson = !ui && !ask;
+  let deterministicCommand = typedByPerson && (Boolean(parseMemoryCommand(turn.text)) ||
+    (isRoutineSlackTurn(turn) && Boolean(parseRoutineCommand(turn.text, commandAddress))));
+  let admissionTruth: SlackAdmissionTruth = {
+    eligible: false,
+    reason: 'slack_truth_unavailable',
+  };
+  let admittedActorMembershipId = agentRoutingActor?.principal?.membershipId;
+  let admittedIdentity = agentRoutingActor?.identity;
+  let admittedRequesterTimezone = agentRoutingActor?.requesterTimezone;
+  if (agentRoutingActor && agentSourceVisibility) {
+    admissionTruth = {
+      eligible: true,
+      reason: 'eligible',
+      sourceVisibility: agentSourceVisibility,
+      actorTrustTier: 'member',
+    };
+  } else if (botToken && resolvedBotUserId) {
+    try {
+      admissionTruth = await resolveSlackAdmissionTruth(
+        turn,
+        resolvedBotUserId,
+        slackAdmissionTruthReader(botToken),
+        async (user) => {
+          admittedRequesterTimezone = user.timezone;
+          const authControl = await stores.identity.getAuthControl();
+          // Slack can be connected before the workspace Owner finishes the
+          // separate product-auth handoff. Preserve that setup/runtime lane;
+          // automatic member authority begins only once Slack auth is active.
+          if (authControl?.authMode !== 'slack_active') return true;
+          const member = await provisionSlackInteractionMember({
+            identity: stores.identity,
+            slackTeamId: turn.workspaceId,
+            botUserId: resolvedBotUserId,
+            user,
+          });
+          if (
+            'resolution' in member && member.resolution &&
+            (member.outcome === 'provisioned' || member.outcome === 'active') &&
+            member.resolution.membership.status === 'active'
+          ) {
+            admittedActorMembershipId = member.resolution.membership.id;
+            admittedIdentity = member.resolution;
+          }
+          return member.outcome === 'provisioned' || member.outcome === 'active';
+        },
+      );
+    } catch {
+      // Shadow truth is observational in U3. A transient resolver failure must
+      // not change the established Slack execution path before authority cutover.
+    }
+  }
+  if (admissionTruth.eligible && admittedRequesterTimezone) {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: admittedRequesterTimezone });
+      turn.requesterTimezone = admittedRequesterTimezone;
+    } catch { /* Do not infer a timezone from invalid profile data. */ }
+  }
+  if (admissionTruth.eligible && admittedActorMembershipId) {
+    turn.actorMembershipId = admittedActorMembershipId;
+  }
+
+  // A click is structured data: it never enters the typed approve/stop
+  // matching below. Only a host-namespace click on a live host record can
+  // stamp an approval, and only after the clicker passed the gate above.
+  if (ui) {
+    const refusal = admissionTruth.eligible && !candidateTurn
+      ? await authorizeUiResponse({
+          admission: ui,
+          turn,
+          assignment,
+          actorMembershipId: admittedActorMembershipId,
+          stores,
+        })
+      : 'unavailable';
+    if (refusal) {
+      ui.outcome = refusal;
+      return NOT_ADMITTED;
+    }
+    turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
+    if (turn.managementApprovalProposalId) deterministicCommand = true;
+  }
+
+  // An exact "approve" or "stop" answers a browser step this Agent is holding
+  // for the same person in the same thread. It is checked before management
+  // approvals because it is bound to this thread, and the Agent then runs
+  // with the reply (the approved step is bound to this message).
+  const browserActionAnswered = typedByPerson && admissionTruth.eligible && !candidateTurn
+    ? await admitSlackBrowserActionReply({
+        turn,
+        assignment,
+        settings: stores.settings,
+        actorMembershipId: admittedActorMembershipId,
+        address: commandAddress,
+      })
+    : undefined;
+
+  // A stop phrase or check-in typed alone is decided at admission, outside
+  // the thread's queue, so it reaches a running (even a stuck) run without a
+  // model (KTD1). A plain "stop" that answered a browser step above keeps
+  // that meaning (R21). A message addressed to a different Agent (or to
+  // @Chickpea in another Agent's thread) hands the thread over and is not
+  // steering: routing checked the sender against the new Agent only, and a
+  // stop must come from someone who may use the running one (R3). A click or
+  // form answer on an interactive surface is never steering. The phrase is
+  // read even where steering does not act on it, because a stop phrase handed
+  // to another Agent, or heard with no Slack client, is still never an answer
+  // to a waiting change.
+  const steeringPhrase = typedByPerson ? slackSteeringCommand(turn.text, commandAddress) : undefined;
+  const steeringCommand = steeringPhrase && !browserActionAnswered && !candidateTurn && !routedHandoff && slackClient
+    ? steeringPhrase
+    : undefined;
+  if (steeringCommand && slackClient && slackConversationKind(turn) === 'im' &&
+      turn.messageTs === turn.threadTs) {
+    await steerTopLevelDirectMessage({
+      command: steeringCommand,
+      turn,
+      evtKey,
+      msgKey,
+      state,
+      client: slackClient,
+      platformEnv,
+    });
+    return NOT_ADMITTED;
+  }
+  // Bound to the routed Agent: another Agent's run (the previous owner's,
+  // after a handoff) is steered only once the sender may use that Agent (R3).
+  let steering = steeringCommand
+    ? slackSteeringRequest(steeringCommand, turnStopThreadKey(turn, assignment), turn, assignment.agentId)
+    : undefined;
+  const mayUseRunningAgent = (agentId: string) => agentRoutingActor && runtimeTransport
+    ? mayUseRunningSlackAgent({
+        agentId,
+        turn,
+        surface,
+        actor: agentRoutingActor,
+        config: stores.config,
+        placementFacts: execution?.placementFacts ?? runtimeTransport,
+      })
+    : Promise.resolve(false);
+  // An eligible message posted while its thread's run is in progress gets
+  // Chickpea's 👀 at once, before any model reads it (R12, KTD9). A stop or
+  // check-in is answered instead, a reaction or surface click is not a
+  // message, and a mention of a different Agent takes the thread over rather
+  // than waiting on its run.
+  // The receipt is recorded with the message's TurnJob before the reaction is
+  // added, so the 👀 always has a turn that removes it.
+  const midRun = typedByPerson && !steering && !candidateTurn && !routedHandoff && slackClient
+    ? {
+        threadKey: turnStopThreadKey(turn, assignment),
+        receipt: slackMidRunReceipt({ channelId: turn.channelId, messageTs: turn.messageTs }),
+      }
+    : undefined;
+
+  // A stop phrase or check-in keeps its host meaning and is never judged.
+  const typedApprovalJudged = typedByPerson && !browserActionAnswered && !steeringPhrase &&
+    admissionTruth.eligible && Boolean(admittedActorMembershipId);
+  const typedApproval = typedApprovalJudged && admittedActorMembershipId
+    ? await resolveTypedSlackManagementApproval({
+        turn,
+        assignment,
+        actorMembershipId: admittedActorMembershipId,
+        identity: stores.identity,
+        ...(admittedIdentity ? { knownIdentity: admittedIdentity } : {}),
+        management: stores.management,
+        ...(routedReads?.proposal ? { proposal: routedReads.proposal } : {}),
+        latestAgentTurnMessageTs: async (query) => await state.latestAgentTurnMessageTs?.(query),
+        judge: async (reply) => {
+          const requestedModel = assignment.model ?? null;
+          const judgment = await classifySlackManagementApproval({ ...reply, requestedModel }, {
+            env: platformEnv,
+            settings: stores.settings,
+            once: () => state.claim(`approval:${msgKey}`),
+          });
+          await recordInteractionClassifierUsage({
+            turn,
+            assignment,
+            classification: judgment,
+            requestedModel,
+            surface,
+            stores,
+            platformEnv,
+            operation: 'management_approval',
+          }).catch(() => {
+            console.warn('[chickpea] approval judgment usage was not recorded');
+          });
+          return judgment.approval;
+        },
+      }).catch((err: unknown) => {
+        // An exact approval fails the turn as before; other wording stays conversation.
+        if (shouldResolveSlackManagementApproval(turn.text)) throw err;
+        console.warn('[chickpea] typed approval was not judged:', sanitizeError(err));
+        return undefined;
+      })
+    : undefined;
+  if (typedApproval?.kind === 'approve') {
+    turn.managementApprovalProposalId = typedApproval.proposalId;
+    turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
+    deterministicCommand = true;
+  }
+  // A typed reply that left a change set waiting; the read began at routing.
+  if (typedApprovalJudged && !typedApproval &&
+      (await routedReads?.proposal?.catch(() => undefined))?.status === 'pending') {
+    turn.managementProposalPending = true;
+  }
+  const declinedProposalId = typedApproval?.kind === 'decline' ? typedApproval.proposalId : undefined;
+
+  // A person handed the thread to another Agent while the chain was out: the
+  // answer is already in the thread for that Agent, and nobody is owed it.
+  if (turn.agentAsk?.handedBack && assignment.threadGuest === true) {
+    console.info('[chickpea] handed-back answer dropped: the thread has a new Agent');
+    await state.claim(evtKey);
+    await state.claim(msgKey);
+    return NOT_ADMITTED;
+  }
+  // The thread's own Agent, handed a teammate's answer, replies or stays
+  // silent: it never opens a checklist or reacts instead.
+  const handedBack = isHandedBackTurn(turn, assignment);
+  // A setup's wake has no Slack message to react to: it always replies.
+  if (handedBack || turn.setupWake) turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
+  if (!ui && !deterministicCommand && !browserActionAnswered && !candidateTurn && !handedBack && !turn.setupWake) {
+    const immediateIntent = resolveImmediateSlackInteractionIntent({
+      workspaceId: turn.workspaceId,
+      channelId: turn.channelId,
+      eventId: turn.eventId,
+      text: turn.text,
+      source: turn.source,
+      guaranteed: true,
+      ...(turn.activeWorkAtAdmission === undefined
+        ? {}
+        : { activeWork: turn.activeWorkAtAdmission }),
+      profileInstructions:
+        'instructions' in assignment && typeof assignment.instructions === 'string'
+          ? assignment.instructions
+          : assignment.agent.instructions,
+    });
+    if (immediateIntent) turn.interactionIntent = immediateIntent;
+  }
+
+  // Inbound reactions are candidates, not durable work.
+  if (candidateTurn && !admissionTruth.eligible) {
+    console.info(
+      `[chickpea] Slack candidate denied: ${admissionTruth.reason} (${turn.source})`,
+    );
+    await state.claim(evtKey);
+    await state.claim(msgKey);
+    return NOT_ADMITTED;
+  }
+
+  let promotedDecisionKey: string | undefined;
+  let promotedClassifierUsage:
+    | {
+        classification: Awaited<ReturnType<typeof classifySlackInteraction>>;
+        requestedModel: string | null;
+      }
+    | undefined;
+  if (!deterministicCommand && candidateTurn) {
+    const decisionKey = `decision:${msgKey}`;
+    if (!(await state.claim(decisionKey))) return NOT_ADMITTED;
+    const releaseClassifier = acquireCandidateClassifier(
+      `${turn.workspaceId}:${turn.channelId}`,
+    );
+    if (!releaseClassifier) {
+      await state.claim(evtKey);
+      await state.claim(msgKey);
+      return NOT_ADMITTED;
+    }
+    try {
+      const { classification, requestedModel } = await classifyCandidateTurn(
+        turn,
+        assignment,
+        platformEnv,
+        slackClient as ReturnType<typeof createSlackWebClient>,
+        {
+          config: stores.config,
+          installation: {
+            transportMode: installation.transportMode,
+            ...(installation.botUserId ? { botUserId: installation.botUserId } : {}),
+          },
+        },
+      );
+      if (classification.intent.disposition === 'ignore') {
+        await recordInteractionClassifierUsage({
+          turn,
+          assignment,
+          classification,
+          requestedModel,
+          surface,
+          stores,
+          platformEnv,
+        });
+        await state.claim(evtKey);
+        await state.claim(msgKey);
+        return NOT_ADMITTED;
+      }
+      turn.interactionIntent = classification.intent;
+      promotedDecisionKey = decisionKey;
+      promotedClassifierUsage = { classification, requestedModel };
+
+      // Candidate classification may take long enough for configuration to
+      // change. Re-resolve at promotion; the ensuing TurnJob is the freeze.
+      if (surface === 'channel') {
+        assignment = await withAdmittedModelCredential(liveChannelConfig
+          ? await resolveEffectiveSlackConfig(turn.workspaceId, turn.channelId, {
+              agents: stores.config,
+              grants: stores.config,
+              settings: stores.settings,
+            }, process.env, assignment.agentId, platformEnv)
+          : await getOrCreateSnapshot(stores.snapshots, threadKey, () =>
+              resolveEffectiveSlackConfig(turn.workspaceId, turn.channelId, {
+                agents: stores.config,
+                grants: stores.config,
+                settings: stores.settings,
+              }, process.env, assignment.agentId, platformEnv)), platformEnv, stores);
+      }
+    } finally {
+      releaseClassifier();
+    }
+  }
+
+  // Keep thread behavior frozen while adopting a migrated legacy avatar for
+  // this new turn. The admitted Run still freezes that selection for retries.
+  if (routedBaseAssignment) {
+    assignment = {
+      ...assignment,
+      agent: refreshLegacyAgentAvatar(assignment.agent, routedBaseAssignment.agent),
+    };
+  }
+  // A thread snapshot freezes the Channel label from its first turn. This
+  // turn's usage names the Channel as Slack calls it now.
+  if (liveChannelName && assignment.channelLabel !== liveChannelName) {
+    assignment = { ...assignment, channelLabel: liveChannelName };
+  }
+  const assignmentAvatarUrl = await resolvedAgentAvatarUrl(
+    assignment.agent,
+    stores,
+    platformEnv,
+    routedReads?.publicUrl,
+  );
+  // The bot that answers this run, from where it was heard; routing read the Agent's current presence.
+  const liveAgent = routedBaseAssignment?.agent.id === assignment.agent.id ? routedBaseAssignment.agent : assignment.agent;
+  turn.speaker = await admissionSpeaker({
+    turn,
+    agentId: assignment.agent.id,
+    // Without the port no Agent app's bot answers.
+    presence: agentSlackAppsHost() ? liveAgent.slackPresence : undefined,
+    hearing: {
+      botUserId: resolvedBotUserId,
+      agentApp: Boolean(execution?.agentApp),
+      ...(ask && !(ask.kind === 'ask' && ask.dmKnown) ? { byHost: true } : {}),
+      ...(hearingBotNotInChannel ? { notInChannel: true } : {}),
+      ...(execution?.installationBot && installation.botUserId
+        ? { installationBot: { botUserId: installation.botUserId, transport: execution.installationBot } }
+        : {}),
+    },
+    env: platformEnv,
+  });
+  // Admission marked the Agent app's own DM, which no other bot is in.
+  if (slackConversationKind(turn) === 'im' && turn.dmBotUserId !== undefined) {
+    assignment = { ...assignment, inAgentAppDm: true };
+  }
+
+  return commitTurnAdmission({
+    admission: input,
+    assignment,
+    admissionTruth,
+    evtKey,
+    msgKey,
+    threadKey,
+    surface,
+    liveChannelConfig,
+    slackClient,
+    speaker: turn.speaker,
+    steering,
+    midRun,
+    mayUseRunningAgent,
+    deterministicCommand,
+    typedByPerson,
+    promotedDecisionKey,
+    promotedClassifierUsage,
+    assignmentAvatarUrl,
+    declinedProposalId,
+    browserActionAnswered,
+  });
+}
+
+/** What routing and the Agent's configuration settled for a turn before anything is claimed. */
+interface RoutedAdmission {
+  assignment: ResolvedAssignment;
+  routedBaseAssignment: ResolvedAssignment | undefined;
+  /** A mention of a different Agent hands the thread over: no mid-run 👀 (R12). */
+  routedHandoff: boolean;
+  agentRoutingActor: ResolvedAgentRoutingActor | undefined;
+  agentSourceVisibility: 'public' | 'private' | undefined;
+  liveChannelName: string | undefined;
+  /** Slack said the bot that heard this turn is not in its Channel; unverified is not the same. */
+  hearingBotNotInChannel: boolean;
+  routedReads: {
+    activeWork: Promise<boolean>;
+    proposal?: ReturnType<typeof resolveHostSlackManagementProposal>;
+    publicUrl?: Promise<string | undefined>;
+  } | undefined;
+}
+
+/**
+ * Route the turn to an Agent and resolve the configuration it runs with.
+ * Undefined when no Agent takes it: ignored, refused (with any feedback
+ * already sent), or without a usable assignment.
+ */
+async function resolveAdmissionAssignment(input: {
+  admission: SlackTurnAdmission;
+  resolvedBotUserId: string;
+  runtimeTransport: SlackTransport;
+  runtimeClient: ReturnType<typeof createSlackWebClient>;
+  member: ReturnType<SlackTransport['lookupMember']>;
+  conversation: SlackConversation | undefined;
+  surface: AssignmentSurface;
+  channelFacts: Promise<SlackConversation> | undefined;
+  state: SlackStateStore;
+  evtKey: string;
+  msgKey: string;
+  threadKey: string;
+}): Promise<RoutedAdmission | undefined> {
+  const { turn, installation, stores, platformEnv, execution, ui, ask, siblingBotUserIds, appBots } = input.admission;
+  const {
+    resolvedBotUserId, runtimeTransport, runtimeClient, member, conversation, surface, channelFacts,
+    state, evtKey, msgKey, threadKey,
+  } = input;
+  let assignment: ResolvedAssignment;
+  let routedBaseAssignment: ResolvedAssignment | undefined;
+  // A mention of a different Agent hands the thread over: no mid-run 👀 (R12).
+  let routedHandoff = false;
+  let agentRoutingActor: ResolvedAgentRoutingActor | undefined;
+  let agentSourceVisibility: 'public' | 'private' | undefined;
+  let liveChannelName: string | undefined;
+  // Slack said the bot that heard this turn is not in its Channel; unverified is not the same.
+  let hearingBotNotInChannel = false;
+  let routedReads: {
+    activeWork: Promise<boolean>;
+    proposal?: ReturnType<typeof resolveHostSlackManagementProposal>;
+    publicUrl?: Promise<string | undefined>;
+  } | undefined;
   // e. Resolve the config for this turn before canonical admission acquires
   //    the claims. A failure here must not release keys owned by a concurrent
   //    sibling event or Slack retry. Reaction events that cannot resolve a
@@ -4001,7 +4575,6 @@ async function processSlackEvent(
       for (const read of [admittedCredential.credential, ...Object.values(routedReads)]) {
         void read.catch(() => undefined);
       }
-      candidateTurn = turn.source === 'reaction_added';
       if (channelFacts) {
         const channel = await channelFacts;
         turn.sharedChannel = channel.shared === true;
@@ -4082,35 +4655,56 @@ async function processSlackEvent(
       return;
     }
   }
+  return {
+    assignment,
+    routedBaseAssignment,
+    routedHandoff,
+    agentRoutingActor,
+    agentSourceVisibility,
+    liveChannelName,
+    hearingBotNotInChannel,
+    routedReads,
+  };
+}
 
-  // Direct-message assignments are intentionally live rather than snapshotted,
-  // so attach the same non-secret credential attribution at admission time.
-  // A model-resolution error still follows the existing sanitized-failure path.
-  if (!assignment.modelCredential) {
-    try {
-      if (assignment.model) {
-        const modelCredential = await resolveModelCredentialAttribution(
-          assignment.model,
-          platformEnv,
-          stores.settings,
-          stores.usage,
-        );
-        if (modelCredential) assignment = { ...assignment, modelCredential };
-      }
-    } catch {
-      // Reporting enrichment cannot change whether the turn is admitted.
-    }
-  }
-  if (
-    assignment.runtimeContract === 'chickpea-v1' &&
-    slackConversationKind(turn) === 'im' &&
-    turn.messageTs === turn.threadTs
-  ) {
-    // A user-Agent root is a new owned conversation, not an invitation to
-    // hydrate unrelated Agent roots from the shared base-app DM history. A
-    // group DM root reads the group's recent messages, as a Channel root does.
-    turn.contextMode = 'thread';
-  }
+/**
+ * Claim a decided turn and hand its TurnJob to the queue: canonical
+ * admission where the turn is eligible for it, the legacy claims otherwise.
+ */
+async function commitTurnAdmission(input: {
+  admission: SlackTurnAdmission;
+  assignment: ResolvedAssignment;
+  admissionTruth: SlackAdmissionTruth;
+  evtKey: string;
+  msgKey: string;
+  threadKey: string;
+  surface: AssignmentSurface;
+  liveChannelConfig: boolean;
+  slackClient: ReturnType<typeof createSlackWebClient>;
+  /** The bot that answers this run, as admission stamped it on the turn. */
+  speaker: SlackSpeaker;
+  steering: SlackSteeringAdmission | undefined;
+  midRun: { threadKey: string; receipt: TurnMidRunReceipt } | undefined;
+  mayUseRunningAgent(agentId: string): Promise<boolean>;
+  deterministicCommand: boolean;
+  /** A message a person typed: neither a click nor a host-addressed turn. */
+  typedByPerson: boolean;
+  promotedDecisionKey: string | undefined;
+  promotedClassifierUsage:
+    | { classification: Awaited<ReturnType<typeof classifySlackInteraction>>; requestedModel: string | null }
+    | undefined;
+  assignmentAvatarUrl: string | undefined;
+  declinedProposalId: string | undefined;
+  browserActionAnswered: Awaited<ReturnType<typeof admitSlackBrowserActionReply>> | undefined;
+}): Promise<SlackTurnAdmissionOutcome> {
+  const { turn, installation, stores, platformEnv, execution, ui, ask } = input.admission;
+  const {
+    assignment, admissionTruth, evtKey, msgKey, threadKey, surface, liveChannelConfig, slackClient, midRun,
+    mayUseRunningAgent, deterministicCommand, typedByPerson, promotedDecisionKey, promotedClassifierUsage,
+    assignmentAvatarUrl, declinedProposalId, browserActionAnswered,
+  } = input;
+  let { steering } = input;
+  const state = stores.slackState;
   let claimsHeldByCanonicalAdmission = false;
   // Without canonical admission the turn takes its claims itself.
   const claimLegacyTurn = async (): Promise<boolean> => {
@@ -4123,397 +4717,12 @@ async function processSlackEvent(
       return false;
     }
     logTurnAlreadyAdmitted(assignment.agentId, execution);
-    await resumeCoAddressedTurns({ payload, turn, platformEnv, execution, state, msgKey });
+    await resumeCoAddressedTurns({ admission: input.admission, state, msgKey });
     return false;
   };
   let canonicalRunId: string | undefined;
   let canonicalTurnJob: TurnJob | undefined;
-
-  // Resolve actor/source truth only after assignment succeeds. This keeps an
-  // unassigned channel's established zero-Slack-API behavior intact while
-  // still authorizing before any canonical content or Run is written.
-  const { botToken } = credentials;
-  const slackClient = runtimeClient;
-  if (
-    turn.source === 'reaction_added' &&
-    (!slackClient || !(await resolveReactionTargetContext(turn, slackClient)))
-  ) {
-    await state.claim(evtKey);
-    await state.claim(msgKey);
-    return;
-  }
-  threadKey = slackAgentThreadKey(turn, assignment);
-  turn.activeWorkAtAdmission = await (routedReads?.activeWork ?? state.isActiveWork(threadKey));
-  const commandAddress = {
-    botUserId: resolvedBotUserId,
-    ...agentSlackAddress(assignment.agent),
-  };
-  // A message a person typed: neither a click nor an Agent's ask. Only such
-  // a message can run a command, approve, stop, check in, or answer a
-  // browser step; an Agent's words never do, whatever they say.
-  const typedByPerson = !ui && !ask;
-  let deterministicCommand = typedByPerson && (Boolean(parseMemoryCommand(turn.text)) ||
-    (isRoutineSlackTurn(turn) && Boolean(parseRoutineCommand(turn.text, commandAddress))));
-  let admissionTruth: SlackAdmissionTruth = {
-    eligible: false,
-    reason: 'slack_truth_unavailable',
-  };
-  let admittedActorMembershipId = agentRoutingActor?.principal?.membershipId;
-  let admittedIdentity = agentRoutingActor?.identity;
-  let admittedRequesterTimezone = agentRoutingActor?.requesterTimezone;
-  if (agentRoutingActor && agentSourceVisibility) {
-    admissionTruth = {
-      eligible: true,
-      reason: 'eligible',
-      sourceVisibility: agentSourceVisibility,
-      actorTrustTier: 'member',
-    };
-  } else if (botToken && resolvedBotUserId) {
-    try {
-      admissionTruth = await resolveSlackAdmissionTruth(
-        turn,
-        resolvedBotUserId,
-        slackAdmissionTruthReader(botToken),
-        async (user) => {
-          admittedRequesterTimezone = user.timezone;
-          const authControl = await stores.identity.getAuthControl();
-          // Slack can be connected before the workspace Owner finishes the
-          // separate product-auth handoff. Preserve that setup/runtime lane;
-          // automatic member authority begins only once Slack auth is active.
-          if (authControl?.authMode !== 'slack_active') return true;
-          const member = await provisionSlackInteractionMember({
-            identity: stores.identity,
-            slackTeamId: turn.workspaceId,
-            botUserId: resolvedBotUserId,
-            user,
-          });
-          if (
-            'resolution' in member && member.resolution &&
-            (member.outcome === 'provisioned' || member.outcome === 'active') &&
-            member.resolution.membership.status === 'active'
-          ) {
-            admittedActorMembershipId = member.resolution.membership.id;
-            admittedIdentity = member.resolution;
-          }
-          return member.outcome === 'provisioned' || member.outcome === 'active';
-        },
-      );
-    } catch {
-      // Shadow truth is observational in U3. A transient resolver failure must
-      // not change the established Slack execution path before authority cutover.
-    }
-  }
-  if (admissionTruth.eligible && admittedRequesterTimezone) {
-    try {
-      new Intl.DateTimeFormat('en-US', { timeZone: admittedRequesterTimezone });
-      turn.requesterTimezone = admittedRequesterTimezone;
-    } catch { /* Do not infer a timezone from invalid profile data. */ }
-  }
-  if (admissionTruth.eligible && admittedActorMembershipId) {
-    turn.actorMembershipId = admittedActorMembershipId;
-  }
-
-  // A click is structured data: it never enters the typed approve/stop
-  // matching below. Only a host-namespace click on a live host record can
-  // stamp an approval, and only after the clicker passed the gate above.
-  if (ui) {
-    const refusal = admissionTruth.eligible && !candidateTurn
-      ? await authorizeUiResponse({
-          admission: ui,
-          turn,
-          assignment,
-          actorMembershipId: admittedActorMembershipId,
-          stores,
-        })
-      : 'unavailable';
-    if (refusal) {
-      ui.outcome = refusal;
-      return;
-    }
-    turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
-    if (turn.managementApprovalProposalId) deterministicCommand = true;
-  }
-
-  // An exact "approve" or "stop" answers a browser step this Agent is holding
-  // for the same person in the same thread. It is checked before management
-  // approvals because it is bound to this thread, and the Agent then runs
-  // with the reply (the approved step is bound to this message).
-  const browserActionAnswered = typedByPerson && admissionTruth.eligible && !candidateTurn
-    ? await admitSlackBrowserActionReply({
-        turn,
-        assignment,
-        settings: stores.settings,
-        actorMembershipId: admittedActorMembershipId,
-        address: commandAddress,
-      })
-    : undefined;
-
-  // A stop phrase or check-in typed alone is decided at admission, outside
-  // the thread's queue, so it reaches a running (even a stuck) run without a
-  // model (KTD1). A plain "stop" that answered a browser step above keeps
-  // that meaning (R21). A message addressed to a different Agent (or to
-  // @Chickpea in another Agent's thread) hands the thread over and is not
-  // steering: routing checked the sender against the new Agent only, and a
-  // stop must come from someone who may use the running one (R3). A click or
-  // form answer on an interactive surface is never steering. The phrase is
-  // read even where steering does not act on it, because a stop phrase handed
-  // to another Agent, or heard with no Slack client, is still never an answer
-  // to a waiting change.
-  const steeringPhrase = typedByPerson ? slackSteeringCommand(turn.text, commandAddress) : undefined;
-  const steeringCommand = steeringPhrase && !browserActionAnswered && !candidateTurn && !routedHandoff && slackClient
-    ? steeringPhrase
-    : undefined;
-  if (steeringCommand && slackClient && slackConversationKind(turn) === 'im' &&
-      turn.messageTs === turn.threadTs) {
-    await steerTopLevelDirectMessage({
-      command: steeringCommand,
-      turn,
-      evtKey,
-      msgKey,
-      state,
-      client: slackClient,
-      platformEnv,
-    });
-    return;
-  }
-  // Bound to the routed Agent: another Agent's run (the previous owner's,
-  // after a handoff) is steered only once the sender may use that Agent (R3).
-  let steering = steeringCommand
-    ? slackSteeringRequest(steeringCommand, turnStopThreadKey(turn, assignment), turn, assignment.agentId)
-    : undefined;
-  const mayUseRunningAgent = (agentId: string) => agentRoutingActor && runtimeTransport
-    ? mayUseRunningSlackAgent({
-        agentId,
-        turn,
-        surface,
-        actor: agentRoutingActor,
-        config: stores.config,
-        placementFacts: execution?.placementFacts ?? runtimeTransport,
-      })
-    : Promise.resolve(false);
-  // An eligible message posted while its thread's run is in progress gets
-  // Chickpea's 👀 at once, before any model reads it (R12, KTD9). A stop or
-  // check-in is answered instead, a reaction or surface click is not a
-  // message, and a mention of a different Agent takes the thread over rather
-  // than waiting on its run.
-  // The receipt is recorded with the message's TurnJob before the reaction is
-  // added, so the 👀 always has a turn that removes it.
-  const midRun = typedByPerson && !steering && !candidateTurn && !routedHandoff && slackClient
-    ? {
-        threadKey: turnStopThreadKey(turn, assignment),
-        receipt: slackMidRunReceipt({ channelId: turn.channelId, messageTs: turn.messageTs }),
-      }
-    : undefined;
   let midRunReceipt: TurnMidRunReceipt | undefined;
-
-  // A stop phrase or check-in keeps its host meaning and is never judged.
-  const typedApprovalJudged = typedByPerson && !browserActionAnswered && !steeringPhrase &&
-    admissionTruth.eligible && Boolean(admittedActorMembershipId);
-  const typedApproval = typedApprovalJudged && admittedActorMembershipId
-    ? await resolveTypedSlackManagementApproval({
-        turn,
-        assignment,
-        actorMembershipId: admittedActorMembershipId,
-        identity: stores.identity,
-        ...(admittedIdentity ? { knownIdentity: admittedIdentity } : {}),
-        management: stores.management,
-        ...(routedReads?.proposal ? { proposal: routedReads.proposal } : {}),
-        latestAgentTurnMessageTs: async (query) => await state.latestAgentTurnMessageTs?.(query),
-        judge: async (reply) => {
-          const requestedModel = assignment.model ?? null;
-          const judgment = await classifySlackManagementApproval({ ...reply, requestedModel }, {
-            env: platformEnv,
-            settings: stores.settings,
-            once: () => state.claim(`approval:${msgKey}`),
-          });
-          await recordInteractionClassifierUsage({
-            turn,
-            assignment,
-            classification: judgment,
-            requestedModel,
-            surface,
-            stores,
-            platformEnv,
-            operation: 'management_approval',
-          }).catch(() => {
-            console.warn('[chickpea] approval judgment usage was not recorded');
-          });
-          return judgment.approval;
-        },
-      }).catch((err: unknown) => {
-        // An exact approval fails the turn as before; other wording stays conversation.
-        if (shouldResolveSlackManagementApproval(turn.text)) throw err;
-        console.warn('[chickpea] typed approval was not judged:', sanitizeError(err));
-        return undefined;
-      })
-    : undefined;
-  if (typedApproval?.kind === 'approve') {
-    turn.managementApprovalProposalId = typedApproval.proposalId;
-    turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
-    deterministicCommand = true;
-  }
-  // A typed reply that left a change set waiting; the read began at routing.
-  if (typedApprovalJudged && !typedApproval &&
-      (await routedReads?.proposal?.catch(() => undefined))?.status === 'pending') {
-    turn.managementProposalPending = true;
-  }
-  const declinedProposalId = typedApproval?.kind === 'decline' ? typedApproval.proposalId : undefined;
-
-  // A person handed the thread to another Agent while the chain was out: the
-  // answer is already in the thread for that Agent, and nobody is owed it.
-  if (turn.agentAsk?.handedBack && assignment.threadGuest === true) {
-    console.info('[chickpea] handed-back answer dropped: the thread has a new Agent');
-    await state.claim(evtKey);
-    await state.claim(msgKey);
-    return;
-  }
-  // The thread's own Agent, handed a teammate's answer, replies or stays
-  // silent: it never opens a checklist or reacts instead.
-  const handedBack = isHandedBackTurn(turn, assignment);
-  // A setup's wake has no Slack message to react to: it always replies.
-  if (handedBack || turn.setupWake) turn.interactionIntent = { disposition: 'reply', reason: 'substantive_request' };
-  if (!ui && !deterministicCommand && !browserActionAnswered && !candidateTurn && !handedBack && !turn.setupWake) {
-    const immediateIntent = resolveImmediateSlackInteractionIntent({
-      workspaceId: turn.workspaceId,
-      channelId: turn.channelId,
-      eventId: turn.eventId,
-      text: turn.text,
-      source: turn.source,
-      guaranteed: true,
-      ...(turn.activeWorkAtAdmission === undefined
-        ? {}
-        : { activeWork: turn.activeWorkAtAdmission }),
-      profileInstructions:
-        'instructions' in assignment && typeof assignment.instructions === 'string'
-          ? assignment.instructions
-          : assignment.agent.instructions,
-    });
-    if (immediateIntent) turn.interactionIntent = immediateIntent;
-  }
-
-  // Inbound reactions are candidates, not durable work.
-  if (candidateTurn && !admissionTruth.eligible) {
-    console.info(
-      `[chickpea] Slack candidate denied: ${admissionTruth.reason} (${turn.source})`,
-    );
-    await state.claim(evtKey);
-    await state.claim(msgKey);
-    return;
-  }
-
-  let promotedDecisionKey: string | undefined;
-  let promotedClassifierUsage:
-    | {
-        classification: Awaited<ReturnType<typeof classifySlackInteraction>>;
-        requestedModel: string | null;
-      }
-    | undefined;
-  if (!deterministicCommand && candidateTurn) {
-    const decisionKey = `decision:${msgKey}`;
-    if (!(await state.claim(decisionKey))) return;
-    const releaseClassifier = acquireCandidateClassifier(
-      `${turn.workspaceId}:${turn.channelId}`,
-    );
-    if (!releaseClassifier) {
-      await state.claim(evtKey);
-      await state.claim(msgKey);
-      return;
-    }
-    try {
-      const { classification, requestedModel } = await classifyCandidateTurn(
-        turn,
-        assignment,
-        platformEnv,
-        slackClient as ReturnType<typeof createSlackWebClient>,
-        {
-          config: stores.config,
-          installation: {
-            transportMode: installation.transportMode,
-            ...(installation.botUserId ? { botUserId: installation.botUserId } : {}),
-          },
-        },
-      );
-      if (classification.intent.disposition === 'ignore') {
-        await recordInteractionClassifierUsage({
-          turn,
-          assignment,
-          classification,
-          requestedModel,
-          surface,
-          stores,
-          platformEnv,
-        });
-        await state.claim(evtKey);
-        await state.claim(msgKey);
-        return;
-      }
-      turn.interactionIntent = classification.intent;
-      promotedDecisionKey = decisionKey;
-      promotedClassifierUsage = { classification, requestedModel };
-
-      // Candidate classification may take long enough for configuration to
-      // change. Re-resolve at promotion; the ensuing TurnJob is the freeze.
-      if (surface === 'channel') {
-        assignment = await withAdmittedModelCredential(liveChannelConfig
-          ? await resolveEffectiveSlackConfig(turn.workspaceId, turn.channelId, {
-              agents: stores.config,
-              grants: stores.config,
-              settings: stores.settings,
-            }, process.env, assignment.agentId, platformEnv)
-          : await getOrCreateSnapshot(stores.snapshots, threadKey, () =>
-              resolveEffectiveSlackConfig(turn.workspaceId, turn.channelId, {
-                agents: stores.config,
-                grants: stores.config,
-                settings: stores.settings,
-              }, process.env, assignment.agentId, platformEnv)), platformEnv, stores);
-      }
-    } finally {
-      releaseClassifier();
-    }
-  }
-
-  // Keep thread behavior frozen while adopting a migrated legacy avatar for
-  // this new turn. The admitted Run still freezes that selection for retries.
-  if (routedBaseAssignment) {
-    assignment = {
-      ...assignment,
-      agent: refreshLegacyAgentAvatar(assignment.agent, routedBaseAssignment.agent),
-    };
-  }
-  // A thread snapshot freezes the Channel label from its first turn. This
-  // turn's usage names the Channel as Slack calls it now.
-  if (liveChannelName && assignment.channelLabel !== liveChannelName) {
-    assignment = { ...assignment, channelLabel: liveChannelName };
-  }
-  const assignmentAvatarUrl = await resolvedAgentAvatarUrl(
-    assignment.agent,
-    stores,
-    platformEnv,
-    routedReads?.publicUrl,
-  );
-  // The bot that answers this run, from where it was heard; routing read the Agent's current presence.
-  const liveAgent = routedBaseAssignment?.agent.id === assignment.agent.id ? routedBaseAssignment.agent : assignment.agent;
-  turn.speaker = await admissionSpeaker({
-    turn,
-    agentId: assignment.agent.id,
-    // Without the port no Agent app's bot answers.
-    presence: agentSlackAppsHost() ? liveAgent.slackPresence : undefined,
-    hearing: {
-      botUserId: resolvedBotUserId,
-      agentApp: Boolean(execution?.agentApp),
-      ...(ask && !(ask.kind === 'ask' && ask.dmKnown) ? { byHost: true } : {}),
-      ...(hearingBotNotInChannel ? { notInChannel: true } : {}),
-      ...(execution?.installationBot && installation.botUserId
-        ? { installationBot: { botUserId: installation.botUserId, transport: execution.installationBot } }
-        : {}),
-    },
-    env: platformEnv,
-  });
-  // Admission marked the Agent app's own DM, which no other bot is in.
-  if (slackConversationKind(turn) === 'im' && turn.dmBotUserId !== undefined) {
-    assignment = { ...assignment, inAgentAppDm: true };
-  }
-
   // Canonical Work admission stores a concrete configured model. A missing
   // model is an operator configuration error, but it must still follow the
   // established legacy turn path so Slack receives one sanitized failure
@@ -4524,13 +4733,13 @@ async function processSlackEvent(
 
   // A click resolves its surface inside canonical admission, atomically with
   // its TurnJob; it never takes the legacy claim path that could not.
-  if (ui && !(admissionTruth.eligible && modelReadyForCanonicalAdmission)) return;
+  if (ui && !(admissionTruth.eligible && modelReadyForCanonicalAdmission)) return NOT_ADMITTED;
   // An ask is admitted canonically or not at all: its limit is counted there.
   // A takeover has no limit and has already moved the thread, so it goes on
   // as a mention of its Agent would.
   if (ask?.kind === 'ask' && !(admissionTruth.eligible && modelReadyForCanonicalAdmission)) {
     console.info('[chickpea] host-addressed turn not admitted: not_eligible');
-    return;
+    return NOT_ADMITTED;
   }
   if (admissionTruth.eligible && modelReadyForCanonicalAdmission) {
     emitManagementMetric('live_revision.admission', {
@@ -4567,7 +4776,7 @@ async function processSlackEvent(
       installationHealth: installation.health,
       agentId: assignment.agent.id,
       agentName: assignment.agent.name,
-      speaker: turn.speaker,
+      speaker: input.speaker,
       conversationKind: slackConversationKind(turn),
       ...(assignmentAvatarUrl ? { avatarUrl: assignmentAvatarUrl } : {}),
       ...(assignment.agent.slackPresence
@@ -4658,19 +4867,19 @@ async function processSlackEvent(
             ask.outcome = 'duplicate';
           } else {
             logTurnAlreadyAdmitted(assignment.agentId, execution);
-            await resumeCoAddressedTurns({ payload, turn, platformEnv, execution, state, msgKey });
+            await resumeCoAddressedTurns({ admission: input.admission, state, msgKey });
           }
-          return;
+          return DUPLICATE;
         }
         if ('agentAskLimitReached' in result) {
           if (ask?.kind === 'ask' && ask.onLimitReached && slackClient) await ask.onLimitReached(slackClient).catch(() => {
             console.warn('[chickpea] agent ask pause note was not posted');
           });
-          return;
+          return NOT_ADMITTED;
         }
         if ('agentAskCoalesced' in result) {
           console.info('[chickpea] agent ask joined the asked Agent\'s queued turn');
-          return;
+          return NOT_ADMITTED;
         }
         if ('steered' in result) {
           steered = result.steered;
@@ -4694,11 +4903,11 @@ async function processSlackEvent(
           if (execution?.enqueueTurn || execution?.durableIngress || ask) {
             throw new SlackDurableEnqueueError('Canonical Work admission failed.');
           }
-          return;
+          return NOT_ADMITTED;
         }
         if (ui) {
           console.error('[chickpea] Slack click admission failed:', sanitizeError(err));
-          return;
+          return NOT_ADMITTED;
         }
         if (ask) {
           // Never the uncounted legacy path: the claims rolled back, so the
@@ -4709,7 +4918,7 @@ async function processSlackEvent(
         // U3 is deliberately observational. Preserve the existing product path
         // while surfacing a body-free operator gap for follow-up.
         console.error('[chickpea] shadow Work admission failed:', sanitizeError(err));
-        if (!(await claimLegacyTurn())) return;
+        if (!(await claimLegacyTurn())) return DUPLICATE;
       }
       if (!steered) break;
       const settled = await settleSlackSteering({
@@ -4722,12 +4931,12 @@ async function processSlackEvent(
         client: slackClient!,
         platformEnv,
       });
-      if (settled !== 'ended') return;
+      if (settled !== 'ended') return NOT_ADMITTED;
       await releaseSteeringMessage(state, evtKey, msgKey);
       steering = undefined;
     }
   } else if (!(await claimLegacyTurn())) {
-    return;
+    return DUPLICATE;
   }
 
   if (steering && !claimsHeldByCanonicalAdmission) {
@@ -4751,7 +4960,7 @@ async function processSlackEvent(
         client: slackClient!,
         platformEnv,
       });
-      if (settled !== 'ended') return;
+      if (settled !== 'ended') return NOT_ADMITTED;
     }
   }
   if (midRun && !claimsHeldByCanonicalAdmission) {
@@ -4763,6 +4972,11 @@ async function processSlackEvent(
   }
 
   const durableCanonicalTurnJob = canonicalRunId ? canonicalTurnJob : undefined;
+  const admitted: SlackTurnAdmissionOutcome = {
+    kind: 'admitted',
+    turnJobId: msgKey,
+    ...(canonicalRunId ? { runId: canonicalRunId } : {}),
+  };
 
   if (promotedClassifierUsage) {
     await recordInteractionClassifierUsage({
@@ -4790,11 +5004,11 @@ async function processSlackEvent(
   //    the thread registered (only the claims are released, for retry).
   if (!claimsHeldByCanonicalAdmission) await state.start(threadKey);
   const answeredProposalId = turn.managementApprovalProposalId ?? declinedProposalId;
-  if (!ui && runtimeClient && (answeredProposalId || browserActionAnswered)) {
+  if (!ui && slackClient && (answeredProposalId || browserActionAnswered)) {
     // A typed approve, decline or stop settles the card offering the same choice.
     await retireApprovalSurfacesForTypedAnswer({
       state,
-      messenger: surfaceMessenger(runtimeClient, turn.channelId),
+      messenger: surfaceMessenger(slackClient, turn.channelId),
       scope: { workspaceId: turn.workspaceId, channelId: turn.channelId, agentId: assignment.agent.id },
       match: {
         ...(answeredProposalId ? { proposalId: answeredProposalId } : {}),
@@ -4858,11 +5072,11 @@ async function processSlackEvent(
       await addMidRunReaction({ client: slackClient, state, jobId: job.id, receipt: midRunReceipt });
     }
     if (typedByPerson) {
-      await recordAcceptedMessage(stores.config, turn, assignment, slackEventFiles(payload.event));
+      await recordAcceptedMessage(stores.config, turn, assignment, input.admission.files);
     }
     if (ask?.kind === 'takeover') ask.outcome = 'admitted';
-    await admitCoAddressedTurns({ payload, turn, platformEnv, execution });
-    return;
+    await input.admission.admitCoAddressedTurns();
+    return admitted;
   }
   if (!durableCanonicalTurnJob) {
     try {
@@ -4892,7 +5106,7 @@ async function processSlackEvent(
       if (execution?.durableIngress) {
         throw new SlackDurableEnqueueError('Node turn persistence failed.');
       }
-      return;
+      return NOT_ADMITTED;
     }
   }
   if (ask?.kind === 'ask') ask.onQueued?.();
@@ -4900,10 +5114,10 @@ async function processSlackEvent(
     await addMidRunReaction({ client: slackClient, state, jobId: msgKey, receipt: midRunReceipt });
   }
   if (typedByPerson) {
-    await recordAcceptedMessage(stores.config, turn, assignment, slackEventFiles(payload.event));
+    await recordAcceptedMessage(stores.config, turn, assignment, input.admission.files);
   }
   if (ask?.kind === 'takeover') ask.outcome = 'admitted';
-  await admitCoAddressedTurns({ payload, turn, platformEnv, execution });
+  await input.admission.admitCoAddressedTurns();
   const wake = wakeNodeTurnRelay(platformEnv).catch((err) => {
     if (execution?.durableIngress) {
       console.error('[chickpea] node turn wake failed: durable_ingress_failure');
@@ -4916,9 +5130,10 @@ async function processSlackEvent(
   // until earlier turns finish.
   if (execution?.durableIngress || ask) {
     void wake;
-    return;
+    return admitted;
   }
   await wake;
+  return admitted;
 }
 
 
