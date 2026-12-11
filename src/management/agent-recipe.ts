@@ -1212,6 +1212,24 @@ export function agentRecipeCompiledDigest(compiled: AgentRecipeCompiled): string
   return taggedDigest('compiled', compiled);
 }
 
+/**
+ * What Create's replay record binds: the whole request except its request ID,
+ * as it was sent. A repeat of a request ID with another digest is a conflict.
+ */
+export function agentRecipeCreatePayloadDigest(request: {
+  document: AgentRecipe;
+  answers: Readonly<Record<string, AgentRecipeAnswer>>;
+  name: string;
+  avatar: string;
+  channelId?: string;
+  timeZone: string;
+  compiledDigest: string;
+  expiresAt: number;
+}): string {
+  const { document, answers, name, avatar, channelId, timeZone, compiledDigest, expiresAt } = request;
+  return taggedDigest('create', { document, answers, name, avatar, channelId, timeZone, compiledDigest, expiresAt });
+}
+
 // Time zones.
 
 /** The zones a member chooses from: `UTC`, then the runtime's own list. */
