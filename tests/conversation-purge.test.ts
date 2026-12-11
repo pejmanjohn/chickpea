@@ -1,13 +1,25 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { test } from 'node:test';
 
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
-import { BROWSER_ACTION_THREAD_KEY_PREFIX, createBrowserAction } from '../src/browser/actions.ts';
+import {
+  BROWSER_ACTION_INDEX_KEY,
+  BROWSER_ACTION_THREAD_KEY_PREFIX,
+  createBrowserAction,
+} from '../src/browser/actions.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import type { AgentSnapshot, ResolvedAssignment } from '../src/config/types.ts';
+import {
+  authorizeOAuthContinuationFromProvider,
+  createOAuthContinuation,
+  linkOAuthProviderState,
+  OAUTH_CONTINUATION_KEY_PREFIX,
+  OAUTH_PROVIDER_STATE_KEY_PREFIX,
+  OAUTH_RESUME_PENDING_KEY,
+} from '../src/connections/oauth-continuation.ts';
 import type { ManagementReceiptOutboxRecord } from '../src/management/types.ts';
 import { acquireNodeStateOwnership } from '../src/routines/node-runtime.ts';
 import { SlackRunPresentationStoreLogic } from '../src/slack/run-presentations.ts';
@@ -164,6 +176,176 @@ const EXEMPT: ReadonlyArray<{ reason: string; tables: readonly string[] }> = [
 ];
 const EXEMPT_TABLES = EXEMPT.flatMap(({ tables }) => tables);
 
+/**
+ * Every file under src/ that writes `app_settings`, itself or through a
+ * helper that writes the key it is given, with the key families, by prefix,
+ * of the keys it gives. A store, proxy or helper that writes only keys its
+ * caller gives lists none.
+ */
+const SETTINGS_WRITERS: Readonly<Record<string, readonly string[]>> = {
+  'src/admin/environment-onboarding.ts': ['onboarding.setup.v1'],
+  'src/admin/routes.ts': [
+    'environment-seed.connection.', 'github.', 'model.catalog.', 'sandbox.allowedHosts', 'sandbox.enabled',
+    'sandbox.installRequested', 'sandbox.monthlySessionCap', 'slack.publicUrl', 'slack.teamName',
+  ],
+  'src/agents/turn-envelope.ts': [],
+  'src/auth/deployment-recovery.ts': ['deployment.recovery.v1'],
+  'src/browser/actions.ts': ['browseraction_', 'browseraction_index', 'browseraction_thread_'],
+  'src/browser/agent-website-logins.ts': ['website-login-cleanup.'],
+  'src/browser/context-deletions.ts': ['browser.pendingContextDeletions'],
+  'src/browser/hosted-provider.ts': [],
+  'src/browser/logins.ts': ['browser.logins.v1', 'website_login_state.'],
+  'src/browser/session-lease.ts': ['browser.monthlyBrowserSeconds.', 'browser.sessionLeases'],
+  'src/browser/settings.ts': ['browser.browserbase.', 'browser.monthlyUsage.'],
+  'src/chatgpt-plan/connection.ts': ['chatgpt-plan.', 'provider.'],
+  'src/cloudflare.ts': ['slack.gateway.'],
+  'src/config/api-oauth-custom.ts': ['connector.'],
+  'src/config/api-oauth.ts': ['connector.'],
+  'src/config/cf-state-proxies.ts': [],
+  'src/config/composio-settings.ts': ['managed.composio.'],
+  'src/config/connection-key-move.ts': ['connection-account.'],
+  'src/config/connection-secret-store.ts': [],
+  'src/config/connector-secrets.ts': ['connection-account.', 'connector.', 'connector-secret-cleanup.'],
+  'src/config/github-app.ts': ['github.'],
+  'src/config/mcp-oauth-clients.ts': ['mcp.'],
+  'src/config/mcp-oauth.ts': ['mcp.'],
+  'src/config/mcp-secrets.ts': ['mcp.', 'mcp-secret-cleanup.'],
+  'src/config/model-credential-refs.ts': ['provider.'],
+  'src/config/monthly-counter.ts': [],
+  'src/config/oauth-shared.ts': [],
+  'src/config/onboarding-setup.ts': ['onboarding.setup.v1'],
+  'src/config/onboarding-state.ts': ['onboarding.journey.v2'],
+  'src/config/openai-auth.ts': ['provider.'],
+  'src/config/provider-models.ts': ['provider.'],
+  'src/config/setting-string-set.ts': [],
+  'src/config/settings-store.ts': ['provider.'],
+  'src/config/store.ts': ['slack.gateway.'],
+  'src/connections/composio-setup.ts': ['managed.composio.'],
+  'src/connections/file-handles.ts': ['browser_recordings:v1:index'],
+  'src/connections/managed-authorization.ts': ['connections.managed.authorization.'],
+  'src/connections/oauth-continuation.ts': [
+    'connection-oauth-continuation.', 'connection-oauth-provider-state.', 'connection-oauth-resume-pending',
+  ],
+  'src/connections/scope-step-up.ts': ['mcp.'],
+  'src/images/output-store.ts': ['generated_images:v1:'],
+  'src/management/setup-routes.ts': ['connection-account.', 'github.', 'management.'],
+  'src/model-catalog/store.ts': ['model.catalog.'],
+  'src/openai-subscription/credentials.ts': ['openai.subscription.', 'provider.'],
+  'src/openai-subscription/device-auth.ts': ['openai.subscription.'],
+  'src/review/capture.ts': ['review.pseudonym.v1'],
+  'src/routines/execution.ts': ['slack_run_speaker.v1:'],
+  'src/sandbox/container-lease.ts': ['sandbox.containerLeases', 'sandbox.monthlyContainerSeconds.'],
+  'src/sandbox/github-write-rate.ts': ['sandbox.githubWrites'],
+  'src/sandbox/session-cap.ts': ['sandbox.monthlySessions.'],
+  'src/slack/agent-apps/setting.ts': ['slack.agent_apps.v1'],
+  'src/slack/agent-presence/avatar-assets.ts': ['agent.avatar.'],
+  'src/slack/behavior-settings.ts': ['slack.behavior.'],
+  'src/slack/channel-creation/runtime.ts': ['slack_channel_create.v1:'],
+  'src/slack/channel-creation/service.ts': ['slack_channel_create.v1:'],
+  'src/slack/credentials.ts': ['slack.publicUrl'],
+  'src/slack/gateway/client.ts': ['slack.gateway.', 'slack.publicUrl'],
+  'src/slack/gateway/identity.ts': ['slack.gateway.'],
+  'src/slack/group-dm/receipts.ts': ['slack_group_dm.v1:'],
+  'src/slack/installation-handshake.ts': ['slack.pendingEnvelope'],
+  'src/slack/lists/writes.ts': ['slack_lists.writes.v1:'],
+  'src/slack/requested-conversations/receipts.ts': [],
+  'src/slack/thread-runner.ts': [],
+  'src/slack/user-group-authority.ts': ['slack_user_group_token_dead_revisions'],
+  'src/state/conversation-purge.ts': [],
+  'src/state/tag-state-stores.ts': ['onboarding.journey.v2'],
+  'src/telemetry/adoption.ts': ['telemetry.active_day.v1'],
+  'src/telemetry/identity.ts': ['telemetry.identity.v1'],
+};
+
+/**
+ * Every `app_settings` key family a conversation purge leaves, with a reason
+ * true of each family it names. A family belongs here only when it keeps no
+ * copy of a conversation's text, or keeps it as it would for a Slack DM.
+ */
+const SETTINGS_EXEMPT: ReadonlyArray<{ reason: string; families: readonly string[] }> = [
+  {
+    reason: 'Images and screenshots a run made, under a one-way hash of the workspace, Agent, channel and file ' +
+      'thread, and a purge is given only the workspace and channel. Kept until the 24-hour sweep, as for a DM.',
+    families: ['generated_images:v1:'],
+  },
+  {
+    reason: "Handles naming a browser recording at its provider: a session id, a file name made from the time and a " +
+      'size, under the same hash, and no text. Each expires after 24 hours, as for a DM.',
+    families: ['browser_recordings:v1:index'],
+  },
+  {
+    reason: "A month's count of sandbox sessions. Its last 1,000 reservation ids are turn ids, a channel id and a " +
+      'timestamp with no text, kept as for a DM.',
+    families: ['sandbox.monthlySessions.'],
+  },
+  {
+    reason: "A scheduled run's speaker, keyed by its run, never by a conversation; routine retention deletes it.",
+    families: ['slack_run_speaker.v1:'],
+  },
+  {
+    reason: 'Installation, Slack app, deployment, onboarding and Agent appearance settings, keyed by installation ' +
+      'or Agent, not by a conversation; no conversation text.',
+    families: [
+      'agent.avatar.', 'deployment.recovery.v1', 'environment-seed.connection.', 'model.catalog.',
+      'onboarding.journey.v2', 'onboarding.setup.v1', 'review.pseudonym.v1', 'sandbox.allowedHosts', 'sandbox.enabled',
+      'sandbox.installRequested', 'sandbox.monthlySessionCap', 'slack.agent_apps.v1', 'slack.behavior.',
+      'slack.gateway.', 'slack.pendingEnvelope', 'slack.publicUrl', 'slack.teamName', 'telemetry.active_day.v1',
+      'telemetry.identity.v1',
+    ],
+  },
+  {
+    reason: 'Credentials, sign-in state, leases and cleanup markers of model providers, connections, GitHub, ' +
+      'Composio and website logins, keyed by provider, Agent, connection, account, login or setup; no conversation ' +
+      'key or text.',
+    families: [
+      'browser.browserbase.', 'browser.logins.v1', 'chatgpt-plan.', 'connection-account.',
+      'connections.managed.authorization.', 'connector.', 'connector-secret-cleanup.', 'github.', 'managed.composio.',
+      'management.', 'mcp.', 'mcp-secret-cleanup.', 'openai.subscription.', 'provider.',
+      'slack_user_group_token_dead_revisions', 'website-login-cleanup.', 'website_login_state.',
+    ],
+  },
+  {
+    reason: 'Metering and leases of sandboxes and the browser: counts, times and opaque ids, no text.',
+    families: [
+      'browser.monthlyBrowserSeconds.', 'browser.monthlyUsage.', 'browser.pendingContextDeletions',
+      'browser.sessionLeases', 'sandbox.containerLeases', 'sandbox.githubWrites', 'sandbox.monthlyContainerSeconds.',
+    ],
+  },
+];
+const EXEMPT_FAMILIES = SETTINGS_EXEMPT.flatMap(({ families }) => families);
+const PURGED_FAMILIES = STATE_STORE_CONVERSATION_PURGES.flatMap((store) => store.settingFamilies ?? []);
+
+/** A write to `app_settings`: a store method, a helper that writes the key it is given, or SQL. */
+const SETTINGS_WRITE = new RegExp(
+  '\\b(?:setSetting|applySettingsPatch|mergeSettingStringSet|applyCredentialSettingsPatch|addSettingStringSetValues|' +
+    'removeSettingStringSetValues|updateJsonSetting|updateMonthlyCounter|publishFencedOAuthState|RequestReceipt)\\b|' +
+    '\\b(?:INTO|UPDATE)\\s+app_settings\\b',
+);
+
+let sourceFiles: ReadonlyMap<string, string> | undefined;
+
+/** Every source file under src/, by its path from the repository root. */
+function sources(): ReadonlyMap<string, string> {
+  if (sourceFiles) return sourceFiles;
+  const root = new URL('../src/', import.meta.url);
+  const files = new Map<string, string>();
+  for (const path of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
+    if (/\.(?:ts|mts|mjs)$/.test(path)) files.set(`src/${path.split(sep).join('/')}`, readFileSync(new URL(path, root), 'utf8'));
+  }
+  return sourceFiles = files;
+}
+
+function settingsWriters(files: ReadonlyMap<string, string>): string[] {
+  return [...files].filter(([, text]) => SETTINGS_WRITE.test(text)).map(([path]) => path).sort();
+}
+
+function unclassifiedFamilies(writers: Readonly<Record<string, readonly string[]>>): string[] {
+  const classified = new Set([...PURGED_FAMILIES, ...EXEMPT_FAMILIES]);
+  return [...new Set(Object.values(writers).flat())].filter((family) => !classified.has(family)).sort();
+}
+
+const familyHint = 'Register a purge for the family in src/state/conversation-purge.ts, or exempt it here with its reason.';
+
 /** The stores a thread runner builds over its own storage, by class (src/slack/thread-runner.ts). */
 const THREAD_RUNNER_STORES: Readonly<Record<string, (db: StateDb) => unknown>> = {
   ThreadRunnerJobStore: (db) => new ThreadRunnerJobStore(db),
@@ -254,6 +436,33 @@ test('each table is listed once: registered or exempted, and every listed table 
   assert.deepEqual(EXEMPT_TABLES.filter((table) => anyRegistered.has(table)), [], 'no table is both registered and exempted');
 });
 
+test('every file that writes app_settings is listed with the key families it writes', () => {
+  assert.deepEqual(settingsWriters(sources()), Object.keys(SETTINGS_WRITERS).sort(),
+    'List a new writer in SETTINGS_WRITERS with the key families of the keys it gives, and drop one that stopped writing.');
+});
+
+test('every app_settings key family has a purge or an exemption with its reason', () => {
+  assert.deepEqual(unclassifiedFamilies(SETTINGS_WRITERS), [], familyHint);
+});
+
+test('a new writer of a new key family, with no purge or exemption, fails the inventory', () => {
+  const files = new Map(sources());
+  files.set('src/web-chat/drafts.ts', 'await settings.setSetting(`web_chat_draft.${channelId}`, text);');
+  assert.deepEqual(settingsWriters(files).filter((path) => !Object.hasOwn(SETTINGS_WRITERS, path)),
+    ['src/web-chat/drafts.ts']);
+  assert.deepEqual(unclassifiedFamilies({ ...SETTINGS_WRITERS, 'src/web-chat/drafts.ts': ['web_chat_draft.'] }),
+    ['web_chat_draft.']);
+});
+
+test('each key family is classified once, has a writer, and is named in the source', () => {
+  const text = [...sources().values()].join('\n');
+  const written = new Set(Object.values(SETTINGS_WRITERS).flat());
+  const classified = [...PURGED_FAMILIES, ...EXEMPT_FAMILIES];
+  assert.equal(new Set(classified).size, classified.length, 'no family is registered or exempted twice');
+  assert.deepEqual(classified.filter((family) => !written.has(family)), [], 'every classified family has a writer');
+  assert.deepEqual([...written].filter((family) => !text.includes(family)), [], 'the source names every listed family');
+});
+
 test("every use of a thread runner's storage is a store the inventory builds, its alarm, or the host functions", () => {
   const source = readFileSync(new URL('../src/slack/thread-runner.ts', import.meta.url), 'utf8');
   const count = (pattern: RegExp) => source.match(pattern)?.length ?? 0;
@@ -298,6 +507,11 @@ interface Probe {
   where: string;
   params: SqlParam[];
 }
+
+/** A setting whose key starts with the first parameter and whose value is the second. */
+const SETTING_KEYED_BY_PREFIX = 'instr(key, ?) = 1 AND value = ?';
+/** The JSON array of ids at the first parameter holds the second. */
+const INDEX_HOLDS = 'key = ? AND EXISTS (SELECT 1 FROM json_each(app_settings.value) AS entry WHERE entry.value = ?)';
 
 function present(db: StateDb, probes: readonly Probe[]): Probe[] {
   return probes.filter(({ table, where, params }) => db.get(`SELECT 1 AS present FROM ${table} WHERE ${where}`, ...params));
@@ -386,14 +600,24 @@ async function seedStateStore(db: StateDb, stores: TagStateStores, conversation:
   stores.turnJobs.enqueue(turnJob(conversation, threadTs, jobId));
   stores.turnJobs.markDelivered(jobId);
   db.run('INSERT INTO slack_turn_inputs (turn_job_id, input_json, staged_at) VALUES (?, ?, ?)', jobId, '{}', NOW);
-  const receiptKey = `${RUN_RECEIPT_KEY_PREFIXES[0]}${jobId}`;
-  db.run('INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)', receiptKey, '{}', NOW);
-  const action = await createBrowserAction(localSettingsPort(stores), {
+  const receiptKeys = RUN_RECEIPT_KEY_PREFIXES.map((prefix) => `${prefix}${jobId}`);
+  for (const key of receiptKeys) db.run('INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)', key, '{}', NOW);
+  const settings = localSettingsPort(stores);
+  const action = await createBrowserAction(settings, {
     ...conversation, threadTs, agentId: AGENT_ID, actorSlackUserId: 'U_PERSON', loginId: `wl_${'a'.repeat(32)}`,
     host: 'billing.example.com', url: 'https://billing.example.com/plan', title: 'Plan', ref: 'e4', role: 'textbox',
     name: 'Note', occurrence: 0, action: 'type', text: 'Move my plan to Friday', description: 'type the note',
     now: NOW, randomId: () => String(n).padStart(32, 'a'),
   });
+  let draws = 0;
+  const signIn = () => createOAuthContinuation({
+    settings, ...conversation, threadTs, actorMembershipId: 'mem_purge', agentId: AGENT_ID, taskId: jobId,
+    providerId: 'github', accountId: 'account_purge', now: () => NOW, randomId: () => `${n}_${draws++}`,
+  });
+  const open = await signIn();
+  await linkOAuthProviderState({ settings, providerState: `provider_state_${n}`, continuationState: open.state });
+  const resuming = await signIn();
+  await authorizeOAuthContinuationFromProvider({ settings, state: resuming.state, now: () => NOW });
   stores.management.putOutbox(welcome(conversation, threadTs, `outbox_${n}`));
   return [
     ...snapshotKeys.map((key) => ({ table: 'agent_snapshots', where: 'thread_key = ?', params: [key] })),
@@ -408,12 +632,15 @@ async function seedStateStore(db: StateDb, stores: TagStateStores, conversation:
     { table: 'ui_surfaces', where: 'id = ?', params: [surfaceId] },
     { table: 'turn_jobs', where: 'id = ?', params: [jobId] },
     { table: 'slack_turn_inputs', where: 'turn_job_id = ?', params: [jobId] },
-    { table: 'app_settings', where: 'key = ?', params: [receiptKey] },
+    ...receiptKeys.map((key) => ({ table: 'app_settings', where: 'key = ?', params: [key] })),
     { table: 'app_settings', where: 'key = ?', params: [`browseraction_${action.id}`] },
-    {
-      table: 'app_settings', where: 'instr(key, ?) = 1 AND value = ?',
-      params: [BROWSER_ACTION_THREAD_KEY_PREFIX, action.id],
-    },
+    { table: 'app_settings', where: SETTING_KEYED_BY_PREFIX, params: [BROWSER_ACTION_THREAD_KEY_PREFIX, action.id] },
+    { table: 'app_settings', where: INDEX_HOLDS, params: [BROWSER_ACTION_INDEX_KEY, action.id] },
+    ...[open, resuming].map(({ continuation }) => ({
+      table: 'app_settings', where: 'key = ?', params: [`${OAUTH_CONTINUATION_KEY_PREFIX}${continuation.id}`],
+    })),
+    { table: 'app_settings', where: SETTING_KEYED_BY_PREFIX, params: [OAUTH_PROVIDER_STATE_KEY_PREFIX, open.state] },
+    { table: 'app_settings', where: INDEX_HOLDS, params: [OAUTH_RESUME_PENDING_KEY, resuming.continuation.id] },
     presentation(stores.presentations, conversation, threadTs, `run_${n}`),
     { table: 'management_receipt_outbox', where: 'outbox_id = ?', params: [`outbox_${n}`] },
   ];
@@ -468,6 +695,9 @@ for (const [backend, open] of backends) {
     for (const [n, conversation] of CONVERSATIONS.entries()) seeded.push(await seedStateStore(db, stores, conversation, n));
     assert.deepEqual([...new Set(seeded[0]!.map((probe) => probe.table))].sort(),
       [...registered(STATE_STORE_CONVERSATION_PURGES)].sort(), 'every registered table is seeded');
+    const seededKeys = seeded[0]!.filter((probe) => probe.table === 'app_settings').map((probe) => String(probe.params[0]));
+    assert.deepEqual(PURGED_FAMILIES.filter((family) => !seededKeys.some((key) => key.startsWith(family))), [],
+      'every registered key family is seeded');
 
     assert.deepEqual(purgeSettledConversation(db, STATE_STORE_CONVERSATION_PURGES, TARGET),
       { outcome: 'purged', rows: seeded[0]!.length });

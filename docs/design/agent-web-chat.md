@@ -436,13 +436,19 @@ generations. Each copy is handled like this:
 | Messages, modals, files | `web_chat_*` tables | Deleted. |
 | Thread record and routes | `config_slack_public_context`, thread routes (`src/slack/public-context.ts:121`) | Rows for the channel deleted. |
 | UI surfaces | `ui_surfaces` | Rows for the channel deleted. |
+| Agent snapshots | `agent_snapshots`, the Agent's instructions and model frozen at a thread's first turn | Rows for the thread key deleted. |
 | Turn jobs and staged input | `turn_jobs`, `slack_turn_inputs`, runner jobs and stops | Rows for the thread key deleted once settled. |
-| Browser actions | Browser action records in `app_settings` | Rows for the channel deleted. |
+| Run receipts | Slack write ledgers and receipts of the conversation's turns in `app_settings` (`src/slack/run-receipt-keys.ts:6`) | Deleted with their turn jobs, once settled. |
+| Browser actions | Browser action records in `app_settings`, with their thread pointers and index (`src/browser/actions.ts:30`) | Records for the channel deleted, with their pointers and index entries. |
+| Sign-in continuations | `connection-oauth-continuation.*` in `app_settings`, with their provider-state pointers and resume index (`src/connections/oauth-continuation.ts:18`) | Records for the channel deleted, with their pointers and index entries. A sign-in still open then connects its account and resumes no turn. |
 | Receipts owed to the chat | `management_receipt_outbox` | Rows for the channel deleted once delivered or failed. |
 | Presentation snapshots | `slack_run_presentations` in the state store and in the thread's runner (`src/slack/run-presentations.ts:2690`, `src/slack/thread-runner.ts:396`) | Rows for the thread key deleted once settled. |
 | Agent transcript | The thread's Flue instance, found through its binding by continuity key | Erased. The practice-run eraser (`src/state/test-run-instance.ts:170`) erases only practice bindings, so step 3 adds an erase for a production binding: the host erase on Cloudflare, and its rows in Flue's database on Node. Step 3 proves both. |
 | Flue binding | `slack_agent_bindings` | Deleted after the transcript erase reads it. |
 | Run bodies | Work ledger | Kept for run retention (30 days by default, `src/work/retention.ts:1`), as for a DM. The docs say so. |
+| Generated images and screenshots | `generated_images:v1:*` in `app_settings` (`src/images/output-store.ts:4`) | Kept until the 24-hour sweep, as for a DM. They are scoped by a one-way hash of the workspace, Agent, channel, and file thread, and a purge is given only the workspace and channel. |
+| Browser recording handles | `browser_recordings:v1:index` in `app_settings` (`src/connections/file-handles.ts:32`) | Kept as for a DM. A handle holds the provider's session id, a file name made from the time, and a size, under the same hash. It expires after 24 hours. |
+| Sandbox session counts | `sandbox.monthlySessions.*` in `app_settings` (`src/sandbox/session-cap.ts:5`) | Kept as for a DM. A month's count keeps its last 1,000 reservation ids, which are turn ids: a channel id and a timestamp, no text. |
 | Usage and run history | `usage_operations`, run history | No conversation text. They are kept as for a DM. |
 | Schedule provenance and drafts | `routine_request_provenance`, `routine_confirmations`, `routine_schedule_actions` | Kept with the schedule, as for a DM. |
 | Management proposals and requests | `management_change_set_proposals`, `management_requests` | Kept as the Agent's change history, as for a DM. The claim fence refuses an open proposal from a retired conversation. |
@@ -452,7 +458,9 @@ The table is enforced in code as well as written here. Every store that
 keeps rows keyed by a conversation registers a purge for a thread key or
 channel. A test lists every table of the state store and of a thread
 runner's storage. It fails when a table has neither a registered purge nor
-an exemption with its reason.
+an exemption with its reason. The same test lists every file that writes
+`app_settings` with the key families of the keys it gives, and holds each
+family to the same rule.
 
 The panel's line reads: "Only you can see this chat in Admin. It isn't
 posted to Slack." It does not promise that nothing is kept beyond the chat.
@@ -622,7 +630,8 @@ change no behavior until the routes turn on.
    - The admission core extracted from `processSlackEvent`, with no change
      for Slack.
    - The execution-time support check on runners and Flue instances.
-   - The purge registry and its table inventory test.
+   - The purge registry and its inventory test of tables and `app_settings`
+     key families.
    - The spike repeated in gateway mode and on workerd, with the Flue agent
      running and the guard failing closed.
 3. **The web conversation core (T3).**
@@ -632,6 +641,12 @@ change no behavior until the routes turn on.
      links and run history, receipts and the outbox, and validators.
    - The routes with the chat policy, the send transaction, generations,
      fencing, and purge.
+   - Every web turn row is written with a thread key. The purge finds turn
+     rows by thread key, and a row written without one, as when its
+     coordinates are unusable (`src/slack/turn-jobs.ts:3245`), outlives it.
+   - A dispatched web turn whose Flue run never settles has a deadline or
+     an operator path that settles it. Until then it holds the purge
+     (`src/state/conversation-purge.ts:221`).
    - The docs.
 
    Proven headless through the offline harness on direct and gateway

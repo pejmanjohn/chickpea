@@ -1,4 +1,14 @@
-import { BROWSER_ACTION_KEY_PREFIX, BROWSER_ACTION_THREAD_KEY_PREFIX } from '../browser/actions.ts';
+import {
+  BROWSER_ACTION_INDEX_KEY,
+  BROWSER_ACTION_KEY_PREFIX,
+  BROWSER_ACTION_THREAD_KEY_PREFIX,
+} from '../browser/actions.ts';
+import {
+  OAUTH_CONTINUATION_KEY_PREFIX,
+  OAUTH_PROVIDER_STATE_KEY_PREFIX,
+  OAUTH_RESUME_PENDING_KEY,
+  oauthContinuationIdOfState,
+} from '../connections/oauth-continuation.ts';
 import { RUN_RECEIPT_KEY_PREFIXES } from '../slack/run-receipt-keys.ts';
 import { OPEN_JOB_STATES } from '../slack/thread-runner-jobs.ts';
 import type { SqlParam, StateDb } from './state-db.ts';
@@ -17,6 +27,8 @@ export interface ConversationChannel {
 export interface ConversationPurge {
   /** The tables `purge` deletes the conversation's rows from. */
   readonly tables: readonly string[];
+  /** The `app_settings` key families, by key prefix, that `purge` deletes the conversation's keys from. */
+  readonly settingFamilies?: readonly string[];
   /** Deletes the conversation's rows and returns how many; runs inside the purge's transaction. */
   purge(db: StateDb, conversation: ConversationChannel): number;
   /** Whether the store still has work of the conversation to run, settle or clean up. */
@@ -92,35 +104,105 @@ const agentSnapshots: ConversationPurge = {
   },
 };
 
+function deleteSettings(db: StateDb, keys: readonly string[]): number {
+  return db.run('DELETE FROM app_settings WHERE key IN (SELECT value FROM json_each(?))', JSON.stringify(keys)).changes;
+}
+
+/** Removes `ids` from the JSON array of ids at `key`, and counts the one row it rewrites. */
+function dropFromIndex(db: StateDb, key: string, ids: ReadonlySet<string>): number {
+  const raw = db.get('SELECT value FROM app_settings WHERE key = ?', key)?.value;
+  if (typeof raw !== 'string') return 0;
+  let members: unknown;
+  try {
+    members = JSON.parse(raw);
+  } catch {
+    return 0;
+  }
+  if (!Array.isArray(members) || !members.some((id) => ids.has(id))) return 0;
+  return db.run(
+    'UPDATE app_settings SET value = ? WHERE key = ?',
+    JSON.stringify(members.filter((id) => !ids.has(id))),
+    key,
+  ).changes;
+}
+
+/** The records under `prefix` whose JSON names the conversation's workspace and channel. */
+function recordsIn(
+  db: StateDb,
+  prefix: string,
+  { workspaceId, channelId }: ConversationChannel,
+): { keys: string[]; ids: Set<string> } {
+  const record = startsWith('key', prefix);
+  const rows = db.all(
+    `SELECT key, json_extract(value, '$.id') AS id FROM app_settings WHERE ${record.sql} AND CASE WHEN json_valid(value)
+       THEN json_extract(value, '$.workspaceId') = ? AND json_extract(value, '$.channelId') = ? END`,
+    ...record.params,
+    workspaceId,
+    channelId,
+  );
+  return { keys: rows.map((row) => String(row.key)), ids: new Set(rows.map((row) => String(row.id))) };
+}
+
+function purgeRunReceipts(db: StateDb, conversation: ConversationChannel): number {
+  const thread = threadKeyIn('thread_key', conversation);
+  const receiptKeys = RUN_RECEIPT_KEY_PREFIXES
+    .map(() => `SELECT ? || id FROM turn_jobs WHERE ${thread.sql}`)
+    .join(' UNION ALL ');
+  return db.run(
+    `DELETE FROM app_settings WHERE key IN (${receiptKeys})`,
+    ...RUN_RECEIPT_KEY_PREFIXES.flatMap((prefix) => [prefix, ...thread.params]),
+  ).changes;
+}
+
+function purgeBrowserActions(db: StateDb, conversation: ConversationChannel): number {
+  const { keys, ids } = recordsIn(db, BROWSER_ACTION_KEY_PREFIX, conversation);
+  if (ids.size === 0) return 0;
+  const pointer = startsWith('key', BROWSER_ACTION_THREAD_KEY_PREFIX);
+  const pointers = db.all(
+    `SELECT key FROM app_settings WHERE ${pointer.sql} AND value IN (SELECT value FROM json_each(?))`,
+    ...pointer.params,
+    JSON.stringify([...ids]),
+  ).map((row) => String(row.key));
+  return dropFromIndex(db, BROWSER_ACTION_INDEX_KEY, ids) + deleteSettings(db, [...keys, ...pointers]);
+}
+
 /**
- * The run receipts of the conversation's turns, and the browser actions asked
- * in it with their thread pointers (src/browser/actions.ts). Runs before
- * `turnJobs`, whose rows name the receipts.
+ * Without its continuation and provider-state pointer, a sign-in still open
+ * connects its account and resumes no turn.
+ */
+function purgeOAuthContinuations(db: StateDb, conversation: ConversationChannel): number {
+  const { keys, ids } = recordsIn(db, OAUTH_CONTINUATION_KEY_PREFIX, conversation);
+  if (ids.size === 0) return 0;
+  const pointer = startsWith('key', OAUTH_PROVIDER_STATE_KEY_PREFIX);
+  const pointers = db.all(`SELECT key, value FROM app_settings WHERE ${pointer.sql}`, ...pointer.params)
+    .filter((row) => {
+      const id = oauthContinuationIdOfState(String(row.value));
+      return id !== undefined && ids.has(id);
+    })
+    .map((row) => String(row.key));
+  return dropFromIndex(db, OAUTH_RESUME_PENDING_KEY, ids) + deleteSettings(db, [...keys, ...pointers]);
+}
+
+/**
+ * The run receipts of the conversation's turns, the browser actions asked in
+ * it (src/browser/actions.ts), and the sign-ins started from it
+ * (src/connections/oauth-continuation.ts). Runs before `turnJobs`, whose rows
+ * name the receipts.
  */
 const appSettings: ConversationPurge = {
   tables: ['app_settings'],
-  purge: (db, conversation) => {
-    const thread = threadKeyIn('thread_key', conversation);
-    const receiptKeys = RUN_RECEIPT_KEY_PREFIXES
-      .map(() => `SELECT ? || id FROM turn_jobs WHERE ${thread.sql}`)
-      .join(' UNION ALL ');
-    const record = startsWith('key', BROWSER_ACTION_KEY_PREFIX);
-    const pointer = startsWith('key', BROWSER_ACTION_THREAD_KEY_PREFIX);
-    const actionsIn = `${record.sql} AND CASE WHEN json_valid(value) THEN
-      json_extract(value, '$.workspaceId') = ? AND json_extract(value, '$.channelId') = ? END`;
-    const actionParams = [...record.params, conversation.workspaceId, conversation.channelId];
-    return db.run(
-      `DELETE FROM app_settings WHERE key IN (${receiptKeys})`,
-      ...RUN_RECEIPT_KEY_PREFIXES.flatMap((prefix) => [prefix, ...thread.params]),
-    ).changes +
-      db.run(
-        `DELETE FROM app_settings WHERE ${pointer.sql}
-         AND value IN (SELECT json_extract(value, '$.id') FROM app_settings WHERE ${actionsIn})`,
-        ...pointer.params,
-        ...actionParams,
-      ).changes +
-      db.run(`DELETE FROM app_settings WHERE ${actionsIn}`, ...actionParams).changes;
-  },
+  settingFamilies: [
+    ...RUN_RECEIPT_KEY_PREFIXES,
+    BROWSER_ACTION_KEY_PREFIX,
+    BROWSER_ACTION_THREAD_KEY_PREFIX,
+    BROWSER_ACTION_INDEX_KEY,
+    OAUTH_CONTINUATION_KEY_PREFIX,
+    OAUTH_PROVIDER_STATE_KEY_PREFIX,
+    OAUTH_RESUME_PENDING_KEY,
+  ],
+  purge: (db, conversation) =>
+    purgeRunReceipts(db, conversation) + purgeBrowserActions(db, conversation) +
+    purgeOAuthContinuations(db, conversation),
 };
 
 const turnJobs: ConversationPurge = {
@@ -216,8 +298,8 @@ const runnerJobs: ConversationPurge = {
 /**
  * The installation state store's purges, in the order they run.
  * tests/conversation-purge.test.ts fails on any table of the store, web
- * chat's own included, that is neither registered here nor exempted there
- * with its reason.
+ * chat's own included, or any `app_settings` key family the code writes,
+ * that is neither registered here nor exempted there with its reason.
  */
 export const STATE_STORE_CONVERSATION_PURGES: readonly ConversationPurge[] = [
   agentSnapshots,

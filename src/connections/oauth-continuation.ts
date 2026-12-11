@@ -15,7 +15,9 @@ import type {
 } from './types.ts';
 
 const DEFAULT_TTL_MS = 15 * 60_000;
-const RESUME_PENDING_INDEX_KEY = 'connection-oauth-resume-pending';
+export const OAUTH_CONTINUATION_KEY_PREFIX = 'connection-oauth-continuation.';
+export const OAUTH_PROVIDER_STATE_KEY_PREFIX = 'connection-oauth-provider-state.';
+export const OAUTH_RESUME_PENDING_KEY = 'connection-oauth-resume-pending';
 
 export class OAuthContinuationError extends Error {
   readonly name = 'OAuthContinuationError';
@@ -128,7 +130,7 @@ export async function authorizeOAuthContinuationFromProvider(input: {
   }
   // Index first. A crash can leave a harmless pending entry, but can never
   // leave an authorized continuation invisible to the periodic repair loop.
-  await addSettingStringSetValues(input.settings, RESUME_PENDING_INDEX_KEY, [continuation.id]);
+  await addSettingStringSetValues(input.settings, OAUTH_RESUME_PENDING_KEY, [continuation.id]);
   const authorized: OAuthContinuation = { ...continuation, status: 'authorized', updatedAt: now };
   const changed = await input.settings.applySettingsPatch({
     expected: { key: settingKey, value: raw },
@@ -339,23 +341,32 @@ function key(id: string): string {
   if (!/^oauthcontinuation_[a-zA-Z0-9_-]{1,160}$/.test(id)) {
     throw new OAuthContinuationError('invalid_state');
   }
-  return `connection-oauth-continuation.${id}`;
+  return `${OAUTH_CONTINUATION_KEY_PREFIX}${id}`;
 }
 
 function providerStateKey(providerState: string): string {
   if (!providerState || providerState.length > 2_048) {
     throw new OAuthContinuationError('invalid_state');
   }
-  return `connection-oauth-provider-state.${sha256HexNode(providerState)}`;
+  return `${OAUTH_PROVIDER_STATE_KEY_PREFIX}${sha256HexNode(providerState)}`;
 }
 
 function pendingResumeIds(settings: SettingsStore): Promise<string[]> {
-  return readSettingStringSet(settings, RESUME_PENDING_INDEX_KEY, (id) =>
+  return readSettingStringSet(settings, OAUTH_RESUME_PENDING_KEY, (id) =>
     /^oauthcontinuation_[a-zA-Z0-9_-]{1,160}$/.test(id));
 }
 
 function removePendingResumeId(settings: SettingsStore, id: string): Promise<void> {
-  return removeSettingStringSetValues(settings, RESUME_PENDING_INDEX_KEY, [id]);
+  return removeSettingStringSetValues(settings, OAUTH_RESUME_PENDING_KEY, [id]);
+}
+
+/** The continuation id a provider-state pointer's value names, or undefined when it names none. */
+export function oauthContinuationIdOfState(state: string): string | undefined {
+  try {
+    return decodeState(state).id;
+  } catch {
+    return undefined;
+  }
 }
 
 function encodeState(id: string, capability: string): string {
