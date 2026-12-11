@@ -10798,12 +10798,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         principal: principalByContext.get(c),
         env,
         stores: { config: store(c), identity: identity(c), slackState: slackState(c) },
-        webChat: getWebChatStore(env),
         transport: (workspaceId) => agentSlackTransport(c, workspaceId),
         placementFacts: (agent, transport) => agentDmPlacementFacts(env, agent, transport),
         origin: origin.publicOrigin,
         agentAvatar: (agent) => agentAvatarUrlForPresentation(agent, origin.publicOrigin, origin.installationId),
         ...options.webChat,
+        webChat: options.webChat?.webChat ?? getWebChatStore(env),
       }, route, c.req.param('id')!);
     } catch (error) {
       return internalError(c, error);

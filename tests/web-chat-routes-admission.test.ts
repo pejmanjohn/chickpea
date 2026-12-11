@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import { Hono } from 'hono';
+
+import { createAdminRoutes } from '../src/admin/routes.ts';
+import type { AdminAuthenticationService } from '../src/auth/types.ts';
+import { admitWebConversationMessage, pressWebConversationControl } from '../src/channels/slack.ts';
+import type { AgentSnapshotStore } from '../src/config/snapshot-store.ts';
+import type { AuthControl, IdentityStore } from '../src/identity/types.ts';
+import { SqliteSlackStateStore } from '../src/slack/claim-store.ts';
+import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
+import { renderUiSurface } from '../src/slack/ui/render.ts';
+import type { UiSurfaceRecord } from '../src/slack/ui/surface.ts';
+import { promisify } from '../src/state/async-facade.ts';
+import { openStateDb } from '../src/state/node-state-db.ts';
+import { WebChatStoreLogic } from '../src/web-chat/store.ts';
+import { type AdmissionFixture, withAdmissionFixture } from './helpers/admission-fixture.ts';
+
+const ORIGIN = 'http://localhost';
+type Json = Record<string, any>;
+
+interface Lane extends AdmissionFixture {
+  logic: WebChatStoreLogic;
+  request(route: string, init?: { key?: string; body?: Json; query?: string }): Promise<{ status: number; body: Json }>;
+}
+
+/** Admin's chat routes over a gateway installation's own stores, with the Slack channel's real admission and press handler. */
+async function withChatLane(run: (lane: Lane) => Promise<void>): Promise<void> {
+  const directory = mkdtempSync(join(tmpdir(), 'chickpea-web-chat-lane-'));
+  const stateDbPath = join(directory, 'state.db');
+  try {
+    await withAdmissionFixture(async (fixture) => {
+      const { stores, gateway, enqueued } = fixture;
+      const db = openStateDb(stateDbPath);
+      const logic = new WebChatStoreLogic(db, Date.now, 1);
+      stores.webChat = promisify(logic, { close: () => db.close() });
+      // This build's level is still 0: the store is asked as a build that runs web turns.
+      const state = new SqliteSlackStateStore(stateDbPath, Date.now, { webConversationLevel: 1 });
+      stores.slackState = state;
+      const owner = await stores.identity.resolveSlackIdentity('T1', 'U1');
+      assert.ok(owner);
+      const control = {
+        installationId: 'installation_test', authMode: 'slack_active', healthGate: 'normal', canonicalAdminOrigin: ORIGIN,
+        betterAuthOrganizationId: 'better_auth_org_test', revision: 1, createdAt: 1, updatedAt: 1,
+      } as AuthControl;
+      const identity = new Proxy(stores.identity, {
+        get(target, property, receiver) {
+          if (property === 'getAuthControl') return async () => control;
+          if (property === 'getOrganization') return async () => ({ ...await target.getOrganization(), canonicalAdminOrigin: ORIGIN });
+          const value = Reflect.get(target, property, receiver) as unknown;
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) as IdentityStore;
+      const authService: AdminAuthenticationService = {
+        authenticateRequest: async () => ({
+          userId: owner.user.id, membershipId: owner.membership.id, organizationId: owner.membership.organizationId,
+          role: owner.membership.role, authenticatorKind: 'better_auth', credentialId: 'session', correlationId: 'request', machine: false,
+        }),
+      };
+      const provided = {
+        stores,
+        gatewayClient: gateway,
+        enqueueTurn: async (job: (typeof enqueued)[number]) => {
+          enqueued.push(job);
+          return { ok: true as const, value: null };
+        },
+      };
+      const app = new Hono();
+      app.route('/', createAdminRoutes({
+        store: stores.config, settings: stores.settings, management: stores.management, identity, authService,
+        slackState: stores.slackState,
+        snapshots: { listLiveRootsByAgent: async () => [] } as unknown as AgentSnapshotStore,
+        slackTransport: createGatewaySlackTransport(gateway),
+        webChat: {
+          webChat: stores.webChat,
+          level: async () => 1,
+          admit: (message) => admitWebConversationMessage({ ...message, provided }),
+          press: (action) => pressWebConversationControl(action, undefined, provided),
+        },
+      }));
+      try {
+        await run({
+          ...fixture,
+          logic,
+          async request(route, init = {}) {
+            const response = await app.request(`${ORIGIN}/admin/api/agents/agent_support/chat${route}${init.query ? `?${init.query}` : ''}`, {
+              method: init.body ? 'POST' : 'GET',
+              headers: {
+                origin: ORIGIN, 'sec-fetch-site': 'same-origin',
+                ...(init.body ? { 'content-type': 'application/json', 'idempotency-key': init.key ?? '' } : {}),
+              },
+              ...(init.body ? { body: JSON.stringify(init.body) } : {}),
+            });
+            return { status: response.status, body: await response.json() as Json };
+          },
+        });
+      } finally {
+        state.close();
+        db.close();
+      }
+    }, { stateDbPath });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test('a send through the route is admitted as a DM turn for the Agent, as the signed-in person, and stored once', async () => {
+  await withChatLane(async ({ request, enqueued, logic }) => {
+    const { body: { conversation } } = await request('');
+    const sent = await request('/messages', { key: 'message-1', body: { conversation, text: 'What is on today?' } });
+    assert.deepEqual(sent, { status: 200, body: { conversation, revision: 1, accepted: true } });
+
+    const [job] = enqueued;
+    assert.ok(job);
+    const channelId = job.turn.channelId;
+    assert.match(channelId, /^Dweb_/);
+    assert.deepEqual(
+      [job.assignment.agentId, job.turn.userId, job.turn.channelType, job.turn.text],
+      ['agent_support', 'U1', 'im', 'What is on today?'],
+    );
+    const stored = logic.read({ workspaceId: 'T1', channelId, viewerSlackUserId: 'U1' });
+    assert.ok(stored.ok);
+    assert.deepEqual(stored.messages?.map(({ ts, text, clientMessageId }) => [ts, text, clientMessageId]), [
+      [job.turn.messageTs, 'What is on today?', 'message-1'],
+    ]);
+
+    assert.deepEqual(await request('/messages', { key: 'message-1', body: { conversation, text: 'What is on today?' } }), sent);
+    assert.equal(enqueued.length, 1, 'a retry admits no second turn');
+    assert.equal((await request('', { query: `since=0` })).body.running, true, 'the queued turn shows as running');
+  });
+});
+
+test('a press on a card is admitted through the Slack click handler as the person\'s answer, once', async () => {
+  await withChatLane(async ({ request, enqueued, logic, stores }) => {
+    const { body: { conversation } } = await request('');
+    await request('/messages', { key: 'message-1', body: { conversation, text: 'Should we raise the budget?' } });
+    const { channelId, messageTs: rootTs } = enqueued[0]!.turn;
+    const surface: UiSurfaceRecord = {
+      id: 'c'.repeat(32), namespace: 'ui', workspaceId: 'T1', channelId, threadTs: rootTs, conversationThreadTs: rootTs,
+      conversationKind: 'im', agentId: 'agent_support', turnJobId: `msg:${channelId}:${rootTs}`, requesterUserId: 'U1',
+      spec: { kind: 'question', question: { question: 'Raise the daily budget?', options: [{ label: 'Raise it' }, { label: 'Keep it' }] } },
+      status: 'pending_delivery', createdAt: Date.now(), updatedAt: Date.now(), expiresAt: Date.now() + 60_000,
+    } as UiSurfaceRecord;
+    await stores.slackState.executeUiSurface!({ kind: 'put_surface', record: surface });
+    const posted = logic.execute({
+      op: 'post', workspaceId: 'T1', channelId, botUserId: 'UBOT', threadTs: rootTs, senderName: 'support', ...renderUiSurface(surface),
+    });
+    assert.ok(posted.ok);
+
+    const { body: drawn } = await request('');
+    const card = drawn.messages[1];
+    const buttons = card.blocks.flatMap((block: Json) => block.elements ?? []).filter((element: Json) => element.type === 'button');
+    assert.deepEqual(buttons.map((button: Json) => button.text.text), ['Raise it', 'Keep it', 'Something else…']);
+    const pressBody = { conversation, message: card.key, messageRevision: card.revision, control: buttons[0].token };
+
+    assert.deepEqual(
+      await request('/press', { key: 'press-0', body: { ...pressBody, control: buttons[2].token } }),
+      { status: 400, body: { error: 'unsupported' } },
+      'a control that opens a modal, until web modals land',
+    );
+    assert.equal(enqueued.length, 1);
+
+    const pressed = await request('/press', { key: 'press-1', body: pressBody });
+    assert.equal(pressed.status, 200, JSON.stringify(pressed.body));
+    assert.equal(enqueued.length, 2, 'the answer is a turn');
+    assert.deepEqual(
+      [enqueued[1]!.assignment.agentId, enqueued[1]!.turn.userId, enqueued[1]!.turn.channelId, enqueued[1]!.turn.uiResponse?.choice],
+      ['agent_support', 'U1', channelId, 0],
+    );
+
+    const { body: after } = await request('', { query: `since=${drawn.revision}` });
+    const redrawn = after.messages.find((message: Json) => message.key === card.key);
+    assert.ok(redrawn && redrawn.revision > card.revision, 'the card is redrawn in the conversation as answered');
+    assert.doesNotMatch(JSON.stringify(redrawn), /"token"/, 'and offers no control');
+
+    assert.deepEqual(await request('/press', { key: 'press-1', body: pressBody }), pressed, 'a repeat of the key gets the first answer');
+    assert.deepEqual(await request('/press', { key: 'press-2', body: pressBody }), { status: 409, body: { error: 'stale_control' } });
+    assert.equal(enqueued.length, 2);
+  });
+});
