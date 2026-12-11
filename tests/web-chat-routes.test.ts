@@ -976,3 +976,30 @@ test('no web conversation id reaches the browser, whoever wrote it, and a name i
   const ours = await webChatSealer('the-installation-secret', channelId);
   assert.match(String(await ours.open('message', body.messages[0].key)), /^\d{10}\.\d{6}$/);
 });
+
+test('a number field takes a number as the browser sends it, and nothing else', async (t) => {
+  const w = await world(t);
+  post(w, 'How many?', [
+    { type: 'actions', block_id: 'chickpea.ui.v1.a.surface0003', elements: [CARD[1]!.elements![0]] },
+    {
+      type: 'input', block_id: 'chickpea.ui.v1.f.surface0003', label: { type: 'plain_text', text: 'Seats' },
+      element: { type: 'number_input', action_id: 'chickpea.ui.v1.seats', is_decimal_allowed: true },
+    },
+  ]);
+  const { body } = await w.request('owner', '');
+  const [card] = body.messages;
+  let keys = 0;
+  const pressWith = (seats: unknown) => w.request('owner', '/press', {
+    method: 'POST', key: `press-${keys += 1}`,
+    body: {
+      conversation: body.conversation, message: card.key, messageRevision: card.revision, control: card.blocks[0].elements[0].token,
+      values: { [card.blocks[1].element.token]: seats },
+    },
+  });
+  assert.equal((await pressWith('12.5')).status, 200);
+  assert.deepEqual(w.pressed[0]!.state['chickpea.ui.v1.f.surface0003'], { 'chickpea.ui.v1.seats': { type: 'number_input', value: '12.5' } });
+  for (const seats of ['twelve', '1e999', 12]) {
+    assert.deepEqual(await pressWith(seats), { status: 400, body: { error: 'invalid_request' } }, String(seats));
+  }
+  assert.equal(w.pressed.length, 1);
+});

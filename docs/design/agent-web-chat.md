@@ -610,8 +610,10 @@ SQLite store.
   bounded chunks.
 - `web_chat_tombstones`: retired channel ids, kept.
 - `web_chat_answers`: the first answer a press, Stop, or New chat got, by
-  person, Agent, action, and Idempotency-Key. Each is a handle and a
-  revision, with no text, and is dropped after a day.
+  person, Agent, action, and Idempotency-Key, with a digest of the request
+  the key was first used for. Each answer is a handle and a revision, with
+  no text. A row is read for a day at most, and an Agent's deletion or a
+  member's removal deletes theirs.
 
 Every write bumps the conversation's revision. The store itself enforces
 the build's level: below the level a web turn needs it starts no
@@ -690,39 +692,67 @@ and the docs.
 
 `GET .../chat?since=<revision>` returns what changed since that revision,
 plus the generation and the new revision. The first read returns the
-latest page, with a cursor for older pages.
+latest page, with a cursor for older pages. When more than a page changed
+since the revision, the read returns the latest page as a first read
+does, the keys of what was deleted, and `resync: true`.
 
 The route projects stored payloads into a display model. The browser never
 receives `action_id`, `block_id`, `value`, `private_metadata`, or any
 Slack, surface, or proposal id.
 
-- **Handles, keys, and tokens.** The handle of a generation is a digest
-  of its channel id. A message key, a page cursor, and a control token are
-  sealed under a key derived from that channel id, which never leaves the
-  server. One issued in another conversation, to another person, or for
-  another Agent does not open.
+- **Handles, keys, and tokens.** The handle of a generation is a keyed
+  digest of its channel id under the installation's secret
+  (`CHICKPEA_AUTH_SECRET`). A message key, a page cursor, and a control
+  token are sealed under a key derived from that secret and the channel
+  id. Neither leaves the server. One issued in another conversation, to
+  another person, or for another Agent does not open, and a channel id
+  that got out makes none. A web conversation id in a message's text or
+  in the status line is sent to the browser as "this chat".
 - **Controls** carry opaque tokens.
 - **Pickers.** A select, user picker, or Channel picker gets its options
   from the server, limited to what the person may choose. A submitted
-  choice must be one the server issued. The current Slack path checks only
-  an id's shape (`src/slack/ui/render-form.ts:353`, `:376`), and that is not
-  enough without Slack's own picker.
+  choice must be one the server issued. A press reads the options again
+  from Slack and the stores, with nothing reused: when they differ from
+  what the card was drawn with, the press is stale and the card counts as
+  changed, so the next read gives it again with the options of that
+  moment. The current Slack path checks only an id's shape
+  (`src/slack/ui/render-form.ts:353`, `:376`), and that is not enough
+  without Slack's own picker.
+- **Dates and times.** A date field sends `YYYY-MM-DD`, a time field
+  `HH:MM`, and a date and time field `YYYY-MM-DDTHH:MM`, as the browser's
+  inputs give them. The server reads a date and time in the timezone of
+  the person's Slack profile, or UTC when the profile has none, and hands
+  the form reader epoch seconds, as Slack's picker does.
 - **Modal field errors** are keyed by opaque field tokens, not by block id.
 - **Mentions** resolve to names on the server, with the viewer's own
   Channel visibility. Names are kept in memory for a minute and asked of
-  Slack again after it. An id the viewer may not see renders as
-  `@someone` or `#private-channel`.
+  Slack again after it, and so is a name Slack could not give. One
+  response asks Slack for 50 names at most, and for the workspace's
+  groups in one listing. An id the viewer may not see, or one past the
+  50, renders as `@someone` or `#private-channel`.
 - **Deletions.** A change set reports deleted messages as well as changed
   ones.
 
 The browser polls about once a second while a turn runs. While the panel
 is visible and idle it rereads every 15 seconds and on focus. Repaired
 replies and work started from another tab therefore appear without a
-send. The poll is exempt from the per-request success audit row. A read
+send. A chat request is audited once the chat rule has decided it: a
+refusal by the rule writes `authorization:denied`, on a poll too, and any
+other request writes its success rows, except a permitted read that got
+what changed since a revision, which is the poll. A read that got a page
+of history writes them. A read
 reuses Slack's record of the person and of the Agent's Channels for up to
 30 seconds, so the poll does not call Slack once a second. Membership,
 edit access, and the Agent are read from the stores on every request, and
-every send, press, Stop, and New chat asks Slack again. Admin has no streaming responses today, and
+every send, press, Stop, and New chat asks Slack again, for the chat rule
+and for a picker's options.
+
+A press, Stop, or New chat is taken once per Idempotency-Key. The key is
+reserved for the request, by its route, handle, and payload, before
+anything is done. A repeat of the same request waits for the first answer
+and gets it; the key with any other request is refused. A press keeps its
+answer only when the click handler admitted it, so a refused press is
+decided again when it is retried. Admin has no streaming responses today, and
 it serves Admin requests one at a time behind one state store
 (`assets/admin-ui/admin.js:18053`), so a held connection could stall other
 Admin calls.
