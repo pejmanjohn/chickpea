@@ -12654,6 +12654,8 @@
     }).then(function (outcome) {
       if (state.agentSetup !== setup) return;
       setup.busy = "";
+      // A read that began before this press holds an older record: its answer is dropped.
+      setup.request += 1;
       if (outcome.waiting) {
         var waiting = outcome.waiting;
         var target = label ? "#" + label : "the Channel";
@@ -12693,6 +12695,7 @@
     return postJson(agentSetupPath(agentId) + "/change", "POST", change).then(function (response) {
       if (state.agentSetup !== setup) return;
       setup.busy = "";
+      setup.request += 1;
       setup.confirmRemove = "";
       setup.choosingChannel = false;
       setup.channelChoice = "";
@@ -12730,6 +12733,7 @@
     return postJson(agentSetupPath(agentId) + "/cancel", "POST", {}).then(function (response) {
       if (state.agentSetup !== setup) return;
       setup.busy = "";
+      setup.request += 1;
       setup.view = response.pendingSetup || null;
       setup.notice = setup.view && setup.view.schedules.length
         ? "The start was cancelled. Its schedules wait until you start them."
@@ -12868,16 +12872,25 @@
     var primary = "";
     var channelBody;
     var mayPost = channel && channel.creatorMayPost !== false;
+    // A schedule starts only once every account it needs is connected; the rest keep waiting.
+    var startable = waiting.filter(function (schedule) { return !schedule.needs.length; }).length;
+    var startsText = startable === waiting.length
+      ? "Starts " + (waiting.length === 1 ? "its schedule" : "its " + waiting.length + " schedules") + " there."
+      : startable
+        ? "Starts " + startable + " of its " + waiting.length + " schedules there. The rest start once their accounts are connected."
+        : (waiting.length === 1 ? "Its schedule starts once its account is connected." : "Its schedules start once their accounts are connected.");
     if (!channel) {
       channelBody = '<strong>Choose a Channel</strong><p>Its schedules post there.</p>';
     } else if (!mayPost) {
       channelBody = '<strong>Choose another Channel</strong><p>You can&rsquo;t post in ' + esc(where) + '.</p>';
     } else if (!channel.agentAnswers) {
-      channelBody = '<strong>Add to ' + esc(where) + '</strong><p>' + (waiting.length
-        ? "Starts " + (waiting.length === 1 ? "its schedule" : "its " + waiting.length + " schedules") + " there."
-        : "People there can then mention it.") + '</p>';
+      channelBody = '<strong>Add to ' + esc(where) + '</strong><p>' + (waiting.length ? startsText : "People there can then mention it.") + '</p>';
       primary = '<button type="button" class="btn btn-primary btn-sm" data-action="agent-setup-start"' + disabled + '>' +
         (setup.busy === "add" ? "Adding&hellip;" : "Add to " + esc(where)) + '</button>';
+    } else if (waiting.length && !startable) {
+      // Nothing can start yet, so no press is offered that would start nothing.
+      channelBody = '<strong>Start schedules in ' + esc(where) + '</strong><p>' + esc(name) + ' is in ' + esc(where) +
+        '. Connect the accounts its schedules need, then start them here.</p>';
     } else if (waiting.length) {
       channelBody = '<strong>Start schedules in ' + esc(where) + '</strong><p>' + esc(name) + ' is in ' + esc(where) + '.</p>';
       primary = '<button type="button" class="btn btn-primary btn-sm" data-action="agent-setup-start"' + disabled + '>' +

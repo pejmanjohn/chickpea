@@ -246,7 +246,7 @@ test('the creator sees what is left: accounts required first, a way to talk to t
   assert.match(text, /Talk to Scout In Slack, press Message next to Scout on Chickpea’s Home tab\./);
   assert.match(card, /<a class="btn btn-soft btn-sm" href="https:\/\/slack\.com\/app_redirect\?app=ACHICKPEA&amp;team=TRECIPE" target="_blank" rel="noopener noreferrer">Open Slack<\/a>/);
   assert.match(card, /<button type="button" class="btn btn-primary btn-sm" data-action="agent-setup-start">Add to #marketing<\/button>/);
-  assert.match(text, /Add to #marketing Starts its 2 schedules there\./);
+  assert.match(text, /Add to #marketing Starts 1 of its 2 schedules there\. The rest start once their accounts are connected\./);
   assert.match(text, /Weekly report Every Monday at 8:30 AM Pacific · Waits for Linear/);
   assert.match(text, /Change watch Every day at 9:00 AM UTC · Posts only when the result changes/);
   // It shows what helps finish, and nothing internal.
@@ -308,9 +308,57 @@ test('Add to #channel adds the Agent, then starts its waiting schedules, then re
   assert.deepEqual(order, [`/admin/api/agents/${AGENT_ID}/channels`, `/admin/api/agents/${AGENT_ID}/pending-setup/start`]);
   assert.ok(page.requests.filter((request) => request.path === `/admin/api/agents/${AGENT_ID}`).length > detailReadsBefore, 'the Agent is read again after the start');
   assert.match(page.pageText(), /Started Change watch in #marketing\. The rest start once their accounts are connected\./);
-  // What still waits needs its account, and the Agent is already there: the next press only starts.
-  assert.match(page.text(), /Start schedules in #marketing Scout is in #marketing\./);
-  assert.match(page.card(), /data-action="agent-setup-start">Start schedules<\/button>/);
+  // What still waits needs its account, and the Agent is already there: no press is offered that would start nothing.
+  assert.match(page.text(), /Start schedules in #marketing Scout is in #marketing\. Connect the accounts its schedules need, then start them here\./);
+  assert.doesNotMatch(page.card(), /agent-setup-start/);
+});
+
+test('the Channel step says how many schedules a press starts, and offers Start schedules only when one can', async () => {
+  const [needsAccount, free] = waiting().schedules;
+  const here = { id: CHANNEL_ID, label: 'marketing', agentAnswers: true, creatorMayPost: true };
+  const all = await harness({ setup: waiting({ schedules: [{ ...needsAccount!, needs: [] }, free!] }) });
+  assert.match(all.text(), /Add to #marketing Starts its 2 schedules there\./);
+  const one = await harness({ setup: waiting({ schedules: [free!] }) });
+  assert.match(one.text(), /Add to #marketing Starts its schedule there\./);
+  const none = await harness({ setup: waiting({ schedules: [needsAccount!] }) });
+  assert.match(none.text(), /Add to #marketing Its schedule starts once its account is connected\./);
+  assert.match(none.card(), /data-action="agent-setup-start">Add to #marketing<\/button>/, 'the Agent can still join its Channel');
+  const some = await harness({ setup: waiting({ channel: here }) });
+  assert.match(some.card(), /data-action="agent-setup-start">Start schedules<\/button>/);
+  // Once the account is connected, the press comes back.
+  const waits = await harness({ setup: waiting({ channel: here, schedules: [needsAccount!] }) });
+  assert.doesNotMatch(waits.card(), /agent-setup-start/);
+  waits.setSetup(waiting({ channel: here, schedules: [{ ...needsAccount!, needs: [] }] }));
+  await waits.focus();
+  assert.match(waits.card(), /data-action="agent-setup-start">Start schedules<\/button>/);
+});
+
+test('a read that began before a press never puts back what the press changed', async () => {
+  const here = { id: CHANNEL_ID, label: 'marketing', agentAnswers: true, creatorMayPost: true };
+  const before = waiting({ channel: here });
+  let hold = false;
+  let release: (response: FakeResponse) => void = () => {};
+  const page = await harness({
+    setup: before,
+    handle: (path, method) => {
+      if (method === 'GET' && path === `/admin/api/agents/${AGENT_ID}/pending-setup` && hold) {
+        hold = false;
+        return new Promise<FakeResponse>((resolve) => { release = resolve; });
+      }
+      if (method === 'POST' && path === `/admin/api/agents/${AGENT_ID}/pending-setup/start`) {
+        page.setSetup(null);
+        return respond({ started: ['weekly', 'changes'], pendingSetup: null });
+      }
+      return undefined;
+    },
+  });
+  hold = true;
+  await page.focus();
+  await page.click({ 'data-action': 'agent-setup-start' });
+  assert.equal(page.card(), '');
+  release(respond({ pendingSetup: before }));
+  await flush();
+  assert.equal(page.card(), '', 'the older read is dropped');
 });
 
 test('Start schedules only starts when the Agent already answers in the Channel, and the card leaves when nothing is left', async () => {
