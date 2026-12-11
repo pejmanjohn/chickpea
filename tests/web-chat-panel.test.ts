@@ -521,6 +521,79 @@ test('a failed read offers a retry, and a failed send returns the draft and goes
   assert.equal(chat.messages().length, 1);
 });
 
+test('Try again sends the message that failed, not the draft typed since, under its first key', async () => {
+  const chat = harness();
+  await chat.open();
+  chat.server.refusal = 'network';
+  chat.part('input').value = 'Post the list on Monday';
+  chat.part('input').dispatch('keydown', { key: 'Enter' });
+  chat.part('input').value = 'And copy Dana';
+  await settle();
+  assert.equal(chat.part('input').value, 'And copy Dana', 'the draft typed while the send was out is kept');
+
+  chat.server.refusal = undefined;
+  chat.part('retry').dispatch('click');
+  await settle();
+  const sends = chat.server.calls('POST', '/messages');
+  assert.deepEqual(sends.map((send) => send.body.text), ['Post the list on Monday', 'Post the list on Monday']);
+  assert.equal(sends[0]!.key, sends[1]!.key);
+  assert.equal(chat.part('input').value, 'And copy Dana');
+  assert.match(chat.messages()[0]!.textContent, /Post the list on Monday/);
+});
+
+test('an Agent the viewer may not chat with costs Admin no second render', async () => {
+  const server = new FakeChatApi(PIPELINE.id);
+  server.available = false;
+  const chat = harness(server);
+  chat.admin.render();
+  await settle();
+  assert.equal(server.calls('GET', '/availability').length, 1);
+  assert.equal(chat.admin.renders, 1);
+  assert.equal(chat.toggle(), null);
+});
+
+test('an availability check that fails leaves an open chat and its button alone', async () => {
+  const server = new FakeChatApi(PIPELINE.id);
+  const chat = harness(server);
+  await chat.open();
+  const answer = server.fetch;
+  server.fetch = (url, options) => (url.endsWith('/availability') ? Promise.reject(new TypeError('Failed to fetch')) : answer(url, options));
+  chat.admin.agent = null;
+  chat.admin.render();
+  chat.admin.agent = PIPELINE;
+  chat.admin.render();
+  await settle();
+  assert.equal(chat.part('panel').hidden, false);
+  assert.ok(chat.toggle());
+
+  server.fetch = answer;
+  server.available = false;
+  chat.admin.agent = null;
+  chat.admin.render();
+  chat.admin.agent = PIPELINE;
+  chat.admin.render();
+  await settle();
+  assert.equal(chat.part('panel').hidden, true, 'an answer of false still closes the chat');
+  assert.equal(chat.toggle(), null);
+});
+
+test('a dialog leaves with the panel when Admin shows another page', async () => {
+  const chat = harness();
+  chat.server.say(agentMessage({ markdown: 'Earlier answer.' }));
+  await chat.open();
+  chat.part('new').dispatch('click');
+  assert.ok(chat.document.querySelector('[role="dialog"]'));
+  chat.admin.agent = null;
+  chat.admin.render();
+  assert.equal(chat.document.querySelector('[role="dialog"]'), null);
+  assert.equal(chat.part('panel').inert, false);
+  chat.admin.agent = PIPELINE;
+  chat.admin.render();
+  await settle();
+  assert.equal(chat.server.calls('POST', '/new').length, 0);
+  assert.equal(chat.messages().length, 1);
+});
+
 test('the panel leaves when Admin shows another Agent and waits while Admin shows another page', async () => {
   const chat = harness();
   await chat.open();

@@ -90,8 +90,10 @@
   }
 
   function settle(agentId, value) {
-    if (available[agentId] === value) return;
+    var was = available[agentId] === true;
     available[agentId] = value;
+    // Admin draws again only when the button comes or goes.
+    if (was === value) return;
     if (!value && chat && chat.agentId === agentId) close();
     if (agent && agent.id === agentId) host.render();
   }
@@ -99,7 +101,10 @@
   function check(agentId) {
     host.api(path(agentId, "/availability"), { cache: "no-store" }).then(function (body) {
       settle(agentId, !!body && body.available === true);
-    }, function () { settle(agentId, false); });
+    }, function () {
+      // A check that failed says nothing new, so a chat an earlier answer allowed stays.
+      if (available[agentId] !== true) settle(agentId, false);
+    });
   }
 
   // Admin calls this after each render with the Agent its page shows.
@@ -167,6 +172,8 @@
     var appeared = shown && view.panel.hidden;
     view.panel.hidden = !shown;
     if (!shown) {
+      // A dialog belongs to the panel, so it leaves with it. An open modal returns with the next read.
+      closeDialog();
       if (chat) root.clearTimeout(chat.timer);
       return;
     }
@@ -448,8 +455,18 @@
         fitInput();
       }
       paint();
-      failed(error, "Your message wasn’t sent.", submit);
+      failed(error, "Your message wasn’t sent.", function () { resend(text); });
     });
+  }
+
+  // Sends the message that failed, whatever the composer holds by now.
+  function resend(text) {
+    if (!chat || chat.phase !== "ready" || chat.pending) return;
+    if (view.input.value === text) {
+      view.input.value = "";
+      fitInput();
+    }
+    send(text);
   }
 
   function submit() {
