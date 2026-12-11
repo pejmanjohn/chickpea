@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { isWebConversationId } from '../src/slack/web-conversation-id.ts';
 import { logWebTurnNotRunnable, webTurnSupport } from '../src/slack/web-conversation-support.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -460,6 +461,7 @@ function handoffProbe(answer: Record<string, unknown>) {
       console: { warn: () => undefined },
       slackAgentThreadKey: () => 'T1:C1:1.0',
       webTurnSupport,
+      isWebConversationId,
       logWebTurnNotRunnable,
       threadRunnerStub: () => runner,
       installationOwnershipOf: () => undefined,

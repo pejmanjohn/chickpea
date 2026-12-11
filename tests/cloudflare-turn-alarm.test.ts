@@ -501,6 +501,7 @@ async function alarmHarness(initial: AlarmJob[], hooks: {
     sandboxTurnReaders: () => () => [],
     installationOwnershipOf,
     webTurnSupport,
+    isWebConversationId,
     logWebTurnNotRunnable,
     threadRunnerStub: (_env: unknown, threadKey: string) => ({
       async admit(admission: RunnerAdmission) {
@@ -969,6 +970,7 @@ test('an OAuth continuation already handed to a thread runner is admitted there 
     turnJobRunSpeaker,
     carriedGatewayIdentity: () => undefined,
     webTurnSupport,
+    isWebConversationId,
     logWebTurnNotRunnable,
     threadRunnerStub: (_env: unknown, threadKey: string) => ({
       async admit(job: { id: string }) {
@@ -1044,6 +1046,7 @@ function admissionHarness(runner: { refuse?: boolean } = {}) {
     turnJobRunSpeaker,
     carriedGatewayIdentity: () => undefined,
     webTurnSupport,
+    isWebConversationId,
     logWebTurnNotRunnable,
     threadRunnerStub: (_env: unknown, threadKey: string) => ({
       async admit(job: { id: string }) {

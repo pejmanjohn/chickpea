@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createBrowserAction, getBrowserAction } from '../src/browser/actions.ts';
+import { hostAddressedExecution, processSlackEvent } from '../src/channels/slack.ts';
 import type { SlackWebTurnAdmissionRequest } from '../src/slack/claim-store.ts';
 import { verifySlackInstallationTurnAccess } from '../src/slack/installation-execution.ts';
 import { admitWebConversationMessage } from '../src/web-chat/admission.ts';
@@ -267,5 +268,25 @@ test('a web turn\'s dispatch is confirmed against the authority its preflight re
     assert.equal(await context.confirmWebTurn!(), false, 'the generation was retired');
     const slack = await world.resolve('T1', undefined, 'D1');
     assert.equal(slack.confirmWebTurn, undefined, 'a Slack conversation has no such fence');
+  });
+});
+
+// Defect caught: a plain message that reached admission without the web
+// entry point's send being admitted as a turn with no message stored.
+test('a message in a web conversation that did not come through the web entry point is admitted nowhere', async () => {
+  await withWorld(async (world) => {
+    assert.equal((await world.send('m1', 'Hello there.')).outcome, 'accepted');
+    const host = await hostAddressedExecution('T1', world.stores, undefined, world.provided);
+    const before = [world.claims(), world.count('turn_jobs')];
+    await processSlackEvent({
+      token: '', team_id: 'T1', api_app_id: 'A1', event_id: 'Ev_stray', event_time: 1_900_000_000, type: 'event_callback',
+      event: {
+        type: 'message', channel: world.channelId, channel_type: 'im', ts: '1900000000.000001',
+        thread_ts: world.enqueued[0]!.turn.threadTs, user: 'U1', text: 'Hello again.',
+      },
+    }, undefined, host!.execution);
+    assert.deepEqual([world.claims(), world.count('turn_jobs')], before);
+    assert.equal(world.enqueued.length, 1);
+    assert.equal(world.messages().length, 1);
   });
 });
